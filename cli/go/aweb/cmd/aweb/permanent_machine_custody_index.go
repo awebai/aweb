@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
@@ -48,9 +49,12 @@ type machineCustodyDependency struct {
 }
 
 type machineCustodyIndex struct {
-	Version int                                 `json:"version"`
-	Drain   string                              `json:"drain,omitempty"`
-	Runs    map[string]machineCustodyDependency `json:"runs"`
+	Version int    `json:"version"`
+	Drain   string `json:"drain,omitempty"`
+	// DrainOwner is the selected machine owner who recorded Drain: only that
+	// owner may take over a drain whose process is gone.
+	DrainOwner string                              `json:"drain_owner,omitempty"`
+	Runs       map[string]machineCustodyDependency `json:"runs"`
 }
 
 func machineCustodyIndexLock(dir string) (func(), error) {
@@ -79,7 +83,8 @@ func readMachineCustodyIndex(dir string) (machineCustodyIndex, error) {
 		return index, err
 	}
 	if err := json.Unmarshal(raw, &index); err != nil || index.Version != 1 || index.Runs == nil ||
-		(index.Drain != "" && !permanentRunUUID.MatchString(index.Drain)) {
+		(index.Drain != "" && !permanentRunUUID.MatchString(index.Drain)) ||
+		(index.DrainOwner != "" && (index.Drain == "" || !strings.HasPrefix(index.DrainOwner, "did:aw:"))) {
 		return index, errors.New("the original machine custody index is invalid")
 	}
 	canonical, err := json.Marshal(index)
@@ -162,20 +167,65 @@ func (dep machineCustodyDependency) matches(ref permanentRunCustody) bool {
 
 // Fence the management action before reading any run lock. The persisted
 // fence survives a lost reply from the underlying service manager.
-func beginMachineCustodyDrain(dir string, initialize bool, authorize func(func() error) error) (func(bool) error, error) {
+//
+// The drain lease is taken first and released last, after the drain this
+// process recorded is cleared. A drain recorded beside a free lease is one
+// whose process is gone: its owner, and only its owner, takes it over. A
+// takeover discharges nothing, and while a run still depends on custody the
+// earlier drain stays recorded, keeping admission refused.
+func beginMachineCustodyDrain(dir string, initialize bool, owner string, authorize func(func() error) error) (func(bool) error, error) {
+	if !strings.HasPrefix(owner, "did:aw:") {
+		return nil, errors.New("the machine custody drain needs its selected machine owner")
+	}
+	lease, err := takeMachineCustodyLease(dir)
+	if err != nil {
+		return nil, err
+	}
 	unlock, err := machineCustodyIndexLock(dir)
 	if err != nil {
+		lease.release()
 		return nil, err
 	}
 	index, err := readMachineCustodyIndex(dir)
 	firstUse := initialize && errors.Is(err, os.ErrNotExist) && errors.Is(checkMachineCustodyIndexMarker(dir), os.ErrNotExist)
 	if err != nil && !firstUse {
 		unlock()
+		lease.release()
 		return nil, err
 	}
 	if index.Drain != "" {
+		refusal := ""
+		switch {
+		case index.DrainOwner == "":
+			refusal = fmt.Sprintf("an earlier machine custody drain has no recorded owner and cannot be taken over: once no install or remove of the wake service is running, remove its \"drain\" member from %s by hand", filepath.Join(dir, "machine-custody.json"))
+		case index.DrainOwner != owner:
+			refusal = "an earlier machine custody drain belongs to another machine owner"
+		}
+		if refusal != "" {
+			unlock()
+			lease.release()
+			return nil, errors.New(refusal)
+		}
+		// The earlier drain already fences admission. While a run still
+		// depends on custody it stays exactly as recorded: a takeover never
+		// leaves a drain of its own behind a released lease.
 		unlock()
-		return nil, errors.New("an earlier machine custody drain is still unresolved")
+		for id, dep := range index.Runs {
+			if err := dep.closed(); err != nil {
+				lease.release()
+				return nil, fmt.Errorf("resident custody remains in use by run %s: %w; the earlier machine custody drain stays recorded until a change completes", id, err)
+			}
+		}
+		if unlock, err = machineCustodyIndexLock(dir); err != nil {
+			lease.release()
+			return nil, err
+		}
+		earlier := index.Drain
+		if index, err = readMachineCustodyIndex(dir); err != nil || index.Drain != earlier {
+			unlock()
+			lease.release()
+			return nil, errors.Join(errors.New("the installed custody drain changed"), err)
+		}
 	}
 	err = authorize(func() error {
 		if firstUse {
@@ -188,25 +238,33 @@ func beginMachineCustodyDrain(dir string, initialize bool, authorize func(func()
 		if err != nil {
 			return err
 		}
-		index.Drain = token
+		index.Drain, index.DrainOwner = token, owner
 		return writeMachineCustodyIndex(dir, index)
 	})
 	unlock()
 	if err != nil {
+		lease.release()
 		return nil, err
 	}
 	// A change that did not complete still ends its drain, keeping the
 	// recorded runs: otherwise admission and every later change would stay
-	// refused with nothing to resolve them.
+	// refused with nothing to resolve them. The lease goes only once the
+	// drain it covered is cleared.
 	finish := func(completed bool) error {
-		return finishMachineCustodyDrain(dir, index.Drain, completed)
+		if err := finishMachineCustodyDrain(dir, index.Drain, completed); err != nil {
+			return err
+		}
+		lease.release()
+		return nil
 	}
 	for id, dep := range index.Runs {
 		if err := dep.closed(); err != nil {
-			return nil, errors.Join(
-				fmt.Errorf("resident custody remains in use by run %s: %w", id, err),
-				finishMachineCustodyDrain(dir, index.Drain, false),
-			)
+			inUse := fmt.Errorf("resident custody remains in use by run %s: %w", id, err)
+			if err := finishMachineCustodyDrain(dir, index.Drain, false); err != nil {
+				return nil, errors.Join(inUse, err)
+			}
+			lease.release()
+			return nil, inUse
 		}
 	}
 	return finish, nil
@@ -225,7 +283,7 @@ func finishMachineCustodyDrain(dir, drain string, clear bool) error {
 	if index.Drain != drain {
 		return errors.New("the installed custody drain changed")
 	}
-	index.Drain = ""
+	index.Drain, index.DrainOwner = "", ""
 	if clear {
 		index.Runs = map[string]machineCustodyDependency{}
 	}

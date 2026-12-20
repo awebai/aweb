@@ -659,6 +659,38 @@ its account's existing access rules.
 - `remove` stops the service and removes its unit. With no unit it does
   nothing.
 
+**Resident custody drain.** When the unit serves resident custody, `install`
+and `remove` first drain it, in the store's private `machine-custody.json`:
+`{"version":1,"drain":"<uuid>","drain_owner":"did:aw:…","runs":{…}}`. The
+drain is authorized by the selected machine owner. While it is recorded,
+custody admission refuses with "the installed machine owner is draining
+resident custody". A recorded run that still depends on custody refuses the
+change. A change that completes clears the drain and discharges its closed
+runs. A failed change clears the drain and keeps the runs.
+
+For its whole drain, the process holds an exclusive lock on the lease file
+`machine-custody.drain`, from before it records the drain until after it
+clears it. The lease must be a private regular file of this user with one link,
+on the store's file system, and it is opened without following links and
+closed on exec, so the broker, companion and service manager that a change
+starts never hold it. An unsafe lease file refuses with "the machine custody
+drain lease … is not a private regular file of this user on the store's
+filesystem".
+
+A change killed partway through leaves its drain recorded beside a free lease,
+because the kernel drops a dead process's lock. The next `install` or `remove`
+by the owner named in `drain_owner`, under the same authorization, takes the
+drain over and completes. The takeover itself discharges nothing: while a run
+still depends on custody it refuses, and the earlier drain stays recorded. It
+is refused:
+- while another process holds the lease: "a change of the machine custody unit
+  is in progress: rerun once it has finished";
+- when another owner recorded the drain: "an earlier machine custody drain
+  belongs to another machine owner";
+- when no owner was recorded: the refusal names the index and the manual
+  remedy, which is to remove its `drain` member once no install or remove is
+  running.
+
 **The unit.** Its label is `ai.aweb.standing-wake`, beside the released
 `ai.aweb.wake`, which this never touches:
 - systemd: `${XDG_CONFIG_HOME:-~/.config}/systemd/user/ai.aweb.standing-wake.service`,

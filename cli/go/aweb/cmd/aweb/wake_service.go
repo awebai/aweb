@@ -210,7 +210,7 @@ func bareWakeService() (wakeservice.Service, error) {
 			if err != nil {
 				return nil, err
 			}
-			return beginMachineCustodyDrain(store.Dir(), initialize, func(effect func() error) error {
+			return beginMachineCustodyDrain(store.Dir(), initialize, actor.ID, func(effect func() error) error {
 				return personlocal.WithRetainedSelection(actor, effect)
 			})
 		},

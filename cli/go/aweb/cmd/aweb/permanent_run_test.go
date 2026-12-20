@@ -158,11 +158,10 @@ func testPermanentRun(t *testing.T, mode string) {
 
 	if mode == "machine-drain" {
 		dir := canonicalDir(t)
-		authorizedFixture := func(effect func() error) error { return effect() }
 		if err := os.Chmod(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		finish, err := beginMachineCustodyDrain(dir, true, authorizedFixture)
+		finish, err := beginMachineCustodyDrain(dir, true, drainOwnerFixture, authorizedDrain)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -203,18 +202,36 @@ func testPermanentRun(t *testing.T, mode string) {
 		}
 		// The unit's dependency was durable, but the attaching process
 		// exited before writing the resident intent's endpoint reference.
-		if _, err := beginMachineCustodyDrain(dir, false, authorizedFixture); err == nil {
+		if _, err := beginMachineCustodyDrain(dir, false, drainOwnerFixture, authorizedDrain); err == nil {
 			t.Fatal("a locator whose original run has no attachment yet allowed shutdown")
 		}
 		reopened, err := readMachineCustodyAdmission(dir)
 		if err != nil || reopened.Runs[run.RunID].Endpoint != index.Runs[run.RunID].Endpoint {
 			t.Fatalf("the blocked drain changed the original locator: %v", err)
 		}
+		// A drain whose process died mid-change is taken over by its owner,
+		// but the takeover discharges nothing: the open run still refuses and
+		// the earlier drain stays recorded, keeping admission closed.
+		crashed := reopened
+		crashed.Drain, crashed.DrainOwner = "95f3eec0-9b4e-4874-ae72-0000000000dd", drainOwnerFixture
+		if err := writeMachineCustodyIndex(dir, crashed); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := beginMachineCustodyDrain(dir, false, drainOwnerFixture, authorizedDrain); err == nil ||
+			!strings.Contains(err.Error(), "stays recorded") {
+			t.Fatalf("a takeover crossed an open run: %v", err)
+		}
+		if after, err := readMachineCustodyIndex(dir); err != nil || after.Drain != crashed.Drain || after.DrainOwner != drainOwnerFixture {
+			t.Fatalf("a takeover refused by an open run ended the earlier drain: %+v %v", after, err)
+		}
+		if _, err := readMachineCustodyAdmission(dir); err == nil {
+			t.Fatal("admission crossed a crashed drain")
+		}
 		publish(true, strings.Repeat("2", 40))
 		if closed, err := release(run, ""); err != nil || closed.Status != "absent" || len(grants(t)) != 0 {
 			t.Fatalf("exact staged release offline after withdrawal: %+v %v", closed, err)
 		}
-		finish, err = beginMachineCustodyDrain(dir, false, authorizedFixture)
+		finish, err = beginMachineCustodyDrain(dir, false, drainOwnerFixture, authorizedDrain)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -231,7 +248,7 @@ func testPermanentRun(t *testing.T, mode string) {
 		if err := os.Rename(filepath.Join(dir, "machine-custody.json"), filepath.Join(dir, "retained-index.json")); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := beginMachineCustodyDrain(dir, true, authorizedFixture); err == nil {
+		if _, err := beginMachineCustodyDrain(dir, true, drainOwnerFixture, authorizedDrain); err == nil {
 			t.Fatal("a missing previously used index permitted reinitialization")
 		}
 		return
