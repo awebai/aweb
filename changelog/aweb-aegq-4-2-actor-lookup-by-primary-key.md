@@ -1,0 +1,1 @@
+- When a local sender sends, the server now looks up the agents involved by primary key, instead of scanning every agent row it holds. The cost no longer grows with the number of agents on the server (aweb-aegq.4.2).
