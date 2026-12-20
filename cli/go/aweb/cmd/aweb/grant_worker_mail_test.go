@@ -241,11 +241,10 @@ func TestGrantWorkerSendsAndRepliesWithResidentCustody(t *testing.T) {
 		argv := append([]string{"--identity-home", home, "--team", w.teamID, "--json"}, args...)
 		return runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:9", nil, argv...)
 	}
-	missing, _ := mint("", "mail.read", "mail.send")
+	// A seat minted without a custody socket sends unverified, as the landed
+	// grant seat does (TestGrantSeatSendsMailAsItsResident); ruling Fable
+	// 9f197560. This test covers the attested send through custody.
 	sendArgs := []string{"mail", "send", "--to", "peer", "--subject", "worker start", "--body", "attested from the resident"}
-	if got := run(missing, sendArgs...); got.exit != 2 || !strings.Contains(string(got.stdout), `"code":"custody_unavailable"`) {
-		t.Fatalf("absent custody: exit=%d stdout=%s stderr=%s", got.exit, got.stdout, got.stderr)
-	}
 
 	residentCustody := grantCustodyFixtureHome(t, resident)
 	otherCustody := grantCustodyFixtureHome(t, other)
@@ -257,9 +256,18 @@ func TestGrantWorkerSendsAndRepliesWithResidentCustody(t *testing.T) {
 	}
 	readOnly, _ := mint(socket, "mail.read")
 	wrong, _ := mint(awconfig.CustodySocketPath(otherCustody), "mail.read", "mail.send")
+	// A recorded socket with nothing listening: the resident's custody home,
+	// never started. Only a seat with no socket recorded signs with its
+	// session key; a recorded but unreachable one must not fall back to it.
+	unreachable, _ := mint(awconfig.CustodySocketPath(grantCustodyFixtureHome(t, resident)), "mail.read", "mail.send")
 	custodyBin := buildGrantCustodyFixture(t, ctx)
 	startGrantCustodyFixture(t, ctx, custodyBin, residentCustody, w.stack.ServerURL)
 	startGrantCustodyFixture(t, ctx, custodyBin, otherCustody, w.stack.ServerURL)
+	if got := run(unreachable, sendArgs...); got.exit == 0 || strings.Contains(string(got.stdout), "message_id") || !strings.Contains(string(got.stdout), "custody_unavailable") {
+		t.Fatalf("unreachable recorded custody sent anyway: exit=%d stdout=%s stderr=%s", got.exit, got.stdout, got.stderr)
+	} else {
+		t.Logf("unreachable recorded custody refused: exit=%d stdout=%s stderr=%s", got.exit, strings.TrimSpace(string(got.stdout)), strings.TrimSpace(string(got.stderr)))
+	}
 	if got := run(readOnly, sendArgs...); got.exit != 2 || !strings.Contains(string(got.stdout), "grant_scope_denied") {
 		t.Fatalf("read-only custody: exit=%d stdout=%s stderr=%s", got.exit, got.stdout, got.stderr)
 	}
