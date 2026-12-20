@@ -20,7 +20,8 @@ type ErrorDetail struct {
 }
 
 // DescribeError classifies err. Codes: http_error, alias_conflict (a refusal
-// coded alias_active or HTTP 409 alias_taken), outcome_unknown,
+// coded alias_active or HTTP 409 alias_taken), the GrantRefusalCode of a
+// grant that ended, outcome_unknown,
 // encryption_key_missing, decrypt_failed, recipient_custodial_no_e2ee, and
 // error for any other error.
 func DescribeError(err error) ErrorDetail {
@@ -32,6 +33,9 @@ func DescribeError(err error) ErrorDetail {
 		detail.Code, detail.Detail, detail.Reason = "http_error", text, serverCode
 		if serverCode == "alias_active" || (status == http.StatusConflict && serverCode == "alias_taken") {
 			detail.Code = "alias_conflict"
+		}
+		if grant := GrantRefusalCode(err); grant != "" {
+			detail.Code = grant
 		}
 	}
 	var unknown *OutcomeUnknownError
@@ -128,4 +132,32 @@ func responseDetail(body string) (code, text string) {
 		text, _ = detail["message"].(string)
 	}
 	return code, text
+}
+
+// GrantRefusalCode is the code of an aweb server's refusal of an identity
+// grant that ended, or "" for any other error: grant_revoked, grant_expired,
+// grant_subject_inactive, or grant_issuer_revoked for a grant whose issuing
+// certificate is revoked, superseded or unregistered. These are the codes the
+// server's event stream closes with (IsAuthorityTerminalEvent) and the ones a
+// seat stops on. The request path says them in its 403 detail, which is
+// matched exactly (server/src/aweb/identity_grant_auth.py
+// _require_request_grant_validity); an AWID registry's refusal is never one.
+func GrantRefusalCode(err error) string {
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusForbidden {
+		return ""
+	}
+	_, text := responseDetail(apiErr.Body)
+	switch {
+	case text == "grant revoked":
+		return "grant_revoked"
+	case text == "grant expired":
+		return "grant_expired"
+	case text == "grant subject identity is not active":
+		return "grant_subject_inactive"
+	case strings.HasPrefix(text, "grant issuing certificate revoked. "),
+		strings.HasPrefix(text, "grant issuing certificate not registered. "):
+		return "grant_issuer_revoked"
+	}
+	return ""
 }

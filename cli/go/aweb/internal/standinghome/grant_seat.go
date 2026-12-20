@@ -16,17 +16,18 @@ import (
 	"github.com/awebai/aw/aweb/internal/atomicfile"
 )
 
-// GrantRegistryFile is the grant seat's team registry pin, copied at mint
-// from the same verified reading as
-// grant.yaml's aweb_url and team_did_key (Antares f6b7f388). aw's grant home
-// records no registry; this entry sits beside grant.yaml, which keeps aw's
-// format.
+// GrantRegistryFile is the grant seat's registry pin: the resident's own
+// pinned registries, its team's and its identity's, copied at mint from the
+// same verified reading as grant.yaml's aweb_url and team_did_key (Antares
+// f6b7f388). aw's grant home records no registry; this entry sits beside
+// grant.yaml, which keeps aw's format.
 const GrantRegistryFile = "grant-registry.json"
 
 const maxGrantRegistryBytes = 4096
 
 type grantRegistry struct {
-	RegistryURL string `json:"registry_url"`
+	RegistryURL         string `json:"registry_url"`
+	IdentityRegistryURL string `json:"identity_registry_url"`
 }
 
 // GrantSeat is a grant seat's one locked reading: its grant, the session key
@@ -37,10 +38,11 @@ type GrantSeat struct {
 	Service    Service
 }
 
-// WriteGrantRegistry writes a fresh seat's registry pin. Mint calls it in
-// its locked write phase, before grant.yaml.
-func WriteGrantRegistry(root, registry string) error {
-	data, err := json.Marshal(grantRegistry{RegistryURL: registry})
+// WriteGrantRegistry writes a fresh seat's registry pin: the resident's team
+// registry and identity registry (Service.Registry and IdentityRegistry). Mint
+// calls it in its locked write phase, before grant.yaml.
+func WriteGrantRegistry(root, registry, identityRegistry string) error {
+	data, err := json.Marshal(grantRegistry{RegistryURL: registry, IdentityRegistryURL: identityRegistry})
 	if err != nil {
 		return err
 	}
@@ -49,7 +51,7 @@ func WriteGrantRegistry(root, registry string) error {
 
 // LoadGrantSeat reads home's grant seat under the shared side of the home's
 // lock. team, when set, must be the grant's team. The binding is checked as a
-// member's is: aweb_url stored exactly as a canonical service base, and the
+// member's is: aweb_url stored exactly as a canonical service base, and each
 // registry pin a canonical registry origin other than the frozen registry.
 // The seat never reconfirms the binding: a changed team key or server record
 // is met by minting the seat again from its resident.
@@ -81,9 +83,10 @@ func LoadGrantSeat(home Home, team string) (GrantSeat, error) {
 	if base != grant.AwebURL {
 		return GrantSeat{}, fmt.Errorf("the service binding of %s: grant.yaml aweb_url is not stored exactly as its canonical base", filepath.ToSlash(home.Root))
 	}
-	registry, err := ReadGrantRegistry(home.Root, grantTeam)
+	registry, identityRegistry, err := ReadGrantRegistry(home.Root, grantTeam)
 	if errors.Is(err, fs.ErrNotExist) {
-		return GrantSeat{}, fmt.Errorf("%s has no %s; mint a new grant from the resident's standing home", filepath.ToSlash(home.Root), GrantRegistryFile)
+		// Seats minted before the pin existed lack it; only a new mint writes it.
+		return GrantSeat{}, fmt.Errorf("%s holds no registry pin (%s): it was minted before seats recorded one; mint the seat again from its resident", filepath.ToSlash(home.Root), GrantRegistryFile)
 	}
 	if err != nil {
 		return GrantSeat{}, err
@@ -91,25 +94,37 @@ func LoadGrantSeat(home Home, team string) (GrantSeat, error) {
 	return GrantSeat{
 		Grant:      grant,
 		SessionKey: sessionKey,
-		Service:    Service{Base: base, Audience: audience, Registry: registry, IdentityRegistry: registry, Team: grantTeam, Alias: grant.Subject.Alias},
+		Service:    Service{Base: base, Audience: audience, Registry: registry, IdentityRegistry: identityRegistry, Team: grantTeam},
 	}, nil
 }
 
-// ReadGrantRegistry reads the registry pin of a worker home before or after
-// grant.yaml was published. The caller holds that home's lock.
-func ReadGrantRegistry(root, team string) (string, error) {
+// ReadGrantRegistry reads a seat's registry pin, its team registry and its
+// identity registry, before or after grant.yaml was published: a permanent
+// run's mint replays it under the seat's lock (aweb-aegi.1). The pin is one
+// record. A missing pin is fs.ErrNotExist.
+func ReadGrantRegistry(root, team string) (registry, identityRegistry string, err error) {
 	data, err := readRecord(filepath.Join(root, GrantRegistryFile), maxGrantRegistryBytes)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", "", err
+	}
 	if err != nil {
-		return "", fmt.Errorf("read the registry pin of %s (%s): %w", filepath.ToSlash(root), GrantRegistryFile, err)
+		return "", "", fmt.Errorf("read the registry pin of %s (%s): %w", filepath.ToSlash(root), GrantRegistryFile, err)
 	}
 	var pin grantRegistry
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&pin); err != nil {
-		return "", fmt.Errorf("read the registry pin of %s (%s): %w", filepath.ToSlash(root), GrantRegistryFile, err)
+		return "", "", fmt.Errorf("read the registry pin of %s (%s): %w", filepath.ToSlash(root), GrantRegistryFile, err)
 	}
 	if err := decoder.Decode(new(json.RawMessage)); err != io.EOF {
-		return "", fmt.Errorf("%s must hold one registry pin record; mint a new grant from the resident's standing home", GrantRegistryFile)
+		return "", "", fmt.Errorf("%s must hold one registry pin record; mint the seat again from its resident", GrantRegistryFile)
 	}
-	return pinnedRegistry(Home{Root: root}, team, pin.RegistryURL)
+	home := Home{Root: root}
+	if registry, err = pinnedRegistry(home, team, pin.RegistryURL); err != nil {
+		return "", "", err
+	}
+	if identityRegistry, err = pinnedRegistry(home, "", pin.IdentityRegistryURL); err != nil {
+		return "", "", err
+	}
+	return registry, identityRegistry, nil
 }

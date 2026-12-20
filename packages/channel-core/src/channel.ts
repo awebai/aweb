@@ -765,6 +765,7 @@ async function dispatchMailEvent(
   emitTrace(options, "exact_fetch_started", event, "mail");
   const messages = await fetchInbox(options.client, true, MAIL_FETCH_LIMIT, event.message_id, log, options.self);
   emitTrace(options, "exact_fetch_completed", event, "mail");
+  const presentationRoster = options.trust.newPresentationRoster?.();
   for (const msg of messages) {
     const messageEvent = eventForMessage(event, msg.message_id, msg.conversation_id);
     if (msg.verification_error) {
@@ -824,6 +825,7 @@ async function dispatchMailEvent(
       msg.to_stable_id,
       messageEvent,
       "mail",
+      presentationRoster,
     );
     emitTrace(options, "trust_completed", messageEvent, "mail");
     msg.verification_status = trust.status as InboxMessage["verification_status"];
@@ -902,6 +904,7 @@ async function dispatchChatEvent(
   emitTrace(options, "exact_fetch_started", event, lane);
   const messages = await fetchHistory(options.client, event.session_id, true, CHAT_FETCH_LIMIT, event.message_id);
   emitTrace(options, "exact_fetch_completed", event, lane);
+  const presentationRoster = options.trust.newPresentationRoster?.();
   const presentedMessageIds: string[] = [];
   for (const msg of messages) {
     const conversationID = msg.conversation_id || event.conversation_id || event.session_id;
@@ -938,6 +941,7 @@ async function dispatchChatEvent(
       msg.to_stable_id,
       messageEvent,
       lane,
+      presentationRoster,
     );
     emitTrace(options, "trust_completed", messageEvent, lane);
     msg.verification_status = trust.status as ChatMessage["verification_status"];
@@ -1000,6 +1004,7 @@ async function normalizeAndPersistMessageTrust(
   toStableID: string | undefined,
   event: AgentEvent,
   lane: string,
+  presentationRoster?: ReturnType<SenderTrustManager["newPresentationRoster"]>,
 ) {
   const trustAddress = senderTrustAddress(fromAlias, fromAddress);
   const resolveTrustMetadata = options.trust.resolveTrustMetadata;
@@ -1019,6 +1024,7 @@ async function normalizeAndPersistMessageTrust(
           // signed-envelope normalization cannot supply membership authority.
           senderAddress: fromAddress?.trim() || (msg.signed_from?.includes("/") ? msg.signed_from : ""),
           senderMembership: msg.sender_membership,
+          presentationRoster,
           senderTeamID: msg.signed_from_team_id,
           projectedSenderDID: msg.projected_from_did,
           pinStore: options.pinStore,

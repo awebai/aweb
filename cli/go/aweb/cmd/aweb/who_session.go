@@ -54,3 +54,16 @@ func runWhoSession(cmd *cobra.Command) error {
 		GrantScopes: grant.Scopes, GrantExpiresAt: strings.TrimSpace(grant.ExpiresAt),
 	})
 }
+
+// localGrantExpired reads the locked grant's expiry. never does not expire;
+// an unreadable expiry is refused, never shown as live.
+func localGrantExpired(raw string, now time.Time) (bool, error) {
+	if raw == "never" {
+		return false, nil
+	}
+	expires, err := time.Parse(time.RFC3339, strings.TrimSpace(raw))
+	if err != nil {
+		return false, refuse("grant_freshness_unavailable", "The run grant has an invalid expiry. Mint a new grant from the resident's standing home and restart the worker.")
+	}
+	return !now.Before(expires), nil
+}

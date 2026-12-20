@@ -34,8 +34,11 @@ it (`"$AWEB_STANDING_CLIENT" mail ask`, one at a time).
 
 **What needs the person.** An app's list of threads marks only the threads
 that need the person: an open question. Inside a thread, the question says
-what to do. An agent that could not do its task asks; "failed" is the state of
-an agent that broke (its process ended in an error), never of a task.
+what to do. The person can pick a choice or close the question with a verified
+plain reply to the agent. They can also resolve the thread and leave the
+question dropped without an answer. An agent that could not do its task asks;
+"failed" is the state of an agent that broke (its process ended in an error),
+never of a task.
 
 ## The view
 

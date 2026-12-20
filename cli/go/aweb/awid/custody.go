@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
 
@@ -122,16 +121,12 @@ func (c *Client) SetPlainMessageSigner(signer PlainMessageSigner) {
 }
 
 // UnixCustodyClient calls a local resident custody service over a Unix socket.
-type UnixCustodyClient struct {
-	SocketPath        string
-	RequireNeverGrant bool
-}
+type UnixCustodyClient struct{ SocketPath string }
 
 // ServiceAudience reads the resident service ID and returns its custody audience binding.
 func (c *UnixCustodyClient) ServiceAudience(ctx context.Context) (string, error) {
 	var status struct {
-		ServiceID string   `json:"service_id"`
-		Ops       []string `json:"ops"`
+		ServiceID string `json:"service_id"`
 	}
 	if err := c.do(ctx, http.MethodGet, "/status", nil, &status); err != nil {
 		return "", err
@@ -139,10 +134,18 @@ func (c *UnixCustodyClient) ServiceAudience(ctx context.Context) (string, error)
 	if strings.TrimSpace(status.ServiceID) == "" {
 		return "", fmt.Errorf("custody_unavailable")
 	}
-	if c.RequireNeverGrant && !slices.Contains(status.Ops, "grant_never_ttl.v1") {
-		return "", fmt.Errorf("the custody host does not support grant_never_ttl.v1; upgrade and restart resident custody")
-	}
 	return "local-resident-custody:" + strings.TrimSpace(status.ServiceID), nil
+}
+
+// Ops reads the operations the resident custody service supports.
+func (c *UnixCustodyClient) Ops(ctx context.Context) ([]string, error) {
+	var status struct {
+		Ops []string `json:"ops"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/status", nil, &status); err != nil {
+		return nil, err
+	}
+	return status.Ops, nil
 }
 
 // SignPlainMessage sends one structured envelope to the resident service for signing.

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -9,53 +11,94 @@ import (
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
-// grantSeatClient uses the grant's session key for request authentication.
-// The server remains the authority for the grant's scope and freshness. The
-// recorded subject is used by the SDK to verify the resident's messages.
-func grantSeatClient(home standinghome.Home, team string) (*aweb.Client, standinghome.GrantSeat, error) {
+// teamOrSeatClient is the client a messaging command acts through: a grant
+// seat's grant client, or build's team client for a member home.
+func teamOrSeatClient(ctx context.Context, home standinghome.Home, team string, build func(context.Context, standinghome.Home, string, ...localCheck) (*aweb.Client, standinghome.Service, error), checks ...localCheck) (*aweb.Client, standinghome.Service, error) {
+	if home.State == standinghome.StateGrantSeat {
+		return grantSeatClient(ctx, home, team)
+	}
+	return build(ctx, home, team, checks...)
+}
+
+// grantSeatClient is aw's grant client (cli/go/cmd/aw/id_grant.go:173-240)
+// for a standing grant seat: signed by the seat's session key under its
+// grant, acting for the grant's subject. Its service and registry are the
+// binding mint verified (standinghome.LoadGrantSeat); senders are verified
+// as the resident verifies them, at that pinned registry.
+func grantSeatClient(ctx context.Context, home standinghome.Home, team string) (*aweb.Client, standinghome.Service, error) {
 	seat, err := standinghome.LoadGrantSeat(home, team)
 	if err != nil {
-		return nil, standinghome.GrantSeat{}, err
+		return nil, standinghome.Service{}, err
 	}
 	grant := seat.Grant
-	domain, _, err := awid.ParseTeamID(seat.Service.Team)
-	if err != nil {
-		return nil, standinghome.GrantSeat{}, err
-	}
-	expired, err := localGrantExpired(grant.ExpiresAt, time.Now())
-	if err != nil {
-		return nil, standinghome.GrantSeat{}, err
-	}
-	if expired {
-		return nil, standinghome.GrantSeat{}, refuse("grant_expired", "The run grant expired. Mint a new grant from the resident's standing home and restart the worker.")
+	if err := checkGrantExpiry(grant.ExpiresAt, time.Now()); err != nil {
+		// The check's error is its code (grant_expired or
+		// grant_freshness_unavailable), which --json reports as the code.
+		return nil, standinghome.Service{}, withErrorCode(err.Error(), fmt.Errorf("identity grant %s: %w (expires_at=%s)", grant.GrantID, err, grant.ExpiresAt))
 	}
 	pins, pinPath, err := loadTrustPins()
 	if err != nil {
-		return nil, standinghome.GrantSeat{}, err
+		return nil, standinghome.Service{}, err
 	}
-	client, err := aweb.NewWithGrant(seat.Service.Base, seat.SessionKey, strings.TrimSpace(grant.GrantID))
+	c, err := aweb.NewWithGrant(seat.Service.Base, seat.SessionKey, strings.TrimSpace(grant.GrantID))
 	if err != nil {
-		return nil, standinghome.GrantSeat{}, err
+		return nil, standinghome.Service{}, err
 	}
 	subject := grant.Subject
-	client.SetGrantSubject(seat.Service.Team, subject.DIDAW, subject.DIDKey, subject.Address, subject.Alias)
-	client.SetE2EESenderAddress("")
-	client.SetRequireRecipientBindingForDirectAddresses(strings.TrimSpace(subject.DIDAW) != "")
-	// The pin was verified for the team namespace. A foreign resident's
-	// address does not make that registry authoritative for its domain.
-	if err := configureSenderResolution(client, pins, pinPath, seat.Service, domain); err != nil {
-		return nil, standinghome.GrantSeat{}, err
+	stableID, address := strings.TrimSpace(subject.DIDAW), strings.TrimSpace(subject.Address)
+	c.SetGrantSubject(seat.Service.Team, stableID, strings.TrimSpace(subject.DIDKey), address, strings.TrimSpace(subject.Alias))
+	if socket := strings.TrimSpace(grant.Custody.SocketPath); socket != "" {
+		custody := &awid.UnixCustodyClient{SocketPath: socket}
+		if grant.ExpiresAt == "never" {
+			// Custody status is a short local authority probe, not an API request.
+			probe, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			ops, err := custody.Ops(probe)
+			if err != nil {
+				return nil, standinghome.Service{}, fmt.Errorf("never-grant custody status: %w", err)
+			}
+			if err := requireNeverGrantCustody(ops); err != nil {
+				return nil, standinghome.Service{}, err
+			}
+		}
+		c.SetPlainMessageSigner(custody)
 	}
-	return client, seat, nil
+	c.SetAddress(address)
+	// A grant subject signs no E2EE sender address of its own, as in aw.
+	c.SetE2EESenderAddress("")
+	if stableID != "" {
+		c.SetStableID(stableID)
+	}
+	c.SetRequireRecipientBindingForDirectAddresses(stableID != "")
+	if err := configureSenderResolution(c, pins, pinPath, seat.Service, address); err != nil {
+		return nil, standinghome.Service{}, err
+	}
+	return c, seat.Service, nil
 }
 
-func localGrantExpired(raw string, now time.Time) (bool, error) {
+// checkGrantExpiry is aw's (cli/go/cmd/aw/id_grant.go:76-89): never is an
+// explicit duration, not a malformed timestamp or missing freshness.
+func checkGrantExpiry(raw string, now time.Time) error {
 	if raw == "never" {
-		return false, nil
+		return nil
 	}
 	expires, err := time.Parse(time.RFC3339, strings.TrimSpace(raw))
 	if err != nil {
-		return false, refuse("grant_freshness_unavailable", "The run grant has an invalid expiry. Mint a new grant from the resident's standing home and restart the worker.")
+		return fmt.Errorf("grant_freshness_unavailable")
 	}
-	return !now.Before(expires), nil
+	if !now.Before(expires) {
+		return fmt.Errorf("grant_expired")
+	}
+	return nil
+}
+
+// requireNeverGrantCustody is aw's (cli/go/cmd/aw/id_grant.go:42-49): a grant
+// that never expires needs a custody host that supports it.
+func requireNeverGrantCustody(ops []string) error {
+	for _, op := range ops {
+		if op == "grant_never_ttl.v1" {
+			return nil
+		}
+	}
+	return fmt.Errorf("the custody host does not support grant_never_ttl.v1; upgrade and restart the custody service")
 }

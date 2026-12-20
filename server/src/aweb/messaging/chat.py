@@ -35,8 +35,8 @@ from aweb.service_errors import (
     ServiceError,
 )
 
-# Public Python port: native chat_send/human_channels.native and Cloud
-# v0.8.80 auth_bridge_oss_cases consume send_in_session. Keep one callable.
+# Public Python port: Cloud v0.8.80 auth_bridge_oss_cases consumes
+# send_in_session. Keep one callable.
 send_in_session = _store_chat
 
 logger = logging.getLogger(__name__)

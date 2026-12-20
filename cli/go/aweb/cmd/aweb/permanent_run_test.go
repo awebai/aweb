@@ -816,7 +816,7 @@ func testPermanentRun(t *testing.T, mode string) {
 		}
 		grantID := exact.GrantID
 		exact.close()
-		if pin, err := standinghome.ReadGrantRegistry(run.GrantHome, binding.TeamID); err != nil || pin != binding.RegistryURL {
+		if pin, identityPin, err := standinghome.ReadGrantRegistry(run.GrantHome, binding.TeamID); err != nil || pin != binding.RegistryURL || identityPin == "" {
 			t.Fatalf("the interrupted publication lost its checked pin: %s (%v)", pin, err)
 		}
 		if _, err := os.Stat(awconfig.GrantHomeStatePath(run.GrantHome)); !errors.Is(err, os.ErrNotExist) {
@@ -838,7 +838,7 @@ func testPermanentRun(t *testing.T, mode string) {
 		run.GrantHome = run.grantHome()
 		permanentRunCrashAt(t, w, selection, "mint", "permanent-run-pin-written", run)
 		path := filepath.Join(run.GrantHome, standinghome.GrantRegistryFile)
-		conflicting := []byte(`{"registry_url":"https://other-registry.test"}`)
+		conflicting := []byte(`{"registry_url":"https://other-registry.test","identity_registry_url":"https://other-registry.test"}`)
 		if err := os.WriteFile(path, conflicting, 0o600); err != nil {
 			t.Fatal(err)
 		}

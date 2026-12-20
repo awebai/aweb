@@ -59,7 +59,9 @@ thread where the person wrote.
   with up to five choices, and one open question in a thread at a time. Ask
   only what is the person's: a direction, a choice between real options, a
   thing that only they can do. What you can decide inside your own work, you
-  decide, and you say what you decided. A question that is no longer needed:
+  decide, and you say what you decided. The person's verified reply in words
+  closes the question. Ask again if you still need a decision. Withdraw an
+  open question you no longer need with
   `"$AWEB_STANDING_CLIENT" mail withdraw <message_id of the question>`.
 - **A question is for a short decision,** one or two lines. A plan, or
   anything else that the person answers in words, is a message, never the
@@ -85,8 +87,10 @@ thread where the person wrote.
   open; your own word is not a proof); a plain question answered; for a thread
   with no goal, the person's word, or its matter moved to a thread of its own
   (leave the link). Never only because you have nothing more to say. Then
-  `"$AWEB_STANDING_CLIENT" mail resolve <conversation_id>` (refused while a question is open),
-  after your last answer. Resolve a status or report after you send it.
+  `"$AWEB_STANDING_CLIENT" mail resolve <conversation_id>` after your last
+  answer. An agent must withdraw its open question first. The person can
+  resolve with the question open, which drops it without an answer. Resolve
+  a status or report after you send it.
   If the matter was dropped, say so and resolve. A thread that has children is done
   when they are done: when you resolve it, they leave the list with it.
 - **Send a marked line only where your app parses it.** The lines

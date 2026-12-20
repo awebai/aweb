@@ -14,7 +14,7 @@ import pytest_asyncio
 import aweb.routes.events as events_module
 import aweb.routes.messages as messages_module
 from aweb.agent_wake import AgentWakeHub
-from aweb.message_draft import MAX_DRAFT_TEXT_BYTES
+from aweb.message_draft import MAX_DRAFT_STEP_CHARS, MAX_DRAFT_TEXT_BYTES
 from test_coordination_state_http import request_as
 from test_dashboard_privacy import TEAM, privacy_app  # noqa: F401  (fixture)
 from test_messages_http import _signed_team_headers
@@ -261,11 +261,60 @@ async def test_a_sent_mail_has_no_more_drafts(draft_app):
 
 
 @pytest.mark.asyncio
+async def test_a_reader_knows_what_a_draft_is_from_its_kind(draft_app):
+    env = draft_app
+    asked = await _mail(env, sender="bob", to="alice")
+    conversation_id, message_id = asked["conversation_id"], str(uuid4())
+    steps = [
+        ("received", ""),
+        ("thinking_started", ""),
+        ("model_thinking", "The question is about the plan."),
+        ("thinking", "Reading the plan"),
+        ("text", "The plan is"),
+        # A step of work with a tool, in the author's words, or with none; the
+        # mark that follows says that the model thinks about its result.
+        ("step", "List the agents and their status"),
+        ("thinking_started", ""),
+        ("step", ""),
+        ("step", "\u00e9" * MAX_DRAFT_STEP_CHARS),
+    ]
+    async with _events(env, "bob") as bob_next:
+        for seq, (kind, text) in enumerate(steps, start=1):
+            response = await _draft(
+                env,
+                sender="alice",
+                conversation_id=conversation_id,
+                message_id=message_id,
+                in_reply_to=asked["message_id"],
+                seq=seq,
+                kind=kind,
+                text=text,
+            )
+            assert response.status_code == 202, response.text
+            event = await bob_next("message_draft")
+            assert (event["seq"], event["kind"], event["text"], event["final"]) == (
+                seq,
+                kind,
+                text,
+                False,
+            )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "fields",
     [
         {"seq": 0},
         {"kind": "tool"},
+        {"kind": "received", "text": "x"},
+        {"kind": "thinking_started", "text": "", "final": True},
+        {"kind": "step", "text": "List the agents", "final": True},
+        {"kind": "step", "text": "", "final": True},
+        {"kind": "step", "text": "\u00e9" * (MAX_DRAFT_STEP_CHARS + 1)},
+        {"kind": "step", "text": "List the agents\nand more"},
+        {"kind": "step", "text": "List\tthe agents"},
+        {"kind": "step", "text": "List \x1b[31mthe agents"},
+        {"kind": "step", "text": "List\u2028the agents"},
         {"text": "x" * (MAX_DRAFT_TEXT_BYTES + 1)},
         {"message_id": "not-a-uuid"},
         {"in_reply_to": None},

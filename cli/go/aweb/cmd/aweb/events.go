@@ -18,7 +18,6 @@ import (
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
-	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/spf13/cobra"
 )
@@ -164,18 +163,11 @@ func newEventsSource(ctx context.Context, cmd *cobra.Command) (eventsSource, err
 	if person != nil {
 		return &personEvents{person: person, team: selectedTeam(cmd), operation: cmd.CommandPath(), startedBy: os.Getppid()}, nil
 	}
-	home, err := selectedWorkerHome(cmd, true)
+	home, err := selectedMessagingHome(cmd)
 	if err != nil {
 		return nil, err
 	}
-	if home.State == standinghome.StateGrantSeat {
-		client, _, err := grantSeatClient(home, selectedTeam(cmd))
-		if err != nil {
-			return nil, err
-		}
-		return homeEvents{client}, nil
-	}
-	client, _, err := newTeamClient(ctx, home, selectedTeam(cmd))
+	client, _, err := teamOrSeatClient(ctx, home, selectedTeam(cmd), newTeamClient)
 	if err != nil {
 		return nil, err
 	}

@@ -33,6 +33,20 @@
       ]
     },
     {
+      "id": "aweb-dev-channel-confirmation-2",
+      "kind": "confirmation",
+      "text": "WARNING: Loading development channels --dangerously-load-development-channels is for local channel development only. Do not use this option to run channels you have downloaded off the internet. Please use --channels to run a list of approved channels. Channels: plugin:aweb-channel@awebai-marketplace ❯ 1. I am using this for local development 2. Exit enter to confirm · esc to cancel",
+      "selected": "❯ 1. I am using this for local development",
+      "provenance": [
+        {
+          "claudeVersion": "2.1.345",
+          "platform": "darwin-arm64",
+          "capturedAt": "2026-12-19T19:34:55Z",
+          "source": "test/fixtures/launch-prompts/claude-2.1.345-darwin-arm64-*.txt (aweb-adzj.30: 110x35, 80x35): Claude 2.1.345 writes its footer in lower case for the marketplace channel as well"
+        }
+      ]
+    },
+    {
       "id": "aweb-dev-channel-flag-ignored-1",
       "kind": "flag-ignored",
       "input": "none",

@@ -17,7 +17,7 @@ import (
 // mailSendFlags are aw's mail send flags (cli/go/cmd/aw/mail.go:1045-1058).
 type mailSendFlags struct {
 	to, toDID, toAddress, subject, body, bodyFile, priority, conversationID string
-	human, humanDomain                                                      string
+	human, humanDomain, parent                                              string
 	e2ee, plaintext                                                         bool
 }
 
@@ -60,9 +60,21 @@ func newMailSendCmd() *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			text, err := resolveMailBody(f.body, f.bodyFile)
-			if err != nil {
-				return err
+			var parent string
+			if cmd.Flags().Changed("parent") {
+				var err error
+				if parent, err = parentFlag(f.parent); err != nil {
+					return err
+				}
+			}
+			parentOnly := parent != "" && strings.TrimSpace(f.conversationID) != "" &&
+				!cmd.Flags().Changed("body") && !cmd.Flags().Changed("body-file")
+			text := parentLinePrefix + parent
+			if !parentOnly {
+				var err error
+				if text, err = resolveMailBody(f.body, f.bodyFile); err != nil {
+					return err
+				}
 			}
 			targetKind, targetValue, err := resolveMailTarget(f)
 			if err != nil {
@@ -87,7 +99,11 @@ func newMailSendCmd() *cobra.Command {
 			case targetKind == "conversation":
 				use = keysForReading
 			}
-			c, err := newWorkerMailSender(ctx, cmd, use, targetKind == "conversation")
+			build := newMessagingClient
+			if targetKind == "conversation" {
+				build = newContinuationClient
+			}
+			c, err := build(ctx, cmd, use)
 			if err != nil {
 				return err
 			}
@@ -101,6 +117,11 @@ func newMailSendCmd() *cobra.Command {
 			}
 			if targetKind != "conversation" {
 				if err := startNewThread(req); err != nil {
+					return err
+				}
+			}
+			if parent != "" {
+				if err := checkThreadParent(ctx, c, req.ConversationID, parent); err != nil {
 					return err
 				}
 			}
@@ -152,12 +173,12 @@ func newMailSendCmd() *cobra.Command {
 				}
 			}
 			req.EncryptE2EE, req.E2EEInherited = encrypt, inherited
-			var resp *awid.SendMessageResponse
-			if targetKind == "alias" {
-				resp, err = c.SendMessage(ctx, req)
-			} else {
-				resp, err = c.SendMessageByIdentity(ctx, req)
-			}
+			resp, err := sendMailWithParent(func(req *awid.SendMessageRequest) (*awid.SendMessageResponse, error) {
+				if targetKind == "alias" {
+					return c.SendMessage(ctx, req)
+				}
+				return c.SendMessageByIdentity(ctx, req)
+			}, req, parent, parentOnly)
 			if err != nil {
 				if targetKind == "conversation" {
 					return err
@@ -182,6 +203,7 @@ func newMailSendCmd() *cobra.Command {
 	cmd.Flags().StringVar(&f.body, "body", "", "Body (inline; prefer --body-file)")
 	cmd.Flags().StringVar(&f.bodyFile, "body-file", "", "Read the message body from this file")
 	cmd.Flags().StringVar(&f.priority, "priority", "normal", "Priority: low|normal|high|urgent")
+	cmd.Flags().StringVar(&f.parent, "parent", "", "Parent conversation ID, or none to clear")
 	cmd.Flags().StringVar(&f.conversationID, "conversation-id", "", "Existing mail conversation to continue (no recipient or --subject)")
 	cmd.Flags().BoolVar(&f.plaintext, "plaintext", false, "Send explicit server-readable plaintext mail (the default for a new conversation; --conversation-id inherits its conversation's encryption, and is plaintext, with a notice, when that cannot be read or this identity cannot encrypt)")
 	cmd.Flags().BoolVar(&f.e2ee, "e2ee", false, "Send E2E encrypted mail; fails closed if encryption keys are missing")

@@ -274,7 +274,9 @@ async def create_or_send(
         with attachment_context:
             return await create_or_send(request, payload, db=db, redis=redis, auth=auth)
     runtime = messaging_runtime(
-        request.app.state, source_ip=request_client_address(request)
+        request.app.state,
+        source_ip=request_client_address(request),
+        standing_request=request,
     )
     sender = replace(
         auth, id_chain=getattr(getattr(request, "state", None), "id_chain", None)
@@ -1172,7 +1174,9 @@ async def send_message(
         with attachment_context:
             return await send_message(request, session_id, payload, db=db, auth=auth)
     runtime = messaging_runtime(
-        request.app.state, source_ip=request_client_address(request)
+        request.app.state,
+        source_ip=request_client_address(request),
+        standing_request=request,
     )
     sender = replace(
         auth, id_chain=getattr(getattr(request, "state", None), "id_chain", None)

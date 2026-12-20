@@ -26,7 +26,7 @@ func newMailAckCmd() *cobra.Command {
 				return errors.New("message id is required")
 			}
 			ctx := commandContext(cmd)
-			c, err := newWorkerMailClient(ctx, cmd, keysUnused)
+			c, err := newMessagingClient(ctx, cmd, keysUnused)
 			if err != nil {
 				return err
 			}

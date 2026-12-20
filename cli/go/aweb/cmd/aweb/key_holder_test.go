@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -31,6 +30,7 @@ type keyHolder struct {
 	DNSPort   int
 	verifiers []string
 	served    *exec.Cmd
+	port      *fixturePort
 }
 
 func keyHolderProject(t *testing.T) string {
@@ -97,14 +97,12 @@ func newKeyHolder(t *testing.T, domain string) *keyHolder {
 		t.Fatalf("holder descriptor %q: %v", out, err)
 	}
 	h.DIDKey = descriptor.DIDKey
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	h.port, err = reserveFixturePort()
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.Origin = "http://" + listener.Addr().String()
-	if err := listener.Close(); err != nil {
-		t.Fatal(err)
-	}
+	t.Cleanup(h.port.done)
+	h.Origin = "http://" + h.port.Address()
 	return h
 }
 
@@ -138,19 +136,13 @@ func (h *keyHolder) issuePerson(t *testing.T, person, identityKey string) []byte
 	return out
 }
 
-// serve starts the holder's routes at its origin and waits until they
-// answer.
+// serve starts the holder's routes at its origin and waits until the holder
+// itself answers there.
 func (h *keyHolder) serve(t *testing.T) {
 	t.Helper()
-	_, port, err := net.SplitHostPort(strings.TrimPrefix(h.Origin, "http://"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := strconv.Atoi(port); err != nil {
-		t.Fatal(err)
-	}
-	command := h.command(t, h.runtime("serve", "--bind", "127.0.0.1", "--port", port)...)
+	command := h.command(t, h.runtime("serve", "--bind", "127.0.0.1", "--port", strconv.Itoa(h.port.Port))...)
 	command.Stderr = os.Stderr
+	h.port.release()
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +152,17 @@ func (h *keyHolder) serve(t *testing.T) {
 	for {
 		response, err := http.Get(h.Origin + "/v1/issuance-invitations/00000000-0000-4000-8000-000000000000")
 		if err == nil {
+			// The holder refuses this unsigned read of its invitation route
+			// as unauthenticated. A server without the route, such as the
+			// verifier that once took the holder's port, answers 404.
+			var refusal struct {
+				Detail string `json:"detail"`
+			}
+			decodeErr := json.NewDecoder(response.Body).Decode(&refusal)
 			response.Body.Close()
+			if decodeErr != nil || response.StatusCode != http.StatusUnauthorized || refusal.Detail == "" {
+				t.Fatalf("something other than the key holder answers at %s: HTTP %d", h.Origin, response.StatusCode)
+			}
 			return
 		}
 		if time.Now().After(deadline) {

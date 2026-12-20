@@ -160,6 +160,8 @@ type Broker struct {
 	overBound map[string]struct{}
 	// registrationFaults are the registry files the last sweep skipped.
 	registrationFaults []RegistrationFault
+	// keyHolder is the key holder's last report, nil until it reports.
+	keyHolder *KeyHolderStatus
 
 	ctx context.Context
 }
@@ -1019,6 +1021,12 @@ func (b *Broker) Status() Status {
 		instances = append(instances, runner.snapshot())
 	}
 	faults := append([]RegistrationFault(nil), b.registrationFaults...)
+	var holder *KeyHolderStatus
+	if b.keyHolder != nil {
+		copied := *b.keyHolder
+		copied.Teams = append([]KeyHolderTeam{}, b.keyHolder.Teams...)
+		holder = &copied
+	}
 	b.mu.Unlock()
 
 	enrichInstancesWithStreamStatus(instances, streams)
@@ -1037,7 +1045,18 @@ func (b *Broker) Status() Status {
 		Instances:     instances,
 
 		RegistrationFaults: faults,
+		KeyHolder:          holder,
 	}
+}
+
+// SetKeyHolder records the key holder's state and writes it into status.json,
+// so that a running holder can be asked what it holds.
+func (b *Broker) SetKeyHolder(state KeyHolderStatus) {
+	state.Teams = append([]KeyHolderTeam{}, state.Teams...)
+	b.mu.Lock()
+	b.keyHolder = &state
+	b.mu.Unlock()
+	b.writeStatus()
 }
 
 func enrichInstancesWithStreamStatus(instances []InstanceStatus, streams []StreamStatus) {

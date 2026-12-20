@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/awebai/aw/aweb/awconfig"
@@ -23,6 +24,7 @@ import (
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/signaturewire"
 	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/awebai/aw/aweb/internal/wake"
 	"github.com/awebai/aw/aweb/internal/wakeservice"
 )
 
@@ -41,11 +43,19 @@ const (
 	// keyHolderReads how long it goes on asking the service the team's
 	// record named. One whose service or registry fails asks ever less often,
 	// down to once in keyHolderRests.
-	keyHolderAsks  = 3 * time.Second
-	keyHolderReads = 5 * time.Minute
-	keyHolderRests = time.Minute
+	keyHolderAsks = 3 * time.Second
+	// keyHolderUnseen is how long after its request was made a machine waits
+	// for a team no holder has ever asked for, so that one just started is
+	// seen: a few of its rounds.
+	keyHolderUnseen = 3 * keyHolderAsks
+	keyHolderReads  = 5 * time.Minute
+	keyHolderRests  = time.Minute
 
 	codeKeyHolderWaiting = "key_holder_waiting"
+	codeKeyHolderUnseen  = "key_holder_unseen"
+	// codeKeyHolderUnsupported is a service with no admission-request routes:
+	// one older than this client.
+	codeKeyHolderUnsupported = "key_holder_unsupported"
 )
 
 // signedAnswer is a holder's answer, as the service carries it.
@@ -73,6 +83,10 @@ type teamAdmissionRefused struct {
 type teamKeyHolder struct {
 	resolver awid.TXTResolver
 	logf     func(string, ...any)
+	// report, when set, is given the holder's state each time it changes:
+	// the wake service keeps it in its status file.
+	report   func(wake.KeyHolderStatus)
+	state    wake.KeyHolderStatus
 	services map[string]heldService
 	said     map[string]string
 	faults   map[string]holderPause
@@ -98,6 +112,7 @@ func newTeamKeyHolder(resolver awid.TXTResolver, logf func(string, ...any)) *tea
 // run answers requests until ctx ends. Between them it holds no lock and no
 // key.
 func (h *teamKeyHolder) run(ctx context.Context) {
+	h.announce()
 	for {
 		h.answerAll(ctx)
 		select {
@@ -108,13 +123,53 @@ func (h *teamKeyHolder) run(ctx context.Context) {
 	}
 }
 
-func (h *teamKeyHolder) answerAll(ctx context.Context) {
-	// The founding this person chose may be in a home of its own.
-	chosen := ""
+// chosenFounding is the founder home this person selected, which may be a
+// home of its own outside the founder directory; "" for none.
+func chosenFounding() string {
 	if selected, err := personlocal.Selected(); err == nil && selected.Kind == "founder" {
-		chosen = selected.Home
+		return selected.Home
 	}
-	teams, err := orgcreate.HeldTeams(chosen)
+	return ""
+}
+
+// publish gives the holder's state to report, if any.
+func (h *teamKeyHolder) publish() {
+	if h.report != nil {
+		h.report(h.state)
+	}
+}
+
+// announce says once, as the holder starts, which teams' keys it holds and at
+// which registry it reads each, or that it holds none and where it looked.
+func (h *teamKeyHolder) announce() {
+	teams, err := orgcreate.HeldTeams(chosenFounding())
+	if len(teams) == 0 {
+		root, rootErr := awconfig.PathInUserState("founder")
+		if rootErr != nil {
+			root = "the founder directory"
+		}
+		why := ""
+		if err != nil {
+			why = ": " + err.Error()
+		}
+		none := fmt.Sprintf("no completed founding under %s or in the selected founder home, so it answers no request%s", root, why)
+		h.logf("key holder: holds no team's key: %s", none)
+		h.state.Teams, h.state.None = nil, none
+		h.publish()
+		return
+	}
+	held := make([]string, 0, len(teams))
+	h.state.Teams, h.state.None = nil, ""
+	for _, team := range teams {
+		held = append(held, team.TeamID+" at "+team.Registry)
+		h.state.Teams = append(h.state.Teams, wake.KeyHolderTeam{TeamID: team.TeamID, Registry: team.Registry})
+	}
+	h.logf("key holder: holds %s", strings.Join(held, ", "))
+	h.publish()
+}
+
+func (h *teamKeyHolder) answerAll(ctx context.Context) {
+	teams, err := orgcreate.HeldTeams(chosenFounding())
 	h.say("", err)
 	for _, team := range teams {
 		pause, paused := h.faults[team.TeamID]
@@ -141,6 +196,8 @@ func (h *teamKeyHolder) say(team string, err error) {
 	}
 	if h.said[team] != text && text != "" {
 		h.logf("key holder: %s %s", team, text)
+		h.state.LastError, h.state.LastErrorAt = strings.TrimSpace(team+" "+text), time.Now().UTC()
+		h.publish()
 	}
 	h.said[team] = text
 }
@@ -166,6 +223,9 @@ func (h *teamKeyHolder) answerTeam(ctx context.Context, team orgcreate.HeldTeam)
 		return nil, err
 	}
 	waiting, err := h.hold(ctx, team, service, key)
+	if routeMissing(err) {
+		return nil, fmt.Errorf("the team's service at %s does not support key-holder admission: it is older than this client, so no request reaches this holder (%w)", service.base, err)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -341,6 +401,10 @@ func askKeyHolder(ctx context.Context, file string, effect seatBindingEffect, re
 	var out teamAdmissionAsked
 	asking := askService(ctx, base, signed, &out)
 	ended := !seatEvidenceNow().Before(request.ends)
+	// A service without the routes says so whenever it is asked.
+	if unsupported := (*refusal)(nil); errors.As(asking, &unsupported) && unsupported.code == codeKeyHolderUnsupported {
+		return guardedAdmitOutput{}, asking
+	}
 	// The service keeps a request that has ended only for a while: what it
 	// says of one it no longer has settles nothing.
 	if asking != nil && !ended {
@@ -354,11 +418,17 @@ func askKeyHolder(ctx context.Context, file string, effect seatBindingEffect, re
 		return admittedByHolder(ctx, effect, cert, resolver)
 	}
 	whose := holdersComputer(out.Holder, b.Team.Namespace)
+	// The service answered that no holder has ever asked for this team: once a
+	// holder just started would have asked, say what to start rather than wait
+	// the request out. A service that did not answer says nothing of holders.
+	if made, err := time.Parse(time.RFC3339, request.madeAt); asking == nil && out.Holder == "" && err == nil && !seatEvidenceNow().Before(made.Add(keyHolderUnseen)) {
+		return guardedAdmitOutput{}, refuse(codeKeyHolderUnseen, "No key holder has ever asked for the requests of %s, so nothing will answer this admission. On %s, `aweb wake service status` says whether the holder runs, and `aweb wake service install` starts it; a holder logs as it starts which teams it holds. Then start the agent again.", b.Team.ID, whose)
+	}
 	if !ended {
 		return guardedAdmitOutput{}, &refusal{code: codeKeyHolderWaiting, exit: 1,
 			message: fmt.Sprintf("Waiting for %s to let this agent into %s. If it is off, start the agent again when it is on.", whose, b.Team.Name)}
 	}
-	return guardedAdmitOutput{}, seatBindingUnavailable("No signed answer from %s for this admission. Retry the same admission with --expected-binding-file %q. If the answer stays unavailable, ask the team's key holder to reconcile the retained request.", whose, file)
+	return guardedAdmitOutput{}, seatBindingUnavailable("No signed answer for this admission: %s did not answer within %.0fs. Its key holder is off, or cannot reach the team's service. On that computer, `aweb wake service status` says whether the holder runs, and `aweb wake service install` starts it. Retry the same admission with --expected-binding-file %q once it runs. If the answer stays unavailable, ask the team's key holder to reconcile the retained request.", whose, teamAdmissionRequestLife.Seconds(), file)
 }
 
 // teamAdmissionAsked is the service's answer to a request.
@@ -374,6 +444,9 @@ func askService(ctx context.Context, base string, signed []byte, out *teamAdmiss
 	err := postToService(ctx, "team admission request", base, teamAdmissionPath, signed, out)
 	if err == nil {
 		return nil
+	}
+	if routeMissing(err) {
+		return refuse(codeKeyHolderUnsupported, "The team's service at %s does not support key-holder admission: it is older than this client, so no key holder can be asked. Admit this agent where the team's key is, or wait until that service is updated.", base)
 	}
 	code := awid.RefusalCode(err)
 	if code == "" || serviceFault(err) {
@@ -470,6 +543,14 @@ func admittedByHolder(ctx context.Context, effect seatBindingEffect, cert *awid.
 	default:
 		return guardedAdmitOutput{}, refuse(codeAdmissionNotCurrent, "this agent's certificate in %s is no longer current (%s); start a new agent", b.Team.ID, registration)
 	}
+}
+
+// routeMissing is whether err is a service's 404 with no refusal code: the
+// answer for a path it does not serve, where the admission-request routes'
+// own 404s are coded (team_not_found).
+func routeMissing(err error) bool {
+	var answered *awid.APIError
+	return errors.As(err, &answered) && answered.StatusCode == http.StatusNotFound && awid.RefusalCode(err) == ""
 }
 
 // serviceFault is whether err is the service's own failure, which may pass,

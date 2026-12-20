@@ -25,6 +25,7 @@ func newMailCommand() *cobra.Command {
 	mail.AddCommand(newMailReplyCmd())
 	mail.AddCommand(newMailDraftCmd())
 	mail.AddCommand(newMailSendCmd())
+	mail.AddCommand(newMailSyncCmd())
 	mail.AddCommand(newMailInboxCmd())
 	mail.AddCommand(newMailThreadsCmd())
 	mail.AddCommand(newMailAckCmd())
@@ -38,14 +39,14 @@ func newMailCommand() *cobra.Command {
 
 // newMailShowCmd is aw's `mail show` (cli/go/cmd/aw/mail.go:952-1040): one
 // exact message by --message-id, or a conversation by --conversation-id,
-// windowed by --limit from its oldest message, read with the team client and
-// decrypted with the home's own keys, printed as aw's InboxResponse. With
+// windowed by --limit from its oldest message or --newest from its end. It
+// reads with the team client and decrypts with the home's own keys. With
 // --envelope, the one exact message is exported for `aweb verify` as aw
 // exports it: its original signed bytes and adjacent ID presentation.
 func newMailShowCmd() *cobra.Command {
 	var messageID, conversationID, human, humanDomain string
 	var envelope bool
-	var limit int
+	var limit, newest int
 	cmd := &cobra.Command{
 		Use:   "show",
 		Short: "Show an exact mail message, or a mail conversation",
@@ -61,8 +62,19 @@ func newMailShowCmd() *cobra.Command {
 			if envelope && messageID == "" {
 				return errors.New("--envelope exports one exact message: pass --message-id")
 			}
+			if cmd.Flags().Changed("newest") {
+				if newest < 1 {
+					return errors.New("--newest must be 1 or more")
+				}
+				if messageID != "" {
+					return errors.New("--newest windows a conversation: pass --conversation-id")
+				}
+				if cmd.Flags().Changed("limit") {
+					return errors.New("--newest and --limit are mutually exclusive")
+				}
+			}
 			ctx := commandContext(cmd)
-			c, err := newWorkerMailClient(ctx, cmd, keysForReading)
+			c, err := newMessagingClient(ctx, cmd, keysForReading)
 			if err != nil {
 				return err
 			}
@@ -81,27 +93,24 @@ func newMailShowCmd() *cobra.Command {
 				}
 				return printOutput(cmd, resp, formatMailExactMessage)
 			}
-			resp, err := c.MailConversationWithParams(ctx, awid.MailConversationParams{ConversationID: conversationID, Limit: limit, KeepUndecryptable: true})
+			resp, state, notice, err := showConversation(ctx, c, conversationID, limit, newest)
 			if err != nil {
-				return mailShowConversationError(err, conversationID)
+				return err
 			}
-			notice := mailWindowNotice(len(resp.Messages), limit)
+			if loop, _ := walkThreadParents(ctx, c, conversationID, state.ParentConversationID, nil); loop {
+				state.ParentConversationID = ""
+			}
 			// The text carries the notice inline; JSON stays a clean document,
 			// so the notice goes to stderr, as aw's does.
 			if flag := cmd.Flag("json"); flag != nil && flag.Value.String() == "true" && notice != "" {
 				fmt.Fprintln(cmd.ErrOrStderr(), strings.TrimSpace(notice))
 			}
-			state := threadState{Questions: []threadQuestion{}}
-			if len(resp.Messages) > 0 {
-				// The window may leave out what closed a question.
-				if _, read, err := readThread(ctx, c, conversationID, nil); err != nil {
-					state.Unknown = err.Error()
-				} else {
-					state = read
-				}
-			}
 			return printOutput(cmd, mailThreadAnswer{resp, state}, func(any) string {
-				return formatMailShowResponse(resp, notice) + formatThreadState(state)
+				visible := *resp
+				if len(state.parentLines) != 0 {
+					visible.Messages = visibleParentMail(resp.Messages, state.parentLines)
+				}
+				return formatMailShowResponse(&visible, notice) + formatThreadState(state)
 			})
 		},
 	}
@@ -109,8 +118,40 @@ func newMailShowCmd() *cobra.Command {
 	cmd.Flags().StringVar(&messageID, "message-id", "", "Exact message to show")
 	cmd.Flags().BoolVar(&envelope, "envelope", false, "With --message-id, export the message's original signed envelope and ID presentation for aweb verify")
 	cmd.Flags().IntVar(&limit, "limit", 200, "For --conversation-id, max messages from the OLDEST end; exact --message-id reads are not windowed")
+	cmd.Flags().IntVar(&newest, "newest", 0, "For --conversation-id, show the newest N messages of the whole conversation, oldest first; has_more says whether older messages exist. Not with --limit")
 	addPersonFlags(cmd, &human, &humanDomain, "Read")
 	return cmd
+}
+
+// showConversation returns the requested window and the state of the whole thread.
+func showConversation(ctx context.Context, c messaging, conversationID string, limit, newest int) (*awid.InboxResponse, threadState, string, error) {
+	state := threadState{Questions: []threadQuestion{}}
+	if newest > 0 {
+		// The thread-state read supplies both the full state and the newest window.
+		messages, state, err := readThread(ctx, c, conversationID, nil)
+		if err != nil {
+			return nil, state, "", err
+		}
+		if messages == nil {
+			messages = []awid.InboxMessage{}
+		}
+		start := max(0, len(messages)-newest)
+		resp := &awid.InboxResponse{Messages: messages[start:], HasMore: start > 0}
+		return resp, state, mailNewestNotice(len(resp.Messages), len(messages)), nil
+	}
+	resp, err := c.MailConversationWithParams(ctx, awid.MailConversationParams{ConversationID: conversationID, Limit: limit, KeepUndecryptable: true})
+	if err != nil {
+		return nil, state, "", mailShowConversationError(err, conversationID)
+	}
+	if len(resp.Messages) > 0 {
+		// The window may leave out what closed a question.
+		if _, read, err := readThread(ctx, c, conversationID, nil); err != nil {
+			state.Unknown = err.Error()
+		} else {
+			state = read
+		}
+	}
+	return resp, state, mailWindowNotice(len(resp.Messages), limit), nil
 }
 
 // mailShowConversationError is aw's (cli/go/cmd/aw/helpers.go:1708-1721).
@@ -158,16 +199,28 @@ func mailWindowNotice(returned, limit int) string {
 	if limit < 500 {
 		return fmt.Sprintf(
 			"  NOTE: this is the OLDEST %d, which is all --limit allowed. There may be more, and any newer\n"+
-				"  messages are not shown. Re-run with a higher --limit (up to 500) to find out. A conversation\n"+
-				"  longer than 500 cannot be returned whole by this command because there is no pagination.",
+				"  messages are not shown. Re-run with a higher --limit (up to 500) to find out, or with\n"+
+				"  --newest N for the newest N of the whole conversation.",
 			limit,
 		)
 	}
 	return fmt.Sprintf(
 		"  NOTE: this is the OLDEST %d, which is all --limit allowed. There may be more, and any newer\n"+
 			"  messages are not shown. Completeness cannot be established at the server's 500-message\n"+
-			"  ceiling; there is no pagination, so a longer conversation cannot be returned whole.",
+			"  ceiling; re-run with --newest N for the newest N of the whole conversation.",
 		limit,
+	)
+}
+
+// mailNewestNotice reports how much older mail the newest window omits.
+func mailNewestNotice(shown, total int) string {
+	if shown >= total {
+		return ""
+	}
+	return fmt.Sprintf(
+		"  NOTE: these are the NEWEST %d of %d messages; the %d older ones are not shown.\n"+
+			"  Re-run with a higher --newest to see more.",
+		shown, total, total-shown,
 	)
 }
 
@@ -206,55 +259,34 @@ const (
 // and their assertion is checked among the client's local checks, so every
 // local credential check runs before the team-key reconfirmation.
 func newMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse) (messaging, error) {
-	return buildMessagingClient(ctx, cmd, use, newTeamClient, false)
+	return buildMessagingClient(ctx, cmd, use, newTeamClient)
 }
 
 // newContinuationClient is newMessagingClient for a command that continues
 // an existing conversation, which a rotated global identity may continue
 // signed by its current key alone (continuationTeamClient).
 func newContinuationClient(ctx context.Context, cmd *cobra.Command, use keyUse) (messaging, error) {
-	return buildMessagingClient(ctx, cmd, use, continuationTeamClient, false)
+	return buildMessagingClient(ctx, cmd, use, continuationTeamClient)
 }
 
-func newWorkerMailClient(ctx context.Context, cmd *cobra.Command, use keyUse) (messaging, error) {
-	return buildMessagingClient(ctx, cmd, use, newTeamClient, true)
-}
-
-func newWorkerMailSender(ctx context.Context, cmd *cobra.Command, use keyUse, continuation bool) (messaging, error) {
-	build := newTeamClient
-	if continuation {
-		build = continuationTeamClient
-	}
-	m, err := buildMessagingClient(ctx, cmd, use, build, true)
-	if err != nil {
-		return messaging{}, err
-	}
-	if m.Home.State == standinghome.StateGrantSeat && !m.grantCustody {
-		return messaging{}, refuse("custody_unavailable", "This run grant has no resident custody socket. Start resident custody and mint a new run grant with its socket.")
-	}
-	return m, nil
-}
-
-func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, build func(context.Context, standinghome.Home, string, ...localCheck) (*aweb.Client, standinghome.Service, error), allowGrant bool) (messaging, error) {
+func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, build func(context.Context, standinghome.Home, string, ...localCheck) (*aweb.Client, standinghome.Service, error)) (messaging, error) {
 	if p, err := actingPerson(cmd); err != nil {
 		return messaging{}, err
 	} else if p != nil {
 		return newPersonMessaging(ctx, cmd, p, use)
 	}
-	home, err := selectedWorkerHome(cmd, allowGrant)
+	home, err := selectedMessagingHome(cmd)
 	if err != nil {
 		return messaging{}, err
 	}
 	if home.State == standinghome.StateGrantSeat {
-		client, seat, err := grantSeatClient(home, selectedTeam(cmd))
+		// A seat holds no keyring: it would encrypt and decrypt through its
+		// resident's custody, never with keys of its own.
+		c, service, err := grantSeatClient(ctx, home, selectedTeam(cmd))
 		if err != nil {
 			return messaging{}, err
 		}
-		socket := strings.TrimSpace(seat.Grant.Custody.SocketPath)
-		if socket != "" {
-			client.SetPlainMessageSigner(&awid.UnixCustodyClient{SocketPath: socket, RequireNeverGrant: seat.Grant.ExpiresAt == "never"})
-		}
-		return messaging{Client: client, Service: seat.Service, Home: home, grantCustody: socket != ""}, nil
+		return messaging{Client: c, Service: service, Home: home}, nil
 	}
 	var keys *standinghome.EncryptionKey
 	keyring := false
@@ -286,12 +318,11 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 // client's member standing source, which signs through that session.
 type messaging struct {
 	*aweb.Client
-	Keys         *standinghome.EncryptionKey
-	Service      standinghome.Service
-	Home         standinghome.Home
-	person       *humanSigningSession
-	standing     *teamStandingSource
-	grantCustody bool
+	Keys     *standinghome.EncryptionKey
+	Service  standinghome.Service
+	Home     standinghome.Home
+	person   *humanSigningSession
+	standing *teamStandingSource
 }
 
 // Close ends a person's signing session, wiping their unlocked key; a

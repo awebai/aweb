@@ -12,7 +12,10 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 )
 
-const seatRegistry = "https://registry.seat.example"
+const (
+	seatRegistry         = "https://registry.seat.example"
+	seatIdentityRegistry = "https://identity.seat.example"
+)
 
 // writeSeat writes a grant seat as mint does: the marker, the session key,
 // the registry pin, then grant.yaml.
@@ -28,7 +31,7 @@ func writeSeat(t *testing.T, root, base, registry string) ed25519.PrivateKey {
 	if err := awid.SaveSigningKeyExclusive(filepath.Join(root, GrantSigningKeyFile), key); err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteGrantRegistry(root, registry); err != nil {
+	if err := WriteGrantRegistry(root, registry, seatIdentityRegistry); err != nil {
 		t.Fatal(err)
 	}
 	state := &awconfig.GrantHome{Version: awconfig.GrantHomeSchemaVersion, GrantID: "6f1c2b9e-1d2a-4c3b-9e8f-0a1b2c3d4e5f",
@@ -60,7 +63,7 @@ func TestLoadGrantSeatReadsTheBindingMintVerified(t *testing.T) {
 		t.Fatal(err)
 	}
 	if seat.Grant.GrantID != "6f1c2b9e-1d2a-4c3b-9e8f-0a1b2c3d4e5f" || !seat.SessionKey.Equal(key) ||
-		seat.Service.Base != "https://service.seat.example/api" || seat.Service.Registry != seatRegistry || seat.Service.Team != "crew:seat.example" {
+		seat.Service.Base != "https://service.seat.example/api" || seat.Service.Registry != seatRegistry || seat.Service.IdentityRegistry != seatIdentityRegistry || seat.Service.Team != "crew:seat.example" {
 		t.Fatalf("seat %+v", seat)
 	}
 	if _, err := LoadGrantSeat(seatHome(t, root), "crew:seat.example"); err != nil {
@@ -91,6 +94,8 @@ func TestLoadGrantSeatRefusesWhatAMemberWouldBeRefused(t *testing.T) {
 
 // A seat whose registry pin is missing holds no binding to resolve senders
 // with: it is refused, and the resolver never sees it as a seat it can use.
+// Seats minted before the pin existed lack it, so the refusal says how to
+// get a seat that works.
 func TestLoadGrantSeatRefusesASeatWithoutItsRegistry(t *testing.T) {
 	isolate(t)
 	root := filepath.Join(canonicalTempDir(t), "seat")
@@ -98,7 +103,8 @@ func TestLoadGrantSeatRefusesASeatWithoutItsRegistry(t *testing.T) {
 	if err := os.Remove(filepath.Join(root, GrantRegistryFile)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadGrantSeat(seatHome(t, root), ""); err == nil || !strings.Contains(err.Error(), GrantRegistryFile) {
+	_, err := LoadGrantSeat(seatHome(t, root), "")
+	if err == nil || !strings.Contains(err.Error(), GrantRegistryFile) || !strings.Contains(err.Error(), "mint the seat again from its resident") {
 		t.Fatalf("a seat without its registry: %v", err)
 	}
 }

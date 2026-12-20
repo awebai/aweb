@@ -108,6 +108,14 @@ func TestIDGrantMintWritesAGrantSeat(t *testing.T) {
 	if err != nil || home.State != standinghome.StateGrantSeat {
 		t.Fatalf("the minted home resolves %+v, %v; want a grant seat", home, err)
 	}
+	// The seat's binding is the resident's, as mint verified it.
+	binding, err := standinghome.LoadGrantSeat(home, "")
+	if err != nil {
+		t.Fatalf("read the minted seat: %v", err)
+	}
+	if binding.Service.Base != g.w.stack.ServerURL || binding.Service.Registry != g.w.stack.RegistryURL || binding.Service.IdentityRegistry != g.w.stack.RegistryURL || binding.Service.Team != g.w.teamID {
+		t.Fatalf("the seat's binding %+v, want the resident's %s at %s", binding.Service, g.w.stack.ServerURL, g.w.stack.RegistryURL)
+	}
 	names := []string{}
 	entries, err := os.ReadDir(out)
 	if err != nil {
@@ -288,11 +296,12 @@ func TestIDGrantMintRefusesAnUnverifiedBinding(t *testing.T) {
 func TestGrantSeatWriterRefusesABusyOrOccupiedOutput(t *testing.T) {
 	state := &awconfig.GrantHome{Version: awconfig.GrantHomeSchemaVersion, GrantID: testGrantID, TeamID: "crew:example.test",
 		AwebURL: "https://service.example.test", ExpiresAt: "never"}
+	seatService := standinghome.Service{Registry: "https://registry.example.test", IdentityRegistry: "https://registry.example.test"}
 	key := newKey(t)
 
 	t.Run("fresh", func(t *testing.T) {
 		out := seatPath(t)
-		if err := writeGrantSeat(out, key, "https://registry.example.test", state); err != nil {
+		if err := writeGrantSeat(out, key, seatService, state); err != nil {
 			t.Fatalf("write a fresh seat: %v", err)
 		}
 		resolvedSeat(t, out)
@@ -308,7 +317,7 @@ func TestGrantSeatWriterRefusesABusyOrOccupiedOutput(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer lock.Close()
-		if err := writeGrantSeat(out, key, "https://registry.example.test", state); err == nil {
+		if err := writeGrantSeat(out, key, seatService, state); err == nil {
 			t.Fatal("wrote a seat whose home lock another writer holds")
 		}
 		if entries, _ := os.ReadDir(out); len(entries) != 1 {
@@ -325,7 +334,7 @@ func TestGrantSeatWriterRefusesABusyOrOccupiedOutput(t *testing.T) {
 		if err := os.WriteFile(foreign, []byte("did: did:key:z6Mkother\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		err := writeGrantSeat(out, key, "https://registry.example.test", state)
+		err := writeGrantSeat(out, key, seatService, state)
 		if err == nil || !strings.Contains(err.Error(), "identity.yaml") {
 			t.Fatalf("write into an occupied output: %v", err)
 		}

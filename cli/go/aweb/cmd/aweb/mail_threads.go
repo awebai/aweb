@@ -30,7 +30,7 @@ func newMailThreadsCmd() *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := commandContext(cmd)
-			c, err := newWorkerMailClient(ctx, cmd, keysForReading)
+			c, err := newMessagingClient(ctx, cmd, keysForReading)
 			if err != nil {
 				return err
 			}
@@ -55,6 +55,21 @@ func newMailThreadsCmd() *cobra.Command {
 				}
 				for _, thread := range answer.Conversations {
 					states[thread.ConversationID] = thread.Thread
+				}
+			} else {
+				for i := range resp.Conversations {
+					item := &resp.Conversations[i]
+					_, previewIsParent := parentLine(item.LastMessagePreview)
+					if item.ConversationID == "" || (!previewIsParent && item.UnreadCount == 0) {
+						continue
+					}
+					rows, state, err := readThread(ctx, c, item.ConversationID, item)
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					if err == nil {
+						adjustParentThreadSummary(item, rows, state.parentLines, c.identity().id())
+					}
 				}
 			}
 			if flag := cmd.Flag("json"); flag != nil && flag.Value.String() == "true" {

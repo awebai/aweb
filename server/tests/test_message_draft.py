@@ -54,6 +54,20 @@ def test_buffer_keeps_only_the_newest_draft_of_each_mail():
     assert buffer.take() == ()
 
 
+def test_buffer_keeps_the_newest_text_and_the_newest_status_of_a_mail_apart():
+    # A status leaves the mail so far as it is: a slow reader still gets the
+    # newest text, beside the newest status (docs/mail-and-chat.md).
+    buffer = DraftBuffer()
+    assert buffer.add(json.dumps(_draft(seq=1, text="The plan")))
+    assert buffer.add(json.dumps(_draft(seq=2, kind="step", text="List agents")))
+    assert buffer.add(json.dumps(_draft(seq=3, kind="thinking_started", text="")))
+    assert not buffer.add(json.dumps(_draft(seq=2, kind="received", text="")))
+    assert sorted((d["kind"], d["seq"]) for d in buffer.take()) == [
+        ("text", 1),
+        ("thinking_started", 3),
+    ]
+
+
 @pytest.mark.parametrize(
     "data",
     [
@@ -166,3 +180,20 @@ async def test_an_unreadable_draft_is_dropped_and_asks_for_no_resync(redis, hub)
         batch = subscription.take()
     assert batch.drafts == ()
     assert batch.resync is False
+
+
+def test_each_draft_kind_has_its_line_for_readers():
+    # The kinds are a closed list in one place; the reader's contract names
+    # each of them, so a new kind cannot ship without saying what a reader
+    # may show for it.
+    from pathlib import Path
+
+    from aweb.message_draft import DRAFT_KINDS
+
+    docs = Path(__file__).resolve().parents[2] / "docs" / "mail-and-chat.md"
+    rows = {
+        line.split("|")[1].strip().strip("`")
+        for line in docs.read_text(encoding="utf-8").splitlines()
+        if line.startswith("| `") and line.count("|") == 5
+    }
+    assert set(DRAFT_KINDS) <= rows, set(DRAFT_KINDS) - rows
