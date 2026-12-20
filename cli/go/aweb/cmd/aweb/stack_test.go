@@ -74,6 +74,15 @@ func TestMain(m *testing.M) {
 	if zone := os.Getenv(clientZoneEnv); zone != "" {
 		os.Exit(runAsClient(zone))
 	}
+	// The test runner can itself be an agent. Clear its markers before tests
+	// run in-process or start clients. The client path above keeps markers
+	// that a fixture deliberately passes to test a refusal.
+	for _, name := range slices.Concat(agentRuntimeMarkers, []string{"OATS_HOME"}) {
+		if err := os.Unsetenv(name); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
 	proxy, err := startLoopbackProxy()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
