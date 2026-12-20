@@ -667,29 +667,17 @@ func classifyE2EEChatTargets(targetList string) (aliases []string, dids []string
 
 func (c *Client) e2eeChatRecipients(ctx context.Context, aliases []string, dids []string, addresses []string) ([]E2EERecipientKey, error) {
 	recipients := make([]E2EERecipientKey, 0, len(aliases)+len(dids)+len(addresses))
-	if len(aliases) > 0 {
-		resp, err := c.ListAgents(ctx)
+	// Each alias is one member by key, never the roster (aweb-aegq.4.9).
+	for _, alias := range aliases {
+		agent, err := c.e2eeRecipientAgent(ctx, "", alias)
 		if err != nil {
 			return nil, err
 		}
-		agentsByAlias := map[string]AgentView{}
-		for _, agent := range resp.Agents {
-			agentsByAlias[strings.TrimSpace(agent.Alias)] = agent
+		recipient, err := c.e2eeRecipientFromAgent(ctx, agent)
+		if err != nil {
+			return nil, err
 		}
-		for _, alias := range aliases {
-			agent, ok := agentsByAlias[strings.TrimSpace(alias)]
-			if !ok {
-				agent, err = c.e2eeRecipientAgent(ctx, "", alias)
-				if err != nil {
-					return nil, err
-				}
-			}
-			recipient, err := c.e2eeRecipientFromAgent(ctx, agent)
-			if err != nil {
-				return nil, err
-			}
-			recipients = append(recipients, recipient)
-		}
+		recipients = append(recipients, recipient)
 	}
 	for _, target := range addresses {
 		identity, err := c.ResolveIdentity(ctx, target)

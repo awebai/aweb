@@ -20,6 +20,13 @@ import (
 var wakeSenderKey = ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
 
 func serveWakeSender(w http.ResponseWriter, r *http.Request) bool {
+	// These fakes are servers older than the member lookup routes
+	// (aweb-aegq.4.9): they answer them with a bare 404, so the bundled
+	// channel-core reads the roster below, as it does against such a server.
+	if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/agents/by-") {
+		http.NotFound(w, r)
+		return true
+	}
 	if r.Method != http.MethodGet || r.URL.Path != "/v1/agents" {
 		return false
 	}

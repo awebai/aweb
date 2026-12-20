@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -176,6 +177,11 @@ func newOlderServerWorld(t *testing.T, ctx context.Context, env ...string) *team
 		target := backend.Load()
 		if target == nil {
 			http.Error(w, "the server has not started", http.StatusServiceUnavailable)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/v1/agents/by-") {
+			// Older than the member lookup routes too (aweb-aegq.4.9).
+			http.Error(w, `{"detail":"Not Found"}`, http.StatusNotFound)
 			return
 		}
 		request, err := http.NewRequestWithContext(r.Context(), r.Method, *target+r.URL.RequestURI(), r.Body)
