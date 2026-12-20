@@ -51,6 +51,7 @@ from ...lifecycle import (
 logger = logging.getLogger(__name__)
 
 _WORKSPACE_NOT_FOUND_DETAIL = "Workspace not found. Run 'aw connect' to register."
+_WORKSPACE_DELETE_CLAIM_BUDGET_SECONDS = 2.0
 
 TEAM_STATUS_DEFAULT_LIMIT = 15
 TEAM_STATUS_MAX_LIMIT = 200
@@ -607,6 +608,7 @@ async def delete_workspace(
         deleted_at=deleted_at,
         registry_client=registry_client,
         request_context=request,
+        replay_claim_budget_seconds=_WORKSPACE_DELETE_CLAIM_BUDGET_SECONDS,
     )
     if cascade_result.errors:
         error = cascade_result.errors[0]
@@ -629,13 +631,10 @@ async def delete_workspace(
                 "presence_cleanup_status": cascade_result.presence_cleanup_status,
             },
         )
-        if cascade_result.presence_cleanup_status != "failed":
-            return DeleteWorkspaceResponse(
-                workspace_id=validated_id,
-                alias=existing["alias"],
-                deleted_at=deleted_at.isoformat(),
-                identity_deleted=cascade_result.identity_deleted,
-            )
+    if (
+        cascade_result.post_commit_status == "pending"
+        or cascade_result.presence_cleanup_status == "failed"
+    ):
         raise HTTPException(
             status_code=503,
             detail=_workspace_delete_refusal_detail(

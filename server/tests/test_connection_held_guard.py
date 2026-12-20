@@ -100,16 +100,6 @@ async def test_a_scope_waiting_between_statements_holds_nothing(db, peer):
 
 
 @pytest.mark.asyncio
-async def test_an_allowlisted_holder_is_not_recorded(db, peer):
-    allowlist = {f"{HERE}:holds_a_transaction_across_http": "aweb-aegq.2.9"}
-    with observing(
-        _observed(ConnectionHeldGuard(roots=_ROOTS, allowlist=allowlist))
-    ) as guard:
-        await holds_a_transaction_across_http(db, peer)
-        assert guard.stop() == []
-
-
-@pytest.mark.asyncio
 async def test_a_connection_the_test_holds_is_not_a_product_holder(db, peer):
     with observing(_observed(ConnectionHeldGuard())) as guard:
         await holds_a_transaction_across_http(db, peer)

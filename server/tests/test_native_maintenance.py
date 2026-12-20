@@ -77,9 +77,7 @@ async def test_each_stage_is_attempted_with_the_same_borrowed_resources(
         assert (await run_native_maintenance(**arguments)).presence is presence_result
     outboxes.assert_awaited_once_with(aweb_db=db, redis=redis, on_mutation=callback)
     presence.assert_awaited_once()
-    (walk_infra, walk_redis), walk_kwargs = presence.await_args
-    assert walk_infra.original is infra and walk_infra.get_manager("aweb") is owner
-    assert walk_redis is redis and walk_kwargs == {"registry_client": registry}
+    presence.assert_awaited_once_with(infra, redis, registry_client=registry)
 
 
 @pytest.mark.asyncio

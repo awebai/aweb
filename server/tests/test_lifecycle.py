@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
@@ -9,6 +10,7 @@ import pytest
 import pytest_asyncio
 from redis.asyncio import Redis
 
+from aweb.connection_scope import DatabaseManager, connection_scope
 from aweb.messaging.waiting import get_waiting_agents, register_waiting
 
 import aweb.lifecycle as lifecycle
@@ -18,6 +20,7 @@ from aweb.lifecycle import (
     apply_lifecycle_cascade,
 )
 from member_rows import member_name_prefix
+from tests.outbox_lease_clock import outbox_lease_clock
 
 
 async def _seed_workspace(aweb_db, *, identity_scope: str = "local"):
@@ -338,6 +341,117 @@ async def test_operation_replay_drains_more_than_the_global_batch_default(
 
     assert replay.delivered_count == 103
     assert replay.pending_count == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reclaim", [False, True], ids=["settle", "expire"])
+async def test_lifecycle_replay_waits_without_keeping_the_only_database_connection(
+    aweb_cloud_db, shared_test_database, lifecycle_redis, reclaim
+):
+    observer = aweb_cloud_db.aweb_db
+    team_id, agent_id, _ = await _seed_workspace(observer)
+    session_id, did = await _seed_waiting_chat(
+        observer, team_id=team_id, agent_id=agent_id
+    )
+    next_session, next_did = await _seed_waiting_chat(
+        observer, team_id=team_id, agent_id=agent_id
+    )
+    await register_waiting(lifecycle_redis, str(session_id), did)
+    await register_waiting(lifecycle_redis, str(next_session), next_did)
+    operation_id = uuid4()
+    async with observer.transaction() as tx:
+        await lifecycle._enqueue_lifecycle_side_effects(
+            tx,
+            operation_id=operation_id,
+            team_id=team_id,
+            effects=[
+                ("chat_waiting_clear", {"participants": [[str(session_id), did]]}),
+                (
+                    "chat_waiting_clear",
+                    {"participants": [[str(next_session), next_did]]},
+                ),
+            ],
+        )
+    gate = f"lifecycle-replay-test:{operation_id}"
+    idle_at_effect = []
+
+    class HeldResponseRedis(Redis):
+        async def zrem(self, name, *values):
+            idle_at_effect.append(pool.get_idle_size())
+            # Block only this client on the real Redis, then perform the real removal.
+            assert await self.blpop(gate, timeout=10) is not None
+            return await super().zrem(name, *values)
+
+    async with outbox_lease_clock(observer, shared_test_database.dsn) as (
+        pool,
+        set_offset,
+    ):
+        db = DatabaseManager(pool=pool, schema="aweb")
+        pid = await db.fetch_value("SELECT pg_backend_pid()")
+        async with HeldResponseRedis.from_url(
+            os.environ["REDIS_URL"], client_name=gate, decode_responses=True
+        ) as held_redis:
+
+            async def replay(redis, *, limit=None):
+                async with connection_scope():
+                    return await lifecycle.replay_lifecycle_side_effects(
+                        db, redis, operation_id=operation_id, limit=limit
+                    )
+
+            first = asyncio.create_task(replay(held_redis, limit=1))
+            second = None
+            try:
+                async with asyncio.timeout(5):
+                    while not any(
+                        client["name"] == gate and "b" in client["flags"]
+                        for client in await lifecycle_redis.client_list()
+                    ):
+                        await asyncio.sleep(0.01)
+                open_transaction = await observer.fetch_value(
+                    "SELECT xact_start IS NOT NULL FROM pg_stat_activity WHERE pid=$1",
+                    pid,
+                )
+                try:
+                    available = await asyncio.wait_for(
+                        db.fetch_value("SELECT 1"), timeout=1
+                    )
+                except TimeoutError:
+                    available = None
+                assert (open_transaction, available, idle_at_effect) == (False, 1, [1])
+
+                second = asyncio.create_task(replay(lifecycle_redis))
+                with pytest.raises(TimeoutError):
+                    await asyncio.wait_for(asyncio.shield(second), timeout=0.1)
+                assert (
+                    await asyncio.wait_for(db.fetch_value("SELECT 1"), timeout=1) == 1
+                )
+                assert await get_waiting_agents(
+                    lifecycle_redis, str(next_session), [next_did]
+                ) == [next_did]
+                if reclaim:
+                    await set_offset(121)
+                    await asyncio.wait_for(asyncio.shield(second), timeout=5)
+            finally:
+                await lifecycle_redis.lpush(gate, "release")
+                result = await asyncio.wait_for(first, timeout=5)
+                if second is not None:
+                    follower = await asyncio.wait_for(second, timeout=5)
+                await lifecycle_redis.delete(gate)
+
+            assert result.delivered_count == (0 if reclaim else 1)
+            assert (
+                follower.delivered_count
+                == follower.attempted_count
+                == (2 if reclaim else 1)
+            )
+            assert follower.pending_count == 0
+            assert (
+                await get_waiting_agents(lifecycle_redis, str(session_id), [did]) == []
+            )
+            assert (
+                await get_waiting_agents(lifecycle_redis, str(next_session), [next_did])
+                == []
+            )
 
 
 @pytest.mark.asyncio
