@@ -38,6 +38,7 @@ from aweb.auth_context import (
     has_verified_team_certificate,
 )
 from aweb.auth_metrics import count_legacy_request_auth
+from aweb.certificate_auth import certificate_team_scope
 from aweb.certificate_evidence import EvidenceMode
 from aweb.certificate_registration import (
     RegistrationDecision,
@@ -763,8 +764,12 @@ async def verify_request_certificate(
         raise certificate_refusal(e) from None
 
     cert_team_id = cert_data.get("team_id")
-    if not isinstance(cert_team_id, str) or not cert_team_id.strip():
-        raise certificate_refusal(TeamCertificateError("invalid_field", "team_id"))
+    try:
+        # The team key is read for the normalised id but rows are keyed on
+        # this string: only the canonical spelling names the team (aweb-adib).
+        certificate_team_scope(cert_team_id)
+    except TeamCertificateError as e:
+        raise certificate_refusal(e) from None
 
     # Verify Ed25519 signature over the team-auth request envelope.
     # Legacy clients sign compact v1: {team_id, timestamp, body_sha256}.
