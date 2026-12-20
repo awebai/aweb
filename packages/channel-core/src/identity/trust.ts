@@ -293,7 +293,9 @@ export class SenderTrustManager {
       : undefined;
     let meta: AgentMeta;
     if (presentationRoster) {
-      meta = await this.resolveAgentMeta(trimmedAddress, !fromStableID,
+      // The presentation owns roster freshness. Keep the ordinary registry
+      // fallback for a projected address missing from a complete roster.
+      meta = await this.resolveAgentMeta(trimmedAddress, false,
         (alias) => presentationRoster(alias, context?.fromDID));
     } else {
       const cachedMeta = this.metaCache.get(trustAddress);

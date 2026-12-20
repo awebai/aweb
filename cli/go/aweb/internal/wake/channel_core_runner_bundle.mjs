@@ -9700,7 +9700,7 @@ var SenderTrustManager = class {
     if (presentationRoster) {
       meta = await this.resolveAgentMeta(
         trimmedAddress,
-        !fromStableID,
+        false,
         (alias) => presentationRoster(alias, context?.fromDID)
       );
     } else {
