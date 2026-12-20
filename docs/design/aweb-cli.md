@@ -1635,6 +1635,13 @@ refused, and the seat is minted again from its resident (Antares a5514eeb). A se
 minted before seats recorded `grant-registry.json` is refused the same way, and
 the refusal says to mint it again from its resident. Revoking the grant ends the
 seat at the server: its next send or read is refused with "grant revoked".
+Every mail and chat command reports a grant that ended under the code its
+event stream closes with, as the `--json` error code and at the head of the
+text: `grant_revoked`, `grant_expired` (also checked locally before any
+request), `grant_subject_inactive`, or `grant_issuer_revoked` for an issuing
+certificate revoked, superseded or unregistered. The first request that meets
+it decides, a recipient lookup included, and the report carries the server's
+words without advice to retry or to try another address.
 
 The ordinary client verifies cached standing against the selected registry,
 the exact certificate digest and member key, its registry signature and its

@@ -25,6 +25,7 @@ from aweb.federation.origins import application_public_origins
 from aweb.federation.transport import delivery_transport
 from aweb.hooks import MutationCallback
 from aweb.identity_binding import identity_binding_cache
+from aweb.request_evidence import active_request_evidence, read_request_evidence
 
 
 @dataclass(frozen=True)
@@ -57,6 +58,14 @@ class MessagingRuntime:
         async def read(domain, *, sender):
             # Native send preflight and commit use the same short-lived evidence.
             # The committing transaction still locks and checks the consent row.
+            if active_request_evidence() is not None:
+                # Read before the commit's transaction; never under its locks.
+                return await read_request_evidence(
+                    ("contact_domain", domain, sender),
+                    lambda: authority.read_contact_domain(
+                        domain, sender=sender, source_ip=self.source_ip
+                    ),
+                )
             key = (domain, sender)
             evidence = evidence_by_sender.get(key)
             if evidence is None or evidence.snapshot.age_seconds() > 5:

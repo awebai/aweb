@@ -7,7 +7,6 @@ import logging
 import re
 import uuid
 from datetime import datetime, timezone
-from functools import partial
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -25,7 +24,7 @@ from awid.id_certificates import (
     verify_id_certificate,
 )
 from awid.did import validate_stable_id
-from awid.ratelimit import count_signer, rate_limit_dep
+from awid.ratelimit import SignerCharge, rate_limit_dep, write_with_signer_charge
 from awid_service.deps import get_db, get_domain_verifier
 from awid_service.id_chains import check_chain_structure
 from awid_service.id_registration import register_certificate
@@ -232,16 +231,20 @@ async def register_id_certificate(
     try:
         check_chain_structure(chain)
         dns_authority = await _dns_authority(verify_domain, cert["domain"])
-        return await register_certificate(
-            db,
-            chain=chain,
-            expected_head=expected_head,
-            invitation_id=invitation_id,
-            signer=signer,
-            dns_authority=dns_authority,
-            clock=app_clock(request.app),
-            count_issuer=partial(count_signer, request),
-        )
+
+        async def write(charge: SignerCharge) -> dict:
+            return await register_certificate(
+                db,
+                chain=chain,
+                expected_head=expected_head,
+                invitation_id=invitation_id,
+                signer=signer,
+                dns_authority=dns_authority,
+                clock=app_clock(request.app),
+                count_issuer=charge,
+            )
+
+        return await write_with_signer_charge(request, write)
     except IdentityTreeRefusal as refused:
         raise _refusal(refused.code, refused.status) from refused
 
@@ -268,7 +271,8 @@ async def revoke_id_certificate(
 
     db = db_infra.get_manager("aweb")
     dns_authority = await _dns_authority(verify_domain, domain)
-    try:
+
+    async def write(charge: SignerCharge) -> dict:
         return await revoke_identity(
             db,
             domain=domain,
@@ -278,8 +282,11 @@ async def revoke_id_certificate(
             signer=signer,
             dns_authority=dns_authority,
             clock=app_clock(request.app),
-            count_revoker=partial(count_signer, request),
+            count_revoker=charge,
         )
+
+    try:
+        return await write_with_signer_charge(request, write)
     except IdentityTreeRefusal as refused:
         raise _refusal(refused.code, refused.status) from refused
 

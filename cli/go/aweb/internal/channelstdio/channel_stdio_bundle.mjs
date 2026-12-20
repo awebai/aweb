@@ -10061,8 +10061,17 @@ var AGENT_META_CACHE_TTL_MS = 60 * 60 * 1e3;
 var AGENT_META_FAILURE_CACHE_MIN_MS = 3e4;
 var AGENT_META_FAILURE_CACHE_JITTER_MS = 3e4;
 var TEAM_ROSTER_CACHE_TTL_MS = 6e4;
+var PRESENTATION_ROSTER_MAX_AGE_MS = 1e4;
 var TEAM_ROSTER_FAILURE_BACKOFF_MIN_MS = 1e4;
 var TEAM_ROSTER_FAILURE_BACKOFF_JITTER_MS = 2e4;
+var IncompleteTeamRosterError = class extends Error {
+  constructor() {
+    super("local alias is absent from an incomplete authenticated team roster");
+  }
+};
+function isIncompleteRoster(roster) {
+  return roster.truncated === true || roster.has_more === true || !!roster.next_cursor?.trim();
+}
 function normalizeIdentityScope(identityScope, legacyLifetime, defaultScope) {
   const normalizedScope = (identityScope || "").trim().toLowerCase();
   if (normalizedScope === "global" || normalizedScope === "local") return normalizedScope;
@@ -10093,6 +10102,27 @@ var SenderTrustManager = class {
   localMismatchRefreshAfter = /* @__PURE__ */ new Map();
   teamRosterCache;
   teamRosterRequest;
+  /** Reuse recent roster evidence for matching senders, with at most one refresh per presentation. */
+  newPresentationRoster() {
+    let reused;
+    let refresh;
+    return (alias, senderDID) => {
+      if (refresh) return refresh;
+      if (!reused) {
+        const cached = this.teamRosterCache;
+        if (cached && "roster" in cached) {
+          const age = this.now() - cached.roster.receivedAt;
+          if (age >= 0 && age <= PRESENTATION_ROSTER_MAX_AGE_MS) reused = cached.roster;
+        }
+      }
+      const member = reused?.byAlias.get(alias);
+      if (reused && senderDID && member?.did_key?.trim() === senderDID) {
+        return Promise.resolve(reused);
+      }
+      refresh = this.resolveAuthenticatedTeamRoster(true);
+      return refresh;
+    };
+  }
   /** A key rotation gave this identity another did:key; recipients are bound to it. */
   renewSelfDID(did) {
     this.selfDid = did;
@@ -10134,21 +10164,31 @@ var SenderTrustManager = class {
       return void 0;
     }
     const trustAddress = this.canonicalTrustAddress(trimmedAddress);
-    const cachedMeta = this.metaCache.get(trustAddress);
-    const cachedRoster = this.teamRosterCache;
-    const usedCachedMetadata = cachedMeta && this.now() <= cachedMeta.expiresAt || cachedRoster && "roster" in cachedRoster && this.now() <= cachedRoster.expiresAt;
-    let meta = await this.resolveAgentMeta(trimmedAddress);
-    const localKeyMismatch = meta.resolved && meta.identityScope === "local" && meta.did && meta.did !== context?.fromDID;
-    const cachedAbsence = !meta.resolved && meta.resolutionError === "not_found";
-    if (usedCachedMetadata && rosterAlias !== void 0 && isTrustedVerificationStatus(status) && context?.fromDID && !fromStableID?.startsWith("did:aw:") && (localKeyMismatch || cachedAbsence) && this.now() >= (this.localMismatchRefreshAfter.get(trustAddress) ?? 0)) {
-      meta = await this.resolveAgentMeta(trimmedAddress, true);
-      if (meta.resolved && meta.identityScope === "local" && meta.did === context.fromDID) {
-        this.localMismatchRefreshAfter.delete(trustAddress);
-      } else {
-        this.localMismatchRefreshAfter.set(trustAddress, this.now() + this.jitteredTTL(
-          TEAM_ROSTER_FAILURE_BACKOFF_MIN_MS,
-          TEAM_ROSTER_FAILURE_BACKOFF_JITTER_MS
-        ));
+    const presentationRoster = rosterAlias !== void 0 && isTrustedVerificationStatus(status) ? context?.presentationRoster : void 0;
+    let meta;
+    if (presentationRoster) {
+      meta = await this.resolveAgentMeta(
+        trimmedAddress,
+        false,
+        (alias) => presentationRoster(alias, context?.fromDID)
+      );
+    } else {
+      const cachedMeta = this.metaCache.get(trustAddress);
+      const cachedRoster = this.teamRosterCache;
+      const usedCachedMetadata = cachedMeta && this.now() <= cachedMeta.expiresAt || cachedRoster && "roster" in cachedRoster && this.now() <= cachedRoster.expiresAt;
+      meta = await this.resolveAgentMeta(trimmedAddress);
+      const localKeyMismatch = meta.resolved && meta.identityScope === "local" && meta.did && meta.did !== context?.fromDID;
+      const cachedAbsence = !meta.resolved && meta.resolutionError === "not_found";
+      if (usedCachedMetadata && rosterAlias !== void 0 && isTrustedVerificationStatus(status) && context?.fromDID && !fromStableID?.startsWith("did:aw:") && (localKeyMismatch || cachedAbsence) && this.now() >= (this.localMismatchRefreshAfter.get(trustAddress) ?? 0)) {
+        meta = await this.resolveAgentMeta(trimmedAddress, true);
+        if (meta.resolved && meta.identityScope === "local" && meta.did === context.fromDID) {
+          this.localMismatchRefreshAfter.delete(trustAddress);
+        } else {
+          this.localMismatchRefreshAfter.set(trustAddress, this.now() + this.jitteredTTL(
+            TEAM_ROSTER_FAILURE_BACKOFF_MIN_MS,
+            TEAM_ROSTER_FAILURE_BACKOFF_JITTER_MS
+          ));
+        }
       }
     }
     const stableIdentityCheck = context && meta.resolved && meta.identityScope !== "local" ? await this.prepareStableIdentityRegistry(
@@ -10645,16 +10685,16 @@ var SenderTrustManager = class {
     }
     return { status: acceptedStatus, stored: releaseTeamNamePin(store, rawAddress, trustAddress, this.now()) };
   }
-  async resolveAgentMeta(address, forceRefresh = false) {
+  async resolveAgentMeta(address, forceRefresh = false, presentationRoster) {
     const rawAddress = address.trim();
     const trustAddress = this.canonicalTrustAddress(rawAddress);
     if (!trustAddress) {
       return { identityScope: "global", custody: "self", resolved: false };
     }
     const cached = this.metaCache.get(trustAddress);
-    if (!forceRefresh && cached && this.now() <= cached.expiresAt) return cached.meta;
+    if (!forceRefresh && !presentationRoster && cached && this.now() <= cached.expiresAt) return cached.meta;
     try {
-      const identity = await this.resolveIdentity(rawAddress, forceRefresh);
+      const identity = await this.resolveIdentity(rawAddress, forceRefresh, presentationRoster);
       const meta = {
         did: identity.did,
         stableID: identity.stableID,
@@ -10663,10 +10703,9 @@ var SenderTrustManager = class {
         controllerDid: identity.controllerDid,
         resolved: true
       };
-      this.metaCache.set(trustAddress, {
-        meta,
-        expiresAt: this.now() + AGENT_META_CACHE_TTL_MS
-      });
+      if (!presentationRoster) {
+        this.metaCache.set(trustAddress, { meta, expiresAt: this.now() + AGENT_META_CACHE_TTL_MS });
+      }
       return meta;
     } catch (error) {
       const statusCode = error?.statusCode;
@@ -10674,15 +10713,17 @@ var SenderTrustManager = class {
         identityScope: "global",
         custody: "self",
         resolved: false,
-        resolutionError: statusCode === 404 ? "not_found" : "unavailable"
+        resolutionError: error instanceof IncompleteTeamRosterError ? "incomplete" : statusCode === 404 ? "not_found" : "unavailable"
       };
-      this.metaCache.set(trustAddress, {
-        meta,
-        expiresAt: this.now() + this.jitteredTTL(
-          AGENT_META_FAILURE_CACHE_MIN_MS,
-          AGENT_META_FAILURE_CACHE_JITTER_MS
-        )
-      });
+      if (!presentationRoster) {
+        this.metaCache.set(trustAddress, {
+          meta,
+          expiresAt: this.now() + this.jitteredTTL(
+            AGENT_META_FAILURE_CACHE_MIN_MS,
+            AGENT_META_FAILURE_CACHE_JITTER_MS
+          )
+        });
+      }
       return meta;
     }
   }
@@ -10698,7 +10739,7 @@ var SenderTrustManager = class {
       typeof client.hasTeamCertificateAuth === "function"
     );
   }
-  async resolveIdentity(address, forceRefresh = false) {
+  async resolveIdentity(address, forceRefresh = false, presentationRoster) {
     const trimmed = address.trim();
     if (!trimmed) {
       throw new Error("missing address");
@@ -10710,13 +10751,14 @@ var SenderTrustManager = class {
       }
       throw new Error(`unsupported local address ${trimmed}`);
     }
+    const qualifiedTeamPrefix = `${this.teamID.toLowerCase()}/`;
     if (!(this.client.hasTeamRosterAuth?.(this.teamID) ?? this.client.hasTeamCertificateAuth(this.teamID))) {
       throw new Error("team roster resolution requires authenticated team access");
     }
-    const roster = await this.resolveAuthenticatedTeamRoster(forceRefresh);
-    const response = (roster.agents || []).find((agent) => (agent.alias || "").trim() === localAlias);
+    const roster = presentationRoster ? await presentationRoster(localAlias) : await this.resolveAuthenticatedTeamRoster(forceRefresh);
+    const response = roster.byAlias.get(localAlias);
     if (!response) {
-      const qualifiedTeamPrefix = `${this.teamID.toLowerCase()}/`;
+      if (roster.incomplete) throw new IncompleteTeamRosterError();
       if (!forceRefresh && trimmed.includes("/") && !trimmed.toLowerCase().startsWith(qualifiedTeamPrefix)) {
         return this.registry.resolveIdentity(trimmed);
       }
@@ -10748,7 +10790,12 @@ var SenderTrustManager = class {
       if ((roster.team_id || "").trim() !== this.teamID) {
         throw new Error("team roster response does not match the authenticated team");
       }
-      return roster;
+      const byAlias = /* @__PURE__ */ new Map();
+      for (const agent of roster.agents ?? []) {
+        const alias = (agent.alias || "").trim();
+        if (!byAlias.has(alias)) byAlias.set(alias, agent);
+      }
+      return { byAlias, incomplete: isIncompleteRoster(roster), receivedAt: this.now() };
     });
     this.teamRosterRequest = request;
     try {
@@ -11561,6 +11608,7 @@ async function dispatchMailEvent(options, dispatched, event, log) {
   emitTrace(options, "exact_fetch_started", event, "mail");
   const messages = await fetchInbox(options.client, true, MAIL_FETCH_LIMIT, event.message_id, log, options.self);
   emitTrace(options, "exact_fetch_completed", event, "mail");
+  const presentationRoster = options.trust.newPresentationRoster?.();
   for (const msg of messages) {
     const messageEvent = eventForMessage(event, msg.message_id, msg.conversation_id);
     if (msg.verification_error) {
@@ -11611,7 +11659,8 @@ async function dispatchMailEvent(options, dispatched, event, log) {
       msg.to_did,
       msg.to_stable_id,
       messageEvent,
-      "mail"
+      "mail",
+      presentationRoster
     );
     emitTrace(options, "trust_completed", messageEvent, "mail");
     msg.verification_status = trust.status;
@@ -11675,6 +11724,7 @@ async function dispatchChatEvent(options, dispatched, event) {
   emitTrace(options, "exact_fetch_started", event, lane);
   const messages = await fetchHistory(options.client, event.session_id, true, CHAT_FETCH_LIMIT, event.message_id);
   emitTrace(options, "exact_fetch_completed", event, lane);
+  const presentationRoster = options.trust.newPresentationRoster?.();
   const presentedMessageIds = [];
   for (const msg of messages) {
     const conversationID = msg.conversation_id || event.conversation_id || event.session_id;
@@ -11709,7 +11759,8 @@ async function dispatchChatEvent(options, dispatched, event) {
       msg.to_did,
       msg.to_stable_id,
       messageEvent,
-      lane
+      lane,
+      presentationRoster
     );
     emitTrace(options, "trust_completed", messageEvent, lane);
     msg.verification_status = trust.status;
@@ -11756,7 +11807,7 @@ async function commitPinStore(options) {
     throw error;
   }
 }
-async function normalizeAndPersistMessageTrust(options, msg, fromAlias, fromAddress, toDID, toStableID, event, lane) {
+async function normalizeAndPersistMessageTrust(options, msg, fromAlias, fromAddress, toDID, toStableID, event, lane, presentationRoster) {
   const trustAddress = senderTrustAddress(fromAlias, fromAddress);
   const resolveTrustMetadata = options.trust.resolveTrustMetadata;
   let attempt = 0;
@@ -11774,6 +11825,7 @@ async function normalizeAndPersistMessageTrust(options, msg, fromAlias, fromAddr
         // signed-envelope normalization cannot supply membership authority.
         senderAddress: fromAddress?.trim() || (msg.signed_from?.includes("/") ? msg.signed_from : ""),
         senderMembership: msg.sender_membership,
+        presentationRoster,
         senderTeamID: msg.signed_from_team_id,
         projectedSenderDID: msg.projected_from_did,
         pinStore: options.pinStore,

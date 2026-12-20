@@ -20,6 +20,14 @@
   client) now gives `key_holder_unsupported` at once to a start, and the
   holder logs and reports that its service does not support key-holder
   admission, where both used to wait or repeat an unexplained 404.
+- A grant seat's mail and chat commands report a grant that ended under its
+  own code, in the `--json` error code and the text: `grant_revoked`,
+  `grant_expired`, `grant_subject_inactive` or `grant_issuer_revoked`, the
+  codes the event stream closes with. They used to report `http_error`, and a
+  send blamed the recipient lookup and advised a retry. The server now
+  refuses a grant request whose subject is no longer active with `403 grant
+  subject identity is not active` instead of the generic `identity grant
+  rejected`.
 - AWID refuses a signed initial registration whose `state_hash` is not the
   canonical state of its `did_aw` and key (`400 state_hash mismatch`), before
   storing anything. Such an entry used to be accepted beside the canonical

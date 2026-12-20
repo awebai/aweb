@@ -122,6 +122,7 @@ from aweb.messaging.kinds import MessageKind
 from aweb.messaging.recipients import (
     resolve_address_recipient,
 )
+from aweb.request_evidence import request_evidence, sealed_commit
 from aweb.messaging.runtime import MessagingRuntime
 from aweb.messaging.sender_address import sender_address as _sender_address
 from aweb.messaging.sender_address import sender_signature_address
@@ -1602,9 +1603,12 @@ async def send_chat(
         return await _dispatch_chat(
             db, auth=auth, target=target, payload=payload, runtime=runtime
         )
-    return await _send_local_chat(
-        db, auth=auth, target=target, payload=payload, runtime=runtime
-    )
+    # The send's registry evidence is read before its transaction, once per
+    # request; the commit decides under its locks from it (request_evidence).
+    async with request_evidence():
+        return await _send_local_chat(
+            db, auth=auth, target=target, payload=payload, runtime=runtime
+        )
 
 
 async def _dispatch_chat(
@@ -1691,24 +1695,31 @@ async def _send_local_chat(
 ) -> SentChat:
     """Commit native chat under admission locks, then perform external effects."""
     events = HeldMutationEvents()
-    held_runtime = replace(runtime, on_mutation=events.record)
-    try:
-        with agent_wake_scope(runtime.agent_wake_publisher):
-            async with db.get_manager("aweb").transaction() as tx:
-                send_db = TransactionInfra(db, tx)
-                await _authorize_local_chat_commit(
-                    send_db, auth=auth, target=target, runtime=runtime, payload=payload
-                )
-                sent = await _dispatch_chat(
-                    send_db,
-                    auth=auth,
-                    target=target,
-                    payload=payload,
-                    runtime=held_runtime,
-                )
-    except (QueryError, asyncpg.exceptions.UniqueViolationError) as exc:
-        if not is_unique_write_conflict(exc):
-            raise
+    # Read the policy evidence outside any transaction; each commit below
+    # rechecks the same rule under its locks from it, with no registry reads.
+    await _authorize_local_chat_commit(
+        db, auth=auth, target=target, runtime=runtime, payload=payload
+    )
+
+    async def commit() -> SentChat:
+        # A rolled-back attempt's events never fire: each attempt holds its own.
+        nonlocal events
+        events = HeldMutationEvents()
+        held_runtime = replace(runtime, on_mutation=events.record)
+        async with db.get_manager("aweb").transaction() as tx:
+            send_db = TransactionInfra(db, tx)
+            await _authorize_local_chat_commit(
+                send_db, auth=auth, target=target, runtime=runtime, payload=payload
+            )
+            return await _dispatch_chat(
+                send_db,
+                auth=auth,
+                target=target,
+                payload=payload,
+                runtime=held_runtime,
+            )
+
+    async def commit_replay() -> SentChat | None:
         async with db.get_manager("aweb").transaction() as tx:
             send_db = TransactionInfra(db, tx)
             await _authorize_local_chat_commit(
@@ -1722,9 +1733,20 @@ async def _send_local_chat(
                 recipient_rows=target.recipients,
                 actor_dids=participant_dids(auth),
             )
-            if stored is None:
-                raise
-            sent = SentChat(session_id=stored["session_id"], message=dict(stored))
+        if stored is None:
+            return None
+        return SentChat(session_id=stored["session_id"], message=dict(stored))
+
+    try:
+        with agent_wake_scope(runtime.agent_wake_publisher):
+            sent = await sealed_commit(commit)
+    except (QueryError, asyncpg.exceptions.UniqueViolationError) as exc:
+        if not is_unique_write_conflict(exc):
+            raise
+        replayed = await sealed_commit(commit_replay)
+        if replayed is None:
+            raise
+        sent = replayed
         events = HeldMutationEvents()
     # New named sends alone learn contacts; replay receipts have no participants.
     # Namespace/controller resolution belongs outside the message transaction.
