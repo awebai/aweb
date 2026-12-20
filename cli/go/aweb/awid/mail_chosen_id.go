@@ -243,34 +243,70 @@ func (c *Client) settleChosenMail(ctx context.Context, ours chosenMail, sendErr 
 		if sendOutcomeUnknown(sendErr) {
 			return nil, unknown(fmt.Errorf("the service did not answer the send: %w", sendErr))
 		}
+		// A refusal says nothing about an earlier send under the ID: the
+		// service checks admission before the ID, so a retry is refused
+		// when the recipient no longer admits the sender, also when the
+		// first send was stored. One read by the ID settles it when it
+		// shows this mail; any other outcome keeps the refusal as it is.
+		if isDefinitiveRefusal(sendErr) {
+			if stored, err := c.readChosenMail(ctx, ours.messageID); err == nil && ours.differs(stored) == "" {
+				return sentBefore(ours.messageID, stored), nil
+			}
+		}
 		return nil, sendErr
 	}
 	// A 404 does not show that the send failed: the read answers 404 for a
 	// message outside the caller's readable scope too.
-	var row InboxMessage
-	if err := c.Get(ctx, "/v1/messages/"+urlPathEscape(ours.messageID), &row); err != nil {
-		return nil, unknown(fmt.Errorf("the service refused the ID as taken, and the read of the message by its ID failed: %w", err))
-	}
-	if row.MessageID != ours.messageID {
-		return nil, unknown(errors.New("the service refused the ID as taken, and the read of the message by its ID gave another message"))
-	}
-	stored, ok := storedChosenMail(row)
-	if !ok {
-		return nil, unknown(errors.New("the service refused the ID as taken, and the stored message's signature cannot be checked"))
+	stored, err := c.readChosenMail(ctx, ours.messageID)
+	if err != nil {
+		return nil, unknown(fmt.Errorf("the service refused the ID as taken, and %w", err))
 	}
 	if what := ours.differs(stored); what != "" {
 		return nil, &MessageIDConflictError{MessageID: ours.messageID, ConversationID: stored.conversationID, Differs: what}
 	}
+	return sentBefore(ours.messageID, stored), nil
+}
+
+// readChosenMail reads the message id by its ID, and checks that the
+// stored row is that message, as its sender signed it.
+func (c *Client) readChosenMail(ctx context.Context, id string) (chosenMail, error) {
+	var row InboxMessage
+	if err := c.Get(ctx, "/v1/messages/"+urlPathEscape(id), &row); err != nil {
+		return chosenMail{}, fmt.Errorf("the read of the message by its ID failed: %w", err)
+	}
+	if row.MessageID != id {
+		return chosenMail{}, errors.New("the read of the message by its ID gave another message")
+	}
+	stored, ok := storedChosenMail(row)
+	if !ok {
+		return chosenMail{}, errors.New("the stored message's signature cannot be checked")
+	}
+	return stored, nil
+}
+
+// sentBefore is the answer for the message id that the read showed stored:
+// sent before, and with its body not compared when the stored message is
+// encrypted. It has no status: the service gave none for this send.
+func sentBefore(id string, stored chosenMail) *SendMessageResponse {
 	result := SendResultSentBefore
 	if stored.encrypted {
 		result = SendResultSentBeforeBodyNotCompared
 	}
 	return &SendMessageResponse{
-		MessageID:         ours.messageID,
+		MessageID:         id,
 		ConversationID:    stored.conversationID,
 		DeliveredAt:       stored.createdAt,
 		RecipientDID:      stored.recipientDID,
 		RecipientStableID: stored.recipientStable,
 		Result:            result,
-	}, nil
+	}
+}
+
+// isDefinitiveRefusal reports whether err is the service's refusal of the
+// send: a 4xx answer, but not a timeout (408) or a rate limit (429), which
+// say "later", not "no".
+func isDefinitiveRefusal(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.StatusCode >= 400 && apiErr.StatusCode < 500 &&
+		apiErr.StatusCode != http.StatusRequestTimeout && apiErr.StatusCode != http.StatusTooManyRequests
 }

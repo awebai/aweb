@@ -99,7 +99,8 @@ func TestIsMessageIDTaken(t *testing.T) {
 }
 
 // A send that failed with no answer, or with the service's failure, may have
-// been stored: its outcome is unknown. A refusal is returned as it is.
+// been stored: its outcome is unknown. A refusal whose read by the ID cannot
+// show the mail is returned as it is.
 func TestSettleChosenMailWithoutTheRead(t *testing.T) {
 	_, key, _ := GenerateKeypair()
 	ours := signedChosenTestMail(t, key, nil)
@@ -131,6 +132,49 @@ func TestSettleChosenMailWithoutTheRead(t *testing.T) {
 	var unknown *SendOutcomeUnknownError
 	if !errors.As(err, &unknown) || unknown.ConversationID != "" {
 		t.Fatalf("a new thread's lost send: %v", err)
+	}
+}
+
+// A definitive refusal of a send (the service checks admission before the
+// ID) is followed by one read by the ID: a verified row of this mail is
+// sent before; any other outcome keeps the refusal as it is. A timeout or a
+// rate limit is no definitive refusal, and is not read.
+func TestSettleChosenMailAfterARefusal(t *testing.T) {
+	_, key, _ := GenerateKeypair()
+	ours := signedChosenTestMail(t, key, nil)
+	mail, _ := plainChosenMail(ours.row.SignedPayload, false)
+	notAdmitted := &APIError{StatusCode: http.StatusForbidden, Body: `{"detail":"the recipient does not admit the sender"}`}
+	for name, refusal := range map[string]*APIError{
+		"a 403":               notAdmitted,
+		"conversation exists": {StatusCode: http.StatusConflict, Body: `{"detail":"conversation_exists"}`},
+	} {
+		resp, err := readServing(t, http.StatusOK, ours.row).settleChosenMail(context.Background(), mail, refusal)
+		if err != nil || resp.Result != SendResultSentBefore || resp.MessageID != chosenTestID ||
+			resp.ConversationID != chosenTestConversation || resp.DeliveredAt != ours.row.CreatedAt || resp.Status != "" {
+			t.Errorf("%s, and the read shows this mail: %+v, %v; want sent before", name, resp, err)
+		}
+	}
+	broken := ours.row
+	broken.Signature = signedChosenTestMail(t, key, func(e *MessageEnvelope) { e.Body = "Something else" }).row.Signature
+	for name, c := range map[string]struct {
+		row    InboxMessage
+		status int
+	}{
+		"a 404":              {InboxMessage{}, http.StatusNotFound},
+		"a 500":              {InboxMessage{}, http.StatusInternalServerError},
+		"another body":       {signedChosenTestMail(t, key, func(e *MessageEnvelope) { e.Body = "Something else" }).row, http.StatusOK},
+		"another ID":         {InboxMessage{MessageID: chosenTestOther}, http.StatusOK},
+		"a broken signature": {broken, http.StatusOK},
+	} {
+		if _, err := readServing(t, c.status, c.row).settleChosenMail(context.Background(), mail, notAdmitted); err != error(notAdmitted) {
+			t.Errorf("a 403, and the read gives %s: %v; want the refusal as it is", name, err)
+		}
+	}
+	for _, status := range []int{http.StatusRequestTimeout, http.StatusTooManyRequests} {
+		later := &APIError{StatusCode: status, Body: `{"detail":"later"}`}
+		if _, err := readServing(t, http.StatusOK, ours.row).settleChosenMail(context.Background(), mail, later); err != error(later) {
+			t.Errorf("a %d: %v; want it as it is, with no read", status, err)
+		}
 	}
 }
 
@@ -276,5 +320,13 @@ func TestSettleChosenMailEncrypted(t *testing.T) {
 	var unknown *SendOutcomeUnknownError
 	if _, err := readServing(t, http.StatusOK, row(tampered)).settleChosenMail(context.Background(), ours, idTaken()); !errors.As(err, &unknown) {
 		t.Fatalf("an envelope whose signature fails: %v", err)
+	}
+	notAdmitted := &APIError{StatusCode: http.StatusForbidden, Body: `{"detail":"the recipient does not admit the sender"}`}
+	resp, err = readServing(t, http.StatusOK, row(encrypt(t, alice, chosenTestConversation, "What next?"))).settleChosenMail(context.Background(), ours, notAdmitted)
+	if err != nil || resp.Result != SendResultSentBeforeBodyNotCompared {
+		t.Fatalf("a refused retry of an encrypted mail that is stored: %+v, %v", resp, err)
+	}
+	if _, err := readServing(t, http.StatusOK, row(encrypt(t, carol, chosenTestConversation, "What next?"))).settleChosenMail(context.Background(), ours, notAdmitted); err != error(notAdmitted) {
+		t.Fatalf("a refused send whose ID another sender holds: %v; want the refusal as it is", err)
 	}
 }
