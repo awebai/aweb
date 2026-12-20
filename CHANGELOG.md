@@ -1,5 +1,8 @@
 # Changelog
 
+New entries go in files of their own under `changelog/`; see
+[Changelog entries](docs/contributing.md#changelog-entries).
+
 ## Unreleased
 
 - A start whose team's key holder never answers now says why: once the

@@ -280,6 +280,25 @@ regenerating `server/uv.lock` (the server depends on the editable AWID source).
 - When a route, tool, or command changes, update the corresponding docs in the
   same change.
 
+### Changelog entries
+
+A user-visible change adds its changelog entry as a file of its own under
+`changelog/`, not in `CHANGELOG.md`, so that two pull requests that share no
+code do not conflict over their entries.
+
+- One file per entry, named like `991-short-slug.md` (the issue's number or
+  the task, and a short slug): lowercase letters, digits and dashes.
+- The file holds one list item: a first line `- ...`, and any further lines
+  indented by two spaces. A second item is a second file.
+- `node scripts/test-changelog-entries.mjs` checks every entry, in Fast
+  repository checks (`make test-changelog-entries`).
+- Before a release, `node scripts/changelog-entries.mjs collect` moves every
+  entry to the top of `CHANGELOG.md`'s `## Unreleased`, in file-name order,
+  and removes the files. It changes nothing when any entry is malformed.
+
+Edit `CHANGELOG.md` itself only to correct an entry already there that your
+change makes untrue.
+
 ### What the freshness gate checks, and what it cannot
 
 `scripts/check-freshness.sh` mechanically verifies that committed generated

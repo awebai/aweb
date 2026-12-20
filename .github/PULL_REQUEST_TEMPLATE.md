@@ -8,4 +8,4 @@ Name the `make` targets or test files you ran.
 
 - [ ] Docs updated where behavior changed
 - [ ] No `.aw/` directory, token, or private key in the diff
-- [ ] CHANGELOG.md updated for user-visible changes
+- [ ] A changelog entry file under `changelog/` for user-visible changes ([Changelog entries](../docs/contributing.md#changelog-entries))

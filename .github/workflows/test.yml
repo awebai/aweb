@@ -46,6 +46,8 @@ jobs:
           python-version: "3.12"
       - name: Check the private-infrastructure boundary
         run: make check-private-boundary
+      - name: Check the changelog entries
+        run: make test-changelog-entries
 
   commit-hook:
     name: Commit hook
