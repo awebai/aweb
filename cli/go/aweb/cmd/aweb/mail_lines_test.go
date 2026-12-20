@@ -535,8 +535,13 @@ func TestStoredParentThatCannotBeReadsAsNone(t *testing.T) {
 	want := map[string]string{self: "", a: "", b: "", c: a}
 	for conversation, parent := range want {
 		for who, run := range map[string]commandRun{"agent": h.agent("show", "--conversation-id", conversation), "person": h.person("show", "--conversation-id", conversation)} {
-			if got := run.thread(t).Thread.ParentConversationID; got != parent {
-				t.Fatalf("the %s reads the parent of %s as %q; want %q", who, conversation, got, parent)
+			if read := run.thread(t); read.Thread.ParentConversationID != parent {
+				// Say what the reader had, as upstream's parent test does.
+				for _, row := range read.Messages {
+					sender, recipient := signedParentParties(row)
+					t.Logf("%s row %s: body=%q status=%s from=%s/%s signed parties=%q,%q chain=%t encrypted=%t", who, row.MessageID, row.Body, row.VerificationStatus, row.FromStableID, row.FromDID, sender, recipient, row.IDChain != nil, row.Encrypted != nil)
+				}
+				t.Fatalf("the %s reads the parent of %s as %q; want %q (thread %+v)", who, conversation, read.Thread.ParentConversationID, parent, read.Thread)
 			}
 		}
 		for who, run := range map[string]commandRun{"agent": h.agent("threads", "--state"), "person": h.person("threads", "--state")} {

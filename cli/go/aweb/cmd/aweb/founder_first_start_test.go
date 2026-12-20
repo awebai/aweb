@@ -56,13 +56,16 @@ console.log(JSON.stringify({ result, receipt, raw: receipt, commands }));
 
 // founderRetireScript retires the seat a start left in home, as the kernel
 // does: the receipt as OATS_META and the start's settings, with the real client.
+// askHolder is the start's: a seat admitted through the holder leaves through
+// the holder, and never through this fork's founder home.
 const founderRetireScript = `
-const [pair, module, team, home, receipt] = process.argv.slice(1);
+const [pair, module, team, home, receipt, askHolder] = process.argv.slice(1);
 const { enterFrameworkPair } = await import("file://" + pair + "/lib/framework-pair.mjs");
 const { seatSettings } = await import("file://" + pair + "/lib/seat-settings.mjs");
 const { retireSeat } = await import(module);
 enterFrameworkPair();
 const { settings } = seatSettings({ slots: { messaging: "aweb.messaging" }, defaultTeam: { team } });
+if (askHolder === "true") { delete settings.team_founder_home; settings.team_key_holder = true; }
 console.log(JSON.stringify(retireSeat({ OATS_SETTINGS: JSON.stringify(settings), OATS_INSTANCE_HOME: home, OATS_META: receipt })));
 `
 
@@ -213,7 +216,7 @@ func founderSeatStart(t *testing.T, ctx context.Context, founder foundedWorld, t
 		if answer.Result.OK && !admitted {
 			t.Fatalf("no admission command for %s: %v", route, answer.Commands)
 		}
-		answer.Home = home
+		answer.Home, answer.Route = home, route
 		return answer
 	}
 
@@ -228,7 +231,7 @@ func founderSeatRetire(t *testing.T, ctx context.Context, founder foundedWorld, 
 		t.Fatal(err)
 	}
 	node := exec.CommandContext(ctx, "node", "--input-type=module", "-e", founderRetireScript,
-		framework, "file://"+module, team, start.Home, string(start.Raw))
+		framework, "file://"+module, team, start.Home, string(start.Raw), strconv.FormatBool(start.Route == routeKeyHolder))
 	node.Dir = founder.directory
 	node.Env = append(os.Environ(), clientZoneEnv+"="+founder.stack.zoneAddress())
 	node.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -262,6 +265,9 @@ type firstFounderStart struct {
 	Commands [][]string
 	Raw      json.RawMessage
 	Home     string `json:"-"`
+	// Route is the admission route the start was given (routeFounderHome or
+	// routeKeyHolder); its retire takes the same.
+	Route string `json:"-"`
 }
 
 func (s firstFounderStart) requireUnconnected(t *testing.T, code string) {
