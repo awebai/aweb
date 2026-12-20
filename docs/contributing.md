@@ -294,9 +294,9 @@ code do not conflict over their entries.
   repository checks (`make test-changelog-entries`).
 - Before a release, `node scripts/changelog-entries.mjs collect` moves every
   entry to the top of `CHANGELOG.md`'s `## Unreleased`, in file-name order,
-  and removes the files. It changes nothing when any entry is malformed, or
-  when it cannot remove a file or write `CHANGELOG.md`: fix that and run it
-  again.
+  and removes the files. It changes nothing when any entry is malformed. A
+  collect that fails or is stopped part-way leaves `.changelog-collect.json`;
+  run `collect` again and it finishes, adding each entry once.
 
 Edit `CHANGELOG.md` itself only to correct an entry already there that your
 change makes untrue.

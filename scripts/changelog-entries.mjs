@@ -18,6 +18,7 @@
 // The module exports what its test reads and runs as a command only when it
 // is the entry script. Node builtins only.
 
+import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -29,6 +30,8 @@ const COMMAND = "node scripts/changelog-entries.mjs";
 export const changelogPath = (root) => join(root, "CHANGELOG.md");
 /** Where entries wait. The directory exists only while it holds one: anything in it is an uncollected entry. */
 export const entriesDir = (root) => join(root, "changelog");
+/** A collect's record, written before CHANGELOG.md and removed after the entry files: present only while a collect is unfinished. */
+export const journalPath = (root) => join(root, ".changelog-collect.json");
 
 const USAGE = `usage: ${COMMAND} check|collect [--root <dir>]`;
 const HELP = `${USAGE}
@@ -44,10 +47,15 @@ further lines indented by two spaces or blank. Files are taken in file-name
 order, as plain strings (what \`LC_ALL=C ls\` prints), and go at the top
 of Unreleased, before what it already holds (its last part may be a
 "### Breaking changes" subsection). All or nothing: with one problem anywhere, every
-problem is printed and nothing is written or removed. The entry files are
-removed before CHANGELOG.md is written and put back if anything fails, so a
-failed collect leaves the tree as it was and running it again adds each entry
-once.
+problem is printed and nothing is written or removed.
+
+collect first writes .changelog-collect.json, the changelog's SHA-256 before
+and after and each entry's, then CHANGELOG.md, then removes the entry files
+and the record. No entry file is removed before CHANGELOG.md holds it. A
+collect that failed or was stopped leaves the record; the next collect reads
+it, finishes the cleanup if CHANGELOG.md was written or starts again if it
+was not, and refuses if CHANGELOG.md has changed since. check refuses while
+the record is there.
 
 exit status: 0 done, nothing to do or no problem; 2 refused or problems found.
 `;
@@ -159,6 +167,12 @@ export function main(argv, { out = (line) => console.log(line), err = (line) => 
   const path = changelogPath(root);
   if (!existsSync(path)) { err(`${path} does not exist: --root must be a checkout of the repository`); return 2; }
 
+  if (existsSync(journalPath(root))) {
+    if (opts.command === "check") { err(`problems: 1\n- .changelog-collect.json: a collect did not finish; run collect to finish it`); return 2; }
+    const status = finishInterrupted(root, path, { out, err });
+    if (status !== 0) return status;
+  }
+
   let read;
   try { read = readEntries(root); } catch (error) { err(`refused: ${error.message}`); return 2; }
   const changelog = readFileSync(path, "utf8");
@@ -170,29 +184,71 @@ export function main(argv, { out = (line) => console.log(line), err = (line) => 
   if (opts.command === "check") { out(`${read.entries.length} changelog entr${read.entries.length === 1 ? "y" : "ies"} under changelog/, each one list item`); return 0; }
   if (!read.entries.length) { out("nothing to do: no entry file under changelog/"); return 0; }
 
-  // Remove the entry files first, holding their bytes, and put them back if
-  // anything fails before CHANGELOG.md is written: an entry is then either
-  // published with its file gone, or left as a file and not published, and a
-  // rerun adds each entry once. (The files are also in Git.)
-  const removed = [];
-  const putBack = () => { for (const entry of removed) writeFileSync(entry.path, entry.bytes); };
-  const temporary = `${path}.${process.pid}.tmp`;
+  // The record first, then the changelog, then the entry files: whenever this
+  // stops, every entry is still a file or already in CHANGELOG.md, and the
+  // record says which.
+  const next = collectInto(changelog, read.entries);
+  const journal = {
+    before: sha256(changelog),
+    after: sha256(next),
+    entries: read.entries.map((entry) => ({ name: entry.name, sha256: sha256(entry.bytes) })),
+  };
+  let published = false;
   try {
-    for (const entry of read.entries) { rmSync(entry.path); removed.push(entry); }
-    writeFileSync(temporary, collectInto(changelog, read.entries));
-    renameSync(temporary, path);
+    writeAtomically(journalPath(root), `${JSON.stringify(journal, null, 2)}\n`);
+    writeAtomically(path, next);
+    published = true;
   } catch (error) {
-    rmSync(temporary, { force: true });
-    try { putBack(); } catch (restore) {
-      err(`refused: ${error.message}; putting the entry files back failed too (${restore.message}): restore them with git checkout -- changelog/`);
-      return 2;
-    }
+    if (!published) rmSync(journalPath(root), { force: true });
     err(`refused: ${error.message}; nothing was written or removed`);
     return 2;
   }
+  const names = read.entries.map((entry) => entry.name).join(", ");
+  try { removeCollected(root, journal); } catch (error) {
+    err(`CHANGELOG.md: ${read.entries.length} entr${read.entries.length === 1 ? "y" : "ies"} moved under "${UNRELEASED}": ${names}; but the cleanup failed: ${error.message}\nFix that and run collect again: it finishes this collect and adds no entry a second time.`);
+    return 2;
+  }
+  out(`CHANGELOG.md: ${read.entries.length} entr${read.entries.length === 1 ? "y" : "ies"} moved under "${UNRELEASED}": ${names}; entry files removed`);
+  return 0;
+}
+
+const sha256 = (data) => createHash("sha256").update(data).digest("hex");
+
+function writeAtomically(path, text) {
+  const temporary = `${path}.${process.pid}.tmp`;
+  try { writeFileSync(temporary, text); renameSync(temporary, path); }
+  finally { rmSync(temporary, { force: true }); }
+}
+
+/** Remove a published collect's entry files, then its record, then changelog/ once empty. A file that differs from the one collected is refused, not removed. */
+function removeCollected(root, journal) {
   const dir = entriesDir(root);
-  try { if (existsSync(dir) && !readdirSync(dir).length) rmdirSync(dir); } catch (error) { err(`the empty changelog/ directory stays: ${error.message}`); }
-  out(`CHANGELOG.md: ${read.entries.length} entr${read.entries.length === 1 ? "y" : "ies"} moved under "${UNRELEASED}": ${read.entries.map((entry) => entry.name).join(", ")}; entry files removed`);
+  for (const entry of journal.entries) {
+    const file = join(dir, entry.name);
+    if (!existsSync(file)) continue;
+    if (sha256(readFileSync(file)) !== entry.sha256) throw new Error(`changelog/${entry.name} changed since it was collected; it is in CHANGELOG.md as collected: remove or rename the file yourself`);
+    rmSync(file);
+  }
+  rmSync(journalPath(root));
+  if (existsSync(dir) && !readdirSync(dir).length) rmdirSync(dir);
+}
+
+/** Finish what an earlier collect left, from its record. Returns an exit status: 0 to go on collecting. */
+function finishInterrupted(root, path, { out, err }) {
+  let journal;
+  try { journal = JSON.parse(readFileSync(journalPath(root), "utf8")); } catch (error) { err(`refused: .changelog-collect.json cannot be read (${error.message}); nothing was written or removed`); return 2; }
+  const current = sha256(readFileSync(path));
+  if (current === journal.before) {
+    rmSync(journalPath(root));
+    out("an earlier collect stopped before writing CHANGELOG.md: starting again");
+    return 0;
+  }
+  if (current !== journal.after) {
+    err("refused: an earlier collect did not finish and CHANGELOG.md has changed since; compare it with .changelog-collect.json's entries, then remove that file; nothing was written or removed");
+    return 2;
+  }
+  try { removeCollected(root, journal); } catch (error) { err(`refused: finishing an earlier collect: ${error.message}`); return 2; }
+  out(`an earlier collect had written CHANGELOG.md: its entry files are removed (${journal.entries.map((entry) => entry.name).join(", ")})`);
   return 0;
 }
 

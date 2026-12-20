@@ -7,10 +7,11 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { checkEntry, collectInto, entriesDir, listEntryFiles, main } from "./changelog-entries.mjs";
+import { checkEntry, collectInto, entriesDir, journalPath, listEntryFiles, main } from "./changelog-entries.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const SCRIPT = fileURLToPath(new URL("./changelog-entries.mjs", import.meta.url));
@@ -114,9 +115,17 @@ test("collect is all or nothing: one bad entry and nothing is written or removed
   assert.ok(existsSync(join(entriesDir(root), "1-good.md")));
 });
 
-test("a collect that cannot remove its files writes nothing, and running it again adds each entry once", (t) => {
-  const entries = { "1-first.md": "- First.\n", "2-second.md": "- Second,\n  over two lines.\n" };
-  const root = tree(t, entries);
+const TWO = { "1-first.md": "- First.\n", "2-second.md": "- Second,\n  over two lines.\n" };
+const COLLECTED = CHANGELOG.replace("## Unreleased\n\n", "## Unreleased\n\n- First.\n- Second,\n  over two lines.\n");
+
+function assertCollectedOnce(root) {
+  assert.equal(readFileSync(join(root, "CHANGELOG.md"), "utf8"), COLLECTED);
+  assert.equal(existsSync(entriesDir(root)), false, "the entry files and their directory are removed");
+  assert.equal(existsSync(journalPath(root)), false, "the record is removed");
+}
+
+test("a collect that cannot remove its files says so, and running it again finishes it, each entry once", (t) => {
+  const root = tree(t, TWO);
   const dir = entriesDir(root);
   const errors = [];
   chmodSync(dir, 0o555);
@@ -125,19 +134,17 @@ test("a collect that cannot remove its files writes nothing, and running it agai
   } finally {
     chmodSync(dir, 0o755);
   }
-  assert.match(errors.join("\n"), /refused: .*nothing was written or removed/);
-  assert.equal(readFileSync(join(root, "CHANGELOG.md"), "utf8"), CHANGELOG);
-  for (const [name, text] of Object.entries(entries)) assert.equal(readFileSync(join(dir, name), "utf8"), text);
+  assert.match(errors.join("\n"), /2 entries moved .*cleanup failed.*run collect again/s);
+  assert.equal(readFileSync(join(root, "CHANGELOG.md"), "utf8"), COLLECTED);
+  for (const [name, text] of Object.entries(TWO)) assert.equal(readFileSync(join(dir, name), "utf8"), text);
+  assert.equal(main(["check", "--root", root], { out: quiet, err: quiet }), 2, "check refuses while a collect is unfinished");
 
   assert.equal(main(["collect", "--root", root], { out: quiet, err: quiet }), 0);
-  assert.equal(readFileSync(join(root, "CHANGELOG.md"), "utf8"),
-    CHANGELOG.replace("## Unreleased\n\n", "## Unreleased\n\n- First.\n- Second,\n  over two lines.\n"));
-  assert.equal(existsSync(dir), false);
+  assertCollectedOnce(root);
 });
 
-test("a collect that cannot write the changelog puts the entry files back", (t) => {
-  const entries = { "1-first.md": "- First.\n", "2-second.md": "- Second.\n" };
-  const root = tree(t, entries);
+test("a collect that cannot write its record or the changelog changes nothing", (t) => {
+  const root = tree(t, TWO);
   const errors = [];
   chmodSync(root, 0o555);
   try {
@@ -147,7 +154,59 @@ test("a collect that cannot write the changelog puts the entry files back", (t) 
   }
   assert.match(errors.join("\n"), /refused: .*nothing was written or removed/);
   assert.equal(readFileSync(join(root, "CHANGELOG.md"), "utf8"), CHANGELOG);
-  for (const [name, text] of Object.entries(entries)) assert.equal(readFileSync(join(entriesDir(root), name), "utf8"), text);
+  for (const [name, text] of Object.entries(TWO)) assert.equal(readFileSync(join(entriesDir(root), name), "utf8"), text);
+  assert.equal(existsSync(journalPath(root)), false);
+});
+
+// Stops the real command with SIGKILL at one file-system call: a test-only
+// preload wraps that node:fs function; the script is unchanged.
+function killedCollect(t, root, { fn, when, match }) {
+  const preload = join(root, "..", `${root.split("/").at(-1)}-kill.mjs`);
+  t.after(() => rmSync(preload, { force: true }));
+  writeFileSync(preload, `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const real = fs[${JSON.stringify(fn)}];
+fs[${JSON.stringify(fn)}] = function (...args) {
+  const hit = args.some((arg) => String(arg).endsWith(${JSON.stringify(match)}));
+  if (hit && ${JSON.stringify(when)} === "before") process.kill(process.pid, "SIGKILL");
+  const result = real.apply(this, args);
+  if (hit && ${JSON.stringify(when)} === "after") process.kill(process.pid, "SIGKILL");
+  return result;
+};
+syncBuiltinESMExports();
+`);
+  const run = spawnSync(process.execPath, ["--import", pathToFileURL(preload).href, SCRIPT, "collect", "--root", root], { encoding: "utf8" });
+  assert.equal(run.signal, "SIGKILL", `the collect was not stopped: ${run.status} ${run.stdout} ${run.stderr}`);
+}
+
+test("a collect killed right after removing its first entry file is finished by the next one, each entry once", (t) => {
+  const root = tree(t, TWO);
+  killedCollect(t, root, { fn: "rmSync", when: "after", match: "/changelog/1-first.md" });
+  assert.equal(existsSync(join(entriesDir(root), "1-first.md")), false, "the kill came after the first removal");
+  assert.ok(existsSync(join(entriesDir(root), "2-second.md")));
+  assert.equal(main(["collect", "--root", root], { out: quiet, err: quiet }), 0);
+  assertCollectedOnce(root);
+});
+
+test("a collect killed before writing the changelog is started again by the next one, each entry once", (t) => {
+  const root = tree(t, TWO);
+  killedCollect(t, root, { fn: "renameSync", when: "before", match: "/CHANGELOG.md" });
+  assert.equal(readFileSync(join(root, "CHANGELOG.md"), "utf8"), CHANGELOG);
+  assert.ok(existsSync(journalPath(root)), "the kill came after the record was written");
+  assert.equal(main(["collect", "--root", root], { out: quiet, err: quiet }), 0);
+  assertCollectedOnce(root);
+});
+
+test("an unfinished collect whose changelog changed since is refused, and nothing changes", (t) => {
+  const root = tree(t, TWO);
+  killedCollect(t, root, { fn: "rmSync", when: "after", match: "/changelog/1-first.md" });
+  const edited = `${readFileSync(join(root, "CHANGELOG.md"), "utf8")}\nAn edit.\n`;
+  writeFileSync(join(root, "CHANGELOG.md"), edited);
+  const errors = [];
+  assert.equal(main(["collect", "--root", root], { out: quiet, err: (line) => errors.push(line) }), 2);
+  assert.match(errors.join("\n"), /changed since/);
+  assert.equal(readFileSync(join(root, "CHANGELOG.md"), "utf8"), edited);
+  assert.ok(existsSync(join(entriesDir(root), "2-second.md")) && existsSync(journalPath(root)));
 });
 
 test("an entry whose text already appears under Unreleased, as in a code example, is still added", (t) => {
