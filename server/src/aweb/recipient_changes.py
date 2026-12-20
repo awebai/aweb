@@ -5,11 +5,14 @@ from __future__ import annotations
 import base64
 import binascii
 from collections.abc import Iterable, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 import json
 from uuid import UUID
 
-from aweb.agent_wake import did_wake_key
+from pgdbm import TransactionManager
+
+from aweb.agent_wake import did_wake_key, record_sequence_wakes
 
 CHANGE_PAGE_SIZE = 500
 CHANGE_RETENTION_DAYS = 7
@@ -83,6 +86,16 @@ class ChangePage:
     reset: bool = False
 
 
+@asynccontextmanager
+async def change_transaction(db):
+    """Use the caller's transaction when it already owns the mutation."""
+    if isinstance(db, TransactionManager):
+        yield db
+    else:
+        async with db.transaction() as tx:
+            yield tx
+
+
 def did_change_targets(
     dids: Iterable[str],
     kind: str,
@@ -103,7 +116,7 @@ async def append_change_targets(tx, targets: Iterable[ChangeTarget]):
     targets = tuple(targets)
     if not targets:
         return []
-    return await tx.fetch_all(
+    rows = await tx.fetch_all(
         _APPEND_CHANGES,
         [target.recipient_key for target in targets],
         [target.kind for target in targets],
@@ -112,6 +125,7 @@ async def append_change_targets(tx, targets: Iterable[ChangeTarget]):
         [target.team_id for target in targets],
         [target.actor_id for target in targets],
     )
+    record_sequence_wakes(rows)
 
 
 async def read_change_heads(db, keys: Iterable[str]) -> dict[str, int]:

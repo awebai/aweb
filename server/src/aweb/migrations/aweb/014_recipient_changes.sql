@@ -8,7 +8,7 @@ CREATE TABLE {{tables.recipient_changes}} (
     seq bigint NOT NULL CHECK (seq > 0),
     kind text NOT NULL CHECK (kind IN (
         'mail', 'mail_read', 'chat', 'chat_read', 'chat_session',
-        'control', 'app_event', 'passive_mail'
+        'control', 'app_event', 'app_subscription', 'passive_mail'
     )),
     item_id uuid NOT NULL,
     conversation_id uuid,

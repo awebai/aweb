@@ -33,6 +33,7 @@ from .lifecycle_agent import (
     clear_agent_coordination_on,
 )
 from .agent_wake import did_wake_key, send_agent_wakes
+from .recipient_changes import append_change_targets, ChangeTarget
 from .connection_scope import connection_scope
 from .messaging.waiting import unregister_waiting_strict
 from .presence import clear_workspace_presence
@@ -728,6 +729,28 @@ async def _cleanup_chat_participants(
         agent_ids,
         team_id,
     )
+    affected = {row["session_id"] for row in (*rows, *wait_rows)}
+    if affected:
+        remaining = await db.fetch_all(
+            """SELECT session_id, did FROM {{tables.chat_participants}}
+               WHERE session_id = ANY($1::uuid[])""",
+            list(affected),
+        )
+        await append_change_targets(
+            db,
+            (
+                ChangeTarget(
+                    did_wake_key(did),
+                    "chat_session",
+                    session_id,
+                    conversation_id=session_id,
+                    team_id=team_id,
+                )
+                for session_id, did in dict.fromkeys(
+                    (row["session_id"], row["did"]) for row in (*rows, *remaining)
+                )
+            ),
+        )
     participants = tuple((str(row["session_id"]), str(row["did"])) for row in rows)
     return participants, len(wait_rows)
 

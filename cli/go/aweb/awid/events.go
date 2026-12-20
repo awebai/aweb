@@ -16,6 +16,7 @@ type AgentEventType string
 
 const (
 	AgentEventConnected      AgentEventType = "connected"
+	AgentEventCursor         AgentEventType = "cursor"
 	AgentEventActionableMail AgentEventType = "actionable_mail"
 	AgentEventActionableChat AgentEventType = "actionable_chat"
 	// AgentEventMessageDraft is a mail that its author is still writing
@@ -39,6 +40,7 @@ const (
 type AgentEvent struct {
 	Type           AgentEventType  `json:"type"`
 	Raw            json.RawMessage `json:"raw,omitempty"`
+	Cursor         string          `json:"cursor,omitempty"`
 	AgentID        string          `json:"agent_id,omitempty"`
 	TeamID         string          `json:"team_id,omitempty"`
 	WakeMode       string          `json:"wake_mode,omitempty"`
@@ -166,6 +168,17 @@ func (s *AgentEventStream) Next(_ context.Context) (*AgentEvent, error) {
 		if !ok {
 			continue
 		}
+		if ev.Event != string(AgentEventMessageDraft) {
+			var position struct {
+				Cursor string `json:"cursor"`
+			}
+			if err := json.Unmarshal([]byte(ev.Data), &position); err != nil ||
+				len(position.Cursor) > 8192 ||
+				(out.Type == AgentEventCursor && position.Cursor == "") {
+				return nil, &AgentEventDecodeError{Event: ev.Event, Err: errors.New("invalid event cursor")}
+			}
+			out.Cursor = position.Cursor
+		}
 		return &out, nil
 	}
 }
@@ -173,7 +186,19 @@ func (s *AgentEventStream) Next(_ context.Context) (*AgentEvent, error) {
 // EventStream opens GET /v1/events/stream using the active client auth.
 // deadline is sent as an ISO8601/RFC3339 timestamp because the server expects an absolute time.
 func (c *Client) EventStream(ctx context.Context, deadline time.Time) (*AgentEventStream, error) {
+	return c.openAgentEventStream(ctx, deadline, nil)
+}
+
+// EventStreamAfter opts into cursor mode, including an empty initial cursor.
+func (c *Client) EventStreamAfter(ctx context.Context, deadline time.Time, after string) (*AgentEventStream, error) {
+	return c.openAgentEventStream(ctx, deadline, &after)
+}
+
+func (c *Client) openAgentEventStream(ctx context.Context, deadline time.Time, after *string) (*AgentEventStream, error) {
 	path := "/v1/events/stream?deadline=" + urlQueryEscape(deadline.UTC().Format(time.RFC3339))
+	if after != nil {
+		path += "&after=" + urlQueryEscape(*after)
+	}
 	resp, err := c.openStream(ctx, path)
 	if err != nil {
 		return nil, err
@@ -206,6 +231,8 @@ func parseAgentEvent(eventName, data string) (AgentEvent, bool, error) {
 	raw := json.RawMessage(data)
 
 	switch AgentEventType(eventName) {
+	case AgentEventCursor:
+		return AgentEvent{Type: AgentEventCursor}, true, nil
 	case AgentEventConnected:
 		var payload struct {
 			AgentID string `json:"agent_id"`

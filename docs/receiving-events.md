@@ -227,30 +227,28 @@ A normal connection does this:
 4. emits idle keepalive comments;
 5. ends no later than the server's five-minute response cap.
 
-Postgres stays the only source of truth; the stream does not poll it. Each
-write that changes actionable state publishes a wake through Redis after it
-commits, and the stream then recomputes only the kinds of state the wake names.
-A wake carries no content, so a lost, duplicate or early wake costs at most one
-recomputation or some latency, never content. Wakes are keyed by what the
-snapshot reads: the recipient identity's DIDs for mail and chat, and the agent
-for control signals and app events. A mail or chat wake goes to the identity the
-delivery resolved, never to a stored address field. Opening or leaving a chat
-stream also wakes the session's other participants, because it changes
-`sender_waiting`.
+Postgres stays the source of truth. A write records its change and allocates
+its recipient's sequence in the same transaction. The recipient key is the
+same key the snapshot uses: the delivery-resolved DID for mail or chat, and
+the agent for control signals and app events. The post-commit Redis wake
+carries the recipient key, kind and sequence. It carries no item content.
 
-Every 15 seconds the stream reconciles: it compares per-key change counters in
-Redis with the values it last saw, and recomputes only kinds whose counter
-moved, so an idle stream reads no Postgres between reconciles. Waiting presence
-that only expires in Redis is rechecked there. When the server's Redis
-subscriber reconnects, every stream recomputes all of its state at once. While
-Redis is unavailable, the stream recomputes everything from Postgres every 15
-seconds; it does not fall back to faster polling. A wake lost to a Redis or
-subscriber fault therefore surfaces within 15 seconds, or when a wake that
-failed to publish is retried once Redis returns; a server shutting down first
-publishes the wakes it still holds. A writing process killed outright
-(SIGKILL, out of memory) between committing a write and publishing its wake
-can delay that notification until the recipient's stream reopens or the
-recipient next reads. The write itself is durable and visible to any read.
+Send `after=` to open cursor mode and initialize a copy, or send
+`after=<cursor>` to resume it. In cursor mode the server replays up to 500
+changes per authorized key per page. Store the cursor after applying the
+frame. Reconnect and Redis recovery read from that position. No cursor or
+an expired cursor starts with a snapshot and a new cursor. Change rows age
+out after seven days, while their key heads remain. A missing sequence
+causes a reset. Replay never gives a caller access to an item they could
+not read through the existing authority checks.
+
+A stream without `after` keeps the released client behavior. It recomputes
+only the state named by a wake, and reconciles the Redis counters every 15
+seconds. On subscriber reconnect, that mode recomputes its state. Cursor
+mode replays from its last position. Both modes still reconcile waiting
+presence for their pending sessions because waiting can expire without a
+write. An expiry may change the session's actionable state without giving
+it a new sequence. Consumed control signals are never replayed.
 
 A failed recomputation after the initial snapshot is logged and retried on the
 same stream after 1, 2, 4, then at most 5 seconds between attempts. A complete
