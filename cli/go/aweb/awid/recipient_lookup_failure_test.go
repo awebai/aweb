@@ -33,6 +33,9 @@ func newLocalSenderFixture(t *testing.T, registryStatus int) *localSenderFixture
 	}))
 	t.Cleanup(registry.Close)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if olderServerWithoutMemberLookup(w, r) {
+			return
+		}
 		switch r.URL.Path {
 		case "/v1/agents":
 			_ = json.NewEncoder(w).Encode(ListAgentsResponse{

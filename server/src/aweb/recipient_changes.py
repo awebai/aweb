@@ -7,6 +7,7 @@ import binascii
 from collections.abc import Iterable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import datetime
 import json
 from uuid import UUID
 
@@ -138,6 +139,26 @@ async def read_change_heads(db, keys: Iterable[str]) -> dict[str, int]:
     )
     positions.update((row["recipient_key"], row["last_seq"]) for row in rows)
     return positions
+
+
+async def oldest_change_position_time(
+    db, positions: Mapping[str, int]
+) -> datetime | None:
+    """Find the oldest retained journal timestamp at the cursor positions."""
+    return await db.fetch_value(
+        """
+        SELECT min(change.created_at)
+        FROM unnest($1::text[], $2::bigint[]) AS position(recipient_key, seq)
+        CROSS JOIN LATERAL (
+            SELECT c.created_at FROM {{tables.recipient_changes}} c
+            WHERE c.recipient_key = position.recipient_key AND c.seq = position.seq
+            LIMIT 1
+        ) change
+        WHERE position.seq > 0
+        """,
+        list(positions),
+        list(positions.values()),
+    )
 
 
 async def read_recipient_changes(db, positions: Mapping[str, int]) -> ChangePage:

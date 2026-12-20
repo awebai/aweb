@@ -2,9 +2,9 @@ package main
 
 import (
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -52,7 +52,7 @@ var frameworkVerbs = map[string]string{
 	"status": "The agents here, and whether each runs",
 	"stop":   "Stop an agent",
 	"start":  "Start a stopped agent again",
-	"retire": "Retire an agent: its id ends, and its home is removed",
+	"retire": "Retire an agent (its id ends and its home is removed), or end a permanent agent's run and its grant",
 	// Only the subcommands in frameworkSessionVerbs are handed over.
 	"session": "Type a line into an agent's session, or inspect the session",
 }
@@ -110,19 +110,27 @@ func dispatchFrameworkCommand(root *cobra.Command, args []string) (int, bool, er
 	if err != nil {
 		return 1, true, err
 	}
-	// aweb's --team and --identity-home name an AWID team and an identity
-	// the framework never reads; refused rather than dropped.
+	// aweb's --team names an AWID team the framework never reads.
 	if globals.team != "" {
 		return 1, true, usage("--team before %s is aweb's own flag, which %s does not read; give the framework's flags after %s", verb, verb, verb)
 	}
-	if globals.identityHome != nil {
-		return 1, true, usage("--identity-home before %s is aweb's own flag, which %s does not read", verb, verb)
-	}
 	frameworkArgs := args[index+1:]
+	var owner *permanentForegroundStartup
+	if globals.identityHome != nil {
+		if (verb != "retire" && (verb != "spawn" || !slices.Contains(frameworkArgs, "--permanent"))) ||
+			len(frameworkArgs) == 0 || frameworkArgs[0] == "" || strings.HasPrefix(frameworkArgs[0], "-") ||
+			(verb == "retire" && (slices.Contains(frameworkArgs, "--plan") || slices.Contains(frameworkArgs, "--self"))) {
+			return 1, true, usage("--identity-home before %s requires a declared permanent spawn or exact foreground retirement", verb)
+		}
+		if !filepath.IsAbs(*globals.identityHome) {
+			return 1, true, usage("--identity-home must be an absolute standing home path")
+		}
+		owner = &permanentForegroundStartup{Verb: verb, Target: frameworkArgs[0], Home: *globals.identityHome}
+	}
 	if globals.json {
 		frameworkArgs = withFrameworkJSON(frameworkArgs)
 	}
-	if err := runFrameworkCommand(verb, frameworkArgs); err != nil {
+	if err := handoffFrameworkCommand(verb, frameworkArgs, owner); err != nil {
 		return 1, true, err
 	}
 	return 0, true, nil
@@ -155,6 +163,10 @@ func frameworkCommandGlobals(args []string) (dispatchGlobals, error) {
 // the command's. It returns only a refusal, before anything runs, or a
 // handoff that failed to start.
 func runFrameworkCommand(verb string, args []string) error {
+	return handoffFrameworkCommand(verb, args, nil)
+}
+
+func handoffFrameworkCommand(verb string, args []string, owner *permanentForegroundStartup) error {
 	if err := checkFrameworkArgs(verb, args); err != nil {
 		return err
 	}
@@ -169,7 +181,23 @@ func runFrameworkCommand(verb string, args []string) error {
 		return refuse(codeFrameworkRefused, "%v", err)
 	}
 	argv := append([]string{interpreter.Path, proof.Launcher, verb}, args...)
-	if err := syscall.Exec(interpreter.Path, argv, os.Environ()); err != nil {
+	env := foregroundExecEnv()
+	if owner != nil {
+		for _, entry := range env {
+			key, _, _ := strings.Cut(entry, "=")
+			if key == "NODE_OPTIONS" || strings.HasPrefix(key, "LD_") || strings.HasPrefix(key, "DYLD_") {
+				return refuse(codeFrameworkRefused, "the verified permanent foreground does not accept a loader override")
+			}
+		}
+		owner.Interpreter = interpreter.Path
+		fd, abort, err := startPermanentForegroundOwner(*owner)
+		if err != nil {
+			return err
+		}
+		defer abort()
+		env = permanentForegroundExecEnv(fd)
+	}
+	if err := syscall.Exec(interpreter.Path, argv, env); err != nil {
 		return fmt.Errorf("start the framework %s: %w", proof.Launcher, err)
 	}
 	return nil

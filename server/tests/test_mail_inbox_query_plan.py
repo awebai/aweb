@@ -90,7 +90,10 @@ def _record(observe, db, calls):
 
         def recorder(original):
             async def record(query, *args, **options):
-                if "{{tables.messages}} m" in query:
+                if (
+                    "{{tables.messages}} m" in query
+                    or "{{tables.mail_unread_totals}}" in query
+                ):
                     calls.append((query, args))
                 return await original(query, *args, **options)
 
@@ -111,7 +114,7 @@ async def _literal(db, value):
     return await db.fetch_value("SELECT quote_literal($1::text)", str(value))
 
 
-async def _plans(db, query, args, *, index_paths_only=False):
+async def _plans(db, query, args, *, index_paths_only=False, full=False):
     async with db.transaction() as tx:
         # Use the same SSD page costs for both plan modes.
         await tx.execute("SET LOCAL random_page_cost = 1")
@@ -137,12 +140,18 @@ async def _plans(db, query, args, *, index_paths_only=False):
             )
         finally:
             await tx.execute("DEALLOCATE inbox_plan")
-    return {
-        mode: json.loads(row["QUERY PLAN"])[0]["Plan"]
-        if isinstance(row["QUERY PLAN"], str)
-        else row["QUERY PLAN"][0]["Plan"]
-        for mode, row in (("custom", custom), ("generic", generic))
+    explanations = {
+        mode: (json.loads(encoded) if isinstance(encoded, str) else encoded)[0]
+        for mode, encoded in (
+            ("custom", custom["QUERY PLAN"]),
+            ("generic", generic["QUERY PLAN"]),
+        )
     }
+    return (
+        explanations
+        if full
+        else {mode: plan["Plan"] for mode, plan in explanations.items()}
+    )
 
 
 async def _observe_reads(env, mcp_mount, reader, sender):
@@ -186,7 +195,7 @@ async def _observe_reads(env, mcp_mount, reader, sender):
                 method, path, content=body, headers=headers, timeout=120
             )
         assert response.status_code == 200, (name, response.text)
-        assert calls, f"{name} issued no messages SELECT"
+        assert calls, f"{name} issued no mail SELECT"
         observed[name] = calls
     return observed
 
@@ -258,10 +267,21 @@ async def test_inbox_reads_select_reader_mail_by_recipient(
         for read, calls in observed.items():
             # The conversation index selects threads by participant, not by
             # recipient; it is held to the no-scan rule only.
-            by_recipient = read != "conversation_index"
+            uses_total = read in {"unread_count", "mcp_pending_count"}
+            by_recipient = read in {"inbox", "inbox_unread"}
             for index, (query, args) in enumerate(calls):
                 for mode, plan in (await _plans(db, query, args)).items():
                     scans = _messages_nodes(plan)
+                    if uses_total:
+                        if scans or not any(
+                            node.get("Relation Name") == "mail_unread_totals"
+                            for node in _nodes(plan)
+                        ):
+                            problems.append(
+                                f"{read} {index} {mode} did not use the maintained total\n"
+                                + _outline(plan)
+                            )
+                        continue
                     if any(node["Node Type"] == "Seq Scan" for node in scans) or (
                         by_recipient
                         and not any(
@@ -331,7 +351,7 @@ async def test_thread_keys_read_only_their_recorded_threads(mail_server, monkeyp
                 assert body["counts"] == [
                     {"participant_did": env.human_stable, "unread_count": 1}
                 ]
-            assert calls, f"{read} issued no messages SELECT"
+            assert calls, f"{read} issued no mail SELECT"
             for index, (query, args) in enumerate(calls):
                 # A table this small is cheapest to scan whole; index paths
                 # only, so the rows counted are what the recipient probes read.

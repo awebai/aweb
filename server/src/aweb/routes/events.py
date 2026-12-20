@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from aweb.identity_binding import IdentityProjectionField, verified_identity_field_sql
 from aweb.messaging.kinds import ContentMode
-from aweb.messaging.mail_attribution import incoming_mail_snapshot_predicate
+from aweb.messaging.mail_attribution import exact_incoming_mail_sql
+from aweb.messaging.mail_summary import mail_unread_total_sql
 from aweb.messaging.thread_notices import UNREAD_MAIL_SQL
 from aweb.messaging.participant_succession import (
     MailSuccessionScope,
@@ -47,7 +48,11 @@ from aweb.identity_metadata import (
     lookup_identity_metadata_by_did,
     routable_chat_address,
 )
-from aweb.messaging.chat import get_pending_conversations
+from aweb.messaging.chat import (
+    PENDING_PAGE_DEFAULT,
+    get_pending_conversations,
+    read_wait_resume_candidates,
+)
 from aweb.messaging.sender_address import stored_sender_address
 from aweb.messaging.waiting import get_waiting_agents, get_waiting_agents_by_session
 from aweb.internal_auth import parse_internal_auth_context, resolve_internal_actor
@@ -63,8 +68,10 @@ from aweb.grant_streams import (
 )
 from aweb.service_errors import ServiceError
 from aweb.recipient_changes import (
+    CHANGE_RETENTION_DAYS,
     decode_change_cursor,
     encode_change_cursor,
+    oldest_change_position_time,
     read_change_heads,
     read_recipient_changes,
 )
@@ -196,48 +203,55 @@ async def _current_actionable_mail(
     aweb_db,
     *,
     inbox_dids: list[str],
-    mail_scope: MailSuccessionScope,
+    mail_scope: MailSuccessionScope | None,
     message_id: UUID | None = None,
 ) -> list[dict[str, Any]]:
-    """Return unread incoming mail using preloaded, exact thread evidence."""
-    predicate = incoming_mail_snapshot_predicate(
-        inbox_dids=inbox_dids, scope=mail_scope
-    )
-    rows = await aweb_db.fetch_all(
-        f"""
-        WITH unread AS (
-            SELECT message_id, conversation_id, from_did, from_alias, from_address, subject, priority,
-                   created_at, content_mode, message_version
-            FROM {{{{tables.messages}}}} m
-            WHERE {predicate.sql}
-              AND {UNREAD_MAIL_SQL}
-        ),
-        windowed AS (
-            SELECT message_id, conversation_id, from_did, from_alias, from_address, subject, priority,
-                   created_at, content_mode, message_version
-            FROM unread
-            WHERE (${len(predicate.arguments) + 1}::uuid IS NULL
-                OR message_id = ${len(predicate.arguments) + 1})
+    """Read a specific unread incoming message or a bounded inbox snapshot."""
+    mail_columns = """
+        m.message_id, m.conversation_id, m.from_did, m.from_alias,
+        m.from_address, m.subject, m.priority, m.created_at,
+        m.content_mode, m.message_version
+    """
+    incoming = exact_incoming_mail_sql("$1")
+    if message_id is None:
+        assert mail_scope is not None
+        recipient_dids = list(dict.fromkeys([*inbox_dids, *mail_scope.recipient_dids]))
+        window = f"""
+            SELECT inbox.*
+            FROM unnest($2::text[]) AS candidate(did)
+            CROSS JOIN LATERAL (
+                SELECT {mail_columns}
+                FROM {{{{tables.messages}}}} m
+                WHERE m.to_did = candidate.did
+                  AND {UNREAD_MAIL_SQL}
+                  AND {incoming}
+                ORDER BY m.created_at DESC, m.message_id DESC
+                LIMIT 51
+            ) inbox
             ORDER BY created_at DESC, message_id DESC
             LIMIT 50
-        )
-        SELECT
-            message_id,
-            COALESCE(conversation_id, message_id)::text AS conversation_id,
-            from_did,
-            from_alias,
-            from_address,
-            subject,
-            priority,
-            content_mode,
-            message_version,
-            created_at,
-            (SELECT COUNT(*)::int FROM unread) AS unread_count
+        """
+        selection = recipient_dids
+    else:
+        window = f"""
+            SELECT {mail_columns}
+            FROM {{{{tables.messages}}}} m
+            WHERE m.message_id = $2
+              AND {UNREAD_MAIL_SQL}
+              AND {incoming}
+        """
+        selection = message_id
+    rows = await aweb_db.fetch_all(
+        f"""
+        WITH windowed AS MATERIALIZED ({window})
+        SELECT message_id, COALESCE(conversation_id, message_id)::text AS conversation_id,
+               from_did, from_alias, from_address, subject, priority, content_mode,
+               message_version, created_at, {mail_unread_total_sql("$1")} AS unread_count
         FROM windowed
         ORDER BY created_at ASC, message_id ASC
         """,
-        *predicate.arguments,
-        message_id,
+        inbox_dids,
+        selection,
     )
     sender_map = await lookup_identity_metadata_by_did(
         aweb_db,
@@ -336,6 +350,7 @@ async def _current_actionable_chat(
     participant_agent_id: str | None = None,
     waiting_state: ChatWaitingState | None = None,
     session_id: UUID | None = None,
+    resume_page: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Return the current actionable unread chat state for an identity.
 
@@ -344,15 +359,20 @@ async def _current_actionable_chat(
     """
     pending_by_session: dict[str, dict[str, Any]] = {}
     viewer_did_set = set(participant_dids)
-    for participant_did in participant_dids:
-        pending = await get_pending_conversations(
-            db,
-            participant_did=participant_did,
-            participant_agent_id=participant_agent_id,
-            **({"session_id": session_id} if session_id is not None else {}),
-        )
-        for item in pending:
-            pending_by_session.setdefault(item["session_id"], item)
+    if resume_page is None:
+        for participant_did in participant_dids:
+            # The newest page of maintained state (aweb-aegq.4.10).
+            pending = await get_pending_conversations(
+                db,
+                participant_did=participant_did,
+                participant_agent_id=participant_agent_id,
+                limit=PENDING_PAGE_DEFAULT,
+                **({"session_id": session_id} if session_id is not None else {}),
+            )
+            for item in pending[:PENDING_PAGE_DEFAULT]:
+                pending_by_session.setdefault(item["session_id"], item)
+    else:
+        pending_by_session = {item["session_id"]: item for item in resume_page}
     actionable: list[dict[str, Any]] = []
     participant_identity_map = await lookup_identity_metadata_by_did(
         db,
@@ -380,11 +400,16 @@ async def _current_actionable_chat(
         },
     )
     if waiting_state is not None:
-        if session_id is None:
-            waiting_state.clear()
+        if resume_page is None:
+            if session_id is None:
+                waiting_state.clear()
+            else:
+                waiting_state.pop(str(session_id), None)
+            waiting_state.update(state)
         else:
-            waiting_state.pop(str(session_id), None)
-        waiting_state.update(state)
+            waiting_state.update(
+                (key, item) for key, item in state.items() if item[1] or item[2]
+            )
     for item in pending_by_session.values():
         _, recipient_waiting, sender_waiting = state[item["session_id"]]
         # A recipient already waiting in this session receives chat in-process.
@@ -610,12 +635,14 @@ async def _sequenced_events(
     subscription,
     guard,
     snapshot,
+    resume_chat,
     changes,
     previous,
     chat_waiting: ChatWaitingState,
 ) -> AsyncIterator[str]:
     keys = _stream_wake_keys(identity, viewer_dids)
     positions = decode_change_cursor(after, keys)
+    resume_positions = positions.copy() if positions is not None else None
     last_checkpoint = None
     next_waiting_poll = monotonic() + EVENTS_RECONCILE_INTERVAL
     bootstrap_closed = False
@@ -722,6 +749,7 @@ async def _sequenced_events(
             return
         page = await read_recipient_changes(aweb_db, positions)
         if page.reset:
+            resume_positions = None
             positions = page.heads
             async for frame in bootstrap(positions):
                 yield frame
@@ -729,6 +757,35 @@ async def _sequenced_events(
                 return
             last_checkpoint = encode_change_cursor(positions)
             continue
+        if resume_positions is not None:
+            # Apply the correction frames before any newer journal checkpoint.
+            # A disconnect between frames must resume with the original bound.
+            if agent_event_allowed(identity, {"type": "actionable_chat"}):
+                anchor = await oldest_change_position_time(aweb_db, resume_positions)
+                retained_since = datetime.now(timezone.utc) - timedelta(
+                    days=CHANGE_RETENTION_DAYS
+                )
+                # A checkpoint can arrive after a wait expires and before the
+                # stream reconciles it. Include waits from that stream's lifetime.
+                after_wait = max(anchor or retained_since, retained_since) - timedelta(
+                    seconds=STREAM_MAX_DURATION_SECONDS
+                )
+                async for current in resume_chat(after_wait):
+                    reason = await guard.reason()
+                    if reason:
+                        yield grant_terminal_sse(reason)
+                        return
+                    if datetime.now(timezone.utc) >= deadline:
+                        return
+                    for event in _new_or_changed_events(
+                        current, previous["chat"], key_field="session_id"
+                    ):
+                        if agent_event_allowed(identity, event):
+                            yield _sse_frame(event)
+                    previous["chat"].update(
+                        _index_events(current, key_field="session_id")
+                    )
+            resume_positions = None
         for change in page.changes:
             reason = await guard.reason()
             if reason:
@@ -854,7 +911,7 @@ async def _sse_agent_events(
         current: dict[str, list[dict[str, Any]]] = {}
         if "mail" in kinds:
             nonlocal mail_scope
-            if mail_scope is None:
+            if message_id is None and mail_scope is None:
                 mail_scope = await load_mail_succession_scope(
                     aweb_db, viewer_dids=viewer_dids
                 )
@@ -883,6 +940,39 @@ async def _sse_agent_events(
                 aweb_db, team_id=team_id, agent_id=agent_id
             )
         return current
+
+    async def resume_chat(after_wait: datetime):
+        for did in viewer_dids:
+            before = None
+            while True:
+                page = await read_wait_resume_candidates(
+                    aweb_db,
+                    participant_did=did,
+                    limit=PENDING_PAGE_DEFAULT,
+                    before=before,
+                    after=after_wait,
+                )
+                if not page:
+                    break
+                candidates = page[:PENDING_PAGE_DEFAULT]
+                session_ids = list(
+                    dict.fromkeys(row["session_id"] for row in candidates)
+                )
+                pending = await get_pending_conversations(
+                    db, participant_did=did, resume_session_ids=session_ids
+                )
+                yield await _current_actionable_chat(
+                    db,
+                    redis,
+                    participant_dids=viewer_dids,
+                    viewer_team_id=team_id,
+                    waiting_state=chat_waiting,
+                    resume_page=pending,
+                )
+                if len(page) <= PENDING_PAGE_DEFAULT:
+                    break
+                last = candidates[-1]
+                before = (last["expires_at"], last["session_id"])
 
     def unfinished(current: dict[str, list[dict[str, Any]]]) -> set[str]:
         """Kinds this snapshot read only part of: a full control batch reads again."""
@@ -945,6 +1035,7 @@ async def _sse_agent_events(
                 subscription=subscription,
                 guard=guard,
                 snapshot=snapshot,
+                resume_chat=resume_chat,
                 changes=changes,
                 previous=previous,
                 chat_waiting=chat_waiting,

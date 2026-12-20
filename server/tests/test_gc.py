@@ -1,13 +1,19 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 
 from aweb.gc import DEAD_ROW_RULES, delete_dead_rows
+from aweb.messaging.chat import ensure_session
+from aweb.messaging.waiting import record_session_wait_horizon
+from aweb.recipient_changes import ChangeTarget
 from member_rows import member_name_prefix
+from tests.recipient_change_fixtures import append_aged_change
 
 QUIET = "quiet:acme.com"
 BUSY = "busy:acme.com"
@@ -15,6 +21,7 @@ TEAMS = (QUIET, BUSY)
 
 RULE_TABLES = (
     "app_events",
+    "chat_listener_horizons",
     "control_signals",
     "federation_mutation_outbox",
     "lifecycle_side_effect_outbox",
@@ -185,22 +192,30 @@ async def _seed(db) -> dict[str, set]:
     )
     for team in TEAMS:
         key = f"agent:{team}"
-        await db.execute(
-            """INSERT INTO {{tables.recipient_change_heads}} (recipient_key, last_seq)
-               VALUES ($1, 2)""",
-            key,
-        )
-        await db.execute(
-            """INSERT INTO {{tables.recipient_changes}}
-                   (recipient_key, seq, kind, item_id, created_at)
-               VALUES ($1, 1, 'control', $2, $3), ($1, 2, 'control', $4, $5)""",
-            key,
-            uuid4(),
-            _ago(8),
-            uuid4(),
-            _ago(6),
-        )
+        for days in (8, 6):
+            await append_aged_change(
+                db, ChangeTarget(key, "control", uuid4()), days=days
+            )
         dead["recipient_changes"].add((key, 1))
+        participants = [
+            {"did": f"did:key:{role}-{team.split(':')[0]}", "alias": role}
+            for role in ("alice", "bob")
+        ]
+        for days in (9, 7):
+            session = await ensure_session(
+                SimpleNamespace(get_manager=lambda _: db),
+                team_id=team,
+                participant_rows=participants,
+                created_by=participants[0]["did"],
+                session_id=uuid4(),
+            )
+            await record_session_wait_horizon(
+                db, session_id=session, deadline=_ago(days)
+            )
+            if days == 9:
+                dead["chat_listener_horizons"].update(
+                    (person["did"], session) for person in participants
+                )
     return dead
 
 
@@ -244,7 +259,10 @@ def _report(dead: dict[str, set], *, apply: bool, deleted: bool) -> dict:
         "apply": apply,
         "tables": {
             table: {
-                "older_than_days": 7 if table == "recipient_changes" else 30,
+                "older_than_days": {
+                    "recipient_changes": 7,
+                    "chat_listener_horizons": 8,
+                }.get(table, 30),
                 "dead_rows": len(dead[table]),
                 "deleted_rows": len(dead[table]) if deleted else 0,
             }
@@ -261,7 +279,10 @@ def test_rules_name_the_expected_tables():
 async def test_dry_run_counts_dead_rows_and_deletes_nothing(aweb_cloud_db):
     db = aweb_cloud_db.aweb_db
     dead = await _seed(db)
-    assert all(len(keys) == 2 for keys in dead.values())
+    assert all(
+        len(keys) == (4 if table == "chat_listener_horizons" else 2)
+        for table, keys in dead.items()
+    )
     keys_before = await _primary_keys(db)
     others_before = await _row_counts_outside_rules(db)
 
@@ -300,6 +321,46 @@ async def test_apply_deletes_dead_rows_past_the_age_in_every_team_and_nothing_el
         {table: set() for table in RULE_TABLES}, apply=True, deleted=True
     )
     assert await _primary_keys(db) == keys_after
+
+
+@pytest.mark.asyncio
+async def test_cleanup_keeps_a_horizon_renewed_while_the_delete_is_waiting(
+    aweb_cloud_db,
+):
+    db = aweb_cloud_db.aweb_db
+    dead = await _seed(db)
+    did, session_id = next(iter(dead["chat_listener_horizons"]))
+    renewal = datetime.now(timezone.utc)
+    cleanup = None
+    try:
+        async with db.transaction() as tx:
+            await record_session_wait_horizon(
+                tx, session_id=session_id, deadline=renewal
+            )
+            cleanup = asyncio.create_task(delete_dead_rows(db, apply=True))
+            async with asyncio.timeout(5):
+                while not await db.fetch_value(
+                    """
+                    SELECT EXISTS (
+                        SELECT FROM pg_stat_activity
+                        WHERE pid <> pg_backend_pid() AND wait_event_type = 'Lock'
+                          AND query LIKE '%DELETE FROM %chat_listener_horizons%'
+                    )
+                    """
+                ):
+                    await asyncio.sleep(0.01)
+        await cleanup
+    finally:
+        if cleanup is not None and not cleanup.done():
+            cleanup.cancel()
+            await asyncio.gather(cleanup, return_exceptions=True)
+    assert await db.fetch_value(
+        """
+        SELECT expires_at FROM {{tables.chat_listener_horizons}} WHERE did = $1 AND session_id = $2
+        """,
+        did,
+        session_id,
+    ) == renewal + timedelta(seconds=90)
 
 
 @pytest.mark.asyncio
@@ -380,6 +441,7 @@ async def test_each_rule_selects_its_dead_rows_through_an_index_on_the_age_colum
     db = aweb_cloud_db.aweb_db
     indexes = {
         "app_events": "idx_app_events_created",
+        "chat_listener_horizons": "idx_chat_listener_horizons_expiry",
         "control_signals": "idx_control_signals_consumed",
         "federation_mutation_outbox": "idx_federation_mutation_outbox_delivered",
         "lifecycle_side_effect_outbox": "idx_lifecycle_side_effect_outbox_delivered",
@@ -408,7 +470,6 @@ async def test_batch_size_below_one_is_refused(aweb_cloud_db):
 
 @pytest.mark.asyncio
 async def test_cli_reports_by_default_and_deletes_with_apply(test_db_factory):
-    import asyncio
     import os
     import sys
 

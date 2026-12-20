@@ -33,6 +33,7 @@ func newWakeRunCommand(stateDir *string, stateDirFlag func(*cobra.Command), noAr
 		Short: "Run the standing wake broker in the foreground",
 		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			var cfg wake.Config
 			store, err := wakeStore(*stateDir, false)
 			if err != nil {
 				return err
@@ -79,17 +80,26 @@ func newWakeRunCommand(stateDir *string, stateDirFlag func(*cobra.Command), noAr
 			}
 			defer func() { _ = lock.Release() }()
 
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			if *stateDir == "" {
+				cfg.Store = store
+				if err := configureMachineCustody(ctx, &cfg, proof); err != nil {
+					logf("resident custody unavailable in the wake process: %v", err)
+				}
+			}
 			broker, err := wake.NewBroker(wake.Config{
-				Store:            store,
-				Session:          &session.ExecClient{Node: interpreter.Path, Launcher: proof.Launcher},
-				Framework:        framework,
-				ChannelCore:      wake.NewChannelCoreRunner(store),
-				OpenCursorStream: wakeStreamOpener,
-				Heartbeat:        wakeHeartbeat,
-				MaxStreams:       maxStreams,
-				Version:          version,
-				Commit:           commit,
-				PinStorePath:     pins,
+				AttachResidentCustody: cfg.AttachResidentCustody,
+				Store:                 store,
+				Session:               &session.ExecClient{Node: interpreter.Path, Launcher: proof.Launcher},
+				Framework:             framework,
+				ChannelCore:           wake.NewChannelCoreRunner(store),
+				OpenCursorStream:      wakeStreamOpener,
+				Heartbeat:             wakeHeartbeat,
+				MaxStreams:            maxStreams,
+				Version:               version,
+				Commit:                commit,
+				PinStorePath:          pins,
 				// The exclusive register answers a stored registration as
 				// held only when the standing loader accepts it.
 				AcceptRegistration: acceptStandingRegistration,
@@ -98,9 +108,6 @@ func newWakeRunCommand(stateDir *string, stateDirFlag func(*cobra.Command), noAr
 			if err != nil {
 				return err
 			}
-
-			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-			defer stop()
 
 			controlErr, err := wake.StartControl(ctx, broker)
 			if err != nil {

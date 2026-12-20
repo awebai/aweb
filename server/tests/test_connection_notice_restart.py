@@ -14,7 +14,7 @@ from pathlib import Path
 import socket
 import tempfile
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
 import pytest
@@ -189,6 +189,10 @@ async def _runtime(name, root, binary, env):
         command = node_runtime_command(name, root)
     if name == "pi-standing":
         run_env = standing_pi_env(run_env, root / "standing-seat")
+        command[1:1] = [
+            "--require",
+            str(Path(__file__).with_name("mail_ack_timing.cjs")),
+        ]
     process = await asyncio.create_subprocess_exec(
         *command,
         cwd=root,
@@ -256,9 +260,18 @@ async def _runtime(name, root, binary, env):
 
 @pytest.mark.usefixtures("source_cli_binary", "source_aweb_binary")
 @pytest.mark.asyncio
-@pytest.mark.parametrize("runtime", ["core", "channel", "pi-standing", "wake"])
+@pytest.mark.parametrize(
+    ("runtime", "interrupt_first_ack"),
+    [
+        pytest.param("core", False, id="core"),
+        pytest.param("channel", False, id="channel"),
+        pytest.param("pi-standing", False, id="pi-standing"),
+        pytest.param("pi-standing", True, id="pi-standing-interrupted-ack"),
+        pytest.param("wake", False, id="wake"),
+    ],
+)
 async def test_listener_restart_is_operator_only_and_catches_pending_mail(
-    privacy_app, runtime_packages, tmp_path, runtime
+    privacy_app, runtime_packages, tmp_path, runtime, interrupt_first_ack
 ):
     async with _local_sender_mail(
         privacy_app, tmp_path, False, False, False, standing=runtime == "pi-standing"
@@ -270,6 +283,25 @@ async def test_listener_restart_is_operator_only_and_catches_pending_mail(
         env,
         _,
     ):
+        if interrupt_first_ack:
+            first_ack_committed = asyncio.Event()
+            first_ack_interrupted = asyncio.Event()
+            on_mutation = privacy_app.app.state.on_mutation
+
+            async def hold_first_ack_hook(kind, context):
+                if kind == "message.acknowledged" and context["message_id"] == first_id:
+                    # The hook runs after commit. Let the real listener shutdown
+                    # interrupt it before the fixture records its delivery.
+                    first_ack_committed.set()
+                    try:
+                        await asyncio.Future()
+                    except asyncio.CancelledError:
+                        first_ack_interrupted.set()
+                        raise
+                return await on_mutation(kind, context)
+
+            privacy_app.app.state.on_mutation = hold_first_ack_hook
+
         listener = RecipientListener(privacy_app.app)
         await listener.start()
         privacy_app.app.state.public_origin = listener.url
@@ -293,9 +325,13 @@ async def test_listener_restart_is_operator_only_and_catches_pending_mail(
                         ),
                         "Pi startup welcome",
                     )
+                if interrupt_first_ack:
+                    await _until(first_ack_committed.is_set, "first Pi ack committed")
                 before = inputs()
                 before_messages = len(messages)
                 await listener.stop()
+                if interrupt_first_ack:
+                    assert first_ack_interrupted.is_set()
                 await asyncio.sleep(
                     0.15
                 )  # allow the already-open socket's EOF to be consumed
@@ -345,28 +381,40 @@ async def test_listener_restart_is_operator_only_and_catches_pending_mail(
                         if row.get("meta", row.get("details", {})).get("message_id")
                     ]
                     assert len(delivered) == 2, messages
-                expected_acks = {first_id, second_id}
-                # Delivery can precede the runtime's asynchronous ack. Wait
-                # for the server's actual read mutations rather than spending
-                # the acknowledgment deadline on repeated inbox HTTP reads.
-                await _until(
-                    lambda: (
-                        expected_acks
-                        <= {
-                            context["message_id"]
-                            for kind, context in privacy_app.dispatched
-                            if kind == "message.acknowledged"
-                            and context["alias"] == "bob"
-                        }
-                    ),
-                    f"{runtime} acknowledged both messages",
-                    timeout=10,
-                )
-                assert await privacy_app.db.fetch_value(
-                    "SELECT count(*) FROM {{tables.messages}} "
-                    "WHERE message_id = ANY($1::uuid[]) AND read_at IS NOT NULL",
-                    [UUID(message_id) for message_id in expected_acks],
-                ) == len(expected_acks)
+                # A listener can stop after the read commits and before its
+                # best-effort hook runs. Wait for the two durable read marks.
+                expected_acks = [UUID(first_id), UUID(second_id)]
+                wait_started = datetime.now(timezone.utc)
+                last_checked = None
+                read_marks = {}
+                try:
+                    async with asyncio.timeout(10):
+                        while True:
+                            rows = await privacy_app.db.fetch_all(
+                                "SELECT message_id, read_at FROM {{tables.messages}} "
+                                "WHERE message_id = ANY($1::uuid[])",
+                                expected_acks,
+                            )
+                            last_checked = datetime.now(timezone.utc)
+                            read_marks = {
+                                row["message_id"]: row["read_at"] for row in rows
+                            }
+                            if all(
+                                read_marks.get(mid) is not None for mid in expected_acks
+                            ):
+                                break
+                            await asyncio.sleep(0.025)
+                except TimeoutError:
+                    ack_trace = "\n".join(
+                        line
+                        for line in log_path.read_text().splitlines()
+                        if line.startswith("mail ack timing ")
+                    )
+                    pytest.fail(
+                        f"{runtime} acknowledgments exceeded the deadline "
+                        f"{(wait_started + timedelta(seconds=10)).isoformat()}; "
+                        f"last read check {last_checked}, read_at {read_marks}\n{ack_trace}"
+                    )
                 assert process.returncode is None
         finally:
             await listener.stop()

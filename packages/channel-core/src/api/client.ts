@@ -148,6 +148,11 @@ export class APIClient {
     return this.request("GET", path, undefined, true);
   }
 
+  /** One member of the authenticated team by alias, read fresh by key (aweb-aegq.4.9). */
+  async memberByAlias<T>(alias: string): Promise<T> {
+    return this.getFresh(`/v1/agents/by-alias/${encodeURIComponent(alias)}`);
+  }
+
   async post<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
     return this.request("POST", path, body, false, signal);
   }

@@ -43,6 +43,7 @@ func formatWhoPerson(v any) string {
 
 func newWhoCmd() *cobra.Command {
 	var registry string
+	var session bool
 	cmd := &cobra.Command{
 		Use:   "who",
 		Short: "Show who an agent is and who answers for it, or who you are",
@@ -51,6 +52,12 @@ func newWhoCmd() *cobra.Command {
 			"somebody inviting you into a team on their own domain asks you for.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if session {
+				if cmd.Flags().Changed("registry") {
+					return usage("--session uses the run grant's recorded binding. Remove --registry and rerun.")
+				}
+				return runWhoSession(cmd)
+			}
 			if none, err := resolveHome(cmd); err == nil && noHome(none) && registry == "" {
 				if person, err := personlocal.Selected(); err == nil {
 					return printOutput(cmd, whoPerson{ID: person.ID, Domain: person.Domain, Address: person.Address}, formatWhoPerson)
@@ -68,6 +75,7 @@ func newWhoCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&registry, "registry", "", "Registry origin; it must equal the home's pinned registry")
+	cmd.Flags().BoolVar(&session, "session", false, "Show the run grant's recorded subject and local expiry")
 	return cmd
 }
 
@@ -75,6 +83,17 @@ func newWhoCmd() *cobra.Command {
 // from the home's pinned registry; the domain's root comes from its _awid
 // DNS record. A presentation that needs no evidence is answered offline.
 func executeWho(ctx context.Context, home standinghome.Home, registry string, resolver awid.TXTResolver) (whoAnswer, error) {
+	return executeWhoReading(ctx, home, registry, resolver, nil)
+}
+
+// ownStatus is the status reader of a home's own chain at its pinned
+// registry, for the domain's checked authority.
+type ownStatus func(registry, domain string, authority awid.DomainAuthority) (idexchange.Status, error)
+
+// executeWhoReading is executeWho whose status evidence is read through
+// status, when it is not nil: a command's parent checks share their reads
+// (mail_parent.go). With nil, the check has a status client of its own.
+func executeWhoReading(ctx context.Context, home standinghome.Home, registry string, resolver awid.TXTResolver, status ownStatus) (whoAnswer, error) {
 	identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(home.Root, "identity.yaml"))
 	if err != nil {
 		return whoAnswer{}, err
@@ -86,7 +105,7 @@ func executeWho(ctx context.Context, home standinghome.Home, registry string, re
 	if err != nil {
 		return whoAnswer{}, err
 	}
-	result, err := verifyOwnIdentity(ctx, identity, bundle, resolver)
+	result, err := verifyOwnIdentityReading(ctx, identity, bundle, resolver, status)
 	if err != nil {
 		return whoAnswer{}, err
 	}
@@ -98,6 +117,12 @@ func executeWho(ctx context.Context, home standinghome.Home, registry string, re
 // checked against the domain's _awid record; a presentation that needs no
 // evidence is answered offline.
 func verifyOwnIdentity(ctx context.Context, identity *awconfig.WorktreeIdentity, bundle map[string]any, resolver awid.TXTResolver) (idexchange.WhoResult, error) {
+	return verifyOwnIdentityReading(ctx, identity, bundle, resolver, nil)
+}
+
+// verifyOwnIdentityReading is verifyOwnIdentity whose status evidence is read
+// through status, when it is not nil.
+func verifyOwnIdentityReading(ctx context.Context, identity *awconfig.WorktreeIdentity, bundle map[string]any, resolver awid.TXTResolver, status ownStatus) (idexchange.WhoResult, error) {
 	id := identity.DID
 	if identity.StableID != "" {
 		id = identity.StableID
@@ -157,7 +182,11 @@ func verifyOwnIdentity(ctx context.Context, identity *awconfig.WorktreeIdentity,
 			if err != nil {
 				return idexchange.WhoResult{}, err
 			}
-			opts.Status = idexchange.StatusFor(client, domain, authority)
+			if status == nil {
+				opts.Status = idexchange.StatusFor(client, domain, authority)
+			} else if opts.Status, err = status(pin, domain, authority); err != nil {
+				return idexchange.WhoResult{}, err
+			}
 		}
 		if identity.StableID != "" {
 			opts.ReceivedEnrollment = func(ctx context.Context, id, key string) awid.IDTreeEnrollmentResult {

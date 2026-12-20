@@ -57,6 +57,31 @@ interface LocalAgentResolution {
   lifetime?: string;
 }
 
+/** One member by key: a roster entry, its team and its standing (aweb-aegq.4.9). */
+interface MemberLookupResponse extends LocalAgentResolution {
+  team_id?: string;
+  standing?: string;
+}
+
+/** A server without the member lookup routes: a 404 or 405 without member_not_found. */
+const MEMBER_LOOKUP_UNSUPPORTED = Symbol("member lookup unsupported");
+
+function lookupRefusal(error: unknown): "member_not_found" | typeof MEMBER_LOOKUP_UNSUPPORTED | undefined {
+  const status = (error as { statusCode?: unknown } | null)?.statusCode;
+  if (status !== 404 && status !== 405) return undefined;
+  if (status === 404) {
+    try {
+      const body = String((error as { body?: unknown }).body ?? "");
+      if ((JSON.parse(body) as { detail?: { code?: unknown } }).detail?.code === "member_not_found") {
+        return "member_not_found";
+      }
+    } catch {
+      // Not the lookup's coded answer.
+    }
+  }
+  return MEMBER_LOOKUP_UNSUPPORTED;
+}
+
 interface LocalAgentsResponse {
   team_id?: string;
   agents?: LocalAgentResolution[];
@@ -129,6 +154,9 @@ export interface SenderMembership {
   team_id: string;
   member_did_aw?: string | null;
   state: "active" | "inactive" | "unknown";
+  /** The member row's current did:key, sent only while active; a server that predates it sends none. */
+  member_did_key?: string | null;
+  member_alias?: string | null;
 }
 
 interface ReceivedSenderCheck {
@@ -146,6 +174,7 @@ interface ResolvedTrustMetadata {
   stableIdentityCheck?: PreparedStableIdentityCheck;
   receivedSender?: ReceivedSenderCheck;
   receivedLocalSender?: { did: string; status: VerificationStatus };
+  projectedLocalSender?: { did: string; status: VerificationStatus };
 }
 
 interface ResolveTrustContext {
@@ -194,6 +223,7 @@ export class SenderTrustManager {
   private readonly localMismatchRefreshAfter = new Map<string, number>();
   private teamRosterCache: TeamRosterCacheEntry | undefined;
   private teamRosterRequest: Promise<TeamRosterSnapshot> | undefined;
+  private memberLookupUnsupported = false;
 
   constructor(
     private readonly client: APIClient,
@@ -258,6 +288,15 @@ export class SenderTrustManager {
       const resolved: ResolvedTrustMetadata = {
         trustAddress: this.canonicalTrustAddress(trimmedAddress), meta: this.unavailableAgentMeta(),
         receivedLocalSender: local,
+      };
+      this.preparedMetadata.add(resolved);
+      return resolved;
+    }
+    const projected = context && !fromStableID && this.prepareProjectedSameTeamSender(status, trimmedAddress, context);
+    if (projected) {
+      const resolved: ResolvedTrustMetadata = {
+        trustAddress: this.canonicalTrustAddress(trimmedAddress), meta: this.unavailableAgentMeta(),
+        projectedLocalSender: projected,
       };
       this.preparedMetadata.add(resolved);
       return resolved;
@@ -462,6 +501,13 @@ export class SenderTrustManager {
       return { status: local.status, stored: local.status === "verified"
         ? releaseTeamNamePin(store, rawAddress, rawAddress, this.now()) : false };
     }
+    if (resolved?.projectedLocalSender) {
+      const local = resolved.projectedLocalSender;
+      if (!acceptedInput || recipientBindingMismatch) return { status, stored: false };
+      if (local.did !== fromDID || fromStableID) return { status: "verification_stale", stored: false };
+      return { status: local.status, stored: local.status === "verified"
+        ? releaseTeamNamePin(store, rawAddress, resolved.trustAddress, this.now()) : false };
+    }
     if (resolved?.receivedSender) {
       const received = resolved.receivedSender;
       if (!acceptedInput || recipientBindingMismatch || !fromDID) return { status, stored: false };
@@ -585,6 +631,10 @@ export class SenderTrustManager {
     result.status = "verification_stale";
     if (!member) return result;
     if (member.member_did_aw || member.state === "inactive"
+      // The member's current key, when the server sends it, must be the
+      // signing key: mail signed before a replace-key does not verify
+      // (aweb-aegm.11). A server without the field leaves today's check.
+      || (member.member_did_key && member.member_did_key !== context.fromDID)
       || (protectedTeam && member.team_id && protectedTeam !== member.team_id)
       || (addressNamespace && member.team_id && !referenceMatches(member.team_id))
       || (context.projectedSenderDID && context.projectedSenderDID !== context.fromDID)) {
@@ -594,6 +644,46 @@ export class SenderTrustManager {
     if (member.state !== "active" || !namespace(member.team_id) || !context.projectedSenderDID || !context.fromDID) return result;
     try { extractPublicKey(context.fromDID); } catch { result.status = "identity_mismatch"; return result; }
     result.status = "verified";
+    return result;
+  }
+
+  /**
+   * A same-team local sender settled by the read's own membership projection,
+   * with no roster read (aweb-aegq.3.1). The projection comes from the same
+   * authenticated delivery server as the roster, carries certificate standing
+   * the roster does not, and names the member's current key. Only a
+   * reference the live roster would answer (a member name, or an address in
+   * the selected team's namespace) whose projection settles the question is
+   * handled; anything else, including a server that omits
+   * member_did_key, returns undefined and takes the live roster path.
+   */
+  private prepareProjectedSameTeamSender(
+    status: VerificationStatus | undefined, rawAddress: string, context: ResolveTrustContext,
+  ): { did: string; status: VerificationStatus } | undefined {
+    const member = context.senderMembership;
+    const selected = this.teamID;
+    if (!member || !selected || member.team_id !== selected || member.member_did_aw) return;
+    const alias = this.teamRosterAliasReference(rawAddress);
+    if (alias === undefined) return;
+    // A server that sends the member's current key sends its alias with it;
+    // without both the roster path decides, as before.
+    if (member.state === "active" && (!member.member_did_key || !member.member_alias)) return;
+    const result = { did: context.fromDID || "", status: status || "unverified" };
+    if (!isTrustedVerificationStatus(result.status)) return result;
+    const protectedTeam = context.senderTeamID || "";
+    if (member.state === "inactive"
+      || (protectedTeam && protectedTeam !== member.team_id)
+      || (context.projectedSenderDID && context.projectedSenderDID !== context.fromDID)) {
+      result.status = "identity_mismatch";
+    } else if (member.state !== "active" || !context.fromDID) {
+      result.status = "verification_stale";
+    } else if (member.member_did_key !== context.fromDID || member.member_alias !== alias) {
+      // The signed sender name must be this member's current alias: the name
+      // binds to the signing key at read time, as the roster made it.
+      result.status = "identity_mismatch";
+    } else {
+      result.status = "verified";
+    }
     return result;
   }
 
@@ -1164,6 +1254,16 @@ export class SenderTrustManager {
       throw new Error("team roster resolution requires authenticated team access");
     }
 
+    // One member by key (aweb-aegq.4.9). Only a server without the lookup
+    // routes is read through the roster, as before.
+    const member = await this.lookupMember(localAlias);
+    if (member === null) {
+      throw Object.assign(new Error(`local alias ${localAlias} is not a current member of the authenticated team`), {
+        statusCode: 404,
+      });
+    }
+    if (member !== undefined) return this.localIdentity(member, localAlias);
+
     const roster = presentationRoster
       ? await presentationRoster(localAlias)
       : await this.resolveAuthenticatedTeamRoster(forceRefresh);
@@ -1180,6 +1280,39 @@ export class SenderTrustManager {
         statusCode: 404,
       });
     }
+    return this.localIdentity(response, localAlias);
+  }
+
+  /**
+   * The member by alias, read fresh by key: the member, null for a definitive
+   * absence (member_not_found, or a certificate out of standing, which the
+   * roster omits too), or undefined when the server lacks the routes.
+   */
+  private async lookupMember(alias: string): Promise<LocalAgentResolution | null | undefined> {
+    if (this.memberLookupUnsupported || typeof this.client.memberByAlias !== "function") return undefined;
+    let member: MemberLookupResponse;
+    try {
+      member = await this.client.memberByAlias<MemberLookupResponse>(alias);
+    } catch (error) {
+      const refusal = lookupRefusal(error);
+      if (refusal === "member_not_found") return null;
+      if (refusal === MEMBER_LOOKUP_UNSUPPORTED) {
+        this.memberLookupUnsupported = true;
+        return undefined;
+      }
+      throw error;
+    }
+    if ((member.team_id || "").trim() !== this.teamID) {
+      throw new Error("member lookup answered for another team");
+    }
+    if (member.standing === "inactive") return null;
+    if (member.standing !== "active") {
+      throw new Error(`member ${alias} standing is ${JSON.stringify(member.standing)}: retry`);
+    }
+    return member;
+  }
+
+  private localIdentity(response: LocalAgentResolution, localAlias: string): ResolvedIdentity {
     const did = (response.did_key || "").trim();
     if (did) {
       extractPublicKey(did);

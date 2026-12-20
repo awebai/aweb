@@ -167,7 +167,7 @@ integration() {
   run test-tmux-guard
   # The native journeys and the guards they share. The released aw's lanes
   # (test-a2a-gateway-e2e, test-channel-integration, test-e2e-oss-journey,
-  # test-federation-oss-e2e, cli-e2e, e2e-folio-wakes) pair with the frozen
+  # test-federation-oss-e2e, e2e-folio-wakes) pair with the frozen
   # registry (docs/awid-controller-requests.md, "Rollout and measurement") and
   # run in main's gate.
   run test-e2e-controls

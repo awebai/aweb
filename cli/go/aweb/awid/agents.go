@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -227,36 +228,57 @@ func (r *TeamRosterResolver) resolve(ctx context.Context, identifier string, for
 	if !ok || r.Client == nil {
 		return nil, fmt.Errorf("TeamRosterResolver: unsupported team member reference %q", identifier)
 	}
-	roster, err := r.readRoster(ctx, teamID, forceRefresh)
+	// One member by key (aweb-aegq.4.9). Only a server without the lookup
+	// routes is read through the roster, and its scope, as before.
+	if r.authenticatedFor(teamID) && !r.Client.memberLookupUnsupported.Load() {
+		agent, found, err := r.Client.lookupMember(ctx, "/v1/agents/by-alias/"+url.PathEscape(alias))
+		if !errors.Is(err, errMemberLookupUnsupported) {
+			if err != nil {
+				return nil, err
+			}
+			if !found {
+				return nil, &APIError{StatusCode: 404, Body: "local alias is not a current member of the authenticated team"}
+			}
+			return rosterIdentity(agent, alias, identifier)
+		}
+		r.Client.memberLookupUnsupported.Store(true)
+	}
+	roster, err := r.readRoster(ctx, teamID, alias, forceRefresh)
 	if err != nil {
 		return nil, err
 	}
 	if agent, found := roster.agents[alias]; found {
-		did := strings.TrimSpace(agent.DIDKey)
-		var publicKey ed25519.PublicKey
-		if did != "" {
-			raw, err := ExtractPublicKey(did)
-			if err != nil {
-				return nil, fmt.Errorf("TeamRosterResolver: invalid roster did:key: %w", err)
-			}
-			publicKey = ed25519.PublicKey(raw)
-		}
-		return &ResolvedIdentity{
-			DID:           did,
-			StableID:      strings.TrimSpace(agent.DIDAW),
-			Address:       firstNonEmpty(strings.TrimSpace(agent.Address), identifier),
-			Handle:        alias,
-			PublicKey:     publicKey,
-			Custody:       CustodySelf,
-			IdentityScope: NormalizeIdentityScope(agent.IdentityScope),
-			ResolvedAt:    time.Now().UTC(),
-			ResolvedVia:   "team_roster",
-		}, nil
+		return rosterIdentity(agent, alias, identifier)
 	}
 	if roster.incomplete {
 		return nil, errors.New("local alias is absent from an incomplete authenticated team roster")
 	}
 	return nil, &APIError{StatusCode: 404, Body: "local alias not found in authenticated team roster"}
+}
+
+// rosterIdentity is a team member's identity, from its roster entry or its
+// lookup: the same member row on the same authenticated server.
+func rosterIdentity(agent AgentView, alias, identifier string) (*ResolvedIdentity, error) {
+	did := strings.TrimSpace(agent.DIDKey)
+	var publicKey ed25519.PublicKey
+	if did != "" {
+		raw, err := ExtractPublicKey(did)
+		if err != nil {
+			return nil, fmt.Errorf("TeamRosterResolver: invalid roster did:key: %w", err)
+		}
+		publicKey = ed25519.PublicKey(raw)
+	}
+	return &ResolvedIdentity{
+		DID:           did,
+		StableID:      strings.TrimSpace(agent.DIDAW),
+		Address:       firstNonEmpty(strings.TrimSpace(agent.Address), identifier),
+		Handle:        alias,
+		PublicKey:     publicKey,
+		Custody:       CustodySelf,
+		IdentityScope: NormalizeIdentityScope(agent.IdentityScope),
+		ResolvedAt:    time.Now().UTC(),
+		ResolvedVia:   "team_roster",
+	}, nil
 }
 
 type AgentInboundModeResponse struct {
@@ -333,21 +355,67 @@ func (c *Client) PublishMyEncryptionKey(ctx context.Context, assertion *Encrypti
 	return &out, nil
 }
 
-func (r *TeamRosterResolver) readRoster(ctx context.Context, teamID string, forceRefresh bool) (teamRosterSnapshot, error) {
-	if forceRefresh {
-		if scope, ok := ctx.Value(senderRosterScopeKey{}).(*sync.Map); ok {
-			read, _ := scope.LoadOrStore(r, sync.OnceValues(func() (teamRosterSnapshot, error) {
-				return r.fetchRoster(ctx, teamID, true)
-			}))
-			return read.(func() (teamRosterSnapshot, error))()
-		}
+// scopedRoster is one resolver's roster in a sender-roster scope: the
+// snapshot the scope reads once, replaced by a sender's re-read, and the
+// senders already re-read, with a re-read's failure.
+type scopedRoster struct {
+	mu       sync.Mutex
+	read     bool
+	snapshot teamRosterSnapshot
+	err      error
+	reread   map[string]error
+}
+
+// readRoster reads the team roster. A forced read in a sender-roster scope
+// shares one snapshot across the scope. A scope can outlive its snapshot (a
+// long-running watch), so a sender the shared snapshot lacks gets one more
+// read of its own, whose answer the scope keeps; a sender is re-read at most
+// once in the scope, and a failed re-read is that sender's answer
+// (aweb-aegq.4.8).
+func (r *TeamRosterResolver) readRoster(ctx context.Context, teamID, alias string, forceRefresh bool) (teamRosterSnapshot, error) {
+	if !forceRefresh {
+		return r.fetchRoster(ctx, teamID, false)
 	}
-	return r.fetchRoster(ctx, teamID, forceRefresh)
+	scope, ok := ctx.Value(senderRosterScopeKey{}).(*sync.Map)
+	if !ok {
+		return r.fetchRoster(ctx, teamID, true)
+	}
+	value, _ := scope.LoadOrStore(r, &scopedRoster{reread: map[string]error{}})
+	shared := value.(*scopedRoster)
+	shared.mu.Lock()
+	defer shared.mu.Unlock()
+	if !shared.read {
+		shared.read = true
+		shared.snapshot, shared.err = r.fetchRoster(ctx, teamID, true)
+		return shared.snapshot, shared.err
+	}
+	if shared.err != nil {
+		return shared.snapshot, shared.err
+	}
+	if _, found := shared.snapshot.agents[alias]; found {
+		return shared.snapshot, nil
+	}
+	if err, reread := shared.reread[alias]; reread {
+		return shared.snapshot, err
+	}
+	fresh, err := r.fetchRoster(ctx, teamID, true)
+	shared.reread[alias] = err
+	if err != nil {
+		return teamRosterSnapshot{}, err
+	}
+	shared.snapshot = fresh
+	return fresh, nil
+}
+
+// authenticatedFor is whether the resolver's client speaks for teamID with a
+// team certificate or grant.
+func (r *TeamRosterResolver) authenticatedFor(teamID string) bool {
+	return strings.TrimSpace(r.Client.teamID) == teamID && (len(r.Client.signingKey) != 0 || r.Client.interactiveSigner != nil) &&
+		(strings.TrimSpace(r.Client.teamCertHeader) != "" || strings.TrimSpace(r.Client.grantID) != "")
 }
 
 func (r *TeamRosterResolver) fetchRoster(ctx context.Context, teamID string, forceRefresh bool) (teamRosterSnapshot, error) {
-	if strings.TrimSpace(r.Client.teamID) != teamID || (len(r.Client.signingKey) == 0 && r.Client.interactiveSigner == nil) ||
-		(strings.TrimSpace(r.Client.teamCertHeader) == "" && strings.TrimSpace(r.Client.grantID) == "") {
+	if !r.authenticatedFor(teamID) {
 		return teamRosterSnapshot{}, errors.New("TeamRosterResolver: authenticated team access is required")
 	}
 	var out ListAgentsResponse

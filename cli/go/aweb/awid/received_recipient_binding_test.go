@@ -59,6 +59,9 @@ func TestChatHistoryRefusesAnotherRecipientBeforeSenderLookup(t *testing.T) {
 			}
 			rosterReads := 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if olderServerWithoutMemberLookup(w, r) {
+					return
+				}
 				switch r.URL.Path {
 				case "/v1/chat/sessions/" + env.ConversationID + "/messages":
 					_ = json.NewEncoder(w).Encode(ChatHistoryResponse{Messages: []ChatMessage{{
