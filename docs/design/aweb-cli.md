@@ -703,7 +703,9 @@ refuses, and the earlier drain stays recorded. It is refused:
 - when no owner was recorded: "an earlier machine custody drain has no
   recorded owner and cannot be taken over";
 - when the lease file is no longer the one recorded in `drain_lease`, because
-  it was removed or replaced: "the lease of an earlier machine custody drain
+  it was removed or replaced while the old one is still open (a filesystem
+  reuses an inode number only once no process holds the file, so a match
+  with a free lock still shows that nothing holds the recorded lock): "the lease of an earlier machine custody drain
   was replaced, so its process cannot be shown to have ended".
 
 In the last two cases no command may take the drain over, and resident custody

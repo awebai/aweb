@@ -303,7 +303,11 @@ func TestMachineCustodyDrainLeftByAKilledChange(t *testing.T) {
 
 // A free lock proves the recording process gone only on the lease file it
 // locked: a lease removed or replaced while its drain is recorded refuses
-// the takeover and keeps admission fenced.
+// the takeover and keeps admission fenced. The old lease stays open here, as
+// it would in a recording process that is still alive: only then is its
+// inode number certain not to be reused by the new file. Once nothing holds
+// the old file, a new one may get its number, and a takeover then is safe:
+// nothing holds the recorded lock.
 func TestMachineCustodyDrainNeedsTheSameLease(t *testing.T) {
 	for name, replace := range map[string]func(string) error{
 		"removed": os.Remove,
@@ -321,6 +325,11 @@ func TestMachineCustodyDrainNeedsTheSameLease(t *testing.T) {
 			if err != nil || before.DrainLease == "" {
 				t.Fatalf("the drain does not record its lease: %+v %v", before, err)
 			}
+			held, err := os.Open(filepath.Join(dir, machineCustodyDrainLeaseFile))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer held.Close()
 			if err := replace(filepath.Join(dir, machineCustodyDrainLeaseFile)); err != nil {
 				t.Fatal(err)
 			}
