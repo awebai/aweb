@@ -130,9 +130,10 @@ func (p *parentStatus) reader(registry, domain string, authority awid.DomainAuth
 	return reader, nil
 }
 
-// parentStatusReader is idexchange.Status for one checked authority. Beside
-// the status client's reuse of good evidence, it keeps the failure of each
-// exact request that could not be read, so the command does not ask again.
+// parentStatusReader reads the status evidence of one checked authority.
+// Beside the status client's reuse of good evidence, it keeps the failure of
+// each exact request that could not be read, so the command does not ask
+// again.
 type parentStatusReader struct {
 	evidence parentEvidence
 	since    time.Time
@@ -140,21 +141,18 @@ type parentStatusReader struct {
 	failed   map[string]error
 }
 
-func (r *parentStatusReader) IDChainEvidence(ctx context.Context, bundle map[string]any, subject awid.IDChainSubject, domain string) *awid.IDChainEvidence {
+func (r *parentStatusReader) read(ctx context.Context, bundle map[string]any, subject awid.IDChainSubject, domain string) (*awid.IDChainEvidence, error) {
 	key := parentStatusRequest(bundle, subject, domain)
 	if key != "" {
 		r.mu.Lock()
-		_, failed := r.failed[key]
+		failure, failed := r.failed[key]
 		r.mu.Unlock()
 		if failed {
-			return &awid.IDChainEvidence{Status: map[string]any{}, NamespaceAuthority: map[string]any{}}
+			return nil, failure
 		}
 	}
 	evidence, err := r.evidence.ReadIDChainEvidence(ctx, bundle, subject, domain)
-	if err == nil {
-		return evidence
-	}
-	if key != "" {
+	if err != nil && key != "" {
 		r.mu.Lock()
 		if r.failed == nil {
 			r.failed = make(map[string]error)
@@ -162,8 +160,24 @@ func (r *parentStatusReader) IDChainEvidence(ctx context.Context, bundle map[str
 		r.failed[key] = err
 		r.mu.Unlock()
 	}
-	// The same evidence as the status client's, for a read that failed.
-	return &awid.IDChainEvidence{Status: map[string]any{}, NamespaceAuthority: map[string]any{}}
+	return evidence, err
+}
+
+// parentStatusCall is idexchange.Status for the check of one line. It keeps
+// the failure of the line's status read: the line's reason says it.
+type parentStatusCall struct {
+	reader *parentStatusReader
+	err    error
+}
+
+func (c *parentStatusCall) IDChainEvidence(ctx context.Context, bundle map[string]any, subject awid.IDChainSubject, domain string) *awid.IDChainEvidence {
+	evidence, err := c.reader.read(ctx, bundle, subject, domain)
+	if err != nil {
+		c.err = err
+		// The status client's own evidence for a read that failed.
+		return &awid.IDChainEvidence{Status: map[string]any{}, NamespaceAuthority: map[string]any{}}
+	}
+	return evidence
 }
 
 // parentStatusRequest is the exact status request that subject's chain asks
@@ -181,57 +195,120 @@ func parentStatusRequest(bundle map[string]any, subject awid.IDChainSubject, dom
 	return key
 }
 
-func verifiedParentAgent(ctx context.Context, c messaging, message awid.InboxMessage, sender, other string) bool {
+// parentProof is what the check of one parent line found.
+type parentProof int
+
+const (
+	// parentLineRefused: a definite answer that the line is not the thread's
+	// agent's, or a line that carries no proof that it is. It stays mail.
+	parentLineRefused parentProof = iota
+	// parentLineProven: the thread's own agent sent the line.
+	parentLineProven
+	// parentLineUnchecked: the proof could not be read now (DNS, the
+	// registry's route, its refusal or its rate limit). The thread keeps its
+	// last verified parent and says so (threadState.ParentUnchecked).
+	parentLineUnchecked
+)
+
+// uncheckedParentLine is the newest parent line that could not be checked,
+// with no verified line after it that set or cleared the parent. Reason is
+// the verifier's status, and the HTTP status of the failed read when there
+// is one.
+type uncheckedParentLine struct {
+	MessageID string `json:"message_id"`
+	Reason    string `json:"reason"`
+}
+
+// checkParentLine checks one parent line. Tests give the answers.
+var checkParentLine = verifiedParentAgent
+
+// verifiedParentAgent checks that the thread's own agent sent a parent line.
+// For a line that could not be checked, the reason says why.
+func verifiedParentAgent(ctx context.Context, c messaging, message awid.InboxMessage, sender, other string) (parentProof, string) {
 	if c.person == nil {
 		if sender != c.identity().id() {
-			return false
+			return parentLineRefused, ""
 		}
 		who, err := executeWho(ctx, c.Home, "", teamServiceResolver)
-		return err == nil && parentAgentIdentity(who, sender) && who.HumanID != nil && *who.HumanID == other
+		if err != nil {
+			return parentLineUnchecked, uncheckedParentReason(string(awid.IDRefusalEvidenceUnavailable), err)
+		}
+		return parentAgentProof(who, sender, who.HumanID != nil && *who.HumanID == other, nil)
 	}
 	// A person cannot give a parent. Verify the other participant's exact
 	// original message and ID presentation through the ordinary verifier.
 	if other != c.identity().id() {
-		return false
+		return parentLineRefused, ""
 	}
+	// What the line presents decides here, and reading again cannot change
+	// it: no ID chain, or one that names no domain, is no proof.
 	subject := awid.IDChainSubject{ID: sender, DIDKey: message.FromDID}
 	plan, err := awid.IDStatusRequest(message.IDChain, subject, "")
 	if err != nil {
-		return false
+		return parentLineRefused, ""
 	}
 	domain, _ := plan["domain"].(string)
+	if domain == "" {
+		return parentLineRefused, ""
+	}
+	unavailable := string(awid.IDRefusalEvidenceUnavailable)
 	pin, err := registrysel.DomainRegistry(ctx, teamServiceResolver, domain, c.Service.Registry)
 	if err != nil {
-		return false
+		return parentLineUnchecked, uncheckedParentReason(unavailable, err)
 	}
 	if message.FromStableID == "" {
 		// Only the existing team pin gets its configured transport.
 		// Other domains use the registry selected independently by DNS.
 		authority, err := registrysel.CheckPin(ctx, teamServiceResolver, domain, pin)
 		if err != nil {
-			return false
+			return parentLineUnchecked, uncheckedParentReason(unavailable, err)
 		}
-		status, err := c.parentStatus.reader(c.Service.Registry, domain, authority)
+		reader, err := c.parentStatus.reader(c.Service.Registry, domain, authority)
 		if err != nil {
-			return false
+			return parentLineUnchecked, uncheckedParentReason(unavailable, err)
 		}
+		status := &parentStatusCall{reader: reader}
 		who, err := executeWhoReceived(ctx, message, idexchange.WhoOptions{Status: status})
-		return err == nil && parentAgentIdentity(who, sender)
+		if err != nil {
+			return parentLineUnchecked, uncheckedParentReason(unavailable, err)
+		}
+		return parentAgentProof(who, sender, true, status.err)
 	}
 	export, err := exportMailEnvelope([]awid.InboxMessage{message}, message.MessageID)
 	if err != nil {
-		return false
+		return parentLineRefused, ""
 	}
 	raw, err := json.Marshal(export)
 	if err != nil {
-		return false
+		return parentLineRefused, ""
 	}
 	options := verifyOptions{TXTResolver: teamServiceResolver}
 	if awid.SameRegistryOrigin(pin, c.Service.Registry) {
 		options.RegistryURL = c.Service.Registry
 	}
-	who := verifyExportedMessage(ctx, raw, options)
-	return parentAgentIdentity(who, sender)
+	return parentAgentProof(verifyExportedMessage(ctx, raw, options), sender, true, nil)
+}
+
+// parentAgentProof reads a checked sender: the agent, with paired true; a
+// check whose evidence could not be read (failure is the failed read, when
+// known); or anything else, a definite answer that it is not the agent.
+func parentAgentProof(who whoAnswer, sender string, paired bool, failure error) (parentProof, string) {
+	switch {
+	case paired && parentAgentIdentity(who, sender):
+		return parentLineProven, ""
+	case who.Outcome == string(awid.IDChainOutcomeUnavailable):
+		return parentLineUnchecked, uncheckedParentReason(firstNonEmpty(who.Reason, who.Outcome), failure)
+	}
+	return parentLineRefused, ""
+}
+
+// uncheckedParentReason is status, with the HTTP status of err when it has
+// one. It holds no error text: no address or route of the failed read.
+func uncheckedParentReason(status string, err error) string {
+	if code, ok := awid.HTTPStatusCode(err); ok {
+		return fmt.Sprintf("%s (HTTP %d)", status, code)
+	}
+	return status
 }
 
 func parentAgentIdentity(who whoAnswer, sender string) bool {
@@ -239,10 +316,20 @@ func parentAgentIdentity(who whoAnswer, sender string) bool {
 		who.IdentityValid != nil && *who.IdentityValid
 }
 
+// foldThreadParents takes the newest verified parent line of the thread. A
+// newer setting or clear that could not be checked leaves that parent, and
+// the state names the line (ParentUnchecked) until a verified line after it
+// sets or clears the parent. Only a verified line is a line: any other stays
+// mail.
 func foldThreadParents(ctx context.Context, c messaging, id string, rows []awid.InboxMessage, indexed *awid.ConversationItem, state *threadState) {
 	self := c.identity().id()
 	pair := nativeThreadPair(indexed, id, self)
-	checked := map[threadIdentity]bool{}
+	type lineCheck struct {
+		proof  parentProof
+		reason string
+	}
+	checked := map[threadIdentity]lineCheck{}
+	var unchecked *uncheckedParentLine
 	for _, row := range rows {
 		value, isLine := parentLine(row.Body)
 		if !isLine || row.ConversationID != id || row.MessageID == "" || state.parentLines[row.MessageID].sender != "" {
@@ -273,12 +360,21 @@ func foldThreadParents(ctx context.Context, c messaging, id string, rows []awid.
 			continue
 		}
 		key := threadIdentity{row.FromDID, row.FromStableID}
-		agent, known := checked[key]
+		check, known := checked[key]
 		if !known {
-			agent = verifiedParentAgent(ctx, c, row, sender, other)
-			checked[key] = agent
+			check.proof, check.reason = checkParentLine(ctx, c, row, sender, other)
+			checked[key] = check
 		}
-		if !agent {
+		valid := value == "none" || conversationUUID.MatchString(value)
+		switch check.proof {
+		case parentLineUnchecked:
+			// A setting or clear that could not be checked: the parent
+			// stays, and the state says so. The line stays mail.
+			if valid {
+				unchecked = &uncheckedParentLine{MessageID: row.MessageID, Reason: check.reason}
+			}
+			continue
+		case parentLineRefused:
 			continue
 		}
 		if state.parentLines == nil {
@@ -287,11 +383,12 @@ func foldThreadParents(ctx context.Context, c messaging, id string, rows []awid.
 		state.parentLines[row.MessageID] = verifiedParentLine{sender: sender, body: row.Body}
 		switch {
 		case value == "none":
-			state.ParentConversationID = ""
+			state.ParentConversationID, unchecked = "", nil
 		case conversationUUID.MatchString(value):
-			state.ParentConversationID = value
+			state.ParentConversationID, unchecked = value, nil
 		}
 	}
+	state.ParentUnchecked = unchecked
 }
 
 // walkThreadParents only uses the existing participant-authorized read. A

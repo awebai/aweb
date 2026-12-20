@@ -140,8 +140,8 @@ func TestPersonChecksOneAgentOnceForManyChildThreads(t *testing.T) {
 	reads := watchParentStatusReads(t)
 
 	one := person("show", "--conversation-id", children[0]).thread(t)
-	if one.Thread.ParentConversationID != parent {
-		t.Fatalf("the person reads the first step's parent %q; want %q (failed status reads: %v)", one.Thread.ParentConversationID, parent, reads.failures())
+	if one.Thread.ParentConversationID != parent || one.Thread.ParentUnchecked != nil {
+		t.Fatalf("the person reads the first step's parent %q, unchecked %+v; want %q (failed status reads: %v)", one.Thread.ParentConversationID, one.Thread.ParentUnchecked, parent, reads.failures())
 	}
 	single := reads.count.Swap(0)
 	if single < 1 {
@@ -159,8 +159,10 @@ func TestPersonChecksOneAgentOnceForManyChildThreads(t *testing.T) {
 }
 
 // A status read that the registry refuses is asked once in a command, not
-// once for each thread; its line counts for nothing in that command, as
-// before. The next command asks again, and gives the parent.
+// once for each thread. In that command the parent line counts for nothing:
+// the threads have no parent, and their state names the line that could not
+// be checked (parent_unchecked), with no unknown. The next command asks
+// again, gives the parent, and nothing is unchecked.
 func TestPersonAsksOnceForAStatusThatCannotBeRead(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
@@ -173,25 +175,41 @@ func TestPersonAsksOnceForAStatusThatCannotBeRead(t *testing.T) {
 	reads := watchParentStatusReads(t)
 	reads.refuse.Store(true)
 
-	if shown := person("show", "--conversation-id", child).thread(t); shown.Thread.ParentConversationID != "" {
-		t.Fatalf("while the status read is refused the person reads parent %q; want none", shown.Thread.ParentConversationID)
+	unchecked := func(where string, state threadState, messages []awid.InboxMessage) {
+		t.Helper()
+		line := state.ParentUnchecked
+		if state.ParentConversationID != "" || state.Unknown != "" || line == nil || !strings.HasPrefix(line.Reason, "evidence_unavailable") {
+			t.Fatalf("while the status read is refused %s reads parent %q, unchecked %+v, unknown %q; want no parent, the line unchecked, and nothing unknown", where, state.ParentConversationID, line, state.Unknown)
+		}
+		for _, row := range messages {
+			if row.MessageID == line.MessageID {
+				if value, ok := parentLine(row.Body); !ok || value != parent {
+					t.Fatalf("%s names %s as the unchecked line; its body is %q", where, line.MessageID, row.Body)
+				}
+				return
+			}
+		}
+		if messages != nil {
+			t.Fatalf("%s names %s as the unchecked line; it is no mail of the thread", where, line.MessageID)
+		}
 	}
+	shown := person("show", "--conversation-id", child).thread(t)
+	unchecked("show", shown.Thread, shown.Messages)
 	if reads.count.Swap(0) == 0 {
 		t.Fatal("no status read was refused")
 	}
 	listed := stateOfThreads(t, person("threads", "--state"))
 	for _, id := range []string{child, sibling} {
-		if item := listed[id]; item.ParentConversationID != "" {
-			t.Fatalf("while the status read is refused threads --state reads %s as %+v; want no parent", id, item)
-		}
+		unchecked("threads --state of "+id, listed[id], nil)
 	}
 	if got := reads.count.Load(); got != 1 {
 		t.Fatalf("threads --state asked %d times for one refused status request; want once", got)
 	}
 
 	reads.refuse.Store(false)
-	if again := person("show", "--conversation-id", child).thread(t); again.Thread.ParentConversationID != parent {
-		t.Fatalf("once the status can be read the person reads parent %q; want %q (failed status reads: %v)", again.Thread.ParentConversationID, parent, reads.failures())
+	again := person("show", "--conversation-id", child).thread(t)
+	if again.Thread.ParentConversationID != parent || again.Thread.ParentUnchecked != nil {
+		t.Fatalf("once the status can be read the person reads parent %q, unchecked %+v; want %q, and nothing unchecked (failed status reads: %v)", again.Thread.ParentConversationID, again.Thread.ParentUnchecked, parent, reads.failures())
 	}
 }
 

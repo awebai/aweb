@@ -591,10 +591,22 @@ most 10 seconds, and keeps a request that could not be read for as long, so
 a list of many threads of one agent asks the registry once, not once for
 each thread. Only the registry's answer is reused: each line is still
 checked against its own ID chain and signed parties, and the next command
-reads again. A line whose sender cannot be checked counts for nothing in
-that command, as a line whose sender is not the thread's agent. A line from
-a sender with a stable ID is checked as its exported envelope, as `aweb
-verify` checks it.
+reads again. A line from a sender with a stable ID is checked as its
+exported envelope, as `aweb verify` checks it.
+
+A setting or clear whose sender cannot be checked now (DNS, the registry's
+route, its refusal or its rate limit) does not change the parent. The thread
+keeps its last verified parent, or none, and `thread.parent_unchecked` names
+the line: `message_id`, and `reason`, the verifier's status with the HTTP
+status of the failed read when there is one (`evidence_unavailable (HTTP
+429)`). The text of `mail show` and `mail threads --state` says so in one
+line under the parent. A verified setting or clear after that line ends it;
+`parent_unchecked` is absent when every parent line was settled.
+`thread.unknown` and the questions are untouched, and ask, answer, resolve
+and reopen work as before. A definite answer that the sender is not the
+thread's agent leaves the line as ordinary mail, with no `parent_unchecked`.
+Only a verified line sets the parent; the text hides an agent's parent line
+by its key in a thread with the person in any case (above).
 
 The client refuses self-parenting and a loop it can verify before sending.
 The read view omits a self-parent or a loop the reader can verify. When a
@@ -719,7 +731,8 @@ If the second send fails, the command reports the new `conversation_id` and says
 message with `--conversation-id <id>` rather than repeating the opening command. On an
 existing `--conversation-id` or with `--parent none`, the parent line is sent after the
 message (or alone when no body is given). On read, `thread` carries `parent_conversation_id` (absent when none or
-cleared by `none`); a person's mail starting with `parent: ` is a normal message and sets
+cleared by `none`), and `parent_unchecked` when a newer parent line could not
+be checked ("Parent threads"); a person's mail starting with `parent: ` is a normal message and sets
 nothing.
 
 Before any mail goes out, `--parent <conversation_id>` is refused (exit 2, nothing sent) when

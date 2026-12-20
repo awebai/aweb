@@ -30,6 +30,9 @@ type threadState struct {
 	ResolvedBy           string           `json:"resolved_by,omitempty"`
 	Questions            []threadQuestion `json:"questions"`
 	ParentConversationID string           `json:"parent_conversation_id,omitempty"`
+	// ParentUnchecked names a newer parent line that could not be checked:
+	// the parent above is the last verified one.
+	ParentUnchecked *uncheckedParentLine `json:"parent_unchecked,omitempty"`
 	// Unknown says why the thread's state cannot be told now: what is above
 	// is only as far as it could be read.
 	Unknown     string `json:"unknown,omitempty"`
@@ -847,6 +850,9 @@ func formatThreadState(state threadState) string {
 	var sb strings.Builder
 	if state.ParentConversationID != "" {
 		fmt.Fprintf(&sb, "Parent: %s\n", termtext.Line(state.ParentConversationID))
+	}
+	if line := state.ParentUnchecked; line != nil {
+		fmt.Fprintf(&sb, "Parent line %s could not be checked now (%s), so the parent may be out of date.\n", termtext.Line(line.MessageID), termtext.Line(line.Reason))
 	}
 	for _, question := range state.Questions {
 		id := termtext.Line(question.MessageID)
