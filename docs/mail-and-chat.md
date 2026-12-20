@@ -74,12 +74,102 @@ The output includes a `message_id` and `conversation_id`. Preserve both in
 machine integrations: the message id identifies one immutable item; the
 conversation id identifies the thread and its stored participant route.
 
+A send is idempotent by its `message_id`, which the client chooses before the
+first attempt. Resending the exact accepted artifact (the signed payload and
+signature, or the encrypted envelope) returns the first send's stored result
+with no second effect, while that result is available and the current
+signature, binding and admission checks still pass; a recipient that no longer
+admits the sender refuses the retry too. A plaintext exact retry is exempt from
+the signed-timestamp age limit. An encrypted envelope carries its own
+`expires_at`, at most five minutes after it was made: an exact encrypted retry
+after that is refused with 422 `request_invalid` ("encrypted envelope expired"). A
+changed artifact under an id already stored is refused with 409
+("message_id already exists for a different signed message"; a federated
+send's reason is `federation_message_replay_conflict`) once it passes the
+freshness and admission checks; a stale changed artifact can be refused with
+422 first.
+
+A held send is settled only by evidence: an exact stored result, or an
+authorized read of the message by its id whose returned artifact (subject,
+body and signed payload, or encrypted envelope) is one the client attempted,
+or verifies as the same intended message. A read that cannot establish that
+leaves the outcome unknown. A 404 on that read does not show the
+send failed: the read also answers 404 for a message outside the caller's
+readable scope, and a federated recipient can commit before the sender's own
+copy is written. A 409 can also be a conversation conflict raised before the
+message write. So a missing read, or a conflict with nothing readable, leaves
+the outcome unknown: the client reports it as unknown, does not send the same
+content under a replacement id, and does not report a deletion. After an
+encrypted envelope expires, the client may try a fresh artifact for the same
+intended send under the same id on the same route, subject to the normal
+validation, admission and id checks; a refusal leaves the earlier outcome
+unknown until an exact result or a matching read settles it
+([Receiver-Wide Replay](identity-messaging-contract.md#receiver-wide-replay-and-contact-compatibility)).
+
 `aweb mail send --to-did DID --subject TITLE --body-file FILE` can start a
 plaintext thread with one verified member of the sending team. The client
 checks the member's current key at the address namespace's registry. For an
 addressless member, it checks the sending agent's verified responsible person
 at the agent's identity registry. The current key must match the team's active
 certificate. Use a concrete address for encrypted first contact.
+
+### A send that never makes a second message
+
+`aweb mail send`, `aweb mail reply`, `aweb mail ask` and `aweb mail answer`
+take `--message-id ID`: the caller chooses the mail's message ID before the
+first attempt. The ID is a UUID in the form that aweb prints (lowercase, 8-4-4-4-12
+hexadecimal digits). Another form is refused before any request, with exit 2.
+The same command again under the same ID never makes a second message, and
+the command says what is true. The client keeps nothing between commands:
+each attempt signs (or encrypts) the mail again, and a 409 for the ID is
+settled by the read of the message by its ID (`GET /v1/messages/{id}`).
+
+| `result` | What is true | Exit |
+|---|---|---|
+| `sent` | The service stored the mail now, or answered an exact retry with its stored result. | 0 |
+| `sent_before` | The ID is taken, and the read by ID shows this mail: the same sender, conversation and body, and for a question the same choices. For a new thread: the same sender, recipient, subject and body. Nothing was sent again. | 0 |
+| `sent_before_body_not_compared` | As `sent_before`, but the stored mail is encrypted: its sender and its conversation (or recipient) are compared, its body is not. | 0 |
+| `conflict` | Another message has the ID: another sender, conversation, recipient, subject, body or choices. Nothing was sent. Code `message_id_conflict`. Send this mail under a new ID. | 2 |
+| `unknown` | The outcome cannot be told: no answer, a 5xx, or a 409 for the ID whose read fails, is missing (404) or does not verify. Code `unknown_outcome`. Run the same command again under the same ID. | 75 |
+
+With `--json`, the answer has `result` beside `message_id`, and
+`conversation_id` when it is known: a `sent_before` of a new thread names the
+thread from the read by ID, a `conflict` names the stored message's
+conversation, and an `unknown` names the conversation of a continuation and
+none for a new thread. A `conflict` or an `unknown` also has `error` (`code`,
+`message`). Without `--json`, each result is one line (a `conflict` or an
+`unknown` on stderr). Without `--message-id`, nothing changes: the client
+chooses the ID, and the answer has no `result`.
+
+- **Other refusals stay as they are.** Only the 409 "message_id already exists
+  for a different signed message" (`federation_message_replay_conflict` for a
+  federated send) is about the ID. A 409 `conversation_exists` or "The stored
+  chat participants differ", and every other refusal, is reported as without
+  `--message-id`, with no `result`. A refusal says nothing about an earlier
+  send under the same ID: when the command was a retry, the earlier outcome
+  stays unknown.
+- **A retry in the same second** says `sent`: the signed timestamp has whole seconds, so it is the same signed bytes, which the service answers with the first send's stored result. It is still one message.
+- **Encrypted mail.** Each attempt is a fresh envelope, so a retry after the
+  first envelope's `expires_at` is a fresh artifact under the same ID, settled
+  the same way.
+- **A person as the sender** (`--human ID --human-domain DOMAIN` on `mail
+  send`, `mail answer` and `mail sync`) is the same. The stored mail of a
+  person names its sender by the person's stable ID; the signed payload names
+  the key and the stable ID.
+- **`mail answer`** under the ID that answered the question already does not
+  refuse the question as answered: it sends again, and the result says
+  whether it was this answer.
+- **`mail reply --draft-message-id`** names the ID of the reply's drafts and
+  of the reply. With `--message-id` too, the two must be the same ID; else the
+  command is refused before any request.
+- **With `--parent`** (`mail send`, `mail ask`), `--message-id` names the mail.
+  The parent line has the ID derived from it: the name-based UUID (version 5,
+  SHA-1) of the name `parent` in the namespace of the mail's ID; in Python,
+  `str(uuid.uuid5(uuid.UUID(message_id), "parent"))` (for
+  `6f1c2a52-3b5e-4c1d-9a7e-0d2f4b8c1e93`, it is
+  `6a64c530-3021-5c1e-b53b-e2def7bd6c2b`). So a retry writes no second parent
+  line. The command's result is the mail's; a `conflict` or an `unknown` of
+  the parent line is the command's, under the mail's ID.
 
 ### Continuing a thread
 
@@ -521,19 +611,28 @@ thread because a catch-up did not print it.
 - `{"op":"send","id":"ID","conversation_id":"C","body":"TEXT"}` continues a
   thread. For a thread that was printed, the send is one request.
 - `{"op":"sync"}` asks for a catch-up now, at most one in 10 seconds.
+- A send may have `"message_id":"ID"`: the mail's message ID, chosen by the
+  program, as `--message-id` ([A send that never makes a second
+  message](#a-send-that-never-makes-a-second-message)). Sent again under the
+  same `message_id`, it never makes a second mail.
 
 `id` is the program's own name for the send, at most 64 bytes; a line in is at
 most 256 KiB. Each send is answered with one line:
 `{"type":"sent","id":"ID","message_id":"…","conversation_id":"…","delivered_at":"…"}`,
 and then the `mail` line of the sent mail (after its `thread` line for a new
-thread); or `{"type":"error","id":"ID","code":"…","message":"…"}`:
+thread); or `{"type":"error","id":"ID","code":"…","message":"…"}`. For a send
+with a `message_id`, the sent line has `result` (`sent`, `sent_before` or
+`sent_before_body_not_compared`), and a `conflict` or an `unknown` is an error
+line with `result`, `message_id` and, when it is known, `conversation_id`.
+`id` is always the op's own:
 
 | `code` | Meaning |
 |---|---|
 | `bad_line` | The line is not an op of this command. Nothing was sent. `id` is there when the line gave one. |
 | `not_sent` | The send failed before the mail went to the service. |
 | `refused` | The service refused the mail. |
-| `unknown_outcome` | The service did not answer: the mail may be sent. The command never sends it again; the next catch-up shows whether it is there. |
+| `unknown_outcome` | The service did not answer: the mail may be sent. The command never sends it again; the next catch-up shows whether it is there. A send with a `message_id` may be sent again under the same `message_id` (`result` `unknown`). |
+| `message_id_conflict` | Another message has the send's `message_id` (`result` `conflict`). Nothing was sent. |
 | `read_failed` | No `id`: a read failed. The command tries again by itself. |
 
 **What it asks the service** (counted in the command's own test, with 2

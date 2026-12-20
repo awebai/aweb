@@ -95,7 +95,10 @@ func newMailSyncCmd() *cobra.Command {
 			"In: {\"op\":\"send\",\"id\":ID,\"to\":NAME,\"subject\":TEXT,\"body\":TEXT} starts a thread,\n" +
 			"{\"op\":\"send\",\"id\":ID,\"conversation_id\":C,\"body\":TEXT} continues one, and\n" +
 			"{\"op\":\"sync\"} asks for a catch-up now. Each send is answered with a sent line\n" +
-			"or an error line that has its id.\n\n" +
+			"or an error line that has its id. A send with \"message_id\":UUID chooses the mail's\n" +
+			"message ID: given again under it, it never makes a second mail, and its line's\n" +
+			"result says what is true (sent, sent_before, sent_before_body_not_compared,\n" +
+			"conflict or unknown).\n\n" +
 			"It marks nothing read, and it sends plaintext only, as a person does. It ends\n" +
 			"when its stdin closes, on SIGTERM, and with the process that started it.",
 		Args: cobra.NoArgs,
@@ -135,12 +138,20 @@ type (
 		MessageID      string `json:"message_id"`
 		ConversationID string `json:"conversation_id"`
 		DeliveredAt    string `json:"delivered_at"`
+		// Result is what a send with a message_id came to: sent,
+		// sent_before or sent_before_body_not_compared (mail_message_id.go).
+		Result string `json:"result,omitempty"`
 	}
 	syncErrorLine struct {
 		Type    string `json:"type"`
 		ID      string `json:"id,omitempty"`
 		Code    string `json:"code"`
 		Message string `json:"message"`
+		// For a send with a message_id: its result, conflict or unknown,
+		// with its message ID and the conversation when it is known.
+		Result         string `json:"result,omitempty"`
+		MessageID      string `json:"message_id,omitempty"`
+		ConversationID string `json:"conversation_id,omitempty"`
 	}
 )
 
@@ -155,8 +166,12 @@ const (
 	// syncRefused is a send that the service answered with a refusal.
 	syncRefused = "refused"
 	// syncUnknownOutcome is a send that the service did not answer: the mail
-	// may be sent. The process never sends it again.
-	syncUnknownOutcome = "unknown_outcome"
+	// may be sent. The process never sends it again. A send with a
+	// message_id may be given again under the same message_id: it never
+	// makes a second mail.
+	syncUnknownOutcome = unknownOutcomeCode
+	// syncMessageIDConflict is a send whose message_id names another mail.
+	syncMessageIDConflict = messageIDConflictCode
 )
 
 // syncOp is a line in.
@@ -167,6 +182,9 @@ type syncOp struct {
 	Subject        string `json:"subject"`
 	Body           string `json:"body"`
 	ConversationID string `json:"conversation_id"`
+	// MessageID is the mail's message ID, chosen by the program: a send
+	// given again under it never makes a second mail.
+	MessageID string `json:"message_id"`
 }
 
 // syncArrival is a mail that the event stream said waits.
@@ -774,6 +792,8 @@ func (s *mailSync) readLine(ctx context.Context, line []byte, sends chan<- syncO
 			bad("a new thread needs a subject")
 		case !newThread && op.Subject != "":
 			bad("a thread's title is fixed: a send with conversation_id has no subject")
+		case op.MessageID != "" && !conversationUUID.MatchString(op.MessageID):
+			bad("a send's message_id is a lowercase UUID, as aweb prints one")
 		default:
 			select {
 			case sends <- op:
@@ -806,6 +826,7 @@ func (s *mailSync) send(ctx context.Context, op syncOp) {
 	defer m.Close()
 	m.describeMail(value, op.Subject, op.Body)
 	req := &awid.SendMessageRequest{Subject: op.Subject, Body: op.Body, Priority: awid.PriorityNormal, ConversationID: strings.TrimSpace(op.ConversationID)}
+	chooseMessageID(req, op.MessageID)
 	recipient := value
 	if kind == "conversation" {
 		// A thread that the process has listed says who it is with: nothing
@@ -847,6 +868,20 @@ func (s *mailSync) send(ctx context.Context, op syncOp) {
 		}
 	}
 	if err != nil {
+		var conflict *awid.MessageIDConflictError
+		var unknown *awid.SendOutcomeUnknownError
+		switch {
+		case errors.As(err, &conflict):
+			s.emit(syncErrorLine{Type: "error", ID: op.ID, Code: syncMessageIDConflict, Message: syncErrorText(err),
+				Result: resultConflict, MessageID: conflict.MessageID, ConversationID: conflict.ConversationID})
+			return
+		case errors.As(err, &unknown):
+			s.emit(syncErrorLine{Type: "error", ID: op.ID, Code: syncUnknownOutcome, Message: syncErrorText(err),
+				Result: resultUnknown, MessageID: unknown.MessageID, ConversationID: unknown.ConversationID})
+			// The next catch-up says whether the mail is there.
+			s.ask()
+			return
+		}
 		if kind != "conversation" {
 			err = networkError(err, recipient)
 		}
@@ -862,7 +897,7 @@ func (s *mailSync) send(ctx context.Context, op syncOp) {
 	if conversationID == "" {
 		conversationID = req.ConversationID
 	}
-	if !s.emit(syncSentLine{Type: "sent", ID: op.ID, MessageID: resp.MessageID, ConversationID: conversationID, DeliveredAt: resp.DeliveredAt}) {
+	if !s.emit(syncSentLine{Type: "sent", ID: op.ID, MessageID: resp.MessageID, ConversationID: conversationID, DeliveredAt: resp.DeliveredAt, Result: resp.Result}) {
 		return
 	}
 	if err := s.printMail(ctx, m, resp.MessageID, conversationID); err != nil {

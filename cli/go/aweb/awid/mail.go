@@ -58,6 +58,16 @@ type SendMessageRequest struct {
 
 	NewConversation bool `json:"new_conversation,omitempty"`
 
+	// SettleByMessageID says that the caller chose MessageID so that a retry
+	// under it never makes a second message (docs/mail-and-chat.md, "One
+	// message for one message ID"). The answer's Result says what is true:
+	// this send made the message, or the service refused the ID as taken and
+	// the read of the message by its ID shows the same message. Another
+	// message under the ID is a *MessageIDConflictError; a send whose outcome
+	// cannot be told is a *SendOutcomeUnknownError. An encrypted mail may
+	// choose its ID only with it.
+	SettleByMessageID bool `json:"-"`
+
 	// conversationAddressed says that this request's conversation was already
 	// asked for its recipient (AddressMailConversation, or
 	// AddressMailConversationFrom on its row).
@@ -80,8 +90,14 @@ type SendMessageResponse struct {
 	RecipientStableID string `json:"recipient_stable_id,omitempty"`
 	MessageID         string `json:"message_id"`
 	ConversationID    string `json:"conversation_id,omitempty"`
-	Status            string `json:"status"`
-	DeliveredAt       string `json:"delivered_at"`
+	// Status and DeliveredAt are the service's answer to this send. A send
+	// that was made before (Result) has the stored message's time as
+	// DeliveredAt, and no status.
+	Status      string `json:"status,omitempty"`
+	DeliveredAt string `json:"delivered_at,omitempty"`
+	// Result is set for a send with SettleByMessageID: SendResultSent,
+	// SendResultSentBefore or SendResultSentBeforeBodyNotCompared.
+	Result string `json:"result,omitempty"`
 }
 
 func (c *Client) SendMessage(ctx context.Context, req *SendMessageRequest) (*SendMessageResponse, error) {
@@ -242,17 +258,27 @@ func (c *Client) sendMessage(ctx context.Context, req *SendMessageRequest, ident
 		if !IsUUID(chosenMessageID) {
 			return nil, errors.New("aweb: the chosen message ID is not a UUID; nothing was sent")
 		}
-		if payload.EncryptE2EE || !c.canAttachPlainMessageSignature() {
+		// An encrypted mail chooses its ID only to settle a retry by it
+		// (SettleByMessageID): live drafts are plaintext.
+		if (payload.EncryptE2EE && !req.SettleByMessageID) || (!payload.EncryptE2EE && !c.canAttachPlainMessageSignature()) {
 			return nil, errors.New("aweb: a message ID is chosen only for a plain mail this identity signs; nothing was sent")
 		}
 	}
+	newThread := payload.NewConversation || initialConversationID == ""
 	if payload.EncryptE2EE {
 		if err := c.prepareE2EEMail(ctx, &payload, identityTarget, initialConversationID, hasRecipient); err != nil {
 			return nil, err
 		}
 		var out SendMessageResponse
 		if err := c.Post(ctx, "/v1/messages", &payload, &out); err != nil {
+			if req.SettleByMessageID {
+				ours := encryptedChosenMail(payload.Encrypted, req.Subject, req.Body, newThread)
+				return c.settleChosenMail(ctx, ours, serverCustodialRefusal(err, payload.Encrypted))
+			}
 			return nil, serverCustodialRefusal(err, payload.Encrypted)
+		}
+		if req.SettleByMessageID {
+			out.Result = SendResultSent
 		}
 		return &out, nil
 	}
@@ -265,7 +291,7 @@ func (c *Client) sendMessage(ctx context.Context, req *SendMessageRequest, ident
 			from = teamAddress
 		}
 	}
-	sf, err := c.signEnvelope(ctx, &MessageEnvelope{
+	env := &MessageEnvelope{
 		From:                          from,
 		To:                            to,
 		ToDID:                         signedToDID,
@@ -279,7 +305,8 @@ func (c *Client) sendMessage(ctx context.Context, req *SendMessageRequest, ident
 		ChosenMessageID:               chosenMessageID,
 		RequireRecipientBinding:       strings.TrimSpace(payload.ToAddress) != "" && c.requireRecipientBinding,
 		AllowStoredRouteGlobalBinding: initialConversationID != "" && !payload.NewConversation,
-	})
+	}
+	sf, err := c.signEnvelope(ctx, env)
 	if err != nil {
 		return nil, err
 	}
@@ -297,11 +324,23 @@ func (c *Client) sendMessage(ctx context.Context, req *SendMessageRequest, ident
 
 	var out SendMessageResponse
 	if err := c.Post(ctx, "/v1/messages", &payload, &out); err != nil {
+		if req.SettleByMessageID {
+			ours, ok := plainChosenMail(sf.SignedPayload, newThread)
+			if !ok {
+				// A chosen ID with no payload that this client signed:
+				// canAttachPlainMessageSignature refused that above.
+				return nil, err
+			}
+			return c.settleChosenMail(ctx, ours, err)
+		}
 		return nil, err
 	}
 	// These are the exact recipient claims signed by this send, not a later
 	// address lookup. Bridges bind subsequent replies to this identity.
 	out.RecipientDID, out.RecipientStableID = sf.ToDID, sf.ToStableID
+	if req.SettleByMessageID {
+		out.Result = SendResultSent
+	}
 	return &out, nil
 }
 
