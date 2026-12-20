@@ -63,9 +63,18 @@ func newFoundedWorldIn(t *testing.T, ctx context.Context, founder string, env ..
 	return world
 }
 
+// foundingHome, when set, is the home a founding uses in place of a fresh
+// one: the installed unit witness founds in the login's own home, where the
+// service manager runs the unit.
+var foundingHome string
+
 func prepareFoundingWorld(t *testing.T, ctx context.Context, founder string, env ...string) (foundedWorld, orgcreate.Options, publishedRecordStack, orgcreate.Result) {
 	t.Helper()
-	t.Setenv("HOME", canonicalDir(t))
+	if foundingHome != "" {
+		t.Setenv("HOME", foundingHome)
+	} else {
+		t.Setenv("HOME", canonicalDir(t))
+	}
 	domain := freshDomain(t)
 	record := filepath.Join(canonicalDir(t), "awid-record.txt")
 	idDomain, idKey := freshDomain(t), newKey(t)
