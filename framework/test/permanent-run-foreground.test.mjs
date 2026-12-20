@@ -18,7 +18,7 @@ test("the foreground kernel selects the bundled permanent hook and scopes its co
   }
   const capability = "oats-package/capabilities/aweb-messaging/lib";
   mkdirSync(join(kernel, capability), { recursive: true });
-  for (const name of ["permanent-run.mjs", "native.mjs", "permanent-run-wake.mjs"]) {
+  for (const name of ["permanent-run.mjs", "native.mjs"]) {
     copyFileSync(new URL(`../${capability}/${name}`, import.meta.url), join(kernel, capability, name));
   }
   symlinkSync(process.execPath, join(root, "aweb"));
@@ -51,7 +51,6 @@ assert.deepEqual(permanentForegroundHook("retire", cap, receipt), { file: proces
 assert.equal(permanentForegroundHook("retire", { ...cap, id: "unrelated" }, receipt), null);
 assert.equal(permanentForegroundHook("spawn", { ...cap, settingsOrigins: {} }), null);
 assert.equal(permanentForegroundHook("retire", cap, { ...receipt, client: { ...client, sha256: "crossed" } }), null);
-assert.equal(permanentForegroundHook("retire", cap, { ...receipt, wake_state_dir: "/fixture" }), null);
 const meta = { capabilityMeta: { "aweb.messaging": receipt }, capabilityRuntime: [cap] };
 const admission = { meta, liveMeta: meta, liveIsSpawnRecord: true, hooksKnown: true, quarantinePath: ${JSON.stringify(join(root, "marker"))} };
 assert.equal(hasForegroundRetirement(receipt.runtime_home, admission), true);

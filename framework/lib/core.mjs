@@ -47,7 +47,6 @@ import {
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 import { accessSync, constants as fsConstants } from "node:fs";
-import { permanentFixtureOwnerFD } from "./permanent-run-fixture-owner.mjs";
 import { hasForegroundRetirement, permanentForegroundFD, permanentForegroundHook } from "./permanent-run-foreground.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { initializeNativeHistory, prepareNativeStart } from "../packages/record/lib/native-history.mjs";
@@ -1639,7 +1638,7 @@ function* lifecycleHookSteps(event, { home, instance, agentName, soulDir, soulId
     if (usesOwner && permanentForegroundFD() !== null && !foregroundHook) {
       ran = { error: new Error("the permanent hook does not match the verified foreground pair") };
     }
-    const ownerFD = usesOwner ? foregroundHook?.ownerFD ?? permanentFixtureOwnerFD() : null;
+    const ownerFD = foregroundHook?.ownerFD ?? null;
     if (foregroundHook) delete env?.NODE_OPTIONS;
     if (!ran && event === "spawn" && cap.spawnReceipt === true) {
       if (!receipts) throw new Error(`lifecycleHookSteps: ${cap.id}'s spawn hook publishes its receipt, and this spawn has no marker for it`);
@@ -2061,7 +2060,6 @@ const KERNEL_ENV_NAMES = new Set([...RESERVED_LAUNCH_ENV, "COLORFGBG", "TMUX", "
   "OATS_CAPABILITY", "OATS_LAYER", "OATS_LEVEL", "OATS_META", "OATS_DEPLOYMENT", "OATS_RESOLUTION", "OATS_OPERATION",
   "OATS_REPO", "OATS_BRANCH", "OATS_WORK", "OATS_KIND", "OATS_TASK", "OATS_HARNESS", "OATS_PREVIOUS_HARNESS", "OATS_RUNTIME", "OATS_PREVIOUS_RUNTIME",
   "OATS_BACKEND", "OATS_PREVIOUS_BACKEND", "OATS_LAUNCH_PREVIEW", "OATS_RETIRE_INTENT", "OATS_TRIGGER_EVENT_FILE",
-  "OATS_TEST_PERMANENT_WAKE_STATE_DIR",
   "OATS_TEAM_NAME", "OATS_TEAM_SCOPE", "OATS_TEAM_ID", "OATS_TEAM_LABEL", "OATS_TEAM_LABELS", "OATS_TEAMS", "OATS_TEAMS_SOURCE",
   "OATS_DEFAULT_TEAM", "OATS_DEFAULT_TEAM_ID", "OATS_DEFAULT_TEAM_FROM", "OATS_WORKSPACE_NAME", "OATS_WORKSPACE_KEY",
   // A worktree hook's tree (#796): never inherited by what such a hook starts.
