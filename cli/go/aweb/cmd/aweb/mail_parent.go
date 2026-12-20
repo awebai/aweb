@@ -13,6 +13,7 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/idexchange"
 	"github.com/awebai/aw/aweb/internal/registrysel"
+	"github.com/awebai/aw/aweb/internal/termtext"
 )
 
 const (
@@ -210,6 +211,15 @@ const (
 	parentLineUnverified
 )
 
+// The parent field of a thread's state: its name and its shape are here and
+// nowhere else in the code (threadState embeds threadParentCheck).
+
+// threadParentCheck is what a thread's state says of a parent line that
+// could not be verified. ParentUnverified is null when nothing is pending.
+type threadParentCheck struct {
+	ParentUnverified *unverifiedParentLine `json:"parent_unverified"`
+}
+
 // parentVerificationStale is the status of a parent line whose proof could
 // not be read now.
 const parentVerificationStale = "verification_stale"
@@ -222,6 +232,22 @@ type unverifiedParentLine struct {
 	MessageID  string `json:"message_id"`
 	Status     string `json:"status"`
 	HTTPStatus int    `json:"http_status,omitempty"`
+}
+
+// unverifiedParent is the field for line messageID, whose read failed with
+// httpStatus, or 0.
+func unverifiedParent(messageID string, httpStatus int) *unverifiedParentLine {
+	return &unverifiedParentLine{MessageID: messageID, Status: parentVerificationStale, HTTPStatus: httpStatus}
+}
+
+// text is the line that the text of a thread's state gives it, under the
+// parent.
+func (line *unverifiedParentLine) text() string {
+	why := line.Status
+	if line.HTTPStatus != 0 {
+		why += fmt.Sprintf(", HTTP %d", line.HTTPStatus)
+	}
+	return fmt.Sprintf("Parent line %s could not be verified now (%s), so the parent may be out of date.\n", termtext.Line(line.MessageID), termtext.Line(why))
 }
 
 // checkParentLine checks one parent line. Tests give the answers.
@@ -376,7 +402,7 @@ func foldThreadParents(ctx context.Context, c messaging, id string, rows []awid.
 			// A setting or clear that could not be verified: the parent
 			// stays, and the state says so. The line stays mail.
 			if valid {
-				unverified = &unverifiedParentLine{MessageID: row.MessageID, Status: parentVerificationStale, HTTPStatus: check.httpStatus}
+				unverified = unverifiedParent(row.MessageID, check.httpStatus)
 			}
 			continue
 		case parentLineRefused:

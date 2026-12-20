@@ -207,7 +207,7 @@ func TestAFirstReadFailureOnTheOnlyParentLine(t *testing.T) {
 	rows := []awid.InboxMessage{parentMailOf("m1", newer, person, "parent: "+firstParent)}
 	state := threadState{Questions: []threadQuestion{}}
 	foldThreadParents(context.Background(), c, "thread", rows, indexed, &state)
-	want := unverifiedParentLine{MessageID: "m1", Status: "verification_stale", HTTPStatus: http.StatusTooManyRequests}
+	want := *unverifiedParent("m1", http.StatusTooManyRequests)
 	if state.ParentConversationID != "" || state.ParentUnverified == nil || *state.ParentUnverified != want {
 		t.Fatalf("the person reads parent %q, unverified %+v; want none, and %+v", state.ParentConversationID, state.ParentUnverified, want)
 	}
@@ -217,9 +217,9 @@ func TestAFirstReadFailureOnTheOnlyParentLine(t *testing.T) {
 	if visible := visibleParentMail(rows, state.parentLines); len(visible) != 1 {
 		t.Fatal("the line that could not be verified was taken out of the mail")
 	}
-	raw, err := json.Marshal(state)
-	if err != nil || !strings.Contains(string(raw), `"parent_unverified":{"message_id":"m1","status":"verification_stale","http_status":429}`) {
-		t.Fatalf("the JSON state is %s (%v); want parent_unverified", raw, err)
+	// The one place of the field's name and shape in the tests.
+	if field := parentFieldJSON(t, state); field != `{"message_id":"m1","status":"verification_stale","http_status":429}` {
+		t.Fatalf("the JSON state's parent field is %s", field)
 	}
 	if shown := formatThreadState(state); !strings.Contains(shown, "Parent line m1 could not be verified now (verification_stale, HTTP 429)") {
 		t.Fatalf("the text does not name the line that could not be verified:\n%s", shown)
@@ -239,8 +239,8 @@ func TestALaterValidParentLineClearsTheUnverifiedOne(t *testing.T) {
 		if state.ParentConversationID != parent || state.ParentUnverified != nil {
 			t.Fatalf("after a verified %q the person reads parent %q, unverified %+v; want %q, and nothing unverified", later, state.ParentConversationID, state.ParentUnverified, parent)
 		}
-		if raw, _ := json.Marshal(state); !strings.Contains(string(raw), `"parent_unverified":null`) {
-			t.Fatalf("the JSON state is %s; want parent_unverified null", raw)
+		if field := parentFieldJSON(t, state); field != "null" {
+			t.Fatalf("the JSON state's parent field is %s; want null", field)
 		}
 	}
 	state := threadState{}
@@ -294,10 +294,10 @@ func TestANewerParentLineThatCannotBeVerifiedKeepsTheOlderParent(t *testing.T) {
 			t.Fatalf("after a %q that could not be verified the person reads parent %q, unverified %+v; want the last verified parent %q, and m2 unverified", newest, state.ParentConversationID, state.ParentUnverified, firstParent)
 		}
 		raw, err := json.Marshal(state)
-		if err != nil || !strings.Contains(string(raw), `"parent_conversation_id":"`+firstParent+`","parent_unverified":{"message_id":"m2"`) {
-			t.Fatalf("the JSON state is %s (%v); want the parent beside parent_unverified", raw, err)
+		if err != nil || !strings.Contains(string(raw), `"parent_conversation_id":"`+firstParent+`"`) || parentFieldJSON(t, state) == "null" {
+			t.Fatalf("the JSON state is %s (%v); want the parent beside the parent field", raw, err)
 		}
-		if shown := formatThreadState(state); !strings.Contains(shown, "Parent: "+firstParent+"\nParent line m2 could not be verified now") {
+		if shown := formatThreadState(state); !strings.Contains(shown, "Parent: "+firstParent+"\n"+state.ParentUnverified.text()) {
 			t.Fatalf("the text does not say, under the parent, that m2 could not be verified:\n%s", shown)
 		}
 	}
@@ -314,10 +314,25 @@ func TestTheAgentsOwnFailedCheckSetsTheUnverifiedLine(t *testing.T) {
 	rows := []awid.InboxMessage{parentMailOf("m1", older, person, "parent: "+firstParent)}
 	state := threadState{}
 	foldThreadParents(context.Background(), c, "thread", rows, indexed, &state)
-	want := unverifiedParentLine{MessageID: "m1", Status: "verification_stale"}
+	want := *unverifiedParent("m1", 0)
 	if state.ParentConversationID != "" || state.ParentUnverified == nil || *state.ParentUnverified != want {
 		t.Fatalf("the agent reads parent %q, unverified %+v; want none, and %+v", state.ParentConversationID, state.ParentUnverified, want)
 	}
+}
+
+// parentFieldJSON is the parent field of state's JSON, as it is printed.
+func parentFieldJSON(t *testing.T, state threadState) string {
+	t.Helper()
+	var fields map[string]json.RawMessage
+	raw, err := json.Marshal(state)
+	if err == nil {
+		err = json.Unmarshal(raw, &fields)
+	}
+	field, ok := fields["parent_unverified"]
+	if err != nil || !ok {
+		t.Fatalf("the JSON state %s has no parent field (%v)", raw, err)
+	}
+	return string(field)
 }
 
 // answerParentLines gives each sender key's answer to the parent check until
