@@ -137,9 +137,10 @@ async def participant(
     }
 
 
-# Embeddings configure a NativeMessagingService using its public constructor.
-# Missing current custody/access authority disables the advanced facade; it does
-# not change native alias routing or imply self custody.
+# Nothing configures app.state.human_channels_service since NativeMessagingService
+# was removed (finding 1.14), so the routes below refuse with
+# authority_unavailable. They stay until the old code they pair with is retired.
+# The refusal does not change native alias routing or imply self custody.
 def _service(request):
     service = getattr(request.app.state, "human_channels_service", None)
     if service is None:
