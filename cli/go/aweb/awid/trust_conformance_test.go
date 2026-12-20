@@ -383,6 +383,9 @@ func TestLocalSenderV2ConformanceVectors(t *testing.T) {
 				if !crossTeam || settled {
 					t.Fatalf("cross-team=%v (%q), projection settled=%v; want the cross-team rule only", crossTeam, crossStatus, settled)
 				}
+				if vector.ExpectedStatus != "" && crossStatus != VerificationStatus(vector.ExpectedStatus) {
+					t.Fatalf("cross-team status=%q, want %q", crossStatus, vector.ExpectedStatus)
+				}
 				return
 			case "roster", "global":
 				if crossTeam || settled {

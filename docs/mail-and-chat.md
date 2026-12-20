@@ -878,8 +878,10 @@ revocation check yields `unknown`; this field is never copied from an envelope.
 `member_did_key` is the member's current did:key, present only when `state` is
 `active` (null otherwise). A reader compares it with the signing key: a
 same-team local sender is verified from this projection with no roster read,
-and mail signed before a `replace-key` does not verify. Older servers omit it,
-and the reader then keeps the live roster path for same-team senders.
+and mail signed before a `replace-key` does not verify, from the same team or
+another. Older servers omit it: the reader then keeps the live roster path for
+same-team senders, and a cross-team sender's old-key mail still verifies (the
+named residual in identity-messaging-contract.md).
 It does not grant access: the existing participant authorization still runs
 first, and it does not expose people in the agent roster.
 

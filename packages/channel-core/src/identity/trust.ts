@@ -604,6 +604,10 @@ export class SenderTrustManager {
     result.status = "verification_stale";
     if (!member) return result;
     if (member.member_did_aw || member.state === "inactive"
+      // The member's current key, when the server sends it, must be the
+      // signing key: mail signed before a replace-key does not verify
+      // (aweb-aegm.11). A server without the field leaves today's check.
+      || (member.member_did_key && member.member_did_key !== context.fromDID)
       || (protectedTeam && member.team_id && protectedTeam !== member.team_id)
       || (addressNamespace && member.team_id && !referenceMatches(member.team_id))
       || (context.projectedSenderDID && context.projectedSenderDID !== context.fromDID)) {

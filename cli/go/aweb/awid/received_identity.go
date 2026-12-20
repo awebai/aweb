@@ -213,6 +213,10 @@ func (c *Client) receivedLocalSenderTrust(status VerificationStatus, address, di
 		return VerificationStale, true
 	}
 	if member.MemberDIDAW != "" || member.State == "inactive" ||
+		// The member's current key, when the server sends it, must be the
+		// signing key: mail signed before a replace-key does not verify
+		// (aweb-aegm.11). A server without the field leaves today's check.
+		(member.MemberDIDKey != "" && member.MemberDIDKey != did) ||
 		(binding.TeamID != "" && member.TeamID != "" && binding.TeamID != member.TeamID) ||
 		(addressNamespace != "" && member.TeamID != "" && !referenceMatches(member.TeamID)) ||
 		(binding.ProjectedDID != "" && binding.ProjectedDID != did) {

@@ -228,7 +228,45 @@
         "pins": {},
         "addresses": {}
       },
-      "expected_path": "cross_team"
+      "expected_path": "cross_team",
+      "expected_status": "verified"
+    },
+    {
+      "name": "another-team-member-signing-with-a-replaced-key-is-identity-mismatch",
+      "raw_address": "alice",
+      "trust_address": "backend:acme.com/alice",
+      "from_did": "did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs",
+      "selected_team": "backend:acme.com",
+      "sender_membership": {
+        "team_id": "frontend:acme.com",
+        "state": "active",
+        "member_did_aw": "",
+        "member_did_key": "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK"
+      },
+      "pin_store_before": {
+        "pins": {},
+        "addresses": {}
+      },
+      "expected_path": "cross_team",
+      "expected_status": "identity_mismatch"
+    },
+    {
+      "name": "another-team-member-without-a-current-key-keeps-the-cross-team-rule",
+      "raw_address": "alice",
+      "trust_address": "backend:acme.com/alice",
+      "from_did": "did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs",
+      "selected_team": "backend:acme.com",
+      "sender_membership": {
+        "team_id": "frontend:acme.com",
+        "state": "active",
+        "member_did_aw": ""
+      },
+      "pin_store_before": {
+        "pins": {},
+        "addresses": {}
+      },
+      "expected_path": "cross_team",
+      "expected_status": "verified"
     }
   ]
 }

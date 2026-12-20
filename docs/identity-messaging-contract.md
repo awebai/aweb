@@ -549,7 +549,7 @@ under the existing revocation check. A revoked or inactive member is
 When `state` is `active`, `member_did_key` is the member row's current did:key,
 read with the projection from the same row (never from the message); otherwise
 it is null. Readers compare it with the signing key, so mail signed before a
-`replace-key` does not verify (aweb-aegq.3.1).
+`replace-key` does not verify (aweb-aegq.3.1, aweb-aegm.11).
 The projection includes humans without publishing them in the agent roster.
 HTTP and MCP inbox and contact-mail reads use this same projection owner after
 participant authorization; MCP carries the stored delivery team and sender ID
@@ -618,9 +618,16 @@ including CLI reads, channel presentation and wake presentation.
 | Evidence after signature and recipient checks | Result |
 | --- | --- |
 | Active local membership, agreeing protected team/label and projected DID | `verified` |
+| Active membership whose `member_did_key` is present and differs from the signed `did:key` | `identity_mismatch` |
 | Missing/unknown membership or missing projected DID | `verification_stale` |
 | Inactive membership, nonempty member stable ID, contradictory team/label or projected DID | `identity_mismatch` |
 | Failed signature or recipient mismatch | Preserve failure; never promote |
+
+A server that omits `member_did_key` leaves the cross-team rule as above, without
+the current-key row: mail signed before a `replace-key` still verifies against
+that server. This is a named residual (aweb-aegm.11). It ends when a server that
+sends the field is deployed. Reading an absent field as stale instead would
+downgrade all cross-team mail against the deployed server.
 
 A same-team local sender (no signed stable ID, projection team equal to the
 selected team, empty `member_did_aw`, a reference the team roster would answer)

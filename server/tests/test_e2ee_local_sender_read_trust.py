@@ -24,6 +24,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import socket
 import subprocess
 from types import SimpleNamespace
@@ -477,7 +478,14 @@ async def _read_until(process, presented, description):
 
 
 async def _present_by_wake(
-    tmp_path, binary, command_dir, command_env, message_id, conversation_id
+    tmp_path,
+    binary,
+    command_dir,
+    command_env,
+    message_id,
+    conversation_id,
+    bundle=REPO / "cli/go/internal/wake/channel_core_runner_bundle.mjs",
+    framework=False,
 ):
     terminal = tmp_path / "terminal"
     terminal.mkdir()
@@ -491,9 +499,25 @@ async def _present_by_wake(
         "exit 1\n"
     )
     oats.chmod(0o755)
+    init, binding_extra = {}, {}
+    if framework:
+        # aweb's runner runs the framework launcher only through the pinned
+        # interpreter (cli/go/aweb/internal/wake/oats_command.ts): the same
+        # stand-in, as a script node runs.
+        launcher = tmp_path / "oats.mjs"
+        launcher.write_text(
+            "import { appendFileSync, readFileSync } from 'node:fs';\n"
+            "const [verb, sub] = process.argv.slice(2);\n"
+            "if (`${verb} ${sub}` === 'session inspect') { console.log(JSON.stringify({ok: true, result: {present: true, state: 'idle'}})); process.exit(0); }\n"
+            f"if (`${{verb}} ${{sub}}` === 'session input') {{ appendFileSync({json.dumps(str(delivered))}, readFileSync(0)); console.log(JSON.stringify({{ok: true, result: {{submitted: true}}}})); process.exit(0); }}\n"
+            "process.exit(1);\n"
+        )
+        init = {"node": shutil.which("node"), "launcher": str(launcher)}
+        binding_extra = {"pin_store_path": str(tmp_path / "pins.json")}
     lines = [
         {
             "type": "init",
+            **init,
             "home": str(terminal),
             "oatsBin": str(oats),
             "awCommand": str(binary),
@@ -503,6 +527,7 @@ async def _present_by_wake(
                     "identity_home": command_env["AWEB_IDENTITY_HOME"],
                     "team_id": TEAM,
                     "delivery_store_path": str(tmp_path / "delivery.json"),
+                    **binding_extra,
                 }
             ],
         },
@@ -518,7 +543,7 @@ async def _present_by_wake(
     ]
     runner = await asyncio.create_subprocess_exec(
         "node",
-        str(REPO / "cli/go/internal/wake/channel_core_runner_bundle.mjs"),
+        str(bundle),
         cwd=command_dir,
         env=command_env,
         stdin=asyncio.subprocess.PIPE,
@@ -1241,3 +1266,113 @@ async def test_pi_seat_replies_in_the_thread_through_its_bound_client(
         assert thread[0]["to_did"] == original["from_did"]
         assert thread[0]["content_mode"] == "encrypted_v2"
         assert str(thread[0]["message_id"]) == json.loads(out)["message_id"]
+
+
+async def _replace_sender_key(env, sender_team):
+    """The sender team's controller replaces alice's key in place: her agent
+    row now holds a new did:key, as `aw id team replace-key` leaves it."""
+    alice = env.actors["alice"]
+    certificate = json.loads(base64.b64decode(alice.certificate))
+    new_seed, _ = generate_keypair()
+    payload = {
+        "team_id": sender_team,
+        "old_did_key": alice.did,
+        "new_did_key": did_key_from_signing_key(new_seed),
+        "old_certificate_id": certificate["certificate_id"],
+        "new_certificate_id": f"replaced-{uuid4().hex[:12]}",
+    }
+    timestamp = datetime.now(timezone.utc).isoformat()
+    canonical = canonical_json_bytes(
+        {
+            "agent_alias": "alice",
+            **payload,
+            "operation": "replace_local_identity_key",
+            "timestamp": timestamp,
+        }
+    )
+    replaced = await env.client.post(
+        "/v1/agents/alice/replace-key",
+        json=payload,
+        headers={
+            "Authorization": f"DIDKey {env.team_did} {sign_message(env.team_sk, canonical)}",
+            "X-AWEB-Timestamp": timestamp,
+        },
+    )
+    assert replaced.status_code == 200, replaced.text
+
+
+async def _present_by_aweb_wake(
+    tmp_path, binary, command_dir, command_env, message_id, conversation_id
+):
+    """The aweb client's wake runner, from its own channel-core bundle."""
+    seat = Path(command_env["AWEB_STANDING_IDENTITY_HOME"])
+    return await _present_by_wake(
+        tmp_path,
+        Path(command_env["AWEB_STANDING_CLIENT"]),
+        command_dir,
+        dict(command_env, AWEB_IDENTITY_HOME=str(seat)),
+        message_id,
+        conversation_id,
+        bundle=REPO / "cli/go/aweb/internal/wake/channel_core_runner_bundle.mjs",
+        framework=True,
+    )
+
+
+async def _present_by_aweb_cli(
+    tmp_path, binary, command_dir, command_env, message_id, conversation_id
+):
+    """`aweb mail show` for the standing seat."""
+    shown = await _cli(
+        Path(command_env["AWEB_STANDING_CLIENT"]),
+        command_dir,
+        command_env,
+        "--identity-home",
+        command_env["AWEB_STANDING_IDENTITY_HOME"],
+        "mail",
+        "show",
+        "--message-id",
+        message_id,
+        "--json",
+    )
+    return shown["messages"][0]["verification_status"], json.dumps(shown)
+
+
+@pytest.mark.usefixtures("source_cli_binary", "source_aweb_binary")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("plaintext", [False, True], ids=["encrypted_v2", "plaintext"])
+@pytest.mark.parametrize("runtime", ["aweb-cli", "channel", "pi-standing", "aweb-wake"])
+async def test_cross_team_mail_signed_before_a_replace_key_is_mismatched(
+    privacy_app, runtime_packages, tmp_path, plaintext, runtime
+):
+    """aweb-aegm.11: a cross-team local sender's projection carries its
+    current key (member_did_key); mail signed with the key it replaced is
+    identity_mismatch in every current presentation."""
+    async with _local_sender_mail(
+        privacy_app,
+        tmp_path,
+        True,
+        False,
+        False,
+        cross_team=True,
+        plaintext=plaintext,
+        standing=runtime != "channel",
+    ) as (message_id, conversation_id, binary, command_dir, command_env, registry):
+        sender_team = privacy_app.actors["alice"].team_id
+        await _replace_sender_key(privacy_app, sender_team)
+        runtime_env = dict(
+            command_env,
+            PATH=f"{binary.parent}{os.pathsep}{command_env.get('PATH', '')}",
+        )
+        if runtime != "channel":
+            runtime_env = standing_pi_env(runtime_env, tmp_path / "standing-seat")
+        presenter = {
+            "aweb-cli": _present_by_aweb_cli,
+            "channel": _present_by_channel,
+            "pi-standing": _present_by_pi,
+            "aweb-wake": _present_by_aweb_wake,
+        }[runtime]
+        status, text = await presenter(
+            tmp_path, binary, command_dir, runtime_env, message_id, conversation_id
+        )
+        assert status == "identity_mismatch", text
+        assert "local sender private text" not in text or runtime == "aweb-cli", text

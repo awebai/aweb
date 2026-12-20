@@ -345,6 +345,9 @@ describe("trust conformance vectors", () => {
       if (vector.expected_path === "cross_team") {
         expect(crossTeam, vector.name).toBeTruthy();
         expect(projected, vector.name).toBeUndefined();
+        if (vector.expected_status) {
+          expect((crossTeam as { status: VerificationStatus }).status, vector.name).toBe(vector.expected_status);
+        }
         continue;
       }
       expect(crossTeam, vector.name).toBeUndefined();
