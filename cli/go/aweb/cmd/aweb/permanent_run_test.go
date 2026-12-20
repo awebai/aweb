@@ -25,6 +25,7 @@ import (
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/awebai/aw/aweb/internal/standingregistry"
+	"golang.org/x/sys/unix"
 )
 
 func TestPermanentRunLifecycle(t *testing.T) {
@@ -213,7 +214,12 @@ func testPermanentRun(t *testing.T, mode string) {
 		// but the takeover discharges nothing: the open run still refuses and
 		// the earlier drain stays recorded, keeping admission closed.
 		crashed := reopened
+		var lease unix.Stat_t
+		if err := unix.Stat(filepath.Join(dir, machineCustodyDrainLeaseFile), &lease); err != nil {
+			t.Fatal(err)
+		}
 		crashed.Drain, crashed.DrainOwner = "95f3eec0-9b4e-4874-ae72-0000000000dd", drainOwnerFixture
+		crashed.DrainLease = fmt.Sprintf("%d:%d", uint64(lease.Dev), uint64(lease.Ino))
 		if err := writeMachineCustodyIndex(dir, crashed); err != nil {
 			t.Fatal(err)
 		}
@@ -221,7 +227,7 @@ func testPermanentRun(t *testing.T, mode string) {
 			!strings.Contains(err.Error(), "stays recorded") {
 			t.Fatalf("a takeover crossed an open run: %v", err)
 		}
-		if after, err := readMachineCustodyIndex(dir); err != nil || after.Drain != crashed.Drain || after.DrainOwner != drainOwnerFixture {
+		if after, err := readMachineCustodyIndex(dir); err != nil || after.Drain != crashed.Drain || after.DrainOwner != drainOwnerFixture || after.DrainLease != crashed.DrainLease {
 			t.Fatalf("a takeover refused by an open run ended the earlier drain: %+v %v", after, err)
 		}
 		if _, err := readMachineCustodyAdmission(dir); err == nil {

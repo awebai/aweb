@@ -76,7 +76,13 @@ func wakeServiceWorld(t *testing.T, ctx context.Context) func(goos string) wakes
 		}
 		service.GOOS, service.Version, service.Commit = goos, "0.1.0", "abc1234"
 		service.Systemd = tools
+		// Remove reads the default wake store for a recorded custody drain,
+		// so it runs under the HOME the service was taken in.
+		home := os.Getenv("HOME")
 		t.Cleanup(func() {
+			restore := os.Getenv("HOME")
+			_ = os.Setenv("HOME", home)
+			defer func() { _ = os.Setenv("HOME", restore) }()
 			if _, err := service.Remove(context.Background()); err != nil {
 				t.Errorf("stop the test's service: %v", err)
 			}
