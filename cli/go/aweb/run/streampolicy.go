@@ -159,16 +159,26 @@ func ClassifyStreamFailure(err error) (StreamEndKind, string) {
 	return StreamEndTransient, ""
 }
 
-// streamRetryAfter is the minimum wait a failed open's Retry-After asks for:
-// delta-seconds or an HTTP-date, capped at StreamRetryAfterMax. A value that
-// is neither is treated as the cap. It is zero when the answer has no header.
+// streamRetryAfter is the minimum wait a failed open's Retry-After asks for,
+// as RetryAfterWait reads it. It is zero when the answer has no header.
 func streamRetryAfter(err error, now time.Time) time.Duration {
 	header, ok := awid.HTTPRetryAfter(err)
 	if !ok {
 		return 0
 	}
+	wait, _ := RetryAfterWait(header, now)
+	return wait
+}
+
+// RetryAfterWait reads a Retry-After value: delta-seconds or an HTTP-date,
+// capped at StreamRetryAfterMax (§3). A value that is neither is treated as
+// the cap. ok is false only when there is no value.
+func RetryAfterWait(header string, now time.Time) (wait time.Duration, ok bool) {
 	header = strings.TrimSpace(header)
-	wait := StreamRetryAfterMax
+	if header == "" {
+		return 0, false
+	}
+	wait = StreamRetryAfterMax
 	if isDigits(header) {
 		// Digits that overflow are larger than the cap.
 		if seconds, err := strconv.ParseInt(header, 10, 64); err == nil && seconds < int64(StreamRetryAfterMax/time.Second) {
@@ -178,12 +188,41 @@ func streamRetryAfter(err error, now time.Time) time.Duration {
 		wait = at.Sub(now)
 	}
 	if wait < 0 {
-		return 0
+		return 0, true
 	}
 	if wait > StreamRetryAfterMax {
-		return StreamRetryAfterMax
+		return StreamRetryAfterMax, true
 	}
-	return wait
+	return wait, true
+}
+
+// StreamTransientDelay is §3's transient delay: it starts at
+// StreamRetryDelayMin and doubles to StreamRetryDelayMax, each wait is drawn
+// uniformly between half of the delay and all of it, and an answer's
+// Retry-After is waited out first. Its zero value is ready. StreamPolicy
+// keeps one per stream; a client with its own loop may keep one too.
+type StreamTransientDelay struct {
+	delay time.Duration
+}
+
+// Next returns the wait before the next attempt after err, and doubles the
+// delay. draw is a uniform draw in [0, 1).
+func (d *StreamTransientDelay) Next(err error, now time.Time, draw float64) time.Duration {
+	if d.delay == 0 {
+		d.delay = StreamRetryDelayMin
+	}
+	delay := d.delay
+	d.delay = min(delay*2, StreamRetryDelayMax)
+	return streamRetryAfter(err, now) + jitteredDelay(delay, draw)
+}
+
+// Reset returns the delay to its start: a stream was confirmed live.
+func (d *StreamTransientDelay) Reset() { d.delay = StreamRetryDelayMin }
+
+// jitteredDelay is delay drawn uniformly between half of it and all of it.
+func jitteredDelay(delay time.Duration, draw float64) time.Duration {
+	half := delay / 2
+	return half + time.Duration(draw*float64(delay-half))
 }
 
 func isDigits(s string) bool {
@@ -207,7 +246,7 @@ type StreamPolicy struct {
 
 	mu           sync.Mutex
 	open         EventStreamOpener
-	retryDelay   time.Duration
+	transient    StreamTransientDelay
 	refusedDelay time.Duration
 	refused      bool
 	refusedCause string
@@ -225,7 +264,6 @@ func NewStreamPolicy(open EventStreamOpener, reload StreamReload, cfg StreamPoli
 		cfg:          cfg,
 		reload:       reload,
 		open:         open,
-		retryDelay:   StreamRetryDelayMin,
 		refusedDelay: StreamRefusedDelayMin,
 		request:      make(chan struct{}, 1),
 	}
@@ -280,12 +318,6 @@ func (p *StreamPolicy) Wait(ctx context.Context, end StreamEnd) bool {
 	}
 }
 
-// jittered draws a wait uniformly between half of delay and all of it.
-func (p *StreamPolicy) jittered(delay time.Duration) time.Duration {
-	half := delay / 2
-	return half + time.Duration(p.cfg.Rand()*float64(delay-half))
-}
-
 // confirmed records that a stream is streaming: its first event or heartbeat
 // has been read, the opening connected event included. The transient delay
 // returns to its start and the refused state ends. It returns the cause of
@@ -298,7 +330,7 @@ func (p *StreamPolicy) jittered(delay time.Duration) time.Duration {
 func (p *StreamPolicy) confirmed() string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.retryDelay = StreamRetryDelayMin
+	p.transient.Reset()
 	cause := ""
 	if p.refused {
 		cause = p.refusedCause
@@ -334,16 +366,14 @@ func (p *StreamPolicy) failed(kind StreamEndKind, cause string, err error) Strea
 		end.EnteredRefused = !p.refused
 		p.refused, p.refusedCause = true, cause
 	}
-	var delay time.Duration
 	if p.refused {
 		end.Kind, end.Cause = StreamEndRefused, p.refusedCause
-		delay = p.refusedDelay
+		delay := p.refusedDelay
 		p.refusedDelay = min(delay*2, StreamRefusedDelayMax)
+		end.Wait = streamRetryAfter(err, now) + jitteredDelay(delay, p.cfg.Rand())
 	} else {
-		delay = p.retryDelay
-		p.retryDelay = min(delay*2, StreamRetryDelayMax)
+		end.Wait = p.transient.Next(err, now, p.cfg.Rand())
 	}
-	end.Wait = streamRetryAfter(err, now) + p.jittered(delay)
 	end.NextAttempt = now.Add(end.Wait)
 	return end
 }
