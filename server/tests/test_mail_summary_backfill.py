@@ -7,6 +7,7 @@ from uuid import UUID
 
 import pytest
 from pgdbm import AsyncMigrationManager
+from pgdbm.errors import QueryError
 
 from aweb.db import DatabaseInfra
 from aweb.identity_auth_deps import MessagingAuth
@@ -129,12 +130,29 @@ async def test_mail_summary_backfill_resumes_and_keeps_committed_deltas(
             recipient_agent=viewer_agent,
         )
 
+        # PostgreSQL leaves a real INVALID index when a concurrent build
+        # fails. Migration 010 must replace it rather than receipt it.
+        index_name = f"{db.schema}.idx_messages_legacy_sender_page"
+        with pytest.raises(QueryError, match="could not create unique index"):
+            await db.execute(
+                """CREATE UNIQUE INDEX CONCURRENTLY idx_messages_legacy_sender_page
+                   ON {{tables.messages}} (to_did) WHERE conversation_id IS NULL"""
+            )
+        assert await db.fetch_value(
+            "SELECT NOT indisvalid FROM pg_index WHERE indexrelid = to_regclass($1)",
+            index_name,
+        )
+
         for module in modules:
             await AsyncMigrationManager(
                 db,
                 migrations_path=str(module.migrations_path),
                 module_name=module.module_name,
             ).apply_pending_migrations()
+        assert await db.fetch_value(
+            "SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass($1)",
+            index_name,
+        )
         state = await pending_native_migrations(db)
         assert state.pending_mail_summary and not state.ready
 
