@@ -75,27 +75,32 @@ machine integrations: the message id identifies one immutable item; the
 conversation id identifies the thread and its stored participant route.
 
 A send is idempotent by its `message_id`, which the client chooses before the
-first attempt. Resending the exact artifact (the signed payload and signature,
-or the encrypted envelope) returns the first send's stored result with no
-second effect. Signature, binding and current admission checks still apply, so
-a recipient that no longer admits the sender refuses the retry too. A plaintext
-exact retry is exempt from the signed-timestamp age limit and works at any
-later time. An encrypted exact retry keeps the ordinary 300-second freshness
-window: after it, the artifact is refused with 422 and
-`X-AWEB-Error-Code: message_timestamp_outside_skew`. A retry that re-signs or
-re-encrypts is a different artifact; under an id already stored it is refused
-with 409 ("message_id already exists for a different signed message"; a
-federated send's reason is `federation_message_replay_conflict`).
+first attempt. Resending the exact accepted artifact (the signed payload and
+signature, or the encrypted envelope) returns the first send's stored result
+with no second effect, while that result is available and the current
+signature, binding and admission checks still pass; a recipient that no longer
+admits the sender refuses the retry too. A plaintext exact retry is exempt from
+the signed-timestamp age limit. An encrypted envelope carries its own
+`expires_at`, at most five minutes after it was made: an exact encrypted retry
+after that is refused with 422 `request_invalid` ("encrypted envelope expired"). A
+changed artifact under an id already stored is refused with 409
+("message_id already exists for a different signed message"; a federated
+send's reason is `federation_message_replay_conflict`) once it passes the
+freshness and admission checks; a stale changed artifact can be refused with
+422 first.
 
-A client holding a send therefore settles it by reading the message by its id
-on the sender's server, where the receipt and the message commit together:
-found from the same sender in the same conversation means it was sent. Not
-found after an age refusal means the first attempt was never stored, so the
-client re-signs a fresh artifact under the same id. A 409 on that resend means
-the id is taken: the client reads again, and if it still finds nothing, the
-message was stored and later deleted, so the client reports that and does not
-resend. A read that finds nothing is therefore not by itself proof that the
-send failed
+A held send is settled only by evidence: an exact stored result, or an
+authorized read of the message by its id that matches the sender, the
+conversation and, for plaintext, the body. A 404 on that read does not show the
+send failed: the read also answers 404 for a message outside the caller's
+readable scope, and a federated recipient can commit before the sender's own
+copy is written. A 409 can also be a conversation conflict raised before the
+message write. So a missing read, or a conflict with nothing readable, leaves
+the outcome unknown: the client reports it as unknown, does not send the same
+content under a replacement id, and does not report a deletion. After an
+encrypted envelope expires, a fresh submission under the same id is a guarded
+attempt: it is accepted if the id was never stored, and otherwise refused, and
+the outcome stays unknown until an exact result or a matching read settles it
 ([Receiver-Wide Replay](identity-messaging-contract.md#receiver-wide-replay-and-contact-compatibility)).
 
 `aweb mail send --to-did DID --subject TITLE --body-file FILE` can start a

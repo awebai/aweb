@@ -1,1 +1,1 @@
-- docs: mail-and-chat.md states how a client retries a held send: by its message_id, resending the exact artifact or settling a replay conflict by reading the message by id (aweb-aegq.4.12.3).
+- docs: mail-and-chat.md states how a client retries a held send by its message_id: an exact artifact replays its stored result, an encrypted envelope expires after five minutes, and a missing read or bare conflict leaves the outcome unknown (aweb-aegq.4.12.3).
