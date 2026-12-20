@@ -122,7 +122,14 @@ the thread, and it refuses `parent_requires_agent` for a person and for an
 agent that it cannot verify. A parent that it cannot read (another agent's
 thread with the person) is sent with no loop check. On read it gives no
 `parent_conversation_id` for a stored parent line that names the thread
-itself or comes back to it.
+itself or comes back to it. When a newer parent line could not be checked
+now (DNS, the registry's route, its refusal or its rate limit), the thread
+keeps its last verified parent, or none, and the `thread` object has
+`parent_unchecked`: `message_id`, the line, and `reason`, the verifier's
+status with the HTTP status of the failed read when there is one. It is
+absent when every parent line was settled. A thread with
+`parent_unchecked` and no parent may still have one: an app keeps the parent
+that it held, and does not take such a thread as a top thread.
 
 The client reads a parent only from a verified mail of the thread's own
 agent: the one agent that the person's thread is with. Read as that agent,
