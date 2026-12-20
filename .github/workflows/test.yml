@@ -24,11 +24,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          # Keep the proposed merge and its base commit.
+          # Keep both parents of the proposed merge.
           fetch-depth: 2
       - name: Check frozen aw paths
         env:
-          AW_FROZEN_BASE: ${{ github.event.pull_request.base.sha }}
+          # Compare with the base used to construct this checkout.
+          AW_FROZEN_BASE: HEAD^1
         run: make check-aw-frozen
 
   product-table-writes:
