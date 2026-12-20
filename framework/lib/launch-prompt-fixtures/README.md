@@ -67,6 +67,8 @@ Each channel has an entry for each captured wording.
 
 - `aweb-dev-channel-confirmation-1` covers the marketplace plugin. Claude
   2.1.289 and 2.1.296 on darwin-arm64 and 2.1.296 on linux-arm64 render the same text.
+- `aweb-dev-channel-confirmation-2` covers the marketplace plugin's lower-case
+  footer in Claude 2.1.345 on darwin-arm64, captured at 110×35 and 80×35.
 - `aweb-standing-dev-channel-confirmation-1` covers aweb's own channel in
   Claude 2.1.334 on darwin-arm64, captured at 110×35 and 80×35.
 - `aweb-standing-dev-channel-confirmation-2` covers the lower-case footer in

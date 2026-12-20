@@ -32,9 +32,9 @@ func TestMailParentIsFirstAndOnlyVerifiedAgentLinesProject(t *testing.T) {
 
 	parent := agent("ask", "--subject", "Parent", "--body", "Plan?", "--choice", "Continue").thread(t)
 	child := agent("ask", "--subject", "Child", "--body", "Child question?", "--choice", "Yes", "--parent", parent.ConversationID).thread(t)
-	show := func(actor func(...string) commandRun, id, wantParent string) threadRun {
+	show := func(actor func(...string) commandRun, id, wantParent string, window ...string) threadRun {
 		t.Helper()
-		run := actor("show", "--conversation-id", id)
+		run := actor(append([]string{"show", "--conversation-id", id}, window...)...)
 		reply := run.thread(t)
 		var projection struct {
 			Thread struct {
@@ -55,6 +55,10 @@ func TestMailParentIsFirstAndOnlyVerifiedAgentLinesProject(t *testing.T) {
 		if len(rows) != 2 || rows[0].Body != "parent: "+parent.ConversationID || rows[0].VerificationStatus != awid.Verified ||
 			rows[1].MessageID != child.MessageID || rows[1].ThreadAct() == nil {
 			t.Fatalf("child was not opened by its verified parent line: %+v", rows)
+		}
+		newest := show(actor, child.ConversationID, parent.ConversationID, "--newest", "1").Messages
+		if len(newest) != 1 || newest[0].MessageID != child.MessageID {
+			t.Fatalf("newest window should contain only the question: %+v", newest)
 		}
 	}
 	var count struct {
@@ -99,6 +103,10 @@ func TestMailParentIsFirstAndOnlyVerifiedAgentLinesProject(t *testing.T) {
 	last := history.Messages[len(history.Messages)-1]
 	if last.MessageID != historic.MessageID {
 		t.Fatal("the projected loop changed the signed history")
+	}
+	newest := show(person, child.ConversationID, "", "--newest", "1").Messages
+	if len(newest) != 1 || newest[0].MessageID != historic.MessageID {
+		t.Fatal("the projected loop changed the newest signed message")
 	}
 	sender, _ := signedParentParties(last)
 	proof := map[string]verifiedParentLine{last.MessageID: {sender: sender, body: last.Body}}

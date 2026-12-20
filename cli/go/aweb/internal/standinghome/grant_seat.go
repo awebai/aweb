@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"path/filepath"
 	"strings"
 
@@ -81,6 +83,10 @@ func LoadGrantSeat(home Home, team string) (GrantSeat, error) {
 		return GrantSeat{}, fmt.Errorf("the service binding of %s: grant.yaml aweb_url is not stored exactly as its canonical base", filepath.ToSlash(home.Root))
 	}
 	data, err := readRecord(filepath.Join(home.Root, GrantRegistryFile), maxGrantRegistryBytes)
+	if errors.Is(err, fs.ErrNotExist) {
+		// Seats minted before the pin existed lack it; only a new mint writes it.
+		return GrantSeat{}, fmt.Errorf("%s holds no registry pin (%s): it was minted before seats recorded one; mint the seat again from its resident", filepath.ToSlash(home.Root), GrantRegistryFile)
+	}
 	if err != nil {
 		return GrantSeat{}, fmt.Errorf("read the registry pin of %s (%s): %w", filepath.ToSlash(home.Root), GrantRegistryFile, err)
 	}

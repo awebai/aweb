@@ -8,6 +8,8 @@ export const raw289 = fixture("claude-2.1.289-darwin-arm64-110.txt");
 /** Claude 2.1.296 on linux-arm64 at each captured geometry, keyed `<width>x<height>`. */
 export const linux296 = Object.fromEntries(["194x50", "110x35", "80x35", "60x35", "40x35"]
   .map(g => [g, fixture(`claude-2.1.296-linux-arm64-${g}.txt`)]));
+/** Claude 2.1.345 on darwin-arm64 for the marketplace channel, whose footer is in lower case. */
+export const marketplace345 = ["110x35", "80x35"].map(g => fixture(`claude-2.1.345-darwin-arm64-${g}.txt`));
 
 /** Claude 2.1.334's confirmation for aweb's own channel plugin, loaded from a directory. */
 export const standing334 = ["110x35", "80x35"].map(g => fixture(`claude-2.1.334-darwin-arm64-standing-${g}.txt`));
