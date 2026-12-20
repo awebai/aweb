@@ -19,9 +19,36 @@ driver="$source_root/servers"
 fixture="$source_root/rehearsal-fixture"
 helper="$source_root/native-postgres/pg-lane.sh"
 mkdir -p "$evidence/before-migrate" "$evidence/after-migrate"
-fixture_dir=$(mktemp -d)
 container="adyx44-migrate-only-${lane,,}"
 failure_phase=prepare
+
+check_prior_lane_stopped() {
+    local service=awebrehearsalpgB256.service slice=awebrehearsalpgB256.slice
+    local units containers group
+    units=$(systemctl list-units --all --full --plain --no-legend --no-pager "$service" "$slice") || return
+    printf 'B256 systemd units:\n%s\n' "$units"
+    if ! awk 'NF && $3 != "inactive" && $3 != "failed" { exit 1 }' <<<"$units"; then
+        printf 'B256 has an active or transitioning unit.\n' >&2
+        return 1
+    fi
+    for group in "/sys/fs/cgroup/$slice" "/sys/fs/cgroup/$slice/$service"; do
+        if [[ -d "$group" ]] && ! grep -qx 'populated 0' "$group/cgroup.events"; then
+            printf 'B256 cgroup is populated or unreadable: %s\n' "$group" >&2
+            return 1
+        fi
+    done
+    containers=$(docker container ls -a --format '{{.Names}}') || return
+    if grep -qxF 'adyx44-migrate-only-b256' <<<"$containers"; then
+        printf 'B256 migration container is still present.\n' >&2
+        return 1
+    fi
+    printf 'Verified B256 database and container teardown.\n'
+}
+
+if [[ "$lane" == B1G ]]; then
+    check_prior_lane_stopped 2>&1 | tee "$evidence/prior-lane-teardown.log"
+fi
+
 if docker container inspect "$container" >/dev/null 2>&1; then
     printf 'Rehearsal container name already exists: %s\n' "$container" >&2
     exit 2
@@ -31,15 +58,16 @@ cleanup() {
     local result=$? cleanup_status=0 verdict_status=0
     trap - EXIT
     if docker container inspect "$container" >/dev/null 2>&1; then
-        docker container rm -f "$container" >> "$evidence/cleanup.log" 2>&1 || cleanup_status=1
+        docker container rm -f "$container" 2>&1 | tee -a "$evidence/cleanup.log" || cleanup_status=1
     fi
-    bash "$helper" stop "$lane" "$evidence" >> "$evidence/cleanup.log" 2>&1 || cleanup_status=1
-    python3 - "$evidence" "$lane" "$requested_cap" "$cap" "$result" "$cleanup_status" "$failure_phase" <<'PY' || verdict_status=$?
+    bash "$helper" stop "$lane" "$evidence" 2>&1 | tee -a "$evidence/cleanup.log" || cleanup_status=1
+    python3 - "$evidence" "$lane" "$requested_cap" "$cap" "$result" "$cleanup_status" "$failure_phase" \
+        "${migrate_exit:-}" "${reporting_exit:-0}" <<'PY' || verdict_status=$?
 import json
 import sys
 from pathlib import Path
 
-output, lane, requested_cap, cap, exit_code, cleanup, phase = sys.argv[1:]
+output, lane, requested_cap, cap, exit_code, cleanup, phase, migrate_exit, reporting_exit = sys.argv[1:]
 evidence = Path(output)
 cap = int(cap)
 delta = evidence / f"postgres-{lane}-events-delta.txt"
@@ -61,17 +89,23 @@ receipt = {
     "whole_trial_peak_bytes": peak,
     "events_delta": events, "status": status, "phase": phase,
     "primary_exit": int(exit_code), "cleanup_exit": int(cleanup),
+    "migration_exit": int(migrate_exit) if migrate_exit else None,
+    "reporting_exit": int(reporting_exit),
 }
 (evidence / "verdict.json").write_text(json.dumps(receipt, sort_keys=True) + "\n")
 print("LANE_VERDICT:", json.dumps(receipt, sort_keys=True))
 sys.exit(status != "passed")
 PY
+    if (( result != 0 )); then
+        exit "$result"
+    fi
     exit "$verdict_status"
 }
 trap cleanup EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
 
+fixture_dir=$(mktemp -d)
 cd "$fixture"
 printf '%s  %s\n' f18ceebc69c014e617a3fb483abbfb9250154ffd3b89222eb5f5d8129026ebb3 gate-baseline-inputs.tar.gz | sha256sum -c -
 tar -xzf gate-baseline-inputs.tar.gz -C "$fixture_dir"
@@ -106,20 +140,34 @@ failure_phase=pre-migrate-snapshot
 bash "$helper" snapshot "$lane" "$evidence/before-migrate"
 failure_phase=migrate
 date -u '+MIGRATE_START %Y-%m-%dT%H:%M:%S.%NZ' | tee "$evidence/migrate-time.txt"
+record_reporting_failure() {
+    local result=$1 step=$2
+    if (( reporting_exit == 0 )); then
+        reporting_exit=$result
+        reporting_phase=$step
+    fi
+    printf '%s\t%s\n' "$step" "$result" | tee -a "$evidence/reporting-failures.tsv" >&2 || true
+}
+
+migrate_exit=0
+reporting_exit=0
 TIMEFORMAT='wall_seconds=%3R'
 {
     time timeout --kill-after=10 900 docker run "${common[@]}" "$image" aweb-cloud migrate \
         > "$evidence/migrate.log" 2>&1
 } 2>> "$evidence/migrate-time.txt" || migrate_exit=$?
-printf 'exit=%s\n' "${migrate_exit:-0}" >> "$evidence/migrate-time.txt"
-date -u '+MIGRATE_END %Y-%m-%dT%H:%M:%S.%NZ' | tee -a "$evidence/migrate-time.txt"
-bash "$helper" snapshot "$lane" "$evidence/after-migrate" || snapshot_exit=$?
-cat "$evidence/migrate.log"
-if [[ ${migrate_exit:-0} != 0 ]]; then
+printf 'Migration exit %s\n' "$migrate_exit"
+printf 'exit=%s\n' "$migrate_exit" >> "$evidence/migrate-time.txt" || record_reporting_failure "$?" migrate-exit-receipt
+date -u '+MIGRATE_END %Y-%m-%dT%H:%M:%S.%NZ' | tee -a "$evidence/migrate-time.txt" || record_reporting_failure "$?" migrate-end-time
+bash "$helper" snapshot "$lane" "$evidence/after-migrate" || record_reporting_failure "$?" post-migrate-snapshot
+cat "$evidence/migrate.log" || record_reporting_failure "$?" migrate-log
+if (( migrate_exit != 0 )); then
     exit "$migrate_exit"
 fi
-failure_phase=post-migrate-snapshot
-[[ ${snapshot_exit:-0} == 0 ]]
+if (( reporting_exit != 0 )); then
+    failure_phase=$reporting_phase
+    exit "$reporting_exit"
+fi
 failure_phase=verify
 timeout 120 docker run "${common[@]}" "${runner[@]}" verify "${options[@]}" | tee "$evidence/verify.log"
 failure_phase=complete
