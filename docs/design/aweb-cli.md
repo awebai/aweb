@@ -1626,7 +1626,10 @@ Mint writes the seat in one locked phase after the grant is minted: the
 marker, then the session key, the registry pin and `grant.yaml`, rechecking
 under the marker's lock that the output holds nothing else. The seat never
 reconfirms its binding: a changed team key, server record or registry pin is
-refused, and the seat is minted again from its resident (Antares a5514eeb).
+refused, and the seat is minted again from its resident (Antares a5514eeb). A seat
+minted before seats recorded `grant-registry.json` is refused the same way, and
+the refusal says to mint it again from its resident. Revoking the grant ends the
+seat at the server: its next send or read is refused with "grant revoked".
 
 The ordinary client verifies cached standing against the selected registry,
 the exact certificate digest and member key, its registry signature and its
