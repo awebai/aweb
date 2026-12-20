@@ -157,8 +157,9 @@ func TestPersonChecksOneAgentOnceForManyChildThreads(t *testing.T) {
 }
 
 // A parent line whose sender's status cannot be read leaves the thread's
-// parent unknown, and not absent, and does not stop the thread's acts. The
-// next read that can check the line gives the parent.
+// parent unknown, and not absent, and does not stop the thread's acts. One
+// command does not ask again for the same sender. The next read that can
+// check the line gives the parent.
 func TestPersonReadsAParentThatCannotBeCheckedAsUnknown(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
@@ -167,6 +168,7 @@ func TestPersonReadsAParentThatCannotBeCheckedAsUnknown(t *testing.T) {
 	to := w.person.Person.StableID
 	parent := agent("send", "--to-did", to, "--subject", "Plan", "--body", "The plan.").thread(t).ConversationID
 	child := agent("send", "--to-did", to, "--subject", "Step", "--body", "A step.", "--parent", parent).thread(t).ConversationID
+	sibling := agent("send", "--to-did", to, "--subject", "Next step", "--body", "Another step.", "--parent", parent).thread(t).ConversationID
 	reads := watchParentStatusReads(t)
 	reads.refuse.Store(true)
 
@@ -174,11 +176,17 @@ func TestPersonReadsAParentThatCannotBeCheckedAsUnknown(t *testing.T) {
 	if shown.Thread.ParentConversationID != "" || !strings.Contains(shown.Thread.Unknown, "cannot be checked") {
 		t.Fatalf("while the status read is refused the person reads parent %q, unknown %q; want no parent, and unknown", shown.Thread.ParentConversationID, shown.Thread.Unknown)
 	}
-	if item := stateOfThreads(t, person("threads", "--state"))[child]; !strings.Contains(item.Unknown, "cannot be checked") {
-		t.Fatalf("while the status read is refused threads --state reads %+v; want unknown", item)
-	}
-	if reads.count.Load() == 0 {
+	if reads.count.Swap(0) == 0 {
 		t.Fatal("no status read was refused")
+	}
+	listed := stateOfThreads(t, person("threads", "--state"))
+	for _, id := range []string{child, sibling} {
+		if item := listed[id]; item.ParentConversationID != "" || !strings.Contains(item.Unknown, "cannot be checked") {
+			t.Fatalf("while the status read is refused threads --state reads %s as %+v; want no parent, and unknown", id, item)
+		}
+	}
+	if got := reads.count.Load(); got != 1 {
+		t.Fatalf("threads --state asked %d times for one sender whose status read was refused; want once", got)
 	}
 	// The thread's own acts do not wait for its parent.
 	if resolved := person("resolve", child); resolved.exit != 0 {

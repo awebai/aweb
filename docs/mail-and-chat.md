@@ -587,12 +587,14 @@ participant-authorized read.
 A line whose sender cannot be checked now (DNS, the registry's route, its
 refusal or its rate limit) is no answer, and never reads as "no parent":
 `thread.unknown` names the line, and the parent of the proven lines before it
-stays. The thread's questions are still told, and its acts go on. The next
-read checks again. A line that carries no proof of its sender (no ID chain,
-or one that names no domain) counts for nothing, as before. One command reads
-the registry's status of a sender's chain once, and reuses it for at most 10
-seconds, so a list of many threads of one agent costs one status read, not one
-for each thread.
+stays. The thread's questions are still told, and its acts go on. A definite
+answer that the sender is not the thread's agent (revoked, another sender, a
+kind that is not agent), and a line that carries no proof of its sender (no
+ID chain, or one that names no domain), count for nothing, as before. One
+command checks each signed sender once, against the participant it checks
+it for, and keeps the answer, a failed check's too, for at most 10 seconds:
+a list of many threads of one agent costs one status read, not one for each
+thread, and the next command checks again.
 
 The client refuses self-parenting and a loop it can verify before sending.
 The read view omits a self-parent or a loop the reader can verify. When a

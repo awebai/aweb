@@ -85,18 +85,26 @@ const (
 const parentCheckLife = 10 * time.Second
 
 // parentChecks is what one command keeps of its parent checks, so that a list
-// of threads asks the registry once for each sender's domain and not once for
-// each thread. It keeps one status reader for each pinned domain, which reuses
-// its evidence while that is fresh and never after a failed read
-// (awid.IDStatusClient), and the agent's proof of itself. Each line is still
-// verified against its own signed sender and chain. What failed is never
-// kept: the next line asks again.
+// of threads checks each sender once and not once for each thread or line.
+// It keeps the answer for each sender, a failed check's too (that one is
+// unknown, never "no parent"), and one status reader for each pinned domain,
+// which reuses its evidence while that is fresh (awid.IDStatusClient). Both
+// live parentCheckLife at most.
 type parentChecks struct {
-	mu     sync.Mutex
-	now    func() time.Time
-	status map[parentStatusKey]parentStatusReader
-	self   *whoAnswer
-	selfAt time.Time
+	mu       sync.Mutex
+	now      func() time.Time
+	verdicts map[parentSenderKey]parentVerdict
+	status   map[parentStatusKey]parentStatusReader
+}
+
+// parentSenderKey is the exact signed sender of a line and the participant it
+// was checked against.
+type parentSenderKey struct{ did, stableID, other string }
+
+type parentVerdict struct {
+	proof  parentProof
+	reason string
+	at     time.Time
 }
 
 type parentStatusKey struct {
@@ -144,27 +152,24 @@ func (p *parentChecks) statusFor(registry, domain string, authority awid.DomainA
 	return status, nil
 }
 
-// selfProof is the agent's kept proof of itself, while it is fresh.
-func (p *parentChecks) selfProof() (whoAnswer, bool) {
-	if p == nil {
-		return whoAnswer{}, false
+// verdict is the kept answer for key, or check's, which it keeps. Every
+// answer is kept, a check that could not be made too: the command asks the
+// registry once for each sender.
+func (p *parentChecks) verdict(key parentSenderKey, check func() (parentProof, string)) (parentProof, string) {
+	p.mu.Lock()
+	if kept, ok := p.verdicts[key]; ok && p.clock().Sub(kept.at) < parentCheckLife {
+		p.mu.Unlock()
+		return kept.proof, kept.reason
 	}
+	p.mu.Unlock()
+	proof, reason := check()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.self == nil || p.clock().Sub(p.selfAt) >= parentCheckLife {
-		return whoAnswer{}, false
+	if p.verdicts == nil {
+		p.verdicts = make(map[parentSenderKey]parentVerdict)
 	}
-	return *p.self, true
-}
-
-// keepSelf keeps who only when it proves the agent id.
-func (p *parentChecks) keepSelf(who whoAnswer, id string) {
-	if p == nil || !parentAgentIdentity(who, id) {
-		return
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.self, p.selfAt = &who, p.clock()
+	p.verdicts[key] = parentVerdict{proof: proof, reason: reason, at: p.clock()}
+	return proof, reason
 }
 
 // verifiedParentAgent checks that the thread's own agent sent a parent line.
@@ -174,13 +179,9 @@ func verifiedParentAgent(ctx context.Context, c messaging, message awid.InboxMes
 		if sender != c.identity().id() {
 			return parentRefused, ""
 		}
-		who, kept := c.parentChecks.selfProof()
-		if !kept {
-			var err error
-			if who, err = executeWho(ctx, c.Home, "", teamServiceResolver); err != nil {
-				return parentUnchecked, err.Error()
-			}
-			c.parentChecks.keepSelf(who, sender)
+		who, err := executeWho(ctx, c.Home, "", teamServiceResolver)
+		if err != nil {
+			return parentUnchecked, err.Error()
 		}
 		return parentAgentProof(who, sender, who.HumanID != nil && *who.HumanID == other)
 	}
@@ -261,7 +262,10 @@ func parentAgentIdentity(who whoAnswer, sender string) bool {
 func foldThreadParents(ctx context.Context, c messaging, id string, rows []awid.InboxMessage, indexed *awid.ConversationItem, state *threadState) {
 	self := c.identity().id()
 	pair := nativeThreadPair(indexed, id, self)
-	checked := map[threadIdentity]parentProof{}
+	checks := c.parentChecks
+	if checks == nil {
+		checks = &parentChecks{}
+	}
 	unchecked := ""
 	for _, row := range rows {
 		value, isLine := parentLine(row.Body)
@@ -292,16 +296,12 @@ func foldThreadParents(ctx context.Context, c messaging, id string, rows []awid.
 		if other == "" || (recipient != "" && recipient != other) {
 			continue
 		}
-		key := threadIdentity{row.FromDID, row.FromStableID}
-		proof, known := checked[key]
-		if !known {
-			var reason string
-			proof, reason = verifiedParentAgent(ctx, c, row, sender, other)
-			if proof == parentUnchecked {
-				unchecked = fmt.Sprintf("parent line %s cannot be checked now (%s)", row.MessageID, reason)
-				continue
-			}
-			checked[key] = proof
+		proof, reason := checks.verdict(parentSenderKey{row.FromDID, row.FromStableID, other}, func() (parentProof, string) {
+			return verifiedParentAgent(ctx, c, row, sender, other)
+		})
+		if proof == parentUnchecked {
+			unchecked = fmt.Sprintf("parent line %s cannot be checked now (%s)", row.MessageID, reason)
+			continue
 		}
 		if proof != parentProven {
 			continue

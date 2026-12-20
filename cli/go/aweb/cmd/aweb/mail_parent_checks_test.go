@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
 
+	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awid"
 )
 
@@ -63,44 +65,132 @@ func TestParentChecksKeepOneStatusReaderForEachDomain(t *testing.T) {
 	}
 }
 
-// The agent's proof of itself is kept only when it proves that agent, and for
-// parentCheckLife at most. A line of another key never reads it as its own.
-func TestParentChecksKeepOnlyTheAgentsOwnProof(t *testing.T) {
-	const self, other, person = "did:key:z6MkSelf", "did:key:z6MkOther", "did:aw:person"
+// A command keeps one answer for each exact signed sender and the participant
+// it was checked against: a check that could not be made too, so the command
+// does not ask again. An answer lives parentCheckLife at most.
+func TestParentChecksKeepOneAnswerForEachSender(t *testing.T) {
 	at := time.Unix(1_800_000_000, 0)
 	checks := &parentChecks{now: func() time.Time { return at }}
-	for name, who := range map[string]whoAnswer{
-		"a person":         checkedWho(self, "human", true, "verified"),
-		"an invalid agent": checkedWho(self, "agent", false, "revoked"),
-		"another agent":    checkedWho(other, "agent", true, "verified"),
-		"unread evidence":  checkedWho(self, "", false, "unavailable"),
-	} {
-		checks.keepSelf(who, self)
-		if _, kept := checks.selfProof(); kept {
-			t.Fatalf("%s was kept as the agent's proof", name)
+	asked := 0
+	unchecked := func() (parentProof, string) { asked++; return parentUnchecked, "evidence_unavailable" }
+	key := parentSenderKey{did: "did:key:z6MkAgent", stableID: "did:aw:agent", other: "did:aw:person"}
+
+	for range 2 {
+		if proof, reason := checks.verdict(key, unchecked); proof != parentUnchecked || reason != "evidence_unavailable" {
+			t.Fatalf("the kept answer is %v (%s); want unchecked, with its reason", proof, reason)
 		}
 	}
-	proof := checkedWho(self, "agent", true, "verified")
-	proof.HumanID = ptrTo(person)
-	checks.keepSelf(proof, self)
-	kept, ok := checks.selfProof()
-	if !ok {
-		t.Fatal("the agent's own proof was not kept")
+	if asked != 1 {
+		t.Fatalf("a failed check was made %d times in one command; want once", asked)
 	}
-	if got, _ := parentAgentProof(kept, self, *kept.HumanID == person); got != parentProven {
-		t.Fatalf("the kept proof reads %v for its own agent; want proven", got)
+	for name, other := range map[string]parentSenderKey{
+		"another key":         {did: "did:key:z6MkOther", stableID: key.stableID, other: key.other},
+		"another stable ID":   {did: key.did, stableID: "did:aw:other", other: key.other},
+		"another participant": {did: key.did, stableID: key.stableID, other: "did:aw:someone"},
+	} {
+		before := asked
+		checks.verdict(other, unchecked)
+		if asked != before+1 {
+			t.Fatalf("%s took the first sender's answer", name)
+		}
 	}
-	if got, _ := parentAgentProof(kept, other, *kept.HumanID == person); got != parentRefused {
-		t.Fatalf("the kept proof reads %v for a line of another key; want refused", got)
+	at = at.Add(parentCheckLife - time.Second)
+	checks.verdict(key, unchecked)
+	if asked != 4 {
+		t.Fatal("an answer younger than parentCheckLife was asked again")
 	}
-	at = at.Add(parentCheckLife)
-	if _, ok := checks.selfProof(); ok {
-		t.Fatal("the proof was kept for parentCheckLife")
+	at = at.Add(time.Second)
+	checks.verdict(key, unchecked)
+	if asked != 5 {
+		t.Fatal("an answer of parentCheckLife was kept")
 	}
-	var none *parentChecks
-	none.keepSelf(proof, self)
-	if _, ok := none.selfProof(); ok {
-		t.Fatal("a client with no checks kept a proof")
+}
+
+// A line that could not be checked makes the parent unknown, never absent:
+// the parent of the proven line before it stays. Here the agent's key changed
+// between its two lines, and only the new key's check could not be made.
+func TestAParentLineThatCannotBeCheckedKeepsTheOlderParent(t *testing.T) {
+	c, indexed, person, older, newer := parentFoldWorld(t)
+	rows := []awid.InboxMessage{
+		parentMailOf("m1", older, person, "parent: 11111111-1111-4111-8111-111111111111"),
+		parentMailOf("m2", newer, person, "parent: 22222222-2222-4222-8222-222222222222"),
+	}
+	c.parentChecks.verdicts = map[parentSenderKey]parentVerdict{
+		{older.did, older.stableID, person.stableID}: {proof: parentProven, at: time.Now()},
+		{newer.did, newer.stableID, person.stableID}: {proof: parentUnchecked, reason: "evidence_unavailable", at: time.Now()},
+	}
+	state := threadState{}
+	foldThreadParents(context.Background(), c, "thread", rows, indexed, &state)
+	if state.ParentConversationID != "11111111-1111-4111-8111-111111111111" || !state.parentUnknown ||
+		!strings.Contains(state.Unknown, "parent line m2 cannot be checked now (evidence_unavailable)") {
+		t.Fatalf("the person reads parent %q, unknown %q; want the older parent, and the newer line unknown", state.ParentConversationID, state.Unknown)
+	}
+
+	// A proven line after it decides the parent: nothing is unknown.
+	rows = append(rows, parentMailOf("m3", older, person, "parent: none"))
+	state = threadState{}
+	foldThreadParents(context.Background(), c, "thread", rows, indexed, &state)
+	if state.ParentConversationID != "" || state.Unknown != "" {
+		t.Fatalf("after a newer proven line the person reads parent %q, unknown %q; want none, and nothing unknown", state.ParentConversationID, state.Unknown)
+	}
+}
+
+// A definite answer that the sender is not the thread's agent (revoked, a
+// mismatch, a kind that is not agent) still drops its line: the parent stays
+// as it was, and nothing is unknown.
+func TestANonAgentParentLineStillCountsForNothing(t *testing.T) {
+	c, indexed, person, older, newer := parentFoldWorld(t)
+	rows := []awid.InboxMessage{
+		parentMailOf("m1", older, person, "parent: 11111111-1111-4111-8111-111111111111"),
+		parentMailOf("m2", newer, person, "parent: 22222222-2222-4222-8222-222222222222"),
+	}
+	c.parentChecks.verdicts = map[parentSenderKey]parentVerdict{
+		{older.did, older.stableID, person.stableID}: {proof: parentProven, at: time.Now()},
+		{newer.did, newer.stableID, person.stableID}: {proof: parentRefused, at: time.Now()},
+	}
+	state := threadState{}
+	foldThreadParents(context.Background(), c, "thread", rows, indexed, &state)
+	if state.ParentConversationID != "11111111-1111-4111-8111-111111111111" || state.Unknown != "" || state.parentUnknown {
+		t.Fatalf("the person reads parent %q, unknown %q; want the older parent, and nothing unknown", state.ParentConversationID, state.Unknown)
+	}
+}
+
+// parentFoldWorld is the person's reader of the thread "thread" with its
+// agent, whose key changed: older and newer are the agent's two keys.
+func parentFoldWorld(t *testing.T) (c messaging, indexed *awid.ConversationItem, person, older, newer threadIdentity) {
+	t.Helper()
+	person = threadIdentity{did: "did:key:person", stableID: "did:aw:person"}
+	older = threadIdentity{did: "did:key:agent-older", stableID: "did:aw:agent"}
+	newer = threadIdentity{did: "did:key:agent-newer", stableID: "did:aw:agent"}
+	indexed = &awid.ConversationItem{
+		ConversationType: "mail", ConversationID: "thread",
+		ParticipantDetails: []awid.ConversationParticipant{
+			{ParticipantRef: &awid.ParticipantRef{Kind: "native", DID: person.stableID}},
+			{ParticipantRef: &awid.ParticipantRef{Kind: "native", DID: older.stableID}},
+		},
+	}
+	// No request may leave: the kept answers decide every line.
+	raw, err := awid.New("http://127.0.0.1:9")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c = messaging{Client: &aweb.Client{Client: raw}, person: &humanSigningSession{}, parentChecks: &parentChecks{}}
+	c.Client.SetStableID(person.stableID)
+	return c, indexed, person, older, newer
+}
+
+// parentMailOf is a signed plain mail of the thread "thread".
+func parentMailOf(id string, from, to threadIdentity, body string) awid.InboxMessage {
+	payload := awid.CanonicalJSON(&awid.MessageEnvelope{
+		FromDID: from.did, FromStableID: from.stableID,
+		ToDID: to.did, ToStableID: to.stableID,
+		Type: "mail", MessageID: id, ConversationID: "thread", Body: body,
+	})
+	return awid.InboxMessage{
+		MessageID: id, ConversationID: "thread",
+		FromDID: from.did, FromStableID: from.stableID,
+		Body: body, SignedPayload: payload, VerificationStatus: awid.Verified,
+		CreatedAt: "2026-12-20T10:00:00Z",
 	}
 }
 
