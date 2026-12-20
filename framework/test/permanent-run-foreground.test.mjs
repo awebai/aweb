@@ -29,7 +29,7 @@ import assert from "node:assert/strict";
 import { fstatSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { enterPermanentForeground, permanentForegroundFD, permanentForegroundHook, hasForegroundRetirement } from ${JSON.stringify(module)};
-enterPermanentForeground();
+await enterPermanentForeground();
 assert.equal(permanentForegroundFD(), 10);
 assert.equal(process.env._AWEB_PERMANENT_FOREGROUND_FD, undefined);
 const original = fstatSync(10);
