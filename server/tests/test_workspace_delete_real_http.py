@@ -1,5 +1,6 @@
 """Workspace deletion against the real native app, AWID, PostgreSQL and Redis."""
 
+import asyncio
 import os
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -112,6 +113,87 @@ async def _redis_without_command(env, command: str):
             yield restricted
     finally:
         await env.redis.execute_command("ACL", "DELUSER", username)
+
+
+@pytest.mark.asyncio
+async def test_workspace_delete_returns_pending_while_an_outbox_claim_is_live(
+    privacy_app,
+):
+    env = privacy_app
+    actor = env.actors["alice"]
+    # Model a recovery worker that claimed the freshly committed row and died.
+    await env.db.execute(
+        """
+        CREATE FUNCTION {{tables.test_hold_lifecycle_claim}}() RETURNS trigger
+        LANGUAGE plpgsql AS $$
+        BEGIN
+            NEW.attempt_count := 1;
+            NEW.claim_expires_at := clock_timestamp() + INTERVAL '2 minutes';
+            RETURN NEW;
+        END;
+        $$
+        """
+    )
+    await env.db.execute(
+        """
+        CREATE TRIGGER test_hold_lifecycle_claim
+        BEFORE INSERT ON {{tables.lifecycle_side_effect_outbox}}
+        FOR EACH ROW EXECUTE FUNCTION {{tables.test_hold_lifecycle_claim}}()
+        """
+    )
+    await stop_outbox_recovery(env.app)
+    origin = str(env.client.base_url).rstrip("/")
+    app = create_app(
+        db_infra=env.infra,
+        redis=env.redis,
+        public_origin=origin,
+        host_runs_outbox_recovery=True,
+    )
+    app.state.db, app.state.redis = env.infra, env.redis
+    app.state.awid_registry_client = env.app.state.awid_registry_client
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url=origin
+    ) as client:
+        path = f"/v1/workspaces/{actor.workspace}"
+        response = await asyncio.wait_for(
+            client.delete(
+                path,
+                headers=_signed_team_headers(
+                    actor.sk, actor.did, TEAM, actor.certificate
+                ),
+            ),
+            timeout=8,
+        )
+        assert response.status_code == 503, response.text
+        assert response.json()["detail"]["code"] == "post_commit_cleanup_pending"
+        assert await env.db.fetch_value(
+            "SELECT deleted_at IS NOT NULL FROM {{tables.workspaces}} WHERE workspace_id=$1",
+            actor.workspace,
+        )
+        pending = await env.db.fetch_one(
+            """
+            SELECT outbox_id, attempt_count, claim_expires_at > clock_timestamp() AS claim_live
+            FROM {{tables.lifecycle_side_effect_outbox}}
+            WHERE team_id=$1 AND delivered_at IS NULL
+            """,
+            TEAM,
+        )
+        assert pending["claim_live"] and pending["attempt_count"] == 1
+        await env.db.execute(
+            """
+            UPDATE {{tables.lifecycle_side_effect_outbox}}
+            SET claim_expires_at = clock_timestamp() - INTERVAL '1 second'
+            WHERE outbox_id = $1
+            """,
+            pending["outbox_id"],
+        )
+        replay = await replay_lifecycle_side_effects(env.db, env.redis)
+        assert replay.delivered_count == 1 and replay.pending_count == 0
+        retry = await client.delete(
+            path,
+            headers=_signed_team_headers(actor.sk, actor.did, TEAM, actor.certificate),
+        )
+        assert retry.status_code == 200 and retry.json()["identity_deleted"], retry.text
 
 
 @pytest.mark.asyncio

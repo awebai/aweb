@@ -1023,14 +1023,16 @@ async def replay_lifecycle_side_effects(
     *,
     operation_id: UUID | str | None = None,
     limit: int | None = None,
+    claim_deadline: float | None = None,
 ) -> LifecycleOutboxReplayResult:
     """Deliver committed lifecycle side effects at least once.
 
     A committed claim reserves the row before publishing without using a pooled
     connection. Operation-specific replay waits for competing workers and drains
-    the operation by default. Global replay uses a bounded 100-row batch. A
-    crash before settlement leaves the claim recoverable after expiry. Presence
-    and chat-waiting clears are idempotent.
+    the operation by default. A caller's monotonic claim deadline leaves any
+    remaining rows pending. Global replay uses a bounded 100-row batch. A crash
+    before settlement leaves the claim recoverable after expiry. Presence and
+    chat-waiting clears are idempotent.
     """
     operation_uuid = UUID(str(operation_id)) if operation_id is not None else None
     row_limit = (
@@ -1074,7 +1076,19 @@ async def replay_lifecycle_side_effects(
     failed_effect_kinds: list[str] = []
 
     for _ in range(row_limit):
-        row = await _claim_lifecycle_effect(db, operation_uuid, attempted)
+        if (
+            claim_deadline is not None
+            and asyncio.get_running_loop().time() >= claim_deadline
+        ):
+            break
+        claim_timeout = asyncio.timeout_at(claim_deadline)
+        try:
+            async with claim_timeout:
+                row = await _claim_lifecycle_effect(db, operation_uuid, attempted)
+        except TimeoutError:
+            if not claim_timeout.expired():
+                raise
+            break
         if row is None:
             break
         attempted.append(row["outbox_id"])
@@ -1235,6 +1249,7 @@ async def apply_local_workspace_cleanup(
     deleted_at: datetime,
     registry_client: RegistryClient | None,
     request_context: Request | None = None,
+    replay_claim_deadline: float | None = None,
 ) -> LifecycleCascadeResult:
     """Clean self immediately, or a stale local peer, through the same cascade.
 
@@ -1263,6 +1278,7 @@ async def apply_local_workspace_cleanup(
         ),
         registry_client=registry_client,
         request_context=request_context,
+        replay_claim_deadline=replay_claim_deadline,
     )
 
 
@@ -1298,6 +1314,7 @@ async def _complete_lifecycle_effects(
     *,
     base: LifecycleCascadeResult,
     effects: _CommittedLifecycleEffects,
+    replay_claim_deadline: float | None,
 ) -> LifecycleCascadeResult:
     """Replay committed effects, or defer replay until the caller's outer commit.
 
@@ -1336,6 +1353,7 @@ async def _complete_lifecycle_effects(
             redis,
             operation_id=operation_id,
             limit=max(1, effects.effect_count),
+            claim_deadline=replay_claim_deadline,
         )
 
         failed_kinds = set(replay_result.failed_effect_kinds)
@@ -1404,6 +1422,7 @@ async def apply_lifecycle_cascade(
     *,
     registry_client: RegistryClient | None,
     request_context: Request | None = None,
+    replay_claim_deadline: float | None = None,
 ) -> LifecycleCascadeResult:
     """Apply the coordination lifecycle cascade and report post-commit status.
 
@@ -1576,6 +1595,7 @@ async def apply_lifecycle_cascade(
         db,
         redis,
         base=base,
+        replay_claim_deadline=replay_claim_deadline,
         effects=_CommittedLifecycleEffects(
             operation_id=operation_id,
             effect_count=len(effects),
