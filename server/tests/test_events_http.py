@@ -1042,9 +1042,10 @@ async def test_events_cursor_replays_only_new_mail_after_disconnect(privacy_app)
 )
 @pytest.mark.asyncio
 async def test_events_cursor_corrects_wait_that_expired_while_disconnected(
-    privacy_app, explicit_wait
+    privacy_app, explicit_wait, monkeypatch
 ):
     from aweb.messaging.waiting import register_waiting
+    from aweb.routes import events as events_route
 
     env = privacy_app
     for alias in ("alice", "bob", "carol"):
@@ -1138,33 +1139,36 @@ async def test_events_cursor_corrects_wait_that_expired_while_disconnected(
             assert current[expired]["sender_waiting"] is False
             assert current[still_waiting]["sender_waiting"] is True
 
+        # Force continuation, with the expired session on the older page.
+        monkeypatch.setattr(events_route, "PENDING_PAGE_DEFAULT", 1)
+        offline_mail = await _send_mail(env, "new while disconnected")
         async with _http_events(env, after=checkpoint["cursor"]) as (frames, _):
+            corrected = {}
             try:
                 async with asyncio.timeout(2):
                     async for name, frame in frames:
-                        assert name != "actionable_mail", (
-                            "resume repeated the mail snapshot"
-                        )
-                        if name == "cursor":
-                            assert not frame.get("reset"), "valid cursor was reset"
-                        if name != "actionable_chat":
-                            continue
-                        if frame["session_id"] == still_waiting:
-                            assert frame["sender_waiting"] is True
-                            continue
-                        assert frame["session_id"] == expired
-                        assert frame["sender_waiting"] is False
-                        assert frame["wake_mode"] == "prompt"
-                        assert frame["unread_count"] == waiting[expired]["unread_count"]
-                        break
+                        if name == "actionable_chat":
+                            assert "cursor" not in frame and "seq" not in frame
+                            corrected[frame["session_id"]] = frame
+                        elif name == "actionable_mail":
+                            assert frame["message_id"] == offline_mail["message_id"]
+                            assert frame["cursor"] != checkpoint["cursor"]
+                            break
+                        else:
+                            assert name != "cursor", (
+                                "journal checkpoint preceded correction"
+                            )
                     else:
-                        pytest.fail(
-                            "cursor stream closed without correcting the expired wait"
-                        )
+                        pytest.fail("cursor stream closed before replaying new mail")
             except TimeoutError:
-                pytest.fail(
-                    "cursor resume never corrected the wait that expired offline"
-                )
+                pytest.fail("cursor resume did not reach new mail after corrections")
+            assert set(corrected) == {expired, still_waiting}
+            assert corrected[still_waiting]["sender_waiting"] is True
+            assert corrected[expired]["sender_waiting"] is False
+            assert corrected[expired]["wake_mode"] == "prompt"
+            assert (
+                corrected[expired]["unread_count"] == waiting[expired]["unread_count"]
+            )
 
 
 @pytest.mark.asyncio

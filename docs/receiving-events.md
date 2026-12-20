@@ -247,8 +247,10 @@ only the state named by a wake, and reconciles the Redis counters every 15
 seconds. On subscriber reconnect, that mode recomputes its state. Cursor
 mode replays from its last position. Both modes still reconcile waiting
 presence for their pending sessions because waiting can expire without a
-write. An expiry may change the session's actionable state without giving
-it a new sequence. Consumed control signals are never replayed.
+write. On a valid cursor resume, the server reads maintained wait candidates
+in bounded pages to correct waits that could have expired while disconnected.
+Those correction frames carry no new sequence and precede a newer journal checkpoint.
+Consumed control signals are never replayed.
 
 A failed recomputation after the initial snapshot is logged and retried on the
 same stream after 1, 2, 4, then at most 5 seconds between attempts. A complete

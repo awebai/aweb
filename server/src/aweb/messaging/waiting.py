@@ -11,8 +11,12 @@ from __future__ import annotations
 
 import logging
 import time
+from datetime import datetime, timezone
+from uuid import UUID
 
 logger = logging.getLogger(__name__)
+
+_WAITING_LEASE_SECONDS = 90
 
 # Lua script for atomic stale-entry cleanup: only removes the member if
 # its score is still below the cutoff (avoids TOCTOU race with concurrent refresh).
@@ -37,7 +41,9 @@ async def register_waiting(
     redis,
     session_id: str,
     agent_id: str,
-    ttl_seconds: int = 90,
+    ttl_seconds: int = _WAITING_LEASE_SECONDS,
+    *,
+    registered_at: float | None = None,
 ) -> None:
     """Register an agent as waiting (connected via SSE) on a session."""
     if redis is None:
@@ -46,11 +52,41 @@ async def register_waiting(
     try:
         key = _chat_waiting_key(session_id)
         pipe = redis.pipeline()
-        pipe.zadd(key, {agent_id: time.time()})
+        score = time.time() if registered_at is None else registered_at
+        pipe.zadd(key, {agent_id: score})
         pipe.expire(key, ttl_seconds)
         await pipe.execute()
     except Exception:
         logger.warning("Failed to register waiting for %s in %s", agent_id, session_id)
+
+
+async def register_session_waiting(
+    db, redis, *, session_id: UUID, participant_did: str
+) -> None:
+    """Record the resume candidate before Redis can expose a live wait."""
+    if redis is None:
+        return
+    registered_at = time.time()
+    expires_at = datetime.fromtimestamp(
+        registered_at + _WAITING_LEASE_SECONDS, timezone.utc
+    )
+    await db.execute(
+        """
+        WITH participants AS MATERIALIZED (
+            SELECT session_id, did FROM {{tables.chat_participant_state}}
+            WHERE session_id = $1 ORDER BY did FOR NO KEY UPDATE
+        )
+        UPDATE {{tables.chat_participant_state}} ps
+        SET listener_expires_at = GREATEST(ps.listener_expires_at, $2)
+        FROM participants p
+        WHERE ps.session_id = p.session_id AND ps.did = p.did
+        """,
+        session_id,
+        expires_at,
+    )
+    await register_waiting(
+        redis, str(session_id), participant_did, registered_at=registered_at
+    )
 
 
 async def unregister_waiting_strict(
@@ -82,7 +118,7 @@ async def get_waiting_agents(
     redis,
     session_id: str,
     agent_ids: list[str],
-    max_age_seconds: int = 90,
+    max_age_seconds: int = _WAITING_LEASE_SECONDS,
 ) -> list[str]:
     """Return the subset of agent_ids that have active SSE connections."""
     if redis is None or not agent_ids:
@@ -111,7 +147,7 @@ async def get_waiting_agents(
 async def get_waiting_agents_by_session(
     redis,
     session_agents: dict[str, list[str]],
-    max_age_seconds: int = 90,
+    max_age_seconds: int = _WAITING_LEASE_SECONDS,
 ) -> dict[str, list[str]]:
     """Return active waiting agents for multiple sessions in one Redis pipeline."""
     if redis is None or not session_agents:

@@ -34,7 +34,7 @@ from aweb.messaging.verification import (
     message_verification_status,
     verified_signed_recipient_fields,
 )
-from aweb.messaging.waiting import register_waiting, unregister_waiting
+from aweb.messaging.waiting import register_session_waiting, unregister_waiting
 from aweb.messaging.chat_read import mark_chat_read as mark_chat_messages_read
 from aweb.mcp.auth import current_agent_wake_publisher, get_auth
 from aweb.mcp.signing import (
@@ -265,7 +265,9 @@ async def _wait_for_replies(
     absolute_deadline = start + MAX_TOTAL_WAIT_SECONDS
     deadline = start + wait_seconds
 
-    await register_waiting(redis, session_id_str, participant_did)
+    await register_session_waiting(
+        aweb_db, redis, session_id=session_id, participant_did=participant_did
+    )
     await wake_chat_session_participants(
         aweb_db, current_agent_wake_publisher(), session_id=session_id
     )
@@ -276,7 +278,12 @@ async def _wait_for_replies(
         while time.monotonic() < deadline:
             now_mono = time.monotonic()
             if now_mono - last_refresh >= 30:
-                await register_waiting(redis, session_id_str, participant_did)
+                await register_session_waiting(
+                    aweb_db,
+                    redis,
+                    session_id=session_id,
+                    participant_did=participant_did,
+                )
                 last_refresh = now_mono
 
             new_msgs = await aweb_db.fetch_all(

@@ -7,6 +7,7 @@ import binascii
 from collections.abc import Iterable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import json
 from uuid import UUID
 
@@ -138,6 +139,27 @@ async def read_change_heads(db, keys: Iterable[str]) -> dict[str, int]:
     )
     positions.update((row["recipient_key"], row["last_seq"]) for row in rows)
     return positions
+
+
+async def wait_resume_after(db, positions: Mapping[str, int]) -> datetime:
+    """Use the oldest retained cursor anchor as a conservative wait bound."""
+    anchor = await db.fetch_value(
+        """
+        SELECT min(change.created_at)
+        FROM unnest($1::text[], $2::bigint[]) AS position(recipient_key, seq)
+        CROSS JOIN LATERAL (
+            SELECT c.created_at FROM {{tables.recipient_changes}} c
+            WHERE c.recipient_key = position.recipient_key AND c.seq = position.seq
+            LIMIT 1
+        ) change
+        WHERE position.seq > 0
+        """,
+        list(positions),
+        list(positions.values()),
+    )
+    # Old snapshots and empty journals have no anchor. The candidate read still
+    # has its normal bound, and no such cursor can rule out a past wait.
+    return anchor if anchor is not None else datetime.min.replace(tzinfo=timezone.utc)
 
 
 async def read_recipient_changes(db, positions: Mapping[str, int]) -> ChangePage:
