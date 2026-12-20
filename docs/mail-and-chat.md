@@ -909,6 +909,11 @@ promptly or explicitly extend the wait:
 aw chat extend-wait <teammate> --body-file update.md
 ```
 
+While a wait runs, the `aweb` client checks the sender of each message that
+it receives against a read of the team roster that is at most 10 seconds old
+([trust model](trust-model.md)): a member that left the team during the wait
+no longer reads as a member.
+
 When no reply is required, send the final message and leave:
 
 ```bash

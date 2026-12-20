@@ -629,8 +629,11 @@ roster at most once for each command for its sender checks: the checks of one
 command share that read (`WithSenderRosterRead`). Only a successful read is
 shared: a failed read is `verification_stale`. Within one command, a member
 removed from the roster after the read still reads as a member, and one that
-joined after it is not found. `aweb mail sync` runs for hours, so it takes a
-new read at most every 10 seconds (`mailSyncRosterLife`, this fork).
+joined after it is not found. Two kinds of command run for a long time, so
+they take a new read at most every 10 seconds (`SenderRosterRenewal`,
+`SenderRosterLife`, this fork): `aweb mail sync`, which runs for hours, and a
+chat wait (`aweb chat send-and-wait`, `aweb chat listen`), which `aweb chat
+extend-wait` can make 16 minutes long.
 `cli/go/awid` (the `aw` command) still reads the roster for each check.
 
 The visible outcomes mean:

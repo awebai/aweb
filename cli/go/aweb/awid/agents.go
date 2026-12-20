@@ -189,13 +189,45 @@ func WithSenderRosterRead(ctx context.Context) context.Context {
 	return context.WithValue(ctx, senderRosterScopeKey{}, &sync.Map{})
 }
 
-// WithNewSenderRosterRead starts a new roster snapshot scope, also when ctx
-// has one (this fork). A command that runs for hours, `aweb mail sync`, takes
-// a new one at most every 10 seconds, so a member that joined, left or
-// changed its key since the command started is read as it is now, and not as
-// the roster was at the start.
-func WithNewSenderRosterRead(ctx context.Context) context.Context {
-	return context.WithValue(ctx, senderRosterScopeKey{}, &sync.Map{})
+// SenderRosterLife is how long a command that runs for a long time checks the
+// senders of what it receives against one read of the team roster (this
+// fork; SenderRosterRenewal).
+const SenderRosterLife = 10 * time.Second
+
+// SenderRosterRenewal is the roster read of a command that runs for a long
+// time (this fork): `aweb mail sync`, which runs for hours, and a chat wait,
+// which `aweb chat extend-wait` can make 16 minutes long. A command shares one
+// read of the team roster across all its sender checks
+// (WithSenderRosterRead). For such a command, a member that left the team,
+// or whose certificate was revoked, after the start would still read as a
+// current member, and one that joined would not read as one. So its checks
+// share one read for at most SenderRosterLife, and the first check after that
+// reads the roster again.
+//
+// The zero value is ready to use, and safe for concurrent use.
+type SenderRosterRenewal struct {
+	// Now is the clock; nil is time.Now. Tests set it.
+	Now func() time.Time
+
+	mu    sync.Mutex
+	scope *sync.Map
+	at    time.Time
+}
+
+// Context is ctx with the roster read that serves now: the one that the
+// checks of the last SenderRosterLife share, or a new one. It keeps ctx's
+// deadline, cancellation and values.
+func (r *SenderRosterRenewal) Context(ctx context.Context) context.Context {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now
+	if r.Now != nil {
+		now = r.Now
+	}
+	if t := now(); r.scope == nil || t.Sub(r.at) >= SenderRosterLife {
+		r.scope, r.at = &sync.Map{}, t
+	}
+	return context.WithValue(ctx, senderRosterScopeKey{}, r.scope)
 }
 
 type teamRosterSnapshot struct {

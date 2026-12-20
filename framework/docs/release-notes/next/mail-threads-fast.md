@@ -21,5 +21,6 @@
   once for each command, and every check of that command uses that read
   (upstream's roster snapshot). A failed read is never used: it is
   `verification_stale`, as before. `aweb mail sync`, which runs for hours,
-  takes a new read at most every 10 seconds. `aw` (`cli/go/awid`) is
-  unchanged.
+  and a chat wait (`aweb chat send-and-wait`, `aweb chat listen`), which can
+  run for minutes, take a new read at most every 10 seconds. `aw`
+  (`cli/go/awid`) is unchanged.
