@@ -24,7 +24,7 @@ import (
 )
 
 func TestBrokerCursorReplaysIncompleteDelivery(t *testing.T) {
-	for _, mode := range []string{"crash", "broker-restart", "eviction", "failed-receipt"} {
+	for _, mode := range []string{"crash", "broker-restart", "broker-crash", "eviction", "failed-receipt"} {
 		t.Run(mode, func(t *testing.T) { testBrokerCursorReplay(t, mode) })
 	}
 }
@@ -33,6 +33,7 @@ func testBrokerCursorReplay(t *testing.T, mode string) {
 	t.Helper()
 	start := make(chan struct{})
 	firstInbox := make(chan struct{})
+	firstInboxClosed := make(chan struct{})
 	failInbox := make(chan struct{})
 	var inboxCalls, resumed, consumed atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
@@ -90,6 +91,7 @@ func testBrokerCursorReplay(t *testing.T, mode string) {
 				} else {
 					<-request.Context().Done()
 				}
+				close(firstInboxClosed)
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"messages": []map[string]any{signedWakeMessage(t, "mail", map[string]any{
@@ -111,21 +113,34 @@ func testBrokerCursorReplay(t *testing.T, mode string) {
 	}
 	inputPath := filepath.Join(root, "input.txt")
 	framework := frameworktest.Write(t, writeFakeOATS(t, root, inputPath))
-	broker, cancel, reg, path := cursorBrokerFixture(t, root, server.URL, framework)
-	defer cancel()
+	cfg, reg, path := cursorBrokerFixture(t, root, server.URL, framework)
+	var cancel context.CancelFunc
+	var runner *instanceRunner
+	var stream *streamRunner
+	var process *exec.Cmd
+	binding := reg.ReceiveBindings()[0]
+	key, err := bindingKey(binding.IdentityHome, binding.TeamID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode == "broker-crash" {
+		process = startCursorBrokerProcess(t, root, server.URL, framework, cfg.PinStorePath)
+	} else {
+		var broker *Broker
+		broker, cancel = liveBroker(t, cfg)
+		defer cancel()
+		waitForCond(t, "fixture broker starts the instance and stream", func() bool {
+			broker.mu.Lock()
+			defer broker.mu.Unlock()
+			runner = broker.instances[HomeKey(reg.Home)]
+			stream = broker.streams[key]
+			return runner != nil && stream != nil
+		})
+	}
 	waitForCond(t, "first durable cursor", func() bool {
 		position, _ := readWakeCursor(path)
 		return position == "start"
 	})
-	broker.mu.Lock()
-	runner := broker.instances[HomeKey(reg.Home)]
-	binding := reg.ReceiveBindings()[0]
-	key, err := bindingKey(binding.IdentityHome, binding.TeamID)
-	stream := broker.streams[key]
-	broker.mu.Unlock()
-	if err != nil || stream == nil {
-		t.Fatalf("fixture stream not registered: %s, %v", key, err)
-	}
 
 	var before []byte
 	if mode == "eviction" {
@@ -158,7 +173,7 @@ func testBrokerCursorReplay(t *testing.T, mode string) {
 			t.Fatal("worker did not start the earlier fetch")
 		}
 		waitForFileContains(t, inputPath, "second-cursor-event")
-		deliveryPath := broker.cfg.ChannelCore.deliveryStorePath(binding.IdentityHome, binding.TeamID)
+		deliveryPath := cfg.ChannelCore.deliveryStorePath(binding.IdentityHome, binding.TeamID)
 		waitForFileContains(t, deliveryPath, "second-event")
 		waitForFileContains(t, inputPath, "interrupt")
 		before, err = os.ReadFile(inputPath)
@@ -180,8 +195,21 @@ func testBrokerCursorReplay(t *testing.T, mode string) {
 		if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
 			t.Fatal(err)
 		}
+	} else if mode == "broker-crash" {
+		if err := process.Process.Kill(); err != nil {
+			t.Fatal(err)
+		}
+		if err := process.Wait(); err == nil {
+			t.Fatal("broker process did not exit from the kill")
+		}
+		select {
+		case <-firstInboxClosed:
+		case <-time.After(5 * time.Second):
+			t.Fatal("worker did not abandon its fetch after the broker pipe closed")
+		}
+		_, stop := liveBroker(t, cfg)
+		defer stop()
 	} else if mode == "broker-restart" {
-		cfg := broker.cfg
 		cancel()
 		select {
 		case <-runner.done:
@@ -249,7 +277,8 @@ func TestBrokerCursorLegacyWorkerOmitsAfter(t *testing.T) {
 		t.Fatal(err)
 	}
 	framework := writeFakeNode(t, "#!/bin/sh\nprintf '{\"type\":\"status\",\"ready\":true}\\n'\nwhile IFS= read -r line; do :; done\n")
-	broker, cancel, reg, path := cursorBrokerFixture(t, root, server.URL, framework)
+	cfg, reg, path := cursorBrokerFixture(t, root, server.URL, framework)
+	broker, cancel := liveBroker(t, cfg)
 	defer cancel()
 	waitForInstance(t, broker, reg.Home, func(inst InstanceStatus) bool { return inst.ChannelCore.Running })
 	select {
@@ -285,7 +314,25 @@ func TestBrokerCursorLegacyWorkerOmitsAfter(t *testing.T) {
 	}
 }
 
-func cursorBrokerFixture(t *testing.T, root, baseURL string, framework frameworkbundle.Framework) (*Broker, context.CancelFunc, Registration, string) {
+func cursorBrokerFixture(t *testing.T, root, baseURL string, framework frameworkbundle.Framework) (Config, Registration, string) {
+	t.Helper()
+	cfg, source := cursorBrokerConfig(t, root, baseURL, framework, testPinStore(t))
+	grantHome := writeGrantHome(t, root, baseURL, []string{"events.read", "mail.read", "mail.send"})
+	reg := Registration{Home: filepath.Join(root, "terminal"), IdentityHome: grantHome, Delivery: DeliverySession}
+	if err := os.Mkdir(reg.Home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	reg, err := reg.normalized()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Store.SaveRegistration(reg); err != nil {
+		t.Fatal(err)
+	}
+	return cfg, reg, wakeCursorFile(cfg.Store.Dir(), grantHome, source)
+}
+
+func cursorBrokerConfig(t *testing.T, root, baseURL string, framework frameworkbundle.Framework, pins string) (Config, CursorStream) {
 	t.Helper()
 	store, err := NewStore(filepath.Join(root, "state"))
 	if err != nil {
@@ -293,11 +340,6 @@ func cursorBrokerFixture(t *testing.T, root, baseURL string, framework framework
 	}
 	client, err := awid.New(baseURL)
 	if err != nil {
-		t.Fatal(err)
-	}
-	grantHome := writeGrantHome(t, root, baseURL, []string{"events.read", "mail.read", "mail.send"})
-	reg := Registration{Home: filepath.Join(root, "terminal"), IdentityHome: grantHome, Delivery: DeliverySession}
-	if err := os.Mkdir(reg.Home, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	source := CursorStream{
@@ -309,18 +351,56 @@ func cursorBrokerFixture(t *testing.T, root, baseURL string, framework framework
 			return client.EventStreamAfter(ctx, deadline, *after)
 		},
 	}
-	broker, cancel := liveBroker(t, Config{
+	return Config{
 		Framework: framework, Store: store, Session: session.NewFake(session.Inspection{}),
-		ChannelCore: NewChannelCoreRunner(store), PinStorePath: testPinStore(t),
+		ChannelCore: NewChannelCoreRunner(store), PinStorePath: pins,
 		OpenCursorStream: func(context.Context, string, string) (CursorStream, error) { return source, nil },
-	})
-	if err := broker.Register(reg); err != nil {
+	}, source
+}
+
+type cursorProcessFixture struct {
+	Root, URL, Pins string
+	Framework       frameworkbundle.Framework
+}
+
+func startCursorBrokerProcess(t *testing.T, root, baseURL string, framework frameworkbundle.Framework, pins string) *exec.Cmd {
+	t.Helper()
+	data, err := json.Marshal(cursorProcessFixture{Root: root, URL: baseURL, Pins: pins, Framework: framework})
+	if err != nil {
 		t.Fatal(err)
 	}
-	broker.mu.Lock()
-	registered := broker.instances[HomeKey(reg.Home)].registrationSnapshot()
-	broker.mu.Unlock()
-	return broker, cancel, registered, wakeCursorFile(store.Dir(), grantHome, source)
+	cmd := exec.Command(os.Args[0], "-test.run=^TestWakeCursorBrokerProcess$")
+	cmd.Env = append(os.Environ(), "AWEB_TEST_CURSOR_BROKER="+string(data))
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if cmd.ProcessState == nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+	})
+	return cmd
+}
+
+func TestWakeCursorBrokerProcess(t *testing.T) {
+	raw := os.Getenv("AWEB_TEST_CURSOR_BROKER")
+	if raw == "" {
+		t.Skip("helper entry point used by the crash subtest")
+	}
+	var fixture cursorProcessFixture
+	if err := json.Unmarshal([]byte(raw), &fixture); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := cursorBrokerConfig(t, fixture.Root, fixture.URL, fixture.Framework, fixture.Pins)
+	broker, err := NewBroker(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := broker.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestWakeCursorAtomicCrashKeepsLastAppliedPosition(t *testing.T) {
