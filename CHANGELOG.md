@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- AWID refuses a signed initial registration whose `state_hash` is not the
+  canonical state of its `did_aw` and key (`400 state_hash mismatch`), before
+  storing anything. Such an entry used to be accepted beside the canonical
+  hash, leaving a log no verifier could check.
 - AWID's default in-process rate limiter keeps each count until its own window
   ends. A minute-bucket read used to prune hour-long counts too, so one cheap
   read a minute reset limits such as 10 registrations an hour.

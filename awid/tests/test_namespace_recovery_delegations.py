@@ -240,6 +240,20 @@ async def delegation_world(awid_db_infra, manual_clock, monkeypatch):
                 yield world
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", [recover, rotate], ids=["recovery", "consent"])
+async def test_controller_changes_spend_the_namespaces_budget(delegation_world, change):
+    world = delegation_world
+    limiter = world.tree.client.app.state.rate_limiter
+    limiter._counts.clear()
+
+    ok(await change(world))
+
+    assert {key: count for key, (_, count) in limiter._counts.items() if count} == {
+        f"namespace_rotate_signer:namespace:{PARENT}": 1
+    }
+
+
 @consumes("namespace-recovery-withdraws-delegations-and-explicit-restore")
 async def test_recovery_withdraws_children_and_explicit_restore_keeps_data(
     case, delegation_world
@@ -493,8 +507,10 @@ async def test_old_parent_registration_waiting_behind_recovery_is_refused(
 ):
     world = delegation_world
     async with world.db.transaction() as holder:
-        await holder.fetch_one(
-            "SELECT * FROM {{tables.dns_namespaces}} WHERE domain=$1 FOR UPDATE", PARENT
+        # Recovery touches epochs in its writing transaction, after charging
+        # the signer. The earlier authority check can finish while this is held.
+        await holder.execute(
+            "LOCK TABLE {{tables.id_namespace_epochs}} IN ACCESS EXCLUSIVE MODE"
         )
         recovery = asyncio.create_task(recover(world))
         await wait_until_blocked_on_lock(world.db, recovery)

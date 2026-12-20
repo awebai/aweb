@@ -89,7 +89,11 @@ async function holder(t, f) {
 import fs from 'node:fs';
 const { withDirLock } = await import(${JSON.stringify(lockUrl)});
 withDirLock(${JSON.stringify(f.path)}, 'a holder', () => {
-  fs.writeFileSync(${JSON.stringify(holding)}, String(process.pid));
+  const marker = ${JSON.stringify(holding)};
+  const pending = marker + '.tmp';
+  // The parent treats the marker's existence as readiness.
+  fs.writeFileSync(pending, String(process.pid));
+  fs.renameSync(pending, marker);
   const cell = new Int32Array(new SharedArrayBuffer(4)), end = Date.now() + 12000;
   while (!fs.existsSync(${JSON.stringify(release)}) && Date.now() < end) Atomics.wait(cell, 0, 0, 5);
 }, { busy: (why) => Object.assign(new Error(why), { code: 'E_TEST_BUSY' }) });

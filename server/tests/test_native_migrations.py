@@ -109,6 +109,86 @@ async def test_native_initialization_satisfies_same_readiness_inventory(
 
 
 @pytest.mark.asyncio
+async def test_migrated_schema_holds_no_native_send_outbox(aweb_cloud_db):
+    """Finding 1.14: nothing serves the native prepared-send outbox, so a
+    migrated database holds none of its tables, and the module that wrote
+    them is gone."""
+    import importlib.util
+
+    db = aweb_cloud_db.aweb_db
+    remaining = await db.fetch_one(
+        "SELECT to_regclass('{{tables.human_channel_mutations}}') AS mutations, "
+        "to_regclass('{{tables.human_channel_ingress}}') AS ingress, "
+        "to_regclass('{{tables.human_channel_sends}}') AS sends"
+    )
+    assert dict(remaining) == {"mutations": None, "ingress": None, "sends": None}
+    assert importlib.util.find_spec("aweb.human_channels.native") is None
+
+
+@pytest.mark.asyncio
+async def test_native_send_tables_are_dropped_only_when_empty(
+    shared_test_pool, tmp_path
+):
+    """Finding 1.14: migration 005 refuses to drop the native-send tables
+    while any of them holds a row, keeping the rows and recording nothing,
+    and drops them once they are empty."""
+    from aweb.migrations import (
+        NativeMigration,
+        NativeMigrationError,
+        apply_native_migrations,
+        native_migration_modules,
+        pending_native_migrations,
+    )
+
+    infra = DatabaseInfra()
+    await infra.initialize(shared_pool=shared_test_pool, run_migrations=False)
+    try:
+        db = infra.get_manager("aweb")
+        legacy, hooks = native_migration_modules()
+        for name in (
+            "001_initial.sql",
+            "002_team_admission_requests.sql",
+            "003_thread_state_notices.sql",
+            "004_contact_domains.sql",
+        ):
+            shutil.copyfile(legacy.migrations_path / name, tmp_path / name)
+        await AsyncMigrationManager(
+            db, migrations_path=str(tmp_path), module_name=legacy.module_name
+        ).apply_pending_migrations()
+        await AsyncMigrationManager(
+            db,
+            migrations_path=str(hooks.migrations_path),
+            module_name=hooks.module_name,
+        ).apply_pending_migrations()
+        # unreachable-state: a row in the retired native-send outbox, whose only writer is deleted.
+        await db.execute(
+            "INSERT INTO {{tables.human_channel_sends}} "
+            "(message_id, issuer, request_hash, accepted) "
+            "VALUES ('00000000-0000-0000-0000-000000000005', 'issuer.test', 'h', '{}')"
+        )
+        drop = NativeMigration(legacy.module_name, "005_drop_native_send_tables.sql")
+
+        with pytest.raises(NativeMigrationError) as refused:
+            await apply_native_migrations(db)
+        assert "human_channel_sends holds rows" in str(refused.value.__cause__)
+        assert drop in (await pending_native_migrations(db)).pending
+        assert (
+            await db.fetch_value("SELECT COUNT(*) FROM {{tables.human_channel_sends}}")
+            == 1
+        )
+
+        # unreachable-state: an operator emptying the retired outbox before migrating again.
+        await db.execute("DELETE FROM {{tables.human_channel_sends}}")
+        assert drop in (await apply_native_migrations(db)).applied
+        assert (
+            await db.fetch_value("SELECT to_regclass('{{tables.human_channel_sends}}')")
+            is None
+        )
+    finally:
+        await infra.close()
+
+
+@pytest.mark.asyncio
 async def test_changed_migration_receipt_fails_readiness_actionably(aweb_cloud_db):
     from aweb.migrations import NativeMigrationError, pending_native_migrations
 
