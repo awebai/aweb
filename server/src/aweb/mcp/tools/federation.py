@@ -81,6 +81,7 @@ def mcp_messaging_runtime(
     return MessagingRuntime(
         registry_client=registry_client,
         source_ip=request_client_address(auth.request),
+        standing_request=auth.request,
         federation_authority=federation_authority,
         mail_transport=mail_transport,
         chat_transport=chat_transport,

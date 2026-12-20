@@ -624,16 +624,16 @@ Local single-team identities skip persistent global TOFU pinning. Their current
 key is refreshed against the live team roster; a changed key that cannot be
 reconciled is not silently accepted.
 
-The `aweb` client (`cli/go/aweb/awid`, `TeamRosterResolver`) keeps one fresh read
-of the team roster for 10 seconds (`teamRosterLife`), in memory, per team and per
-identity that reads it: the checks of the mails of one run share one read, and
-checks that run at the same time wait for the read under way. Within those 10
-seconds, a member removed from the roster still reads as a member; after them,
-the next check reads the roster again. A sender that the kept read does not list
-is never decided on it: the roster is read again at once, so a member that joined
-since is verified, and a sender that the roster never listed is not. Only a
-successful read is kept: a failed read is `verification_stale`, and an older read
-never stands in for it. The window is one constant, with no flag and no setting.
+The `aweb` client (`cli/go/aweb/awid`, `TeamRosterResolver`) reads the team
+roster at most once for each command for its sender checks: the checks of one
+command share that read (`WithSenderRosterRead`). Only a successful read is
+shared: a failed read is `verification_stale`. Within one command, a member
+removed from the roster after the read still reads as a member, and one that
+joined after it is not found. Two kinds of command run for a long time, so
+they take a new read at most every 10 seconds (`SenderRosterRenewal`,
+`SenderRosterLife`, this fork): `aweb mail sync`, which runs for hours, and a
+chat wait (`aweb chat send-and-wait`, `aweb chat listen`), which `aweb chat
+extend-wait` can make 16 minutes long.
 `cli/go/awid` (the `aw` command) still reads the roster for each check.
 
 The visible outcomes mean:

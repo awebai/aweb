@@ -713,6 +713,22 @@ ask_needs() { needs_person "$1" "$ASK_BLOCKED; covered by $2"; }
 # A line is hidden only in a thread that a person is in, and the script
 # sends nothing to a person.
 PARENT_HIDDEN="not run: a line is hidden only in a thread that a person is in, and the script sends nothing to a person; covered by TestLinesAreNotMessages (mail_lines_test.go), every line with the parent line, and TestAgentThreadParentSendAndAsk (mail_question_test.go), the person's unread count after mail send --parent"
+# A parent counts only from the thread's own agent, in a verified mail, in a
+# thread with its person (upstream's rule, merged from awebai one-organisation
+# at a8c98db9). Between two agents a parent line is a message and gives no
+# parent, so every read of a parent that the script could check is the
+# person's.
+PARENT_PERSON="not run: a parent counts only from the thread's own agent in a thread with its person, and between two agents a parent line gives no parent; the script sends nothing to a person; covered by TestMailParentIsFirstAndOnlyVerifiedAgentLinesProject (mail_parent_test.go), the parent from the agent's and the person's side, --newest, --parent none, a loop and a parent that the reader cannot read, TestAgentThreadParentSendAndAsk (mail_question_test.go), a re-parent, and TestAnotherAgentsParentLineSetsNothing (mail_parent_sender_test.go)"
+# parent_between <who> <read> <what the agent gave> <what> <conversation>: a
+# parent read between A and B. Between two agents a parent line gives no
+# parent, so each side reads none. When B is A's person (CAN_ASK), the thread
+# is A's with its person: A reads the parent that it gave, and B, which reads
+# with an agent's home, reads none.
+parent_between() {
+  local want=''
+  if ((CAN_ASK)) && [[ $1 == A ]]; then want=$3; fi
+  eq "$4" "$want" "$2" "$5"
+}
 
 body() { printf 'scratch test mail of thread-scenarios.sh, run %s: %s' "$RUN" "$1"; }
 
@@ -755,14 +771,15 @@ scenario_2() {
   for who in A B; do
     show_json "$who" "$c"
     eq "the first mail is the parent line, from $who's side" "parent: $p" "$(q get "$SHOW" messages.0.body)" "$c"
-    eq "parent_conversation_id from $who's side" "$p" "$(q get "$SHOW" thread.parent_conversation_id)" "$c"
+    parent_between "$who" "$(q get "$SHOW" thread.parent_conversation_id)" "$p" "parent_conversation_id from $who's side: none between two agents" "$c"
     eq "the message is the second mail, from $who's side" "$text" "$(q get "$SHOW" messages.1.body)" "$c"
     eq "mails in --json from $who's side" 2 "$(q msgcount "$SHOW")" "$c"
   done
   for who in A B; do
     thread_page "$who" "$c"
-    eq "parent_conversation_id in $who's threads --state" "$p" "$(q thread "$TP" "$c" thread.parent_conversation_id)" "$c"
+    parent_between "$who" "$(q thread "$TP" "$c" thread.parent_conversation_id)" "$p" "parent_conversation_id in $who's threads --state: none between two agents" "$c"
   done
+  needs_person "parent_conversation_id of the child in mail show --json and threads --state --json, from the agent's and the person's side" "$PARENT_PERSON"
   # Between two agents the parent line is a message, as every line is
   # (scenario 8): shown and counted.
   eq "unread of B in the thread: the parent line and the message" 2 "$(unread_of_b "$c")" "$c"
@@ -782,8 +799,8 @@ scenario_2() {
 scenario_3() {
   begin 3 "A thread opened with mail ask --subject --parent"
   if ((!CAN_ASK)); then
-    ask_needs "the first mail of mail ask --subject --parent is the parent line" "TestOpeningMailAskParentFirstAndFailureRecovery"
-    ask_needs "parent_conversation_id of the question's thread, from both sides" "TestAgentThreadParentSendAndAsk, the asker's side; TestPersonReadsAThreadAskedWithAParent, the person's side"
+    ask_needs "the first mail of mail ask --subject --parent is the parent line" "TestMailParentIsFirstAndOnlyVerifiedAgentLinesProject (mail_parent_test.go), both sides"
+    ask_needs "parent_conversation_id of the question's thread, from both sides" "TestMailParentIsFirstAndOnlyVerifiedAgentLinesProject (mail_parent_test.go), both sides; TestAgentThreadParentSendAndAsk, the asker's side; TestPersonReadsAThreadAskedWithAParent, the person's side"
     ask_needs "the question is open, from both sides" "TestAgentThreadParentSendAndAsk, the asker's side; TestPersonReadsAThreadAskedWithAParent, the person's side; TestAgentAsksItsPerson, both sides, with no parent"
     ask_needs "unread of the person is 1, not 2" "TestPersonReadsAThreadAskedWithAParent; TestAgentThreadParentSendAndAsk covers it for mail send"
     return
@@ -800,12 +817,13 @@ scenario_3() {
   for who in A B; do
     show_json "$who" "$c"
     eq "the first mail is the parent line, from $who's side" "parent: $p" "$(q get "$SHOW" messages.0.body)" "$c"
-    eq "parent_conversation_id from $who's side" "$p" "$(q get "$SHOW" thread.parent_conversation_id)" "$c"
+    parent_between "$who" "$(q get "$SHOW" thread.parent_conversation_id)" "$p" "parent_conversation_id from $who's side" "$c"
     eq "the question is open, from $who's side" "open" "$(q get "$SHOW" thread.questions.-1.state)" "$c"
     eq "the open question is the one asked, from $who's side" "$qid" "$(q get "$SHOW" thread.questions.-1.message_id)" "$c"
     thread_page "$who" "$c"
-    eq "parent_conversation_id in $who's threads --state" "$p" "$(q thread "$TP" "$c" thread.parent_conversation_id)" "$c"
+    parent_between "$who" "$(q thread "$TP" "$c" thread.parent_conversation_id)" "$p" "parent_conversation_id in $who's threads --state" "$c"
   done
+  needs_person "parent_conversation_id of the question's thread, read by the person in their own session" "$PARENT_PERSON"
   eq "unread of B in the thread" 1 "$(unread_of_b "$c")" "$c"
 }
 
@@ -833,15 +851,16 @@ scenario_4() {
     for who in A B; do
       local expect=$want
       [[ $want != none ]] || expect=""
-      eq "the parent after --parent <$label>, from $who's side" "$expect" "$(parent_of "$who" "$c")" "$c"
+      parent_between "$who" "$(parent_of "$who" "$c")" "$expect" "the parent after --parent <$label>, from $who's side: none between two agents" "$c"
       thread_page "$who" "$c"
-      eq "the parent after --parent <$label>, in $who's threads --state" "$expect" "$(q thread "$TP" "$c" thread.parent_conversation_id)" "$c"
+      parent_between "$who" "$(q thread "$TP" "$c" thread.parent_conversation_id)" "$expect" "the parent after --parent <$label>, in $who's threads --state: none between two agents" "$c"
     done
     # Between two agents each parent line is a message, and B reads none.
     lines=$((lines + 1))
     eq "unread of B after --parent <$label>: the message and $lines parent lines" $((1 + lines)) "$(unread_of_b "$c")" "$c"
   done
   needs_person "the parent lines are no unread in a thread with the person" "$PARENT_HIDDEN"
+  needs_person "the parent after a re-parent and after --parent none, from the agent's and the person's side" "$PARENT_PERSON"
   for who in A B; do
     show_json "$who" "$c"
     eq "mails in --json from $who's side (the message and three parent lines)" 4 "$(q msgcount "$SHOW")" "$c"
@@ -887,6 +906,9 @@ scenario_5() {
       local px py
       px=$(parent_of "$who" "$x")
       py=$(parent_of "$who" "$y")
+      # Between two agents no parent is read, so the client sees no chain
+      # and sends the line: the refusal parent_loop needs a thread with the
+      # person (below).
       if ((RC_SEND != 0)) || ! [[ $px == "$y" && $py == "$x" ]]; then
         pass "y gets the parent x (a loop), from $who's side: no loop is read (the client: $said; x's parent: $(val "$px"), y's: $(val "$py"))"
       else
@@ -896,6 +918,7 @@ scenario_5() {
   else
     fail "open the two threads of the loop" "exit $RC: $(words)"
   fi
+  needs_person "--parent that would close a loop is refused (parent_loop)" "not run: the client reads a chain of parents only in a thread with the person, and the script sends nothing to a person; covered by TestMailParentIsFirstAndOnlyVerifiedAgentLinesProject (mail_parent_test.go) and TestParentIsCheckedBeforeItIsSent (mail_lines_test.go)"
 
   open_thread "$B_NAME" "scratch $RUN 5 no conversation" "$(body "5, a parent that A cannot read")"
   none=$CONV
@@ -910,8 +933,9 @@ scenario_5() {
     as_a mail send --conversation-id "$none" --parent "$ghost" --json
     ran "a parent that A cannot read is sent" "$none"
     for who in A B; do
-      eq "a parent that A cannot read, from $who's side: read as sent" "$ghost" "$(parent_of "$who" "$none")" "$none"
+      parent_between "$who" "$(parent_of "$who" "$none")" "$ghost" "a parent that A cannot read, from $who's side: none between two agents" "$none"
     done
+    needs_person "a parent that A cannot read is read as sent, from the agent's and the person's side" "not run: a parent counts only in a thread with the person, and the script sends nothing to a person; covered by TestMailParentIsFirstAndOnlyVerifiedAgentLinesProject (mail_parent_test.go), another agent's thread as the parent, and TestChildUnderAnotherAgentsThread (mail_lines_test.go)"
     show_json A "$none"
     n0=$(q msgcount "$SHOW")
     as_a mail send --conversation-id "$none" --parent NOT-A-CONVERSATION --json
@@ -1091,9 +1115,10 @@ scenario_9() {
   c=$CONV
   ran "send only the parent line as the mail that opens the thread" "$c"
   is_uuid "$c" || return
-  # Between two agents the parent line is a message (scenario 2).
+  # Between two agents the parent line is a message, and gives no parent
+  # (scenario 2).
   for who in A B; do
-    eq "the parent, from $who's side" "$p" "$(parent_of "$who" "$c")" "$c"
+    parent_between "$who" "$(parent_of "$who" "$c")" "$p" "the parent, from $who's side: none between two agents" "$c"
     show_text "$who" "$c"
     eq "messages in $who's text output: the parent line" 1 "$VISIBLE" "$c"
     eq "threads with this title, from $who's side" 1 "$(title_count "$who" "$s")" "$c"
@@ -1106,13 +1131,14 @@ scenario_9() {
   for who in A B; do
     eq "threads with this title, from $who's side: one, not two" 1 "$(title_count "$who" "$s")" "$c"
     show_json "$who" "$c"
-    eq "the parent after the completion, from $who's side" "$p" "$(q get "$SHOW" thread.parent_conversation_id)" "$c"
+    parent_between "$who" "$(q get "$SHOW" thread.parent_conversation_id)" "$p" "the parent after the completion, from $who's side: none between two agents" "$c"
     eq "the message after the parent line, from $who's side" "$text" "$(q get "$SHOW" messages.1.body)" "$c"
     show_text "$who" "$c"
     eq "messages in $who's text output: the parent line and the message" 2 "$VISIBLE" "$c"
   done
   eq "unread of B: the parent line and the message" 2 "$(unread_of_b "$c")" "$c"
   needs_person "an opening that is only its parent line shows no message and no unread in a thread with the person" "$PARENT_HIDDEN"
+  needs_person "the parent of an opening that is only its parent line, before and after the completion, from the agent's and the person's side" "$PARENT_PERSON"
 }
 
 # --- 10. The service cannot be reached ----------------------------------------------------------------

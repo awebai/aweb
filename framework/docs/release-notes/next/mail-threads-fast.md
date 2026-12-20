@@ -15,12 +15,12 @@
 
 ## Changed
 
-- **The identity check of a team member's mail keeps one roster read for
-  10 seconds.** The `aweb` client checked each mail from a team member
-  against a fresh read of the whole team roster. It now keeps one fresh
-  read for 10 seconds, per team and per identity, and checks that run at
-  the same time share it. A member removed from the roster reads as a
-  member for at most those 10 seconds. A sender that the kept read does not
-  list makes the client read the roster again at once, and a failed read is
-  never kept: it is `verification_stale`, as before. `aw` (`cli/go/awid`)
-  is unchanged.
+- **The identity check of a team member's mail reads the team roster once
+  for each command.** The `aweb` client checked each mail from a team member
+  against a fresh read of the whole team roster. It now reads the roster
+  once for each command, and every check of that command uses that read
+  (upstream's roster snapshot). A failed read is never used: it is
+  `verification_stale`, as before. `aweb mail sync`, which runs for hours,
+  and a chat wait (`aweb chat send-and-wait`, `aweb chat listen`), which can
+  run for minutes, take a new read at most every 10 seconds. `aw`
+  (`cli/go/awid`) is unchanged.

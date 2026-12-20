@@ -125,10 +125,8 @@ func TestNormalizeSenderTrustUsesAuthenticatedNoCacheTeamRosterRefresh(t *testin
 	if got, _ := client.NormalizeSenderTrust(context.Background(), Verified, "acme.com/grace", globalDID, "did:aw:grace", nil, nil, nil); got != Verified {
 		t.Fatalf("same-namespace global status=%q, want %q", got, Verified)
 	}
-	// One fresh read of the roster serves the checks that follow it within
-	// teamRosterLife: the three checks make one request.
-	if requests != 1 || len(store.Pins) != 1 {
-		t.Fatalf("global result requests=%d pins=%d, want 1/1", requests, len(store.Pins))
+	if requests != 3 || len(store.Pins) != 1 {
+		t.Fatalf("global result requests=%d pins=%d, want 3/1", requests, len(store.Pins))
 	}
 }
 
@@ -157,12 +155,15 @@ func TestNormalizeSenderTrustRejectsUnauthoritativeRosterRefreshes(t *testing.T)
 		name         string
 		statusCode   int
 		agents       []AgentView
+		truncated    bool
 		fromStableID string
 		status       VerificationStatus
 		rawAddress   string
 		want         VerificationStatus
 	}{
 		{name: "absent", agents: nil, want: IdentityMismatch},
+		{name: "truncated absence", truncated: true, want: VerificationStale},
+		{name: "truncated match", truncated: true, agents: []AgentView{{Alias: "alice", DIDKey: currentDID, IdentityScope: IdentityModeLocal}}, want: Verified},
 		{name: "empty", agents: []AgentView{{Alias: "alice", IdentityScope: IdentityModeLocal}}, want: VerificationStale},
 		{name: "malformed", agents: []AgentView{{Alias: "alice", DIDKey: "did:key:not-valid", IdentityScope: IdentityModeLocal}}, want: VerificationStale},
 		{name: "non-local", agents: []AgentView{{Alias: "alice", DIDKey: currentDID, IdentityScope: IdentityModeGlobal}}, want: IdentityMismatch},
@@ -189,7 +190,7 @@ func TestNormalizeSenderTrustRejectsUnauthoritativeRosterRefreshes(t *testing.T)
 					w.WriteHeader(tc.statusCode)
 					return
 				}
-				_ = json.NewEncoder(w).Encode(ListAgentsResponse{TeamID: "backend:acme.com", Agents: tc.agents})
+				_ = json.NewEncoder(w).Encode(ListAgentsResponse{TeamID: "backend:acme.com", Agents: tc.agents, Truncated: tc.truncated})
 			}))
 			t.Cleanup(server.Close)
 			client, err := NewWithCertificate(server.URL, selfKey, testTeamCertificate(t, selfKey, "bob"))

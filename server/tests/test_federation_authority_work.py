@@ -8,6 +8,8 @@ import pytest
 from awid.db_config import build_database_config
 from pgdbm import AsyncDatabaseManager
 
+from aweb.connection_scope import DatabaseManager
+
 from aweb.federation.authority_work import AuthorityWorkRepository
 from awid.federation_errors import FederationAuthorityError
 
@@ -176,9 +178,7 @@ async def test_a_published_result_lives_exactly_its_ttl_when_the_clock_advances(
         )
     )
     try:
-        repository = AuthorityWorkRepository(
-            AsyncDatabaseManager(pool=pool, schema="aweb")
-        )
+        repository = AuthorityWorkRepository(DatabaseManager(pool=pool, schema="aweb"))
         scope = "discovery:exact-ttl"
         lease = await repository.acquire_lease(scope, owner_id=uuid4(), ttl_seconds=10)
 

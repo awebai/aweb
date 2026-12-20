@@ -53,5 +53,9 @@ async def test_raw_frame_then_valid_frame_and_scoped_cleanup(cancelled):
         assert all(
             not connection.is_connected for connection in pool._available_connections
         )
-        assert (await serving.pubsub_numsub(channel))[0] == (channel, 0)
+        # Redis observes the private socket closing independently of this
+        # serving connection's NUMSUB query.
+        async with asyncio.timeout(30):
+            while (await serving.pubsub_numsub(channel))[0] != (channel, 0):
+                await asyncio.sleep(0.02)
         assert await serving.ping()

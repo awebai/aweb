@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/awebai/aw/aweb/internal/atomicfile"
+	"github.com/awebai/aw/aweb/internal/wake"
 )
 
 const (
@@ -82,6 +83,9 @@ type Daemon struct {
 	PID     int    `json:"pid,omitempty"`
 	Version string `json:"version,omitempty"`
 	Commit  string `json:"commit,omitempty"`
+	// KeyHolder is what the broker's team key holder reports: the teams it
+	// holds, or why it holds none, and its last error.
+	KeyHolder *wake.KeyHolderStatus `json:"key_holder,omitempty"`
 }
 
 // Service is the wake service of one user of this machine. Program, Version

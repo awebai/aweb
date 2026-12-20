@@ -145,7 +145,7 @@ func rowsToAdjust(resp *awid.ConversationsResponse) []*awid.ConversationItem {
 		if thread.ConversationID == "" {
 			continue
 		}
-		if _, _, looksLikeParent := parseParentLine(thread.LastMessagePreview); !looksLikeParent && thread.UnreadCount == 0 {
+		if _, looksLikeParent := parentLine(thread.LastMessagePreview); !looksLikeParent && thread.UnreadCount == 0 {
 			continue
 		}
 		rows = append(rows, thread)
@@ -155,11 +155,13 @@ func rowsToAdjust(resp *awid.ConversationsResponse) []*awid.ConversationItem {
 
 // adjustByWholeReads is the whole read of each row's thread, one after
 // another: what plain `mail threads` did for each row before the walk, and
-// what it still does for a row that the walk cannot settle.
+// what it still does for a row that the walk cannot settle. It reads the
+// mail only (readConversation), not the thread's state: the row needs no
+// parent, and checking who gave one can cost a read of the registry.
 func adjustByWholeReads(ctx context.Context, c messaging, rows []*awid.ConversationItem) {
 	reader := c.identity()
 	for _, row := range rows {
-		messages, _, err := readThread(ctx, c, row.ConversationID, row)
+		messages, err := readConversation(ctx, c, row.ConversationID)
 		if err != nil {
 			continue
 		}

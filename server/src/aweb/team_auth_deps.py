@@ -39,6 +39,11 @@ from aweb.auth_context import (
 )
 from aweb.auth_metrics import count_legacy_request_auth
 from aweb.certificate_evidence import EvidenceMode
+from aweb.certificate_registration import (
+    RegistrationDecision,
+    RegistrationState,
+    configured_registration_mode,
+)
 from aweb.live_authority import LiveAuthority, observation_started
 from aweb.connection_scope import request_memo
 from aweb.deps import get_db
@@ -61,6 +66,7 @@ from aweb.identity_scope import normalize_identity_scope
 from aweb.member_team_key import (
     CURRENT_MEMBERSHIP_REQUIRED_DETAIL,
     CertificateStanding,
+    CertificateStandingState,
     CurrentMembershipRequired,
     MemberProjection,
     MemberReadLock,
@@ -87,6 +93,7 @@ from aweb.team_auth import certificate_refusal, project_verified_team_certificat
 from aweb.team_auth_envelope import team_auth_signature_payload
 from aweb.team_key_pins import AdmittedTeamKeys
 from aweb.team_registry import (
+    fresh_certificate_status,
     native_database_manager as _aweb_db,
 )
 from aweb.team_registry import (
@@ -990,7 +997,11 @@ async def recheck_request_standing(request: Request | None, db, *, agent_id) -> 
     if admitted is None:
         return
     feeds, receipt = admitted
-    await require_bound_row(db, agent_id=agent_id, admitted=receipt)
+    await require_bound_row(
+        db,
+        agent_id=UUID(str(agent_id)) if agent_id is not None else None,
+        admitted=receipt,
+    )
     recheck_member_standing(feeds, receipt)
 
 
@@ -1047,19 +1058,37 @@ async def _verify_admitting_certificate(
 
         certificate_id = checked.claims["certificate_id"]
         registry_client = application_registry_client(request.app.state)
-        standings = await read_certificate_standings(
-            registry_client,
-            cert_team_id,
-            [certificate_id],
-            request=request,
-            revocation_evidence=evidence,
-        )
-        standing = standings[certificate_id]
-        standing.require_active()
-        if standing.refreshed_after_miss:
-            pin = await AdmittedTeamKeys(_aweb_db(db)).pin(cert_team_id)
-            if pin is not None and pin.team_did_key != team_did_key:
+        if evidence is EvidenceMode.FRESH and require_member_standing():
+            status = await fresh_certificate_status(
+                registry_client, cert_team_id, certificate_id
+            )
+            if status is None:
+                raise TeamCertificateError("unregistered")
+            if status["status"] == "revoked":
+                raise TeamCertificateError("revoked")
+            if status["team_did_key"] != team_did_key:
                 raise _superseded_team_key()
+            standing = CertificateStanding(
+                CertificateStandingState.ACTIVE,
+                registration=RegistrationDecision(
+                    mode=configured_registration_mode(),
+                    state=RegistrationState.REGISTERED,
+                ),
+            )
+        else:
+            standings = await read_certificate_standings(
+                registry_client,
+                cert_team_id,
+                [certificate_id],
+                request=request,
+                revocation_evidence=evidence,
+            )
+            standing = standings[certificate_id]
+            standing.require_active()
+            if standing.refreshed_after_miss:
+                pin = await AdmittedTeamKeys(_aweb_db(db)).pin(cert_team_id)
+                if pin is not None and pin.team_did_key != team_did_key:
+                    raise _superseded_team_key()
     except TeamCertificateError as exc:
         if (
             exc.reason == "bad_signature"

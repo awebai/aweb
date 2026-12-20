@@ -123,8 +123,8 @@ scripts/thread-scenarios.sh --aweb <aweb executable> \
   child (`--parent`), a thread opened by `mail ask`, re-parent and
   `--parent none`, parents that cannot be (the thread itself, a loop: the
   client must refuse them or read no parent, by "The parent of a thread" in
-  `framework/docs/aweb-threads.md`), a parent that A cannot read (sent, and
-  read as sent), questions and answers, resolve and reopen, the quiet lines
+  `framework/docs/aweb-threads.md`), a parent that A cannot read (sent),
+  questions and answers, resolve and reopen, the quiet lines
   (between two agents each is a message: in the text output, in the unread
   counts and in `--json`; so is the parent line, in scenarios 2, 4 and 9), an
   opening that stops after its parent line, and
@@ -163,7 +163,15 @@ scripts/thread-scenarios.sh --aweb <aweb executable> \
   an organisation that is a person, never B. So the ask checks run only when
   A's person is B; else each prints `NEEDS-PERSON` with the client's words,
   and nothing is sent. A line is hidden only in a thread that a person is in,
-  so that check is always `NEEDS-PERSON` between A and B. The end of the run
+  so that check is always `NEEDS-PERSON` between A and B. **A parent counts
+  only from the thread's own agent, in a thread with its person,** so between
+  A and B a parent line gives no parent: the script checks that each side
+  reads none (scenarios 2, 4, 5 and 9; when A's person is B, A reads the
+  parent that it gave), and every read of a parent that was given is
+  `NEEDS-PERSON`. For the same reason the client reads no chain of parents
+  between A and B, so the refusal of a loop (`parent_loop`) is `NEEDS-PERSON`;
+  the refusal of the thread itself (`parent_is_thread`) and of a value that is
+  no conversation ID still run. The end of the run
   lists those checks apart: the run proves nothing of them, and the exit code
   does not count them. The Go tests
   of `cli/go/aweb/cmd/aweb` cover them instead, against a local registry and
@@ -171,8 +179,8 @@ scripts/thread-scenarios.sh --aweb <aweb executable> \
 
   | Check | Covered by |
   |---|---|
-  | The first mail of `mail ask --subject --parent` is the parent line | `TestOpeningMailAskParentFirstAndFailureRecovery` (`mail_parent_test.go`) |
-  | The parent of a thread opened by `mail ask`, from both sides | `TestAgentThreadParentSendAndAsk` (`mail_question_test.go`), the asker's side; `TestPersonReadsAThreadAskedWithAParent` (`mail_lines_test.go`), the person's side |
+  | The first mail of `mail ask --subject --parent` is the parent line | `TestMailParentIsFirstAndOnlyVerifiedAgentLinesProject` (`mail_parent_test.go`), both sides |
+  | The parent of a thread opened by `mail ask`, from both sides | `TestMailParentIsFirstAndOnlyVerifiedAgentLinesProject` (`mail_parent_test.go`), both sides; `TestAgentThreadParentSendAndAsk` (`mail_question_test.go`), the asker's side; `TestPersonReadsAThreadAskedWithAParent` (`mail_lines_test.go`), the person's side |
   | The question is open, from both sides | `TestAgentAsksItsPerson`; with `--parent`, `TestAgentThreadParentSendAndAsk` and `TestPersonReadsAThreadAskedWithAParent` |
   | The person's unread count is 1 after `mail ask --parent` | `TestPersonReadsAThreadAskedWithAParent` (for `mail send --parent`: `TestAgentThreadParentSendAndAsk`) |
   | A second question while one is open is refused | `TestAgentAsksItsPerson` |
@@ -183,6 +191,10 @@ scripts/thread-scenarios.sh --aweb <aweb executable> \
   | An open question stays open after `stop`, `start --continue` and `refresh` | `TestOpenQuestionOutlivesARestart` (`mail_lines_test.go`): new commands from the same home, not the framework's verbs |
   | The quiet lines are no message in a thread with the person | `TestLinesAreNotMessages` (`mail_lines_test.go`) |
   | The parent line is no message and no unread in a thread with the person (scenarios 2, 4 and 9) | `TestLinesAreNotMessages` (`mail_lines_test.go`), every line with the parent line; `TestAgentThreadParentSendAndAsk` (`mail_question_test.go`), the person's unread count after `mail send --parent` |
+  | The parent of a child, after a re-parent and after `--parent none`, from the agent's and the person's side (scenarios 2, 4 and 9) | `TestMailParentIsFirstAndOnlyVerifiedAgentLinesProject` (`mail_parent_test.go`); `TestAgentThreadParentSendAndAsk` (`mail_question_test.go`), a re-parent |
+  | `--parent` that would close a loop is refused (`parent_loop`) (scenario 5) | `TestMailParentIsFirstAndOnlyVerifiedAgentLinesProject` (`mail_parent_test.go`); `TestParentIsCheckedBeforeItIsSent` (`mail_lines_test.go`) |
+  | A parent that A cannot read is read as sent, from both sides (scenario 5) | `TestMailParentIsFirstAndOnlyVerifiedAgentLinesProject` (`mail_parent_test.go`), another agent's thread as the parent; `TestChildUnderAnotherAgentsThread` (`mail_lines_test.go`) |
+  | Another agent's parent line sets nothing | `TestAnotherAgentsParentLineSetsNothing` (`mail_parent_sender_test.go`) |
 - **The lifecycle commands** run from `--dir` without `--identity-home`, which
   aweb refuses before a framework verb. `spawn --for-thread` sends its
   starting line from the home that `AWEB_STANDING_IDENTITY_HOME` names, so the
@@ -410,6 +422,28 @@ regenerating `server/uv.lock` (the server depends on the editable AWID source).
   guesses.
 - When a route, tool, or command changes, update the corresponding docs in the
   same change.
+
+### Changelog entries
+
+A user-visible change adds its changelog entry as a file of its own under
+`changelog/`, not in `CHANGELOG.md`, so that two pull requests that share no
+code do not conflict over their entries.
+
+- One file per entry, named like `991-short-slug.md` (the issue's number or
+  the task, and a short slug): lowercase letters, digits and dashes.
+- The file holds one list item: a first line `- ...`, and any further lines
+  indented by two spaces. A second item is a second file.
+- `node scripts/test-changelog-entries.mjs` checks every entry, in Fast
+  repository checks (`make test-changelog-entries`).
+- Before a release, `node scripts/changelog-entries.mjs collect` moves every
+  entry to the top of `CHANGELOG.md`'s `## Unreleased`, in file-name order,
+  and removes the files. It changes nothing when any entry is malformed. It
+  starts only when `CHANGELOG.md` and `changelog/` are clean in Git, so after
+  any failure `git restore -- CHANGELOG.md changelog`, which it prints, puts
+  both back.
+
+Edit `CHANGELOG.md` itself only to correct an entry already there that your
+change makes untrue.
 
 ### What the freshness gate checks, and what it cannot
 

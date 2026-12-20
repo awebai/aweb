@@ -341,36 +341,33 @@ is authenticated like a mail send (a grant needs `mail.send`).
 | `message_id` | The ID that the final mail will have. The author chooses it before the first draft and sends the mail with the same `message_id`. |
 | `in_reply_to` | The mail of this conversation that the draft answers. Required. |
 | `seq` | 1 for the first draft of a `message_id`, then one more for each draft. |
-| `kind` | What the draft is: see the table below. Default `text`. |
+| `kind` | What the draft is: one of the kinds in the table below, and no other (`422`). Default `text`. |
 | `text` | The whole text so far, never a delta. At most 32 KiB. Empty for a mark. For a `step`, one line of at most 120 characters, or empty. |
 | `final` | `true` on the last draft of a `message_id`. Default `false`. |
 
 A reader knows what a draft is from its `kind`, never from the order or the
 time of the drafts. All the drafts of one `message_id` share one place on the
 reader's screen. That place holds two things: the mail so far, and one status.
-A `text` draft is the mail so far, and replaces the `text` draft before. A
-draft of every other kind is a status: it says what the author does now, it
-replaces the status before, and it leaves the mail so far as it is.
+A `text` draft is the mail so far and replaces the `text` draft before. A
+draft of every other kind is a status: it says what the author does now,
+replaces the status before, and leaves the mail so far as it is.
 
-| `kind` | What it is | `text` |
-| --- | --- | --- |
-| `text` | The mail so far. | The whole text of the mail so far. |
-| `thinking` | One line that the author wrote about what it does now. | The line. A new line replaces the one before. |
-| `model_thinking` | The thinking of the author's model, as the model's service gives it. It is never part of the mail. | The whole thinking text so far of the model's present step. |
-| `step` | The author started one step of work with a tool. | The author's own description of the step: one line of plain text, at most 120 characters. Empty when the author has none. |
-| `received` | A mark: the author has the mail that the draft answers. The author has not read it yet. | Empty. |
-| `thinking_started` | A mark: the author's model thinks now. It comes when the model starts to think about the mail, and again when a step has its result. | Empty. |
+| `kind` | What it is | `text` | What a reader may show |
+| --- | --- | --- | --- |
+| `text` | The mail so far. | The whole text of the mail so far. | That text, as the mail being written, until the mail arrives. |
+| `thinking` | One line that the author wrote about what it does now. | The line. | The line, as plain text, as the status. |
+| `model_thinking` | The thinking of the author's model, as the model's service gives it. It is never part of the mail. | The whole thinking text so far of the model's present step. | That text, as plain text and apart from the mail, as the status. |
+| `step` | The author started one step of work with a tool. | The author's own description of the step: one line of plain text, at most 120 characters, or empty. | The line, as plain text, as the status; for an empty line, the reader's own words for a step of work. |
+| `received` | A mark: the author has the mail that the draft answers, and has not read it yet. | Empty. | The reader's own words that the mail was received. |
+| `thinking_started` | A mark: the author's model thinks now, when it starts on the mail and again when a step has its result. | Empty. | The reader's own words that the author is thinking. |
 
-A mark says only that a thing happened. It has no text and is never `final`
-(`422`). The words that a reader shows for a mark are the reader's own.
-
-A `step` is never `final`. Its text has no line break and no control
-character (the Unicode categories Cc, Zl and Zp), and at most 120 characters
-(`422`). The text is the author's words about a step, never the command that
-runs, its input or its result: an author that cannot say it in such words
-sends a `step` with no text, and the reader shows words of its own. A status
-can come after a `text` draft: the author wrote a part of the mail, and works
-again.
+The server takes these kinds and no other. A mark says only that a thing
+happened: it has no text and is never `final` (`422`). A `step` is never
+`final`, and its text has no line break or control character (the Unicode
+categories Cc, Zl and Zp) and at most 120 characters (`422`). The text of a
+`step` is the author's words about the step, never the command that runs, its
+input or its result. A status can come after a `text` draft: the author wrote
+part of the mail and is working again.
 
 The answer is `202` with `{"status": "accepted"}`. It means that the server took
 the draft, not that a reader got it.
@@ -411,8 +408,8 @@ Rules for a reader:
 - Use an event only when its `seq` is above the last `seq` that it used for
   that `message_id`. A slow stream gets only the newest `text` draft and the
   newest status of each mail.
-- Show the newest status with the mail so far. A newer `text` draft that has
-  more text ends the status: the author writes the mail again.
+- Show the newest status with the mail so far. A newer `text` draft with more
+  text ends the status: the author writes the mail again.
 - Show the text of a `thinking`, `model_thinking` or `step` draft as plain
   text, never as markup or a link.
 - When the mail with that `message_id` arrives, it replaces the draft. Ignore
@@ -553,7 +550,83 @@ threads, and by hand with 50):
 
 Every read and every send goes on the stream's own connection where the
 service speaks HTTP/2. A new process also asks once which compression the
-service takes.
+service takes. The sender checks of its acts share one read of the team
+roster for at most 10 seconds: a command reads the roster once
+([trust model](trust-model.md)), and this one runs for hours.
+
+### Parent threads
+
+The [thread rules](../framework/docs/aweb-threads.md#the-parent-of-a-thread)
+define the parent mail line.
+
+An agent can add a parent with `aweb mail send --parent <conversation_id>` or
+`aweb mail ask --parent <conversation_id>`. Use `--parent none` to clear it.
+The parent must be a lowercase conversation UUID. On an existing thread,
+`mail send --conversation-id <id> --parent <value>` can set the parent by itself.
+
+For a new child with a parent, the first signed mail carries `parent: <id>`.
+The body or question then continues that same thread. If the opening mail
+succeeds and delivery of the body is uncertain, use the reported conversation
+ID to check before sending again.
+
+Only a verified mail of the thread's own agent can set or clear a parent:
+the one agent that the person's thread is with. Read as that agent, only its
+own lines count, in a thread with its own person. Read as the person, only
+the other participant's lines count, when the signed mail and the sender's ID
+verify as an agent. Any other sender's line sets nothing, and between two
+agents a parent line is a message and gives no parent. The newest valid
+parent line wins. In a thread that the person is in, text views and local
+unread counts omit an agent's parent line by its key alone, like the other
+lines ("Lines are not messages"); the signature decides only whether it sets
+the parent. Between two agents it is shown and counted.
+The JSON message history retains the original mail, and
+`mail show --json` and `mail threads --state --json` expose the parent ID in
+`thread.parent_conversation_id`. Opening a parent still requires the usual
+participant-authorized read.
+
+A person's check of a parent line that the agent signed with its `did:key`
+alone reads the agent's status from the registry of the agent's domain. One
+command reuses that status evidence for each exact status request, for at
+most 10 seconds, and keeps a request that could not be read for as long, so
+a list of many threads of one agent asks the registry once, not once for
+each thread. Only the registry's answer is reused: each line is still
+checked against its own ID chain and signed parties, and the next command
+reads again. A line from a sender with a stable ID is checked as its
+exported envelope, as `aweb verify` checks it.
+
+Two fields beside `thread.parent_conversation_id` say where the parent comes
+from. `thread.parent_source_id` is the message ID of the last verified parent
+line, whether it set or cleared the parent: a parent with its source is a
+set parent, a source with no parent is a verified clear (or a parent that
+the client dropped as a loop), and neither means that no verified line has
+come yet. A setting or clear whose evidence cannot
+be got now (DNS, the registry's route, its refusal or its rate limit) does
+not change the parent or its source: `thread.parent_check` is
+`{"message_id": ..., "status": "unavailable"}`, with the newest such line.
+The agent's own read of its line is the same: a check of itself that fails
+sets it. A `parent: none` whose evidence cannot be got is such a line too,
+and takes no verified parent away. A later verified line, whether it sets or
+clears the parent, removes `parent_check` and is the new source. Both fields
+are absent when they have no value. The HTTP status of a failed read is
+never in the field. The fields are in every output that prints the thread
+state: `mail show --json`, `mail threads --state --json`, and the answers of
+`ask`, `answer`, `withdraw`, `resolve` and `reopen`. The text says
+`parent_check` in one line under the parent. `thread.unknown` and the
+questions are untouched, and ask, answer, resolve and reopen work as
+before. A definite answer that the sender or the responsible person is not
+the thread's (a mismatch) is a refusal, never `parent_check`: that line is
+ordinary mail. Only a verified line sets the parent or is hidden as a line;
+the text hides an agent's parent line by its key in a thread with the
+person in any case (above).
+The client keeps no parent between commands: an older verified parent holds
+only when its line can be verified in the same command. When the evidence of
+every line of the thread cannot be got, the thread reads as having no parent,
+with `parent_check`; a reader that holds a parent keeps it.
+
+The client refuses self-parenting and a loop it can verify before sending.
+The read view omits a self-parent or a loop the reader can verify. When a
+parent thread is private to other participants, the client has no evidence
+about that parent's links.
 
 ### Questions in a thread
 
@@ -639,11 +712,10 @@ nothing that needs a person's own confirmation.
 `aweb mail show --conversation-id ID` shows the oldest `--limit` mails (200
 by default, at most 500), as `aw` does. `--newest N` shows the newest N of
 the whole conversation instead, still oldest first, with `has_more: true`
-when older mails exist. It reads the conversation whole, in pages of 500,
-which the thread's state below needs anyway, so the window costs no request
-of its own; the service's cursor is opaque, so a cursor from a message ID
-would have nothing to stand on. `--newest` cannot be used with `--limit` or
-`--message-id`.
+when older mails exist. The client reuses the complete conversation read
+that computes thread state, following the service's opaque cursors in
+pages of up to 500. Pass a positive `N`. `--newest` cannot be used with
+`--limit` or `--message-id`.
 
 `aweb mail show --conversation-id ID --json` answers the thread's state as
 `thread`, whatever part of its mail it shows. `resolved_by` names the mail
@@ -674,8 +746,19 @@ If the second send fails, the command reports the new `conversation_id` and says
 message with `--conversation-id <id>` rather than repeating the opening command. On an
 existing `--conversation-id` or with `--parent none`, the parent line is sent after the
 message (or alone when no body is given). On read, `thread` carries `parent_conversation_id` (absent when none or
-cleared by `none`); a person's mail starting with `parent: ` is a normal message and sets
+cleared by `none`), `parent_source_id` (the last verified parent line), and
+`parent_check` when a newer parent line's evidence could not be got
+("Parent threads"); a person's mail starting with `parent: ` is a normal message and sets
 nothing.
+
+Only an agent sets a parent. Before any mail goes out, `--parent` checks the agent's own
+identity, once for the command: a person, or an agent that the check finds is not one, is
+refused (`parent_requires_agent`, exit 2, nothing sent). When the check cannot be made now
+(DNS, the registry's route, its refusal or its rate limit), nothing is sent either, and the
+command exits 75 with `parent_check_unavailable` ("the selected agent could not be checked
+now; nothing was sent; run the command again"): the same command can be run again. This
+holds for `mail send --parent` and `mail ask --parent`; `ask` checks it before it looks for
+the person.
 
 Before any mail goes out, `--parent <conversation_id>` is refused (exit 2, nothing sent) when
 the parent is the thread itself (`parent_is_thread`), or when the parent's own chain of
@@ -875,6 +958,11 @@ promptly or explicitly extend the wait:
 ```bash
 aw chat extend-wait <teammate> --body-file update.md
 ```
+
+While a wait runs, the `aweb` client checks the sender of each message that
+it receives against a read of the team roster that is at most 10 seconds old
+([trust model](trust-model.md)): a member that left the team during the wait
+no longer reads as a member.
 
 When no reply is required, send the final message and leave:
 

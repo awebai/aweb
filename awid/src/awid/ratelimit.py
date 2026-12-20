@@ -14,6 +14,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from fastapi import Depends, HTTPException, Request, Response
+from redis.exceptions import RedisError
 
 from .client_ip import resolve_client_ip
 
@@ -88,7 +89,9 @@ class NoOpRateLimiter(RateLimiter):
 class MemoryFixedWindowRateLimiter(RateLimiter):
     def __init__(self) -> None:
         self._lock = asyncio.Lock()
-        self._counts: dict[str, tuple[int, int]] = {}
+        # map key -> (window id, count, the window's reset epoch). Window ids
+        # are in each bucket's own units, so pruning compares reset epochs.
+        self._counts: dict[str, tuple[int, int, int]] = {}
         self._last_prune = 0.0
 
     async def hit(
@@ -101,9 +104,8 @@ class MemoryFixedWindowRateLimiter(RateLimiter):
 
         async with self._lock:
             if now - self._last_prune > 60:
-                cutoff = window_id - 1
-                for k, (w, _c) in list(self._counts.items()):
-                    if w < cutoff:
+                for k, (_w, _c, reset) in list(self._counts.items()):
+                    if reset <= now:
                         del self._counts[k]
                 self._last_prune = now
 
@@ -113,7 +115,7 @@ class MemoryFixedWindowRateLimiter(RateLimiter):
             else:
                 count = stored[1]
             count += 1
-            self._counts[map_key] = (window_id, count)
+            self._counts[map_key] = (window_id, count, reset_epoch)
 
         allowed = count <= limit
         remaining = max(0, limit - count)
@@ -132,7 +134,7 @@ class MemoryFixedWindowRateLimiter(RateLimiter):
         async with self._lock:
             stored = self._counts.get(map_key)
             if stored is not None and stored[0] == window_id and stored[1] > 0:
-                self._counts[map_key] = (window_id, stored[1] - 1)
+                self._counts[map_key] = (window_id, stored[1] - 1, stored[2])
 
 
 class RedisFixedWindowRateLimiter(RateLimiter):
@@ -334,6 +336,10 @@ async def enforce_rate_limit(
         limit=limit,
         window_seconds=window,
     )
+    _apply_rate_limit_decision(response, decision)
+
+
+def _apply_rate_limit_decision(response: Response, decision: RateLimitDecision) -> None:
     for k, v in decision.headers().items():
         response.headers[k] = v
 
@@ -358,6 +364,84 @@ class _AddressCharge:
     key: str
     decision: RateLimitDecision
     response: Response
+
+
+SignerCharge = Callable[[str], Awaitable[None]]
+
+
+class _SignerChargeRequired(Exception):
+    pass
+
+
+async def _signer_charge_not_required(_signer: str) -> None:
+    pass
+
+
+async def write_with_signer_charge[T](
+    request: Request, write: Callable[[SignerCharge], Awaitable[T]]
+) -> T:
+    """Release the write transaction before consulting the signer's allowance.
+
+    The write owns its transaction and calls the gate after all payer checks,
+    before mutation. The first pass ends at that gate. The second repeats the
+    locked checks, including any replay decision, before it can write.
+    """
+    address: _AddressCharge | None = getattr(request.state, "address_charge", None)
+    if address is None:
+        return await write(_signer_charge_not_required)
+
+    async def identify(signer: str) -> None:
+        raise _SignerChargeRequired(signer)
+
+    try:
+        return await write(identify)
+    except _SignerChargeRequired as exc:
+        signer = exc.args[0]
+
+    limiter = await get_rate_limiter(request)
+    bucket = f"{address.bucket}_signer"
+    limit, window = _rate_config(request, bucket)
+    decision = await limiter.hit(
+        bucket=bucket, key=signer, limit=limit, window_seconds=window
+    )
+    reached_gate = False
+
+    async def recheck(current_signer: str) -> None:
+        nonlocal reached_gate
+        if current_signer != signer:
+            raise HTTPException(status_code=409, detail="Write authority changed")
+        reached_gate = True
+        request.state.address_charge = None
+        _apply_rate_limit_decision(address.response, decision)
+
+    try:
+        return await write(recheck)
+    finally:
+        # The second pass may encounter a repeat or lose authority. Keep the
+        # address hit in that case and return the exact provisional signer hit.
+        # A 429 at the original gate still spends both allowances.
+        try:
+            if not reached_gate:
+                await limiter.release(
+                    bucket=bucket,
+                    key=signer,
+                    window_seconds=window,
+                    reset_epoch_seconds=decision.reset_epoch_seconds,
+                )
+            elif decision.allowed:
+                _, address_window = _rate_config(request, address.bucket)
+                await limiter.release(
+                    bucket=address.bucket,
+                    key=address.key,
+                    window_seconds=address_window,
+                    reset_epoch_seconds=address.decision.reset_epoch_seconds,
+                )
+        except RedisError:
+            # The retained hit expires with its window. Retrying an ambiguous
+            # decrement could refund another request, and a write may be committed.
+            logger.warning(
+                "event=awid_rate_limit_refund_failed bucket=%s", address.bucket
+            )
 
 
 async def count_signer(request: Request, signer: str) -> None:

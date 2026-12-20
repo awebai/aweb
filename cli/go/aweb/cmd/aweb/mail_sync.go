@@ -210,6 +210,12 @@ type mailSync struct {
 	seen      map[string]struct{}
 	seenOrder []string
 	outErr    error
+
+	// roster is the read of the team roster that the sender checks of each
+	// act share. A command reads the roster once for all its checks
+	// (awid.WithSenderRosterRead), and this one runs for hours: each act
+	// takes the read of the last awid.SenderRosterLife, or a new one.
+	roster awid.SenderRosterRenewal
 }
 
 func runMailSync(cmd *cobra.Command, since string) error {
@@ -470,6 +476,7 @@ func (s *mailSync) eventPrinted(ev *awid.AgentEvent) {
 // printed, or that is older than the cursor that the program gave, the
 // program already has, and nothing is read for it.
 func (s *mailSync) fetch(ctx context.Context, arrival syncArrival) {
+	ctx = s.roster.Context(ctx)
 	if s.printed(arrival.messageID) {
 		return
 	}
@@ -544,6 +551,7 @@ func (s *mailSync) printThread(ctx context.Context, m messaging, conversationID 
 // than that. It prints the error line of a read that fails, and no synced
 // line then.
 func (s *mailSync) catchUp(ctx context.Context, m messaging) error {
+	ctx = s.roster.Context(ctx)
 	s.lastCatchUp = time.Now()
 	err := s.readThreads(ctx, m)
 	if err != nil {
@@ -781,6 +789,7 @@ func (s *mailSync) readLine(ctx context.Context, line []byte, sends chan<- syncO
 // prints the line of the mail as the service holds it, after the line of its
 // thread when the thread is new.
 func (s *mailSync) send(ctx context.Context, op syncOp) {
+	ctx = s.roster.Context(ctx)
 	failed := func(code string, err error) {
 		s.emit(syncErrorLine{Type: "error", ID: op.ID, Code: code, Message: syncErrorText(err)})
 	}

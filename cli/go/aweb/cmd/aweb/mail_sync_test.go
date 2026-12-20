@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"slices"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awid"
 )
 
@@ -573,5 +575,41 @@ func TestMailSyncNamesASendThatFailed(t *testing.T) {
 		if got := syncSendFailure(c.err); got != c.code {
 			t.Errorf("%s: %s, want %s", name, got, c.code)
 		}
+	}
+}
+
+// Each act of mail sync (a fetch, a catch-up, a send) takes the read of the
+// team roster for its sender checks from the process's renewal
+// (awid.SenderRosterRenewal), which reads the roster again after
+// awid.SenderRosterLife: the process runs for hours, and the roster of its
+// start would not know a member that joined or left since.
+func TestMailSyncRenewsItsRosterRead(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, `{"detail":"no"}`, http.StatusBadRequest)
+	}))
+	t.Cleanup(server.Close)
+	raw, err := awid.New(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	s := &mailSync{
+		lines:  &eventOutput{out: &out, enc: json.NewEncoder(&out)},
+		seen:   map[string]struct{}{"m1": {}},
+		cancel: func() {},
+	}
+	takes := 0
+	s.roster.Now = func() time.Time {
+		takes++
+		return time.Now()
+	}
+	ctx := context.Background()
+	s.fetch(ctx, syncArrival{messageID: "m1"})
+	s.send(ctx, syncOp{Op: "send", ID: "s1"})
+	if err := s.catchUp(ctx, messaging{Client: &aweb.Client{Client: raw}}); err == nil {
+		t.Fatal("the catch-up read a list that the service refused")
+	}
+	if takes != 3 {
+		t.Fatalf("the acts took the renewed roster read %d times; want 3 (fetch, send, catch-up)", takes)
 	}
 }

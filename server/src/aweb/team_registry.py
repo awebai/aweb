@@ -181,6 +181,27 @@ async def revoked_certificates(
         ) from exc
 
 
+async def fresh_certificate_status(
+    registry_client, team_id: str, certificate_id: str
+) -> dict[str, Any] | None:
+    """Read the exact live status and team key from the selected registry."""
+    if registry_client is None:
+        raise RegistryClientUnavailable()
+    domain, team_name = member_team_scope(team_id)
+    try:
+        return await registry_client.get_team_certificate_status_fresh(
+            domain, team_name, certificate_id, budgeted=True
+        )
+    except AWID_DEPENDENCY_ERRORS as exc:
+        raise _team_read_failure(
+            exc,
+            registry_client,
+            team_id,
+            operation="AWID certificate status check",
+            reading="certificate status check",
+        ) from exc
+
+
 async def certificate_status_standings(
     registry_client,
     team_id: str,

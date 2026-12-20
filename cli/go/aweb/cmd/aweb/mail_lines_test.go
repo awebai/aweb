@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +16,12 @@ import (
 	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/standinghome"
+)
+
+// Two conversation IDs that a test names as parents.
+const (
+	testParentUUID1 = "11111111-2222-4333-8444-555555555555"
+	testParentUUID2 = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
 )
 
 // plainMailOf is a signed plain mail of a thread, as threadMailOf is an act.
@@ -184,13 +192,13 @@ func TestThreadStateReadsLines(t *testing.T) {
 	})
 
 	t.Run("a parent line that names the thread itself gives no parent", func(t *testing.T) {
-		// The newest line names the thread itself: the older one no longer holds.
-		p1 := plainMailOf("p1", agent, person, "parent: "+testParentUUID1)
-		self := plainMailOf("p2", agent, person, "parent: "+testParentUUID2)
-		p1.ConversationID, self.ConversationID = testParentUUID2, testParentUUID2
-		state := threadStateOfForPerson(testParentUUID2, []awid.InboxMessage{p1, self}, binding, person.id())
-		if state.ParentConversationID != "" {
-			t.Fatalf("a thread that names itself reads parent %q; want none", state.ParentConversationID)
+		// The parent is folded by upstream's rule (foldThreadParents), and
+		// show and threads --state drop a parent that leads back to the
+		// thread (walkThreadParents). The thread itself is such a parent,
+		// found before any read.
+		loop, err := walkThreadParents(context.Background(), messaging{}, testParentUUID2, testParentUUID2, nil)
+		if err != nil || !loop {
+			t.Fatalf("a thread that names itself: loop %t, err %v; want a loop, which a reader reads as no parent", loop, err)
 		}
 	})
 }
@@ -340,15 +348,28 @@ func newHelperWorld(t *testing.T, ctx context.Context) helperWorld {
 			joined(t, ctx, w.op, other, name)
 			return mailOf(other), mailTextOf(other)
 		},
+		// The person's commands find the test stack's registry through its
+		// DNS too: the person's read of a parent line checks the agent's ID
+		// against the registry of the agent's domain (verifiedParentAgent).
 		person: func(args ...string) commandRun {
+			defer withTeamServiceResolver(resolver)()
 			return w.personRun(t, prompts, append([]string{"mail"}, args...)...)
 		},
 		agentText: mailTextOf(seat),
 		personText: func(args ...string) commandRun {
 			t.Helper()
+			defer withTeamServiceResolver(resolver)()
 			return text(append(append([]string{"mail"}, args...), "--human", w.person.Person.StableID, "--human-domain", w.person.Domain)...)
 		},
 	}
+}
+
+// withTeamServiceResolver makes resolver the DNS of the commands that run
+// until the function it gives back is called.
+func withTeamServiceResolver(resolver awid.TXTResolver) func() {
+	previous := teamServiceResolver
+	teamServiceResolver = resolver
+	return func() { teamServiceResolver = previous }
 }
 
 func (r commandRun) ok(t *testing.T) string {
@@ -499,6 +520,9 @@ func TestStoredParentThatCannotBeReadsAsNone(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
 	h := newHelperWorld(t, ctx)
+	// Each status read that fails is kept, with the HTTP status of its
+	// request: a 429 is the registry's rate limit, anything else is not.
+	reads := watchParentStatusReads(t)
 	to := h.w.person.Person.StableID
 	open := func(subject string) string {
 		return h.agent("send", "--to-did", to, "--subject", subject, "--body", subject+" starts.").thread(t).ConversationID
@@ -516,16 +540,59 @@ func TestStoredParentThatCannotBeReadsAsNone(t *testing.T) {
 	want := map[string]string{self: "", a: "", b: "", c: a}
 	for conversation, parent := range want {
 		for who, run := range map[string]commandRun{"agent": h.agent("show", "--conversation-id", conversation), "person": h.person("show", "--conversation-id", conversation)} {
-			if got := run.thread(t).Thread.ParentConversationID; got != parent {
-				t.Fatalf("the %s reads the parent of %s as %q; want %q", who, conversation, got, parent)
+			if read := run.thread(t); read.Thread.ParentConversationID != parent {
+				// Say what the reader had, as upstream's parent test does.
+				for _, row := range read.Messages {
+					sender, recipient := signedParentParties(row)
+					t.Logf("%s row %s: body=%q status=%s from=%s/%s signed parties=%q,%q chain=%t encrypted=%t", who, row.MessageID, row.Body, row.VerificationStatus, row.FromStableID, row.FromDID, sender, recipient, row.IDChain != nil, row.Encrypted != nil)
+				}
+				if who == "person" {
+					t.Logf("the status reads that failed: %q", reads.failures())
+					explainPersonParent(t, h, conversation, read)
+				}
+				t.Fatalf("the %s reads the parent of %s as %q; want %q (unknown %q)", who, conversation, read.Thread.ParentConversationID, parent, read.Thread.Unknown)
 			}
 		}
 		for who, run := range map[string]commandRun{"agent": h.agent("threads", "--state"), "person": h.person("threads", "--state")} {
 			if got := threadItem(t, run, conversation).Thread.ParentConversationID; got != parent {
-				t.Fatalf("the %s's threads --state read the parent of %s as %q; want %q", who, conversation, got, parent)
+				t.Fatalf("the %s's threads --state read the parent of %s as %q; want %q (the status reads that failed: %q)", who, conversation, got, parent, reads.failures())
 			}
 		}
 	}
+}
+
+// explainPersonParent runs only when the person read no parent where one is
+// wanted, and says why. The person's fold takes a parent line only when the
+// sender's ID verifies at the registry (verifiedParentAgent), and the test
+// stack keeps the registry's rate limits (aweb_fixture.py): 60 ID status
+// reads a minute for one address, which every client of the stack shares.
+// So it logs what the public verifier says of each parent line now (exit 2
+// is evidence that could not be read), and the person's read again after a
+// new minute.
+func explainPersonParent(t *testing.T, h helperWorld, conversation string, read threadRun) {
+	t.Helper()
+	for _, row := range read.Messages {
+		if _, ok := parentLine(row.Body); !ok {
+			continue
+		}
+		export := h.person("show", "--message-id", row.MessageID, "--envelope")
+		if export.exit != 0 {
+			t.Logf("the export of %s failed: exit %d: %s", row.MessageID, export.exit, export.stderr)
+			continue
+		}
+		file := filepath.Join(t.TempDir(), "envelope.json")
+		if err := os.WriteFile(file, export.stdout, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var stdout, stderr bytes.Buffer
+		restore := withTeamServiceResolver(h.w.op.stack.TXTResolver())
+		exit := runCLI([]string{"verify", file, "--json"}, &stdout, &stderr)
+		restore()
+		t.Logf("verify of %s now: exit %d: %s %s", row.MessageID, exit, bytes.TrimSpace(stdout.Bytes()), bytes.TrimSpace(stderr.Bytes()))
+	}
+	time.Sleep(61 * time.Second)
+	again := h.person("show", "--conversation-id", conversation).thread(t)
+	t.Logf("a minute later the person reads the parent of %s as %q (unknown %q)", conversation, again.Thread.ParentConversationID, again.Thread.Unknown)
 }
 
 // Scenario 8 of scripts/thread-scenarios.sh: an agent's lines are no messages
@@ -797,5 +864,19 @@ func TestThreadSummariesAddNoRead(t *testing.T) {
 	}
 	if got := resp.Conversations[0]; got.UnreadCount != 1 || got.LastMessagePreview != "Work starts." {
 		t.Fatalf("the unread thread: unread %d, last %q; want 1, %q", got.UnreadCount, got.LastMessagePreview, "Work starts.")
+	}
+}
+
+// The text of a thread names its parent once, before its questions (the
+// merge of upstream's one-organisation branch had kept both sides' line).
+func TestTheTextNamesAThreadsParentOnce(t *testing.T) {
+	text := "Go?"
+	shown := formatThreadState(threadState{
+		ParentConversationID: testParentUUID1,
+		Questions:            []threadQuestion{{MessageID: "q1", To: "did:aw:person", Text: &text, Choices: []string{"Yes"}, State: questionOpen}},
+		Resolved:             false,
+	})
+	if got := strings.Count(shown, "Parent: "+testParentUUID1); got != 1 || !strings.HasPrefix(shown, "Parent: ") {
+		t.Fatalf("the text names the parent %d times; want once, first:\n%s", got, shown)
 	}
 }

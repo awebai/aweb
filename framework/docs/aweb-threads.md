@@ -118,22 +118,44 @@ to an app: the `thread` object of `aweb mail show --json` has
 opening mail and then sends the message or question into that conversation
 (`docs/mail-and-chat.md` says how). Before it sends, the client refuses a
 parent that is the thread itself, or whose chain of parents leads back to
-the thread. A parent that it cannot read (another agent's thread with the
-person) is sent with no loop check. On read it gives no
+the thread, and it refuses `parent_requires_agent` (exit 2) for a person and
+for an agent that its check finds is not one. When that check cannot be made
+now (DNS, the registry's route, its refusal or its rate limit), it sends
+nothing and exits 75 with `parent_check_unavailable`: an agent runs the same
+command again. A parent that it cannot read (another agent's
+thread with the person) is sent with no loop check. On read it gives no
 `parent_conversation_id` for a stored parent line that names the thread
-itself or comes back to it.
+itself or comes back to it. Beside `parent_conversation_id`, the `thread`
+object has `parent_source_id`, the message ID of the last verified parent
+line, whether it set or cleared the parent: a parent with its source is a
+set parent, a source alone is a verified clear (or a parent that the client
+dropped as a loop), and neither means no verified line yet. When a newer parent line's evidence
+could not be got now (DNS, the registry's route, its refusal or its rate
+limit), the parent and its source stay, and `parent_check` is
+`{message_id, status: "unavailable"}`, with that line. A `parent: none`
+whose evidence could not be got sets it too, and takes nothing away. A
+later verified line removes it. Both are absent when they have no value;
+the HTTP status of the failed read is never in them. They are in every
+output of the thread state (`mail show`, `mail threads --state`, and the
+answers of ask, answer, withdraw, resolve and reopen); `aweb mail sync`
+prints no thread state. A thread with `parent_check` and no parent may still
+have one: an app keeps the parent that it held, and does not take such a
+thread as a top thread.
 
-The client reads a parent from an agent's mail whose signature is verified:
-a person's mail that starts with `parent: ` is a message, and so is an
-unverified one. It does not check that the sender is the conversation's agent
-participant: that check is the app's ("Verified lines"). In a thread that the
+The client reads a parent only from a verified mail of the thread's own
+agent: the one agent that the person's thread is with. Read as that agent,
+only its own lines count, and only in a thread with its own person (the
+`human_id` of `aweb who`). Read as the person, only the lines of the other
+participant count, when the signed mail and the sender's ID verify as an
+agent. A person's mail that starts with `parent: ` is a message, and so is an
+unverified one; a line of any other sender sets nothing. In a thread that the
 person is in, the parent line is a line like the quiet lines below: the
 client leaves it out of its own text output and unread counts, and it is
 never the thread's last line. It hides the mail by its key alone and does not
 check its signature for that: the signature decides only whether the mail
 sets the parent. Between two agents it is a message, as every mail is
-(`docs/mail-and-chat.md`, "Lines are not messages"): shown and counted. The
-parent itself, `parent_conversation_id`, is read from it in both. The mail
+(`docs/mail-and-chat.md`, "Lines are not messages"): shown and counted, and
+it gives no parent. The mail
 stays in `messages` of the `--json` output, so an app that lists a person's
 messages leaves it out itself.
 
