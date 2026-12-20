@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -541,7 +543,10 @@ func TestStoredParentThatCannotBeReadsAsNone(t *testing.T) {
 					sender, recipient := signedParentParties(row)
 					t.Logf("%s row %s: body=%q status=%s from=%s/%s signed parties=%q,%q chain=%t encrypted=%t", who, row.MessageID, row.Body, row.VerificationStatus, row.FromStableID, row.FromDID, sender, recipient, row.IDChain != nil, row.Encrypted != nil)
 				}
-				t.Fatalf("the %s reads the parent of %s as %q; want %q (thread %+v)", who, conversation, read.Thread.ParentConversationID, parent, read.Thread)
+				if who == "person" {
+					explainPersonParent(t, h, conversation, read)
+				}
+				t.Fatalf("the %s reads the parent of %s as %q; want %q (unknown %q)", who, conversation, read.Thread.ParentConversationID, parent, read.Thread.Unknown)
 			}
 		}
 		for who, run := range map[string]commandRun{"agent": h.agent("threads", "--state"), "person": h.person("threads", "--state")} {
@@ -550,6 +555,40 @@ func TestStoredParentThatCannotBeReadsAsNone(t *testing.T) {
 			}
 		}
 	}
+}
+
+// explainPersonParent runs only when the person read no parent where one is
+// wanted, and says why. The person's fold takes a parent line only when the
+// sender's ID verifies at the registry (verifiedParentAgent), and the test
+// stack keeps the registry's rate limits (aweb_fixture.py): 60 ID status
+// reads a minute for one address, which every client of the stack shares.
+// So it logs what the public verifier says of each parent line now (exit 2
+// is evidence that could not be read), and the person's read again after a
+// new minute.
+func explainPersonParent(t *testing.T, h helperWorld, conversation string, read threadRun) {
+	t.Helper()
+	for _, row := range read.Messages {
+		if _, ok := parentLine(row.Body); !ok {
+			continue
+		}
+		export := h.person("show", "--message-id", row.MessageID, "--envelope")
+		if export.exit != 0 {
+			t.Logf("the export of %s failed: exit %d: %s", row.MessageID, export.exit, export.stderr)
+			continue
+		}
+		file := filepath.Join(t.TempDir(), "envelope.json")
+		if err := os.WriteFile(file, export.stdout, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var stdout, stderr bytes.Buffer
+		restore := withTeamServiceResolver(h.w.op.stack.TXTResolver())
+		exit := runCLI([]string{"verify", file, "--json"}, &stdout, &stderr)
+		restore()
+		t.Logf("verify of %s now: exit %d: %s %s", row.MessageID, exit, bytes.TrimSpace(stdout.Bytes()), bytes.TrimSpace(stderr.Bytes()))
+	}
+	time.Sleep(61 * time.Second)
+	again := h.person("show", "--conversation-id", conversation).thread(t)
+	t.Logf("a minute later the person reads the parent of %s as %q (unknown %q)", conversation, again.Thread.ParentConversationID, again.Thread.Unknown)
 }
 
 // Scenario 8 of scripts/thread-scenarios.sh: an agent's lines are no messages
