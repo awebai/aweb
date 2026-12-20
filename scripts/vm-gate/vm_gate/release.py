@@ -47,9 +47,9 @@ GUEST_KEY_DIRECTORY = "/run/vm-gate-release"
 GUEST_KEY = GUEST_KEY_DIRECTORY + "/hermes-key"
 # aweb file name prefix -> the aweb project that builds it.
 AWEB_PROJECTS = {"awid_service-": "awid", "aweb-": "server"}
-CLOUD_ROLLBACK_TEST_RELEASE = "7e0547f88365762f85c5e85a695f2820119006a1"
 CLOUD_ROLLBACK_TEST_TAG_REF = "refs/tags/v0.2.1"
 CLOUD_ROLLBACK_TEST_TAG = "1df37bcaa98dda9a0a531c0fc59c28e37e90bd48"
+CLOUD_ROLLBACK_TEST_COMMIT = "de5e15a061917974cd5e3568668819c7704a8867"
 
 
 # What the operator's own git needs to reach a private origin: its config
@@ -81,13 +81,15 @@ def operator_git_environment():
     return environment
 
 
-def git(repo, *argv, env=None):
+def git(repo, *argv, env=None, check=True):
     result = subprocess.run(
         ["git", "-C", str(repo), *argv],
         capture_output=True,
         text=True,
         env=env or child_environment(),
     )
+    if not check:
+        return result
     if result.returncode:
         raise Infrastructure(f"git {argv[0]} failed: {result.stderr.strip()}")
     return result.stdout.strip()
@@ -180,12 +182,25 @@ def cloud_bundle(repo, cloud_sha, out, main=None):
         if main:
             git(borrowed, "update-ref", "refs/heads/candidate", cloud_sha)
             refs.append("refs/heads/candidate")
-        if main is None and cloud_sha == CLOUD_ROLLBACK_TEST_RELEASE:
-            # The 0.3.0 rollback tests fetch the real prior release tag from /src.
-            if git(borrowed, "cat-file", "-t", CLOUD_ROLLBACK_TEST_TAG) != "tag":
-                raise Refused("the Cloud rollback fixture needs the verified annotated v0.2.1 tag")
-            git(borrowed, "update-ref", CLOUD_ROLLBACK_TEST_TAG_REF, CLOUD_ROLLBACK_TEST_TAG)
-            refs.append(CLOUD_ROLLBACK_TEST_TAG_REF)
+        if not git(borrowed, "cat-file", "-e", CLOUD_ROLLBACK_TEST_COMMIT, check=False).returncode:
+            ancestry = git(
+                borrowed, "merge-base", "--is-ancestor", CLOUD_ROLLBACK_TEST_COMMIT, cloud_sha,
+                check=False,
+            )
+            if ancestry.returncode not in (0, 1):
+                raise Infrastructure("cannot verify the Cloud rollback tag ancestry")
+            if ancestry.returncode == 0:
+                # The Cloud rollback tests fetch the real prior release tag from /src.
+                annotated = git(
+                    borrowed, "rev-parse", "--verify", CLOUD_ROLLBACK_TEST_TAG + "^{tag}",
+                    check=False,
+                )
+                if (annotated.returncode or annotated.stdout.strip() != CLOUD_ROLLBACK_TEST_TAG
+                        or git(borrowed, "rev-parse", CLOUD_ROLLBACK_TEST_TAG + "^{commit}")
+                        != CLOUD_ROLLBACK_TEST_COMMIT):
+                    raise Refused("the Cloud rollback fixture needs the verified annotated v0.2.1 tag and commit")
+                git(borrowed, "update-ref", CLOUD_ROLLBACK_TEST_TAG_REF, CLOUD_ROLLBACK_TEST_TAG)
+                refs.append(CLOUD_ROLLBACK_TEST_TAG_REF)
         git(borrowed, "bundle", "create", str(out), *refs)
         git(borrowed, "bundle", "verify", str(out))
     return sha256(out)
@@ -1003,14 +1018,23 @@ def guest_script(
         if cloud_target == "release-gate"
         else "refs/heads/main:refs/heads/main refs/heads/candidate:refs/heads/candidate"
     )
-    rollback_tag_check = ""
-    if cloud_target == "release-gate" and cloud_sha == CLOUD_ROLLBACK_TEST_RELEASE:
-        refs += f" {CLOUD_ROLLBACK_TEST_TAG_REF}:{CLOUD_ROLLBACK_TEST_TAG_REF}"
-        annotated = Q(CLOUD_ROLLBACK_TEST_TAG_REF + "^{tag}")
-        rollback_tag_check = (
-            f'test "$(git -C cloud-source rev-parse --verify {annotated})" '
-            f"= {Q(CLOUD_ROLLBACK_TEST_TAG)} || exit 70\n"
-        )
+    prior_commit = Q(CLOUD_ROLLBACK_TEST_COMMIT)
+    tag_refspec = Q(f"{CLOUD_ROLLBACK_TEST_TAG_REF}:{CLOUD_ROLLBACK_TEST_TAG_REF}")
+    annotated = Q(CLOUD_ROLLBACK_TEST_TAG_REF + "^{tag}")
+    peeled = Q(CLOUD_ROLLBACK_TEST_TAG_REF + "^{commit}")
+    rollback_tag_check = f"""if git -C cloud-source cat-file -e {prior_commit} 2>/dev/null; then
+    git -C cloud-source merge-base --is-ancestor {prior_commit} HEAD
+    case $? in
+        0)
+            git -C cloud-source fetch --quiet --no-tags {Q(remote + "/cloud.bundle")} {tag_refspec} || exit 70
+            test "$(git -C cloud-source rev-parse --verify {annotated})" = {Q(CLOUD_ROLLBACK_TEST_TAG)} || exit 70
+            test "$(git -C cloud-source rev-parse --verify {peeled})" = {prior_commit} || exit 70
+            ;;
+        1) ;;
+        *) exit 70 ;;
+    esac
+fi
+"""
     checkout = (
         ""
         if cloud_target == "release-gate"
@@ -1066,7 +1090,7 @@ echo {Q(bundle_sha256 + "  " + remote + "/cloud.bundle")} | sha256sum -c - || ex
 cd {Q(home)}
 rm -rf cloud-origin cloud-source
 git init --quiet --bare cloud-origin || exit 70
-git --git-dir=cloud-origin fetch --quiet {Q(remote + "/cloud.bundle")} {refs} || exit 70
+git --git-dir=cloud-origin fetch --quiet --no-tags {Q(remote + "/cloud.bundle")} {refs} || exit 70
 git --git-dir=cloud-origin symbolic-ref HEAD refs/heads/main || exit 70
 git clone --quiet cloud-origin cloud-source || exit 70
 {checkout}
