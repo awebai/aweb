@@ -114,7 +114,11 @@ func newWakeRunCommand(stateDir *string, stateDirFlag func(*cobra.Command), noAr
 			held := make(chan struct{})
 			go func() {
 				defer close(held)
-				newTeamKeyHolder(teamServiceResolver, logf).run(ctx)
+				holder := newTeamKeyHolder(teamServiceResolver, logf)
+				// What it holds, or why not, and its last error are kept in
+				// the status file, which `aweb wake service status` shows.
+				holder.report = broker.SetKeyHolder
+				holder.run(ctx)
 			}()
 			defer func() { <-held }()
 			runErr := make(chan error, 1)

@@ -249,7 +249,8 @@ async def test_controller_changes_spend_the_namespaces_budget(delegation_world, 
 
     ok(await change(world))
 
-    assert {key: count for key, (_, count) in limiter._counts.items() if count} == {
+    # Entries are (window, count, reset); read the count as test_signer_rate_limits does.
+    assert {key: entry[1] for key, entry in limiter._counts.items() if entry[1]} == {
         f"namespace_rotate_signer:namespace:{PARENT}": 1
     }
 

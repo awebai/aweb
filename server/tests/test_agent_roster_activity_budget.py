@@ -211,10 +211,20 @@ async def test_roster_checks_distinct_grant_issuer_with_configured_registration(
         agent for agent in response.json()["agents"] if agent["alias"] == "alice"
     )
     assert datetime.fromisoformat(alice["last_seen"]) == grant_seen
-    assert checked_ids == [viewer["certificate_id"], issuer["certificate_id"]]
-    assert active_views == ([False, False] if required else [])
+    # Per request: the caller's ingress check, one roster standing call over
+    # the listed members' certificates (identity-messaging-contract.md:93-96),
+    # then the grant issuer's own check. Each standing call reads one
+    # registration view under REQUIRED.
+    roster_call = sorted([viewer["certificate_id"], issuer["certificate_id"]])
+    assert checked_ids == [
+        viewer["certificate_id"],
+        *roster_call,
+        issuer["certificate_id"],
+    ]
+    assert active_views == ([False] * 3 if required else [])
 
-    # Alice's certificate already passed both checks at ingress.
+    # Alice's certificate already passed both checks at ingress; the roster
+    # still makes its one standing call.
     checked_ids.clear()
     active_views.clear()
     agents = await roster(env)
@@ -224,8 +234,8 @@ async def test_roster_checks_distinct_grant_issuer_with_configured_registration(
         )
         == grant_seen
     )
-    assert checked_ids == [issuer["certificate_id"]]
-    assert active_views == ([False] if required else [])
+    assert checked_ids == [issuer["certificate_id"], *roster_call]
+    assert active_views == ([False] * 2 if required else [])
 
     await sdk.revoke_team_certificate(
         domain,
@@ -239,12 +249,10 @@ async def test_roster_checks_distinct_grant_issuer_with_configured_registration(
         env, alias="bob", method="GET", path="/v1/agents"
     )
     assert response.status_code == 200, response.text
-    assert checked_ids == [viewer["certificate_id"], issuer["certificate_id"]]
-    assert all(
-        agent["alias"] != "alice" or agent["last_seen"] != alice["last_seen"]
-        for agent in response.json()["agents"]
-    )
-    assert active_views == ([False] if required else [])
+    # The revoked issuer is not listed, so her grant is never read.
+    assert checked_ids == [viewer["certificate_id"], *roster_call]
+    assert all(agent["alias"] != "alice" for agent in response.json()["agents"])
+    assert active_views == ([False] * 2 if required else [])
 
 
 async def _publish_grant_liveness(env, actor):
