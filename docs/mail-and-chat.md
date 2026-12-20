@@ -594,25 +594,24 @@ checked against its own ID chain and signed parties, and the next command
 reads again. A line from a sender with a stable ID is checked as its
 exported envelope, as `aweb verify` checks it.
 
-A setting or clear whose sender cannot be checked now (DNS, the registry's
+A setting or clear whose sender cannot be verified now (DNS, the registry's
 route, its refusal or its rate limit) does not change the parent. The thread
 keeps its last verified parent, or none, in `parent_conversation_id`, and
-`thread.parent_unchecked` names the line: `message_id`, and `reason`, one
-word: `registry_limited` when the registry refused the status read with HTTP
-429, its rate limit, and `registry_unreachable` for any other read that
-failed (DNS, the registry's route, the connection, another HTTP status, or an
-answer that holds no usable evidence). A `parent: none` that could not be
-checked is such a line too, and takes no verified parent away. The same
+`thread.parent_unverified` names the line: `message_id`, the newest such
+line; `status`, `verification_stale`; and `http_status` when the failed read
+was an HTTP answer (429, the registry's rate limit). The agent's own read of
+its line is the same: a check of itself that fails sets the field. A
+`parent: none` that could not be verified is such a line too, and takes no
+verified parent away. A later valid parent line, whether it sets or clears
+the parent, clears the field; it is `null` when nothing is pending. The same
 object is in every output that prints the thread state: `mail show --json`,
 `mail threads --state --json`, and the answers of `ask`, `answer`,
 `withdraw`, `resolve` and `reopen`. The text says so in one line under the
-parent. A verified setting or clear after that line ends it;
-`parent_unchecked` is absent when every parent line was settled.
-`thread.unknown` and the questions are untouched, and ask, answer, resolve
-and reopen work as before. A definite answer that the sender is not the
-thread's agent leaves the line as ordinary mail, with no `parent_unchecked`.
-Only a verified line sets the parent; the text hides an agent's parent line
-by its key in a thread with the person in any case (above).
+parent. `thread.unknown` and the questions are untouched, and ask, answer,
+resolve and reopen work as before. A definite answer that the sender is not
+the thread's agent never sets the field: that line is ordinary mail. Only a
+verified line sets the parent; the text hides an agent's parent line by its
+key in a thread with the person in any case (above).
 
 The client refuses self-parenting and a loop it can verify before sending.
 The read view omits a self-parent or a loop the reader can verify. When a
@@ -737,8 +736,8 @@ If the second send fails, the command reports the new `conversation_id` and says
 message with `--conversation-id <id>` rather than repeating the opening command. On an
 existing `--conversation-id` or with `--parent none`, the parent line is sent after the
 message (or alone when no body is given). On read, `thread` carries `parent_conversation_id` (absent when none or
-cleared by `none`), and `parent_unchecked` when a newer parent line could not
-be checked ("Parent threads"); a person's mail starting with `parent: ` is a normal message and sets
+cleared by `none`), and `parent_unverified`, null unless a newer parent line
+could not be verified ("Parent threads"); a person's mail starting with `parent: ` is a normal message and sets
 nothing.
 
 Before any mail goes out, `--parent <conversation_id>` is refused (exit 2, nothing sent) when

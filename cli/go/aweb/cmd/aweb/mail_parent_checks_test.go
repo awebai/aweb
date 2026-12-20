@@ -14,6 +14,7 @@ import (
 
 	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
 // A command keeps one status reader for each checked registry authority, so
@@ -141,14 +142,14 @@ func TestParentStatusReadsEachRequestOnce(t *testing.T) {
 		t.Fatalf("a failed read gave the evidence %+v; want the empty evidence of a read that failed", evidence)
 	}
 	unread := checkedWho("did:aw:refused", "", false, string(awid.IDChainOutcomeUnavailable))
-	if proof, reason := parentAgentProof(unread, "did:aw:refused", true, call.err); proof != parentLineUnchecked || reason != "registry_limited" {
-		t.Fatalf("the line's answer is %v, %q; want unchecked, registry_limited", proof, reason)
+	if proof, code := parentAgentProof(unread, "did:aw:refused", true, call.err); proof != parentLineUnverified || code != http.StatusTooManyRequests {
+		t.Fatalf("the line's answer is %v, HTTP %d; want unverified, HTTP 429", proof, code)
 	}
 }
 
 // Only an answer that the sender is the agent gives a parent. A definite
 // answer that it is not (a person, a revoked agent, another ID, the agent of
-// another pair) is refused; evidence that could not be read is unchecked.
+// another pair) is refused; evidence that could not be read is unverified.
 func TestParentAgentProof(t *testing.T) {
 	const sender = "did:key:z6MkAgent"
 	for _, c := range []struct {
@@ -162,143 +163,177 @@ func TestParentAgentProof(t *testing.T) {
 		{"another sender", checkedWho("did:key:z6MkOther", "agent", true, "verified"), true, parentLineRefused},
 		{"a person", checkedWho(sender, "human", true, "verified"), true, parentLineRefused},
 		{"a revoked agent", checkedWho(sender, "agent", false, "revoked"), true, parentLineRefused},
-		{"unread evidence", checkedWho(sender, "", false, string(awid.IDChainOutcomeUnavailable)), true, parentLineUnchecked},
+		{"unread evidence", checkedWho(sender, "", false, string(awid.IDChainOutcomeUnavailable)), true, parentLineUnverified},
 	} {
-		got, reason := parentAgentProof(c.who, sender, c.paired, nil)
-		if got != c.want {
-			t.Errorf("%s: %v, want %v", c.name, got, c.want)
-		}
-		if want := map[bool]string{true: parentRegistryUnreachable, false: ""}[got == parentLineUnchecked]; reason != want {
-			t.Errorf("%s: reason %q, want %q", c.name, reason, want)
+		got, code := parentAgentProof(c.who, sender, c.paired, nil)
+		if got != c.want || code != 0 {
+			t.Errorf("%s: %v, HTTP %d; want %v, and no HTTP status", c.name, got, code, c.want)
 		}
 	}
 }
 
-// A reason is one fixed word: the registry's rate limit, or any other read
-// that failed. It never holds the text of the error.
-func TestUncheckedParentReasons(t *testing.T) {
+// The HTTP status of a failed read is kept when its answer was one, and only
+// the number: never the text of the error.
+func TestFailedReadHTTPStatus(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		err  error
-		want string
+		want int
 	}{
-		{"the rate limit", &awid.RegistryError{StatusCode: http.StatusTooManyRequests, Detail: "slow down"}, parentRegistryLimited},
-		{"the limit, wrapped", fmt.Errorf("status: %w", &awid.RegistryError{StatusCode: http.StatusTooManyRequests}), parentRegistryLimited},
-		{"another HTTP status", &awid.RegistryError{StatusCode: http.StatusServiceUnavailable, Detail: "down"}, parentRegistryUnreachable},
-		{"no answer", errors.New("dial tcp: connection refused"), parentRegistryUnreachable},
-		{"no failure known", nil, parentRegistryUnreachable},
+		{"the rate limit", &awid.RegistryError{StatusCode: http.StatusTooManyRequests, Detail: "slow down"}, http.StatusTooManyRequests},
+		{"the limit, wrapped", fmt.Errorf("status: %w", &awid.RegistryError{StatusCode: http.StatusTooManyRequests}), http.StatusTooManyRequests},
+		{"another HTTP status", &awid.RegistryError{StatusCode: http.StatusServiceUnavailable, Detail: "down"}, http.StatusServiceUnavailable},
+		{"no answer", errors.New("dial tcp: connection refused"), 0},
+		{"no failure known", nil, 0},
 	} {
-		if got := uncheckedParentReason(c.err); got != c.want {
-			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		if got := failedReadHTTPStatus(c.err); got != c.want {
+			t.Errorf("%s: %d, want %d", c.name, got, c.want)
 		}
 	}
 }
 
-// Test 1 of the rule: a newer parent line that cannot be checked keeps the
-// last verified parent and says so; with no verified parent before it, the
-// thread has none, and says so. The line stays mail, the questions and the
-// thread's acts are untouched, and a verified line after it ends the
-// uncertainty. Here the agent's key changed between its lines, and only the
-// new key's check could not be made.
-func TestANewerParentLineThatCannotBeCheckedKeepsTheOlderParent(t *testing.T) {
-	const first, second = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
-	c, indexed, person, older, newer := parentFoldWorld(t)
-	answerParentLines(t, map[string]parentProof{"did:key:agent-older": parentLineProven, "did:key:agent-newer": parentLineUnchecked})
-	rows := []awid.InboxMessage{
-		parentMailOf("m1", older, person, "parent: "+first),
-		parentMailOf("m2", newer, person, "parent: "+second),
-	}
+const (
+	firstParent  = "11111111-1111-4111-8111-111111111111"
+	secondParent = "22222222-2222-4222-8222-222222222222"
+)
+
+// Test 1: a first read that fails on a thread's only parent line gives no
+// parent, and parent_unverified names the line, with its status and the
+// HTTP status of the failed read. The line stays mail; the thread's unknown,
+// its questions and its acts are untouched.
+func TestAFirstReadFailureOnTheOnlyParentLine(t *testing.T) {
+	c, indexed, person, _, newer := parentFoldWorld(t)
+	answerParentLines(t, map[string]parentProof{"did:key:agent-newer": parentLineUnverified})
+	rows := []awid.InboxMessage{parentMailOf("m1", newer, person, "parent: "+firstParent)}
 	state := threadState{Questions: []threadQuestion{}}
 	foldThreadParents(context.Background(), c, "thread", rows, indexed, &state)
-	want := &uncheckedParentLine{MessageID: "m2", Reason: "registry_limited"}
-	// parent_conversation_id stays the last verified parent beside it.
-	if state.ParentConversationID != first || state.ParentUnchecked == nil || *state.ParentUnchecked != *want {
-		t.Fatalf("the person reads parent %q, unchecked %+v; want the last verified parent %q, and m2 unchecked", state.ParentConversationID, state.ParentUnchecked, first)
-	}
-	if raw, err := json.Marshal(state); err != nil || !strings.Contains(string(raw), `"parent_conversation_id":"`+first+`"`) {
-		t.Fatalf("the JSON state is %s (%v); want parent_conversation_id %s beside parent_unchecked", raw, err, first)
+	want := unverifiedParentLine{MessageID: "m1", Status: "verification_stale", HTTPStatus: http.StatusTooManyRequests}
+	if state.ParentConversationID != "" || state.ParentUnverified == nil || *state.ParentUnverified != want {
+		t.Fatalf("the person reads parent %q, unverified %+v; want none, and %+v", state.ParentConversationID, state.ParentUnverified, want)
 	}
 	if state.Unknown != "" || unknownThread(state) != nil {
-		t.Fatalf("a parent line that could not be checked made the thread unknown: %q", state.Unknown)
+		t.Fatalf("a parent line that could not be verified made the thread unknown: %q", state.Unknown)
 	}
-	if visible := visibleParentMail(rows, state.parentLines); len(visible) != 1 || visible[0].MessageID != "m2" {
-		t.Fatalf("the mail shown is %d rows; want only m2, the line that could not be checked", len(visible))
-	}
-	shown := formatThreadState(state)
-	if !strings.Contains(shown, "Parent: "+first+"\nParent line m2 could not be checked now (registry_limited)") {
-		t.Fatalf("the text does not name the parent and, under it, the line that could not be checked:\n%s", shown)
+	if visible := visibleParentMail(rows, state.parentLines); len(visible) != 1 {
+		t.Fatal("the line that could not be verified was taken out of the mail")
 	}
 	raw, err := json.Marshal(state)
-	if err != nil || !strings.Contains(string(raw), `"parent_unchecked":{"message_id":"m2","reason":"registry_limited"}`) {
-		t.Fatalf("the JSON state is %s (%v); want parent_unchecked", raw, err)
+	if err != nil || !strings.Contains(string(raw), `"parent_unverified":{"message_id":"m1","status":"verification_stale","http_status":429}`) {
+		t.Fatalf("the JSON state is %s (%v); want parent_unverified", raw, err)
 	}
-
-	// A clear that could not be checked takes no verified parent away.
-	state = threadState{}
-	foldThreadParents(context.Background(), c, "thread", []awid.InboxMessage{rows[0], parentMailOf("m5", newer, person, "parent: none")}, indexed, &state)
-	if state.ParentConversationID != first || state.ParentUnchecked == nil || state.ParentUnchecked.MessageID != "m5" {
-		t.Fatalf("after a parent: none that could not be checked the person reads parent %q, unchecked %+v; want %q, and m5 unchecked", state.ParentConversationID, state.ParentUnchecked, first)
-	}
-
-	// With no verified parent before it: none, and the line named.
-	state = threadState{}
-	foldThreadParents(context.Background(), c, "thread", rows[1:], indexed, &state)
-	if state.ParentConversationID != "" || state.ParentUnchecked == nil || state.ParentUnchecked.MessageID != "m2" {
-		t.Fatalf("with no older parent the person reads parent %q, unchecked %+v; want none, and m2 unchecked", state.ParentConversationID, state.ParentUnchecked)
-	}
-
-	// A verified line after it sets or clears the parent: nothing is unchecked.
-	for _, later := range []string{"none", first} {
-		state = threadState{}
-		foldThreadParents(context.Background(), c, "thread", append(rows[:2:2], parentMailOf("m3", older, person, "parent: "+later)), indexed, &state)
-		if state.ParentUnchecked != nil || (later == first) != (state.ParentConversationID == first) {
-			t.Fatalf("after a verified %q the person reads parent %q, unchecked %+v; want no unchecked line", later, state.ParentConversationID, state.ParentUnchecked)
-		}
-	}
-
-	// A line that is no setting or clear says nothing, checked or not.
-	state = threadState{}
-	foldThreadParents(context.Background(), c, "thread", []awid.InboxMessage{rows[0], parentMailOf("m4", newer, person, "parent: soon")}, indexed, &state)
-	if state.ParentConversationID != first || state.ParentUnchecked != nil {
-		t.Fatalf("after an invalid line the person reads parent %q, unchecked %+v; want %q, and nothing unchecked", state.ParentConversationID, state.ParentUnchecked, first)
+	if shown := formatThreadState(state); !strings.Contains(shown, "Parent line m1 could not be verified now (verification_stale, HTTP 429)") {
+		t.Fatalf("the text does not name the line that could not be verified:\n%s", shown)
 	}
 }
 
-// Test 3 of the rule: a definite answer that the sender is not the thread's
-// agent leaves its line as ordinary mail: the parent stays as it was, and
-// nothing is unchecked.
+// Test 2: a later valid parent line, whether it sets or clears the parent,
+// clears parent_unverified. A later line that is no setting or clear does
+// not.
+func TestALaterValidParentLineClearsTheUnverifiedOne(t *testing.T) {
+	c, indexed, person, older, newer := parentFoldWorld(t)
+	answerParentLines(t, map[string]parentProof{"did:key:agent-older": parentLineProven, "did:key:agent-newer": parentLineUnverified})
+	unverified := parentMailOf("m1", newer, person, "parent: "+firstParent)
+	for later, parent := range map[string]string{"parent: " + secondParent: secondParent, "parent: none": ""} {
+		state := threadState{}
+		foldThreadParents(context.Background(), c, "thread", []awid.InboxMessage{unverified, parentMailOf("m2", older, person, later)}, indexed, &state)
+		if state.ParentConversationID != parent || state.ParentUnverified != nil {
+			t.Fatalf("after a verified %q the person reads parent %q, unverified %+v; want %q, and nothing unverified", later, state.ParentConversationID, state.ParentUnverified, parent)
+		}
+		if raw, _ := json.Marshal(state); !strings.Contains(string(raw), `"parent_unverified":null`) {
+			t.Fatalf("the JSON state is %s; want parent_unverified null", raw)
+		}
+	}
+	state := threadState{}
+	foldThreadParents(context.Background(), c, "thread", []awid.InboxMessage{unverified, parentMailOf("m2", older, person, "parent: soon")}, indexed, &state)
+	if state.ParentUnverified == nil || state.ParentUnverified.MessageID != "m1" {
+		t.Fatalf("after a verified line that is no setting or clear the person reads unverified %+v; want m1", state.ParentUnverified)
+	}
+	// A line that is no setting or clear sets nothing, verified or not.
+	state = threadState{}
+	foldThreadParents(context.Background(), c, "thread", []awid.InboxMessage{parentMailOf("m3", newer, person, "parent: soon")}, indexed, &state)
+	if state.ParentUnverified != nil {
+		t.Fatalf("an invalid line that could not be verified gives %+v; want nothing unverified", state.ParentUnverified)
+	}
+}
+
+// Test 3: a definite answer that the sender is not the thread's agent leaves
+// its line as ordinary mail: the parent stays as it was, and
+// parent_unverified stays null.
 func TestANonAgentParentLineLeavesOrdinaryMail(t *testing.T) {
-	const first = "11111111-1111-4111-8111-111111111111"
 	c, indexed, person, older, newer := parentFoldWorld(t)
 	answerParentLines(t, map[string]parentProof{"did:key:agent-older": parentLineProven, "did:key:agent-newer": parentLineRefused})
 	rows := []awid.InboxMessage{
-		parentMailOf("m1", older, person, "parent: "+first),
-		parentMailOf("m2", newer, person, "parent: 22222222-2222-4222-8222-222222222222"),
+		parentMailOf("m1", older, person, "parent: "+firstParent),
+		parentMailOf("m2", newer, person, "parent: "+secondParent),
 	}
 	state := threadState{}
 	foldThreadParents(context.Background(), c, "thread", rows, indexed, &state)
-	if state.ParentConversationID != first || state.ParentUnchecked != nil || state.Unknown != "" {
-		t.Fatalf("the person reads parent %q, unchecked %+v, unknown %q; want %q, and nothing else", state.ParentConversationID, state.ParentUnchecked, state.Unknown, first)
+	if state.ParentConversationID != firstParent || state.ParentUnverified != nil || state.Unknown != "" {
+		t.Fatalf("the person reads parent %q, unverified %+v, unknown %q; want %q, and nothing else", state.ParentConversationID, state.ParentUnverified, state.Unknown, firstParent)
 	}
 	if visible := visibleParentMail(rows, state.parentLines); len(visible) != 1 || visible[0].MessageID != "m2" {
 		t.Fatalf("the mail shown is %d rows; want only m2, the refused line", len(visible))
 	}
 }
 
+// Test 4: with an older verified parent, a newer setting or clear that could
+// not be verified sets parent_unverified, and parent_conversation_id stays
+// the last verified parent. Here the agent's key changed between its lines,
+// and only the new key's check could not be made.
+func TestANewerParentLineThatCannotBeVerifiedKeepsTheOlderParent(t *testing.T) {
+	c, indexed, person, older, newer := parentFoldWorld(t)
+	answerParentLines(t, map[string]parentProof{"did:key:agent-older": parentLineProven, "did:key:agent-newer": parentLineUnverified})
+	for _, newest := range []string{"parent: " + secondParent, "parent: none"} {
+		rows := []awid.InboxMessage{
+			parentMailOf("m1", older, person, "parent: "+firstParent),
+			parentMailOf("m2", newer, person, newest),
+		}
+		state := threadState{Questions: []threadQuestion{}}
+		foldThreadParents(context.Background(), c, "thread", rows, indexed, &state)
+		if state.ParentConversationID != firstParent || state.ParentUnverified == nil || state.ParentUnverified.MessageID != "m2" {
+			t.Fatalf("after a %q that could not be verified the person reads parent %q, unverified %+v; want the last verified parent %q, and m2 unverified", newest, state.ParentConversationID, state.ParentUnverified, firstParent)
+		}
+		raw, err := json.Marshal(state)
+		if err != nil || !strings.Contains(string(raw), `"parent_conversation_id":"`+firstParent+`","parent_unverified":{"message_id":"m2"`) {
+			t.Fatalf("the JSON state is %s (%v); want the parent beside parent_unverified", raw, err)
+		}
+		if shown := formatThreadState(state); !strings.Contains(shown, "Parent: "+firstParent+"\nParent line m2 could not be verified now") {
+			t.Fatalf("the text does not say, under the parent, that m2 could not be verified:\n%s", shown)
+		}
+	}
+}
+
+// The agent's own read of its line: a failed check of itself (here, a home
+// with no identity) sets parent_unverified, and never drops the line
+// silently.
+func TestTheAgentsOwnFailedCheckSetsTheUnverifiedLine(t *testing.T) {
+	c, indexed, person, older, _ := parentFoldWorld(t)
+	c.person = nil
+	c.Client.SetStableID(older.stableID)
+	c.Home = standinghome.Home{Root: t.TempDir()}
+	rows := []awid.InboxMessage{parentMailOf("m1", older, person, "parent: "+firstParent)}
+	state := threadState{}
+	foldThreadParents(context.Background(), c, "thread", rows, indexed, &state)
+	want := unverifiedParentLine{MessageID: "m1", Status: "verification_stale"}
+	if state.ParentConversationID != "" || state.ParentUnverified == nil || *state.ParentUnverified != want {
+		t.Fatalf("the agent reads parent %q, unverified %+v; want none, and %+v", state.ParentConversationID, state.ParentUnverified, want)
+	}
+}
+
 // answerParentLines gives each sender key's answer to the parent check until
-// the test ends; an unchecked answer comes with the registry's 429.
+// the test ends; an unverified answer comes with the registry's 429.
 func answerParentLines(t *testing.T, answers map[string]parentProof) {
 	t.Helper()
 	previous := checkParentLine
-	checkParentLine = func(_ context.Context, _ messaging, message awid.InboxMessage, _, _ string) (parentProof, string) {
+	checkParentLine = func(_ context.Context, _ messaging, message awid.InboxMessage, _, _ string) (parentProof, int) {
 		proof, ok := answers[message.FromDID]
 		if !ok {
 			t.Errorf("no answer for the line %s of %s", message.MessageID, message.FromDID)
 		}
-		if proof == parentLineUnchecked {
-			return proof, "registry_limited"
+		if proof == parentLineUnverified {
+			return proof, http.StatusTooManyRequests
 		}
-		return proof, ""
+		return proof, 0
 	}
 	t.Cleanup(func() { checkParentLine = previous })
 }
