@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -85,9 +86,18 @@ func TestInstalledUnitManagerWitness(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A gate operator may add the exact line as root beforehand and own its
+	// removal; the test then neither writes nor removes it.
 	if host := registryURL.Hostname(); host != "localhost" {
-		sudo("sh", "-c", "echo '127.0.0.1 "+host+" # aegi1-unit-witness' >> /etc/hosts")
-		t.Cleanup(func() { _ = exec.Command("sudo", "-n", "sed", "-i", "/aegi1-unit-witness/d", "/etc/hosts").Run() })
+		line := "127.0.0.1 " + host + " # aegi1-unit-witness"
+		hosts, err := os.ReadFile("/etc/hosts")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(strings.Split(string(hosts), "\n"), line) {
+			sudo("sh", "-c", "echo '"+line+"' >> /etc/hosts")
+			t.Cleanup(func() { _ = exec.Command("sudo", "-n", "sed", "-i", "/aegi1-unit-witness/d", "/etc/hosts").Run() })
+		}
 	}
 	if records, err := net.DefaultResolver.LookupTXT(ctx, "_awid."+w.domain); err != nil || len(records) == 0 {
 		status, _ := exec.Command("resolvectl", "status", "aegiw").CombinedOutput()
