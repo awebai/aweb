@@ -44,10 +44,10 @@ further lines indented by two spaces or blank. Files are taken in file-name
 order, as plain strings (what \`LC_ALL=C ls\` prints), and go at the top
 of Unreleased, before what it already holds (its last part may be a
 "### Breaking changes" subsection). All or nothing: with one problem anywhere, every
-problem is printed and nothing is written or removed. An entry already under
-Unreleased as a whole item is not added again and its file is removed, so a
-collect that wrote CHANGELOG.md but could not remove every file is finished
-by running it again.
+problem is printed and nothing is written or removed. The entry files are
+removed before CHANGELOG.md is written and put back if anything fails, so a
+failed collect leaves the tree as it was and running it again adds each entry
+once.
 
 exit status: 0 done, nothing to do or no problem; 2 refused or problems found.
 `;
@@ -106,29 +106,6 @@ export function collectInto(changelog, entries) {
   return `${[...lines.slice(0, start + 1), "", ...added, ...following, ...lines.slice(body)].join("\n")}\n`;
 }
 
-/**
- * Whether the entry is already under Unreleased as a whole item: its lines,
- * without leading and trailing blank lines, starting an item there and
- * ending it. A collect that wrote the changelog and then failed to remove an
- * entry file leaves the entry in both places; running it again removes the
- * file and does not add the entry a second time.
- */
-export function publishedIn(changelog, entry) {
-  const lines = toLines(changelog);
-  const start = lines.findIndex((line) => line.trimEnd() === UNRELEASED);
-  if (start < 0) return false;
-  let end = start + 1;
-  while (end < lines.length && !lines[end].startsWith("## ")) end++;
-  const item = trimBlank(toLines(entry.text));
-  for (let i = start + 1; i + item.length <= end; i++) {
-    if (!item.every((line, k) => lines[i + k] === line)) continue;
-    let next = i + item.length;
-    while (next < end && blank(lines[next])) next++;
-    if (next === end || !lines[next].startsWith("  ")) return true;
-  }
-  return false;
-}
-
 /** Everything directly under changelog/, in file-name order; `regular` is false for a directory or a link. */
 export function listEntryFiles(root) {
   const dir = entriesDir(root);
@@ -146,10 +123,11 @@ export function readEntries(root) {
   const entries = [];
   for (const file of listEntryFiles(root)) {
     if (!file.regular) { problems.push(`${shown(file.path)}: not a regular file (an entry is one Markdown file directly under changelog/)`); continue; }
-    const text = readFileSync(file.path, "utf8");
+    const bytes = readFileSync(file.path);
+    const text = bytes.toString("utf8");
     const own = checkEntry(file.name, text);
     problems.push(...own.map((problem) => `${shown(file.path)}: ${problem}`));
-    if (!own.length) entries.push({ name: file.name, path: file.path, text });
+    if (!own.length) entries.push({ name: file.name, path: file.path, bytes, text });
   }
   return { problems, entries };
 }
@@ -192,27 +170,29 @@ export function main(argv, { out = (line) => console.log(line), err = (line) => 
   if (opts.command === "check") { out(`${read.entries.length} changelog entr${read.entries.length === 1 ? "y" : "ies"} under changelog/, each one list item`); return 0; }
   if (!read.entries.length) { out("nothing to do: no entry file under changelog/"); return 0; }
 
-  const added = read.entries.filter((entry) => !publishedIn(changelog, entry));
-  const already = read.entries.filter((entry) => !added.includes(entry));
-  if (added.length) {
-    const temporary = `${path}.${process.pid}.tmp`;
-    try { writeFileSync(temporary, collectInto(changelog, added)); renameSync(temporary, path); }
-    finally { rmSync(temporary, { force: true }); }
-  }
-  const names = (entries) => entries.map((entry) => entry.name).join(", ");
-  const done = [
-    added.length ? `${added.length} entr${added.length === 1 ? "y" : "ies"} moved under "${UNRELEASED}": ${names(added)}` : "",
-    already.length ? `already under "${UNRELEASED}", not added again: ${names(already)}` : "",
-  ].filter(Boolean).join("; ");
+  // Remove the entry files first, holding their bytes, and put them back if
+  // anything fails before CHANGELOG.md is written: an entry is then either
+  // published with its file gone, or left as a file and not published, and a
+  // rerun adds each entry once. (The files are also in Git.)
+  const removed = [];
+  const putBack = () => { for (const entry of removed) writeFileSync(entry.path, entry.bytes); };
+  const temporary = `${path}.${process.pid}.tmp`;
   try {
-    for (const entry of read.entries) rmSync(entry.path);
-    const dir = entriesDir(root);
-    if (existsSync(dir) && !readdirSync(dir).length) rmdirSync(dir);
+    for (const entry of read.entries) { rmSync(entry.path); removed.push(entry); }
+    writeFileSync(temporary, collectInto(changelog, read.entries));
+    renameSync(temporary, path);
   } catch (error) {
-    err(`CHANGELOG.md: ${done}; but an entry file could not be removed: ${error.message}\nFix that and run collect again: it removes the files and adds no entry a second time.`);
+    rmSync(temporary, { force: true });
+    try { putBack(); } catch (restore) {
+      err(`refused: ${error.message}; putting the entry files back failed too (${restore.message}): restore them with git checkout -- changelog/`);
+      return 2;
+    }
+    err(`refused: ${error.message}; nothing was written or removed`);
     return 2;
   }
-  out(`CHANGELOG.md: ${done}; entry files removed`);
+  const dir = entriesDir(root);
+  try { if (existsSync(dir) && !readdirSync(dir).length) rmdirSync(dir); } catch (error) { err(`the empty changelog/ directory stays: ${error.message}`); }
+  out(`CHANGELOG.md: ${read.entries.length} entr${read.entries.length === 1 ? "y" : "ies"} moved under "${UNRELEASED}": ${read.entries.map((entry) => entry.name).join(", ")}; entry files removed`);
   return 0;
 }
 

@@ -10,7 +10,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { checkEntry, collectInto, entriesDir, listEntryFiles, main, publishedIn } from "./changelog-entries.mjs";
+import { checkEntry, collectInto, entriesDir, listEntryFiles, main } from "./changelog-entries.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const SCRIPT = fileURLToPath(new URL("./changelog-entries.mjs", import.meta.url));
@@ -114,8 +114,9 @@ test("collect is all or nothing: one bad entry and nothing is written or removed
   assert.ok(existsSync(join(entriesDir(root), "1-good.md")));
 });
 
-test("a collect that cannot remove its files is finished by running it again, each entry once", (t) => {
-  const root = tree(t, { "1-first.md": "- First.\n", "2-second.md": "- Second,\n  over two lines.\n" });
+test("a collect that cannot remove its files writes nothing, and running it again adds each entry once", (t) => {
+  const entries = { "1-first.md": "- First.\n", "2-second.md": "- Second,\n  over two lines.\n" };
+  const root = tree(t, entries);
   const dir = entriesDir(root);
   const errors = [];
   chmodSync(dir, 0o555);
@@ -124,23 +125,39 @@ test("a collect that cannot remove its files is finished by running it again, ea
   } finally {
     chmodSync(dir, 0o755);
   }
-  assert.match(errors.join("\n"), /2 entries moved .*could not be removed.*run collect again/s);
-  assert.ok(existsSync(join(dir, "1-first.md")) && existsSync(join(dir, "2-second.md")), "the files stay when they cannot be removed");
+  assert.match(errors.join("\n"), /refused: .*nothing was written or removed/);
+  assert.equal(readFileSync(join(root, "CHANGELOG.md"), "utf8"), CHANGELOG);
+  for (const [name, text] of Object.entries(entries)) assert.equal(readFileSync(join(dir, name), "utf8"), text);
 
-  const outs = [];
-  assert.equal(main(["collect", "--root", root], { out: (line) => outs.push(line), err: quiet }), 0);
-  assert.match(outs.join("\n"), /already under "## Unreleased", not added again: 1-first\.md, 2-second\.md; entry files removed/);
-  const text = readFileSync(join(root, "CHANGELOG.md"), "utf8");
-  assert.equal(text, CHANGELOG.replace("## Unreleased\n\n", "## Unreleased\n\n- First.\n- Second,\n  over two lines.\n"));
+  assert.equal(main(["collect", "--root", root], { out: quiet, err: quiet }), 0);
+  assert.equal(readFileSync(join(root, "CHANGELOG.md"), "utf8"),
+    CHANGELOG.replace("## Unreleased\n\n", "## Unreleased\n\n- First.\n- Second,\n  over two lines.\n"));
   assert.equal(existsSync(dir), false);
 });
 
-test("publishedIn matches a whole item under Unreleased only", () => {
-  const changelog = "## Unreleased\n\n- A,\n  more.\n- B.\n\n## v1.0.0\n\n- C.\n";
-  assert.equal(publishedIn(changelog, { text: "- A,\n  more.\n" }), true);
-  assert.equal(publishedIn(changelog, { text: "- B.\n" }), true);
-  assert.equal(publishedIn(changelog, { text: "- A,\n" }), false, "the start of a longer item is not that item");
-  assert.equal(publishedIn(changelog, { text: "- C.\n" }), false, "a released entry is not under Unreleased");
+test("a collect that cannot write the changelog puts the entry files back", (t) => {
+  const entries = { "1-first.md": "- First.\n", "2-second.md": "- Second.\n" };
+  const root = tree(t, entries);
+  const errors = [];
+  chmodSync(root, 0o555);
+  try {
+    assert.equal(main(["collect", "--root", root], { out: quiet, err: (line) => errors.push(line) }), 2);
+  } finally {
+    chmodSync(root, 0o755);
+  }
+  assert.match(errors.join("\n"), /refused: .*nothing was written or removed/);
+  assert.equal(readFileSync(join(root, "CHANGELOG.md"), "utf8"), CHANGELOG);
+  for (const [name, text] of Object.entries(entries)) assert.equal(readFileSync(join(entriesDir(root), name), "utf8"), text);
+});
+
+test("an entry whose text already appears under Unreleased, as in a code example, is still added", (t) => {
+  const withExample = CHANGELOG.replace("- An entry already here,", "```text\n- Report the deployment when starting.\n```\n- An entry already here,");
+  const root = tree(t, { "1-report.md": "- Report the deployment when starting.\n" });
+  writeFileSync(join(root, "CHANGELOG.md"), withExample);
+  assert.equal(main(["collect", "--root", root], { out: quiet, err: quiet }), 0);
+  assert.equal(readFileSync(join(root, "CHANGELOG.md"), "utf8"),
+    withExample.replace("## Unreleased\n\n", "## Unreleased\n\n- Report the deployment when starting.\n"));
+  assert.equal(existsSync(entriesDir(root)), false);
 });
 
 test("collect with no entry changes nothing", (t) => {
