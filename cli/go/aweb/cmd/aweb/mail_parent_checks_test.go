@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -139,8 +141,8 @@ func TestParentStatusReadsEachRequestOnce(t *testing.T) {
 		t.Fatalf("a failed read gave the evidence %+v; want the empty evidence of a read that failed", evidence)
 	}
 	unread := checkedWho("did:aw:refused", "", false, string(awid.IDChainOutcomeUnavailable))
-	if proof, reason := parentAgentProof(unread, "did:aw:refused", true, call.err); proof != parentLineUnchecked || reason != "evidence_unavailable (HTTP 429)" {
-		t.Fatalf("the line's answer is %v, %q; want unchecked, evidence_unavailable (HTTP 429)", proof, reason)
+	if proof, reason := parentAgentProof(unread, "did:aw:refused", true, call.err); proof != parentLineUnchecked || reason != "registry_limited" {
+		t.Fatalf("the line's answer is %v, %q; want unchecked, registry_limited", proof, reason)
 	}
 }
 
@@ -166,8 +168,28 @@ func TestParentAgentProof(t *testing.T) {
 		if got != c.want {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
-		if want := map[bool]string{true: "evidence_unavailable", false: ""}[got == parentLineUnchecked]; reason != want {
+		if want := map[bool]string{true: parentRegistryUnreachable, false: ""}[got == parentLineUnchecked]; reason != want {
 			t.Errorf("%s: reason %q, want %q", c.name, reason, want)
+		}
+	}
+}
+
+// A reason is one fixed word: the registry's rate limit, or any other read
+// that failed. It never holds the text of the error.
+func TestUncheckedParentReasons(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"the rate limit", &awid.RegistryError{StatusCode: http.StatusTooManyRequests, Detail: "slow down"}, parentRegistryLimited},
+		{"the limit, wrapped", fmt.Errorf("status: %w", &awid.RegistryError{StatusCode: http.StatusTooManyRequests}), parentRegistryLimited},
+		{"another HTTP status", &awid.RegistryError{StatusCode: http.StatusServiceUnavailable, Detail: "down"}, parentRegistryUnreachable},
+		{"no answer", errors.New("dial tcp: connection refused"), parentRegistryUnreachable},
+		{"no failure known", nil, parentRegistryUnreachable},
+	} {
+		if got := uncheckedParentReason(c.err); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
 	}
 }
@@ -188,9 +210,13 @@ func TestANewerParentLineThatCannotBeCheckedKeepsTheOlderParent(t *testing.T) {
 	}
 	state := threadState{Questions: []threadQuestion{}}
 	foldThreadParents(context.Background(), c, "thread", rows, indexed, &state)
-	want := &uncheckedParentLine{MessageID: "m2", Reason: "evidence_unavailable (HTTP 429)"}
+	want := &uncheckedParentLine{MessageID: "m2", Reason: "registry_limited"}
+	// parent_conversation_id stays the last verified parent beside it.
 	if state.ParentConversationID != first || state.ParentUnchecked == nil || *state.ParentUnchecked != *want {
-		t.Fatalf("the person reads parent %q, unchecked %+v; want %q, and m2 unchecked", state.ParentConversationID, state.ParentUnchecked, first)
+		t.Fatalf("the person reads parent %q, unchecked %+v; want the last verified parent %q, and m2 unchecked", state.ParentConversationID, state.ParentUnchecked, first)
+	}
+	if raw, err := json.Marshal(state); err != nil || !strings.Contains(string(raw), `"parent_conversation_id":"`+first+`"`) {
+		t.Fatalf("the JSON state is %s (%v); want parent_conversation_id %s beside parent_unchecked", raw, err, first)
 	}
 	if state.Unknown != "" || unknownThread(state) != nil {
 		t.Fatalf("a parent line that could not be checked made the thread unknown: %q", state.Unknown)
@@ -199,12 +225,19 @@ func TestANewerParentLineThatCannotBeCheckedKeepsTheOlderParent(t *testing.T) {
 		t.Fatalf("the mail shown is %d rows; want only m2, the line that could not be checked", len(visible))
 	}
 	shown := formatThreadState(state)
-	if !strings.Contains(shown, "Parent: "+first+"\nParent line m2 could not be checked now (evidence_unavailable (HTTP 429))") {
+	if !strings.Contains(shown, "Parent: "+first+"\nParent line m2 could not be checked now (registry_limited)") {
 		t.Fatalf("the text does not name the parent and, under it, the line that could not be checked:\n%s", shown)
 	}
 	raw, err := json.Marshal(state)
-	if err != nil || !strings.Contains(string(raw), `"parent_unchecked":{"message_id":"m2","reason":"evidence_unavailable (HTTP 429)"}`) {
+	if err != nil || !strings.Contains(string(raw), `"parent_unchecked":{"message_id":"m2","reason":"registry_limited"}`) {
 		t.Fatalf("the JSON state is %s (%v); want parent_unchecked", raw, err)
+	}
+
+	// A clear that could not be checked takes no verified parent away.
+	state = threadState{}
+	foldThreadParents(context.Background(), c, "thread", []awid.InboxMessage{rows[0], parentMailOf("m5", newer, person, "parent: none")}, indexed, &state)
+	if state.ParentConversationID != first || state.ParentUnchecked == nil || state.ParentUnchecked.MessageID != "m5" {
+		t.Fatalf("after a parent: none that could not be checked the person reads parent %q, unchecked %+v; want %q, and m5 unchecked", state.ParentConversationID, state.ParentUnchecked, first)
 	}
 
 	// With no verified parent before it: none, and the line named.
@@ -263,7 +296,7 @@ func answerParentLines(t *testing.T, answers map[string]parentProof) {
 			t.Errorf("no answer for the line %s of %s", message.MessageID, message.FromDID)
 		}
 		if proof == parentLineUnchecked {
-			return proof, "evidence_unavailable (HTTP 429)"
+			return proof, "registry_limited"
 		}
 		return proof, ""
 	}

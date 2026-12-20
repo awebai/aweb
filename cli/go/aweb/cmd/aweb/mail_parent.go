@@ -212,8 +212,7 @@ const (
 
 // uncheckedParentLine is the newest parent line that could not be checked,
 // with no verified line after it that set or cleared the parent. Reason is
-// the verifier's status, and the HTTP status of the failed read when there
-// is one.
+// one word: parentRegistryLimited or parentRegistryUnreachable.
 type uncheckedParentLine struct {
 	MessageID string `json:"message_id"`
 	Reason    string `json:"reason"`
@@ -231,7 +230,7 @@ func verifiedParentAgent(ctx context.Context, c messaging, message awid.InboxMes
 		}
 		who, err := executeWho(ctx, c.Home, "", teamServiceResolver)
 		if err != nil {
-			return parentLineUnchecked, uncheckedParentReason(string(awid.IDRefusalEvidenceUnavailable), err)
+			return parentLineUnchecked, uncheckedParentReason(err)
 		}
 		return parentAgentProof(who, sender, who.HumanID != nil && *who.HumanID == other, nil)
 	}
@@ -251,26 +250,25 @@ func verifiedParentAgent(ctx context.Context, c messaging, message awid.InboxMes
 	if domain == "" {
 		return parentLineRefused, ""
 	}
-	unavailable := string(awid.IDRefusalEvidenceUnavailable)
 	pin, err := registrysel.DomainRegistry(ctx, teamServiceResolver, domain, c.Service.Registry)
 	if err != nil {
-		return parentLineUnchecked, uncheckedParentReason(unavailable, err)
+		return parentLineUnchecked, uncheckedParentReason(err)
 	}
 	if message.FromStableID == "" {
 		// Only the existing team pin gets its configured transport.
 		// Other domains use the registry selected independently by DNS.
 		authority, err := registrysel.CheckPin(ctx, teamServiceResolver, domain, pin)
 		if err != nil {
-			return parentLineUnchecked, uncheckedParentReason(unavailable, err)
+			return parentLineUnchecked, uncheckedParentReason(err)
 		}
 		reader, err := c.parentStatus.reader(c.Service.Registry, domain, authority)
 		if err != nil {
-			return parentLineUnchecked, uncheckedParentReason(unavailable, err)
+			return parentLineUnchecked, uncheckedParentReason(err)
 		}
 		status := &parentStatusCall{reader: reader}
 		who, err := executeWhoReceived(ctx, message, idexchange.WhoOptions{Status: status})
 		if err != nil {
-			return parentLineUnchecked, uncheckedParentReason(unavailable, err)
+			return parentLineUnchecked, uncheckedParentReason(err)
 		}
 		return parentAgentProof(who, sender, true, status.err)
 	}
@@ -297,18 +295,29 @@ func parentAgentProof(who whoAnswer, sender string, paired bool, failure error) 
 	case paired && parentAgentIdentity(who, sender):
 		return parentLineProven, ""
 	case who.Outcome == string(awid.IDChainOutcomeUnavailable):
-		return parentLineUnchecked, uncheckedParentReason(firstNonEmpty(who.Reason, who.Outcome), failure)
+		return parentLineUnchecked, uncheckedParentReason(failure)
 	}
 	return parentLineRefused, ""
 }
 
-// uncheckedParentReason is status, with the HTTP status of err when it has
-// one. It holds no error text: no address or route of the failed read.
-func uncheckedParentReason(status string, err error) string {
-	if code, ok := awid.HTTPStatusCode(err); ok {
-		return fmt.Sprintf("%s (HTTP %d)", status, code)
+// The reasons of a parent line that could not be checked: one short word
+// each, never the text of an error.
+const (
+	// parentRegistryLimited: the registry refused the status read with HTTP
+	// 429, its rate limit.
+	parentRegistryLimited = "registry_limited"
+	// parentRegistryUnreachable: the status could not be read in any other
+	// way: DNS, the registry's route, the connection, another HTTP status,
+	// or an answer that holds no usable evidence.
+	parentRegistryUnreachable = "registry_unreachable"
+)
+
+// uncheckedParentReason is the reason for a status read that failed with err.
+func uncheckedParentReason(err error) string {
+	if code, ok := awid.HTTPStatusCode(err); ok && code == http.StatusTooManyRequests {
+		return parentRegistryLimited
 	}
-	return status
+	return parentRegistryUnreachable
 }
 
 func parentAgentIdentity(who whoAnswer, sender string) bool {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -160,9 +161,11 @@ func TestPersonChecksOneAgentOnceForManyChildThreads(t *testing.T) {
 
 // A status read that the registry refuses is asked once in a command, not
 // once for each thread. In that command the parent line counts for nothing:
-// the threads have no parent, and their state names the line that could not
-// be checked (parent_unchecked), with no unknown. The next command asks
-// again, gives the parent, and nothing is unchecked.
+// the threads have no parent, and every output of their state names the line
+// that could not be checked (parent_unchecked), with no unknown: show,
+// threads --state, and the answer of an act, which is not refused. The next
+// command asks again, gives the parent, and nothing is unchecked. The test
+// logs each output's JSON as it is.
 func TestPersonAsksOnceForAStatusThatCannotBeRead(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
@@ -175,42 +178,88 @@ func TestPersonAsksOnceForAStatusThatCannotBeRead(t *testing.T) {
 	reads := watchParentStatusReads(t)
 	reads.refuse.Store(true)
 
-	unchecked := func(where string, state threadState, messages []awid.InboxMessage) {
+	line := ""
+	unchecked := func(where string, state threadState) {
 		t.Helper()
-		line := state.ParentUnchecked
-		if state.ParentConversationID != "" || state.Unknown != "" || line == nil || !strings.HasPrefix(line.Reason, "evidence_unavailable") {
-			t.Fatalf("while the status read is refused %s reads parent %q, unchecked %+v, unknown %q; want no parent, the line unchecked, and nothing unknown", where, state.ParentConversationID, line, state.Unknown)
-		}
-		for _, row := range messages {
-			if row.MessageID == line.MessageID {
-				if value, ok := parentLine(row.Body); !ok || value != parent {
-					t.Fatalf("%s names %s as the unchecked line; its body is %q", where, line.MessageID, row.Body)
-				}
-				return
-			}
-		}
-		if messages != nil {
-			t.Fatalf("%s names %s as the unchecked line; it is no mail of the thread", where, line.MessageID)
+		got := state.ParentUnchecked
+		if state.ParentConversationID != "" || state.Unknown != "" || got == nil || got.Reason != parentRegistryUnreachable || (line != "" && got.MessageID != line) {
+			t.Fatalf("while the status read is refused %s reads parent %q, unchecked %+v, unknown %q; want no parent, the line %q unchecked (registry_unreachable), and nothing unknown", where, state.ParentConversationID, got, state.Unknown, line)
 		}
 	}
-	shown := person("show", "--conversation-id", child).thread(t)
-	unchecked("show", shown.Thread, shown.Messages)
+	shownRun := person("show", "--conversation-id", child)
+	shown := shownRun.thread(t)
+	unchecked("show", shown.Thread)
+	for _, row := range shown.Messages {
+		if row.MessageID == shown.Thread.ParentUnchecked.MessageID {
+			if value, ok := parentLine(row.Body); ok && value == parent {
+				line = row.MessageID
+			}
+		}
+	}
+	if line == "" {
+		t.Fatalf("show names %s as the unchecked line; it is not the parent line of the thread", shown.Thread.ParentUnchecked.MessageID)
+	}
+	logJSONField(t, "mail show --json, its thread", shownRun.stdout, "thread")
 	if reads.count.Swap(0) == 0 {
 		t.Fatal("no status read was refused")
 	}
-	listed := stateOfThreads(t, person("threads", "--state"))
-	for _, id := range []string{child, sibling} {
-		unchecked("threads --state of "+id, listed[id], nil)
+	listedRun := person("threads", "--state")
+	listed := stateOfThreads(t, listedRun)
+	unchecked("threads --state of the child", listed[child])
+	if item := listed[sibling]; item.ParentUnchecked == nil || item.ParentConversationID != "" {
+		t.Fatalf("while the status read is refused threads --state reads the sibling as %+v; want no parent, and its line unchecked", item)
 	}
-	if got := reads.count.Load(); got != 1 {
+	if got := reads.count.Swap(0); got != 1 {
 		t.Fatalf("threads --state asked %d times for one refused status request; want once", got)
 	}
+	logThreadsItem(t, listedRun.stdout, child)
+
+	// An act is not refused, and its answer says the same.
+	resolvedRun := person("resolve", child)
+	resolved := resolvedRun.thread(t)
+	unchecked("the answer of resolve", resolved.Thread)
+	if !resolved.Thread.Resolved {
+		t.Fatalf("the answer of resolve says the thread is not resolved: %+v", resolved.Thread)
+	}
+	t.Logf("mail resolve --json:\n%s", bytes.TrimSpace(resolvedRun.stdout))
 
 	reads.refuse.Store(false)
 	again := person("show", "--conversation-id", child).thread(t)
-	if again.Thread.ParentConversationID != parent || again.Thread.ParentUnchecked != nil {
-		t.Fatalf("once the status can be read the person reads parent %q, unchecked %+v; want %q, and nothing unchecked (failed status reads: %v)", again.Thread.ParentConversationID, again.Thread.ParentUnchecked, parent, reads.failures())
+	if again.Thread.ParentConversationID != parent || again.Thread.ParentUnchecked != nil || !again.Thread.Resolved {
+		t.Fatalf("once the status can be read the person reads parent %q, unchecked %+v, resolved %t; want %q, nothing unchecked, resolved (failed status reads: %v)", again.Thread.ParentConversationID, again.Thread.ParentUnchecked, again.Thread.Resolved, parent, reads.failures())
 	}
+}
+
+// logJSONField logs one field of a JSON answer, as the command printed it.
+func logJSONField(t *testing.T, what string, raw []byte, field string) {
+	t.Helper()
+	var answer map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &answer); err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+	t.Logf("%s:\n%s", what, answer[field])
+}
+
+// logThreadsItem logs the item of one conversation in a page of
+// `mail threads --state --json`, as the command printed it.
+func logThreadsItem(t *testing.T, raw []byte, conversation string) {
+	t.Helper()
+	var page struct {
+		Conversations []json.RawMessage `json:"conversations"`
+	}
+	if err := json.Unmarshal(raw, &page); err != nil {
+		t.Fatalf("threads --state: %v", err)
+	}
+	for _, item := range page.Conversations {
+		var id struct {
+			ConversationID string `json:"conversation_id"`
+		}
+		if json.Unmarshal(item, &id) == nil && id.ConversationID == conversation {
+			t.Logf("mail threads --state --json, the child's item:\n%s", item)
+			return
+		}
+	}
+	t.Fatalf("threads --state does not list %s", conversation)
 }
 
 // withStackDNS makes the test stack's DNS the commands' DNS until the test

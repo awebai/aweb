@@ -596,11 +596,17 @@ exported envelope, as `aweb verify` checks it.
 
 A setting or clear whose sender cannot be checked now (DNS, the registry's
 route, its refusal or its rate limit) does not change the parent. The thread
-keeps its last verified parent, or none, and `thread.parent_unchecked` names
-the line: `message_id`, and `reason`, the verifier's status with the HTTP
-status of the failed read when there is one (`evidence_unavailable (HTTP
-429)`). The text of `mail show` and `mail threads --state` says so in one
-line under the parent. A verified setting or clear after that line ends it;
+keeps its last verified parent, or none, in `parent_conversation_id`, and
+`thread.parent_unchecked` names the line: `message_id`, and `reason`, one
+word: `registry_limited` when the registry refused the status read with HTTP
+429, its rate limit, and `registry_unreachable` for any other read that
+failed (DNS, the registry's route, the connection, another HTTP status, or an
+answer that holds no usable evidence). A `parent: none` that could not be
+checked is such a line too, and takes no verified parent away. The same
+object is in every output that prints the thread state: `mail show --json`,
+`mail threads --state --json`, and the answers of `ask`, `answer`,
+`withdraw`, `resolve` and `reopen`. The text says so in one line under the
+parent. A verified setting or clear after that line ends it;
 `parent_unchecked` is absent when every parent line was settled.
 `thread.unknown` and the questions are untouched, and ask, answer, resolve
 and reopen work as before. A definite answer that the sender is not the
