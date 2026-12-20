@@ -107,7 +107,17 @@ console.log(process.pid);
 		t.Fatal(err)
 	}
 	run := exec.CommandContext(t.Context(), bin, "--identity-home", resident, "spawn", "resident-soul", "--permanent", "resident")
-	run.Env = append(foregroundExecEnv(), "PATH="+filepath.Dir(node))
+	// Without the runner's loader settings (setup-python sets
+	// LD_LIBRARY_PATH): the verified foreground refuses any loader override,
+	// which this test is not about.
+	var env []string
+	for _, entry := range foregroundExecEnv() {
+		key, _, _ := strings.Cut(entry, "=")
+		if key != "NODE_OPTIONS" && !strings.HasPrefix(key, "LD_") && !strings.HasPrefix(key, "DYLD_") {
+			env = append(env, entry)
+		}
+	}
+	run.Env = append(env, "PATH="+filepath.Dir(node))
 	var output strings.Builder
 	run.Stdout, run.Stderr = &output, &output
 	if err := run.Start(); err != nil {
