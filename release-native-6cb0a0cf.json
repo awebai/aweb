@@ -1,0 +1,138 @@
+{
+  "aweb_revision": "6cb0a0cf5fdfc693dd5a2a76151dd8e3094a2b33",
+  "aweb_tree": "4f7950a76277479b08ac027c80c95f3fe7fdbe1d",
+  "cloud_parent": "0b77cbc",
+  "cloud_release": null,
+  "server_only": true,
+  "deployed_aweb_baseline": "f37fdf17756462bf82d3a516408773de91cdc8e8",
+  "pending_native_files": [
+    "002_team_admission_requests.sql",
+    "003_thread_state_notices.sql",
+    "004_contact_domains.sql",
+    "005_drop_native_send_tables.sql",
+    "006_federation_mutation_outbox_claim.sql",
+    "007_lifecycle_side_effect_outbox_claim.sql",
+    "009_mail_conversation_summary.sql",
+    "010_legacy_mail_sender_page_index.sql",
+    "011_legacy_mail_recipient_page_index.sql",
+    "012_legacy_mail_peer_unread_index.sql",
+    "013_mail_conversation_message_order_index.sql",
+    "015_mail_unread_message_order_index.sql",
+    "016_recipient_changes.sql",
+    "017_chat_participant_state.sql"
+  ],
+  "migrations": [
+    {
+      "module": "aweb-aweb",
+      "path": "server/src/aweb/migrations/aweb/001_initial.sql",
+      "pgdbm_sha256": "7555641c82e1e06305bc7f6ace507a247768fe3b3a5cfdefb5035aeb35458bf1",
+      "raw_sha256": "2ad86d51e150e0e0bfe6691da9084e1554a2fa7635c0c4553cf7df748f834a0a",
+      "blob": "9be02f023ad6d9733b13422f33b63fa80f6c4feb"
+    },
+    {
+      "module": "aweb-aweb",
+      "path": "server/src/aweb/migrations/aweb/002_team_admission_requests.sql",
+      "pgdbm_sha256": "98dabdb3079789a8349ca056057d19f0eeaa6e7371cdd427852bff3714537146",
+      "raw_sha256": "f3ae9785a89ae44bdf228304398daf0be94e04ac1e4135c54f7d1a09e023185c",
+      "blob": "ecd94676a8eae51c7f6dc64e20af85dd0a98473f"
+    },
+    {
+      "module": "aweb-aweb",
+      "path": "server/src/aweb/migrations/aweb/003_thread_state_notices.sql",
+      "pgdbm_sha256": "638dfbd9a176334e490baaebb26be5051062af6d0ee348e54046b69ac504e9ae",
+      "raw_sha256": "d5579097a8e461b0f490f1fca4e6178f4ca8e131cf45a71cbd5f68ff7a56b492",
+      "blob": "efa81cd08c0f0b5ad7a15d64c498e5c1436f6bbb"
+    },
+    {
+      "module": "aweb-aweb",
+      "path": "server/src/aweb/migrations/aweb/004_contact_domains.sql",
+      "pgdbm_sha256": "556348173667efd549a3334934e4b9f37d25fb907a303489e08f1ee90692b5bb",
+      "raw_sha256": "67c42466c7a7f5e77c4433ba4e369ba5a5d12566e2819fee42d3aaed0abfeff3",
+      "blob": "0a33a8e2add0ed20cf05b90124861247ce7e78d0"
+    },
+    {
+      "module": "aweb-aweb",
+      "path": "server/src/aweb/migrations/aweb/005_drop_native_send_tables.sql",
+      "pgdbm_sha256": "b821f20f10beb90b235f9ae7f1e34bbc61f8cc059a47ed866f202199a1a1f291",
+      "raw_sha256": "b0245ee9b0e93b0bb4a68a9f35a97521d1a0795274ecca263d1cc1b1c99af735",
+      "blob": "0dcfd0a44be47b015a762bff55f0c8b193d30bf8"
+    },
+    {
+      "module": "aweb-aweb",
+      "path": "server/src/aweb/migrations/aweb/006_federation_mutation_outbox_claim.sql",
+      "pgdbm_sha256": "cd23c74b9cc004547e1ee7cb7c89d6fae7f550244e4ea347c96bea1f8820b208",
+      "raw_sha256": "de124815b83beaec12e730eaff248546ff372eeb65956bd0657a8a3b9742396a",
+      "blob": "5e38a8f7afdf5c6b336cea74553487e453e4d758"
+    },
+    {
+      "module": "aweb-aweb",
+      "path": "server/src/aweb/migrations/aweb/007_lifecycle_side_effect_outbox_claim.sql",
+      "pgdbm_sha256": "2c2b79a58e2631e507321e124f35b25604708a437db07be33915088612efa8a1",
+      "raw_sha256": "1511812d831cdcaf10b791214f528aca411c4e5bdfb37c14d8d5ffec1d6f236d",
+      "blob": "6cdce37bfd6f91e361af5a8e500a9a058d695767"
+    },
+    {
+      "module": "aweb-aweb",
+      "path": "server/src/aweb/migrations/aweb/009_mail_conversation_summary.sql",
+      "pgdbm_sha256": "db0a526c58641ddc82e8c627a1d278779c73e7fcc70f82b8b9e7c8d74373e11e",
+      "raw_sha256": "cdae895ab35f1ea17cb20c24087cb42dd1f32834e8322a3f6364156211e86841",
+      "blob": "ed23b1448b8df8a25962dc27153d84a3b7a39874"
+    },
+    {
+      "module": "aweb-aweb",
+      "path": "server/src/aweb/migrations/aweb/010_legacy_mail_sender_page_index.sql",
+      "pgdbm_sha256": "7ebbdb02aff3b773da7e49fd18ada101c99830b6876bd7a529ef705561109a39",
+      "raw_sha256": "9a2ffe690b32f9deeaf969b96b3eefc6670b2e9572b145323714d151b78d6975",
+      "blob": "4cb0a47836c796eb9513a959bafd10ea18b2e6f8"
+    },
+    {
+      "module": "aweb-aweb",
+      "path": "server/src/aweb/migrations/aweb/011_legacy_mail_recipient_page_index.sql",
+      "pgdbm_sha256": "97b9869d8df7eab542709d3dd9ca5107e0e54974805b2086d29512c8668288b2",
+      "raw_sha256": "f0db5084e30917b7e06e6a5d78d9f73f52c9fc7dfe60b98aec42504ee58eca18",
+      "blob": "5d8dcad4bf21f572d972eb566eab1afc48130b18"
+    },
+    {
+      "module": "aweb-aweb",
+      "path": "server/src/aweb/migrations/aweb/012_legacy_mail_peer_unread_index.sql",
+      "pgdbm_sha256": "5f5d402833e9f406355f3e84d8c309d69a613710462b035917fd8bae1d1c5c3d",
+      "raw_sha256": "d3ffdb6a96f52dcbb9d11d8f8a470ad7afd0d328511abb11b04010de9ba3f43a",
+      "blob": "a847d6ca0688fef214e1859b1ac8a8ad4d936e87"
+    },
+    {
+      "module": "aweb-aweb",
+      "path": "server/src/aweb/migrations/aweb/013_mail_conversation_message_order_index.sql",
+      "pgdbm_sha256": "4633abc7f0f1a044fc42b364876acd62046325fa3d9ed1b373da5fa8e1e8eef7",
+      "raw_sha256": "78ce449fbdcb72eff8a5445fd34a59377109cbfff4cd5e9b784a9593f5524409",
+      "blob": "a67ee5fefde068c81687e1e04d2cb136e1bf5c84"
+    },
+    {
+      "module": "aweb-aweb",
+      "path": "server/src/aweb/migrations/aweb/015_mail_unread_message_order_index.sql",
+      "pgdbm_sha256": "30dd29f746c33651bfefab8d5949debdbb723069fe085de984162f0b955c1715",
+      "raw_sha256": "5b5f7ef2a012c11f9767c1aaffecfe3752157c7e8da2e216d5e4d4015b32eadd",
+      "blob": "8ed60b6af2e82714b05e3d8997bc9fcef941dc30"
+    },
+    {
+      "module": "aweb-aweb",
+      "path": "server/src/aweb/migrations/aweb/016_recipient_changes.sql",
+      "pgdbm_sha256": "383cfe67db67536b2b79dfaa6619e13539a285d15b471feab7cda9e5c16aa017",
+      "raw_sha256": "7bcdb9e87afd276de13633e1e8b9f6446d2eb95c1329b8578a5365a62b635724",
+      "blob": "ab4526f9beef8c649665a1e746a9a84f89a82f88"
+    },
+    {
+      "module": "aweb-aweb",
+      "path": "server/src/aweb/migrations/aweb/017_chat_participant_state.sql",
+      "pgdbm_sha256": "274fc051d29bce89dfc8315137a05775957f2b148f2c87172e7ec44ee406cd07",
+      "raw_sha256": "d8b3e601d0a09caac422f67159c71b52306a290701eb0dfaac557a30f474d7be",
+      "blob": "7c17997d6c83c09d91472d96a8bb6efb65bb4753"
+    },
+    {
+      "module": "awid-service",
+      "path": "awid/src/awid_service/migrations/001_registry.sql",
+      "pgdbm_sha256": "49d8eef09e525acac53d5188d1b37a391dd36db2741768714eac356f4f963b36",
+      "raw_sha256": "73ccaee04ccf71ab519eebe83942f156b935f561a4d2f7fc0c694baffb07a719",
+      "blob": "5715a80acd46cf6c0953ce8a144d6f535a387c18"
+    }
+  ]
+}
