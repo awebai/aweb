@@ -83,6 +83,11 @@ GOCACHE=/tmp/go-build-aweb go test ./...
 ./scripts/e2e-oss-user-journey.sh
 ```
 
+Run `make prepare-native-cli-tests` at the repository root before running
+`go test ./cmd/aweb` from `cli/go/aweb` against disposable PostgreSQL.
+This installs the same locked dependencies as Client CI. The test suite starts
+its own loopback Redis processes and clears inherited agent-runtime markers.
+
 ## How to Add a REST Endpoint
 
 1. Add or update the route module under:
