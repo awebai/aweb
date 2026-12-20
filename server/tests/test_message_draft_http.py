@@ -276,7 +276,7 @@ async def test_a_reader_knows_what_a_draft_is_from_its_kind(draft_app):
         ("step", "List the agents and their status"),
         ("thinking_started", ""),
         ("step", ""),
-        ("step", "é" * MAX_DRAFT_STEP_CHARS),
+        ("step", "\u00e9" * MAX_DRAFT_STEP_CHARS),
     ]
     async with _events(env, "bob") as bob_next:
         for seq, (kind, text) in enumerate(steps, start=1):
@@ -306,11 +306,11 @@ async def test_a_reader_knows_what_a_draft_is_from_its_kind(draft_app):
     [
         {"seq": 0},
         {"kind": "tool"},
-        {"kind": "received"},
+        {"kind": "received", "text": "x"},
         {"kind": "thinking_started", "text": "", "final": True},
         {"kind": "step", "text": "List the agents", "final": True},
         {"kind": "step", "text": "", "final": True},
-        {"kind": "step", "text": "é" * (MAX_DRAFT_STEP_CHARS + 1)},
+        {"kind": "step", "text": "\u00e9" * (MAX_DRAFT_STEP_CHARS + 1)},
         {"kind": "step", "text": "List the agents\nand more"},
         {"kind": "step", "text": "List\tthe agents"},
         {"kind": "step", "text": "List \x1b[31mthe agents"},

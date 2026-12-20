@@ -100,6 +100,7 @@ func newRootCommand(out, errOut io.Writer) *cobra.Command {
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		PersistentPreRun: func(cmd *cobra.Command, _ []string) {
+			cmd.SetContext(awid.WithSenderRosterRead(cmd.Context()))
 			// A seat binding's step waits out the registry's rate limit: one it
 			// ends midway leaves a half-made agent. A step that is not told its
 			// limit does not wait, as it could be ended in its write.

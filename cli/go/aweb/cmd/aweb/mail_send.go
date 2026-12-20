@@ -16,9 +16,9 @@ import (
 
 // mailSendFlags are aw's mail send flags (cli/go/cmd/aw/mail.go:1045-1058).
 type mailSendFlags struct {
-	to, toDID, toAddress, subject, body, bodyFile, priority, conversationID, parent string
-	human, humanDomain                                                              string
-	e2ee, plaintext                                                                 bool
+	to, toDID, toAddress, subject, body, bodyFile, priority, conversationID string
+	human, humanDomain, parent                                              string
+	e2ee, plaintext                                                         bool
 }
 
 // newMailSendCmd is aw's `mail send` (cli/go/cmd/aw/mail.go:128-330): with a
@@ -60,24 +60,22 @@ func newMailSendCmd() *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			parent := ""
+			var parent string
 			if cmd.Flags().Changed("parent") {
 				if personRequested(cmd) {
 					return usage("--parent is only for an agent's identity, not --human")
 				}
 				var err error
-				if parent, err = validateParentFlag(f.parent); err != nil {
+				if parent, err = parentFlag(f.parent); err != nil {
 					return err
 				}
 			}
-			parentOnly := strings.TrimSpace(f.conversationID) != "" && parent != "" && !cmd.Flags().Changed("body") && !cmd.Flags().Changed("body-file")
-			var text string
-			var err error
-			if parentOnly {
-				text = parentLineBody(parent)
-			} else {
-				text, err = resolveMailBody(f.body, f.bodyFile)
-				if err != nil {
+			parentOnly := parent != "" && strings.TrimSpace(f.conversationID) != "" &&
+				!cmd.Flags().Changed("body") && !cmd.Flags().Changed("body-file")
+			text := parentLinePrefix + parent
+			if !parentOnly {
+				var err error
+				if text, err = resolveMailBody(f.body, f.bodyFile); err != nil {
 					return err
 				}
 			}
@@ -116,9 +114,6 @@ func newMailSendCmd() *cobra.Command {
 			if parent != "" && c.person != nil {
 				return usage("--parent is only for an agent's identity")
 			}
-			if err := checkParent(ctx, c, strings.TrimSpace(f.conversationID), parent); err != nil {
-				return err
-			}
 			// The send is a write that comes after reads: the question whether
 			// the service takes gzip is asked beside them, not after them.
 			c.WarmRequestCompression(ctx)
@@ -131,6 +126,11 @@ func newMailSendCmd() *cobra.Command {
 			}
 			if targetKind != "conversation" {
 				if err := startNewThread(req); err != nil {
+					return err
+				}
+			}
+			if parent != "" {
+				if err := checkThreadParent(ctx, c, req.ConversationID, parent); err != nil {
 					return err
 				}
 			}
@@ -169,14 +169,19 @@ func newMailSendCmd() *cobra.Command {
 				}
 			}
 			req.EncryptE2EE, req.E2EEInherited = encrypt, inherited
-			sendReq := func(r *awid.SendMessageRequest) (*awid.SendMessageResponse, error) {
+			resp, err := sendMailWithParent(func(req *awid.SendMessageRequest) (*awid.SendMessageResponse, error) {
 				if targetKind == "alias" {
-					return c.SendMessage(ctx, r)
+					return c.SendMessage(ctx, req)
 				}
-				return c.SendMessageByIdentity(ctx, r)
-			}
-			resp, err := sendMailWithParent(sendReq, req, targetKind, targetValue, f.subject, parent, parentOnly, encrypt, inherited)
+				return c.SendMessageByIdentity(ctx, req)
+			}, req, parent, parentOnly)
 			if err != nil {
+				if targetKind == "conversation" {
+					return err
+				}
+				return networkError(err, targetValue)
+			}
+			if err := newThreadAnswered(req, resp); err != nil {
 				return err
 			}
 			return printOutput(cmd, resp, func(any) string {
@@ -194,88 +199,12 @@ func newMailSendCmd() *cobra.Command {
 	cmd.Flags().StringVar(&f.body, "body", "", "Body (inline; prefer --body-file)")
 	cmd.Flags().StringVar(&f.bodyFile, "body-file", "", "Read the message body from this file")
 	cmd.Flags().StringVar(&f.priority, "priority", "normal", "Priority: low|normal|high|urgent")
+	cmd.Flags().StringVar(&f.parent, "parent", "", "Parent conversation ID, or none to clear")
 	cmd.Flags().StringVar(&f.conversationID, "conversation-id", "", "Existing mail conversation to continue (no recipient or --subject)")
-	cmd.Flags().StringVar(&f.parent, "parent", "", "Parent thread conversation ID (lowercase UUID), or \"none\" to clear (agents only); refused, with nothing sent, when it is this thread or would make a loop that this identity can read")
 	cmd.Flags().BoolVar(&f.plaintext, "plaintext", false, "Send explicit server-readable plaintext mail (the default for a new conversation; --conversation-id inherits its conversation's encryption, and is plaintext, with a notice, when that cannot be read or this identity cannot encrypt)")
 	cmd.Flags().BoolVar(&f.e2ee, "e2ee", false, "Send E2E encrypted mail; fails closed if encryption keys are missing")
 	addPersonFlags(cmd, &f.human, &f.humanDomain, "Send")
 	return cmd
-}
-
-func sendMailWithParent(
-	sendReq func(*awid.SendMessageRequest) (*awid.SendMessageResponse, error),
-	req *awid.SendMessageRequest,
-	targetKind, targetValue, subject, parent string,
-	parentOnly, encrypt, inherited bool,
-) (*awid.SendMessageResponse, error) {
-	openingWithParent := targetKind != "conversation" && parent != "" && parent != "none" && !parentOnly
-	if openingWithParent {
-		parentReq := &awid.SendMessageRequest{
-			ConversationID:     req.ConversationID,
-			NewConversation:    req.NewConversation,
-			Subject:            subject,
-			Body:               parentLineBody(parent),
-			Priority:           awid.PriorityNormal,
-			EncryptE2EE:        encrypt,
-			E2EEInherited:      inherited,
-			ToAlias:            req.ToAlias,
-			ToDID:              req.ToDID,
-			ToStableID:         req.ToStableID,
-			ToAddress:          req.ToAddress,
-			ConfirmedRecipient: req.ConfirmedRecipient,
-		}
-		parentResp, parentErr := sendReq(parentReq)
-		if parentErr != nil {
-			return nil, networkError(parentErr, targetValue)
-		}
-		if err := newThreadAnswered(parentReq, parentResp); err != nil {
-			return nil, err
-		}
-		req.ConversationID = parentResp.ConversationID
-		req.NewConversation = false
-		req.Subject = replySubject("", subject)
-		resp, err := sendReq(req)
-		if err != nil {
-			return nil, fmt.Errorf("thread %s exists with its parent and no message (%w); send the message with --conversation-id %s; do not run the opening command again", parentResp.ConversationID, err, parentResp.ConversationID)
-		}
-		if strings.TrimSpace(resp.ConversationID) == "" {
-			resp.ConversationID = parentResp.ConversationID
-		}
-		return resp, nil
-	}
-	resp, err := sendReq(req)
-	if err != nil {
-		if targetKind == "conversation" {
-			return nil, err
-		}
-		return nil, networkError(err, targetValue)
-	}
-	if err := newThreadAnswered(req, resp); err != nil {
-		return nil, err
-	}
-	if parent != "" && !parentOnly {
-		parentSubject := ""
-		if targetKind != "conversation" {
-			parentSubject = replySubject("", subject)
-		}
-		parentReq := &awid.SendMessageRequest{
-			ConversationID:     resp.ConversationID,
-			Subject:            parentSubject,
-			Body:               parentLineBody(parent),
-			Priority:           awid.PriorityNormal,
-			EncryptE2EE:        encrypt,
-			E2EEInherited:      inherited,
-			ToAlias:            req.ToAlias,
-			ToDID:              req.ToDID,
-			ToStableID:         req.ToStableID,
-			ToAddress:          req.ToAddress,
-			ConfirmedRecipient: req.ConfirmedRecipient,
-		}
-		if _, parentErr := sendReq(parentReq); parentErr != nil {
-			return nil, fmt.Errorf("message sent (conversation_id=%s, message_id=%s), but sending parent line failed: %w", resp.ConversationID, resp.MessageID, parentErr)
-		}
-	}
-	return resp, nil
 }
 
 // nameMailRecipient gives req, a new thread's mail, the recipient that kind and

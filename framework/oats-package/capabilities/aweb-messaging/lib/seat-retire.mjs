@@ -104,7 +104,6 @@ function undo(receipt, home, env, run) {
     const { attempt_key: attemptKey, intent: { sha256: intentSha256 } } = steps.admit;
     const admitted = answer.status === 0 && admittedSeat(binding, { did_key: a.did })(answer, { bindingId: binding.binding_id, attemptKey, intentSha256 });
     if (admitted && admitted.kept !== undefined) member = admitted.json.admission;
-    if (!member && answer.status === 2 && answer.json?.error?.code === "key_holder_unanswered") return { meta: { retired: true } };
     if (!member) return incomplete("seat_admission_unsettled", `whether this agent became a member of ${binding.team.id} is not known (${answer.json?.error?.message ?? `exited ${answer.status}`}); the home is kept`);
   } else if (steps.admit.state === "intended" && s.team_founder_home) {
     // The founder home's admission did not end, and only that home's own record of this attempt

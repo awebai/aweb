@@ -221,10 +221,17 @@ func configureStandingClient(c *aweb.Client, signed standinghome.SignedService, 
 		}
 	}
 
+	return configureSenderResolution(c, pins, pinPath, service, identity.Address)
+}
+
+// configureSenderResolution sets how c verifies the senders it presents: the
+// trust pins, and aw's resolver chain with the home's pinned registries.
+// Members and grant seats resolve senders the same way.
+func configureSenderResolution(c *aweb.Client, pins *awid.PinStore, pinPath string, service standinghome.Service, address string) error {
 	c.SetPinStore(pins, pinPath)
 	c.SetPinStorePersister(compareAndSetPinStore)
 
-	registry, err := pinnedRegistryResolver(c, service.IdentityRegistry, identity.Address)
+	registry, err := pinnedRegistryResolver(c, service.IdentityRegistry, address)
 	if err != nil {
 		return err
 	}

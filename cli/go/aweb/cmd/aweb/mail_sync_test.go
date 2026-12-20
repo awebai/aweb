@@ -575,3 +575,19 @@ func TestMailSyncNamesASendThatFailed(t *testing.T) {
 		}
 	}
 }
+
+// The acts of mail sync share one read of the team roster for at most
+// mailSyncRosterLife, and then take a new one: the process runs for hours,
+// and the roster of its start would not know a member that joined since.
+func TestMailSyncRenewsItsRosterRead(t *testing.T) {
+	s := &mailSync{}
+	ctx := context.Background()
+	first := s.rosterRead(ctx)
+	if again := s.rosterRead(ctx); again != first {
+		t.Fatal("two acts within mailSyncRosterLife took two roster reads; want one")
+	}
+	s.rosterAt = time.Now().Add(-mailSyncRosterLife)
+	if renewed := s.rosterRead(ctx); renewed == first {
+		t.Fatal("an act after mailSyncRosterLife kept the old roster read; want a new one")
+	}
+}

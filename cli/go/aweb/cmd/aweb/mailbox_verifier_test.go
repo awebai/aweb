@@ -158,6 +158,7 @@ type selfHostedVerifier struct {
 	DIDKey  string
 	Inbox   *inbox
 	served  *exec.Cmd
+	port    *fixturePort
 }
 
 func mailboxVerifierProject(t *testing.T) string {
@@ -191,15 +192,13 @@ func newMailboxVerifier(t *testing.T) *selfHostedVerifier {
 		t.Fatalf("mailbox-verifier init answered %q", out)
 	}
 	v.DIDKey = key.DIDKey
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	v.port, err = reserveFixturePort()
 	if err != nil {
 		t.Fatal(err)
 	}
-	v.Listen = listener.Addr().String()
+	t.Cleanup(v.port.done)
+	v.Listen = v.port.Address()
 	v.BaseURL = "http://" + v.Listen + mailboxVerifierPrefix
-	if err := listener.Close(); err != nil {
-		t.Fatal(err)
-	}
 	t.Cleanup(func() { v.stop(t) })
 	return v
 }
@@ -215,7 +214,16 @@ func (v *selfHostedVerifier) serve(t *testing.T) {
 	for {
 		response, err := http.Post("http://"+v.Listen+mailboxVerifierPrefix+mailboxChallenges, "application/json", strings.NewReader("{}"))
 		if err == nil {
+			// The verifier refuses an empty challenge with its own error
+			// body; any other answer is another server on its port.
+			var refusal struct {
+				Code string `json:"code"`
+			}
+			decodeErr := json.NewDecoder(response.Body).Decode(&refusal)
 			response.Body.Close()
+			if decodeErr != nil || refusal.Code == "" {
+				t.Fatalf("something other than the mailbox verifier answers at %s: HTTP %d", v.BaseURL, response.StatusCode)
+			}
 			return
 		}
 		if time.Now().After(deadline) {
@@ -235,6 +243,7 @@ func (v *selfHostedVerifier) launch(t *testing.T) {
 	command := v.command(t, "serve", "--base-url", v.BaseURL, "--bind", host, "--port", port,
 		"--smtp-host", "127.0.0.1", "--smtp-port", v.Inbox.port(), "--mail-from", "verify@verifier.test")
 	command.Stderr = os.Stderr
+	v.port.release()
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
 	}

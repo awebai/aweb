@@ -170,54 +170,44 @@ func (c *Client) learnedE2EERecipientFromEnvelope(envelope *E2EEMessageEnvelope)
 }
 
 type ListAgentsResponse struct {
-	TeamID string      `json:"team_id"`
-	Agents []AgentView `json:"agents"`
+	TeamID     string      `json:"team_id"`
+	Agents     []AgentView `json:"agents"`
+	Truncated  bool        `json:"truncated,omitempty"`
+	HasMore    bool        `json:"has_more,omitempty"`
+	NextCursor string      `json:"next_cursor,omitempty"`
+}
+
+type senderRosterScopeKey struct{}
+
+// WithSenderRosterRead shares one authenticated roster snapshot across a
+// received-message read, including any pages the command reads. Callers start
+// a new scope for each command; a direct SDK read creates one for its rows.
+func WithSenderRosterRead(ctx context.Context) context.Context {
+	if ctx.Value(senderRosterScopeKey{}) != nil {
+		return ctx
+	}
+	return context.WithValue(ctx, senderRosterScopeKey{}, &sync.Map{})
+}
+
+// WithNewSenderRosterRead starts a new roster snapshot scope, also when ctx
+// has one (this fork). A command that runs for hours, `aweb mail sync`, takes
+// a new one at most every 10 seconds, so a member that joined, left or
+// changed its key since the command started is read as it is now, and not as
+// the roster was at the start.
+func WithNewSenderRosterRead(ctx context.Context) context.Context {
+	return context.WithValue(ctx, senderRosterScopeKey{}, &sync.Map{})
+}
+
+type teamRosterSnapshot struct {
+	agents     map[string]AgentView
+	incomplete bool
 }
 
 // TeamRosterResolver resolves team-local identities only through the
 // certificate-authenticated current roster on the connected aweb service.
-//
-// A fresh resolve (ResolveFresh, the identity check of each mail from a team
-// member) reads the live roster, and keeps that read for teamRosterLife, per
-// team and per identity that reads it, in memory: one read serves the checks
-// of one run. Parallel fresh resolves share one read.
 type TeamRosterResolver struct {
 	Client *Client
 	TeamID string
-
-	// now is the clock of the kept read; nil is time.Now.
-	now     func() time.Time
-	mu      sync.Mutex
-	rosters map[string]*teamRosterRead
-}
-
-// teamRosterLife is how long one fresh read of the team roster serves the
-// identity checks that follow it. Each mail from a team member is checked
-// against the live roster, and before this copy each check read the whole
-// roster again: `mail threads` over 100 unread threads read it 1074 times,
-// which was nearly all of its 57 s (Task task-hermione-86). Within the life,
-// a member removed from the roster still reads as a member; after it, the
-// next check reads the roster again. A sender that the kept read does not
-// list is never taken from it: the roster is read again at once
-// (ResolveFresh). Only a successful read is kept, and a failed read never
-// falls back to an older one. It is one constant on purpose: no flag and no
-// setting widens the window.
-const teamRosterLife = 10 * time.Second
-
-// teamRosterRead is one fresh read of the roster: under way until done is
-// closed, then its answer. A failed read is never kept.
-type teamRosterRead struct {
-	done   chan struct{}
-	at     time.Time
-	roster ListAgentsResponse
-	err    error
-}
-
-func (r *TeamRosterResolver) clock() time.Time {
-	if r.now != nil {
-		return r.now()
-	}
-	return time.Now()
 }
 
 func (r *TeamRosterResolver) Resolve(ctx context.Context, identifier string) (*ResolvedIdentity, error) {
@@ -246,105 +236,11 @@ func (r *TeamRosterResolver) resolve(ctx context.Context, identifier string, for
 	if !ok || r.Client == nil {
 		return nil, fmt.Errorf("TeamRosterResolver: unsupported team member reference %q", identifier)
 	}
-	if strings.TrimSpace(r.Client.teamID) != teamID || (len(r.Client.signingKey) == 0 && r.Client.interactiveSigner == nil) {
-		return nil, errors.New("TeamRosterResolver: authenticated team access is required")
-	}
-	if strings.TrimSpace(r.Client.teamCertificateHeader()) == "" && strings.TrimSpace(r.Client.grantID) == "" {
-		return nil, errors.New("TeamRosterResolver: authenticated team access is required")
-	}
-	if !forceRefresh {
-		out, err := r.readRoster(ctx, teamID, false)
-		if err != nil {
-			return nil, err
-		}
-		return r.member(out, identifier, alias)
-	}
-	out, kept, err := r.freshRoster(ctx, teamID, false)
+	roster, err := r.readRoster(ctx, teamID, forceRefresh)
 	if err != nil {
 		return nil, err
 	}
-	identity, err := r.member(out, identifier, alias)
-	if kept && isNotFound(err) {
-		// The kept read does not list the sender: a member may have joined
-		// since. Ask the live roster.
-		if out, _, err = r.freshRoster(ctx, teamID, true); err != nil {
-			return nil, err
-		}
-		identity, err = r.member(out, identifier, alias)
-	}
-	return identity, err
-}
-
-// readRoster reads the roster of teamID from the service; fresh asks every
-// cache on the way to read it again.
-func (r *TeamRosterResolver) readRoster(ctx context.Context, teamID string, fresh bool) (ListAgentsResponse, error) {
-	var out ListAgentsResponse
-	headers := map[string]string(nil)
-	if fresh {
-		headers = map[string]string{"Cache-Control": "no-cache"}
-	}
-	if err := r.Client.DoWithHeaders(ctx, "GET", "/v1/agents", nil, &out, headers); err != nil {
-		return ListAgentsResponse{}, err
-	}
-	if strings.TrimSpace(out.TeamID) != teamID {
-		return ListAgentsResponse{}, errors.New("TeamRosterResolver: roster response does not match the authenticated team")
-	}
-	return out, nil
-}
-
-// freshRoster is a fresh read of the roster of teamID, kept for
-// teamRosterLife per team and per identity that reads it. kept says that the
-// answer is a read that ended before this call; again asks for a new read
-// even then. A read under way is shared, also with again: it started after
-// the kept one. A failed read is given to the calls that shared it and then
-// dropped, so the next call reads again.
-func (r *TeamRosterResolver) freshRoster(ctx context.Context, teamID string, again bool) (roster ListAgentsResponse, kept bool, err error) {
-	key := strings.Join([]string{teamID, r.Client.DID(), r.Client.GrantID(), r.Client.teamCertificateHeader()}, "\n")
-	r.mu.Lock()
-	if r.rosters == nil {
-		r.rosters = map[string]*teamRosterRead{}
-	}
-	read := r.rosters[key]
-	if read != nil {
-		select {
-		case <-read.done:
-			if again || r.clock().Sub(read.at) >= teamRosterLife {
-				read = nil
-			} else {
-				kept = true
-			}
-		default:
-		}
-	}
-	if read == nil {
-		read = &teamRosterRead{done: make(chan struct{}), at: r.clock()}
-		r.rosters[key] = read
-		r.mu.Unlock()
-		read.roster, read.err = r.readRoster(ctx, teamID, true)
-		r.mu.Lock()
-		if read.err != nil && r.rosters[key] == read {
-			delete(r.rosters, key)
-		}
-		close(read.done)
-		r.mu.Unlock()
-		return read.roster, false, read.err
-	}
-	r.mu.Unlock()
-	select {
-	case <-read.done:
-	case <-ctx.Done():
-		return ListAgentsResponse{}, false, ctx.Err()
-	}
-	return read.roster, kept, read.err
-}
-
-// member is the identity that roster gives alias, or a 404 when it lists no
-// such member.
-func (r *TeamRosterResolver) member(out ListAgentsResponse, identifier, alias string) (*ResolvedIdentity, error) {
-	for _, agent := range out.Agents {
-		if strings.TrimSpace(agent.Alias) != alias {
-			continue
-		}
+	if agent, found := roster.agents[alias]; found {
 		did := strings.TrimSpace(agent.DIDKey)
 		var publicKey ed25519.PublicKey
 		if did != "" {
@@ -366,13 +262,10 @@ func (r *TeamRosterResolver) member(out ListAgentsResponse, identifier, alias st
 			ResolvedVia:   "team_roster",
 		}, nil
 	}
+	if roster.incomplete {
+		return nil, errors.New("local alias is absent from an incomplete authenticated team roster")
+	}
 	return nil, &APIError{StatusCode: 404, Body: "local alias not found in authenticated team roster"}
-}
-
-// isNotFound reports whether err is the service's 404.
-func isNotFound(err error) bool {
-	code, ok := HTTPStatusCode(err)
-	return ok && code == 404
 }
 
 type AgentInboundModeResponse struct {
@@ -447,4 +340,42 @@ func (c *Client) PublishMyEncryptionKey(ctx context.Context, assertion *Encrypti
 		return nil, err
 	}
 	return &out, nil
+}
+
+func (r *TeamRosterResolver) readRoster(ctx context.Context, teamID string, forceRefresh bool) (teamRosterSnapshot, error) {
+	if forceRefresh {
+		if scope, ok := ctx.Value(senderRosterScopeKey{}).(*sync.Map); ok {
+			read, _ := scope.LoadOrStore(r, sync.OnceValues(func() (teamRosterSnapshot, error) {
+				return r.fetchRoster(ctx, teamID, true)
+			}))
+			return read.(func() (teamRosterSnapshot, error))()
+		}
+	}
+	return r.fetchRoster(ctx, teamID, forceRefresh)
+}
+
+func (r *TeamRosterResolver) fetchRoster(ctx context.Context, teamID string, forceRefresh bool) (teamRosterSnapshot, error) {
+	if strings.TrimSpace(r.Client.teamID) != teamID || (len(r.Client.signingKey) == 0 && r.Client.interactiveSigner == nil) ||
+		(strings.TrimSpace(r.Client.teamCertificateHeader()) == "" && strings.TrimSpace(r.Client.grantID) == "") {
+		return teamRosterSnapshot{}, errors.New("TeamRosterResolver: authenticated team access is required")
+	}
+	var out ListAgentsResponse
+	headers := map[string]string(nil)
+	if forceRefresh {
+		headers = map[string]string{"Cache-Control": "no-cache"}
+	}
+	if err := r.Client.DoWithHeaders(ctx, "GET", "/v1/agents", nil, &out, headers); err != nil {
+		return teamRosterSnapshot{}, err
+	}
+	if strings.TrimSpace(out.TeamID) != teamID {
+		return teamRosterSnapshot{}, errors.New("TeamRosterResolver: roster response does not match the authenticated team")
+	}
+	byAlias := make(map[string]AgentView, len(out.Agents))
+	for _, agent := range out.Agents {
+		alias := strings.TrimSpace(agent.Alias)
+		if _, found := byAlias[alias]; !found {
+			byAlias[alias] = agent
+		}
+	}
+	return teamRosterSnapshot{agents: byAlias, incomplete: out.Truncated || out.HasMore || strings.TrimSpace(out.NextCursor) != ""}, nil
 }

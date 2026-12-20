@@ -50,6 +50,9 @@ func errorEnvelope(err error, message string) cliErrorEnvelope {
 	if errors.As(err, &classified) {
 		body.Classification = classified.classification
 	}
+	if grant := awid.GrantRefusalCode(err); grant != "" {
+		body.Code = grant
+	}
 	return cliErrorEnvelope{Error: body}
 }
 
@@ -110,6 +113,9 @@ func codedRefusalText(err error, msg string) string {
 // as one envelope on stdout unless the command already printed output.
 func reportCLIError(stdout *trackedWriter, stderr io.Writer, err error, asJSON bool) error {
 	msg := codedRefusalText(err, err.Error())
+	if grant := awid.GrantRefusalCode(err); grant != "" {
+		msg = grantEndedText(grant, err)
+	}
 	// The message may carry a server's text: terminal controls are escaped,
 	// as aw's writeCLIError does.
 	fmt.Fprintln(stderr, termtext.Body(msg))
@@ -143,4 +149,13 @@ func (t *trackedWriter) Write(p []byte) (int, error) {
 		t.written = true
 	}
 	return t.w.Write(p)
+}
+
+// grantEndedText is a grant refusal told as what it is (aweb-adyx.11.12): the
+// code a seat stops on and the server's words, whatever request met it first.
+// The context a caller wrapped around it, a recipient lookup's or its advice
+// to retry or to use another address, cannot help a grant that ended, so it
+// is dropped.
+func grantEndedText(code string, err error) string {
+	return code + ": " + awid.DescribeError(err).Detail
 }

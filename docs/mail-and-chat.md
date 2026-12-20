@@ -341,36 +341,33 @@ is authenticated like a mail send (a grant needs `mail.send`).
 | `message_id` | The ID that the final mail will have. The author chooses it before the first draft and sends the mail with the same `message_id`. |
 | `in_reply_to` | The mail of this conversation that the draft answers. Required. |
 | `seq` | 1 for the first draft of a `message_id`, then one more for each draft. |
-| `kind` | What the draft is: see the table below. Default `text`. |
+| `kind` | What the draft is: one of the kinds in the table below, and no other (`422`). Default `text`. |
 | `text` | The whole text so far, never a delta. At most 32 KiB. Empty for a mark. For a `step`, one line of at most 120 characters, or empty. |
 | `final` | `true` on the last draft of a `message_id`. Default `false`. |
 
 A reader knows what a draft is from its `kind`, never from the order or the
 time of the drafts. All the drafts of one `message_id` share one place on the
 reader's screen. That place holds two things: the mail so far, and one status.
-A `text` draft is the mail so far, and replaces the `text` draft before. A
-draft of every other kind is a status: it says what the author does now, it
-replaces the status before, and it leaves the mail so far as it is.
+A `text` draft is the mail so far and replaces the `text` draft before. A
+draft of every other kind is a status: it says what the author does now,
+replaces the status before, and leaves the mail so far as it is.
 
-| `kind` | What it is | `text` |
-| --- | --- | --- |
-| `text` | The mail so far. | The whole text of the mail so far. |
-| `thinking` | One line that the author wrote about what it does now. | The line. A new line replaces the one before. |
-| `model_thinking` | The thinking of the author's model, as the model's service gives it. It is never part of the mail. | The whole thinking text so far of the model's present step. |
-| `step` | The author started one step of work with a tool. | The author's own description of the step: one line of plain text, at most 120 characters. Empty when the author has none. |
-| `received` | A mark: the author has the mail that the draft answers. The author has not read it yet. | Empty. |
-| `thinking_started` | A mark: the author's model thinks now. It comes when the model starts to think about the mail, and again when a step has its result. | Empty. |
+| `kind` | What it is | `text` | What a reader may show |
+| --- | --- | --- | --- |
+| `text` | The mail so far. | The whole text of the mail so far. | That text, as the mail being written, until the mail arrives. |
+| `thinking` | One line that the author wrote about what it does now. | The line. | The line, as plain text, as the status. |
+| `model_thinking` | The thinking of the author's model, as the model's service gives it. It is never part of the mail. | The whole thinking text so far of the model's present step. | That text, as plain text and apart from the mail, as the status. |
+| `step` | The author started one step of work with a tool. | The author's own description of the step: one line of plain text, at most 120 characters, or empty. | The line, as plain text, as the status; for an empty line, the reader's own words for a step of work. |
+| `received` | A mark: the author has the mail that the draft answers, and has not read it yet. | Empty. | The reader's own words that the mail was received. |
+| `thinking_started` | A mark: the author's model thinks now, when it starts on the mail and again when a step has its result. | Empty. | The reader's own words that the author is thinking. |
 
-A mark says only that a thing happened. It has no text and is never `final`
-(`422`). The words that a reader shows for a mark are the reader's own.
-
-A `step` is never `final`. Its text has no line break and no control
-character (the Unicode categories Cc, Zl and Zp), and at most 120 characters
-(`422`). The text is the author's words about a step, never the command that
-runs, its input or its result: an author that cannot say it in such words
-sends a `step` with no text, and the reader shows words of its own. A status
-can come after a `text` draft: the author wrote a part of the mail, and works
-again.
+The server takes these kinds and no other. A mark says only that a thing
+happened: it has no text and is never `final` (`422`). A `step` is never
+`final`, and its text has no line break or control character (the Unicode
+categories Cc, Zl and Zp) and at most 120 characters (`422`). The text of a
+`step` is the author's words about the step, never the command that runs, its
+input or its result. A status can come after a `text` draft: the author wrote
+part of the mail and is working again.
 
 The answer is `202` with `{"status": "accepted"}`. It means that the server took
 the draft, not that a reader got it.
@@ -411,8 +408,8 @@ Rules for a reader:
 - Use an event only when its `seq` is above the last `seq` that it used for
   that `message_id`. A slow stream gets only the newest `text` draft and the
   newest status of each mail.
-- Show the newest status with the mail so far. A newer `text` draft that has
-  more text ends the status: the author writes the mail again.
+- Show the newest status with the mail so far. A newer `text` draft with more
+  text ends the status: the author writes the mail again.
 - Show the text of a `thinking`, `model_thinking` or `step` draft as plain
   text, never as markup or a link.
 - When the mail with that `message_id` arrives, it replaces the draft. Ignore
@@ -553,7 +550,44 @@ threads, and by hand with 50):
 
 Every read and every send goes on the stream's own connection where the
 service speaks HTTP/2. A new process also asks once which compression the
-service takes.
+service takes. The sender checks of its acts share one read of the team
+roster for at most 10 seconds: a command reads the roster once
+([trust model](trust-model.md)), and this one runs for hours.
+
+### Parent threads
+
+The [thread rules](../framework/docs/aweb-threads.md#the-parent-of-a-thread)
+define the parent mail line.
+
+An agent can add a parent with `aweb mail send --parent <conversation_id>` or
+`aweb mail ask --parent <conversation_id>`. Use `--parent none` to clear it.
+The parent must be a lowercase conversation UUID. On an existing thread,
+`mail send --conversation-id <id> --parent <value>` can set the parent by itself.
+
+For a new child with a parent, the first signed mail carries `parent: <id>`.
+The body or question then continues that same thread. If the opening mail
+succeeds and delivery of the body is uncertain, use the reported conversation
+ID to check before sending again.
+
+Only a verified mail of the thread's own agent can set or clear a parent:
+the one agent that the person's thread is with. Read as that agent, only its
+own lines count, in a thread with its own person. Read as the person, only
+the other participant's lines count, when the signed mail and the sender's ID
+verify as an agent. Any other sender's line sets nothing, and between two
+agents a parent line is a message and gives no parent. The newest valid
+parent line wins. In a thread that the person is in, text views and local
+unread counts omit an agent's parent line by its key alone, like the other
+lines ("Lines are not messages"); the signature decides only whether it sets
+the parent. Between two agents it is shown and counted.
+The JSON message history retains the original mail, and
+`mail show --json` and `mail threads --state --json` expose the parent ID in
+`thread.parent_conversation_id`. Opening a parent still requires the usual
+participant-authorized read.
+
+The client refuses self-parenting and a loop it can verify before sending.
+The read view omits a self-parent or a loop the reader can verify. When a
+parent thread is private to other participants, the client has no evidence
+about that parent's links.
 
 ### Questions in a thread
 
@@ -639,11 +673,10 @@ nothing that needs a person's own confirmation.
 `aweb mail show --conversation-id ID` shows the oldest `--limit` mails (200
 by default, at most 500), as `aw` does. `--newest N` shows the newest N of
 the whole conversation instead, still oldest first, with `has_more: true`
-when older mails exist. It reads the conversation whole, in pages of 500,
-which the thread's state below needs anyway, so the window costs no request
-of its own; the service's cursor is opaque, so a cursor from a message ID
-would have nothing to stand on. `--newest` cannot be used with `--limit` or
-`--message-id`.
+when older mails exist. The client reuses the complete conversation read
+that computes thread state, following the service's opaque cursors in
+pages of up to 500. Pass a positive `N`. `--newest` cannot be used with
+`--limit` or `--message-id`.
 
 `aweb mail show --conversation-id ID --json` answers the thread's state as
 `thread`, whatever part of its mail it shows. `resolved_by` names the mail

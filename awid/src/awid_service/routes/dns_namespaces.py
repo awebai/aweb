@@ -17,7 +17,7 @@ from awid_service.deps import get_db, get_domain_verifier
 from awid.dns_verify import DnsVerificationError
 from awid.pagination import encode_cursor, validate_pagination_params
 from awid_service.delivery_origin import validate_delivery_origin
-from awid.ratelimit import count_signer, rate_limit_dep
+from awid.ratelimit import SignerCharge, rate_limit_dep, write_with_signer_charge
 from awid.dns_auth import (
     enforce_timestamp_skew,
     require_timestamp,
@@ -602,53 +602,59 @@ async def update_namespace(
             detail="An organisation record needs the covering controller request",
         )
 
-    async with db.transaction() as tx:
-        existing = await tx.fetch_one(
-            """
-            SELECT namespace_id, controller_did, parent_domain, parent_controller_key, organisation_record
-            FROM {{tables.dns_namespaces}}
-            WHERE domain = $1 AND deleted_at IS NULL
-            FOR UPDATE
-            """,
-            domain,
-        )
-        if existing is None:
-            raise HTTPException(status_code=404, detail="Namespace not found")
-        if caller_did != existing["controller_did"]:
-            raise HTTPException(
-                status_code=403,
-                detail="Only the namespace controller can update namespace metadata",
+    async def write(charge: SignerCharge) -> NamespaceResponse:
+        async with db.transaction() as tx:
+            existing = await tx.fetch_one(
+                """
+                SELECT namespace_id, controller_did, parent_domain, parent_controller_key, organisation_record
+                FROM {{tables.dns_namespaces}}
+                WHERE domain = $1 AND deleted_at IS NULL
+                FOR UPDATE
+                """,
+                domain,
             )
-        await count_signer(request, f"namespace:{domain}")
-        if sets_record:
-            _verify_record_for_update(
-                request, domain, body.organisation_record, existing["controller_did"]
-            )
-            if (
-                body.organisation_record_create_only
-                and existing["organisation_record"] is not None
-            ):
-                raise _coded("organisation_already_founded", 409)
+            if existing is None:
+                raise HTTPException(status_code=404, detail="Namespace not found")
+            if caller_did != existing["controller_did"]:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Only the namespace controller can update namespace metadata",
+                )
+            await charge(f"namespace:{domain}")
+            if sets_record:
+                _verify_record_for_update(
+                    request,
+                    domain,
+                    body.organisation_record,
+                    existing["controller_did"],
+                )
+                if (
+                    body.organisation_record_create_only
+                    and existing["organisation_record"] is not None
+                ):
+                    raise _coded("organisation_already_founded", 409)
 
-        row = await tx.fetch_one(
-            """
-            UPDATE {{tables.dns_namespaces}}
-            SET default_delivery_origin = CASE WHEN $3 THEN $2 ELSE default_delivery_origin END,
-                organisation_record = CASE WHEN $5 THEN $4::jsonb ELSE organisation_record END
-            WHERE namespace_id = $1 AND deleted_at IS NULL
-            RETURNING namespace_id, domain, controller_did, verification_status,
-                      default_delivery_origin, last_verified_at, created_at, parent_domain, parent_controller_key,
-                      organisation_record
-            """,
-            existing["namespace_id"],
-            body.default_delivery_origin,
-            sets_origin,
-            json.dumps(body.organisation_record) if sets_record else None,
-            sets_record,
-        )
-        if row is None:
-            raise HTTPException(status_code=404, detail="Namespace not found")
-    return _namespace_response(row)
+            row = await tx.fetch_one(
+                """
+                UPDATE {{tables.dns_namespaces}}
+                SET default_delivery_origin = CASE WHEN $3 THEN $2 ELSE default_delivery_origin END,
+                    organisation_record = CASE WHEN $5 THEN $4::jsonb ELSE organisation_record END
+                WHERE namespace_id = $1 AND deleted_at IS NULL
+                RETURNING namespace_id, domain, controller_did, verification_status,
+                          default_delivery_origin, last_verified_at, created_at, parent_domain, parent_controller_key,
+                          organisation_record
+                """,
+                existing["namespace_id"],
+                body.default_delivery_origin,
+                sets_origin,
+                json.dumps(body.organisation_record) if sets_record else None,
+                sets_record,
+            )
+            if row is None:
+                raise HTTPException(status_code=404, detail="Namespace not found")
+        return _namespace_response(row)
+
+    return await write_with_signer_charge(request, write)
 
 
 @router.put(
@@ -706,90 +712,96 @@ async def rotate_namespace_controller(
             )
 
     now = datetime.now(timezone.utc)
-    async with db.transaction() as tx:
-        parent_namespace = None
-        if parent_auth_present:
-            parent_namespace = await _find_parent_namespace(
-                tx, domain=domain, lock_for_share=True
-            )
-            if parent_namespace is None:
-                raise HTTPException(
-                    status_code=401, detail="Invalid parent authorization"
-                )
-            parent_signer = await _verify_parent_namespace_authorization(
-                request,
-                child_domain=domain,
-                new_controller_did=new_controller_did,
-            )
-            if parent_signer != parent_namespace["controller_did"]:
-                raise HTTPException(
-                    status_code=401, detail="Invalid parent authorization"
-                )
 
-        existing = await tx.fetch_one(
-            """
-            SELECT namespace_id, controller_did, parent_domain, parent_controller_key
-            FROM {{tables.dns_namespaces}}
-            WHERE domain = $1 AND deleted_at IS NULL
-            FOR UPDATE
-            """,
-            domain,
-        )
-        if existing is None:
-            raise HTTPException(status_code=404, detail="Namespace not found")
+    async def write(charge: SignerCharge) -> NamespaceResponse:
+        async with db.transaction() as tx:
+            parent_namespace = None
+            if parent_auth_present:
+                parent_namespace = await _find_parent_namespace(
+                    tx, domain=domain, lock_for_share=True
+                )
+                if parent_namespace is None:
+                    raise HTTPException(
+                        status_code=401, detail="Invalid parent authorization"
+                    )
+                parent_signer = await _verify_parent_namespace_authorization(
+                    request,
+                    child_domain=domain,
+                    new_controller_did=new_controller_did,
+                )
+                if parent_signer != parent_namespace["controller_did"]:
+                    raise HTTPException(
+                        status_code=401, detail="Invalid parent authorization"
+                    )
 
-        await count_signer(request, f"namespace:{domain}")
-
-        if parent_namespace is not None:
-            await record_delegation(tx, domain=domain, parent=parent_namespace)
-        row = await tx.fetch_one(
-            """
-            UPDATE {{tables.dns_namespaces}}
-            SET controller_did = $2,
-                verification_status = 'verified',
-                last_verified_at = $3
-            WHERE domain = $1 AND deleted_at IS NULL
-            RETURNING namespace_id, domain, controller_did, verification_status,
-                      default_delivery_origin, last_verified_at, created_at, parent_domain, parent_controller_key
-            """,
-            domain,
-            new_controller_did,
-            now,
-        )
-        if row is None:
-            raise HTTPException(status_code=404, detail="Namespace not found")
-        if (
-            proves_root(dns_authority, new_controller_did)
-            or parent_namespace is not None
-        ):
-            # Recovery compares against the open epoch, not the stored row,
-            # which reverify may already have moved to this key.
-            epoch = await open_epoch_of(tx, domain, for_update=True)
-            previous_key = (
-                epoch["did_key"] if epoch is not None else existing["controller_did"]
+            existing = await tx.fetch_one(
+                """
+                SELECT namespace_id, controller_did, parent_domain, parent_controller_key
+                FROM {{tables.dns_namespaces}}
+                WHERE domain = $1 AND deleted_at IS NULL
+                FOR UPDATE
+                """,
+                domain,
             )
-            if previous_key != new_controller_did:
-                await withdraw_delegated_children(tx, domain=domain)
-            elif epoch is None:
-                await withdraw_delegated_children(
-                    tx, domain=domain, retaining_key=new_controller_did
+            if existing is None:
+                raise HTTPException(status_code=404, detail="Namespace not found")
+
+            await charge(f"namespace:{domain}")
+
+            if parent_namespace is not None:
+                await record_delegation(tx, domain=domain, parent=parent_namespace)
+            row = await tx.fetch_one(
+                """
+                UPDATE {{tables.dns_namespaces}}
+                SET controller_did = $2,
+                    verification_status = 'verified',
+                    last_verified_at = $3
+                WHERE domain = $1 AND deleted_at IS NULL
+                RETURNING namespace_id, domain, controller_did, verification_status,
+                          default_delivery_origin, last_verified_at, created_at, parent_domain, parent_controller_key
+                """,
+                domain,
+                new_controller_did,
+                now,
+            )
+            if row is None:
+                raise HTTPException(status_code=404, detail="Namespace not found")
+            if (
+                proves_root(dns_authority, new_controller_did)
+                or parent_namespace is not None
+            ):
+                # Recovery compares against the open epoch, not the stored row,
+                # which reverify may already have moved to this key.
+                epoch = await open_epoch_of(tx, domain, for_update=True)
+                previous_key = (
+                    epoch["did_key"]
+                    if epoch is not None
+                    else existing["controller_did"]
                 )
-            if epoch is None or epoch["did_key"] != new_controller_did:
-                await open_epoch(
-                    tx,
-                    domain=domain,
-                    did_key=new_controller_did,
-                    continuity=REPLACED,
-                    clock=app_clock(request.app),
-                )
-    if existing["controller_did"] != new_controller_did:
-        logger.warning(
-            "Namespace controller rotated: domain=%s old_controller_did=%s new_controller_did=%s",
-            domain,
-            existing["controller_did"],
-            new_controller_did,
-        )
-    return _namespace_response(row)
+                if previous_key != new_controller_did:
+                    await withdraw_delegated_children(tx, domain=domain)
+                elif epoch is None:
+                    await withdraw_delegated_children(
+                        tx, domain=domain, retaining_key=new_controller_did
+                    )
+                if epoch is None or epoch["did_key"] != new_controller_did:
+                    await open_epoch(
+                        tx,
+                        domain=domain,
+                        did_key=new_controller_did,
+                        continuity=REPLACED,
+                        clock=app_clock(request.app),
+                    )
+        if existing["controller_did"] != new_controller_did:
+            logger.warning(
+                "Namespace controller rotated: domain=%s old_controller_did=%s new_controller_did=%s",
+                domain,
+                existing["controller_did"],
+                new_controller_did,
+            )
+        return _namespace_response(row)
+
+    return await write_with_signer_charge(request, write)
 
 
 @router.post(
@@ -826,67 +838,70 @@ async def rotate_namespace_with_previous_key(
     ):
         raise _coded("evidence_unavailable", 503)
 
-    async with db.transaction() as tx:
-        existing = await tx.fetch_one(
-            """
-            SELECT namespace_id, controller_did, parent_domain, parent_controller_key
-            FROM {{tables.dns_namespaces}}
-            WHERE domain = $1 AND deleted_at IS NULL
-            FOR UPDATE
-            """,
+    async def write(charge: SignerCharge) -> NamespaceResponse:
+        async with db.transaction() as tx:
+            existing = await tx.fetch_one(
+                """
+                SELECT namespace_id, controller_did, parent_domain, parent_controller_key
+                FROM {{tables.dns_namespaces}}
+                WHERE domain = $1 AND deleted_at IS NULL
+                FOR UPDATE
+                """,
+                domain,
+            )
+            if existing is None:
+                raise HTTPException(status_code=404, detail="Namespace not found")
+            if authority.inherited and not proves_root(
+                authority, body["previous_did_key"], domain=domain, namespace=existing
+            ):
+                raise _coded("evidence_unavailable", 503)
+            try:
+                enforce_timestamp_skew(require_timestamp(request))
+            except HTTPException as exc:
+                raise _coded("invalid_signature", 401) from exc
+            epoch = await open_epoch_of(tx, domain, for_update=True)
+            if epoch is None or (epoch["seq"], epoch["did_key"]) != (
+                body["from_seq"],
+                body["previous_did_key"],
+            ):
+                raise _coded("head_conflict", 409)
+            await charge(f"namespace:{domain}")
+            row = await tx.fetch_one(
+                """
+                UPDATE {{tables.dns_namespaces}}
+                SET controller_did = $2,
+                    verification_status = 'verified',
+                    last_verified_at = $3
+                WHERE domain = $1 AND deleted_at IS NULL
+                RETURNING namespace_id, domain, controller_did, verification_status,
+                          default_delivery_origin, last_verified_at, created_at, parent_domain, parent_controller_key
+                """,
+                domain,
+                body["new_did_key"],
+                datetime.now(timezone.utc),
+            )
+            await open_epoch(
+                tx,
+                domain=domain,
+                did_key=body["new_did_key"],
+                continuity=ROTATED,
+                clock=app_clock(request.app),
+            )
+            await advance_delegated_children(
+                tx,
+                domain=domain,
+                previous_key=body["previous_did_key"],
+                controller_key=body["new_did_key"],
+            )
+        logger.warning(
+            "Namespace controller rotated with previous-key consent: domain=%s from_seq=%s new_controller_did=%s",
             domain,
-        )
-        if existing is None:
-            raise HTTPException(status_code=404, detail="Namespace not found")
-        if authority.inherited and not proves_root(
-            authority, body["previous_did_key"], domain=domain, namespace=existing
-        ):
-            raise _coded("evidence_unavailable", 503)
-        try:
-            enforce_timestamp_skew(require_timestamp(request))
-        except HTTPException as exc:
-            raise _coded("invalid_signature", 401) from exc
-        epoch = await open_epoch_of(tx, domain, for_update=True)
-        if epoch is None or (epoch["seq"], epoch["did_key"]) != (
             body["from_seq"],
-            body["previous_did_key"],
-        ):
-            raise _coded("head_conflict", 409)
-        await count_signer(request, f"namespace:{domain}")
-        row = await tx.fetch_one(
-            """
-            UPDATE {{tables.dns_namespaces}}
-            SET controller_did = $2,
-                verification_status = 'verified',
-                last_verified_at = $3
-            WHERE domain = $1 AND deleted_at IS NULL
-            RETURNING namespace_id, domain, controller_did, verification_status,
-                      default_delivery_origin, last_verified_at, created_at, parent_domain, parent_controller_key
-            """,
-            domain,
             body["new_did_key"],
-            datetime.now(timezone.utc),
         )
-        await open_epoch(
-            tx,
-            domain=domain,
-            did_key=body["new_did_key"],
-            continuity=ROTATED,
-            clock=app_clock(request.app),
-        )
-        await advance_delegated_children(
-            tx,
-            domain=domain,
-            previous_key=body["previous_did_key"],
-            controller_key=body["new_did_key"],
-        )
-    logger.warning(
-        "Namespace controller rotated with previous-key consent: domain=%s from_seq=%s new_controller_did=%s",
-        domain,
-        body["from_seq"],
-        body["new_did_key"],
-    )
-    return _namespace_response(row)
+        return _namespace_response(row)
+
+    return await write_with_signer_charge(request, write)
 
 
 @router.get(
@@ -988,84 +1003,90 @@ async def delete_namespace(
         request, domain=domain, operation="delete_namespace"
     )
 
-    # Transactional: lock the row, verify ownership, then delete
-    async with db.transaction() as tx:
-        # The certificate guard needs a snapshot taken after the namespace lock
-        # wait, including any registration that committed while we waited.
-        await tx.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
-        row = await tx.fetch_one(
-            """
-            SELECT namespace_id, controller_did, parent_domain, parent_controller_key
-            FROM {{tables.dns_namespaces}}
-            WHERE domain = $1 AND deleted_at IS NULL
-            FOR UPDATE
-            """,
-            domain,
-        )
-        if row is None:
-            raise HTTPException(status_code=404, detail="Namespace not found")
-
-        if caller_did != row["controller_did"]:
-            raise HTTPException(
-                status_code=403,
-                detail="Only the namespace controller can delete",
+    async def write(charge: SignerCharge) -> dict:
+        async with db.transaction() as tx:
+            # The certificate guard needs a snapshot taken after the namespace lock
+            # wait, including any registration that committed while we waited.
+            await tx.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            row = await tx.fetch_one(
+                """
+                SELECT namespace_id, controller_did, parent_domain, parent_controller_key
+                FROM {{tables.dns_namespaces}}
+                WHERE domain = $1 AND deleted_at IS NULL
+                FOR UPDATE
+                """,
+                domain,
             )
-        await count_signer(request, f"namespace:{domain}")
+            if row is None:
+                raise HTTPException(status_code=404, detail="Namespace not found")
 
-        active_cert = await tx.fetch_one(
-            """
-            SELECT tc.certificate_id
-            FROM {{tables.teams}} t
-            JOIN {{tables.team_certificates}} tc ON tc.team_uuid = t.team_uuid
-            WHERE t.domain = $1
-              AND t.deleted_at IS NULL
-              AND tc.revoked_at IS NULL
-            LIMIT 1
-            """,
-            domain,
-        )
-        if active_cert is not None:
-            raise HTTPException(
-                status_code=409, detail="Namespace has active certificates"
+            if caller_did != row["controller_did"]:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Only the namespace controller can delete",
+                )
+            await charge(f"namespace:{domain}")
+
+            active_cert = await tx.fetch_one(
+                """
+                SELECT tc.certificate_id
+                FROM {{tables.teams}} t
+                JOIN {{tables.team_certificates}} tc ON tc.team_uuid = t.team_uuid
+                WHERE t.domain = $1
+                  AND t.deleted_at IS NULL
+                  AND tc.revoked_at IS NULL
+                LIMIT 1
+                """,
+                domain,
             )
+            if active_cert is not None:
+                raise HTTPException(
+                    status_code=409, detail="Namespace has active certificates"
+                )
 
-        # Every certificate is revoked by now, and the rows stay: a team's
-        # revocations outlive the team and its namespace (docs/awid-sot.md,
-        # revocations).
-        now = datetime.now(timezone.utc)
-        await tx.execute(
-            """
-            UPDATE {{tables.teams}}
-            SET deleted_at = $2
-            WHERE domain = $1 AND deleted_at IS NULL
-            """,
-            domain,
-            now,
-        )
-        await tx.execute(
-            """
-            UPDATE {{tables.public_addresses}}
-            SET deleted_at = $2
-            WHERE namespace_id = $1 AND deleted_at IS NULL
-            """,
-            row["namespace_id"],
-            now,
-        )
-        await tx.execute(
-            """
-            UPDATE {{tables.dns_namespaces}}
-            SET deleted_at = $2
-            WHERE namespace_id = $1 AND deleted_at IS NULL
-            """,
-            row["namespace_id"],
-            now,
-        )
-        await retire_namespace_controller(
-            tx, domain=domain, clock=app_clock(request.app)
-        )
-        await withdraw_delegated_children(tx, domain=domain)
+            # Every certificate is revoked by now, and the rows stay: a team's
+            # revocations outlive the team and its namespace (docs/awid-sot.md,
+            # revocations).
+            now = datetime.now(timezone.utc)
+            await tx.execute(
+                """
+                UPDATE {{tables.teams}}
+                SET deleted_at = $2
+                WHERE domain = $1 AND deleted_at IS NULL
+                """,
+                domain,
+                now,
+            )
+            await tx.execute(
+                """
+                UPDATE {{tables.public_addresses}}
+                SET deleted_at = $2
+                WHERE namespace_id = $1 AND deleted_at IS NULL
+                """,
+                row["namespace_id"],
+                now,
+            )
+            await tx.execute(
+                """
+                UPDATE {{tables.dns_namespaces}}
+                SET deleted_at = $2
+                WHERE namespace_id = $1 AND deleted_at IS NULL
+                """,
+                row["namespace_id"],
+                now,
+            )
+            await retire_namespace_controller(
+                tx, domain=domain, clock=app_clock(request.app)
+            )
+            await withdraw_delegated_children(tx, domain=domain)
 
-    return {"deleted": True, "namespace_id": str(row["namespace_id"]), "domain": domain}
+        return {
+            "deleted": True,
+            "namespace_id": str(row["namespace_id"]),
+            "domain": domain,
+        }
+
+    return await write_with_signer_charge(request, write)
 
 
 # ---------------------------------------------------------------------------

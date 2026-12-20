@@ -5,7 +5,11 @@
   itself (`parent_is_thread`), or a thread whose own chain of parents leads
   back to this thread (`parent_loop`). A parent that this identity cannot read
   (another agent's thread with the person) is sent, with no loop check.
-  `--parent none` stays allowed. On read, `mail show` and
+  `--parent none` stays allowed. A person, and an agent that the client
+  cannot verify, gets `parent_requires_agent`. A parent counts only from
+  the thread's own agent, in a thread with its person: between two agents a
+  parent line is a message and gives no parent, so the client reads no
+  chain there and sends the line. On read, `mail show` and
   `mail threads --state` give no `parent_conversation_id` for a stored parent
   line that names the thread itself or makes a loop: such a thread reads as a
   top thread.

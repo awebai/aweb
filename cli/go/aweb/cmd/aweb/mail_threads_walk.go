@@ -145,7 +145,7 @@ func rowsToAdjust(resp *awid.ConversationsResponse) []*awid.ConversationItem {
 		if thread.ConversationID == "" {
 			continue
 		}
-		if _, _, looksLikeParent := parseParentLine(thread.LastMessagePreview); !looksLikeParent && thread.UnreadCount == 0 {
+		if _, looksLikeParent := parentLine(thread.LastMessagePreview); !looksLikeParent && thread.UnreadCount == 0 {
 			continue
 		}
 		rows = append(rows, thread)

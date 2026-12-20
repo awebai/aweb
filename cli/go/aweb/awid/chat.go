@@ -865,6 +865,7 @@ func (c *Client) ChatHistory(ctx context.Context, p ChatHistoryParams) (*ChatHis
 	if err := c.Get(ctx, path, &out); err != nil {
 		return nil, err
 	}
+	ctx = WithSenderRosterRead(ctx)
 	for i := range out.Messages {
 		m := &out.Messages[i]
 		if err := c.verifyReceivedChatMessage(ctx, m, p.SessionID, m.FromAgent, p.KeepUndecryptable); err != nil {

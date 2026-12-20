@@ -73,6 +73,9 @@ var (
 	mailSyncOverlap = 2 * time.Minute
 	// mailSyncEvery is the least time between the starts of two catch-ups.
 	mailSyncEvery = 10 * time.Second
+	// mailSyncRosterLife is how long the acts of the process share one read
+	// of the team roster for their sender checks (rosterRead).
+	mailSyncRosterLife = 10 * time.Second
 	// A catch-up that failed runs again after mailSyncRetryInitial, and after
 	// twice the last wait each time, up to mailSyncRetryMax.
 	mailSyncRetryInitial = time.Second
@@ -210,6 +213,26 @@ type mailSync struct {
 	seen      map[string]struct{}
 	seenOrder []string
 	outErr    error
+
+	// roster is the context whose reads share one read of the team roster,
+	// made at rosterAt (rosterRead).
+	rosterMu sync.Mutex
+	roster   context.Context
+	rosterAt time.Time
+}
+
+// rosterRead is ctx, the process's context, with the roster read that the
+// acts of the last mailSyncRosterLife share. A command reads the team roster
+// once for its sender checks (awid.WithSenderRosterRead), and this one runs
+// for hours: with that one read, a member that joined, left or changed its key
+// after the start would be checked against the roster of the start.
+func (s *mailSync) rosterRead(ctx context.Context) context.Context {
+	s.rosterMu.Lock()
+	defer s.rosterMu.Unlock()
+	if s.roster == nil || time.Since(s.rosterAt) >= mailSyncRosterLife {
+		s.roster, s.rosterAt = awid.WithNewSenderRosterRead(ctx), time.Now()
+	}
+	return s.roster
 }
 
 func runMailSync(cmd *cobra.Command, since string) error {
@@ -470,6 +493,7 @@ func (s *mailSync) eventPrinted(ev *awid.AgentEvent) {
 // printed, or that is older than the cursor that the program gave, the
 // program already has, and nothing is read for it.
 func (s *mailSync) fetch(ctx context.Context, arrival syncArrival) {
+	ctx = s.rosterRead(ctx)
 	if s.printed(arrival.messageID) {
 		return
 	}
@@ -544,6 +568,7 @@ func (s *mailSync) printThread(ctx context.Context, m messaging, conversationID 
 // than that. It prints the error line of a read that fails, and no synced
 // line then.
 func (s *mailSync) catchUp(ctx context.Context, m messaging) error {
+	ctx = s.rosterRead(ctx)
 	s.lastCatchUp = time.Now()
 	err := s.readThreads(ctx, m)
 	if err != nil {
@@ -781,6 +806,7 @@ func (s *mailSync) readLine(ctx context.Context, line []byte, sends chan<- syncO
 // prints the line of the mail as the service holds it, after the line of its
 // thread when the thread is new.
 func (s *mailSync) send(ctx context.Context, op syncOp) {
+	ctx = s.rosterRead(ctx)
 	failed := func(code string, err error) {
 		s.emit(syncErrorLine{Type: "error", ID: op.ID, Code: code, Message: syncErrorText(err)})
 	}

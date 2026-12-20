@@ -704,6 +704,10 @@ Entry-field values specific to this op:
 - `authorized_by`: equals `new_did_key` — the identity holder
   authorizes its own registration
 - `proof` is signed by the private half of `new_did_key`
+- `state_hash`: the canonical state of this `did_aw` and `new_did_key`. The
+  registry checks the proof first (`401 invalid proof`), then refuses a
+  signed `state_hash` other than that state with `400 state_hash mismatch`
+  before writing anything, as `rotate_key` does
 
 `awid.log.initial_registration_entry(did_key, timestamp=...)` builds these
 entry fields; `log_entry_payload(**entry)` is the signed payload.

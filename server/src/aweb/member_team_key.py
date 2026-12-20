@@ -41,6 +41,7 @@ from aweb.certificate_registration import (
 )
 from aweb.identity_scope import IdentityScope
 from aweb.member_status import MemberStatus as MemberStatus
+from aweb.request_evidence import EvidenceMiss, active_request_evidence
 from aweb.service_errors import NotFoundError
 from aweb.team_registry import refresh_certificate_standing, revoked_certificates
 from aweb.team_scope import member_team_scope as member_team_scope
@@ -661,6 +662,48 @@ async def current_membership(
     )
 
 
+async def members_in_standing(
+    registry_client,
+    team_id: str,
+    rows: list[Mapping[str, Any]],
+    *,
+    request: Request | None = None,
+) -> list[Mapping[str, Any]]:
+    """The rows of one team whose admitting certificate is in standing.
+
+    current_membership's standing rule for a listing: one standing read for
+    the team, never one per member (docs/identity-messaging-contract.md:93-96).
+    Each row carries certificate_id; an unavailable read fails closed as it
+    does for one member.
+    """
+    certificate_ids = {
+        cid for row in rows if (cid := str(row.get("certificate_id") or "").strip())
+    }
+    standings = await read_certificate_standings(
+        registry_client, team_id, certificate_ids, request=request
+    )
+    listed = []
+    for row in rows:
+        cid = str(row.get("certificate_id") or "").strip()
+        if not cid:
+            listed.append(row)
+            continue
+        standing = standings[cid]
+        if standing.state is CertificateStandingState.UNAVAILABLE:
+            _with_certificate_standing(row, team_id, cid, standing)  # raises 503
+        if standing.state is CertificateStandingState.ACTIVE:
+            listed.append(row)
+    if len(listed) < len(rows):
+        # Revocation keeps the runtime row (docs/aweb-sot.md:1564-1567), so a
+        # listing meets it on every request: one line, not one per member.
+        logger.debug(
+            "Listing for %s omits %d members not in standing",
+            team_id,
+            len(rows) - len(listed),
+        )
+    return listed
+
+
 def _with_certificate_standing(
     row: Mapping[str, Any],
     team_id: str,
@@ -693,6 +736,71 @@ def _strip_team_context(
     return {**row, "team_id": None, "alias": None, "agent_id": None}
 
 
+async def request_certificate_standings(
+    registry_client,
+    certificates_by_team: Mapping[str, Collection[str]],
+    *,
+    request: Request | None = None,
+    mode: RegistrationMode | None = None,
+) -> dict[str, dict[str, CertificateStanding]]:
+    """Standing per (team, certificate), from the request's evidence when it has one.
+
+    ``request`` and ``mode`` are read_certificate_standings' own; a mode other
+    than the configured one is part of the evidence key.
+
+    Outside commit_with_request_evidence this is read_certificate_standings, as
+    it always was. Inside, each pair is read once, through the same owner with
+    the same parameters, before the commit's transaction; under its locks a pair
+    the evidence lacks raises EvidenceMiss rather than reading the registry, and
+    a read that failed raises its own error again where it was asked.
+    """
+    evidence = active_request_evidence()
+    if evidence is None:
+        return {
+            team_id: await read_certificate_standings(
+                registry_client, team_id, certificate_ids, request=request, mode=mode
+            )
+            for team_id, certificate_ids in certificates_by_team.items()
+        }
+
+    def key(team_id: str, cid: str) -> tuple:
+        pair = ("certificate_standing", team_id, cid)
+        return pair if mode is None else (*pair, mode)
+
+    missing = {
+        team_id: sorted(
+            cid for cid in certificate_ids if key(team_id, cid) not in evidence.entries
+        )
+        for team_id, certificate_ids in certificates_by_team.items()
+    }
+    missing = {team_id: cids for team_id, cids in missing.items() if cids}
+
+    async def fill() -> None:
+        for team_id, cids in missing.items():
+            try:
+                standings: Mapping[str, Any] = await read_certificate_standings(
+                    registry_client, team_id, cids, request=request, mode=mode
+                )
+            except Exception as exc:  # noqa: BLE001 - raised again where it was asked
+                standings = {cid: exc for cid in cids}
+            for cid in cids:
+                evidence.entries[key(team_id, cid)] = standings[cid]
+
+    if missing:
+        if evidence.sealed:
+            raise EvidenceMiss(fill)
+        await fill()
+    result: dict[str, dict[str, CertificateStanding]] = {}
+    for team_id, certificate_ids in certificates_by_team.items():
+        result[team_id] = {}
+        for cid in certificate_ids:
+            standing = evidence.entries[key(team_id, cid)]
+            if isinstance(standing, Exception):
+                raise standing
+            result[team_id][cid] = standing
+    return result
+
+
 async def current_member_team_ids_for_identities(
     db,
     *identities: Collection[str],
@@ -722,14 +830,11 @@ async def current_member_team_ids_for_identities(
     for row, certificate_id in projected:
         if certificate_id:
             certificates_by_team.setdefault(row["team_id"], set()).add(certificate_id)
-    # Read after the row selection and any caller-held locks. Each team keeps
+    # Decided after the row selection and any caller-held locks. Each team keeps
     # its own registry origin and each certificate its own standing decision.
-    standings_by_team = {
-        team_id: await read_certificate_standings(
-            registry_client, team_id, certificate_ids
-        )
-        for team_id, certificate_ids in certificates_by_team.items()
-    }
+    standings_by_team = await request_certificate_standings(
+        registry_client, certificates_by_team
+    )
     results = []
     for scope in scopes:
         teams = set()

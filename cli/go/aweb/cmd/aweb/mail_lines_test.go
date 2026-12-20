@@ -16,6 +16,12 @@ import (
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
+// Two conversation IDs that a test names as parents.
+const (
+	testParentUUID1 = "11111111-2222-4333-8444-555555555555"
+	testParentUUID2 = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+)
+
 // plainMailOf is a signed plain mail of a thread, as threadMailOf is an act.
 func plainMailOf(id string, from, to threadIdentity, body string) awid.InboxMessage {
 	payload := awid.CanonicalJSON(&awid.MessageEnvelope{
@@ -184,13 +190,13 @@ func TestThreadStateReadsLines(t *testing.T) {
 	})
 
 	t.Run("a parent line that names the thread itself gives no parent", func(t *testing.T) {
-		// The newest line names the thread itself: the older one no longer holds.
-		p1 := plainMailOf("p1", agent, person, "parent: "+testParentUUID1)
-		self := plainMailOf("p2", agent, person, "parent: "+testParentUUID2)
-		p1.ConversationID, self.ConversationID = testParentUUID2, testParentUUID2
-		state := threadStateOfForPerson(testParentUUID2, []awid.InboxMessage{p1, self}, binding, person.id())
-		if state.ParentConversationID != "" {
-			t.Fatalf("a thread that names itself reads parent %q; want none", state.ParentConversationID)
+		// The parent is folded by upstream's rule (foldThreadParents), and
+		// show and threads --state drop a parent that leads back to the
+		// thread (walkThreadParents). The thread itself is such a parent,
+		// found before any read.
+		loop, err := walkThreadParents(context.Background(), messaging{}, testParentUUID2, testParentUUID2, nil)
+		if err != nil || !loop {
+			t.Fatalf("a thread that names itself: loop %t, err %v; want a loop, which a reader reads as no parent", loop, err)
 		}
 	})
 }

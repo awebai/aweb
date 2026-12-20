@@ -238,21 +238,21 @@ func privateRedis(t *testing.T) string {
 // startRedis starts a private redis-server, with no persistence, and returns
 // its URL and what stops it.
 func startRedis() (string, func(), error) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	reserved, err := reserveFixturePort()
 	if err != nil {
 		return "", nil, err
 	}
-	port := listener.Addr().(*net.TCPAddr).Port
-	if err := listener.Close(); err != nil {
-		return "", nil, err
-	}
+	port := reserved.Port
 	directory, err := os.MkdirTemp("", "aweb-redis-")
 	if err != nil {
+		reserved.done()
 		return "", nil, err
 	}
 	server := exec.Command("redis-server", "--port", strconv.Itoa(port), "--bind", "127.0.0.1",
 		"--save", "", "--appendonly", "no", "--dir", directory)
+	reserved.release()
 	if err := server.Start(); err != nil {
+		reserved.done()
 		_ = os.RemoveAll(directory)
 		return "", nil, fmt.Errorf("start redis-server: %w", err)
 	}
@@ -260,6 +260,7 @@ func startRedis() (string, func(), error) {
 		_ = server.Process.Kill()
 		_ = server.Wait()
 		_ = os.RemoveAll(directory)
+		reserved.done()
 	}
 	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
 	deadline := time.Now().Add(10 * time.Second)

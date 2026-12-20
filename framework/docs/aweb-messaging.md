@@ -248,7 +248,9 @@ agent must be a current member and enroll their launch machine with
 `aweb machine add`. The operator keeps the team's holder online where its
 current signing key is already held. On a supported custodian host,
 `aweb wake service install` starts the unit under the custodian account and
-`aweb wake service status` reports whether the unit is running. An existing
+`aweb wake service status` reports whether the unit is running, and which
+teams its key holder holds and at which registry, or why it holds none, with
+its last error. An existing
 standing wake store can also use the [foreground broker](../../docs/design/aweb-cli.md#28-the-wake-service)
 under the operator's supervisor. The team's published service carries the
 signed request and response. Custody isolation requires a host or OS
@@ -264,7 +266,15 @@ Without the exact signed answer after the request deadline, the admission
 stays pending with `seat_binding_unavailable`. Keep the original request and
 retry it to read the holder's answer. The holder decides within the request's
 lifetime. A registry certificate alone leaves the outcome unsettled. Other
-refusals end the start at once and the start reports the refusal.
+refusals end the start at once and the start reports the refusal. One
+of them is `key_holder_unseen`: the team's service says no key holder has
+ever asked for the team's requests, so the start stops within seconds and
+names the computer whose wake service to start. Another is
+`key_holder_unsupported`: the team's service has no admission-request
+routes, as a service older than the client does, so no holder can be asked;
+the agent is admitted where the team's key is, or after that service is
+updated. A holder logs once as it
+starts which teams it holds and at which registry, or that it holds none.
 
 The answer is read as the controller's admission is (operation `admit`),
 and its exact bytes are the owner's receipt. The Admission the steps after
@@ -597,8 +607,7 @@ seat identity home.
 
 - Retire retries the original request of a start that asked a key holder. A
   confirmed admission can proceed to cleanup. A pending native result keeps
-  the home and its receipt (`seat_admission_unsettled`). An older pinned
-  native client can return its terminal `key_holder_unanswered` result.
+  the home and its receipt (`seat_admission_unsettled`).
 - A start whose admission by a founder home did not end (admit `intended`)
   is settled the same way. Only the founder home's own record of that
   attempt says how far it went, so retire runs the start's own request again

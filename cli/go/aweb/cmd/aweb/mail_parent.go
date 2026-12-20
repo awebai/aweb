@@ -2,318 +2,363 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 	"unicode"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/idexchange"
+	"github.com/awebai/aw/aweb/internal/registrysel"
 )
 
-const parentLinePrefix = "parent: "
+const (
+	parentLinePrefix = "parent: "
+	maxParentWalk    = 32
+)
 
-// personIDCache memoizes the resolved person ID for one messaging client so
-// commands that inspect multiple threads or re-read a thread call executeWho
-// at most once.
-type personIDCache struct {
-	done bool
-	id   string
-}
-
-// validateParentFlag checks the value of --parent: it must be "none" or a
-// lowercase UUID in the form the client prints a conversation ID.
-func validateParentFlag(raw string) (string, error) {
-	v := strings.TrimSpace(raw)
-	if v == "none" || conversationUUID.MatchString(v) {
-		return v, nil
+func parentFlag(raw string) (string, error) {
+	value := strings.TrimSpace(raw)
+	if value == "none" || conversationUUID.MatchString(value) {
+		return value, nil
 	}
-	return "", usage("--parent must be a lowercase conversation UUID or \"none\", got %q", raw)
+	return "", usage("--parent must be a lowercase conversation UUID or none")
 }
 
-// parentLineBody formats the wire body of a parent line.
-func parentLineBody(parent string) string {
-	return parentLinePrefix + parent
-}
-
-// parseParentLine parses a mail body according to "The parent of a thread, v1":
-// after any leading whitespace, the body must begin with the exact eight
-// characters "parent: ". The value is the rest of the first line (CRLF treated
-// as LF) with whitespace trimmed at both ends; later lines are dropped.
-//
-// isParentLine reports whether the body is a parent line at all (and therefore
-// hidden as a non-message when sent by an agent). valid reports whether value
-// is "none" or a lowercase conversation UUID; an invalid value sets nothing
-// while the line remains hidden.
-func parseParentLine(body string) (value string, valid bool, isParentLine bool) {
-	trimmed := strings.TrimLeftFunc(body, unicode.IsSpace)
-	rest, ok := strings.CutPrefix(trimmed, parentLinePrefix)
+// parentLine reads the first line. An invalid value leaves the current
+// parent alone, even when this is an otherwise verified agent control line.
+func parentLine(body string) (string, bool) {
+	value, ok := strings.CutPrefix(strings.TrimLeftFunc(body, unicode.IsSpace), parentLinePrefix)
 	if !ok {
-		return "", false, false
+		return "", false
 	}
-	rest = strings.ReplaceAll(rest, "\r\n", "\n")
-	if nl := strings.IndexByte(rest, '\n'); nl >= 0 {
-		rest = rest[:nl]
-	}
-	v := strings.TrimSpace(rest)
-	if v == "none" || conversationUUID.MatchString(v) {
-		return v, true, true
-	}
-	return "", false, true
+	first, _, _ := strings.Cut(value, "\n")
+	return strings.TrimSpace(first), true
 }
 
-// resolveThreadPersonID returns personID when known, or else the addressee of
-// any verified ThreadAsk in messages (which is always the person). Returns ""
-// when the person cannot be established.
-func resolveThreadPersonID(messages []awid.InboxMessage, personID string) string {
-	if personID != "" {
-		return personID
+// signedParentParties accepts only a verified message bound to this exact
+// conversation and its presented sender. Body text alone gives no authority.
+func signedParentParties(message awid.InboxMessage) (sender, recipient string) {
+	if message.DecryptError != "" || message.ThreadAct() != nil ||
+		(message.VerificationStatus != awid.Verified && message.VerificationStatus != awid.VerifiedCustodial) {
+		return "", ""
 	}
-	for _, msg := range messages {
-		if msg.VerificationStatus != awid.Verified && msg.VerificationStatus != awid.VerifiedCustodial {
-			continue
+	if envelope := message.Encrypted; envelope != nil {
+		if envelope.Kind != "mail" || envelope.MessageID != message.MessageID ||
+			envelope.ConversationID != message.ConversationID || envelope.From.DID != message.FromDID ||
+			envelope.From.StableID != message.FromStableID || len(envelope.Recipients) != 1 {
+			return "", ""
 		}
-		if act := msg.ThreadAct(); act != nil && act.Act == awid.ThreadAsk && act.ToStableID != "" {
-			return act.ToStableID
-		}
+		to := envelope.Recipients[0]
+		return firstNonEmpty(envelope.From.StableID, envelope.From.DID), firstNonEmpty(to.StableID, to.DID)
 	}
-	return ""
+	var payload struct {
+		Body string `json:"body"`
+	}
+	if json.Unmarshal([]byte(message.SignedPayload), &payload) != nil || payload.Body != message.Body {
+		return "", ""
+	}
+	return message.SignedMailParties()
 }
 
-// isPersonSender reports whether msg was sent by personID.
-func isPersonSender(msg awid.InboxMessage, personID string) bool {
-	if personID == "" {
+func verifiedParentAgent(ctx context.Context, c messaging, message awid.InboxMessage, sender, other string) bool {
+	if c.person == nil {
+		if sender != c.identity().id() {
+			return false
+		}
+		who, err := executeWho(ctx, c.Home, "", teamServiceResolver)
+		return err == nil && parentAgentIdentity(who, sender) && who.HumanID != nil && *who.HumanID == other
+	}
+	// A person cannot give a parent. Verify the other participant's exact
+	// original message and ID presentation through the ordinary verifier.
+	if other != c.identity().id() {
 		return false
 	}
-	if msg.FromStableID == personID || msg.FromDID == personID {
-		return true
-	}
-	if sender, _ := msg.SignedMailParties(); sender != "" && sender == personID {
-		return true
-	}
-	return false
-}
-
-// isMessageFrom reports whether msg was sent by id.
-func isMessageFrom(msg awid.InboxMessage, id threadIdentity) bool {
-	if id.id() == "" {
-		return false
-	}
-	if id.is(threadIdentity{msg.FromDID, msg.FromStableID}) {
-		return true
-	}
-	if sender, _ := msg.SignedMailParties(); sender != "" && sender == id.id() {
-		return true
-	}
-	return false
-}
-
-// isAgentParentLine reports whether msg is a hidden parent line sent by an
-// agent. A person's mail starting with "parent: " is a normal message. When
-// personID is empty (the person could not be established), this fails visible
-// and returns false so a person's message is never hidden or taken as a parent.
-func isAgentParentLine(msg awid.InboxMessage, personID string) bool {
-	if personID == "" {
-		return false
-	}
-	if msg.DecryptError != "" || msg.ThreadAct() != nil {
-		return false
-	}
-	if isPersonSender(msg, personID) {
-		return false
-	}
-	_, _, ok := parseParentLine(msg.Body)
-	return ok
-}
-
-// filterVisibleMessages returns messages with their lines (isThreadLine)
-// omitted, preserving order. oneThread says that messages are one thread's,
-// so a line in it is hidden also when it is not the person's own mail
-// (personInThread); an inbox's messages are of many threads.
-func filterVisibleMessages(messages []awid.InboxMessage, personID string, oneThread bool) []awid.InboxMessage {
-	personID = resolveThreadPersonID(messages, personID)
-	inThread := oneThread && personInThread(messages, personID)
-	out := make([]awid.InboxMessage, 0, len(messages))
-	for _, msg := range messages {
-		if isThreadLine(msg, personID, inThread) {
-			continue
-		}
-		out = append(out, msg)
-	}
-	return out
-}
-
-// setPersonID seeds the cached person ID when a command already resolved it
-// (for example, mail ask after executeWho).
-func (m messaging) setPersonID(id string) {
-	if m.personCache != nil {
-		m.personCache.done = true
-		m.personCache.id = strings.TrimSpace(id)
-	}
-}
-
-// threadPersonID returns the stable ID (or DID) of the person associated with
-// this messaging client, or "" when none can be established. The result is
-// cached for the lifetime of m so executeWho runs at most once per command.
-func (m messaging) threadPersonID(ctx context.Context) string {
-	if m.person != nil {
-		return m.identity().id()
-	}
-	if m.personCache != nil && m.personCache.done {
-		return m.personCache.id
-	}
-	id := ""
-	if m.Home.Root != "" {
-		if who, err := executeWho(ctx, m.Home, "", teamServiceResolver); err == nil && who.Outcome == "nearest_human" && who.HumanID != nil {
-			id = strings.TrimSpace(*who.HumanID)
-		}
-	}
-	if m.personCache != nil {
-		m.personCache.done = true
-		m.personCache.id = id
-	}
-	return id
-}
-
-// applyVisibleThreadSummary adjusts a conversation's unread count and last
-// message summary when its full message list contains lines (isThreadLine).
-// Only incoming unread lines (not sent by reader) are subtracted from
-// item.UnreadCount, because the server's unread_count counts only incoming
-// unread mail.
-func applyVisibleThreadSummary(item *awid.ConversationItem, messages []awid.InboxMessage, personID string, reader threadIdentity) {
-	if len(messages) == 0 {
-		return
-	}
-	personID = resolveThreadPersonID(messages, personID)
-	if personID == "" {
-		return
-	}
-	inThread := personInThread(messages, personID)
-	unreadHidden := 0
-	for _, msg := range messages {
-		if msg.ReadAt == nil && !isMessageFrom(msg, reader) && isThreadLine(msg, personID, inThread) {
-			unreadHidden++
-		}
-	}
-	if unreadHidden > 0 {
-		if item.UnreadCount > unreadHidden {
-			item.UnreadCount -= unreadHidden
-		} else {
-			item.UnreadCount = 0
-		}
-	}
-	if !isThreadLine(messages[len(messages)-1], personID, inThread) {
-		return
-	}
-	for i := len(messages) - 1; i >= 0; i-- {
-		if isThreadLine(messages[i], personID, inThread) {
-			continue
-		}
-		last := messages[i]
-		item.LastMessageAt = last.CreatedAt
-		item.LastMessageFrom = firstNonEmpty(last.FromAlias, last.FromAddress, last.FromStableID, last.FromDID)
-		if last.DecryptError != "" {
-			item.LastMessagePreview = ""
-		} else {
-			item.LastMessagePreview = strings.TrimSpace(last.Body)
-		}
-		return
-	}
-	item.LastMessagePreview = ""
-}
-
-// maxParentWalk bounds a walk up a chain of parents: a chain that is longer
-// than this is taken as one with no loop.
-const maxParentWalk = 32
-
-// storedParentOf is the parent that the newest parent line of conversationID
-// names, as this identity reads it, with no check for a loop. The error is the
-// service's own, so a caller can tell a conversation that it cannot read.
-func storedParentOf(ctx context.Context, c messaging, conversationID string) (string, error) {
-	messages, err := readConversation(ctx, c, conversationID)
+	subject := awid.IDChainSubject{ID: sender, DIDKey: message.FromDID}
+	plan, err := awid.IDStatusRequest(message.IDChain, subject, "")
 	if err != nil {
-		return "", err
+		return false
 	}
-	personID := ""
-	if hasAnyThreadLine(messages) {
-		personID = c.threadPersonID(ctx)
+	domain, _ := plan["domain"].(string)
+	pin, err := registrysel.DomainRegistry(ctx, teamServiceResolver, domain, c.Service.Registry)
+	if err != nil {
+		return false
 	}
-	return threadStateOfForPerson(conversationID, messages, [2]string{}, personID).ParentConversationID, nil
+	if message.FromStableID == "" {
+		// Only the existing team pin gets its configured transport.
+		// Other domains use the registry selected independently by DNS.
+		authority, err := registrysel.CheckPin(ctx, teamServiceResolver, domain, pin)
+		if err != nil {
+			return false
+		}
+		registry, err := registrysel.Client(teamServiceResolver, c.Service.Registry)
+		if err != nil {
+			return false
+		}
+		who, err := executeWhoReceived(ctx, message, idexchange.WhoOptions{
+			Status: idexchange.StatusFor(registry, domain, authority),
+		})
+		return err == nil && parentAgentIdentity(who, sender)
+	}
+	export, err := exportMailEnvelope([]awid.InboxMessage{message}, message.MessageID)
+	if err != nil {
+		return false
+	}
+	raw, err := json.Marshal(export)
+	if err != nil {
+		return false
+	}
+	options := verifyOptions{TXTResolver: teamServiceResolver}
+	if awid.SameRegistryOrigin(pin, c.Service.Registry) {
+		options.RegistryURL = c.Service.Registry
+	}
+	who := verifyExportedMessage(ctx, raw, options)
+	return parentAgentIdentity(who, sender)
 }
 
-// checkParent refuses, before any mail is sent, a --parent value that cannot
-// be the parent of the thread conversationID ("" for a thread that is not
-// opened yet): the thread itself, or a thread whose own chain of parents
-// leads back to conversationID (a loop). "none" and "" pass. A parent that
-// this identity cannot read passes too, with no walk: it is most often
-// another agent's thread with the person (a lead's thread under the
-// coordinator's), and the service answers 404 to a reader that is not in a
-// conversation, also when it exists. So nothing is known of its chain, and a
-// reader drops a loop that it can see (settleParent). A parent further up the
-// chain that cannot be read ends the walk the same way.
-func checkParent(ctx context.Context, c messaging, conversationID, parent string) error {
-	if parent == "" || parent == "none" {
+func parentAgentIdentity(who whoAnswer, sender string) bool {
+	return who.ID == sender && who.Kind != nil && *who.Kind == string(awid.IDCertificateKindAgent) &&
+		who.IdentityValid != nil && *who.IdentityValid
+}
+
+func foldThreadParents(ctx context.Context, c messaging, id string, rows []awid.InboxMessage, indexed *awid.ConversationItem, state *threadState) {
+	self := c.identity().id()
+	pair := nativeThreadPair(indexed, id, self)
+	checked := map[threadIdentity]bool{}
+	for _, row := range rows {
+		value, isLine := parentLine(row.Body)
+		if !isLine || row.ConversationID != id || row.MessageID == "" || state.parentLines[row.MessageID].sender != "" {
+			continue
+		}
+		sender, recipient := signedParentParties(row)
+		if sender == "" {
+			continue
+		}
+		if pair[0] == "" {
+			peer := sender
+			if sender == self {
+				peer = recipient
+			}
+			if peer == "" || peer == self {
+				continue
+			}
+			pair = nativeThreadPair(findConversationWithPeer(ctx, c, id, peer), id, self)
+		}
+		other := ""
+		switch sender {
+		case pair[0]:
+			other = pair[1]
+		case pair[1]:
+			other = pair[0]
+		}
+		if other == "" || (recipient != "" && recipient != other) {
+			continue
+		}
+		key := threadIdentity{row.FromDID, row.FromStableID}
+		agent, known := checked[key]
+		if !known {
+			agent = verifiedParentAgent(ctx, c, row, sender, other)
+			checked[key] = agent
+		}
+		if !agent {
+			continue
+		}
+		if state.parentLines == nil {
+			state.parentLines = make(map[string]verifiedParentLine)
+		}
+		state.parentLines[row.MessageID] = verifiedParentLine{sender: sender, body: row.Body}
+		switch {
+		case value == "none":
+			state.ParentConversationID = ""
+		case conversationUUID.MatchString(value):
+			state.ParentConversationID = value
+		}
+	}
+}
+
+// walkThreadParents only uses the existing participant-authorized read. A
+// parent unavailable to this participant ends the walk without exposing it.
+func walkThreadParents(ctx context.Context, c messaging, child, parent string, known map[string]string) (bool, error) {
+	seen := make(map[string]bool)
+	for hop := 0; parent != "" && hop < maxParentWalk; hop++ {
+		if parent == child {
+			return true, nil
+		}
+		if seen[parent] {
+			return false, nil // The loop does not include this child.
+		}
+		seen[parent] = true
+		next, ok := known[parent]
+		if !ok {
+			_, state, err := readThread(ctx, c, parent, nil)
+			if err != nil {
+				if code, ok := awid.HTTPStatusCode(err); ok && (code == http.StatusForbidden || code == http.StatusNotFound) {
+					return false, nil
+				}
+				return false, err
+			}
+			next = state.ParentConversationID
+			if known != nil {
+				known[parent] = next
+			}
+		}
+		parent = next
+	}
+	return false, nil
+}
+
+func checkThreadParent(ctx context.Context, c messaging, child, parent string) error {
+	if c.person != nil {
+		return refuse("parent_requires_agent", "only an agent can set a thread parent")
+	}
+	who, err := executeWho(ctx, c.Home, "", teamServiceResolver)
+	if err != nil || !parentAgentIdentity(who, c.identity().id()) {
+		return refuse("parent_requires_agent", "the selected agent could not be verified; nothing was sent")
+	}
+	if parent == "none" {
 		return nil
 	}
-	if parent == conversationID {
-		return refuse("parent_is_thread", "--parent %s is this thread itself, and a thread cannot be its own parent; nothing was sent", parent)
+	if parent == child {
+		return refuse("parent_is_thread", "a thread cannot be its own parent; nothing was sent")
 	}
-	next, err := storedParentOf(ctx, c, parent)
+	loop, err := walkThreadParents(ctx, c, child, parent, nil)
 	if err != nil {
-		if code, ok := awid.HTTPStatusCode(err); ok && (code == 403 || code == 404) {
-			return nil
-		}
-		return fmt.Errorf("read the parent thread %s: %w; nothing was sent", parent, err)
+		return fmt.Errorf("read parent chain: %w; nothing was sent", err)
 	}
-	if conversationID == "" {
-		// A thread that is not opened yet is no thread's parent: no loop.
-		return nil
-	}
-	seen := map[string]bool{parent: true}
-	for hops := 0; next != "" && hops < maxParentWalk; hops++ {
-		if next == conversationID {
-			return refuse("parent_loop", "--parent %s would make a loop: its own chain of parents leads back to this thread; nothing was sent", parent)
-		}
-		if seen[next] {
-			// A loop further up, which this thread is not in.
-			return nil
-		}
-		seen[next] = true
-		if next, err = storedParentOf(ctx, c, next); err != nil {
-			return ctx.Err()
-		}
+	if loop {
+		return refuse("parent_loop", "--parent %s would make a loop; nothing was sent", parent)
 	}
 	return nil
 }
 
-// settleParent takes the parent away from state when the chain of parents
-// that starts at it comes back to conversationID: such a thread reads as a
-// top thread ("The parent of a thread": no thread becomes its own parent,
-// directly or through others). A thread that only points into a loop keeps
-// its parent. known holds the stored parents already read (conversation ID to
-// parent), and gets each one that this reads; it may be nil. A thread that
-// cannot be read ends the walk, and the parent stays.
-func settleParent(ctx context.Context, c messaging, conversationID string, state *threadState, known map[string]string) {
-	next := state.ParentConversationID
-	seen := map[string]bool{}
-	for hops := 0; next != "" && hops < maxParentWalk; hops++ {
-		if next == conversationID {
-			state.ParentConversationID = ""
-			return
-		}
-		if seen[next] {
-			return
-		}
-		seen[next] = true
-		parent, ok := known[next]
-		if !ok {
-			read, err := storedParentOf(ctx, c, next)
-			if err != nil {
-				return
-			}
-			parent = read
-			if known != nil {
-				known[next] = read
-			}
-		}
-		next = parent
+type mailRequestSender func(*awid.SendMessageRequest) (*awid.SendMessageResponse, error)
+
+func sendMailWithParent(send mailRequestSender, req *awid.SendMessageRequest, parent string, parentOnly bool) (*awid.SendMessageResponse, error) {
+	if parent == "" || parentOnly {
+		return send(req)
 	}
+	parentReq := *req
+	parentReq.Body, parentReq.Priority, parentReq.ThreadAct = parentLinePrefix+parent, awid.PriorityNormal, nil
+	if req.NewConversation && parent != "none" {
+		opening, err := send(&parentReq)
+		if err != nil {
+			return nil, err
+		}
+		if err := newThreadAnswered(&parentReq, opening); err != nil {
+			return nil, err
+		}
+		// Continue the exact stored thread. The initial signed recipient
+		// selection, including B's stable ID, stays with the opening mail.
+		req.NewConversation = false
+		req.Subject = replySubject("", req.Subject)
+		req.ToAlias, req.ToAddress, req.ToAgentID, req.ToDID, req.ToStableID = "", "", "", "", ""
+		req.ConfirmedRecipient = nil
+		resp, err := send(req)
+		if err != nil {
+			return nil, fmt.Errorf("thread %s exists with its parent; verify delivery before continuing with --conversation-id %s: %v", opening.ConversationID, opening.ConversationID, err)
+		}
+		if resp.ConversationID == "" {
+			resp.ConversationID = opening.ConversationID
+		}
+		if resp.ConversationID != opening.ConversationID {
+			return nil, fmt.Errorf("the continuation returned a different conversation ID; verify delivery in %s before sending again", opening.ConversationID)
+		}
+		return resp, nil
+	}
+	resp, err := send(req)
+	if err != nil {
+		return nil, err
+	}
+	if err := newThreadAnswered(req, resp); err != nil {
+		return nil, err
+	}
+	if req.NewConversation {
+		parentReq.Subject = replySubject("", req.Subject)
+		parentReq.NewConversation = false
+		parentReq.ConversationID = resp.ConversationID
+		parentReq.ToAlias, parentReq.ToAddress, parentReq.ToAgentID, parentReq.ToDID, parentReq.ToStableID = "", "", "", "", ""
+		parentReq.ConfirmedRecipient = nil
+	}
+	if _, err := send(&parentReq); err != nil {
+		return nil, fmt.Errorf("mail %s was sent in thread %s; verify the parent update before retrying: %v", resp.MessageID, resp.ConversationID, err)
+	}
+	return resp, nil
+}
+
+type verifiedParentLine struct {
+	sender string
+	body   string
+}
+
+func (line verifiedParentLine) matches(row awid.InboxMessage) bool {
+	if line.sender == "" || line.body != row.Body {
+		return false
+	}
+	sender, _ := signedParentParties(row)
+	return sender == line.sender
+}
+
+// visibleParentMail is a presentation view. The JSON history still contains
+// every message and continues to expose the original ordering.
+func visibleParentMail(rows []awid.InboxMessage, parentLines map[string]verifiedParentLine) []awid.InboxMessage {
+	visible := make([]awid.InboxMessage, 0, len(rows))
+	for _, row := range rows {
+		if parentLines[row.MessageID].matches(row) {
+			continue
+		}
+		visible = append(visible, row)
+	}
+	return visible
+}
+
+func adjustParentThreadSummary(item *awid.ConversationItem, rows []awid.InboxMessage, parentLines map[string]verifiedParentLine, self string) {
+	if len(parentLines) == 0 {
+		return
+	}
+	for _, row := range rows {
+		line := parentLines[row.MessageID]
+		if row.ReadAt == nil && line.sender != self && line.matches(row) {
+			item.UnreadCount = max(0, item.UnreadCount-1)
+		}
+	}
+	last := rows[len(rows)-1]
+	if !parentLines[last.MessageID].matches(last) {
+		return
+	}
+	item.LastMessagePreview, item.LastMessageFrom, item.LastMessageAt = "", "", ""
+	if visible := visibleParentMail(rows, parentLines); len(visible) != 0 {
+		last = visible[len(visible)-1]
+		item.LastMessageAt = last.CreatedAt
+		item.LastMessageFrom = firstNonEmpty(last.FromAlias, last.FromAddress, last.FromStableID, last.FromDID)
+		if last.DecryptError == "" {
+			item.LastMessagePreview = strings.TrimSpace(last.Body)
+		}
+	}
+}
+
+// Inbox metadata alone cannot establish the child's participant pair. Read
+// the ordinary authorized thread only for a verified candidate and reuse its
+// proof for the rest of the listing.
+func inboxWithoutParentLines(ctx context.Context, c messaging, rows []awid.InboxMessage, known map[string]map[string]verifiedParentLine) []awid.InboxMessage {
+	visible := make([]awid.InboxMessage, 0, len(rows))
+	for _, row := range rows {
+		if _, prefix := parentLine(row.Body); prefix && row.ConversationID != "" {
+			if sender, _ := signedParentParties(row); sender != "" {
+				lines, seen := known[row.ConversationID]
+				if !seen {
+					_, state, err := readThread(ctx, c, row.ConversationID, nil)
+					if err == nil {
+						lines = state.parentLines
+					}
+					known[row.ConversationID] = lines
+				}
+				if lines[row.MessageID].matches(row) {
+					continue
+				}
+			}
+		}
+		visible = append(visible, row)
+	}
+	return visible
 }
