@@ -279,6 +279,9 @@ func (r *instanceRunner) cursorReady(generation int) bool {
 }
 
 func (r *instanceRunner) setReceiptVersion(generation, version int) {
+	if r.broker.cfg.OpenCursorStream == nil {
+		return
+	}
 	r.mu.Lock()
 	if r.generation != generation || r.receiptVersion == version {
 		r.mu.Unlock()
@@ -288,7 +291,7 @@ func (r *instanceRunner) setReceiptVersion(generation, version int) {
 	bindings := r.reg.ReceiveBindings()
 	r.mu.Unlock()
 	for _, binding := range bindings {
-		r.requestSnapshot(generation, bindingID(binding), true)
+		r.withBindingStream(generation, bindingID(binding), (*streamRunner).requestCursorModeChange)
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -35,6 +36,7 @@ func testBrokerCursorReplay(t *testing.T, mode string) {
 	firstInbox := make(chan struct{})
 	firstInboxClosed := make(chan struct{})
 	failInbox := make(chan struct{})
+	reopened := make(chan struct{}, 1)
 	var inboxCalls, resumed, consumed atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		if serveWakeSender(w, request) {
@@ -63,6 +65,10 @@ func testBrokerCursorReplay(t *testing.T, mode string) {
 			}
 			if after == "start" {
 				resumed.Add(1)
+				select {
+				case reopened <- struct{}{}:
+				default:
+				}
 			}
 			if after == "" || after == "start" {
 				fmt.Fprint(w, sseEvent("actionable_mail", `{"message_id":"first-mail","cursor":"mail-position"}`))
@@ -195,6 +201,11 @@ func testBrokerCursorReplay(t *testing.T, mode string) {
 		if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
 			t.Fatal(err)
 		}
+		select {
+		case <-reopened:
+		case <-time.After(snapshotBackoffMin + 5*time.Second):
+			t.Fatal("worker crash did not reopen after the delivery retry")
+		}
 	} else if mode == "broker-crash" {
 		if err := process.Process.Kill(); err != nil {
 			t.Fatal(err)
@@ -260,6 +271,112 @@ func testBrokerCursorReplay(t *testing.T, mode string) {
 			}
 		}
 	}
+}
+
+func TestBrokerCursorPersistentRefusalBacksOff(t *testing.T) {
+	const saved = "before-mail"
+	const applied = "after-mail"
+
+	type open struct {
+		at    time.Time
+		after string
+	}
+	var mu sync.Mutex
+	var opens []open
+	var acks atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if serveWakeSender(w, req) {
+			return
+		}
+		switch {
+		case req.URL.Path == "/v1/events/stream":
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, sseEvent("connected", "{}"))
+			w.(http.Flusher).Flush()
+			// Startup can briefly open legacy mode while waiting for the
+			// worker's hello. Begin the measurement at the first cursor open.
+			if !req.URL.Query().Has("after") {
+				<-req.Context().Done()
+				return
+			}
+			mu.Lock()
+			after := req.URL.Query().Get("after")
+			opens = append(opens, open{at: time.Now(), after: after})
+			first := len(opens) == 1
+			mu.Unlock()
+			if after != applied {
+				fmt.Fprint(w, sseEvent("actionable_mail", `{"message_id":"mail-1","cursor":"after-mail"}`))
+				w.(http.Flusher).Flush()
+			}
+			// EOF may follow the last event before a refusal receipt arrives.
+			// Even then the broker must wait for its delivery retry.
+			if !first {
+				<-req.Context().Done()
+			}
+		case req.URL.Path == "/v1/messages/inbox":
+			_ = json.NewEncoder(w).Encode(map[string]any{"messages": []map[string]any{signedWakeMessage(t, "mail", map[string]any{
+				"message_id": "mail-1", "from_alias": "bob", "body": "cursor refusal mail", "created_at": "2026-01-01T00:00:00Z",
+			})}})
+		case req.URL.Path == "/v1/messages/mail-1/ack":
+			acks.Add(1)
+			_, _ = fmt.Fprint(w, `{"ok":true}`)
+		default:
+			http.NotFound(w, req)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := filepath.Join(root, "input.txt")
+	framework := frameworktest.Write(t, writeStateOATS(t, root, input, "shell"))
+	cfg, reg, path := cursorBrokerFixture(t, root, server.URL, framework)
+	if err := writeWakeCursor(path, saved); err != nil {
+		t.Fatal(err)
+	}
+	broker, cancel := liveBroker(t, cfg)
+	defer cancel()
+	waitForInstance(t, broker, reg.Home, func(st InstanceStatus) bool { return st.ChannelCore.TraceStage == "lane_job_failed" })
+	// As on the legacy path, a minute of persistent refusal permits the
+	// first open and the three retries at 5, 10 and 20 second intervals.
+	<-time.After(time.Minute)
+	mu.Lock()
+	observed := append([]open(nil), opens...)
+	mu.Unlock()
+	if len(observed) != 4 {
+		t.Fatalf("persistent cursor refusal opened %d streams in 60s, want 4: %v", len(observed), observed)
+	}
+	for i, open := range observed {
+		if open.after != saved {
+			t.Fatalf("open %d resumed from %q, want %q", i, open.after, saved)
+		}
+	}
+	for i, minimum := range []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second} {
+		if gap := observed[i+1].at.Sub(observed[i].at); gap < minimum {
+			t.Fatalf("cursor reopen gap %d = %s, want >= %s", i, gap, minimum)
+		}
+	}
+	if got, err := readWakeCursor(path); err != nil || got != saved || acks.Load() != 0 {
+		t.Fatalf("refusal changed the saved cursor or acknowledged mail: cursor=%q acks=%d err=%v", got, acks.Load(), err)
+	}
+	assertFileNotContains(t, input, "cursor refusal mail")
+	t.Logf("persistent cursor refusal: starts=%d offsets=[%s %s %s], cursor=%q, acknowledgements=%d",
+		len(observed), observed[1].at.Sub(observed[0].at), observed[2].at.Sub(observed[0].at), observed[3].at.Sub(observed[0].at), saved, acks.Load())
+
+	writeStateOATS(t, root, input, "idle")
+	if err := broker.SetPaused(reg.Home, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := broker.SetPaused(reg.Home, false); err != nil {
+		t.Fatal(err)
+	}
+	waitForFileContains(t, input, "cursor refusal mail")
+	waitForCond(t, "explicit resume applied and acknowledged the pending mail", func() bool {
+		position, _ := readWakeCursor(path)
+		return position == applied && acks.Load() == 1
+	})
 }
 
 func TestBrokerCursorLegacyWorkerOmitsAfter(t *testing.T) {

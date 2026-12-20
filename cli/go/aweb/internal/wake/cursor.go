@@ -152,11 +152,10 @@ func (attempt *wakeCursorAttempt) enqueue(cursor string, targets int) wakeDelive
 	frame := &wakeCursorFrame{cursor: cursor, remaining: targets}
 	attempt.mu.Lock()
 	attempt.pending = append(attempt.pending, frame)
-	failed := attempt.advanceLocked()
-	attempt.mu.Unlock()
-	if failed {
+	if attempt.advanceLocked() {
 		attempt.retry()
 	}
+	attempt.mu.Unlock()
 	return wakeDelivery{
 		ctx: attempt.ctx,
 		finish: func(applied bool) {
@@ -171,12 +170,11 @@ func (attempt *wakeCursorAttempt) enqueue(cursor string, targets int) wakeDelive
 				frame.remaining--
 				attempt.advanceLocked()
 			}
-			failed := attempt.failed
-			attempt.signal()
-			attempt.mu.Unlock()
-			if failed {
+			if attempt.failed {
 				attempt.retry()
 			}
+			attempt.signal()
+			attempt.mu.Unlock()
 		},
 	}
 }
@@ -213,13 +211,14 @@ func (attempt *wakeCursorAttempt) signal() {
 	}
 }
 
-func (attempt *wakeCursorAttempt) close() {
+func (attempt *wakeCursorAttempt) close() bool {
 	attempt.mu.Lock()
+	defer attempt.mu.Unlock()
 	attempt.cancel()
 	clear(attempt.pending)
 	attempt.pending = nil
 	attempt.signal()
-	attempt.mu.Unlock()
+	return attempt.failed
 }
 
 // workerReceipts only accepts responses from the process that was handed the
