@@ -1,0 +1,17 @@
+{
+  "images": {
+    "cloud": {
+      "index": "sha256:b9c7526219e099e09461ac95a7ccd4809d9d918e059f4d250418fb5a156fad55",
+      "manifest": "sha256:21af748aea5c6a993572eb5e29f88d48e935befc25bd45410d1c74284f4c619b",
+      "config": "sha256:0ebfc73fcf8083da9620dade51894fa7b0161b11b12a8a086f5ff722571f4683",
+      "platform": "linux/amd64",
+      "revision": "de5e15a061917974cd5e3568668819c7704a8867",
+      "archive_sha256": "sha256:62568239f4914348c7c865866a2c6e9df9a0f1c5f38603a829128bc3a1feaea7",
+      "run_id": "vm-da18bc539597455a8f3d83d4dc5f5585",
+      "receipt_sha256": "sha256:3d01b3b09b6126bbae293d1760f34ed17293acce50e59007c0880fdcb95113cf",
+      "spec_sha256": "sha256:9aae7f97a8e720041ac2318dd16cb48b39a96841c2ec48cbbe23a23d765feb5c",
+      "step": "cloud-image-0-2-1",
+      "artifact": "cloud-image/cloud-oci.tar"
+    }
+  }
+}
