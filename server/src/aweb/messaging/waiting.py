@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta
 from uuid import UUID
 
 logger = logging.getLogger(__name__)
@@ -43,33 +43,33 @@ async def register_waiting(
     agent_id: str,
     ttl_seconds: int = _WAITING_LEASE_SECONDS,
     *,
-    registered_at: float | None = None,
+    deadline: datetime | None = None,
 ) -> None:
     """Register an agent as waiting (connected via SSE) on a session."""
     if redis is None:
         return
 
+    registered_at = time.time()
+    if deadline is not None and registered_at >= deadline.timestamp():
+        return
+
     try:
         key = _chat_waiting_key(session_id)
         pipe = redis.pipeline()
-        score = time.time() if registered_at is None else registered_at
-        pipe.zadd(key, {agent_id: score})
+        pipe.zadd(key, {agent_id: registered_at})
         pipe.expire(key, ttl_seconds)
         await pipe.execute()
     except Exception:
         logger.warning("Failed to register waiting for %s in %s", agent_id, session_id)
 
 
-async def register_session_waiting(
-    db, redis, *, session_id: UUID, participant_did: str
+async def record_session_wait_horizon(
+    db, redis, *, session_id: UUID, deadline: datetime
 ) -> None:
-    """Record the resume candidate before Redis can expose a live wait."""
+    """Record the latest expiry a Redis refresh before this deadline can reach."""
     if redis is None:
         return
-    registered_at = time.time()
-    expires_at = datetime.fromtimestamp(
-        registered_at + _WAITING_LEASE_SECONDS, timezone.utc
-    )
+    expires_at = deadline + timedelta(seconds=_WAITING_LEASE_SECONDS)
     await db.execute(
         """
         WITH participants AS MATERIALIZED (
@@ -84,9 +84,16 @@ async def register_session_waiting(
         session_id,
         expires_at,
     )
-    await register_waiting(
-        redis, str(session_id), participant_did, registered_at=registered_at
+
+
+async def register_session_waiting(
+    db, redis, *, session_id: UUID, participant_did: str, deadline: datetime
+) -> None:
+    """Record the horizon before Redis can expose a live wait."""
+    await record_session_wait_horizon(
+        db, redis, session_id=session_id, deadline=deadline
     )
+    await register_waiting(redis, str(session_id), participant_did, deadline=deadline)
 
 
 async def unregister_waiting_strict(

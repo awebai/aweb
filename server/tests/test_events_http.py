@@ -1199,11 +1199,7 @@ async def test_events_cursor_corrects_wait_that_expired_while_disconnected(
 
 
 @pytest.mark.asyncio
-async def test_events_cursor_without_anchor_skips_waits_outside_retention(
-    privacy_app, monkeypatch
-):
-    from types import SimpleNamespace
-
+async def test_events_cursor_without_anchor_skips_waits_outside_retention(privacy_app):
     from aweb.messaging import waiting
     from aweb.messaging.chat import ensure_session
     from aweb.recipient_changes import CHANGE_RETENTION_DAYS
@@ -1219,7 +1215,7 @@ async def test_events_cursor_without_anchor_skips_waits_outside_retention(
     retention_start = datetime.now(timezone.utc) - timedelta(days=CHANGE_RETENTION_DAYS)
     stream_lifetime = timedelta(seconds=events_module.STREAM_MAX_DURATION_SECONDS)
     sessions = []
-    for alias, registered_at in (
+    for alias, deadline in (
         ("alice", retention_start - 2 * stream_lifetime),
         ("carol", retention_start - stream_lifetime / 2),
     ):
@@ -1233,13 +1229,9 @@ async def test_events_cursor_without_anchor_skips_waits_outside_retention(
             ],
             created_by=peer.did,
         )
-        with monkeypatch.context() as clock:
-            clock.setattr(
-                waiting, "time", SimpleNamespace(time=registered_at.timestamp)
-            )
-            await waiting.register_session_waiting(
-                env.db, env.redis, session_id=session_id, participant_did=peer.did
-            )
+        await waiting.record_session_wait_horizon(
+            env.db, env.redis, session_id=session_id, deadline=deadline
+        )
         sessions.append(str(session_id))
 
     # Listener state exists independently of a journal position. Only the

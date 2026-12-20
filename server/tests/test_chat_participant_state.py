@@ -21,7 +21,7 @@ from aweb.messaging.chat import (
     mark_messages_read_up_to,
 )
 from aweb.messaging.chat_storage import store_chat
-from aweb.messaging.waiting import register_session_waiting
+from aweb.messaging.waiting import record_session_wait_horizon
 from messaging_actor_support import (
     admit_messaging_actor,
     messaging_actor_headers,
@@ -383,11 +383,11 @@ async def test_wait_resume_reads_a_bounded_page_of_read_sessions(
             )
             after = datetime.now(timezone.utc)
             for session_id in session_ids:
-                await register_session_waiting(
+                await record_session_wait_horizon(
                     env.db,
                     env.redis,
                     session_id=UUID(str(session_id)),
-                    participant_did=viewer.did_key,
+                    deadline=datetime.now(timezone.utc),
                 )
             assert (
                 await get_pending_conversations(

@@ -83,6 +83,7 @@ from aweb.messaging.waiting import (
     get_waiting_agents,
     get_waiting_agents_by_session,
     register_session_waiting,
+    register_waiting,
     unregister_waiting,
 )
 from aweb.grant_streams import (
@@ -840,8 +841,8 @@ async def _sse_events(
 
             now_mono = time.monotonic()
             if now_mono - last_refresh >= 30:
-                await register_session_waiting(
-                    aweb_db, redis, session_id=session_id, participant_did=viewer_did
+                await register_waiting(
+                    redis, session_id_str, viewer_did, deadline=deadline
                 )
                 last_refresh = now_mono
 
@@ -1175,7 +1176,11 @@ async def stream(
     # A cursor past the session's counter would hide the numbers up to it.
     cursor = live_cursor if replay_cursor is None else min(replay_cursor, live_cursor)
     await register_session_waiting(
-        aweb_db, redis, session_id=session_uuid, participant_did=actor_did
+        aweb_db,
+        redis,
+        session_id=session_uuid,
+        participant_did=actor_did,
+        deadline=deadline_dt,
     )
     await wake_chat_session_participants(
         aweb_db, agent_wake_publisher(request.app.state), session_id=session_uuid
