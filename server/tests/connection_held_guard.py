@@ -15,8 +15,6 @@ A test that made such a call fails at teardown, naming the holder, the call
 and the product frame that made it. The guard only observes: the call itself
 goes ahead, so product code that catches a network error cannot hide it.
 
-Holders still open on their own cards are allowlisted in
-connection_held_allowlist.py, each naming its card; the list may only shrink.
 A connection the test itself holds is not a product holder and is not checked.
 
 Limits: a task spawned while a connection is held inherits the holder; network
@@ -73,7 +71,6 @@ class ConnectionHeldGuard:
     """Records network calls made while product code holds a connection."""
 
     roots: tuple[Path, ...] = (_PRODUCT_ROOT,)
-    allowlist: dict[str, str] = field(default_factory=dict)
     active: bool = False
     violations: list[Violation] = field(default_factory=list)
 
@@ -98,7 +95,7 @@ class ConnectionHeldGuard:
         if not self.active:
             return
         holders = [holder for holder in connection_scope.connection_holders() if holder]
-        if not holders or holders[0] in self.allowlist:
+        if not holders:
             return
         violation = Violation(
             holders[0], call, self.site(skip=1) or "outside the product"
