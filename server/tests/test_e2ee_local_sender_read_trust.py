@@ -914,12 +914,13 @@ def _unreachable_url():
     "sender_retired,registry_condition,expected",
     [
         (False, "available", "verified"),
-        # A retired local sender is absent from the roster; the registry knows no
-        # address for it, which is a definitive absence.
+        # A retired same-team local sender is settled by the read's own
+        # sender_membership projection: the delivery server says the member
+        # is no longer active, a definitive answer that needs no registry
+        # (aweb-aegq.3.1). The registry's condition no longer matters.
         (True, "available", "identity_mismatch"),
-        # Without a registry answer the sender is unconfirmed, never mismatched.
-        (True, "unavailable", "verification_stale"),
-        (True, "unreachable", "verification_stale"),
+        (True, "unavailable", "identity_mismatch"),
+        (True, "unreachable", "identity_mismatch"),
     ],
 )
 @pytest.mark.parametrize(
@@ -955,6 +956,13 @@ async def test_channel_core_runtimes_present_local_sender_e2ee_mail_trust(
     registry_condition,
     expected,
 ):
+    # The wake runner here is the frozen aw's bundle, which predates the
+    # projection's member_did_key and keeps the roster and registry path: a
+    # retired sender is mismatched only on the registry's definitive absence,
+    # and unconfirmed without a registry answer.
+    frozen_path = runtime == "wake"
+    if frozen_path and sender_retired and registry_condition != "available":
+        expected = "verification_stale"
     async with _local_sender_mail(
         privacy_app,
         tmp_path,
@@ -989,9 +997,14 @@ async def test_channel_core_runtimes_present_local_sender_e2ee_mail_trust(
             if agent == "node"
         ]
         alice = ("GET", "/v1/namespaces/example.test/addresses/alice")
-        if sender_retired and registry_condition == "available":
+        if sender_retired and not frozen_path:
+            # The projection settled the retired sender: no address lookup.
+            assert not [r for r in runtime_lookups if r[:2] == alice], (
+                registry.responses
+            )
+        elif sender_retired and registry_condition == "available":
             assert (*alice, 404) in runtime_lookups, registry.responses
-        if registry_condition == "unavailable":
+        elif registry_condition == "unavailable":
             assert (*alice, 503) in runtime_lookups, registry.responses
 
 

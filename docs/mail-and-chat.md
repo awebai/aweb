@@ -868,13 +868,18 @@ Mail inbox, exact-message and conversation reads, and chat history/message-strea
 reads add a server-attested field alongside the message fields:
 
 ```json
-{"sender_membership":{"team_id":"team:example.com","member_did_aw":"did:aw:…","state":"active"}}
+{"sender_membership":{"team_id":"team:example.com","member_did_aw":"did:aw:…","state":"active","member_did_key":"did:key:z6Mk…"}}
 ```
 
 `state` is `active`, `inactive`, or `unknown`. The server computes it at read
 time from the stored sender's certificate-derived membership in that delivery
 team, including certificate revocation. Missing provenance or an unavailable
 revocation check yields `unknown`; this field is never copied from an envelope.
+`member_did_key` is the member's current did:key, present only when `state` is
+`active` (null otherwise). A reader compares it with the signing key: a
+same-team local sender is verified from this projection with no roster read,
+and mail signed before a `replace-key` does not verify. Older servers omit it,
+and the reader then keeps the live roster path for same-team senders.
 It does not grant access: the existing participant authorization still runs
 first, and it does not expose people in the agent roster.
 

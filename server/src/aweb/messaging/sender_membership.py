@@ -37,6 +37,10 @@ class SenderMembership(BaseModel):
     team_id: str
     member_did_aw: str | None = None
     state: SenderMembershipState = SenderMembershipState.UNKNOWN
+    # The member row's current did:key, set only when ``state`` is active: a
+    # reader compares it with the signing key, so mail signed before a
+    # replace-key does not verify (aweb-aegq.3.1).
+    member_did_key: str | None = None
 
 
 async def sender_memberships(
@@ -66,7 +70,7 @@ async def sender_memberships(
         member_rows
         if member_rows is not None
         else await db.get_manager("aweb").fetch_all(
-            f"""SELECT a.agent_id, a.team_id, {verified_identity_field_sql(IdentityProjectionField.STABLE_DID, agent="a")} AS did_aw, a.status, a.deleted_at, a.certificate_id, """
+            f"""SELECT a.agent_id, a.team_id, {verified_identity_field_sql(IdentityProjectionField.STABLE_DID, agent="a")} AS did_aw, a.did_key, a.status, a.deleted_at, a.certificate_id, """
             + member_key_columns_sql("a")
             + " "
             "FROM {{tables.agents}} AS a WHERE a.agent_id = ANY($1::uuid[])",
@@ -74,12 +78,16 @@ async def sender_memberships(
         )
     )
     pending: dict[str, list[tuple[str, SenderMembership]]] = {}
+    current_keys: list[tuple[SenderMembership, str | None]] = []
     for member in members:
         key = (str(member["team_id"]), str(member["agent_id"]))
         if key not in result:
             continue
         projection = result[key]
         projection.member_did_aw = str(member.get("did_aw") or "").strip() or None
+        current_keys.append(
+            (projection, str(member.get("did_key") or "").strip() or None)
+        )
         if not current_member(member):
             projection.state = SenderMembershipState.INACTIVE
             continue
@@ -88,7 +96,7 @@ async def sender_memberships(
             pending.setdefault(key[0], []).append((certificate_id, projection))
     if require_member_standing():
         await _project_certificate_statuses(request, pending)
-        return result
+        return _with_current_keys(result, current_keys)
     for team, projections in pending.items():
         try:
             standing = await read_certificate_standings(
@@ -109,6 +117,17 @@ async def sender_memberships(
                 projection.state = SenderMembershipState.ACTIVE
             elif state is not CertificateStandingState.UNAVAILABLE:
                 projection.state = SenderMembershipState.INACTIVE
+    return _with_current_keys(result, current_keys)
+
+
+def _with_current_keys(
+    result: dict[tuple[str, str], SenderMembership],
+    current_keys: list[tuple[SenderMembership, str | None]],
+) -> dict[tuple[str, str], SenderMembership]:
+    """Each active projection carries its row's current did:key; no other does."""
+    for projection, did_key in current_keys:
+        if projection.state is SenderMembershipState.ACTIVE:
+            projection.member_did_key = did_key
     return result
 
 

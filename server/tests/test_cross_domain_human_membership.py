@@ -205,6 +205,7 @@ async def test_two_human_ids_from_other_domains_can_act_in_one_team(
                 "team_id": TEAM,
                 "member_did_aw": sender.stable_id,
                 "state": "active",
+                "member_did_key": sender.did_key,
             }
             assert mail["verification_status"] == "verified"
             assert (

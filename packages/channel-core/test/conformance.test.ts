@@ -13,6 +13,7 @@ import {
   canonicalRotationJSON,
   type ReplacementAnnouncement,
   type RotationAnnouncement,
+  type SenderMembership,
 } from "../src/identity/trust.js";
 import { verifySignedPayload, type VerificationStatus } from "../src/identity/signing.js";
 
@@ -167,6 +168,25 @@ function loadLocalSenderVectors(): { schema: string; vectors: LocalSenderVector[
   ) as { schema: string; vectors: LocalSenderVector[] };
 }
 
+interface LocalSenderV2Vector {
+  name: string;
+  raw_address: string;
+  trust_address: string;
+  from_did: string;
+  selected_team: string;
+  sender_membership: SenderMembership;
+  pin_store_before: PinStoreVector;
+  expected_status?: VerificationStatus;
+  expected_path?: "roster" | "global" | "cross_team";
+  expected_pin_store_after?: PinStoreVector | null;
+}
+
+function loadLocalSenderV2Vectors(): { schema: string; vectors: LocalSenderV2Vector[] } {
+  return JSON.parse(
+    readFileSync(join(testDir, "..", "..", "..", "test-vectors", "trust", "local-sender-v2.json"), "utf-8"),
+  ) as { schema: string; vectors: LocalSenderV2Vector[] };
+}
+
 function loadTOFUVectors(): TOFUVectorFile {
   return JSON.parse(
     readFileSync(join(testDir, "..", "..", "..", "test-vectors", "trust", "tofu-v2.json"), "utf-8"),
@@ -282,6 +302,63 @@ describe("trust conformance vectors", () => {
         vector.from_did,
         { did: vector.roster_did || undefined, identityScope: "local", custody: "self", resolved: true },
         "verified",
+      );
+      expect(result.status, vector.name).toBe(vector.expected_status);
+      assertPinStoreMatchesVector(
+        store,
+        vector.expected_pin_store_after ?? vector.pin_store_before,
+        vector.pin_store_before,
+        vector.name,
+      );
+    }
+  });
+
+  test("a same-team local sender settled by its membership projection matches the shared contract", async () => {
+    const vectorFile = loadLocalSenderV2Vectors();
+    expect(vectorFile.schema).toBe("aweb.trust.local-sender.v2");
+
+    for (const vector of vectorFile.vectors) {
+      const store = pinStoreFromVector(vector.pin_store_before);
+      const trust = new SenderTrustManager(
+        { get: async () => { throw new Error(`${vector.name}: no roster read`); }, hasTeamCertificateAuth: () => true } as never,
+        { verifyStableIdentity: async () => ({ outcome: "OK_DEGRADED" }) } as never,
+        vector.selected_team,
+        "",
+      ) as SenderTrustManager & {
+        // The private steps, as the Go harness reaches them.
+        canonicalTrustAddress(address: string): string;
+        prepareReceivedLocalSender(status: VerificationStatus, context: object): unknown;
+        prepareProjectedSameTeamSender(status: VerificationStatus, rawAddress: string, context: object): unknown;
+        normalizeTrustDecision(
+          store: PinStore, status: VerificationStatus, rawAddress: string, fromDID: string,
+          fromStableID: undefined, toDID: undefined, toStableID: undefined,
+          rotation: undefined, replacement: undefined, resolved: unknown,
+        ): { status: VerificationStatus | undefined; stored: boolean };
+      };
+      expect(trust.canonicalTrustAddress(vector.raw_address), vector.name).toBe(vector.trust_address);
+      const context = {
+        pinStore: store, fromDID: vector.from_did, verificationAddress: vector.raw_address,
+        senderMembership: vector.sender_membership, projectedSenderDID: vector.from_did,
+      };
+      const crossTeam = trust.prepareReceivedLocalSender("verified", context);
+      const projected = trust.prepareProjectedSameTeamSender("verified", vector.raw_address, context);
+      if (vector.expected_path === "cross_team") {
+        expect(crossTeam, vector.name).toBeTruthy();
+        expect(projected, vector.name).toBeUndefined();
+        continue;
+      }
+      expect(crossTeam, vector.name).toBeUndefined();
+      if (vector.expected_path) {
+        expect(projected, vector.name).toBeUndefined();
+        assertPinStoreMatchesVector(store, vector.pin_store_before, vector.pin_store_before, vector.name);
+        continue;
+      }
+      const resolved = await trust.resolveTrustMetadata(
+        "verified", vector.raw_address, undefined, undefined, undefined, context as never);
+      expect(resolved, vector.name).toBeTruthy();
+      const result = trust.normalizeTrustDecision(
+        store, "verified", vector.raw_address, vector.from_did,
+        undefined, undefined, undefined, undefined, undefined, resolved,
       );
       expect(result.status, vector.name).toBe(vector.expected_status);
       assertPinStoreMatchesVector(

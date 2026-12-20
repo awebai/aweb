@@ -13,6 +13,9 @@ type SenderMembership struct {
 	TeamID      string `json:"team_id"`
 	MemberDIDAW string `json:"member_did_aw"`
 	State       string `json:"state"`
+	// MemberDIDKey is the member row's current did:key, sent only while the
+	// membership is active. A server that predates it sends none.
+	MemberDIDKey string `json:"member_did_key,omitempty"`
 }
 
 // receivedRegistry isolates key/log caches by the delivery team's registry.
@@ -104,6 +107,13 @@ func (c *Client) normalizeReceivedSender(ctx context.Context, status Verificatio
 	membership := sender.Membership
 	if sender.Binding != nil && strings.TrimSpace(stableID) == "" {
 		if localStatus, handled := c.receivedLocalSenderTrust(status, address, did, membership, *sender.Binding); handled {
+			return localStatus, nil
+		}
+		reference := address
+		if strings.TrimSpace(reference) == "" {
+			reference = alias
+		}
+		if localStatus, handled := c.projectedSameTeamSenderTrust(status, reference, did, membership, *sender.Binding); handled {
 			return localStatus, nil
 		}
 	}
@@ -219,6 +229,45 @@ func (c *Client) receivedLocalSenderTrust(status VerificationStatus, address, di
 	// anchor, and a pin at a real address is left untouched.
 	c.releaseTeamNamePin(address, address)
 	return Verified, true
+}
+
+// projectedSameTeamSenderTrust verifies a same-team local sender from the
+// read's own membership projection, with no roster read (aweb-aegq.3.1): the
+// projection comes from the same authenticated delivery server as the roster,
+// carries certificate standing the roster does not, and names the member's
+// current key. It handles only a reference the live roster would answer (a
+// member name, or an address in the selected team's namespace) whose
+// projection settles the question; anything else returns handled=false and
+// takes the live roster path, as does a server that omits member_did_key.
+func (c *Client) projectedSameTeamSenderTrust(status VerificationStatus, rawAddress, did string, member *SenderMembership, binding ReceivedSenderBinding) (VerificationStatus, bool) {
+	chain, ok := c.resolver.(*ChainResolver)
+	if !ok || chain.Team == nil || chain.Team.TeamID == "" || member == nil {
+		return status, false
+	}
+	selected := chain.Team.TeamID
+	rawAddress = strings.TrimSpace(rawAddress)
+	trustAddress := c.canonicalTrustAddress(rawAddress)
+	if member.TeamID != selected || member.MemberDIDAW != "" || trustAddress == "" ||
+		!c.isCurrentTeamRosterReference(trustAddress) {
+		return status, false
+	}
+	if member.State == "active" && member.MemberDIDKey == "" {
+		return status, false
+	}
+	if !status.Trusted() {
+		return status, true
+	}
+	switch {
+	case member.State == "inactive",
+		binding.TeamID != "" && binding.TeamID != member.TeamID,
+		binding.ProjectedDID != "" && binding.ProjectedDID != did:
+		return IdentityMismatch, true
+	case member.State != "active":
+		return VerificationStale, true
+	case member.MemberDIDKey != did:
+		return IdentityMismatch, true
+	}
+	return c.verifyResolvedLocalSender(&agentMeta{DID: member.MemberDIDKey, IdentityScope: IdentityModeLocal, Resolved: true, Authoritative: true}, rawAddress, trustAddress, did, status), true
 }
 
 // ReceivedIDTreeEnrollment reuses the selected delivery registry's coherent

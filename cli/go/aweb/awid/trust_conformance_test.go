@@ -336,6 +336,79 @@ func TestLocalSenderConformanceVectors(t *testing.T) {
 	}
 }
 
+type localSenderV2Vector struct {
+	Name                  string           `json:"name"`
+	RawAddress            string           `json:"raw_address"`
+	TrustAddress          string           `json:"trust_address"`
+	FromDID               string           `json:"from_did"`
+	SelectedTeam          string           `json:"selected_team"`
+	SenderMembership      SenderMembership `json:"sender_membership"`
+	PinStoreBefore        pinStoreVector   `json:"pin_store_before"`
+	ExpectedStatus        string           `json:"expected_status"`
+	ExpectedPath          string           `json:"expected_path"`
+	ExpectedPinStoreAfter *pinStoreVector  `json:"expected_pin_store_after"`
+}
+
+// TestLocalSenderV2ConformanceVectors: a same-team local sender settled by the
+// read's membership projection, with no roster read (aweb-aegq.3.1).
+func TestLocalSenderV2ConformanceVectors(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "test-vectors", "trust", "local-sender-v2.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var vectors struct {
+		Schema  string                `json:"schema"`
+		Vectors []localSenderV2Vector `json:"vectors"`
+	}
+	if err := json.Unmarshal(raw, &vectors); err != nil {
+		t.Fatal(err)
+	}
+	if vectors.Schema != "aweb.trust.local-sender.v2" {
+		t.Fatalf("schema=%q", vectors.Schema)
+	}
+	for _, vector := range vectors.Vectors {
+		t.Run(vector.Name, func(t *testing.T) {
+			pins := pinStoreFromVector(vector.PinStoreBefore)
+			client := &Client{pinStore: pins, teamID: vector.SelectedTeam,
+				resolver: &ChainResolver{Team: &TeamRosterResolver{TeamID: vector.SelectedTeam}}}
+			if got := client.canonicalTrustAddress(vector.RawAddress); got != vector.TrustAddress {
+				t.Fatalf("trust address=%q, want %q", got, vector.TrustAddress)
+			}
+			member := vector.SenderMembership
+			binding := ReceivedSenderBinding{ProjectedDID: vector.FromDID}
+			crossStatus, crossTeam := client.receivedLocalSenderTrust(Verified, vector.RawAddress, vector.FromDID, &member, binding)
+			got, settled := client.projectedSameTeamSenderTrust(Verified, vector.RawAddress, vector.FromDID, &member, binding)
+			switch vector.ExpectedPath {
+			case "cross_team":
+				if !crossTeam || settled {
+					t.Fatalf("cross-team=%v (%q), projection settled=%v; want the cross-team rule only", crossTeam, crossStatus, settled)
+				}
+				return
+			case "roster", "global":
+				if crossTeam || settled {
+					t.Fatalf("cross-team=%v, projection settled=%v (%q); want the %s path", crossTeam, settled, got, vector.ExpectedPath)
+				}
+				assertPinStoreMatchesVector(t, pins, vector.PinStoreBefore, vector.PinStoreBefore)
+				return
+			case "":
+			default:
+				t.Fatalf("unknown expected_path %q", vector.ExpectedPath)
+			}
+			if crossTeam || !settled {
+				t.Fatalf("cross-team=%v, projection settled=%v; want the projection to settle it", crossTeam, settled)
+			}
+			if got != VerificationStatus(vector.ExpectedStatus) {
+				t.Fatalf("status=%q, want %q", got, vector.ExpectedStatus)
+			}
+			expected := &vector.PinStoreBefore
+			if vector.ExpectedPinStoreAfter != nil {
+				expected = vector.ExpectedPinStoreAfter
+			}
+			assertPinStoreMatchesVector(t, pins, *expected, vector.PinStoreBefore)
+		})
+	}
+}
+
 func TestRecipientBindingConformanceVectors(t *testing.T) {
 	path := filepath.Join("..", "..", "..", "..", "test-vectors", "trust", "recipient-binding-v1.json")
 	raw, err := os.ReadFile(path)

@@ -73,6 +73,7 @@ async def test_sender_standing_sees_registration_after_a_warm_list(
         "team_id": TEAM,
         "member_did_aw": None,
         "state": "active",
+        "member_did_key": sender.did,
     }
 
     async with registry_listener(env) as (writer, origin):
@@ -104,10 +105,12 @@ async def test_sender_standing_sees_registration_after_a_warm_list(
             env.app.state.awid_registry_client = cache
             response = await env.client.get(message_path, headers=headers(reader))
             assert response.status_code == 200, response.text
+            registered_state = _REQUIRED_CASES["registered"]["state"]
             assert response.json()["sender_membership"] == {
                 "team_id": TEAM,
                 "member_did_aw": None,
-                "state": _REQUIRED_CASES["registered"]["state"],
+                "state": registered_state,
+                "member_did_key": sender.did if registered_state == "active" else None,
             }
             await assert_admission("alice", _REQUIRED_CASES["registered"])
             unregistered = await env.client.get(paths["carol"], headers=headers(reader))
@@ -173,6 +176,7 @@ async def test_sender_membership_mail_and_chat_is_current_and_participant_scoped
                 "team_id": TEAM,
                 "member_did_aw": stable_id,
                 "state": state,
+                "member_did_key": sender.did if state == "active" else None,
             }
     query = urlencode(
         {
