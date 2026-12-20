@@ -1,5 +1,8 @@
 # Changelog
 
+New entries go in files of their own under `changelog/`; see
+[Changelog entries](docs/contributing.md#changelog-entries).
+
 ## Unreleased
 
 - The `aweb` client (not the frozen `aw`) drops a pooled connection after 3 seconds idle, down from

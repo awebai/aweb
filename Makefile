@@ -245,6 +245,11 @@ test-mcp-tools-reference:
 regenerate-mcp-tools-reference:
 	cd server && PYTHONPYCACHEPREFIX=/tmp/pycache uv run --frozen python ../scripts/regenerate_mcp_reference.py
 
+# Every changelog entry under changelog/ is one list item, and the collector works.
+.PHONY: test-changelog-entries
+test-changelog-entries:
+	node scripts/test-changelog-entries.mjs
+
 # Keep private application paths out of every candidate before it can land.
 .PHONY: check-private-boundary
 check-private-boundary:
