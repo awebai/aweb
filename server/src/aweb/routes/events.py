@@ -48,7 +48,7 @@ from aweb.identity_metadata import (
     lookup_identity_metadata_by_did,
     routable_chat_address,
 )
-from aweb.messaging.chat import get_pending_conversations
+from aweb.messaging.chat import PENDING_PAGE_DEFAULT, get_pending_conversations
 from aweb.messaging.sender_address import stored_sender_address
 from aweb.messaging.waiting import get_waiting_agents, get_waiting_agents_by_session
 from aweb.internal_auth import parse_internal_auth_context, resolve_internal_actor
@@ -353,13 +353,15 @@ async def _current_actionable_chat(
     pending_by_session: dict[str, dict[str, Any]] = {}
     viewer_did_set = set(participant_dids)
     for participant_did in participant_dids:
+        # The newest page of maintained state (aweb-aegq.4.10).
         pending = await get_pending_conversations(
             db,
             participant_did=participant_did,
             participant_agent_id=participant_agent_id,
+            limit=PENDING_PAGE_DEFAULT,
             **({"session_id": session_id} if session_id is not None else {}),
         )
-        for item in pending:
+        for item in pending[:PENDING_PAGE_DEFAULT]:
             pending_by_session.setdefault(item["session_id"], item)
     actionable: list[dict[str, Any]] = []
     participant_identity_map = await lookup_identity_metadata_by_did(

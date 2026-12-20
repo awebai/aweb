@@ -88,14 +88,12 @@ WITH candidates AS (
       AND $2::text IS NULL AND $3::text IS NULL
 
     UNION ALL
-    SELECT own.session_id, 'chat', 'chat:' || own.session_id::text, latest.created_at
-    FROM {{{{tables.chat_participants}}}} own
-    JOIN LATERAL (
-        SELECT cm.created_at FROM {{{{tables.chat_messages}}}} cm
-        WHERE cm.session_id = own.session_id
-        ORDER BY cm.created_at DESC LIMIT 1
-    ) latest ON TRUE
+    -- The participant's maintained state holds each session's latest message
+    -- time (aweb-aegq.4.10); sessions without a message are not listed.
+    SELECT own.session_id, 'chat', 'chat:' || own.session_id::text, own.last_message_at
+    FROM {{{{tables.chat_participant_state}}}} own
     WHERE ($7::text IS NULL OR $7::text = 'chat') AND own.did = ($1::text[])[1]
+      AND own.last_message_seq IS NOT NULL
       AND (($2::text IS NULL AND $3::text IS NULL) OR EXISTS (
           SELECT 1 FROM ({_chat_participants("own.session_id")}) peer
           WHERE peer.did = $2::text OR peer.address = $3::text
@@ -153,14 +151,8 @@ LEFT JOIN LATERAL (
 ) mail ON p.kind IN ('mail', 'legacy')
 LEFT JOIN LATERAL (
     SELECT lm.from_alias, lm.from_did, LEFT(COALESCE(lm.body, ''), 100) AS preview,
-           (SELECT count(*)::int FROM {{{{tables.chat_messages}}}} cm
-            WHERE cm.session_id = p.row_id AND cm.from_did <> own.did
-              AND cm.from_did IS DISTINCT FROM own.current_did_key
-              AND NOT EXISTS (
-                  SELECT 1 FROM {{{{tables.chat_message_reads}}}} mr
-                  WHERE mr.session_id = cm.session_id AND mr.did = own.did
-                    AND mr.message_id = cm.message_id
-              )) AS unread_count,
+           (SELECT ps.unread_count FROM {{{{tables.chat_participant_state}}}} ps
+            WHERE ps.session_id = p.row_id AND ps.did = own.did) AS unread_count,
            labels.participant_details, labels.participants,
            labels.participant_dids, labels.participant_addresses
     FROM {{{{tables.chat_participants}}}} own
