@@ -12,6 +12,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from aweb.id_chain_auth import authenticate_id_chain
 from aweb.identity_auth_deps import MessagingAuth, get_messaging_auth
 from aweb.agent_wake import agent_wake_publisher
 from aweb.identity_binding import refresh_projection_binding, verify_identity_binding
@@ -219,6 +220,11 @@ class MCPAuthMiddleware:
             did_aw=row.get("did_aw") or "",
             address=row.get("address") or "",
         )
+        if binding.did_aw:
+            # The proxy names the actor, not its ID-tree standing: the adopted
+            # stored did:aw is checked as a claimed one is; an enrolled
+            # omission is not a legacy success (id-certificates.md §5).
+            await authenticate_id_chain(request, binding)
         await refresh_projection_binding(
             aweb_db, agent_id=row["agent_id"], did_key=row["did_key"], binding=binding
         )

@@ -2,21 +2,21 @@ import "../../../scripts/test-file-tmpdir.mjs";
 // Retry on a remote window reads the servers again (#1117): POST /api/remote-roster/refresh runs the
 // remote roster read the background loop runs (`oats server roster --json`) now, or joins the one in
 // flight, and answers once its result is what /api/panel serves. The route against the shipped server
-// and the scripted fake kernel (helpers/load-path-server.mjs): every ordering is CONTROLLED by a gate
-// on the fake's `server` calls, never timed, and the window is blurred for the whole test, so the
-// loop's own cadence (30 s) never adds a read. The join against the server's read itself, whose reads
-// the test settles one by one: over HTTP nothing shows that a second request has arrived.
+// and the scripted fake kernel (helpers/load-path-server.mjs): gates control the roster replies, and
+// the panel confirms the first reply is held before Retry. The window is blurred during the test.
+// Joining is checked against the server's read itself, since HTTP does not show when a caller joined.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { startLoadPathServer } from './helpers/load-path-server.mjs';
 
 const reads = s => s.calls().filter(c => c.verb === 'server');
+const UNREACHED_ERROR = 'ssh to garnet-host timed out: no answer within 20 s';
 /** A remote group as `oats server roster --json` answers it: reached (with one instance) or not. */
 const group = (reached) => ({
   id: 'garnet:3f2a00000000', server: 'garnet', label: 'garnet', registrationPresent: true,
   target: { sshHost: 'garnet-host', workspace: '/srv/acme', oatsPath: 'oats' },
-  probe: reached ? { ok: true, features: null } : { ok: false, error: { code: 'E_SSH', message: 'ssh to garnet-host timed out: no answer within 20 s' } },
+  probe: reached ? { ok: true, features: null } : { ok: false, error: { code: 'E_SSH', message: UNREACHED_ERROR } },
   agentsRoot: '/srv/acme/agents', workspace: null, souls: [], retireFailures: [],
   instances: reached ? [{ server: 'garnet', instance: 'dev-a', agent: 'dev', home: '/srv/acme/agents/dev/instances/dev-a', agentsRoot: '/srv/acme/agents',
     harness: 'claude', backend: null, running: true, retirePending: false, rollbackIncomplete: false, savedRoute: false, addressable: true, missingRemotely: false }] : [],
@@ -30,8 +30,15 @@ async function unreached(t) {
   t.after(() => s.stop());
   await s.post('/api/window-state', { focused: false });
   s.reconfigure(c => { c.roster = roster(false); });
-  await s.started('server', 1); await s.releaseAll('server');
-  await s.until(async () => ((await s.get(PANEL)).error ? true : null));
+  const [first] = await s.started('server');
+  const firstRosterPublished = async () => {
+    const { status, body } = await s.getStatus(PANEL);
+    return status === 200 && body.error === UNREACHED_ERROR && body.refreshing === false;
+  };
+  // Before the CLI replies, the panel's 404 also has an error. Retry would still join the first read.
+  assert.equal(await firstRosterPublished(), false, 'the panel must serve the first roster before Retry');
+  s.release(first.id);
+  await s.until(firstRosterPublished);
   return s;
 }
 
@@ -44,7 +51,7 @@ test('Retry reads the servers again: the refresh starts a roster read, answers o
   const [, second] = await s.started('server', 2);
   assert.deepEqual(second.argv, ['server', 'roster', '--json'], 'the read the background loop runs');
   assert.equal(answered, false, 'the refresh waits for the read');
-  await s.releaseAll('server');
+  s.release(second.id);
   assert.deepEqual(await refresh, { refreshed: true });
   const panel = await s.get(PANEL);
   assert.equal(panel.error, null, 'the server is reached now');

@@ -53,15 +53,15 @@ export async function fetchInbox(
   messageID?: string,
   log: (message: string) => void = (message) => console.error(message),
   reader: ReaderIdentity = { did: "", stableID: "" },
+  signal?: AbortSignal,
 ): Promise<InboxMessage[]> {
   const params = new URLSearchParams();
   if (unreadOnly) params.set("unread_only", "true");
   if (limit > 0) params.set("limit", String(limit));
   if ((messageID || "").trim()) params.set("message_id", messageID!.trim());
 
-  const resp = await client.get<{ messages: InboxMessage[] }>(
-    `/v1/messages/inbox?${params}`,
-  );
+  const path = `/v1/messages/inbox?${params}`;
+  const resp = await client.get<{ messages: InboxMessage[] }>(path, ...(signal ? [signal] : []));
 
   // Verify signatures on received messages without letting one malformed
   // record prevent the rest of the inbox from being delivered.

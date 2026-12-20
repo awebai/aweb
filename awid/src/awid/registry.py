@@ -88,7 +88,11 @@ from awid.organisation_record import (
     verify_organisation_record,
 )
 from awid.ratelimit import normalize_service_token
-from awid.registry_auth import RegistryRequestAuth, path_signature_headers
+from awid.registry_auth import (
+    RegistryRequestAuth,
+    covering_read_headers,
+    path_signature_headers,
+)
 from awid.registry_paths import address_segment
 from awid.registry_transport import NamedRegistryReads, RegistryOverrideTransport
 from awid.registry_types import (
@@ -885,9 +889,7 @@ class RegistryClient:
             and canonical_server_origin(self.registry_url) == DEFAULT_AWID_REGISTRY_URL
         )
 
-    async def _registry_url_for_domain(
-        self, domain: str, *, fallback_on_dns_error: bool = True
-    ) -> str:
+    async def _registry_url_for_domain(self, domain: str) -> str:
         if self.domain_registry_resolver is not None:
             return canonical_server_origin(await self.domain_registry_resolver(domain))
         default_registry_url = canonical_server_origin(self.registry_url)
@@ -898,19 +900,13 @@ class RegistryClient:
         try:
             registry_override = await discover_registry_override(domain)
         except DnsLookupError as exc:
-            if not fallback_on_dns_error:
-                raise RegistryError(
-                    "AWID registry discovery is unavailable",
-                    status_code=503,
-                    code="unavailable",
-                ) from exc
-            logger.debug(
-                "AWID registry override lookup failed for %s; using configured registry %s",
-                domain,
-                default_registry_url,
-                exc_info=True,
-            )
-            return default_registry_url
+            # A lookup error is no answer: only a DNS answer without an
+            # override selects the configured registry (aweb-adhc).
+            raise RegistryError(
+                "AWID registry discovery is unavailable",
+                status_code=503,
+                code="unavailable",
+            ) from exc
         except DnsVerificationError as exc:
             logger.warning("AWID registry discovery refused for %s: %r", domain, exc)
             raise RegistryError(
@@ -928,12 +924,14 @@ class RegistryClient:
         items_key: str,
         *,
         headers: dict[str, str] | None = None,
+        page_headers: Callable[[str], dict[str, str]] | None = None,
         registry_url: str | None = None,
     ) -> list[dict[str, Any]]:
         """Read every page of a cursor-paginated list route.
 
         Follows next_cursor until has_more is false, so the result is the
         complete list or a RegistryError, never one page of it.
+        ``page_headers`` signs each page's exact path and query.
         """
         separator = "&" if "?" in path else "?"
         items: list[dict[str, Any]] = []
@@ -943,10 +941,11 @@ class RegistryClient:
             query = "limit=200"
             if cursor is not None:
                 query += f"&cursor={quote(cursor, safe='')}"
+            page_path = f"{path}{separator}{query}"
             data = await self._request_json(
                 "GET",
-                f"{path}{separator}{query}",
-                headers=headers,
+                page_path,
+                headers=page_headers(page_path) if page_headers else headers,
                 registry_url=registry_url,
             )
             items.extend(data.get(items_key, []))
@@ -1780,7 +1779,7 @@ class RegistryClient:
         """
         validate_organisation_domain(domain)
         origin = (
-            await self._registry_url_for_domain(domain, fallback_on_dns_error=False)
+            await self._registry_url_for_domain(domain)
             if registry_origin is None
             else canonical_server_origin(registry_origin)
         )
@@ -2090,9 +2089,7 @@ class RegistryClient:
         registry_url = (
             canonical_server_origin(registry_origin)
             if registry_origin is not None
-            else await self._registry_url_for_domain(
-                domain, fallback_on_dns_error=False
-            )
+            else await self._registry_url_for_domain(domain)
         )
         try:
             team = await self._get_team_at_origin(
@@ -2216,9 +2213,7 @@ class RegistryClient:
         an empty set; every other failure propagates, so a caller never observes a partial page-through and
         can never mistake one for current data.
         """
-        registry_url = registry_url or await self._registry_url_for_domain(
-            domain, fallback_on_dns_error=False
-        )
+        registry_url = registry_url or await self._registry_url_for_domain(domain)
         base_path = f"/v1/namespaces/{domain}/teams/{name}/revocations"
         revoked: set[str] = set()
         newest: datetime | None = None
@@ -2379,15 +2374,24 @@ class RegistryClient:
     ) -> list[TeamCertificate]:
         active_only_value = "true" if active_only else "false"
         base_path = f"/v1/namespaces/{domain}/teams/{name}/certificates"
-        headers = (
-            path_signature_headers("GET", base_path, signing_key)
+        # The covering read binds each page's query (aweb-adsc).
+        page_headers = (
+            (
+                lambda page_path: covering_read_headers(
+                    canonical_server_origin(registry_url),
+                    page_path,
+                    domain=domain,
+                    name=name,
+                    signing_key=signing_key,
+                )
+            )
             if signing_key is not None
             else None
         )
         items = await self._request_all_pages(
             f"{base_path}?active_only={active_only_value}",
             "certificates",
-            headers=headers,
+            page_headers=page_headers,
             registry_url=registry_url,
         )
         return [_team_certificate_from_json(item) for item in items]
@@ -3123,9 +3127,7 @@ class CachedRegistryClient(RegistryClient):
             not self._uses_dns_registry_discovery()
             or self.registry_origin_context is not None
         ):
-            registry_url = await self._registry_url_for_domain(
-                domain, fallback_on_dns_error=outage_grace_seconds == 0
-            )
+            registry_url = await self._registry_url_for_domain(domain)
             return _TeamReadOrigin(registry_url=registry_url)
 
         route_key = self._team_registry_route_key(domain, name)
@@ -3135,17 +3137,12 @@ class CachedRegistryClient(RegistryClient):
             return _TeamReadOrigin(registry_url=route.registry_url)
 
         try:
-            origin = await self._registry_url_for_domain(
-                domain, fallback_on_dns_error=False
-            )
+            origin = await self._registry_url_for_domain(domain)
         except RegistryError as exc:
             if not isinstance(exc.__cause__, DnsLookupError):
                 raise
             if not outage_grace_seconds:
-                # A discovery failure cannot install a new locator.
-                return _TeamReadOrigin(
-                    registry_url=canonical_server_origin(self.registry_url)
-                )
+                raise
             _, route = await self._read_registry_cache_route(route_key)
             if (
                 route is not None
