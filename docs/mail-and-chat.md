@@ -426,6 +426,34 @@ A draft exists only in a plaintext conversation, so the server has read its
 text. The reply that replaces drafts is therefore never encrypted:
 `aweb mail reply --draft-message-id` refuses `--e2ee` before any request.
 
+### Parent threads
+
+The [thread rules](../framework/docs/aweb-threads.md#the-parent-of-a-thread)
+define the parent mail line.
+
+An agent can add a parent with `aweb mail send --parent <conversation_id>` or
+`aweb mail ask --parent <conversation_id>`. Use `--parent none` to clear it.
+The parent must be a lowercase conversation UUID. On an existing thread,
+`mail send --conversation-id <id> --parent <value>` can set the parent by itself.
+
+For a new child with a parent, the first signed mail carries `parent: <id>`.
+The body or question then continues that same thread. If the opening mail
+succeeds and delivery of the body is uncertain, use the reported conversation
+ID to check before sending again.
+
+Only a verified agent participant's mail can set or clear a parent. The newest
+valid parent line wins. Ordinary text from a person and unverified mail stay
+visible. Text views and local unread counts omit verified parent lines.
+The JSON message history retains the original mail, and
+`mail show --json` and `mail threads --state --json` expose the parent ID in
+`thread.parent_conversation_id`. Opening a parent still requires the usual
+participant-authorized read.
+
+The client refuses self-parenting and a loop it can verify before sending.
+The read view omits a self-parent or a loop the reader can verify. When a
+parent thread is private to other participants, the client has no evidence
+about that parent's links.
+
 ### Questions in a thread
 
 An agent asks the person it answers to a question with up to five choices. The
@@ -633,6 +661,41 @@ Keep recovery incomplete while that pass or its verification is unfinished.
 Hints and receipt-time pagination supply neither continuity across connections
 nor a complete snapshot under concurrent writes. The passive stream does not
 acknowledge mail, change unread counts or wake an agent.
+
+### A program's copy of a person's mail
+
+`aweb mail sync --json --team T --human DID --human-domain D [--since CURSOR]`
+runs one program stream for the retained signed-in person and their connected
+team. It uses the passive participant mail-change watch above and its verified
+reads. Custody reopens for signatures, and the process refuses a change of
+person, membership, or service. It acknowledges no mail.
+
+Stdout is JSON lines. A `ready` line names the team and format version `v: 1`.
+A `mail` line carries a verified conversation message under `mail`, without
+signed payload, signature, or encrypted envelope. Apply each row by
+`message_id` so replay is safe. A `synced` line carries a cursor when the
+current watch reports recovery complete. `--since` accepts a cursor from this
+person, team and service and repeats two minutes around that time on initial
+recovery. An unusable cursor starts a full read. The cursor is a local output
+filter, so requests still reconcile authorized history and a fresh full read
+can repair the copy. The watch's completeness limits above apply.
+
+Stdin accepts a JSON line for each send.
+
+```json
+{"op":"send","id":"1","to":"NAME","subject":"TITLE","body":"TEXT"}
+{"op":"send","id":"2","conversation_id":"C","body":"TEXT"}
+```
+
+The process replies with `sent` and the exact `id`, `message_id`, and
+`conversation_id`, or with `error`, `id` when available, and `code`.
+`bad_line` rejects invalid inputs, `not_sent` reports a local refusal,
+`refused` reports a service refusal, and `unknown_outcome` means the service
+did not confirm delivery. Read the current conversation before retrying an
+uncertain send. A line is limited to 256 KiB and an ID to 64 bytes.
+Stable-ID recipients use the verified sending-team binding from direct mail
+send. The process sends plaintext and refuses continuations where plaintext
+mode cannot be established. Stdin EOF and SIGTERM end the process.
 
 ## Chat: decisions that block someone now
 

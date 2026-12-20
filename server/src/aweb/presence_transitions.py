@@ -178,7 +178,7 @@ async def reconcile_presence(
         observed_at = datetime.now(UTC)
         try:
 
-            async def observe(team_db):
+            async def observe(team_db, *, team_id=team_id):
                 return await team_online_aliases(
                     team_db,
                     redis,
