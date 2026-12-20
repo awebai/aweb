@@ -28,14 +28,45 @@ type staleConnServer struct {
 
 func newStaleConnServer(t *testing.T, stalePath string) *staleConnServer {
 	t.Helper()
+	return newStaleConnServerOn(t, listenLoopback(t), stalePath)
+}
+
+func newStaleConnServerOn(t *testing.T, listener net.Listener, stalePath string) *staleConnServer {
+	t.Helper()
+	s := &staleConnServer{listener: listener, stalePath: stalePath}
+	forgetCompressionOfEarlierServers(t, s.url())
+	t.Cleanup(func() { _ = listener.Close() })
+	go s.serve()
+	return s
+}
+
+func listenLoopback(t *testing.T) net.Listener {
+	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &staleConnServer{listener: listener, stalePath: stalePath}
-	t.Cleanup(func() { _ = listener.Close() })
-	go s.serve()
-	return s
+	return listener
+}
+
+// forgetCompressionOfEarlierServers drops what this process learned about
+// request compression at serverURL's origin, before the server's first
+// request and again after its test: an earlier test's server may have had
+// this port, and the probe these tests count would then be skipped
+// (aweb-adyx.44.1.1).
+func forgetCompressionOfEarlierServers(t *testing.T, serverURL string) {
+	t.Helper()
+	ForgetRequestCompression(serverURL)
+	t.Cleanup(func() { ForgetRequestCompression(serverURL) })
+}
+
+// rememberCompressionOfAnEarlierServer leaves what an earlier test's server
+// on serverURL's port would have taught this process: compression probed,
+// and not accepted.
+func rememberCompressionOfAnEarlierServer(serverURL string) {
+	support := &requestCompressionSupport{ready: make(chan struct{})}
+	close(support.ready)
+	requestCompressionServers.Store(serverURL, support)
 }
 
 func (s *staleConnServer) url() string { return "http://" + s.listener.Addr().String() }
@@ -87,7 +118,6 @@ func stalePooledRequest(t *testing.T, method, path string, body any) (*staleConn
 	t.Cleanup(func() { apiTransientRetryBaseDelay = oldBaseDelay })
 	apiTransientRetryBaseDelay = 0
 	server := newStaleConnServer(t, path)
-	t.Cleanup(func() { ForgetRequestCompression(server.url()) })
 	client, err := New(server.url())
 	if err != nil {
 		t.Fatal(err)
@@ -165,11 +195,13 @@ type keepAliveServer struct {
 
 func newKeepAliveServer(t *testing.T, keepAlive time.Duration) *keepAliveServer {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	return newKeepAliveServerOn(t, listenLoopback(t), keepAlive)
+}
+
+func newKeepAliveServerOn(t *testing.T, listener net.Listener, keepAlive time.Duration) *keepAliveServer {
+	t.Helper()
 	s := &keepAliveServer{staleConnServer: &staleConnServer{listener: listener}, keepAlive: keepAlive, ended: make(chan string, 16)}
+	forgetCompressionOfEarlierServers(t, s.url())
 	t.Cleanup(func() { _ = listener.Close() })
 	go func() {
 		for n := 1; ; n++ {
@@ -221,8 +253,20 @@ func (s *keepAliveServer) handleKeepAlive(n int, conn net.Conn) {
 // keep-alive closes it, so a request that is never retried (here a mail ack)
 // does not meet a closed connection after an idle pause (aweb-adyx.44.1).
 func TestAPIClientDropsIdleConnectionsBeforeTheServerKeepAlive(t *testing.T) {
-	server := newKeepAliveServer(t, uvicornKeepAlive)
-	t.Cleanup(func() { ForgetRequestCompression(server.url()) })
+	requireIdleDrop(t, newKeepAliveServer(t, uvicornKeepAlive))
+}
+
+// The idle-drop test holds when an earlier test's server had the port and
+// left what it taught this process about request compression: the probe it
+// counts still happens (aweb-adyx.44.1.1).
+func TestAPIClientDropsIdleConnectionsOnAPortAnEarlierServerUsed(t *testing.T) {
+	listener := listenLoopback(t)
+	rememberCompressionOfAnEarlierServer("http://" + listener.Addr().String())
+	requireIdleDrop(t, newKeepAliveServerOn(t, listener, uvicornKeepAlive))
+}
+
+func requireIdleDrop(t *testing.T, server *keepAliveServer) {
+	t.Helper()
 	client, err := New(server.url())
 	if err != nil {
 		t.Fatal(err)
