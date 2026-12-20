@@ -12,8 +12,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const machineCustodyDrainLeaseFile = "machine-custody.drain"
-
 // errMachineCustodyDrainHeld is a drain whose lease another live process
 // holds: a change of the custody unit in progress.
 var errMachineCustodyDrainHeld = errors.New("a change of the machine custody unit is in progress: rerun once it has finished")

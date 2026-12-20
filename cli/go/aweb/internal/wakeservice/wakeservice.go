@@ -102,7 +102,10 @@ type Service struct {
 	// CustodyDrainRecorded reports a drain that an interrupted install or
 	// remove left recorded, which the ordinary command then takes over.
 	CustodyDrainRecorded func(context.Context) (bool, error)
-	trustedManager       bool
+
+	// managerJobAbsent replaces the manager query in this package's tests.
+	managerJobAbsent func(context.Context) (bool, error)
+	trustedManager   bool
 }
 
 // Status is what the manager and the broker say of the service.
@@ -237,6 +240,32 @@ func (s Service) endRetainedDrain(ctx context.Context, installed string, pid int
 	return finish(true)
 }
 
+// jobAbsent is the manager's definitive answer that it has no job for the
+// unit: launchd's "no such job" status, or systemd's not-found load state.
+// Any other failure is an error, never absence.
+func (s Service) jobAbsent(ctx context.Context) (bool, error) {
+	if s.managerJobAbsent != nil {
+		return s.managerJobAbsent(ctx)
+	}
+	if s.GOOS == "darwin" {
+		r := s.run(ctx, "launchctl", "print", s.launchdTarget())
+		var exit *exec.ExitError
+		switch {
+		case r.err == nil:
+			return false, nil
+		case errors.As(r.err, &exit) && exit.ExitCode() == launchdNotFound:
+			return true, nil
+		default:
+			return false, fmt.Errorf("launchctl print %s: %v %s", s.launchdTarget(), r.err, strings.TrimSpace(r.errOut))
+		}
+	}
+	r := s.run(ctx, "systemctl", "--user", "show", Label+".service", "--property", "LoadState", "--value")
+	if r.err != nil {
+		return false, fmt.Errorf("systemctl --user show %s.service: %v %s", Label, r.err, strings.TrimSpace(r.errOut))
+	}
+	return strings.TrimSpace(r.out) == "not-found", nil
+}
+
 func (s Service) custodyDrainRecorded(ctx context.Context) (bool, error) {
 	if s.CustodyDrainRecorded == nil {
 		return false, nil
@@ -266,11 +295,21 @@ func (s Service) Remove(ctx context.Context) (removed bool, err error) {
 		return false, err
 	}
 	if installed == "" {
-		// A remove interrupted after the unit was gone left its drain
-		// recorded: the removal completed, so take the drain over and end it.
+		// A remove interrupted after the unit file was gone left its drain
+		// recorded. The removal completed only if the manager no longer has
+		// the job: a launchd job stays loaded without its plist. Only the
+		// manager's definitive answer ends the drain; anything else keeps it.
 		retained, err := s.custodyDrainRecorded(ctx)
 		if err != nil || !retained {
 			return false, err
+		}
+		s.trustedManager = true
+		absent, err := s.jobAbsent(ctx)
+		if err != nil {
+			return false, fail(CodeManager, "the service manager could not confirm the custody unit is gone, so its recorded drain stays and resident custody stays unavailable: %v", err)
+		}
+		if !absent {
+			return false, fail(CodeManager, "the service manager still has the custody unit's job although its unit file is gone, so its recorded drain stays and resident custody stays unavailable: stop that job, then rerun `aweb wake service remove`")
 		}
 		if s.CustodyDrain == nil {
 			return false, fail(CodeManager, "the machine custody drain is unavailable")
@@ -294,7 +333,13 @@ func (s Service) Remove(ctx context.Context) (removed bool, err error) {
 		}
 	}
 	if s.GOOS == "darwin" {
-		if s.run(ctx, "launchctl", "print", s.launchdTarget()).err == nil {
+		// Only launchd's own "no such job" skips the unload: a failed query
+		// must not leave a loaded job behind a removed plist.
+		absent, err := s.jobAbsent(ctx)
+		if err != nil {
+			return false, fail(CodeManager, "launchd could not say whether the wake service job is loaded, so its plist stays: %v", err)
+		}
+		if !absent {
 			if err := s.unload(ctx); err != nil {
 				return false, err
 			}

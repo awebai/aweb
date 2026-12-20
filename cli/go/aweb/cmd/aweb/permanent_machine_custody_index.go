@@ -22,6 +22,7 @@ import (
 
 const machineCustodyIndexLimit = 1024 * 1024
 const machineCustodyIndexMarker = "aweb-machine-custody-v1\n"
+const machineCustodyDrainLeaseFile = "machine-custody.drain"
 
 func selectedMachineCustodyOwner(ctx context.Context) (personlocal.Selection, error) {
 	machine, err := machineHomePath()
@@ -107,6 +108,13 @@ func readMachineCustodyIndex(dir string) (machineCustodyIndex, error) {
 		}
 	}
 	return index, nil
+}
+
+// machineCustodyDrainKept is the next step for a drain no command may take
+// over. Editing the index by hand is not one: a partial edit leaves it
+// invalid and loses the record of what happened.
+func machineCustodyDrainKept(dir string) string {
+	return fmt.Sprintf("leave %s and %s exactly as they are, as the record of the interrupted change, and have the machine owner reconcile them", filepath.Join(dir, "machine-custody.json"), filepath.Join(dir, machineCustodyDrainLeaseFile))
 }
 
 var machineCustodyLeaseIdentity = regexp.MustCompile(`^[0-9]+:[0-9]+$`)
@@ -217,13 +225,13 @@ func beginMachineCustodyDrain(dir string, initialize bool, owner string, authori
 		refusal := ""
 		switch {
 		case index.DrainOwner == "":
-			refusal = fmt.Sprintf("an earlier machine custody drain has no recorded owner and cannot be taken over: once no install or remove of the wake service is running, remove its \"drain\" member from %s by hand", filepath.Join(dir, "machine-custody.json"))
+			refusal = fmt.Sprintf("an earlier machine custody drain has no recorded owner and cannot be taken over, so resident custody stays unavailable on this machine: %s", machineCustodyDrainKept(dir))
 		case index.DrainOwner != owner:
 			refusal = "an earlier machine custody drain belongs to another machine owner"
 		case index.DrainLease != lease.identity:
 			// The lock the recording process held was on another file: a
 			// free lock on this one does not show that process is gone.
-			refusal = fmt.Sprintf("the lease of an earlier machine custody drain was replaced, so its process cannot be shown to have ended: once no install or remove of the wake service is running, remove the \"drain\" member from %s by hand", filepath.Join(dir, "machine-custody.json"))
+			refusal = fmt.Sprintf("the lease of an earlier machine custody drain was replaced, so its process cannot be shown to have ended and resident custody stays unavailable on this machine: %s", machineCustodyDrainKept(dir))
 		}
 		if refusal != "" {
 			unlock()

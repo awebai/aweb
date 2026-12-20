@@ -62,28 +62,48 @@ func TestInstallWithNothingToChangeEndsARetainedDrain(t *testing.T) {
 	}
 }
 
-// A remove with no unit left still ends a drain that an interrupted remove
-// left recorded.
-func TestRemoveWithNoUnitEndsARetainedDrain(t *testing.T) {
-	home := t.TempDir()
+// A remove with no unit file ends a recorded drain only on the manager's
+// definitive answer that it has no job; a job still loaded, or no answer,
+// keeps the drain and takes no lease.
+func TestRemoveWithNoUnitEndsARetainedDrainOnlyWhenTheJobIsGone(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", "")
-	retained := &drainCalls{recorded: true}
-	service := retained.service()
-	service.Host = Host{GOOS: runtime.GOOS, UID: os.Getuid(), Home: home}
-	if err := service.supported(); err != nil {
-		t.Skipf("no service manager command here: %v", err)
+	take := func(d *drainCalls, absent func(context.Context) (bool, error)) Service {
+		service := d.service()
+		service.Host = Host{GOOS: runtime.GOOS, UID: os.Getuid(), Home: t.TempDir()}
+		service.managerJobAbsent = absent
+		if err := service.supported(); err != nil {
+			t.Skipf("no service manager command here: %v", err)
+		}
+		return service
 	}
-	removed, err := service.Remove(context.Background())
-	if err != nil || removed {
+	gone := func(context.Context) (bool, error) { return true, nil }
+
+	retained := &drainCalls{recorded: true}
+	if removed, err := take(retained, gone).Remove(context.Background()); err != nil || removed {
 		t.Fatalf("remove with no unit: removed=%v err=%v", removed, err)
 	}
 	if len(retained.began) != 1 || retained.began[0] || len(retained.completed) != 1 || !retained.completed[0] {
-		t.Fatalf("a retained drain with no unit left was not taken over and completed: %+v", retained)
+		t.Fatalf("a retained drain with the job gone was not taken over and completed: %+v", retained)
 	}
+
+	for name, absent := range map[string]func(context.Context) (bool, error){
+		"the job is still loaded": func(context.Context) (bool, error) { return false, nil },
+		"the manager does not answer": func(context.Context) (bool, error) {
+			return false, errors.New("launchctl print: exit status 5")
+		},
+	} {
+		kept := &drainCalls{recorded: true}
+		_, err := take(kept, absent).Remove(context.Background())
+		var refused *Error
+		if !errors.As(err, &refused) || refused.Code != CodeManager || len(kept.began) != 0 {
+			t.Fatalf("%s: the drain was settled without the manager's answer: %+v %v", name, kept, err)
+		}
+	}
+
 	none := &drainCalls{}
-	service = none.service()
-	service.Host = Host{GOOS: runtime.GOOS, UID: os.Getuid(), Home: home}
-	if removed, err := service.Remove(context.Background()); err != nil || removed || len(none.began) != 0 {
-		t.Fatalf("remove with no unit and no drain changed something: %v %v %+v", removed, err, none)
+	asked := false
+	service := take(none, func(context.Context) (bool, error) { asked = true; return true, nil })
+	if removed, err := service.Remove(context.Background()); err != nil || removed || len(none.began) != 0 || asked {
+		t.Fatalf("remove with no unit and no drain changed or asked something: %v %v %+v %v", removed, err, none, asked)
 	}
 }

@@ -682,22 +682,31 @@ A change killed partway through leaves its drain recorded beside a free lease,
 because the kernel drops a dead process's lock. The next `install` or `remove`
 by the owner named in `drain_owner`, under the same authorization, takes the
 drain over and completes. This includes an `install` that finds the unit
-already this release and running, and a `remove` that finds no unit: each
-ends the recorded drain, because the interrupted change had already
-completed. The takeover itself discharges nothing: while a run
-still depends on custody it refuses, and the earlier drain stays recorded. It
-is refused:
+already this release and running under an unchanged process, which ends the
+recorded drain because the interrupted change had completed. It also includes
+a `remove` that finds no unit file, but only on the manager's definitive
+answer that it has no job: launchd's "no such job", or systemd's `not-found`
+load state. A launchd job can stay loaded after its plist is gone, so a job
+still loaded, or no answer, keeps the drain. Likewise, `remove` deletes a
+plist only after launchd has either unloaded the job or said it has none. The
+takeover itself discharges nothing: while a run still depends on custody it
+refuses, and the earlier drain stays recorded. It is refused:
 - while another process holds the lease: "a change of the machine custody unit
   is in progress: rerun once it has finished";
 - when another owner recorded the drain: "an earlier machine custody drain
   belongs to another machine owner";
-- when no owner was recorded: the refusal names the index and the manual
-  remedy, which is to remove its `drain` member once no install or remove is
-  running;
+- when no owner was recorded: "an earlier machine custody drain has no
+  recorded owner and cannot be taken over";
 - when the lease file is no longer the one recorded in `drain_lease`, because
   it was removed or replaced: "the lease of an earlier machine custody drain
-  was replaced, so its process cannot be shown to have ended". The message
-  names the same index and remedy, and admission stays fenced.
+  was replaced, so its process cannot be shown to have ended".
+
+In the last two cases no command may take the drain over, and resident custody
+stays unavailable on the machine. The message names `machine-custody.json` and
+the lease file and asks that both be left exactly as they are, as the record of
+the interrupted change, for the machine owner to reconcile. Editing the index
+by hand is not a remedy: removing `drain` alone leaves `drain_owner` and
+`drain_lease` behind, which makes the index invalid.
 
 **The unit.** Its label is `ai.aweb.standing-wake`, beside the released
 `ai.aweb.wake`, which this never touches:

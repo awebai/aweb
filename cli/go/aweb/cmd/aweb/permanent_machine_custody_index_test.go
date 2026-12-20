@@ -2,19 +2,16 @@ package main
 
 import (
 	"bufio"
-	"context"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
-	"github.com/awebai/aw/aweb/internal/wakeservice"
 	"golang.org/x/sys/unix"
 )
 
@@ -267,7 +264,7 @@ func TestMachineCustodyDrainLeftByAKilledChange(t *testing.T) {
 		}
 		_, err = beginMachineCustodyDrain(dir, false, drainOwnerFixture, authorizedDrain)
 		if err == nil || !strings.Contains(err.Error(), "no recorded owner") ||
-			!strings.Contains(err.Error(), filepath.Join(dir, "machine-custody.json")) {
+			!strings.Contains(err.Error(), filepath.Join(dir, "machine-custody.json")) || strings.Contains(err.Error(), "by hand") {
 			t.Fatalf("a drain without an owner was not refused by name: %v", err)
 		}
 	})
@@ -329,7 +326,7 @@ func TestMachineCustodyDrainNeedsTheSameLease(t *testing.T) {
 			}
 			_, err = beginMachineCustodyDrain(dir, false, drainOwnerFixture, authorizedDrain)
 			if err == nil || !strings.Contains(err.Error(), "was replaced") ||
-				!strings.Contains(err.Error(), filepath.Join(dir, "machine-custody.json")) {
+				!strings.Contains(err.Error(), filepath.Join(dir, "machine-custody.json")) || strings.Contains(err.Error(), "by hand") {
 				t.Fatalf("a takeover crossed a lost lease: %v", err)
 			}
 			after, err := readMachineCustodyIndex(dir)
@@ -372,30 +369,30 @@ func TestMachineCustodyDrainLeaseUnderAStrictUmask(t *testing.T) {
 	}
 }
 
-// The ordinary remove, with the unit already gone, ends a drain left by a
-// killed change through the same hooks the command uses.
-func TestRemoveEndsADrainLeftByAKilledChange(t *testing.T) {
+// The command's own hooks (wake_service.go) see a drain left by a killed
+// change and end it once its process is gone. The service manager's part of
+// the ordinary command is tested in internal/wakeservice, never against this
+// machine's manager.
+func TestTheCommandsHooksEndADrainLeftByAKilledChange(t *testing.T) {
 	dir := drainDir(t)
-	startDrainChild(t, dir, false).kill(t)
-	service := wakeservice.Service{
-		Host:                 wakeservice.Host{GOOS: runtime.GOOS, UID: os.Getuid(), Home: canonicalDir(t)},
-		CustodyDrainRecorded: func(context.Context) (bool, error) { return machineCustodyDrainRecorded(dir) },
-		CustodyDrain: func(_ context.Context, initialize bool) (func(bool) error, error) {
-			return beginMachineCustodyDrain(dir, initialize, drainOwnerFixture, authorizedDrain)
-		},
+	if recorded, err := machineCustodyDrainRecorded(dir); err != nil || recorded {
+		t.Fatalf("a store with no index has a drain: %v %v", recorded, err)
 	}
-	t.Setenv("XDG_CONFIG_HOME", "")
-	if _, err := service.Remove(context.Background()); err != nil {
-		var refused *wakeservice.Error
-		if errors.As(err, &refused) && refused.Code == wakeservice.CodeUnsupported {
-			t.Skipf("no service manager command here: %v", err)
-		}
+	startDrainChild(t, dir, false).kill(t)
+	if recorded, err := machineCustodyDrainRecorded(dir); err != nil || !recorded {
+		t.Fatalf("the killed change's drain is not seen: %v %v", recorded, err)
+	}
+	finish, err := beginMachineCustodyDrain(dir, false, drainOwnerFixture, authorizedDrain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := finish(true); err != nil {
 		t.Fatal(err)
 	}
 	if recorded, err := machineCustodyDrainRecorded(dir); err != nil || recorded {
-		t.Fatalf("remove left the killed change's drain recorded: %v %v", recorded, err)
+		t.Fatalf("the drain is still recorded after its takeover completed: %v %v", recorded, err)
 	}
 	if _, err := readMachineCustodyAdmission(dir); err != nil {
-		t.Fatalf("admission stayed fenced after the ordinary remove: %v", err)
+		t.Fatalf("admission stayed fenced: %v", err)
 	}
 }
