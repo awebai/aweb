@@ -212,6 +212,7 @@ async function main() {
       signal: abort.signal,
       teamID: config.teamID,
       workdir,
+      cursorPresentation: "claude-channel",
       onStreamState: (state) => handleClaudeStreamState(state),
       reloadCredentials: createChannelCredentialReload({
         client, config, load: () => loadChannelConfig(workdir), self, trust, receipt,

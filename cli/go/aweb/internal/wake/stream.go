@@ -42,13 +42,14 @@ const (
 )
 
 type streamRunner struct {
-	key          string
-	identityHome string
-	teamID       string
-	policy       *run.StreamPolicy
-	onEvent      func(awid.AgentEvent)
-	log          func(string, ...any)
-	now          func() time.Time
+	key           string
+	identityHome  string
+	teamID        string
+	policy        *run.StreamPolicy
+	onEvent       func(awid.AgentEvent)
+	cursorAttempt *wakeCursorAttempt
+	log           func(string, ...any)
+	now           func() time.Time
 
 	mu              sync.Mutex
 	phase           StreamPhase
@@ -60,6 +61,7 @@ type streamRunner struct {
 	connectedAt     time.Time
 	streamCancel    func()
 	snapshotTimer   *time.Timer
+	snapshotReady   chan struct{}
 	snapshotBackoff time.Duration
 
 	cancel    context.CancelFunc
@@ -172,6 +174,10 @@ func (s *streamRunner) noteUnread(n int) {
 func (s *streamRunner) requestSnapshot(delay time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.requestSnapshotLocked(delay)
+}
+
+func (s *streamRunner) requestSnapshotLocked(delay time.Duration) {
 	if delay <= 0 {
 		s.snapshotBackoff = 0
 	}
@@ -182,8 +188,7 @@ func (s *streamRunner) requestSnapshot(delay time.Duration) {
 		if delay > 0 {
 			return
 		}
-		s.snapshotTimer.Stop()
-		s.snapshotTimer = nil
+		s.stopSnapshotTimerLocked()
 	}
 	if delay <= 0 {
 		s.streamCancel()
@@ -203,36 +208,67 @@ func (s *streamRunner) requestSnapshot(delay time.Duration) {
 		if s.snapshotTimer != timer {
 			return
 		}
-		s.snapshotTimer = nil
+		s.stopSnapshotTimerLocked()
 		if s.streamCancel != nil {
 			s.streamCancel()
 		}
 	})
 	s.snapshotTimer = timer
+	s.snapshotReady = make(chan struct{})
+}
+
+// A worker becoming ready or switching versions can change the stream mode.
+// Preserve any pending delivery retry and its refusal cadence.
+func (s *streamRunner) requestCursorModeChange() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.snapshotTimer == nil && s.streamCancel != nil {
+		s.streamCancel()
+	}
 }
 
 // Successful input restores the initial retry window. If another refused
 // message already scheduled a snapshot, keep that recovery but bring it forward.
 func (s *streamRunner) resetSnapshotBackoff() {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.snapshotBackoff = 0
-	pending := s.snapshotTimer != nil
-	if pending {
+	if s.snapshotTimer != nil {
+		s.stopSnapshotTimerLocked()
+		s.requestSnapshotLocked(snapshotBackoffMin)
+	}
+}
+
+func (s *streamRunner) stopSnapshotTimerLocked() {
+	if s.snapshotTimer != nil {
 		s.snapshotTimer.Stop()
 		s.snapshotTimer = nil
-	}
-	s.mu.Unlock()
-	if pending {
-		s.requestSnapshot(snapshotBackoffMin)
+		close(s.snapshotReady)
+		s.snapshotReady = nil
 	}
 }
 
 func (s *streamRunner) clearSnapshotLocked() {
-	if s.snapshotTimer != nil {
-		s.snapshotTimer.Stop()
-		s.snapshotTimer = nil
-	}
+	s.stopSnapshotTimerLocked()
 	s.streamCancel = nil
+}
+
+// A transport close cannot shorten the delay already armed for an unapplied
+// delivery. Operator resume still cancels that delay.
+func (s *streamRunner) waitForSnapshotRetry(ctx context.Context) {
+	for {
+		s.mu.Lock()
+		ready := s.snapshotReady
+		s.mu.Unlock()
+		if ready == nil {
+			return
+		}
+		select {
+		case <-ready:
+		case <-ctx.Done():
+			return
+		}
+	}
 }
 
 func (s *streamRunner) run(ctx context.Context) {
@@ -270,6 +306,13 @@ func (s *streamRunner) run(ctx context.Context) {
 			err = s.consume(conn, source)
 			_ = source.Close()
 		}
+		if s.cursorAttempt != nil {
+			failed := s.cursorAttempt.close()
+			s.cursorAttempt = nil
+			if failed {
+				s.waitForSnapshotRetry(ctx)
+			}
+		}
 		s.mu.Lock()
 		s.clearSnapshotLocked()
 		s.mu.Unlock()
@@ -306,9 +349,21 @@ func (s *streamRunner) run(ctx context.Context) {
 
 func (s *streamRunner) consume(conn *run.StreamConnection, source awid.EventSource) error {
 	ctx := conn.Context()
+	attempt := s.cursorAttempt
 	for ctx.Err() == nil {
+		if attempt != nil && !attempt.wait(ctx, maxPendingWakeEvents) {
+			// A failed delivery has already armed the broker's retry timer.
+			// A transport end may reach the retry wait before that timer.
+			<-ctx.Done()
+			return ctx.Err()
+		}
 		ev, err := source.Next(ctx)
 		if err != nil {
+			if attempt != nil {
+				drain, cancel := context.WithTimeout(ctx, snapshotBackoffMin)
+				attempt.wait(drain, 1)
+				cancel()
+			}
 			return err
 		}
 		conn.Event(ev)

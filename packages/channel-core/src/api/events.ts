@@ -1,5 +1,6 @@
 import { APIError, type APIClient } from "./client.js";
 import { EventStreamClosedError, STREAM_SILENCE_LIMIT_MS, StreamPolicy, type StreamEnd } from "./stream_policy.js";
+import { MAX_EVENT_CURSOR_LENGTH } from "../event_cursor.js";
 
 export type AgentEventType =
   | "connected"
@@ -47,6 +48,10 @@ export interface EventStreamOptions {
   reloadCredentials?: (signal: AbortSignal) => Promise<void>;
   /** A uniform draw in [0, 1) for the policy's jitter and planned close. */
   random?: () => number;
+  cursor?: {
+    resume(signal: AbortSignal): Promise<string>;
+    checkpoint(cursor: string): void;
+  };
 }
 
 export interface EventStreamObserver {
@@ -134,22 +139,29 @@ export async function* streamAgentEvents(
       if (connection.reloadsCredentials && options.reloadCredentials) {
         await untilAborted(options.reloadCredentials(attemptAbort.signal), attemptAbort.signal);
       }
-      resp = await client.openSSE(
-        `/v1/events/stream?deadline=${encodeURIComponent(deadline)}`,
-        attemptAbort.signal,
-      );
+      let path = `/v1/events/stream?deadline=${encodeURIComponent(deadline)}`;
+      if (options.cursor) {
+        const after = await untilAborted(options.cursor.resume(attemptAbort.signal), attemptAbort.signal);
+        path += `&after=${encodeURIComponent(after)}`;
+      }
+      resp = await client.openSSE(path, attemptAbort.signal);
       connection.opened();
       try {
-        for await (const event of parseSSEResponse(resp, attemptAbort.signal, () => {
+        for await (const { event, cursor } of parseSSEResponse(resp, attemptAbort.signal, !!options.cursor, () => {
           try { observer?.onRead(openedAt, Date.now()); } catch { /* Local evidence cannot interrupt delivery. */ }
         }, () => connection.comment())) {
-          connection.event(event.type);
-          try {
-            onEvent(event);
-          } catch {
-            // Diagnostics must never change event consumption.
+          if (event) {
+            connection.event(event.type);
+            try {
+              onEvent(event);
+            } catch {
+              // Diagnostics must never change event consumption.
+            }
+            yield event;
+          } else {
+            connection.comment();
           }
-          yield event;
+          if (cursor) options.cursor?.checkpoint(cursor);
         }
       } finally {
         // Remove proof before retry backoff, including errors and planned closes.
@@ -213,9 +225,10 @@ function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
 async function* parseSSEResponse(
   resp: Response,
   signal: AbortSignal,
+  cursorMode: boolean,
   onRead: () => void = () => {},
   onComment: () => void = () => {},
-): AsyncGenerator<AgentEvent> {
+): AsyncGenerator<{ event?: AgentEvent; cursor?: string }> {
   const reader = resp.body?.getReader();
   if (!reader) return;
 
@@ -244,8 +257,8 @@ async function* parseSSEResponse(
         if (line === "") {
           // Empty line = event boundary
           if (currentEvent || dataLines.length > 0) {
-            const event = parseAgentEvent(currentEvent, dataLines.join("\n"));
-            if (event) yield event;
+            const frame = parseStreamFrame(currentEvent, dataLines.join("\n"), cursorMode);
+            if (frame) yield frame;
             currentEvent = "";
             dataLines = [];
           }
@@ -267,6 +280,38 @@ async function* parseSSEResponse(
   } finally {
     reader.releaseLock();
   }
+}
+
+function parseStreamFrame(name: string, data: string, cursorMode: boolean):
+  { event?: AgentEvent; cursor?: string } | null {
+  const event = parseAgentEvent(name, data);
+  if (!cursorMode) return event ? { event } : null;
+  if (name === "message_draft") return null;
+
+  let payload: Record<string, unknown>;
+  try {
+    payload = JSON.parse(data);
+  } catch {
+    throw new Error("invalid event stream frame");
+  }
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw new Error("invalid event stream frame");
+  }
+  const { cursor, recipient_key, seq, ...presentation } = payload;
+  if (cursor !== undefined && (typeof cursor !== "string" || !cursor || cursor.length > MAX_EVENT_CURSOR_LENGTH)) {
+    throw new Error("invalid event stream cursor");
+  }
+  if (name === "cursor") {
+    if (!cursor) throw new Error("event stream checkpoint has no cursor");
+    return { cursor };
+  }
+  if (!event) {
+    if (cursor !== undefined || recipient_key !== undefined || seq !== undefined) {
+      throw new Error("unsupported sequenced event");
+    }
+    return null;
+  }
+  return { event: { ...presentation, type: event.type }, cursor };
 }
 
 function readWithInactivity(
