@@ -15,7 +15,7 @@ import socket
 import tempfile
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 import uvicorn
@@ -66,8 +66,8 @@ class RecipientListener:
         return f"http://127.0.0.1:{self.port}"
 
 
-async def _until(predicate, description):
-    async with asyncio.timeout(20):
+async def _until(predicate, description, *, timeout=20):
+    async with asyncio.timeout(timeout):
         while not predicate():
             await asyncio.sleep(0.025)
     assert predicate(), description
@@ -345,18 +345,28 @@ async def test_listener_restart_is_operator_only_and_catches_pending_mail(
                         if row.get("meta", row.get("details", {})).get("message_id")
                     ]
                     assert len(delivered) == 2, messages
-                async with asyncio.timeout(10):
-                    while True:
-                        inbox = await _request(
-                            privacy_app,
-                            "bob",
-                            "GET",
-                            "/v1/messages/inbox?unread_only=true",
-                        )
-                        assert inbox.status_code == 200, inbox.text
-                        if not inbox.json()["messages"]:
-                            break
-                        await asyncio.sleep(0.025)
+                expected_acks = {first_id, second_id}
+                # Delivery can precede the runtime's asynchronous ack. Wait
+                # for the server's actual read mutations rather than spending
+                # the acknowledgment deadline on repeated inbox HTTP reads.
+                await _until(
+                    lambda: (
+                        expected_acks
+                        <= {
+                            context["message_id"]
+                            for kind, context in privacy_app.dispatched
+                            if kind == "message.acknowledged"
+                            and context["alias"] == "bob"
+                        }
+                    ),
+                    f"{runtime} acknowledged both messages",
+                    timeout=10,
+                )
+                assert await privacy_app.db.fetch_value(
+                    "SELECT count(*) FROM {{tables.messages}} "
+                    "WHERE message_id = ANY($1::uuid[]) AND read_at IS NOT NULL",
+                    [UUID(message_id) for message_id in expected_acks],
+                ) == len(expected_acks)
                 assert process.returncode is None
         finally:
             await listener.stop()
