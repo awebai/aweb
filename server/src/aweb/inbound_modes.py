@@ -6,6 +6,7 @@ agents.inbound_mode is NOT NULL. Delivery still rejects missing identity or poli
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from enum import StrEnum
 
 
@@ -81,6 +82,54 @@ async def effective_inbound_mode(
         if default is not None:
             return normalize_inbound_mode(default, default="")
         raise ForbiddenError("Recipient inbound policy is unavailable")
+    return _strictest_inbound_mode(rows)
+
+
+async def effective_inbound_modes(
+    db, did_aws: Collection[str], *, for_share: bool = False
+) -> dict[str, str | Exception]:
+    """effective_inbound_mode for several identities in one statement.
+
+    Each identity maps to its mode, or to the refusal effective_inbound_mode
+    would raise for it, so a caller deciding recipients in order raises at
+    the same recipient. Rows are locked in agent_id order, one fixed order
+    across every identity (aweb-aegq.4.23).
+    """
+    from aweb.service_errors import ForbiddenError
+
+    wanted = list(dict.fromkeys(str(did) for did in did_aws))
+    readable = [did for did in wanted if did.startswith("did:aw:")]
+    rows = (
+        await db.fetch_all(
+            """
+            SELECT agent_id, did_aw, inbound_mode FROM {{tables.agents}}
+            WHERE did_aw = ANY($1::text[]) AND deleted_at IS NULL
+            ORDER BY agent_id
+            """
+            + (" FOR SHARE" if for_share else ""),
+            readable,
+        )
+        if readable
+        else []
+    )
+    by_did: dict[str, list] = {}
+    for row in rows:
+        by_did.setdefault(row["did_aw"], []).append(row)
+    modes: dict[str, str | Exception] = {}
+    for did in wanted:
+        if did not in by_did:
+            modes[did] = ForbiddenError("Recipient inbound policy is unavailable")
+            continue
+        try:
+            modes[did] = _strictest_inbound_mode(by_did[did])
+        except ForbiddenError as exc:
+            modes[did] = exc
+    return modes
+
+
+def _strictest_inbound_mode(rows) -> str:
+    from aweb.service_errors import ForbiddenError
+
     modes = {str(row.get("inbound_mode") or "").strip().lower() for row in rows}
     if not modes <= INBOUND_MODES:
         raise ForbiddenError("Recipient inbound policy is unavailable")
