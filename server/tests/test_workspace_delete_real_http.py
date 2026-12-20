@@ -14,9 +14,11 @@ from redis.asyncio import Redis
 from aweb.api import create_app
 from awid.team_ids import parse_team_id
 from aweb.config import get_presence_ttl_seconds
+from aweb.db import DatabaseInfra
 from aweb.lifecycle import replay_lifecycle_side_effects
 from aweb.outbox_recovery import stop_outbox_recovery
 from aweb.presence import clear_workspace_presence
+from tests.outbox_lease_clock import outbox_lease_clock
 from test_dashboard_privacy import TEAM
 from test_dashboard_privacy import privacy_app
 from test_messages_http import _signed_team_headers
@@ -121,6 +123,7 @@ async def _redis_without_command(env, command: str):
 )
 async def test_workspace_delete_bounds_the_claim_wait_from_replay_entry(
     privacy_app,
+    shared_test_database,
     competing_claim,
 ):
     env = privacy_app
@@ -151,72 +154,79 @@ async def test_workspace_delete_bounds_the_claim_wait_from_replay_entry(
         """
     )
     await stop_outbox_recovery(env.app)
-    origin = str(env.client.base_url).rstrip("/")
-    app = create_app(
-        db_infra=env.infra,
-        redis=env.redis,
-        public_origin=origin,
-        host_runs_outbox_recovery=True,
-    )
-    app.state.db, app.state.redis = env.infra, env.redis
-    app.state.awid_registry_client = env.app.state.awid_registry_client
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url=origin
-    ) as client:
-        path = f"/v1/workspaces/{actor.workspace}"
-        response = await asyncio.wait_for(
-            client.delete(
+    async with outbox_lease_clock(
+        env.db, shared_test_database.dsn, max_connections=5
+    ) as (
+        pool,
+        set_offset,
+    ):
+        clock_infra = DatabaseInfra()
+        await clock_infra.initialize(shared_pool=pool, run_migrations=False)
+        origin = str(env.client.base_url).rstrip("/")
+        app = create_app(
+            db_infra=clock_infra,
+            redis=env.redis,
+            public_origin=origin,
+            host_runs_outbox_recovery=True,
+        )
+        app.state.db, app.state.redis = clock_infra, env.redis
+        app.state.awid_registry_client = env.app.state.awid_registry_client
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url=origin
+        ) as client:
+            path = f"/v1/workspaces/{actor.workspace}"
+            response = await asyncio.wait_for(
+                client.delete(
+                    path,
+                    headers=_signed_team_headers(
+                        actor.sk, actor.did, TEAM, actor.certificate
+                    ),
+                ),
+                timeout=8,
+            )
+            assert await env.db.fetch_value(
+                "SELECT deleted_at IS NOT NULL FROM {{tables.workspaces}} WHERE workspace_id=$1",
+                actor.workspace,
+            )
+            if not competing_claim:
+                assert (
+                    response.status_code == 200 and response.json()["identity_deleted"]
+                ), response.text
+                settled = await env.db.fetch_one(
+                    """
+                    SELECT attempt_count, delivered_at IS NOT NULL AS delivered
+                    FROM {{tables.lifecycle_side_effect_outbox}} WHERE team_id=$1
+                    """,
+                    TEAM,
+                )
+                assert settled["delivered"] and settled["attempt_count"] == 1
+                return
+
+            assert response.status_code == 503, response.text
+            assert response.json()["detail"]["code"] == "post_commit_cleanup_pending"
+            pending = await env.db.fetch_one(
+                """
+                SELECT outbox_id, attempt_count, claim_expires_at > clock_timestamp() AS claim_live
+                FROM {{tables.lifecycle_side_effect_outbox}}
+                WHERE team_id=$1 AND delivered_at IS NULL
+                """,
+                TEAM,
+            )
+            assert pending["claim_live"] and pending["attempt_count"] == 1
+            await set_offset(121)
+            replay = await replay_lifecycle_side_effects(
+                clock_infra.get_manager("aweb"), env.redis
+            )
+            assert replay.delivered_count == 1 and replay.pending_count == 0
+            retry = await client.delete(
                 path,
                 headers=_signed_team_headers(
                     actor.sk, actor.did, TEAM, actor.certificate
                 ),
-            ),
-            timeout=8,
-        )
-        assert await env.db.fetch_value(
-            "SELECT deleted_at IS NOT NULL FROM {{tables.workspaces}} WHERE workspace_id=$1",
-            actor.workspace,
-        )
-        if not competing_claim:
-            assert (
-                response.status_code == 200 and response.json()["identity_deleted"]
-            ), response.text
-            settled = await env.db.fetch_one(
-                """
-                SELECT attempt_count, delivered_at IS NOT NULL AS delivered
-                FROM {{tables.lifecycle_side_effect_outbox}} WHERE team_id=$1
-                """,
-                TEAM,
             )
-            assert settled["delivered"] and settled["attempt_count"] == 1
-            return
-
-        assert response.status_code == 503, response.text
-        assert response.json()["detail"]["code"] == "post_commit_cleanup_pending"
-        pending = await env.db.fetch_one(
-            """
-            SELECT outbox_id, attempt_count, claim_expires_at > clock_timestamp() AS claim_live
-            FROM {{tables.lifecycle_side_effect_outbox}}
-            WHERE team_id=$1 AND delivered_at IS NULL
-            """,
-            TEAM,
-        )
-        assert pending["claim_live"] and pending["attempt_count"] == 1
-        await env.db.execute(
-            """
-            UPDATE {{tables.lifecycle_side_effect_outbox}}
-            SET claim_expires_at = clock_timestamp() - INTERVAL '1 second'
-            WHERE outbox_id = $1
-            """,
-            pending["outbox_id"],
-        )
-        replay = await replay_lifecycle_side_effects(env.db, env.redis)
-        assert replay.delivered_count == 1 and replay.pending_count == 0
-        retry = await client.delete(
-            path,
-            headers=_signed_team_headers(actor.sk, actor.did, TEAM, actor.certificate),
-        )
-        assert retry.status_code == 200 and retry.json()["identity_deleted"], retry.text
+            assert retry.status_code == 200 and retry.json()["identity_deleted"], (
+                retry.text
+            )
 
 
 @pytest.mark.asyncio

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
@@ -9,8 +8,6 @@ import os
 
 import pytest
 import pytest_asyncio
-from awid.db_config import build_database_config
-from pgdbm import AsyncDatabaseManager
 from redis.asyncio import Redis
 
 from aweb.connection_scope import DatabaseManager, connection_scope
@@ -23,6 +20,7 @@ from aweb.lifecycle import (
     apply_lifecycle_cascade,
 )
 from member_rows import member_name_prefix
+from tests.outbox_lease_clock import outbox_lease_clock
 
 
 async def _seed_workspace(aweb_db, *, identity_scope: str = "local"):
@@ -361,26 +359,19 @@ async def test_lifecycle_replay_waits_without_keeping_the_only_database_connecti
     await register_waiting(lifecycle_redis, str(session_id), did)
     await register_waiting(lifecycle_redis, str(next_session), next_did)
     operation_id = uuid4()
-    await observer.execute(
-        """
-        INSERT INTO {{tables.lifecycle_side_effect_outbox}} (
-            operation_id, effect_order, team_id, effect_kind, payload_json
-        ) VALUES ($1, 0, $2, 'chat_waiting_clear', $3::jsonb),
-                 ($1, 1, $2, 'chat_waiting_clear', $4::jsonb)
-        """,
-        operation_id,
-        team_id,
-        json.dumps({"participants": [[str(session_id), did]]}),
-        json.dumps({"participants": [[str(next_session), next_did]]}),
-    )
-
-    pool = await AsyncDatabaseManager.create_shared_pool(
-        build_database_config(
-            connection_string=shared_test_database.dsn,
-            min_connections=1,
-            max_connections=1,
+    async with observer.transaction() as tx:
+        await lifecycle._enqueue_lifecycle_side_effects(
+            tx,
+            operation_id=operation_id,
+            team_id=team_id,
+            effects=[
+                ("chat_waiting_clear", {"participants": [[str(session_id), did]]}),
+                (
+                    "chat_waiting_clear",
+                    {"participants": [[str(next_session), next_did]]},
+                ),
+            ],
         )
-    )
     gate = f"lifecycle-replay-test:{operation_id}"
     idle_at_effect = []
 
@@ -391,7 +382,10 @@ async def test_lifecycle_replay_waits_without_keeping_the_only_database_connecti
             assert await self.blpop(gate, timeout=10) is not None
             return await super().zrem(name, *values)
 
-    try:
+    async with outbox_lease_clock(observer, shared_test_database.dsn) as (
+        pool,
+        set_offset,
+    ):
         db = DatabaseManager(pool=pool, schema="aweb")
         pid = await db.fetch_value("SELECT pg_backend_pid()")
         async with HeldResponseRedis.from_url(
@@ -435,14 +429,7 @@ async def test_lifecycle_replay_waits_without_keeping_the_only_database_connecti
                     lifecycle_redis, str(next_session), [next_did]
                 ) == [next_did]
                 if reclaim:
-                    await observer.execute(
-                        """
-                        UPDATE {{tables.lifecycle_side_effect_outbox}}
-                        SET claim_expires_at = clock_timestamp() - INTERVAL '1 second'
-                        WHERE operation_id = $1 AND effect_order = 0
-                        """,
-                        operation_id,
-                    )
+                    await set_offset(121)
                     await asyncio.wait_for(asyncio.shield(second), timeout=5)
             finally:
                 await lifecycle_redis.lpush(gate, "release")
@@ -465,8 +452,6 @@ async def test_lifecycle_replay_waits_without_keeping_the_only_database_connecti
                 await get_waiting_agents(lifecycle_redis, str(next_session), [next_did])
                 == []
             )
-    finally:
-        await pool.close()
 
 
 @pytest.mark.asyncio
