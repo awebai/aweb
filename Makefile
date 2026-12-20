@@ -52,6 +52,7 @@ help:
 	@echo "  test-hermes-platform Run the Hermes plugin's tests on Hermes's own locked environment (release precondition)"
 	@echo "  test-hermes-platform-standing Run the standing Hermes plugin's tests on the same environment"
 	@echo "  test-cli     Run CLI tests"
+	@echo "  prepare-native-cli-tests  Install the locked native CLI test dependencies"
 	@echo "  test-cli-released-home  Verify the prepared released aw against the current home reader"
 	@echo "  test-channel Run channel tests"
 	@echo "  test-channel-core Run channel-core tests"
@@ -441,6 +442,14 @@ test-awid-pooler:
 	uv sync --frozen; \
 	AWID_TEST_POOLER_URL=postgresql://postgres:postgres@localhost:$${AWID_TEST_POOLER_PORT:-56433}/postgres \
 		PYTHONPYCACHEPREFIX=/tmp/pycache $(TEST_EGRESS_RUNNER) uv run --offline --no-sync pytest -q tests/test_database_session_settings.py
+
+.PHONY: prepare-native-cli-tests
+prepare-native-cli-tests: production-awid-sync
+	@set -eu; for project in server awid key-holder mailbox-verifier; do \
+		uv sync --frozen --project "$$project"; \
+	done
+	cd cli/go && go mod download
+	cd framework && npm ci --ignore-scripts
 
 test-cli: production-awid-sync
 	cd cli/go && go mod download
