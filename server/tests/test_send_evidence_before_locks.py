@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+from dataclasses import replace
 
 import httpx
 import pytest
@@ -174,30 +175,12 @@ async def test_a_certificate_reissued_after_the_evidence_is_decided_on_its_own_s
     env = pinning
     sender, recipient = await team_members(env)
     before = await stored_count(env, "mail")
-    # A second certificate for the same member, registered now and revoked
-    # later, while the send holds the evidence it read for the first.
+    # A second certificate for the same member, reissued and then revoked
+    # while the send holds the evidence it read for the first.
     issued = json.loads(base64.b64decode(recipient.certificate))["certificate_id"]
     reissued = f"{issued}-reissued"
     name, domain = TEAM.split(":", 1)
-    fields = {
-        "member_did_key": recipient.did,
-        "member_did_aw": recipient.stable,
-        "member_address": recipient.address,
-        # The registry keeps one active certificate per alias.
-        "alias": f"{recipient.alias}r",
-        "identity_scope": "global",
-    }
-    _, certificate = issue_team_certificate(
-        team_id=TEAM, team_signing_key=env.team_sk, certificate_id=reissued, **fields
-    )
-    await application_registry_client(env.app.state).register_team_certificate(
-        domain,
-        name,
-        team_controller_signing_key=env.team_sk,
-        certificate_id=reissued,
-        certificate=certificate,
-        **fields,
-    )
+    registry = application_registry_client(env.app.state)
     held = await held_registry(env)
     held.armed = True
     sending = asyncio.create_task(
@@ -215,15 +198,48 @@ async def test_a_certificate_reissued_after_the_evidence_is_decided_on_its_own_s
     held.armed = False
     try:
         # While the send reads its evidence for the certificate it found, the
-        # recipient's row moves to a reissued certificate that is revoked.
-        async with env.db.transaction() as tx:
-            await tx.execute("SET LOCAL lock_timeout = '1s'")
-            await tx.execute(
-                "UPDATE {{tables.agents}} SET certificate_id = $2 WHERE agent_id = $1",
+        # member is reissued a certificate (the registry keeps one active
+        # certificate per alias) and presents it: the server moves the
+        # member's row to it. Then the reissued certificate is revoked.
+        await registry.revoke_team_certificate(
+            domain, name, team_controller_signing_key=env.team_sk, certificate_id=issued
+        )
+        fields = {
+            "member_did_key": recipient.did,
+            "member_did_aw": recipient.stable,
+            "member_address": recipient.address,
+            "alias": recipient.alias,
+            "identity_scope": "global",
+        }
+        _, certificate = issue_team_certificate(
+            team_id=TEAM,
+            team_signing_key=env.team_sk,
+            certificate_id=reissued,
+            **fields,
+        )
+        await registry.register_team_certificate(
+            domain,
+            name,
+            team_controller_signing_key=env.team_sk,
+            certificate_id=reissued,
+            certificate=certificate,
+            **fields,
+        )
+        presented = await _http(
+            env,
+            replace(recipient, certificate=certificate),
+            "GET",
+            "/v1/messages/inbox",
+        )
+        assert presented.status_code == 200, presented.text
+        assert (
+            await env.db.fetch_value(
+                "SELECT certificate_id FROM {{tables.agents}} WHERE agent_id = $1",
                 recipient.id,
-                reissued,
             )
-        await application_registry_client(env.app.state).revoke_team_certificate(
+            == reissued
+        )
+        await registry.revoke_team_certificate(
             domain,
             name,
             team_controller_signing_key=env.team_sk,
