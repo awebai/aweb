@@ -1,0 +1,1 @@
+- The `aweb` client no longer fails a cross-issuer request with "member standing: lock is held by another process" when another process holds the identity home while this one acquires its ID statement: it uses the statement and skips publishing it (aweb-adyx.25.6).

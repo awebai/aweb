@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -130,7 +131,11 @@ func (s *idStatementSource) Statement(ctx context.Context, teamRegistry string) 
 		return nil, true, fmt.Errorf("the identity registry's ID statement expires within a minute")
 	}
 	if s.selection != nil {
-		if err := standinghome.StoreIdentityStanding(s.home, *s.selection, &awid.CachedMemberStanding{Statement: string(s.cached), RegistryKey: s.cachedKey}); err != nil {
+		// Publishing lets later processes reuse the statement. Another
+		// process holding the home (reading it, or publishing its own) only
+		// skips that: the statement is verified for this process's installed
+		// certificate and key and serves it all the same (aweb-adyx.25.6).
+		if err := standinghome.StoreIdentityStanding(s.home, *s.selection, &awid.CachedMemberStanding{Statement: string(s.cached), RegistryKey: s.cachedKey}); err != nil && !errors.Is(err, awconfig.ErrLockUnavailable) {
 			s.cached = nil
 			return nil, true, err
 		}
