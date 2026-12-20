@@ -490,12 +490,19 @@ Identity handles within namespaces. `acme.com/alice`.
 
 ```
 POST   /v1/namespaces/{domain}/addresses          Create (controller auth)
-GET    /v1/namespaces/{domain}/addresses           List (public, paginated)
+GET    /v1/namespaces/{domain}/addresses           List (public, paginated; persons left out)
 POST   /v1/namespaces/{domain}/addresses/occupancy Which name keys are held (public)
 GET    /v1/namespaces/{domain}/addresses/{name}    Read global address handle (public resolver)
 PUT    /v1/namespaces/{domain}/addresses/{name}    Compatibility no-op for legacy metadata fields (controller auth)
 DELETE /v1/namespaces/{domain}/addresses/{name}    Delete (controller auth)
 ```
+
+**Persons are not listed.** The anonymous list leaves out every address
+whose `did_aw` is a registered human ID (`id_identities.kind = 'human'`). A
+person's address is theirs to share: resolving an exact name someone was given
+is sharing and stays public, while enumerating the namespace would publish it.
+An owner's complete listing needs an authorised read, which is not yet part of
+the contract.
 
 **Address-read absence compatibility.** A missing address answers HTTP 404
 with `{"detail":{"code":"address_not_found","message":"Address not found"}}`.

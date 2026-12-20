@@ -1103,10 +1103,14 @@ async def list_addresses(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     params: list[object] = [ns_row["namespace_id"]]
+    # A person's address is theirs to share: exact-name resolution is
+    # sharing, this anonymous enumeration would publish it (aweb-adbs).
     where_clauses = [
         "pa.namespace_id = $1",
         "pa.deleted_at IS NULL",
         "ns.deleted_at IS NULL",
+        "NOT EXISTS (SELECT 1 FROM {{tables.id_identities}} person"
+        " WHERE person.id = pa.did_aw AND person.kind = 'human')",
     ]
     if decoded_cursor is not None:
         cursor_name = decoded_cursor.get("name")
