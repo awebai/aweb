@@ -333,6 +333,120 @@ async def ensure_session(
 PENDING_PAGE_DEFAULT = 200
 PENDING_PAGE_MAX = 500
 
+# Session lookup by participant (aweb-aegq.4.10.1). The read starts from the
+# caller's own sessions while they number at most this many, and otherwise
+# from the participant's sessions when those are fewer. Either way it reads
+# the smaller side, bounded by this cap.
+PARTICIPANT_LOOKUP_SIDE_CAP = 200
+
+PARTICIPANT_FILTER_REFUSAL = (
+    "participant must be a did:aw, a did:key or an address (domain/name); "
+    "an alias is not accepted: resolve it to the member's DID first"
+)
+
+# How each accepted form matches a participant row `px`; $5 is the value.
+# A did:key also matches the current key of an identity with a did:aw, as in
+# the own-message rule. Addresses compare without case, as clients do.
+_PARTICIPANT_MATCH = {
+    "did": "px.did = $5",
+    "did_key": "(px.did = $5 OR px.current_did_key = $5)",
+    "address": "(px.address IS NOT NULL AND lower(px.address) = lower($5))",
+}
+
+
+def parse_participant_filter(value: str) -> tuple[str, str]:
+    """The form and value of a session lookup's participant, or ValueError."""
+    text = (value or "").strip()
+    if text.startswith("did:aw:") and len(text) > len("did:aw:"):
+        return "did", text
+    if text.startswith("did:key:z") and len(text) > len("did:key:z"):
+        return "did_key", text
+    if (
+        not text.startswith("did:")
+        and text.count("/") == 1
+        and all(part for part in text.split("/"))
+        and not any(character.isspace() for character in text)
+    ):
+        return "address", text
+    raise ValueError(PARTICIPANT_FILTER_REFUSAL)
+
+
+async def participant_lookup_page_sql(
+    aweb_db, *, caller_did: str, participant: tuple[str, str]
+) -> str:
+    """The page query of the caller's sessions with `participant`.
+
+    Its parameters are the session list's: $1 the caller's DID, $2 the row
+    limit, $3 and $4 the keyset, and $5 the participant's value. Its rows are
+    the list's page rows: session_id, last_message_at and unread_count. It reads the
+    caller's state rows newest first and probes each session's participants
+    while the caller has few sessions; past the cap it counts the
+    participant's sessions, and when those are fewer it starts from them and
+    probes the caller's state row by its key.
+    """
+    kind, value = participant
+    match = _PARTICIPANT_MATCH[kind]
+    own = await aweb_db.fetch_value(
+        """
+        SELECT count(*) FROM (
+            SELECT 1 FROM {{tables.chat_participant_state}} ps
+            WHERE ps.did = $1 LIMIT $2
+        ) capped
+        """,
+        caller_did,
+        PARTICIPANT_LOOKUP_SIDE_CAP + 1,
+    )
+    from_participant = False
+    if own > PARTICIPANT_LOOKUP_SIDE_CAP:
+        theirs = await aweb_db.fetch_value(  # nonliteral-call: the match is one of _PARTICIPANT_MATCH's literals
+            f"""
+            SELECT count(*) FROM (
+                SELECT 1 FROM {{{{tables.chat_participants}}}} px
+                WHERE {match.replace("$5", "$1")} LIMIT $2
+            ) capped
+            """,
+            value,
+            PARTICIPANT_LOOKUP_SIDE_CAP + 1,
+        )
+        from_participant = theirs <= PARTICIPANT_LOOKUP_SIDE_CAP
+    keyset = (
+        "($3::timestamptz IS NULL"
+        " OR (ps.last_message_at, ps.session_id) < ($3::timestamptz, $4::uuid))"
+    )
+    if from_participant:
+        return f"""
+            WITH theirs AS MATERIALIZED (
+                SELECT DISTINCT px.session_id
+                FROM {{{{tables.chat_participants}}}} px
+                WHERE {match} AND px.did <> $1
+            )
+            SELECT ps.session_id, ps.last_message_at, ps.unread_count
+            FROM theirs
+            -- LIMIT 1 keeps the probe a lookup of the caller's state row by key.
+            CROSS JOIN LATERAL (
+                SELECT s0.session_id, s0.last_message_at, s0.unread_count
+                FROM {{{{tables.chat_participant_state}}}} s0
+                WHERE s0.session_id = theirs.session_id AND s0.did = $1
+                LIMIT 1
+            ) ps
+            WHERE {keyset}
+            ORDER BY ps.last_message_at DESC, ps.session_id DESC
+            LIMIT $2::int
+        """
+    return f"""
+        SELECT ps.session_id, ps.last_message_at, ps.unread_count
+        FROM {{{{tables.chat_participant_state}}}} ps
+        -- LIMIT 1 keeps the probe a lookup of the session's participants.
+        CROSS JOIN LATERAL (
+            SELECT 1 FROM {{{{tables.chat_participants}}}} px
+            WHERE px.session_id = ps.session_id AND px.did <> $1 AND {match}
+            LIMIT 1
+        ) hit
+        WHERE ps.did = $1 AND {keyset}
+        ORDER BY ps.last_message_at DESC, ps.session_id DESC
+        LIMIT $2::int
+    """
+
 
 async def get_pending_conversations(
     db,
