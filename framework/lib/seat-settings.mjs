@@ -9,6 +9,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { isFrameworkPair } from "./framework-pair.mjs";
 import { MESSAGING } from "./organisation.mjs";
+import { permanentForegroundFD } from "./permanent-run-foreground.mjs";
 import { PKG_ROOT } from "./version.mjs";
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
@@ -18,10 +19,12 @@ const SELECTORS = ["AWEB_IDENTITY_HOME", "AWEB_STANDING_IDENTITY_HOME"];
 const digest = (path) => createHash("sha256").update(readFileSync(path)).digest("hex");
 
 /** The client's one JSON answer, or why it gave none and that answer's code. */
-function ask(client, argv) {
+function ask(client, argv, input, ownerFD = null) {
   const env = { ...process.env };
   for (const k of SELECTORS) delete env[k];
-  const r = spawnSync(client, argv, { env, encoding: "utf8", timeout: CLIENT_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] });
+  const stdio = [input === undefined ? "ignore" : "pipe", "pipe", "pipe"];
+  if (ownerFD !== null) stdio.push(ownerFD);
+  const r = spawnSync(client, argv, { env, encoding: "utf8", timeout: CLIENT_TIMEOUT_MS, input, stdio });
   let json = null;
   try { json = JSON.parse(r.stdout); } catch { json = null; }
   if (r.status === 0 && json) return { json };
@@ -30,6 +33,32 @@ function ask(client, argv) {
 
 const nativeClient = () => realpathSync(join(PKG_ROOT, "..", "aweb"));
 const stateDir = () => join(realpathSync(homedir()), ".config", "aw");
+
+const PERMANENT_BINDING_FIELDS = ["organization", "team_id", "name", "soul", "owner_did_aw",
+  "address", "did_aw", "definition_commit", "registry_url", "service_url"];
+
+/** Prepare against the native executable in the verified release layout. A verified
+ *  relocated launcher does not identify the executable at its new location. */
+export function preparePermanentAgent(declaration) {
+  if (process.env.AWEB_WAKE_FRAMEWORK_BIN) return null;
+  const path = nativeClient();
+  const sha256 = digest(path);
+  const request = {
+    organization: declaration.organization,
+    team_id: declaration.teamID,
+    name: declaration.name,
+    soul: declaration.soul,
+    owner_did_aw: declaration.owner,
+  };
+  const { json } = ask(path, ["id", "permanent-run", "prepare", "--request-json", "-", "--json"],
+    JSON.stringify(request) + "\n", permanentForegroundFD());
+  const binding = json?.binding;
+  if (!binding || Object.keys(json).length !== 1 || Object.keys(binding).length !== PERMANENT_BINDING_FIELDS.length ||
+      !PERMANENT_BINDING_FIELDS.every((key) => Object.hasOwn(binding, key) && typeof binding[key] === "string" && binding[key] !== "") ||
+      digest(path) !== sha256) return null;
+  return { binding, client: { path, sha256 } };
+}
+
 /** The person's own current certificate in `team`, read at its registry and kept by its bytes: `{ person, kept,
  *  sha256 }`, or `{ why, code }`. */
 function memberIn(team) {
