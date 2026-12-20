@@ -63,7 +63,8 @@ async def test_total_unread_is_distinct_scoped_historical_and_read_only(mail_ser
             "SELECT * FROM {{tables.messages}} ORDER BY message_id"
         )
     ] == before
-    ack = await env.client.post(f"/v1/messages/{mids[0]}/ack", headers=headers)
-    assert ack.status_code == 200, ack.text
-    after = await env.client.get("/v1/messages/unread-count", headers=headers)
-    assert after.json() == {"unread_count": 1}
+    for _ in range(2):
+        ack = await env.client.post(f"/v1/messages/{mids[0]}/ack", headers=headers)
+        assert ack.status_code == 200, ack.text
+        after = await env.client.get("/v1/messages/unread-count", headers=headers)
+        assert after.json() == {"unread_count": 1}
