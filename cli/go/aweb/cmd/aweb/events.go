@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/termtext"
+	"github.com/awebai/aw/aweb/internal/wake"
 	"github.com/spf13/cobra"
 )
 
@@ -172,10 +174,11 @@ func newEventsSource(ctx context.Context, cmd *cobra.Command) (eventsSource, err
 	if err != nil {
 		return nil, err
 	}
-	return &homeEvents{
-		client: client,
-		cursor: eventCursorFile(home.Root, client.DID(), client.GrantID(), service.Team, service.Base),
-	}, nil
+	cursor, err := eventCursorFile(home.Root, client.DID(), client.GrantID(), service.Team, service.Base)
+	if err != nil {
+		return nil, err
+	}
+	return &homeEvents{client: client, cursor: cursor}, nil
 }
 
 // homeEvents is a home's: one client throughout.
@@ -224,7 +227,11 @@ func (s *personEvents) open(ctx context.Context) (*awid.AgentEventStream, func()
 	if err != nil {
 		return nil, nil, err
 	}
-	s.cursor = eventCursorFile(home.dir, s.person.ID, s.person.Domain, m.Service.Team, m.Service.Base)
+	cursor, err := eventCursorFile(home.dir, s.person.ID, s.person.Domain, m.Service.Team, m.Service.Base)
+	if err != nil {
+		return nil, nil, err
+	}
+	s.cursor = cursor
 	stream, closeStream, err := s.cursor.open(ctx, m.Client.Client)
 	if err == nil {
 		s.opened, s.asks, s.team = true, asks, m.Service.Team
@@ -239,12 +246,19 @@ type eventBookmark struct {
 	last string
 }
 
-func eventCursorFile(home, identity, issuer, team, service string) eventBookmark {
+func eventCursorFile(home, identity, issuer, team, service string) (eventBookmark, error) {
+	userHome, err := os.UserHomeDir()
+	if err != nil {
+		return eventBookmark{}, fmt.Errorf("locate retained event cursor: %w", err)
+	}
+	// Like the channel delivery store, cursor state is scoped to the identity
+	// home but lives outside its credential layout.
+	root := filepath.Join(userHome, ".config", "aweb-standing", "event-cursors", wake.HomeKey(home))
 	scope := mailSyncCursorScope(identity, issuer, team, service)
 	return eventBookmark{file: awconfig.RecoveryFile{
-		Home: awconfig.IdentityHome{Root: home},
-		Name: "event-cursors/" + scope,
-	}}
+		Home: awconfig.IdentityHome{Root: root},
+		Name: scope,
+	}}, nil
 }
 
 func (bookmark *eventBookmark) open(ctx context.Context, client *awid.Client) (*awid.AgentEventStream, func(), error) {
