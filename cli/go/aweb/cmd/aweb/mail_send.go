@@ -142,26 +142,8 @@ func newMailSendCmd() *cobra.Command {
 			encrypt, inherited := choice == awid.E2EERequired, false
 			switch targetKind {
 			case "conversation":
-				// With --plaintext the conversation's encryption changes one
-				// notice and nothing about how the mail is sent. So the send's
-				// own first read, who the conversation is with, does not wait
-				// for that reading: the two are made side by side, and both
-				// end before the mail is sent.
-				addressed := make(chan error, 1)
-				if choice == awid.E2EEPlaintext {
-					go func() { addressed <- c.AddressMailConversation(ctx, req) }()
-				} else {
-					addressed <- nil
-				}
-				conversation, err := c.MailConversationEncryption(ctx, req.ConversationID)
-				addressErr := <-addressed
-				if err != nil {
-					return fmt.Errorf("reading whether the conversation is end-to-end encrypted: %w", err)
-				}
-				decision := mailContinuation(cmd, c.Client, conversation, choice)
-				encrypt, inherited = decision.Encrypt, decision.Inherited
-				if addressErr != nil {
-					return addressErr
+				if encrypt, inherited, err = continueMailConversation(ctx, cmd, c, req, choice); err != nil {
+					return err
 				}
 			default:
 				if targetKind, targetValue, err = nameMailRecipient(ctx, c, req, targetKind, targetValue, !encrypt, byStableTeamID); err != nil {
@@ -214,6 +196,33 @@ func newMailSendCmd() *cobra.Command {
 	addMessageIDFlag(cmd, &f.messageID)
 	addPersonFlags(cmd, &f.human, &f.humanDomain, "Send")
 	return cmd
+}
+
+// continueMailConversation is how a mail that continues req's conversation
+// is sent: whether it is encrypted, and whether that was inherited from the
+// conversation, as choice asks. `mail send --conversation-id` and `mail
+// state` send by it.
+func continueMailConversation(ctx context.Context, cmd *cobra.Command, c messaging, req *awid.SendMessageRequest, choice awid.E2EEChoice) (encrypt, inherited bool, err error) {
+	// With --plaintext the conversation's encryption changes one notice and
+	// nothing about how the mail is sent. So the send's own first read, who
+	// the conversation is with, does not wait for that reading: the two are
+	// made side by side, and both end before the mail is sent.
+	addressed := make(chan error, 1)
+	if choice == awid.E2EEPlaintext {
+		go func() { addressed <- c.AddressMailConversation(ctx, req) }()
+	} else {
+		addressed <- nil
+	}
+	conversation, err := c.MailConversationEncryption(ctx, req.ConversationID)
+	addressErr := <-addressed
+	if err != nil {
+		return false, false, fmt.Errorf("reading whether the conversation is end-to-end encrypted: %w", err)
+	}
+	decision := mailContinuation(cmd, c.Client, conversation, choice)
+	if addressErr != nil {
+		return false, false, addressErr
+	}
+	return decision.Encrypt, decision.Inherited, nil
 }
 
 // nameMailRecipient gives req, a new thread's mail, the recipient that kind and

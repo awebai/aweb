@@ -408,6 +408,52 @@ What the bridge does with each thing that arrives:
   error. A send that fails is tried again as the read mark is, while the
   bridge runs; a stop of the bridge ends the tries, and the line is not sent.
   The person is the seat's own person, as below.
+- **A turn on a mail of the person keeps that mail's thread's state**
+  (`reyero.app-threads`, "A thread's state"). The thread is the mail's
+  conversation, when the mail is plain and is no act of the person: its text
+  is not exactly `Resolved.` or `Reopened.`, and not one line that starts with
+  `title: `. A system message of an app is no thread either: a mail of the
+  person whose first line is one bracketed lowercase word, alone or before a
+  space (`^\[[a-z][a-z0-9-]{0,31}\]`, as the aweb app's check mail `[check]`
+  and Hermione's desk `[desk] …`); its turn, reply and read line are as for
+  any mail of the person. Any other turn has no thread: an act of the person,
+  an encrypted mail, an agent's mail, a chat, a notice, a typed line. The
+  person is the seat's own person, as below.
+  - **`state: working`.** When Claude takes the mail, the bridge sends
+    `state: working` into the thread's conversation
+    (`aweb mail send --conversation-id`, never a reply), and again every 2
+    minutes while the turn runs: the app stops showing `working` 3 minutes
+    after the last sign. It sends none after the turn's end or the bridge's
+    end. A send that fails is said on the terminal and not tried again.
+  - **The gate.** At the turn's end, after its reply was sent (or kept), the
+    bridge reads the thread's state one time
+    (`aweb mail show --conversation-id <id> --newest 1 --json`, its `thread`).
+    It passes when the thread is resolved, a question is open in it, or its
+    `state` is `waiting`. A `waiting` line in a thread that is not resolved is
+    sent again, because the turn's working lines came after it.
+  - **When none holds,** the agent gets one more turn, one time, whose text
+    reaches nobody: a notice (`notice="thread_state_missing"`) that says the
+    thread is open and says nothing about what is next, and names the three
+    commands (`aweb mail ask`, `aweb mail state waiting`, `aweb mail
+    resolve`). That turn says `working` too. After it the bridge reads again,
+    and when none holds still, it sends `state: idle`. It never asks a third
+    time and never writes to the person in words. The extra turn waits behind
+    the person's messages, and it is dropped when a turn on the same thread
+    starts first: that turn has its own gate.
+  - **A gate gives way** to a turn on the same thread that started after its
+    own turn ended, or that runs or waits, before its read and after it: it
+    sends nothing and queues no extra turn, with one line on the terminal.
+    The later turn's gate decides. So two quick mails of the person in one
+    thread get one gate.
+  - A read that fails, or whose `thread.unknown` says that the state cannot
+    be told now, makes no gate, with one line on the terminal. A
+    `thread.state_check` (a newer state line that could not be verified now)
+    passes, with one line on the terminal, and the bridge sends nothing: an
+    `idle` over it would be a guess. The next turn's gate decides. A turn that
+    ended in an error has no gate, with one line on the terminal: it has no
+    answer, and `idle` would say that nothing follows. A bridge that stops
+    runs a gate that started to its end, and asks Claude nothing more.
+  - The agent is told the rule in one line of the bridge's rules.
 - **A line that starts with `thinking: `** is a thinking line. It is a draft
   of the kind `thinking` at once, and a mail of its own when the line is
   whole. It is not part of the reply.
@@ -466,6 +512,11 @@ Its limits:
   got them.
 - Drafts that come faster than the client sends them are not queued: a step
   that ends at once can give way to the `thinking_started` after it.
+- The gate's read reads the whole thread, and the client checks each mail's
+  sender: on our fork that is one read of the team's member list for each
+  gated turn. The state counts only a verified line
+  ([The state of a thread](../../docs/mail-and-chat.md)): a newer line whose
+  sender cannot be checked now is `state_check`, and that turn has no gate.
 - An encrypted conversation has no drafts: its reply is sent as one mail.
 - A reply that the client could not send is kept in the home
   (`.aweb-stream/unsent/<message id>.md`), and the agent is told to send it.

@@ -12,8 +12,8 @@ import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import {
-  BRIDGE_MARKER, BRIDGE_RULES, MAX_DRAFT_TEXT_BYTES, MAX_STEP_CHARS, ReplyText, awakeningTurn, draftOf, isStreamBridge, markReadArgs, modelThinkingOptions,
-  nextTurn, readAwakening, readBridgeArgs, readMailEvent, replyTarget, runBridge, stepText, stepWords,
+  BRIDGE_MARKER, BRIDGE_RULES, MAX_DRAFT_TEXT_BYTES, MAX_STEP_CHARS, ReplyText, awakeningTurn, draftOf, gateOf, isPersonAct, isAppSystemMessage, isStreamBridge, markReadArgs, modelThinkingOptions,
+  nextTurn, readAwakening, readBridgeArgs, readMailEvent, replyTarget, runBridge, stepText, stepWords, threadOfTurn,
 } from "../oats-package/capabilities/aweb-messaging/lib/stream-bridge.mjs";
 
 const CAPABILITY = fileURLToPath(new URL("../oats-package/capabilities/aweb-messaging", import.meta.url));
@@ -220,10 +220,13 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
 `;
 // The seat's person, as the seat's client names it.
 const PERSON = "did:aw:SeatsOwnPerson";
-// The aweb client: the channel prints the scripted awakenings and stays; the drafts are recorded a
-// line each; every other run is recorded with its body, and fails where the script says so.
+// The aweb client: the channel prints the scripted awakenings and stays, and the later ones after
+// their time; the drafts are recorded a line each; every other run is recorded with its body, and
+// fails where the script says so. `mail show` answers the next of the scripted thread answers
+// (shows.json; "fail" is a failed read), and after them a resolved thread; with the file
+// slow-show it takes 500 ms.
 const CLIENT = `#!${process.execPath}
-const { appendFileSync, existsSync, readFileSync } = require("node:fs");
+const { appendFileSync, existsSync, readFileSync, writeFileSync } = require("node:fs");
 const dir = process.env.STAND_IN_DIR;
 const argv = process.argv.slice(2);
 const args = argv.slice(2);
@@ -231,6 +234,7 @@ if (argv[0] !== "--identity-home") { console.error("no identity home"); process.
 if (args[0] === "channel") {
   if (process.env.AWEB_CHANNEL_CHAT_READ !== "manual" || process.env.AWEB_CHANNEL_MAIL_EVENTS !== "1") process.exit(65);
   setTimeout(() => process.stdout.write(readFileSync(dir + "/awakenings.jsonl", "utf8")), Number(readFileSync(dir + "/awakenings-after", "utf8") || 0));
+  if (existsSync(dir + "/later.jsonl")) setTimeout(() => process.stdout.write(readFileSync(dir + "/later.jsonl", "utf8")), Number(readFileSync(dir + "/later-after", "utf8") || 0));
   process.on("SIGTERM", () => process.exit(0));
   setInterval(() => {}, 1000);
 } else if (args[0] === "who") {
@@ -250,6 +254,16 @@ if (args[0] === "channel") {
   if (args[1] === "reply" && existsSync(dir + "/fail-reply-once")) { require("node:fs").rmSync(dir + "/fail-reply-once"); console.error("aweb: the service answered 503 database_unavailable"); process.exit(1); }
   if (args[1] === "ack" && existsSync(dir + "/fail-ack-once")) { require("node:fs").rmSync(dir + "/fail-ack-once"); console.error("aweb: the service answered 503 database_unavailable"); process.exit(1); }
   if (args[1] === "ack" && existsSync(dir + "/fail-ack")) { console.error("aweb: the service answered 503 database_unavailable"); process.exit(1); }
+  if (args[1] === "show") {
+    // With the file slow-show, the read takes 500 ms.
+    if (existsSync(dir + "/slow-show")) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
+    const scripted = existsSync(dir + "/shows.json") ? JSON.parse(readFileSync(dir + "/shows.json", "utf8")) : [];
+    const used = existsSync(dir + "/shows-used") ? Number(readFileSync(dir + "/shows-used", "utf8")) : 0;
+    writeFileSync(dir + "/shows-used", String(used + 1));
+    const answer = used < scripted.length ? scripted[used] : { conversation_id: "", messages: [], thread: { resolved: true, questions: [] } };
+    if (answer === "fail") { console.error("aweb: the service answered 503"); process.exit(1); }
+    process.stdout.write(JSON.stringify(answer) + "\\n");
+  }
 }
 `;
 
@@ -273,12 +287,13 @@ const mail = (meta = {}, content = "What is 2 + 2?") => ({ kind: "mail", content
 // same agent do; its records are cleared, its home is kept. `stopAfterMs`: the bridge is told to
 // stop (SIGTERM) after that time, as `aweb stop` and a refresh do. `own`: a turn of Claude's own
 // at its start (the stand-in's own.json). `awakeningsAfterMs`: the channel hands the awakenings
-// over after that time.
-async function bridge(t, { turns, awakenings = [], prompt = "", files = [], typed = "", env: more = {}, receivedWaitMs = undefined, dir: earlier = null, stopAfterMs = 0, ackRetryMs = undefined, own = null, awakeningsAfterMs = 0 }) {
+// over after that time, and `later` after `laterAfterMs`. `shows`: the answers of the client's
+// `mail show`, in order. `workingEveryMs`: how often a turn says again that it works.
+async function bridge(t, { turns, awakenings = [], prompt = "", files = [], typed = "", env: more = {}, receivedWaitMs = undefined, dir: earlier = null, stopAfterMs = 0, ackRetryMs = undefined, own = null, awakeningsAfterMs = 0, later = [], laterAfterMs = 0, shows = null, workingEveryMs = undefined }) {
   const dir = earlier ?? realpathSync(mkdtempSync(join(tmpdir(), "stream-bridge-")));
   if (!earlier) t.after(() => rmSync(dir, { recursive: true, force: true }));
   const home = join(dir, "home"), bin = join(dir, "bin");
-  for (const name of ["claude-args.jsonl", "claude-turns.jsonl", "client.jsonl", "drafts.jsonl", "draft-args.jsonl", "own.json", "claude-order.jsonl"]) rmSync(join(dir, name), { force: true });
+  for (const name of ["claude-args.jsonl", "claude-turns.jsonl", "client.jsonl", "drafts.jsonl", "draft-args.jsonl", "own.json", "claude-order.jsonl", "shows.json", "shows-used", "later.jsonl"]) rmSync(join(dir, name), { force: true });
   mkdirSync(home, { recursive: true }); mkdirSync(bin, { recursive: true });
   for (const [name, source] of [["claude", CLAUDE], ["aweb", CLIENT]]) { writeFileSync(join(bin, name), source); chmodSync(join(bin, name), 0o755); }
   writeFileSync(join(dir, "turns.json"), JSON.stringify(turns));
@@ -286,6 +301,9 @@ async function bridge(t, { turns, awakenings = [], prompt = "", files = [], type
   writeFileSync(join(dir, "awakenings-after"), String(awakeningsAfterMs));
   for (const name of files) writeFileSync(join(dir, name), "");
   if (own) writeFileSync(join(dir, "own.json"), JSON.stringify(own));
+  if (shows) writeFileSync(join(dir, "shows.json"), JSON.stringify(shows));
+  if (later.length) writeFileSync(join(dir, "later.jsonl"), later.map((a) => `${JSON.stringify(a)}\n`).join(""));
+  writeFileSync(join(dir, "later-after"), String(laterAfterMs));
   const stdin = new PassThrough(), stdout = new PassThrough(), stderr = new PassThrough();
   let shown = "";
   stdout.on("data", (chunk) => { shown += chunk; });
@@ -294,7 +312,7 @@ async function bridge(t, { turns, awakenings = [], prompt = "", files = [], type
   const env = { PATH: bin, STAND_IN_DIR: dir, AWEB_STANDING_CLIENT: join(bin, "aweb"), AWEB_STANDING_IDENTITY_HOME: join(home, ".aweb-standing-seat"), ...more };
   const signals = new EventEmitter();
   const stop = stopAfterMs ? setTimeout(() => signals.emit("SIGTERM"), stopAfterMs) : null;
-  const status = await runBridge({ argv: ["--model", "opus", "--", ...(prompt ? [prompt] : [])], env, cwd: home, io: { stdin, stdout, stderr }, signals, receivedWaitMs, ackRetryMs });
+  const status = await runBridge({ argv: ["--model", "opus", "--", ...(prompt ? [prompt] : [])], env, cwd: home, io: { stdin, stdout, stderr }, signals, receivedWaitMs, ackRetryMs, workingEveryMs });
   if (stop) clearTimeout(stop);
   const lines = (name) => existsSync(join(dir, name)) ? readFileSync(join(dir, name), "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
   return { status, dir, home, shown, drafts: lines("drafts.jsonl"), draftArgs: lines("draft-args.jsonl"), client: lines("client.jsonl"), claudeArgs: lines("claude-args.jsonl"), claudeOrder: lines("claude-order.jsonl"), given: lines("claude-turns.jsonl").map((l) => l.message.content) };
@@ -786,7 +804,8 @@ const replies = (r) => r.client.filter((c) => c.args[1] === "reply").map((c) => 
 test("a mail of the person that the turn answers with `[no reply]` gets one quiet line: state: read", async (t) => {
   const r = await bridge(t, { awakenings: [EVENT, mail(FROM_PERSON, "Ok. Keep going.")], turns: [[START, text(0, "[no reply]")]] });
   assert.equal(r.status, 0, r.shown);
-  assert.deepEqual(acts(r), [`ack ${MAIL}`, `reply ${MAIL}`], r.shown);
+  // The thread's working line and the gate's read come with it (U3, U4, below).
+  assert.deepEqual(acts(r), [`ack ${MAIL}`, "send --conversation-id", `reply ${MAIL}`, "show --conversation-id"], r.shown);
   assert.deepEqual(replies(r), [[MAIL, "state: read\n"]]);
   assert.ok(!r.client.at(-1).args.includes("--draft-message-id"), "the line is a mail of its own, not the drafts' reply");
 });
@@ -806,9 +825,10 @@ test("a mail of the person that the turn answers gets the reply and no quiet lin
   assert.deepEqual(replies(r), [[MAIL, "4.\n"]], r.shown);
 });
 
-test("a turn on a mail of the person that ends in an error sends no quiet line: no word came", async (t) => {
+test("a turn on a mail of the person that ends in an error sends no quiet line and has no gate: no word came", async (t) => {
   const r = await bridge(t, { awakenings: [mail(FROM_PERSON, "Ok.")], turns: [[START, { fails: true }]] });
-  assert.deepEqual(acts(r), [`ack ${MAIL}`], r.shown);
+  // No reply, no quiet line and no gate's read; the thread's working line came while it ran.
+  assert.deepEqual(acts(r), [`ack ${MAIL}`, "send --conversation-id"], r.shown);
   assert.match(r.shown, /the turn ended in an error/);
 });
 
@@ -942,4 +962,259 @@ test("the launcher, copied to a fixed path, runs the bridge that the agent's hom
   assert.equal(none.status, 2);
   assert.match(none.stderr, /no stream bridge at .*old-home\/\.oats\/modules\/aweb\.messaging\/bin\/claude-stream\.mjs/);
   assert.equal(existsSync(join(dir, "claude-args.jsonl")), false, "Claude was started");
+});
+
+// Step 6 of task-d13-28 (U3 and U4), signed by Joan: a thread with the person always has one
+// state, and no fact depends on an agent that remembers a line. The bridge says `state: working`
+// while a turn on the person's mail runs, and at the turn's end the thread must say what is next:
+// an open question, a waiting state, or resolved. When it says none, the agent is asked one time,
+// and then the bridge says `idle`.
+const threadAnswer = (thread) => ({ conversation_id: THREAD, messages: [], thread: { resolved: false, questions: [], ...thread } });
+const OPEN = threadAnswer({});
+const RESOLVED = threadAnswer({ resolved: true, resolved_by: "55555555-0000-4000-8000-000000000001" });
+const ASKED = threadAnswer({ questions: [{ message_id: "55555555-0000-4000-8000-000000000002", to: PERSON, text: "Which one?", choices: ["A", "B"], state: "open" }] });
+const WAITING = threadAnswer({ state: { word: "waiting", note: "for the review", message_id: "55555555-0000-4000-8000-000000000003" } });
+const IDLE = threadAnswer({ state: { word: "idle", message_id: "55555555-0000-4000-8000-000000000004" } });
+const GATE_NOTICE = `<channel source="aweb" type="channel" notice="thread_state_missing">\nThis thread is open and says nothing about what is next. Do one: ask the person (aweb mail ask --conversation-id ${THREAD}), say what it waits for (aweb mail state waiting "<for what>" --conversation-id ${THREAD}), or resolve it (aweb mail resolve ${THREAD}).\n</channel>`;
+// The client's runs of a turn's thread, in order: `ack`, `reply <id>`, a line sent into a thread
+// as `send <conversation> <body>`, and the gate's read as `show <conversation>`.
+const runs = (r) => r.client.map((c) => {
+  if (c.args[1] === "ack") return `ack ${c.args.at(-1)}`;
+  if (c.args[1] === "send") return `send ${c.args[c.args.indexOf("--conversation-id") + 1]} ${c.body.trimEnd()}`;
+  if (c.args[1] === "show") return `show ${c.args[c.args.indexOf("--conversation-id") + 1]}`;
+  return `${c.args[1]} ${c.args[2]}`;
+});
+const WORKING = `send ${THREAD} state: working`;
+
+test("a turn on the person's mail says `state: working` into its thread when Claude takes the mail, again while it runs, and none after its end", async (t) => {
+  const r = await bridge(t, {
+    awakenings: [mail({ ...FROM_PERSON, message_id: FIRST }, "Can you fix the count?"), mail({ message_id: SECOND, verified: "true", responsibility: said(PERSON, "agent") }, "An agent's note.")],
+    turns: [[START, { wait: 500 }, text(0, "Fixed.")], [START, { wait: 600 }, text(0, "[no reply]")]],
+    workingEveryMs: 200, shows: [RESOLVED],
+  });
+  assert.equal(r.status, 0, r.shown);
+  const all = runs(r);
+  const reply = all.indexOf(`reply ${FIRST}`);
+  assert.deepEqual(all.slice(0, 2), [`ack ${FIRST}`, WORKING], "the first working line follows the mark that Claude took the mail");
+  const working = all.filter((run) => run === WORKING).length;
+  assert.ok(working >= 2 && working <= 3, `the working lines of a turn of 500 ms, one each 200 ms: ${working}\n${all.join("\n")}`);
+  assert.ok(all.slice(reply).every((run) => run !== WORKING), `no working line after the turn's end:\n${all.join("\n")}`);
+  assert.ok(r.client.filter((c) => c.args[1] === "send").every((c) => !c.args.includes("--draft-message-id") && c.args[2] === "--conversation-id"), "a state line is sent into the conversation, never as a reply");
+});
+
+test("an act of the person, an agent's mail, a chat and an encrypted mail of the person have no thread: no working line and no gate", async (t) => {
+  const r = await bridge(t, {
+    awakenings: [
+      mail({ ...FROM_PERSON, message_id: nth(1) }, "Resolved."),
+      mail({ ...FROM_PERSON, message_id: nth(2) }, "Reopened."),
+      mail({ ...FROM_PERSON, message_id: nth(3) }, "title: The count beside Home"),
+      mail({ message_id: nth(4), verified: "true", responsibility: said(PERSON, "agent") }, "An agent's question?"),
+      mail({ ...FROM_PERSON, message_id: nth(5), encrypted: "true" }, "A secret matter."),
+      { kind: "chat", content: "Are you there?", deliveryIntent: "wake", meta: { from: "acme.com/joan", message_id: nth(6), session_id: "s-1", ...FROM_PERSON } },
+    ],
+    turns: [[START, text(0, "[no reply]")], [START, text(0, "[no reply]")], [START, text(0, "[no reply]")], [START, text(0, "Yes.")], [START, text(0, "Done.")], [START, text(0, "I answer with the client.")]],
+    shows: [OPEN, OPEN, OPEN, OPEN, OPEN, OPEN],
+  });
+  assert.equal(r.given.length, 6, r.shown);
+  assert.deepEqual(runs(r).filter((run) => run.startsWith("send ") || run.startsWith("show ")), [], runs(r).join("\n"));
+});
+
+test("the gate: a resolved thread, an open question, or a waiting state passes with no extra turn; a waiting state is said again", async (t) => {
+  for (const [answer, after] of [[RESOLVED, []], [ASKED, []], [WAITING, [`send ${THREAD} state: waiting for the review`]]]) {
+    const r = await bridge(t, { awakenings: [mail(FROM_PERSON, "Can you fix the count?")], turns: [[START, text(0, "Fixed.")]], shows: [answer] });
+    assert.equal(r.given.length, 1, r.shown);
+    assert.deepEqual(runs(r), [`ack ${MAIL}`, WORKING, `reply ${MAIL}`, `show ${THREAD}`, ...after], r.shown);
+  }
+});
+
+test("the gate: a thread that says nothing gets one extra turn with the fixed text, which says working too; then the bridge says idle", async (t) => {
+  const r = await bridge(t, { awakenings: [mail(FROM_PERSON, "Can you fix the count?")], turns: [[START, text(0, "Fixed.")], [START, text(0, "Noted.")]], shows: [OPEN, OPEN], stopAfterMs: 8000 });
+  assert.equal(r.status, 0, r.shown);
+  assert.equal(r.given.length, 2, r.shown);
+  assert.equal(r.given[1], GATE_NOTICE);
+  assert.deepEqual(runs(r), [`ack ${MAIL}`, WORKING, `reply ${MAIL}`, `show ${THREAD}`, WORKING, `show ${THREAD}`, `send ${THREAD} state: idle`], r.shown);
+  assert.match(r.shown, /says nothing about what is next/);
+
+  // The agent answers the extra turn: no idle.
+  const asked = await bridge(t, { awakenings: [mail(FROM_PERSON, "Can you fix the count?")], turns: [[START, text(0, "Fixed.")], [START, text(0, "Asked.")]], shows: [OPEN, ASKED], stopAfterMs: 8000 });
+  assert.deepEqual(runs(asked), [`ack ${MAIL}`, WORKING, `reply ${MAIL}`, `show ${THREAD}`, WORKING, `show ${THREAD}`], asked.shown);
+});
+
+// The expert's case (db0854d3): an open thread that says "idle" is what the gate is for.
+test("the agent's own `state: idle` in an open thread with no question: the extra turn comes one time, then the bridge's idle", async (t) => {
+  const r = await bridge(t, { awakenings: [mail(FROM_PERSON, "Can you fix the count?")], turns: [[START, text(0, "Fixed.")], [START, text(0, "Still nothing.")]], shows: [IDLE, IDLE], stopAfterMs: 8000 });
+  assert.equal(r.given.length, 2, r.shown);
+  assert.equal(r.given[1], GATE_NOTICE);
+  assert.deepEqual(runs(r).slice(-1), [`send ${THREAD} state: idle`], r.shown);
+  assert.equal(runs(r).filter((run) => run.startsWith("show ")).length, 2, "never a third read");
+});
+
+test("a `[no reply]` turn on the person's thanks in a waiting thread: the read line, the waiting line again, and no extra turn", async (t) => {
+  const r = await bridge(t, { awakenings: [mail(FROM_PERSON, "Thanks!")], turns: [[START, text(0, "[no reply]")]], shows: [WAITING] });
+  assert.equal(r.given.length, 1, r.shown);
+  assert.deepEqual(replies(r), [[MAIL, "state: read\n"]]);
+  assert.deepEqual(runs(r), [`ack ${MAIL}`, WORKING, `reply ${MAIL}`, `show ${THREAD}`, `send ${THREAD} state: waiting for the review`], r.shown);
+});
+
+test("a read of the thread's state that fails, or that cannot tell it, makes no gate: one line on the terminal", async (t) => {
+  for (const answer of ["fail", threadAnswer({ unknown: "message 55555555-0000-4000-8000-000000000005 cannot be checked (unverified)" })]) {
+    const r = await bridge(t, { awakenings: [mail(FROM_PERSON, "Can you fix the count?")], turns: [[START, text(0, "Fixed.")], [START, text(0, "Not asked.")]], shows: [answer], stopAfterMs: 1500 });
+    assert.equal(r.given.length, 1, r.shown);
+    assert.deepEqual(runs(r), [`ack ${MAIL}`, WORKING, `reply ${MAIL}`, `show ${THREAD}`], r.shown);
+    assert.match(r.shown, /the thread's state/);
+  }
+});
+
+test("the reply is sent before the gate's read, also when it goes a second time without the drafts' ID", async (t) => {
+  const r = await bridge(t, { awakenings: [EVENT, mail(FROM_PERSON, "Can you fix the count?")], turns: [[START, text(0, "Fixed.")]], files: ["refuse-chosen-id"], shows: [RESOLVED] });
+  assert.deepEqual(runs(r), [`ack ${MAIL}`, WORKING, `reply ${MAIL}`, `reply ${MAIL}`, `show ${THREAD}`], r.shown);
+});
+
+test("the extra turn is dropped when a turn on the same thread starts before it", async (t) => {
+  // The gate of the first mail finds nothing while an agent's turn runs, so its extra turn waits;
+  // the person's second mail in the thread comes, and goes first: that turn has its own gate.
+  const r = await bridge(t, {
+    awakenings: [mail({ ...FROM_PERSON, message_id: FIRST }, "Can you fix the count?"), mail({ message_id: nth(1), verified: "true", responsibility: said(PERSON, "agent") }, "An agent's note.")],
+    later: [mail({ ...FROM_PERSON, message_id: SECOND }, "And the title?")], laterAfterMs: 500,
+    turns: [[START, text(0, "Fixed.")], [START, { wait: 1000 }, text(0, "[no reply]")], [START, text(0, "Done too.")]],
+    shows: [OPEN, RESOLVED],
+  });
+  assert.equal(r.status, 0, r.shown);
+  assert.deepEqual(order(r.given), [FIRST, nth(1), SECOND], r.shown);
+  assert.match(r.shown, /dropped/);
+});
+
+test("the agent is told the gate in one short rule", () => {
+  assert.match(BRIDGE_RULES, /open question, a waiting state, or be resolved/);
+});
+
+// A system message of an app comes from the person's address, and its first line is one
+// bracketed lowercase word: the aweb app's check mail (`[check]`) and Hermione's desk
+// (`[desk] …`). It has no thread: no working line and no gate. Its turn, reply and read line are
+// as for any mail of the person.
+test("a system message of an app (`[check]`) has no thread: its `[no reply]` gets the read line, and no working line and no gate", async (t) => {
+  const r = await bridge(t, { awakenings: [mail(FROM_PERSON, "[check]\nThe app checks that its coordinator answers.")], turns: [[START, text(0, "[no reply]")]], shows: [OPEN] });
+  assert.equal(r.given.length, 1, r.shown);
+  assert.deepEqual(acts(r), [`ack ${MAIL}`, `reply ${MAIL}`], r.shown);
+  assert.deepEqual(replies(r), [[MAIL, "state: read\n"]]);
+});
+
+test("a system message of an app (`[desk] …`) has no thread: its reply goes as today, with no working line and no gate", async (t) => {
+  const r = await bridge(t, { awakenings: [mail(FROM_PERSON, "  [desk] Your last reply was cut at 4 words: send it again.")], turns: [[START, text(0, "The whole reply, again.")]], shows: [OPEN] });
+  assert.equal(r.given.length, 1, r.shown);
+  assert.deepEqual(acts(r), [`ack ${MAIL}`, `reply ${MAIL}`], r.shown);
+  assert.deepEqual(replies(r), [[MAIL, "The whole reply, again.\n"]]);
+});
+
+test("a system message of an app is a first line of one bracketed lowercase word, alone or before a space", () => {
+  for (const body of ["[check]", "[desk] Your last reply was cut.", " [check]\nmore", "[desk]\r\nmore", "[a]", "[qa-round-2] done", `[a${"b".repeat(31)}]`]) assert.equal(isAppSystemMessage(body), true, body);
+  for (const body of ["[Check]", "[check]:", "[check]x", "[desk]\tX", "[2fa] code", "[-x]", "[]", "[ check]", `[a${"b".repeat(32)}]`, "Hi [check]", "Can you fix it?", "[check me]", "title: [check]", "Not [desk]\n[desk]"]) assert.equal(isAppSystemMessage(body), false, body);
+  assert.equal(threadOfTurn(mail(FROM_PERSON, "[check]"), PERSON), null, "the aweb app's check mail");
+  assert.equal(threadOfTurn(mail(FROM_PERSON, "[desk] Send it again."), PERSON), null, "Hermione's desk");
+  assert.equal(threadOfTurn(mail(FROM_PERSON, "Please [check] the count."), PERSON), THREAD, "a bracket later in the line");
+});
+
+test("an act of the person is `Resolved.`, `Reopened.` or one `title: ` line; a turn's thread is a plain mail of the person that is no act", () => {
+  for (const body of ["Resolved.", "Reopened.", " Resolved.\n", "title: The count beside Home", "title: A name\r\n"]) assert.equal(isPersonAct(body), true, body);
+  for (const body of ["Resolved", "resolved.", "Resolved. Thanks", "title: One\nand more", "title:", "My title: this", "Is it resolved?"]) assert.equal(isPersonAct(body), false, body);
+  assert.equal(threadOfTurn(mail(FROM_PERSON, "Can you fix it?"), PERSON), THREAD);
+  assert.equal(threadOfTurn(mail(FROM_PERSON, "Resolved."), PERSON), null, "an act");
+  assert.equal(threadOfTurn(mail(FROM_PERSON, "Can you fix it?"), ""), null, "the person is not known");
+  assert.equal(threadOfTurn(mail({ verified: "true", responsibility: said(PERSON, "agent") }, "Can you fix it?"), PERSON), null, "an agent");
+  assert.equal(threadOfTurn(mail({ ...FROM_PERSON, encrypted: "true" }, "Can you fix it?"), PERSON), null, "an encrypted conversation");
+  assert.equal(threadOfTurn(mail({ ...FROM_PERSON, decrypted: "false" }, ""), PERSON), null, "a mail that could not be read");
+  assert.equal(threadOfTurn({ kind: "chat", content: "Hi", meta: { message_id: MAIL, session_id: "s", ...FROM_PERSON } }, PERSON), null, "a chat");
+  assert.equal(threadOfTurn(undefined, PERSON), null, "a typed line or a notice");
+});
+
+test("the gate reads the thread's state: resolved, an open question or waiting passes; a waiting line in an open thread is said again; an answer it cannot read is no gate", () => {
+  const of = (answer) => gateOf(JSON.stringify(answer));
+  assert.deepEqual(of(OPEN), { passes: false, waiting: null, pending: null });
+  assert.deepEqual(of(IDLE), { passes: false, waiting: null, pending: null });
+  assert.deepEqual(of(RESOLVED), { passes: true, waiting: null, pending: null });
+  assert.deepEqual(of(ASKED), { passes: true, waiting: null, pending: null });
+  assert.deepEqual(of(threadAnswer({ questions: [{ ...ASKED.thread.questions[0], state: "answered", choice: 1 }] })), { passes: false, waiting: null, pending: null }, "a closed question");
+  assert.deepEqual(of(WAITING), { passes: true, waiting: "state: waiting for the review", pending: null });
+  assert.deepEqual(of(threadAnswer({ state: { word: "waiting", message_id: "w" } })), { passes: true, waiting: "state: waiting", pending: null }, "a waiting line with no note");
+  assert.deepEqual(of(threadAnswer({ resolved: true, state: WAITING.thread.state })), { passes: true, waiting: null, pending: null }, "a resolved thread's waiting line is from before: it is not said again");
+  assert.deepEqual(of(threadAnswer({ questions: ASKED.thread.questions, state: WAITING.thread.state })), { passes: true, waiting: "state: waiting for the review", pending: null });
+  for (const answer of ["not json", "null", "{}", JSON.stringify({ thread: [] }), JSON.stringify({ thread: { questions: [] } }), JSON.stringify({ thread: { resolved: false } }), JSON.stringify(threadAnswer({ unknown: "message m cannot be checked (unverified)" }))]) {
+    assert.equal(gateOf(answer), null, answer);
+  }
+});
+
+test("a bridge that stops in a turn on the person's mail sends no working line after its end", async (t) => {
+  const r = await bridge(t, { awakenings: [mail(FROM_PERSON, "Can you fix the count?")], turns: [[START, { wait: 5000 }, text(0, "Fixed.")]], workingEveryMs: 100, stopAfterMs: 450 });
+  const sent = () => readFileSync(join(r.dir, "client.jsonl"), "utf8").trim().split("\n").filter((line) => line.includes("state: working")).length;
+  const before = sent();
+  assert.ok(before >= 2, `${before} working lines in 450 ms, one each 100 ms\n${r.shown}`);
+  await new Promise((done) => setTimeout(done, 400));
+  assert.equal(sent(), before, "a working line after the bridge's end");
+});
+
+// The expert's change (6f9a75a1): a bridge that writes `idle` over a real waiting line is a guess.
+// When the thread's newest state line could not be verified now, the thread state says
+// `state_check`, and the gate passes: the next turn's gate decides.
+const UNSURE = threadAnswer({ state: WAITING.thread.state, state_check: { message_id: "55555555-0000-4000-8000-000000000006", status: "unavailable" } });
+
+test("the gate reads a state line that could not be verified now as a pass, and says nothing again", () => {
+  assert.deepEqual(gateOf(JSON.stringify(UNSURE)), { passes: true, waiting: null, pending: "55555555-0000-4000-8000-000000000006" });
+  assert.deepEqual(gateOf(JSON.stringify(threadAnswer({ state_check: UNSURE.thread.state_check }))), { passes: true, waiting: null, pending: "55555555-0000-4000-8000-000000000006" });
+  // A check with no message ID is an answer that is not one: no gate.
+  assert.equal(gateOf(JSON.stringify(threadAnswer({ state_check: { status: "unavailable" } }))), null);
+});
+
+test("a state line that could not be verified now: the gate passes with one line on the terminal, and sends no extra turn, no waiting line, no idle", async (t) => {
+  const r = await bridge(t, { awakenings: [mail(FROM_PERSON, "Can you fix the count?")], turns: [[START, text(0, "Fixed.")], [START, text(0, "Not asked.")]], shows: [UNSURE], stopAfterMs: 1500 });
+  assert.equal(r.given.length, 1, r.shown);
+  assert.deepEqual(runs(r), [`ack ${MAIL}`, WORKING, `reply ${MAIL}`, `show ${THREAD}`], r.shown);
+  assert.match(r.shown, /could not be verified now/);
+
+  // After the extra turn too: no idle.
+  const after = await bridge(t, { awakenings: [mail(FROM_PERSON, "Can you fix the count?")], turns: [[START, text(0, "Fixed.")], [START, text(0, "Said it.")]], shows: [OPEN, UNSURE], stopAfterMs: 8000 });
+  assert.equal(after.given.length, 2, after.shown);
+  assert.deepEqual(runs(after), [`ack ${MAIL}`, WORKING, `reply ${MAIL}`, `show ${THREAD}`, WORKING, `show ${THREAD}`], after.shown);
+});
+
+// moody-aweb-pr-38's review of 813fd193, finding 2: an error turn has no answer, so `idle` after
+// it would say "nothing follows" over a mail that has none.
+test("a turn on the person's mail that ends in an error, in an open thread: no gate, no extra turn, no idle", async (t) => {
+  const r = await bridge(t, { awakenings: [mail(FROM_PERSON, "Can you fix the count?")], turns: [[START, { fails: true }], [START, text(0, "Noted.")]], shows: [OPEN, OPEN], stopAfterMs: 1500 });
+  assert.equal(r.given.length, 1, r.shown);
+  assert.deepEqual(runs(r), [`ack ${MAIL}`, WORKING], r.shown);
+  assert.match(r.shown, /ended in an error: no gate/);
+});
+
+// Finding 1: two quick mails of the person in one thread. The first turn's gate belongs to the
+// turn on the thread that follows it: one extra turn at most, and never an idle while a turn on
+// the thread runs or waits.
+test("two quick mails of the person in one thread: the first gate gives way to the second turn, one extra turn at most, and the idle comes last", async (t) => {
+  const r = await bridge(t, {
+    awakenings: [mail({ ...FROM_PERSON, message_id: FIRST }, "Can you fix the count?"), mail({ ...FROM_PERSON, message_id: SECOND }, "And the title?")],
+    turns: [[START, { wait: 300 }, text(0, "Fixed.")], [START, { wait: 1500 }, text(0, "Done too.")], [START, text(0, "Noted.")], [START, text(0, "Noted again.")]],
+    shows: [OPEN, OPEN, OPEN, OPEN], stopAfterMs: 9000,
+  });
+  assert.equal(r.given.filter((given) => given === GATE_NOTICE).length, 1, r.shown);
+  assert.equal(r.given.length, 3, r.shown);
+  const all = runs(r);
+  assert.equal(all.filter((run) => run === `send ${THREAD} state: idle`).length, 1, all.join("\n"));
+  assert.equal(all.at(-1), `send ${THREAD} state: idle`, `the idle comes after every turn on the thread:\n${all.join("\n")}`);
+  assert.ok(all.indexOf(`show ${THREAD}`) > all.indexOf(`reply ${SECOND}`), `the first gate does not read while the second turn runs:\n${all.join("\n")}`);
+});
+
+// The same, where the second mail waits behind an agent's turn when the first gate's read ends (it
+// is slow): the gate gives way to it, and queues no extra turn that a later start would drop.
+test("a gate that reads while a mail of the person in the same thread waits queues no extra turn", async (t) => {
+  const r = await bridge(t, {
+    files: ["slow-show"],
+    awakenings: [mail({ ...FROM_PERSON, message_id: FIRST }, "Can you fix the count?"), mail({ message_id: nth(1), verified: "true", responsibility: said(PERSON, "agent") }, "An agent's note.")],
+    later: [mail({ ...FROM_PERSON, message_id: SECOND }, "And the title?")], laterAfterMs: 100,
+    turns: [[START, text(0, "Fixed.")], [START, { wait: 1000 }, text(0, "[no reply]")], [START, text(0, "Done too.")]],
+    shows: [OPEN, RESOLVED],
+  });
+  assert.equal(r.status, 0, r.shown);
+  assert.deepEqual(order(r.given), [FIRST, nth(1), SECOND], r.shown);
+  assert.ok(!r.given.includes(GATE_NOTICE), r.shown);
+  assert.match(r.shown, /gives way/);
+  assert.doesNotMatch(r.shown, /extra turn is dropped/);
 });
