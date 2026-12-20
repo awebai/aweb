@@ -20,7 +20,7 @@
 
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const ENTRY_NAME = /^[a-z0-9][a-z0-9-]*\.md$/;
@@ -54,8 +54,10 @@ and after and each entry's, then CHANGELOG.md, then removes the entry files
 and the record. No entry file is removed before CHANGELOG.md holds it. A
 collect that failed or was stopped leaves the record; the next collect reads
 it, finishes the cleanup if CHANGELOG.md was written or starts again if it
-was not, and refuses if CHANGELOG.md has changed since. check refuses while
-the record is there.
+was not, and refuses if CHANGELOG.md has changed since. It checks every
+remaining entry file before removing any, and never overwrites a
+CHANGELOG.md.tmp or .changelog-collect.json.tmp it did not leave. check
+refuses while any of these files is there.
 
 exit status: 0 done, nothing to do or no problem; 2 refused or problems found.
 `;
@@ -167,11 +169,17 @@ export function main(argv, { out = (line) => console.log(line), err = (line) => 
   const path = changelogPath(root);
   if (!existsSync(path)) { err(`${path} does not exist: --root must be a checkout of the repository`); return 2; }
 
+  const staging = [journalPath(root), temporaryOf(journalPath(root)), temporaryOf(path)].filter((file) => lstatSync(file, { throwIfNoEntry: false }));
+  if (opts.command === "check" && staging.length) {
+    err(`problems: ${staging.length}\n- ${staging.map((file) => `${relative(root, file)}: a collect did not finish, or the file is in collect's way; run collect`).join("\n- ")}`);
+    return 2;
+  }
   if (existsSync(journalPath(root))) {
-    if (opts.command === "check") { err(`problems: 1\n- .changelog-collect.json: a collect did not finish; run collect to finish it`); return 2; }
     const status = finishInterrupted(root, path, { out, err });
     if (status !== 0) return status;
   }
+  const status = clearStaging(root, path, { out, err });
+  if (status !== 0) return status;
 
   let read;
   try { read = readEntries(root); } catch (error) { err(`refused: ${error.message}`); return 2; }
@@ -193,13 +201,13 @@ export function main(argv, { out = (line) => console.log(line), err = (line) => 
     after: sha256(next),
     entries: read.entries.map((entry) => ({ name: entry.name, sha256: sha256(entry.bytes) })),
   };
-  let published = false;
+  let recorded = false;
   try {
-    writeAtomically(journalPath(root), `${JSON.stringify(journal, null, 2)}\n`);
-    writeAtomically(path, next);
-    published = true;
+    writeStaged(journalPath(root), `${JSON.stringify(journal, null, 2)}\n`);
+    recorded = true;
+    writeStaged(path, next);
   } catch (error) {
-    if (!published) rmSync(journalPath(root), { force: true });
+    if (recorded) rmSync(journalPath(root), { force: true });
     err(`refused: ${error.message}; nothing was written or removed`);
     return 2;
   }
@@ -214,13 +222,18 @@ export function main(argv, { out = (line) => console.log(line), err = (line) => 
 
 const sha256 = (data) => createHash("sha256").update(data).digest("hex");
 
-/** A file's temporary copy has a fixed name, so a later collect removes one an interrupted collect left. */
+/**
+ * A file's temporary copy, with a fixed name so a later collect can find one
+ * an interrupted collect left. It is created only if it does not exist
+ * (never overwriting a file collect did not create) and removed on failure
+ * only when this run created it.
+ */
 const temporaryOf = (path) => `${path}.tmp`;
 
-function writeAtomically(path, text) {
+function writeStaged(path, text) {
   const temporary = temporaryOf(path);
-  try { writeFileSync(temporary, text); renameSync(temporary, path); }
-  finally { rmSync(temporary, { force: true }); }
+  writeFileSync(temporary, text, { flag: "wx" });
+  try { renameSync(temporary, path); } catch (error) { rmSync(temporary, { force: true }); throw error; }
 }
 
 const HASH = /^[0-9a-f]{64}$/;
@@ -243,19 +256,35 @@ export function journalProblem(journal) {
   return "";
 }
 
-/** Remove a published collect's entry files, then its record, then changelog/ once empty. A file that differs from the one collected is refused, not removed. */
+/** Read and check a record; throws with the problem. */
+function readJournal(file) {
+  let journal;
+  try { journal = JSON.parse(readFileSync(file, "utf8")); } catch (error) { throw new Error(`${basename(file)} cannot be read (${error.message})`); }
+  const problem = journalProblem(journal);
+  if (problem) throw new Error(`${basename(file)} is not a collect's record: ${problem}`);
+  return journal;
+}
+
+/**
+ * Remove a published collect's entry files, then its record, then changelog/
+ * once empty. Every remaining recorded file is checked first, and with one
+ * that is not a regular file or differs from the one collected, nothing is
+ * removed.
+ */
 function removeCollected(root, journal) {
   const dir = entriesDir(root);
   const dirStat = lstatSync(dir, { throwIfNoEntry: false });
-  if (dirStat && !dirStat.isDirectory()) throw new Error("changelog is not a directory");
+  if (dirStat && !dirStat.isDirectory()) throw new Error("changelog is not a directory; nothing was removed");
+  const remaining = [];
   for (const entry of journal.entries) {
     const file = join(dir, entry.name);
     const stat = lstatSync(file, { throwIfNoEntry: false });
     if (!stat) continue;
-    if (!stat.isFile()) throw new Error(`changelog/${entry.name} is not a regular file; nothing of it was removed`);
-    if (sha256(readFileSync(file)) !== entry.sha256) throw new Error(`changelog/${entry.name} changed since it was collected; it is in CHANGELOG.md as collected: remove or rename the file yourself`);
-    rmSync(file);
+    if (!stat.isFile()) throw new Error(`changelog/${entry.name} is not a regular file; nothing was removed`);
+    if (sha256(readFileSync(file)) !== entry.sha256) throw new Error(`changelog/${entry.name} changed since it was collected, and it is in CHANGELOG.md as collected: remove or rename the file yourself; nothing was removed`);
+    remaining.push(file);
   }
+  for (const file of remaining) rmSync(file);
   rmSync(journalPath(root));
   if (existsSync(dir) && !readdirSync(dir).length) rmdirSync(dir);
 }
@@ -263,13 +292,19 @@ function removeCollected(root, journal) {
 /** Finish what an earlier collect left, from its record. Returns an exit status: 0 to go on collecting. */
 function finishInterrupted(root, path, { out, err }) {
   let journal;
-  try { journal = JSON.parse(readFileSync(journalPath(root), "utf8")); } catch (error) { err(`refused: .changelog-collect.json cannot be read (${error.message}); nothing was written or removed`); return 2; }
-  const problem = journalProblem(journal);
-  if (problem) { err(`refused: .changelog-collect.json is not a collect's record: ${problem}; nothing was written or removed`); return 2; }
+  try { journal = readJournal(journalPath(root)); } catch (error) { err(`refused: ${error.message}; nothing was written or removed`); return 2; }
   const current = sha256(readFileSync(path));
-  const removeTemporaries = () => { for (const leftover of [temporaryOf(journalPath(root)), temporaryOf(path)]) rmSync(leftover, { force: true }); };
   if (current === journal.before) {
-    removeTemporaries();
+    // Stopped after the record and before the rename: a CHANGELOG.md.tmp is
+    // this collect's only when it holds exactly the recorded result.
+    const temporary = temporaryOf(path);
+    if (lstatSync(temporary, { throwIfNoEntry: false })) {
+      if (!lstatSync(temporary).isFile() || sha256(readFileSync(temporary)) !== journal.after) {
+        err(`refused: ${basename(temporary)} is not the stopped collect's result: remove or rename it yourself; nothing was written or removed`);
+        return 2;
+      }
+      rmSync(temporary);
+    }
     rmSync(journalPath(root));
     out("an earlier collect stopped before writing CHANGELOG.md: starting again");
     return 0;
@@ -278,8 +313,36 @@ function finishInterrupted(root, path, { out, err }) {
     err("refused: an earlier collect did not finish and CHANGELOG.md has changed since; compare it with .changelog-collect.json's entries, then remove that file; nothing was written or removed");
     return 2;
   }
-  try { removeTemporaries(); removeCollected(root, journal); } catch (error) { err(`refused: finishing an earlier collect: ${error.message}`); return 2; }
+  try { removeCollected(root, journal); } catch (error) { err(`refused: finishing an earlier collect: ${error.message}`); return 2; }
   out(`an earlier collect had written CHANGELOG.md: its entry files are removed (${journal.entries.map((entry) => entry.name).join(", ")})`);
+  return 0;
+}
+
+/**
+ * Before a new collect: a record's temporary copy is a collect stopped while
+ * writing its record, which changed nothing, and is removed when it is such
+ * a record for the changelog as it is; anything else in a staging path is
+ * refused, never overwritten. Returns an exit status: 0 to go on.
+ */
+function clearStaging(root, path, { out, err }) {
+  const journalTemporary = temporaryOf(journalPath(root));
+  if (lstatSync(journalTemporary, { throwIfNoEntry: false })) {
+    let journal;
+    try {
+      if (!lstatSync(journalTemporary).isFile()) throw new Error(`${basename(journalTemporary)} is not a regular file`);
+      journal = readJournal(journalTemporary);
+    } catch (error) { err(`refused: ${error.message}: remove or rename it yourself; nothing was written or removed`); return 2; }
+    if (journal.before !== sha256(readFileSync(path))) {
+      err(`refused: ${basename(journalTemporary)} is not a record of CHANGELOG.md as it is: remove or rename it yourself; nothing was written or removed`);
+      return 2;
+    }
+    rmSync(journalTemporary);
+    out("an earlier collect stopped while writing its record, before changing anything: its record is removed");
+  }
+  if (lstatSync(temporaryOf(path), { throwIfNoEntry: false })) {
+    err(`refused: ${basename(temporaryOf(path))} is in collect's way and collect did not leave it: remove or rename it yourself; nothing was written or removed`);
+    return 2;
+  }
   return 0;
 }
 
