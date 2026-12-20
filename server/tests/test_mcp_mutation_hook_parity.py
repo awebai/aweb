@@ -650,7 +650,9 @@ async def test_mark_chat_read_marks_like_the_read_route(server, shape):
     assert observed["mcp"] == observed["rest"]
     assert observed["rest"] == {
         "marked": [1, 0],
-        "read_by": [server.agents["pilot"]],
+        # Exact ids store their marks; a read up to a message moves the
+        # reader's watermark and stores none (aweb-aegq.4.10).
+        "read_by": [server.agents["pilot"]] if shape == "message_ids" else [],
         "receipt_by": server.agents["pilot"],
         "receipt_names_the_message": True,
         "signals": [(server.dids["pilot"], True, True)],

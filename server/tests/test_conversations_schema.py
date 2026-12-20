@@ -461,15 +461,17 @@ async def test_chat_message_reads_reference_their_participant_and_message(
     }
     assert "chat_messages_session_message_unique" in message_constraints
     assert "aapc_chat_messages_session_message_unique" not in message_constraints
-    assert (
-        await db.fetch_value(
+    # The only triggers are the participant-state upkeep of migration 008
+    # (aweb-aegq.4.10); the retired orphan-skip trigger stays gone.
+    assert {
+        row["tgname"]
+        for row in await db.fetch_all(
             """
-            SELECT COUNT(*) FROM pg_trigger
+            SELECT tgname FROM pg_trigger
             WHERE tgrelid = 'aweb.chat_message_reads'::regclass AND NOT tgisinternal
             """
         )
-        == 0
-    )
+    } == {"trg_chat_message_reads_state_added", "trg_chat_message_reads_state_removed"}
     assert (
         await db.fetch_value(
             "SELECT to_regprocedure('aweb.aapc_skip_orphan_chat_message_read()')"
