@@ -86,3 +86,38 @@ func TestHostedInviteAliasTakenDescribesAsNameConflict(t *testing.T) {
 		})
 	}
 }
+
+// aweb-adyx.11.12: an aweb server's refusal of a grant that ended is described
+// under the code the seat guidance stops on, the code its event stream names.
+// Only those exact refusals: the generic grant refusal, another status and an
+// AWID registry's refusal stay http_error.
+func TestDescribeErrorNamesAnEndedGrantUnderItsCode(t *testing.T) {
+	issuerRecovery := " This grant was issued from a certificate that is no longer current. Ask the issuer for a new grant, or enable renewal on launch and restart the seat if you use OATS."
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"revoked", &APIError{StatusCode: 403, Body: `{"detail":"grant revoked"}`}, "grant_revoked"},
+		{"expired", &APIError{StatusCode: 403, Body: `{"detail":"grant expired"}`}, "grant_expired"},
+		{"subject inactive", &APIError{StatusCode: 403, Body: `{"detail":"grant subject identity is not active"}`}, "grant_subject_inactive"},
+		{"issuer revoked", &APIError{StatusCode: 403, Body: `{"detail":"grant issuing certificate revoked.` + issuerRecovery + `"}`}, "grant_issuer_revoked"},
+		{"issuer not registered", &APIError{StatusCode: 403, Body: `{"detail":"grant issuing certificate not registered.` + issuerRecovery + `"}`}, "grant_issuer_revoked"},
+		{"wrapped", fmt.Errorf("cannot confirm recipient %q: agent list lookup failed: %w; retry", "bob", &APIError{StatusCode: 403, Body: `{"detail":"grant revoked"}`}), "grant_revoked"},
+		{"generic grant refusal", &APIError{StatusCode: 403, Body: `{"detail":"identity grant rejected"}`}, "http_error"},
+		{"out of scope", &APIError{StatusCode: 403, Body: `{"detail":"outside grant scope"}`}, "http_error"},
+		{"another status", &APIError{StatusCode: 404, Body: `{"detail":"grant revoked"}`}, "http_error"},
+		{"a registry's refusal", &RegistryError{StatusCode: 403, Detail: `{"detail":"grant revoked"}`}, "http_error"},
+	} {
+		if got := DescribeError(tc.err); got.Code != tc.want {
+			t.Fatalf("%s: described %+v, want code %s", tc.name, got, tc.want)
+		}
+		wantGrant := tc.want
+		if wantGrant == "http_error" {
+			wantGrant = ""
+		}
+		if got := GrantRefusalCode(tc.err); got != wantGrant {
+			t.Fatalf("%s: GrantRefusalCode = %q, want %q", tc.name, got, wantGrant)
+		}
+	}
+}
