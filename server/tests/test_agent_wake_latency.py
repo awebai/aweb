@@ -626,7 +626,14 @@ async def test_a_send_that_commits_then_fails_still_wakes_the_recipient(
     committed_message_id = None
 
     async def commit_then_fail(
-        db, *, message, recipient, sender, registry_client, domain_authority
+        db,
+        *,
+        message,
+        recipient,
+        sender,
+        registry_client,
+        domain_authority,
+        standing_request,
     ):
         nonlocal committed_message_id
         stored = await commit_continuation(
@@ -636,6 +643,7 @@ async def test_a_send_that_commits_then_fails_still_wakes_the_recipient(
             sender=sender,
             registry_client=registry_client,
             domain_authority=domain_authority,
+            standing_request=standing_request,
         )
         committed_message_id = str(stored.message_id)
         raise RuntimeError("failed after the message committed")
