@@ -373,8 +373,7 @@ seat identity home.
 
 - Retire retries the original request of a start that asked a key holder. A
   confirmed admission can proceed to cleanup. A pending native result keeps
-  the home and its receipt (`seat_admission_unsettled`). An older pinned
-  native client can return its terminal `key_holder_unanswered` result.
+  the home and its receipt (`seat_admission_unsettled`).
 - A step that fails keeps the home, and the next retire goes on:
   `seat_wake_registered`, `seat_member`, or `seat_workspace_unsettled`.
   `seat_member` also reports a missing controller selector and names the

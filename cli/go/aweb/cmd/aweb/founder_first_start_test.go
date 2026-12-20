@@ -47,7 +47,19 @@ const result = startSeat({ env, now: () => Date.now() + elapsed, publish: (curre
   if (shortenWait === "true" && json.error?.code === "key_holder_waiting") elapsed = HOOK_BUDGET_MS;
   return { status: done.status, json, stdout: done.stdout };
 } });
-console.log(JSON.stringify({ result, receipt, commands }));
+console.log(JSON.stringify({ result, receipt, raw: receipt, commands }));
+`
+
+// founderRetireScript retires the seat a start left in home, as the kernel
+// does: the receipt as OATS_META and the start's settings, with the real client.
+const founderRetireScript = `
+const [pair, module, team, home, receipt] = process.argv.slice(1);
+const { enterFrameworkPair } = await import("file://" + pair + "/lib/framework-pair.mjs");
+const { seatSettings } = await import("file://" + pair + "/lib/seat-settings.mjs");
+const { retireSeat } = await import(module);
+enterFrameworkPair();
+const { settings } = seatSettings({ slots: { messaging: "aweb.messaging" }, defaultTeam: { team } });
+console.log(JSON.stringify(retireSeat({ OATS_SETTINGS: JSON.stringify(settings), OATS_INSTANCE_HOME: home, OATS_META: receipt })));
 `
 
 func TestFoundersFirstOrganisationStartUsesTheHolder(t *testing.T) {
@@ -106,6 +118,32 @@ func TestFoundersFirstOrganisationStartUsesTheHolder(t *testing.T) {
 	if !strings.Contains(waiting.Result.Message, "Waiting for") {
 		t.Fatalf("waiting diagnostic: %s", waiting.Result.Message)
 	}
+
+	// Retire, with the real client, asks the holder the same request again.
+	// Unanswered, no client result settles it: the home is kept, so that a
+	// certificate the holder signs later is not left without its seat.
+	kept := founderSeatRetire(t, ctx, founder, team, waiting)
+	if kept.Meta.Retired || kept.Meta.Reason != "seat_admission_unsettled" || !strings.Contains(kept.Warning, "Waiting for") {
+		t.Fatalf("retire of an unanswered start: %+v", kept)
+	}
+	if _, err := os.Stat(filepath.Join(waiting.Home, ".aweb-seat-binding-v1")); err != nil {
+		t.Fatalf("retire of an unanswered start kept no receipt: %v", err)
+	}
+	// Once the holder answers the same request, while it lasts, retire
+	// settles: the admitted seat leaves through the holder.
+	holderCtx, stop = context.WithCancel(ctx)
+	done = make(chan struct{})
+	go func() { defer close(done); newTeamKeyHolder(resolver, t.Logf).run(holderCtx) }()
+	defer func() { stop(); <-done }()
+	var retired founderRetired
+	for until := time.Now().Add(40 * time.Second); time.Now().Before(until); time.Sleep(time.Second) {
+		if retired = founderSeatRetire(t, ctx, founder, team, waiting); retired.Meta.Retired || retired.Meta.Reason != "seat_admission_unsettled" {
+			break
+		}
+	}
+	if !retired.Meta.Retired {
+		t.Fatalf("retire once the holder answers: %+v", retired)
+	}
 }
 
 func founderSeatStart(t *testing.T, ctx context.Context, founder foundedWorld, team string, prepare func(*exec.Cmd, ...string)) func(string, string) firstFounderStart {
@@ -141,9 +179,41 @@ func founderSeatStart(t *testing.T, ctx context.Context, founder foundedWorld, t
 				t.Fatalf("unexpected admission route: %v", command)
 			}
 		}
+		answer.Home = home
 		return answer
 	}
 
+}
+
+// founderSeatRetire retires the seat that start left, with the real client.
+func founderSeatRetire(t *testing.T, ctx context.Context, founder foundedWorld, team string, start firstFounderStart) founderRetired {
+	t.Helper()
+	framework := filepath.Join(fixtureFrameworkPair(t), "framework")
+	module, err := filepath.Abs("../../../../../framework/oats-package/capabilities/aweb-messaging/lib/seat-retire.mjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := exec.CommandContext(ctx, "node", "--input-type=module", "-e", founderRetireScript,
+		framework, "file://"+module, team, start.Home, string(start.Raw))
+	node.Dir = founder.directory
+	node.Env = append(os.Environ(), clientZoneEnv+"="+founder.stack.zoneAddress())
+	node.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	var stderr bytes.Buffer
+	node.Stderr = &stderr
+	raw, err := node.Output()
+	var answer founderRetired
+	if err != nil || json.Unmarshal(raw, &answer) != nil {
+		t.Fatalf("retire %s: %v\n%s\n%s", start.Home, err, raw, stderr.String())
+	}
+	return answer
+}
+
+type founderRetired struct {
+	Meta struct {
+		Retired bool
+		Reason  string
+	}
+	Warning string
 }
 
 type firstFounderStart struct {
@@ -156,6 +226,8 @@ type firstFounderStart struct {
 		Steps   map[string]struct{ State string }
 	}
 	Commands [][]string
+	Raw      json.RawMessage
+	Home     string `json:"-"`
 }
 
 func (s firstFounderStart) requireUnconnected(t *testing.T, code string) {

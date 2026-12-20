@@ -20,7 +20,10 @@
   client) now gives `key_holder_unsupported` at once to a start, and the
   holder logs and reports that its service does not support key-holder
   admission, where both used to wait or repeat an unexplained 404.
-
+- AWID refuses a signed initial registration whose `state_hash` is not the
+  canonical state of its `did_aw` and key (`400 state_hash mismatch`), before
+  storing anything. Such an entry used to be accepted beside the canonical
+  hash, leaving a log no verifier could check.
 - Live drafts of a mail (this fork). `POST
   /v1/messages/conversations/{conversation_id}/draft` shows the other
   participants of a mail conversation a mail while its author writes it: the
