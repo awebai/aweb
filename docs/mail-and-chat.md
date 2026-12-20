@@ -74,6 +74,30 @@ The output includes a `message_id` and `conversation_id`. Preserve both in
 machine integrations: the message id identifies one immutable item; the
 conversation id identifies the thread and its stored participant route.
 
+A send is idempotent by its `message_id`, which the client chooses before the
+first attempt. Resending the exact artifact (the signed payload and signature,
+or the encrypted envelope) returns the first send's stored result with no
+second effect. Signature, binding and current admission checks still apply, so
+a recipient that no longer admits the sender refuses the retry too. A plaintext
+exact retry is exempt from the signed-timestamp age limit and works at any
+later time. An encrypted exact retry keeps the ordinary 300-second freshness
+window: after it, the artifact is refused with 422 and
+`X-AWEB-Error-Code: message_timestamp_outside_skew`. A retry that re-signs or
+re-encrypts is a different artifact; under an id already stored it is refused
+with 409 ("message_id already exists for a different signed message"; a
+federated send's reason is `federation_message_replay_conflict`).
+
+A client holding a send therefore settles it by reading the message by its id
+on the sender's server, where the receipt and the message commit together:
+found from the same sender in the same conversation means it was sent. Not
+found after an age refusal means the first attempt was never stored, so the
+client re-signs a fresh artifact under the same id. A 409 on that resend means
+the id is taken: the client reads again, and if it still finds nothing, the
+message was stored and later deleted, so the client reports that and does not
+resend. A read that finds nothing is therefore not by itself proof that the
+send failed
+([Receiver-Wide Replay](identity-messaging-contract.md#receiver-wide-replay-and-contact-compatibility)).
+
 `aweb mail send --to-did DID --subject TITLE --body-file FILE` can start a
 plaintext thread with one verified member of the sending team. The client
 checks the member's current key at the address namespace's registry. For an

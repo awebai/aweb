@@ -1,0 +1,1 @@
+- docs: mail-and-chat.md states how a client retries a held send: by its message_id, resending the exact artifact or settling a replay conflict by reading the message by id (aweb-aegq.4.12.3).
