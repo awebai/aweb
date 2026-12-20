@@ -9677,6 +9677,16 @@ var SenderTrustManager = class {
       this.preparedMetadata.add(resolved2);
       return resolved2;
     }
+    const projected = context && !fromStableID && this.prepareProjectedSameTeamSender(status2, trimmedAddress, context);
+    if (projected) {
+      const resolved2 = {
+        trustAddress: this.canonicalTrustAddress(trimmedAddress),
+        meta: this.unavailableAgentMeta(),
+        projectedLocalSender: projected
+      };
+      this.preparedMetadata.add(resolved2);
+      return resolved2;
+    }
     if (context && context.senderAddress === "" && fromStableID?.startsWith("did:aw:")) {
       const resolved2 = {
         trustAddress: this.canonicalTrustAddress(trimmedAddress),
@@ -9799,6 +9809,12 @@ var SenderTrustManager = class {
       if (local.did !== fromDID || fromStableID) return { status: "verification_stale", stored: false };
       return { status: local.status, stored: local.status === "verified" ? releaseTeamNamePin(store, rawAddress, rawAddress, this.now()) : false };
     }
+    if (resolved?.projectedLocalSender) {
+      const local = resolved.projectedLocalSender;
+      if (!acceptedInput || recipientBindingMismatch) return { status: status2, stored: false };
+      if (local.did !== fromDID || fromStableID) return { status: "verification_stale", stored: false };
+      return { status: local.status, stored: local.status === "verified" ? releaseTeamNamePin(store, rawAddress, resolved.trustAddress, this.now()) : false };
+    }
     if (resolved?.receivedSender) {
       const received = resolved.receivedSender;
       if (!acceptedInput || recipientBindingMismatch || !fromDID) return { status: status2, stored: false };
@@ -9901,7 +9917,7 @@ var SenderTrustManager = class {
     if (!isTrustedVerificationStatus(result.status)) return result;
     result.status = "verification_stale";
     if (!member) return result;
-    if (member.member_did_aw || member.state === "inactive" || protectedTeam && member.team_id && protectedTeam !== member.team_id || addressNamespace && member.team_id && !referenceMatches(member.team_id) || context.projectedSenderDID && context.projectedSenderDID !== context.fromDID) {
+    if (member.member_did_aw || member.state === "inactive" || member.member_did_key && member.member_did_key !== context.fromDID || protectedTeam && member.team_id && protectedTeam !== member.team_id || addressNamespace && member.team_id && !referenceMatches(member.team_id) || context.projectedSenderDID && context.projectedSenderDID !== context.fromDID) {
       result.status = "identity_mismatch";
       return result;
     }
@@ -9913,6 +9929,37 @@ var SenderTrustManager = class {
       return result;
     }
     result.status = "verified";
+    return result;
+  }
+  /**
+   * A same-team local sender settled by the read's own membership projection,
+   * with no roster read (aweb-aegq.3.1). The projection comes from the same
+   * authenticated delivery server as the roster, carries certificate standing
+   * the roster does not, and names the member's current key. Only a
+   * reference the live roster would answer (a member name, or an address in
+   * the selected team's namespace) whose projection settles the question is
+   * handled; anything else, including a server that omits
+   * member_did_key, returns undefined and takes the live roster path.
+   */
+  prepareProjectedSameTeamSender(status2, rawAddress, context) {
+    const member = context.senderMembership;
+    const selected = this.teamID;
+    if (!member || !selected || member.team_id !== selected || member.member_did_aw) return;
+    const alias = this.teamRosterAliasReference(rawAddress);
+    if (alias === void 0) return;
+    if (member.state === "active" && (!member.member_did_key || !member.member_alias)) return;
+    const result = { did: context.fromDID || "", status: status2 || "unverified" };
+    if (!isTrustedVerificationStatus(result.status)) return result;
+    const protectedTeam = context.senderTeamID || "";
+    if (member.state === "inactive" || protectedTeam && protectedTeam !== member.team_id || context.projectedSenderDID && context.projectedSenderDID !== context.fromDID) {
+      result.status = "identity_mismatch";
+    } else if (member.state !== "active" || !context.fromDID) {
+      result.status = "verification_stale";
+    } else if (member.member_did_key !== context.fromDID || member.member_alias !== alias) {
+      result.status = "identity_mismatch";
+    } else {
+      result.status = "verified";
+    }
     return result;
   }
   async prepareReceivedSender(status2, stableID, context) {

@@ -227,7 +227,7 @@ func (r *TeamRosterResolver) resolve(ctx context.Context, identifier string, for
 	if !ok || r.Client == nil {
 		return nil, fmt.Errorf("TeamRosterResolver: unsupported team member reference %q", identifier)
 	}
-	roster, err := r.readRoster(ctx, teamID, forceRefresh)
+	roster, err := r.readRoster(ctx, teamID, alias, forceRefresh)
 	if err != nil {
 		return nil, err
 	}
@@ -333,16 +333,56 @@ func (c *Client) PublishMyEncryptionKey(ctx context.Context, assertion *Encrypti
 	return &out, nil
 }
 
-func (r *TeamRosterResolver) readRoster(ctx context.Context, teamID string, forceRefresh bool) (teamRosterSnapshot, error) {
-	if forceRefresh {
-		if scope, ok := ctx.Value(senderRosterScopeKey{}).(*sync.Map); ok {
-			read, _ := scope.LoadOrStore(r, sync.OnceValues(func() (teamRosterSnapshot, error) {
-				return r.fetchRoster(ctx, teamID, true)
-			}))
-			return read.(func() (teamRosterSnapshot, error))()
-		}
+// scopedRoster is one resolver's roster in a sender-roster scope: the
+// snapshot the scope reads once, replaced by a sender's re-read, and the
+// senders already re-read, with a re-read's failure.
+type scopedRoster struct {
+	mu       sync.Mutex
+	read     bool
+	snapshot teamRosterSnapshot
+	err      error
+	reread   map[string]error
+}
+
+// readRoster reads the team roster. A forced read in a sender-roster scope
+// shares one snapshot across the scope. A scope can outlive its snapshot (a
+// long-running watch), so a sender the shared snapshot lacks gets one more
+// read of its own, whose answer the scope keeps; a sender is re-read at most
+// once in the scope, and a failed re-read is that sender's answer
+// (aweb-aegq.4.8).
+func (r *TeamRosterResolver) readRoster(ctx context.Context, teamID, alias string, forceRefresh bool) (teamRosterSnapshot, error) {
+	if !forceRefresh {
+		return r.fetchRoster(ctx, teamID, false)
 	}
-	return r.fetchRoster(ctx, teamID, forceRefresh)
+	scope, ok := ctx.Value(senderRosterScopeKey{}).(*sync.Map)
+	if !ok {
+		return r.fetchRoster(ctx, teamID, true)
+	}
+	value, _ := scope.LoadOrStore(r, &scopedRoster{reread: map[string]error{}})
+	shared := value.(*scopedRoster)
+	shared.mu.Lock()
+	defer shared.mu.Unlock()
+	if !shared.read {
+		shared.read = true
+		shared.snapshot, shared.err = r.fetchRoster(ctx, teamID, true)
+		return shared.snapshot, shared.err
+	}
+	if shared.err != nil {
+		return shared.snapshot, shared.err
+	}
+	if _, found := shared.snapshot.agents[alias]; found {
+		return shared.snapshot, nil
+	}
+	if err, reread := shared.reread[alias]; reread {
+		return shared.snapshot, err
+	}
+	fresh, err := r.fetchRoster(ctx, teamID, true)
+	shared.reread[alias] = err
+	if err != nil {
+		return teamRosterSnapshot{}, err
+	}
+	shared.snapshot = fresh
+	return fresh, nil
 }
 
 func (r *TeamRosterResolver) fetchRoster(ctx context.Context, teamID string, forceRefresh bool) (teamRosterSnapshot, error) {
