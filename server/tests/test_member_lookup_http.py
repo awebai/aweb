@@ -7,12 +7,16 @@ callers read.
 
 import json
 from datetime import UTC, datetime
+from uuid import uuid4
 
 import pytest
 import pytest_asyncio
 from pgdbm import AsyncDatabaseManager
 
+from awid.identity_observation import IdentityBinding
+
 from aweb.embedding import OutboxRecoveryOwnership
+from aweb.identity_binding import refresh_projection_binding
 from aweb.lifecycle_agent import AgentDisposition, apply_agent_disposition_on
 from aweb.routes.agents import _member_rows_sql
 from team_member_http import admit_team_member
@@ -124,6 +128,43 @@ async def test_no_current_member_is_one_member_not_found(lookup_stack):
     assert {a.headers["cache-control"] for a in answers} == {"no-store"}
     malformed = await _get(env, "/v1/agents/by-did/alice")
     assert malformed.status_code == 422, malformed.text
+
+
+@pytest.mark.asyncio
+async def test_a_did_aw_answers_only_while_the_projection_confirms_it(lookup_stack):
+    """A stored did:aw answers a lookup only while the verified projection
+    gives it: the product clears a row's verified key when the same did:aw is
+    verified on another key, and from then on the row keeps its did_aw column
+    but no longer answers by it."""
+    env = lookup_stack
+    bob, did_aw = env.actors["bob"], "did:aw:z6MkLookupProjectionCheck"
+    await refresh_projection_binding(
+        env.db,
+        agent_id=bob.id,
+        did_key=bob.did,
+        binding=IdentityBinding(did_aw=did_aw, fresh_observation=True),
+    )
+    confirmed = await _get(env, f"/v1/agents/by-did/{did_aw}")
+    assert confirmed.status_code == 200, confirmed.text
+    assert (confirmed.json()["alias"], confirmed.json()["did_aw"]) == ("bob", did_aw)
+
+    await refresh_projection_binding(
+        env.db,
+        agent_id=uuid4(),
+        did_key="did:key:z6MkTheSameIdentityOnAnotherKey",
+        binding=IdentityBinding(did_aw=did_aw, fresh_observation=True),
+    )
+    stored = await env.db.fetch_value(
+        "SELECT did_aw FROM {{tables.agents}} WHERE agent_id = $1", bob.id
+    )
+    assert stored == did_aw
+    unconfirmed = await _get(env, f"/v1/agents/by-did/{did_aw}")
+    assert unconfirmed.status_code == 404
+    assert unconfirmed.content == b'{"detail":{"code":"member_not_found"}}'
+    assert unconfirmed.headers["cache-control"] == "no-store"
+    by_key = await _get(env, f"/v1/agents/by-did/{bob.did}")
+    assert by_key.status_code == 200, by_key.text
+    assert (by_key.json()["alias"], by_key.json()["did_aw"]) == ("bob", None)
 
 
 @pytest.mark.asyncio
