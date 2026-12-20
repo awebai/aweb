@@ -77,6 +77,23 @@ class CheckLandingTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_default_base_refreshes_with_a_narrow_fetch_refspec(self):
+        self.aw_base()
+        initial = self.check()
+        self.assertEqual(initial.returncode, 0, initial.stdout + initial.stderr)
+        self.git("-C", str(self.repo), "remote", "set-branches", "origin", "main")
+        self.git("-C", str(self.origin), "switch", "--quiet", "one-organisation")
+        self.commit("cli/go/awid/upstream.go", "package awid\n")
+        self.git("-C", str(self.origin), "switch", "--quiet", "main")
+        self.git(
+            "-C", str(self.origin), "merge", "--quiet", "--ff-only", "one-organisation"
+        )
+        self.commit("README.md", "Current design with an unrelated edit.\n")
+
+        result = self.check()
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_explicit_base_reports_all_frozen_changes(self):
         self.aw_base()
         self.git("-C", str(self.origin), "rm", "--quiet", "cli/go/cmd/aw/main.go")
@@ -117,6 +134,34 @@ class CheckLandingTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn("origin/one-organisation", result.stderr)
+
+    def test_frozen_only_uses_local_refs_without_content_scans(self):
+        self.aw_base()
+        self.commit("docs/drift.md", "FOR " + "NOW\n")
+        command = [str(CHECKER), "--frozen-aw-only", str(self.origin), "HEAD"]
+
+        result = subprocess.run(
+            [*command, "one-organisation"], capture_output=True, text=True
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+        self.commit("cli/go/awid/transport.go", "package awid\n")
+        result = subprocess.run(
+            [*command, "one-organisation"], capture_output=True, text=True
+        )
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("cli/go/awid/transport.go", result.stdout.splitlines())
+
+    def test_gate_input_identity_tracks_only_the_frozen_paths(self):
+        self.aw_base()
+        command = [str(CHECKER), "--frozen-aw-inputs", str(self.origin), "HEAD"]
+        baseline = subprocess.check_output(command, text=True)
+
+        self.commit("cli/go/aweb/awid/transport.go", "package awid\n")
+        self.assertEqual(subprocess.check_output(command, text=True), baseline)
+
+        self.commit("cli/go/go.sum", "fixture\n")
+        self.assertNotEqual(subprocess.check_output(command, text=True), baseline)
 
     def test_clean_ref_ignores_the_pattern_catalog(self):
         result = self.check()

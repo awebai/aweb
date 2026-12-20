@@ -58,7 +58,7 @@ help:
 	@echo "  test-channel-core-process-guard Run the multi-process DeliveryStore guard (release path)"
 	@echo "  test-pi-extension Run pi-extension tests"
 	@echo "  test-pi-standing Run the standing Pi edition's tests"
-	@echo "  check-aw-frozen Check the frozen aw CLI against origin/main before review"
+	@echo "  check-aw-frozen Check frozen aw paths in HEAD against the landing base (override with AW_FROZEN_BASE)"
 	@echo "  test-sot-source-inventories Verify canonical SOT tables and REST routers against source"
 	@echo "  test-vector-provenance Enforce root-only public conformance vectors and consumer paths"
 	@echo "  test-federation-error-reference Verify generated stable error/status/retryability reference"
@@ -129,9 +129,7 @@ test-scripts:
 
 .PHONY: check-aw-frozen
 check-aw-frozen:
-	@git diff --quiet origin/main -- cli/go/cmd/aw || { \
-		printf '%s\n' 'aw is frozen; port the code into aweb instead' >&2; exit 1; \
-	}
+	@scripts/vm-gate/check-landing.sh --frozen-aw-only . HEAD $(if $(AW_FROZEN_BASE),"$(AW_FROZEN_BASE)")
 
 # Package configurations own rules; the root owner compares raw findings once.
 # AST-only test-state ceiling; no package preparation, services or network.

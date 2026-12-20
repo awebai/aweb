@@ -76,6 +76,14 @@ base commit or ref. A repository containing the client needs one of these bases.
 Exit 0 means no findings, 1 means there are findings for landing review, and 2
 means the checker could not complete the check.
 
+The freeze covers the whole `cli/go/internal` tree, including packages outside
+the dependency inventory, as in the manual landing check.
+
+`make check-aw-frozen` checks only the frozen paths in `HEAD` using local refs.
+Fast repository checks use it on the proposed `one-organisation` merge and set
+`AW_FROZEN_BASE` to the pull request's base SHA. The release gate supplies its
+synchronized main ref and keys reuse on the same paths in that baseline.
+
 The three pattern groups live in [landing-patterns.txt](landing-patterns.txt).
 Change them through a reviewed tooling change.
 
