@@ -48,7 +48,11 @@ from aweb.identity_metadata import (
     lookup_identity_metadata_by_did,
     routable_chat_address,
 )
-from aweb.messaging.chat import PENDING_PAGE_DEFAULT, get_pending_conversations
+from aweb.messaging.chat import (
+    PENDING_PAGE_DEFAULT,
+    get_pending_conversations,
+    read_wait_resume_candidates,
+)
 from aweb.messaging.sender_address import stored_sender_address
 from aweb.messaging.waiting import get_waiting_agents, get_waiting_agents_by_session
 from aweb.internal_auth import parse_internal_auth_context, resolve_internal_actor
@@ -64,8 +68,10 @@ from aweb.grant_streams import (
 )
 from aweb.service_errors import ServiceError
 from aweb.recipient_changes import (
+    CHANGE_RETENTION_DAYS,
     decode_change_cursor,
     encode_change_cursor,
+    oldest_change_position_time,
     read_change_heads,
     read_recipient_changes,
 )
@@ -344,6 +350,7 @@ async def _current_actionable_chat(
     participant_agent_id: str | None = None,
     waiting_state: ChatWaitingState | None = None,
     session_id: UUID | None = None,
+    resume_page: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Return the current actionable unread chat state for an identity.
 
@@ -352,17 +359,20 @@ async def _current_actionable_chat(
     """
     pending_by_session: dict[str, dict[str, Any]] = {}
     viewer_did_set = set(participant_dids)
-    for participant_did in participant_dids:
-        # The newest page of maintained state (aweb-aegq.4.10).
-        pending = await get_pending_conversations(
-            db,
-            participant_did=participant_did,
-            participant_agent_id=participant_agent_id,
-            limit=PENDING_PAGE_DEFAULT,
-            **({"session_id": session_id} if session_id is not None else {}),
-        )
-        for item in pending[:PENDING_PAGE_DEFAULT]:
-            pending_by_session.setdefault(item["session_id"], item)
+    if resume_page is None:
+        for participant_did in participant_dids:
+            # The newest page of maintained state (aweb-aegq.4.10).
+            pending = await get_pending_conversations(
+                db,
+                participant_did=participant_did,
+                participant_agent_id=participant_agent_id,
+                limit=PENDING_PAGE_DEFAULT,
+                **({"session_id": session_id} if session_id is not None else {}),
+            )
+            for item in pending[:PENDING_PAGE_DEFAULT]:
+                pending_by_session.setdefault(item["session_id"], item)
+    else:
+        pending_by_session = {item["session_id"]: item for item in resume_page}
     actionable: list[dict[str, Any]] = []
     participant_identity_map = await lookup_identity_metadata_by_did(
         db,
@@ -390,11 +400,16 @@ async def _current_actionable_chat(
         },
     )
     if waiting_state is not None:
-        if session_id is None:
-            waiting_state.clear()
+        if resume_page is None:
+            if session_id is None:
+                waiting_state.clear()
+            else:
+                waiting_state.pop(str(session_id), None)
+            waiting_state.update(state)
         else:
-            waiting_state.pop(str(session_id), None)
-        waiting_state.update(state)
+            waiting_state.update(
+                (key, item) for key, item in state.items() if item[1] or item[2]
+            )
     for item in pending_by_session.values():
         _, recipient_waiting, sender_waiting = state[item["session_id"]]
         # A recipient already waiting in this session receives chat in-process.
@@ -620,12 +635,14 @@ async def _sequenced_events(
     subscription,
     guard,
     snapshot,
+    resume_chat,
     changes,
     previous,
     chat_waiting: ChatWaitingState,
 ) -> AsyncIterator[str]:
     keys = _stream_wake_keys(identity, viewer_dids)
     positions = decode_change_cursor(after, keys)
+    resume_positions = positions.copy() if positions is not None else None
     last_checkpoint = None
     next_waiting_poll = monotonic() + EVENTS_RECONCILE_INTERVAL
     bootstrap_closed = False
@@ -732,6 +749,7 @@ async def _sequenced_events(
             return
         page = await read_recipient_changes(aweb_db, positions)
         if page.reset:
+            resume_positions = None
             positions = page.heads
             async for frame in bootstrap(positions):
                 yield frame
@@ -739,6 +757,35 @@ async def _sequenced_events(
                 return
             last_checkpoint = encode_change_cursor(positions)
             continue
+        if resume_positions is not None:
+            # Apply the correction frames before any newer journal checkpoint.
+            # A disconnect between frames must resume with the original bound.
+            if agent_event_allowed(identity, {"type": "actionable_chat"}):
+                anchor = await oldest_change_position_time(aweb_db, resume_positions)
+                retained_since = datetime.now(timezone.utc) - timedelta(
+                    days=CHANGE_RETENTION_DAYS
+                )
+                # A checkpoint can arrive after a wait expires and before the
+                # stream reconciles it. Include waits from that stream's lifetime.
+                after_wait = max(anchor or retained_since, retained_since) - timedelta(
+                    seconds=STREAM_MAX_DURATION_SECONDS
+                )
+                async for current in resume_chat(after_wait):
+                    reason = await guard.reason()
+                    if reason:
+                        yield grant_terminal_sse(reason)
+                        return
+                    if datetime.now(timezone.utc) >= deadline:
+                        return
+                    for event in _new_or_changed_events(
+                        current, previous["chat"], key_field="session_id"
+                    ):
+                        if agent_event_allowed(identity, event):
+                            yield _sse_frame(event)
+                    previous["chat"].update(
+                        _index_events(current, key_field="session_id")
+                    )
+            resume_positions = None
         for change in page.changes:
             reason = await guard.reason()
             if reason:
@@ -894,6 +941,39 @@ async def _sse_agent_events(
             )
         return current
 
+    async def resume_chat(after_wait: datetime):
+        for did in viewer_dids:
+            before = None
+            while True:
+                page = await read_wait_resume_candidates(
+                    aweb_db,
+                    participant_did=did,
+                    limit=PENDING_PAGE_DEFAULT,
+                    before=before,
+                    after=after_wait,
+                )
+                if not page:
+                    break
+                candidates = page[:PENDING_PAGE_DEFAULT]
+                session_ids = list(
+                    dict.fromkeys(row["session_id"] for row in candidates)
+                )
+                pending = await get_pending_conversations(
+                    db, participant_did=did, resume_session_ids=session_ids
+                )
+                yield await _current_actionable_chat(
+                    db,
+                    redis,
+                    participant_dids=viewer_dids,
+                    viewer_team_id=team_id,
+                    waiting_state=chat_waiting,
+                    resume_page=pending,
+                )
+                if len(page) <= PENDING_PAGE_DEFAULT:
+                    break
+                last = candidates[-1]
+                before = (last["expires_at"], last["session_id"])
+
     def unfinished(current: dict[str, list[dict[str, Any]]]) -> set[str]:
         """Kinds this snapshot read only part of: a full control batch reads again."""
         if len(current.get("control", ())) >= CONTROL_SIGNAL_BATCH:
@@ -955,6 +1035,7 @@ async def _sse_agent_events(
                 subscription=subscription,
                 guard=guard,
                 snapshot=snapshot,
+                resume_chat=resume_chat,
                 changes=changes,
                 previous=previous,
                 chat_waiting=chat_waiting,
