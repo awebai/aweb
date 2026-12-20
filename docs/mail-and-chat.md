@@ -74,6 +74,38 @@ The output includes a `message_id` and `conversation_id`. Preserve both in
 machine integrations: the message id identifies one immutable item; the
 conversation id identifies the thread and its stored participant route.
 
+A send is idempotent by its `message_id`, which the client chooses before the
+first attempt. Resending the exact accepted artifact (the signed payload and
+signature, or the encrypted envelope) returns the first send's stored result
+with no second effect, while that result is available and the current
+signature, binding and admission checks still pass; a recipient that no longer
+admits the sender refuses the retry too. A plaintext exact retry is exempt from
+the signed-timestamp age limit. An encrypted envelope carries its own
+`expires_at`, at most five minutes after it was made: an exact encrypted retry
+after that is refused with 422 `request_invalid` ("encrypted envelope expired"). A
+changed artifact under an id already stored is refused with 409
+("message_id already exists for a different signed message"; a federated
+send's reason is `federation_message_replay_conflict`) once it passes the
+freshness and admission checks; a stale changed artifact can be refused with
+422 first.
+
+A held send is settled only by evidence: an exact stored result, or an
+authorized read of the message by its id whose returned artifact (subject,
+body and signed payload, or encrypted envelope) is one the client attempted,
+or verifies as the same intended message. A read that cannot establish that
+leaves the outcome unknown. A 404 on that read does not show the
+send failed: the read also answers 404 for a message outside the caller's
+readable scope, and a federated recipient can commit before the sender's own
+copy is written. A 409 can also be a conversation conflict raised before the
+message write. So a missing read, or a conflict with nothing readable, leaves
+the outcome unknown: the client reports it as unknown, does not send the same
+content under a replacement id, and does not report a deletion. After an
+encrypted envelope expires, the client may try a fresh artifact for the same
+intended send under the same id on the same route, subject to the normal
+validation, admission and id checks; a refusal leaves the earlier outcome
+unknown until an exact result or a matching read settles it
+([Receiver-Wide Replay](identity-messaging-contract.md#receiver-wide-replay-and-contact-compatibility)).
+
 `aweb mail send --to-did DID --subject TITLE --body-file FILE` can start a
 plaintext thread with one verified member of the sending team. The client
 checks the member's current key at the address namespace's registry. For an
