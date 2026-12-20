@@ -6610,6 +6610,7 @@ async def test_chat_session_list_accepts_global_session_participant(aweb_cloud_d
             "created_at": created_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "last_activity": created_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "sender_waiting": False,
+            "unread_count": 0,
         }
     ]
 
