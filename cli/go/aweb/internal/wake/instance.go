@@ -25,16 +25,17 @@ type instanceRunner struct {
 	ownerID string // Managed-owner identity; never restored or reused across runner creation.
 	reg     Registration
 
-	persistMu  sync.Mutex
-	mu         sync.Mutex
-	state      InstanceState
-	admitted   map[string]bool
-	generation int
-	events     chan eventOffer
-	updates    chan Registration
-	inactive   chan inactiveSignal
-	reactivate chan reactivateRequest
-	pauses     chan pauseRequest
+	persistMu      sync.Mutex
+	mu             sync.Mutex
+	state          InstanceState
+	admitted       map[string]bool
+	generation     int
+	receiptVersion int
+	events         chan eventOffer
+	updates        chan Registration
+	inactive       chan inactiveSignal
+	reactivate     chan reactivateRequest
+	pauses         chan pauseRequest
 	// livenessChanged asks the runner's writer to persist observed terminal
 	// liveness; one pending request covers every change made before it is taken.
 	livenessChanged chan struct{}
@@ -52,6 +53,7 @@ type instanceRunner struct {
 }
 
 type eventOffer struct {
+	delivery   wakeDelivery
 	event      awid.AgentEvent
 	binding    ReceiveIdentity
 	generation int
@@ -270,6 +272,29 @@ func (r *instanceRunner) bindingForStreamKey(key string) (ReceiveIdentity, int, 
 
 // stop is safe to call more than once, and safe to call on a runner that was
 // never started — the expiry path and the reconcile path can both reach it.
+func (r *instanceRunner) cursorReady(generation int) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.generation == generation && !r.state.Inactive && r.receiptVersion == wakeReceiptVersion
+}
+
+func (r *instanceRunner) setReceiptVersion(generation, version int) {
+	if r.broker.cfg.OpenCursorStream == nil {
+		return
+	}
+	r.mu.Lock()
+	if r.generation != generation || r.receiptVersion == version {
+		r.mu.Unlock()
+		return
+	}
+	r.receiptVersion = version
+	bindings := r.reg.ReceiveBindings()
+	r.mu.Unlock()
+	for _, binding := range bindings {
+		r.withBindingStream(generation, bindingID(binding), (*streamRunner).requestCursorModeChange)
+	}
+}
+
 func (r *instanceRunner) stop() {
 	r.stopOnce.Do(func() {
 		if r.cancel != nil {
@@ -306,6 +331,9 @@ func (r *instanceRunner) run(ctx context.Context) {
 		}
 		newChild := r.broker.cfg.ChannelCore.StartChild(ctx, reg, channelCoreChildConfig{
 			Framework: r.broker.cfg.Framework, AWCommand: awCommand, PinStorePath: r.broker.cfg.PinStorePath, AdmissionSize: 256, Paused: paused, Generation: generation, Log: r.broker.cfg.Log,
+			OnReceiptVersion: func(version int) {
+				r.setReceiptVersion(generation, version)
+			},
 			OnLiveness: func(at time.Time, state, inspectErr string) {
 				r.recordChildLiveness(generation, at, state, inspectErr)
 			},
@@ -418,16 +446,13 @@ func (r *instanceRunner) run(ctx context.Context) {
 				r.state.Evicted++
 			}
 			r.mu.Unlock()
-			if inactive {
-				r.broker.cfg.Log("event dropped home=%s reason=inactive message_id=%s session_id=%s", r.home(), offer.event.MessageID, offer.event.SessionID)
+			if inactive || offer.generation != currentGeneration || !bindingAllowed || child == nil {
+				offer.delivery.complete(false)
+				r.broker.cfg.Log("event dropped home=%s reason=no_current_worker message_id=%s session_id=%s", r.home(), offer.event.MessageID, offer.event.SessionID)
 				continue
 			}
-			if offer.generation != currentGeneration || !bindingAllowed {
-				r.broker.cfg.Log("event dropped home=%s reason=stale_binding generation=%d current_generation=%d message_id=%s session_id=%s", r.home(), offer.generation, currentGeneration, offer.event.MessageID, offer.event.SessionID)
-				continue
-			}
-			if child != nil {
-				child.Offer(offer.binding, offer.event)
+			if offer.delivery.active() {
+				child.offerWithReceipt(offer.binding, offer.event, offer.delivery)
 			}
 		}
 	}
@@ -481,6 +506,10 @@ func (r *instanceRunner) heartbeat(ctx context.Context) {
 
 // offerEvent queues an event for the channel-core child. It never blocks the stream goroutine.
 func (r *instanceRunner) offerEvent(ev awid.AgentEvent, binding ReceiveIdentity, generation int) {
+	r.offerWithReceipt(ev, binding, generation, wakeDelivery{})
+}
+
+func (r *instanceRunner) offerWithReceipt(ev awid.AgentEvent, binding ReceiveIdentity, generation int, delivery wakeDelivery) {
 	r.mu.Lock()
 	inactive := r.state.Inactive
 	currentGeneration := r.generation
@@ -490,26 +519,31 @@ func (r *instanceRunner) offerEvent(ev awid.AgentEvent, binding ReceiveIdentity,
 	}
 	r.mu.Unlock()
 	if inactive {
+		delivery.complete(false)
 		r.broker.cfg.Log("event dropped home=%s reason=inactive message_id=%s session_id=%s", r.home(), ev.MessageID, ev.SessionID)
 		return
 	}
 	if generation != currentGeneration || !bindingAllowed {
+		delivery.complete(false)
 		r.broker.cfg.Log("event dropped home=%s reason=stale_binding generation=%d current_generation=%d message_id=%s session_id=%s", r.home(), generation, currentGeneration, ev.MessageID, ev.SessionID)
 		return
 	}
+	offer := eventOffer{event: ev, binding: binding, generation: generation, delivery: delivery}
 	select {
-	case r.events <- eventOffer{event: ev, binding: binding, generation: generation}:
+	case r.events <- offer:
 	default:
 		r.mu.Lock()
 		r.state.Evicted++
 		r.mu.Unlock()
 		select {
-		case <-r.events:
+		case evicted := <-r.events:
+			evicted.delivery.complete(false)
 		default:
 		}
 		select {
-		case r.events <- eventOffer{event: ev, binding: binding, generation: generation}:
+		case r.events <- offer:
 		default:
+			delivery.complete(false)
 		}
 	}
 }
