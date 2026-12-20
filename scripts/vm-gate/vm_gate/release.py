@@ -47,6 +47,9 @@ GUEST_KEY_DIRECTORY = "/run/vm-gate-release"
 GUEST_KEY = GUEST_KEY_DIRECTORY + "/hermes-key"
 # aweb file name prefix -> the aweb project that builds it.
 AWEB_PROJECTS = {"awid_service-": "awid", "aweb-": "server"}
+CLOUD_ROLLBACK_TEST_RELEASE = "7e0547f88365762f85c5e85a695f2820119006a1"
+CLOUD_ROLLBACK_TEST_TAG_REF = "refs/tags/v0.2.1"
+CLOUD_ROLLBACK_TEST_TAG = "1df37bcaa98dda9a0a531c0fc59c28e37e90bd48"
 
 
 # What the operator's own git needs to reach a private origin: its config
@@ -177,6 +180,12 @@ def cloud_bundle(repo, cloud_sha, out, main=None):
         if main:
             git(borrowed, "update-ref", "refs/heads/candidate", cloud_sha)
             refs.append("refs/heads/candidate")
+        if main is None and cloud_sha == CLOUD_ROLLBACK_TEST_RELEASE:
+            # The 0.3.0 rollback tests fetch the real prior release tag from /src.
+            if git(borrowed, "cat-file", "-t", CLOUD_ROLLBACK_TEST_TAG) != "tag":
+                raise Refused("the Cloud rollback fixture needs the verified annotated v0.2.1 tag")
+            git(borrowed, "update-ref", CLOUD_ROLLBACK_TEST_TAG_REF, CLOUD_ROLLBACK_TEST_TAG)
+            refs.append(CLOUD_ROLLBACK_TEST_TAG_REF)
         git(borrowed, "bundle", "create", str(out), *refs)
         git(borrowed, "bundle", "verify", str(out))
     return sha256(out)
@@ -994,6 +1003,14 @@ def guest_script(
         if cloud_target == "release-gate"
         else "refs/heads/main:refs/heads/main refs/heads/candidate:refs/heads/candidate"
     )
+    rollback_tag_check = ""
+    if cloud_target == "release-gate" and cloud_sha == CLOUD_ROLLBACK_TEST_RELEASE:
+        refs += f" {CLOUD_ROLLBACK_TEST_TAG_REF}:{CLOUD_ROLLBACK_TEST_TAG_REF}"
+        annotated = Q(CLOUD_ROLLBACK_TEST_TAG_REF + "^{tag}")
+        rollback_tag_check = (
+            f'test "$(git -C cloud-source rev-parse --verify {annotated})" '
+            f"= {Q(CLOUD_ROLLBACK_TEST_TAG)} || exit 70\n"
+        )
     checkout = (
         ""
         if cloud_target == "release-gate"
@@ -1054,7 +1071,7 @@ git --git-dir=cloud-origin symbolic-ref HEAD refs/heads/main || exit 70
 git clone --quiet cloud-origin cloud-source || exit 70
 {checkout}
 test "$(git -C cloud-source rev-parse HEAD)" = {Q(cloud_sha)} || exit 70
-{sink_checkout}{pair_check}cd {Q(home + "/cloud-source")}
+{rollback_tag_check}{sink_checkout}{pair_check}cd {Q(home + "/cloud-source")}
 git config user.name 'aweb release gate'
 git config user.email 'release-gate@localhost'
 {exports}
