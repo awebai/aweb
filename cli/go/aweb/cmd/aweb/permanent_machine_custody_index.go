@@ -104,7 +104,7 @@ func readMachineCustodyIndex(dir string) (machineCustodyIndex, error) {
 		}
 		if dep.Previous != nil && (!dep.Previous.valid() || dep.Previous.Socket != dep.Endpoint.Socket ||
 			dep.Previous.CertificateID != dep.Endpoint.CertificateID) {
-			return index, errors.New("the original machine custody index has a crossed prior incarnation")
+			return index, errors.New("the original machine custody index has a crossed prior endpoint")
 		}
 	}
 	return index, nil
