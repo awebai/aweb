@@ -145,9 +145,6 @@ async def assert_no_send_effects(db):
         "conversations",
         "chat_sessions",
         "chat_messages",
-        "human_channel_sends",
-        "human_channel_ingress",
-        "human_channel_mutations",
     ):
         assert (
             await db.fetch_value("SELECT count(*) FROM {{tables." + table + "}}") == 0

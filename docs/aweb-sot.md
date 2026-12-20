@@ -732,9 +732,6 @@ authority remains the ordered SQL itself; this SOT does not duplicate that DDL.
 - `federation_authority_token_buckets`
 - `federation_did_checkpoints`
 - `federation_mutation_outbox`
-- `human_channel_ingress`
-- `human_channel_mutations`
-- `human_channel_sends`
 - `identity_grant_liveness`
 - `identity_session_grants`
 - `lifecycle_side_effect_outbox`

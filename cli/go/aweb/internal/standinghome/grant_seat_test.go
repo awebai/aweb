@@ -94,6 +94,8 @@ func TestLoadGrantSeatRefusesWhatAMemberWouldBeRefused(t *testing.T) {
 
 // A seat whose registry pin is missing holds no binding to resolve senders
 // with: it is refused, and the resolver never sees it as a seat it can use.
+// Seats minted before the pin existed lack it, so the refusal says how to
+// get a seat that works.
 func TestLoadGrantSeatRefusesASeatWithoutItsRegistry(t *testing.T) {
 	isolate(t)
 	root := filepath.Join(canonicalTempDir(t), "seat")
@@ -101,7 +103,8 @@ func TestLoadGrantSeatRefusesASeatWithoutItsRegistry(t *testing.T) {
 	if err := os.Remove(filepath.Join(root, GrantRegistryFile)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadGrantSeat(seatHome(t, root), ""); err == nil || !strings.Contains(err.Error(), GrantRegistryFile) {
+	_, err := LoadGrantSeat(seatHome(t, root), "")
+	if err == nil || !strings.Contains(err.Error(), GrantRegistryFile) || !strings.Contains(err.Error(), "mint the seat again from its resident") {
 		t.Fatalf("a seat without its registry: %v", err)
 	}
 }
