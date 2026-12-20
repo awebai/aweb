@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextvars
 import json
 from dataclasses import replace
 
@@ -21,7 +22,12 @@ from awid.registry import RegistryClient
 from awid.team_certificate import issue_team_certificate
 
 from aweb.application_state import application_registry_client
-from aweb.request_evidence import read_request_evidence, request_evidence
+from aweb.request_evidence import (
+    EvidenceMiss,
+    RequestEvidence,
+    read_request_evidence,
+    request_evidence,
+)
 from test_current_member_selector_surfaces import _admit, _http
 from test_dashboard_privacy import TEAM
 from test_dashboard_privacy import privacy_app as privacy_app
@@ -170,35 +176,18 @@ async def test_a_send_waiting_on_the_registry_holds_no_connection_or_transaction
 
 @pytest.mark.asyncio
 async def test_a_certificate_reissued_after_the_evidence_is_decided_on_its_own_standing(
-    pinning,
+    pinning, monkeypatch
 ):
     env = pinning
     sender, recipient = await team_members(env)
     before = await stored_count(env, "mail")
-    # A second certificate for the same member, reissued and then revoked
-    # while the send holds the evidence it read for the first.
     issued = json.loads(base64.b64decode(recipient.certificate))["certificate_id"]
     reissued = f"{issued}-reissued"
     name, domain = TEAM.split(":", 1)
     registry = application_registry_client(env.app.state)
-    held = await held_registry(env)
-    held.armed = True
-    sending = asyncio.create_task(
-        _http(
-            env,
-            sender,
-            "POST",
-            "/v1/messages",
-            {"to_address": recipient.address, "body": "reissued"},
-            identity_only=True,
-        )
-    )
-    release = await held.next_read(sending)
-    assert release is not None
-    held.armed = False
-    try:
-        # While the send reads its evidence for the certificate it found, the
-        # member is reissued a certificate (the registry keeps one active
+
+    async def reissue() -> None:
+        # The member is reissued a certificate (the registry keeps one active
         # certificate per alias) and presents it: the server moves the
         # member's row to it. Then the reissued certificate is revoked.
         await registry.revoke_team_certificate(
@@ -245,14 +234,41 @@ async def test_a_certificate_reissued_after_the_evidence_is_decided_on_its_own_s
             team_controller_signing_key=env.team_sk,
             certificate_id=reissued,
         )
-    finally:
-        release.set()
-    refused = await sending
-    # The evidence held the old certificate as active; the locked row names the
-    # reissued one, whose own standing (revoked) decides: no shared team.
+
+    sealed_commit = RequestEvidence.commit
+    misses = []
+
+    async def commit_after_reissue(evidence, commit):
+        # Between the preflight and the sealed commit: the evidence now holds
+        # the original certificate as active. The reissue runs as its own
+        # request, outside this send's evidence.
+        await asyncio.create_task(reissue(), context=contextvars.Context())
+
+        async def counted():
+            try:
+                return await commit()
+            except EvidenceMiss:
+                misses.append(True)
+                raise
+
+        return await sealed_commit(evidence, counted)
+
+    monkeypatch.setattr(RequestEvidence, "commit", commit_after_reissue)
+    refused = await _http(
+        env,
+        sender,
+        "POST",
+        "/v1/messages",
+        {"to_address": recipient.address, "body": "reissued"},
+        identity_only=True,
+    )
+    # The locked row names the reissued certificate, which the evidence does
+    # not cover: it is read for itself (revoked), never borrowed from the
+    # original's active standing. No shared team, nothing stored.
     assert refused.status_code == 403, refused.text
     assert "verified team members" in refused.text
     assert await stored_count(env, "mail") == before
+    assert misses, "the sealed commit never missed"
 
 
 @pytest.mark.asyncio
