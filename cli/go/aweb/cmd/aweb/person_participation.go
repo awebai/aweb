@@ -272,7 +272,7 @@ func personMailClient(selected *humanParent, membership personMembership, sign a
 	identity := newPersonIDStatementSource(signed.Identity, selected.chain, record.DIDKey, sign, membership.identityRegistry, identityPinResolver)
 	standing := &teamStandingSource{signed: signed, sign: sign, identity: identity}
 	c.SetMemberStandingSource(standing)
-	return messaging{Client: c, Service: signed.Service, standing: standing}, nil
+	return messaging{Client: c, Service: signed.Service, standing: standing, parentStatus: &parentStatus{}}, nil
 }
 
 // executePersonInstallCert is fetch-cert's person form: the person's member

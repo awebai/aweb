@@ -98,7 +98,7 @@ func newMailShowCmd() *cobra.Command {
 				return err
 			}
 			if loop, _ := walkThreadParents(ctx, c, conversationID, state.ParentConversationID, nil); loop {
-				state.ParentConversationID = ""
+				state.dropLoopParent()
 			}
 			// The text carries the notice inline; JSON stays a clean document,
 			// so the notice goes to stderr, as aw's does.
@@ -286,7 +286,7 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 		if err != nil {
 			return messaging{}, err
 		}
-		return messaging{Client: c, Service: service, Home: home}, nil
+		return messaging{Client: c, Service: service, Home: home, parentStatus: &parentStatus{}}, nil
 	}
 	var keys *standinghome.EncryptionKey
 	keyring := false
@@ -306,7 +306,7 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 		return messaging{}, err
 	}
 	configureE2EEForRead(c, home, keyring, keys)
-	m := messaging{Client: c, Keys: keys, Service: service, Home: home}
+	m := messaging{Client: c, Keys: keys, Service: service, Home: home, parentStatus: &parentStatus{}}
 	m.maybeRenewEncryptionKey(ctx, cmd.ErrOrStderr())
 	return m, nil
 }
@@ -323,6 +323,8 @@ type messaging struct {
 	Home     standinghome.Home
 	person   *humanSigningSession
 	standing *teamStandingSource
+	// parentStatus is the status evidence of this command's parent checks.
+	parentStatus *parentStatus
 }
 
 // Close ends a person's signing session, wiping their unlocked key; a

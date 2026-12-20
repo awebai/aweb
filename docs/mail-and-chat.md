@@ -484,8 +484,66 @@ The JSON message history retains the original mail, and
 `thread.parent_conversation_id`. Opening a parent still requires the usual
 participant-authorized read.
 
-The client refuses self-parenting and a loop it can verify before sending.
-The read view omits a self-parent or a loop the reader can verify. When a
+A person's check of a parent line that the agent signed with its `did:key`
+alone reads the agent's status from the registry of the agent's domain. One
+command reuses that status evidence for each exact status request, for at
+most 10 seconds, and keeps a request that could not be read for as long, so
+a list of many threads of one agent asks the registry once, not once for
+each thread. Only the registry's answer is reused: each line is still
+checked against its own ID chain and signed parties, and the next command
+reads again. A line from a sender with a stable ID is checked as its
+exported envelope, as `aweb verify` checks it.
+
+Two fields beside `thread.parent_conversation_id` say where the parent comes
+from. `thread.parent_source_id` is the message ID of the last verified parent
+line, whether it set or cleared the parent: a parent with its source is a
+set parent, and neither means that no verified line has come yet.
+`thread.parent_check` is `{"message_id": ..., "status": ...}`: a parent line
+that gives no parent although it is no verified clear. Its `message_id` is
+that line's message ID, never a conversation ID. **The reader's rule:
+no parent and no `parent_check` is a verified clear; any `parent_check` is not
+a clear, and its status says why: `unavailable`, the line's evidence could
+not be got; `cycle`, the parent was read and refused, because it would close
+a loop.** A setting or clear whose evidence cannot be got now (DNS, the
+registry's route, its refusal or its rate limit) does not change the parent
+or its source: `parent_check` names the newest such line, status
+`unavailable`.
+The agent's own read of its line is the same: a check of itself that fails
+sets it. A `parent: none` whose evidence cannot be got is such a line too,
+and takes no verified parent away. A later verified line, whether it sets or
+clears the parent, removes `parent_check` and is the new source. Both fields
+are absent when they have no value. The HTTP status of a failed read is
+never in the field. The fields are in every output that prints the thread
+state: `mail show --json`, `mail threads --state --json`, and the answers of
+`ask`, `answer`, `withdraw`, `resolve` and `reopen`. The text says
+`parent_check` in one line under the parent. `thread.unknown` and the
+questions are untouched, and ask, answer, resolve and reopen work as
+before. A definite answer that the sender or the responsible person is not
+the thread's (a mismatch) is a refusal, never `parent_check`: that line is
+ordinary mail. Only a verified line sets the parent or is hidden as a line.
+The client keeps no parent between commands: an older verified parent holds
+only when its line can be verified in the same command. When the evidence of
+every line of the thread cannot be got, the thread reads as having no parent,
+with `parent_check`; a reader that holds a parent keeps it.
+
+Only an agent sets a parent. Before any mail goes out, `--parent` checks the
+agent's own identity, once for the command: a person, or an agent that the
+check finds is not one, is refused (`parent_requires_agent`, exit 2, nothing
+sent). When the check cannot be made now (DNS, the registry's route, its
+refusal or its rate limit), nothing is sent either, and the command exits 75
+with `parent_check_unavailable` ("the selected agent could not be checked
+now; nothing was sent; run the command again"): the same command can be run
+again. This holds for `mail send --parent` and `mail ask --parent`; `ask`
+checks it before it looks for the person.
+
+The client refuses self-parenting and a loop it can verify before sending
+(`parent_is_thread`, `parent_loop`).
+The read view omits a self-parent or a loop the reader can verify: such a
+thread has no `parent_conversation_id` in `mail show` and `mail threads
+--state`, and reads as a top thread. It keeps its `parent_source_id`, and
+`parent_check` names the dropped parent line with the status `cycle` (a newer
+line whose evidence could not be got stays the check instead). The text says
+so in one line. A thread that only points into a loop keeps its parent. When a
 parent thread is private to other participants, the client has no evidence
 about that parent's links.
 
