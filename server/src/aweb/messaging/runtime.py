@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 import httpx
 from starlette.datastructures import State
+from starlette.requests import Request
 
 if TYPE_CHECKING:
     from awid.registry import RegistryClient
@@ -32,8 +33,8 @@ from aweb.request_evidence import active_request_evidence, read_request_evidence
 class MessagingRuntime:
     """The serving application's registry, federation authority and transports, origins and publishers.
 
-    Sends take it in place of a request, so every caller of a send reaches the
-    same application services.
+    Every send uses the same application services. Request-backed sends also
+    retain the admitting request for the final standing check.
     """
 
     registry_client: RegistryClient | None
@@ -46,6 +47,7 @@ class MessagingRuntime:
     agent_wake_publisher: AgentWakePublisher | None
     identity_binding_cache: OrderedDict
     source_ip: str = "unknown"
+    standing_request: Request | None = None
 
     @cached_property
     def contact_domain_reader(self):
@@ -80,7 +82,10 @@ class MessagingRuntime:
 
 
 def messaging_runtime(
-    app_state: State, *, source_ip: str = "unknown"
+    app_state: State,
+    *,
+    source_ip: str = "unknown",
+    standing_request: Request | None = None,
 ) -> MessagingRuntime:
     """The messaging runtime of the application that owns ``app_state``.
 
@@ -115,6 +120,7 @@ def messaging_runtime(
         agent_wake_publisher=agent_wake_publisher(app_state),
         identity_binding_cache=identity_binding_cache(app_state),
         source_ip=source_ip,
+        standing_request=standing_request,
     )
 
 
