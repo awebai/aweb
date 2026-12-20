@@ -27,6 +27,11 @@ SCHEMAS = {
     "aweb_naapp_hooks": "aweb",
     "aweb-cloud": "aweb_cloud",
 }
+BASELINE_CHAINS = (
+    ("aweb-aweb", "deployed-server-sql"),
+    ("aweb_naapp_hooks", "deployed-nonce-sql"),
+    ("aweb-cloud", "deployed-cloud-sql"),
+)
 
 
 def fixture_counts(path, key):
@@ -57,8 +62,16 @@ async def read_receipts(db):
 
 
 def verify_receipts(rows, expected):
-    found = {(row["module_name"], row["filename"], row["checksum"]) for row in rows}
-    if len(rows) != len(expected) or found != expected:
+    actual = sorted((row["module_name"], row["filename"], row["checksum"]) for row in rows)
+    wanted = sorted(expected)
+    emit(
+        "ledger-comparison",
+        fields=["module", "filename", "checksum"],
+        expected=wanted,
+        actual=actual,
+        actual_duplicates=len(actual) - len(set(actual)),
+    )
+    if actual != wanted:
         raise RuntimeError("database receipts differ from the verified ledger")
 
 
@@ -67,12 +80,7 @@ def emit(phase, **evidence):
 
 
 async def restore_schema(dsn, fixture):
-    chains = (
-        ("aweb-aweb", "deployed-server-sql"),
-        ("aweb_naapp_hooks", "deployed-nonce-sql"),
-        ("aweb-cloud", "deployed-cloud-sql"),
-    )
-    for module, folder in chains:
+    for module, folder in BASELINE_CHAINS:
         config = DatabaseConfig(
             connection_string=dsn, schema=SCHEMAS[module], min_connections=1, max_connections=1
         )
@@ -85,6 +93,22 @@ async def restore_schema(dsn, fixture):
             await migrations.apply_pending_migrations()
         finally:
             await manager.disconnect()
+
+
+def verify_fixture_access(fixture, baseline):
+    found = {}
+    for module, folder in BASELINE_CHAINS:
+        directory = fixture / folder
+        names = {item.name for item in directory.iterdir() if item.suffix == ".sql"}
+        expected = {name for chain, name, _ in baseline if chain == module}
+        if names != expected:
+            raise RuntimeError(f"fixture SQL files differ from the ledger for {module}")
+        for name in sorted(names):
+            with (directory / name).open("rb") as sql:
+                if not sql.read(1):
+                    raise RuntimeError(f"fixture SQL file is empty: {folder}/{name}")
+        found[module] = len(names)
+    emit("seed-access", uid=os.geteuid(), chain_files=found)
 
 
 def table_count_query(schema, table):
@@ -218,6 +242,7 @@ async def main(args):
     if len(baseline) != 25 or len(release) != 14 or {row[1] for row in release} != set(pending):
         raise RuntimeError("expected 25 baseline receipts and 14 distinct release migrations")
     if args.phase == "seed":
+        verify_fixture_access(args.fixture, baseline)
         await seed(dsn, args.fixture, baseline)
         check_pending(pending)
     else:

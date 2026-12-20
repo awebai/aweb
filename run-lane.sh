@@ -5,6 +5,11 @@ umask 077
 
 lane=$1
 evidence=$2
+mode=${3:-full}
+case $mode in
+    full|seed-only) ;;
+    *) exit 2 ;;
+esac
 case $lane in
     B256) port=55431; requested_cap=256000000 ;;
     B1G) port=55432; requested_cap=1000000000 ;;
@@ -109,7 +114,9 @@ fixture_dir=$(mktemp -d)
 cd "$fixture"
 printf '%s  %s\n' f18ceebc69c014e617a3fb483abbfb9250154ffd3b89222eb5f5d8129026ebb3 gate-baseline-inputs.tar.gz | sha256sum -c -
 tar -xzf gate-baseline-inputs.tar.gz -C "$fixture_dir"
-chmod 755 "$fixture_dir"
+# The archive has no directory entries. Make the verified snapshot readable
+# to the release image's non-root user while mounting it read-only below.
+chmod -R a+rX -- "$fixture_dir"
 (cd "$fixture_dir" && sha256sum -c SHA256SUMS)
 image=$(python3 -c 'import json; print(json.load(open("/opt/vm-gate/images/cloud.json"))["id"])')
 [[ "$image" =~ ^sha256:[0-9a-f]{64}$ ]]
@@ -135,7 +142,12 @@ runner=(--mount "type=bind,source=$fixture_dir,target=/fixture,readonly"
 options=(--lane "$lane" --fixture /fixture --ledger /rehearsal/release-native-6cb0a0cf.json)
 
 failure_phase=seed
-timeout 180 docker run "${common[@]}" "${runner[@]}" seed "${options[@]}" | tee "$evidence/seed.log"
+timeout 180 docker run "${common[@]}" "${runner[@]}" seed "${options[@]}" 2>&1 | tee "$evidence/seed.log"
+if [[ "$mode" == seed-only ]]; then
+    failure_phase=seed-complete
+    printf 'Seed and verify completed before migration.\n'
+    exit 0
+fi
 failure_phase=pre-migrate-snapshot
 bash "$helper" snapshot "$lane" "$evidence/before-migrate"
 failure_phase=migrate
