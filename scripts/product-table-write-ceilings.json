@@ -189,6 +189,7 @@
     "scripts/vm-gate/tests/test_servers_root.py": 2,
     "server/tests/test_app_manifest_fetch.py": 1,
     "server/tests/test_chat_participant_state.py": 1,
+    "server/tests/test_identity_metadata_agent_lookup_plan.py": 1,
     "server/tests/test_leave_path_query_plans.py": 2,
     "server/tests/test_live_authority_http.py": 1,
     "server/tests/test_mail_inbox_query_plan.py": 3,
