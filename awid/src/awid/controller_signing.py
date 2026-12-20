@@ -672,6 +672,9 @@ def controller_http_plan(request: ControllerRequest) -> ControllerHTTPPlan:
         }
         if query:
             path += "?" + urlencode(query)
+        if op == "certificate_list":
+            # The covering read binds the query (aweb-adsc).
+            wire, fmt, claims = "read_team", "covering", {"name": p["name"]}
     elif op == "server_publish":
         method, path, wire, fmt = "PUT", team + "/server", "", "object"
         body = p["record"]

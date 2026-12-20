@@ -88,7 +88,11 @@ from awid.organisation_record import (
     verify_organisation_record,
 )
 from awid.ratelimit import normalize_service_token
-from awid.registry_auth import RegistryRequestAuth, path_signature_headers
+from awid.registry_auth import (
+    RegistryRequestAuth,
+    covering_read_headers,
+    path_signature_headers,
+)
 from awid.registry_paths import address_segment
 from awid.registry_transport import NamedRegistryReads, RegistryOverrideTransport
 from awid.registry_types import (
@@ -928,12 +932,14 @@ class RegistryClient:
         items_key: str,
         *,
         headers: dict[str, str] | None = None,
+        page_headers: Callable[[str], dict[str, str]] | None = None,
         registry_url: str | None = None,
     ) -> list[dict[str, Any]]:
         """Read every page of a cursor-paginated list route.
 
         Follows next_cursor until has_more is false, so the result is the
         complete list or a RegistryError, never one page of it.
+        ``page_headers`` signs each page's exact path and query.
         """
         separator = "&" if "?" in path else "?"
         items: list[dict[str, Any]] = []
@@ -943,10 +949,11 @@ class RegistryClient:
             query = "limit=200"
             if cursor is not None:
                 query += f"&cursor={quote(cursor, safe='')}"
+            page_path = f"{path}{separator}{query}"
             data = await self._request_json(
                 "GET",
-                f"{path}{separator}{query}",
-                headers=headers,
+                page_path,
+                headers=page_headers(page_path) if page_headers else headers,
                 registry_url=registry_url,
             )
             items.extend(data.get(items_key, []))
@@ -2379,15 +2386,24 @@ class RegistryClient:
     ) -> list[TeamCertificate]:
         active_only_value = "true" if active_only else "false"
         base_path = f"/v1/namespaces/{domain}/teams/{name}/certificates"
-        headers = (
-            path_signature_headers("GET", base_path, signing_key)
+        # The covering read binds each page's query (aweb-adsc).
+        page_headers = (
+            (
+                lambda page_path: covering_read_headers(
+                    canonical_server_origin(registry_url),
+                    page_path,
+                    domain=domain,
+                    name=name,
+                    signing_key=signing_key,
+                )
+            )
             if signing_key is not None
             else None
         )
         items = await self._request_all_pages(
             f"{base_path}?active_only={active_only_value}",
             "certificates",
-            headers=headers,
+            page_headers=page_headers,
             registry_url=registry_url,
         )
         return [_team_certificate_from_json(item) for item in items]
