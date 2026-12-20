@@ -8,6 +8,7 @@ registry revocation the feed has not delivered does not refuse, and the
 applied deny does.
 """
 
+import json
 from datetime import datetime, timedelta, timezone
 
 from uuid import uuid4
@@ -182,12 +183,22 @@ async def test_the_applied_deny_refuses_and_an_undelivered_revocation_does_not(
 async def test_grant_mint_keeps_its_live_lane_without_a_statement(
     registered_privacy_app, monkeypatch
 ):
-    import json
-
+    from aweb.application_state import application_registry_client
     from test_messages_http import _make_keypair
 
     env = registered_privacy_app
     await _standing_setup(env, monkeypatch)
+    registry_client = application_registry_client(env.app.state)
+    registry_type = type(registry_client)
+    original = registry_type.get_team_certificate_status_fresh
+    checked = []
+
+    async def status(client, domain, team_name, certificate_id, **kwargs):
+        if client is registry_client:
+            checked.append((domain, team_name, certificate_id, kwargs.get("budgeted")))
+        return await original(client, domain, team_name, certificate_id, **kwargs)
+
+    monkeypatch.setattr(registry_type, "get_team_certificate_status_fresh", status)
     _sk, _pk, grant_did_key = _make_keypair()
     body = json.dumps(
         {"grant_did_key": grant_did_key, "scopes": ["chat.read"], "ttl_seconds": 600}
@@ -203,8 +214,68 @@ async def test_grant_mint_keeps_its_live_lane_without_a_statement(
         },
     )
     assert minted.status_code == 200, minted.text
+    name, domain = TEAM.split(":", 1)
+    assert (domain, name, env.standing_certificate_id, True) in checked
     ordinary = await _roster(env)
     assert ordinary.json()["detail"]["code"] == "standing_required"
+
+
+@pytest.mark.asyncio
+async def test_team_sends_recheck_admitted_standing_in_each_write(
+    registered_privacy_app, monkeypatch
+):
+    from aweb.messaging import chat_send, mail_send
+    from aweb.team_auth_deps import recheck_request_standing
+    from pgdbm import TransactionManager
+
+    env = registered_privacy_app
+    _, _, _, statement = await _standing_setup(env, monkeypatch)
+    checked = []
+
+    async def record_check(request, tx, *, agent_id):
+        assert isinstance(tx, TransactionManager)
+        assert request.state.member_standing
+        assert str(agent_id) == str(env.actors["alice"].id)
+        await recheck_request_standing(request, tx, agent_id=agent_id)
+        checked.append(request.url.path)
+
+    monkeypatch.setattr(
+        mail_send, "recheck_request_standing", record_check, raising=False
+    )
+    monkeypatch.setattr(
+        chat_send, "recheck_request_standing", record_check, raising=False
+    )
+
+    async def send(path, payload):
+        body = json.dumps(payload).encode()
+        result = await env.client.post(
+            path,
+            content=body,
+            headers={
+                **v2_headers(
+                    env,
+                    "certificate",
+                    method="POST",
+                    path=path,
+                    body=body,
+                    standing=[statement],
+                ),
+                "Content-Type": "application/json",
+            },
+        )
+        assert result.status_code == 200, result.text
+        return result.json()
+
+    mail_path = "/v1/messages"
+    chat_path = "/v1/chat/sessions"
+    first = await send(
+        mail_path, {"to_alias": "bob", "subject": "Hello", "body": "First"}
+    )
+    await send(
+        mail_path, {"conversation_id": first["conversation_id"], "body": "Reply"}
+    )
+    await send(chat_path, {"to_dids": [env.actors["bob"].did], "message": "Hello"})
+    assert checked == [mail_path, mail_path, chat_path]
 
 
 async def _admitted_receipt(env, statement):

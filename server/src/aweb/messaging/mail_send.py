@@ -22,6 +22,7 @@ from aweb.messaging.recipient import Recipient
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, TypedDict
 from uuid import UUID
+from starlette.requests import Request
 
 import asyncpg
 from awid.registry import RegistryError
@@ -72,6 +73,7 @@ from aweb.message_events import MailSentContext
 from aweb.identity_auth_deps import MessagingAuth, auth_dids, participant_dids
 from aweb.identity_binding import observe_current_identity_binding
 from aweb.member_team_key import recipient_not_found
+from aweb.team_auth_deps import recheck_request_standing
 from aweb.messaging.address_auth import (
     identity_recipient,
     local_recipient_for_own_route,
@@ -1082,6 +1084,7 @@ async def _commit_mail_continuation(
     sender: DeliverySender,
     registry_client,
     domain_authority=None,
+    standing_request: Request | None = None,
 ) -> StoredMail:
     """Recheck stored-route policy and commit the message under its read locks."""
     if message.conversation_id is None:
@@ -1105,6 +1108,9 @@ async def _commit_mail_continuation(
         stored = await store_mail(send_db, message=message)
         await touch_conversation_activity(
             send_db, conversation_id=message.conversation_id
+        )
+        await recheck_request_standing(
+            standing_request, tx, agent_id=message.sender.agent_id
         )
     return stored
 
@@ -1262,6 +1268,7 @@ async def send_mail_conversation_continuation(
                 recipient=recipient,
                 registry_client=runtime.registry_client,
                 domain_authority=domain_authority_for_message(runtime, payload),
+                standing_request=runtime.standing_request,
                 sender=DeliverySender(
                     did=sender_did,
                     address=sender_address,
@@ -1880,6 +1887,9 @@ async def _commit_new_local_mail(
                 conversation_id=conversation["conversation_id"],
                 id_availability=replay_lookup.availability,
             ),
+        )
+        await recheck_request_standing(
+            runtime.standing_request, tx, agent_id=auth.agent_id
         )
 
     return _LocalMailCommit(
