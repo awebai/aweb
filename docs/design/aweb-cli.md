@@ -686,8 +686,13 @@ already this release and running under an unchanged process, which ends the
 recorded drain because the interrupted change had completed. It also includes
 a `remove` that finds no unit file, but only on the manager's definitive
 answer that it has no job: launchd's "no such job", or systemd's `not-found`
-load state. A launchd job can stay loaded after its plist is gone, so a job
-still loaded, or no answer, keeps the drain. Likewise, `remove` deletes a
+load state together with the `inactive` active state. A launchd job can stay
+loaded after its plist is gone, and a systemd unit deleted and reloaded while
+it runs is `not-found` yet still active, so any other answer, or none, keeps
+the drain. That check runs under the drain's lease, after the index is read
+and before anything is written, so an `install` cannot create the unit or
+start its job between the answer and the takeover; and it settles only the
+drain still recorded there. Likewise, `remove` deletes a
 plist only after launchd has either unloaded the job or said it has none. The
 takeover itself discharges nothing: while a run still depends on custody it
 refuses, and the earlier drain stays recorded. It is refused:

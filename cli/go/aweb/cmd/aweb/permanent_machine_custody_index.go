@@ -202,6 +202,14 @@ func (dep machineCustodyDependency) matches(ref permanentRunCustody) bool {
 // takeover discharges nothing, and while a run still depends on custody the
 // earlier drain stays recorded, keeping admission refused.
 func beginMachineCustodyDrain(dir string, initialize bool, owner string, authorize func(func() error) error) (func(bool) error, error) {
+	return beginConfirmedMachineCustodyDrain(dir, initialize, owner, authorize, nil)
+}
+
+// beginConfirmedMachineCustodyDrain is beginMachineCustodyDrain with a
+// confirm step run under the lease, after the index is read and the owner
+// checked, before anything is written. It is told whether an earlier drain is
+// recorded; its error ends the attempt with the index untouched.
+func beginConfirmedMachineCustodyDrain(dir string, initialize bool, owner string, authorize func(func() error) error, confirm func(bool) error) (func(bool) error, error) {
 	if !strings.HasPrefix(owner, "did:aw:") {
 		return nil, errors.New("the machine custody drain needs its selected machine owner")
 	}
@@ -242,6 +250,12 @@ func beginMachineCustodyDrain(dir string, initialize bool, owner string, authori
 		// depends on custody it stays exactly as recorded: a takeover never
 		// leaves a drain of its own behind a released lease.
 		unlock()
+		if confirm != nil {
+			if err := confirm(true); err != nil {
+				lease.release()
+				return nil, err
+			}
+		}
 		for id, dep := range index.Runs {
 			if err := dep.closed(); err != nil {
 				lease.release()
@@ -257,6 +271,13 @@ func beginMachineCustodyDrain(dir string, initialize bool, owner string, authori
 			unlock()
 			lease.release()
 			return nil, errors.Join(errors.New("the installed custody drain changed"), err)
+		}
+	}
+	if index.Drain == "" && confirm != nil {
+		if err := confirm(false); err != nil {
+			unlock()
+			lease.release()
+			return nil, err
 		}
 	}
 	err = authorize(func() error {

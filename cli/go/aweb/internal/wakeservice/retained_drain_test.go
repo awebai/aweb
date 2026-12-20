@@ -10,16 +10,28 @@ import (
 	"testing"
 )
 
+// drainCalls stands in for the machine custody drain. underLease runs where
+// the real drain holds its lease, before confirm: it is how a test changes the
+// world between Remove's first look and the takeover.
 type drainCalls struct {
-	recorded  bool
-	began     []bool
-	completed []bool
+	recorded   bool
+	underLease func(d *drainCalls)
+	began      []bool
+	completed  []bool
 }
 
 func (d *drainCalls) service() Service {
 	return Service{
 		CustodyDrainRecorded: func(context.Context) (bool, error) { return d.recorded, nil },
-		CustodyDrain: func(_ context.Context, initialize bool) (func(bool) error, error) {
+		CustodyDrain: func(_ context.Context, initialize bool, confirm func(bool) error) (func(bool) error, error) {
+			if d.underLease != nil {
+				d.underLease(d)
+			}
+			if confirm != nil {
+				if err := confirm(d.recorded); err != nil {
+					return nil, err
+				}
+			}
 			d.began = append(d.began, initialize)
 			return func(completed bool) error {
 				d.completed = append(d.completed, completed)
@@ -100,10 +112,51 @@ func TestRemoveWithNoUnitEndsARetainedDrainOnlyWhenTheJobIsGone(t *testing.T) {
 		}
 	}
 
+	// The answer is the one under the lease. An install that creates the
+	// unit and starts its job after Remove's first look must not be settled
+	// as gone; nor may a drain that ended meanwhile be settled again.
+	loaded := false
+	raced := &drainCalls{recorded: true, underLease: func(*drainCalls) { loaded = true }}
+	_, err := take(raced, func(context.Context) (bool, error) { return !loaded, nil }).Remove(context.Background())
+	var refused *Error
+	if !errors.As(err, &refused) || refused.Code != CodeManager || len(raced.began) != 0 || len(raced.completed) != 0 {
+		t.Fatalf("a job started before the takeover was settled as gone: %+v %v", raced, err)
+	}
+	ended := &drainCalls{recorded: true, underLease: func(d *drainCalls) { d.recorded = false }}
+	if removed, err := take(ended, gone).Remove(context.Background()); err != nil || removed || len(ended.began) != 0 {
+		t.Fatalf("a drain no longer recorded under the lease was settled: %v %v %+v", removed, err, ended)
+	}
+
 	none := &drainCalls{}
 	asked := false
 	service := take(none, func(context.Context) (bool, error) { asked = true; return true, nil })
 	if removed, err := service.Remove(context.Background()); err != nil || removed || len(none.began) != 0 || asked {
 		t.Fatalf("remove with no unit and no drain changed or asked something: %v %v %+v %v", removed, err, none, asked)
+	}
+}
+
+// systemd's not-found alone is not absence: a unit deleted and reloaded while
+// it runs is not-found and still active.
+func TestSystemdJobAbsentNeedsNotFoundAndInactive(t *testing.T) {
+	for out, want := range map[string]bool{
+		"LoadState=not-found\nActiveState=inactive\n":     true,
+		"ActiveState=inactive\nLoadState=not-found\n":     true,
+		"LoadState=not-found\nActiveState=active\n":       false,
+		"LoadState=not-found\nActiveState=failed\n":       false,
+		"LoadState=not-found\nActiveState=deactivating\n": false,
+		"LoadState=not-found\nActiveState=activating\n":   false,
+		"LoadState=loaded\nActiveState=inactive\n":        false,
+		"LoadState=loaded\nActiveState=active\n":          false,
+	} {
+		got, err := systemdJobAbsent(out)
+		if err != nil || got != want {
+			t.Errorf("%q: absent=%v err=%v, want %v", out, got, err, want)
+		}
+	}
+	for _, out := range []string{"", "LoadState=not-found\n", "ActiveState=inactive\n", "not-found\ninactive\n",
+		"LoadState=not-found\nActiveState=inactive\nActiveState=active\n"} {
+		if got, err := systemdJobAbsent(out); err == nil || got {
+			t.Errorf("%q: an incomplete or ambiguous answer was read as absence: %v %v", out, got, err)
+		}
 	}
 }

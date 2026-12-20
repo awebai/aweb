@@ -396,3 +396,54 @@ func TestTheCommandsHooksEndADrainLeftByAKilledChange(t *testing.T) {
 		t.Fatalf("admission stayed fenced: %v", err)
 	}
 }
+
+// The confirm step of a drain runs under its lease, before anything is
+// written: it is told whether an earlier drain is recorded, and its refusal
+// leaves the index exactly as it was and the lease free.
+func TestMachineCustodyDrainConfirmsUnderItsLease(t *testing.T) {
+	dir := drainDir(t)
+	startDrainChild(t, dir, false).kill(t)
+	before, err := os.ReadFile(filepath.Join(dir, "machine-custody.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	refusal := errors.New("the job is still loaded")
+	var told []bool
+	_, err = beginConfirmedMachineCustodyDrain(dir, false, drainOwnerFixture, authorizedDrain, func(retained bool) error {
+		told = append(told, retained)
+		if _, err := takeMachineCustodyLease(dir); !errors.Is(err, errMachineCustodyDrainHeld) {
+			t.Errorf("confirm ran without the drain's lease held: %v", err)
+		}
+		return refusal
+	})
+	if !errors.Is(err, refusal) || len(told) != 1 || !told[0] {
+		t.Fatalf("confirm on a retained drain: told=%v err=%v", told, err)
+	}
+	after, err := os.ReadFile(filepath.Join(dir, "machine-custody.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) {
+		t.Fatalf("a refused confirm changed the index:\n%s\n%s", before, after)
+	}
+
+	finish, err := beginConfirmedMachineCustodyDrain(dir, false, drainOwnerFixture, authorizedDrain, func(retained bool) error {
+		told = append(told, retained)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("the lease was not released after the refused confirm: %v", err)
+	}
+	if err := finish(true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := beginConfirmedMachineCustodyDrain(dir, false, drainOwnerFixture, authorizedDrain, func(retained bool) error {
+		told = append(told, retained)
+		return refusal
+	}); !errors.Is(err, refusal) || len(told) != 3 || told[1] != true || told[2] != false {
+		t.Fatalf("confirm was not told what is recorded: %v %v", told, err)
+	}
+	if recorded, err := machineCustodyDrainRecorded(dir); err != nil || recorded {
+		t.Fatalf("a refused confirm with no drain recorded left one: %v %v", recorded, err)
+	}
+}

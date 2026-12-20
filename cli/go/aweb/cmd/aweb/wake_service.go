@@ -205,7 +205,7 @@ func bareWakeService() (wakeservice.Service, error) {
 			}
 			return machineCustodyDrainRecorded(store.Dir())
 		},
-		CustodyDrain: func(ctx context.Context, initialize bool) (func(bool) error, error) {
+		CustodyDrain: func(ctx context.Context, initialize bool, confirm func(bool) error) (func(bool) error, error) {
 			if os.Getenv(standingwake.EnvVar) != "" {
 				return nil, refuse("wake_service_state_dir", "the resident custody unit uses the machine's default wake store")
 			}
@@ -220,9 +220,9 @@ func bareWakeService() (wakeservice.Service, error) {
 			if err != nil {
 				return nil, err
 			}
-			return beginMachineCustodyDrain(store.Dir(), initialize, actor.ID, func(effect func() error) error {
+			return beginConfirmedMachineCustodyDrain(store.Dir(), initialize, actor.ID, func(effect func() error) error {
 				return personlocal.WithRetainedSelection(actor, effect)
-			})
+			}, confirm)
 		},
 		Broker: func() (wakeservice.Daemon, error) {
 			status, _, controlErr, err := wakeStatus("", "", "", func() time.Time { return time.Now().UTC() })

@@ -93,12 +93,16 @@ type Daemon struct {
 // and Commit are the broker it runs, and Broker asks the one that answers.
 type Service struct {
 	Host
-	Program      []string
-	Version      string
-	Commit       string
-	Broker       func() (Daemon, error)
-	Custody      bool
-	CustodyDrain func(context.Context, bool) (finish func(completed bool) error, err error)
+	Program []string
+	Version string
+	Commit  string
+	Broker  func() (Daemon, error)
+	Custody bool
+	// CustodyDrain begins a drain. A non-nil confirm runs under the drain's
+	// lease, after the index is read and before anything is written, told
+	// whether an earlier drain is recorded; its error ends the attempt with
+	// the index untouched.
+	CustodyDrain func(ctx context.Context, initialize bool, confirm func(retained bool) error) (finish func(completed bool) error, err error)
 	// CustodyDrainRecorded reports a drain that an interrupted install or
 	// remove left recorded, which the ordinary command then takes over.
 	CustodyDrainRecorded func(context.Context) (bool, error)
@@ -259,12 +263,41 @@ func (s Service) jobAbsent(ctx context.Context) (bool, error) {
 			return false, fmt.Errorf("launchctl print %s: %v %s", s.launchdTarget(), r.err, strings.TrimSpace(r.errOut))
 		}
 	}
-	r := s.run(ctx, "systemctl", "--user", "show", Label+".service", "--property", "LoadState", "--value")
+	r := s.run(ctx, "systemctl", "--user", "show", Label+".service", "--property", "LoadState,ActiveState")
 	if r.err != nil {
 		return false, fmt.Errorf("systemctl --user show %s.service: %v %s", Label, r.err, strings.TrimSpace(r.errOut))
 	}
-	return strings.TrimSpace(r.out) == "not-found", nil
+	return systemdJobAbsent(r.out)
 }
+
+// systemdJobAbsent reads `systemctl show --property LoadState,ActiveState`.
+// A unit whose file was deleted and reloaded while it ran is not-found yet
+// still active, so absence needs both not-found and inactive. Failed, or a
+// unit still starting or stopping, is not absence; an answer missing either
+// property is an error.
+func systemdJobAbsent(out string) (bool, error) {
+	states := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok {
+			continue
+		}
+		if _, seen := states[key]; seen {
+			return false, fmt.Errorf("systemd repeated %s in its answer", key)
+		}
+		states[key] = value
+	}
+	load, hasLoad := states["LoadState"]
+	active, hasActive := states["ActiveState"]
+	if !hasLoad || !hasActive {
+		return false, fmt.Errorf("systemd did not report the unit's load and active states: %q", strings.TrimSpace(out))
+	}
+	return load == "not-found" && active == "inactive", nil
+}
+
+// errNoRetainedDrain ends a no-unit remove that finds, under the lease, that
+// the drain it came to settle is no longer recorded.
+var errNoRetainedDrain = errors.New("no retained custody drain")
 
 func (s Service) custodyDrainRecorded(ctx context.Context) (bool, error) {
 	if s.CustodyDrainRecorded == nil {
@@ -281,7 +314,7 @@ func (s Service) beforeCustodyChange(ctx context.Context, installed string) (fun
 	if s.CustodyDrain == nil {
 		return nil, fail(CodeManager, "the machine custody drain is unavailable")
 	}
-	return s.CustodyDrain(ctx, !protected)
+	return s.CustodyDrain(ctx, !protected, nil)
 }
 
 // Remove stops the service and removes its unit, and reports whether there
@@ -304,17 +337,32 @@ func (s Service) Remove(ctx context.Context) (removed bool, err error) {
 			return false, err
 		}
 		s.trustedManager = true
-		absent, err := s.jobAbsent(ctx)
-		if err != nil {
-			return false, fail(CodeManager, "the service manager could not confirm the custody unit is gone, so its recorded drain stays and resident custody stays unavailable: %v", err)
-		}
-		if !absent {
-			return false, fail(CodeManager, "the service manager still has the custody unit's job although its unit file is gone, so its recorded drain stays and resident custody stays unavailable: stop that job, then rerun `aweb wake service remove`")
-		}
 		if s.CustodyDrain == nil {
 			return false, fail(CodeManager, "the machine custody drain is unavailable")
 		}
-		finish, err := s.CustodyDrain(ctx, false)
+		// The decisive check runs under the drain's lease, which every
+		// install and remove takes before changing the unit: nothing can
+		// create the unit or start its job between the answer and the
+		// takeover. It settles only the drain still recorded there.
+		finish, err := s.CustodyDrain(ctx, false, func(retained bool) error {
+			if !retained {
+				return errNoRetainedDrain
+			}
+			if again, err := s.installed(); err != nil || again != "" {
+				return errors.Join(fail(CodeManager, "a wake service unit appeared while its recorded drain was being settled, so the drain stays: rerun `aweb wake service remove`"), err)
+			}
+			absent, err := s.jobAbsent(ctx)
+			if err != nil {
+				return fail(CodeManager, "the service manager could not confirm the custody unit is gone, so its recorded drain stays and resident custody stays unavailable: %v", err)
+			}
+			if !absent {
+				return fail(CodeManager, "the service manager still has the custody unit's job although its unit file is gone, so its recorded drain stays and resident custody stays unavailable: stop that job, then rerun `aweb wake service remove`")
+			}
+			return nil
+		})
+		if errors.Is(err, errNoRetainedDrain) {
+			return false, nil
+		}
 		if err != nil {
 			return false, err
 		}
