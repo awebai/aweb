@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 	"unicode"
 
 	"github.com/awebai/aw/aweb/awid"
@@ -62,59 +64,189 @@ func signedParentParties(message awid.InboxMessage) (sender, recipient string) {
 	return message.SignedMailParties()
 }
 
-func verifiedParentAgent(ctx context.Context, c messaging, message awid.InboxMessage, sender, other string) bool {
+// parentProof is what the check of one parent line found.
+type parentProof int
+
+const (
+	// parentRefused: the line is not the thread's agent's, or carries no
+	// proof that it is. It counts for nothing.
+	parentRefused parentProof = iota
+	// parentProven: the thread's own agent sent the line.
+	parentProven
+	// parentUnchecked: the proof could not be read now (DNS, a route, the
+	// registry's refusal or its rate limit). It is no answer: the thread's
+	// state says that its parent cannot be told, and the next read asks again.
+	parentUnchecked
+)
+
+// parentCheckLife is how long one client reuses what a parent check read
+// from the registry: a long-lived process sees a revoked agent lose its
+// parents within it.
+const parentCheckLife = 10 * time.Second
+
+// parentChecks is what one command keeps of its parent checks, so that a list
+// of threads asks the registry once for each sender's domain and not once for
+// each thread. It keeps one status reader for each pinned domain, which reuses
+// its evidence while that is fresh and never after a failed read
+// (awid.IDStatusClient), and the agent's proof of itself. Each line is still
+// verified against its own signed sender and chain. What failed is never
+// kept: the next line asks again.
+type parentChecks struct {
+	mu     sync.Mutex
+	now    func() time.Time
+	status map[parentStatusKey]parentStatusReader
+	self   *whoAnswer
+	selfAt time.Time
+}
+
+type parentStatusKey struct {
+	registry, domain string
+	authority        awid.DomainAuthority
+}
+
+type parentStatusReader struct {
+	status *awid.IDStatusClient
+	since  time.Time
+}
+
+// newParentStatus is the status reader of one pinned domain. Tests count and
+// refuse its reads.
+var newParentStatus = idexchange.StatusFor
+
+func (p *parentChecks) clock() time.Time {
+	if p.now != nil {
+		return p.now()
+	}
+	return time.Now()
+}
+
+// statusFor is the status reader for domain's authority at registry.
+func (p *parentChecks) statusFor(registry, domain string, authority awid.DomainAuthority) (*awid.IDStatusClient, error) {
+	key := parentStatusKey{registry, domain, authority}
+	if p != nil {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if kept, ok := p.status[key]; ok && p.clock().Sub(kept.since) < parentCheckLife {
+			return kept.status, nil
+		}
+	}
+	client, err := registrysel.Client(teamServiceResolver, registry)
+	if err != nil {
+		return nil, err
+	}
+	status := newParentStatus(client, domain, authority)
+	if p != nil {
+		if p.status == nil {
+			p.status = make(map[parentStatusKey]parentStatusReader)
+		}
+		p.status[key] = parentStatusReader{status: status, since: p.clock()}
+	}
+	return status, nil
+}
+
+// selfProof is the agent's kept proof of itself, while it is fresh.
+func (p *parentChecks) selfProof() (whoAnswer, bool) {
+	if p == nil {
+		return whoAnswer{}, false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.self == nil || p.clock().Sub(p.selfAt) >= parentCheckLife {
+		return whoAnswer{}, false
+	}
+	return *p.self, true
+}
+
+// keepSelf keeps who only when it proves the agent id.
+func (p *parentChecks) keepSelf(who whoAnswer, id string) {
+	if p == nil || !parentAgentIdentity(who, id) {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.self, p.selfAt = &who, p.clock()
+}
+
+// verifiedParentAgent checks that the thread's own agent sent a parent line.
+// The reason says why a line could not be checked.
+func verifiedParentAgent(ctx context.Context, c messaging, message awid.InboxMessage, sender, other string) (parentProof, string) {
 	if c.person == nil {
 		if sender != c.identity().id() {
-			return false
+			return parentRefused, ""
 		}
-		who, err := executeWho(ctx, c.Home, "", teamServiceResolver)
-		return err == nil && parentAgentIdentity(who, sender) && who.HumanID != nil && *who.HumanID == other
+		who, kept := c.parentChecks.selfProof()
+		if !kept {
+			var err error
+			if who, err = executeWho(ctx, c.Home, "", teamServiceResolver); err != nil {
+				return parentUnchecked, err.Error()
+			}
+			c.parentChecks.keepSelf(who, sender)
+		}
+		return parentAgentProof(who, sender, who.HumanID != nil && *who.HumanID == other)
 	}
 	// A person cannot give a parent. Verify the other participant's exact
 	// original message and ID presentation through the ordinary verifier.
 	if other != c.identity().id() {
-		return false
+		return parentRefused, ""
 	}
+	// What the line itself presents decides here, and reading again cannot
+	// change it: no chain, or one that names no domain, is no proof.
 	subject := awid.IDChainSubject{ID: sender, DIDKey: message.FromDID}
 	plan, err := awid.IDStatusRequest(message.IDChain, subject, "")
 	if err != nil {
-		return false
+		return parentRefused, ""
 	}
 	domain, _ := plan["domain"].(string)
+	if domain == "" {
+		return parentRefused, ""
+	}
 	pin, err := registrysel.DomainRegistry(ctx, teamServiceResolver, domain, c.Service.Registry)
 	if err != nil {
-		return false
+		return parentUnchecked, err.Error()
 	}
 	if message.FromStableID == "" {
 		// Only the existing team pin gets its configured transport.
 		// Other domains use the registry selected independently by DNS.
 		authority, err := registrysel.CheckPin(ctx, teamServiceResolver, domain, pin)
 		if err != nil {
-			return false
+			return parentUnchecked, err.Error()
 		}
-		registry, err := registrysel.Client(teamServiceResolver, c.Service.Registry)
+		status, err := c.parentChecks.statusFor(c.Service.Registry, domain, authority)
 		if err != nil {
-			return false
+			return parentUnchecked, err.Error()
 		}
-		who, err := executeWhoReceived(ctx, message, idexchange.WhoOptions{
-			Status: idexchange.StatusFor(registry, domain, authority),
-		})
-		return err == nil && parentAgentIdentity(who, sender)
+		who, err := executeWhoReceived(ctx, message, idexchange.WhoOptions{Status: status})
+		if err != nil {
+			return parentUnchecked, err.Error()
+		}
+		return parentAgentProof(who, sender, true)
 	}
 	export, err := exportMailEnvelope([]awid.InboxMessage{message}, message.MessageID)
 	if err != nil {
-		return false
+		return parentRefused, ""
 	}
 	raw, err := json.Marshal(export)
 	if err != nil {
-		return false
+		return parentRefused, ""
 	}
 	options := verifyOptions{TXTResolver: teamServiceResolver}
 	if awid.SameRegistryOrigin(pin, c.Service.Registry) {
 		options.RegistryURL = c.Service.Registry
 	}
-	who := verifyExportedMessage(ctx, raw, options)
-	return parentAgentIdentity(who, sender)
+	return parentAgentProof(verifyExportedMessage(ctx, raw, options), sender, true)
+}
+
+// parentAgentProof reads a checked sender: the agent, with paired true; a
+// check whose evidence could not be read; or anything else, which is no
+// proof.
+func parentAgentProof(who whoAnswer, sender string, paired bool) (parentProof, string) {
+	switch {
+	case paired && parentAgentIdentity(who, sender):
+		return parentProven, ""
+	case who.Outcome == string(awid.IDChainOutcomeUnavailable):
+		return parentUnchecked, firstNonEmpty(who.Reason, who.Outcome)
+	}
+	return parentRefused, ""
 }
 
 func parentAgentIdentity(who whoAnswer, sender string) bool {
@@ -122,10 +254,15 @@ func parentAgentIdentity(who whoAnswer, sender string) bool {
 		who.IdentityValid != nil && *who.IdentityValid
 }
 
+// foldThreadParents takes the newest proven parent line of the thread. A line
+// that could not be checked, with no proven line after it that names a
+// parent, makes the parent unknown: the state says so, and the parent of the
+// proven lines before it stays.
 func foldThreadParents(ctx context.Context, c messaging, id string, rows []awid.InboxMessage, indexed *awid.ConversationItem, state *threadState) {
 	self := c.identity().id()
 	pair := nativeThreadPair(indexed, id, self)
-	checked := map[threadIdentity]bool{}
+	checked := map[threadIdentity]parentProof{}
+	unchecked := ""
 	for _, row := range rows {
 		value, isLine := parentLine(row.Body)
 		if !isLine || row.ConversationID != id || row.MessageID == "" || state.parentLines[row.MessageID].sender != "" {
@@ -156,12 +293,17 @@ func foldThreadParents(ctx context.Context, c messaging, id string, rows []awid.
 			continue
 		}
 		key := threadIdentity{row.FromDID, row.FromStableID}
-		agent, known := checked[key]
+		proof, known := checked[key]
 		if !known {
-			agent = verifiedParentAgent(ctx, c, row, sender, other)
-			checked[key] = agent
+			var reason string
+			proof, reason = verifiedParentAgent(ctx, c, row, sender, other)
+			if proof == parentUnchecked {
+				unchecked = fmt.Sprintf("parent line %s cannot be checked now (%s)", row.MessageID, reason)
+				continue
+			}
+			checked[key] = proof
 		}
-		if !agent {
+		if proof != parentProven {
 			continue
 		}
 		if state.parentLines == nil {
@@ -170,10 +312,13 @@ func foldThreadParents(ctx context.Context, c messaging, id string, rows []awid.
 		state.parentLines[row.MessageID] = verifiedParentLine{sender: sender, body: row.Body}
 		switch {
 		case value == "none":
-			state.ParentConversationID = ""
+			state.ParentConversationID, unchecked = "", ""
 		case conversationUUID.MatchString(value):
-			state.ParentConversationID = value
+			state.ParentConversationID, unchecked = value, ""
 		}
+	}
+	if unchecked != "" && state.Unknown == "" {
+		state.Unknown, state.parentUnknown = unchecked, true
 	}
 }
 

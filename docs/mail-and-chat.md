@@ -584,6 +584,16 @@ The JSON message history retains the original mail, and
 `thread.parent_conversation_id`. Opening a parent still requires the usual
 participant-authorized read.
 
+A line whose sender cannot be checked now (DNS, the registry's route, its
+refusal or its rate limit) is no answer, and never reads as "no parent":
+`thread.unknown` names the line, and the parent of the proven lines before it
+stays. The thread's questions are still told, and its acts go on. The next
+read checks again. A line that carries no proof of its sender (no ID chain,
+or one that names no domain) counts for nothing, as before. One command reads
+the registry's status of a sender's chain once, and reuses it for at most 10
+seconds, so a list of many threads of one agent costs one status read, not one
+for each thread.
+
 The client refuses self-parenting and a loop it can verify before sending.
 The read view omits a self-parent or a loop the reader can verify. When a
 parent thread is private to other participants, the client has no evidence
