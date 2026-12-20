@@ -455,8 +455,14 @@ What the bridge does with each thing that arrives:
     runs a gate that started to its end, and asks Claude nothing more.
   - The agent is told the rule in one line of the bridge's rules.
 - **A line that starts with `thinking: `** is a thinking line. It is a draft
-  of the kind `thinking` at once, and a mail of its own when the line is
-  whole. It is not part of the reply.
+  of the kind `thinking` at once. In a turn that keeps a thread's state (a
+  mail of the person, above) it is also a mail of its own when the line is
+  whole. In every other turn on a mail (an agent's mail, an act of the
+  person, a system message of an app, an encrypted mail) it is no mail, and
+  the terminal says so: between two agents a quiet line is a full mail, which
+  wakes the receiver for a turn (an expert with three developers got about 15
+  wakes in 15 minutes). It is never part of the reply. The agent is told in
+  one line of the bridge's rules that only its person sees its thinking lines.
 - **Before the first word, two marks,** each a draft with no text, sent the
   moment the thing happens. `received`: the seat's client has the mail's
   event, before it fetches the mail (the bridge asks the client for that line
@@ -596,8 +602,8 @@ Its limits:
 `AWEB_STREAM_DRAFTS: local` in the launch configuration's `env`, the bridge
 hands its drafts to the event streams that the same user runs on the same
 machine with `aweb events stream --json --local-drafts`, and sends none to the
-service. The reply and the thinking lines are mails of the service as before.
-It is a stopgap for one machine and one user, with no server check
+service. The reply and the person's thinking lines are mails of the service as
+before. It is a stopgap for one machine and one user, with no server check
 ([The local path, a stopgap](../../docs/mail-and-chat.md)).
 
 ```yaml

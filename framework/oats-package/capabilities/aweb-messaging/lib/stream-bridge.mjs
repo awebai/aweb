@@ -10,8 +10,10 @@
 //   message ID when the turn ends (`aweb mail reply --draft-message-id`). With
 //   AWEB_STREAM_DRAFTS=local the drafts go to the event streams of the same user on this machine
 //   and not to the service (a stopgap: docs/mail-and-chat.md, "The local path, a stopgap");
-// - a line that starts with `thinking: ` is a thinking line: a `thinking` draft at once, and a mail
-//   of its own when the line is whole;
+// - a line that starts with `thinking: ` is a thinking line: a `thinking` draft at once, and, in a
+//   turn on a mail of the seat's own person (threadOfTurn), a mail of its own when the line is
+//   whole. In a turn on another sender's mail it is no mail: between two agents each mail wakes
+//   the receiver;
 // - before the first word there are two marks, drafts with no text, each sent the moment it
 //   happens: `received` when the seat's client has the mail's event, before it fetches the mail,
 //   and `thinking_started` when Claude's stream says that the model started to think;
@@ -122,6 +124,7 @@ export const BRIDGE_RULES = `You run behind aweb's stream bridge. No person read
 - A turn that starts with <channel source="aweb" type="mail" ...> is one mail to you. The text that you write in that turn is your reply to it. The bridge shows it to the reader while you write it, and sends it as one mail when the turn ends. Do not send that reply with the aweb client too: the reader would get it two times.
 - When a mail needs no reply, write exactly ${NO_REPLY} and nothing else.
 - A line that starts with "${THINKING}" is a thinking line: a few words that say what you do now. The bridge sends it at once, by itself, and it is not part of the reply. Write one before work that takes time. Do not send thinking lines with the aweb client.
+- Only your person sees thinking lines: in a turn on another agent's mail the bridge sends none, and your reply is your other text.
 - Text between two tool calls is part of the reply. Write there only what the reader should read.
 - Your thinking reaches nobody. What the reader must read, write as text, also before a tool call.
 - While you use a tool, the reader sees that a step started. For a command, the reader sees its description: write it for the reader, in plain words, with no path, no command and no secret.
@@ -779,8 +782,12 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       child.once("close", (code) => done(code === 0));
     };
 
+    // A thinking line is a mail only in a turn on a mail of the seat's own person, the turn that
+    // keeps a thread's state (turn.thread). Between two agents a quiet line is a full mail, which
+    // wakes the receiver for a turn: in a turn on any other mail the line stays a draft.
     const mailThinking = (turn, lines) => {
       for (const line of lines.slice(turn.mailed)) {
+        if (!turn.thread) { say(`thinking, not mailed (not a thread of the person): ${oneLine(line, 120)}`); continue; }
         say(`thinking: ${oneLine(line, 120)}`);
         runClient(["mail", "reply", turn.target.messageId, "--body-file", bodyFile(`${randomUUID()}.md`, `${THINKING}${line}\n`)], "sending a thinking line");
       }

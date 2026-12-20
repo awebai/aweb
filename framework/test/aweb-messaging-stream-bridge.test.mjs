@@ -282,6 +282,16 @@ const called = (id, name, input, parent = null) => ({ line: { type: "assistant",
 const result = (id, parent = null) => ({ line: { type: "user", parent_tool_use_id: parent, message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "the result's own words" }] } } });
 const EVENT = { type: "mail_event", message_id: MAIL, conversation_id: THREAD, encrypted: false };
 const mail = (meta = {}, content = "What is 2 + 2?") => ({ kind: "mail", content, deliveryIntent: "wake", meta: { from: "acme.com/joan", message_id: MAIL, conversation_id: THREAD, trust_status: "verified", ...meta } });
+// A sender's ID chain, as the seat's channel gives it (`responsibility`): `kind: "human"` is the
+// person, `kind: "agent"` an agent that the person answers for. The person is the verified sender
+// whose chain ends in the person's own certificate, and that person is the seat's own.
+const said = (human_id, kind) => JSON.stringify({ outcome: "nearest_human", human_id, identity_valid: true, kind, reason: "verified" });
+const FROM_PERSON = { verified: "true", responsibility: said(PERSON, "human") };
+const FROM_AGENT = { from: "acme.com/an-agent", verified: "true", responsibility: said(PERSON, "agent") };
+// What the seat's client was asked, one line a run: `ack <id>`, `reply <id>`; and each reply, with
+// its body.
+const acts = (r) => r.client.map((c) => (c.args[1] === "ack" ? `ack ${c.args.at(-1)}` : `${c.args[1]} ${c.args[2]}`));
+const replies = (r) => r.client.filter((c) => c.args[1] === "reply").map((c) => [c.args[2], c.body]);
 
 // `dir`: a run of an earlier bridge whose home this one starts in, as a stop and a start of the
 // same agent do; its records are cleared, its home is kept. `stopAfterMs`: the bridge is told to
@@ -318,7 +328,7 @@ async function bridge(t, { turns, awakenings = [], prompt = "", files = [], type
   return { status, dir, home, shown, drafts: lines("drafts.jsonl"), draftArgs: lines("draft-args.jsonl"), client: lines("client.jsonl"), claudeArgs: lines("claude-args.jsonl"), claudeOrder: lines("claude-order.jsonl"), given: lines("claude-turns.jsonl").map((l) => l.message.content) };
 }
 
-test("a mail is answered by the turn's text: drafts while it is written, the thinking line as a mail, then one reply under the drafts' ID", async (t) => {
+test("a mail is answered by the turn's text: drafts while it is written, then one reply under the drafts' ID", async (t) => {
   const r = await bridge(t, {
     awakenings: [{ type: "stream_state", state: "connected" }, mail()],
     turns: [[START, text(0, "thinking: I add "), { wait: 150 }, text(0, "the numbers\n"), { wait: 150 }, text(0, "The answer "), { wait: 150 }, text(0, "is 4."),
@@ -341,14 +351,13 @@ test("a mail is answered by the turn's text: drafts while it is written, the thi
   assert.ok(r.drafts.some((d) => d.kind === "text" && !d.final), "the answer was shown before it was whole");
   assert.equal(r.drafts.filter((d) => d.final).length, 1);
 
-  // The client, in order, as the seat: the mail is marked read, the thinking line is a mail of its
-  // own, and the reply is one mail under the drafts' message ID.
+  // The client, in order, as the seat: the mail is marked read, and the reply is one mail under the
+  // drafts' message ID. The thinking line was a draft and is no mail: this mail is not the person's
+  // (a thinking line is a mail only in a turn on the person's mail, below).
   assert.deepEqual(r.client.map((c) => c.home), r.client.map(() => join(r.home, ".aweb-standing-seat")));
-  assert.deepEqual(r.client.map((c) => c.args.slice(0, 3)), [["mail", "ack", "--"], ["mail", "reply", MAIL], ["mail", "reply", MAIL]]);
-  assert.equal(r.client[1].body, "thinking: I add the numbers\n");
-  assert.ok(!r.client[1].args.includes("--draft-message-id"));
-  assert.equal(r.client[2].body, "The answer is 4.\n");
-  assert.equal(r.client[2].args[r.client[2].args.indexOf("--draft-message-id") + 1], id);
+  assert.deepEqual(r.client.map((c) => c.args.slice(0, 3)), [["mail", "ack", "--"], ["mail", "reply", MAIL]]);
+  assert.equal(r.client[1].body, "The answer is 4.\n");
+  assert.equal(r.client[1].args[r.client[1].args.indexOf("--draft-message-id") + 1], id);
   assert.doesNotMatch(JSON.stringify([r.drafts, r.client]), /subagent/, "a subagent's text is not the agent's reply");
 });
 
@@ -511,7 +520,7 @@ test("a step is a draft: a mail that takes no drafts and a turn that answers no 
 
 test("with AWEB_STREAM_MODEL_THINKING=on the model's thinking text is a draft of its own kind, in every round, and never a mail", async (t) => {
   const r = await bridge(t, {
-    awakenings: [mail()],
+    awakenings: [mail(FROM_PERSON)],
     env: { AWEB_STREAM_MODEL_THINKING: "on" },
     turns: [[START, THINKS, { wait: 150 }, thought("The user asks "), { wait: 150 }, thought("for a sum."), { wait: 150 }, THOUGHT, text(1, "thinking: I add\n"), { wait: 150 },
       START, THINKS, { wait: 150 }, thought("Now the answer."), { wait: 150 }, THOUGHT, text(1, "Four.")]],
@@ -529,8 +538,9 @@ test("with AWEB_STREAM_MODEL_THINKING=on the model's thinking text is a draft of
   ]);
   assert.deepEqual(r.drafts.map((d) => d.seq), r.drafts.map((_, i) => i + 1));
   assert.equal(new Set(r.drafts.map((d) => d.message_id)).size, 1);
-  // The agent's own line is a mail, the answer is a mail, and the model's thinking is neither.
-  assert.deepEqual(r.client.filter((c) => c.args[1] === "reply").map((c) => c.body), ["thinking: I add\n", "Four.\n"]);
+  // On the person's mail the agent's own line is a mail, the answer is a mail, and the model's
+  // thinking is neither.
+  assert.deepEqual(replies(r), [[MAIL, "thinking: I add\n"], [MAIL, "Four.\n"]]);
 
   // Another value is a mistake in the launch configuration: the bridge says so and starts nothing.
   const other = await bridge(t, { awakenings: [mail()], turns: [[START, text(0, "Four.")]], env: { AWEB_STREAM_MODEL_THINKING: "1" } });
@@ -588,10 +598,60 @@ test("a mail that needs no reply gets none: no mail, and a draft that was shown 
   assert.deepEqual(quiet.drafts, []);
   assert.deepEqual(quiet.client.map((c) => c.args.slice(0, 2)), [["mail", "ack"]]);
 
+  // The mail is not the person's: its thinking line was a draft, and is no mail.
   const shown = await bridge(t, { awakenings: [mail()], turns: [[START, text(0, "thinking: is this for me\n"), { wait: 150 }, text(0, "[no reply]")]] });
   assert.deepEqual(shown.drafts.map((d) => [d.kind, d.text, d.final]), [["thinking", "is this for me", false], ["text", "", true]]);
-  assert.deepEqual(shown.client.map((c) => c.args.slice(0, 2)), [["mail", "ack"], ["mail", "reply"]], "the thinking line is still a mail");
-  assert.equal(shown.client[1].body, "thinking: is this for me\n");
+  assert.deepEqual(shown.client.map((c) => c.args.slice(0, 2)), [["mail", "ack"]]);
+});
+
+// An expert with three developers got about 15 wakes in 15 minutes (20 December 2026): the bridge
+// mailed each thinking line of a turn on a developer's mail to that developer, and between two
+// agents a quiet line is a full mail, which wakes the receiver. A thinking line is a mail only in a
+// turn on the person's mail, the turn that keeps a thread's state.
+const TWO_LINES = [START, text(0, "thinking: I look at the branch\n"), { wait: 150 }, text(0, "thinking: and at its CI\n"), { wait: 150 }];
+
+test("in a turn on an agent's mail the thinking lines are no mail: the one mail is the reply, with no thinking line in it", async (t) => {
+  const r = await bridge(t, { awakenings: [mail(FROM_AGENT, "Is the branch pushed?")], turns: [[...TWO_LINES, text(0, "Yes, at 1234abcd.")]] });
+  assert.equal(r.status, 0, r.shown);
+  assert.deepEqual(acts(r), [`ack ${MAIL}`, `reply ${MAIL}`], r.shown);
+  assert.equal(r.client[1].body, "Yes, at 1234abcd.\n");
+  assert.ok(r.client[1].args.includes("--draft-message-id"), "the one mail is the drafts' reply");
+  assert.doesNotMatch(JSON.stringify(r.client), /thinking: /);
+  // The lines are still drafts, and the terminal says that they were not mailed.
+  assert.ok(r.drafts.some((d) => d.kind === "thinking"), JSON.stringify(r.drafts));
+  assert.match(r.shown, /thinking, not mailed \(not a thread of the person\): I look at the branch/);
+  assert.match(r.shown, /thinking, not mailed \(not a thread of the person\): and at its CI/);
+});
+
+test("in a turn on the person's mail each thinking line is a mail of its own, before the reply, as before", async (t) => {
+  const r = await bridge(t, { awakenings: [mail(FROM_PERSON, "Is the branch pushed?")], turns: [[...TWO_LINES, text(0, "Yes, at 1234abcd.")]] });
+  assert.equal(r.status, 0, r.shown);
+  assert.deepEqual(replies(r), [[MAIL, "thinking: I look at the branch\n"], [MAIL, "thinking: and at its CI\n"], [MAIL, "Yes, at 1234abcd.\n"]], r.shown);
+  const [first, second, reply] = r.client.filter((c) => c.args[1] === "reply");
+  assert.ok(!first.args.includes("--draft-message-id") && !second.args.includes("--draft-message-id"), "a thinking line is a mail of its own");
+  assert.ok(reply.args.includes("--draft-message-id"));
+});
+
+test("a turn on an agent's mail with only thinking lines and `[no reply]` sends nothing; on the person's mail the lines and the read line go", async (t) => {
+  const agent = await bridge(t, { awakenings: [mail(FROM_AGENT, "FYI: merged.")], turns: [[...TWO_LINES, text(0, "[no reply]")]] });
+  assert.equal(agent.status, 0, agent.shown);
+  assert.deepEqual(acts(agent), [`ack ${MAIL}`], agent.shown);
+
+  const person = await bridge(t, { awakenings: [mail(FROM_PERSON, "Ok. Keep going.")], turns: [[...TWO_LINES, text(0, "[no reply]")]] });
+  assert.equal(person.status, 0, person.shown);
+  assert.deepEqual(replies(person), [[MAIL, "thinking: I look at the branch\n"], [MAIL, "thinking: and at its CI\n"], [MAIL, "state: read\n"]], person.shown);
+});
+
+test("a mail of the person with no thread (an act of the person, a system message of an app) mails no thinking line, as it sends no working line", async (t) => {
+  // An act: no answer, the read line as for any mail of the person.
+  const act = await bridge(t, { awakenings: [mail(FROM_PERSON, "Resolved.")], turns: [[...TWO_LINES, text(0, "[no reply]")]] });
+  assert.equal(act.status, 0, act.shown);
+  assert.deepEqual(replies(act), [[MAIL, "state: read\n"]], act.shown);
+  assert.match(act.shown, /thinking, not mailed \(not a thread of the person\): I look at the branch/);
+  // A system message of an app: its reply goes, and no thinking line before it.
+  const desk = await bridge(t, { awakenings: [mail(FROM_PERSON, "[desk] Your last reply was cut at 4 words: send it again.")], turns: [[...TWO_LINES, text(0, "The whole reply, again.")]] });
+  assert.equal(desk.status, 0, desk.shown);
+  assert.deepEqual(replies(desk), [[MAIL, "The whole reply, again.\n"]], desk.shown);
 });
 
 test("an encrypted mail is answered with no drafts and no chosen ID", async (t) => {
@@ -638,8 +698,6 @@ test("the first task, a chat and a typed line are turns whose text reaches nobod
   assert.match(r.shown, /Started\./, "the terminal shows what Claude writes");
 });
 
-// What the seat's client was asked, one line a run: `ack <id>`, `reply <id>`.
-const acts = (r) => r.client.map((c) => (c.args[1] === "ack" ? `ack ${c.args.at(-1)}` : `${c.args[1]} ${c.args[2]}`));
 const FIRST = "33333333-3333-4333-8333-333333333333";
 const SECOND = "44444444-4444-4444-8444-444444444444";
 
@@ -715,7 +773,6 @@ test("marking a mail read is tried again when the service fails, and across a st
 // The seat's person's mail goes before the agents' that wait (the expert's word on task-d13-21,
 // 19 December 2026). The person is the verified sender whose ID chain ends in the person's own
 // certificate, and that person is the seat's own.
-const said = (human_id, kind) => JSON.stringify({ outcome: "nearest_human", human_id, identity_valid: true, kind, reason: "verified" });
 const nth = (n) => `5555555${n}-5555-4555-8555-55555555555${n}`;
 const MIXED = [
   mail({ message_id: nth(1), from: "acme.com/an-agent", verified: "true", responsibility: said(PERSON, "agent") }, "From an agent of the person."),
@@ -798,8 +855,6 @@ test("the mails that wait are given in the order they were sent, the person's fi
 // Joan wrote a message that needed no answer; the turn ended with `[no reply]`, and the app showed
 // "No word for 3 minutes." under it, as if the agent were stuck (19 December 2026). A turn on a
 // mail of the person that answers nothing sends one quiet line, `state: read`.
-const FROM_PERSON = { verified: "true", responsibility: said(PERSON, "human") };
-const replies = (r) => r.client.filter((c) => c.args[1] === "reply").map((c) => [c.args[2], c.body]);
 
 test("a mail of the person that the turn answers with `[no reply]` gets one quiet line: state: read", async (t) => {
   const r = await bridge(t, { awakenings: [EVENT, mail(FROM_PERSON, "Ok. Keep going.")], turns: [[START, text(0, "[no reply]")]] });
