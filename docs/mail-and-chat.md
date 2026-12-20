@@ -127,7 +127,7 @@ settled by the read of the message by its ID (`GET /v1/messages/{id}`).
 | `result` | What is true | Exit |
 |---|---|---|
 | `sent` | The service stored the mail now, or answered an exact retry with its stored result. | 0 |
-| `sent_before` | The ID is taken, and the read by ID shows this mail: the same sender, conversation and body, and for a question the same choices. For a new thread: the same sender, recipient, subject and body. Nothing was sent again. | 0 |
+| `sent_before` | The ID is taken, or the service refused the send, and the read by ID shows this mail: the same sender, conversation and body, and for a question the same choices. For a new thread: the same sender, recipient, subject and body. Nothing was sent again. | 0 |
 | `sent_before_body_not_compared` | As `sent_before`, but the stored mail is encrypted: its sender and its conversation (or recipient) are compared, its body is not. | 0 |
 | `conflict` | Another message has the ID: another sender, conversation, recipient, subject, body or choices. Nothing was sent. Code `message_id_conflict`. Send this mail under a new ID. | 2 |
 | `unknown` | The outcome cannot be told: no answer, a 5xx, or a 409 for the ID whose read fails, is missing (404) or does not verify. Code `unknown_outcome`. Run the same command again under the same ID. | 75 |
@@ -141,13 +141,18 @@ none for a new thread. A `conflict` or an `unknown` also has `error` (`code`,
 `unknown` on stderr). Without `--message-id`, nothing changes: the client
 chooses the ID, and the answer has no `result`.
 
-- **Other refusals stay as they are.** Only the 409 "message_id already exists
-  for a different signed message" (`federation_message_replay_conflict` for a
-  federated send) is about the ID. A 409 `conversation_exists` or "The stored
-  chat participants differ", and every other refusal, is reported as without
-  `--message-id`, with no `result`. A refusal says nothing about an earlier
-  send under the same ID: when the command was a retry, the earlier outcome
-  stays unknown.
+- **A refusal is read once.** Only the 409 "message_id already exists for a
+  different signed message" (`federation_message_replay_conflict` for a
+  federated send) is about the ID. Every other refusal (a 4xx answer, such as
+  a 403 when the recipient no longer admits the sender, a 409
+  `conversation_exists` or "The stored chat participants differ") says nothing
+  about an earlier send under the same ID: the service checks admission
+  before the ID. So the client reads the message by its ID one time. A
+  verified row of this mail gives `sent_before` (or
+  `sent_before_body_not_compared`). Any other outcome (404, another mail, a
+  read that fails) keeps the refusal as without `--message-id`, with no
+  `result`; when the command was a retry, the earlier outcome stays unknown.
+  A 408 or a 429 is not read.
 - **A retry in the same second** says `sent`: the signed timestamp has whole seconds, so it is the same signed bytes, which the service answers with the first send's stored result. It is still one message.
 - **Encrypted mail.** Each attempt is a fresh envelope, so a retry after the
   first envelope's `expires_at` is a fresh artifact under the same ID, settled
