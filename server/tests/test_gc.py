@@ -7,7 +7,9 @@ from uuid import uuid4
 import pytest
 
 from aweb.gc import DEAD_ROW_RULES, delete_dead_rows
+from aweb.recipient_changes import ChangeTarget
 from member_rows import member_name_prefix
+from tests.recipient_change_fixtures import append_aged_change
 
 QUIET = "quiet:acme.com"
 BUSY = "busy:acme.com"
@@ -185,21 +187,10 @@ async def _seed(db) -> dict[str, set]:
     )
     for team in TEAMS:
         key = f"agent:{team}"
-        await db.execute(
-            """INSERT INTO {{tables.recipient_change_heads}} (recipient_key, last_seq)
-               VALUES ($1, 2)""",
-            key,
-        )
-        await db.execute(
-            """INSERT INTO {{tables.recipient_changes}}
-                   (recipient_key, seq, kind, item_id, created_at)
-               VALUES ($1, 1, 'control', $2, $3), ($1, 2, 'control', $4, $5)""",
-            key,
-            uuid4(),
-            _ago(8),
-            uuid4(),
-            _ago(6),
-        )
+        for days in (8, 6):
+            await append_aged_change(
+                db, ChangeTarget(key, "control", uuid4()), days=days
+            )
         dead["recipient_changes"].add((key, 1))
     return dead
 
