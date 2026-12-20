@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -79,12 +80,19 @@ func newPermanentMailWorld(t *testing.T, separate bool, provision func(*testing.
 	}
 	registerTeamService(t, s.stack.ServerURL, s.teamID, s.teamKey)
 	s.publishServer(t, ctx, s.stack.ServerURL)
-	if separate {
-		for _, team := range []*teamWorld{w, s} {
-			if _, err := team.registry.UpdateNamespaceDeliveryOriginAt(ctx, team.stack.RegistryURL,
-				team.domain, team.namespaceKey, team.stack.ServerURL); err != nil {
-				t.Fatalf("publish namespace delivery origin: %v", err)
-			}
+	// An exact address binds only with its published route (5d7290e2,
+	// docs/mail-and-chat.md), on one service as across two.
+	// The route is an origin; the mounted /api base stays in the team's
+	// server record.
+	for _, team := range []*teamWorld{w, s} {
+		origin, err := url.Parse(team.stack.ServerURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		origin.Path = ""
+		if _, err := team.registry.UpdateNamespaceDeliveryOriginAt(ctx, team.stack.RegistryURL,
+			team.domain, team.namespaceKey, origin.String()); err != nil {
+			t.Fatalf("publish namespace delivery origin: %v", err)
 		}
 	}
 	sender, _, _ := registeredMember(t, ctx, s, "sender", "agent")
