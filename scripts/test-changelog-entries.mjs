@@ -4,13 +4,13 @@
 // Node builtins only: node scripts/test-changelog-entries.mjs
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { checkEntry, collectInto, entriesDir, listEntryFiles, main } from "./changelog-entries.mjs";
+import { checkEntry, collectInto, entriesDir, listEntryFiles, main, publishedIn } from "./changelog-entries.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const SCRIPT = fileURLToPath(new URL("./changelog-entries.mjs", import.meta.url));
@@ -114,6 +114,35 @@ test("collect is all or nothing: one bad entry and nothing is written or removed
   assert.ok(existsSync(join(entriesDir(root), "1-good.md")));
 });
 
+test("a collect that cannot remove its files is finished by running it again, each entry once", (t) => {
+  const root = tree(t, { "1-first.md": "- First.\n", "2-second.md": "- Second,\n  over two lines.\n" });
+  const dir = entriesDir(root);
+  const errors = [];
+  chmodSync(dir, 0o555);
+  try {
+    assert.equal(main(["collect", "--root", root], { out: quiet, err: (line) => errors.push(line) }), 2);
+  } finally {
+    chmodSync(dir, 0o755);
+  }
+  assert.match(errors.join("\n"), /2 entries moved .*could not be removed.*run collect again/s);
+  assert.ok(existsSync(join(dir, "1-first.md")) && existsSync(join(dir, "2-second.md")), "the files stay when they cannot be removed");
+
+  const outs = [];
+  assert.equal(main(["collect", "--root", root], { out: (line) => outs.push(line), err: quiet }), 0);
+  assert.match(outs.join("\n"), /already under "## Unreleased", not added again: 1-first\.md, 2-second\.md; entry files removed/);
+  const text = readFileSync(join(root, "CHANGELOG.md"), "utf8");
+  assert.equal(text, CHANGELOG.replace("## Unreleased\n\n", "## Unreleased\n\n- First.\n- Second,\n  over two lines.\n"));
+  assert.equal(existsSync(dir), false);
+});
+
+test("publishedIn matches a whole item under Unreleased only", () => {
+  const changelog = "## Unreleased\n\n- A,\n  more.\n- B.\n\n## v1.0.0\n\n- C.\n";
+  assert.equal(publishedIn(changelog, { text: "- A,\n  more.\n" }), true);
+  assert.equal(publishedIn(changelog, { text: "- B.\n" }), true);
+  assert.equal(publishedIn(changelog, { text: "- A,\n" }), false, "the start of a longer item is not that item");
+  assert.equal(publishedIn(changelog, { text: "- C.\n" }), false, "a released entry is not under Unreleased");
+});
+
 test("collect with no entry changes nothing", (t) => {
   const root = tree(t, null);
   assert.equal(main(["collect", "--root", root], { out: quiet, err: quiet }), 0);
@@ -129,4 +158,14 @@ test("the command checks the tree and runs as a script", () => {
   const run = spawnSync(process.execPath, [SCRIPT, "check"], { encoding: "utf8" });
   assert.equal(run.status, 0, run.stderr);
   assert.match(run.stdout, /changelog entr(y|ies) under changelog\//);
+});
+
+test("the command runs through a symbolic link to the checkout", (t) => {
+  const outside = mkdtempSync(join(tmpdir(), "changelog-entries-link-"));
+  t.after(() => rmSync(outside, { recursive: true, force: true }));
+  const link = join(outside, "checkout");
+  symlinkSync(ROOT, link, "dir");
+  const run = spawnSync(process.execPath, [join(link, "scripts", "changelog-entries.mjs"), "--help"], { encoding: "utf8" });
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /^usage: /);
 });

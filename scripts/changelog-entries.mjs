@@ -18,7 +18,7 @@
 // The module exports what its test reads and runs as a command only when it
 // is the entry script. Node builtins only.
 
-import { existsSync, lstatSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -44,7 +44,10 @@ further lines indented by two spaces or blank. Files are taken in file-name
 order, as plain strings (what \`LC_ALL=C ls\` prints), and go at the top
 of Unreleased, before what it already holds (its last part may be a
 "### Breaking changes" subsection). All or nothing: with one problem anywhere, every
-problem is printed and nothing is written or removed.
+problem is printed and nothing is written or removed. An entry already under
+Unreleased as a whole item is not added again and its file is removed, so a
+collect that wrote CHANGELOG.md but could not remove every file is finished
+by running it again.
 
 exit status: 0 done, nothing to do or no problem; 2 refused or problems found.
 `;
@@ -101,6 +104,29 @@ export function collectInto(changelog, entries) {
   const added = [...entries].sort((a, b) => byCodeUnit(a.name, b.name)).flatMap((entry) => trimBlank(toLines(entry.text)));
   const following = body < lines.length && !lines[body].startsWith("#") ? [] : [""];
   return `${[...lines.slice(0, start + 1), "", ...added, ...following, ...lines.slice(body)].join("\n")}\n`;
+}
+
+/**
+ * Whether the entry is already under Unreleased as a whole item: its lines,
+ * without leading and trailing blank lines, starting an item there and
+ * ending it. A collect that wrote the changelog and then failed to remove an
+ * entry file leaves the entry in both places; running it again removes the
+ * file and does not add the entry a second time.
+ */
+export function publishedIn(changelog, entry) {
+  const lines = toLines(changelog);
+  const start = lines.findIndex((line) => line.trimEnd() === UNRELEASED);
+  if (start < 0) return false;
+  let end = start + 1;
+  while (end < lines.length && !lines[end].startsWith("## ")) end++;
+  const item = trimBlank(toLines(entry.text));
+  for (let i = start + 1; i + item.length <= end; i++) {
+    if (!item.every((line, k) => lines[i + k] === line)) continue;
+    let next = i + item.length;
+    while (next < end && blank(lines[next])) next++;
+    if (next === end || !lines[next].startsWith("  ")) return true;
+  }
+  return false;
 }
 
 /** Everything directly under changelog/, in file-name order; `regular` is false for a directory or a link. */
@@ -166,14 +192,34 @@ export function main(argv, { out = (line) => console.log(line), err = (line) => 
   if (opts.command === "check") { out(`${read.entries.length} changelog entr${read.entries.length === 1 ? "y" : "ies"} under changelog/, each one list item`); return 0; }
   if (!read.entries.length) { out("nothing to do: no entry file under changelog/"); return 0; }
 
-  const temporary = `${path}.${process.pid}.tmp`;
-  try { writeFileSync(temporary, collectInto(changelog, read.entries)); renameSync(temporary, path); }
-  finally { rmSync(temporary, { force: true }); }
-  for (const entry of read.entries) rmSync(entry.path);
-  const dir = entriesDir(root);
-  if (existsSync(dir) && !readdirSync(dir).length) rmdirSync(dir);
-  out(`CHANGELOG.md: ${read.entries.length} entr${read.entries.length === 1 ? "y" : "ies"} moved under "${UNRELEASED}": ${read.entries.map((entry) => entry.name).join(", ")}; entry files removed`);
+  const added = read.entries.filter((entry) => !publishedIn(changelog, entry));
+  const already = read.entries.filter((entry) => !added.includes(entry));
+  if (added.length) {
+    const temporary = `${path}.${process.pid}.tmp`;
+    try { writeFileSync(temporary, collectInto(changelog, added)); renameSync(temporary, path); }
+    finally { rmSync(temporary, { force: true }); }
+  }
+  const names = (entries) => entries.map((entry) => entry.name).join(", ");
+  const done = [
+    added.length ? `${added.length} entr${added.length === 1 ? "y" : "ies"} moved under "${UNRELEASED}": ${names(added)}` : "",
+    already.length ? `already under "${UNRELEASED}", not added again: ${names(already)}` : "",
+  ].filter(Boolean).join("; ");
+  try {
+    for (const entry of read.entries) rmSync(entry.path);
+    const dir = entriesDir(root);
+    if (existsSync(dir) && !readdirSync(dir).length) rmdirSync(dir);
+  } catch (error) {
+    err(`CHANGELOG.md: ${done}; but an entry file could not be removed: ${error.message}\nFix that and run collect again: it removes the files and adds no entry a second time.`);
+    return 2;
+  }
+  out(`CHANGELOG.md: ${done}; entry files removed`);
   return 0;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exit(main(process.argv.slice(2)));
+/** Whether this file is the entry script, comparing physical paths: a checkout reached through a symbolic link is still this file. */
+function isEntryScript() {
+  if (!process.argv[1]) return false;
+  try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+}
+
+if (isEntryScript()) process.exit(main(process.argv.slice(2)));
