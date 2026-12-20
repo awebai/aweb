@@ -133,13 +133,7 @@ jobs:
           enable-cache: true
 
       - name: Install what the tests use offline
-        run: |
-          for project in server awid key-holder mailbox-verifier; do
-            uv sync --frozen --project "$project"
-          done
-          make production-awid-sync
-          (cd cli/go && go mod download)
-          (cd framework && npm ci --ignore-scripts)
+        run: make prepare-native-cli-tests
 
       - name: Install the redis-server the tests start
         run: |
