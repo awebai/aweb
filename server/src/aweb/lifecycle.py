@@ -24,6 +24,7 @@ from redis.asyncio import Redis
 
 from .identity_scope import normalize_identity_scope
 from .member_status import MemberStatus
+from .request_evidence import request_evidence, sealed_commit
 from .grant_liveness_policy import GrantLivenessFailurePolicy
 from .lifecycle_agent import (
     AgentDisposition,
@@ -1420,6 +1421,34 @@ async def _complete_lifecycle_effects(
     )
 
 
+async def _read_lifecycle_evidence(
+    db,
+    request: LifecycleCascadeRequest,
+    *,
+    redis: Redis | None,
+    registry_client: RegistryClient | None,
+    request_context: Request | None,
+) -> None:
+    """Read the staleness evidence before the cleanup transaction.
+
+    Redis presence and grant issuer standing come from the network; reading
+    them here, one statement at a time, keeps them out of the target locks
+    (aweb-aegq.2.4). It decides nothing: the locked check decides, and a read
+    that failed here fails there.
+    """
+    try:
+        await _load_lifecycle_targets(
+            db,
+            request=request,
+            read=_TargetRead.PLAN,
+            redis=redis,
+            registry_client=registry_client,
+            request_context=request_context,
+        )
+    except Exception:  # noqa: BLE001 - the locked check decides
+        return
+
+
 async def apply_lifecycle_cascade(
     db,
     redis: Redis | None,
@@ -1459,7 +1488,19 @@ async def apply_lifecycle_cascade(
     identity_deleted = False
     identity_archived = False
 
-    try:
+    caller_request = request
+
+    async def commit() -> LifecycleCascadeResult | None:
+        nonlocal request, chat_participants, chat_participant_cleanup_count
+        nonlocal chat_waiting_session_clear_count, identity_deleted, identity_archived
+        nonlocal workspace_changes, workspace_ids, agent_ids, presence_ids
+        nonlocal disposition, disposition_count, effects, outbox_team_id
+        # Every attempt starts from the caller's input, never from a team a
+        # rolled-back attempt resolved.
+        request = caller_request
+        chat_participants, chat_participant_cleanup_count = (), 0
+        chat_waiting_session_clear_count = 0
+        identity_deleted = identity_archived = False
         async with db.transaction() as tx:
             targets = await _load_lifecycle_targets(
                 tx,
@@ -1550,6 +1591,27 @@ async def apply_lifecycle_cascade(
                 team_id=outbox_team_id,
                 effects=effects,
             )
+        return None
+
+    workspace_changes = workspace_ids = agent_ids = presence_ids = None
+    disposition = disposition_count = effects = outbox_team_id = None
+    try:
+        if request.stale_before is None or isinstance(db, TransactionManager):
+            # Nothing is read from the network under these locks, or the
+            # caller already holds a transaction this function cannot leave.
+            early = await commit()
+        else:
+            async with request_evidence():
+                await _read_lifecycle_evidence(
+                    db,
+                    request,
+                    redis=redis,
+                    registry_client=registry_client,
+                    request_context=request_context,
+                )
+                early = await sealed_commit(commit)
+        if early is not None:
+            return early
     except AgentDispositionConflict:
         return _error_result(
             request,

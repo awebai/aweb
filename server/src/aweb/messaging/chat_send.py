@@ -25,6 +25,7 @@ from aweb.messaging.recipient import Recipient
 from datetime import datetime, timezone
 from typing import Any, NoReturn
 from uuid import UUID
+from aweb.team_auth_deps import recheck_request_standing
 
 import asyncpg.exceptions
 from awid.federation_errors import FederationAuthorityError
@@ -1711,13 +1712,17 @@ async def _send_local_chat(
             await _authorize_local_chat_commit(
                 send_db, auth=auth, target=target, runtime=runtime, payload=payload
             )
-            return await _dispatch_chat(
+            sent = await _dispatch_chat(
                 send_db,
                 auth=auth,
                 target=target,
                 payload=payload,
                 runtime=held_runtime,
             )
+            await recheck_request_standing(
+                runtime.standing_request, tx, agent_id=auth.agent_id
+            )
+            return sent
 
     async def commit_replay() -> SentChat | None:
         async with db.get_manager("aweb").transaction() as tx:
