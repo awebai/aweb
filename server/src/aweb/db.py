@@ -51,8 +51,10 @@ class DatabaseInfra:
             if self._initialized:
                 return  # type: ignore[unreachable]  # Valid double-checked locking
 
+            ensure_lock_timeout = shared_pool is not None
             if shared_pool is None:
                 settings = get_settings()
+                ensure_lock_timeout = settings.database_uses_transaction_pooler
                 config = build_database_config(
                     connection_string=settings.database_url,
                     uses_transaction_pooler=settings.database_uses_transaction_pooler,
@@ -69,6 +71,7 @@ class DatabaseInfra:
             self._manager = DatabaseManager(
                 pool=shared_pool,
                 schema="aweb",
+                ensure_lock_timeout=ensure_lock_timeout,
             )
 
             await self._manager.execute('CREATE SCHEMA IF NOT EXISTS "aweb"')

@@ -25,6 +25,7 @@ func newMailCommand() *cobra.Command {
 	mail.AddCommand(newMailReplyCmd())
 	mail.AddCommand(newMailDraftCmd())
 	mail.AddCommand(newMailSendCmd())
+	mail.AddCommand(newMailSyncCmd())
 	mail.AddCommand(newMailInboxCmd())
 	mail.AddCommand(newMailThreadsCmd())
 	mail.AddCommand(newMailAckCmd())
@@ -96,13 +97,20 @@ func newMailShowCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if loop, _ := walkThreadParents(ctx, c, conversationID, state.ParentConversationID, nil); loop {
+				state.ParentConversationID = ""
+			}
 			// The text carries the notice inline; JSON stays a clean document,
 			// so the notice goes to stderr, as aw's does.
 			if flag := cmd.Flag("json"); flag != nil && flag.Value.String() == "true" && notice != "" {
 				fmt.Fprintln(cmd.ErrOrStderr(), strings.TrimSpace(notice))
 			}
 			return printOutput(cmd, mailThreadAnswer{resp, state}, func(any) string {
-				return formatMailShowResponse(resp, notice) + formatThreadState(state)
+				visible := *resp
+				if len(state.parentLines) != 0 {
+					visible.Messages = visibleParentMail(resp.Messages, state.parentLines)
+				}
+				return formatMailShowResponse(&visible, notice) + formatThreadState(state)
 			})
 		},
 	}

@@ -1,0 +1,486 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/awebai/aw/aweb/awconfig"
+	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/personlocal"
+	"github.com/spf13/cobra"
+)
+
+const (
+	mailSyncMaxLine = 256 * 1024
+	mailSyncMaxID   = 64
+	mailSyncOverlap = 2 * time.Minute
+)
+
+type mailSyncLine struct {
+	Type           string             `json:"type"`
+	V              int                `json:"v,omitempty"`
+	Team           string             `json:"team,omitempty"`
+	Cursor         string             `json:"cursor,omitempty"`
+	Mail           *awid.InboxMessage `json:"mail,omitempty"`
+	ID             string             `json:"id,omitempty"`
+	MessageID      string             `json:"message_id,omitempty"`
+	ConversationID string             `json:"conversation_id,omitempty"`
+	DeliveredAt    string             `json:"delivered_at,omitempty"`
+	Code           string             `json:"code,omitempty"`
+	Message        string             `json:"message,omitempty"`
+}
+
+type mailSyncOp struct {
+	Op             string `json:"op"`
+	ID             string `json:"id"`
+	To             string `json:"to"`
+	ConversationID string `json:"conversation_id"`
+	Subject        string `json:"subject"`
+	Body           string `json:"body"`
+}
+
+func newMailSyncCmd() *cobra.Command {
+	var human, humanDomain, since string
+	cmd := &cobra.Command{
+		Use:   "sync",
+		Short: "Stream a selected person's verified mail to a program",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runMailSync(cmd, since)
+		},
+	}
+	addPersonFlags(cmd, &human, &humanDomain, "Sync")
+	cmd.Flags().StringVar(&since, "since", "", "Resume from an earlier synced cursor for this person, team and service")
+	return cmd
+}
+
+type mailSync struct {
+	person     *personSelection
+	selected   *humanParent
+	membership personMembership
+	operation  string
+	// Serialize custody access between the watch signer and one stdin send.
+	custody sync.Mutex
+	output  sync.Mutex
+	encoder *json.Encoder
+	outErr  error
+}
+
+func runMailSync(cmd *cobra.Command, since string) error {
+	if asJSON, _ := cmd.Flags().GetBool("json"); !asJSON {
+		return usage("aweb mail sync prints JSON lines for a program: add --json")
+	}
+	person, err := actingPerson(cmd)
+	if err != nil {
+		return err
+	}
+	if person == nil {
+		return usage("mail sync needs a selected person; use --human and --human-domain for the person signed in here")
+	}
+	retained, err := personlocal.Selected()
+	if err != nil {
+		return refuse("selected_person_mismatch", "select the signed-in person before starting mail sync")
+	}
+	domain := awconfig.NormalizeDomain(person.Domain)
+	if err := personlocal.CheckSelection(retained, strings.TrimSpace(person.ID), domain); err != nil {
+		return err
+	}
+	person.retained = &retained
+	ctx, stop := signal.NotifyContext(commandContext(cmd), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	selected, err := loadHumanParent(domain, retained.ID)
+	if err != nil {
+		return err
+	}
+	member, err := readPersonMembership(selected, selectedTeam(cmd))
+	if err != nil {
+		return err
+	}
+	if member.awebURL == "" {
+		return usage("connect the selected person's membership of %s before starting mail sync", member.teamID)
+	}
+	s := &mailSync{
+		person: person, selected: selected, membership: member,
+		operation: cmd.CommandPath(), encoder: json.NewEncoder(cmd.OutOrStdout()),
+	}
+	custody, err := openPersonCustody(ctx, person)
+	if err != nil {
+		return err
+	}
+	keyMatches := custody.selected.DIDKey == selected.record.DIDKey && filepath.Clean(custody.selected.RecordDir) == filepath.Clean(selected.dir)
+	custody.close()
+	if !keyMatches {
+		return refuse("selected_person_mismatch", "the selected custody disagrees with the current person record")
+	}
+	return s.run(ctx, cmd.InOrStdin(), strings.TrimSpace(since))
+}
+
+func (s *mailSync) checkBinding() error {
+	if err := personlocal.CheckSelection(*s.person.retained, s.person.ID, s.selected.record.Domain); err != nil {
+		return err
+	}
+	if err := personUnchanged(s.selected.record.Domain, s.selected); err != nil {
+		return err
+	}
+	member, err := readPersonMembership(s.selected, s.membership.teamID)
+	if err != nil {
+		return err
+	}
+	if !s.membership.same(member) {
+		return refuse("selected_person_mismatch", "the selected membership or service changed; start mail sync again")
+	}
+	return nil
+}
+
+func (s *mailSync) run(ctx context.Context, input io.Reader, since string) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if input, ok := input.(io.Closer); ok {
+		defer input.Close()
+	}
+
+	bindingFailed := make(chan error, 1)
+	check := func() error {
+		err := s.checkBinding()
+		if err != nil {
+			select {
+			case bindingFailed <- err:
+			default:
+			}
+			cancel()
+		}
+		return err
+	}
+	watch, err := personMailClient(s.selected, s.membership, func(payload []byte, description string) (string, []byte, error) {
+		s.custody.Lock()
+		defer s.custody.Unlock()
+		if err := ctx.Err(); err != nil {
+			return "", nil, err
+		}
+		if err := check(); err != nil {
+			return "", nil, err
+		}
+		custody, err := openPersonCustody(ctx, s.person)
+		if err != nil {
+			return "", nil, err
+		}
+		defer custody.close()
+		if custody.selected.DIDKey != s.selected.record.DIDKey || filepath.Clean(custody.selected.RecordDir) != filepath.Clean(s.selected.dir) {
+			return "", nil, refuse("selected_person_mismatch", "the selected custody disagrees with the current person record")
+		}
+		key, signature, err := custody.selected.Sign(payload, description)
+		if err != nil {
+			return "", nil, err
+		}
+		if err := check(); err != nil {
+			return "", nil, err
+		}
+		return key, signature, nil
+	})
+	if err != nil {
+		return err
+	}
+
+	scope := mailSyncCursorScope(s.person.ID, s.person.Domain, s.membership.teamID, s.membership.awebURL)
+	newest := parseMailSyncCursor(since, scope)
+	floor := newest.Add(-mailSyncOverlap)
+	if err := s.emit(mailSyncLine{Type: "ready", V: 1, Team: s.membership.teamID}); err != nil {
+		return err
+	}
+	watchDone := make(chan error, 1)
+	go func() {
+		watchDone <- watch.Client.Client.WatchMailChanges(ctx, func(_ context.Context, row awid.InboxMessage) error {
+			if err := check(); err != nil {
+				return err
+			}
+			if row.ConversationID == "" {
+				return nil
+			}
+			at, _ := time.Parse(time.RFC3339Nano, row.CreatedAt)
+			if !at.IsZero() && at.Before(floor) {
+				return nil
+			}
+			row.Signature, row.SignedPayload, row.Encrypted = "", "", nil
+			if err := s.emit(mailSyncLine{Type: "mail", Mail: &row}); err != nil {
+				return err
+			}
+			if at.After(newest) {
+				newest = at
+			}
+			return nil
+		}, func(incomplete bool) {
+			if !incomplete && check() == nil {
+				floor = time.Time{}
+				if err := s.emit(mailSyncLine{Type: "synced", Cursor: mailSyncCursor(scope, newest)}); err != nil {
+					cancel()
+				}
+			}
+		})
+	}()
+	ops := make(chan mailSyncOp)
+	go s.readOps(ctx, input, ops, cancel)
+	var watchErr error
+loop:
+	for {
+		select {
+		case watchErr = <-watchDone:
+			break loop
+		case op, ok := <-ops:
+			if ok {
+				if err := s.send(ctx, op); err == nil {
+					continue
+				}
+			}
+			cancel()
+			watchErr = <-watchDone
+			break loop
+		case <-ctx.Done():
+			watchErr = <-watchDone
+			break loop
+		}
+	}
+	select {
+	case err := <-bindingFailed:
+		return err
+	default:
+	}
+	s.output.Lock()
+	defer s.output.Unlock()
+	if s.outErr != nil {
+		return s.outErr
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
+	return watchErr
+}
+
+func (s *mailSync) emit(line mailSyncLine) error {
+	s.output.Lock()
+	defer s.output.Unlock()
+	return s.write(line)
+}
+
+func (s *mailSync) write(line mailSyncLine) error {
+	if s.outErr == nil {
+		s.outErr = s.encoder.Encode(line)
+	}
+	return s.outErr
+}
+
+func (s *mailSync) readOps(ctx context.Context, input io.Reader, ops chan<- mailSyncOp, stop context.CancelFunc) {
+	defer close(ops)
+	reader := bufio.NewReader(input)
+	for ctx.Err() == nil {
+		var line []byte
+		tooLong := false
+		var err error
+		for {
+			var chunk []byte
+			chunk, err = reader.ReadSlice('\n')
+			if err == nil {
+				chunk = bytes.TrimRight(chunk, "\r\n")
+			}
+			tooLong = tooLong || len(line)+len(chunk) > mailSyncMaxLine
+			if !tooLong {
+				line = append(line, chunk...)
+			}
+			if err != bufio.ErrBufferFull {
+				break
+			}
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if tooLong || len(bytes.TrimSpace(line)) != 0 {
+			decoder := json.NewDecoder(bytes.NewReader(line))
+			decoder.DisallowUnknownFields()
+			var op mailSyncOp
+			if tooLong || !uniqueExportMembers(bytes.TrimSpace(line)) || decoder.Decode(&op) != nil || decoder.Decode(new(any)) != io.EOF || !op.valid() {
+				if len(op.ID) > mailSyncMaxID {
+					op.ID = ""
+				}
+				if s.emit(mailSyncLine{Type: "error", ID: op.ID, Code: "bad_line", Message: "expected a bounded send with its ID, body, and either recipient and subject or a conversation ID"}) != nil {
+					stop()
+					return
+				}
+			} else {
+				select {
+				case ops <- op:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}
+		if err != nil {
+			if err != io.EOF {
+				_ = s.emit(mailSyncLine{Type: "error", Code: "bad_line", Message: "could not read stdin"})
+			}
+			return
+		}
+	}
+}
+
+func (op mailSyncOp) valid() bool {
+	newThread := strings.TrimSpace(op.To) != ""
+	return op.Op == "send" && strings.TrimSpace(op.ID) != "" && len(op.ID) <= mailSyncMaxID && op.Body != "" &&
+		((newThread && strings.TrimSpace(op.ConversationID) == "" && strings.TrimSpace(op.Subject) != "") ||
+			(!newThread && conversationUUID.MatchString(strings.TrimSpace(op.ConversationID)) && op.Subject == ""))
+}
+
+func (s *mailSync) send(ctx context.Context, op mailSyncOp) error {
+	// The watch can receive the new row as soon as it commits. Emit its send
+	// notice first, then release stdout so the watch can print the row.
+	s.output.Lock()
+	defer s.output.Unlock()
+	failure := func(code string, err error) error {
+		return s.write(mailSyncLine{Type: "error", ID: op.ID, Code: code, Message: awid.SanitizeErrorText(err.Error())})
+	}
+	if s.outErr != nil {
+		return s.outErr
+	}
+	s.custody.Lock()
+	defer s.custody.Unlock()
+	if err := s.checkBinding(); err != nil {
+		return failure("not_sent", err)
+	}
+	kind, target, err := resolveMailTarget(mailSendFlags{to: op.To, conversationID: op.ConversationID})
+	if err != nil {
+		return failure("bad_line", err)
+	}
+	m, err := personMessaging(ctx, s.person, s.membership.teamID, s.operation)
+	if err != nil {
+		return failure("not_sent", err)
+	}
+	defer m.Close()
+	if m.Service.Team != s.membership.teamID || m.Service.Base != s.membership.awebURL ||
+		m.Service.Registry != s.membership.pin || m.Service.IdentityRegistry != s.membership.identityRegistry ||
+		m.standing.signed.Certificate.CertificateID != s.membership.cert.CertificateID {
+		return failure("not_sent", refuse("selected_person_mismatch", "the selected membership or service changed; start mail sync again"))
+	}
+	m.person.told = true
+	m.describeMail(target, op.Subject, op.Body)
+	req := &awid.SendMessageRequest{Subject: op.Subject, Body: op.Body, Priority: awid.PriorityNormal}
+	if kind == "conversation" {
+		req.ConversationID = target
+		reading, err := m.MailConversationEncryption(ctx, target)
+		if err != nil {
+			return failure("not_sent", err)
+		}
+		if reading.State != awid.ConversationPlaintext {
+			return failure("not_sent", errors.New("the conversation's plaintext mode could not be verified; no mail was sent"))
+		}
+	} else {
+		if err := startNewThread(req); err != nil {
+			return failure("not_sent", err)
+		}
+		if err := bindMailSyncRecipient(ctx, m, req, kind, target); err != nil {
+			return failure("not_sent", err)
+		}
+	}
+	if err := s.checkBinding(); err != nil {
+		return failure("not_sent", err)
+	}
+	var result *awid.SendMessageResponse
+	if req.ToAlias != "" {
+		result, err = m.SendMessage(ctx, req)
+	} else {
+		result, err = m.SendMessageByIdentity(ctx, req)
+	}
+	if err != nil {
+		var unresolved *awid.RecipientResolutionError
+		var standing *awid.MemberStandingError
+		if errors.As(err, &unresolved) || errors.As(err, &standing) {
+			return failure("not_sent", err)
+		}
+		if code, ok := awid.HTTPStatusCode(err); ok && code >= http.StatusBadRequest && code < http.StatusInternalServerError {
+			return failure("refused", err)
+		}
+		return failure("unknown_outcome", err)
+	}
+	if err := newThreadAnswered(req, result); err != nil {
+		return failure("unknown_outcome", err)
+	}
+	if result.MessageID == "" || (result.ConversationID != "" && result.ConversationID != req.ConversationID) {
+		return failure("unknown_outcome", errors.New("the service did not confirm the exact conversation and message"))
+	}
+	return s.write(mailSyncLine{Type: "sent", ID: op.ID, MessageID: result.MessageID,
+		ConversationID: req.ConversationID, DeliveredAt: result.DeliveredAt})
+}
+
+func bindMailSyncRecipient(ctx context.Context, c messaging, req *awid.SendMessageRequest, kind, target string) error {
+	if kind == "did" && strings.HasPrefix(target, "did:aw:") {
+		key, err := mailTeamRecipientKey(ctx, c, target, teamServiceResolver)
+		if err != nil {
+			return err
+		}
+		req.ToStableID, req.ToDID = target, key
+		return nil
+	}
+	if kind != "alias" {
+		applyMailRecipientTarget(req, kind, target)
+		return nil
+	}
+	confirmed, err := confirmTeamAlias(ctx, c, target, true)
+	if err != nil {
+		return err
+	}
+	req.ToAlias = target
+	switch confirmed.source {
+	case teamAliasFromAgentList:
+		req.ConfirmedRecipient = confirmed.recipient
+	case teamAliasFromLiveRoster:
+		req.ToAlias = ""
+		kind, target = confirmed.live.identityTarget()
+		applyMailRecipientTarget(req, kind, target)
+		req.ToDID = strings.TrimSpace(confirmed.live.DIDKey)
+	}
+	return nil
+}
+
+func mailSyncCursorScope(person, domain, team, service string) string {
+	sum := sha256.Sum256([]byte(strings.Join([]string{person, domain, team, service}, "\x00")))
+	return fmt.Sprintf("%x", sum[:8])
+}
+
+func mailSyncCursor(scope string, at time.Time) string {
+	if at.IsZero() {
+		return "s1." + scope + ".0"
+	}
+	return "s1." + scope + "." + strconv.FormatInt(at.UnixMicro(), 36)
+}
+
+func parseMailSyncCursor(cursor, scope string) time.Time {
+	if len(cursor) > 200 {
+		return time.Time{}
+	}
+	remainder, ok := strings.CutPrefix(cursor, "s1."+scope+".")
+	if !ok {
+		return time.Time{}
+	}
+	micros, err := strconv.ParseInt(remainder, 36, 64)
+	if err != nil || micros <= 0 {
+		return time.Time{}
+	}
+	at := time.UnixMicro(micros).UTC()
+	if at.After(time.Now().Add(mailSyncOverlap)) {
+		return time.Time{}
+	}
+	return at
+}

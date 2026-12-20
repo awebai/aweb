@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
+import os
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
+import httpx
 import pytest
 from awid import ratelimit
+from awid.db_config import build_database_config
 from awid.did import (
     did_from_public_key,
     generate_keypair,
@@ -20,7 +24,11 @@ from awid.ratelimit import (
     RedisFixedWindowRateLimiter,
 )
 from awid.signing import sign_message
+from awid_service.main import create_app
+from pgdbm import AsyncDatabaseManager
+from redis.asyncio import Redis
 
+from conftest import _OwnCounters, _awid_db_infra
 from conftest import build_signed_headers as _sign
 from id_tree_support import at, certificate, certificate_id, did_aw
 from test_certificate_lifecycle import _register_cert, _setup_team
@@ -321,13 +329,16 @@ async def test_an_identitys_own_writes_spend_its_budget(client, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_resending_a_published_server_record_does_not_spend_the_teams_budget(
-    client, controller_identity, monkeypatch
+    client, controller_identity, awid_db_infra, monkeypatch
 ):
     app = client._transport.app
     app.state.rate_limiter = NoOpRateLimiter()
     team_key, team_did = await _setup_team(client, *controller_identity, DOMAIN, "ops")
-    limiter = MemoryFixedWindowRateLimiter()
-    monkeypatch.setattr(app.state, "rate_limiter", limiter)
+    team = await awid_db_infra.get_manager("aweb").fetch_value(
+        "SELECT team_uuid FROM {{tables.teams}} WHERE domain=$1 AND name='ops'", DOMAIN
+    )
+    signer_bucket = f"team_server_publish_signer:team:{team}"
+    limiter = _limits(monkeypatch, app, "team_server_publish", address=9, signer=1)
     record = _signed_record(
         team_key,
         **_record_fields(
@@ -339,8 +350,135 @@ async def test_resending_a_published_server_record_does_not_spend_the_teams_budg
         response = await client.put(_server_path(DOMAIN, "ops"), json=record)
         assert response.status_code == 200, response.text
         spent = _spent(limiter)
-        assert sum(n for name, n in spent.items() if "_signer:team:" in name) == 1
-        assert sum(n for name, n in spent.items() if "_signer:" not in name) == resent
+        assert spent.pop(signer_bucket) == 1
+        assert all(name.startswith("team_server_publish:") for name in spent)
+        assert sum(spent.values()) == resent
+
+    newer = _signed_record(
+        team_key,
+        **_record_fields(
+            {"team_id": f"ops:{DOMAIN}"}, team_did, issued_at="2026-01-20T10:01:00Z"
+        ),
+    )
+    path = _server_path(DOMAIN, "ops")
+    refused = await client.put(path, json=newer)
+    assert refused.status_code == 429, refused.text
+    assert refused.headers["X-RateLimit-Limit"] == "1"
+    assert (await client.get(path)).json() == record
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("intervening_write", ["same_assertion", "identity_rotation"])
+async def test_signer_charge_releases_the_only_database_connection(
+    test_db_factory, intervening_write
+):
+    db = await test_db_factory.create_db(suffix="signer_charge")
+    config = build_database_config(
+        connection_string=db.config.get_dsn(), min_connections=1, max_connections=1
+    )
+    pool = await AsyncDatabaseManager.create_shared_pool(config)
+    prefix = uuid4().hex
+    signer_charged, resume = asyncio.Event(), asyncio.Event()
+    bucket = "did_encryption_key_publish"
+
+    class PausedCharge(_OwnCounters):
+        async def hit(self, *, bucket, key, **window):
+            decision = await super().hit(bucket=bucket, key=key, **window)
+            if (
+                bucket == "did_encryption_key_publish_signer"
+                and not signer_charged.is_set()
+            ):
+                signer_charged.set()
+                await resume.wait()
+            return decision
+
+    try:
+        async with (
+            _awid_db_infra(pool, run_migrations=True) as infra,
+            Redis.from_url(
+                os.environ.get("REDIS_URL", "redis://localhost:6379/0")
+            ) as redis,
+        ):
+            app = create_app(
+                db_infra=infra,
+                redis=redis,
+                rate_limiter=PausedCharge(redis=redis, prefix=prefix),
+            )
+            try:
+                async with (
+                    app.router.lifespan_context(app),
+                    httpx.AsyncClient(
+                        transport=httpx.ASGITransport(app=app),
+                        base_url="http://testserver",
+                    ) as client,
+                ):
+                    key, body = _new_registration()
+                    did = body["did_aw"]
+                    assert (await client.post("/v1/did", json=body)).status_code == 200
+                    assertion = build_encryption_key_assertion(
+                        signing_key=key,
+                        identity_did=body["new_did_key"],
+                        identity_stable_id=did,
+                        encryption_public_key=b"\x01" * 32,
+                        custody="self",
+                    )
+                    path = f"/v1/did/{did}/encryption-key"
+                    async with asyncio.TaskGroup() as requests:
+                        first = requests.create_task(client.post(path, json=assertion))
+                        try:
+                            await asyncio.wait_for(signer_charged.wait(), timeout=5)
+                            head = await asyncio.wait_for(
+                                client.get(f"/v1/did/{did}/head"), timeout=2
+                            )
+                            assert head.status_code == 200, head.text
+                            if intervening_write == "same_assertion":
+                                response = await asyncio.wait_for(
+                                    client.post(path, json=assertion), timeout=5
+                                )
+                            else:
+                                response = await asyncio.wait_for(
+                                    client.put(
+                                        f"/v1/did/{did}", json=_rotation(key, body)
+                                    ),
+                                    timeout=5,
+                                )
+                            assert response.status_code == 200, response.text
+                        finally:
+                            resume.set()
+                    repeated = intervening_write == "same_assertion"
+                    assert first.result().status_code == (200 if repeated else 422), (
+                        first.result().text
+                    )
+                    stored = await infra.get_manager("aweb").fetch_value(
+                        "SELECT count(*) FROM {{tables.identity_encryption_keys}} WHERE did_aw=$1",
+                        did,
+                    )
+                    assert stored == int(repeated)
+                    signer_keys = [
+                        key
+                        async for key in redis.scan_iter(
+                            match=f"aweb:rl:{bucket}_signer:{prefix}:*"
+                        )
+                    ]
+                    address_keys = [
+                        key
+                        async for key in redis.scan_iter(
+                            match=f"aweb:rl:{bucket}:{prefix}:*"
+                        )
+                    ]
+                    assert len(signer_keys) == len(address_keys) == 1
+                    assert await redis.mget(signer_keys + address_keys) == [
+                        b"1" if repeated else b"0",
+                        b"1",
+                    ]
+            finally:
+                owned = [
+                    key async for key in redis.scan_iter(match=f"aweb:rl:*:{prefix}:*")
+                ]
+                if owned:
+                    await redis.delete(*owned)
+    finally:
+        await pool.close()
 
 
 @pytest.mark.asyncio

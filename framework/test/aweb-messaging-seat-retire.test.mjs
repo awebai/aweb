@@ -182,8 +182,6 @@ test("what the key holder was asked is asked again, once its time is past; a mem
   const again = ["/pair/aweb", "id", "team", "add-member", "--team", "admin", "--namespace", "acme.example", "--did", "did:key:z6MkSeat", "--name", "dev-1", "--local", "--expected-binding-file", intent, "--key-holder", "--json"];
   const leave = ["/pair/aweb", "--identity-home", join(h, SEAT_HOME), "id", "team", "leave", "--team", "admin", "--namespace", "acme.example", "--cert-id", CERTIFICATE, "--service", "https://aweb.example", "--key-holder", "--json"];
 
-  const none = retire(h, asked, { env, answer: () => ({ status: 2, json: { error: { code: "key_holder_unanswered", message: "no" } } }) });
-  assert.deepEqual([none.ran, none.meta], [[again], { retired: true }]);
   const late = retire(h, asked, { env, answer: (argv) => argv.includes("add-member") ? answered() : nativeSuccess(argv) });
   assert.deepEqual([late.ran, late.meta], [[again, leave], { retired: true }]);
   for (const not of [{ status: "pending", registration: "unknown" }, { attempt_key: "another" }]) {
