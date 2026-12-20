@@ -628,6 +628,14 @@ key is refreshed against the read's membership projection or, without it, the
 live team roster; a changed key that cannot be
 reconciled is not silently accepted.
 
+A command reads the live roster once for all the messages it verifies. A
+long-running read, such as `aweb mail sync`, keeps that read for its whole
+life, so a sender that the kept roster lacks gets one more read, and the read
+decides: a sender it lists is checked as usual, a sender it still lacks is
+`identity_mismatch`, and a failed read leaves that sender
+`verification_stale`. Each sender gets at most one such read in a command;
+its answer, the failure included, stands for the rest of the command.
+
 The visible outcomes mean:
 
 - `verified` — signature and recipient binding passed, and any new/changed
