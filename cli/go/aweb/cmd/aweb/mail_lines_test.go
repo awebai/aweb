@@ -862,3 +862,17 @@ func TestThreadSummariesAddNoRead(t *testing.T) {
 		t.Fatalf("the unread thread: unread %d, last %q; want 1, %q", got.UnreadCount, got.LastMessagePreview, "Work starts.")
 	}
 }
+
+// The text of a thread names its parent once, before its questions (the
+// merge of upstream's one-organisation branch had kept both sides' line).
+func TestTheTextNamesAThreadsParentOnce(t *testing.T) {
+	text := "Go?"
+	shown := formatThreadState(threadState{
+		ParentConversationID: testParentUUID1,
+		Questions:            []threadQuestion{{MessageID: "q1", To: "did:aw:person", Text: &text, Choices: []string{"Yes"}, State: questionOpen}},
+		Resolved:             false,
+	})
+	if got := strings.Count(shown, "Parent: "+testParentUUID1); got != 1 || !strings.HasPrefix(shown, "Parent: ") {
+		t.Fatalf("the text names the parent %d times; want once, first:\n%s", got, shown)
+	}
+}

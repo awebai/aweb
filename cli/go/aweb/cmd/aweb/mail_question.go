@@ -871,9 +871,6 @@ func formatThreadState(state threadState) string {
 			fmt.Fprintf(&sb, "Question %s was dropped: the thread was resolved without an answer.\n", id)
 		}
 	}
-	if state.ParentConversationID != "" {
-		fmt.Fprintf(&sb, "Parent: %s\n", termtext.Line(state.ParentConversationID))
-	}
 	if state.Resolved {
 		sb.WriteString("This thread is resolved.\n")
 	}
