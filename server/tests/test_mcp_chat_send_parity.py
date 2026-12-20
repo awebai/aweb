@@ -312,7 +312,10 @@ async def test_chat_listener_refresh_does_not_write_wait_horizon(
 
     async def observe(manager, sql, *args, **kwargs):
         result = await execute(manager, sql, *args, **kwargs)
-        if "SET listener_expires_at" in sql and str(args[0]) == session_id:
+        if (
+            "INSERT INTO {{tables.chat_listener_horizons}}" in sql
+            and str(args[0]) == session_id
+        ):
             statements.append(args)
         return result
 

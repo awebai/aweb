@@ -64,22 +64,19 @@ async def register_waiting(
 
 
 async def record_session_wait_horizon(
-    db, redis, *, session_id: UUID, deadline: datetime
+    db, *, session_id: UUID, deadline: datetime
 ) -> None:
     """Record the latest expiry a Redis refresh before this deadline can reach."""
-    if redis is None:
-        return
     expires_at = deadline + timedelta(seconds=_WAITING_LEASE_SECONDS)
     await db.execute(
         """
-        WITH participants AS MATERIALIZED (
-            SELECT session_id, did FROM {{tables.chat_participant_state}}
-            WHERE session_id = $1 ORDER BY did FOR NO KEY UPDATE
-        )
-        UPDATE {{tables.chat_participant_state}} ps
-        SET listener_expires_at = GREATEST(ps.listener_expires_at, $2)
-        FROM participants p
-        WHERE ps.session_id = p.session_id AND ps.did = p.did
+        INSERT INTO {{tables.chat_listener_horizons}} AS horizon (did, session_id, expires_at)
+        SELECT did, session_id, $2::timestamptz
+        FROM {{tables.chat_participants}}
+        WHERE session_id = $1
+        ORDER BY did COLLATE "C"
+        ON CONFLICT (did, session_id) DO UPDATE
+        SET expires_at = GREATEST(horizon.expires_at, EXCLUDED.expires_at)
         """,
         session_id,
         expires_at,
@@ -90,9 +87,9 @@ async def register_session_waiting(
     db, redis, *, session_id: UUID, participant_did: str, deadline: datetime
 ) -> None:
     """Record the horizon before Redis can expose a live wait."""
-    await record_session_wait_horizon(
-        db, redis, session_id=session_id, deadline=deadline
-    )
+    if redis is None:
+        return
+    await record_session_wait_horizon(db, session_id=session_id, deadline=deadline)
     await register_waiting(redis, str(session_id), participant_did, deadline=deadline)
 
 

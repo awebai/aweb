@@ -48,7 +48,11 @@ from aweb.identity_metadata import (
     lookup_identity_metadata_by_did,
     routable_chat_address,
 )
-from aweb.messaging.chat import PENDING_PAGE_DEFAULT, get_pending_conversations
+from aweb.messaging.chat import (
+    PENDING_PAGE_DEFAULT,
+    get_pending_conversations,
+    read_wait_resume_candidates,
+)
 from aweb.messaging.sender_address import stored_sender_address
 from aweb.messaging.waiting import get_waiting_agents, get_waiting_agents_by_session
 from aweb.internal_auth import parse_internal_auth_context, resolve_internal_actor
@@ -941,28 +945,34 @@ async def _sse_agent_events(
         for did in viewer_dids:
             before = None
             while True:
-                page = await get_pending_conversations(
-                    db,
+                page = await read_wait_resume_candidates(
+                    aweb_db,
                     participant_did=did,
                     limit=PENDING_PAGE_DEFAULT,
                     before=before,
-                    wait_resume_after=after_wait,
+                    after=after_wait,
                 )
                 if not page:
                     break
                 candidates = page[:PENDING_PAGE_DEFAULT]
+                session_ids = list(
+                    dict.fromkeys(row["session_id"] for row in candidates)
+                )
+                pending = await get_pending_conversations(
+                    db, participant_did=did, resume_session_ids=session_ids
+                )
                 yield await _current_actionable_chat(
                     db,
                     redis,
                     participant_dids=viewer_dids,
                     viewer_team_id=team_id,
                     waiting_state=chat_waiting,
-                    resume_page=candidates,
+                    resume_page=pending,
                 )
                 if len(page) <= PENDING_PAGE_DEFAULT:
                     break
                 last = candidates[-1]
-                before = (last["resume_wait_expires_at"], last["session_id"])
+                before = (last["expires_at"], last["session_id"])
 
     def unfinished(current: dict[str, list[dict[str, Any]]]) -> set[str]:
         """Kinds this snapshot read only part of: a full control batch reads again."""

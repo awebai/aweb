@@ -334,6 +334,48 @@ PENDING_PAGE_DEFAULT = 200
 PENDING_PAGE_MAX = 500
 
 
+async def read_wait_resume_candidates(
+    db,
+    *,
+    participant_did: str,
+    after: datetime,
+    before: tuple[datetime, UUID] | None = None,
+    limit: int = PENDING_PAGE_DEFAULT,
+):
+    """Seek bounded explicit waits and listener horizons from their own indexes."""
+    before_at, before_id = before if before else (None, None)
+    return await db.fetch_all(
+        """
+        SELECT session_id, expires_at FROM (
+            (SELECT session_id, wait_expires_at AS expires_at
+             FROM {{tables.chat_participant_state}}
+             WHERE did = $1 AND wait_expires_at > $2
+               AND (wait_expires_at, session_id)
+                 < (COALESCE($4::timestamptz, 'infinity'),
+                    COALESCE($5::uuid, 'ffffffff-ffff-ffff-ffff-ffffffffffff'))
+             ORDER BY wait_expires_at DESC, session_id DESC
+             LIMIT $3)
+            UNION
+            (SELECT session_id, expires_at
+             FROM {{tables.chat_listener_horizons}}
+             WHERE did = $1 AND expires_at > $2
+               AND (expires_at, session_id)
+                 < (COALESCE($4::timestamptz, 'infinity'),
+                    COALESCE($5::uuid, 'ffffffff-ffff-ffff-ffff-ffffffffffff'))
+             ORDER BY expires_at DESC, session_id DESC
+             LIMIT $3)
+        ) candidates
+        ORDER BY expires_at DESC, session_id DESC
+        LIMIT $3
+        """,
+        participant_did,
+        after,
+        max(1, min(int(limit), PENDING_PAGE_MAX)) + 1,
+        before_at,
+        before_id,
+    )
+
+
 async def get_pending_conversations(
     db,
     *,
@@ -342,7 +384,7 @@ async def get_pending_conversations(
     limit: int = PENDING_PAGE_DEFAULT,
     before: tuple[Any, str] | None = None,
     session_id: UUID | None = None,
-    wait_resume_after: datetime | None = None,
+    resume_session_ids: list[UUID] | None = None,
 ) -> list[dict[str, Any]]:
     """Up to `limit + 1` of the participant's pending chats, newest activity first.
 
@@ -355,16 +397,16 @@ async def get_pending_conversations(
     (last_activity, session_id) key of the previous page's last row.
     `session_id` narrows the read to that one session, by its state row's
     key, for an exact replay (aweb-aegq.4.12).
-    A wait resume instead seeks by (expiry, session_id), including sessions
-    with no unread messages.
+    A wait resume reads the state of its candidate sessions by key, including
+    those with no unread messages.
     """
     aweb_db = db.get_manager("aweb")
     participant_agent_uuid = parse_optional_uuid(participant_agent_id)
     before_at, before_id = before if before else (None, None)
     page_size = max(1, min(int(limit), PENDING_PAGE_MAX)) + 1
-    if wait_resume_after is None:
+    if resume_session_ids is None:
         page_sql = """
-                SELECT candidates.*, NULL::timestamptz AS resume_wait_expires_at FROM (
+                SELECT * FROM (
                     (SELECT ps.session_id, ps.did, ps.unread_count, ps.last_message_at,
                             ps.last_message_seq, ps.wait_expires_at
                      FROM {{tables.chat_participant_state}} ps
@@ -404,22 +446,16 @@ async def get_pending_conversations(
             participant_agent_uuid,
             session_id,
         )
-        order = "p.last_message_at DESC, p.session_id DESC"
     else:
         page_sql = """
-            SELECT ps.session_id, ps.did, ps.unread_count, ps.last_message_at,
-                   ps.last_message_seq, ps.wait_expires_at,
-                   GREATEST(wait_expires_at, listener_expires_at) AS resume_wait_expires_at
-            FROM {{tables.chat_participant_state}} ps
-            WHERE ps.did = $1 AND GREATEST(wait_expires_at, listener_expires_at) > $2
-              AND (GREATEST(wait_expires_at, listener_expires_at), session_id)
-                < (COALESCE($4::timestamptz, 'infinity'),
-                   COALESCE($5::uuid, 'ffffffff-ffff-ffff-ffff-ffffffffffff'))
-            ORDER BY resume_wait_expires_at DESC, session_id DESC
-            LIMIT $3
+            SELECT ps.* FROM unnest($2::uuid[]) AS wanted(session_id)
+            CROSS JOIN LATERAL (
+                SELECT * FROM {{tables.chat_participant_state}} ps0
+                WHERE ps0.session_id = wanted.session_id AND ps0.did = $1
+                LIMIT 1
+            ) ps
         """
-        args = (participant_did, wait_resume_after, page_size, before_at, before_id)
-        order = "p.resume_wait_expires_at DESC, p.session_id DESC"
+        args = (participant_did, resume_session_ids)
     rows = await aweb_db.fetch_all(
         "WITH page AS ("
         + page_sql
@@ -441,7 +477,6 @@ async def get_pending_conversations(
             lm.from_agent_id AS last_from_agent_id,
             lm.hang_on AS last_message_hang_on,
             p.last_message_at AS last_activity,
-            p.resume_wait_expires_at,
             p.unread_count,
             s.wait_seconds,
             s.wait_started_at,
@@ -467,8 +502,8 @@ async def get_pending_conversations(
             WHERE m0.session_id = p.session_id AND m0.seq = p.last_message_seq
             LIMIT 1
         ) lm ON TRUE
-        ORDER BY """
-        + order,
+        ORDER BY p.last_message_at DESC, p.session_id DESC
+        """,
         *args,
     )
 
@@ -494,11 +529,6 @@ async def get_pending_conversations(
             ),
             "unread_count": int(row["unread_count"] or 0),
             "last_activity": row["last_activity"],
-            **(
-                {"resume_wait_expires_at": row["resume_wait_expires_at"]}
-                if wait_resume_after is not None
-                else {}
-            ),
             "wait_seconds": int(row["wait_seconds"])
             if row.get("wait_seconds") is not None
             else None,

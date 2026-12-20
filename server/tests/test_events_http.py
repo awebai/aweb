@@ -1230,7 +1230,7 @@ async def test_events_cursor_without_anchor_skips_waits_outside_retention(privac
             created_by=peer.did,
         )
         await waiting.record_session_wait_horizon(
-            env.db, env.redis, session_id=session_id, deadline=deadline
+            env.db, session_id=session_id, deadline=deadline
         )
         sessions.append(str(session_id))
 

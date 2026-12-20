@@ -336,12 +336,10 @@ async def _wait_for_replies(
                             wait_until = started_at + timedelta(
                                 seconds=extended - start
                             )
-                            await record_session_wait_horizon(
-                                aweb_db,
-                                redis,
-                                session_id=session_id,
-                                deadline=wait_until,
-                            )
+                            if redis is not None:
+                                await record_session_wait_horizon(
+                                    aweb_db, session_id=session_id, deadline=wait_until
+                                )
                             deadline = extended
                     replies.append(
                         {

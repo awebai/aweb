@@ -51,6 +51,13 @@ DEAD_ROW_RULES = (
         "created_at",
         CHANGE_RETENTION_DAYS,
     ),
+    # Keep the full change-retention window and the extra stream-lifetime overlap.
+    DeadRowRule(
+        "chat_listener_horizons",
+        ("did", "session_id"),
+        "expires_at",
+        CHANGE_RETENTION_DAYS + 1,
+    ),
 )
 
 
@@ -80,7 +87,7 @@ async def delete_dead_rows(db, *, apply: bool = False, batch_size: int = 1000) -
                 await db.execute(
                     f"""
                     DELETE FROM {table}
-                    WHERE {key} IN (
+                    WHERE {rule.age_column} < $1 AND {key} IN (
                         SELECT {cols} FROM {table}
                         WHERE {rule.age_column} < $1
                         LIMIT $2
