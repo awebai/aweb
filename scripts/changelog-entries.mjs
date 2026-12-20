@@ -32,6 +32,8 @@ export const changelogPath = (root) => join(root, "CHANGELOG.md");
 export const entriesDir = (root) => join(root, "changelog");
 /** A collect's record, written before CHANGELOG.md and removed after the entry files: present only while a collect is unfinished. */
 export const journalPath = (root) => join(root, ".changelog-collect.json");
+/** Held by one collect from its first read to its last removal; never broken by collect itself. */
+export const lockPath = (root) => join(root, ".changelog-collect.lock");
 
 const USAGE = `usage: ${COMMAND} check|collect [--root <dir>]`;
 const HELP = `${USAGE}
@@ -58,6 +60,12 @@ was not, and refuses if CHANGELOG.md has changed since. It checks every
 remaining entry file before removing any, and never overwrites a
 CHANGELOG.md.tmp or .changelog-collect.json.tmp it did not leave. check
 refuses while any of these files is there.
+
+One collect runs at a time: it holds .changelog-collect.lock from start to
+end and releases it when it ends, also on a failure. A collect that was
+killed leaves the lock, and every collect refuses while it is there: once
+no collect is running, remove it and run collect again, which finishes the
+killed one.
 
 exit status: 0 done, nothing to do or no problem; 2 refused or problems found.
 `;
@@ -169,11 +177,32 @@ export function main(argv, { out = (line) => console.log(line), err = (line) => 
   const path = changelogPath(root);
   if (!existsSync(path)) { err(`${path} does not exist: --root must be a checkout of the repository`); return 2; }
 
-  const staging = [journalPath(root), temporaryOf(journalPath(root)), temporaryOf(path)].filter((file) => lstatSync(file, { throwIfNoEntry: false }));
+  const staging = [lockPath(root), journalPath(root), temporaryOf(journalPath(root)), temporaryOf(path)].filter((file) => lstatSync(file, { throwIfNoEntry: false }));
   if (opts.command === "check" && staging.length) {
     err(`problems: ${staging.length}\n- ${staging.map((file) => `${relative(root, file)}: a collect did not finish, or the file is in collect's way; run collect`).join("\n- ")}`);
     return 2;
   }
+  if (opts.command === "check") {
+    let read;
+    try { read = readEntries(root); } catch (error) { err(`refused: ${error.message}`); return 2; }
+    const problems = [...read.problems, ...checkChangelog(readFileSync(path, "utf8")).map((problem) => `CHANGELOG.md: ${problem}`)];
+    if (problems.length) { err(`problems: ${problems.length}\n- ${problems.join("\n- ")}`); return 2; }
+    out(`${read.entries.length} changelog entr${read.entries.length === 1 ? "y" : "ies"} under changelog/, each one list item`);
+    return 0;
+  }
+
+  // One writer per checkout, from recovery to the last removal.
+  try { writeFileSync(lockPath(root), `${process.pid}\n`, { flag: "wx" }); } catch (error) {
+    if (error.code !== "EEXIST") { err(`refused: ${error.message}; nothing was written or removed`); return 2; }
+    err("refused: .changelog-collect.lock is there: another collect is running, or one was killed. Once no collect is running, remove the lock and run collect again; nothing was written or removed");
+    return 2;
+  }
+  try { return collectHeld(root, path, { out, err }); }
+  finally { rmSync(lockPath(root), { force: true }); }
+}
+
+/** The collect itself, run while holding the lock. Returns an exit status. */
+function collectHeld(root, path, { out, err }) {
   if (existsSync(journalPath(root))) {
     const status = finishInterrupted(root, path, { out, err });
     if (status !== 0) return status;
@@ -186,10 +215,9 @@ export function main(argv, { out = (line) => console.log(line), err = (line) => 
   const changelog = readFileSync(path, "utf8");
   const problems = [...read.problems, ...checkChangelog(changelog).map((problem) => `CHANGELOG.md: ${problem}`)];
   if (problems.length) {
-    err(`${opts.command === "collect" ? "refused" : "problems"}: ${problems.length}${opts.command === "collect" ? "; nothing was written or removed" : ""}\n- ${problems.join("\n- ")}`);
+    err(`refused: ${problems.length}; nothing was written or removed\n- ${problems.join("\n- ")}`);
     return 2;
   }
-  if (opts.command === "check") { out(`${read.entries.length} changelog entr${read.entries.length === 1 ? "y" : "ies"} under changelog/, each one list item`); return 0; }
   if (!read.entries.length) { out("nothing to do: no entry file under changelog/"); return 0; }
 
   // The record first, then the changelog, then the entry files: whenever this

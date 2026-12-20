@@ -3,7 +3,7 @@
 // CHANGELOG.md's Unreleased and removes their files, all or nothing.
 // Node builtins only: node scripts/test-changelog-entries.mjs
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,7 +12,7 @@ import { pathToFileURL } from "node:url";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { checkEntry, collectInto, entriesDir, journalPath, journalProblem, listEntryFiles, main } from "./changelog-entries.mjs";
+import { checkEntry, collectInto, entriesDir, journalPath, journalProblem, listEntryFiles, lockPath, main } from "./changelog-entries.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const SCRIPT = fileURLToPath(new URL("./changelog-entries.mjs", import.meta.url));
@@ -179,7 +179,52 @@ syncBuiltinESMExports();
 `);
   const run = spawnSync(process.execPath, ["--import", pathToFileURL(preload).href, SCRIPT, "collect", "--root", root], { encoding: "utf8" });
   assert.equal(run.signal, "SIGKILL", `the collect was not stopped: ${run.status} ${run.stdout} ${run.stderr}`);
+  // A killed collect leaves its lock, and the next collect refuses until the
+  // operator, with no collect running, removes it.
+  assert.ok(existsSync(lockPath(root)), "the killed collect's lock stays");
+  const errors = [];
+  assert.equal(main(["collect", "--root", root], { out: quiet, err: (line) => errors.push(line) }), 2);
+  assert.match(errors.join("\n"), /\.changelog-collect\.lock is there/);
+  rmSync(lockPath(root));
 }
+
+test("a second collect leaves a running one alone, and the first finishes each entry once", async (t) => {
+  const root = tree(t, TWO);
+  const paused = join(root, "..", `${root.split("/").at(-1)}-paused`);
+  const go = join(root, "..", `${root.split("/").at(-1)}-go`);
+  const preload = join(root, "..", `${root.split("/").at(-1)}-pause.mjs`);
+  t.after(() => { for (const file of [paused, go, preload]) rmSync(file, { force: true }); });
+  // Test-only: the first collect stops at its changelog rename until told to go on.
+  writeFileSync(preload, `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const real = fs.renameSync;
+const wait = new Int32Array(new SharedArrayBuffer(4));
+fs.renameSync = function (...args) {
+  if (String(args[1]).endsWith("/CHANGELOG.md")) {
+    fs.writeFileSync(${JSON.stringify(paused)}, "");
+    while (!fs.existsSync(${JSON.stringify(go)})) Atomics.wait(wait, 0, 0, 10);
+  }
+  return real.apply(this, args);
+};
+syncBuiltinESMExports();
+`);
+  const first = spawn(process.execPath, ["--import", pathToFileURL(preload).href, SCRIPT, "collect", "--root", root], { stdio: "ignore" });
+  const exited = new Promise((done) => first.on("exit", (code, signal) => done({ code, signal })));
+  t.after(() => first.kill("SIGKILL"));
+  while (!existsSync(paused)) await new Promise((wake) => setTimeout(wake, 10));
+
+  const errors = [];
+  assert.equal(main(["collect", "--root", root], { out: quiet, err: (line) => errors.push(line) }), 2);
+  assert.match(errors.join("\n"), /another collect is running/);
+  assert.equal(readFileSync(join(root, "CHANGELOG.md"), "utf8"), CHANGELOG, "the second collect changed nothing");
+  assert.ok(existsSync(journalPath(root)) && existsSync(join(root, "CHANGELOG.md.tmp")), "the first collect's record and staging file are left alone");
+
+  writeFileSync(go, "");
+  assert.deepEqual(await exited, { code: 0, signal: null });
+  assertCollectedOnce(root);
+  assert.equal(main(["collect", "--root", root], { out: quiet, err: quiet }), 0);
+  assertCollectedOnce(root);
+});
 
 test("a collect killed right after removing its first entry file is finished by the next one, each entry once", (t) => {
   const root = tree(t, TWO);

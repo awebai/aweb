@@ -295,8 +295,10 @@ code do not conflict over their entries.
 - Before a release, `node scripts/changelog-entries.mjs collect` moves every
   entry to the top of `CHANGELOG.md`'s `## Unreleased`, in file-name order,
   and removes the files. It changes nothing when any entry is malformed. A
-  collect that fails or is stopped part-way leaves `.changelog-collect.json`;
-  run `collect` again and it finishes, adding each entry once.
+  collect that fails part-way leaves `.changelog-collect.json`; run `collect`
+  again and it finishes, adding each entry once. One collect runs at a time:
+  a killed one also leaves `.changelog-collect.lock`, so once no collect is
+  running, remove the lock first.
 
 Edit `CHANGELOG.md` itself only to correct an entry already there that your
 change makes untrue.
