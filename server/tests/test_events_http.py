@@ -1038,6 +1038,150 @@ async def test_events_cursor_replays_only_new_mail_after_disconnect(privacy_app)
 
 
 @pytest.mark.asyncio
+async def test_events_cursor_corrects_wait_that_expired_while_disconnected(privacy_app):
+    from aweb.messaging.waiting import register_waiting
+
+    env = privacy_app
+    for alias in ("alice", "bob", "carol"):
+        await _global_actor(env, alias)
+    old_mail = await _send_mail(env, "already applied before disconnect")
+
+    sessions = {}
+    waiting_dids = {}
+    for alias in ("alice", "carol"):
+        response = await request_as(
+            env,
+            alias=alias,
+            method="POST",
+            path="/v1/chat/sessions",
+            payload={"to_aliases": ["bob"], "message": alias, "wait_seconds": 60},
+        )
+        assert response.status_code == 200, response.text
+        session_id = response.json()["session_id"]
+        sessions[alias] = session_id
+        waiting_dids[alias] = await env.db.fetch_value(
+            "SELECT did FROM {{tables.chat_participants}} WHERE session_id=$1 AND alias=$2",
+            UUID(session_id),
+            alias,
+        )
+        await register_waiting(env.redis, session_id, waiting_dids[alias])
+
+    async with _http_events(env, after="") as (frames, _):
+        assert (await _next_named(frames, "actionable_mail"))["message_id"] == old_mail[
+            "message_id"
+        ]
+        waiting = {
+            frame["session_id"]: frame
+            for frame in [
+                await _next_named(frames, "actionable_chat") for _ in sessions
+            ]
+        }
+        assert set(waiting) == set(sessions.values())
+        assert all(frame["sender_waiting"] for frame in waiting.values())
+        assert all(frame["wake_mode"] == "interrupt" for frame in waiting.values())
+        checkpoint = await _next_named(frames, "cursor")
+        assert checkpoint["reset"]
+
+    # Expiry is Redis-only. The disconnected consumer gets no mutation to replay.
+    expired, still_waiting = sessions["alice"], sessions["carol"]
+    journal_size = await env.db.fetch_value(
+        "SELECT count(*) FROM {{tables.recipient_changes}}"
+    )
+    await env.redis.zadd(f"chat:waiting:{expired}", {waiting_dids["alice"]: 1})
+    assert (
+        await env.db.fetch_value("SELECT count(*) FROM {{tables.recipient_changes}}")
+        == journal_size
+    )
+
+    async with _http_events(env) as (frames, _):
+        current = {
+            frame["session_id"]: frame
+            for frame in [
+                await _next_named(frames, "actionable_chat") for _ in sessions
+            ]
+        }
+        assert current[expired]["sender_waiting"] is False
+        assert current[still_waiting]["sender_waiting"] is True
+
+    async with _http_events(env, after=checkpoint["cursor"]) as (frames, _):
+        try:
+            async with asyncio.timeout(2):
+                async for name, frame in frames:
+                    assert name != "actionable_mail", (
+                        "resume repeated the mail snapshot"
+                    )
+                    if name == "cursor":
+                        assert not frame.get("reset"), "valid cursor was reset"
+                    if name != "actionable_chat":
+                        continue
+                    if frame["session_id"] == still_waiting:
+                        assert frame["sender_waiting"] is True
+                        continue
+                    assert frame["session_id"] == expired
+                    assert frame["sender_waiting"] is False
+                    assert frame["wake_mode"] == "prompt"
+                    assert frame["unread_count"] == waiting[expired]["unread_count"]
+                    break
+                else:
+                    pytest.fail(
+                        "cursor stream closed without correcting the expired wait"
+                    )
+        except TimeoutError:
+            pytest.fail("cursor resume never corrected the wait that expired offline")
+
+
+@pytest.mark.asyncio
+async def test_events_cursor_withholds_journaled_outgoing_mail(privacy_app):
+    from aweb.agent_wake import did_wake_key
+    from aweb.recipient_changes import ChangeTarget, append_change_targets
+
+    env = privacy_app
+    await _global_actor(env, "alice")
+    await _global_actor(env, "bob")
+    bob = env.actors["bob"]
+    async with _http_events(env, after="") as (frames, _):
+        reset = await _next_named(frames, "cursor")
+
+    outgoing = await request_as(
+        env,
+        alias="bob",
+        method="POST",
+        path="/v1/messages",
+        payload={
+            "to_did": env.actors["alice"].did,
+            "subject": "outgoing",
+            "body": "hello",
+        },
+    )
+    assert outgoing.status_code == 200, outgoing.text
+    item = outgoing.json()
+    # The sequence can identify a candidate; only the projection may authorize it.
+    async with env.db.transaction() as tx:
+        await append_change_targets(
+            tx,
+            [
+                ChangeTarget(
+                    did_wake_key(bob.did),
+                    "mail",
+                    UUID(item["message_id"]),
+                    UUID(item["conversation_id"]),
+                    TEAM,
+                )
+            ],
+        )
+    async with _http_events(env, after=reset["cursor"]) as (frames, _):
+        async with asyncio.timeout(3):
+            name, checkpoint = await anext(frames)
+        assert name == "cursor", f"replayed outgoing mail as {name}: {checkpoint}"
+        assert checkpoint["cursor"] != reset["cursor"]
+
+    incoming = await _send_mail(env, "authorized neighbor")
+    async with _http_events(env, after=checkpoint["cursor"]) as (frames, _):
+        event = await _next_named(frames, "actionable_mail")
+        assert event["message_id"] == incoming["message_id"]
+
+
+@pytest.mark.asyncio
 async def test_event_cursor_withholds_an_already_consumed_control(privacy_app):
     env = privacy_app
     async with _http_events(env, after="") as (frames, _):
