@@ -1424,11 +1424,16 @@ async def apply_lifecycle_cascade(
     identity_deleted = False
     identity_archived = False
 
+    caller_request = request
+
     async def commit() -> LifecycleCascadeResult | None:
         nonlocal request, chat_participants, chat_participant_cleanup_count
         nonlocal chat_waiting_session_clear_count, identity_deleted, identity_archived
         nonlocal workspace_changes, workspace_ids, agent_ids, presence_ids
         nonlocal disposition, disposition_count, effects, outbox_team_id
+        # Every attempt starts from the caller's input, never from a team a
+        # rolled-back attempt resolved.
+        request = caller_request
         chat_participants, chat_participant_cleanup_count = (), 0
         chat_waiting_session_clear_count = 0
         identity_deleted = identity_archived = False
