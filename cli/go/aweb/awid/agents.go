@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -169,8 +170,28 @@ func (c *Client) learnedE2EERecipientFromEnvelope(envelope *E2EEMessageEnvelope)
 }
 
 type ListAgentsResponse struct {
-	TeamID string      `json:"team_id"`
-	Agents []AgentView `json:"agents"`
+	TeamID     string      `json:"team_id"`
+	Agents     []AgentView `json:"agents"`
+	Truncated  bool        `json:"truncated,omitempty"`
+	HasMore    bool        `json:"has_more,omitempty"`
+	NextCursor string      `json:"next_cursor,omitempty"`
+}
+
+type senderRosterScopeKey struct{}
+
+// WithSenderRosterRead shares one authenticated roster snapshot across a
+// received-message read, including any pages the command reads. Callers start
+// a new scope for each command; a direct SDK read creates one for its rows.
+func WithSenderRosterRead(ctx context.Context) context.Context {
+	if ctx.Value(senderRosterScopeKey{}) != nil {
+		return ctx
+	}
+	return context.WithValue(ctx, senderRosterScopeKey{}, &sync.Map{})
+}
+
+type teamRosterSnapshot struct {
+	agents     map[string]AgentView
+	incomplete bool
 }
 
 // TeamRosterResolver resolves team-local identities only through the
@@ -206,27 +227,11 @@ func (r *TeamRosterResolver) resolve(ctx context.Context, identifier string, for
 	if !ok || r.Client == nil {
 		return nil, fmt.Errorf("TeamRosterResolver: unsupported team member reference %q", identifier)
 	}
-	if strings.TrimSpace(r.Client.teamID) != teamID || (len(r.Client.signingKey) == 0 && r.Client.interactiveSigner == nil) {
-		return nil, errors.New("TeamRosterResolver: authenticated team access is required")
-	}
-	if strings.TrimSpace(r.Client.teamCertHeader) == "" && strings.TrimSpace(r.Client.grantID) == "" {
-		return nil, errors.New("TeamRosterResolver: authenticated team access is required")
-	}
-	var out ListAgentsResponse
-	headers := map[string]string(nil)
-	if forceRefresh {
-		headers = map[string]string{"Cache-Control": "no-cache"}
-	}
-	if err := r.Client.DoWithHeaders(ctx, "GET", "/v1/agents", nil, &out, headers); err != nil {
+	roster, err := r.readRoster(ctx, teamID, forceRefresh)
+	if err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(out.TeamID) != teamID {
-		return nil, errors.New("TeamRosterResolver: roster response does not match the authenticated team")
-	}
-	for _, agent := range out.Agents {
-		if strings.TrimSpace(agent.Alias) != alias {
-			continue
-		}
+	if agent, found := roster.agents[alias]; found {
 		did := strings.TrimSpace(agent.DIDKey)
 		var publicKey ed25519.PublicKey
 		if did != "" {
@@ -247,6 +252,9 @@ func (r *TeamRosterResolver) resolve(ctx context.Context, identifier string, for
 			ResolvedAt:    time.Now().UTC(),
 			ResolvedVia:   "team_roster",
 		}, nil
+	}
+	if roster.incomplete {
+		return nil, errors.New("local alias is absent from an incomplete authenticated team roster")
 	}
 	return nil, &APIError{StatusCode: 404, Body: "local alias not found in authenticated team roster"}
 }
@@ -323,4 +331,42 @@ func (c *Client) PublishMyEncryptionKey(ctx context.Context, assertion *Encrypti
 		return nil, err
 	}
 	return &out, nil
+}
+
+func (r *TeamRosterResolver) readRoster(ctx context.Context, teamID string, forceRefresh bool) (teamRosterSnapshot, error) {
+	if forceRefresh {
+		if scope, ok := ctx.Value(senderRosterScopeKey{}).(*sync.Map); ok {
+			read, _ := scope.LoadOrStore(r, sync.OnceValues(func() (teamRosterSnapshot, error) {
+				return r.fetchRoster(ctx, teamID, true)
+			}))
+			return read.(func() (teamRosterSnapshot, error))()
+		}
+	}
+	return r.fetchRoster(ctx, teamID, forceRefresh)
+}
+
+func (r *TeamRosterResolver) fetchRoster(ctx context.Context, teamID string, forceRefresh bool) (teamRosterSnapshot, error) {
+	if strings.TrimSpace(r.Client.teamID) != teamID || (len(r.Client.signingKey) == 0 && r.Client.interactiveSigner == nil) ||
+		(strings.TrimSpace(r.Client.teamCertHeader) == "" && strings.TrimSpace(r.Client.grantID) == "") {
+		return teamRosterSnapshot{}, errors.New("TeamRosterResolver: authenticated team access is required")
+	}
+	var out ListAgentsResponse
+	headers := map[string]string(nil)
+	if forceRefresh {
+		headers = map[string]string{"Cache-Control": "no-cache"}
+	}
+	if err := r.Client.DoWithHeaders(ctx, "GET", "/v1/agents", nil, &out, headers); err != nil {
+		return teamRosterSnapshot{}, err
+	}
+	if strings.TrimSpace(out.TeamID) != teamID {
+		return teamRosterSnapshot{}, errors.New("TeamRosterResolver: roster response does not match the authenticated team")
+	}
+	byAlias := make(map[string]AgentView, len(out.Agents))
+	for _, agent := range out.Agents {
+		alias := strings.TrimSpace(agent.Alias)
+		if _, found := byAlias[alias]; !found {
+			byAlias[alias] = agent
+		}
+	}
+	return teamRosterSnapshot{agents: byAlias, incomplete: out.Truncated || out.HasMore || strings.TrimSpace(out.NextCursor) != ""}, nil
 }
