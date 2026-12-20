@@ -50,13 +50,19 @@ async def test_replay_reads_only_changes_after_the_cursor(aweb_cloud_db, history
         attestation=MailAttestation(),
         priority="normal",
     )
+    # Keep maintained unread totals on the product path without updating the
+    # same counter 100,000 times in one long-lived fixture transaction.
+    batch_size = 1000
+    for first in range(0, history, batch_size):
+        async with db.transaction() as tx:
+            infra = TransactionInfra(aweb_cloud_db, tx)
+            historical = []
+            for _ in range(first, min(first + batch_size, history)):
+                stored = await store_mail(infra, message=message)
+                historical.append(ChangeTarget(key, "mail", stored.message_id))
+            await append_change_targets(tx, historical)
     async with db.transaction() as tx:
         infra = TransactionInfra(aweb_cloud_db, tx)
-        historical = []
-        for _ in range(history):
-            stored = await store_mail(infra, message=message)
-            historical.append(ChangeTarget(key, "mail", stored.message_id))
-        await append_change_targets(tx, historical)
         for _ in range(2):
             stored = await store_mail(infra, message=message)
             await append_change_targets(
