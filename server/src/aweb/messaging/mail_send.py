@@ -826,6 +826,7 @@ async def deliver_remote_mail_and_project_locally(
                     address=recipient.get("address"),
                     agent_id=to_agent_id or recipient.get("agent_id"),
                     signed_did=None,
+                    current_did_key=recipient.get("did_key"),
                     wake_dids=(recipient.get("did_aw"), recipient.get("did_key")),
                 ),
                 content=mail_content_for_storage(
@@ -1291,6 +1292,7 @@ async def send_mail_conversation_continuation(
                             or recipient.get("alias"),
                             address=recipient.get("address"),
                             agent_id=recipient.get("agent_id"),
+                            current_did_key=recipient.get("did_key"),
                             signed_did=historical_target["signed_did"]
                             if historical_target is not None
                             else None,
@@ -1878,6 +1880,7 @@ async def _commit_new_local_mail(
                     address=recipient.get("address"),
                     agent_id=to_agent_id or recipient.get("agent_id"),
                     signed_did=None,
+                    current_did_key=recipient.get("did_key"),
                     wake_dids=(
                         recipient.get("did_aw"),
                         recipient.get("did_key"),
