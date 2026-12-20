@@ -56,29 +56,13 @@ async def test_team_roster_prioritizes_live_presence_and_reports_truncation(
     for index in range(5):
         alias = f"stale-{index}"
         actor = await _connect_member(env, alias=alias)
-        task = await request_as(
-            env,
-            alias=alias,
-            method="POST",
-            path="/v1/tasks",
-            payload={"title": f"Held work {index}"},
-        )
-        assert task.status_code == 200, task.text
-        claimed = await request_as(
-            env,
-            alias=alias,
-            method="PATCH",
-            path=f"/v1/tasks/{task.json()['task_ref']}",
-            payload={"status": "in_progress"},
-        )
-        assert claimed.status_code == 200, claimed.text
         await env.db.execute(
             "UPDATE {{tables.workspaces}} SET last_seen_at=$1 WHERE workspace_id=$2",
             datetime.now(UTC) - timedelta(days=60),
             actor.workspace,
         )
         await env.redis.delete(f"presence:{actor.workspace}")
-    path = "/v1/workspaces/team?only_with_claims=false&include_claims=true&limit=3"
+    path = "/v1/workspaces/team?limit=3"
     response = await request_as(env, alias="alice", method="GET", path=path)
     assert response.status_code == 200, response.text
     assert response.json()["has_more"] is True
@@ -124,7 +108,7 @@ async def test_team_roster_keeps_live_presence_outside_sql_candidate_window(
         env,
         alias="alice",
         method="GET",
-        path="/v1/workspaces/team?only_with_claims=false&limit=1",
+        path="/v1/workspaces/team?limit=1",
     )
     assert response.status_code == 200, response.text
     assert response.json()["has_more"] is True
@@ -142,7 +126,7 @@ async def test_workspace_writes_refuse_another_members_workspace(
     env = privacy_app
     owner = env.actors["bob"]
     before = await env.db.fetch_one(
-        "SELECT hostname,workspace_path,focus_task_ref,last_seen_at FROM {{tables.workspaces}} WHERE workspace_id=$1",
+        "SELECT hostname,workspace_path,last_seen_at FROM {{tables.workspaces}} WHERE workspace_id=$1",
         owner.workspace,
     )
     presence = await env.redis.hgetall(f"presence:{owner.workspace}")
@@ -168,7 +152,6 @@ async def test_workspace_writes_refuse_another_members_workspace(
             payload={
                 "hostname": "attacker-host",
                 "workspace_path": "/workspace/elsewhere",
-                "focus_task_ref": "other-task",
             },
         )
         warning = "Workspace update refused: workspace belongs to another agent"
@@ -178,7 +161,7 @@ async def test_workspace_writes_refuse_another_members_workspace(
         == f"Workspace {owner.workspace} belongs to another agent."
     )
     after = await env.db.fetch_one(
-        "SELECT hostname,workspace_path,focus_task_ref,last_seen_at FROM {{tables.workspaces}} WHERE workspace_id=$1",
+        "SELECT hostname,workspace_path,last_seen_at FROM {{tables.workspaces}} WHERE workspace_id=$1",
         owner.workspace,
     )
     assert dict(after) == dict(before)
@@ -227,16 +210,16 @@ async def test_workspace_patch_updates_the_callers_own_workspace(privacy_app):
         alias="alice",
         method="PATCH",
         path=f"/v1/workspaces/{actor.workspace}",
-        payload={"hostname": "caller-host", "focus_task_ref": "retained-task"},
+        payload={"hostname": "caller-host", "workspace_path": "/workspace/caller"},
     )
     assert response.status_code == 200, response.text
     assert response.json()["updated"] is True
     row = await env.db.fetch_one(
-        "SELECT hostname,focus_task_ref FROM {{tables.workspaces}} WHERE workspace_id=$1",
+        "SELECT hostname,workspace_path FROM {{tables.workspaces}} WHERE workspace_id=$1",
         actor.workspace,
     )
     assert row["hostname"] == "caller-host"
-    assert row["focus_task_ref"] == "retained-task"
+    assert row["workspace_path"] == "/workspace/caller"
 
 
 @pytest.mark.asyncio

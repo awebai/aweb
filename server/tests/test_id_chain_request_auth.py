@@ -20,7 +20,7 @@ from fastapi import FastAPI, HTTPException, Request
 
 from awid.dns_verify import DnsVerificationError, DomainAuthority
 from awid.id_certificates import encode_id_chain_header, id_certificate_signing_bytes
-from awid.registry import CachedRegistryClient, IDTreeEnrollment
+from awid.registry import CachedRegistryClient, IDTreeEnrollment, RegistryClient
 from awid_service.deps import get_domain_verifier
 from aweb.api import _build_awid_registry_client
 from aweb.identity_binding import IdentityBinding, verify_identity_binding
@@ -808,3 +808,105 @@ async def test_missing_mapping_does_not_hide_registered_revocation(
         finally:
             env.app.state.awid_registry_client = writer
             await cached.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "address_at_home", [False, True], ids=["coherent", "address-read-at-another-origin"]
+)
+async def test_connect_cohort_keeps_the_address_answering_origin(address_at_home):
+    """The address fact is covered by the registry that answered its fresh read.
+
+    The key and chain are read at the identity registry. When the address
+    was answered by another registry, a later domain-routing answer naming
+    the identity registry cannot relabel it: the cohort is uncovered
+    (docs/awid-sot.md, the commit rule).
+    """
+    from aweb.routes.connect import _verified_standing_identity
+    from awid.identity_observation import observe_identity_kind
+
+    home, identity = "https://home.example", "https://identity.example"
+    status = json.loads(json.dumps(VECTORS["status_fixtures"]["normal"]))
+    domain = status["domain"]
+    bundle = {
+        "v": 1,
+        "type": "aweb.id-chain",
+        "certificates": [VECTORS["certificates"]["alice"]["signed"]],
+    }
+    key_path = f"/v1/did/{ALICE['did_aw']}/key"
+    address_path = f"/v1/namespaces/{domain}/addresses/member"
+    address_origin = home if address_at_home else identity
+    replies = {
+        (identity, "GET", key_path): {
+            "did_aw": ALICE["did_aw"],
+            "current_did_key": ALICE["did_key"],
+            "id_tree": {"enrolled": True, "domain": domain},
+        },
+        (identity, "POST", "/v1/id-certificates/status"): status,
+        (address_origin, "GET", address_path): {
+            "address_id": "address",
+            "domain": domain,
+            "name": "member",
+            "did_aw": ALICE["did_aw"],
+            "current_did_key": ALICE["did_key"],
+            "created_at": "2026-01-01T00:00:00Z",
+        },
+    }
+    seen = []
+
+    def answer(req):
+        origin = f"{req.url.scheme}://{req.url.host}"
+        seen.append((origin, req.method, req.url.path))
+        reply = replies.get((origin, req.method, req.url.path))
+        if reply is None:
+            return httpx.Response(404, json={"detail": "not found"})
+        return httpx.Response(200, json=reply)
+
+    routed = [address_origin]
+
+    async def route(requested):
+        assert requested == domain
+        return routed[0]
+
+    async def authority(requested):
+        assert requested == domain
+        return DomainAuthority(
+            controller_did=status["namespace"]["epochs"][-1]["did_key"],
+            registry_url=identity,
+            dns_name=f"_awid.{domain}",
+        )
+
+    client = RegistryClient(
+        home,
+        transport=httpx.MockTransport(answer),
+        domain_registry_resolver=route,
+        domain_verifier=authority,
+    )
+    app = FastAPI()
+    app.state.awid_registry_client = client
+    req = request(app)
+    try:
+        binding = await verify_identity_binding(
+            req,
+            did_key=ALICE["did_key"],
+            did_aw=ALICE["did_aw"],
+            address=f"{domain}/member",
+            fresh=True,
+            registry_origin=identity,
+        )
+        assert binding.registry_origin == identity
+        assert (address_origin, "GET", address_path) in seen
+        # The live chain then answers at the identity registry, and so does
+        # the domain's route by the time connect computes its cohort.
+        routed[0] = identity
+        kind = await observe_identity_kind(client, binding, bundle)
+        assert kind.result["identity_valid"] is True, kind.result
+        assert kind.registry_origin == identity
+        req.state.id_chain = bundle
+        req.state.id_chain_result = dict(kind.result)
+        cohort = await _verified_standing_identity(
+            req, {"identity_binding": binding, "identity_kind": kind}
+        )
+        assert cohort.issuer == (None if address_at_home else identity)
+    finally:
+        await client.aclose()

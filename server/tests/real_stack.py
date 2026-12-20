@@ -15,7 +15,6 @@ code under test, the routes and the databases all stay real.
 
 from __future__ import annotations
 
-import asyncio
 import os
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
@@ -28,6 +27,7 @@ from awid.signing import sign_message
 from awid.team_server_record import record_signing_bytes
 from awid_service.db import AwidDatabaseInfra
 from awid_service.main import mount_registry
+from awid_service.testing import Registry, ServiceTransport as ServiceTransport
 from redis.asyncio import Redis
 from fastapi import FastAPI
 from nacl.signing import SigningKey
@@ -42,38 +42,12 @@ from tests.test_app_events_http import _build_events_app, _seed_team_and_agent
 REGISTRY_URL = "https://registry.example"
 AWEB_URL = "https://aweb.example"
 
-# Changes the real response in place, or returns a response to send instead.
-ResponseFault = Callable[[httpx.Request, httpx.Response], httpx.Response | None]
-
-
-class ServiceTransport(httpx.AsyncBaseTransport):
-    """Delivers each request to a real in-process service and records it."""
-
-    def __init__(self, app: FastAPI) -> None:
-        self._inner = httpx.ASGITransport(app=app)
-        self.calls: list[httpx.Request] = []
-        self.fault: ResponseFault | None = None
-        self.down = False
-        self.delay = 0.0
-
-    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        self.calls.append(request)
-        if self.down:
-            raise httpx.ConnectError("service unreachable", request=request)
-        if self.delay:
-            await asyncio.sleep(self.delay)
-        response = await self._inner.handle_async_request(request)
-        if self.fault is None:
-            return response
-        await response.aread()
-        replacement = self.fault(request, response)
-        return response if replacement is None else replacement
-
 
 @dataclass
 class RealStack:
     aweb_db: object
     awid_db: object
+    awid_registry: Registry
     awid: ServiceTransport
     aweb: ServiceTransport
     service_token: str
@@ -81,12 +55,8 @@ class RealStack:
     async def add_team(self, team_id: str) -> SigningKey:
         """Create the team in AWID and in aweb; returns its team key."""
         team_key = SigningKey.generate()
-        name, domain = team_id.split(":", 1)
-        await self.awid_db.execute(
-            "INSERT INTO {{tables.teams}} (domain, name, team_did_key, visibility) VALUES ($1, $2, $3, 'public')",
-            domain,
-            name,
-            did_from_public_key(bytes(team_key.verify_key)),
+        await self.awid_registry.add_team(
+            team_id, did_from_public_key(bytes(team_key.verify_key))
         )
         await _seed_team_and_agent(self.aweb_db, team_id=team_id)
         return team_key
@@ -167,6 +137,9 @@ async def real_stack(
     awid_app.state.awid_service_token = service_token
     # Its public origin, which covering controller signatures name.
     awid_app.state.awid_public_origins = (REGISTRY_URL,)
+    awid_db = infra.get_manager("aweb")
+    awid = ServiceTransport(awid_app)
+    awid_registry = Registry(app=awid_app, db=awid_db, transport=awid)
 
     aweb_app = _build_events_app(aweb_cloud_db.aweb_db, public_origin=AWEB_URL)
     aweb_app.include_router(apps_router)
@@ -174,11 +147,15 @@ async def real_stack(
     try:
         yield RealStack(
             aweb_db=aweb_cloud_db.aweb_db,
-            awid_db=infra.get_manager("aweb"),
-            awid=ServiceTransport(awid_app),
+            awid_db=awid_db,
+            awid_registry=awid_registry,
+            awid=awid,
             aweb=ServiceTransport(aweb_app),
             service_token=service_token,
         )
     finally:
-        await registry_redis.aclose()
-        await infra.close()
+        try:
+            await awid_registry.aclose()
+        finally:
+            await registry_redis.aclose()
+            await infra.close()

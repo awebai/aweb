@@ -22,6 +22,7 @@ from aweb.messaging.recipient import Recipient
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, TypedDict
 from uuid import UUID
+from starlette.requests import Request
 
 import asyncpg
 from awid.registry import RegistryError
@@ -72,6 +73,7 @@ from aweb.message_events import MailSentContext
 from aweb.identity_auth_deps import MessagingAuth, auth_dids, participant_dids
 from aweb.identity_binding import observe_current_identity_binding
 from aweb.member_team_key import recipient_not_found
+from aweb.team_auth_deps import recheck_request_standing
 from aweb.messaging.address_auth import (
     identity_recipient,
     local_recipient_for_own_route,
@@ -132,13 +134,14 @@ from aweb.messaging.kinds import (
     MessageTransport,
 )
 from aweb.messaging.recipients import (
-    RecipientIdentityBinding,
     resolve_address_recipient,
 )
 from aweb.messaging.runtime import MessagingRuntime
 from aweb.messaging.delivery_policy import DeliverySender, DeliveryPolicyRefused
+from aweb.messaging.delivery_policy import domain_authority_for_message
 from aweb.messaging.refusals import DeliveryRefusalCode
 from aweb.messaging.sender_address import sender_address as _sender_address
+from aweb.request_evidence import request_evidence, sealed_commit
 from aweb.messaging.sender_address import sender_signature_address
 from aweb.messaging.signatures import (
     MessageSignatureShapeError,
@@ -537,7 +540,7 @@ def _prepare_remote_mail_envelope(
     """Bind the outbound envelope to the preserved sender signature and target.
 
     Receiver-Wide Replay And Contact Compatibility
-    (docs/identity-messaging-contract.md:338-348) separates the protected artifact
+    (docs/identity-messaging-contract.md:340-350) separates the protected artifact
     from transport routing and persistence. This preparation performs no send.
     """
     is_encrypted = payload.content_mode == ContentMode.ENCRYPTED
@@ -823,6 +826,7 @@ async def deliver_remote_mail_and_project_locally(
                     address=recipient.get("address"),
                     agent_id=to_agent_id or recipient.get("agent_id"),
                     signed_did=None,
+                    current_did_key=recipient.get("did_key"),
                     wake_dids=(recipient.get("did_aw"), recipient.get("did_key")),
                 ),
                 content=mail_content_for_storage(
@@ -1081,6 +1085,8 @@ async def _commit_mail_continuation(
     recipient: Mapping[str, Any],
     sender: DeliverySender,
     registry_client,
+    domain_authority=None,
+    standing_request: Request | None = None,
 ) -> StoredMail:
     """Recheck stored-route policy and commit the message under its read locks."""
     if message.conversation_id is None:
@@ -1092,6 +1098,7 @@ async def _commit_mail_continuation(
         await admit_message_delivery(
             send_db,
             registry_client=registry_client,
+            domain_authority=domain_authority,
             recipient=recipient,
             recipient_did=message.recipient.did,
             to_agent_id=message.recipient.agent_id,
@@ -1103,6 +1110,9 @@ async def _commit_mail_continuation(
         stored = await store_mail(send_db, message=message)
         await touch_conversation_activity(
             send_db, conversation_id=message.conversation_id
+        )
+        await recheck_request_standing(
+            standing_request, tx, agent_id=message.sender.agent_id
         )
     return stored
 
@@ -1240,6 +1250,7 @@ async def send_mail_conversation_continuation(
     await admit_message_delivery(
         db,
         registry_client=runtime.registry_client,
+        domain_authority=domain_authority_for_message(runtime, payload),
         recipient=recipient,
         recipient_did=recipient_participant["did"],
         to_agent_id=recipient.get("agent_id"),
@@ -1254,48 +1265,56 @@ async def send_mail_conversation_continuation(
     _require_fresh_mail_attestation(payload)
     try:
         with agent_wake_scope(runtime.agent_wake_publisher):
-            message_id, server_received_at = await _commit_mail_continuation(
-                db,
-                recipient=recipient,
-                registry_client=runtime.registry_client,
-                sender=DeliverySender(
-                    did=sender_did,
-                    address=sender_address,
-                    verified_dids=tuple(auth_dids(auth)),
-                ),
-                message=MailStorageInput(
-                    local_team_id=continuation.conversation.get("team_id")
-                    or auth.team_id,
-                    sender=MailSender(
+            message_id, server_received_at = await sealed_commit(
+                lambda: _commit_mail_continuation(
+                    db,
+                    recipient=recipient,
+                    registry_client=runtime.registry_client,
+                    domain_authority=domain_authority_for_message(runtime, payload),
+                    standing_request=runtime.standing_request,
+                    sender=DeliverySender(
                         did=sender_did,
-                        alias=auth.alias,
                         address=sender_address,
-                        agent_id=auth.agent_id,
+                        verified_dids=tuple(auth_dids(auth)),
                     ),
-                    recipient=MailRecipient(
-                        did=recipient_participant["did"],
-                        alias=recipient_participant.get("alias")
-                        or recipient.get("alias"),
-                        address=recipient.get("address"),
-                        agent_id=recipient.get("agent_id"),
-                        signed_did=historical_target["signed_did"]
-                        if historical_target is not None
-                        else None,
-                        wake_dids=(recipient.get("did_aw"), recipient.get("did_key")),
+                    message=MailStorageInput(
+                        local_team_id=continuation.conversation.get("team_id")
+                        or auth.team_id,
+                        sender=MailSender(
+                            did=sender_did,
+                            alias=auth.alias,
+                            address=sender_address,
+                            agent_id=auth.agent_id,
+                        ),
+                        recipient=MailRecipient(
+                            did=recipient_participant["did"],
+                            alias=recipient_participant.get("alias")
+                            or recipient.get("alias"),
+                            address=recipient.get("address"),
+                            agent_id=recipient.get("agent_id"),
+                            current_did_key=recipient.get("did_key"),
+                            signed_did=historical_target["signed_did"]
+                            if historical_target is not None
+                            else None,
+                            wake_dids=(
+                                recipient.get("did_aw"),
+                                recipient.get("did_key"),
+                            ),
+                        ),
+                        content=mail_content_for_storage(
+                            payload, encrypted_metadata=encrypted_metadata
+                        ),
+                        attestation=MailAttestation(
+                            signature=payload.signature,
+                            signed_payload=payload.signed_payload,
+                            id_chain=id_chain,
+                        ),
+                        priority=payload.priority,
+                        message_id=msg_uuid,
+                        conversation_id=conversation_id,
+                        id_availability=replay_lookup.availability,
                     ),
-                    content=mail_content_for_storage(
-                        payload, encrypted_metadata=encrypted_metadata
-                    ),
-                    attestation=MailAttestation(
-                        signature=payload.signature,
-                        signed_payload=payload.signed_payload,
-                        id_chain=id_chain,
-                    ),
-                    priority=payload.priority,
-                    message_id=msg_uuid,
-                    conversation_id=conversation_id,
-                    id_availability=replay_lookup.availability,
-                ),
+                )
             )
     except (
         MailConversationExists,
@@ -1455,8 +1474,6 @@ async def resolve_mail_target(
     payload: SendMessageRequest,
     runtime: MessagingRuntime,
     source: str,
-    *,
-    recipient_binding: RecipientIdentityBinding | None = None,
 ) -> MailTarget:
     """Resolve whom a send names, before any of it is stored.
 
@@ -1482,7 +1499,6 @@ async def resolve_mail_target(
         payload=payload,
         runtime=runtime,
         source=source,
-        recipient_binding=recipient_binding,
     )
 
 
@@ -1658,7 +1674,6 @@ async def _resolve_new_mail_target(
     payload: SendMessageRequest,
     runtime: MessagingRuntime,
     source: str,
-    recipient_binding: RecipientIdentityBinding | None,
 ) -> MailTarget:
     """Resolve the explicit recipient selectors and require their agreement."""
     selectors = MailSelectors(
@@ -1681,7 +1696,6 @@ async def _resolve_new_mail_target(
                     payload=payload,
                     runtime=runtime,
                     source=source,
-                    recipient_binding=recipient_binding,
                 ),
             )
             continue
@@ -1703,7 +1717,6 @@ async def _read_mail_target_fact(
     payload: SendMessageRequest,
     runtime: MessagingRuntime,
     source: str,
-    recipient_binding: RecipientIdentityBinding | None,
 ) -> Mapping[str, Any] | None:
     """Read the recipient one selector names, as the mail target rule asks."""
     if need.fact is MailTargetFact.SELECTED_MEMBER:
@@ -1729,7 +1742,6 @@ async def _read_mail_target_fact(
             address=need.value,
             source=source,
             kind=MessageKind.MAIL,
-            binding=recipient_binding,
             signed_payload=payload.signed_payload,
             signature=payload.signature,
         )
@@ -1773,13 +1785,16 @@ async def send_mail(
         content_mode=payload.content_mode,
         priority=payload.priority,
     )
-    return await _send_mail_to_resolved_target(
-        db,
-        auth=auth,
-        target=target,
-        payload=payload,
-        runtime=runtime,
-    )
+    # The send's registry evidence is read before its transactions, once per
+    # request; each commit decides under its locks from it (request_evidence).
+    async with request_evidence():
+        return await _send_mail_to_resolved_target(
+            db,
+            auth=auth,
+            target=target,
+            payload=payload,
+            runtime=runtime,
+        )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1817,6 +1832,7 @@ async def _commit_new_local_mail(
         await authorize_message_delivery(
             send_db,
             registry_client=runtime.registry_client,
+            domain_authority=domain_authority_for_message(runtime, payload),
             recipient_agent=recipient,
             sender_did=sender_did,
             sender_address=sender_address,
@@ -1864,6 +1880,7 @@ async def _commit_new_local_mail(
                     address=recipient.get("address"),
                     agent_id=to_agent_id or recipient.get("agent_id"),
                     signed_did=None,
+                    current_did_key=recipient.get("did_key"),
                     wake_dids=(
                         recipient.get("did_aw"),
                         recipient.get("did_key"),
@@ -1882,6 +1899,9 @@ async def _commit_new_local_mail(
                 conversation_id=conversation["conversation_id"],
                 id_availability=replay_lookup.availability,
             ),
+        )
+        await recheck_request_standing(
+            runtime.standing_request, tx, agent_id=auth.agent_id
         )
 
     return _LocalMailCommit(
@@ -1992,15 +2012,18 @@ async def _send_mail_to_resolved_target(
         )
 
     try:
-        if msg_uuid is not None or payload.content_mode == ContentMode.ENCRYPTED:
-            await authorize_message_delivery(
-                db,
-                registry_client=runtime.registry_client,
-                recipient_agent=recipient,
-                sender_did=sender_did,
-                sender_address=sender_address,
-                sender_verified_dids=auth_dids(auth),
-            )
+        # Every send reads its policy evidence here, outside the transaction,
+        # and refuses a replay it is not authorized for; the commit decides
+        # again, under its locks, from that evidence.
+        await authorize_message_delivery(
+            db,
+            registry_client=runtime.registry_client,
+            domain_authority=domain_authority_for_message(runtime, payload),
+            recipient_agent=recipient,
+            sender_did=sender_did,
+            sender_address=sender_address,
+            sender_verified_dids=auth_dids(auth),
+        )
         encrypted_metadata = _validate_encrypted_payload(
             payload,
             auth=auth,
@@ -2025,14 +2048,16 @@ async def _send_mail_to_resolved_target(
             with agent_wake_scope(runtime.agent_wake_publisher):
                 # The conversation and its first message commit together: a refused
                 # delivery leaves no conversation behind.
-                committed = await _commit_new_local_mail(
-                    db,
-                    runtime=runtime,
-                    auth=auth,
-                    target=target,
-                    payload=payload,
-                    encrypted_metadata=encrypted_metadata,
-                    replay_lookup=replay_lookup,
+                committed = await sealed_commit(
+                    lambda: _commit_new_local_mail(
+                        db,
+                        runtime=runtime,
+                        auth=auth,
+                        target=target,
+                        payload=payload,
+                        encrypted_metadata=encrypted_metadata,
+                        replay_lookup=replay_lookup,
+                    )
                 )
                 message_id = committed.message_id
                 server_received_at = committed.server_received_at

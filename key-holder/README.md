@@ -34,7 +34,8 @@ aweb-key-holder --state /private/holder/state \
 
 The first person's certificate is issued by the private operator command
 `issue-person --person <did:aw> --identity-key <did:key>` on the holder host.
-The person completes `aw id human register FILE` with their keychain key.
+The person prepares their key with `aweb id human init --domain D` and completes
+`aweb id human register FILE --human ID --human-domain D` with their keychain key.
 There is no enrolment or creation evidence. There is no operator HTTP route.
 After that, a current person can use `aw id human add --issuer URL ...` without
 an approval key when no requirement is configured. Agents, unrelated keys,
@@ -168,6 +169,48 @@ intent. Old signed intents stay in the append-only audit. Rows with evidence
 are never replaced; activation uses current public Trust without reapplying
 the completed ceremony's deadline.
 
+Issuance invitations let a current person issue one more person's ID under the
+organisation's domain, authorised once at invitation (`docs/id-certificates.md`,
+"Human issuance and pending registration"):
+
+- `POST /v1/issuance-invitations` is signed by a current person, as for
+  enrollment. The body is `{"recipient", "policy", "verifier"?}`, with `policy`
+  either `verified_email` or `independent_comparison`. The answer is 201 with
+  the invitation: `invitation_id`, `issuer`, `domain`, `parent`, `kind: human`,
+  the normalised `recipient`, `policy`, `verifier` and `expires_at`. It is
+  valid for 7 days. The person's standing is checked now, and again when the
+  holder signs. While `organisation.human.add` requires approval, invitations
+  are refused with `human_approval_required`.
+- `POST /v1/issuance-invitations/{id}/request` takes the recipient's own
+  signed ID certificate request, `{"request", "statement"?}`, both unpadded
+  base64url. It needs no other authentication. The request must be a human
+  issue request for this invitation, domain and namespace parent; otherwise
+  `request_binding_mismatch`.
+  - Under `verified_email`, the request must carry a mailbox-verification
+    statement (`docs/id-certificates.md`, "Mailbox-verification statement").
+    It must come from the verifier pinned on the invitation, at the key the
+    holder still trusts for it, and must bind this exact request. The holder
+    then signs and answers 200 `{"state": "issued", "response"}`. Evidence
+    problems refuse with `mailbox_<code>` and bind nothing.
+  - Under `independent_comparison`, the first request binds the invitation
+    and the answer is 202 `{"state": "pending", "waiting_for":
+    "inviter_comparison", "request_id", "subject_key"}`. A request with
+    another key voids the invitation.
+  - A retry of the issued request gets the original response. Any other
+    request is refused `invitation_consumed`.
+- `GET /v1/issuance-invitations/{id}` shows the invitation and its bound
+  request to its inviter only.
+- `POST /v1/issuance-invitations/{id}/approve` lets the inviter approve, with
+  `{"request_id", "subject_key"}`, the exact bound request of a comparison
+  invitation, after comparing its fingerprint with the recipient.
+
+An invitation issues one ID and grants no team membership. A verifier is
+trusted by starting the holder with `--mailbox-verifier BASE_URL=DID_KEY`,
+repeatable: the verifier's canonical base URL (an https origin with an
+optional path prefix, the team server URL rule) and its statement key. An
+invitation pins one of them when it is made. Removing or changing that pin
+refuses the invitation's statements with `mailbox_verifier_untrusted`.
+
 Replacing a lost enrolled key is not implemented; today a person who loses their only enrolled key is issued a new ID by the operator and enrols again, and the old ID is revoked. Enrol two keys.
 
 Before starting an existing private volume, apply the ordered schema migrations
@@ -198,3 +241,34 @@ The image runs as UID 1001. Its state volume's `state` child is created by
 The application receives no state mount. The test component path exercises
 real DNS, AWID, PostgreSQL and Redis; its software authenticator is not evidence
 of a physical key or completion of the separate Chromium/service journey.
+
+## Routine admission to an already published own-domain team
+
+Run the responder under the protected holder's OS user. The requesting machine
+and its agents do not get the holder state, policy file or executable
+configuration. The operator installs the matching native client where those
+processes cannot replace it. The person's identity stays in its own custody.
+
+For a team whose current key is in this store, whose ordinary membership role
+is published in the organisation record and whose aweb service is registered
+and published, run one responder for the team:
+
+```sh
+aweb-key-holder --state /private/holder/state \
+  --registry-origin https://registry.example.org --origin https://holder.example.org \
+  admission --team main --service https://aweb.example.org/api \
+  --holder "example.org holder" --aweb /opt/aweb/bin/aweb
+```
+
+Use the same policy file and grading settings as the holder's issuance service
+if configured. The holder runs the native admission policy in a private worker.
+It signs the existing queue list and exact answers with the current team key and
+keeps the admission journal and signature audit under protected custody.
+Ordinary machine-delegated seat admission follows fixed policy without an extra
+approval prompt. A missing holder leaves an ordinary launch pending on the
+original request. The bare-key native wake responder remains an explicit
+alternative for teams operated in that custody model.
+
+The responder consumes an already published team's admission queue. The
+existing offline founding remains separate. In particular, the protected
+holder's current rules do not authorize signing a new organisation record.

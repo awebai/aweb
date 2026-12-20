@@ -19,6 +19,7 @@ from redis.asyncio import Redis
 
 from aweb.agent_wake import AgentWakeHub, AgentWakePublisher
 from aweb.attachments import AttachmentBackend
+from aweb.config import require_member_standing
 from aweb.db import DatabaseInfrastructure
 from aweb.federation.activation import (
     FederationAuthorityActivation,
@@ -29,7 +30,9 @@ from aweb.internal_auth import ProxyVerificationConfig, application_proxy_verifi
 from aweb.mcp.server import ManagedMCPApp, create_mcp_app
 from aweb.migrations import pending_native_migrations
 from aweb.mutation_hooks import create_mutation_handler
+from aweb.messaging.mail_changes import MailChangeReadBudget
 from aweb.outbox_recovery import start_outbox_recovery, stop_outbox_recovery
+from aweb.standing_admission import build_standing_feeds
 from aweb.resource_startup import (
     start_agent_wakes,
     stop_agent_wakes,
@@ -221,11 +224,18 @@ async def start_native_resources(
             )
             cleanup.push_async_callback(resources.federation_authority.aclose)
             api_app.state.federation_authority = resources.federation_authority
+            standing_feeds = build_standing_feeds(registry_client)
+            cleanup.push_async_callback(standing_feeds.aclose)
+            api_app.state.standing_feeds = standing_feeds
             resources._stage = ResourceStartupStage.WAKES
             cleanup.push_async_callback(stop_agent_wakes, api_app)
             await start_agent_wakes(api_app, redis)
             resources.agent_wake_publisher = api_app.state.agent_wake_publisher
             resources.agent_wake_hub = api_app.state.agent_wake_hub
+            if require_member_standing():
+                authority = MailChangeReadBudget()
+                api_app.state.mail_change_authority = authority
+                cleanup.push_async_callback(authority.close)
             resources._stage = ResourceStartupStage.MCP
             resources.mcp_app = mcp_factory(resources)
             if not isinstance(resources.mcp_app, ManagedMCPApp):

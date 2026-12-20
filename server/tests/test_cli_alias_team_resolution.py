@@ -313,11 +313,11 @@ async def memberships(env, tmp_path, registry_url, *, missing):
         binary, tmp_path, child_env, "id", "team", "switch", TEAM
     )
     assert code == 0, (switched, stderr)
-    code, status, stderr = await run_aw(
-        binary, tmp_path, child_env, "workspace", "status"
+    code, teams, stderr = await run_aw(
+        binary, tmp_path, child_env, "id", "team", "list"
     )
-    assert code == 0, (status, stderr)
-    assert status["selected_team"] == TEAM
+    assert code == 0, (teams, stderr)
+    assert teams["active_team"] == TEAM
     alpha_sender = await env.db.fetch_value(
         "SELECT agent_id FROM {{tables.agents}} WHERE team_id=$1 AND did_key=$2",
         TEAM,
@@ -577,7 +577,7 @@ async def test_bare_alias_never_changes_team_on_unknown_roster(
         ), dict(stored)
         if condition in ("available", "https"):
             # Direct roster sends store the global participant's stable ID
-            # (docs/identity-messaging-contract.md:126–131).
+            # (docs/identity-messaging-contract.md:128–133).
             assert stored["to_did"] == expected.stable_id, dict(stored)
             assert stored["to_agent_id"] is None, dict(stored)
         else:

@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import HTTPException, Request
 
 from aweb.application_state import application_registry_client
+from aweb.config import require_member_standing
 from aweb.auth_context import (
     MessagingAuth,
     TeamIdentity,
@@ -24,6 +25,7 @@ from aweb.member_team_key import (
     member_key_columns_sql,
     read_member_projection,
 )
+from aweb.standing_admission import recheck_member_standing, require_bound_row
 from aweb.team_auth_deps import admitted_member_projection
 from aweb.team_registry import native_database_manager
 
@@ -89,11 +91,34 @@ async def require_valid_stream_grant(
         raise HTTPException(status_code=403, detail=GRANT_TERMINAL_DETAILS[reason])
 
 
+async def standing_stream_terminal_reason(
+    request: Request, db, *, agent_id
+) -> str | None:
+    """At the standing cutover, a stream's ongoing member check.
+
+    The member's row must still bind the exact admitted credential, and the
+    statement that admitted this request must still admit against the applied
+    feed: otherwise the stream ends and the member renews and reconnects. No
+    registry read.
+    """
+    admitted = getattr(request.state, "member_standing", None)
+    if admitted is None:
+        return "team_membership_not_current"
+    feeds, receipt = admitted
+    try:
+        await require_bound_row(db, agent_id=agent_id, admitted=receipt)
+        recheck_member_standing(feeds, receipt)
+    except HTTPException:
+        return "team_membership_not_current"
+    return None
+
+
 async def _certificate_terminal_reason(
     request: Request,
     identity: StreamIdentity,
     row: MemberProjection | None,
     *,
+    db,
     continue_on_registry_outage: bool = False,
 ) -> str | None:
     checked_key = identity.verified_team_did_key
@@ -104,6 +129,10 @@ async def _certificate_terminal_reason(
         or not current_member(row, checked_key=checked_key)
     ):
         return "team_membership_not_current"
+    if require_member_standing():
+        return await standing_stream_terminal_reason(
+            request, native_database_manager(db), agent_id=row["agent_id"]
+        )
     registry = application_registry_client(request.app.state)
     try:
         member = await current_membership(
@@ -154,6 +183,7 @@ async def grant_terminal_reason(
             request,
             identity,
             row,
+            db=db,
             continue_on_registry_outage=continue_on_registry_outage,
         )
     now = datetime.now(timezone.utc)
@@ -214,43 +244,15 @@ def agent_event_allowed(identity: TeamIdentity, event: dict[str, Any]) -> bool:
     if identity.grant is None:
         return True
     event_type = str(event.get("type") or "")
-    if event_type == "actionable_mail":
+    if event_type in ("actionable_mail", "message_draft"):
         return grant_has_scope(identity, "mail.read")
-    if event_type in {"actionable_chat", "actionable_room_post"}:
+    if event_type == "actionable_chat":
         return grant_has_scope(identity, "chat.read")
     if event_type.startswith("control_") or event_type in GRANT_TERMINAL_DETAILS:
         return grant_has_scope(identity, "events.read")
     # Unknown/app/work events may carry coordination/application data. Fail
     # closed for grants unless coord.read is also present.
     return grant_has_scope(identity, "coord.read")
-
-
-_STATUS_CATEGORY_SCOPE = {
-    "message": "mail.read",
-    "chat": "chat.read",
-    "reservation": "coord.read",
-    "task": "coord.read",
-}
-
-
-def allowed_status_categories(identity: TeamIdentity) -> set[str] | None:
-    if identity.grant is None:
-        return None
-    scopes = set(identity.grant.scopes or ())
-    return {
-        category
-        for category, scope in _STATUS_CATEGORY_SCOPE.items()
-        if scope in scopes
-    }
-
-
-def status_event_allowed(identity: TeamIdentity, event: dict[str, Any]) -> bool:
-    if identity.grant is None:
-        return True
-    event_type = str(event.get("type") or "")
-    category = event_type.split(".", 1)[0]
-    allowed = allowed_status_categories(identity) or set()
-    return category in allowed
 
 
 class NeverGrantStreamGuard:

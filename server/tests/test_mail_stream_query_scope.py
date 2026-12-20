@@ -3,7 +3,7 @@
 import json
 import os
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -37,20 +37,27 @@ def _nodes(plan):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "has_succession", [False, True], ids=["ordinary", "succession"]
+    ("has_succession", "tied"),
+    [(False, False), (True, False), (False, True)],
+    ids=["ordinary", "succession", "tied-activity"],
 )
 async def test_mail_tick_uses_recipient_index_on_large_unread_history(
-    aweb_cloud_db, has_succession
+    aweb_cloud_db, has_succession, tied
 ):
     db = aweb_cloud_db.aweb_db
     # Keep all acceptance/retention triggers active while bounded fixture writes
     # stay within the serving database's per-command deadline.
-    for first in range(1, 100001, 1000):
+    fixture_size = 101000 if tied else 100000
+    for first in range(1, fixture_size + 1, 1000):
         await db.execute(
             """
-            INSERT INTO {{tables.messages}} (from_did, to_did, body, read_at)
-            SELECT 'did:aw:peer', 'did:aw:other-' || n,
-                   'historical mail', CASE WHEN n % 10 = 0 THEN NULL ELSE NOW() END
+            INSERT INTO {{tables.messages}} (message_id, from_did, to_did, body, read_at)
+            SELECT CASE WHEN n > 100000 THEN lpad(n::text, 32, '0')::uuid
+                        ELSE gen_random_uuid() END,
+                   'did:aw:peer',
+                   CASE WHEN n > 100000 THEN 'did:aw:viewer' ELSE 'did:aw:other-' || n END,
+                   'historical mail', CASE WHEN n > 100000 OR n % 10 = 0
+                                           THEN NULL ELSE NOW() END
             FROM generate_series($1::integer, $2::integer) n
             """,
             first,
@@ -123,10 +130,15 @@ async def test_mail_tick_uses_recipient_index_on_large_unread_history(
         result = await _current_actionable_mail(
             observed, inbox_dids=["did:aw:viewer"], mail_scope=scope
         )
-        assert {r["message_id"] for r in result} == expected
-        assert all(r["unread_count"] == len(expected) for r in result)
-    assert not any("participant_successions" in q for q, _ in observed.calls)
-    query, args = next((q, a) for q, a in observed.calls if "WITH unread AS" in q)
+        if tied:
+            assert [r["message_id"] for r in result] == [
+                str(UUID(f"{number:032}")) for number in range(100951, 101001)
+            ]
+            assert all(r["unread_count"] == 1000 for r in result)
+        else:
+            assert {r["message_id"] for r in result} == expected
+            assert all(r["unread_count"] == len(expected) for r in result)
+    query, args = next((q, a) for q, a in observed.calls if "WITH windowed AS" in q)
     rows = await db.fetch_all("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query, *args)
     plan = rows[0]["QUERY PLAN"]
     if isinstance(plan, str):
@@ -142,7 +154,18 @@ async def test_mail_tick_uses_recipient_index_on_large_unread_history(
     )
     assert scans and all(n["Node Type"] != "Seq Scan" for n in scans)
     assert any("to_did" in n.get("Index Cond", "") for n in _nodes(plan[0]["Plan"]))
-    assert "EXISTS" not in query.upper()
+    assert "LIMIT 51" in query
+    assert "mail_unread_totals" in query
+    # Each candidate DID receives a recipient-index seek. Historical access is
+    # evaluated inside that seek, and can reject messages in another thread.
+    examined = sum(
+        (scan["Actual Rows"] + scan.get("Rows Removed by Filter", 0))
+        * scan["Actual Loops"]
+        for scan in scans
+    )
+    assert examined <= 51 * len(args[1])
+    if tied:
+        assert examined == 51
 
     # Optional retained comparison with the exact main SQL, supplied by the
     # author harness; runtime never imports or substitutes another revision.
@@ -187,7 +210,7 @@ async def test_stream_scope_does_not_return_ordinary_conversation_history(
     scope = await load_mail_succession_scope(
         observed, viewer_dids=["did:aw:viewer", "did:key:viewer"]
     )
-    assert scope.identity_threads == ()
+    assert scope.recipient_dids == ()
     assert len(observed.calls) == 1
     query, args = observed.calls[0]
     rows = await db.fetch_all("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query, *args)

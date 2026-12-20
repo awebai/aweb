@@ -1,24 +1,18 @@
 """The per-session number of chat messages and read receipts.
 
 A trigger takes each number from chat_sessions.last_seq under the session's row
-lock, for every writer; migration 048 numbers the rows that existed before it.
+lock, for every writer.
 """
 
 from __future__ import annotations
 
 import asyncio
-import shutil
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
-from pgdbm import AsyncDatabaseManager, AsyncMigrationManager
 
-import aweb
 
-MIGRATIONS = Path(aweb.__file__).parent / "migrations" / "aweb"
-SEQ_MIGRATION = "048_chat_session_seq.sql"
 LOCK_WAIT_BOUND_SECONDS = 5
 
 
@@ -200,91 +194,14 @@ async def test_a_read_receipt_takes_a_number_when_it_is_written_or_changes(
 
 
 @pytest.mark.asyncio
-async def test_migration_numbers_existing_rows_and_later_writes_continue(
-    shared_test_pool, tmp_path
-):
-    await AsyncDatabaseManager(pool=shared_test_pool, schema=None).execute(
-        "CREATE SCHEMA aweb"
-    )
-    db = AsyncDatabaseManager(pool=shared_test_pool, schema="aweb")
-    staged = tmp_path / "migrations"
-    staged.mkdir()
-    for migration in sorted(MIGRATIONS.glob("*.sql")):
-        if migration.name < SEQ_MIGRATION:
-            shutil.copy(migration, staged / migration.name)
-    manager = AsyncMigrationManager(
-        db,
-        migrations_path=str(staged),
-        module_name="chat-seq-upgrade-test",
-        migrations_table="schema_migrations",
-    )
-    await manager.apply_pending_migrations()
-
-    noon = datetime(2026, 7, 26, 12, 0, tzinfo=timezone.utc)
-    busy = await _session(db, "did:aw:alice", "did:aw:bob", "did:aw:carol")
-    # Two messages share a timestamp; message_id breaks the tie.
-    tied = sorted([uuid4(), uuid4()])
-    earliest, latest = uuid4(), uuid4()
-    await _insert_message(
-        db, busy, message_id=latest, created_at=noon + timedelta(minutes=2)
-    )
-    await _insert_message(
-        db, busy, message_id=tied[1], created_at=noon + timedelta(minutes=1)
-    )
-    await _insert_message(
-        db, busy, message_id=tied[0], created_at=noon + timedelta(minutes=1)
-    )
-    await _insert_message(db, busy, message_id=earliest, created_at=noon)
-    await db.execute(
-        """
-        INSERT INTO {{tables.chat_read_receipts}} (session_id, did, last_read_message_id, last_read_at)
-        VALUES ($1, 'did:aw:carol', $2, $3), ($1, 'did:aw:bob', $2, $4), ($1, 'did:aw:alice', NULL, NULL)
-        """,
-        busy,
-        earliest,
-        noon + timedelta(minutes=5),
-        noon + timedelta(minutes=3),
-    )
-    receipts_only = await _session(db, "did:aw:bob", "did:aw:alice")
-    await db.execute(
-        """
-        INSERT INTO {{tables.chat_read_receipts}} (session_id, did, last_read_at)
-        VALUES ($1, 'did:aw:bob', $2), ($1, 'did:aw:alice', $2)
-        """,
-        receipts_only,
-        noon,
-    )
-    empty = await _session(db)
-
-    shutil.copy(MIGRATIONS / SEQ_MIGRATION, staged / SEQ_MIGRATION)
-    await manager.apply_pending_migrations()
-
-    async def receipt_numbers(session_id: UUID) -> dict[str, int]:
-        rows = await db.fetch_all(
-            "SELECT did, seq FROM {{tables.chat_read_receipts}} WHERE session_id = $1",
-            session_id,
+async def test_a_session_numbers_its_messages_uniquely(aweb_cloud_db):
+    assert (
+        await aweb_cloud_db.aweb_db.fetch_value(
+            """
+            SELECT pg_get_constraintdef(oid) FROM pg_constraint
+            WHERE conrelid = 'aweb.chat_messages'::regclass
+              AND conname = 'chat_messages_session_seq_unique'
+            """
         )
-        return {row["did"]: row["seq"] for row in rows}
-
-    assert [await _seq(db, message_id) for message_id in (earliest, *tied, latest)] == [
-        1,
-        2,
-        3,
-        4,
-    ]
-    assert await receipt_numbers(busy) == {
-        "did:aw:alice": 5,
-        "did:aw:bob": 6,
-        "did:aw:carol": 7,
-    }
-    assert await receipt_numbers(receipts_only) == {"did:aw:alice": 1, "did:aw:bob": 2}
-    assert [
-        await _last_seq(db, session_id) for session_id in (busy, receipts_only, empty)
-    ] == [7, 2, 0]
-
-    assert await _seq(db, await _insert_message(db, busy)) == 8
-    assert await _seq(db, await _insert_message(db, empty)) == 1
-    with pytest.raises(Exception, match="chat_messages_session_seq_unique"):
-        await db.execute(
-            "UPDATE {{tables.chat_messages}} SET seq = 1 WHERE message_id = $1", latest
-        )
+        == "UNIQUE (session_id, seq)"
+    )

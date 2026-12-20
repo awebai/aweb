@@ -6,18 +6,24 @@ membership evidence remains a failure, never an offline observation.
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from awid.registry import RegistryClient
 from redis.asyncio import Redis
 
 from aweb.application_state import RegistryClientUnavailable
 from aweb.hooks import MutationCallback
-from aweb.outbox_recovery import recover_outboxes
-from aweb.presence_transitions import PresenceReconciliationResult, reconcile_presence
+from aweb.outbox_recovery import OUTBOX_RECOVERY_INTERVAL_SECONDS, recover_outboxes
+from aweb.presence_transitions import (
+    PresenceReconciliationResult,
+    reconcile_presence,
+)
 
 if TYPE_CHECKING:
     from aweb.embedding import DatabaseInfrastructure
@@ -39,7 +45,8 @@ class NativeMaintenanceFailure:
 
 @dataclass(frozen=True, kw_only=True)
 class NativeMaintenanceResult:
-    presence: PresenceReconciliationResult
+    # None when another process of the deployment holds this interval.
+    presence: PresenceReconciliationResult | None
 
 
 class NativeMaintenanceError(RuntimeError):
@@ -60,12 +67,69 @@ class NativeMaintenanceError(RuntimeError):
         )
 
 
+@asynccontextmanager
+async def maintenance_stage_ownership(db, *, name: str) -> AsyncIterator[Any | None]:
+    """Yield the short transaction that owns this stage's cadence claim, or None.
+
+    Its advisory lock serializes the claim and is released with the transaction.
+    """
+    async with db.transaction() as tx:
+        owned = await tx.fetch_value(
+            "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))",
+            f"aweb.maintenance.{name}",
+        )
+        yield tx if owned is True else None
+
+
+# A recorded interval covers most of the tick, not all of it: a fixed-rate
+# host's next on-time tick, which can land a little before a full interval has
+# passed on the database clock, still finds it passed. Processes still run the
+# stage at most once per 90% of the interval between them.
+_INTERVAL_CLAIM_FRACTION = 0.9
+
+
+async def maintenance_interval_started(owner, *, name: str) -> datetime | None:
+    """Return the database time if the stage's previous interval has passed.
+
+    Read-only, on the owning transaction: under ownership no other process can
+    decide the same interval before its claim is recorded.
+    """
+    row = await owner.fetch_one(
+        """
+        SELECT clock_timestamp() AS now,
+               (SELECT expires_at FROM {{tables.maintenance_leases}} WHERE name = $1)
+                   AS expires_at
+        """,
+        name,
+    )
+    if row["expires_at"] is not None and row["expires_at"] > row["now"]:
+        return None
+    return row["now"]
+
+
+async def record_maintenance_interval(
+    owner, *, name: str, started_at: datetime, seconds: float
+) -> None:
+    """Claim this interval, so the next run waits for the cadence to expire."""
+    await owner.execute(
+        """
+        INSERT INTO {{tables.maintenance_leases}} AS lease (name, expires_at)
+        VALUES ($1, $2::timestamptz + make_interval(secs => $3::double precision))
+        ON CONFLICT (name) DO UPDATE SET expires_at = EXCLUDED.expires_at
+        """,
+        name,
+        started_at,
+        seconds,
+    )
+
+
 async def run_native_maintenance(
     *,
     db_infra: DatabaseInfrastructure,
     redis: Redis,
     registry_client: RegistryClient | None,
     on_mutation: MutationCallback | None,
+    interval_seconds: float = OUTBOX_RECOVERY_INTERVAL_SECONDS,
 ) -> NativeMaintenanceResult:
     """Attempt outbox recovery and unattended presence before reporting failure.
 
@@ -73,11 +137,15 @@ async def run_native_maintenance(
     A missing configuration is accepted only to report a named presence failure
     while preserving mounted servers' existing automatic outbox progress. It
     never selects a shadow client, skips authority checks or publishes offline.
-    Hosts invoke this at their existing outbox_recovery interval; NATIVE-owned
-    resources use the same function. No connections are constructed or closed.
+    Hosts invoke this at their existing outbox_recovery interval and pass it as
+    interval_seconds; NATIVE-owned resources use the same function. Presence is
+    reconciled by one process of the deployment per interval, and never by two at
+    once: the others report presence as None. No connections are constructed or
+    closed.
     """
     failures = []
     completed = set()
+    presence = None
     try:
         await recover_outboxes(
             aweb_db=db_infra.get_manager("aweb"),
@@ -95,9 +163,30 @@ async def run_native_maintenance(
     try:
         if registry_client is None:
             raise RegistryClientUnavailable()
-        presence = await reconcile_presence(
-            db_infra, redis, registry_client=registry_client
-        )
+        stage = NativeMaintenanceStage.PRESENCE_RECONCILIATION.value
+        # Own only the durable cadence claim. The connection and advisory lock
+        # are released before any team reads registry or Redis evidence.
+        async with maintenance_stage_ownership(
+            db_infra.get_manager("aweb"), name=stage
+        ) as owner:
+            started_at = (
+                await maintenance_interval_started(owner, name=stage)
+                if owner is not None
+                else None
+            )
+            if started_at is not None:
+                await record_maintenance_interval(
+                    owner,
+                    name=stage,
+                    started_at=started_at,
+                    seconds=interval_seconds * _INTERVAL_CLAIM_FRACTION,
+                )
+        if started_at is not None:
+            # Presence is a recomputable snapshot. A stopped claimant spends
+            # the interval, and the next tick recomputes anything it missed.
+            presence = await reconcile_presence(
+                db_infra, redis, registry_client=registry_client
+            )
         completed.add(NativeMaintenanceStage.PRESENCE_RECONCILIATION)
     except Exception as exc:
         logger.exception("Native maintenance presence reconciliation failed")

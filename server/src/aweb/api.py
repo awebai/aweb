@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import httpx
 from awid.dns_verify import DomainVerifier
+from awid.registry import DomainRegistryResolver
 from awid.external_authority import SystemTXTOutcomeResolver
 from awid.federation_errors import FederationAuthorityError
 from awid.log import canonical_server_origin
@@ -27,10 +28,6 @@ from .certificate_error_transport import install_certificate_error_handlers
 from .team_control_error_transport import install_team_control_error_handlers
 from .config import get_public_origin, get_settings
 from .connection_scope import ConnectionScopeMiddleware
-from .coordination.routes.repos import router as repos_router
-from .coordination.routes.tasks import router as tasks_router
-from .coordination.routes.team_instructions import instructions_router
-from .coordination.routes.team_roles import roles_router
 from .coordination.routes.workspaces import router as workspaces_router
 from .db import DatabaseInfrastructure
 from .db import db_infra as default_db_infra
@@ -43,13 +40,10 @@ from .outbox_recovery import OutboxRecoveryStarter
 from .request_compression import RequestDecompressionFastAPI
 from .resource_startup import start_agent_wakes as start_agent_wakes
 from .resource_startup import stop_agent_wakes as stop_agent_wakes
-from .routes.agent_activity import router as agent_activity_router
-from .routes.agent_status import router as agent_status_router
 from .routes.agents import router as agents_router
 from .routes.app_hooks import router as app_hooks_router
 from .routes.apps import router as apps_router
 from .routes.chat import router as chat_router
-from .routes.claims import router as claims_router
 from .routes.connect import router as connect_router
 from .routes.contacts import router as contacts_router
 from .routes.conversations import router as conversations_router
@@ -58,12 +52,11 @@ from .routes.events import router as events_router
 from .routes.federation import router as federation_router
 from .routes.hook_bindings import router as hook_bindings_router
 from .routes.identity_grants import router as identity_grants_router
+from .routes.mail_changes import router as mail_changes_router
 from .routes.messages import router as messages_router
-from .routes.reservations import router as reservations_router
-from .routes.room import router as room_router
 from .routes.service_registration import router as service_registration_router
+from .routes.team_admission_requests import router as team_admission_requests_router
 from .routes.session_leases import router as session_leases_router
-from .routes.status import router as status_router
 from .routing_utils import move_mount_before_spa_fallback
 from .error_responses import install_service_error_handlers
 
@@ -216,6 +209,7 @@ class _RegistryClientOptions(TypedDict):
     member_signing_keys: dict[str, bytes]
     transport: httpx.AsyncBaseTransport | None
     domain_verifier: DomainVerifier | None
+    domain_registry_resolver: DomainRegistryResolver | None
 
 
 def _build_awid_registry_client(
@@ -223,6 +217,7 @@ def _build_awid_registry_client(
     redis: Redis | None,
     transport: httpx.AsyncBaseTransport | None = None,
     domain_verifier: DomainVerifier | None = None,
+    domain_registry_resolver: DomainRegistryResolver | None = None,
 ) -> RegistryClient:
     settings = get_settings()
     registry_url = settings.awid_registry_url
@@ -233,6 +228,7 @@ def _build_awid_registry_client(
         "member_signing_keys": settings.awid_member_signing_keys,
         "transport": transport,
         "domain_verifier": domain_verifier,
+        "domain_registry_resolver": domain_registry_resolver,
     }
     if redis is not None:
         return CachedRegistryClient(redis_client=redis, **client_kwargs)
@@ -295,6 +291,7 @@ def _make_library_lifespan(
     redis: Redis,
     awid_transport: httpx.AsyncBaseTransport | None,
     domain_verifier: DomainVerifier | None,
+    domain_registry_resolver: DomainRegistryResolver | None = None,
     *,
     host_runs_outbox_recovery: bool = False,
 ):
@@ -313,7 +310,7 @@ def _make_library_lifespan(
         logger.info("Starting aweb coordination server (library mode)")
         async with AsyncExitStack() as cleanup:
             registry = _build_awid_registry_client(
-                app, redis, awid_transport, domain_verifier
+                app, redis, awid_transport, domain_verifier, domain_registry_resolver
             )
             cleanup.push_async_callback(registry.aclose)
             async with start_native_resources(
@@ -340,6 +337,7 @@ def create_app(
     public_origin: str | None = None,
     awid_transport: httpx.AsyncBaseTransport | None = None,
     domain_verifier: DomainVerifier | None = None,
+    domain_registry_resolver: DomainRegistryResolver | None = None,
     host_runs_outbox_recovery: bool = False,
     proxy_verification: ProxyVerificationConfig | None = None,
 ) -> FastAPI:
@@ -359,6 +357,10 @@ def create_app(
         domain_verifier: The `_awid` DNS lookup the AWID registry client uses
                         for namespace authority (library mode only), such as
                         a host's in-process AWID's own; real DNS otherwise.
+        domain_registry_resolver: The registry the AWID registry client reads
+                        each domain from (library mode only), for a host whose
+                        awid_transport serves more than one registry; the
+                        configured registry otherwise.
         host_runs_outbox_recovery: The host runs aweb.outbox_recovery's
                         recover_outboxes on its own scheduler. Otherwise an app
                         that receives no lifespan (a mount) starts the recovery
@@ -408,6 +410,8 @@ def create_app(
         raise ValueError("awid_transport is available in library mode only")
     if domain_verifier is not None and not library_mode:
         raise ValueError("domain_verifier is available in library mode only")
+    if domain_registry_resolver is not None and not library_mode:
+        raise ValueError("domain_registry_resolver is available in library mode only")
 
     # Validate db_infra is initialized in library mode
     if library_mode:
@@ -423,6 +427,7 @@ def create_app(
             redis,
             awid_transport,
             domain_verifier,
+            domain_registry_resolver,
             host_runs_outbox_recovery=host_runs_outbox_recovery,
         )
     else:
@@ -573,15 +578,12 @@ def create_app(
         )
 
     app.include_router(agents_router)
-    app.include_router(agent_status_router)
-    app.include_router(agent_activity_router)
     app.include_router(apps_router)
     app.include_router(hook_bindings_router)
     app.include_router(app_hooks_router)
     app.include_router(connect_router)
     app.include_router(chat_router)
     app.include_router(dashboard_router)
-    app.include_router(claims_router)
     app.include_router(contacts_router)
     app.include_router(conversations_router)
     app.include_router(events_router)
@@ -590,17 +592,12 @@ def create_app(
     from aweb.routes.messaging import router as messaging_router
 
     app.include_router(messaging_router)
+    app.include_router(mail_changes_router)
     app.include_router(messages_router)
-    app.include_router(room_router)
-    app.include_router(reservations_router)
     app.include_router(session_leases_router)
     app.include_router(service_registration_router)
-    app.include_router(status_router)
-    app.include_router(instructions_router)
-    app.include_router(roles_router)
-    app.include_router(tasks_router)
+    app.include_router(team_admission_requests_router)
     app.include_router(workspaces_router)
-    app.include_router(repos_router)
 
     if not host_runs_outbox_recovery:
         app.add_middleware(OutboxRecoveryStarter)

@@ -1,0 +1,381 @@
+{
+  "schemaVersion": 1,
+  "packages": {
+    "oats.apps": {
+      "pin": {
+        "url": "https://github.com/awebai/oats-apps.git",
+        "ref": "v1.0.0",
+        "path": "oats-package"
+      },
+      "commit": "9260538644747c25d36b6cc229ac7920eeacc9db",
+      "tagObject": "70abdcabb8f7576de7a7843811d6d75fbb8fc3bf",
+      "manifestText": "{\n  \"package\": \"oats.apps\",\n  \"version\": \"1.0.0\",\n  \"description\": \"Independently selectable Folio and Library guidance capabilities.\",\n  \"compatibility\": {\n    \"oats\": \">=0.47.0\"\n  },\n  \"capabilities\": [\n    \"capabilities/oats-folio\",\n    \"capabilities/oats-library\"\n  ]\n}\n",
+      "manifestSha256": "77ae1633f9e2f00b5e4607a403c426b1351e9769cac934cf26fa5d93edf36e9f",
+      "entries": [
+        {
+          "path": "capabilities/oats-folio",
+          "type": "directory"
+        },
+        {
+          "path": "capabilities/oats-folio/injects",
+          "type": "directory"
+        },
+        {
+          "path": "capabilities/oats-folio/injects/folio.md",
+          "type": "file",
+          "mode": "100644",
+          "size": 1074,
+          "sha256": "bd17877dfcde7366fa655f3801d9e52a22d8ce0cb2e6c6ab495852f0801aa153"
+        },
+        {
+          "path": "capabilities/oats-folio/oats.json",
+          "type": "file",
+          "mode": "100644",
+          "size": 457,
+          "sha256": "7a923d9a8ca85beff4b81b37bd27f620bfecf2a053625ce0e815aeefe84586de"
+        },
+        {
+          "path": "capabilities/oats-folio/skills",
+          "type": "directory"
+        },
+        {
+          "path": "capabilities/oats-folio/skills/folio",
+          "type": "directory"
+        },
+        {
+          "path": "capabilities/oats-folio/skills/folio/SKILL.md",
+          "type": "file",
+          "mode": "100644",
+          "size": 2825,
+          "sha256": "bb8ac3739a0eb4a5e1721ef16ef163bee851c34d3e683b40eaf325a37732d165"
+        },
+        {
+          "path": "capabilities/oats-folio/skills/folio/references",
+          "type": "directory"
+        },
+        {
+          "path": "capabilities/oats-folio/skills/folio/references/assets.md",
+          "type": "file",
+          "mode": "100644",
+          "size": 1698,
+          "sha256": "890224266880c182453a9dd62e082c5011f90fc266f7b938ea4fd78833553ee3"
+        },
+        {
+          "path": "capabilities/oats-folio/skills/folio/references/commands.md",
+          "type": "file",
+          "mode": "100644",
+          "size": 4992,
+          "sha256": "b7894e6b93fc06079f182346a1ad50ef9b66faf9fb059537e5b22d85cca8720c"
+        },
+        {
+          "path": "capabilities/oats-folio/skills/folio/references/documents.md",
+          "type": "file",
+          "mode": "100644",
+          "size": 2005,
+          "sha256": "6becca2fb557b61e538a5cb8f8b107207863449c60f3cfd95a6fdf7bb2ab27f2"
+        },
+        {
+          "path": "capabilities/oats-folio/skills/folio/references/presentations.md",
+          "type": "file",
+          "mode": "100644",
+          "size": 2389,
+          "sha256": "070ec780b576d750413ef0d56c3cb994ae7a3a1f04f12b08a3915d38b1aa4a35"
+        },
+        {
+          "path": "capabilities/oats-folio/skills/folio/references/seat-and-evidence.md",
+          "type": "file",
+          "mode": "100644",
+          "size": 4827,
+          "sha256": "45aabcc476c6fc6db198e2d56252d0c42e24fb17a904b758dcc86b990a753677"
+        },
+        {
+          "path": "capabilities/oats-library",
+          "type": "directory"
+        },
+        {
+          "path": "capabilities/oats-library/injects",
+          "type": "directory"
+        },
+        {
+          "path": "capabilities/oats-library/injects/library.md",
+          "type": "file",
+          "mode": "100644",
+          "size": 1491,
+          "sha256": "2553e860f37281bba579ddbf135d47f29464ee5ce92d789fb5da09a8bc98e356"
+        },
+        {
+          "path": "capabilities/oats-library/oats.json",
+          "type": "file",
+          "mode": "100644",
+          "size": 479,
+          "sha256": "9e85b081e2cbc78d9fd776796b4f4def6ad5addeac54aca9febc5d04a210cea7"
+        },
+        {
+          "path": "capabilities/oats-library/skills",
+          "type": "directory"
+        },
+        {
+          "path": "capabilities/oats-library/skills/library",
+          "type": "directory"
+        },
+        {
+          "path": "capabilities/oats-library/skills/library/SKILL.md",
+          "type": "file",
+          "mode": "100644",
+          "size": 3328,
+          "sha256": "1bd964eb92ad08fbf8a279454d33204823ee04955bf23768c8ff6eb2d2ffbc6e"
+        },
+        {
+          "path": "capabilities/oats-library/skills/library/references",
+          "type": "directory"
+        },
+        {
+          "path": "capabilities/oats-library/skills/library/references/bindings-and-materialization.md",
+          "type": "file",
+          "mode": "100644",
+          "size": 1968,
+          "sha256": "e18e1b315db6530d7468b43c1c418aef270aa0fa47d311aeeef4b5b44de6c88a"
+        },
+        {
+          "path": "capabilities/oats-library/skills/library/references/commands.md",
+          "type": "file",
+          "mode": "100644",
+          "size": 5838,
+          "sha256": "0dac7d7092a3ee1e95f92bac58ff47811ff9e3f1d911f8e698fceccfba1882be"
+        },
+        {
+          "path": "capabilities/oats-library/skills/library/references/private-shelf.md",
+          "type": "file",
+          "mode": "100644",
+          "size": 2560,
+          "sha256": "3de840c900caec6706e13cb49b1141eb8bcd261504bfa8ecaff86f65a8d47d5e"
+        },
+        {
+          "path": "capabilities/oats-library/skills/library/references/proposals-and-publishing.md",
+          "type": "file",
+          "mode": "100644",
+          "size": 3401,
+          "sha256": "89668014dea48d297678af1c1782499bd88660152ed54f2f1b1f177a18a0cff0"
+        },
+        {
+          "path": "capabilities/oats-library/skills/library/references/public-catalog.md",
+          "type": "file",
+          "mode": "100644",
+          "size": 1259,
+          "sha256": "e566e3e8ae44c4627a00a85109f7f24b53528482d0bda0cd26950fafd7b6cfb8"
+        },
+        {
+          "path": "capabilities/oats-library/skills/library/references/seat-and-evidence.md",
+          "type": "file",
+          "mode": "100644",
+          "size": 5401,
+          "sha256": "d43338e18637dbd04f08dc96beef59980b05e51175a63ffedd021f4e88c2af0f"
+        }
+      ]
+    },
+    "oats.authoring": {
+      "pin": {
+        "url": "https://github.com/awebai/oats-authoring.git",
+        "ref": "v1.0.3",
+        "path": "oats-package"
+      },
+      "commit": "5b2bed13b3b10ba7488dc6a828f36ff8a99aa6ec",
+      "tagObject": "f7ccef93373b42d1cf07cea317be8a60b34aba03",
+      "manifestText": "{\n  \"package\": \"oats.authoring\",\n  \"version\": \"1.0.3\",\n  \"description\": \"Official additive OATS guidance for capability, skill, and soul authoring.\",\n  \"compatibility\": {\n    \"oats\": \">=0.25.0\"\n  },\n  \"capabilities\": [\n    \".\"\n  ]\n}\n",
+      "manifestSha256": "720ed032f974b250e685489eeb992f2294176b51cfa344092ee5ac548fad229e",
+      "entries": [
+        {
+          "path": ".",
+          "type": "directory"
+        },
+        {
+          "path": "./LICENSE",
+          "type": "file",
+          "mode": "100644",
+          "size": 1071,
+          "sha256": "549762a3949c109455d73fabcd2340e98bd32ecbb6fea0fcac9ba7f5d41e52fd"
+        },
+        {
+          "path": "./oats-package.json",
+          "type": "file",
+          "mode": "100644",
+          "size": 233,
+          "sha256": "720ed032f974b250e685489eeb992f2294176b51cfa344092ee5ac548fad229e"
+        },
+        {
+          "path": "./oats.json",
+          "type": "file",
+          "mode": "100644",
+          "size": 333,
+          "sha256": "c2e4ae4156cc4099fd5eea70715f4d566e9b970c150a93cf2184fd84c779a0a5"
+        },
+        {
+          "path": "./skills",
+          "type": "directory"
+        },
+        {
+          "path": "./skills/integration-authoring",
+          "type": "directory"
+        },
+        {
+          "path": "./skills/integration-authoring/SKILL.md",
+          "type": "file",
+          "mode": "100644",
+          "size": 3701,
+          "sha256": "df76d072aa1a3cb4bb07d315d484c0b60ddc8e6ac8a16e774feadbac541f4467"
+        },
+        {
+          "path": "./skills/skill-craft",
+          "type": "directory"
+        },
+        {
+          "path": "./skills/skill-craft/SKILL.md",
+          "type": "file",
+          "mode": "100644",
+          "size": 5880,
+          "sha256": "4188b8db9e9baea053b1923c0c4589de4b1c99ff7e21f98e23ad4a507bb35f69"
+        },
+        {
+          "path": "./skills/soul-craft",
+          "type": "directory"
+        },
+        {
+          "path": "./skills/soul-craft/SKILL.md",
+          "type": "file",
+          "mode": "100644",
+          "size": 6500,
+          "sha256": "f6048530467ec5f9bceb4a70c55b7a4997257d68389e82408fe1488f3d736b26"
+        }
+      ]
+    },
+    "oats.jira": {
+      "pin": {
+        "url": "https://github.com/awebai/oats-jira.git",
+        "ref": "v1.0.1",
+        "path": "oats-package"
+      },
+      "commit": "917b77bf2a6700144243f2cf0629c10ed48a44bc",
+      "tagObject": "e5b06c3527a6943aea6bd18de6e448b8b7b57e25",
+      "manifestText": "{\n  \"package\": \"oats.jira\",\n  \"version\": \"1.0.1\",\n  \"description\": \"Official OATS tasks integration for Jira using Atlassian's acli command-line interface.\",\n  \"compatibility\": {\n    \"oats\": \">=0.26.0\"\n  },\n  \"capabilities\": [\n    \"capabilities/oats-jira\"\n  ]\n}\n",
+      "manifestSha256": "31c9abcf068966e17d41c577715b83fec6d3fa005de081f104e6394742e57f77",
+      "entries": [
+        {
+          "path": "capabilities/oats-jira",
+          "type": "directory"
+        },
+        {
+          "path": "capabilities/oats-jira/bin",
+          "type": "directory"
+        },
+        {
+          "path": "capabilities/oats-jira/bin/oats-jira.mjs",
+          "type": "file",
+          "mode": "100755",
+          "size": 2227,
+          "sha256": "5c2248b5cf6d492181431e4d478183c2786a5846fe650e8d9a7d15c7879c8d15"
+        },
+        {
+          "path": "capabilities/oats-jira/injects",
+          "type": "directory"
+        },
+        {
+          "path": "capabilities/oats-jira/injects/jira.md",
+          "type": "file",
+          "mode": "100644",
+          "size": 588,
+          "sha256": "d718188a4af266b03f93a783790c680b6fef4a2a7fe1de9ef86811e9f364e4f5"
+        },
+        {
+          "path": "capabilities/oats-jira/oats.json",
+          "type": "file",
+          "mode": "100644",
+          "size": 621,
+          "sha256": "f5de43f3e2c3beec6c3dcfa09683b99c6c0e3314bd3b610227968a713d7e92cc"
+        },
+        {
+          "path": "capabilities/oats-jira/skills",
+          "type": "directory"
+        },
+        {
+          "path": "capabilities/oats-jira/skills/jira-tasks",
+          "type": "directory"
+        },
+        {
+          "path": "capabilities/oats-jira/skills/jira-tasks/SKILL.md",
+          "type": "file",
+          "mode": "100644",
+          "size": 8273,
+          "sha256": "afe481e8b3acf9e180c231893db9be4f568382ae3d9a27d5ad6de1c15256e292"
+        }
+      ]
+    },
+    "oats.linear": {
+      "pin": {
+        "url": "https://github.com/awebai/oats-linear.git",
+        "ref": "v1.0.1",
+        "path": "oats-package"
+      },
+      "commit": "b400e891d256a01513063ba10f77170e151cd1f6",
+      "tagObject": "ad76aa4ae2120b6eafb53f6742be38b3469ed117",
+      "manifestText": "{\n  \"package\": \"oats.linear\",\n  \"version\": \"1.0.1\",\n  \"description\": \"Official OATS tasks integration for Linear with JSON-first GraphQL issue commands.\",\n  \"compatibility\": {\n    \"oats\": \">=0.26.0\"\n  },\n  \"capabilities\": [\n    \"capabilities/oats-linear\"\n  ]\n}\n",
+      "manifestSha256": "cd6c80eedad58c44ea1f208fabeb0966ac6486a039e9b4023587f015c2596495",
+      "entries": [
+        {
+          "path": "capabilities/oats-linear",
+          "type": "directory"
+        },
+        {
+          "path": "capabilities/oats-linear/bin",
+          "type": "directory"
+        },
+        {
+          "path": "capabilities/oats-linear/bin/oats-linear-hook.mjs",
+          "type": "file",
+          "mode": "100755",
+          "size": 1676,
+          "sha256": "223091d0049c7c01828265ee48b1b29d94ddfebff7ab63d68d0f2f3e4034ce4a"
+        },
+        {
+          "path": "capabilities/oats-linear/bin/oats-linear.mjs",
+          "type": "file",
+          "mode": "100755",
+          "size": 14389,
+          "sha256": "073ddb5224015b70042c53a6508ad59fbdf48da414e4fa0681c032fba8fc639b"
+        },
+        {
+          "path": "capabilities/oats-linear/injects",
+          "type": "directory"
+        },
+        {
+          "path": "capabilities/oats-linear/injects/linear.md",
+          "type": "file",
+          "mode": "100644",
+          "size": 446,
+          "sha256": "564898eff46cce4e35a85d584a735b57817e70862d6a3a65cce38112c9aea547"
+        },
+        {
+          "path": "capabilities/oats-linear/oats.json",
+          "type": "file",
+          "mode": "100644",
+          "size": 704,
+          "sha256": "b14bb9078139648d938b95d8e93edb527e0e72dd7197dcd3a034dca581d036b5"
+        },
+        {
+          "path": "capabilities/oats-linear/skills",
+          "type": "directory"
+        },
+        {
+          "path": "capabilities/oats-linear/skills/linear-tasks",
+          "type": "directory"
+        },
+        {
+          "path": "capabilities/oats-linear/skills/linear-tasks/SKILL.md",
+          "type": "file",
+          "mode": "100644",
+          "size": 8706,
+          "sha256": "6c7e994761157fbdfa6fa9b32329b048a03f4a8c7d91da67133f733d4c30c7da"
+        }
+      ]
+    }
+  }
+}

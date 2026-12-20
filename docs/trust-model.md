@@ -338,7 +338,7 @@ can authorize the explicit transition:
 ```bash
 aw team admin replace-key alice \
   --old-did-key did:key:OLD \
-  --home agents/instances/alice \
+  --home ~/agents/alice \
   --generate-new-key
 ```
 
@@ -396,7 +396,12 @@ The client half is quantified: verifiers cache a team's revocation list for at
 most 60 seconds (hard worst case 120 seconds through the stale-while-revalidate
 window), matching the federation authority reuse ceiling. Against an honest,
 available registry, a revocation therefore takes effect on enforcement within
-about a minute. Raising that constant is a trust-model change, not a tuning
+about a minute. Acts that create authority (connect, grant mint, app
+installation and approval) do not use that cache: they read revocation live
+and commit only on evidence less than 30 seconds old. A live read made after
+the registry has committed a removal refuses; an observation made just before
+it may still commit within those 30 seconds, as no fence spans the registry
+and the server. Raising that constant is a trust-model change, not a tuning
 decision. An implemented extension (owner decision, 2026-08-17): during
 registry FAILURE, verifiers serve the last-known revocation set while it is at
 most 15 minutes old — every such serve, and every failed refresh inside the
@@ -467,17 +472,26 @@ The registry's answer for a team's key is not authority on its own. A relying
 server (the aweb server, and every naapp through `aweb_naapp`) pins the key it
 first admits for a team: the aweb server's `teams.team_did_key`, written at
 admission, and a naapp's `team_key_pins`. Every read that takes authority from
-the team key (certificate checks, controller routes such as key replacement and
-status-host designation, owner acts and app-task authorization) uses the
+the team key (certificate checks, controller routes such as key replacement,
+owner acts and app-task authorization) uses the
 registry's key only when it equals the pin. A different key is accepted only
-with the namespace controller's `rotate_team_key` act, which AWID keeps exactly
-as signed and serves at `GET /v1/namespaces/{domain}/teams/{name}/key-act`.
+with the namespace controller's key act, which AWID keeps exactly as signed
+and serves at `GET /v1/namespaces/{domain}/teams/{name}/key-act`. The standing
+registry keeps both a `create_team` act naming the initial key and a
+`rotate_team_key` act naming the resulting key.
 The verifier (`awid.team_key_acts`) requires that the act names exactly that
 team and key, that its signature verifies, that its signer is the controller
 **DNS** names for the domain (`_awid.<domain>` or the nearest ancestor record,
 never the registry's `controller_did`), and that it was signed after the act
-behind the current pin. The pin then moves by compare-and-swap. Anything else
-is logged as one warning line,
+behind the current pin. A hosted child has no record of its own, so the
+inherited record names its parent's controller. A child holding a distinct key
+is accepted only through the delegation witness the registry serves with the
+child's namespace (`{parent_domain,parent_controller_key,controller_key}`,
+[id-certificates.md](https://github.com/awebai/aweb/blob/main/docs/id-certificates.md)): its parent must be the inherited
+record's domain, its parent key the key that record names, and its controller
+the child's current controller. A found exact record always wins. A missing
+child record, or a distinct controller without that witness, refuses. The pin
+then moves by compare-and-swap. Anything else is logged as one warning line,
 `team_key_pin_mismatch team=<id> pinned=<key> served=<key> reason=<reason> enforced=<true|false>`,
 and, while enforcement is on, fails closed with 401 `team_key_unverified`.
 One case is neither accepted nor refused: when the registry's act names a
@@ -507,26 +521,25 @@ team's current key across processes, so a stale registry read cannot move the
 pin back to an older key and remove the team's members. It does not stop a
 registry that serves another key and withholds the act: that answer looks like
 a rotation from before acts were kept, and the pin moves to it. Closing that
-needs enforcement, which hosted organisations cannot have until the act check
-accepts the delegation evidence their inherited DNS record carries (aweb-adfl):
-a hosted namespace has no `_awid` record of its own, so no act of its
-controller verifies against DNS.
+needs enforcement. Hosted organisations can have it because the act check
+accepts their parent's delegation, as described above.
 
 Named residuals:
 
 - **First admission trusts the registry.** A key substituted before a team's
   first contact with a server is pinned. It cannot coexist silently with the
-  genuine team: the team's real certificates fail under it. The `create_team`
-  act does not sign the key, so first admission has no act to check.
+  genuine team: the team's real certificates fail under it. Initial pinning
+  still uses the admitted registry key. A relying service can independently
+  verify the initial key when it requires the standing registry's signed
+  creation act.
 - **Delegated child namespaces** whose controller is a distinct key authorized
-  by the parent, with no `_awid` record of their own, cannot present an act DNS
-  verifies: the inherited record names the parent's key. Under enforcement
-  their servers refuse a rotated key until the server operator re-pins it.
-  Hosted children register either their parent's controller key or a distinct
-  controller key. Before enforcement serves
-  hosted teams, an inherited authority must accept the child's controller
-  through the parent-signed delegation, or hosted team keys are rotated and
-  re-pinned first.
+  by the parent, with no `_awid` record of their own, verify an act through the
+  delegation the registry recorded when it checked the parent's signature
+  (`register_namespace`, `rotate_namespace_controller`). DNS binds the
+  witness's parent key; the parent's signature itself is checked by the
+  registry, not by the relying server. A registry that records a delegation
+  the parent never signed can therefore move a hosted child's pin, as it can
+  name the child's controller for certificates.
 - **A pin set at first sight uses its admission time as the floor.** A signed
   act must be strictly newer than that admission before it can establish a
   different key. Once an act has set the pin, its signing time is the floor
@@ -578,7 +591,8 @@ gives one answer for an address that was retired and one that never existed, so
 no history cut is drawn.
 
 The delivering server can never delete a pin or its anti-rollback anchor. When
-the team roster gives a team-scoped member name to a local identity, the name's
+the team roster or the read's membership projection gives a team-scoped member
+name to a local identity, the name's
 previous holder's pin moves to a retired key (`retired:<name>@<time>`) that no
 lookup reaches, keeping its record and anchor, and the name is free for the
 holder the roster names. A pin at a real `domain/name` address is never touched
@@ -601,15 +615,26 @@ interval. Go and TypeScript clients both pass
 
 For a sender shown only by a display alias, with no address, `verified` means
 the message was signed by the key shown; there is no identity claim behind the
-alias, so this rule has nothing to confirm. A local team sender is still
-checked against the reader's own team roster.
+alias, so this rule has nothing to confirm. A local team sender is checked
+against the delivery server's read-time membership projection for its team (its
+current key and certificate standing), or against the reader's own team roster
+when the server does not provide it.
 
 The cases are shared by both clients in
 [`test-vectors/trust/first-contact-v1.json`](https://github.com/awebai/aweb/blob/main/test-vectors/trust/first-contact-v1.json).
 
 Local single-team identities skip persistent global TOFU pinning. Their current
-key is refreshed against the live team roster; a changed key that cannot be
+key is refreshed against the read's membership projection or, without it, the
+live team roster; a changed key that cannot be
 reconciled is not silently accepted.
+
+A command reads the live roster once for all the messages it verifies. A
+long-running read, such as `aweb mail sync`, keeps that read for its whole
+life, so a sender that the kept roster lacks gets one more read, and the read
+decides: a sender it lists is checked as usual, a sender it still lacks is
+`identity_mismatch`, and a failed read leaves that sender
+`verification_stale`. Each sender gets at most one such read in a command;
+its answer, the failure included, stands for the rest of the command.
 
 The visible outcomes mean:
 
@@ -701,7 +726,7 @@ and accepting the relationship are distinct operations.
 
 ## Identity grant streams and revocation
 
-Grant-backed agent event and status streams validate the grant before response
+Grant-backed agent event streams validate the grant before response
 headers and are capped at 300 seconds, or the grant expiry if sooner. They do
 not poll the registry or grant row after opening. Revocation of a grant, its
 subject, or its issuing certificate therefore stops notifications at the next

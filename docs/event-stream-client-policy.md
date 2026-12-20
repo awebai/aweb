@@ -118,12 +118,11 @@ comments.
 
 ### 7. Catch-up after any reconnect
 
-The stream has no cursor. The snapshot the server sends when a stream opens
-raises what is still unread or pending, and that snapshot is the only
-catch-up. A client does not replay events from memory across a reconnect.
-This is the existing rule ([terminal wake broker, "Reconnect and crash
-windows"](terminal-wake-broker.md#reconnect-and-crash-windows)); it is
-restated because the delays above are only acceptable with it.
+Clients that omit `after` catch up from the server's current unread and
+pending snapshot. A client using [cursor mode](receiving-events.md#raw-event-stream)
+must reconnect from its last applied cursor. Admission to an in-memory
+queue cannot advance a durable cursor. A client does not replay events from
+memory across a reconnect.
 
 ### 8. What a client reports
 

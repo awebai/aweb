@@ -3,6 +3,7 @@
 // test. node:test mock timers drive the bundle's setTimeout and Date; the
 // sockets stay real.
 import assert from "node:assert/strict";
+import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { getEventListeners } from "node:events";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -61,6 +62,8 @@ export interface StreamRequest {
   closed: boolean;
   /** Listeners on the session AbortSignal when the request arrived. */
   sessionListeners: number;
+  /** Those listeners themselves, so a test can tell when the attempt's own listener is replaced. */
+  sessionAbortListeners: readonly unknown[];
 }
 
 export type StreamAnswer = (request: StreamRequest, incoming: IncomingMessage) => void;
@@ -101,6 +104,22 @@ export async function startPiSession(
     },
   };
 
+  // The bundle's fetch client keeps its own timers on each socket, created
+  // under this test's mocked clock. A socket that closes after this test ends
+  // clears its timer under the next test's mocked clock, whose queue that
+  // corrupts (Node 22: the next test's backoff sleep was stranded, overdue
+  // and never fired). So the session is released only once every client
+  // socket it opened has closed.
+  const clientSockets: { closed: boolean }[] = [];
+  const onClientSocket = (message: unknown) => {
+    const { socket } = message as { socket: { once(event: "close", listener: () => void): void } };
+    const record = { closed: false };
+    clientSockets.push(record);
+    socket.once("close", () => { record.closed = true; });
+  };
+  subscribe("net.client.socket", onClientSocket);
+  t.after(() => unsubscribe("net.client.socket", onClientSocket));
+
   const server = await startLoopbackServer((incoming, response) => {
     const url = new URL(incoming.url || "/", "http://127.0.0.1");
     if (url.pathname === "/v1/agents/heartbeat") {
@@ -116,6 +135,7 @@ export async function startPiSession(
       response,
       closed: false,
       sessionListeners: sessionSignal ? getEventListeners(sessionSignal, "abort").length : -1,
+      sessionAbortListeners: sessionSignal ? getEventListeners(sessionSignal, "abort") : [],
     };
     response.on("close", () => { request.closed = true; });
     streams.push(request);
@@ -142,9 +162,11 @@ export async function startPiSession(
     try {
       await server.close();
       await eventually(() => streams.every((stream) => stream.closed), "a stream socket outlived the session");
+      await eventually(() => clientSockets.every((socket) => socket.closed), "a client socket outlived the session");
     } catch (error) {
       failures.push(error);
     }
+    unsubscribe("net.client.socket", onClientSocket);
     if (failures.length === 1) throw failures[0];
     if (failures.length) throw new AggregateError(failures, "the Pi session was not released cleanly");
   })();
@@ -181,7 +203,8 @@ export async function startPiSession(
     throw error;
   }
 
-  return { streams, statuses, logs, identityHome, close };
+  const sessionAbortListeners = (): readonly unknown[] => (sessionSignal ? getEventListeners(sessionSignal, "abort") : []);
+  return { streams, statuses, logs, identityHome, sessionAbortListeners, close };
 }
 
 /** The receive receipt's heartbeat time, written when the bundle reads stream bytes. */

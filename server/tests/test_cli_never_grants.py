@@ -294,7 +294,6 @@ async def test_cli_never_grants_real_stack(privacy_app, tmp_path):
                 )
                 paths = [
                     f"/v1/events/stream?{query}",
-                    f"/v1/status/stream?workspace_id={actor.workspace}&{query}",
                     f"/v1/chat/sessions/{session_id}/stream?{query}",
                 ]
                 async with AsyncExitStack() as stack:

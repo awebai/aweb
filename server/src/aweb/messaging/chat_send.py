@@ -25,6 +25,7 @@ from aweb.messaging.recipient import Recipient
 from datetime import datetime, timezone
 from typing import Any, NoReturn
 from uuid import UUID
+from aweb.team_auth_deps import recheck_request_standing
 
 import asyncpg.exceptions
 from awid.federation_errors import FederationAuthorityError
@@ -70,6 +71,7 @@ from aweb.messaging.delivery_policy import (
     DeliveryAttempt,
     DeliverySender,
     authorize_delivery,
+    domain_authority_for_message,
 )
 from aweb.event_types import MutationEventType
 from aweb.message_events import ChatMessageSentContext
@@ -119,9 +121,9 @@ from aweb.messaging.recipient_lookup import (
 from aweb.messaging.recipient_bindings import signed_recipient_matches
 from aweb.messaging.kinds import MessageKind
 from aweb.messaging.recipients import (
-    RecipientIdentityBinding,
     resolve_address_recipient,
 )
+from aweb.request_evidence import request_evidence, sealed_commit
 from aweb.messaging.runtime import MessagingRuntime
 from aweb.messaging.sender_address import sender_address as _sender_address
 from aweb.messaging.sender_address import sender_signature_address
@@ -447,6 +449,7 @@ async def deliver_federated_chat(
         await authorize_message_delivery(
             db,
             registry_client=runtime.registry_client,
+            domain_authority=domain_authority_for_message(runtime, payload),
             recipient_agent=local,
             sender_did=sender_routing_did,
             sender_address=sender_address,
@@ -744,7 +747,7 @@ async def _stored_exact_chat_send(
     """Acknowledge one accepted artifact after ordinary request validation.
 
     Receiver-Wide Replay And Contact Compatibility
-    (docs/identity-messaging-contract.md:366-374) exempts exact plaintext retries
+    (docs/identity-messaging-contract.md:368-376) exempts exact plaintext retries
     from age only. The shared owner decides sameness; this adapter retains chat
     request binding, current sender key and encrypted expiry checks.
     """
@@ -1122,7 +1125,6 @@ async def _resolve_named_recipients(
     to_addresses: list[str],
     signed_payload: str | None = None,
     signature: str | None = None,
-    recipient_binding: RecipientIdentityBinding | None = None,
 ) -> list[Mapping[str, Any]]:
     actor_dids = participant_dids(auth)
     resolved: dict[str, Mapping[str, Any]] = {}
@@ -1192,7 +1194,6 @@ async def _resolve_named_recipients(
             address=address,
             source=source,
             kind=MessageKind.CHAT,
-            binding=recipient_binding,
             signed_payload=signed_payload,
             signature=signature,
         )
@@ -1229,6 +1230,7 @@ async def _preflight_named_chat(
             await authorize_message_delivery(
                 db,
                 registry_client=runtime.registry_client,
+                domain_authority=runtime.contact_domain_reader,
                 recipient_agent=row,
                 sender_did=actor_did,
                 sender_address=sender_address,
@@ -1396,7 +1398,6 @@ async def resolve_chat_targets(
     source: str,
     *,
     session_selection: ChatSessionSelection = ChatSessionSelection.REQUEST_DEFAULT,
-    recipient_binding: RecipientIdentityBinding | None = None,
 ) -> ChatTarget:
     """Resolve whom a send reaches, before any of it is stored.
 
@@ -1442,7 +1443,6 @@ async def resolve_chat_targets(
         to_addresses=selector.to_addresses,
         signed_payload=selector.signed_payload,
         signature=selector.signature,
-        recipient_binding=recipient_binding,
     )
     new_local_plaintext_send = (
         session_selection is ChatSessionSelection.REQUEST_DEFAULT
@@ -1567,6 +1567,7 @@ async def _resolve_session_target(
             await authorize_message_delivery(
                 db,
                 registry_client=runtime.registry_client,
+                domain_authority=runtime.contact_domain_reader,
                 recipient_agent=policy_recipient,
                 sender_did=actor_did,
                 sender_address=sender_address,
@@ -1603,9 +1604,12 @@ async def send_chat(
         return await _dispatch_chat(
             db, auth=auth, target=target, payload=payload, runtime=runtime
         )
-    return await _send_local_chat(
-        db, auth=auth, target=target, payload=payload, runtime=runtime
-    )
+    # The send's registry evidence is read before its transaction, once per
+    # request; the commit decides under its locks from it (request_evidence).
+    async with request_evidence():
+        return await _send_local_chat(
+            db, auth=auth, target=target, payload=payload, runtime=runtime
+        )
 
 
 async def _dispatch_chat(
@@ -1626,11 +1630,16 @@ async def _dispatch_chat(
 
 
 async def _authorize_local_chat_commit(
-    db, *, auth: MessagingAuth, target: ChatTarget, runtime: MessagingRuntime
+    db,
+    *,
+    auth: MessagingAuth,
+    target: ChatTarget,
+    runtime: MessagingRuntime,
+    payload: CreateSessionRequest | SendMessageRequest,
 ) -> None:
     """Hold native policy rows through the write, using the one delivery rule.
 
-    Global And Local Identities (docs/identity-messaging-contract.md:68-99) applies current
+    Global And Local Identities (docs/identity-messaging-contract.md:68-109) applies current
     policy even to a
     stored participant. Raw claim matches provide locks/policy only; a new
     send retains its independently admitted recipient identity and route.
@@ -1669,6 +1678,7 @@ async def _authorize_local_chat_commit(
                 sender=sender,
                 attempt=attempt,
                 registry_client=runtime.registry_client,
+                domain_authority=domain_authority_for_message(runtime, payload),
             )
     if attempt is DeliveryAttempt.STORED_ROUTE:
         await require_agent_chat(
@@ -1686,28 +1696,39 @@ async def _send_local_chat(
 ) -> SentChat:
     """Commit native chat under admission locks, then perform external effects."""
     events = HeldMutationEvents()
-    held_runtime = replace(runtime, on_mutation=events.record)
-    try:
-        with agent_wake_scope(runtime.agent_wake_publisher):
-            async with db.get_manager("aweb").transaction() as tx:
-                send_db = TransactionInfra(db, tx)
-                await _authorize_local_chat_commit(
-                    send_db, auth=auth, target=target, runtime=runtime
-                )
-                sent = await _dispatch_chat(
-                    send_db,
-                    auth=auth,
-                    target=target,
-                    payload=payload,
-                    runtime=held_runtime,
-                )
-    except (QueryError, asyncpg.exceptions.UniqueViolationError) as exc:
-        if not is_unique_write_conflict(exc):
-            raise
+    # Read the policy evidence outside any transaction; each commit below
+    # rechecks the same rule under its locks from it, with no registry reads.
+    await _authorize_local_chat_commit(
+        db, auth=auth, target=target, runtime=runtime, payload=payload
+    )
+
+    async def commit() -> SentChat:
+        # A rolled-back attempt's events never fire: each attempt holds its own.
+        nonlocal events
+        events = HeldMutationEvents()
+        held_runtime = replace(runtime, on_mutation=events.record)
         async with db.get_manager("aweb").transaction() as tx:
             send_db = TransactionInfra(db, tx)
             await _authorize_local_chat_commit(
-                send_db, auth=auth, target=target, runtime=runtime
+                send_db, auth=auth, target=target, runtime=runtime, payload=payload
+            )
+            sent = await _dispatch_chat(
+                send_db,
+                auth=auth,
+                target=target,
+                payload=payload,
+                runtime=held_runtime,
+            )
+            await recheck_request_standing(
+                runtime.standing_request, tx, agent_id=auth.agent_id
+            )
+            return sent
+
+    async def commit_replay() -> SentChat | None:
+        async with db.get_manager("aweb").transaction() as tx:
+            send_db = TransactionInfra(db, tx)
+            await _authorize_local_chat_commit(
+                send_db, auth=auth, target=target, runtime=runtime, payload=payload
             )
             stored = await _stored_exact_chat_send(
                 send_db,
@@ -1717,9 +1738,20 @@ async def _send_local_chat(
                 recipient_rows=target.recipients,
                 actor_dids=participant_dids(auth),
             )
-            if stored is None:
-                raise
-            sent = SentChat(session_id=stored["session_id"], message=dict(stored))
+        if stored is None:
+            return None
+        return SentChat(session_id=stored["session_id"], message=dict(stored))
+
+    try:
+        with agent_wake_scope(runtime.agent_wake_publisher):
+            sent = await sealed_commit(commit)
+    except (QueryError, asyncpg.exceptions.UniqueViolationError) as exc:
+        if not is_unique_write_conflict(exc):
+            raise
+        replayed = await sealed_commit(commit_replay)
+        if replayed is None:
+            raise
+        sent = replayed
         events = HeldMutationEvents()
     # New named sends alone learn contacts; replay receipts have no participants.
     # Namespace/controller resolution belongs outside the message transaction.

@@ -15,14 +15,19 @@ import socket
 import tempfile
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 import uvicorn
 
 from awid.signing import canonical_json_bytes, sign_message
 from test_dashboard_privacy import TEAM, _request, privacy_app  # noqa: F401
-from test_e2ee_local_sender_read_trust import _local_sender_mail, runtime_packages, REPO  # noqa: F401
+from test_e2ee_local_sender_read_trust import (
+    _local_sender_mail,
+    runtime_packages,
+    standing_pi_env,
+    REPO,
+)  # noqa: F401
 
 __all__ = ["privacy_app", "runtime_packages"]
 
@@ -61,8 +66,8 @@ class RecipientListener:
         return f"http://127.0.0.1:{self.port}"
 
 
-async def _until(predicate, description):
-    async with asyncio.timeout(20):
+async def _until(predicate, description, *, timeout=20):
+    async with asyncio.timeout(timeout):
         while not predicate():
             await asyncio.sleep(0.025)
     assert predicate(), description
@@ -108,11 +113,17 @@ async def _mail_while_down(env, cid):
 
 
 def node_runtime_command(name, root):
-    """The Node runtime named channel, pi or core, from this worker's runtime tree."""
+    """The Node runtime named channel, pi-standing or core, from this worker's runtime tree."""
     if name == "channel":
         return ["node", str(REPO / "packages/channel/dist/index.js")]
-    host = "pi_extension_host.mjs" if name == "pi" else "channel_core_session_host.mjs"
-    package = "packages/pi-extension" if name == "pi" else "packages/channel-core"
+    host = (
+        "pi_extension_host.mjs"
+        if name == "pi-standing"
+        else "channel_core_session_host.mjs"
+    )
+    package = (
+        "packages/pi-standing" if name == "pi-standing" else "packages/channel-core"
+    )
     return [
         "node",
         str(Path(__file__).with_name(host)),
@@ -176,6 +187,8 @@ async def _runtime(name, root, binary, env):
         ]
     else:
         command = node_runtime_command(name, root)
+    if name == "pi-standing":
+        run_env = standing_pi_env(run_env, root / "standing-seat")
     process = await asyncio.create_subprocess_exec(
         *command,
         cwd=root,
@@ -194,7 +207,7 @@ async def _runtime(name, root, binary, env):
             if name == "channel":
                 if item.get("method") == "notifications/claude/channel":
                     messages.append(item["params"])
-            elif name == "pi":
+            elif name == "pi-standing":
                 messages.append(item)
             elif name == "core":
                 messages.append(item)
@@ -226,7 +239,7 @@ async def _runtime(name, root, binary, env):
         yield inputs, messages, log_path, process
     finally:
         if process.returncode is None:
-            if name in ("core", "pi"):
+            if name in ("core", "pi-standing"):
                 process.stdin.close()
             else:
                 process.terminate()
@@ -241,13 +254,15 @@ async def _runtime(name, root, binary, env):
             terminal_state.cleanup()
 
 
-@pytest.mark.usefixtures("source_cli_binary")
+@pytest.mark.usefixtures("source_cli_binary", "source_aweb_binary")
 @pytest.mark.asyncio
-@pytest.mark.parametrize("runtime", ["core", "channel", "pi", "wake"])
+@pytest.mark.parametrize("runtime", ["core", "channel", "pi-standing", "wake"])
 async def test_listener_restart_is_operator_only_and_catches_pending_mail(
     privacy_app, runtime_packages, tmp_path, runtime
 ):
-    async with _local_sender_mail(privacy_app, tmp_path, False, False, False) as (
+    async with _local_sender_mail(
+        privacy_app, tmp_path, False, False, False, standing=runtime == "pi-standing"
+    ) as (
         first_id,
         conversation_id,
         binary,
@@ -271,7 +286,7 @@ async def test_listener_restart_is_operator_only_and_catches_pending_mail(
                 process,
             ):
                 await _until(lambda: first_id in inputs(), f"{runtime} first mail")
-                if runtime == "pi":
+                if runtime == "pi-standing":
                     await _until(
                         lambda: any(
                             row.get("customType") == "aweb-welcome" for row in messages
@@ -330,18 +345,28 @@ async def test_listener_restart_is_operator_only_and_catches_pending_mail(
                         if row.get("meta", row.get("details", {})).get("message_id")
                     ]
                     assert len(delivered) == 2, messages
-                async with asyncio.timeout(10):
-                    while True:
-                        inbox = await _request(
-                            privacy_app,
-                            "bob",
-                            "GET",
-                            "/v1/messages/inbox?unread_only=true",
-                        )
-                        assert inbox.status_code == 200, inbox.text
-                        if not inbox.json()["messages"]:
-                            break
-                        await asyncio.sleep(0.025)
+                expected_acks = {first_id, second_id}
+                # Delivery can precede the runtime's asynchronous ack. Wait
+                # for the server's actual read mutations rather than spending
+                # the acknowledgment deadline on repeated inbox HTTP reads.
+                await _until(
+                    lambda: (
+                        expected_acks
+                        <= {
+                            context["message_id"]
+                            for kind, context in privacy_app.dispatched
+                            if kind == "message.acknowledged"
+                            and context["alias"] == "bob"
+                        }
+                    ),
+                    f"{runtime} acknowledged both messages",
+                    timeout=10,
+                )
+                assert await privacy_app.db.fetch_value(
+                    "SELECT count(*) FROM {{tables.messages}} "
+                    "WHERE message_id = ANY($1::uuid[]) AND read_at IS NOT NULL",
+                    [UUID(message_id) for message_id in expected_acks],
+                ) == len(expected_acks)
                 assert process.returncode is None
         finally:
             await listener.stop()

@@ -52,13 +52,13 @@ if runner == "server":
     local.local_services = services
     local.run_suites = suites
     raise SystemExit(local.main())
-import test_user_paths_local as paths
-def admission():
+with local_suite_slots.suite_slot(
+    scope=local_suite_slots.Scope.WHOLE,
+    label=local_suite_slots.SuiteLabel(runner),
+    root=Path.cwd(),
+):
     print("ACTIVE", flush=True)
-    sys.stdin.readline()
-    raise SystemExit(0)
-paths.check_docker = admission
-raise SystemExit(paths.main())
+    raise SystemExit(int(sys.stdin.readline()))
 """
 
 
@@ -143,7 +143,7 @@ class SlotProcesses(unittest.TestCase):
 
     def test_fourth_cross_runner_waits_until_holder_finishes(self):
         holders = self.holders()
-        fourth, events = self.start(runner=SuiteLabel.USER_PATHS)
+        fourth, events = self.start(runner=SuiteLabel.REGISTRY)
         line, trace = self.event(events)
         self.assertTrue(line.startswith("Waiting for local suite slot"), trace)
         for holder, _ in holders:

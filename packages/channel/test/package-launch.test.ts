@@ -1,9 +1,10 @@
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, test } from "vitest";
+import { childEnvironment } from "./helpers/child_env.js";
 import { launchPackagedMCPChild } from "./helpers/packaged_mcp.js";
 
 const channelRoot = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -144,3 +145,22 @@ function restoreEnvironment(name: string, value: string | undefined): void {
     process.env[name] = value;
   }
 }
+
+test("the aw channel ignores a standing seat's variables: it never runs the standing client", async () => {
+  const { standingClient } = await import("../../channel-core/test/helpers/standing_client.js");
+  const client = standingClient({ exit: "wait" });
+  const workdir = mkdtempSync(join(tmpdir(), "aweb-legacy-standing-env-"));
+  try {
+    const legacy = spawn("node", [join(channelRoot, "dist", "index.js")], {
+      cwd: workdir,
+      env: childEnvironment({ HOME: workdir, AWEB_STANDING_IDENTITY_HOME: client.home, AWEB_STANDING_CLIENT: client.path }),
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    const code = await new Promise<number | null>((resolve) => legacy.once("exit", resolve));
+    expect(code).not.toBe(0);
+    expect(client.calls()).toEqual([]);
+  } finally {
+    client.cleanup();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});

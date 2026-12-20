@@ -9,6 +9,7 @@ the namespace root may revoke; only the root may name an earlier cutoff.
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 
 from awid_service.id_tree_clock import Clock, serialization_time
@@ -38,8 +39,13 @@ async def revoke_identity(
     signer: str,
     dns_authority: DomainAuthority | None,
     clock: Clock,
+    count_revoker: Callable[[str], Awaitable[None]],
 ) -> dict:
-    """Revoke ``subject_id`` for ``signer``; return its ``{revoked_at, effective_from}``."""
+    """Revoke ``subject_id`` for ``signer``; return its ``{revoked_at, effective_from}``.
+
+    ``count_revoker`` is called with the revoker once its authority is
+    established, before anything is written.
+    """
     async with db.transaction() as tx:
         namespace = await lock_domain(tx, domain)
         # Every writer of this domain's tree holds the domain lock, so the head
@@ -96,6 +102,11 @@ async def revoke_identity(
                 raise IdentityTreeRefusal("evidence_unavailable", 503)
             if verdict["identity_valid"] is not True:
                 raise IdentityTreeRefusal("revocation_forbidden", 403)
+
+        if actor == ROOT:
+            await count_revoker(f"namespace:{domain}")
+        else:
+            await count_revoker(subject_id if actor == SELF else parent_did)
 
         signer_key_epoch = None
         if actor != ROOT:

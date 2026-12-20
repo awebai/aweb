@@ -4,10 +4,10 @@ import logging
 from contextlib import asynccontextmanager
 
 from awid.dns_verify import DomainAuthority
-from awid.external_authority import RegistryAuthority
 from awid.federation_errors import FederationAuthorityError
 from awid.registry import CachedRegistryClient
 
+from .authority_state import registry_authority_from_cohort
 from .transport import PinnedTransport, admitted_addresses
 
 logger = logging.getLogger(__name__)
@@ -43,14 +43,7 @@ async def received_registry_client(activation, token, did_key, redis):
     )
     if row is None:
         raise FederationAuthorityError("federation_authority_cas_conflict")
-    authority = RegistryAuthority(
-        selection=row["authority_selection"],
-        authority_name=row["authority_name"],
-        controller_did=row["controller_did"],
-        inherited=row["inherited"],
-        registry_explicit=row["registry_explicit"],
-        registry_origin=row["registry_origin"],
-    )
+    authority = registry_authority_from_cohort(row)
     # Reuse strict resolver address admission, including its isolated-test policy.
     try:
         approved_ips = await admitted_addresses(

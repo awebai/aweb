@@ -1,11 +1,34 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 
 from pgdbm import DatabaseConfig
 
-from awid.ratelimit import normalize_service_token
+from awid.external_authority import canonical_protocol_domain
+from awid.federation_errors import FederationAuthorityError
+from awid.ratelimit import normalize_service_token, parse_rate_limits
+
+
+def served_namespaces_from_env() -> frozenset[str] | None:
+    raw = os.getenv("AWID_SERVED_NAMESPACES")
+    if raw is None:
+        return None
+
+    namespaces = frozenset(entry.strip() for entry in raw.split(","))
+    message = (
+        "AWID_SERVED_NAMESPACES must list canonical namespaces separated by commas"
+    )
+    try:
+        canonical = frozenset(
+            canonical_protocol_domain(domain) for domain in namespaces
+        )
+    except FederationAuthorityError as exc:
+        raise ValueError(message) from exc
+    if canonical != namespaces:
+        raise ValueError(message)
+    return namespaces
 
 
 def _env_bool(name: str, *, default: bool = False) -> bool:
@@ -36,6 +59,8 @@ class Settings:
     # defaults (ALTER ROLE ... SET ...).
     database_require_session_settings: bool = False
     database_session_check_timeout_seconds: float = 30.0
+    # Requests each rate limit allows, where this deployment sets its own.
+    rate_limits: Mapping[str, int] = field(default_factory=dict)
     # The pool's ordinary bounds; None keeps pgdbm's defaults. Independent of
     # transaction-pooler mode, which still caps the pool at its own bound.
     database_min_connections: int | None = None
@@ -99,6 +124,7 @@ def get_settings() -> Settings:
         redis_url=redis_url,
         db_schema=schema,
         rate_limit_backend=rate_limit_backend,
+        rate_limits=parse_rate_limits(os.getenv("AWID_RATE_LIMITS")),
         service_token=normalize_service_token(os.getenv("AWID_SERVICE_TOKEN")),
         database_uses_transaction_pooler=uses_transaction_pooler,
         database_pooler_max_connections=pooler_max_connections,

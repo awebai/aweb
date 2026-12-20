@@ -19,6 +19,7 @@ const AGENT_META_CACHE_TTL_MS = 60 * 60 * 1000;
 const AGENT_META_FAILURE_CACHE_MIN_MS = 30_000;
 const AGENT_META_FAILURE_CACHE_JITTER_MS = 30_000;
 const TEAM_ROSTER_CACHE_TTL_MS = 60_000;
+const PRESENTATION_ROSTER_MAX_AGE_MS = 10_000;
 const TEAM_ROSTER_FAILURE_BACKOFF_MIN_MS = 10_000;
 const TEAM_ROSTER_FAILURE_BACKOFF_JITTER_MS = 20_000;
 
@@ -56,9 +57,55 @@ interface LocalAgentResolution {
   lifetime?: string;
 }
 
+/** One member by key: a roster entry, its team and its standing (aweb-aegq.4.9). */
+interface MemberLookupResponse extends LocalAgentResolution {
+  team_id?: string;
+  standing?: string;
+}
+
+/** A server without the member lookup routes: a 404 or 405 without member_not_found. */
+const MEMBER_LOOKUP_UNSUPPORTED = Symbol("member lookup unsupported");
+
+function lookupRefusal(error: unknown): "member_not_found" | typeof MEMBER_LOOKUP_UNSUPPORTED | undefined {
+  const status = (error as { statusCode?: unknown } | null)?.statusCode;
+  if (status !== 404 && status !== 405) return undefined;
+  if (status === 404) {
+    try {
+      const body = String((error as { body?: unknown }).body ?? "");
+      if ((JSON.parse(body) as { detail?: { code?: unknown } }).detail?.code === "member_not_found") {
+        return "member_not_found";
+      }
+    } catch {
+      // Not the lookup's coded answer.
+    }
+  }
+  return MEMBER_LOOKUP_UNSUPPORTED;
+}
+
 interface LocalAgentsResponse {
   team_id?: string;
   agents?: LocalAgentResolution[];
+  truncated?: boolean;
+  has_more?: boolean;
+  next_cursor?: string;
+}
+
+interface TeamRosterSnapshot {
+  byAlias: ReadonlyMap<string, LocalAgentResolution>;
+  incomplete: boolean;
+  receivedAt: number;
+}
+
+export type PresentationRoster = (alias: string, senderDID?: string) => Promise<TeamRosterSnapshot>;
+
+class IncompleteTeamRosterError extends Error {
+  constructor() {
+    super("local alias is absent from an incomplete authenticated team roster");
+  }
+}
+
+function isIncompleteRoster(roster: LocalAgentsResponse): boolean {
+  return roster.truncated === true || roster.has_more === true || !!roster.next_cursor?.trim();
 }
 
 interface AgentMeta {
@@ -68,7 +115,7 @@ interface AgentMeta {
   custody: string;
   controllerDid?: string;
   resolved: boolean;
-  resolutionError?: "not_found" | "unavailable";
+  resolutionError?: "not_found" | "unavailable" | "incomplete";
 }
 
 interface PinCheckpoint {
@@ -107,6 +154,9 @@ export interface SenderMembership {
   team_id: string;
   member_did_aw?: string | null;
   state: "active" | "inactive" | "unknown";
+  /** The member row's current did:key, sent only while active; a server that predates it sends none. */
+  member_did_key?: string | null;
+  member_alias?: string | null;
 }
 
 interface ReceivedSenderCheck {
@@ -124,6 +174,7 @@ interface ResolvedTrustMetadata {
   stableIdentityCheck?: PreparedStableIdentityCheck;
   receivedSender?: ReceivedSenderCheck;
   receivedLocalSender?: { did: string; status: VerificationStatus };
+  projectedLocalSender?: { did: string; status: VerificationStatus };
 }
 
 interface ResolveTrustContext {
@@ -134,6 +185,7 @@ interface ResolveTrustContext {
   senderMembership?: SenderMembership;
   senderTeamID?: string;
   projectedSenderDID?: string;
+  presentationRoster?: PresentationRoster;
 }
 
 interface AgentMetaCacheEntry {
@@ -142,7 +194,7 @@ interface AgentMetaCacheEntry {
 }
 
 type TeamRosterCacheEntry =
-  | { roster: LocalAgentsResponse; expiresAt: number }
+  | { roster: TeamRosterSnapshot; expiresAt: number }
   | { error: unknown; expiresAt: number };
 
 export interface TrustResult {
@@ -170,7 +222,8 @@ export class SenderTrustManager {
   private readonly preparedMetadata = new WeakSet<ResolvedTrustMetadata>();
   private readonly localMismatchRefreshAfter = new Map<string, number>();
   private teamRosterCache: TeamRosterCacheEntry | undefined;
-  private teamRosterRequest: Promise<LocalAgentsResponse> | undefined;
+  private teamRosterRequest: Promise<TeamRosterSnapshot> | undefined;
+  private memberLookupUnsupported = false;
 
   constructor(
     private readonly client: APIClient,
@@ -181,6 +234,30 @@ export class SenderTrustManager {
     private readonly now: () => number = () => Date.now(),
     private readonly random: () => number = () => Math.random(),
   ) {}
+
+  /** Reuse recent roster evidence for matching senders, with at most one refresh per presentation. */
+  newPresentationRoster(): PresentationRoster {
+    let reused: TeamRosterSnapshot | undefined;
+    let refresh: Promise<TeamRosterSnapshot> | undefined;
+    return (alias, senderDID) => {
+      if (refresh) return refresh;
+      if (!reused) {
+        const cached = this.teamRosterCache;
+        if (cached && "roster" in cached) {
+          const age = this.now() - cached.roster.receivedAt;
+          if (age >= 0 && age <= PRESENTATION_ROSTER_MAX_AGE_MS) reused = cached.roster;
+        }
+      }
+      const member = reused?.byAlias.get(alias);
+      if (reused && senderDID && member?.did_key?.trim() === senderDID) {
+        return Promise.resolve(reused);
+      }
+      // Absence (even in a partial snapshot) or a changed key may mean a
+      // member joined or rotated since the reusable roster was received.
+      refresh = this.resolveAuthenticatedTeamRoster(true);
+      return refresh;
+    };
+  }
 
   /** A key rotation gave this identity another did:key; recipients are bound to it. */
   renewSelfDID(did: string): void {
@@ -215,6 +292,15 @@ export class SenderTrustManager {
       this.preparedMetadata.add(resolved);
       return resolved;
     }
+    const projected = context && !fromStableID && this.prepareProjectedSameTeamSender(status, trimmedAddress, context);
+    if (projected) {
+      const resolved: ResolvedTrustMetadata = {
+        trustAddress: this.canonicalTrustAddress(trimmedAddress), meta: this.unavailableAgentMeta(),
+        projectedLocalSender: projected,
+      };
+      this.preparedMetadata.add(resolved);
+      return resolved;
+    }
     if (context && context.senderAddress === "" && fromStableID?.startsWith("did:aw:")) {
       const resolved: ResolvedTrustMetadata = {
         trustAddress: this.canonicalTrustAddress(trimmedAddress),
@@ -241,37 +327,48 @@ export class SenderTrustManager {
       return undefined;
     }
     const trustAddress = this.canonicalTrustAddress(trimmedAddress);
-    const cachedMeta = this.metaCache.get(trustAddress);
-    const cachedRoster = this.teamRosterCache;
-    const usedCachedMetadata = (cachedMeta && this.now() <= cachedMeta.expiresAt)
-      || (cachedRoster && "roster" in cachedRoster && this.now() <= cachedRoster.expiresAt);
-    let meta = await this.resolveAgentMeta(trimmedAddress);
-    const localKeyMismatch = meta.resolved && meta.identityScope === "local"
-      && meta.did && meta.did !== context?.fromDID;
-    const cachedAbsence = !meta.resolved && meta.resolutionError === "not_found";
-    if (
-      usedCachedMetadata
-      && rosterAlias !== undefined
-      && isTrustedVerificationStatus(status)
-      && context?.fromDID
-      && !fromStableID?.startsWith("did:aw:")
-      && (localKeyMismatch || cachedAbsence)
-      && this.now() >= (this.localMismatchRefreshAfter.get(trustAddress) ?? 0)
-    ) {
-      // Resolve before the pin lock. Local aliases follow the authenticated
-      // roster, not global TOFU continuity. A cached absence can predate a new
-      // member. Concurrent refreshes share the roster request; repeated
-      // non-member keys get a short quiet interval.
-      meta = await this.resolveAgentMeta(trimmedAddress, true);
-      if (meta.resolved && meta.identityScope === "local" && meta.did === context.fromDID) {
-        // The matching row is cached. Let a subsequent authorized transition
-        // refresh immediately, including re-init just after a member joins.
-        this.localMismatchRefreshAfter.delete(trustAddress);
-      } else {
-        this.localMismatchRefreshAfter.set(trustAddress, this.now() + this.jitteredTTL(
-          TEAM_ROSTER_FAILURE_BACKOFF_MIN_MS,
-          TEAM_ROSTER_FAILURE_BACKOFF_JITTER_MS,
-        ));
+    const presentationRoster = rosterAlias !== undefined && isTrustedVerificationStatus(status)
+      ? context?.presentationRoster
+      : undefined;
+    let meta: AgentMeta;
+    if (presentationRoster) {
+      // The presentation owns roster freshness. Keep the ordinary registry
+      // fallback for a projected address missing from a complete roster.
+      meta = await this.resolveAgentMeta(trimmedAddress, false,
+        (alias) => presentationRoster(alias, context?.fromDID));
+    } else {
+      const cachedMeta = this.metaCache.get(trustAddress);
+      const cachedRoster = this.teamRosterCache;
+      const usedCachedMetadata = (cachedMeta && this.now() <= cachedMeta.expiresAt)
+        || (cachedRoster && "roster" in cachedRoster && this.now() <= cachedRoster.expiresAt);
+      meta = await this.resolveAgentMeta(trimmedAddress);
+      const localKeyMismatch = meta.resolved && meta.identityScope === "local"
+        && meta.did && meta.did !== context?.fromDID;
+      const cachedAbsence = !meta.resolved && meta.resolutionError === "not_found";
+      if (
+        usedCachedMetadata
+        && rosterAlias !== undefined
+        && isTrustedVerificationStatus(status)
+        && context?.fromDID
+        && !fromStableID?.startsWith("did:aw:")
+        && (localKeyMismatch || cachedAbsence)
+        && this.now() >= (this.localMismatchRefreshAfter.get(trustAddress) ?? 0)
+      ) {
+        // Resolve before the pin lock. Local aliases follow the authenticated
+        // roster, not global TOFU continuity. A cached absence can predate a new
+        // member. Concurrent refreshes share the roster request; repeated
+        // non-member keys get a short quiet interval.
+        meta = await this.resolveAgentMeta(trimmedAddress, true);
+        if (meta.resolved && meta.identityScope === "local" && meta.did === context.fromDID) {
+          // The matching row is cached. Let a subsequent authorized transition
+          // refresh immediately, including re-init just after a member joins.
+          this.localMismatchRefreshAfter.delete(trustAddress);
+        } else {
+          this.localMismatchRefreshAfter.set(trustAddress, this.now() + this.jitteredTTL(
+            TEAM_ROSTER_FAILURE_BACKOFF_MIN_MS,
+            TEAM_ROSTER_FAILURE_BACKOFF_JITTER_MS,
+          ));
+        }
       }
     }
     const stableIdentityCheck = context && meta.resolved && meta.identityScope !== "local"
@@ -404,6 +501,13 @@ export class SenderTrustManager {
       return { status: local.status, stored: local.status === "verified"
         ? releaseTeamNamePin(store, rawAddress, rawAddress, this.now()) : false };
     }
+    if (resolved?.projectedLocalSender) {
+      const local = resolved.projectedLocalSender;
+      if (!acceptedInput || recipientBindingMismatch) return { status, stored: false };
+      if (local.did !== fromDID || fromStableID) return { status: "verification_stale", stored: false };
+      return { status: local.status, stored: local.status === "verified"
+        ? releaseTeamNamePin(store, rawAddress, resolved.trustAddress, this.now()) : false };
+    }
     if (resolved?.receivedSender) {
       const received = resolved.receivedSender;
       if (!acceptedInput || recipientBindingMismatch || !fromDID) return { status, stored: false };
@@ -527,6 +631,10 @@ export class SenderTrustManager {
     result.status = "verification_stale";
     if (!member) return result;
     if (member.member_did_aw || member.state === "inactive"
+      // The member's current key, when the server sends it, must be the
+      // signing key: mail signed before a replace-key does not verify
+      // (aweb-aegm.11). A server without the field leaves today's check.
+      || (member.member_did_key && member.member_did_key !== context.fromDID)
       || (protectedTeam && member.team_id && protectedTeam !== member.team_id)
       || (addressNamespace && member.team_id && !referenceMatches(member.team_id))
       || (context.projectedSenderDID && context.projectedSenderDID !== context.fromDID)) {
@@ -536,6 +644,46 @@ export class SenderTrustManager {
     if (member.state !== "active" || !namespace(member.team_id) || !context.projectedSenderDID || !context.fromDID) return result;
     try { extractPublicKey(context.fromDID); } catch { result.status = "identity_mismatch"; return result; }
     result.status = "verified";
+    return result;
+  }
+
+  /**
+   * A same-team local sender settled by the read's own membership projection,
+   * with no roster read (aweb-aegq.3.1). The projection comes from the same
+   * authenticated delivery server as the roster, carries certificate standing
+   * the roster does not, and names the member's current key. Only a
+   * reference the live roster would answer (a member name, or an address in
+   * the selected team's namespace) whose projection settles the question is
+   * handled; anything else, including a server that omits
+   * member_did_key, returns undefined and takes the live roster path.
+   */
+  private prepareProjectedSameTeamSender(
+    status: VerificationStatus | undefined, rawAddress: string, context: ResolveTrustContext,
+  ): { did: string; status: VerificationStatus } | undefined {
+    const member = context.senderMembership;
+    const selected = this.teamID;
+    if (!member || !selected || member.team_id !== selected || member.member_did_aw) return;
+    const alias = this.teamRosterAliasReference(rawAddress);
+    if (alias === undefined) return;
+    // A server that sends the member's current key sends its alias with it;
+    // without both the roster path decides, as before.
+    if (member.state === "active" && (!member.member_did_key || !member.member_alias)) return;
+    const result = { did: context.fromDID || "", status: status || "unverified" };
+    if (!isTrustedVerificationStatus(result.status)) return result;
+    const protectedTeam = context.senderTeamID || "";
+    if (member.state === "inactive"
+      || (protectedTeam && protectedTeam !== member.team_id)
+      || (context.projectedSenderDID && context.projectedSenderDID !== context.fromDID)) {
+      result.status = "identity_mismatch";
+    } else if (member.state !== "active" || !context.fromDID) {
+      result.status = "verification_stale";
+    } else if (member.member_did_key !== context.fromDID || member.member_alias !== alias) {
+      // The signed sender name must be this member's current alias: the name
+      // binds to the signing key at read time, as the roster made it.
+      result.status = "identity_mismatch";
+    } else {
+      result.status = "verified";
+    }
     return result;
   }
 
@@ -1025,17 +1173,19 @@ export class SenderTrustManager {
     return { status: acceptedStatus, stored: releaseTeamNamePin(store, rawAddress, trustAddress, this.now()) };
   }
 
-  private async resolveAgentMeta(address: string, forceRefresh = false): Promise<AgentMeta> {
+  private async resolveAgentMeta(
+    address: string, forceRefresh = false, presentationRoster?: PresentationRoster,
+  ): Promise<AgentMeta> {
     const rawAddress = address.trim();
     const trustAddress = this.canonicalTrustAddress(rawAddress);
     if (!trustAddress) {
       return { identityScope: "global", custody: "self", resolved: false };
     }
     const cached = this.metaCache.get(trustAddress);
-    if (!forceRefresh && cached && this.now() <= cached.expiresAt) return cached.meta;
+    if (!forceRefresh && !presentationRoster && cached && this.now() <= cached.expiresAt) return cached.meta;
 
     try {
-      const identity = await this.resolveIdentity(rawAddress, forceRefresh);
+      const identity = await this.resolveIdentity(rawAddress, forceRefresh, presentationRoster);
       const meta: AgentMeta = {
         did: identity.did,
         stableID: identity.stableID,
@@ -1044,10 +1194,9 @@ export class SenderTrustManager {
         controllerDid: identity.controllerDid,
         resolved: true,
       };
-      this.metaCache.set(trustAddress, {
-        meta,
-        expiresAt: this.now() + AGENT_META_CACHE_TTL_MS,
-      });
+      if (!presentationRoster) {
+        this.metaCache.set(trustAddress, { meta, expiresAt: this.now() + AGENT_META_CACHE_TTL_MS });
+      }
       return meta;
     } catch (error) {
       const statusCode = (error as { statusCode?: unknown } | undefined)?.statusCode;
@@ -1055,15 +1204,19 @@ export class SenderTrustManager {
         identityScope: "global",
         custody: "self",
         resolved: false,
-        resolutionError: statusCode === 404 ? "not_found" : "unavailable",
+        resolutionError: error instanceof IncompleteTeamRosterError
+          ? "incomplete"
+          : statusCode === 404 ? "not_found" : "unavailable",
       };
-      this.metaCache.set(trustAddress, {
-        meta,
-        expiresAt: this.now() + this.jitteredTTL(
-          AGENT_META_FAILURE_CACHE_MIN_MS,
-          AGENT_META_FAILURE_CACHE_JITTER_MS,
-        ),
-      });
+      if (!presentationRoster) {
+        this.metaCache.set(trustAddress, {
+          meta,
+          expiresAt: this.now() + this.jitteredTTL(
+            AGENT_META_FAILURE_CACHE_MIN_MS,
+            AGENT_META_FAILURE_CACHE_JITTER_MS,
+          ),
+        });
+      }
       return meta;
     }
   }
@@ -1082,7 +1235,9 @@ export class SenderTrustManager {
     );
   }
 
-  private async resolveIdentity(address: string, forceRefresh = false): Promise<ResolvedIdentity> {
+  private async resolveIdentity(
+    address: string, forceRefresh = false, presentationRoster?: PresentationRoster,
+  ): Promise<ResolvedIdentity> {
     const trimmed = address.trim();
     if (!trimmed) {
       throw new Error("missing address");
@@ -1094,14 +1249,27 @@ export class SenderTrustManager {
       }
       throw new Error(`unsupported local address ${trimmed}`);
     }
+    const qualifiedTeamPrefix = `${this.teamID.toLowerCase()}/`;
     if (!(this.client.hasTeamRosterAuth?.(this.teamID) ?? this.client.hasTeamCertificateAuth(this.teamID))) {
       throw new Error("team roster resolution requires authenticated team access");
     }
 
-    const roster = await this.resolveAuthenticatedTeamRoster(forceRefresh);
-    const response = (roster.agents || []).find((agent) => (agent.alias || "").trim() === localAlias);
+    // One member by key (aweb-aegq.4.9). Only a server without the lookup
+    // routes is read through the roster, as before.
+    const member = await this.lookupMember(localAlias);
+    if (member === null) {
+      throw Object.assign(new Error(`local alias ${localAlias} is not a current member of the authenticated team`), {
+        statusCode: 404,
+      });
+    }
+    if (member !== undefined) return this.localIdentity(member, localAlias);
+
+    const roster = presentationRoster
+      ? await presentationRoster(localAlias)
+      : await this.resolveAuthenticatedTeamRoster(forceRefresh);
+    const response = roster.byAlias.get(localAlias);
     if (!response) {
-      const qualifiedTeamPrefix = `${this.teamID.toLowerCase()}/`;
+      if (roster.incomplete) throw new IncompleteTeamRosterError();
       // A forced refresh was selected for a cached local key or absent alias.
       // Its projected domain address must not fall through to global authority
       // when the authenticated roster says that local member is gone.
@@ -1112,6 +1280,39 @@ export class SenderTrustManager {
         statusCode: 404,
       });
     }
+    return this.localIdentity(response, localAlias);
+  }
+
+  /**
+   * The member by alias, read fresh by key: the member, null for a definitive
+   * absence (member_not_found, or a certificate out of standing, which the
+   * roster omits too), or undefined when the server lacks the routes.
+   */
+  private async lookupMember(alias: string): Promise<LocalAgentResolution | null | undefined> {
+    if (this.memberLookupUnsupported || typeof this.client.memberByAlias !== "function") return undefined;
+    let member: MemberLookupResponse;
+    try {
+      member = await this.client.memberByAlias<MemberLookupResponse>(alias);
+    } catch (error) {
+      const refusal = lookupRefusal(error);
+      if (refusal === "member_not_found") return null;
+      if (refusal === MEMBER_LOOKUP_UNSUPPORTED) {
+        this.memberLookupUnsupported = true;
+        return undefined;
+      }
+      throw error;
+    }
+    if ((member.team_id || "").trim() !== this.teamID) {
+      throw new Error("member lookup answered for another team");
+    }
+    if (member.standing === "inactive") return null;
+    if (member.standing !== "active") {
+      throw new Error(`member ${alias} standing is ${JSON.stringify(member.standing)}: retry`);
+    }
+    return member;
+  }
+
+  private localIdentity(response: LocalAgentResolution, localAlias: string): ResolvedIdentity {
     const did = (response.did_key || "").trim();
     if (did) {
       extractPublicKey(did);
@@ -1125,7 +1326,7 @@ export class SenderTrustManager {
     };
   }
 
-  private async resolveAuthenticatedTeamRoster(forceRefresh = false): Promise<LocalAgentsResponse> {
+  private async resolveAuthenticatedTeamRoster(forceRefresh = false): Promise<TeamRosterSnapshot> {
     const cached = this.teamRosterCache;
     if (cached && this.now() <= cached.expiresAt) {
       if ("error" in cached) throw cached.error;
@@ -1140,7 +1341,12 @@ export class SenderTrustManager {
       if ((roster.team_id || "").trim() !== this.teamID) {
         throw new Error("team roster response does not match the authenticated team");
       }
-      return roster;
+      const byAlias = new Map<string, LocalAgentResolution>();
+      for (const agent of roster.agents ?? []) {
+        const alias = (agent.alias || "").trim();
+        if (!byAlias.has(alias)) byAlias.set(alias, agent);
+      }
+      return { byAlias, incomplete: isIncompleteRoster(roster), receivedAt: this.now() };
     });
     this.teamRosterRequest = request;
     try {

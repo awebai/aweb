@@ -8,9 +8,11 @@ import hashlib
 import inspect
 import json
 import logging
+import re
 import time
 from collections.abc import Mapping
-from dataclasses import InitVar, asdict, dataclass, field
+from contextlib import nullcontext
+from dataclasses import InitVar, asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from enum import StrEnum
@@ -44,6 +46,7 @@ from awid.dns_verify import (
     DEFAULT_AWID_REGISTRY_URL,
     DnsLookupError,
     DnsVerificationError,
+    DomainAuthority,
     DomainVerifier,
 )
 from awid.dns_verify import verify_domain as dns_verify_domain
@@ -51,8 +54,12 @@ from awid.external_authority import OriginContext
 from awid.id_certificates import (
     IDCertificateError,
     IDChainEvidence,
+    NamespaceEpochsError,
+    NamespaceEpochSnapshot,
+    decode_namespace_epoch_snapshot,
     encode_id_chain_header,
     key_response_id_tree,
+    namespace_epoch_request,
     status_request,
     verify_ed25519,
 )
@@ -75,10 +82,15 @@ from awid.log import (
     initial_registration_entry,
     log_entry_payload,
 )
+from awid.organisation_record import (
+    OrganisationRecord,
+    validate_organisation_domain,
+    verify_organisation_record,
+)
 from awid.ratelimit import normalize_service_token
 from awid.registry_auth import RegistryRequestAuth, path_signature_headers
 from awid.registry_paths import address_segment
-from awid.registry_transport import RegistryOverrideTransport
+from awid.registry_transport import NamedRegistryReads, RegistryOverrideTransport
 from awid.registry_types import (
     DIDKeyNotFoundError as DIDKeyNotFoundError,
 )
@@ -100,7 +112,7 @@ from awid.signing import canonical_json_bytes, sign_message, verify_did_key_sign
 from awid.team_certificate import TeamCertificateStanding as TeamCertificateStanding
 from awid.team_certificate import evaluate_team_certificate_standing
 from awid.team_ids import build_team_id
-from awid.utc_timestamps import parse_utc_seconds
+from awid.utc_timestamps import parse_utc_seconds, parse_zoned_timestamp
 
 DomainRegistryResolver = Callable[[str], Awaitable[str]]
 # Signs exactly the bytes it is given and answers with its did:key and the raw
@@ -110,8 +122,20 @@ PayloadSigner = Callable[[bytes], "tuple[str, bytes] | Awaitable[tuple[str, byte
 
 logger = logging.getLogger(__name__)
 
+
+def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate registry response member")
+    return result
+
+
 MAX_REGISTRY_RESPONSE_BYTES = 10 * 1024 * 1024
 MAX_REGISTRY_ERROR_BYTES = 64 * 1024
+# An answer of a registry other than the configured one: room for a page of 200
+# team certificates, and times MAX_NAMED_REGISTRY_READS what such registries can
+# make this process hold.
+MAX_NAMED_REGISTRY_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_REGISTRY_PAGES = 500
 
 
@@ -378,6 +402,7 @@ class Namespace:
     last_verified_at: str | None
     created_at: str
     default_delivery_origin: str | None = None
+    delegation: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -402,6 +427,10 @@ class Address:
     delivery: AddressDelivery = field(
         default_factory=lambda: AddressDelivery(origin=None),
     )
+    # The registry origin that answered this read, or None when unknown (a
+    # cached copy). Provenance only: it changes no comparison and is not
+    # cached.
+    registry_origin: str | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -451,6 +480,10 @@ class MalformedIDStatusError(ValueError):
     """A successful status answer that is not a JSON object within the response bound."""
 
 
+class MalformedOccupancyError(ValueError):
+    """A successful occupancy answer that is not one boolean per requested key."""
+
+
 class MalformedTeamKeyError(ValueError):
     """A successful team read did not provide usable controller evidence."""
 
@@ -490,14 +523,19 @@ _ADDRESS_CONFLICT_ERRORS = {
 }
 
 
-def _raise_registry_response_error(*, status_code: int, content: bytes) -> None:
+def _raise_registry_response_error(
+    *, status_code: int, content: bytes, reject_duplicate_members: bool
+) -> None:
     """Decode bounded registry errors without interpreting malformed JSON as absence."""
     detail = None
     code = None
     parsed_error = None
     body_is_json = False
     try:
-        parsed_error = json_loads(content)
+        parsed_error = json_loads(
+            content,
+            object_pairs_hook=_unique_json_object if reject_duplicate_members else None,
+        )
         body_is_json = True
         if isinstance(parsed_error, dict):
             raw_detail = parsed_error.get("detail")
@@ -505,7 +543,7 @@ def _raise_registry_response_error(*, status_code: int, content: bytes) -> None:
                 detail = _safe_error_text(str(raw_detail).encode("utf-8"))
             if isinstance(raw_detail, dict) and isinstance(raw_detail.get("code"), str):
                 code = _safe_error_text(raw_detail["code"].encode("utf-8"))
-    except (json.JSONDecodeError, UnicodeDecodeError, UnicodeEncodeError):
+    except ValueError:
         # Malformed JSON or non-encodable detail/code remains the original
         # HTTP failure, with a bounded textual fallback and no inferred code.
         detail = None
@@ -552,6 +590,7 @@ async def _stream_registry_request(
     json: dict[str, Any] | None,
     content: bytes | None,
     request_kind: _RegistryRequestKind,
+    max_response_bytes: int,
 ) -> _RegistryHTTPResponse:
     """Close one bounded response before any retry wait; never read a throttled read body."""
     async with client.stream(
@@ -561,9 +600,7 @@ async def _stream_registry_request(
             response_content = b""
         else:
             succeeded = 200 <= response.status_code < 300
-            max_bytes = (
-                MAX_REGISTRY_RESPONSE_BYTES if succeeded else MAX_REGISTRY_ERROR_BYTES
-            )
+            max_bytes = max_response_bytes if succeeded else MAX_REGISTRY_ERROR_BYTES
             try:
                 response_content = await _read_bounded_response(response, max_bytes)
             except ValueError as exc:
@@ -576,6 +613,49 @@ async def _stream_registry_request(
         return _RegistryHTTPResponse(
             response.status_code, response.headers.get("Retry-After"), response_content
         )
+
+
+# The status response uses RFC 3339 §5.6. The zoned request parser also
+# accepts ISO 8601 forms that omit seconds or use a different offset syntax.
+_CERTIFICATE_REVOCATION_TIMESTAMP = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}"
+    r"(?:\.[0-9]+)?(?:[Zz]|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])"
+)
+
+
+def _validate_team_certificate_status(domain: str, name: str, status: Any) -> None:
+    """Validate the budgeted response before it can become standing."""
+    if not isinstance(status, dict):
+        raise RegistryError("Invalid AWID certificate status response", status_code=502)
+    state, revoked_at = status.get("status"), status.get("revoked_at")
+    reported_team_key = status.get("team_did_key")
+    if (
+        status.get("team_id") != build_team_id(domain, name)
+        or not isinstance(reported_team_key, str)
+        or not validate_did(reported_team_key)
+        or "revoked_at" not in status
+        or (state, revoked_at is None) not in (("active", True), ("revoked", False))
+        or (revoked_at is not None and not isinstance(revoked_at, str))
+    ):
+        raise RegistryError("Invalid AWID certificate status response", status_code=502)
+    if revoked_at is not None:
+        try:
+            if not _CERTIFICATE_REVOCATION_TIMESTAMP.fullmatch(revoked_at):
+                raise ValueError("revocation timestamp does not match RFC 3339")
+            parse_zoned_timestamp(revoked_at.upper())
+        except (ValueError, OverflowError) as exc:
+            raise RegistryError(
+                "Invalid AWID certificate revocation timestamp", status_code=502
+            ) from exc
+
+
+def _team_certificate_standing_from_status(
+    status: dict[str, Any] | None,
+) -> TeamCertificateStanding:
+    return evaluate_team_certificate_standing(
+        revoked=status is not None and status["status"] == "revoked",
+        registered=status is not None,
+    )
 
 
 @dataclass(frozen=True)
@@ -607,6 +687,9 @@ class RegistryClient:
     _http_client: httpx.AsyncClient = field(init=False, repr=False, compare=False)
     _override_http_client: httpx.AsyncClient | None = field(
         init=False, repr=False, compare=False
+    )
+    _named_registry_reads: NamedRegistryReads = field(
+        default_factory=NamedRegistryReads, init=False, repr=False, compare=False
     )
 
     def __post_init__(self, domain_verifier: DomainVerifier | None = None) -> None:
@@ -667,10 +750,34 @@ class RegistryClient:
             return self.base_url.rstrip("/")
         return canonical_server_origin(target_registry_url)
 
+    async def revocation_feed_range(
+        self, *, registry_url: str, after: int
+    ) -> dict[str, Any]:
+        """Read one signed revocation feed range after ``after``, uncached.
+
+        The caller verifies the range against the registry key it trusts
+        (docs/awid-sot.md, "Registry revocation feed").
+        """
+        return await self._request_json(
+            "GET", f"/v1/revocation-feed?after={int(after)}", registry_url=registry_url
+        )
+
+    async def registry_signing_key(self, *, registry_url: str) -> str:
+        """The registry's standing and feed signing key, as a did:key."""
+        data = await self._request_json(
+            "GET", "/v1/registry/signing-key", registry_url=registry_url
+        )
+        did_key = data.get("did_key") if isinstance(data, dict) else None
+        if not isinstance(did_key, str):
+            raise RegistryError(
+                "registry signing key response has no did_key", status_code=502
+            )
+        return did_key
+
     async def registry_audience(self, domain: str) -> str:
         """The domain-selected read origin; administrative writes keep the configured pin.
 
-        docs/identity-messaging-contract.md:249-256 separates these authorities.
+        docs/identity-messaging-contract.md:251-262 separates these authorities.
         """
         return canonical_server_origin(await self._registry_url_for_domain(domain))
 
@@ -681,13 +788,15 @@ class RegistryClient:
         *,
         domain: str,
         refresh: bool = True,
+        fresh: bool = False,
     ) -> IDChainEvidence:
         """Acquire current namespace authority and routed status without a cache.
 
         Age starts before acquisition and rounds upward, under the same bounded
         attempt as the cached client. Failures return unavailable evidence;
         cancellation propagates. With refresh disabled this uncached client
-        reports unavailable evidence.
+        reports unavailable evidence. Every read here is live, so ``fresh``
+        changes nothing.
         Capability-detecting callers now discover this method and perform live
         DNS authority and status reads instead of treating evidence as unavailable.
         """
@@ -710,8 +819,41 @@ class RegistryClient:
             entry, age=_whole_seconds_up(_monotonic_ns() - started_ns)
         )
 
+    async def _id_status_authority(self, domain: str) -> tuple[DomainAuthority, str]:
+        """``domain``'s namespace authority and the registry of its ID status.
+
+        Both come from the domain's one ``_awid`` record
+        (docs/team-auth-envelope-v2.md, "Ordinary member standing"): the
+        registry it names, or the configured one when it names none. A client
+        given a transport or a resolver reads where its host says. A record
+        that names the frozen registry is refused, except by a client
+        configured with it.
+        """
+        verify_domain = self._domain_verifier
+        if verify_domain is None:
+            verify_domain = dns_verify_domain
+        authority = await verify_domain(domain)
+        configured = canonical_server_origin(self.registry_url)
+        if self.domain_registry_resolver is not None:
+            selected = await self.domain_registry_resolver(domain)
+        elif self.transport is not None or not authority.registry_explicit:
+            selected = configured
+        else:
+            selected = authority.registry_url
+            if (
+                canonical_server_origin(selected) == DEFAULT_AWID_REGISTRY_URL
+                and configured != DEFAULT_AWID_REGISTRY_URL
+            ):
+                raise DnsVerificationError(
+                    f"{authority.dns_name} names the frozen registry {selected}"
+                )
+        return authority, canonical_server_origin(selected)
+
     async def _acquire_id_status(
-        self, request: dict[str, Any], *, registry_origin: str | None = None
+        self,
+        request: dict[str, Any],
+        *,
+        selected: tuple[DomainAuthority, str] | None = None,
     ) -> dict[str, Any]:
         """One live producer, called inside the owner's timeout and age window.
 
@@ -719,15 +861,15 @@ class RegistryClient:
         Neither the registry URL nor status alone supplies namespace authority.
         """
         domain = request["domain"]
-        verify_domain = self._domain_verifier
-        if verify_domain is None:
-            verify_domain = dns_verify_domain
-        authority = await verify_domain(domain)
+        if selected is None:
+            selected = await self._id_status_authority(domain)
+        authority, answering_origin = selected
         status = await self.fetch_id_certificate_status(
-            domain, request, registry_origin=registry_origin
+            domain, request, registry_origin=answering_origin
         )
         return {
             "status": status,
+            "registry_origin": answering_origin,
             "namespace_authority": {
                 "domain": domain,
                 "dns_name": authority.dns_name,
@@ -833,6 +975,7 @@ class RegistryClient:
         content: bytes | None = None,
         registry_url: str | None = None,
         retry_throttled: bool = True,
+        reject_duplicate_members: bool = False,
     ) -> dict[str, Any]:
         method = method.upper()
         supplied_headers = {
@@ -886,15 +1029,24 @@ class RegistryClient:
                                 signed_by_caller=caller_proof,
                             )
                         )
-                    response = await _stream_registry_request(
-                        client=http_client,
-                        method=method,
-                        url=f"{self._resolved_base_url(registry_url=registry_url)}{path}",
-                        headers=request_headers,
-                        json=json,
-                        content=content,
-                        request_kind=request_kind,
-                    )
+                    origin = self._resolved_base_url(registry_url=registry_url)
+                    with (
+                        nullcontext()
+                        if home_registry
+                        else self._named_registry_reads.one(origin)
+                    ):
+                        response = await _stream_registry_request(
+                            client=http_client,
+                            method=method,
+                            url=f"{origin}{path}",
+                            headers=request_headers,
+                            json=json,
+                            content=content,
+                            request_kind=request_kind,
+                            max_response_bytes=MAX_REGISTRY_RESPONSE_BYTES
+                            if home_registry
+                            else MAX_NAMED_REGISTRY_RESPONSE_BYTES,
+                        )
                     response_content = response.content
                     if response.status_code != 429 or not read_request:
                         break
@@ -939,9 +1091,21 @@ class RegistryClient:
             ) from exc
         if not 200 <= response.status_code < 300:
             _raise_registry_response_error(
-                status_code=response.status_code, content=response_content
+                status_code=response.status_code,
+                content=response_content,
+                reject_duplicate_members=reject_duplicate_members,
             )
-        parsed = json_loads(response_content) if response_content else {}
+        parsed = {}
+        if response_content:
+            try:
+                parsed = json_loads(
+                    response_content,
+                    object_pairs_hook=_unique_json_object
+                    if reject_duplicate_members
+                    else None,
+                )
+            except RecursionError as exc:
+                raise ValueError("the JSON answer is nested too deeply") from exc
         # Cancellation is delivered at awaits. Also enforce the same original
         # budget after synchronous JSON decoding, before returning authority.
         if _read_retry_now() >= deadline:
@@ -969,7 +1133,7 @@ class RegistryClient:
         return await self._request_json("GET", "/health")
 
     async def controller_request(
-        self, request, *, controllers, signer
+        self, request, *, controllers, signer, before_send=None
     ) -> dict[str, Any]:
         """Execute one typed controller operation inside the custody owner.
 
@@ -978,6 +1142,8 @@ class RegistryClient:
         A write without a parsed success or a registry 4xx refusal raises
         ControllerRequestUncertain, including a gateway error or late success;
         the holder reconciles it through current reads and its durable journal.
+        The optional local before_send guard runs after signing and before
+        dispatch, including after any awaited cache invalidation.
         """
 
         if type(request) is not ControllerRequest:
@@ -1035,6 +1201,8 @@ class RegistryClient:
         mutation = plan.method != "GET"
         if mutation:
             await self._invalidate_controller_request(request, pin)
+        if before_send is not None:
+            before_send()
         try:
             return await self._request_json(
                 plan.method, plan.path, headers=headers, content=body, registry_url=pin
@@ -1089,6 +1257,7 @@ class RegistryClient:
         domain: str,
         name: str,
         *,
+        expected_team_did_key: str,
         new_team_did_key: str,
         namespace_controller_signing_key: bytes,
         resigned_records: dict[str, Any] | None = None,
@@ -1107,6 +1276,7 @@ class RegistryClient:
                 "operation": "team_rotate",
                 "domain": domain,
                 "name": name,
+                "expected_team_did_key": expected_team_did_key,
                 "new_team_did_key": new_team_did_key,
                 "resigned_records": resigned_records,
             }
@@ -1298,6 +1468,43 @@ class RegistryClient:
             raise MalformedIDStatusError("status answer is not a JSON object")
         return status
 
+    async def fetch_namespace_epochs(
+        self, domain: str, *, registry_origin: str | None = None
+    ) -> NamespaceEpochSnapshot:
+        """Read ``domain``'s namespace epoch history as one typed snapshot.
+
+        This is the namespace-only status request ``{v: 1, domain, ids: []}``
+        (docs/id-certificates.md "status"), sent like
+        ``fetch_id_certificate_status``. A 503 answer raises
+        ``NamespaceEpochsError("evidence_unavailable")``; an answer that is
+        not a valid snapshot of ``domain`` raises
+        ``NamespaceEpochsError("evidence_malformed")``. Any other refusal
+        raises its ``RegistryError`` unchanged. The snapshot grants no
+        authority: its consumer binds it to the selected controller,
+        delegation, DNS, pin and freshness rules.
+        """
+        request = namespace_epoch_request(domain)
+        acquired_monotonic_ns = _monotonic_ns()
+        try:
+            status = await self.fetch_id_certificate_status(
+                domain, request, registry_origin=registry_origin
+            )
+        except MalformedIDStatusError as exc:
+            raise NamespaceEpochsError(
+                "evidence_malformed",
+                f"the namespace status answer for {domain} is not a JSON object",
+            ) from exc
+        except RegistryError as exc:
+            if exc.status_code == 503:
+                raise NamespaceEpochsError(
+                    "evidence_unavailable",
+                    f"the registry has no coherent namespace evidence for {domain} now",
+                ) from exc
+            raise
+        return decode_namespace_epoch_snapshot(
+            status, domain, acquired_monotonic_ns=acquired_monotonic_ns
+        )
+
     async def get_mapping(self, did_aw: str, signing_key: bytes) -> DIDMapping:
         """Read the full stable-identity mapping using a path proof from its signing key."""
         path = f"/v1/did/{quote(did_aw, safe=':')}/full"
@@ -1385,11 +1592,19 @@ class RegistryClient:
                 did_aw=did_aw, existing_did_key=existing.current_did_key
             )
 
-    async def resolve_key(self, did_aw: str) -> KeyResolution:
-        """Read the current key and enrollment evidence; a missing DID raises DIDKeyNotFoundError."""
+    async def resolve_key(
+        self, did_aw: str, *, registry_url: str | None = None
+    ) -> KeyResolution:
+        """Read the current key and enrollment evidence; a missing DID raises DIDKeyNotFoundError.
+
+        ``registry_url`` reads it at that selected origin, which carries no
+        home credential; the configured registry otherwise.
+        """
         try:
             data = await self._request_json(
-                "GET", f"/v1/did/{quote(did_aw, safe=':')}/key"
+                "GET",
+                f"/v1/did/{quote(did_aw, safe=':')}/key",
+                registry_url=registry_url,
             )
         except RegistryError as refused:
             if refused.status_code == 404:
@@ -1402,9 +1617,11 @@ class RegistryClient:
             raise
         return _key_resolution_from_json(data)
 
-    async def resolve_key_fresh(self, did_aw: str) -> KeyResolution:
+    async def resolve_key_fresh(
+        self, did_aw: str, *, registry_url: str | None = None
+    ) -> KeyResolution:
         """Read current key and enrollment evidence without reusing a cached answer."""
-        return await self.resolve_key(did_aw)
+        return await self.resolve_key(did_aw, registry_url=registry_url)
 
     async def publish_encryption_key(
         self,
@@ -1549,6 +1766,59 @@ class RegistryClient:
             return _namespace_from_json(data) if data is not None else None
         return await self.get_namespace(domain)
 
+    async def get_public_organisation_record(
+        self,
+        domain: str,
+        *,
+        controller_did_key: str,
+        registry_origin: str | None = None,
+    ) -> OrganisationRecord | None:
+        """Read the applied record using independently verified namespace authority.
+
+        The supplied controller must be current. This read bypasses the SDK
+        namespace cache and only uses the selected origin.
+        """
+        validate_organisation_domain(domain)
+        origin = (
+            await self._registry_url_for_domain(domain, fallback_on_dns_error=False)
+            if registry_origin is None
+            else canonical_server_origin(registry_origin)
+        )
+        try:
+            data = await self._request_json(
+                "GET",
+                f"/v1/namespaces/{domain}",
+                headers={"Cache-Control": "no-cache"},
+                registry_url=origin,
+                reject_duplicate_members=True,
+            )
+            if type(data) is not dict or data.get("domain") != domain:
+                raise ValueError(
+                    "namespace response did not match the requested domain"
+                )
+            if "organisation_record" not in data:
+                return None
+            if data.get("controller_did") != controller_did_key:
+                raise ValueError(
+                    "namespace response did not match the current controller"
+                )
+            return verify_organisation_record(
+                data["organisation_record"],
+                domain=domain,
+                registry_origin=origin,
+                controller_did_key=controller_did_key,
+            )
+        except RegistryError as exc:
+            if exc.status_code == 404:
+                return None
+            raise
+        except ValueError as exc:
+            raise RegistryError(
+                "AWID returned an invalid organisation record",
+                status_code=502,
+                code="organisation_record_invalid",
+            ) from exc
+
     async def update_namespace_delivery_origin(
         self,
         domain: str,
@@ -1590,7 +1860,7 @@ class RegistryClient:
                 domain=domain,
                 operation="create_team",
                 signing_key=namespace_controller_signing_key,
-                claims={"name": name},
+                claims={"name": name, "team_did_key": team_did_key},
                 body={
                     "name": name,
                     "display_name": display_name,
@@ -1717,7 +1987,7 @@ class RegistryClient:
     async def _resolve_address_at_origin(
         self, *, domain: str, name: str, registry_url: str
     ) -> Address | None:
-        """Keep address data on its selected origin (docs/identity-messaging-contract.md:249-256)."""
+        """Keep address data on its selected origin (docs/identity-messaging-contract.md:251-258)."""
         try:
             data = await self._request_json(
                 "GET",
@@ -1728,7 +1998,10 @@ class RegistryClient:
             if is_address_not_found(exc.status_code, exc.body):
                 return None
             raise
-        return _address_from_json(data)
+        return replace(
+            _address_from_json(data),
+            registry_origin=canonical_server_origin(registry_url),
+        )
 
     async def resolve_address_fresh(
         self,
@@ -1767,6 +2040,30 @@ class RegistryClient:
             registry_url=registry_url,
         )
         return [_address_from_json(item) for item in items]
+
+    async def address_occupancy(self, domain: str, keys: list[str]) -> list[bool]:
+        """Whether each address_name_key is held in domain, in request order.
+
+        POST /v1/namespaces/{domain}/addresses/occupancy, at most
+        OCCUPANCY_BATCH_LIMIT keys. An answer that is not one boolean per key
+        raises MalformedOccupancyError; it never reads as free.
+        """
+        data = await self._request_json(
+            "POST",
+            f"/v1/namespaces/{domain}/addresses/occupancy",
+            json={"keys": list(keys)},
+            registry_url=await self._registry_url_for_domain(domain),
+        )
+        occupied = data.get("occupied") if isinstance(data, dict) else None
+        if (
+            not isinstance(occupied, list)
+            or len(occupied) != len(keys)
+            or not all(isinstance(value, bool) for value in occupied)
+        ):
+            raise MalformedOccupancyError(
+                "AWID occupancy response does not answer each key"
+            )
+        return occupied
 
     async def get_team_public_key(self, domain: str, name: str) -> str | None:
         """Fetch the team's public did:key from awid.
@@ -1987,15 +2284,19 @@ class RegistryClient:
         registry_url: str | None = None,
         budgeted: bool = False,
     ) -> dict[str, Any] | None:
-        """Uncached public exact-certificate status, including private teams."""
+        """Uncached public exact-certificate status, including private teams.
+
+        A budgeted read returns None only for confirmed certificate absence.
+        """
         path = f"/v1/namespaces/{quote(domain, safe='')}/teams/{quote(name, safe='')}/certificates/{quote(certificate_id, safe='')}/status"
         try:
-            return await self._request_json(
+            status = await self._request_json(
                 "GET",
                 path,
                 registry_url=registry_url
                 or await self._registry_url_for_domain(domain),
                 retry_throttled=not budgeted,
+                reject_duplicate_members=budgeted,
             )
         except RegistryError as exc:
             if exc.status_code == 404 and (
@@ -2003,6 +2304,52 @@ class RegistryClient:
             ):
                 return None
             raise
+        except ValueError as exc:
+            if not budgeted:
+                raise
+            raise RegistryError(
+                "Invalid AWID certificate status response", status_code=502
+            ) from exc
+
+        if budgeted:
+            _validate_team_certificate_status(domain, name, status)
+        return status
+
+    async def _exact_team_certificate_status(
+        self, domain: str, name: str, certificate_id: str, *, registry_url: str
+    ) -> dict[str, Any] | None:
+        """The exact status read, its refusals mapped to unavailable evidence."""
+        try:
+            return await self.get_team_certificate_status_fresh(
+                domain,
+                name,
+                certificate_id,
+                registry_url=registry_url,
+                budgeted=True,
+            )
+        except RegistryError as exc:
+            if 400 <= exc.status_code < 500 and exc.status_code != 429:
+                raise RegistryError(
+                    "AWID certificate status unavailable", status_code=503
+                ) from exc
+            raise
+
+    async def team_certificate_standing(
+        self, domain: str, name: str, certificate_id: str
+    ) -> TeamCertificateStanding:
+        """One certificate's standing from its exact public status read.
+
+        One bounded lookup for one certificate (docs/awid-sot.md, the narrow
+        anonymous status exception), never the team's revocation or
+        certificate list. Unavailable evidence raises RegistryError.
+        """
+        status = await self._exact_team_certificate_status(
+            domain,
+            name,
+            certificate_id,
+            registry_url=await self._registry_url_for_domain(domain),
+        )
+        return _team_certificate_standing_from_status(status)
 
     async def list_team_certificates(
         self,
@@ -2490,6 +2837,7 @@ class CachedRegistryClient(RegistryClient):
         *,
         domain: str,
         refresh: bool = True,
+        fresh: bool = False,
     ) -> IDChainEvidence:
         """Trusted identity-tree evidence for verifying ``subject``'s chain in ``domain``.
 
@@ -2497,8 +2845,11 @@ class CachedRegistryClient(RegistryClient):
         every process sharing it reads. Evidence aged 60 seconds or less is
         served with no DNS or HTTP work. Older evidence waits for one refresh
         shared by every caller of the same request, unless refresh is disabled.
-        A failed read returns unavailable evidence without an age. A malformed
-        successful response raises MalformedIDStatusError.
+        ``fresh`` is a decision that creates authority (docs/id-certificates.md
+        R-1): it reuses no stored entry and joins no earlier refresh, so its
+        evidence is acquired after the call starts; the acquisition is stored
+        as any refresh is. A failed read returns unavailable evidence without
+        an age. A malformed successful response raises MalformedIDStatusError.
         """
         try:
             request = status_request(bundle, subject, domain=domain)
@@ -2514,6 +2865,11 @@ class CachedRegistryClient(RegistryClient):
         route_key = self._cache_key_at_generation(
             self._id_status_route_key(request), route_generation
         )
+        if fresh:
+            acquired = await self._refresh_id_status(route_key, request)
+            if acquired.entry is not None:
+                return _id_status_evidence(acquired.entry, age=acquired.age)
+            return IDChainEvidence(status={}, namespace_authority={}, age_seconds=None)
         route_now, route = await self._read_registry_cache_route(route_key)
         if route is not None and route_now >= route.fetched_at * _MICROSECONDS:
             route_age = _whole_seconds_up(
@@ -2583,14 +2939,13 @@ class CachedRegistryClient(RegistryClient):
         try:
             async with asyncio.timeout(self.timeout_seconds):
                 fetched_at = await self._redis_time()
-                registry_url = await self._registry_url_for_domain(domain)
+                selected = await self._id_status_authority(domain)
+                registry_url = selected[1]
                 cache_key = await self._generation_cache_key(
                     self._id_status_cache_key(request, registry_url=registry_url),
                     self._id_status_generation_key(domain, registry_url=registry_url),
                 )
-                acquired = await self._acquire_id_status(
-                    request, registry_origin=registry_url
-                )
+                acquired = await self._acquire_id_status(request, selected=selected)
         except MalformedIDStatusError:
             logger.warning(
                 "AWID identity-tree status for %s is malformed; no evidence is served",
@@ -2839,8 +3194,18 @@ class CachedRegistryClient(RegistryClient):
             reusable=lambda value: value.id_tree is not None,
         )
 
-    async def resolve_key_fresh(self, did_aw: str) -> KeyResolution:
-        """Invalidate key evidence, fetch it live, and populate the cache only after success."""
+    async def resolve_key_fresh(
+        self, did_aw: str, *, registry_url: str | None = None
+    ) -> KeyResolution:
+        """Invalidate key evidence, fetch it live, and populate the cache only after success.
+
+        A read at another selected origin is live and populates nothing: the
+        cache holds the configured registry's answers, which its feed fences.
+        """
+        if registry_url is not None and canonical_server_origin(
+            registry_url
+        ) != canonical_server_origin(self.registry_url):
+            return await super().resolve_key(did_aw, registry_url=registry_url)
         cache_key = self._did_key_cache_key(did_aw)
         await self._invalidate_keys(cache_key)
         value = await super().resolve_key(did_aw)
@@ -3314,6 +3679,11 @@ class CachedRegistryClient(RegistryClient):
                     await self._remember_team_read_origin(domain, name, origin)
                     return project(cached["value"])
 
+        # The scan pages by (revoked_at, id), and revoked_at is the writing
+        # transaction's start: a revocation committing between pages can sort
+        # behind the cursor. Everything committed before the scan starts is
+        # visible to every page, so the set is current as of that moment.
+        scan_started = _cache_now()
         try:
             if lookup_error is not None:
                 raise lookup_error
@@ -3342,15 +3712,16 @@ class CachedRegistryClient(RegistryClient):
             # before the grace existed — the enforcement path sees the failure.
             raise
         # Reached only when the refresh completed: a scan is all-or-nothing, so
-        # fetched_at is stamped here only for data that is genuinely current as
-        # of now. A refresh that failed part-way raised above and left the
-        # entry — and therefore its age — untouched.
+        # fetched_at is stamped only for data that is genuinely current as of
+        # the scan's start. A refresh that failed part-way raised above and
+        # left the entry — and therefore its age — untouched.
         await self._write_cache_entry(
             cache_key,
             value=fresh_value,
             ttl_seconds=ttl_seconds,
             encode=encode_revocations,
             retention_seconds=retention_seconds,
+            fetched_at=scan_started,
         )
         await self._remember_team_read_origin(domain, name, origin)
         return project(set(fresh_value))
@@ -3643,57 +4014,23 @@ class CachedRegistryClient(RegistryClient):
         registry_url: str,
         cache_key: str,
     ) -> TeamCertificateStanding:
-        try:
-            status = await self.get_team_certificate_status_fresh(
-                domain,
-                name,
-                certificate_id,
-                registry_url=registry_url,
-                budgeted=True,
-            )
-        except RegistryError as exc:
-            if 400 <= exc.status_code < 500 and exc.status_code != 429:
-                raise RegistryError(
-                    "AWID certificate status unavailable", status_code=503
-                ) from exc
-            raise
-        except ValueError as exc:
-            raise RegistryError(
-                "Invalid AWID certificate status response", status_code=502
-            ) from exc
-        if status is None:
-            standing = evaluate_team_certificate_standing(
-                revoked=False, registered=False
-            )
-            ttl = _TEAM_CERTIFICATES_NEGATIVE_TTL_SECONDS
-        else:
-            if not isinstance(status, dict):
-                raise RegistryError(
-                    "Invalid AWID certificate status response", status_code=502
-                )
-            state, revoked_at = status.get("status"), status.get("revoked_at")
-            reported_team_key = status.get("team_did_key")
-            if (
-                status.get("team_id") != build_team_id(domain, name)
-                or not isinstance(reported_team_key, str)
-                or not reported_team_key
-                or (state, revoked_at is None)
-                not in (("active", True), ("revoked", False))
-                or (revoked_at is not None and not isinstance(revoked_at, str))
-            ):
-                raise RegistryError(
-                    "Invalid AWID certificate status response", status_code=502
-                )
-            standing = evaluate_team_certificate_standing(
-                revoked=state == "revoked",
-                registered=True,
-            )
-            ttl = _TEAM_CERTIFICATES_POINT_TTL_SECONDS
+        # A point answer is current as of the moment its read began.
+        started = _cache_now()
+        status = await self._exact_team_certificate_status(
+            domain, name, certificate_id, registry_url=registry_url
+        )
+        standing = _team_certificate_standing_from_status(status)
+        ttl = (
+            _TEAM_CERTIFICATES_NEGATIVE_TTL_SECONDS
+            if status is None
+            else _TEAM_CERTIFICATES_POINT_TTL_SECONDS
+        )
         # A point observation never changes the age or completeness of a list.
         await self._write_cache_entry(
             cache_key,
             value=standing,
             ttl_seconds=ttl,
+            fetched_at=started,
             retention_seconds=ttl,
             encode=lambda value: value,
             require_write=True,
@@ -3810,10 +4147,15 @@ class CachedRegistryClient(RegistryClient):
         certificate_id: str,
     ) -> None:
         """Invalidate revocation evidence around the exact certificate revocation."""
+        status_key = self._team_certificate_status_cache_key(
+            domain, name, certificate_id
+        )
         await self._invalidate_team_certificate_cache_keys(
             domain, name, tolerate_unavailable=True
         )
-        await self._invalidate_keys(self._team_revocations_cache_key(domain, name))
+        await self._invalidate_keys(
+            self._team_revocations_cache_key(domain, name), status_key
+        )
         try:
             await super().revoke_team_certificate(
                 domain,
@@ -3827,7 +4169,30 @@ class CachedRegistryClient(RegistryClient):
                 name,
                 tolerate_unavailable=True,
             )
-            await self._invalidate_keys(self._team_revocations_cache_key(domain, name))
+            await self._invalidate_keys(
+                self._team_revocations_cache_key(domain, name), status_key
+            )
+
+    async def team_certificate_standing(
+        self, domain: str, name: str, certificate_id: str
+    ) -> TeamCertificateStanding:
+        """One certificate's exact standing, cached by answering registry and certificate."""
+        origin = await self._team_read_origin(
+            domain, name, fresh_seconds=_TEAM_CERTIFICATES_CACHE_TTL_SECONDS
+        )
+        cache_key = self._team_certificate_status_cache_key(
+            domain, name, certificate_id, registry_url=origin.registry_url
+        )
+        cached = await self._read_cache_entry(cache_key, decode=TeamCertificateStanding)
+        if cached is not None and cached["fresh"]:
+            return cached["value"]
+        return await self._cache_exact_team_certificate_standing(
+            domain,
+            name,
+            certificate_id=certificate_id,
+            registry_url=origin.registry_url,
+            cache_key=cache_key,
+        )
 
     async def invalidate_team_certificate_cache(self, domain: str, name: str) -> None:
         """Invalidate certificate generations and the team revocation and key cache entries."""
@@ -4248,8 +4613,15 @@ class CachedRegistryClient(RegistryClient):
         retention_seconds: int | None = None,
         extra_from_value: Callable[[Any], dict[str, Any]] | None = None,
         require_write: bool = False,
+        fetched_at: int | None = None,
     ) -> None:
-        now = _cache_now()
+        """Store value as current as of fetched_at, by default now.
+
+        A caller whose read spans several requests passes the time taken
+        before the first: a write that commits during the read may be missed,
+        so the value is current only as of the read's start.
+        """
+        now = _cache_now() if fetched_at is None else fetched_at
         entry: dict[str, Any] = {}
         if extra_from_value is not None:
             entry.update(extra_from_value(value) or {})
@@ -4332,6 +4704,8 @@ class CachedRegistryClient(RegistryClient):
         on_failure: Callable[[BaseException], None] | None = None,
         extra_from_value: Callable[[Any], dict[str, Any]] | None = None,
     ) -> None:
+        # A value is current as of the moment its read began.
+        started = _cache_now()
         try:
             fresh_value = await fetcher()
             await self._write_cache_entry(
@@ -4341,6 +4715,7 @@ class CachedRegistryClient(RegistryClient):
                 encode=encode,
                 retention_seconds=retention_seconds,
                 extra_from_value=extra_from_value,
+                fetched_at=started,
             )
         except Exception as exc:
             if isinstance(exc, RegistryError) and exc.status_code in (401, 403):
@@ -4604,6 +4979,18 @@ class CachedRegistryClient(RegistryClient):
         origin = canonical_server_origin(registry_url or self.registry_url)
         return f"{self._team_revocations_cache_key_prefix()}{origin}:{domain}/{name}{self._team_reader_cache_suffix(domain, name)}"
 
+    def _team_certificate_status_cache_key(
+        self,
+        domain: str,
+        name: str,
+        certificate_id: str,
+        *,
+        registry_url: str | None = None,
+    ) -> str:
+        origin = canonical_server_origin(registry_url or self.registry_url)
+        digest = hashlib.sha256(certificate_id.encode()).hexdigest()
+        return f"awid:registry_cache:v1:team_certificate_status:{origin}:{domain}/{name}:{digest}"
+
     def _team_public_key_cache_key(
         self, domain: str, name: str, *, registry_url: str | None = None
     ) -> str:
@@ -4700,10 +5087,12 @@ async def _payload_signature(
 
 def _id_status_evidence(entry: dict[str, Any], *, age: int | None) -> IDChainEvidence:
     # The age is never clamped: a negative one is unavailable evidence to the verifier.
+    origin = entry.get("registry_origin")
     return IDChainEvidence(
         status=entry["status"],
         namespace_authority=entry["namespace_authority"],
         age_seconds=age,
+        registry_origin=origin if isinstance(origin, str) else None,
     )
 
 
@@ -4797,6 +5186,7 @@ def _namespace_from_json(data: dict[str, Any]) -> Namespace:
         last_verified_at=data.get("last_verified_at"),
         created_at=data["created_at"],
         default_delivery_origin=data.get("default_delivery_origin"),
+        delegation=data.get("delegation"),
     )
 
 
@@ -4854,7 +5244,9 @@ def _namespace_to_json(value: Namespace) -> dict[str, Any]:
 
 
 def _address_to_json(value: Address) -> dict[str, Any]:
-    return asdict(value)
+    encoded = asdict(value)
+    encoded.pop("registry_origin")
+    return encoded
 
 
 def _team_to_json(value: Team) -> dict[str, Any]:

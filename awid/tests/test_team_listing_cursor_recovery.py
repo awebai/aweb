@@ -50,7 +50,12 @@ async def test_team_listing_cursor_pages_a_populated_registry(controller_app):
             env,
             "POST",
             path,
-            {"domain": "local", "operation": "create_team", "name": name},
+            {
+                "domain": "local",
+                "operation": "create_team",
+                "name": name,
+                "team_did_key": did_from_public_key(team_public_key),
+            },
             {
                 "name": name,
                 "team_did_key": did_from_public_key(team_public_key),

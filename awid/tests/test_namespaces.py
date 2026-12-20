@@ -64,6 +64,7 @@ async def _create_team(client, signing_key, controller_did, domain, team_name):
         controller_did,
         domain=domain,
         operation="create_team",
+        team_did_key=team_did_key,
         name=team_name,
     )
     resp = await client.post(
@@ -805,6 +806,7 @@ async def test_rotate_namespace_controller_recovers_lost_old_key_via_dns(
                 old_controller_did,
                 domain=domain,
                 operation="create_team",
+                team_did_key=team_did_key,
                 name="backend",
             )
             old_resp = await recovery_client.post(
@@ -924,6 +926,7 @@ async def test_reverify_namespace_updates_controller_from_dns(
                 old_controller_did,
                 domain=domain,
                 operation="create_team",
+                team_did_key=team_did_key,
                 name="backend",
             )
             old_resp = await recovery_client.post(
@@ -942,6 +945,7 @@ async def test_reverify_namespace_updates_controller_from_dns(
                 new_controller_did,
                 domain=domain,
                 operation="create_team",
+                team_did_key=team_did_key,
                 name="backend",
             )
             new_resp = await recovery_client.post(
@@ -1338,7 +1342,14 @@ async def test_delete_namespace_happy_path_cascades(
 
     team_key, team_pub = generate_keypair()
     team_did = did_from_public_key(team_pub)
-    headers = _sign(ns_key, ns_did, domain=domain, operation="create_team", name="ops")
+    headers = _sign(
+        ns_key,
+        ns_did,
+        domain=domain,
+        operation="create_team",
+        team_did_key=team_did,
+        name="ops",
+    )
     resp = await client.post(
         f"/v1/namespaces/{domain}/teams",
         json={"name": "ops", "team_did_key": team_did},

@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Sourced by the tree-lock holder. Only this invocation's completed proof is reusable.
 candidate_recorded=0
+mark_gate() {
+  python3 "${TOOLS_ROOT:-$ROOT}/scripts/candidate_timing.py" "$LOG_DIR/gate-timing.tsv" "$@" ||
+    printf 'candidate timing unavailable for %s\n' "$LOG_DIR" >&2
+}
+
 record_candidate_row() {
   local entry="$1" result="$2" log="$3" note="${4:-}"
   if [[ -n "${GATE_RERUN_REASON:-}" ]]; then
@@ -9,17 +14,28 @@ record_candidate_row() {
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
     "$KEY" "$entry" "$result" "$SOURCE_SHA" "" "$log" "$OWNER" "$started" "$finished" "$note" >>"$LEDGER"
 }
+retain_candidate_file() {
+  local source="$1" relative="${1#"$LOG_DIR/"}" target="$2"
+  [[ -e "$source" || -L "$source" ]] || return 0
+  [[ -f "$source" && ! -L "$source" ]] || return 1
+  mkdir -p "$(dirname "$target/$relative")" || return 1
+  cp "$source" "$target/$relative"
+}
 retain_candidate_evidence() {
-  local relative source target="$LEDGER_LOGS/${KEY:0:12}-evidence-$run_id"
+  local source target="$LEDGER_LOGS/${KEY:0:12}-evidence-$run_id"
   # The stage output contains only the child's tail. Keep its original report
   # beside the ledger on every outcome, before an ephemeral VM is deleted.
   for source in "$LOG_DIR/summary.tsv" "$LOG_DIR"/test-egress/*/suite.log; do
-    relative="${source#"$LOG_DIR/"}"
-    [[ -e "$source" || -L "$source" ]] || continue
-    [[ -f "$source" && ! -L "$source" ]] || return 1
-    mkdir -p "$(dirname "$target/$relative")" || return 1
-    cp "$source" "$target/$relative" || return 1
+    retain_candidate_file "$source" "$target" || return 1
   done
+  # Timing helps measure the run. A copy error must leave test proof usable.
+  for source in "$LOG_DIR/gate-timing.tsv" \
+    "$LOG_DIR"/lanes/*.timing.tsv "$LOG_DIR"/test-egress/timing.tsv \
+    "$LOG_DIR"/test-egress/*/summary.tsv.timing.tsv; do
+    retain_candidate_file "$source" "$target" ||
+      printf 'candidate timing copy unavailable for %s\n' "$source" >&2
+  done
+  return 0
 }
 stage_already_recorded() {
   grep -qx -- "$1" "$LOG_DIR/recorded-stages" 2>/dev/null
@@ -99,7 +115,7 @@ commit_passed_stage() {
     *) return 1 ;;
   esac
   printf '%s\n' "$stage" >> "$LOG_DIR/recorded-stages" || return 1
-  record_candidate_row "$stage" passed "$stage_log"
+  record_candidate_row "$stage" passed "$stage_log" "${stage_note:-}"
 }
 candidate_stage_passed() {
   local stage="$1" summary="$2" log="$3"
@@ -156,7 +172,7 @@ finalize_candidate() {
     if [[ " $eligible " == *" $stage "* ]] && candidate_stage_passed "$stage" "$retained/summary.tsv" "$stage_log"; then
       commit_passed_stage "$stage" "$stage_log" "$retained" || return 1
     elif [[ "$interrupted" == 0 ]]; then
-      record_candidate_row "$stage" failed "$stage_log" || return 1
+      record_candidate_row "$stage" failed "$stage_log" "${stage_note:-}" || return 1
       status=1
     fi
   done

@@ -27,7 +27,6 @@ from aweb.federation.envelope import FederatedDeliveryRequest
 from aweb.mcp.auth import AuthContext
 from aweb.mcp.signing import HostedMessageSigningResult, canonical_signed_payload
 from aweb.mcp.tools import chat as mcp_chat_tools
-from aweb.mcp.tools import contacts as mcp_contacts_tools
 from aweb.mcp.tools import mail as mcp_mail_tools
 from aweb.routes.federation import router as federation_router
 from awid.did import did_from_public_key
@@ -45,6 +44,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 from aweb.migrations import apply_native_migrations
+from member_rows import member_name_prefix
 
 _ROOT = Path(__file__).resolve().parents[2]
 _MANIFEST = _ROOT / "test-vectors" / "federation" / "preactivation-harness-v1.json"
@@ -833,13 +833,14 @@ async def test_http_ingress_uses_production_dns_authority_not_receiver_home_regi
         """
         INSERT INTO {{tables.agents}} (
             team_id, did_key, did_aw, address, alias, inbound_mode, identity_scope,
-            did_aw_verified_key
+            did_aw_verified_key, name_prefix
         ) VALUES (
-            'receiver:beta.test', $1, $2, 'beta.test/Bob', 'Bob', 'open', 'global', $1
+            'receiver:beta.test', $1, $2, 'beta.test/Bob', 'Bob', 'open', 'global', $1, $3
         )
         """,
         target_did_key,
         target_did_aw,
+        member_name_prefix("Bob"),
     )
 
     async with (
@@ -1102,14 +1103,15 @@ async def test_mcp_cross_registry_uses_production_strict_authority_not_home_regi
         """
         INSERT INTO {{tables.agents}} (
             agent_id, team_id, did_key, did_aw, address, alias,
-            inbound_mode, identity_scope
+            inbound_mode, identity_scope, name_prefix
         ) VALUES (
             $1, 'mcp:beta.test', $2, 'did:aw:mcp-sender',
-            'beta.test/Sender', 'Sender', 'open', 'global'
+            'beta.test/Sender', 'Sender', 'open', 'global', $3
         )
         """,
         sender_agent_id,
         sender_did_key,
+        member_name_prefix("Sender"),
     )
 
     async with (
@@ -1161,7 +1163,6 @@ async def test_mcp_cross_registry_uses_production_strict_authority_not_home_regi
         )
         monkeypatch.setattr(mcp_mail_tools, "get_auth", lambda: auth)
         monkeypatch.setattr(mcp_chat_tools, "get_auth", lambda: auth)
-        monkeypatch.setattr(mcp_contacts_tools, "get_auth", lambda: auth)
 
         async def signer(**kwargs) -> HostedMessageSigningResult:
             signed_payload = canonical_signed_payload(kwargs["payload"])
@@ -1187,38 +1188,7 @@ async def test_mcp_cross_registry_uses_production_strict_authority_not_home_regi
             return httpx.Response(200, json=result)
 
         transport = httpx.MockTransport(remote_response)
-        contact_id = await receiver_db.fetch_value(
-            """
-            INSERT INTO {{tables.contacts}} (
-                owner_did, contact_address, contact_did_aw,
-                binding_controller_did, binding_accepted_at, label
-            ) VALUES (
-                'did:aw:mcp-sender', $1, 'did:aw:previous-owner',
-                'did:key:z6MkPreviousController', clock_timestamp(), 'Previous owner'
-            ) RETURNING contact_id
-            """,
-            f"{domain}/{name}",
-        )
         try:
-            reassigned = json.loads(
-                await mcp_contacts_tools.send_message_to_contact(
-                    type(
-                        "DB",
-                        (),
-                        {"get_manager": lambda _self, _name="aweb": receiver_db},
-                    )(),
-                    registry_client=home_client,
-                    federation_authority=activation,
-                    hosted_signer=signer,
-                    contact_id=str(contact_id),
-                    message="must not transfer",
-                    channel=channel,
-                )
-            )
-            assert reassigned == {
-                "error": "This address now belongs to a different identity. Check the contact and explicitly bind it again before sending.",
-                "reason": "contact_identity_binding_required",
-            }
             if channel == "mail":
                 result = json.loads(
                     await mcp_mail_tools.send_mail(
@@ -1240,7 +1210,7 @@ async def test_mcp_cross_registry_uses_production_strict_authority_not_home_regi
                 )
             else:
                 result = json.loads(
-                    await mcp_chat_tools.chat_send(
+                    await mcp_chat_tools.send_chat(
                         type(
                             "DB",
                             (),

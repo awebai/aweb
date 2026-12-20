@@ -809,9 +809,10 @@ async def test_replacement_races_parent_registration(case, tree, awid_db_infra):
     tree.clock.now = REPLACED_AT
     tree.exact_dns("root_rotated")
     async with db.transaction() as holder:
-        await holder.fetch_one(
-            "SELECT namespace_id FROM {{tables.dns_namespaces}} WHERE domain = $1 FOR UPDATE",
-            DOMAIN,
+        # Hold the replacement at its epoch write decision, after the signer
+        # charge and after reacquiring the namespace row.
+        await holder.execute(
+            "LOCK TABLE {{tables.id_namespace_epochs}} IN ACCESS EXCLUSIVE MODE"
         )
         replacement = asyncio.create_task(tree.replace_controller("root_rotated"))
         await wait_until_blocked_on_lock(db, replacement)
@@ -1999,6 +2000,7 @@ async def _team_member(tree, *, member: str) -> tuple[bytes, str, str]:
             did_key("root"),
             domain=DOMAIN,
             operation="create_team",
+            team_did_key=team_did,
             name="ops",
         ),
     )

@@ -11,6 +11,7 @@ on:
 
 jobs:
   version-bump-guard:
+    if: github.base_ref == 'main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -79,9 +80,6 @@ jobs:
           /tmp/aweb-wheel-smoke/bin/pip install "$RUNNER_TEMP/server-wheels/"*.whl
           /tmp/aweb-wheel-smoke/bin/aweb --help
 
-      - name: Run server test suite without external network access
-        run: python3 scripts/test-egress/docker.py --evidence "${{ runner.temp }}/server-egress" test-server
-
       - name: Validate compose file
         working-directory: server
         env:
@@ -95,6 +93,15 @@ jobs:
           AWEB_PUBLIC_ORIGIN: https://aweb.example.com
           SECRETS_DIR: /etc/aweb-secrets
         run: docker compose -f docker-compose.customer.yml config
+
+      - name: Validate the own-servers compose file
+        working-directory: server
+        env:
+          AWEB_HOSTNAME: aweb.example.com
+          REGISTRY_HOSTNAME: registry.example.com
+          POSTGRES_PASSWORD: testpass
+          AWID_SERVICE_TOKEN: ci-compose-validation-only
+        run: docker compose -f docker-compose.yml -f docker-compose.own.yml config
 
       - name: Validate the team deployment compose file
         working-directory: server

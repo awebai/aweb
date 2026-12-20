@@ -15,7 +15,7 @@ from starlette.requests import Request
 from test_cli_never_grants import registry_listener
 from test_current_member_review_regressions import _archive_global_member
 from test_dashboard_privacy import TEAM, TEAM_NAME, _request, _seed_mail, privacy_app  # noqa: F401
-from test_team_room import admit_room_member, headers
+from team_member_http import admit_team_member, headers
 
 __all__ = ["privacy_app"]
 
@@ -50,7 +50,7 @@ async def test_sender_standing_sees_registration_after_a_warm_list(
             assert response.json()["detail"] == refusal
 
     monkeypatch.setenv("AWEB_REQUIRE_REGISTERED_CERTIFICATES", "false")
-    await admit_room_member(env, alias="bob")
+    await admit_team_member(env, alias="bob")
     paths = {}
     for alias in ("alice", "carol"):
         actor = env.actors[alias]
@@ -73,6 +73,8 @@ async def test_sender_standing_sees_registration_after_a_warm_list(
         "team_id": TEAM,
         "member_did_aw": None,
         "state": "active",
+        "member_did_key": sender.did,
+        "member_alias": "alice",
     }
 
     async with registry_listener(env) as (writer, origin):
@@ -104,10 +106,13 @@ async def test_sender_standing_sees_registration_after_a_warm_list(
             env.app.state.awid_registry_client = cache
             response = await env.client.get(message_path, headers=headers(reader))
             assert response.status_code == 200, response.text
+            registered_state = _REQUIRED_CASES["registered"]["state"]
             assert response.json()["sender_membership"] == {
                 "team_id": TEAM,
                 "member_did_aw": None,
-                "state": _REQUIRED_CASES["registered"]["state"],
+                "state": registered_state,
+                "member_did_key": sender.did if registered_state == "active" else None,
+                "member_alias": "alice" if registered_state == "active" else None,
             }
             await assert_admission("alice", _REQUIRED_CASES["registered"])
             unregistered = await env.client.get(paths["carol"], headers=headers(reader))
@@ -173,6 +178,8 @@ async def test_sender_membership_mail_and_chat_is_current_and_participant_scoped
                 "team_id": TEAM,
                 "member_did_aw": stable_id,
                 "state": state,
+                "member_did_key": sender.did if state == "active" else None,
+                "member_alias": "alice" if state == "active" else None,
             }
     query = urlencode(
         {

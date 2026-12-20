@@ -1,0 +1,161 @@
+"""Passive delivery survives a lost wake and retains its transport deadline."""
+
+import asyncio
+from uuid import UUID
+
+import pytest
+from redis.exceptions import ConnectionError
+
+from aweb.live_authority import elapsed
+from aweb.resource_startup import start_agent_wakes, stop_agent_wakes
+from aweb.messaging.mail_changes import MailChangeReadBudget
+from aweb.recipient_changes import read_change_heads, read_recipient_changes
+from aweb.routes.mail_changes import _MailChangeResponse
+from test_coordination_state_http import request_as
+from test_events_http import privacy_app
+
+__all__ = ["privacy_app"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stalled", [True, False], ids=["stalled", "healthy"])
+async def test_mail_change_response_deadline_bounds_transport(stalled):
+    closed = asyncio.Event()
+    ready = asyncio.Event()
+    release = asyncio.Event()
+    delivered = []
+
+    async def frames():
+        try:
+            yield "event: ready\ndata: {}\n\n"
+            yield 'event: cursor\ndata: {"cursor": "position"}\n\n'
+            await asyncio.Future()
+        finally:
+            closed.set()
+
+    async def send(message):
+        if message.get("body", b"").startswith(b"event: ready\n"):
+            ready.set()
+            if stalled:
+                await release.wait()
+        delivered.append(message)
+
+    async def receive():
+        await asyncio.Future()
+
+    response = _MailChangeResponse(frames(), elapsed() + 0.25)
+    task = asyncio.create_task(
+        response({"type": "http", "asgi": {"spec_version": "2.3"}}, receive, send)
+    )
+    try:
+        await asyncio.wait_for(ready.wait(), 1)
+        await asyncio.wait_for(task, 1)
+        assert closed.is_set()
+        if stalled:
+            assert [message["type"] for message in delivered] == ["http.response.start"]
+        else:
+            assert delivered[1]["body"] == b"event: ready\ndata: {}\n\n"
+            assert delivered[2]["body"].startswith(b"event: cursor\n")
+            assert delivered[-1] == {
+                "type": "http.response.body",
+                "body": b"",
+                "more_body": False,
+            }
+    finally:
+        release.set()
+        await task
+
+
+@pytest.mark.asyncio
+async def test_passive_redis_publication_failure_preserves_committed_mail(
+    privacy_app,
+    monkeypatch,
+):
+    env = privacy_app
+    actor = env.actors["bob"]
+    db = env.db
+    # Exact local-actor delivery. The registry/test server and Postgres are real;
+    # only the writer's Redis transport fails.
+    positions = await read_change_heads(db, ["did:" + actor.did])
+    attempted = asyncio.Event()
+    await start_agent_wakes(env.app, env.redis)
+    try:
+        publisher_redis = env.app.state.agent_wake_publisher._redis
+        original = publisher_redis.pipeline
+
+        def pipeline(*args, **kwargs):
+            commands = original(*args, **kwargs)
+
+            async def fail():
+                attempted.set()
+                raise ConnectionError("test wake publication failure")
+
+            monkeypatch.setattr(commands, "execute", fail)
+            return commands
+
+        monkeypatch.setattr(publisher_redis, "pipeline", pipeline)
+        sent = await request_as(
+            env,
+            alias="alice",
+            method="POST",
+            path="/v1/messages",
+            payload={
+                "to_agent_id": str(actor.id),
+                "subject": "Committed despite wake publication failure",
+                "body": "Still here.",
+            },
+        )
+        assert sent.status_code == 200, sent.text
+        await asyncio.wait_for(attempted.wait(), 3)
+        receipt = sent.json()
+        page = await read_recipient_changes(db, positions)
+        assert not page.reset
+        assert any(row.item_id == UUID(receipt["message_id"]) for row in page.changes)
+        received = await request_as(
+            env,
+            alias="bob",
+            method="GET",
+            path=f"/v1/messages/{receipt['message_id']}",
+        )
+        assert received.status_code == 200, received.text
+        assert received.json()["message_id"] == receipt["message_id"]
+        assert received.json()["body"] == "Still here."
+    finally:
+        await stop_agent_wakes(env.app)
+
+
+@pytest.mark.asyncio
+async def test_status_sharing_is_limited_to_the_waiting_batch():
+    budget = MailChangeReadBudget()
+    key = ("https://issuer.test", "team:test", "team-key", "certificate", "fingerprint")
+    started = asyncio.Event()
+    finish = asyncio.Event()
+    reads = 0
+
+    async def read():
+        nonlocal reads
+        reads += 1
+        observation = reads
+        started.set()
+        await finish.wait()
+        return observation
+
+    try:
+        first = asyncio.create_task(budget.observe(key, read))
+        second = asyncio.create_task(budget.observe(key, read))
+        await asyncio.wait_for(started.wait(), 2)
+        assert reads == 1
+        # After acquisition starts, the old observation is no longer joinable.
+        await asyncio.sleep(0.05)
+        later = asyncio.create_task(budget.observe(key, read))
+        await asyncio.sleep(0)
+        finish.set()
+        first_result, second_result, later_result = await asyncio.wait_for(
+            asyncio.gather(first, second, later), 3
+        )
+        assert first_result == second_result
+        assert first_result[1] == 1
+        assert later_result[1] == 2
+        assert later_result[0] > first_result[0]
+    finally:
+        await budget.close()

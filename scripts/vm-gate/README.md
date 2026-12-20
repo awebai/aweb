@@ -69,8 +69,21 @@ Use this check for landings to aweb `one-organisation` and pilot `main`.
 Supply the proposed commit SHA or a ref that resolves to it. The checker
 finds the checkout root, fetches `origin` with pruning, and resolves the ref to
 a commit. It reports matching paths and line numbers from that commit's tree.
-Exit 0 means no matches, 1 means there are findings for landing review, and 2
-means the checker could not complete the scan.
+In aweb, it also lists each changed frozen `aw` path since the merge base with
+`origin/one-organisation`, including the shared `cli/go/go.mod` and
+`cli/go/go.sum` build inputs. Pass a third argument to compare against a specific
+base commit or ref. A repository containing the client needs one of these bases.
+Exit 0 means no findings, 1 means there are findings for landing review, and 2
+means the checker could not complete the check.
+
+The freeze covers the whole `cli/go/internal` tree, including packages outside
+the dependency inventory, as in the manual landing check.
+
+`make check-aw-frozen` checks only the frozen paths in `HEAD` using local refs.
+Fast repository checks use it on the proposed `one-organisation` merge and set
+`AW_FROZEN_BASE` to the pull request's base SHA. The release gate uses the same
+checker for its `cli/go/cmd/aw` comparison against synchronized main, matching
+the command tree that its ledger records for reuse.
 
 The three pattern groups live in [landing-patterns.txt](landing-patterns.txt).
 Change them through a reviewed tooling change.
@@ -143,6 +156,22 @@ fail closed with resource IDs while unrelated valid expired runs are cleaned.
 B2 uses `aweb-vm-gate.*`; legacy B1 diagnostic labels are separate.
 
 ## Evidence, ledger and spend
+
+Candidate runs keep timing events alongside their verdicts. Each event is a
+tab-separated row with UTC timestamp, monotonic nanoseconds, kind, name,
+event and detail. Subtract monotonic timestamps from the same guest for
+intervals. The controller receipt still supplies the outer VM wall time.
+
+- `gate-timing.tsv` covers disk admission, source and image preparation,
+  lane preparation and execution, and cleanup. A reused lane in a run that
+  executes other lanes carries the original log path.
+- `lanes/*.timing.tsv` contains each lane's stage and target events.
+- `test-egress/timing.tsv` records unit-suite queue and runner boundaries,
+  effective worker counts and command exits. Individual suite folders keep
+  their target timings where the runner could collect them.
+
+A missing end event means the interval did not close in the recorded
+process. Use the original summary and cleanup receipt for the verdict.
 
 `state_root/runs/<run-id>/summary.json` contains SHA/scope, requested work,
 per-stage status/time, exit/classification, server/resources, timestamps, sampled

@@ -70,9 +70,9 @@ or credentials are inspected.
 
 The target resolves Docker's context-over-host precedence before any daemon
 operation, refuses remote endpoints, and pins the selected Unix socket for disk
-inspection, provisioning, readback, suite children and cleanup. A later change
-to Docker's current context cannot redirect these operations. It delegates the
-free-disk check to
+inspection, provisioning, readback, suite children and cleanup. Switching
+Docker's current context afterward cannot redirect these operations. The target
+delegates the free-disk check to
 `candidate-docker-gate.sh --check-disk local-server`. A refusal stops the command. Reclaim
 unused Docker objects with `docker system prune` and reclaim the Docker VM disk
 with `fstrim` using the host's approved maintenance procedure; review the affected
@@ -91,9 +91,6 @@ The pure controls are in `scripts/test_server_local_controls.py`. Explicit nativ
 acceptance is `server/.venv/bin/python scripts/test-egress/test_local_services.py`:
 it uses real PostgreSQL and checks cleanup after success, failure, INT and TERM.
 Run that native control only when Docker execution on the host is authorized.
-
-For the isolated head/released and forward/reverse messaging selections, use
-[`make test-user-paths-local`](local-user-paths.md).
 
 Focused and whole-suite invocations share the host-wide
 [local suite slots](local-suite-slots.md) with Cloud (default three), held

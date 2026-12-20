@@ -46,16 +46,15 @@ names do not collide with each other because they are different kinds of rows.
 The registry invariants are:
 
 - active addresses are unique per namespace and name
-  (`awid/src/awid_service/migrations/001_registry.sql:83`,
+  (`awid/src/awid_service/migrations/001_registry.sql`,
   `idx_public_addresses_namespace_name_active`);
 - active teams are unique per domain and name
-  (`001_registry.sql:119`, `idx_teams_domain_name_active`);
+  (`001_registry.sql`, `idx_teams_domain_name_active`);
 - active team-member names are unique per team
-  (`001_registry.sql:145`, `idx_team_certificates_alias_active`).
+  (`001_registry.sql`, `idx_team_certificates_alias_active`).
 
-The team-certificate scope column is the canonical `identity_scope` added by
-`awid/src/awid_service/migrations/004_team_certificate_identity_scope.sql:5`.
-That migration removed the old registry `lifetime` column. Legacy certificate,
+The team-certificate scope column is the canonical `identity_scope`; the
+registry has no `lifetime` column. Legacy certificate,
 config, or wire fields named `lifetime` remain deprecated-read-compat inputs
 only and are normalized to `identity_scope=local|global` at boundaries.
 
@@ -89,8 +88,7 @@ is not namespace authority.
 
 ### Team
 
-A **team** is a coordination boundary: tasks, roles, locks, instructions,
-workspace status, and same-team member lookup are team-scoped. A team belongs to
+A **team** is a coordination boundary: tasks, locks, workspace status, and same-team member lookup are team-scoped. A team belongs to
 a namespace and is identified as `team:domain`.
 
 Team membership is proven by a team certificate signed by the team controller.
@@ -194,8 +192,15 @@ global.
 
 Current surfaces:
 
-- `aw init` is the everyday bootstrap path; `aw team admin create NAME` is the
-  advanced explicit team-creation and local-orchestration wrapper.
+- `aw init` is the everyday bootstrap path. `aw team admin create NAME` is the
+  explicit team-founding command: it creates the team and enrolls this
+  workspace's first agent, through the local stack, a customer-controlled
+  namespace (`--byot --namespace DOMAIN`), an existing identity in the
+  workspace, a setup key (`AWEB_API_KEY`), or hosted onboarding.
+- `aw team admin create NAME --org ORG` is separate: it creates a hosted team
+  under the signed-in person's organization authority and returns an
+  invitation. It creates no local identity; the invitation is accepted
+  separately.
 - `aw id team create --namespace DOMAIN --name NAME` is the controller/admin
   primitive for creating the AWID team record and remains controller-only.
 - `aw team admin create` accepts `--first-agent-local` (default) and
@@ -206,7 +211,7 @@ Current surfaces:
 
 ### Agent naming contract
 
-When an `aw team admin create --agent` or `aw team admin add` spec omits `NAME`, aw resolves
+When `aw workspace add-worktree` omits a name, aw resolves
 it at commit time through the server-authoritative
 `POST /api/v1/agents/suggest-alias-prefix` endpoint, which queries the live team
 roster. The shared preview sequence for UI clients is the classic list
@@ -293,13 +298,6 @@ An explicit `--parent` is retained in the child home with its exchange. A retry
 may omit it; choosing a different creator refuses. It may be added only before
 any submission could have reached the service. Each child of a multi-use invite
 has its own exchange, and import retries reuse the parent's recorded issuance.
-
-`aw team admin add --global` uses a registered creator's existing parent exchange
-and registers the new child's ID certificate before membership. A local creator
-with an installed chain cannot parent a registered child and refuses before
-creating identity or address state; the controller can instead use the
-unconditional `aw id team add-member` path. Chainless creators keep the existing
-behaviour.
 
 For teams whose key is on the host, this changes `--member-global` invites:
 when their issuer has a verified human, they previously carried no human
@@ -543,17 +541,14 @@ use a setup key from the dashboard or `aw init --join-from`.
 | Create team | Create `name:domain` and enroll the first member | `aw team admin create NAME`; controller primitive `aw id team create --namespace DOMAIN --name NAME` | Team scope is not local/global; first-member scope is local/global. |
 | Invite to team | Produce a join capability for a future member | `aw team invite`; `aw id team invite` | The invite scopes the future member, not the team. |
 | Join team | Enroll a fresh local identity or an existing global identity | `aw team join <token>`; primitive `aw id team accept-invite <token>` | Scope must be explicit; reuse is global-only. |
-| Add local/profile agent home | Materialize an agent home and then perform team join/enrollment | `aw team admin add [NAME@]BLUEPRINT/PROFILE[:local\|global][=RUNTIME]` or `aw team admin add NAME[:local\|global]` | Omitted names use the server-authoritative classic sequence; omitted profile scope comes from `profile.yaml`. |
 | Add existing member by controller | Sign/register a certificate for a supplied identity key | `aw id team add-member` | Controller/admin primitive; not the everyday join verb. |
 | Fetch certificate | Install an already-issued certificate | `aw id team fetch-cert` | Cross-machine BYOT recovery/install path. |
 | Replace local member key | Team-authorized compare-and-swap of a local identity key, old certificate revocation, and replacement certificate issuance | Lost key: `aw team admin replace-key NAME --old-did-key OLD --home AGENT_HOME --generate-new-key`; pre-generated key: pass `--new-did-key NEW` instead | Current OSS CLI path requires the locally held BYOT/team controller key; hosted-authority replacement requires an authorized hosted-operator equivalent. |
 | Remove member | Revoke a team certificate | `aw team admin remove-agent <member-address>`; primitive `aw id team remove-member` | Team-scoped revocation; does not delete a global identity. |
 
-These identity/team verbs do not require Library. `aw team admin create` without an
-`--agent`, `--profile`, or `--blueprint` selector creates an empty-profile team
-workspace; identity enrollment and communication remain complete OSS paths.
-Library-backed materialization is an optional orchestration layer above this
-model.
+These identity/team verbs do not require Library. `aw team admin create` creates
+a team workspace with its first agent identity; identity enrollment and
+communication remain complete OSS paths.
 
 ## Key material and local files
 
@@ -635,7 +630,7 @@ E2E message decryption uses a separate local X25519 keyring, not the Ed25519
 signing key. Self-custodial clients store it in `.aw/encryption.yaml` and
 `.aw/encryption-keys/`. New self-custodial identity and membership paths create
 the local encryption key automatically, including `aw id create`, `aw init`,
-`aw service init`, `aw id team accept-invite`, and `aw id team fetch-cert`.
+`aw workspace connect`, `aw id team accept-invite`, and `aw id team fetch-cert`.
 Run `aw id encryption-key setup` to repair or publish missing key state, and
 `aw id encryption-key rotate` when rotating encryption material. Back up
 `.aw/encryption-keys/`; losing archived encryption keys makes old encrypted
@@ -700,7 +695,12 @@ existing registry record, a rotated-out key, or a registry failure. An address
 still requires its own positive registry binding.
 
 Successful verification is cached by stable identity, signing key and address
-for at most 60 seconds. A connect always rechecks current registry evidence.
+for at most 60 seconds. A connect, like every act that creates authority,
+always rechecks current registry evidence: the identity binding, the team key
+and the certificate's revocation are read live, and the act commits only while
+that evidence is less than 30 seconds old. A registered ID-tree status the
+decision relies on is acquired live as well
+([id-certificates.md](id-certificates.md) R-1).
 Neither older SDK caches nor stale registry results establish this binding.
 
 Embedding hosts obtain an authoritative observation through the public
@@ -770,7 +770,7 @@ live local row contributes no local delivery or policy check; a retired group
 member does not prevent continuation for the remaining members. Single-recipient
 mail without a live recipient is not delivered.
 
-After migration 034, operators run `aweb verify-identity-bindings --dry-run`, then
+Operators run `aweb verify-identity-bindings --dry-run`, then
 `aweb verify-identity-bindings` before resuming stable-DID/address delivery. The
 command reads pending live identity projections, observes current AWID evidence
 outside locks, then rechecks the row's key, stable DID and address under a row
@@ -869,6 +869,13 @@ identity's `signing.key`). A process pointed at that directory (via
 `AWEB_IDENTITY_HOME` or `--identity-home`) runs `aw mail` and `aw chat`
 normally; requests are signed per-request with the session key and the server
 attributes the results to the identity.
+
+The server decides a mint on live registry evidence for the minting
+certificate: its team key and revocation are read from AWID, not from the
+server's cached revocation window, so a member whose certificate AWID has
+revoked before the mint's live read cannot mint. Using an already minted grant keeps the cached window:
+the grant ends when the server's revocation view shows its issuing
+certificate revoked.
 
 `grant.yaml` also records `team_did_key`: the team key named by the resident's
 team certificate when the grant was minted. A grant home holds no team

@@ -14,6 +14,7 @@ import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+import asyncpg
 from awid.registry import RegistryClient
 from redis.asyncio import Redis
 from redis.exceptions import WatchError
@@ -23,6 +24,7 @@ from aweb.events import TeamAgentOfflineEvent, TeamAgentOnlineEvent, queue_team_
 from aweb.grant_liveness_policy import GrantLivenessFailurePolicy
 from aweb.human_kind import agent_listing_predicate_sql
 from aweb.workspace_activity import workspace_activity_by_id
+from aweb.request_evidence import request_evidence
 
 logger = logging.getLogger(__name__)
 
@@ -146,6 +148,14 @@ async def _publish_transition(
     raise RuntimeError("Presence transition contention did not converge")
 
 
+async def _connection_usable(db) -> bool:
+    try:
+        await db.fetch_value("SELECT 1")
+    except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError):
+        return False
+    return True
+
+
 async def reconcile_presence(
     db_infra,
     redis: Redis,
@@ -154,7 +164,7 @@ async def reconcile_presence(
 ) -> PresenceReconciliationResult:
     """Observe every team, atomically recording each transition with publication.
 
-    Called by the shared native/HOST maintenance owner, never by viewers. Unknown
+    Called by native/HOST maintenance, never by viewers. Unknown
     grant authority cannot manufacture offline transitions. Failed teams retain
     their prior snapshot; after other teams are attempted an explicit error is
     raised. A result counts queued publications, not subscriber delivery.
@@ -167,13 +177,25 @@ async def reconcile_presence(
         team_id = team["team_id"]
         observed_at = datetime.now(UTC)
         try:
-            aliases = await team_online_aliases(
-                db,
-                redis,
-                team_id=team_id,
-                registry_client=registry_client,
-                failure_policy=GrantLivenessFailurePolicy.REQUIRE_KNOWN,
-            )
+
+            async def observe(team_db, *, team_id=team_id):
+                return await team_online_aliases(
+                    team_db,
+                    redis,
+                    team_id=team_id,
+                    registry_client=registry_client,
+                    failure_policy=GrantLivenessFailurePolicy.REQUIRE_KNOWN,
+                )
+
+            async def decide():
+                async with db.transaction() as team_db:
+                    return await observe(team_db)
+
+            async with request_evidence() as evidence:
+                await observe(db)
+                aliases = await evidence.commit(decide)
+            # The ordered Redis snapshot and its publications move atomically
+            # after the team transaction, so repeated observations are safe.
             count = await _publish_transition(
                 redis,
                 team_id=team_id,
@@ -190,6 +212,9 @@ async def reconcile_presence(
                 exc_info=True,
             )
             failures.append(PresenceReconciliationFailure(team_id, exc))
+            if not await _connection_usable(db):
+                # The database is unavailable; the next sweep retries.
+                raise
     if failures:
         raise PresenceReconciliationError(tuple(failures))
     return PresenceReconciliationResult(len(teams), changed, published)

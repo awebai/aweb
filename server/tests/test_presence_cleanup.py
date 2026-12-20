@@ -1,4 +1,4 @@
-"""Presence cleanup runs the real Redis transactions, scans and Lua script."""
+"""Presence cleanup runs the real Redis writers and Lua scripts."""
 
 from __future__ import annotations
 
@@ -44,6 +44,7 @@ async def world():
         finally:
             # Only this fixture's IDs/indices; never flush shared Redis.
             await clear_workspace_presence(redis, [env.workspace, env.live, env.agent])
+            await redis.srem("idx:all_workspaces", env.workspace, env.live, env.agent)
             await redis.delete(
                 f"idx:team_workspaces:{env.team}",
                 f"idx:repo_workspaces:{env.repo}",
@@ -143,86 +144,35 @@ async def test_clear_workspace_presence_removes_workspace_and_agent_heartbeat_id
 
 
 async def _pre_coordinate_presence(world):
-    redis = world.redis
-    for key in (
-        "idx:all_workspaces",
-        f"idx:team_workspaces:{world.team}",
-        f"idx:repo_workspaces:{world.repo}",
-        f"idx:branch_workspaces:{world.repo}:main",
-    ):
-        await redis.sadd(key, world.workspace)
-    await redis.set(world.alias, world.workspace)
+    await _heartbeat(world)
+    await world.redis.delete(f"presence_coordinates:{world.workspace}")
 
 
 @pytest.mark.asyncio
-async def test_clear_workspace_presence_recovers_pre_coordinate_indices(world):
+async def test_clear_workspace_presence_removes_pre_coordinate_indices(world):
     await _pre_coordinate_presence(world)
+    assert await clear_workspace_presence(world.redis, [world.workspace]) == 1
+    await _assert_absent(world)
+    assert await world.redis.get(world.alias) is None
+
+
+@pytest.mark.asyncio
+async def test_expired_pre_coordinate_presence_is_a_no_op(world):
+    await _pre_coordinate_presence(world)
+    await world.redis.pexpire(f"presence:{world.workspace}", 0)
     assert await clear_workspace_presence(world.redis, [world.workspace]) == 0
-    await _assert_absent(world)
-    assert await world.redis.get(world.alias) is None
+    assert not await world.redis.exists(f"presence_coordinates:{world.workspace}")
+    assert await world.redis.get(world.alias) == world.workspace
 
 
 @pytest.mark.asyncio
-async def test_pre_coordinate_enumeration_failure_is_non_success_then_retryable(
-    world, monkeypatch
-):
-    await _pre_coordinate_presence(world)
-    real_scan = world.redis.scan_iter
-    failed = False
-
-    async def fail_once(*args, **kwargs):
-        nonlocal failed
-        if not failed:
-            failed = True
-            raise ConnectionError("enumeration unavailable")
-        async for key in real_scan(*args, **kwargs):
-            yield key
-
-    # Interrupt transport enumeration, never substitute its index results.
-    with monkeypatch.context() as patch:
-        patch.setattr(world.redis, "scan_iter", fail_once)
-        with pytest.raises(ConnectionError, match="enumeration unavailable"):
-            await clear_workspace_presence(world.redis, [world.workspace])
-        assert await world.redis.sismember(
-            f"idx:team_workspaces:{world.team}", world.workspace
-        )
-        assert not await world.redis.exists(f"presence_coordinates:{world.workspace}")
-        assert await clear_workspace_presence(world.redis, [world.workspace]) == 0
-    await _assert_absent(world)
-
-
-@pytest.mark.asyncio
-async def test_pre_coordinate_map_commit_response_loss_is_retryable(world, monkeypatch):
-    await _pre_coordinate_presence(world)
-    real_hset = world.redis.hset
-    failed = False
-
-    async def lose_once(name, *args, **kwargs):
-        nonlocal failed
-        result = await real_hset(name, *args, **kwargs)
-        if name == f"presence_coordinates:{world.workspace}" and not failed:
-            failed = True
-            raise ConnectionError("lost response after fallback map commit")
-        return result
-
-    with monkeypatch.context() as patch:
-        patch.setattr(world.redis, "hset", lose_once)
-        with pytest.raises(ConnectionError, match="fallback map commit"):
-            await clear_workspace_presence(world.redis, [world.workspace])
-        assert await world.redis.exists(f"presence_coordinates:{world.workspace}")
-        assert await world.redis.sismember(
-            f"idx:team_workspaces:{world.team}", world.workspace
-        )
-        assert await clear_workspace_presence(world.redis, [world.workspace]) == 0
-    await _assert_absent(world)
-    assert await world.redis.get(world.alias) is None
-
-
-@pytest.mark.asyncio
+@pytest.mark.parametrize("coordinates", [True, False])
 async def test_clear_workspace_presence_retries_after_atomic_commit_response_loss(
-    world, monkeypatch
+    world, monkeypatch, coordinates
 ):
     await _heartbeat(world)
+    if not coordinates:
+        await world.redis.delete(f"presence_coordinates:{world.workspace}")
     real_eval = world.redis.eval
     failed = False
 
@@ -246,8 +196,13 @@ async def test_clear_workspace_presence_retries_after_atomic_commit_response_los
 
 
 @pytest.mark.asyncio
-async def test_clear_workspace_presence_preserves_concurrently_reused_alias(world):
+@pytest.mark.parametrize("coordinates", [True, False])
+async def test_clear_workspace_presence_preserves_concurrently_reused_alias(
+    world, coordinates
+):
     await _heartbeat(world)
+    if not coordinates:
+        await world.redis.delete(f"presence_coordinates:{world.workspace}")
     await update_agent_presence(
         world.redis,
         workspace_id=world.live,
@@ -460,7 +415,6 @@ async def test_native_heartbeat_writes_presence_once(
             "human_name": "Fixture",
             "member_email": "seat@example.test",
             "repo_id": str(uuid4()),
-            "role": "analyst",
         }
         hosted = HostedHeartbeatPresence(
             str(uuid4()) if hosted_scope == "wrong-workspace" else workspace,

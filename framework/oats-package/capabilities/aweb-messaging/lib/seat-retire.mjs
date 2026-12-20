@@ -1,0 +1,150 @@
+// The seat's retire: undo what the receipt the kernel hands back (OATS_META) proves the start did
+// outside the home, and nothing beyond it (seat-binding r4 §5-6). An ephemeral agent's id dies with
+// it (product spec section 13): its wake registration is removed and its membership revoked, and
+// the kernel then removes the home with the seat's key. Each may run again, so a retire that stops
+// keeps the home and the next one goes on.
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { join } from "node:path";
+import { runNative } from "./native.mjs";
+import { SEAT_HOME, STEPS, artifactRefs } from "./receipt.mjs";
+import { EFFECT_TIMEOUT_MS, KEY_HOLDER_TIMEOUT_MS, NATIVE_TIMEOUT_MS, admittedSeat } from "./seat-start.mjs";
+
+const incomplete = (reason, warning) => ({ meta: { retired: false, reason }, warning: `aweb.messaging: ${warning}` });
+const STEP_STATES = new Set(["unstarted", "intended", "done"]);
+const NOTHING = { meta: { retired: false, reason: "nothing-to-delete" } };
+
+/** Read the exact bytes pinned by a step in the fixed artifact directory. */
+function pinnedArtifact(home, step, kind, ref) {
+  const path = artifactRefs(home)[kind](step);
+  if (ref?.path !== path) return null;
+  try {
+    const bytes = readFileSync(path);
+    if (createHash("sha256").update(bytes).digest("hex") !== ref.sha256) return null;
+    return JSON.parse(bytes);
+  } catch { return null; }
+}
+
+function admittedMember(receipt, home) {
+  const admission = pinnedArtifact(home, "admit", "result", receipt.steps.admit.result)?.admission;
+  return admission?.team_id === receipt.binding.team.id &&
+    typeof admission.certificate_id === "string" && admission.certificate_id &&
+    typeof admission.member_did_key === "string" && admission.member_did_key ? admission : null;
+}
+
+/** Runs the bound client; null when it succeeded, else `why` not, and what it `said` of it. */
+function failed(run, receipt, argv, timeoutMs = NATIVE_TIMEOUT_MS) {
+  const answer = run([receipt.binding.client.path, ...argv], { timeoutMs });
+  if (answer.status === 0) return null;
+  const error = answer.json?.error;
+  return { said: error?.message, why: `aweb ${argv.slice(argv[0] === "--identity-home" ? 2 : 0).slice(0, 3).join(" ")}: ${error?.message ?? `exited ${answer.status}`}` };
+}
+
+export function retireSeat(env, run = runNative) {
+  const home = realpathSync(env.OATS_INSTANCE_HOME);
+  let receipt;
+  try { receipt = JSON.parse(env.OATS_META || "{}"); } catch { receipt = null; }
+  const empty = receipt && typeof receipt === "object" && Object.keys(receipt).length === 0;
+  if (!empty && (receipt?.v !== 1 || !receipt.binding || !receipt.steps || !STEPS.every((s) => STEP_STATES.has(receipt.steps[s]?.state)))) {
+    return incomplete("seat_receipt_unreadable", "the seat receipt handed to retire is not one this capability writes; the home is kept for its owner");
+  }
+  if (!empty && receipt.binding.instance_home !== home) {
+    return incomplete("binding_instance_home_mismatch", `the seat was bound at ${receipt.binding.instance_home}, and this home is ${home}; restore the home at its bound path to reconcile it`);
+  }
+  // This version writes its seat at one fixed path; a receipt naming any other, or none, cannot
+  // say where the seat is, so the absence check never follows it.
+  const seatHome = join(home, SEAT_HOME);
+  if (!empty && receipt.binding.seat_home !== seatHome) {
+    return incomplete("binding_seat_home_mismatch", `the seat receipt names the seat home ${JSON.stringify(receipt.binding.seat_home ?? null)}, and this capability's seat home is ${seatHome}; the home is kept for its owner`);
+  }
+  if (!empty && STEPS.some((s) => receipt.steps[s].state !== "unstarted")) return undo(receipt, home, env, run);
+  if (existsSync(seatHome)) {
+    return incomplete("seat_home_unaccounted", `${seatHome} exists, and no step of the receipt made it; the home is kept for its owner`);
+  }
+  return NOTHING;
+}
+
+function undo(receipt, home, env, run) {
+  const { steps, binding } = receipt;
+  if ((steps.connect.state !== "unstarted" && steps.admit.state !== "done") ||
+      (steps.wake.state !== "unstarted" && steps.connect.state !== "done")) {
+    return incomplete("seat_receipt_unreadable", "the receipt has a workspace or wake step without confirmed earlier steps; the home is kept");
+  }
+  if (steps.wake.state !== "unstarted") {
+    const not = failed(run, receipt, ["wake", "deregister", "--home", home]);
+    if (not) return incomplete("seat_wake_registered", `${not.why}; the agent is still registered for wakes, and its home is kept`);
+  }
+  let s;
+  try { s = JSON.parse(env.OATS_SETTINGS || "{}"); } catch {}
+  if (!s || typeof s !== "object") return incomplete("seat_receipt_unreadable", "retirement settings could not be read; the home is kept");
+  let member = null;
+  if (steps.admit.state === "intended" && s.team_key_holder) {
+    // The key holder was asked, for a short time: past it, asking the same again says whether it answered.
+    const intent = pinnedArtifact(home, "admit", "intent", steps.admit.intent);
+    const a = intent?.call?.arguments;
+    if (a?.team !== binding.team.name || a?.namespace !== binding.team.namespace ||
+        typeof a.did !== "string" || typeof a.name !== "string") {
+      return incomplete("seat_admission_unreadable", "the original admission intent could not be verified; the home is kept");
+    }
+    const answer = run([binding.client.path, "id", "team", "add-member", "--team", a.team, "--namespace", a.namespace, "--did", a.did, "--name", a.name, "--local", "--expected-binding-file", steps.admit.intent.path, "--key-holder", "--json"], { timeoutMs: KEY_HOLDER_TIMEOUT_MS });
+    const { attempt_key: attemptKey, intent: { sha256: intentSha256 } } = steps.admit;
+    const admitted = answer.status === 0 && admittedSeat(binding, { did_key: a.did })(answer, { bindingId: binding.binding_id, attemptKey, intentSha256 });
+    if (admitted && admitted.kept !== undefined) member = admitted.json.admission;
+    if (!member) return incomplete("seat_admission_unsettled", `whether this agent became a member of ${binding.team.id} is not known (${answer.json?.error?.message ?? `exited ${answer.status}`}); the home is kept`);
+  } else if (steps.admit.state === "intended") {
+    return incomplete("seat_admission_unsettled", `whether this agent became a member of ${binding.team.id} is not known; the home is kept`);
+  }
+  if (steps.admit.state === "done") {
+    member = admittedMember(receipt, home);
+    if (!member) return incomplete("seat_admission_unreadable", "the admission's result in the home is not the one the receipt pins; the home is kept");
+  }
+  if (!member) return { meta: { retired: true } };
+
+  const founder = s.team_founder_home, keyHolder = s.team_key_holder;
+  const { team } = binding;
+  const hosted = team.admission === "hosted";
+  const certificate = member.certificate_id;
+  const seat = ["--identity-home", join(home, SEAT_HOME)];
+  const controller = keyHolder ? ["--key-holder"] : ["--founder-home", founder];
+
+  if (!founder && !keyHolder && !hosted) return incomplete("seat_member", `this agent is a member of ${team.id}, and this retire has no founder home to remove it with: whoever holds the team's key reconciles member certificate ${certificate}; the home is kept`);
+
+  if (!hosted && steps.connect.state !== "unstarted") {
+    // An intended connect may have created a workspace. Never revoke the
+    // certificate while the seat might still need it to clean that workspace.
+    const connected = steps.connect.state === "done" && pinnedArtifact(home, "connect", "result", steps.connect.result);
+    if (connected?.status !== "connected" || connected.team_id !== team.id ||
+        connected.aweb_url !== team.api_base || typeof connected.workspace_id !== "string" || !connected.workspace_id) {
+      return incomplete("seat_workspace_unsettled", "the exact workspace is unconfirmed; reconcile this seat's original connect before revoking; the home is kept");
+    }
+    const workspace = connected.workspace_id;
+    const answer = run([binding.client.path, ...seat, "workspace", "delete", workspace, "--retire-member",
+      "--expect-certificate", certificate, ...controller, "--json"], { timeoutMs: keyHolder ? EFFECT_TIMEOUT_MS : NATIVE_TIMEOUT_MS });
+    const release = answer.json?.release;
+    if (answer.status === 0 && answer.json?.identity_deleted === true && answer.json.alias_released === true &&
+        release?.effect === "retire_member" && release.outcome === "confirmed" && release.code === "retired_and_revoked" &&
+        release.team_id === team.id && release.subject?.did === member.member_did_key &&
+        release.target?.workspace_id === workspace && release.target?.certificate_id === certificate) {
+      return { meta: { retired: true } };
+    }
+    const next = release?.next_step || answer.json?.error?.message || "exact workspace cleanup and revocation were not confirmed";
+    return incomplete("seat_workspace_unsettled", `${next}; the home and its retirement evidence are kept`);
+  }
+
+  // A seat that never connected has only a certificate to release. The
+  // hosted service owns its leave and decides its completion.
+  const named = ["--team", team.name, "--namespace", team.namespace, "--cert-id", certificate];
+  const leave = hosted || keyHolder;
+  const argv = leave ? [...seat, "id", "team", "leave", ...named, "--service", team.api_base, ...(hosted ? [] : controller), "--json"]
+    : ["id", "team", "remove-member", ...named, ...controller, "--json"];
+  const answer = run([binding.client.path, ...argv], { timeoutMs: keyHolder ? KEY_HOLDER_TIMEOUT_MS : NATIVE_TIMEOUT_MS });
+  const result = answer.json;
+  const confirmed = leave ? result?.status === "left" : ["revoked", "already_revoked"].includes(result?.status);
+  if (answer.status === 0 && confirmed && result.team_id === team.id && result.certificate_id === certificate) {
+    return { meta: { retired: true } };
+  }
+  const said = result?.error?.message;
+  const why = said || (result?.status === "pending" ? "the team's service has recorded the leave and revocation is pending" : "the exact certificate revocation was not confirmed");
+  return { ...incomplete("seat_member", `aweb id team ${leave ? "leave" : "remove-member"}: ${why}; the home is kept`),
+    ...(keyHolder && said ? { refusal: said } : {}) };
+}

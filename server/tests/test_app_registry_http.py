@@ -11,6 +11,7 @@ from aweb.app_registry import reserved_app_ids
 from aweb.audit import AuditActor, set_verified_audit_actor
 from aweb.routes.apps import router as apps_router
 from aweb.team_auth_deps import TeamIdentity
+from member_rows import member_name_prefix
 
 client = install_http.client
 db = install_http.db
@@ -72,13 +73,14 @@ async def _seed_team_and_agent(aweb_db) -> None:
     await aweb_db.execute(
         """
         INSERT INTO {{tables.agents}} (
-            agent_id, team_id, did_key, alias, human_name, status, identity_scope, inbound_mode
+            agent_id, team_id, did_key, alias, human_name, status, identity_scope, inbound_mode, name_prefix
         )
-        VALUES ($1, $2, 'did:key:z6Mkalice', 'alice', 'Alice', 'active', 'global', 'open')
+        VALUES ($1, $2, 'did:key:z6Mkalice', 'alice', 'Alice', 'active', 'global', 'open', $3)
         ON CONFLICT DO NOTHING
         """,
         AGENT_ID,
         TEAM_ID,
+        member_name_prefix("alice"),
     )
 
 

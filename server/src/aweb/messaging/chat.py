@@ -17,6 +17,11 @@ from aweb.human_channels.participants import require_native_participant_input
 from aweb.service_errors import ValidationError
 
 from aweb.agent_wake import agent_wake_scope, record_did_wakes
+from aweb.recipient_changes import (
+    append_change_targets,
+    change_transaction,
+    did_change_targets,
+)
 
 import logging
 from datetime import datetime, timezone
@@ -35,8 +40,8 @@ from aweb.service_errors import (
     ServiceError,
 )
 
-# Public Python port: native chat_send/human_channels.native and Cloud
-# v0.8.80 auth_bridge_oss_cases consume send_in_session. Keep one callable.
+# Public Python port: Cloud v0.8.80 auth_bridge_oss_cases consumes
+# send_in_session. Keep one callable.
 send_in_session = _store_chat
 
 logger = logging.getLogger(__name__)
@@ -88,10 +93,24 @@ def _participant_did(row: dict[str, Any]) -> str:
 async def record_chat_session_wakes(aweb_db, *, session_id: UUID) -> None:
     """Record a chat wake for each participant of a session (departed ones too:
     leaving does not end their pending state)."""
-    rows = await aweb_db.fetch_all(
-        "SELECT did FROM {{tables.chat_participants}} WHERE session_id = $1",
-        session_id,
-    )
+    async with change_transaction(aweb_db) as tx:
+        rows = await tx.fetch_all(
+            """SELECT p.did, s.team_id FROM {{tables.chat_participants}} p
+               JOIN {{tables.chat_sessions}} s USING (session_id)
+               WHERE p.session_id = $1""",
+            session_id,
+        )
+        if rows:
+            await append_change_targets(
+                tx,
+                did_change_targets(
+                    (row["did"] for row in rows),
+                    "chat_session",
+                    session_id,
+                    conversation_id=session_id,
+                    team_id=rows[0]["team_id"],
+                ),
+            )
     record_did_wakes((row["did"] for row in rows), "chat")
 
 
@@ -100,8 +119,6 @@ async def wake_chat_session_participants(
 ) -> None:
     """Wake every participant after a change only Redis records: waiting
     presence changes sender_waiting and lifts a viewer's own suppression."""
-    if publisher is None:
-        return
     try:
         with agent_wake_scope(publisher):
             await record_chat_session_wakes(aweb_db, session_id=session_id)
@@ -312,26 +329,69 @@ async def ensure_session(
     return UUID(str(session_id))
 
 
+# The session list's page sizes: deployed clients read one unpaged response.
+PENDING_PAGE_DEFAULT = 200
+PENDING_PAGE_MAX = 500
+
+
 async def get_pending_conversations(
     db,
     *,
     participant_did: str,
     participant_agent_id: str | None = None,
+    limit: int = PENDING_PAGE_DEFAULT,
+    before: tuple[Any, str] | None = None,
+    session_id: UUID | None = None,
 ) -> list[dict[str, Any]]:
-    """Read pending chat state for the caller's participant DIDs, from current session participants."""
+    """Up to `limit + 1` of the participant's pending chats, newest activity first.
+
+    Pending means unread incoming messages, or a running wait on this
+    participant's reply: not started by the caller, and not already answered
+    by the caller's own last message unless that message asked to hang on.
+    Both come from the participant's maintained state (aweb-aegq.4.10), so a
+    page reads its rows of state and then its sessions: its cost does not grow
+    with thread length or with the participant's chat history. `before` is the
+    (last_activity, session_id) key of the previous page's last row.
+    `session_id` narrows the read to that one session, by its state row's
+    key, for an exact replay (aweb-aegq.4.12).
+    """
     aweb_db = db.get_manager("aweb")
     participant_agent_uuid = parse_optional_uuid(participant_agent_id)
-    # Materialize the viewer's session set before the per-session work. Keep
-    # the existing DID-first preference.
+    before_at, before_id = before if before else (None, None)
     rows = await aweb_db.fetch_all(
         """
-        WITH mine AS MATERIALIZED (
-            SELECT DISTINCT ON (participant.session_id)
-                participant.session_id, participant.did, participant.agent_id, participant.current_did_key
-            FROM {{tables.chat_participants}} participant
-            WHERE participant.did = $1
-            ORDER BY participant.session_id,
-                     CASE WHEN participant.did = $1 THEN 0 ELSE 1 END
+        WITH page AS (
+            SELECT * FROM (
+                (SELECT ps.session_id, ps.did, ps.unread_count, ps.last_message_at,
+                        ps.last_message_seq, ps.wait_expires_at
+                 FROM {{tables.chat_participant_state}} ps
+                 WHERE ps.did = $1 AND ps.unread_count > 0
+                   AND ($6::uuid IS NULL OR ps.session_id = $6)
+                   AND ($2::timestamptz IS NULL
+                        OR (ps.last_message_at, ps.session_id) < ($2::timestamptz, $3::uuid))
+                 ORDER BY ps.last_message_at DESC, ps.session_id DESC
+                 LIMIT $4)
+                UNION
+                (SELECT ps.session_id, ps.did, ps.unread_count, ps.last_message_at,
+                        ps.last_message_seq, ps.wait_expires_at
+                 FROM {{tables.chat_participant_state}} ps
+                 JOIN {{tables.chat_sessions}} ws ON ws.session_id = ps.session_id
+                 JOIN {{tables.chat_participants}} own
+                   ON own.session_id = ps.session_id AND own.did = ps.did
+                 LEFT JOIN {{tables.chat_messages}} wm
+                   ON wm.session_id = ps.session_id AND wm.seq = ps.last_message_seq
+                 WHERE ps.did = $1 AND ps.wait_expires_at > NOW()
+                   AND ($6::uuid IS NULL OR ps.session_id = $6)
+                   AND ($5::uuid IS NULL OR ws.wait_started_by IS NULL OR ws.wait_started_by <> $5)
+                   AND (wm.from_did IS NULL
+                        OR (wm.from_did <> own.did
+                            AND wm.from_did IS DISTINCT FROM NULLIF(own.current_did_key, ''))
+                        OR wm.hang_on)
+                   AND ($2::timestamptz IS NULL
+                        OR (ps.last_message_at, ps.session_id) < ($2::timestamptz, $3::uuid)))
+            ) candidates
+            ORDER BY last_message_at DESC, session_id DESC
+            LIMIT $4
         )
         SELECT
             s.session_id,
@@ -348,14 +408,20 @@ async def get_pending_conversations(
             lm.from_did AS last_from_did,
             lm.from_agent_id AS last_from_agent_id,
             lm.hang_on AS last_message_hang_on,
-            lm.created_at AS last_activity,
-            COALESCE(unread.cnt, 0) AS unread_count,
+            p.last_message_at AS last_activity,
+            p.unread_count,
             s.wait_seconds,
             s.wait_started_at,
             s.wait_started_by,
-            COALESCE(wait_ext.total_seconds, 0) AS extended_wait_seconds
-        FROM mine p
-        JOIN {{tables.chat_sessions}} s ON s.session_id = p.session_id
+            CASE WHEN p.wait_expires_at > NOW() AND s.wait_started_at IS NOT NULL
+                 THEN GREATEST(0, EXTRACT(EPOCH FROM p.wait_expires_at - s.wait_started_at)::int
+                                  - COALESCE(s.wait_seconds, 0))
+                 ELSE 0 END AS extended_wait_seconds
+        FROM page p
+        -- LIMIT 1 keeps each lateral a per-row index lookup.
+        CROSS JOIN LATERAL (
+            SELECT * FROM {{tables.chat_sessions}} s0 WHERE s0.session_id = p.session_id LIMIT 1
+        ) s
         CROSS JOIN LATERAL (
             SELECT array_agg(p2.alias ORDER BY p2.alias) AS aliases,
                    array_agg(p2.did ORDER BY p2.alias) AS dids,
@@ -364,57 +430,18 @@ async def get_pending_conversations(
             WHERE p2.session_id = p.session_id
         ) participants
         LEFT JOIN LATERAL (
-            SELECT body, content_mode, message_version, encrypted_envelope,
-                   from_alias, from_address, from_did, from_agent_id, hang_on, created_at
-            FROM {{tables.chat_messages}}
-            WHERE session_id = s.session_id
-            ORDER BY created_at DESC
+            SELECT * FROM {{tables.chat_messages}} m0
+            WHERE m0.session_id = p.session_id AND m0.seq = p.last_message_seq
             LIMIT 1
         ) lm ON TRUE
-        LEFT JOIN LATERAL (
-            SELECT COUNT(*)::int AS cnt
-            FROM {{tables.chat_messages}} m
-            WHERE m.session_id = s.session_id
-              AND m.from_did <> p.did
-              AND m.from_did IS DISTINCT FROM p.current_did_key
-              AND NOT EXISTS (
-                  SELECT 1
-                  FROM {{tables.chat_message_reads}} mr
-                  WHERE mr.session_id = m.session_id
-                    AND mr.did = p.did
-                    AND mr.message_id = m.message_id
-              )
-        ) unread ON TRUE
-        LEFT JOIN LATERAL (
-            SELECT COALESCE(SUM($2::int), 0)::int AS total_seconds
-            FROM {{tables.chat_messages}} m
-            WHERE m.session_id = s.session_id
-              AND m.hang_on = TRUE
-              AND (s.wait_started_at IS NULL OR m.created_at >= s.wait_started_at)
-        ) wait_ext ON TRUE
-        WHERE COALESCE(unread.cnt, 0) > 0
-            OR (
-                s.wait_started_at IS NOT NULL
-                AND s.wait_seconds IS NOT NULL
-                AND (
-                    $3::uuid IS NULL
-                    OR s.wait_started_by IS NULL
-                    OR s.wait_started_by <> $3
-                )
-                AND (
-                    lm.from_did IS NULL
-                    OR (lm.from_did <> p.did AND lm.from_did IS DISTINCT FROM p.current_did_key)
-                    OR COALESCE(lm.hang_on, FALSE) = TRUE
-                )
-                AND s.wait_started_at
-                    + ((s.wait_seconds + COALESCE(wait_ext.total_seconds, 0)) * INTERVAL '1 second')
-                    > NOW()
-            )
-        ORDER BY lm.created_at DESC
+        ORDER BY p.last_message_at DESC, p.session_id DESC
         """,
         participant_did,
-        HANG_ON_EXTENSION_SECONDS,
+        before_at,
+        before_id,
+        max(1, min(int(limit), PENDING_PAGE_MAX)) + 1,
         participant_agent_uuid,
+        session_id,
     )
 
     return [
@@ -496,6 +523,44 @@ async def get_message_history(
             session_id,
             message_uuid,
         )
+    elif unread_only:
+        # Unread is maintained per participant: incoming messages above the
+        # read watermark, less the few marked out of order (aweb-aegq.4.10).
+        rows = await aweb_db.fetch_all(
+            f"""
+            SELECT m.message_id, m.seq, m.from_alias, m.from_address,
+                   CASE WHEN m.content_mode = 'encrypted_v2' THEN '' ELSE m.body END AS body,
+                   m.created_at, m.sender_leaving, m.from_agent_id, m.reply_to, m.from_did,
+                   m.signature, m.signed_payload, m.id_chain, m.content_mode, m.message_version,
+                   m.encrypted_envelope
+            FROM {{{{tables.chat_participants}}}} own
+            CROSS JOIN LATERAL (
+                SELECT m0.* FROM {{{{tables.chat_messages}}}} m0
+                WHERE m0.session_id = own.session_id
+                  AND m0.seq > COALESCE((
+                      SELECT ps.read_through_seq FROM {{{{tables.chat_participant_state}}}} ps
+                      WHERE ps.session_id = $1 AND ps.did = $2
+                  ), 0)
+            ) m
+            WHERE own.session_id = $1 AND own.did = $2
+              AND {_INCOMING_TO_OWN}
+              -- A per-message probe of the mark's primary key, not a join
+              -- over every mark the participant holds.
+              AND (
+                  SELECT 1
+                  FROM {{{{tables.chat_message_reads}}}} mr
+                  WHERE mr.session_id = m.session_id
+                    AND mr.did = own.did
+                    AND mr.message_id = m.message_id
+                  LIMIT 1
+              ) IS NULL
+            ORDER BY m.seq DESC
+            LIMIT $3
+            """,
+            session_id,
+            participant_did,
+            int(limit),
+        )
     else:
         rows = await aweb_db.fetch_all(
             """
@@ -506,29 +571,10 @@ async def get_message_history(
                    encrypted_envelope
             FROM {{tables.chat_messages}} m
             WHERE session_id = $1
-              AND (
-                $2::bool IS FALSE
-                OR (
-                    NOT EXISTS (
-                        SELECT 1 FROM {{tables.chat_participants}} own
-                        WHERE own.session_id = m.session_id AND own.did = $3
-                          AND (m.from_did = own.did OR m.from_did = NULLIF(own.current_did_key, ''))
-                    )
-                    AND NOT EXISTS (
-                        SELECT 1
-                        FROM {{tables.chat_message_reads}} mr
-                        WHERE mr.session_id = m.session_id
-                          AND mr.did = $3
-                          AND mr.message_id = m.message_id
-                    )
-                )
-              )
             ORDER BY created_at DESC
-            LIMIT $4
+            LIMIT $2
             """,
             session_id,
-            bool(unread_only),
-            participant_did,
             int(limit),
         )
     rows = list(reversed(rows))
@@ -560,6 +606,10 @@ async def get_message_history(
         }
         for row in rows
     ]
+
+
+_INCOMING_TO_OWN = """m.from_did <> own.did
+                 AND m.from_did IS DISTINCT FROM NULLIF(own.current_did_key, '')"""
 
 
 async def mark_messages_read(
@@ -615,6 +665,11 @@ async def mark_messages_read(
             FROM {{tables.chat_messages}} m
             WHERE m.session_id = $1
               AND m.message_id = ANY($5::uuid[])
+              -- At or below the watermark a message is already read.
+              AND m.seq > COALESCE((
+                  SELECT ps.read_through_seq FROM {{tables.chat_participant_state}} ps
+                  WHERE ps.session_id = $1 AND ps.did = $2
+              ), 0)
               AND NOT EXISTS (
                         SELECT 1 FROM {{tables.chat_participants}} own
                         WHERE own.session_id = m.session_id AND own.did = $2
@@ -646,6 +701,16 @@ async def mark_messages_read(
             read_time,
         )
 
+        await append_change_targets(
+            tx,
+            did_change_targets(
+                [participant_did],
+                "chat_read",
+                requested_ids[-1],
+                conversation_id=session_id,
+            ),
+        )
+
     record_did_wakes([participant_did], "chat")
     return {
         "session_id": str(session_id),
@@ -661,7 +726,7 @@ async def mark_messages_read_up_to(
     up_to_message_id: str,
     participant_agent_id: str | None = None,
 ) -> dict[str, Any]:
-    """Resolve a deployed-client watermark into exact per-message reads."""
+    """Move the participant's read watermark to a deployed client's message."""
     aweb_db = db.get_manager("aweb")
     participant_agent_uuid = parse_optional_uuid(participant_agent_id)
     up_to_uuid = UUID(up_to_message_id)
@@ -692,26 +757,11 @@ async def mark_messages_read_up_to(
 
     read_time = datetime.now(timezone.utc)
     async with aweb_db.transaction() as tx:
-        marked = await tx.fetch_all(
-            """
-            INSERT INTO {{tables.chat_message_reads}}
-                (session_id, did, message_id, agent_id, read_at)
-            SELECT $1, $2, m.message_id, $3, $4
-            FROM {{tables.chat_messages}} m
-            WHERE m.session_id = $1
-              AND NOT EXISTS (
-                        SELECT 1 FROM {{tables.chat_participants}} own
-                        WHERE own.session_id = m.session_id AND own.did = $2
-                          AND (m.from_did = own.did OR m.from_did = NULLIF(own.current_did_key, ''))
-                    )
-              AND m.seq <= $5
-            ON CONFLICT (session_id, did, message_id) DO NOTHING
-            RETURNING message_id
-            """,
+        # The watermark moves; no mark is stored per message (aweb-aegq.4.10).
+        newly_read = await tx.fetch_value(
+            "SELECT {{tables.chat_participant_state_read_through}}($1, $2, $3)",
             session_id,
             participant_did,
-            participant_agent_uuid,
-            read_time,
             watermark["seq"],
         )
         await tx.execute(
@@ -738,8 +788,18 @@ async def mark_messages_read_up_to(
             watermark["seq"],
         )
 
+        await append_change_targets(
+            tx,
+            did_change_targets(
+                [participant_did],
+                "chat_read",
+                up_to_uuid,
+                conversation_id=session_id,
+            ),
+        )
+
     record_did_wakes([participant_did], "chat")
     return {
         "session_id": str(session_id),
-        "messages_marked": len(marked),
+        "messages_marked": int(newly_read or 0),
     }

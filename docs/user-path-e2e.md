@@ -2,275 +2,316 @@
 
 `make e2e-user-paths` runs the `user-paths` candidate stage immediately after
 `checks`, before `unit`. Its services use an internal Docker network with no
-published ports: real PostgreSQL, Redis, AWID, owned TXT DNS and one primary
-aweb server. A second reachable server has one connected recipient solely to
-distinguish an intentional cross-server refusal from an outage. Identity rows
-are never inserted by the fixture. Database initialization only creates the
+published ports: real PostgreSQL, Redis, AWID, owned TXT DNS, the aweb server
+and a second server, `peer`. Database initialization only creates the
 databases and the pgcrypto extension; the products run their own migrations.
 
-Each lane provisions actors using the public CLI: controller preparation and
-real TXT verification, identity creation, team creation/invitation/acceptance,
-workspace initialization, delivery-origin publication and encryption-key setup.
-Actor setup probes and retains that lane's own `aw id create --help`. It uses
-`--root-parent` when advertised, and omits it for older clients such as 1.36.40
-that create identities without that option. Bootstrap and all messaging still
-use the selected client; this is not head-client bootstrap followed by older
-messaging. It does not claim parent-certificate issuance by clients that lack
-that feature. Unrecognized help or a failed creation stops setup.
+## What the stage covers on one-organisation
 
-The two local actors are distinct identities in the first global actor's team.
-Private homes are created by that CLI on a run-owned Linux Docker volume whose
-empty parent is owned by the client UID. Evidence and artifacts use the host
-bind. This separates identity ownership from Docker Desktop bind-mount UID
-reads, which were observed to flip to UID 0 under the receiver; the CLI's
-ownership guard stays enabled.
+The stage runs no aw binary. aw stays with the frozen service, and main's gate
+keeps aw's user paths. On this track a user path is covered only when a case
+runs it through the head's own aweb build. The stage prints, and records in
+`qualification.json` and `coverage-summary.txt`:
 
-| Directed path | Relationship | Mail | Chat |
-| --- | --- | --- | --- |
-| G1 → G2 | Separate global identities and teams | Plaintext, v2 | Plaintext, v2 |
-| G2 → G1 | Reverse global direction | Plaintext, v2 | Plaintext, v2 |
-| T1 → T2 | Distinct local identities, same team | Plaintext, v2 | Plaintext, v2 |
-| T2 → T1 | Reverse local direction | Plaintext, v2 | Plaintext, v2 |
-| T1 → G1 | Local to same-team global recipient | Plaintext, v2 | Plaintext, v2 |
-| G1 → T1 | Global to same-team local recipient | Plaintext, v2 | Plaintext, v2 |
+- the user paths its passing cases cover;
+- the groups of user paths still pending through aweb, from
+  `PENDING_THROUGH_AWEB` in `scripts/e2e/user_paths_result.py`;
+- a summary line that says plainly when it covers none.
 
-Every cell runs with both the CLI built from this checkout and the exact npm
-`latest` CLI: 48 flows. Each flow sends an initial message, a reply and a
-continuation. Mail uses a subject for the initial send and `aw mail reply
-<message-id>` for both subsequent turns. Chat discovers the existing session
-normally and continues with `aw chat send --session-id`. The basic matrix uses
-an explicit zero wait; a separate control starts a waiting CLI, receives its
-message through channel-core and answers concurrently. A separate intentional
-new-session control exercises plaintext → v2 → plaintext without changing the
-ordinary session-discovery cases.
+A passing stage is therefore not a claim of user-path coverage beyond what it
+names. Only a case listed in `REQUIRED_CASES` counts, and only when the case
+runner's own invocation succeeded: a case nobody declared fails the stage, and
+results left from an earlier invocation are removed before the stage starts.
 
-The receiver is real channel-core, started before any message. It records the
-presentation callback, including verified metadata and original body. The
-callback remains outstanding while the independent CLI inbox/pending/history
-assertions run, and then completes so core performs its ordinary acknowledgement.
-This keeps a list/read acknowledgement distinct from actual channel presentation.
-Both sides' local literal DIDs and global sender addresses are checked; local
-team labels do not become global address claims. Public read responses are
-retained with each message's evidence. Every send, reply and continuation result
-is bound to the presented message ID and the original conversation/session ID.
-Inbox and history message IDs, pending-session IDs and history content modes
-are checked independently; signed payload/envelope IDs are also checked when
-exposed. Chat pending is a session summary and has no message ID or content mode.
-Chat creation must return its session ID. An exact-session continuation returns
-a message receipt; its expected thread comes from the explicit request, and any
-thread included in that receipt must agree. Failed cases retain raw send/reply/
-continuation stdout and stderr separately.
+The server's public origin is `http://server.localhost:8000`, a network alias
+of the `server` service. A team server record names plain http only on a
+loopback host, and AWID counts every name under `.localhost` as one. The stack
+serves the real app under `/api` at that origin, as a hosted service mounts
+it: `aweb id team register`, a team server record and
+`aweb workspace connect` name the mounted base,
+`http://server.localhost:8000/api`, and the registration signs the origin.
 
-Refusal controls check the actual user-facing diagnostic and no delivery:
+The disposable mounted OSS server and standalone OSS peer explicitly set
+`AWEB_REQUIRE_REGISTERED_CERTIFICATES=true`. Every positive member is registered
+at this run's own AWID before connection. This fixture has no existing customer
+membership to backfill. The setting selects the existing server verifier; it
+adds no Cloud startup guard and supplies no production backfill or activation
+permission. Registered/unregistered and revocation evidence for each hosted,
+self-hosted or federated profile remains specific to the operations actually run.
 
-- A local sender to a global `contacts_only` recipient without a contact.
-  The driver reads the stored policy back before testing the corresponding
-  `403 recipient_policy_rejected` refusal. aw 1.36.40 stores
-  `team_and_contacts` for the `contacts-only` spelling. The released mail
-  and chat cases record that exact read-back mismatch as a known issue
-  only for aw 1.36.40. Users of 1.36.40 who need this restriction should
-  upgrade, set the mode again, and confirm that `aw inbound-mode --json`
-  reports `contacts_only`.
-  Same-team `team_and_contacts` delivery remains a positive neighbor.
-- An address published in real AWID whose identity has not connected residence.
-- A local first-contact sender to the real second-server recipient without an
-  already stored return route. Both lanes must expose the current acst server's
-  `local_sender_route_mismatch` refusal with HTTP 422; actf-only certificate and
-  team-server discovery errors are not this server's contract.
+## Cases
 
-Released 1.36.40 reports `agent not found: <address>` during nonresident
-preflight; 1.36.53/1.36.54 use their longer team-or-address diagnostic.
-The current client reaches the server's `recipient_identity_not_found` response.
-The suite checks each documented release's exact diagnostic rather than
-requiring a historical binary to produce a newer error envelope. Transport
-errors never count as these refusals. Older stderr-only errors retain their
-actual exit status and HTTP carrier when present; preflight errors are never
-assigned a synthetic HTTP status. Public reads and channel sinks still prove
-no delivery independently of the diagnostic format.
+`scripts/e2e/user_paths_aweb.py` holds the cases. The stage runs it in the
+stack's `cli` container, with `AWEB_BIN` naming the head's aweb build and
+`USER_PATHS_SOURCE_SHA` its source. The container runs as the host's uid with
+`HOME` on a tmpfs that uid can write: aweb keeps its trust store there, shared
+by the lane's actors, and reports a sender `verification_stale` when it cannot
+save a pin. Each case is a function in `CASES`: it runs
+real aweb commands, checks their exit and documented JSON, and checks the
+effect against the store or the registry, never only the command's own output.
+It returns its evidence, or raises.
 
-## Required human coverage
+- `aweb/version/head-build` checks the lane itself: the binary under test was
+  built from this source. It is required, and it is not user-path coverage.
+- `aweb/init/unsupported-zero-effects` checks both specified unsupported init
+  forms in default and explicit fresh homes, their exact JSON and readable
+  human refusals with exit 2,
+  unchanged local files, and independent server/registry row fingerprints.
+  This case checks state effects; the built-binary Go control separately
+  checks that the forms open no connections.
+- `aweb/workspace/connect-and-status` prepares a member, connects its standing
+  home with `aweb workspace connect`, checks `aweb workspace status`, and reads
+  the workspace back from the server's database.
+- `aweb/id-grant/mint` connects a member and mints a grant with
+  `aweb id grant mint`. It reads the seat back independently (its four files,
+  grant.yaml's verified service and team key, the resident's registry pins,
+  the session key's did:key) and
+  the grant's row from the server's database, held for that session key.
+- `aweb/id-grant/list-show-revoke` connects a member, mints a grant, and checks
+  `aweb id grant list`, `show` and `revoke --expect-subject` against the
+  server's stored grant: the confirmed release, the recorded revocation, and a
+  repeated revoke answering the original revocation.
+- `aweb/id-create/in-a-prepared-namespace` prepares a namespace controller in a
+  fresh home with `aweb id namespace prepare-controller --registry`, publishes
+  the `_awid` record it prints, creates `<domain>/alice` with `aweb id create`,
+  and reads the namespace and address back from the registry. Until CoreDNS
+  serves the record, each attempt must be the documented refusal naming it,
+  with the home and the registry unchanged; any other failure fails the case.
+- `aweb/id-create/refused-before-the-record` runs `aweb id create` before the
+  record is published: the refusal gives the record to publish, the home's
+  files are unchanged and the registry has no namespace.
+- `aweb/id-team/register-and-set-server` creates a team in a prepared
+  namespace, registers it with `aweb id team register --service` at the
+  mounted base, signing the server's origin, and reads the team back from the server's database under
+  the key the registry pins; it publishes the team's server record naming the
+  mounted base with `aweb id team set-server`, and `aweb id team show-server`
+  reads the same record back, verified.
+- `aweb/id-team/add-member` has the team key's owner admit a joining key with
+  `aweb id team add-member --did --local`, then reads the registry's own row:
+  exactly that certificate, active, signed by the team's current key and
+  naming the key, its alias and the local scope. No home changes. Two
+  neighbours store nothing and change no home: the member's own home, which
+  holds no team key, is refused before any request, and a home holding
+  another key where the team key belongs is refused by the registry with 403.
+- `aweb/id-team/fetch-cert` has the member fetch its own certificate. Its
+  home then holds exactly the certificate the registry stores and records the
+  membership at the registry, and a rerun answers `already_installed` with
+  the home unchanged. Another member's key fetching it is refused by the
+  registry with 403, and a reissued certificate is `certificate_conflict`
+  without `--force`, each with the home unchanged; `--force` installs it.
+- `aweb/id-team/install-cert` installs the certificate the registry issued,
+  as a file, with `aweb id team install-cert`, with the same read-backs and
+  rerun. The same file in another member's home is `member_mismatch`, and a
+  reissued certificate is `certificate_conflict`, each with the home
+  unchanged.
+- `aweb/id-exchange/agent-cross-issuer-admission` exercises an agent's native
+  root invitation/request/approval/import, exact retained-result retries, and
+  refusal of root A's signed response for another key on an outstanding
+  request, followed by valid import. A separate retained-response control
+  refuses differing bytes after import. Issuer A's local
+  agent is admitted to team B with its original key and chain. Independent
+  registry rows and certificate status, the installed artifacts, SDK signature
+  verification and the connected service row establish the separate effects.
+  Fetching B's certificate from A's team refuses at the scoped row lookup
+  (404, Certificate not found) and changes no home or store.
+  The fixture controls both namespace keys and DNS. This is a self-hosted
+  agent-only case; attended person enrollment, customer delegation, team
+  invitation acceptance and two-service federation remain separate coverage.
+- `aweb/id-team/list` has a member list its recorded memberships: one
+  membership, active, at its registry, naming the certificate its home holds,
+  with no service before `aweb workspace connect` and, after it, the service
+  and the workspace the server stores. A key that was never admitted is
+  refused, with its home unchanged.
+- `aweb/id-team/members` reads the roster by `--team-id` and by the active
+  team: exactly the active certificates the registry stores. The team is
+  private, so a key that was never admitted is refused by the registry even
+  when it names the registry, with its home unchanged.
+- `aweb/who` has a seat verify its own identity: its installed chain, one
+  agent leaf the namespace root signed, verifies against the namespace
+  evidence at its pinned registry as `no_human`, `identity_valid` true, before
+  and after the seat is admitted to a team. A `--registry` other than the
+  home's pin is refused, and a seat with no installed chain is answered
+  offline as `unknown`, `legacy_no_chain`; neither changes a home.
+- `aweb/workspace/status-roster` reads the display roster with
+  `aweb workspace status`. At a page that holds the team it lists every other
+  connected member, exactly the workspaces the server stores, and no admitted
+  member that never connected; at a one-entry page it shows at most one and
+  sets `team_has_more`. A member that never connected is refused, home
+  unchanged.
+- `aweb/id-team/remove-member` has the team controller revoke one admitted
+  member's exact certificate with `aweb id team remove-member`, the
+  controller and the members in their own homes. The registry's status
+  read is active before and revoked after, with the neighbour active, and a
+  repeat answers `already_revoked`. A home holding another team's key is
+  refused with nothing changed. The revoked member's install-cert of its
+  exact certificate file, `already_installed` before, is
+  `certificate_revoked` after, and its fetch-cert is the registry's 409,
+  each leaving the home and the stores unchanged.
+- `aweb/id-create/local` creates a seat's key-only identity with
+  `aweb id create --local`, checks aw's `identity.yaml` and `signing.key` under
+  the standing marker, and checks that a rerun returns the same identity.
+- `aweb/mail/send-reply-show` has a teammate send a member plain mail by
+  alias, the member reply and the teammate reply to that, on one server. Each
+  message is read back from the service's store (conversation, sender and
+  recipient did:key, subject, body, signed, unread) and through each
+  participant's `aweb mail show --message-id` (signed for its id and thread,
+  verified), which marks nothing read. A teammate who is no participant is
+  refused exactly as for an id that does not exist, and a `--team` the home is
+  no member of is refused; neither changes the store, the messages or the home.
+- `aweb/mail/encrypted-send-reply-show` has a teammate send a member mail
+  with `--e2ee` once the member has published its key. The service stores the
+  message as encrypted v2 with no plaintext of it anywhere in its row, and the
+  member's exact read opens it, its envelope bound to the message, both
+  parties and the member's published key. A reply, and a send naming the
+  conversation, stay encrypted with no flag; plaintext follows only an
+  explicit `--plaintext`. `--e2ee` to a teammate with no published key refuses
+  and changes no stored message.
+- `aweb/mail/global-send-by-address` gives two global identities each its
+  own namespace, addressed identity (`aweb id create --name --domain`) and
+  team, admitting its own address (`aweb id team add-member --member`) and
+  fetching the certificate, both on one server. They mail each other by
+  address (`aweb mail send --to-address`), then reply and reply again, plain
+  one way and `--e2ee` the other. Each exact read is verified and from the
+  sender's address, its signed payload or envelope binds the message, the
+  service stores it between the parties' did:aw, and the encrypted
+  conversation stores no plaintext.
+- `aweb/mail/ack` has a teammate send a member two messages. `aweb mail ack`
+  marks the first read in the store and leaves the second unread; a repeat
+  keeps the first read time. The sender acknowledging its own message is
+  refused exactly as for an id that does not exist, and changes nothing.
+- `aweb/chat/history-plain-and-encrypted` has a teammate start a plain chat
+  session with a member, who continues it. `aweb chat history` reads the
+  session and each exact message (`--message-id`), verified and bound to its
+  session by the signed payload, and changes no chat read state. A teammate
+  who is no participant is refused exactly as for a session that does not
+  exist. An `--e2ee` session stores no plaintext; the recipient's history
+  opens it, its envelope bound to the session and the recipient's published
+  key, and a continuation with no flag stays encrypted. `--e2ee` to a
+  teammate with no published key refuses and changes no stored chat.
+- `aweb/chat/read-and-extend-wait` has a teammate send a member two chat
+  messages. `aweb chat read` marks the first read for the member in the store
+  and only it; a repeat marks nothing, leaves every recorded read as it was
+  and changes nothing in the chat tables but two things: the reader's receipt
+  for the session, which the server stamps on every exact read, and that
+  session's `last_seq`, from which the receipt's update takes its stream
+  number. A teammate outside
+  the session is refused exactly as for a session that does not exist. `aweb
+  chat extend-wait` answers in the existing session, stored as asking the
+  sender to wait, and with no session refuses and starts none.
+- The delivery-policy cases give each global member's namespace this server's
+  origin as its delivery origin (`aweb id namespace set-delivery-origin`), as
+  aw's actors have, and check each policy set with `aweb inbound-mode` three
+  ways: the command's answer, the policy shown again and the stored agent.
+  A refused send is the service's refusal, exit 2, with the message and chat
+  tables unchanged.
+  - `aweb/inbound-mode/team-and-contacts-admits-a-teammate`: under
+    `team-and-contacts` a local teammate's mail by address is delivered and
+    read verified.
+  - `aweb/inbound-mode/contacts-only-refuses-a-non-contact`: under
+    `contacts-only` another namespace's member is refused, mail and chat, with
+    403 `recipient_policy_rejected`.
+  - `aweb/contacts/admit-under-contacts-only-until-removed`: under
+    `contacts-only` the sender is refused, `aweb contacts add` stores the
+    sender's address bound to its did:aw and the sender's mail is then read
+    verified; `aweb contacts remove` deletes the binding and the sender is
+    refused again. It proves removal, not refusal of an address rebound to
+    another identity.
+  - `aweb/mail/nonresident-refused`: mail and chat to an address that routes to
+    this server but whose identity never joined or connected are refused with
+    404 `recipient_identity_not_found`.
+- `aweb/chat/pending-and-held-recovery` has three teammates start chats with
+  a member: one plain, one encrypted to the member's first key, and, after
+  the member rotates and loses that key's file, one encrypted to the new key.
+  `aweb chat pending --json` lists all three and changes nothing in the chat
+  tables; the lost-key session keeps its row, blank with
+  `encryption_key_missing`. The command a held or session-less chat notice
+  teaches, `<binary> --identity-home <home> chat pending`, is run through a
+  shell as typed and prints each session with its history hint; the hinted
+  read, with the same binary and home, opens each readable session's message
+  verified.
+- `aweb/events/stream-wakes-and-the-reply-continues` has a member listen with
+  `aweb events stream --json`. Once the stream prints its `connected` event, a
+  teammate sends one mail and one chat. The mail's `actionable_mail` event is
+  matched by its message ID and conversation; the chat's `actionable_chat`
+  event, which names a session and no message, by its session. The member
+  reads each original by those IDs (`aweb mail show --message-id`, `aweb chat
+  history --session-id`), where its sender and content are verified, and
+  answers with `aweb mail reply` or `aweb chat send --session-id`. The teammate
+  reads the reply verified and both messages, oldest first, in the
+  conversation (`aweb mail show --conversation-id`) or the session (`aweb chat
+  history`). The event supplies identifiers only; one connected stream makes
+  no exactly-once claim across reconnects.
+- `aweb/id-create/no-address` creates a machine's registered identity with
+  `aweb id create --no-address --registry`, reads its key back from the
+  registry, and checks that a second create in the same home refuses with
+  `identity_exists`, exit 1, and changes nothing.
+- `aweb/org/own-domain-founding` prepares a fresh own domain's founder with
+  `aweb org prepare --root-domain --registry`, offline and without a terminal,
+  and runs its finish command: before DNS serves the published `_awid` record it
+  answers `pending`/`dns_pending` with nothing registered, then
+  `aweb org create --root-domain DOMAIN NAME` creates the organisation with the
+  prepared founder, admin certificate and signed record, the registry holds the
+  namespace under the prepared controller, the starter `aweb-org.yaml` is
+  written in the working directory, and a rerun of the same command verifies
+  the same original, founder chain included.
+- `aweb/org/proof-requested-refused` publishes a prepared founder's record and
+  checks that `aweb org create --prove-human` refuses `proof_unavailable`
+  (`pending`, `proof_requested`, `unproved`), nonzero, with nothing registered,
+  and that the same finish command without the flag keeps the request and
+  refuses the same.
 
-Human coverage is **NOT COVERED: pending aweb-actu**, not skipped or passed.
-Per coordinator decision 6a00bc5b, the 48 runnable agent flows and 18 controls
-determine the stage's PASS/FAIL. Every invocation prints all human cells and
-retains them in the stage result, including infrastructure failures. A reused stage reprints its human coverage
-gap from the retained log. The stage summary says **incomplete: human paths not covered**, even when runnable cases
-pass. The human cells become required for admission in the same change that
-implements the real public surface in aweb-actu:
+A member's standing home is made through the head's aweb (`seat()`). A team
+owner's home prepares a namespace's controller with
+`aweb id namespace prepare-controller`, publishes the `_awid` record it prints,
+creates the team with `aweb id team create`, registers it with the service
+with `aweb id team register` and publishes the mounted base with
+`aweb id team set-server`. Each member creates its key with
+`aweb id create --local`, requests its certificate from the namespace root with
+`aweb id parent request --root-parent` against the root's
+`aweb id child --as-root invite --kind agent`, and imports the root's approval
+with `aweb id parent import --registry`, which pins its registry. The team
+owner then admits that key with `aweb id team add-member --did --local`, and
+the member installs its certificate with `aweb id team fetch-cert`. Each act
+runs in its own home. These steps qualify the lane's members only; the
+`aweb/id-team/add-member`, `fetch-cert` and `install-cert` cases above cover
+these commands' own paths.
 
-| Required path | Outcome |
-| --- | --- |
-| G/T → human by address | Mail, reply and continuation through the real human surface |
-| Human → G/T | Mail, reply and continuation through the real human surface |
-| Chat reply to an authoritative human | `recipient_human_mail_only` refusal |
-| Explicit E2EE to a hosted human, if a hosted human is provisioned | Refusal, no delivery |
+**Adding a case.** An aweb head that adds a provisioning or messaging command
+adds its case in the same head:
 
-Each client lane must exercise the supported human surface. A self-custodial
-human's encryption is distinct from hosted managed v2 and its explicit-E2EE
-refusal. Public human init requires a real PTY; an agent key, SQL type change,
-copied human key or bespoke test signer cannot substitute for the missing
-human connect/mail/reply selector. The existing human HTTP tests remain until
-the real user paths cover their property.
+1. add the function to `CASES` in `scripts/e2e/user_paths_aweb.py`;
+2. add its name to `REQUIRED_CASES` in `scripts/e2e/user_paths_result.py`;
+3. remove what it covers from `PENDING_THROUGH_AWEB`;
+4. when the command changes how a member is made, change `seat()` to use it.
+
+Name cases `aweb/<command>/<case>`. A case uses `seat()` for a member, `aweb()`
+to run the binary and `server_row()` for a read-back. To publish a TXT record,
+a case writes it to `/work/dns/test.zone` in place of any record the name held
+and advances the serial, as `publish_txt()` does; CoreDNS reloads it within a
+second. A name holds one record, as an operator's DNS holds one `_awid` record:
+aweb refuses a name that answers with two.
 
 ## Artifacts, evidence and budget
 
-Every candidate entry, including a focused stage selection, resolves npm
-`latest` once before its ledger key. This preserves reuse between focused and
-full invocations on the same tree, versions and released artifact. The metadata
-is content-addressed beside the ledger, outside the run log directory that
-setup resets. The gate copies it into mounted evidence, checks its digest, and
-the stage verifies that digest again before consuming the exact bytes. Changing
-the released artifact changes the key; the stage never resolves the tag again.
-The explicit artifact-fetch container selects its **own executing platform**, verifies both
-wrapper and platform SHA512 tarballs, packed names/versions, exact platform pin,
-source gitHeads and executable version/source stamp. It reads checked regular
-archive members without extraction, install scripts or source fallback.
-Artifact fetch has network access; messaging services and clients stay internal.
+The candidate image build prepares the locked server/AWID environment, the
+head's aweb build, and CoreDNS. `user-paths` consumes
+that image and the parent gate's already local `postgres:17` and `redis:7`,
+resolved to exact local image IDs. It checks the runtime's source-tree label,
+performs no image build or dependency installation, and uses `--pull=never`. A
+missing image or source binding is an infrastructure failure; it never
+triggers a pull or retry. For a standalone invocation, supply this prepared
+image as `USER_PATHS_RUNTIME_IMAGE`; the gate passes `CANDIDATE_GATE_IMAGE`
+itself.
 
-Evidence includes the frozen artifact provenance, named outcomes for every
-attempted case in both lanes, required human status, public failure/read records,
-source revision and harness bytes, service logs and phase timings. Artifact
-failure, absent lane, unexpected case failure, timeout or failed cleanup keeps
-the stage red. A failed case does not prevent later cases or the other lane
-from running. Evidence excludes actor identity homes and private keys.
+Evidence includes the coverage statement, each case's named outcome and
+evidence (`aweb/results.json`), the source revision, the case runner's bytes,
+service logs and phase timings. A stack that does not start, a missing or
+failed required case, a timeout or a failed cleanup keeps the stage red.
+Evidence excludes member homes' private keys.
 
-The candidate image build prepares the locked server/AWID environment, HEAD
-CLI, compiled channel-core and CoreDNS. `user-paths` consumes that image and
-the parent gate's already local `postgres:17` and `redis:7`, resolved to exact
-local image IDs. It checks the runtime's source-tree label, performs no image
-build or dependency installation, and uses `--pull=never`. A missing image or
-source binding is an infrastructure failure; it never triggers a pull or retry.
-For a standalone invocation, supply this prepared image as
-`USER_PATHS_RUNTIME_IMAGE`; the gate passes `CANDIDATE_GATE_IMAGE` itself.
-
-The stage budget is 600 seconds from entry through owned cleanup, including
-latest resolution. Timings separate local prerequisites, fetch, setup, each
-lane and cleanup; the shared candidate-image build retains its own build log.
-Cleanup removes only this run's project, resources and scratch homes, preserving
-the prepared images. It verifies absence and surfaces cleanup failures. No
-retry or coverage reduction makes a stage pass.
-
-## Released clients against the server RC
-
-Run this mode after the server RC image has been published and before final
-promotion. Stage the prepared user-paths runtime for the reviewed harness tree,
-PostgreSQL 17, Redis 7, and the immutable RC image. This path compares the OSS
-server package embedded in the current production deployment with the published
-RC in equivalent private fixture worlds. It exercises neither production
-traffic nor the deployment's hosted application configuration.
-
-Pass a `server-artifacts.json` with these fields:
-
-```json
-{
-  "baseline": {
-    "version": "1.2.3",
-    "source_sha": "<40 lowercase hex characters>",
-    "wheel_sha256": "sha256:<64 lowercase hex characters>"
-  },
-  "rc": {
-    "version": "1.2.4rc1",
-    "source_sha": "<40 lowercase hex characters>",
-    "image": "ghcr.io/awebai/aweb-server@sha256:<64 lowercase hex characters>"
-  }
-}
-```
-
-The baseline also requires an operator readback from the current deployed
-service, independent of the RC manifest. Record `service`, `deployment_id`,
-`deployed_image` (immutable digest), `deployed_source_sha`, `observed_at` (ISO
-8601 with timezone), `production_aweb_version`, `package_lock` (Git `commit`,
-`path`, and `blob` at that deployment), and `packages`. The package object
-contains `aweb`, `aweb-naapp` and `awid-service`, each with
-`version`, `sha256`, and `url` for the PyPI wheel identified by the deployed
-lock. Record the live aweb package version from the deployment before looking
-up its exact wheel pin at that lock. Do not substitute an arbitrary package
-with the same version label.
-
-```sh
-USER_PATHS_RC_MANIFEST=/absolute/path/to/server-artifacts.json \
-USER_PATHS_PRODUCTION_READBACK=/absolute/path/to/production-readback.json \
-USER_PATHS_RUNTIME_IMAGE=<prepared-runtime-id> \
-CANDIDATE_LOG_DIR=/absolute/path/to/new-run-evidence make e2e-user-paths
-```
-
-The lane matches the live baseline readback and checks both `server-v` tag
-commits. It checks the published RC registry digest against the declared image,
-then the staged OCI labels. It checks the baseline wheel bytes against the
-deployment's lock, installs them offline and checks the running imports. Each
-role starts with fresh PostgreSQL, Redis, DNS and identity volumes. Both roles
-use the same checksum-verified npm-latest `aw`, channel, and OATS kernel. During
-artifact staging, the lane selects the latest stable aweb provider tag, checks
-the fetched tag commit, and records its archive SHA256.
-
-- Released `aw` joins and reads mail/chat through its public CLI. An independent
-  terminal uses explicit `aw wake register` to prove native presentation for
-  that actor. The actor then retires its local workspace.
-- The published channel process connects over its declared MCP stdio entrypoint
-  and presents live mail and chat. After closing that process, the lane queues
-  unread mail and relaunches the plugin. The plugin must wake the idle MCP host
-  on reconnect with that exact mail and settle the delivery. The released CLI
-  performs the channel workspace's join and retirement.
-- The released OATS kernel and provider join, launch a different real tmux
-  instance, receive real mail and chat through their wake path, and retire
-  through the provider. The fixture sets the host-owned registry origin in
-  `oats-local.yaml`. The terminal captures presentation without a model
-  call. For a customer-controlled team, the public controller command
-  completes separate certificate revocation when the provider reports it.
-
-The output includes per-runtime user-visible observations and source and
-artifact provenance. `rc-compatibility.json` lists every changed, missing or
-failed observation. The comparison omits generated message, identity and
-session identifiers and timing metadata after the flow verifies the relevant
-bindings. The run retains the public CLI reads, raw channel notifications
-and native OATS receipts. Review the inventory with Antares before promoting
-the RC. A missing case, a failed step or an observed difference leaves the
-comparison red. The existing source-based lane keeps its standing scope and
-ledger separately from this published-artifact qualification.
-
-## Reviewed released-client issue budget
-
-Coordinator decision 9a4b69f3 authorizes one historical exception after the
-main-without-chain control reproduced the same failure: **aweb-actw**, fixed by
-`5be20e32e6` in aw 1.36.55. For released clients **>=1.36.40 and <1.36.55**, only
-`released/t1->t2/chat/v2` and `released/t2->t1/chat/v2` may be `KNOWN_ISSUE`.
-They still run ordinary session discovery after the successful plaintext flow;
-the retained public roster must show both local published keys and the session
-read must show the existing local conversation. The exact initial
-`chat send-and-wait <alias> <case-body> --e2ee --wait 0` must exit 1 with this
-stderr line:
-
-```text
-sending message: recipient has no published E2E encryption key; ask them to upgrade aw/Pi/channel and run `aw id encryption-key setup`, or explicitly send a server-readable upgrade note with --plaintext
-```
-
-No plaintext or fresh-session substitution is permitted. Head clients and
-released clients >=1.36.55 must complete both encrypted flows normally.
-
-Any future exception requires a reviewed entry for the exact case, released
-version range, task and failure receipt. Budgeted failures remain
-`KNOWN_ISSUE`, never passed cases. A different command, actor, diagnostic,
-exit code or failure phase, missing session/key evidence, an unexpected success
-inside the affected range or any undeclared failure is red. The parent stage
-rechecks the receipt. Outside the reviewed range this exception never applies:
-success remains success and a failure remains red. Extending the range needs
-a separate ruling; it cannot excuse an unexpected success.
-
-For an additional author-only version comparison, set
-`USER_PATHS_COMPARISON_METADATA` to immutable npm metadata for that exact
-version. It uses the same artifact verification and records a separate
-comparison; it never replaces the required npm-latest lane.
-
-Two author diagnostic modes retain red/green regression evidence without
-replacing any standing case. `USER_PATHS_BASELINE_WHEEL` overlays an exact
-previously hash-checked server wheel using an offline install into its own
-scratch directory, verifies that the running module comes
-from that wheel, and runs the fresh-chat order control. It is a historical
-failure measurement, never an expected-failure row in the gate.
-`USER_PATHS_CANDIDATE_BIN` with `USER_PATHS_CANDIDATE_SHA` runs the two local
-plaintext-then-v2 directions on separate fresh actor sets using that exact
-candidate binary and its checked source stamp. `make build` stamps the current
-Git commit into `aw version` while retaining the `dev` version label. The guard
-still requires the selected full source SHA; an unstamped `aw dev` is not proof
-of that source. Both diagnostic modes refuse
-to run under `CANDIDATE_SOURCE_SHA`; neither qualifies the standing matrix.
+The stage budget is 600 seconds from entry through owned cleanup. Timings
+separate local prerequisites, setup, the aweb cases and cleanup; the shared
+candidate-image build retains its own build log. Cleanup removes only this
+run's project, resources and scratch homes, preserving the prepared images. It
+verifies absence and surfaces cleanup failures. No retry or coverage reduction
+makes a stage pass.

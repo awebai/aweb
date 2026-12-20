@@ -72,7 +72,7 @@ async def test_contact_authority_requires_exact_address_and_stable_identity(
             address="alpha.example/alice",
             sender_did="did:aw:replacement",
         )
-        is IdentityContactMatch.NOT_FOUND
+        is IdentityContactMatch.CONFLICTING_BINDING
     )
     assert (
         await identity_contact_match(

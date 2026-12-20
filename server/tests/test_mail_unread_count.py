@@ -3,7 +3,7 @@
 import pytest
 from test_messages_http import _make_keypair, _signed_identity_headers
 from test_mcp_mail_conversation_parity import mail_server  # noqa: F401
-from test_participant_identity_migration import apply, seed_thread
+from test_participant_identity_migration import seed_thread
 
 __all__ = ["mail_server"]
 
@@ -11,9 +11,8 @@ __all__ = ["mail_server"]
 @pytest.mark.asyncio
 async def test_total_unread_is_distinct_scoped_historical_and_read_only(mail_server):
     env, db = mail_server, mail_server.db
-    cid, mids, _ = await seed_thread(env, "mail")
+    cid, mids = await seed_thread(env, "mail")
     await seed_thread(env, "mail")
-    await apply(db)
     await db.execute(
         """INSERT INTO {{tables.conversation_participants}}
         (conversation_id,did,alias,transport_hint) VALUES ($1,'did:aw:third','third','local')""",
@@ -64,7 +63,8 @@ async def test_total_unread_is_distinct_scoped_historical_and_read_only(mail_ser
             "SELECT * FROM {{tables.messages}} ORDER BY message_id"
         )
     ] == before
-    ack = await env.client.post(f"/v1/messages/{mids[0]}/ack", headers=headers)
-    assert ack.status_code == 200, ack.text
-    after = await env.client.get("/v1/messages/unread-count", headers=headers)
-    assert after.json() == {"unread_count": 1}
+    for _ in range(2):
+        ack = await env.client.post(f"/v1/messages/{mids[0]}/ack", headers=headers)
+        assert ack.status_code == 200, ack.text
+        after = await env.client.get("/v1/messages/unread-count", headers=headers)
+        assert after.json() == {"unread_count": 1}

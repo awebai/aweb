@@ -73,9 +73,7 @@ or invalid row policy fails closed with the migration-required refusal. A mode
 change by the identity updates all those rows; a new membership inherits the
 current effective mode. Team ownership alone does not authorize a policy change.
 A global-scope row without a raw `did:aw` has no link to other memberships:
-its policy is its own explicit mode. Migration 056 backfills legacy NULL rows
-to `contacts_only` and preserves explicitly selected policies. The old rows
-were closed to delivery and their original policy cannot be recovered.
+its policy is its own explicit mode.
 This does not grant it authority to set an identity-wide policy.
 The identity-signed "my inbound mode" route uses the authenticated, AWID-bound
 `did:aw` for the change; a stored membership claim cannot select its write scope.
@@ -122,16 +120,29 @@ The modes are:
   and sender `did:aw`. Verified team membership does not authorize delivery.
   User-facing label: **Contacts only**.
 
+A global recipient may also opt in to a verified organization domain with
+`aweb contacts add --domain example.org`, inspect domain opt-ins with
+`aweb contacts list --domains`, or withdraw one with
+`aweb contacts remove --domain example.org`. The separate
+`/v1/contacts/domains` collection uses existing contacts read and write
+authority for the recipient's stable identity. An opt-in lasts until the
+recipient removes it. It applies to the exact domain across controller,
+namespace or registry changes. Each delivery still requires current
+authoritative evidence for its sender at that domain.
+
+Restricted inbound modes consider a domain only after the existing
+shared-team and exact-contact decisions. An active exact-address entry with
+a missing or different accepted binding prevents falling through to a domain
+opt-in for that address. Domain admission requires a message verified by the
+ordinary rules and a fresh authoritative binding of the concrete sender
+address, stable identity and current signing key. It matches the complete
+canonical domain. A subdomain, local alias, label or unavailable binding
+cannot supply this authorization. A domain-only delivery does not create an
+exact contact. `open` and the local participant rules retain their behavior.
+
+
 Rows without an explicit `inbound_mode` require migration and must fail with an
 explicit migration-required diagnostic rather than silently widening to open.
-
-Sending to a saved identity contact carries its stored DID constraint into the
-ordinary mail/chat address resolver. The resolver checks that constraint against
-its one selected identity before signing or delivery; the tool does not resolve
-an address once for a contact check and again without that identity binding.
-A mismatch requires explicit rebinding and cannot switch an existing chat to
-the address's replacement identity. Ordinary local visibility, address authority
-and pair-session reuse keep their existing owners.
 
 An authenticated global subject participates as its `did:aw`; its current
 `did:key` proves signatures and is not a second participant reference. Local
@@ -140,12 +151,10 @@ scope and continuation use that participant reference. Hosted plaintext signing
 keeps the original key in the signed payload without replacing the participant
 or stored author identity with that key.
 
-Migration 045 normalizes historical participant keys to a global DID only from
-an unambiguous current verified key binding. Duplicate participant rows merge
-without losing join/read state; signed message identity fields remain unchanged.
-The normalized participant retains its key as thread-local attribution evidence,
-not as another participant authority. An ambiguous verified mapping aborts the
-migration rather than guessing the owner.
+A participant row holds its global DID and may record the key it took part with
+(`current_did_key`) as thread-local attribution evidence, not as another
+participant authority. Signed message identity fields keep the key they were
+signed with.
 
 Inside a thread, canonical participant membership authorizes exact message reads
 as well as the whole thread. A message's original sender/recipient matches that
@@ -537,6 +546,13 @@ server derives the stable ID from its certificate-derived member row. `active`
 requires an active, nondeleted member with a certificate that is not revoked
 under the existing revocation check. A revoked or inactive member is
 `inactive`; missing provenance or unavailable revocation authority is `unknown`.
+When `state` is `active`, `member_did_key` is the member row's current did:key,
+read with the projection from the same row (never from the message); otherwise
+it is null. Readers compare it with the signing key, so mail signed before a
+`replace-key` does not verify (aweb-aegq.3.1, aweb-aegm.11). `member_alias`
+is the same row's current alias, also set only when `active`: a reader checks
+that the signed sender name is that alias, so the name binds to the signing key
+at read time, as the roster read did.
 The projection includes humans without publishing them in the agent roster.
 HTTP and MCP inbox and contact-mail reads use this same projection owner after
 participant authorization; MCP carries the stored delivery team and sender ID
@@ -587,8 +603,11 @@ server-projected sender DID and the signed `did:key`. Any protected sender
 `team_id` must equal the attested team. A signed legacy namespace/member label
 must name that team's namespace (or its explicit team ID). The label remains a
 display/routing label: neither client looks up its address or alias or creates a
-global address pin. Same-team locals retain the authenticated live roster path;
-global `did:aw` senders retain their existing key/log and address checks.
+global address pin. Same-team locals are verified by the same read-time
+projection when it carries `member_did_key`, which must equal the signed
+`did:key`. A reader whose server omits that field uses the authenticated live
+roster path, as before. Global `did:aw` senders retain their existing key/log
+and address checks.
 
 The [`sender-standing-v1` vector](../test-vectors/trust/sender-standing-v1.json)
 pins the same registered, unregistered and revoked evidence in the native
@@ -602,9 +621,35 @@ including CLI reads, channel presentation and wake presentation.
 | Evidence after signature and recipient checks | Result |
 | --- | --- |
 | Active local membership, agreeing protected team/label and projected DID | `verified` |
+| Active membership whose `member_did_key` is present and differs from the signed `did:key` | `identity_mismatch` |
 | Missing/unknown membership or missing projected DID | `verification_stale` |
 | Inactive membership, nonempty member stable ID, contradictory team/label or projected DID | `identity_mismatch` |
 | Failed signature or recipient mismatch | Preserve failure; never promote |
+
+A server that omits `member_did_key` leaves the cross-team rule as above, without
+the current-key row: mail signed before a `replace-key` still verifies against
+that server. This is a named residual (aweb-aegm.11). It ends when a server that
+sends the field is deployed. Reading an absent field as stale instead would
+downgrade all cross-team mail against the deployed server.
+
+A same-team local sender (no signed stable ID, projection team equal to the
+selected team, empty `member_did_aw`, a reference the team roster would answer)
+is settled by the projection with no roster read (aweb-aegq.3.1):
+
+| Evidence after signature and recipient checks | Result |
+| --- | --- |
+| `active`, `member_did_key` equal to the signed `did:key`, `member_alias` equal to the signed name's alias, team/label agree | `verified` |
+| `active`, `member_did_key` present but different from the signed `did:key` | `identity_mismatch` |
+| `active`, `member_alias` different from the signed name's alias | `identity_mismatch` |
+| `inactive`, or contradictory team/label or projected DID | `identity_mismatch` |
+| `unknown` | `verification_stale` |
+| Projection missing, or `active` without `member_did_key` and `member_alias` (an older server) | The authenticated live roster path, unchanged |
+| Failed signature or recipient mismatch | Preserve failure; never promote |
+
+The local-sender pin rule is unchanged, with the projection as its evidence: the
+previous holder of a team-scoped name keeps its pin under a retired key, and a
+real domain/name address is never touched
+([`local-sender-v2`](../test-vectors/trust/local-sender-v2.json)).
 
 The encrypted sender's `from.team_id` is protected envelope data, not membership
 authority. The read-time server field supplies membership authority and survives

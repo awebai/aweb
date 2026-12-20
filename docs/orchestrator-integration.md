@@ -38,7 +38,7 @@ infer identity from an instance display name on every restart.
 
 | Field | Why it is durable |
 | --- | --- |
-| `orchestrator_instance_id` | Stable owner-side key for this incarnation. |
+| `orchestrator_instance_id` | Stable key assigned by the orchestrator to this agent instance. |
 | `identity_home` or credential reference | Directory/secret boundary used for all `aw` calls; never copy the key into general instance metadata. |
 | `did_key` | Current request-signing principal. |
 | `did_aw` and `address` | Optional global continuity and first-contact route. |
@@ -47,7 +47,7 @@ infer identity from an instance display name on every restart.
 | `aweb_url`, `awid_registry_url` | Services this mapping targets. |
 | `workspace_id` | Idempotent aweb workspace projection returned by connect. |
 | `conversation_id` and processed `message_id` values | Durable thread routing and local duplicate-action protection. |
-| `event_cursor` | Nullable compatibility field. **Current aweb supplies no resumable server cursor.** |
+| `event_cursor` | Last applied raw SSE cursor, scoped to the bound identity and service. Null for snapshot-only consumers. |
 | `processed_event_ids` / reconciliation time | Current caller-owned reconnect and dedupe state; bounded by policy. |
 | `retirement_state` | Prevents a retired mapping from being silently reused. |
 
@@ -73,10 +73,9 @@ Example shape (names are an orchestrator schema, not an aweb wire format):
 }
 ```
 
-The current recovery key for communication is durable message/read state plus
-stable ids, not `event_cursor`. The event cursor slot must remain null today.
-Keep the field nullable so a future reviewed cursor contract can be added
-without pretending it exists today.
+Use durable message and read state with stable IDs to recover and deduplicate
+actions. A raw SSE consumer may also store its last applied cursor and resume
+from it. See [Receiving events](receiving-events.md#reconnect-and-recovery).
 
 ## Provision or associate idempotently
 
@@ -161,24 +160,16 @@ stable address.
 
 ## Consume events and fetch durable state
 
-The shipped low-level command is:
+The native low-level command is:
 
 ```bash
-aw events stream --json
+aweb events stream --json
 ```
 
-Current behavior:
-
-- each connection starts with actionable unread/pending state;
-- the server caps a response at five minutes;
-- the stream has **no resumable server cursor**, SSE `id`, or `Last-Event-ID`;
-- the low-level command does not reconnect;
-- `aw run` reconnects under the [event stream client
-  policy](event-stream-client-policy.md) and adds bounded in-memory dedupe, not
-  a durable cursor. It never stops its stream for the life of the process: a
-  refused stream is retried from 1 minute to 15 minutes and logged once as
-  `aweb: event stream refused: <status>, next try HH:MM` and once when it is
-  accepted again.
+The command opens with actionable unread and pending state on a first run
+and resumes from its own cursor on reconnect. The server caps each response
+at five minutes. The `aw wake` broker still reconnects in snapshot mode
+under the [event stream client policy](event-stream-client-policy.md).
 
 For `actionable_mail`:
 
@@ -212,7 +203,8 @@ On EOF or transient transport error:
 
 1. retain the identity/team/workspace mapping;
 2. reconnect with bounded exponential backoff;
-3. expect a fresh actionable snapshot, not a cursor continuation;
+3. in raw cursor mode, resume from the last applied position and reconcile
+   the fresh snapshot if the server resets it;
 4. deduplicate stable ids against the orchestrator's processed-action log;
 5. reconcile durable mail/chat state;
 6. stop retrying on authentication or authorization failure and repair the
@@ -367,7 +359,7 @@ same display name.
 | Inspect mapping | `aw whoami`, `aw team list`, `aw workspace status` JSON | One stable machine contract across identity and workspace facts. |
 | Membership | Explicit invite/join or AWID certificate operations | Idempotent provision-or-associate workflow with reconciliation. |
 | Service projection | `aw workspace connect` / `POST /v1/connect` | Same explicit authority boundary, easier orchestration API. |
-| Wake | Snapshot/diff SSE and maintained runtime adapters | Durable server cursor/resume only after a reviewed protocol exists. |
+| Wake | Cursor and snapshot SSE, with maintained runtime adapters | Resume at applied delivery in every runtime adapter. |
 | Fetch/reply | Exact mail, conversation, and chat commands/APIs | Stable SDK operations preserving ids and verification metadata. |
 | Retirement | Local-identity workspace cleanup (immediate for self, stale-only for peers) plus authority-dependent team removal and independent `agent-status`; global archive/replace is a separate owner-authorized flow | One reconciled lifecycle operation without taking runtime ownership. |
 

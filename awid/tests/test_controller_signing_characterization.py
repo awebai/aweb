@@ -143,7 +143,7 @@ CASES = [
             team_did_key=OTHER_DID,
             visibility="private",
         ),
-        dict(operation="create_team", name=TEAM),
+        dict(operation="create_team", name=TEAM, team_did_key=OTHER_DID),
     ),
     WireCase(
         "set_team_visibility",

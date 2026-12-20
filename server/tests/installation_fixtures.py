@@ -108,20 +108,6 @@ async def seed_pending_installation(
     """
     async with db.transaction() as tx:
         await tx.execute(
-            "INSERT INTO {{tables.app_registry_apps}} (app_id,origin) VALUES ($1,$2) ON CONFLICT DO NOTHING",
-            app_id,
-            origin,
-        )
-        await tx.execute(
-            "INSERT INTO {{tables.app_registry_entries}} (app_id,origin,digest,app_version,manifest_version) "
-            "VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
-            app_id,
-            origin,
-            digest,
-            app_version,
-            manifest_version,
-        )
-        await tx.execute(
             "INSERT INTO {{tables.team_app_installs}} (team_id,app_id,origin,digest,app_version,manifest_version,granted_scopes) "
             "VALUES ($1,$2,$3,$4,$5,$6,$7::TEXT[]) ON CONFLICT (team_id,app_id) DO UPDATE SET "
             "origin=EXCLUDED.origin,digest=EXCLUDED.digest,app_version=EXCLUDED.app_version,manifest_version=EXCLUDED.manifest_version,"

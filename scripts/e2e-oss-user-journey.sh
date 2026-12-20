@@ -8,8 +8,8 @@
 #   3. Registers a namespace, creates a team, invites bob
 #   4. Both agents connect to aweb via certificate auth
 #   5. Registers an externally controlled AWID team with the aweb service
-#   6. Initializes existing team members through aw service init
-#   7. Exercises mail, chat, tasks, locks
+#   6. Connects existing team members through aw workspace connect
+#   7. Exercises mail, chat
 #   8. Revokes bob's membership and verifies rejection
 #
 # Usage:
@@ -809,7 +809,7 @@ echo "=== Phase 4: Alice joins team ==="
 capture_success alice_invite_out "alice_invite_out" run_aw_in "$ALICE_DIR" id team invite \
   --team devteam \
   --namespace test.local \
-  --global \
+  --member-global \
   --json
 
 ALICE_INVITE_TOKEN="$(echo "$alice_invite_out" | jq_field token)"
@@ -875,17 +875,6 @@ assert_eq "whoami alias" "alice" "$whoami_alias"
 echo ""
 
 # ---------------------------------------------------------------------------
-# Phase 8: workspace status
-# ---------------------------------------------------------------------------
-echo "=== Phase 8: Workspace status ==="
-
-capture_success ws_out "ws_out" run_aw_in "$ALICE_DIR" workspace status
-ws_exit=$?
-assert_eq "workspace status exit" "0" "$ws_exit"
-assert_contains "workspace status shows alice" "$ws_out" "alice"
-echo ""
-
-# ---------------------------------------------------------------------------
 # Phase 9: Create bob and join team via invite
 # ---------------------------------------------------------------------------
 echo "=== Phase 9: Create bob and join team ==="
@@ -906,7 +895,7 @@ assert_not_empty "bob did_aw" "$BOB_DID_AW"
 capture_success bob_invite_out "bob_invite_out" run_aw_in "$ALICE_DIR" id team invite \
   --team devteam \
   --namespace test.local \
-  --global \
+  --member-global \
   --json
 
 BOB_INVITE_TOKEN="$(echo "$bob_invite_out" | jq_field token)"
@@ -1453,7 +1442,7 @@ run_success "customer member fetch cert" run_aw_with_home_in "$CUSTOMER_MEMBER_H
   --cert-id "$CUSTOMER_MEMBER_CERT_ID" \
   --json
 run_success "member connects to the customer server" run_aw_with_home_in "$CUSTOMER_MEMBER_HOME" "$CUSTOMER_MEMBER_DIR" init --url "$CUSTOMER_URL"
-run_success "member's signed request is answered by the customer server" run_aw_with_home_in "$CUSTOMER_MEMBER_HOME" "$CUSTOMER_MEMBER_DIR" workspace status
+run_success "member's signed request is answered by the customer server" run_aw_with_home_in "$CUSTOMER_MEMBER_HOME" "$CUSTOMER_MEMBER_DIR" room read
 
 # Revoking the server's membership ends its reads of the team. What it read
 # before stays in its registry cache until it expires, so the cache is
@@ -1471,7 +1460,7 @@ for _ in $(seq 1 90); do
   fi
   sleep 2
 done
-if customer_revoked_out="$(run_aw_with_home_in "$CUSTOMER_MEMBER_HOME" "$CUSTOMER_MEMBER_DIR" workspace status 2>&1)"; then
+if customer_revoked_out="$(run_aw_with_home_in "$CUSTOMER_MEMBER_HOME" "$CUSTOMER_MEMBER_DIR" room read 2>&1)"; then
   customer_revoked_exit=0
 else
   customer_revoked_exit=1
@@ -1584,10 +1573,10 @@ capture_success service_register_apply "service_register_apply" run_aw_in "$SERV
   --service "$AWEB_URL" \
   --json
 service_register_status="$(echo "$service_register_apply" | jq_field status)"
-service_register_next_init="$(echo "$service_register_apply" | python3 -c "import sys,json; text=sys.stdin.read(); start=text.find('{'); d=json.loads(text[start:]); print(next((s.get('command','') for s in d.get('next_steps',[]) if 'service init' in s.get('command','')), ''))" 2>/dev/null || echo "")"
+service_register_next_connect="$(echo "$service_register_apply" | python3 -c "import sys,json; text=sys.stdin.read(); start=text.find('{'); d=json.loads(text[start:]); print(next((s.get('command','') for s in d.get('next_steps',[]) if 'workspace connect' in s.get('command','')), ''))" 2>/dev/null || echo "")"
 service_register_next_claim="$(echo "$service_register_apply" | python3 -c "import sys,json; text=sys.stdin.read(); start=text.find('{'); d=json.loads(text[start:]); print(next((s.get('command','') for s in d.get('next_steps',[]) if 'claim-human' in s.get('command','')), ''))" 2>/dev/null || echo "")"
 assert_eq "service register apply status" "created" "$service_register_status"
-assert_contains "service register returns service init next step" "$service_register_next_init" "aw service init --service $AWEB_URL --team $SERVICE_TEAM_ID"
+assert_contains "service register returns workspace connect next step" "$service_register_next_connect" "aw workspace connect --service $AWEB_URL --team $SERVICE_TEAM_ID"
 assert_contains "service register returns claim-human next step" "$service_register_next_claim" "aw claim-human --email you@example.com"
 
 service_team_rows="$(psql_scalar "SELECT COUNT(*) FROM aweb.teams WHERE team_id = '$SERVICE_TEAM_ID' AND team_did_key = '$SERVICE_TEAM_DID';")"
@@ -1597,8 +1586,8 @@ assert_eq "service register creates team projection" "1" "$service_team_rows"
 assert_eq "service register creates no agents" "0" "$service_agents_before"
 assert_eq "service register creates no workspaces" "0" "$service_workspaces_before"
 
-run_success "service alpha init" run_aw_in "$SERVICE_ALPHA_DIR" service init --service "$AWEB_URL" --team "$SERVICE_TEAM_ID"
-run_success "service beta init" run_aw_in "$SERVICE_BETA_DIR" service init --service "$AWEB_URL" --team "$SERVICE_TEAM_ID"
+run_success "service alpha workspace connect" run_aw_in "$SERVICE_ALPHA_DIR" workspace connect --service "$AWEB_URL" --team "$SERVICE_TEAM_ID"
+run_success "service beta workspace connect" run_aw_in "$SERVICE_BETA_DIR" workspace connect --service "$AWEB_URL" --team "$SERVICE_TEAM_ID"
 service_alpha_active="$(yaml_field "$SERVICE_ALPHA_DIR/.aw/teams.yaml" active_team)"
 service_beta_active="$(yaml_field "$SERVICE_BETA_DIR/.aw/teams.yaml" active_team)"
 service_alpha_workspace_alias="$(workspace_membership_field "$SERVICE_ALPHA_DIR/.aw/workspace.yaml" "$SERVICE_TEAM_ID" alias)"
@@ -1610,13 +1599,13 @@ assert_eq "service beta workspace membership" "beta" "$service_beta_workspace_al
 
 service_agents_after="$(psql_scalar "SELECT COUNT(*) FROM aweb.agents WHERE team_id = '$SERVICE_TEAM_ID' AND deleted_at IS NULL;")"
 service_workspaces_after="$(psql_scalar "SELECT COUNT(*) FROM aweb.workspaces WHERE team_id = '$SERVICE_TEAM_ID' AND deleted_at IS NULL;")"
-assert_eq "service init creates two agents" "2" "$service_agents_after"
-assert_eq "service init creates two workspaces" "2" "$service_workspaces_after"
+assert_eq "workspace connect creates two agents" "2" "$service_agents_after"
+assert_eq "workspace connect creates two workspaces" "2" "$service_workspaces_after"
 
 run_success "service registered team mail send --plaintext" run_aw_in "$SERVICE_ALPHA_DIR" mail send --plaintext \
   --to beta \
   --subject "Service registered team e2e" \
-  --body "service init path works"
+  --body "workspace connect path works"
 capture_success service_beta_inbox "service_beta_inbox" run_aw_in "$SERVICE_BETA_DIR" mail inbox --json --show-all
 service_beta_subject="$(echo "$service_beta_inbox" | python3 -c "import sys,json; msgs=json.load(sys.stdin).get('messages',[]); print(next((m.get('subject','') for m in msgs if m.get('subject')=='Service registered team e2e'), ''))" 2>/dev/null || echo "")"
 assert_eq "service registered team mail works" "Service registered team e2e" "$service_beta_subject"
@@ -1755,52 +1744,6 @@ assert_eq "bob→alice chat reply exit" "0" "$chat_reply_exit"
 
 capture_success alice_history "alice_history" run_aw_in "$ALICE_DIR" chat history bob
 assert_contains "alice sees bob's reply" "$alice_history" "Chat reply from bob"
-echo ""
-
-# ---------------------------------------------------------------------------
-# Phase 12a: Agent activity from the Codex hook
-# ---------------------------------------------------------------------------
-echo "=== Phase 12a: Agent activity from the Codex hook ==="
-
-codex_hook_event() {
-  local name="$1" turn="$2" extra="${3:-}"
-  printf '{"hook_event_name":"%s","session_id":"e2e-codex","turn_id":"%s","cwd":"%s","model":"gpt-5","permission_mode":"default","transcript_path":"/dev/null"%s}' \
-    "$name" "$turn" "$ALICE_DIR" "$extra" | run_aw_in "$ALICE_DIR" activity hook
-}
-activity_redis() {
-  (cd "$SERVER_DIR" && compose exec -T redis sh -lc "$1")
-}
-
-capture_success activity_show_out "activity show" run_aw_in "$ALICE_DIR" activity show --json
-assert_eq "activity is off by default" "off" "$(echo "$activity_show_out" | jq_field activity)"
-codex_hook_event UserPromptSubmit e2e-codex-off
-activity_revs_off="$(activity_redis "redis-cli --scan --pattern 'agent-activity-rev:*' | wc -l | tr -d ' '")"
-assert_eq "the hook publishes nothing while off" "0" "$activity_revs_off"
-
-capture_success activity_enable_out "activity enable" run_aw_in "$ALICE_DIR" activity enable --json
-assert_eq "activity enable" "status" "$(echo "$activity_enable_out" | jq_field activity)"
-codex_hook_event UserPromptSubmit e2e-codex-turn-1
-sleep 0.7
-codex_hook_event PreToolUse e2e-codex-turn-1 ',"tool_name":"Bash","tool_use_id":"call_1","tool_input":{"command":"pytest -x"}'
-sleep 0.7
-codex_hook_event Stop e2e-codex-turn-1 ',"stop_hook_active":false,"last_assistant_message":"done"'
-
-activity_rev_keys="$(activity_redis "redis-cli --scan --pattern 'agent-activity-rev:*'")"
-assert_eq "one agent published activity" "1" "$(printf '%s\n' "$activity_rev_keys" | grep -c .)"
-activity_agent_id="${activity_rev_keys#agent-activity-rev:}"
-activity_agent_id="$(printf '%s' "$activity_agent_id" | tr -d '\r\n')"
-assert_eq "the server relayed all three events" "3" \
-  "$(activity_redis "redis-cli GET agent-activity-rev:$activity_agent_id" | tr -d '\r\n')"
-activity_latest="$(activity_redis "redis-cli GET agent-activity:$activity_agent_id")"
-activity_latest_check="$(printf '%s' "$activity_latest" | python3 -c '
-import json, sys
-state = json.load(sys.stdin)
-event = state["event"]
-print(state["rev"], state["alias"], event["turn_id"], event["seq"], event["phase"], event["session_id"])
-')"
-assert_eq "the latest state is alice's turn end" "3 alice e2e-codex-turn-1 3 turn_ended None" "$activity_latest_check"
-capture_success activity_disable_out "activity disable" run_aw_in "$ALICE_DIR" activity disable --json
-assert_eq "activity disable" "off" "$(echo "$activity_disable_out" | jq_field activity)"
 echo ""
 
 # ---------------------------------------------------------------------------
@@ -1975,7 +1918,7 @@ assert_eq "partner bob address" "partner.local/bob" "$PARTNER_BOB_ADDRESS"
 capture_success partner_bob_invite_out "partner_bob_invite_out" run_aw_in "$PARTNER_CONTROLLER_DIR" id team invite \
   --team main \
   --namespace partner.local \
-  --global \
+  --member-global \
   --json
 PARTNER_BOB_INVITE_TOKEN="$(echo "$partner_bob_invite_out" | jq_field token)"
 assert_not_empty "partner bob invite token" "$PARTNER_BOB_INVITE_TOKEN"
@@ -1993,7 +1936,7 @@ assert_eq "partner bob init exit" "0" "$partner_bob_init_exit"
 capture_success partner_alice_invite_out "partner_alice_invite_out" run_aw_in "$PARTNER_CONTROLLER_DIR" id team invite \
   --team main \
   --namespace partner.local \
-  --global \
+  --member-global \
   --json
 PARTNER_ALICE_INVITE_TOKEN="$(echo "$partner_alice_invite_out" | jq_field token)"
 assert_not_empty "partner alice invite token" "$PARTNER_ALICE_INVITE_TOKEN"
@@ -2576,47 +2519,6 @@ assert_eq "partner bob bare-alias chat routes to active team alice" "partner.loc
 echo ""
 
 # ---------------------------------------------------------------------------
-# Phase 13: Tasks
-# ---------------------------------------------------------------------------
-echo "=== Phase 13: Tasks ==="
-
-capture_success task_create_out "task_create_out" run_aw_in "$ALICE_DIR" task create \
-  --title "E2E test task" --json
-TASK_REF="$(echo "$task_create_out" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('task_ref') or d.get('task_id',''))" 2>/dev/null || echo "")"
-assert_not_empty "task created" "$TASK_REF"
-
-capture_success task_list_out "task_list_out" run_aw_in "$ALICE_DIR" task list
-assert_contains "task list shows our task" "$task_list_out" "E2E test task"
-echo ""
-
-# ---------------------------------------------------------------------------
-# Phase 14: Locks
-# ---------------------------------------------------------------------------
-echo "=== Phase 14: Locks ==="
-
-run_success "lock acquire" run_aw_in "$ALICE_DIR" lock acquire --resource-key test-file
-lock_exit=$?
-assert_eq "lock acquire exit" "0" "$lock_exit"
-
-capture_success lock_list "lock_list" run_aw_in "$ALICE_DIR" lock list
-assert_contains "lock list shows test-file" "$lock_list" "test-file"
-
-run_success "lock release" run_aw_in "$ALICE_DIR" lock release --resource-key test-file
-pass=$((pass + 1))
-echo "  PASS: lock released"
-echo ""
-
-# ---------------------------------------------------------------------------
-# Phase 15: Roles
-# ---------------------------------------------------------------------------
-echo "=== Phase 15: Roles ==="
-
-capture_success roles_out "roles_out" run_aw_in "$ALICE_DIR" roles show
-roles_exit=$?
-assert_eq "roles show exit" "0" "$roles_exit"
-echo ""
-
-# ---------------------------------------------------------------------------
 # Phase 16: Verify team at awid
 # ---------------------------------------------------------------------------
 echo "=== Phase 16: Verify team at awid ==="
@@ -2736,7 +2638,7 @@ assert_not_empty "frank did_aw" "$(echo "$frank_create" | jq_field did_aw)"
 capture_success frank_invite_out "frank_invite_out" run_aw_in "$ALICE_DIR" id team invite \
   --team devteam \
   --namespace test.local \
-  --global \
+  --member-global \
   --json
 FRANK_INVITE_TOKEN="$(echo "$frank_invite_out" | jq_field token)"
 assert_not_empty "frank invite token" "$FRANK_INVITE_TOKEN"
@@ -2782,7 +2684,7 @@ assert_eq "6 active certificates (alice, bob, erin, eve, gsk, and nokey)" "6" "$
 echo ""
 
 # ---------------------------------------------------------------------------
-# Phase 18b: Retiring an agent releases its claims, then revokes its certificate
+# Phase 18b: Retiring an agent deletes its workspace, then revokes its certificate
 #
 # Every reading here comes from psql or from awid, never from the command under
 # test. A retirement command reporting on its own success is what this whole
@@ -2793,13 +2695,9 @@ echo "=== Phase 18b: Retire nokey across both stores ==="
 NOKEY_WORKSPACE_ID="$(psql_scalar "SELECT workspace_id FROM aweb.workspaces WHERE team_id = 'devteam:test.local' AND alias = 'nokey' AND deleted_at IS NULL;")"
 assert_not_empty "nokey workspace id" "$NOKEY_WORKSPACE_ID"
 
-# Give nokey a claim to lose, and age its presence past the window that refuses
-# to delete a workspace still being used.
-psql_exec "INSERT INTO aweb.task_claims (team_id, workspace_id, alias, human_name, task_ref, claimed_at) VALUES ('devteam:test.local', '$NOKEY_WORKSPACE_ID', 'nokey', '', 'devteam-retire-1', NOW());"
+# Age nokey's presence past the window that refuses to delete a workspace still
+# being used.
 psql_exec "UPDATE aweb.workspaces SET last_seen_at = NOW() - INTERVAL '2 hours' WHERE workspace_id = '$NOKEY_WORKSPACE_ID';"
-
-claims_before="$(psql_scalar "SELECT COUNT(*) FROM aweb.task_claims WHERE workspace_id = '$NOKEY_WORKSPACE_ID';")"
-assert_eq "nokey holds a claim before retirement" "1" "$claims_before"
 
 # The verification runs before anything is written, so a namespace that is not
 # this team's must refuse and leave both stores exactly as they were. This is the
@@ -2821,8 +2719,6 @@ assert_eq "retiring a wrong-namespace address refuses" "1" "$wrong_ns_exit"
 assert_contains "the verification is what refused" "$wrong_ns_out" "is a member of this team only"
 assert_contains "refusal names the team namespace" "$wrong_ns_out" "not evil.local"
 
-claims_after_refusal="$(psql_scalar "SELECT COUNT(*) FROM aweb.task_claims WHERE workspace_id = '$NOKEY_WORKSPACE_ID';")"
-assert_eq "refused retirement released no claim" "1" "$claims_after_refusal"
 workspace_after_refusal="$(psql_scalar "SELECT (deleted_at IS NULL) FROM aweb.workspaces WHERE workspace_id = '$NOKEY_WORKSPACE_ID';")"
 assert_eq "refused retirement left the workspace record intact" "t" "$workspace_after_refusal"
 
@@ -2840,16 +2736,9 @@ assert_eq "nokey retired" "retired" "$RETIRE_STATUS"
 retire_disclosure_count="$(echo "$retire_out" | grep -c "selected by alias" || true)"
 assert_eq "a verified retirement carries no unverified disclosure" "0" "$retire_disclosure_count"
 
-# The load-bearing assertion: the rows are gone, read from the store itself.
-claims_after="$(psql_scalar "SELECT COUNT(*) FROM aweb.task_claims WHERE workspace_id = '$NOKEY_WORKSPACE_ID';")"
-assert_eq "retirement released nokey's claim" "0" "$claims_after"
-
+# The load-bearing assertion: the workspace is gone, read from the store itself.
 workspace_deleted="$(psql_scalar "SELECT (deleted_at IS NOT NULL) FROM aweb.workspaces WHERE workspace_id = '$NOKEY_WORKSPACE_ID';")"
 assert_eq "retirement deleted nokey's workspace record" "t" "$workspace_deleted"
-
-# And the count the command reported agrees with what the store shows.
-retire_claims_released="$(echo "$retire_out" | python3 -c "import sys,json; print(json.load(sys.stdin).get('claims_released'))" 2>/dev/null || echo "")"
-assert_eq "retirement reported the claim it released" "1" "$retire_claims_released"
 
 nokey_active_certs="$(curl -sf -H "X-AWID-Service-Token: $AWID_E2E_SERVICE_TOKEN" "$AWID_URL/v1/namespaces/test.local/teams/devteam/certificates?active_only=true" 2>/dev/null || echo '{"certificates":[]}')"
 nokey_active_count="$(echo "$nokey_active_certs" | python3 -c "import sys,json; print(len(json.load(sys.stdin).get('certificates',[])))" 2>/dev/null || echo "0")"

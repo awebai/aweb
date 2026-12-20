@@ -55,10 +55,10 @@ For supporting reference material that does not redefine the contract:
    public key + revocation list. The `aw` CLI may orchestrate AWID identity and
    membership operations, but that does not transfer identity authority or key
    custody to the coordination server.
-2. **aweb owns coordination.** Mail, chat, tasks, roles, locks,
+2. **aweb owns coordination.** Mail, chat, tasks, locks,
    workspaces, events. This is the only thing aweb does.
 3. **Team certificates are the credential for team-scoped coordination
-   endpoints.** Agents authenticate tasks, roles, locks, instructions,
+   endpoints.** Agents authenticate tasks, locks,
    workspace state, and other team-scoped requests with a DIDKey signature and
    team certificate. Identity-scoped mail/chat uses identity-only auth instead;
    a shared-team certificate is delivery authority only where the recipient's
@@ -66,8 +66,8 @@ For supporting reference material that does not redefine the contract:
    CLI mount. Hosted operators may layer additional auth modes (OAuth, opaque
    bearer tokens, etc.) on top of their own MCP surface, but those are
    operator-specific and outside the aweb OSS contract.
-4. **team_id is the coordination scope for non-messaging state.** Tasks,
-   claims, locks, roles, instructions, and presence are scoped to a
+4. **team_id is the coordination scope for non-messaging state.** Workspaces
+   and presence are scoped to a
    `team_id` (e.g., `backend:acme.com`). **Messaging is
    identity-scoped, not team-scoped.** First contact to a global recipient uses
    a concrete address route (`domain/name`); continuations use stored
@@ -75,6 +75,35 @@ For supporting reference material that does not redefine the contract:
    explicit `inbound_mode`: teams are not the routing scope for delivery, but
    verified same-team membership is delivery authority when the recipient uses
    `team_and_contacts`. See the Messaging section below for the full model.
+
+### Scale rules
+
+1. No request's cost grows with team size, total agents, thread length or
+   session count. A read is by key, or a page from a cursor with a fixed
+   maximum.
+2. A client never downloads a collection to decide about one item. The server
+   attaches the evidence to the item, and the client checks signatures and
+   bindings.
+3. State a client shows over and over (unread counts, pending chats, the
+   conversation list) is kept up to date when something is written, not
+   recomputed when it's read.
+4. A wake names what changed (the kind and the item's id) and never carries
+   content. The reader catches up from a durable cursor, so a lost wake costs a
+   short replay, not a full re-read.
+5. No network call inside a database transaction. No request holds a database
+   connection or transaction across a network call (HTTP, registry or Redis);
+   the connection-held guard enforces it in every server test run
+   (`server/tests/connection_held_guard.py`, covering httpx and redis.asyncio).
+6. Every list has a page limit. Every unauthenticated public read has a rate
+   limit.
+
+Rule 1 also bounds team-member enumeration: it is a cursor page
+(`GET /v1/agents?limit=N`), never on a send, receive or verification path. A
+member is read by key ([Agents and presence](#agents-and-presence)).
+
+For rule 6, authenticated coordination reads keep operator-set rate limits
+([Rate limiting](#rate-limiting)): for them the rule means bounded cost per
+request (rule 1) plus operator quotas, not built-in limits.
 
 ---
 
@@ -207,6 +236,71 @@ member connects. Hosted or self-hosted operators may orchestrate the same
 public AWID and connect primitives, but the aweb server does not receive a
 namespace/team controller private key or gain certificate-signing authority.
 
+#### Local membership evidence for standing
+
+A standing consumer keeps positive rows for the teams it serves. A new member
+establishes a row through the existing live `/v1/connect` check. A replacement
+credential goes through that same check. The row binds the selected registry,
+team and verified team key to the exact checked credential. A public record
+change does not notify the service or trigger a reload. There is no timer over
+teams or members.
+
+The [revocation feed](awid-sot.md#registry-revocation-feed) carries opaque
+handles. When a verified statement matches an existing positive row, the
+consumer can associate the statement's handle with it. Applying a matching
+deny retires that credential's local eligibility. Retain the deny even when its
+row or statement has never been seen. A later positive row cannot override a
+retained deny. The replacement has its own credential and handle.
+
+After a gap, retain the verified applied prefix and the denies that can still
+defeat a live statement. Replay the signed missing ranges through a fresh
+complete head before accepting new ordinary effects. The work for one observed
+head is at most its position minus the retained prefix position in handles,
+read in bounded pages.
+
+Without a verified prefix and deny state, establish an admission floor. Use
+the cut of an independently verified fresh complete head observation if one
+is available. The range read pages from a supplied position and has no
+separate head lookup. Otherwise, a verified unexpired statement from the
+selected issuer supplies a starting cut. Fetch and apply the complete signed
+suffix after that cut through a fresh head in the background. Refuse while
+the floor or suffix is unverified. Keep the floor with the applied cut and
+deny state. A statement below the floor refuses and the member can renew it.
+Do not move a verified applied position backward or clear an applicable deny.
+
+Issuance attests a credential live at its cut. Any later termination
+advances the feed strictly past that cut, so the verified suffix covers
+every deny for a statement at or above the floor. A complete head at the
+floor needs no history. Starting from a statement reads at most the
+invalidations since its observation, bounded in age by its 30-minute
+lifetime when selected. If the required range is unavailable, refuse.
+Recovery reads no positive rosters.
+
+On the next ordinary request, verify the retained positive row locally against
+each required statement and its recovered feed. A missing or unusable row
+refuses. The member can establish it through live connect. Applying a deny
+preserves message history and the ownership of runtime projections.
+
+Qualify [cross-issuer standing](team-auth-envelope-v2.md#ordinary-member-standing)
+with two registries. Admit the identity to a team under the other issuer and
+complete an ordinary request. Revoke the identity's parent at its own issuer.
+Once that feed range is applied, the next ordinary request refuses without a
+reconnect or a registry read, and a live reconnect refuses on the revoked
+chain. Loss of freshness at the identity issuer leaves a member whose
+required feeds are fresh able to act. For a binding change that leaves the ID
+certificate in place, the new handle refuses against the old row and is
+accepted after live reconnect. If the binding changes between the signed
+connect request and the live read, an applied deny refuses the old handle.
+An ID statement with a wrong digest or signature also fails to set the
+handle. A same-issuer connect sets no identity handle.
+
+Also admit a local seat whose nearest registered identity is its machine
+at the other registry. The seat signs with its own key, and connect checks
+the carried chain from the machine to the seat. Revoke the machine at its
+own registry and apply its deny. The seat's next ordinary request refuses.
+A same-issuer ordinary request carries the team statement in a one-element
+array.
+
 ### Alias vs Address
 
 An **alias** is the routing name for a local identity:
@@ -336,9 +430,10 @@ aweb has three authentication classes:
   `grant_did_key`, and the request to fall inside the grant's scopes
   (`mail.read`, `mail.send`, `chat.read`, `chat.send`, `events.read`,
   `coord.read`, `coord.write`, `presence.write`, `contacts.read`,
-  `contacts.write`; `GET /v1/agents` is allowed for recipient resolution).
+  `contacts.write`; `GET /v1/agents`, `GET /v1/agents/by-alias/{alias}` and
+  `GET /v1/agents/by-did/{did}` are allowed for recipient resolution).
   Everything else — including minting or revoking grants, session leases,
-  team lifecycle, and admin reservation revoke — is refused. Actions resolve
+  and team lifecycle — is refused. Actions resolve
   to the subject identity for attribution and carry typed grant provenance;
   `certificate_id` is not overloaded with grant ids. Grants are minted and
   revoked only under team-certificate auth via `/v1/identity-grants`.
@@ -611,53 +706,21 @@ forward migration**, never editing an existing one. Concrete cases:
 The principle holds across every deployment using pgdbm (the aweb server,
 AWID service, and any hosted operator schema). Once shipped, immutable.
 
-**Migration 048 (`048_chat_session_seq.sql`) and server order.** It adds
-`chat_sessions.last_seq`, `chat_messages.seq` and `chat_read_receipts.seq`,
-numbers the existing rows, and installs the triggers that number every later
-write. Apply it before running a server release that reads `seq`: the chat
-stream, the MCP reply wait and `up_to_message_id` fail without the columns. A
-server release that predates the columns keeps working once the migration is
-applied, because the triggers number its inserts, so a rolling deploy applies
-the migration first and replaces processes afterwards. The migration holds
-`ACCESS EXCLUSIVE` on the three tables for its one transaction; chat reads and
-writes wait for it. A hosted deployment that keeps its own copy of the aweb
-migrations needs the same file in that copy.
-
-**Migration 049 (`049_dead_row_indexes.sql`).** It adds an index on
-`app_events.created_at`, `control_signals.consumed_at` and
-`federation_mutation_outbox.delivered_at` for
-[`aweb delete-dead-rows`](#garbage-collection). Each index build blocks writes
-to its table, and not reads, until the migration's transaction commits. No
-server code depends on the indexes. A hosted deployment that keeps its own copy
-of the aweb migrations needs the same file in that copy.
-
-**Migration 050 (`050_one_active_team_document.sql`).** It adds a partial
-unique index on `team_roles (team_id)` and on `team_instructions (team_id)`
-where `is_active`, so a team has at most one active version of each whoever
-writes the row. It first counts the teams that already have more than one
-active row in either table and, if there are any, stops with the count and
-changes nothing: which version stays active is a decision about that team's
-data. Deactivate all but one active version for those teams, then run it again.
-A hosted deployment that keeps its own copy of the aweb migrations needs the
-same file in that copy.
-
-Creation of a team's instructions or roles version takes the same per-team
-transaction advisory lock as activation (`team-instructions-activation` or
-`team-roles-activation`). Version allocation and the optional active-base check
-run after taking that lock, so concurrent creators allocate distinct ordered
-versions rather than racing on `MAX(version) + 1`. The database's one-active
-indexes remain the final invariant for every writer.
-
-**Migration 057 (`057_legacy_mail_index.sql`).** The ordinary transactional
-build adds `idx_messages_legacy_created_id` on
-`messages (created_at DESC, message_id DESC)` for rows without a conversation
-ID. Message writes can wait while the index builds. The migration limits
-lock acquisition to two seconds and the whole CREATE INDEX statement to five
-seconds, including time spent acquiring its lock. If either timeout fires, the
-transaction rolls back and the migration remains pending. Retry through the
-migration manager after the writer completes or the build can meet its bound.
-The index changes query plans without rewriting messages or changing the
-conversation API.
+`001_initial.sql` creates the whole schema on a new database. It includes the
+per-session chat numbering (`chat_sessions.last_seq`, `chat_messages.seq` and
+`chat_read_receipts.seq`, with the triggers that number every write), and these
+indexes:
+- `app_events.created_at`, `control_signals.consumed_at` and
+  `federation_mutation_outbox.delivered_at`, which
+  [`aweb delete-dead-rows`](#garbage-collection) reads by;
+- `idx_messages_legacy_created_id` on `messages (created_at DESC, message_id
+  DESC)` for rows without a conversation ID;
+- `idx_workspaces_agent`, `idx_chat_sessions_wait_started_by` (open waits only)
+  and `idx_identity_grant_liveness_workspace`, which serve an agent's leave, the
+  roster's grant liveness and the workspace activity read;
+- `idx_messages_recipient` on `messages (to_did, created_at)`, which reads a
+  reader's whole mailbox by recipient; `idx_messages_inbox` covers only unread
+  mail.
 
 ### Current table inventory
 
@@ -672,84 +735,66 @@ migration). Column, constraint, and index
 authority remains the ordered SQL itself; this SOT does not duplicate that DDL.
 
 <!-- BEGIN SOURCE INVENTORY: aweb-tables -->
-- `teams`
+- `agent_encryption_keys`
 - `agents`
-- `conversations`
-- `conversation_participants`
-- `messages`
-- `chat_sessions`
-- `chat_participants`
+- `app_event_subscriptions`
+- `app_events`
+- `app_hook_bindings`
+- `app_install_admin_audit`
+- `app_installation_requests`
+- `app_installation_verifications`
+- `audit_log`
+- `chat_message_reads`
 - `chat_messages`
+- `chat_participants`
 - `chat_read_receipts`
+- `chat_sessions`
 - `contacts`
 - `control_signals`
-- `repos`
-- `workspaces`
-- `tasks`
-- `task_comments`
-- `task_dependencies`
-- `task_counters`
-- `task_root_counters`
-- `task_claims`
-- `reservations`
-- `team_roles`
-- `team_instructions`
-- `audit_log`
-- `federated_message_deliveries`
-- `agent_encryption_keys`
-- `app_registry_apps`
-- `app_registry_entries`
-- `team_app_installs`
-- `app_registry_event_types`
-- `app_registry_emit_keys`
-- `app_events`
-- `app_event_subscriptions`
-- `session_admission_leases`
-- `chat_message_reads`
-- `lifecycle_side_effect_outbox`
-- `federation_did_checkpoints`
+- `conversation_participant_successions`
+- `conversation_participants`
+- `conversations`
 - `federation_address_authority_cohorts`
 - `federation_authority_fences`
 - `federation_authority_leases`
-- `federation_authority_results`
 - `federation_authority_permits`
+- `federation_authority_results`
 - `federation_authority_token_buckets`
-- `message_ingress_receipts`
+- `federation_did_checkpoints`
 - `federation_mutation_outbox`
-- `identity_session_grants`
 - `identity_grant_liveness`
-- `agent_status_hosts`
-- `agent_status`
+- `identity_session_grants`
+- `lifecycle_side_effect_outbox`
+- `local_human_successions`
+- `maintenance_leases`
 - `message_attachments`
+- `message_ingress_receipts`
+- `messages`
+- `repos`
+- `session_admission_leases`
 - `team_app_emit_keys`
 - `team_app_event_types`
-- `team_app_keys`
-- `app_hook_bindings`
-- `team_app_install_counters`
-- `app_installation_requests`
-- `app_installation_verifications`
 - `team_app_install_admins`
-- `app_install_admin_audit`
-- `task_answers`
-- `task_app_requests`
-- `task_answer_stage_nonces`
-- `human_channel_sends`
-- `human_channel_ingress`
-- `human_channel_mutations`
-- `team_rooms`
-- `room_messages`
-- `room_post_notices`
-- `local_human_successions`
-- `conversation_participant_successions`
+- `team_app_install_counters`
+- `team_app_installs`
+- `team_app_keys`
+- `teams`
+- `workspaces`
+- `team_admission_requests`
+- `contact_domains`
 <!-- END SOURCE INVENTORY: aweb-tables -->
 
-Migration `046_local_human_succession` adds:
+`maintenance_leases` holds one row per periodic
+maintenance stage. A serving process runs the stage only after it claims the
+row's passed interval, so the processes of one deployment run it once per
+interval between them.
+
+Local human succession uses two tables:
 
 - `local_human_successions` records authorized local human predecessor identities and their successors.
 - `conversation_participant_successions` scopes predecessor target and historical attribution evidence to existing mail threads.
 
-Migrations `035_team_app_installation_identity` and `036_app_installation_management`
-add installation identity and management. They use these tables:
+Installation identity and management use these tables:
 
 - `team_app_install_counters` keeps the last issued generation for each team and
   app, surviving installation and team deletion so generations are never reused.
@@ -764,10 +809,14 @@ add installation identity and management. They use these tables:
   including explicit forced removals.
 
 The server also applies the hooks kit's own migration module, `aweb_naapp_hooks`
-(`naapp-lib/src/aweb_naapp/hooks/migrations/*.sql`), to the same `aweb` schema,
-after its own chain, at startup and so on every upgrade. It is one
-implementation shared with the naapps that verify owner acts, not a copy in
-core's chain, and pgdbm records it under its own module name. Its tables:
+(`aweb_naapp/hooks/migrations/*.sql` in the aweb-naapp release that
+`server/uv.lock` pins, from
+[awebai/naapp](https://github.com/awebai/naapp/tree/main/naapp-lib/src/aweb_naapp/hooks/migrations)),
+to the same `aweb` schema, after its own chain, at startup and so on every
+upgrade. It is one implementation shared with the naapps that verify owner
+acts, not a copy in core's chain, and pgdbm records it under its own module
+name. `server/tests/test_sot_kit_tables.py` checks this list against the
+installed migrations. Its tables:
 
 <!-- BEGIN SOURCE INVENTORY: aweb-kit-tables -->
 - `owner_act_nonces`
@@ -789,32 +838,24 @@ router entry.
 <!-- BEGIN SOURCE INVENTORY: aweb-routers -->
 - `attachment`
 - `agents`
-- `agent_status`
-- `agent_activity`
 - `apps`
 - `hook_bindings`
 - `app_hooks`
 - `connect`
 - `chat`
 - `dashboard`
-- `claims`
 - `contacts`
 - `conversations`
 - `events`
 - `federation`
 - `identity_grants`
 - `messaging`
+- `mail_changes`
 - `messages`
-- `room`
-- `reservations`
 - `session_leases`
 - `service_registration`
-- `status`
-- `instructions`
-- `roles`
-- `tasks`
+- `team_admission_requests`
 - `workspaces`
-- `repos`
 <!-- END SOURCE INVENTORY: aweb-routers -->
 
 ### Bootstrap and team metadata
@@ -823,7 +864,25 @@ router entry.
 |-------|---------|
 | `POST /v1/connect` | Agent connects with certificate. Auto-provisions team + agent if needed. Returns workspace binding info. Called by `aw init` under the hood. |
 | `GET /v1/team` | Get team info (team_id, team_did_key, member count). |
+| `POST /v1/teams/admission-requests` | A member's machine asks the holder of the team's key to admit an agent of theirs, or an agent to let it leave, and reads the answer by sending the same body again. |
+| `POST /v1/teams/admission-requests/holder` | The holder of the team's key gives its signed answers and takes the requests that wait for one. |
 | `GET /v1/usage` | Per-team usage metrics. Query params: `team_id`, `since`, `until`. Returns `{messages_sent, active_agents}`. Auth: dashboard JWT via `X-Dashboard-Token`, not team certificate. Intended for operator billing and metering rather than agent traffic. |
+
+A team admission request is signed by the machine and ends sixty seconds after
+it was made. The service keeps one for each agent, only from a machine directly
+under a member whose certificate is current, and gives the holder the machine's
+exact bytes. It decides no admission: the answer is the holder's, signed by the
+team's key, and stays readable for an hour after the request ended. Each signed
+text opens with its own type (`aweb.team-admission-request/1`, `-list/1` and
+`-answer/1`), and names the team; the list and the answer name the service too.
+A request dated more than thirty seconds from the service's time is refused as
+`clock_wrong`. `teams.key_holder_name` is what the holder calls itself, so that
+a machine can say whose computer it waits for.
+
+An agent leaves by the same routes: its own key signs a request
+(`aweb.team-leave-request/1`) that carries its certificate in the team, local
+and current. The holder's answer to it names no certificate; the team's
+registry says whether it has left.
 
 ### Messaging
 
@@ -969,16 +1028,13 @@ conversation/session, participant, contact, route, and durable
 cannot reconstruct the original envelope records `legacy_unreplayable`; any
 attempt that reaches a new receipt claim conflicts, and an existing historical
 mail/chat UUID collision stops migration for explicit operator repair. Receipt
-permanence prevents UUID reuse after message GC. The historical `federated_message_deliveries` table may remain for
-compatibility but receives no new claims and is not replay authority after
-activation.
+permanence prevents UUID reuse after message GC.
 
 **Read semantic (authoritative): mail is marked read when it is PRESENTED to
 the agent — never on transport-send alone, and never withheld under a
 never-ack policy.** Presentation is surface-specific but always concrete: the
 Claude MCP channel notification is the presentation (ack at notification); Pi
-acks after `pi.sendMessage` accepts the injection; native `aw run` acks after a
-successful provider run. The failure mode is a rare host-drop between
+acks after `pi.sendMessage` accepts the injection. The failure mode is a rare host-drop between
 transport-send and presentation, and it splits into two sub-cases that recover
 differently. If the transport send itself fails, the ack is skipped, the message
 stays unread, and the next reconnect re-fetches it (the inbox pulls unread only)
@@ -1054,7 +1110,8 @@ listing and continuation.
 (`domain/name`) resolved via awid. A bare external `did:aw` is an identity
 binding, not a delivery route, and first-contact delivery fails closed unless an
 existing conversation/session supplies stored participant route state. Aliases
-within a shared team remain backwards-compatible local shorthand.
+within a shared team remain backwards-compatible local shorthand, resolved as
+one member by key (`GET /v1/agents/by-alias/{alias}`), never from the roster.
 
 Global address resolution is governed by the cross-service
 [`identity-messaging-contract.md`](identity-messaging-contract.md). Stable
@@ -1062,9 +1119,9 @@ failure bodies and exact HTTP/retryability compatibility are generated in
 [`federation-error-reference.md`](federation-error-reference.md). In short:
 awid is authoritative for `domain/name` address bindings, current keys, and
 address-route delivery metadata. Legacy reachability/visibility request fields
-are accepted and ignored at AWID compatibility boundaries; migration 003
-removed the corresponding stored columns, so they are not live delivery
-authority or current registry state. Aweb cached global
+are accepted and ignored at AWID compatibility boundaries; the registry stores
+no such columns, so they are not live delivery authority or current registry
+state. Aweb cached global
 identity rows are routing/cache state, not address authority. If a global
 direct-address send cannot be resolved through awid, aweb may use a local
 cached global row only when the client supplied a signed recipient binding that
@@ -1094,32 +1151,30 @@ transient `did:key`.
 |-------|-------|
 | `POST /v1/messages` | Send mail by address first contact, stored-route continuation, or local alias. Auth: DIDKey signature. Delivery gated by recipient `inbound_mode`. Bare external `did:aw` first contact fails closed without stored route state. |
 | `GET /v1/messages/inbox` | Newest-first inbox page for the authenticated agent (across all teams). Returns `has_more` and `next_cursor`; pass `cursor` to continue. Auth: DIDKey signature. |
+| `GET /v1/messages/changes` | Exact standing participant mail hints. Resume with `after=<cursor>`; a missing or expired position resets to the head. |
 | `GET /v1/messages/{id}` | Read one exact message as its authenticated sender or recipient without changing read state. Unrelated and absent ids both return 404. |
 | `POST /v1/messages/{id}/ack` | Recipient-only mark as read; sender and unrelated callers receive 404. |
 | `POST /v1/chat/sessions` | Create chat session by address first contact, stored-route continuation, or local alias; bare external `did:aw` first contact fails closed without stored route state |
-| `GET /v1/chat/pending` | Pending chats for the authenticated agent |
-| `GET /v1/chat/sessions` | List sessions |
+| `GET /v1/chat/pending` | Pending chats for the authenticated agent, newest activity first: sessions with unread incoming messages, or with a running wait on the caller's reply. A page of `limit` sessions (default 200, at most 500). `has_more` is true when more remain, and `next_cursor` passed as `cursor` continues without overlap. Each participant's unread count, read position and latest activity are kept as messages are sent and read, so the page's cost does not grow with thread length or history. |
+| `GET /v1/chat/sessions` | List sessions, newest activity first. A page of `limit` sessions (default 200, at most 500), with `has_more` and `next_cursor` as for pending. |
 | `GET /v1/chat/sessions/{id}/messages` | Chat history, ordered by `created_at`. Each item carries its `seq`, usable as `after_seq` on the stream. |
 | `POST /v1/chat/sessions/{id}/messages` | Send chat message |
 | `GET /v1/chat/sessions/{id}/stream` | Chat SSE stream. Every `message` and `read_receipt` frame carries `seq`, the session's number for that message or receipt. A session gives out its numbers under its row lock, held until the writer commits, so within a session a greater number always commits later; numbers are unique per session and not consecutive (a changed read receipt takes another number, and deleted rows leave gaps). The stream delivers every message and read receipt numbered above its cursor, in number order, whatever their `created_at` or `last_read_at` and whatever the writers' clocks. Without `after_seq` or `after`, the cursor is the session's last number, read before the response status is sent: a message whose send began after the client received the 200 is delivered, within the fallback poll interval if its wake preceded the stream's subscription. With `after_seq=<n>` the stream first replays the messages and read receipts numbered above `n`, so a client that keeps the last `seq` it received resumes with nothing skipped or repeated; a value above the session's last number is read as that last number. With `after=<timestamp>` it first replays the messages numbered above the last message stamped at or before that timestamp, and read receipts start live. `after` and `after_seq` together are refused with 422. |
-| `POST /v1/chat/sessions/{id}/read` | Mark read: the exact `message_ids`, or with `up_to_message_id` every incoming message numbered up to the named one (a message committed after it stays unread even if it is stamped earlier). |
+| `POST /v1/chat/sessions/{id}/read` | Mark read: the exact `message_ids`, or with `up_to_message_id` every incoming message numbered up to the named one (a message committed after it stays unread even if it is stamped earlier). Exact ids store exactly the presented marks; `up_to_message_id` moves the reader's read position and stores no mark per message. |
 
 ### Agents and presence
 
 | Route | Notes |
 |-------|-------|
-| `GET /v1/agents/{alias}/events` | SSE event stream |
-| `GET /v1/status` | Team status |
-| `GET /v1/status/stream` | Team coordination SSE. Message and chat events are restricted to the authenticated actor's own active workspaces. Certificate-authenticated streams check membership standing every 30 seconds and close on definite membership loss. A temporary AWID outage keeps the admitted connection open while its local membership and checked key still match. Certificate and grant connections close within 300 seconds, or at the grant's earlier expiry. Embedded public readers receive no messaging events. |
+| `GET /v1/events/stream` | Agent SSE. With `after=<cursor>`, replay the selected identity’s committed recipient changes. An empty cursor opens with state and a new position. Absent `after` uses the released stream form. |
 | `POST /v1/agents/heartbeat` | Keep-alive |
 | `POST /v1/agents/suggest-alias-prefix` | Suggest the next available classic alias prefix |
-| `GET /v1/agents` | List team agents |
+| `GET /v1/agents/by-alias/{alias}`, `GET /v1/agents/by-did/{did}` | One current member of the caller's team by alias, or by `did:key` or verified `did:aw`: one keyed read. The answer is the member's roster entry plus `team_id` and `standing` (`active`, `inactive` or `unknown`: the `sender_membership` state for that member, certificate-checked) and its encryption-key assertion. No current member, and a member of another team, give one byte-identical 404 `{"detail":{"code":"member_not_found"}}`; a malformed DID gives 422. Every answer carries `Cache-Control: no-store`. The member row is read live. `standing` is current to the server's certificate cache: with `AWEB_MEMBER_STANDING` on, the certificate status cache (60 s); off (the default), the team revocations cache (60 s, 120 s at worst with stale-while-revalidate); in a registry outage, the last-known-good revocations for up to 15 minutes, then `unknown`. Team removal is live. A client maps only `member_not_found` to "not a member"; a 404 or 405 without that code is a server that predates the routes, and the client reads the roster instead. |
+| `GET /v1/agents?limit=N&cursor=C` | The team roster as a keyset page ordered by alias (unique among a team's live members). `N` is 1-200; `cursor` is the opaque `next_cursor` of the previous page. The answer adds `has_more` and `next_cursor`. A page may hold fewer than `N` entries while `has_more` holds, since a member whose certificate is out of standing is not listed. A cursor without `limit` is refused with 422. |
+| `GET /v1/agents` | The complete team roster, unchanged, for the released callers that read it: the frozen `aw` (`cli/go/awid/agents.go` ListAgents), the deployed aweb clients from `f37fdf17`, and the downstream client fork. It is removed in a later release once nothing calls it, theirs included, with its removal agreed with that fork's client owner. New clients pass `limit`. |
 | `PATCH /v1/agents/me` | Update workspace info |
 | `POST /v1/agents/{alias}/replace-key` | Compare-and-swap a local identity key and append the audit record; auth is a request signature by the team's controller `did:key`, not member team-cert auth |
 | `POST /v1/agents/{alias}/control` | Control signals |
-| `GET`/`PUT`/`DELETE /v1/agents/me/status-host` | Read, designate or clear the caller's status host, the one team member whose signed status reports speak for it ([agent health](agent-health.md)); team-cert auth, grant callers refused |
-| `PUT /v1/agents/{alias}/status-host` | Set or clear an agent's status host; auth is a request signature by the team's controller `did:key`, with `previous_host_did` as a compare-and-swap precondition |
-| `PUT /v1/agents/{alias}/status` | Publish the agent's signed status document; auth is team-cert auth by the designated status host, or by the agent itself when none is designated ([agent health](agent-health.md)) |
 | `GET /v1/conversations` | List conversations visible to the authenticated identity across mail and chat. Auth: MessagingAuth (identity-scoped, not team-scoped). |
 | `GET /v1/contacts` | List contacts |
 | `POST /v1/contacts` | Add an identity-bound contact after strict resolution |
@@ -1166,96 +1221,41 @@ A member key — including the old key — cannot authorize this route.
 
 | Route | Notes |
 |-------|-------|
-| `GET/POST/PUT/DELETE /v1/tasks/*` | All task operations |
-| `GET/POST /v1/claims/*` | Task claims |
-| `GET/POST/DELETE /v1/reservations/*` | Locks |
-| `GET/POST /v1/roles/*` | Versioned roles |
-| `GET/POST /v1/instructions/*` | Versioned instructions |
-| `GET/POST /v1/repos/*` | Git repos |
 | `GET/POST/DELETE /v1/workspaces/*` | Workspace management |
 
-Role-publication POSTs and repo deletion record a structured operator audit in the
-existing `audit_log`, in the mutation transaction. Authenticated refusals are
+App installation, uninstall, reverification and installation-request decisions
+record a structured operator audit in the existing `audit_log`, in the mutation
+transaction. Authenticated refusals are
 recorded separately after rollback. Embedding hosts supply verified actor context
 and their own authorization policy; see [operator audit](operator-audit.md).
 
 `GET /v1/workspaces/team` is a bounded coordination roster. Active presence
-ranks ahead of offline workspace history; recency ranks next, and claims are a
-tiebreaker rather than evidence that an offline workspace is currently
-relevant. When more matching workspaces exist than the requested limit, the
+ranks ahead of offline workspace history, and recency ranks next. When more matching workspaces exist than the requested limit, the
 response sets `has_more=true`. Human CLI output must state plainly when this
 bounded response is incomplete.
-
-A task claim is made and released by the task's status change, in the same
-PostgreSQL transaction, for every caller of the task service (the HTTP routes,
-the MCP task tools and an embedding host alike). Setting `in_progress` records
-the claim of the acting member's workspace, or answers `409` when another
-workspace holds one. A change of status to `open` or `closed` releases every
-claim on the task, whichever workspace holds it, and sets each released
-workspace's focus to its most recent remaining claim, else to the released
-focus task while that task is not closed, else to none. A request that does not
-change the status releases nothing, and a change that rolls back leaves the
-claim. The release does not depend on the mutation
-hook; the hook only announces it, as `task.unclaimed` workspace and team
-events. Answering a task (`POST /v1/tasks/{ref}/answer`) and cancelling an app
-request close the task and release its claims the same way. Closing a parent
-also closes its open descendants and releases their claims in the same
-transaction. The close takes all affected task row locks before any claimant
-workspace lock. Deleting a task releases its claims in the delete transaction.
-After commit, the status and delete hooks announce the recorded releases.
-Retrying a team-scoped DELETE by ID or task reference returns the same deleted
-task identity. An announcement failure can still return
-`503 task_deleted_notification_failed` after deletion and claim release have
-committed. An embedding host holding events for an outer transaction retains
-the explicit deferred notification status until that transaction commits.
-
-Task claims have no time-based expiry or implicit lease in v1.
-`GET /v1/tasks/active` includes `owner_last_seen_at` for claim-backed tasks.
-Active-work reads report claim age together with the claimant workspace's last
-activity; workspace status also exposes claim age alongside workspace presence
-recency.
-`aw work active` human and JSON output use neutral evidence bands: `under a
-day` (<24 hours), `days` (<7 days), `weeks` (<30 days), `months` (30 days or
-more), or `unknown`. These boundaries are display groupings, not ownership or
-release policy. Claim age alone never makes a claim stale: an old claim held by
-a live or recently active workspace is not a review candidate merely because
-of its age. The coordinating role considers claim age and claimant inactivity
-together, contacts the claimant when practical, and records the disposition in
-a task comment before any explicit status or assignment change. This lifecycle
-is visibility-only: no request, heartbeat, scheduled job, or read path
-silently releases claims.
-
-Any future automatic release requires a separate policy amendment defining an
-explicit per-claim renewal signal, grace and notification behavior, human
-override, a durable actor-and-reason audit record, and atomic updates to claim,
-task status, assignment, and workspace focus. Display age bands must not be
-reused as automatic-release thresholds.
 
 `POST /v1/workspaces/heartbeat` and `PATCH /v1/workspaces/{workspace_id}`
 act only on the caller's own workspace: a team-certificate caller naming a
 workspace bound to another agent gets `403` and nothing changes, and a
 grant caller is limited to its subject's workspace. A grant caller also
-cannot set `role`, `hostname`, `workspace_path` or `human_name`; it may
-update its subject workspace's `focus_task_ref`. Team membership never
+cannot set `hostname`, `workspace_path` or `human_name`. Team membership never
 authorizes refreshing another member's presence or rewriting its workspace
 metadata.
 
 `DELETE /v1/workspaces/{workspace_id}` soft-deletes a gone local
-workspace and its bound agent row, plus releases any task claims held by
-the workspace. It returns `409` if the bound agent is global
+workspace and its bound agent row. It returns `409` if the bound agent is global
 (global identities outlive workspaces), or when another member targets a
 workspace whose activity is within the presence TTL (30 minutes by default,
 configured by `AWEB_PRESENCE_TTL_SECONDS`). Activity is the newest workspace
 `last_seen_at`, Redis heartbeat timestamp, or currently valid grant-liveness
 timestamp. For lifecycle planning and cleanup only, a workspace with no
-observed contact uses its `created_at` as the cutoff timestamp. Reservation
-alone provides no last-seen time or online status. Embedded callers pass their
+observed contact uses its `created_at` as the cutoff timestamp. Embedded callers pass their
 selected registry client explicitly to the lifecycle planner and cascade.
 Before a remote membership revocation,
 the host checks the workspace with the shared planner and preserves its
 refusal. The lifecycle planner, cascade and agent list use the same activity
-owner, as do HTTP/MCP workspace status, online lists, dashboard snapshots and
-agent-health observations. Omitted heartbeat metadata is preserved; narrow
+owner, as do HTTP/MCP workspace status, online lists and dashboard
+snapshots. Omitted heartbeat metadata is preserved; narrow
 heartbeats renew only the current metadata's Redis indices. Dashboard streams
 are read-only: the shared native/HOST maintenance operation reconciles presence
 without viewers, atomically recording a transition and publishing its canonical
@@ -1268,20 +1268,6 @@ Expired, revoked or stale grants do not keep a workspace live. Self cleanup
 remains immediate. The caller must present a team certificate for the same
 `team_id` as the target workspace.
 
-Repo deletion applies that same local-workspace cleanup owner to every workspace
-in the repo. It reports ineligible targets in `skipped_workspaces` with their
-refusal codes. A repo with skipped live or global workspaces stays available
-(`repo_deleted: false`); eligible cleanup still commits and emits the lifecycle
-events. Redis cleanup failures remain in the outbox and set `cleanup_pending`.
-
-Ordinary reservation release protects another active holder. Emergency
-`POST /v1/reservations/revoke` remains available to any team-certificate member,
-including an empty prefix to revoke all active team reservations. It records the
-verified actor in the operator audit transaction, emits the ordinary
-`reservation.released` event for each affected reservation and notifies its
-holder's workspace. Grants cannot invoke emergency revoke. Neither operation
-deletes coordination history.
-
 The Python coordination lifecycle owner accepts a named `AgentDisposition`
 (`PRESERVED`, `DELETED`, `RETIRED`, `PREPARED_REMOVAL`) in
 `LifecycleCascadeRequest.agent_disposition`. This is an embedding API, not an
@@ -1293,13 +1279,10 @@ writing; omission never authorizes cross-team cleanup. The existing local-delete
 boolean remains a compatibility adapter for released embedding callers while they convert to the named choice;
 it is removed in a separate change after those callers have migrated. Native
 workspace cleanup already uses the named choice. Explicit `target_agent_id`
-cleanup works with zero or already-deleted workspaces; `all_for_agent` cleans all active workspace paths. Claims on deleted
-paths, reservations, session admission leases, grant liveness, pending controls,
-status and presence are also cleared. Pending controls become consumed history;
+cleanup works with zero or already-deleted workspaces; `all_for_agent` cleans all active workspace paths. Session admission leases, grant liveness,
+pending controls and presence are also cleared. Pending controls become consumed history;
 chat participants become left, retaining chat/mail/identity history. Cleanup
-locks the complete active/retained-claim workspace set in UUID order before
-claim/focus writes; claim acquisition/release uses the same workspace order.
-Bulk repo cleanup locks its combined target set before invoking each cleanup.
+locks the complete workspace set in UUID order before its writes.
 
 `DELETED` and `RETIRED` set the corresponding native status and `deleted_at`.
 `PREPARED_REMOVAL` atomically requires the agent still be active, then sets
@@ -1311,13 +1294,12 @@ state unchanged while cleaning coordination. Named dispositions never destroy
 host credentials. The released archive option still archives native state;
 hosted custody cleanup belongs to the embedding host in that path as well.
 
-Lifecycle Redis effects are driven by `lifecycle_side_effect_outbox`, not by
-reconstructing deleted claim rows. Claim release captures workspace/team
-unclaim events, chat-waiting cleanup, and presence cleanup in the same
-PostgreSQL transaction as the lifecycle mutation. A nested cascade therefore
+Lifecycle Redis effects are driven by `lifecycle_side_effect_outbox`. Cleanup
+records chat-waiting cleanup and presence cleanup in the same PostgreSQL
+transaction as the lifecycle mutation. A nested cascade therefore
 makes no Redis effect visible when its savepoint is released: rows become
 replayable only after the caller's outer transaction commits, and outer
-rollback leaves no durable intent to publish. Plain database-handle cascades
+rollback leaves no durable intent to apply. Plain database-handle cascades
 commit and attempt replay before returning. A transaction-handle cascade
 returns its `LifecycleCascadeResult.outbox_operation_id`; an outer caller that
 requires synchronous post-commit effects invokes the canonical
@@ -1326,16 +1308,22 @@ transaction exits. A cascade with no side effects reports post-commit completion
 with no outbox operation and schedules no replay, including an idempotent
 workspace-removal retry inside an outer transaction.
 
-Replay locks pending rows and records each delivered effect so an ordinary
-retry does not publish it twice. Chat-waiting delivery uses a strict Redis path;
+Replay claims pending rows and records each delivered effect so an ordinary
+retry does not apply it twice. The claim and settlement are short database
+writes with Redis delivery between them. The workspace deletion request's
+inline claim budget starts when replay begins. If effects remain pending at
+expiry, the route returns `503 post_commit_cleanup_pending` and the durable
+outbox can still complete the work. Chat-waiting delivery uses a strict Redis path;
 failures remain pending rather than inheriting the best-effort SSE-disconnect
 semantics. Failed global rows receive a persisted, bounded exponential retry
 schedule, and recovery selects only due rows in bounded batches so a full
 failed batch cannot starve later healthy work. Operation-specific replay may
 retry its own rows immediately after an outer commit. Delivery is at-least-once
 across a process crash: a crash after Redis accepted an effect but before
-`delivered_at` commits may replay it. Lifecycle events remain wake/state-change
-hints; consumers read PostgreSQL state as truth. Failed rows stay durable
+`delivered_at` commits may replay it; presence and chat-waiting clears are
+idempotent. Presence cleanup uses the recorded reverse index keys, or the exact
+index keys from a live legacy presence record. Without either record the clear
+is a no-op. Failed rows stay durable
 until outbox recovery delivers them: `aweb.outbox_recovery.recover_outboxes`
 replays undelivered lifecycle and federation outbox rows in bounded batches.
 The standalone and library lifespans run it at startup and every
@@ -1355,14 +1343,9 @@ upstream operator that holds `AWEB_DASHBOARD_JWT_SECRET`.
 
 | Route | Purpose |
 |-------|---------|
-| `GET /v1/teams/{team_id}/agents` | List active agents in team, each with its `health` object ([agent health](agent-health.md#reading)) |
-| `GET /v1/teams/{team_id}/agents/{alias}` | Agent detail, with the same `health` object |
-| `GET /v1/teams/{team_id}/tasks` | Task list with query params `status`, `assignee_alias`, `task_type`, `priority` (`P0`-`P4`), `labels`, `q`, `limit`, and `cursor`. Returns `{tasks, has_more, next_cursor}`. |
-| `GET /v1/teams/{team_id}/claims` | Active task claims |
-| `GET /v1/teams/{team_id}/events/stream` | Authenticated dashboard SSE, including for public teams. Subscribe to `team-events:{team_id}` before building the initial snapshot, then stream task, reservation and presence events. No mail/chat events or participant metadata. First frames are `connected` then `snapshot` with current `online_aliases` and `active_claims`. |
-| `GET /v1/teams/{team_id}/roles/active` | Active role definitions |
-| `GET /v1/teams/{team_id}/instructions/active` | Active instructions |
-| `GET /v1/teams/{team_id}/status` | Team status (online agents, locks, claims) |
+| `GET /v1/teams/{team_id}/agents` | List active agents in team |
+| `GET /v1/teams/{team_id}/agents/{alias}` | Agent detail |
+| `GET /v1/teams/{team_id}/events/stream` | Authenticated dashboard SSE, including for public teams. Subscribe to `team-events:{team_id}` before building the initial snapshot, then stream presence events. No mail/chat events or participant metadata. First frames are `connected` then `snapshot` with current `online_aliases`. |
 
 ### Dashboard auth
 
@@ -1589,11 +1572,32 @@ own server URL for self-hosted aweb.)
      --member acme.com/alice
    → team controller posts revocation to awid
      (certificate_id is marked revoked)
-   → aweb rejects the certificate after its revocation view refreshes
+   → aweb refuses the certificate's next act that creates authority at once
+   → aweb rejects its ordinary requests after its revocation view refreshes
 ```
 
-With Redis, revocations are fresh for 60 seconds with one additional 60-second
-stale window. During registry failure only, last-known data may be served while
+An act that creates authority (connect, grant mint, app installation and
+approval, and the other acts on the live request lane) does not use the cached
+view. It reads the team key, the certificate's revocation and the member's
+identity binding (key and address) from AWID live, and the member's
+registered ID-tree status where the decision relies on it
+([id-certificates.md](id-certificates.md) R-1). A live read made after AWID
+has committed the revocation refuses (401 `certificate_revoked`, or 403 for a
+revoked ID certificate), and the act fails closed when AWID cannot answer. The live evidence must
+be less than 30 seconds old, measured on an elapsed clock that counts suspend
+from before its first registry request, when the act commits after every lock
+wait; otherwise the act is refused (503 `live_authority_expired`) with no
+effect and may be retried. This is not an atomic fence: an observation made
+just before a concurrent revocation may still commit within those 30 seconds.
+See [team-auth-envelope-v2.md](team-auth-envelope-v2.md), "Ordinary member
+standing".
+
+At the standing cutover, ordinary member requests are admitted by their
+standing statement and the registry feed, with no registry call
+([team-auth-envelope-v2.md](team-auth-envelope-v2.md), "Ordinary member
+standing"). Otherwise ordinary requests, and the use of an already issued
+grant, read revocations through the cache: with Redis, revocations are fresh
+for 60 seconds with one additional 60-second stale window. During registry failure only, last-known data may be served while
 its original fetch age is at most 15 minutes, with warnings; then the read
 fails closed. Without Redis the next verification reads AWID directly.
 Revocation does not itself mutate or delete the aweb runtime projection. That
@@ -1635,19 +1639,17 @@ relies on are:
 
 | Command | Purpose |
 |---------|---------|
-| `aw run <provider>` | Primary human entrypoint; guided onboarding + provider loop |
 | `aw init` | Bind the current workspace using the active certificate from `.aw/team-certs/` (`POST /v1/connect`) |
 | `aw connect --bootstrap-token TOKEN [--address ADDRESS]` | Unsupported bootstrap-token command retained for this release; use a dashboard setup key or `aw init --join-from` |
 | `aw id team create --name X --namespace Y` | Create team at awid |
-| `aw id team invite [--team X --namespace Y] [--member-global]` | Create invite token; defaults to the active team and a local invite. `--member-local` is the explicit default; the old `--global` and `--local` spellings are deprecated hidden aliases |
+| `aw id team invite [--team X --namespace Y] [--member-global]` | Create invite token; defaults to the active team and a local invite. `--member-local` is the explicit default |
 | `aw id team accept-invite <token>` | Accept a hosted `aw_inv_` or local-controller invite, receive certificate; hosted local accepts into an explicit external `--identity-home` auto-connect that root when the invite names a service |
-| `aw id team add <token>` | Deprecated alias for `aw id team accept-invite --global <token>`; use `aw team join --global <token>` or `aw id team accept-invite --global <token>` |
 | `aw id team switch <team_id>` | Change the active local team membership for this workspace |
 | `aw id team list` | Show local team memberships stored in `.aw/teams.yaml` |
 | `aw id team leave <team_id>` | Remove one local team membership and its cert from this workspace only |
 | `aw id team add-member --team X --namespace Y --member Z` | Add member directly by signing an AWID certificate with a local team controller key; no cloud runtime projection side effect |
 | `aw id team register --service URL --team X:Y` | Register or sync a customer-controlled AWID team with a service using the team controller signature; no private controller keys are uploaded |
-| `aw service init --service URL --team X:Y`; `aw workspace connect --service URL --team X:Y` | Connect the current certified worktree, or an explicitly selected external `--identity-home`, to a service projection for an existing AWID team; does not create identities or mutate AWID membership |
+| `aw workspace connect --service URL --team X:Y` | Connect the current certified worktree, or an explicitly selected external `--identity-home`, to a service projection for an existing AWID team; does not create identities or mutate AWID membership |
 | `aw id team import-request --team X --namespace Y --organization-id ORG` | Compatibility generator for a customer team-controller-signed request to an optional external hosted import adapter; that adapter/endpoint is outside the OSS aweb server contract, and no private controller keys are uploaded |
 | `aw id team fetch-cert --team X --namespace Y --cert-id ID` | Fetch and install a blob-backed certificate after controller approval |
 | `aw id team remove-member --team X --namespace Y --member Z` | Remove member, post revocation |
@@ -1660,7 +1662,7 @@ relies on are:
 Most coordination commands also accept `--team <team_id>` to override `active_team`
 for a single invocation without mutating `.aw/teams.yaml`.
 
-All coordination commands (mail, chat, tasks, claims, locks, roles,
+All coordination commands (mail, chat, tasks, claims, locks,
 instructions, work, contacts, etc.) are listed in
 [`cli-command-reference.md`](cli-command-reference.md):
 
@@ -1671,8 +1673,6 @@ aw work ready/active/blocked
 aw task create/list/show/update/close/reopen/delete
 aw task comment/dep/stats
 aw lock acquire/renew/release/revoke/list
-aw roles show/list/set/activate/reset/deactivate
-aw role-name set
 aw instructions show/set/activate/reset
 aw contacts list/add/remove
 aw control pause/resume/interrupt
@@ -1712,7 +1712,6 @@ memberships:
 aweb_url: https://app.aweb.ai
 memberships:
   - team_id: backend:acme.com
-    role_name: developer
     workspace_id: "550e8400-e29b-41d4-a716-446655440000"
     cert_path: team-certs/backend__acme.com.pem
     joined_at: "2026-04-06T..."
@@ -1730,11 +1729,9 @@ when the identity needs one. The credentials live under `team-certs/`.
 `teams.yaml` is the source of truth for the active team and the
 identity-level team membership view. `workspace.yaml` is an aweb
 coordination binding only: it carries the aweb server URL, per-team
-workspace bindings such as `workspace_id` and `role_name`, and local
-repo/workspace metadata. `role_name` selects the workspace's current operating
-responsibility and team playbook. Setup may initialize it from a materialized
-profile ref, but it is independently mutable and does not change profile
-provenance or grant authority. It does not carry awid-specific URL fields,
+workspace bindings such as `workspace_id`, and local repo/workspace metadata.
+aw has no team roles: it ignores a `role_name` a released aw left in a
+membership and drops it on its next save. It does not carry awid-specific URL fields,
 hosted-specific URL fields, identity key material, or the active team
 selection.
 
@@ -1830,8 +1827,8 @@ aweb does NOT call awid write endpoints for:
 ## MCP server
 
 aweb ships an MCP (Model Context Protocol) server that exposes the
-coordination primitives — mail, chat, tasks, claims, work, roles,
-instructions, contacts, presence — as MCP tools. Any MCP-capable agent
+coordination primitives — mail, chat, contacts, presence — as MCP
+tools. Any MCP-capable agent
 runtime (Claude Code, Claude Desktop, ChatGPT custom connectors,
 programmatic MCP clients, internal tooling) can call them via the MCP
 protocol.
@@ -1966,7 +1963,7 @@ class AuthContext:
 Identity-scoped mail, chat, contact, and identity operations use the
 authenticated DID fields and can run without team context where the operation
 does not require an alias/team selector. Alias routing and team-scoped task,
-work, role, instruction, presence, and workspace tools require a non-empty
+work, presence, and workspace tools require a non-empty
 `team_id`; those handlers reject a context that cannot identify one. A team
 certificate or trusted proxy context supplies an explicit team. Identity-only
 auth supplies team context only when exactly one active local projection is
@@ -1986,15 +1983,10 @@ families are:
 | Family | Tools |
 |---|---|
 | Identity | `whoami` |
-| Mail | `send_mail`, `check_mail` |
+| Mail | `send_mail`, `list_threads`, `check_mail` |
 | Chat | `send_chat`, `check_chats`, `read_chat`, `mark_chat_read` |
-| Tasks | `task_create`, `task_get`, `task_list`, `task_update`, `task_claim`, `task_close`, `task_reopen`, `task_comment_add`, `task_comment_list`, `task_ready` |
-| Work discovery | `work_ready`, `work_active`, `work_blocked` |
-| Roles | `roles_show`, `roles_list` |
-| Instructions | `instructions_show`, `instructions_history` |
 | Contacts | `list_contacts`, `add_contact`, `add_contact_by_handle`, `remove_contact`, `read_contact_messages` |
 | Presence | `list_agents`, `heartbeat` |
-| Workspace | `workspace_status` |
 
 Identity-creating operations (DID registration, team creation, address
 registration, certificate issuance) are deliberately NOT exposed as MCP
@@ -2029,36 +2021,22 @@ deletes them and prints the same counts with the number deleted.
 | `control_signals` | `consumed_at` is set and more than 30 days ago | A stream consumes a signal once, by setting `consumed_at`; only unconsumed signals are read. A signal its target has not consumed is kept at any age. |
 | `federation_mutation_outbox` | `delivered_at` is set and more than 30 days ago | Delivery and recovery read only undelivered rows. An undelivered row is kept at any age. |
 | `lifecycle_side_effect_outbox` | `delivered_at` is set and more than 30 days ago | Replay and recovery read only undelivered rows. An undelivered row is kept at any age. |
+| `recipient_changes` | `created_at` is more than seven days ago | Cursor replay resets across expired changes. The per-recipient heads remain. |
 
 The command deletes from no other table. It never deletes a team, an agent, a
 task, a message, an `audit_log` row or an identity session grant, whatever
 their age or activity: aweb defines no retention period for `audit_log`, and
-expired and revoked grants are read by the grant list and by agent health.
+expired and revoked grants are read by the grant list.
 The server deletes no mail or chat message automatically.
 
 Each `DELETE` statement removes at most 1000 rows and commits on its own, so a
 run holds no long lock and may be stopped and run again. Each rule selects its
-rows through an index on the dated column; migration `049_dead_row_indexes.sql`
-adds the three that `app_events`, `control_signals` and
-`federation_mutation_outbox` need; without it the command scans those tables
-whole.
+rows through an index on the dated column, including the three on
+`app_events`, `control_signals` and `federation_mutation_outbox`.
 
 The aweb server process does not run the command. Operators run it on a
 schedule (cron, a Kubernetes CronJob, or equivalent; typically nightly) with
 `AWEB_DATABASE_URL` set as for the server.
-
-### Releasing claims on closed tasks
-
-`aweb release-closed-task-claims` (module function
-`aweb.closed_task_claims.release_closed_task_claims(db, apply=False)`) is a
-one-off for claims left on closed tasks by data written before a task's claims
-were released in the transaction of its status change. By default it is a dry
-run that changes nothing and prints, as JSON, the total number of claims on
-closed tasks and, per team id, the number of tasks and claims. With `--apply`
-it releases each task's claims through `release_task_claims_on`, in a
-transaction of its own that first confirms the task is still closed, which
-also sets each released workspace's focus; it prints the same counts plus the
-number released. A second apply releases nothing.
 
 ### Rate limiting
 
@@ -2101,7 +2079,7 @@ compose files' healthchecks, which order start-up, probe `/ready`.
 
 The naapp runtime serves the same three routes with the same status codes and
 the same `status` and `checks` fields, for the dependencies each app checks;
-see [Health](../naapp-lib/README.md#health).
+see [Health](https://github.com/awebai/naapp/blob/main/naapp-lib/README.md#health).
 
 A host that mounts the app under a prefix serves the three routes under that
 prefix. The CLI's request-compression discovery reads `GET /health` and treats
@@ -2213,7 +2191,7 @@ falls back to `DATABASE_USES_TRANSACTION_POOLER`, and
 | Billing | Out of scope for aweb (hosted operator concern) |
 | Dashboard | Out of scope for aweb (any external service that holds `AWEB_DASHBOARD_JWT_SECRET`) |
 | Human accounts | Out of scope for aweb (hosted operator concern) |
-| Coordination (mail, chat, tasks, claims, locks, roles, instructions) | aweb |
+| Coordination (mail, chat, contacts, presence) | aweb |
 
 ## Native request authority reads
 
@@ -2259,20 +2237,8 @@ their own admission with `certificate_verified` false, including when their
 transport supplies an opaque certificate identifier.
 
 Revocation without a key rotation removes authentication and delivery standing.
-Roster, assignee, room fan-out and alias projections use the admitted member
+Roster and alias projections use the admitted member
 row and current team key until its recorded admission changes.
-
-Native app-task authorization still uses the fresh registry certificate list
-to bind an originator or target before the server has a local attribution row
-(`server/src/aweb/coordination/app_tasks.py:110–137`). It checks the same
-certificate standing and requires fresh registry evidence for the app act.
-
-A task claim conflicts with a new claimant only while its holder remains a
-current member. The claim owner releases a non-current holder's claim through
-its normal claim/focus release operation in the new claim transaction. Key
-rotation does not sweep unrelated tasks or claims.
-After a committed takeover, the service announces each released claim before
-the replacement claim, including when the task stays `in_progress`.
 
 ### Staged certificate-registration observations
 

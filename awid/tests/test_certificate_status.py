@@ -91,13 +91,14 @@ async def test_rotation_returns_current_key_even_for_active_old_certificate(
     new_did = did_from_public_key(pub)
     response = await client.post(
         f"/v1/namespaces/{domain}/teams/ops/rotate",
-        json={"new_team_did_key": new_did},
+        json={"expected_team_did_key": did, "new_team_did_key": new_did},
         headers=_sign(
             ns_key,
             ns_did,
             domain=domain,
             operation="rotate_team_key",
             name="ops",
+            expected_team_did_key=did,
             new_team_did_key=new_did,
         ),
     )

@@ -12,17 +12,74 @@ import asyncio
 
 import pytest
 import pytest_asyncio
+from asyncpg import LockNotAvailableError
 from fastapi import FastAPI
 from fastapi.responses import StreamingResponse
 from httpx import ASGITransport, AsyncClient
+from pgdbm import AsyncDatabaseManager
 
+from awid.db_config import build_database_config
 from aweb.connection_scope import (
     ConnectionScopeMiddleware,
     DatabaseManager,
+    connection_held,
+    connection_holders,
     connection_scope,
+    track_connection_holders,
 )
+from aweb.db import DatabaseInfra
 
 _LOCK_KEY = 815_004
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("borrowed_timeout", "expected_timeout"),
+    [(None, "5s"), ("0", "5s"), ("200ms", "200ms")],
+    ids=["owned", "borrowed-unset", "borrowed-configured"],
+)
+async def test_native_transactions_bound_advisory_lock_waits(
+    shared_test_database, monkeypatch, borrowed_timeout, expected_timeout
+):
+    dsn = shared_test_database.config.get_dsn()
+    monkeypatch.setenv("AWEB_DATABASE_URL", dsn)
+    monkeypatch.delenv("AWEB_DATABASE_URL_FILE", raising=False)
+    borrowed = None
+    if borrowed_timeout is not None:
+        borrowed = await AsyncDatabaseManager.create_shared_pool(
+            build_database_config(
+                connection_string=dsn,
+                min_connections=1,
+                max_connections=1,
+                server_settings={"lock_timeout": borrowed_timeout},
+            )
+        )
+    infra = DatabaseInfra()
+    try:
+        await infra.initialize(shared_pool=borrowed, run_migrations=False)
+        manager = infra.get_manager()
+        async with shared_test_database.pool.acquire() as holder, holder.transaction():
+            await holder.execute("SELECT pg_advisory_xact_lock($1)", _LOCK_KEY)
+            with pytest.raises(LockNotAvailableError):
+                async with asyncio.timeout(9):
+                    async with manager.transaction() as tx:
+                        await tx.execute(
+                            "SET TRANSACTION ISOLATION LEVEL READ COMMITTED"
+                        )
+                        applied_timeout = await tx.fetch_value("SHOW lock_timeout")
+                        await tx.execute("SELECT pg_advisory_xact_lock($1)", _LOCK_KEY)
+
+        assert applied_timeout == expected_timeout
+        async with manager.transaction() as tx:
+            assert await tx.fetch_value(
+                "SELECT pg_try_advisory_xact_lock($1)", _LOCK_KEY
+            )
+        if borrowed is not None:
+            assert await borrowed.fetchval("SHOW lock_timeout") == borrowed_timeout
+    finally:
+        await infra.close()
+        if borrowed is not None:
+            await borrowed.close()
 
 
 @pytest.fixture
@@ -414,3 +471,47 @@ async def test_a_request_memo_is_gone_for_its_streaming_body():
     ) as client:
         response = await client.get("/stream")
     assert response.text == "True"
+
+
+# aweb-aegq.2.9: which connections this task holds, so a guard can tell a
+# network call made while one is held. A transaction and an explicit acquire
+# hold theirs for as long as they are open; a scope lends its connection only
+# for the statement that borrows it, so between statements nothing is held.
+@pytest.mark.asyncio
+async def test_a_transaction_and_an_acquire_hold_a_connection_until_they_end(managers):
+    aweb_db, _ = managers
+    assert not connection_held()
+    async with aweb_db.transaction() as tx:
+        await tx.execute("SELECT 1")
+        assert connection_held()
+    assert not connection_held()
+    async with aweb_db.acquire() as connection:
+        await connection.execute("SELECT 1")
+        assert connection_held()
+    assert not connection_held()
+
+
+@pytest.mark.asyncio
+async def test_a_scope_holds_nothing_between_its_statements(managers):
+    aweb_db, _ = managers
+    async with connection_scope():
+        await aweb_db.execute("SELECT 1")
+        assert not connection_held()
+        async with aweb_db.transaction():
+            assert connection_held()
+        assert not connection_held()
+
+
+@pytest.mark.asyncio
+async def test_holders_name_the_code_that_holds_each_connection(managers):
+    aweb_db, _ = managers
+    # Put back the reader the guard installed, or the guard is off for every
+    # later test in this process.
+    installed = track_connection_holders(lambda: "the holder")
+    try:
+        async with aweb_db.transaction():
+            async with aweb_db.acquire():
+                assert connection_holders() == ("the holder", "the holder")
+        assert connection_holders() == ()
+    finally:
+        track_connection_holders(installed)

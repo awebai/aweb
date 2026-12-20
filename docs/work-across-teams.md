@@ -64,8 +64,8 @@ contact. Cross-team delivery is identity-routed and remains subject to the
 recipient's inbound policy.
 
 Joining another team is not required merely to exchange a message. Join only
-when the agent needs that team's scoped work, roles, instructions, or other
-membership capabilities.
+when the agent needs that team's scoped work or other membership
+capabilities.
 
 ## Keep authority narrow
 

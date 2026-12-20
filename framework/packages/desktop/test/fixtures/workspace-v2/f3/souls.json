@@ -1,0 +1,111 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "result": {
+    "soulsApi": 1,
+    "workspace": {
+      "name": "northwind",
+      "key": "local//fixture/base/fx/remotes/agents.git",
+      "commit": "87327edae3488f6fa33608843f30883511d2dde9"
+    },
+    "souls": [
+      {
+        "name": "campaign-writer",
+        "origin": "member local//fixture/base/fx/remotes/marketing.git @ 4de37a41",
+        "kind": "member",
+        "repoKey": "local//fixture/base/fx/remotes/marketing.git",
+        "commit": "4de37a411fca508e0efb5a10fb3bcf1fb7807fc1",
+        "team": "marketing",
+        "private": false,
+        "path": "souls/campaign-writer",
+        "work": "directory",
+        "description": "Drafts launch campaigns from what engineering is actually shipping."
+      },
+      {
+        "name": "data-analyst",
+        "origin": "member local//fixture/base/fx/remotes/data.git @ 4c5596a3",
+        "kind": "member",
+        "repoKey": "local//fixture/base/fx/remotes/data.git",
+        "commit": "4c5596a37c4f763df95728790fb0264934328824",
+        "team": "engineering",
+        "private": false,
+        "path": "souls/data-analyst",
+        "work": "directory",
+        "description": "Answers questions against the warehouse with attributable evidence."
+      },
+      {
+        "name": "platform-engineer",
+        "origin": "member local//fixture/base/fx/remotes/platform.git @ 6e0c6422",
+        "kind": "member",
+        "repoKey": "local//fixture/base/fx/remotes/platform.git",
+        "commit": "6e0c6422bbdc1ab5d4e03f400c83c76f1867122f",
+        "team": "engineering",
+        "private": false,
+        "path": "souls/platform-engineer",
+        "work": "worktree",
+        "description": "Implements platform features on a branch and opens PRs."
+      },
+      {
+        "name": "positioning-analyst",
+        "origin": "member local//fixture/base/fx/remotes/marketing.git @ 4de37a41",
+        "kind": "member",
+        "repoKey": "local//fixture/base/fx/remotes/marketing.git",
+        "commit": "4de37a411fca508e0efb5a10fb3bcf1fb7807fc1",
+        "team": "marketing",
+        "private": false,
+        "path": "souls/positioning-analyst",
+        "work": "directory",
+        "description": "Analyses market positioning against competitors."
+      },
+      {
+        "name": "release-manager",
+        "origin": "member local//fixture/base/fx/remotes/agents.git @ 87327eda",
+        "kind": "member",
+        "repoKey": "local//fixture/base/fx/remotes/agents.git",
+        "commit": "87327edae3488f6fa33608843f30883511d2dde9",
+        "team": "engineering",
+        "private": false,
+        "path": "souls/release-manager",
+        "work": "worktree",
+        "description": "Cuts, verifies and announces platform releases."
+      },
+      {
+        "name": "security-reviewer",
+        "origin": "external local//fixture/base/fx/remotes/experts.git @ 3c606e09",
+        "kind": "external",
+        "repoKey": "local//fixture/base/fx/remotes/experts.git",
+        "commit": "3c606e09ea25c9976d9c8371d48e9737564e6896",
+        "team": "unassigned",
+        "private": false,
+        "path": "souls/security-reviewer",
+        "work": "worktree",
+        "description": "Reviews changes for security regressions."
+      },
+      {
+        "name": "support-triager",
+        "origin": "member local//fixture/base/fx/remotes/agents.git @ 87327eda",
+        "kind": "member",
+        "repoKey": "local//fixture/base/fx/remotes/agents.git",
+        "commit": "87327edae3488f6fa33608843f30883511d2dde9",
+        "team": "global",
+        "private": false,
+        "path": "souls/support-triager",
+        "work": "directory",
+        "description": "Triages inbound support issues into Jira."
+      },
+      {
+        "name": "tools-expert",
+        "origin": "member local//fixture/base/fx/remotes/nw-tools.git @ c6c480a5",
+        "kind": "member",
+        "repoKey": "local//fixture/base/fx/remotes/nw-tools.git",
+        "commit": "c6c480a5c8328811c3626adb7be2cabb6c84b752",
+        "team": "engineering",
+        "private": false,
+        "path": "souls/tools-expert",
+        "work": "worktree",
+        "description": "Knows the nw.tools package — its manifests, executables, release tags and consumers; evolves it through PRs."
+      }
+    ],
+    "problems": []
+  }
+}

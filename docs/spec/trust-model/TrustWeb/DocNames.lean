@@ -7,6 +7,7 @@ import TrustWeb.Spheres
 import TrustWeb.SphereApprovals
 import TrustWeb.SphereAdmins
 import TrustWeb.Standing
+import TrustWeb.StandingCases
 import TrustWeb.Decide
 import TrustWeb.Run
 import TrustWeb.Emit
@@ -46,15 +47,15 @@ def modelTypes : List Name :=
    `Rule, `Grant, `Invite, `Message, `State, `Person, `Valid, `ChainToRoot,
    `AnswersFor, `Step, `Reachable, `CoreStep, `CoreReachable, `Enrolment,
    `Assertion, `AdminTeamLocked, `Steps, `Secret, `World, `WStep, `WReachable,
-   `Flows, `Occupant, `StepVia, `AStep, `AReachable, `NamedStep, `Attack, `Fact, `Purpose, `Statement, `Registry, `Bounds,
-   `Verifier, `Request, `Act, `Check, `CertChain, `AskDecidable, `DocNames]
+   `Flows, `Occupant, `StepVia, `AStep, `AReachable, `NamedStep, `Attack, `StandingCredential,
+   `StandingStatement, `StandingRegistry, `StandingVerifier, `StandingRequest, `Act, `Check, `CertChain, `AskDecidable, `DocNames]
 
 /-- The model's inductive types: a leading-dot name must be a constructor of
 one of them. -/
 def inductives : List Name :=
   [`Kind, `Issuer, `Team, `OrgKey, `Party, `ActKind, `Approver, `Person, `Valid,
    `ChainToRoot, `AnswersFor, `Step, `Reachable, `CoreStep, `CoreReachable,
-   `Steps, `Enrolment, `Secret, `WStep, `WReachable, `Flows, `Occupant, `StepVia, `AStep, `AReachable, `NamedStep, `Attack, `Fact, `Purpose, `Act, `CertChain]
+   `Steps, `Enrolment, `Secret, `WStep, `WReachable, `Flows, `Occupant, `StepVia, `AStep, `AReachable, `NamedStep, `Attack, `Act, `CertChain]
 
 def resolvesInModel (env : Environment) (n : Name) : Bool :=
   n == `TrustWeb || env.contains (`TrustWeb ++ n) || modelTypes.any fun t => env.contains (`TrustWeb ++ t ++ n)
@@ -119,6 +120,7 @@ elab "#doc_names_resolve " files:str* : command => do
   "TrustWeb/Properties.lean" "TrustWeb/Abilities.lean" "TrustWeb/Operations.lean"
   "TrustWeb/Core.lean" "TrustWeb/Evidence.lean" "TrustWeb/SphereActs.lean" "TrustWeb/Spheres.lean"
   "TrustWeb/SphereApprovals.lean" "TrustWeb/SphereAdmins.lean" "TrustWeb/Standing.lean"
+  "TrustWeb/StandingCases.lean"
   "TrustWeb/Decide.lean" "TrustWeb/Run.lean" "TrustWeb/Emit.lean"
 
 end TrustWeb.DocNames

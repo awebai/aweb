@@ -29,14 +29,27 @@ Optional environment:
 - `AWID_PORT` default `8010`
 - `AWID_DB_SCHEMA` default `awid`
 - `AWID_RATE_LIMIT_BACKEND` default `redis`
+- `AWID_RATE_LIMITS` sets this deployment's own rate limits, as comma-separated
+  `name=requests` pairs. Unset, every limit keeps its default. A mistake in it
+  prevents startup. See
+  [rate limits for a company behind one address](../docs/awid-sot.md#rate-limits-for-a-company-behind-one-address).
 - `AWID_PUBLIC_ORIGINS` comma-separated canonical external registry origins
   used by covering controller requests. Request or proxy headers do not
   configure the trusted origin.
+- `AWID_SERVED_NAMESPACES` comma-separated canonical namespace names, such as
+  `awebai.org` for a registry serving only that namespace. Leave it unset for
+  an unrestricted registry. A blank or malformed setting prevents startup.
+  Registration outside the list returns 403 before controller verification.
+  Readiness returns 503 while the database contains a live namespace outside
+  the list.
 - `AWEB_CF_EDGE_CIDRS` and `AWEB_TRUSTED_PROXY_CIDRS` default empty. Both must
   contain valid JSON-array, comma- or pipe-separated CIDR lists to use forwarded
   client IPs for rate limits. Configured proxy peers are trusted first-party
   callers, including private services on Render; they may choose their rate
   attribution. Keep Uvicorn's `FORWARDED_ALLOW_IPS` at its loopback default.
+  `*` is allowed only where the only way in from the internet is a proxy that
+  replaces `X-Forwarded-For`, and only the operator's own services can reach
+  the registry directly.
   See [client IP rate attribution](../docs/awid-sot.md#client-ip-rate-attribution)
   for the full trust boundary and fallback behavior.
 - `AWID_SERVICE_TOKEN` optional for standalone AWID, but required when AWID
@@ -69,6 +82,24 @@ Optional environment:
   to start unless connections carry the `search_path` pin and the pgdbm
   timeouts (`statement_timeout`, `lock_timeout`,
   `idle_in_transaction_session_timeout`, `jit`).
+
+### Deploy the standing feed
+
+Set `AWID_STANDING_SIGNING_KEY_FILE` to the path of a mounted Ed25519 seed PEM
+readable by the AWID process. The file uses the aw seed format, with a 32-byte
+seed and the `ED25519 PRIVATE KEY` PEM label. Reuse the same file contents
+across restarts and replicas of the same registry. AWID loads the key at
+process startup.
+
+Set `AWID_PUBLIC_ORIGINS` to a single canonical HTTPS origin for that registry,
+for example `https://registry.example`. Use just the origin, with a lowercase
+host, no path or trailing slash, and no explicit default port. Use that same
+origin for controller writes and public feed reads when standing is enabled.
+
+After startup, verify that `GET /v1/registry/signing-key` returns the expected
+public `did:key` and that `GET /v1/revocation-feed?after=0` returns a signed
+range naming that origin. Without a configured signing key, both reads return
+503. See [the feed contract](../docs/awid-sot.md#registry-revocation-feed).
 
 ### Private teams and public certificate status
 
@@ -146,9 +177,10 @@ docker compose up --build -d
 curl http://localhost:8010/health
 ```
 
-`/health` and `/ready` answer 503 when the Redis or database check fails;
-`/live` answers 200 whenever the process serves requests. Use `/live` for
-liveness probes and container healthchecks, `/ready` for readiness and routing.
+`/health` and `/ready` answer 503 when the Redis, database or configured
+namespace scope check fails. `/live` answers 200 whenever the process serves
+requests. Use `/live` for liveness probes and container healthchecks and
+`/ready` for readiness and routing.
 See [health probes](../docs/awid-sot.md#health-probes).
 
 ## Release

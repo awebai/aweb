@@ -1,0 +1,213 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// keyHolder is the repository's real key holder (key-holder/), run as its
+// operator runs it: its own state directory, the operator commands, and the
+// served routes at a loopback origin. Its registry is the test's real AWID
+// stack, pinned with --registry-origin.
+type keyHolder struct {
+	State    string
+	Registry string
+	Origin   string
+	DIDKey   string
+	Domain   string
+	// DNSPort is the stack's zone, which the holder resolves from.
+	DNSPort   int
+	verifiers []string
+	served    *exec.Cmd
+	port      *fixturePort
+}
+
+func keyHolderProject(t *testing.T) string {
+	t.Helper()
+	project, err := filepath.Abs("../../../../../key-holder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return project
+}
+
+// command is one aweb-key-holder command on the holder's state, through
+// scripts/test-egress/key_holder_fixture.py, which resolves DNS from the
+// stack's zone once DNSPort is known.
+func (h *keyHolder) command(t *testing.T, args ...string) *exec.Cmd {
+	t.Helper()
+	script, err := filepath.Abs("../../../../../scripts/test-egress/key_holder_fixture.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command("uv", append([]string{"run", "--offline", "--frozen", "--project", keyHolderProject(t), "python", script, "--state", h.State}, args...)...)
+	command.Env = os.Environ()
+	if h.DNSPort != 0 {
+		command.Env = append(command.Env, "AW_COMMAND_DNS_PORT="+strconv.Itoa(h.DNSPort))
+	}
+	return command
+}
+
+// run runs one operator command with in as its standard input, and returns
+// its standard output.
+func (h *keyHolder) run(t *testing.T, in []byte, args ...string) ([]byte, error) {
+	t.Helper()
+	command := h.command(t, args...)
+	command.Stdin = bytes.NewReader(in)
+	var stdout, stderr bytes.Buffer
+	command.Stdout, command.Stderr = &stdout, &stderr
+	if err := command.Run(); err != nil {
+		return stdout.Bytes(), fmt.Errorf("aweb-key-holder %s: %v: %s", strings.Join(args, " "), err, stderr.String())
+	}
+	return stdout.Bytes(), nil
+}
+
+func (h *keyHolder) runtime(args ...string) []string {
+	out := []string{"--registry-origin", h.Registry, "--origin", h.Origin}
+	for _, pin := range h.verifiers {
+		out = append(out, "--mailbox-verifier", pin)
+	}
+	return append(out, args...)
+}
+
+// newKeyHolder initialises a holder for domain; its namespace key is the
+// controller the stack's _awid record must name.
+func newKeyHolder(t *testing.T, domain string) *keyHolder {
+	t.Helper()
+	h := &keyHolder{State: filepath.Join(t.TempDir(), "state"), Domain: domain}
+	out, err := h.run(t, nil, "init", "--organisation", domain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var descriptor struct {
+		DIDKey string `json:"did_key"`
+	}
+	if err := json.Unmarshal(out, &descriptor); err != nil || descriptor.DIDKey == "" {
+		t.Fatalf("holder descriptor %q: %v", out, err)
+	}
+	h.DIDKey = descriptor.DIDKey
+	h.port, err = reserveFixturePort()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(h.port.done)
+	h.Origin = "http://" + h.port.Address()
+	return h
+}
+
+// registerNamespace registers the holder's domain at registry with the
+// holder's controller key, through its operator registry command.
+func (h *keyHolder) registerNamespace(t *testing.T, registry string) {
+	t.Helper()
+	h.Registry = registry
+	request, err := json.Marshal(map[string]any{"operation": "namespace_register", "domain": h.Domain, "controller_did": h.DIDKey})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.run(t, request, h.runtime("registry")...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// trustVerifier pins an email verifier origin and its statement key, as the
+// operator's --mailbox-verifier does; it applies from the next serve.
+func (h *keyHolder) trustVerifier(origin, didKey string) {
+	h.verifiers = append(h.verifiers, origin+"="+didKey)
+}
+
+// issuePerson is the operator's issue-person: the holder-issued file.
+func (h *keyHolder) issuePerson(t *testing.T, person, identityKey string) []byte {
+	t.Helper()
+	out, err := h.run(t, nil, h.runtime("issue-person", "--person", person, "--identity-key", identityKey)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// serve starts the holder's routes at its origin and waits until the holder
+// itself answers there.
+func (h *keyHolder) serve(t *testing.T) {
+	t.Helper()
+	command := h.command(t, h.runtime("serve", "--bind", "127.0.0.1", "--port", strconv.Itoa(h.port.Port))...)
+	command.Stderr = os.Stderr
+	h.port.release()
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	h.served = command
+	t.Cleanup(func() { h.stop(t) })
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		response, err := http.Get(h.Origin + "/v1/issuance-invitations/00000000-0000-4000-8000-000000000000")
+		if err == nil {
+			// The holder refuses this unsigned read of its invitation route
+			// as unauthenticated. A server without the route, such as the
+			// verifier that once took the holder's port, answers 404.
+			var refusal struct {
+				Detail string `json:"detail"`
+			}
+			decodeErr := json.NewDecoder(response.Body).Decode(&refusal)
+			response.Body.Close()
+			if decodeErr != nil || response.StatusCode != http.StatusUnauthorized || refusal.Detail == "" {
+				t.Fatalf("something other than the key holder answers at %s: HTTP %d", h.Origin, response.StatusCode)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the key holder at %s did not answer: %v", h.Origin, err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// stop ends a served holder; its state stays for the next serve.
+func (h *keyHolder) stop(t *testing.T) {
+	t.Helper()
+	if h.served == nil {
+		return
+	}
+	command := h.served
+	h.served = nil
+	if err := command.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Errorf("stop the key holder: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- command.Wait() }()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		_ = command.Process.Kill()
+		<-done
+		t.Errorf("the key holder did not stop on SIGTERM")
+	}
+}
+
+// holderWorld is one holder-signed domain on the real AWID stack.
+type holderWorld struct {
+	Stack  realStack
+	Holder *keyHolder
+	Domain string
+}
+
+func newHolderWorld(t *testing.T, ctx context.Context) *holderWorld {
+	t.Helper()
+	t.Setenv("HOME", canonicalDir(t))
+	domain := freshDomain(t)
+	holder := newKeyHolder(t, domain)
+	stack := startRealStack(t, ctx, domain, holder.DIDKey, "")
+	holder.DNSPort = stack.DNSPort
+	holder.registerNamespace(t, stack.RegistryURL)
+	return &holderWorld{Stack: stack, Holder: holder, Domain: domain}
+}

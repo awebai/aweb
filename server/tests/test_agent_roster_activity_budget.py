@@ -25,7 +25,7 @@ from messaging_actor_support import admit_messaging_actor, register_messaging_te
 from test_dashboard_privacy import TEAM, privacy_stack
 from test_identity_grants import _grant_headers, _session_keypair
 from test_messages_http import _signed_team_headers
-from test_team_room import admit_room_member
+from team_member_http import admit_team_member
 from test_workspace_liveness_http import (
     GrantHeartbeatRoute,
     _root_last_seen,
@@ -60,7 +60,7 @@ async def test_warm_roster_uses_three_statements_and_one_pool_checkout(
     roster_stack, shared_test_pool, monkeypatch
 ):
     env = roster_stack
-    await admit_room_member(env, alias="alice")
+    await admit_team_member(env, alias="alice")
     await roster(env)
     statements, checkouts = [], []
 
@@ -99,8 +99,8 @@ async def test_roster_projects_presence_for_listed_agent_workspaces(
     roster_stack, monkeypatch
 ):
     env = roster_stack
-    await admit_room_member(env, alias="alice")
-    await admit_room_member(env, alias="carol")
+    await admit_team_member(env, alias="alice")
+    await admit_team_member(env, alias="carol")
     async with env.db.transaction() as tx:
         assert (
             await apply_agent_disposition_on(
@@ -132,7 +132,6 @@ async def test_roster_projects_presence_for_listed_agent_workspaces(
         alias="alice",
         team_id=TEAM,
         status="listening",
-        role="alternate-role",
     )
     await env.redis.hset(f"presence:{alternate_workspace}", "unshown_blob", "x" * 4096)
     presence_reads = []
@@ -152,15 +151,13 @@ async def test_roster_projects_presence_for_listed_agent_workspaces(
     alice = next(agent for agent in agents if agent["alias"] == "alice")
     assert alice["last_seen"] == seen
     assert alice["status"] == "listening"
-    assert alice["role"] == "alternate-role"
     keys = {command[1] for command in presence_reads}
     assert f"presence:{hidden.workspace_id}" not in keys
     assert f"presence:{env.actors['carol'].workspace}" not in keys
     assert {f"presence:{alice_workspace}", f"presence:{alternate_workspace}"} <= keys
     assert all(
         command[0] == "HMGET"
-        and set(command[2:])
-        == {"workspace_id", "team_id", "last_seen", "status", "role"}
+        and set(command[2:]) == {"workspace_id", "team_id", "last_seen", "status"}
         for command in presence_reads
     )
 
@@ -172,8 +169,8 @@ async def test_roster_checks_distinct_grant_issuer_with_configured_registration(
 ):
     env = roster_stack
     monkeypatch.setenv("AWEB_REQUIRE_REGISTERED_CERTIFICATES", str(required).lower())
-    issuer = await admit_room_member(env, alias="alice")
-    viewer = await admit_room_member(env, alias="bob")
+    issuer = await admit_team_member(env, alias="alice")
+    viewer = await admit_team_member(env, alias="bob")
     grant_id = await _send_grant_heartbeat(env, path=GrantHeartbeatRoute.WORKSPACE)
     grant_seen = await env.db.fetch_value(
         "SELECT last_seen_at FROM {{tables.identity_grant_liveness}} WHERE grant_id=$1",
@@ -214,10 +211,20 @@ async def test_roster_checks_distinct_grant_issuer_with_configured_registration(
         agent for agent in response.json()["agents"] if agent["alias"] == "alice"
     )
     assert datetime.fromisoformat(alice["last_seen"]) == grant_seen
-    assert checked_ids == [viewer["certificate_id"], issuer["certificate_id"]]
-    assert active_views == ([False, False] if required else [])
+    # Per request: the caller's ingress check, one roster standing call over
+    # the listed members' certificates (identity-messaging-contract.md:93-96),
+    # then the grant issuer's own check. Each standing call reads one
+    # registration view under REQUIRED.
+    roster_call = sorted([viewer["certificate_id"], issuer["certificate_id"]])
+    assert checked_ids == [
+        viewer["certificate_id"],
+        *roster_call,
+        issuer["certificate_id"],
+    ]
+    assert active_views == ([False] * 3 if required else [])
 
-    # Alice's certificate already passed both checks at ingress.
+    # Alice's certificate already passed both checks at ingress; the roster
+    # still makes its one standing call.
     checked_ids.clear()
     active_views.clear()
     agents = await roster(env)
@@ -227,8 +234,8 @@ async def test_roster_checks_distinct_grant_issuer_with_configured_registration(
         )
         == grant_seen
     )
-    assert checked_ids == [issuer["certificate_id"]]
-    assert active_views == ([False] if required else [])
+    assert checked_ids == [issuer["certificate_id"], *roster_call]
+    assert active_views == ([False] * 2 if required else [])
 
     await sdk.revoke_team_certificate(
         domain,
@@ -242,12 +249,10 @@ async def test_roster_checks_distinct_grant_issuer_with_configured_registration(
         env, alias="bob", method="GET", path="/v1/agents"
     )
     assert response.status_code == 200, response.text
-    assert checked_ids == [viewer["certificate_id"], issuer["certificate_id"]]
-    assert all(
-        agent["alias"] != "alice" or agent["last_seen"] != alice["last_seen"]
-        for agent in response.json()["agents"]
-    )
-    assert active_views == ([False] if required else [])
+    # The revoked issuer is not listed, so her grant is never read.
+    assert checked_ids == [viewer["certificate_id"], *roster_call]
+    assert all(agent["alias"] != "alice" for agent in response.json()["agents"])
+    assert active_views == ([False] * 2 if required else [])
 
 
 async def _publish_grant_liveness(env, actor):
@@ -363,7 +368,7 @@ async def test_liveness_batches_twenty_two_live_issuers_by_team(
 async def test_listening_roster_keeps_the_newest_activity_source(roster_stack, newest):
     env = roster_stack
     actor = env.actors["alice"]
-    await admit_room_member(env, alias="alice")
+    await admit_team_member(env, alias="alice")
     sources = [name for name in ("grant", "redis", "sql") if name != newest] + [newest]
     times = {}
     try:
@@ -406,7 +411,7 @@ async def test_listening_roster_keeps_the_newest_activity_source(roster_stack, n
 async def test_invalid_newest_grant_does_not_hide_older_valid_activity(roster_stack):
     env = roster_stack
     actor = env.actors["alice"]
-    await admit_room_member(env, alias="alice")
+    await admit_team_member(env, alias="alice")
     older = await _send_grant_heartbeat(env, path=GrantHeartbeatRoute.WORKSPACE)
     newer = await _send_grant_heartbeat(env, path=GrantHeartbeatRoute.WORKSPACE)
     expected = await env.db.fetch_value(

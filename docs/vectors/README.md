@@ -15,8 +15,8 @@ semantics are governed by the [aweb implementation SOT](../aweb-sot.md) and
 
 `docs/vectors/*.json` is the only public protocol-vector authority for the
 fixtures indexed here. Python, Go, TypeScript, package references, and generated
-references consume these root bytes directly or through the two classified
-package copies below. An unclassified hand-maintained copy is forbidden even when
+references consume these root bytes directly or through the classified
+package copy below. An unclassified hand-maintained copy is forbidden even when
 its bytes happen to match; `make test-vector-provenance` rejects a returning
 mirror or unclassified consumer-local link.
 
@@ -24,11 +24,7 @@ The other tracked vector directories have disjoint, explicit purposes:
 
 | Directory | Classification |
 |---|---|
-| `cli/go/internal/conformance/vectors/` | Consumer-local Go fixtures plus the byte-enforced `team-auth-envelope-v2.json` package copy linked by the currently pinned naapp reference generator. |
-| `naapp-lib/src/aweb_naapp/hooks/catalog-v1.json` | The byte-enforced package copy of `hook-catalog-v1.json`, shipped in the naapp-lib wheel so an installed app loads the catalog (`aweb_naapp.hooks.catalog.packaged_catalog`) with no repository checkout. |
-| `naapp-lib/tests/vectors/` | External cryptographic known-answer fixtures: `hpke-rfc9180-base-x25519.json` pins RFC 9180 upstream test-vector data for `test_crypto_hpke.py`; it is not an aweb public protocol vector. |
-| `naapp/library/tests/vectors/` | Library blueprint input/output goldens. |
-| `naapp/secrets/vectors/` | secrets' app-internal contracts: the `aweb.secrets.use-approval/1` request object under B2's prefix, and the transition-to-hook-action table checked against `hook-catalog-v1.json`. Each file is consumed by a test in `naapp/secrets/tests/`. |
+| `cli/go/internal/conformance/vectors/` | Consumer-local Go fixtures plus the byte-enforced `team-auth-envelope-v2.json` package copy. |
 | `test-vectors/` | Repository-level policy, blueprint, app-manifest, and packaging fixtures governed by their own indexes. |
 
 There is deliberately no server-local public-vector package copy. Server wheels
@@ -142,12 +138,69 @@ exact method, raw path, body bytes and signing headers of the covering-v2
 request. Keys come from fixed seeds and the timestamp is fixed.
 `scripts/generate_controller_write_vectors.py` writes the file from the Python
 client and checks it with `--check`; the Python client is the reference because
-the deployed registry is shown to accept its bytes. aw's Go client must send the
-same bytes for the same call.
+the deployed registry is shown to accept its bytes. aw is frozen with the
+released registry: its Go client sends the released client's bytes, which
+`cli/go/awid/testdata/awid-controller-writes-v1.json` keeps as main has them.
 
 ## Current protocol fixtures
 
 These fixtures govern shipped non-A2A protocol behavior.
+
+### `standing-integration-contract-v1.json` and `standing-integration-codes-v1.json`
+
+The machine list and code list of the standing edition of the framework
+contract, version 1: the requirements the clean client (working name `aweb`;
+`aw` after the cut) is built to. They are derived from the approved `aw`
+contract v1 at `ab3e3052c6`. Argument arrays name the executable `CLIENT`, the
+exact path the version probe checked. The identity selector is the standing
+one, two frozen-authority scenarios are typed unsupported refusals, hosted
+retirement has its own refusal entry, the v1 code additions are merged with
+two proposed codes, and the released-`aw` appendix is dropped. The list pins
+the code list by digest. See [the clean client](../design/aweb-cli.md#1-framework-contract-requirements).
+They have no consumer yet: the test that checks every listed answer from a
+real run lands with the client.
+
+### `standing-addressed-create-delta-v1.json`
+
+The standing CLI contract delta for addressed creation through a separate
+controller home or an existing founder home, and explicit founder updates
+to a namespace’s delivery origin. It pins the source contract by digest
+and lists the argument, authority, refusal and retry cases. See
+[addressed create with a separate controller home](../design/aweb-cli.md#addressed-create-with-a-separate-controller-home).
+
+### `standing-wake-delta-v1.json`
+
+A proposed delta to the standing edition for the wake surface (aweb-adyx.25
+step 0). It carries:
+- the new wake entries;
+- the status keys promoted from `diagnostic`, typed from the released wake
+  structs;
+- the standing store and identity rules;
+- one proposed erratum to v1's `wake_register` (`controls` is a bool);
+- the proposed codes.
+
+It pins the edition, the code list and the message-presentation vector by
+digest. Once both sides approve it, the derive tool folds it into the edition.
+See [the wake surface](../design/aweb-cli.md#27-the-wake-surface-aweb-adyx25-step-0).
+It has no consumer yet: the executable fixtures land with the client's step 1.
+
+### `framework-bundle-digest-v1.json`
+
+The canonical digest of the framework bundle (`framework.bundle_sha256`)
+(aweb-adyx.25, aweb-adzb.11).
+It carries:
+- the four private release stamps and their forms;
+- the link-free profile: entries, paths, byte order, mode, framing and
+  reading;
+- staging and extraction, with exclusive create;
+- a seven-file tree with its expected digest, and the digest that a
+  UTF-16 sort produces instead;
+- the controls, including the case and normalization pairs.
+
+The release staging tooling (JavaScript) and the native wake proof (Go) both
+compute it. See
+[the framework the wake service runs](../design/aweb-cli.md#281-the-framework-the-wake-service-runs).
+It has no consumer yet.
 
 ### `cli-integration-codes-v1.json`
 
@@ -212,7 +265,7 @@ codec, the `aweb_naapp` verifier and aw's Go record codec
 ### `secrets-runner-protocol-v1.json`
 
 The secrets runner protocol of
-[secrets-runner-protocol.md](../secrets-runner-protocol.md): signed
+[secrets-runner-protocol.md](https://github.com/awebai/naapp/blob/main/docs/secrets-runner-protocol.md): signed
 `aweb.secrets.runner-request/1` headers and `aweb.secrets.runner-assignment/1`
 bodies with their exact signing bytes, credentials sealed with HPKE
 (X25519, HKDF-SHA256, ChaCha20-Poly1305, `dispatch_id` as `info`), and a
@@ -223,7 +276,7 @@ consumes every case.
 
 ### `secrets-runner-http-v1.json`
 
-[Runner protocol §4](../secrets-runner-protocol.md#4-http-bodies-reports-and-credential-fields)
+[Runner protocol §4](https://github.com/awebai/naapp/blob/main/docs/secrets-runner-protocol.md#4-http-bodies-reports-and-credential-fields)
 body bytes and their private request-binding hashes, six-field result refusals,
 combined UTF-8 bounds, declared env-field families and report-state expectations.
 No credential material is present. The contract reference reader in
@@ -305,12 +358,12 @@ numbers (`seq`, `from_seq`, `issuer_key_seq`, `current_key_seq`) and sizes
 implementation. Timestamps are strings. Hook event envelopes, owner acts and
 logs-chain entries go through `strictjson` (Go) and
 `aweb_naapp.hooks.strictjson` (Python), which refuse floats and integers
-beyond 2^53-1 when reading and when writing. Three commands sign JSON a
+beyond 2^53-1 when reading and when writing. Two commands sign JSON a
 caller supplies, and read it with `UseNumber`, so a number in it is signed as
-the text the caller typed: `aw id sign` (the payload), `aw id request
---team-auth --sign` (the additional signed fields) and `aw agent status`
-(the status document). A caller who needs such a signature to verify in
-another language keeps those numbers within the contract.
+the text the caller typed: `aw id sign` (the payload) and `aw id request
+--team-auth --sign` (the additional signed fields). A caller who needs such a
+signature to verify in another language keeps those numbers within the
+contract.
 
 #### Unpaired surrogates
 
@@ -482,7 +535,7 @@ before lint, so a case reports only its first failing layer. Hostile-corpus
 cases that are structurally valid carry a `render` expectation for the shared
 renderer, which this file names but does not test. `bundle_hash` pins the
 bundle decision-card digest across languages. The reference consumer is
-`aweb_naapp.pages` in `naapp-lib/tests/pages/`. See
+`aweb_naapp.pages` in [`naapp-lib/tests/pages/`](https://github.com/awebai/naapp/tree/main/naapp-lib/tests/pages). See
 [the page format](../page-format.md).
 
 ### `app-task-authorization-v1.json`
@@ -492,24 +545,7 @@ digests, domain-prefixed signing bytes and base64url signatures under fixed
 test keys, verification cases at a pinned clock with the bindings each is
 checked against and its expected refusal code, strict-JSON refusals, and task
 body bounds. The reference consumers are `aweb_naapp.runtime.task_requests` in
-`naapp-lib/tests/runtime/` and `aw`'s signer in `cli/go/awid/`. See [app task requests](../app-task-requests.md).
-
-### `app-request-credential-v1.json`
-
-The `app-request` purpose of the app credential family (aweb-acgg.8): one
-request's signed payload, canonical bytes, signature and headers, plus
-request-level refusals for the task service's verifier. The reference consumer
-is `aweb_naapp.runtime.task_requests`. See
-[app task requests](../app-task-requests.md) §2.
-
-### `task-answer-v1.json`
-
-Conditional task answers (aweb-acgg.8): answer text digests, the app's stage
-receipt with its refusals, and ordered steps for a decision task (eligible
-answerers, stage-gate refusals, replay, reopen and conflicts) and a plain
-task, with the expected result of each. The answer digests are checked by `aweb_naapp.runtime.task_requests`; the
-sequence is for the task service. See
-[app task requests](../app-task-requests.md) §4.
+[`naapp-lib/tests/runtime/`](https://github.com/awebai/naapp/tree/main/naapp-lib/tests/runtime) and `aw`'s signer in `cli/go/awid/`.
 
 ### `page-action-prepare-v1.json`
 
@@ -526,7 +562,7 @@ Capability-link requests (aweb-acgg.10): secret verifiers, and
 `aweb.link-request/1` payloads, signing bytes and Ed25519 signatures by a
 session key, with verification cases that give the request each payload must
 bind and the clock. The reference consumer is `aweb_naapp.runtime.link_requests`
-in `naapp-lib/tests/runtime/`. See [page links](../page-links.md) §2–§3.
+in [`naapp-lib/tests/runtime/`](https://github.com/awebai/naapp/tree/main/naapp-lib/tests/runtime). See [page links](https://github.com/awebai/naapp/blob/main/docs/page-links.md) §2–§3.
 
 ### `link-capability-v1.json`
 
@@ -538,15 +574,22 @@ receipt retries after use, revocation and expiry, asset grants for native
 media, revocation and one-use races under the link's row lock, and exchange
 rate limiting that a stranger cannot turn against a holder. The delegation and
 lockout cases are checked by `aweb_naapp.runtime.capability_links`. See
-[page links](../page-links.md) §1 and §4–§6.
+[page links](https://github.com/awebai/naapp/blob/main/docs/page-links.md) §1 and §4–§6.
 
 ### `page-proposal-v1.json`
 
 `proposal_sha256` for page proposals (aweb-acgg.8): canonical bytes and
 digests over a record's collection, id and value, a bundle built from item
 digests, and value refusals. The reference consumers are `aweb_naapp.pages` in
-`naapp-lib/tests/pages/` and `cli/go/awid/`. See
+[`naapp-lib/tests/pages/`](https://github.com/awebai/naapp/tree/main/naapp-lib/tests/pages) and `cli/go/awid/`. See
 [the page format](../page-format.md) §5.
+
+### `thread-act-v1.json`
+
+Plain mail whose signed payload carries a `thread_act`: each of the five acts,
+and signed mail whose field is no act (`act` null). Every one is verified mail
+to a reader that does not know the field. See
+[questions in a thread](../mail-and-chat.md#questions-in-a-thread).
 
 ### `decision-display-v1.json`
 
@@ -573,7 +616,7 @@ collector steps (retry, conflict, gap and fill, overlap, out-of-order
 snapshot, reporter epoch) with the expected ack and totals, and the lifecycle
 grant of a retired installation, each case marked as decidable from the batch
 or needing the collector's state. The reference consumer is
-`aweb_naapp.runtime.usage` in `naapp-lib/tests/runtime/`. See
+`aweb_naapp.runtime.usage` in [`naapp-lib/tests/runtime/`](https://github.com/awebai/naapp/tree/main/naapp-lib/tests/runtime). See
 [app usage](../app-usage.md).
 
 ### `app-usage-credential-v1.json`
@@ -583,49 +626,6 @@ report's signed payload, canonical bytes, signature and headers, and
 collector refusals, including purpose separation in both directions and a
 key that does not declare `app-usage`. See [app usage](../app-usage.md) §4.
 
-
-### `agent-status-v1.json`
-
-The signed agent status document a status host publishes for an agent
-(aweb-acah.3, `PUT /v1/agents/{alias}/status`). It pins the canonical bytes,
-the base64url `signed_payload`, and the Ed25519 signature (raw standard base64
-without padding) for a fixed test key. Positive cases cover each `reachable`
-value, the byte caps measured after UTF-8 encoding, the 15-minute validity
-ceiling, and a local identity named by its `did:key`. Each negative carries its
-evaluation time and one expected refusal code. They cover unknown top-level and
-nested fields, missing fields, enums, a seq that is not a safe positive integer,
-the text caps, control characters, the validity window, clock skew, expiry, a
-stale seq, a publisher that is not the signer, a wrong signature, oversize and
-non-canonical bytes, and a mail payload offered as a status. A cross-type entry
-is a producer construction check: message bytes built with `canonical_payload`
-never equal status bytes. Its description overstates this as message
-verification; ingress separation is the required `type` at every route. The server and
-the OATS publisher agreed these bytes at `1aadc0914` before either
-implemented them; changing them needs a new version.
-
-### `agent-activity-v1.json`
-
-The signed agent activity event an agent's host publishes during a turn
-(aweb-acah.2, `POST /v1/agents/me/activity`; contract in
-[`agent-activity.md`](../agent-activity.md)). It pins the canonical bytes, the
-base64url `signed_payload`, and the Ed25519 signature (raw standard base64
-without padding) for fixed agent, other and grant-session test keys. Each case
-carries its evaluation time and, where it differs from the default, the
-authenticated caller the event binds to. Positive cases cover each phase, an
-unattributed session, a tool without a summary, the byte caps measured after
-UTF-8 encoding, the 60-second validity edge, the clock-skew edge, a local
-identity without a stable id, and a grant session signer. Each negative has one
-expected refusal code and, apart from the structural oversize and wrong-type
-cases, exactly one fault: oversize and non-canonical
-bytes, a wrong signature, a chat message and a status offered as activity,
-unknown and missing fields, each shape rule, the server-only `busy_elsewhere`
-and `cleared` phases, signer, team and stable-id bindings, the validity window, clock skew and
-expiry. Two route refusals pin the shared 404 for an absent session and a
-session the caller is not in. A cross-type entry is a producer construction
-check: message bytes built with `canonical_payload` never equal activity bytes.
-Ingress separation is the required `type` at every route. Athena and the
-protocol reviewer ACKed these bytes at `4502edac0` before either side
-implemented them; changing them needs a new version.
 
 ### `passkey-evidence-v1.json`
 
@@ -638,7 +638,7 @@ null task-answer challenge fields, UTF-8 scope, UTC microseconds and the
 identity-free console actor with a different affected subject. Single-fault
 cases reject missing/substituted proof/key/context, changed request/policy,
 reserialization, counters and commitments. The independent Python reader is
-`naapp-lib/tests/hooks/test_passkey_evidence_vector.py`. Verification needs no
+[`naapp-lib/tests/hooks/test_passkey_evidence_vector.py`](https://github.com/awebai/naapp/blob/main/naapp-lib/tests/hooks/test_passkey_evidence_vector.py). Verification needs no
 live service or commitment secret. B3's real retention transaction, shared
 helper and lifecycle/deletion proofs remain implementation obligations.
 
@@ -696,6 +696,26 @@ supersedes and never inherits activation, revocation's final entry and
 cancelled backlog, uninstall, and the order for switching targets. A model of
 the scheme in the naapp-lib tests replays every case, and the core binding
 registry consumes the same cases.
+
+## Frozen aw fixtures
+
+The frozen `aw` (`cli/go/cmd/aw`, origin/main's) still signs these documents
+for the frozen service. This server serves neither route; the vectors stay for
+aw's own tests. Changing them needs a new version.
+
+### `agent-status-v1.json`
+
+The signed agent status document `aw status publish` sends
+(`PUT /v1/agents/{alias}/status` on the frozen service): canonical bytes, the
+base64url `signed_payload` and the Ed25519 signature for a fixed test key, with
+positive and negative cases. Read by `cli/go/cmd/aw/agent_status_test.go`.
+
+### `agent-activity-v1.json`
+
+The signed agent activity event `aw activity hook` publishes
+(`POST /v1/agents/me/activity` on the frozen service): canonical bytes, the
+base64url `signed_payload` and the Ed25519 signature for fixed test keys, with
+positive and negative cases. Read by `cli/go/cmd/aw/activity_hook_test.go`.
 
 ## Shared naapp library fixtures
 
@@ -793,7 +813,7 @@ cases puts two adjacent faults on one event (a duplicate of another team, an
 event of another team with a broken link, a wrong event hash with its content
 gone, a wrong event hash with its content altered, wrong key evidence with a
 changed skeleton) and expects the earlier. The
-Python implementation in `naapp/logs` regenerates it byte for byte, and the Go
+Python implementation in [`naapp/logs`](https://github.com/awebai/naapp/tree/main/naapp/logs) regenerates it byte for byte, and the Go
 verifier in `cli/go/internal/logschain` passes it.
 
 
@@ -848,7 +868,7 @@ Specified, not shipped. It has five case families:
   the registry can be read;
 - role tokens at the bound, each checked against the owner-act/1 signer.
 
-The generator in `naapp-lib/tests/hooks/owner_act_delivery_vector.py` builds
+The generator in [`naapp-lib/tests/hooks/owner_act_delivery_vector.py`](https://github.com/awebai/naapp/blob/main/naapp-lib/tests/hooks/owner_act_delivery_vector.py) builds
 every signed case with `owner_act_signing_bytes` and a synthetic team key, and
 regenerates the file byte for byte. Its test verifies each signed case with
 the Python owner-act verifier. No implementation consumes the manifest,
@@ -859,7 +879,7 @@ routes exist.
 
 The public identity a console session binds a human-role holding to,
 `aweb.human-role-holding/1` (aweb-acwd.4.10; contract in
-[`human-role-holders.md`](../design/human-role-holders.md#reading-a-holding)).
+[`human-role-holders.md`](../design/app-approvals/human-role-holders.md#reading-a-holding)).
 Specified, not shipped. Each case gives the nine fields, their strict
 canonical JSON and the identity; the refused cases have no identity. The
 `b3_scope` of every case is the one derived from its installation, team, role
@@ -1034,20 +1054,22 @@ reference duplication are mutation-tested failures.
 
 | Public fixture | Actual source consumers |
 |---|---|
-| `app-task-authorization-v1.json` | naapp-lib `test_task_request_vectors.py`; Go AWID `app_task_authorization_test.go`; Python aweb `test_c2_vectors.py` |
-| `app-request-credential-v1.json` | naapp-lib `test_task_request_vectors.py`, `test_app_credential_signer.py`; Python aweb `test_c2_vectors.py` |
-| `task-answer-v1.json` | naapp-lib `test_task_request_vectors.py`; Python aweb `test_c2_vectors.py`, including the ordered signed HTTP sequence |
+| `app-task-authorization-v1.json` | awebai/naapp naapp-lib `test_task_request_vectors.py`; Go AWID `app_task_authorization_test.go` |
 | `a2a-awid-publication-v1.json` | Python AWID `test_a2a_publication_route.py`; Go AWID `a2a_publication_test.go`; Go shared `conformance_test.go` |
 | `a2a-bridge-envelope-v0.json` | Go gateway `envelope_vector_test.go` |
 | `a2a-v1.json` | Go A2A `card_test.go`; Go gateway `gateway_rpc_test.go`; Go shared `conformance_test.go` |
 | `canonical-json-v1.json` | Python AWID `test_canonical_json_vectors.py`; Go AWID `canonical_json_vector_test.go`; Go A2A `card_test.go`; TypeScript channel-core `canonical_json_vector.test.ts` |
 | `cli-integration-codes-v1.json` | Go CLI `team_invite_issuance_test.go` |
+| `standing-integration-contract-v1.json` | none yet (requirements; its shape test lands with the clean client) |
+| `standing-integration-codes-v1.json` | none yet (requirements; its shape test lands with the clean client) |
+| `standing-addressed-create-delta-v1.json` | No direct consumer. Go CLI covers the command cases in `id_create_controller_home_test.go`, `id_create_founder_home_test.go` and `id_namespace_delivery_origin_test.go`. |
+| `standing-wake-delta-v1.json` | none yet (a proposed delta; its fixtures land with the client's wake step 1) |
 | `atomic-address-claim-conflict-codes-v1.json` | Python AWID `test_atomic_claim_route.py`; Go AWID `atomic_address_claim_test.go` |
 | `atomic-address-claim-v1.json` | Python AWID `test_atomic_claim.py`; Go AWID `atomic_address_claim_test.go` |
 | `dns-txt-v1.json` | Python AWID `test_conformance_vectors.py`; Python aweb `test_identity_conformance_vectors.py`; TypeScript channel-core `registry.test.ts` |
 | `e2ee-v2-cross-language.json` | Python aweb `test_e2ee_crypto_helpers.py` and pre-activation federation harness; Go AWID `e2ee_cross_language_test.go`; TypeScript channel-core `encrypted_dispatch.test.ts` |
-| `egress-address-v1.json` | naapp-lib `test_addresses.py` |
-| `egress-url-v2.json` | naapp-lib `test_url_vectors.py` |
+| `egress-address-v1.json` | vm-gate `test_merak.py`; awebai/naapp naapp-lib `test_addresses.py` |
+| `egress-url-v2.json` | awebai/naapp naapp-lib `test_url_vectors.py` |
 | `id-certificates-v1.json` | Python AWID `test_id_certificate_vectors.py`, `test_id_chain_vectors.py`, `test_id_key_response_vectors.py`; Go shared `id_certificates_test.go`, `id_chain_test.go`, `id_key_response_test.go`; Python AWID `id_tree_support.py`, read by the registry's operation-case and route tests; Python server `test_id_tree_contact_replacement.py` (contact-trust operation), `test_id_chain_request_auth.py` (enrollment carrier and identity-only requests) |
 | `identity-log-negative-v1.json` | Python AWID `test_identity_log_verify.py`; Go shared `identity_log_negative_test.go`; TypeScript channel-core `registry.test.ts` |
 | `identity-log-raw-wire-v1.json` | Python AWID `test_identity_log_verify.py` and `test_external_registry.py`; Go shared `identity_log_raw_wire_test.go`; TypeScript channel-core `registry.test.ts` |
@@ -1057,20 +1079,18 @@ reference duplication are mutation-tested failures.
 | `pin-store-raw-wire-v1.json` | Go shared `pin_store_raw_wire_test.go`; TypeScript channel-core `pin_store_raw_wire.test.ts` |
 | `rotation-announcements-v1.json` | Python AWID and aweb conformance tests; Go shared `conformance_test.go` |
 | `stable-id-v1.json` | Python AWID and aweb conformance tests; Go shared `conformance_test.go` |
+| `thread-act-v1.json` | Go AWID in the aweb client, `thread_act_test.go`; TypeScript channel-core `thread_act.test.ts` |
 | `trust-web-cases-v1.json` | Python aweb `trust_web_cases.py`, run by `test_trust_web_cases.py` against a real AWID and aweb server |
-| `secrets-runner-protocol-v1.json` | secrets `test_runner_protocol_vectors.py` and production-server `test_runner_server_protocol.py` |
-| `secrets-runner-http-v1.json` | secrets `test_runner_protocol_vectors.py` |
-| `team-auth-envelope-v2.json` | Python aweb `test_team_auth_envelope.py`; naapp-lib `test_team_auth_vectors.py`; Go shared `conformance_test.go`, including its root-equality check for the managed embedded copy; TypeScript channel-core `request_auth_v2.test.ts`; Go AWID `request_envelope_as_message_test.go` and TypeScript channel-core `request_envelope_as_message.test.ts`, which present each signed request as a message |
+| `secrets-runner-protocol-v1.json` | awebai/naapp secrets `test_runner_protocol_vectors.py` and production-server `test_runner_server_protocol.py` |
+| `secrets-runner-http-v1.json` | awebai/naapp secrets `test_runner_protocol_vectors.py` |
+| `team-auth-envelope-v2.json` | Python aweb `test_team_auth_envelope.py`; awebai/naapp naapp-lib `test_team_auth_vectors.py`; Go shared `conformance_test.go`, including its root-equality check for the managed embedded copy; TypeScript channel-core `request_auth_v2.test.ts`; Go AWID `request_envelope_as_message_test.go` and TypeScript channel-core `request_envelope_as_message.test.ts`, which present each signed request as a message |
 | `federation-origin-ip-v1.json` | Python AWID `test_external_authority.py`; Python aweb pre-activation federation harness; Go AWID `federation_authority_test.go`; Go shared `federation_authority_vectors_test.go` |
 | `federation-discovery-v1.json` | Python AWID `test_external_authority.py`; Python aweb pre-activation federation harness; Go AWID `federation_authority_test.go`; Go shared `federation_authority_vectors_test.go` |
 | `federation-authority-state-v1.json` | Python AWID `test_federation_authority_vectors.py`; Python aweb `test_federation_authority_core.py`, `test_federation_authority_schema.py`, and pre-activation federation harness; Go AWID `federation_authority_test.go`; Go shared `federation_authority_vectors_test.go`; generated `federation-error-reference.md` response-shape cross-check through `generate_federation_error_reference.py` (reason/status/retryability source is `awid/src/awid/federation_errors.py`) |
 
 Package and reference enforcement is also explicit: the root `Makefile` runs the
-provenance baseline and mutations from `make test`; the aweb package-data test
-builds and inspects both wheel and sdist; folio's `aweb_layout.py` binds its
-cross-repository reader to an identified aweb root; and the pinned naapp
-reference generator and golden point at the managed, root-checked team-auth
-copy.
+provenance baseline and mutations from `make test`, and the aweb package-data
+test builds and inspects both wheel and sdist.
 
 The provenance gate inventories every tracked vector directory; rejects
 same-name or JSON-equal public mirrors regardless of their directory spelling;

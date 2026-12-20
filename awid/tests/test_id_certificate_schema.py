@@ -13,6 +13,8 @@ from uuid import UUID
 import pytest
 from pgdbm.errors import QueryError
 
+from awid_service.standing_feed import new_handle
+
 T0 = datetime(2026, 10, 26, 0, 0, 0, tzinfo=timezone.utc)
 T1 = datetime(2026, 10, 26, 0, 1, 0, tzinfo=timezone.utc)
 INVITATION = UUID("00000000-0000-4000-8000-000000000001")
@@ -32,16 +34,23 @@ async def _identity(db, id_, *, kind="human", domain="example.com"):
 
 
 async def _certificate(
-    db, certificate_id, id_, *, superseded_at=None, invitation_id=None, issuer_key_seq=1
+    db,
+    certificate_id,
+    id_,
+    *,
+    superseded_at=None,
+    invitation_id=None,
+    issuer_key_seq=1,
+    standing_handle=None,
 ):
     await db.execute(
         """
         INSERT INTO {{tables.id_certificates}}
             (certificate_id, id, domain, parent_kind, parent_id, kind, issuer_key,
              signed_json, supporting_chain_json, issuer_key_seq, invitation_id,
-             registered_at, superseded_at)
+             registered_at, superseded_at, standing_handle)
         VALUES ($1, $2, 'example.com', 'namespace', 'example.com', 'human', 'did:key:z6Mk',
-                '{}', '{}', $3, $4, $5, $6)
+                '{}', '{}', $3, $4, $5, $6, $7)
         """,
         certificate_id,
         id_,
@@ -49,6 +58,7 @@ async def _certificate(
         invitation_id,
         T0,
         superseded_at,
+        new_handle() if standing_handle is None else standing_handle,
     )
 
 
@@ -96,6 +106,21 @@ async def test_a_certificate_revision_is_registered_once(awid_db_infra):
     await _certificate(db, "sha256:aa", "did:aw:alice", superseded_at=T1)
     with pytest.raises(QueryError):
         await _certificate(db, "sha256:aa", "did:aw:alice")
+
+
+@pytest.mark.asyncio
+async def test_a_standing_handle_is_sixteen_bytes_and_names_one_certificate(
+    awid_db_infra,
+):
+    db = awid_db_infra.get_manager("aweb")
+    await _identity(db, "did:aw:alice")
+    await _identity(db, "did:aw:bob")
+    with pytest.raises(QueryError):
+        await _certificate(db, "sha256:aa", "did:aw:alice", standing_handle=b"short")
+    handle = new_handle()
+    await _certificate(db, "sha256:aa", "did:aw:alice", standing_handle=handle)
+    with pytest.raises(QueryError):
+        await _certificate(db, "sha256:bb", "did:aw:bob", standing_handle=handle)
 
 
 @pytest.mark.asyncio

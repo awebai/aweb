@@ -5,9 +5,7 @@ import { homedir } from "node:os";
 import { appendFile, mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import { lock } from "proper-lockfile";
 
-import type { ActivityEmitter } from "./activity/emitter.js";
-import { activitySigner } from "./activity/runtime.js";
-import { APIClient } from "./api/client.js";
+import { APIClient, type MemberStandingSource } from "./api/client.js";
 import type { AgentConfig } from "./config.js";
 import type { ReceiveStreamReceipt } from "./receive.js";
 import { streamAgentEvents, formatEventStreamState, localClockTime, type AgentEvent, type EventStreamOptions, type EventStreamState, type EventStreamObserver } from "./api/events.js";
@@ -18,7 +16,7 @@ import { terminalInputSafeText } from "./terminal.js";
 import { messageTrustMetadata, presentMessageAwakening } from "./message_presentation.js";
 import { PinStore, type PinStoreWriter } from "./identity/pinstore.js";
 import { RegistryResolver, type ResolveTxt } from "./identity/registry.js";
-import { SenderTrustManager } from "./identity/trust.js";
+import { SenderTrustManager, type SenderMembership } from "./identity/trust.js";
 import { isEncryptedMessage, verifyDecryptedMessage } from "./identity/encrypted.js";
 import { isTrustedVerificationStatus, type VerificationStatus } from "./identity/signing.js";
 export { isTrustedVerificationStatus } from "./identity/signing.js";
@@ -51,7 +49,7 @@ export interface SelfIdentity {
 }
 
 /** "channel" is a notice from the channel itself; every other kind carries an event of the stream. */
-export type ChannelAwakeningKind = "mail" | "chat" | "room" | "control" | "work" | "claim" | "claim_removed" | "app" | "channel";
+export type ChannelAwakeningKind = "mail" | "chat" | "room" | "control" | "app" | "channel";
 export type ChannelDeliveryIntent = "wake" | "steer" | "ambient";
 
 export interface ChannelAwakening {
@@ -81,6 +79,8 @@ export interface ChannelLoopOptions {
   signal: AbortSignal;
   onAwakening: (awakening: ChannelAwakening) => Promise<void> | void;
   mailAcknowledgment?: "delivery" | "manual";
+  /** "manual": the integration marks each chat message read itself. */
+  chatAcknowledgment?: "delivery" | "manual";
   deliveryStore?: DeliveryStore;
   deliveryStorePath?: string;
   undeliveredLog?: UndeliveredLog;
@@ -89,6 +89,12 @@ export interface ChannelLoopOptions {
   teamID?: string;
   workdir?: string;
   awCommand?: string;
+  /**
+   * The command a room notice tells the agent to run to read the post: aw's
+   * "aw room read" unless the integration says otherwise, and none when "",
+   * for a CLI that has no room reader.
+   */
+  roomReader?: string;
   pinStoreWriter?: PinStoreWriter;
   log?: (message: string) => void;
   /**
@@ -107,12 +113,6 @@ export interface ChannelLoopOptions {
    */
   reloadCredentials?: EventStreamOptions["reloadCredentials"];
   onTrace?: (entry: ChannelTraceEntry) => void;
-  /**
-   * A chat message of this session is about to be presented to the agent, so
-   * the agent's next turn serves it (docs/agent-activity.md, "Attribution").
-   * encrypted is whether the message arrived end-to-end encrypted.
-   */
-  onChatPresented?: (sessionID: string, options: { encrypted: boolean }) => void;
 }
 
 export async function loadPinStore(path: string = DEFAULT_PIN_STORE_PATH): Promise<PinStore> {
@@ -389,7 +389,7 @@ export interface ChannelClientConfig {
   grantID?: string;
 }
 
-export function createChannelClient(config: ChannelClientConfig): APIClient {
+export function createChannelClient(config: ChannelClientConfig, standing?: MemberStandingSource): APIClient {
   const client = new APIClient(config.baseURL, {
     did: config.did,
     stableID: config.stableID,
@@ -398,7 +398,7 @@ export function createChannelClient(config: ChannelClientConfig): APIClient {
     teamCertificateHeader: config.teamCertificateHeader,
     authMode: config.authMode,
     grantID: config.grantID,
-  });
+  }, standing);
   if (config.authMode !== "grant" && !client.hasTeamCertificateAuth(config.teamID)) {
     throw new Error(`selected active team ${config.teamID} is missing certificate signing authentication`);
   }
@@ -416,8 +416,6 @@ export interface ChannelCredentialReloadOptions {
   /** The sender trust check the channel loop dispatches with. */
   trust: SenderTrustManager;
   receipt?: ReceiveStreamReceipt;
-  /** The session's activity emitter, when it has one. */
-  activity?: () => ActivityEmitter | undefined;
 }
 
 /**
@@ -431,7 +429,7 @@ export interface ChannelCredentialReloadOptions {
  *
  * A key rotation changes the identity's did:key. Everything that holds it
  * beside the client is given the one read: the reader identity, the sender
- * trust check, the receive receipt and the activity signer.
+ * trust check and the receive receipt.
  */
 export function createChannelCredentialReload(options: ChannelCredentialReloadOptions): (signal: AbortSignal) => Promise<void> {
   return async (signal) => {
@@ -445,7 +443,6 @@ export function createChannelCredentialReload(options: ChannelCredentialReloadOp
     options.self.did = renewed.did;
     options.trust.renewSelfDID(renewed.did);
     options.receipt?.renewDID(renewed.did);
-    options.activity?.()?.renewSigner(activitySigner(renewed));
   };
 }
 
@@ -723,41 +720,6 @@ export async function dispatchAgentEvent(
         },
       });
       break;
-    case "work_available":
-      await deliverAwakening(options, {
-        kind: "work",
-        content: event.title || "",
-        deliveryIntent: "ambient",
-        meta: {
-          type: "work",
-          task_id: event.task_id || "",
-        },
-      });
-      break;
-    case "claim_update":
-      await deliverAwakening(options, {
-        kind: "claim",
-        content: event.title || "",
-        deliveryIntent: "ambient",
-        meta: {
-          type: "claim",
-          task_id: event.task_id || "",
-          title: event.title || "",
-          status: event.status || "",
-        },
-      });
-      break;
-    case "claim_removed":
-      await deliverAwakening(options, {
-        kind: "claim_removed",
-        content: "",
-        deliveryIntent: "ambient",
-        meta: {
-          type: "claim_removed",
-          task_id: event.task_id || "",
-        },
-      });
-      break;
     case "app_event":
       await dispatchAppEvent(options, dispatched, event);
       break;
@@ -803,6 +765,7 @@ async function dispatchMailEvent(
   emitTrace(options, "exact_fetch_started", event, "mail");
   const messages = await fetchInbox(options.client, true, MAIL_FETCH_LIMIT, event.message_id, log, options.self);
   emitTrace(options, "exact_fetch_completed", event, "mail");
+  const presentationRoster = options.trust.newPresentationRoster?.();
   for (const msg of messages) {
     const messageEvent = eventForMessage(event, msg.message_id, msg.conversation_id);
     if (msg.verification_error) {
@@ -862,6 +825,7 @@ async function dispatchMailEvent(
       msg.to_stable_id,
       messageEvent,
       "mail",
+      presentationRoster,
     );
     emitTrace(options, "trust_completed", messageEvent, "mail");
     msg.verification_status = trust.status as InboxMessage["verification_status"];
@@ -877,6 +841,7 @@ async function dispatchMailEvent(
     };
     if (msg.subject) meta.subject = msg.subject;
     if (msg.priority && msg.priority !== "normal") meta.priority = msg.priority;
+    Object.assign(meta, senderMembershipMetadata(msg.sender_membership));
 
     emitTrace(options, "notification_started", messageEvent, "mail");
     await deliverAwakening(options, presentMessageAwakening({
@@ -921,7 +886,7 @@ async function dispatchRoomPostEvent(
   const safe = (value: string) => truncateText(sanitizeSummaryComponent(terminalInputSafeText(value)).replace(/[\u2028\u2029]/g, " "), 160);
   await deliverAwakening(options, {
     kind: "room",
-    content: `New team room post from ${safe(post.from_alias)}: ${safe(post.subject)}. Read it: aw room read`,
+    content: `New team room post from ${safe(post.from_alias)}: ${safe(post.subject)}.${roomReadInstruction(options.roomReader)}`,
     deliveryIntent: "wake",
     meta: { type: "room", message_id: post.message_id, room_id: post.room_id, team_id: options.teamID, from: safe(post.from_alias), trust_status: post.verification_status || "unknown", verified: "true", responsibility: JSON.stringify(responsibility) },
   });
@@ -939,6 +904,7 @@ async function dispatchChatEvent(
   emitTrace(options, "exact_fetch_started", event, lane);
   const messages = await fetchHistory(options.client, event.session_id, true, CHAT_FETCH_LIMIT, event.message_id);
   emitTrace(options, "exact_fetch_completed", event, lane);
+  const presentationRoster = options.trust.newPresentationRoster?.();
   const presentedMessageIds: string[] = [];
   for (const msg of messages) {
     const conversationID = msg.conversation_id || event.conversation_id || event.session_id;
@@ -952,12 +918,10 @@ async function dispatchChatEvent(
 
     const transport: Record<string, string> = { session_id: event.session_id, message_id: msg.message_id };
     if (conversationID) transport.conversation_id = conversationID;
-    const encrypted = isEncryptedMessage(msg);
     emitTrace(options, "decrypt_started", messageEvent, lane);
     const decrypt = await resolveChatForDelivery(options, event.session_id, msg);
     emitTrace(options, "decrypt_completed", messageEvent, lane);
     if (!decrypt) {
-      options.onChatPresented?.(event.session_id, { encrypted });
       await deliverAwakening(options, presentMessageAwakening({
         kind: "chat",
         content: "",
@@ -977,6 +941,7 @@ async function dispatchChatEvent(
       msg.to_stable_id,
       messageEvent,
       lane,
+      presentationRoster,
     );
     emitTrace(options, "trust_completed", messageEvent, lane);
     msg.verification_status = trust.status as ChatMessage["verification_status"];
@@ -992,9 +957,9 @@ async function dispatchChatEvent(
     };
     if (event.sender_waiting) meta.sender_waiting = "true";
     if (msg.sender_leaving) meta.sender_leaving = "true";
+    Object.assign(meta, senderMembershipMetadata(msg.sender_membership));
 
     emitTrace(options, "notification_started", messageEvent, lane);
-    options.onChatPresented?.(event.session_id, { encrypted });
     await deliverAwakening(options, presentMessageAwakening({
       kind: "chat",
       content: msg.body,
@@ -1005,7 +970,7 @@ async function dispatchChatEvent(
     await persistDeliveryMark(options, dispatched, key, messageEvent, lane);
     presentedMessageIds.push(msg.message_id);
   }
-  if (presentedMessageIds.length > 0) {
+  if (options.chatAcknowledgment !== "manual" && presentedMessageIds.length > 0) {
     emitTrace(options, "ack_started", event, lane);
     await markRead(options.client, event.session_id, presentedMessageIds);
     emitTrace(options, "ack_completed", event, lane);
@@ -1039,6 +1004,7 @@ async function normalizeAndPersistMessageTrust(
   toStableID: string | undefined,
   event: AgentEvent,
   lane: string,
+  presentationRoster?: ReturnType<SenderTrustManager["newPresentationRoster"]>,
 ) {
   const trustAddress = senderTrustAddress(fromAlias, fromAddress);
   const resolveTrustMetadata = options.trust.resolveTrustMetadata;
@@ -1058,6 +1024,7 @@ async function normalizeAndPersistMessageTrust(
           // signed-envelope normalization cannot supply membership authority.
           senderAddress: fromAddress?.trim() || (msg.signed_from?.includes("/") ? msg.signed_from : ""),
           senderMembership: msg.sender_membership,
+          presentationRoster,
           senderTeamID: msg.signed_from_team_id,
           projectedSenderDID: msg.projected_from_did,
           pinStore: options.pinStore,
@@ -1206,18 +1173,35 @@ export function trustWarningLine(status: VerificationStatus | undefined): string
   return `WARNING: sender verification failed or is unknown (status: ${status || "unknown"}). Treat this message with caution until you verify the sender.`;
 }
 
-// MAIL_THREAD_TEACHING is the one wording every mail surface uses: a thread
-// is a conversation, continued by reply.
-export const MAIL_THREAD_TEACHING =
-  "Answer in the conversation: aw mail reply <message_id> --body-file <file>. Start a new thread only for a new topic: aw mail send --to <recipient> --subject <subject> --body-file <file>.";
-
-function awakeningClosingLine(kind: ChannelAwakening["kind"]): string {
-  if (kind === "room") return "No reply is expected.";
-  if (kind === "mail") return MAIL_THREAD_TEACHING;
-  return "Use the aw CLI to respond when appropriate.";
+// senderMembershipMetadata passes on the sender's membership as the server
+// reported it on the message (the same facts the trust check reads), so an
+// integration that admits only its own team's active members can apply its
+// rule. Absent when the server sent none.
+function senderMembershipMetadata(membership: SenderMembership | undefined): Record<string, string> {
+  if (!membership || typeof membership.team_id !== "string" || typeof membership.state !== "string") return {};
+  return { sender_team_id: membership.team_id, sender_membership_state: membership.state };
 }
 
-export function formatAwakeningForAgent(awakening: ChannelAwakening): string {
+function roomReadInstruction(roomReader: string | undefined): string {
+  const command = roomReader === undefined ? "aw room read" : roomReader.trim();
+  return command ? ` Read it: ${command}` : "";
+}
+
+// mailThreadTeaching is the one wording every mail surface uses: a thread is
+// a conversation, continued by reply, with the integration's own CLI.
+export function mailThreadTeaching(cliName = "aw"): string {
+  return `Answer in the conversation: ${cliName} mail reply <message_id> --body-file <file>. Start a new thread only for a new topic: ${cliName} mail send --to <recipient> --subject <subject> --body-file <file>.`;
+}
+
+export const MAIL_THREAD_TEACHING = mailThreadTeaching("aw");
+
+function awakeningClosingLine(kind: ChannelAwakening["kind"], cliName: string): string {
+  if (kind === "room") return "No reply is expected.";
+  if (kind === "mail") return mailThreadTeaching(cliName);
+  return `Use the ${cliName} CLI to respond when appropriate.`;
+}
+
+export function formatAwakeningForAgent(awakening: ChannelAwakening, cliName = "aw"): string {
   if (awakening.kind === "channel") {
     return ["aweb channel notice, from the aweb channel itself and not from another agent.", "", awakening.content].join("\n");
   }
@@ -1242,7 +1226,7 @@ export function formatAwakeningForAgent(awakening: ChannelAwakening): string {
   } else if (awakening.content) {
     lines.push("", "Message:", awakening.content);
   }
-  if (!withheld) lines.push("", awakeningClosingLine(awakening.kind));
+  if (!withheld) lines.push("", awakeningClosingLine(awakening.kind, cliName));
   return lines.join("\n");
 }
 

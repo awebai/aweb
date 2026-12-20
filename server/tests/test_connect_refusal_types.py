@@ -28,7 +28,6 @@ async def test_connect_refuses_wrong_observation_with_stable_code_and_actionable
         hostname="",
         workspace_path="",
         repo_origin="",
-        role="",
         human_name="",
         agent_type="agent",
     )
@@ -75,7 +74,6 @@ async def test_workspace_profile_requires_the_bounded_named_input():
             hostname="",
             workspace_path="",
             repo_origin="",
-            role="",
             human_name="",
             agent_type="agent",
             workspace_profile="hosted_mcp",

@@ -166,7 +166,7 @@ async def test_server_without_service_token_signs_all_private_and_fresh_reads(
         assert [
             c.certificate_id for c in await client.list_team_certificates(DOMAIN, TEAM)
         ] == [private_team.server_cert["certificate_id"]]
-        # app_tasks and hook_bindings require these fresh methods.
+        # Hook bindings, controller import and certificate auth require these fresh methods.
         assert (await client.get_team_fresh(DOMAIN, TEAM)).team_did_key == team.did
         assert await client.get_team_public_key_fresh(DOMAIN, TEAM) == team.did
         assert await client.get_team_revocations_fresh(DOMAIN, TEAM) == set(revoked)
@@ -207,12 +207,16 @@ async def test_signing_is_scoped_to_team_read_paths_and_configured_registry(real
             await client._request_json("GET", f"/v1/namespaces/{DOMAIN}/teams/other")
         )["team_did_key"] == other.did
         assert_signed_by(calls[-1], did_from_public_key(other_public))
+        address_list = await client._request_json(
+            "GET", f"/v1/namespaces/{DOMAIN}/addresses"
+        )
+        assert address_list["addresses"] == []
+        assert "authorization" not in calls[-1].headers
         for method, path, origin, status in [
             ("GET", BASE, "https://foreign.example", 403),
             ("GET", BASE.replace(TEAM, "unknown"), None, 404),
             ("GET", BASE + "/certificates/another-members-blob", None, 401),
             ("GET", BASE + "/server", None, 404),
-            ("GET", f"/v1/namespaces/{DOMAIN}/addresses", None, 404),
             ("POST", BASE + "/certificates", None, 422),
         ]:
             with pytest.raises(RegistryError) as refused:
@@ -358,7 +362,7 @@ def test_member_key_path_that_is_not_a_regular_file_refused_at_startup(
 async def test_real_private_team_verification_revocation_and_recovery(
     real_stack, private_team, redis, monkeypatch
 ):
-    """Real AWID gates + aweb's member, app-task and hook authority consumers."""
+    """Real AWID gates + aweb's member and hook authority consumers."""
     import hashlib
     from datetime import datetime, timedelta, timezone
 
@@ -367,7 +371,6 @@ async def test_real_private_team_verification_revocation_and_recovery(
     from awid.signing import sign_message
     from aweb.team_auth_envelope import compact_team_auth_payload
     from aweb.team_auth_deps import verify_request_certificate
-    from aweb.coordination.app_tasks import verify_authorization_certificate
     from aweb.hook_bindings import core_owner_act_verifier, OwnerActTeamKeyUnavailable
     from awid_service.testing import TXTAnswers
     from aweb_naapp.hooks.owner_act import owner_act_signing_bytes, hook_binding_subject
@@ -403,7 +406,7 @@ async def test_real_private_team_verification_revocation_and_recovery(
         {
             "type": "http",
             "method": "GET",
-            "path": "/v1/tasks",
+            "path": "/v1/agents",
             "query_string": b"",
             "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()],
             "app": SimpleNamespace(
@@ -415,14 +418,6 @@ async def test_real_private_team_verification_revocation_and_recovery(
             ),
         }
     )
-    authorization = {
-        "payload": {
-            "team_id": TEAM_ID,
-            "certificate_id": member_cert["certificate_id"],
-            "actor_did_key": member_did,
-        },
-        "certificate": _encode_certificate(member_cert),
-    }
     moment = datetime.now(timezone.utc)
     act = {
         "v": 1,
@@ -469,9 +464,6 @@ async def test_real_private_team_verification_revocation_and_recovery(
         assert (await verify_request_certificate(request, aweb_infra))[
             "alias"
         ] == "alice"
-        assert (await verify_authorization_certificate(request, authorization))[0][
-            "alias"
-        ] == "alice"
         await verifier.prepare(
             signing, sign_message(bytes(team_key), signing), team_id=TEAM_ID
         )
@@ -480,10 +472,7 @@ async def test_real_private_team_verification_revocation_and_recovery(
         ] == "alice"
         assert (await hosted.get_team(DOMAIN, TEAM)).team_did_key == team_did
         await team.revoke(server_cert)
-        # Fresh app and hook reads refuse immediately, even with warm caches.
-        with pytest.raises(HTTPException) as app_denied:
-            await verify_authorization_certificate(request, authorization)
-        assert app_denied.value.status_code == 503
+        # Fresh hook reads refuse immediately, even with warm caches.
         with pytest.raises(OwnerActTeamKeyUnavailable):
             await verifier.prepare(
                 signing, sign_message(bytes(team_key), signing), team_id=TEAM_ID

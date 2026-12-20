@@ -282,7 +282,7 @@ async def _local_envelope_recipient(
 ) -> Recipient:
     """Residence for a validated address or an already-authorized participant.
 
-    Continuations (docs/identity-messaging-contract.md:313-318) makes exact-DID residence
+    Continuations (docs/identity-messaging-contract.md:315-320) makes exact-DID residence
     independent of team membership. Neither read grants a team actor.
     """
     if address_binding is not None:
@@ -320,7 +320,7 @@ async def _verified_delivery_replay(
     """Verify integrity and require age only without an exact plaintext receipt.
 
     Receiver-Wide Replay And Contact Compatibility
-    (docs/identity-messaging-contract.md:338-370); Antares69b3a50a. Current
+    (docs/identity-messaging-contract.md:340-372); Antares69b3a50a. Current
     authority is still checked by the caller and rechecked under Phase-B locks.
     Encrypted integrity verification retains its ordinary ingestion window.
     """
@@ -543,6 +543,10 @@ async def receive_federated_message(
                 recipient=recipient,
                 authority_token=authority_token,
                 registry_client=registry_client,
+                domain_authority=getattr(
+                    request.app.state, "federation_authority", None
+                ),
+                source_ip=request_client_address(request),
                 stored_route_continuation=stored_route,
                 stored_route_snapshot=stored_route_snapshot,
                 envelope_hash_override=ingress_envelope_hash,

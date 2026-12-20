@@ -416,8 +416,7 @@ revision may differ.
   `:351`; `server/src/aweb/routes/chat.py:1152`). Same-server cross-team alias
   resolution exists (`server/src/aweb/routes/chat.py:944`), and sends target the
   non-left participant set (`server/src/aweb/routes/chat.py:1096`). Reuse these.
-- Membership removal storage exists in migration 006
-  (`server/src/aweb/migrations/aweb/006_chat_participants_left_at.sql:6`), but
+- Membership removal storage exists (`chat_participants.left_at`), but
   public add/remove management is missing. `sender_leaving` ends a wait/turn,
   not membership (`docs/e2e-messaging-contract.md:715`). Pending/read authorization
   is not a membership fence (`server/src/aweb/messaging/chat.py:506`).

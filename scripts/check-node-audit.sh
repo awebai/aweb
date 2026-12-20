@@ -62,6 +62,7 @@ run_audits() {
   # Weak by construction (see header), but a regression here is still real.
   audit_package "packages/channel" "weak: runtime deps arrive via a file: link, not audited here" || advisory_found=1
   audit_package "packages/pi-extension" "weak: same file: link structure as channel" || advisory_found=1
+  audit_package "packages/pi-standing" "weak: same file: link structure as channel" || advisory_found=1
   [ "$provenance_ok" -eq 1 ] && [ "$advisory_found" -eq 0 ]
 }
 
@@ -127,7 +128,7 @@ fi
 if [ "$provenance_ok" -eq 0 ]; then
   printf '\nFAIL: the build-provenance check did not pass. This is NOT an advisory\n'
   printf 'finding. It usually means the workspace dependencies are not installed:\n'
-  printf '  (cd packages/channel-core && npm ci) && (cd packages/channel && npm ci) && (cd packages/pi-extension && npm ci)\n'
+  printf '  (cd packages/channel-core && npm ci) && (cd packages/channel && npm ci) && (cd packages/pi-extension && npm ci) && (cd packages/pi-standing && npm ci)\n'
 fi
 if [ "$advisory_found" -eq 1 ]; then
   printf '\nFAIL: a Node production dependency has an advisory at or above %s.\n' "$AUDIT_LEVEL"

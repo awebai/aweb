@@ -41,6 +41,10 @@ type callKey struct {
 func (k callKey) String() string { return k.File + ":" + k.Symbol + ": " + k.Callee }
 
 const strictModule = "cli/go/internal/signaturewire/signature.go"
+
+// awebStrictModule is aweb's own copy of the shared verifier (aweb-adyx.11.8);
+// it holds the same raw primitives, in the same functions.
+const awebStrictModule = "cli/go/aweb/internal/signaturewire/signature.go"
 const signerSign = "crypto.Signer.Sign"
 
 func excluded(file string) bool {
@@ -240,7 +244,7 @@ func checkPrimitiveUses(observed map[siteKey]map[string]int, exemptions []callEx
 	}
 	for key, uses := range observed {
 		// Raw signing, verification and profile checks live in signaturewire.
-		shared := key.File == strictModule && (key.Symbol == "Verify" || key.Symbol == "SignBytes" || key.Symbol == "PrimePoint" || key.Symbol == "ValidIDSignatureShape")
+		shared := (key.File == strictModule || key.File == awebStrictModule) && (key.Symbol == "Verify" || key.Symbol == "SignBytes" || key.Symbol == "PrimePoint" || key.Symbol == "ValidIDSignatureShape")
 		if shared {
 			continue
 		}

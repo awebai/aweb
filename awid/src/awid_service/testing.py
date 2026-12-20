@@ -397,9 +397,15 @@ class Registry:
         namespace_key = await self.ensure_namespace(
             domain=domain, controller=bytes(controller)
         )
+        expected_team_did_key = await self.db.fetch_value(
+            "SELECT team_did_key FROM {{tables.teams}} WHERE domain = $1 AND name = $2 AND deleted_at IS NULL",
+            domain,
+            name,
+        )
         await self._client().rotate_team_key(
             domain,
             name,
+            expected_team_did_key=expected_team_did_key,
             new_team_did_key=team_did_key,
             namespace_controller_signing_key=namespace_key,
         )

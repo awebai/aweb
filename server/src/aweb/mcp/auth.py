@@ -63,7 +63,7 @@ class AuthContext:
     ) -> AuthContext:
         """Adapt the shared HTTP principal without selecting another membership.
 
-        Global And Local Identities (docs/identity-messaging-contract.md:68-94) keeps
+        Global And Local Identities (docs/identity-messaging-contract.md:68-104) keeps
         DID-scoped messaging
         independent of team selection. Transport metadata adds no authority.
         """

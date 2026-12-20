@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from awid.address_names import address_name_key
 from awid.a2a_publication import (
     A2A_AUTHORITY_SELF_DELEGATION,
     A2A_AUTHORITY_SELF_IDENTITY_KEY,
@@ -180,11 +181,12 @@ async def _seed_address(client, awid_db_infra, controller_identity):
     )
     await db.execute(
         """
-        INSERT INTO {{tables.public_addresses}} (namespace_id, name, did_aw)
-        VALUES ($1, $2, $3)
+        INSERT INTO {{tables.public_addresses}} (namespace_id, name, name_key, did_aw)
+        VALUES ($1, $2, $3, $4)
         """,
         ns["namespace_id"],
         "research",
+        address_name_key("research"),
         identity_did_aw,
     )
     return {

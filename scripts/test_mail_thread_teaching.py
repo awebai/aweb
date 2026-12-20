@@ -10,8 +10,10 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = "cli/go/cmd/aw/mail.go"
 # Each copy, and whether it is Markdown that may set commands in code spans.
+# channel-core builds its wording from the integration's CLI name, so its copy is
+# the aw wording its own test requires of a rendered mail wake.
 COPIES = {
-    "packages/channel-core/src/channel.ts": False,
+    "packages/channel-core/test/channel_core_dispatch.test.ts": False,
     "skills/aweb-messaging/SKILL.md": False,
     "packages/codex-plugin/skills/aweb-messaging/SKILL.md": False,
     "docs/mail-and-chat.md": True,

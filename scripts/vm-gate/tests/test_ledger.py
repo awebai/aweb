@@ -82,7 +82,7 @@ class LedgerTests(unittest.TestCase):
     def test_skip_is_a_target_result_only(self):
         with LedgerLease(self.path, TREE) as lease:
             before = lease.snapshot(self.root / "snapshot.tsv")
-            skipped = row(stage="integration/e2e-naapp", status="skipped")
+            skipped = row(stage="integration/_candidate-oats", status="skipped")
             self.assertEqual(lease.import_rows(before, before + skipped), 1)
             with self.assertRaisesRegex(Infrastructure, "invalid verdict"):
                 lease.import_rows(

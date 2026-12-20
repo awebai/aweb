@@ -4,7 +4,14 @@ import logging
 
 import pytest
 
-from aweb.hooks import HeldMutationEvents
+from aweb.hooks import (
+    HeldMutationEvents,
+    MutationDeliveryFailed,
+    MutationDeliveryOutcome,
+    MutationDeliveryStage,
+    MutationDeliveryStatus,
+    fire_mutation_callback,
+)
 
 
 @pytest.mark.asyncio
@@ -55,3 +62,25 @@ async def test_a_failing_on_mutation_is_logged_and_the_later_events_still_fire(c
     assert [record.getMessage() for record in caplog.records] == [
         "on_mutation callback failed for task.comment_added",
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_callbacks_failed_outcome_survives_the_shared_callback_adapter():
+    incomplete = MutationDeliveryOutcome(
+        status=MutationDeliveryStatus.FAILED,
+        failed_stages=(MutationDeliveryStage.PUBLICATION,),
+    )
+
+    async def callback(name, context):
+        return incomplete
+
+    assert await fire_mutation_callback(callback, "message.sent", {}) is incomplete
+    with pytest.raises(MutationDeliveryFailed) as refused:
+        incomplete.require_delivery()
+    assert refused.value.outcome is incomplete
+    assert (
+        str(refused.value)
+        == "Mutation delivery is incomplete. Retry the pending delivery or cleanup operation."
+    )
+    absent = await fire_mutation_callback(None, "message.sent", {})
+    assert absent.status is MutationDeliveryStatus.NOT_CONFIGURED

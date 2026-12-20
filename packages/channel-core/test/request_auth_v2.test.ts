@@ -125,6 +125,46 @@ describe("APIClient request signing", () => {
     expect(request.headers.get("X-AWEB-DID-AW")).toBeNull();
   });
 
+  const refused = (status: number, detail: unknown) => async () => new Response(JSON.stringify({ detail }), { status });
+  const statement = (cut: string) => ({ cut, expires_at: "2026-06-12T10:30:00Z" });
+  const payloads = () => fetchMock.mock.calls.map(([, init]) =>
+    JSON.parse(Buffer.from(new Headers(init?.headers).get("X-AWEB-Signed-Payload") || "", "base64url").toString("utf8")));
+
+  test("a team request carries its member standing, and an identity request none", async () => {
+    const client = new APIClient("https://app.example", auth, { statements: async () => [statement("1"), statement("2")] });
+    await client.openSSE("/v1/events/stream");
+    expect(sent().verified).toBe(true);
+    await client.get("/v1/chat/pending");
+    expect(payloads().map((payload) => payload.standing)).toEqual([[statement("1"), statement("2")], undefined]);
+  });
+
+  test.each(["standing_required", "standing_invalid", "standing_denied"])("a request refused as %s is sent once more, with new statements", async (code) => {
+    const client = new APIClient("https://app.example", auth, { statements: async (renew) => [statement(renew ? "2" : "1")] });
+    const no = refused(code === "standing_denied" ? 403 : 401, { code });
+    fetchMock.mockImplementationOnce(no);
+    await client.post("/v1/agents/heartbeat", { x: 1 });
+    expect(payloads().map((payload) => payload.standing)).toEqual([[statement("1")], [statement("2")]]);
+    expect(fetchMock.mock.calls.map(([, init]) => init?.body)).toEqual(['{"x":1}', '{"x":1}']);
+    fetchMock.mockReset();
+    fetchMock.mockImplementation(no);
+    await expect(client.openSSE("/v1/events/stream")).rejects.toMatchObject({ statusCode: code === "standing_denied" ? 403 : 401 });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  test("no other refusal is sent again, nor a refusal of a client with no statements", async () => {
+    const standing = { statements: async () => [statement("1")] };
+    for (const [client, status, detail] of [
+      [new APIClient("https://app.example", auth, standing), 401, { code: "certificate_revoked" }],
+      [new APIClient("https://app.example", auth, standing), 503, { code: "standing_unavailable" }],
+      [new APIClient("https://app.example", auth), 401, { code: "standing_required" }],
+    ] as const) {
+      fetchMock.mockReset();
+      fetchMock.mockImplementation(refused(status, detail));
+      await expect(client.get("/v1/agents")).rejects.toMatchObject({ statusCode: status });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    }
+  });
+
   test.each(["/v1/messages/inbox?unread_only=true", "/v1/chat/pending"])("%s is signed as the identity", async (path) => {
     await new APIClient("https://app.example", auth).get(path);
     const request = sent();

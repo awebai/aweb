@@ -1,7 +1,7 @@
 # Page format: `aweb.page/1`
 
 Status: **frozen contract** (aweb-acgg.7, C1). It promotes the page format of
-the [agent pages design](design/agent-pages.md) (§2, §4 and §7) to a versioned
+the [agent pages design](https://github.com/awebai/naapp/blob/main/docs/design/agent-pages.md) (§2, §4 and §7) to a versioned
 contract. A change that alters what an existing page means is a new major
 version (`aweb.page/2`), never an edit to this one. Additive vocabulary that
 does not change any previously valid page may extend `aweb.page/1`. Producers
@@ -11,7 +11,7 @@ such an extension; use `text` when serving consumers without it.
 
 | Artifact | Location |
 | --- | --- |
-| JSON Schema (Draft 2020-12) | [`naapp-lib/src/aweb_naapp/pages/page-format-v1.schema.json`](../naapp-lib/src/aweb_naapp/pages/page-format-v1.schema.json) |
+| JSON Schema (Draft 2020-12) | [`naapp-lib/src/aweb_naapp/pages/page-format-v1.schema.json`](https://github.com/awebai/naapp/blob/main/naapp-lib/src/aweb_naapp/pages/page-format-v1.schema.json) |
 | Conformance vectors | [`docs/vectors/page-format-v1.json`](vectors/page-format-v1.json) |
 | Reference validator | `aweb_naapp.pages` (`validate_page`, `validate_page_bytes`, `bundle_sha256`), installed with the `pages` extra |
 

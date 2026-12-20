@@ -19,7 +19,7 @@ from aweb.mcp.server import create_mcp_app
 from aweb.mcp.signing import HostedMessageSigningResult, canonical_signed_payload
 from aweb.messaging import chat, conversations
 from awid.signing import sign_message
-from test_agent_status_host_http import _team_request
+from team_request_support import _team_request
 from test_dashboard import _make_jwt
 from test_dashboard_privacy import TEAM, _request, privacy_app
 from test_messages_http import _make_keypair
@@ -277,52 +277,6 @@ async def test_installed_apps_hides_unauthorized_and_unknown_team(
 
     _same_not_found(await request(other), await request("absent:example.test"))
     assert (await request(TEAM)).status_code == 200
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "resource,column,payload",
-    [
-        ("roles", "team_roles_id", {"bundle": {"roles": {}}}),
-        (
-            "instructions",
-            "team_instructions_id",
-            {"document": {"body_md": "private instructions"}},
-        ),
-    ],
-)
-async def test_activation_hides_other_teams_version(
-    privacy_app, resource, column, payload
-):
-    env = privacy_app
-    other = await _foreign_team(env)
-    created = await _team_request(env, "alice", "POST", f"/v1/{resource}", payload)
-    assert created.status_code == 200, created.text
-    rid = created.json()[column]
-    table = "team_roles" if resource == "roles" else "team_instructions"
-    await env.db.execute(
-        f"UPDATE {{{{tables.{table}}}}} SET team_id=$2 WHERE id=$1", UUID(rid), other
-    )
-    before = await env.db.fetch_one(
-        f"SELECT * FROM {{{{tables.{table}}}}} WHERE id=$1", UUID(rid)
-    )
-
-    async def activate(target):
-        return await _team_request(
-            env, "alice", "POST", f"/v1/{resource}/{target}/activate"
-        )
-
-    _same_not_found(await activate(rid), await activate(str(uuid4())))
-    assert (
-        await env.db.fetch_one(
-            f"SELECT * FROM {{{{tables.{table}}}}} WHERE id=$1", UUID(rid)
-        )
-        == before
-    )
-    await env.db.execute(
-        f"UPDATE {{{{tables.{table}}}}} SET team_id=$2 WHERE id=$1", UUID(rid), TEAM
-    )
-    assert (await activate(rid)).status_code == 200
 
 
 @pytest.mark.asyncio

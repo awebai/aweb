@@ -26,12 +26,18 @@ import pytest_asyncio  # noqa: E402
 from pgdbm import AsyncDatabaseManager, DatabaseConfig  # noqa: E402
 
 from awid.db_config import build_database_config  # noqa: E402
+from aweb.connection_scope import DatabaseManager  # noqa: E402
 from aweb.migrations import apply_native_migrations  # noqa: E402
+from tests.connection_held_guard import ConnectionHeldGuard, install  # noqa: E402
+
+# aweb-aegq.2.9: no product code waits on the network while it holds a
+# database connection. Every test runs under the guard and fails at teardown
+# when product code did (tests/connection_held_guard.py).
+_CONNECTION_HELD_GUARD = install(ConnectionHeldGuard())
 
 pytest_plugins = (
     "pgdbm.fixtures.conftest",
     "tests.real_stack",
-    "tests.chat_coverage_support",
 )
 
 
@@ -142,53 +148,84 @@ class DatabaseManagers:
 
 
 @pytest_asyncio.fixture
-async def pre_chat_coverage_db(chat_coverage_upgrade):
-    return DatabaseManagers(chat_coverage_upgrade.infra.get_manager())
-
-
-@pytest_asyncio.fixture
 async def aweb_cloud_db(shared_test_pool):
     """Database manager for the unified aweb schema tests."""
 
     temp_manager = AsyncDatabaseManager(pool=shared_test_pool, schema=None)
     await temp_manager.execute("CREATE SCHEMA IF NOT EXISTS aweb")
 
-    aweb_db = AsyncDatabaseManager(pool=shared_test_pool, schema="aweb")
+    # The product's manager, so the connection-held guard sees what it holds.
+    aweb_db = DatabaseManager(pool=shared_test_pool, schema="aweb")
 
     await apply_native_migrations(aweb_db)
 
     yield DatabaseManagers(aweb_db)
 
 
-@pytest.fixture(scope="session")
-def aw_cli_binary(tmp_path_factory):
-    """One current-source CLI build for the real-service tests in this run."""
-    configured = os.environ.get("AW_TEST_CLI_BINARY")
+@pytest.fixture(autouse=True)
+def _no_connection_held_across_the_network():
+    """Fail a test whose product code waited on the network holding a connection."""
+    _CONNECTION_HELD_GUARD.start()
+    yield
+    found = _CONNECTION_HELD_GUARD.stop()
+    if found:
+        pytest.fail(
+            "product code held a database connection across a network call "
+            "(aweb-aegq.2.9)\n" + "\n".join(f"  {violation}" for violation in found),
+            pytrace=False,
+        )
+
+
+def _source_cli_build(tmp_path_factory, name, package, override):
+    """One current-source build of a CLI in cli/go, unless override names one."""
+    configured = os.environ.get(override)
     if configured:
         # Preserve the explicit artifact override used by release harnesses.
         return Path(configured)
     if os.environ.get("PYTEST_XDIST_WORKER"):
         # Every worker compiling aw at once starved the gate (vm-7b34f721).
         raise RuntimeError(
-            "parallel server workers use one prebuilt aw: set AW_TEST_CLI_BINARY "
+            f"parallel server workers use one prebuilt {name}: set {override} "
             "(make test-server builds it once)"
         )
-    binary = tmp_path_factory.mktemp("aw-cli") / ("aw.exe" if os.name == "nt" else "aw")
+    binary = tmp_path_factory.mktemp(f"{name}-cli") / (
+        f"{name}.exe" if os.name == "nt" else name
+    )
     repo = Path(__file__).resolve().parents[2]
     started = time.monotonic()
     build = subprocess.run(
-        ["go", "build", "-o", str(binary), "./cmd/aw"],
+        ["go", "build", "-o", str(binary), package],
         cwd=repo / "cli/go",
         capture_output=True,
         text=True,
         timeout=120,
     )
     assert build.returncode == 0, build.stdout + build.stderr
-    print(f"shared server-test CLI build: {time.monotonic() - started:.3f}s")
+    print(f"shared server-test {name} build: {time.monotonic() - started:.3f}s")
     return binary
+
+
+@pytest.fixture(scope="session")
+def aw_cli_binary(tmp_path_factory):
+    """One current-source CLI build for the real-service tests in this run."""
+    return _source_cli_build(tmp_path_factory, "aw", "./cmd/aw", "AW_TEST_CLI_BINARY")
+
+
+@pytest.fixture(scope="session")
+def aweb_cli_binary(tmp_path_factory):
+    """One current-source build of the standing client, aweb, for this run."""
+    return _source_cli_build(
+        tmp_path_factory, "aweb", "./aweb/cmd/aweb", "AWEB_TEST_CLI_BINARY"
+    )
 
 
 @pytest.fixture
 def source_cli_binary(aw_cli_binary, monkeypatch):
     monkeypatch.setenv("AW_TEST_CLI_BINARY", str(aw_cli_binary))
     return aw_cli_binary
+
+
+@pytest.fixture
+def source_aweb_binary(aweb_cli_binary, monkeypatch):
+    monkeypatch.setenv("AWEB_TEST_CLI_BINARY", str(aweb_cli_binary))
+    return aweb_cli_binary

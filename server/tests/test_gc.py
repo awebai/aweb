@@ -7,6 +7,9 @@ from uuid import uuid4
 import pytest
 
 from aweb.gc import DEAD_ROW_RULES, delete_dead_rows
+from aweb.recipient_changes import ChangeTarget
+from member_rows import member_name_prefix
+from tests.recipient_change_fixtures import append_aged_change
 
 QUIET = "quiet:acme.com"
 BUSY = "busy:acme.com"
@@ -17,6 +20,7 @@ RULE_TABLES = (
     "control_signals",
     "federation_mutation_outbox",
     "lifecycle_side_effect_outbox",
+    "recipient_changes",
 )
 
 
@@ -49,13 +53,14 @@ async def _seed(db) -> dict[str, set]:
         )
         await db.execute(
             """
-            INSERT INTO {{tables.agents}} (agent_id, team_id, did_key, alias, created_at, inbound_mode)
-            VALUES ($1, $2, $3, 'alice', $4, 'open')
+            INSERT INTO {{tables.agents}} (agent_id, team_id, did_key, alias, created_at, inbound_mode, name_prefix)
+            VALUES ($1, $2, $3, 'alice', $4, 'open', $5)
             """,
             agent_id,
             team_id,
             f"did:key:agent-{slug}",
             _ago(60),
+            member_name_prefix("alice"),
         )
 
         for days, is_dead in ((31, True), (29, False)):
@@ -157,14 +162,6 @@ async def _seed(db) -> dict[str, set]:
 
     await db.execute(
         """
-        INSERT INTO {{tables.tasks}} (team_id, task_number, task_ref_suffix, title, created_at)
-        VALUES ($1, 1, 'aaaa', 'task', $2)
-        """,
-        QUIET,
-        _ago(60),
-    )
-    await db.execute(
-        """
         INSERT INTO {{tables.messages}} (
             from_did, to_did, from_alias, to_alias, subject, body, team_id, created_at
         )
@@ -188,16 +185,29 @@ async def _seed(db) -> dict[str, set]:
         session_id,
         _ago(60),
     )
+    for team in TEAMS:
+        key = f"agent:{team}"
+        for days in (8, 6):
+            await append_aged_change(
+                db, ChangeTarget(key, "control", uuid4()), days=days
+            )
+        dead["recipient_changes"].add((key, 1))
     return dead
 
 
 async def _primary_keys(db) -> dict[str, set]:
     keys = {}
     for rule in DEAD_ROW_RULES:
+        columns = (rule.key,) if isinstance(rule.key, str) else rule.key
         rows = await db.fetch_all(
-            f"SELECT {rule.key} AS key FROM {{{{tables.{rule.table}}}}}"
+            f"SELECT {', '.join(columns)} FROM {{{{tables.{rule.table}}}}}"
         )
-        keys[rule.table] = {row["key"] for row in rows}
+        keys[rule.table] = {
+            row[columns[0]]
+            if len(columns) == 1
+            else tuple(row[name] for name in columns)
+            for row in rows
+        }
     return keys
 
 
@@ -225,7 +235,7 @@ def _report(dead: dict[str, set], *, apply: bool, deleted: bool) -> dict:
         "apply": apply,
         "tables": {
             table: {
-                "older_than_days": 30,
+                "older_than_days": 7 if table == "recipient_changes" else 30,
                 "dead_rows": len(dead[table]),
                 "deleted_rows": len(dead[table]) if deleted else 0,
             }
@@ -270,7 +280,9 @@ async def test_apply_deletes_dead_rows_past_the_age_in_every_team_and_nothing_el
         assert keys_after[table] == keys_before[table] - dead[table], table
         # The dead row short of the age, and the live row where the table has
         # one, remain in each team.
-        assert len(keys_after[table]) == (2 if table == "app_events" else 4), table
+        assert len(keys_after[table]) == (
+            2 if table in {"app_events", "recipient_changes"} else 4
+        ), table
     assert await _row_counts_outside_rules(db) == others_before
 
     second = await delete_dead_rows(db, apply=True)
@@ -282,7 +294,7 @@ async def test_apply_deletes_dead_rows_past_the_age_in_every_team_and_nothing_el
 
 
 @pytest.mark.asyncio
-async def test_quiet_team_keeps_its_tasks_mail_and_chat(aweb_cloud_db):
+async def test_quiet_team_keeps_its_mail_and_chat(aweb_cloud_db):
     db = aweb_cloud_db.aweb_db
     await _seed(db)
 
@@ -297,13 +309,6 @@ async def test_quiet_team_keeps_its_tasks_mail_and_chat(aweb_cloud_db):
     assert (
         await db.fetch_value(
             "SELECT COUNT(*) FROM {{tables.agents}} WHERE team_id = $1 AND deleted_at IS NULL",
-            QUIET,
-        )
-        == 1
-    )
-    assert (
-        await db.fetch_value(
-            "SELECT COUNT(*) FROM {{tables.tasks}} WHERE team_id = $1 AND deleted_at IS NULL",
             QUIET,
         )
         == 1
@@ -369,14 +374,16 @@ async def test_each_rule_selects_its_dead_rows_through_an_index_on_the_age_colum
         "control_signals": "idx_control_signals_consumed",
         "federation_mutation_outbox": "idx_federation_mutation_outbox_delivered",
         "lifecycle_side_effect_outbox": "idx_lifecycle_side_effect_outbox_delivered",
+        "recipient_changes": "recipient_changes_retention",
     }
     for rule in DEAD_ROW_RULES:
+        columns = rule.key if isinstance(rule.key, str) else ", ".join(rule.key)
         async with db.transaction() as tx:
             await tx.execute("SET LOCAL enable_seqscan = off")
             plan = await tx.fetch_all(
                 f"""
-                EXPLAIN SELECT {rule.key} FROM {{{{tables.{rule.table}}}}}
-                WHERE {rule.age_column} < NOW() - INTERVAL '30 days'
+                EXPLAIN SELECT {columns} FROM {{{{tables.{rule.table}}}}}
+                WHERE {rule.age_column} < NOW() - INTERVAL '{rule.age_days} days'
                 LIMIT 1000
                 """
             )

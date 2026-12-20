@@ -15,12 +15,12 @@ from nacl.signing import SigningKey
 from test_dashboard_privacy import (
     TEAM,
     _request,
-    pre_chat_coverage_privacy_app as pre_chat_coverage_privacy_app,
     privacy_app,  # noqa: F401
 )
 from test_messages_http import _make_keypair
+from member_rows import member_name_prefix
 
-__all__ = ["pre_chat_coverage_privacy_app", "privacy_app"]
+__all__ = ["privacy_app"]
 
 
 async def _foreign_actors(env):
@@ -44,12 +44,13 @@ async def _foreign_actors(env):
         sk, _, did = _make_keypair()
         agent_id = uuid4()
         await env.db.execute(
-            "INSERT INTO {{tables.agents}} (agent_id, team_id, did_key, alias, identity_scope, inbound_mode) "
-            "VALUES ($1, $2, $3, $4, 'local', 'open')",
+            "INSERT INTO {{tables.agents}} (agent_id, team_id, did_key, alias, identity_scope, inbound_mode, name_prefix) "
+            "VALUES ($1, $2, $3, $4, 'local', 'open', $5)",
             agent_id,
             team,
             did,
             alias,
+            member_name_prefix(alias),
         )
         env.actors[alias] = SimpleNamespace(sk=sk, did=did, id=agent_id)
 
@@ -280,43 +281,6 @@ async def test_mail_participant_cannot_convert_their_thread_to_chat(privacy_app)
     )
     assert response.status_code == 409, response.text
     assert await _snapshot(env) == before
-
-
-@pytest.mark.asyncio
-async def test_legacy_reuse_projects_only_stored_participants(
-    pre_chat_coverage_privacy_app, chat_coverage_upgrade
-):
-    env = pre_chat_coverage_privacy_app
-    thread = uuid4()
-    await env.db.execute(
-        "INSERT INTO {{tables.chat_sessions}} (session_id, team_id, created_by) VALUES ($1, $2, $3)",
-        thread,
-        TEAM,
-        "alice",
-    )
-    for alias in ("alice", "bob"):
-        actor = env.actors[alias]
-        await env.db.execute(
-            "INSERT INTO {{tables.chat_participants}} (session_id, did, agent_id, alias) VALUES ($1, $2, $3, $4)",
-            thread,
-            actor.did,
-            actor.id,
-            alias,
-        )
-    await chat_coverage_upgrade.apply()
-
-    response = await _chat(env, "alice", ["carol"], session_id=str(thread))
-    assert response.status_code == 200, response.text
-    participants = await env.db.fetch_all(
-        "SELECT did FROM {{tables.conversation_participants}} WHERE conversation_id = $1",
-        thread,
-    )
-    assert {row["did"] for row in participants} == {
-        env.actors[a].did for a in ("alice", "bob")
-    }
-    assert (
-        await _request(env, "carol", "GET", f"/v1/messages/conversations/{thread}")
-    ).status_code == 404
 
 
 @pytest.mark.asyncio

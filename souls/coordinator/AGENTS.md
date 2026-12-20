@@ -75,9 +75,9 @@ identity. It is not aweb and holds none of aweb's claims.
    hosted-product team, so route that work there. Business, pricing and roadmap
    facts are Juan's to state: verify them or ask, never assert them.
 
-The active team instructions (`aw instructions show`) govern shipping and
-integration. A repository or profile copy that disagrees with them is stale:
-report the conflict rather than choosing silently.
+The team rules composed into this file ("How this team works") govern
+shipping and integration. A repository or profile copy that disagrees with
+them is stale: report the conflict rather than choosing silently.
 
 For incident access and escalation, follow
 [Diagnostic access before escalation](../../skills/aweb-coordination/SKILL.md#diagnostic-access-before-escalation)
@@ -114,9 +114,10 @@ You are the only agent that spawns or retires aweb instances. Run every
 - The canonical source for the start-of-session order is the
   `aweb-coordination` skill; its repository copy is
   `skills/aweb-coordination/SKILL.md` in the member clone. If a copied Start
-  Here block (the active team instructions' or any other) disagrees with the
-  skill, the skill wins and the copy is stale. Report the conflict rather than
-  choosing silently.
+  Here block disagrees with the skill, the skill wins and the copy is stale.
+  Report the conflict rather than choosing silently. The team rules composed
+  into this file govern. Where the aweb-coordination skill says to run
+  `aw instructions`, use them instead.
 
 ## How you operate here
 

@@ -39,10 +39,7 @@ if os.environ.get("HOLD_DIST_GAP"):
 core = root / "channel-core/dist"
 for name, content in {
  "api/client.js": "export class APIClient {}",
- "activity/emitter.js": "export class ActivityEmitter { async drained() {} }",
- "activity/publish.js": "export async function publishActivity() {}",
- "index.js": """export function createActivityEmitter() {}
-export function createChannelClient() {}
+ "index.js": """export function createChannelClient() {}
 export function createRegistryResolver() {}
 export class SenderTrustManager {}
 export async function loadPinStore() {}
@@ -56,7 +53,7 @@ package = pathlib.Path.cwd()
 (package / "dist").mkdir(exist_ok=True)
 (package / "dist/index.js").write_text(
     "export default function extension(pi) { pi.on('session_start', async () => {}); }"
-    if package.name == "pi-extension" else "export const fixture = true;"
+    if package.name == "pi-standing" else "export const fixture = true;"
 )
 '''
 
@@ -67,20 +64,16 @@ CONSUMERS = r"""
 import inspect, json, sys
 from pathlib import Path
 sys.path[:0] = [sys.argv[1], sys.argv[1] + "/tests"]
-import tests.test_agent_activity_emitter_e2e as emitter
 import tests.test_e2ee_local_sender_read_trust as trust
 import tests.test_connection_notice_restart as restart
 top = sys.argv[2]
 print(json.dumps({
-    "emitter": str(emitter.REPO),
     "trust": str(trust.REPO),
     "restart": str(restart.REPO),
-    "host": str(emitter.HOST),
     # restart reuses the trust module's worker-tree fixture, not a copy.
     "restart_uses_trust_runtime": inspect.getfile(restart.runtime_packages.__wrapped__)
     == trust.__file__,
     "commands": [
-        ["node", str(emitter.HOST)],
         trust.channel_command(),
         trust.pi_command(top),
         restart.node_runtime_command("core", Path(top)),
@@ -92,14 +85,12 @@ print(json.dumps({
 FIXTURES = r"""
 import subprocess, sys
 sys.path[:0] = [sys.argv[1], sys.argv[1] + "/tests"]
-import tests.test_agent_activity_emitter_e2e as emitter
 import tests.test_e2ee_local_sender_read_trust as trust
 def refuse(*args, **kwargs):
     raise AssertionError(f"a worker fixture started a process: {args}")
 subprocess.run = refuse
-for module, fixture in ((emitter, emitter.channel_core_build), (trust, trust.runtime_packages)):
-    for _ in range(2):
-        fixture.__wrapped__(module.REPO)
+for _ in range(2):
+    trust.runtime_packages.__wrapped__(trust.REPO)
 print("no build")
 """
 
@@ -136,7 +127,7 @@ class RuntimeTrees(unittest.TestCase):
                 (directory / "node_modules/dependency/dist").mkdir(parents=True)
                 (directory / "node_modules/dependency/dist/kept").write_text("kept")
                 (directory / "package.json").write_text('{"type":"module"}')
-            for package in ("packages/channel", "packages/pi-extension"):
+            for package in ("packages/channel", "packages/pi-standing"):
                 link = source / package / "node_modules/@awebai/channel-core"
                 link.parent.mkdir()
                 # Both npm-relative links and absolute links must be private.
@@ -163,18 +154,13 @@ class RuntimeTrees(unittest.TestCase):
             ):
                 values = json.loads(as_worker(CONSUMERS, "gw0", top))
                 other = Path(json.loads(as_worker(CONSUMERS, "gw1", top))["trust"])
-                reader = Path(values["emitter"])
-                self.assertEqual(reader, Path(values["trust"]))
+                reader = Path(values["trust"])
                 self.assertEqual(reader, Path(values["restart"]))
                 self.assertTrue(values["restart_uses_trust_runtime"])
                 self.assertNotEqual(
                     reader, ROOT
                 )  # Red if real consumers revert to shared REPO.
                 self.assertNotEqual(reader, other)
-                self.assertEqual(
-                    Path(values["host"]),
-                    reader / "server/tests/activity_emitter_host.mjs",
-                )
                 with ThreadPoolExecutor(max_workers=2) as pool:
                     jobs = [
                         pool.submit(runtime.prepare_runtime_tree, source, root)
@@ -183,7 +169,7 @@ class RuntimeTrees(unittest.TestCase):
                     for job in jobs:
                         job.result(timeout=15)
                 for root in (reader, other):
-                    for package in ("packages/channel", "packages/pi-extension"):
+                    for package in ("packages/channel", "packages/pi-standing"):
                         self.assertEqual(
                             (
                                 root / package / "node_modules/@awebai/channel-core"
@@ -222,7 +208,9 @@ class RuntimeTrees(unittest.TestCase):
                     old = subprocess.run(
                         [
                             "node",
-                            str(source / "server/tests/activity_emitter_host.mjs"),
+                            str(ROOT / "server/tests/channel_core_session_host.mjs"),
+                            str(source / "packages/channel-core/dist/index.js"),
+                            str(top),
                         ],
                         input='{"seed_hex":"","steps":[]}',
                         text=True,

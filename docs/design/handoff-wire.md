@@ -1,11 +1,8 @@
 # The handoff on the wire
 
-Status: **built on both sides** (aweb-acwd.4.6 for `aw`, in
-`cli/go/internal/handoff` since aw-v1.36.59; aweb-acwd.4.2 for `aweb_naapp`, in
-`aweb_naapp/console/handoff_*.py`). It fixes the field names, encodings and
-refusals that [Human confirmation started from `aw`](human-confirmation-from-aw.md#the-handoff)
-leaves open. Every rule of that contract stands, and where this text and the
-contract differ, the contract wins.
+This contract defines the handoff's field names, encodings and refusals.
+[Human confirmation from aw](human-confirmation-from-aw.md#the-handoff)
+defines the authority and the user ceremony.
 
 The handoff spans the installation's two pinned origins:
 
@@ -125,11 +122,7 @@ code.
 A `credential` handoff grants nothing, so for it an unknown installation or
 role is refused only later, by the page's ceremony.
 
-### 1a. A session start by the holder's direct child (proposed)
-
-Status: proposed under the retired human-assurance design (acxy); not frozen.
-Superseded by the human-approval architecture (aweb-adcl) and re-decided in
-adcl.5.
+### 1a. A session start by the holder's direct child
 
 A `session` start may be signed by H, as above, or by a requester Q: an agent
 whose freshly verified ID chain has H as its **direct** parent. This admits Q
@@ -141,9 +134,8 @@ including `credential`, keeps the same-signer rule.
 
 - team-auth v2 as Q, with Q's OWN current team certificate in
   `X-AWID-Team-Certificate`, as for any request. Q is therefore a current
-  member of the installation's team. A registered non-member laptop is refused
-  by team-auth's own admission until a separately classified possession-proof
-  surface is specified. This change adds none.
+  member of the installation's team. Team-auth refuses the start if the requester is
+  not a current member.
 - Q's ID chain in `X-AWID-ID-Chain`, with the existing encoding
   (`awid.EncodeIDChainHeader`).
 - The start body exactly as in section 1, with `scope.principal` = H and
@@ -154,7 +146,7 @@ including `credential`, keeps the same-signer rule.
 
 **What the app checks,** before creating anything, all from current evidence:
 
-1. Q's team-auth, as today.
+1. Q's team-auth.
 2. Q's chain verifies for subject (Q's `did:aw`, the `did:key` team-auth
    verified), with status evidence no older than the existing 60-second
    freshness bound. The issuer of Q's own certificate (its direct parent) is
@@ -163,7 +155,7 @@ including `credential`, keeps the same-signer rule.
    parent, does not qualify.
 3. H's membership evidence is the certificate retained with H's holding in
    the canonical holding record (stored by the designate or replace that bound
-   it; aweb decision (A), b2eae523). It is verified at use exactly
+   it). It is verified at use exactly
    as a holder's certificate is: under the team's current key, naming the
    installation's team and `member_did_aw` = H, with a published and unrevoked
    status, and H's own kind `human`. No usable retained certificate is
@@ -172,7 +164,7 @@ including `credential`, keeps the same-signer rule.
    longer current because H's membership certificate was renewed or replaced
    afterwards: the start refuses `principal_not_member` and never falls back to
    anything in Q's request.
-4. The scope resolves to H's current holding, as today.
+4. The scope resolves to H's current holding.
 
 **Refusals:**
 
@@ -182,7 +174,7 @@ including `credential`, keeps the same-signer rule.
   of H. That covers a missing chain, another parent, a deeper descendant, and
   a revoked or stale edge.
 - `403 principal_not_member` / `403 principal_not_human`: the retained
-  certificate's checks, as today, including no usable retained certificate.
+  certificate's checks, including no usable retained certificate.
 - `422 registry_response_unusable`: AWID answered with malformed identity
   status for the requester's chain.
 - `503 principal_status_unavailable`: chain or certificate status evidence
@@ -208,7 +200,7 @@ certificate was renewed), and that only H refreshes it, never Q: by starting a
 credential handoff H signs (`aw app credential register`), or through the
 owner's `human-credential.replace`.
 
-**Refresh (contract 584d76c9c :459).** A `credential` start H signs refreshes
+**Holder certificate refresh.** A `credential` start H signs refreshes
 the existing holding's retained certificate when the app accepts it: H's
 team-auth certificate is verified (current team key, H's current member key,
 published and unrevoked, H's own kind human) for exactly that holding, and the
@@ -297,7 +289,7 @@ transaction.
 ```
 
 - The `credential` fields use exactly the encoding of `credential_sha256`'s
-  preimage ([Three acts](human-role-holders.md#three-acts)).
+  preimage ([Three acts](app-approvals/human-role-holders.md#three-acts)).
 
 **Refusals:**
 
@@ -372,12 +364,12 @@ and every field does it treat the request as that console session.
 - `403 principal_not_member`.
 - `403 principal_not_human`.
 - `503 principal_status_unavailable`, the only retryable one. An unknown
-  answer refuses, as [Use](human-role-holders.md#use) requires.
+  answer refuses, as [Use](app-approvals/human-role-holders.md#use) requires.
 
 ## Refusals stay merged
 
 `handoff_refused` and `console_session_required` each cover every signature, key,
 expiry, release and replay fault, so a probe learns nothing. The answer never
 says whether a handoff expired or was already used. The three
-principal refusals stay distinct, because human-role-holders.md names them
-and they separate a final refusal from authority that is unavailable.
+principal refusals stay distinct so the client can distinguish a final
+refusal from unavailable authority.

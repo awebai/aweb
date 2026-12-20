@@ -23,20 +23,13 @@ from aweb.db import DatabaseInfrastructure
 from aweb.federation.transport import delivery_transport
 from aweb.internal_auth import ProxyVerificationConfig
 from aweb.mcp.auth import MCPAuthMiddleware
-from aweb.mcp.compatibility import observe_compatibility_tool_call
 from aweb.mcp.notifications import append_pending_nudge
 from aweb.mcp.registration import (
     agents,
     chat,
     contacts,
     identity,
-    instructions,
     mail,
-    roles,
-    room,
-    tasks,
-    work,
-    workspace,
 )
 from aweb.mcp.registration.dependencies import ToolDependencies
 from aweb.mcp.signing import (
@@ -178,15 +171,9 @@ def register_tools(
         public_origin=public_origin,
     )
     identity.register_tools(mcp, dependencies)
-    room.register_tools(mcp, dependencies)
     mail.register_tools(mcp, dependencies)
     agents.register_tools(mcp, dependencies)
     chat.register_tools(mcp, dependencies)
-    tasks.register_tools(mcp, dependencies)
-    instructions.register_tools(mcp, dependencies)
-    roles.register_tools(mcp, dependencies)
-    work.register_tools(mcp, dependencies)
-    workspace.register_tools(mcp, dependencies)
     contacts.register_tools(mcp, dependencies)
 
 
@@ -197,7 +184,6 @@ class _NudgingFastMCP(FastMCP):
 
     async def call_tool(self, name, arguments):
         """Execute the registered tool and append the current pending-notice hint."""
-        observe_compatibility_tool_call(tool_name=name)
         result = await super().call_tool(name, arguments)
         return await append_pending_nudge(result, self._nudge_db)
 

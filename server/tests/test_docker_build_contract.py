@@ -58,7 +58,7 @@ def test_service_image_runs_as_numeric_non_root_user(path):
 
 
 def healthcheck_probes(text: str, port: int) -> list[str]:
-    return re.findall(rf"http://localhost:{port}(/[a-z/]*)", text)
+    return re.findall(rf"https?://[a-z0-9.-]+:{port}(/[a-z/]*)", text)
 
 
 def test_image_healthchecks_probe_liveness():
@@ -142,3 +142,20 @@ def test_customer_compose_takes_every_credential_from_a_read_only_file():
             environment
         )
         assert not any("PASSWORD}" in str(value) for value in environment.values())
+
+
+def test_the_own_servers_registry_key_is_made_once(tmp_path):
+    import subprocess
+
+    from awid.signing import load_signing_key_pem
+
+    made = []
+    for _ in range(2):
+        subprocess.run(
+            ["sh", REPO_ROOT / "server" / "make-registry-key.sh", tmp_path], check=True
+        )
+        made.append((tmp_path / "standing.pem").read_bytes())
+    assert len(load_signing_key_pem(made[0])) == 32
+    assert made[1] == made[0]
+    assert [path.name for path in tmp_path.iterdir()] == ["standing.pem"]
+    assert (tmp_path / "standing.pem").stat().st_mode & 0o077 == 0

@@ -1,6 +1,7 @@
 """Pure ancestry consumes final cases by name from the root vector authority."""
 
 import copy
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -8,6 +9,8 @@ import pytest
 from awid.id_certificates import (
     IDChainEvidence,
     IDCertificateError,
+    RegisteredIdentity,
+    nearest_registered_identity,
     request_disposition,
     status_cache_mode,
     status_request,
@@ -89,6 +92,53 @@ def test_final_identity_tree_verification_and_request_decision(case):
     if "expected_cache_mode" in case:
         c = case["cache"]
         assert status_cache_mode(c["age_seconds"]) == case["expected_cache_mode"]
+
+
+def _expected_registered(case) -> RegisteredIdentity | None:
+    """The chain's nearest did:aw, read from the vector data, not the verifier."""
+    status = V["status_fixtures"][case["status"]]
+    for name in reversed(case["chain"]):
+        signed = V["certificates"][name]["signed"]
+        identity = signed["certificate"]["id"]
+        if identity.startswith("did:aw:"):
+            row = next(i for i in status["identities"] if i["id"] == identity)
+            return RegisteredIdentity(
+                id=identity,
+                certificate_sha256=hashlib.sha256(
+                    json.dumps(
+                        signed,
+                        sort_keys=True,
+                        separators=(",", ":"),
+                        ensure_ascii=False,
+                    ).encode()
+                ).hexdigest(),
+                did_key=row["key_history"][-1]["entry"]["new_did_key"],
+            )
+    return None
+
+
+@pytest.mark.parametrize(
+    "case",
+    [c for c in V["verification_cases"] if c["expected"]["identity_valid"] is True],
+    ids=lambda c: c["name"],
+)
+def test_the_nearest_registered_identity_of_a_verified_chain(case):
+    bundle, subject, evidence, domain = inputs(case)
+    assert nearest_registered_identity(
+        bundle, subject=subject, evidence=evidence, domain=domain
+    ) == _expected_registered(case)
+
+
+def test_the_vectors_cover_a_registered_member_and_a_local_seat_under_one():
+    valid = [
+        c for c in V["verification_cases"] if c["expected"]["identity_valid"] is True
+    ]
+    subjects = {
+        c["subject"]["id"].split(":")[1]
+        for c in valid
+        if _expected_registered(c) is not None
+    }
+    assert subjects == {"aw", "key"}
 
 
 def test_omitted_global_domain_requires_private_resolution_input():

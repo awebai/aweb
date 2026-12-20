@@ -1,10 +1,11 @@
 # Human channels: OSS build tasks and integration gates
 
 Status: build plan for aweb-acft.11. Built: P0
-([human channels contract v1](human-channels-contract-v1.md)), P3 (migration
-`033_typed_chat_participants.sql`), and the server side of P2 and P8
+([human channels contract v1](human-channels-contract-v1.md)), P3 (typed chat
+participants in the schema), and the server side of P2 and P8
 (`server/src/aweb/human_channels/`). P1, P4 to P7 and P9 have no implementation
-in this repository.
+in this repository. P1 (native via) and channel ingress are not scheduled
+and are outside product spec v1.
 Canonical shared plan: [Cloud build plan](https://github.com/awebai/ac/blob/main/docs/human-channels-build-plan.md)
 (prepared in parallel; the review handoff pins its exact SHA). That document owns
 C, both platform adapters, resources and the overall graph. This sibling owns
@@ -130,6 +131,8 @@ first public send/checkpoint integration waits for P0 and the implementing P tas
   acceptance lookup and retry; it cannot claim a cross-database transaction.
 
 ### P1 — optional signed channel provenance on native mail and chat
+
+Status: not scheduled; outside product spec v1.
 
 - **Repo/files:** aweb `cli/go/awid/{signing,e2ee_messages,mail,chat}.go`,
   `server/src/aweb/{e2ee_messages.py,routes/messages.py,routes/chat.py}`,

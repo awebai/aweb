@@ -298,9 +298,12 @@ wait_http aweb-b-2 "$(journey_url "$PROJECT" aweb-b-2 8000 "http://$DOCKER_PUBLI
 
 seed_registry() {
   local postgres_service="$1" identity_file="$2" domain="$3" name="$4" delivery="$5"
-  python3 - "$identity_file" "$domain" "$name" "$delivery" <<'PY' | compose exec -T "$postgres_service" psql -v ON_ERROR_STOP=1 -U aweb -d aweb >/dev/null
+  python3 - "$ROOT" "$identity_file" "$domain" "$name" "$delivery" <<'PY' | compose exec -T "$postgres_service" psql -v ON_ERROR_STOP=1 -U aweb -d aweb >/dev/null
 import json,sys
-vector_path,domain,name,delivery=sys.argv[1:]
+root,vector_path,domain,name,delivery=sys.argv[1:]
+# The address name key has one owner; awid's package imports nothing else.
+sys.path.insert(0, root + "/awid/src")
+from awid.address_names import address_name_key
 vector=json.load(open(vector_path))
 mapping=vector["mapping"]
 def q(value):
@@ -314,7 +317,7 @@ for item in vector["entries"]:
     rendered=",".join(str(value) if isinstance(value,int) else q(value) for value in values)
     print("INSERT INTO awid.did_aw_log (did_aw,seq,operation,previous_did_key,new_did_key,prev_entry_hash,entry_hash,state_hash,authorized_by,signature,timestamp) VALUES ("+rendered+");")
 print("INSERT INTO awid.dns_namespaces (domain,controller_did,verification_status,last_verified_at,default_delivery_origin) VALUES (%s,%s,'verified',clock_timestamp(),%s);" % (q(domain),q(mapping["initial_did_key"]),q(delivery)))
-print("INSERT INTO awid.public_addresses (namespace_id,name,did_aw) SELECT namespace_id,%s,%s FROM awid.dns_namespaces WHERE domain=%s AND deleted_at IS NULL;" % (q(name),q(mapping["did_aw"]),q(domain)))
+print("INSERT INTO awid.public_addresses (namespace_id,name,name_key,did_aw) SELECT namespace_id,%s,%s,%s FROM awid.dns_namespaces WHERE domain=%s AND deleted_at IS NULL;" % (q(name),q(address_name_key(name)),q(mapping["did_aw"]),q(domain)))
 print("COMMIT;")
 PY
 }

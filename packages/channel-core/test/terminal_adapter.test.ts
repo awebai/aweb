@@ -123,9 +123,9 @@ describe("terminal channel adapter", () => {
     };
     const handler = createTerminalAwakeningHandler({ home: "/agent", session, maxAmbient: 1 });
     let firstRejected = false;
-    const first = handler(awakening({ kind: "work", content: "task-1", deliveryIntent: "ambient", meta: { type: "work", task_id: "t1" } }))
+    const first = handler(awakening({ kind: "app", content: "task-1", deliveryIntent: "ambient", meta: { type: "app_event", event_id: "t1" } }))
       .catch(() => { firstRejected = true; });
-    const second = handler(awakening({ kind: "claim", content: "task-2", deliveryIntent: "ambient", meta: { type: "claim", task_id: "t2" } }));
+    const second = handler(awakening({ kind: "app", content: "task-2", deliveryIntent: "ambient", meta: { type: "app_event", event_id: "t2" } }));
     await flush();
     expect(session.input).not.toHaveBeenCalled();
     expect(firstRejected).toBe(true);
@@ -134,8 +134,8 @@ describe("terminal channel adapter", () => {
     const wake = handler(awakening({ content: "wake body" }));
     await Promise.all([first, second, wake]);
     expect(session.input).toHaveBeenCalledTimes(1);
-    expect(inputs[0]).not.toContain("task_id: t1");
-    expect(inputs[0]).toContain("task_id: t2");
+    expect(inputs[0]).not.toContain("event_id: t1");
+    expect(inputs[0]).toContain("event_id: t2");
     expect(inputs[0]).toContain("wake body");
     expect(handler.status()).toEqual({ ambientQueued: 0, ambientDropped: 1 });
   });
@@ -147,17 +147,17 @@ describe("terminal channel adapter", () => {
       input: vi.fn(async (_home, text) => { inputs.push(text); }),
     };
     const handler = createTerminalAwakeningHandler({ home: "/agent", session, maxAmbient: 2 });
-    const t1Old = handler(awakening({ kind: "work", content: "old", deliveryIntent: "ambient", meta: { type: "work", task_id: "t1" } })).catch(() => {});
-    const t2 = handler(awakening({ kind: "work", content: "two", deliveryIntent: "ambient", meta: { type: "work", task_id: "t2" } })).catch(() => {});
-    const t1New = handler(awakening({ kind: "work", content: "new", deliveryIntent: "ambient", meta: { type: "work", task_id: "t1" } })).catch(() => {});
-    const t3 = handler(awakening({ kind: "work", content: "three", deliveryIntent: "ambient", meta: { type: "work", task_id: "t3" } })).catch(() => {});
+    const t1Old = handler(awakening({ kind: "app", content: "old", deliveryIntent: "ambient", meta: { type: "app_event", event_id: "t1" } })).catch(() => {});
+    const t2 = handler(awakening({ kind: "app", content: "two", deliveryIntent: "ambient", meta: { type: "app_event", event_id: "t2" } })).catch(() => {});
+    const t1New = handler(awakening({ kind: "app", content: "new", deliveryIntent: "ambient", meta: { type: "app_event", event_id: "t1" } })).catch(() => {});
+    const t3 = handler(awakening({ kind: "app", content: "three", deliveryIntent: "ambient", meta: { type: "app_event", event_id: "t3" } })).catch(() => {});
     await flush();
     await handler(awakening({ content: "wake body" }));
     await Promise.all([t1Old, t2, t1New, t3]);
     expect(inputs[0]).toContain("new");
-    expect(inputs[0]).toContain("task_id: t1");
-    expect(inputs[0]).toContain("task_id: t3");
-    expect(inputs[0]).not.toContain("task_id: t2");
+    expect(inputs[0]).toContain("event_id: t1");
+    expect(inputs[0]).toContain("event_id: t3");
+    expect(inputs[0]).not.toContain("event_id: t2");
   });
 
   test.each(["idle", "unknown"])("%s input strips controls but preserves newline and tab", async (state) => {
@@ -273,12 +273,54 @@ test("absent harness leaves input pending even with idle state", async () => {
   expect(input).not.toHaveBeenCalled();
 });
 
+describe("bound executable", () => {
+  const messageID = "12345678-1234-1234-1234-123456789abc";
+  const sessionID = "87654321-4321-4321-4321-cba987654321";
+  const identityHome = "/joined identity";
+  const awCommand = "/opt/aweb tools/it's aweb";
+  const quoted = "'/opt/aweb tools/it'\\''s aweb'";
+  const argv = (command: string) => execFileSync("/bin/sh", ["-c", 'set -- ' + command + '; printf "%s\\n" "$@"'], { encoding: "utf8" }).trimEnd().split("\n");
+  const handlerWith = (input: (home: string, text: string) => Promise<void>, state = "unknown") =>
+    createTerminalAwakeningHandler({ home: "/terminal", awCommand, roomReader: "", session: { inspect: async () => ({ present: true, state }), input } });
+
+  test.each(["mail", "chat"] as const)("%s teaching and recovery run the bound executable", async (kind) => {
+    const input = vi.fn(async (_home: string, _text: string) => {});
+    await handlerWith(input)(awakening({ kind, meta: { type: kind, message_id: messageID, session_id: sessionID } }), identityHome);
+    const text = input.mock.calls[0][1];
+    expect(text).toContain(kind === "mail" ? `Answer in the conversation: ${quoted} mail reply <message_id>` : `Use the ${quoted} CLI to respond`);
+    expect(text).not.toMatch(/(^|[\s:])aw (mail|chat|--identity-home)/m);
+    expect(argv(text.split("\n\nRecovery: ")[1])).toEqual([awCommand, "--identity-home", identityHome, ...(kind === "mail"
+      ? ["mail", "show", "--message-id", messageID]
+      : ["chat", "history", "--session-id", sessionID, "--message-id", messageID])]);
+  });
+
+  test("the ID-only and held notices run the bound executable", async () => {
+    const input = vi.fn(async (_home: string, _text: string) => {});
+    const handler = handlerWith(input, "idle");
+    await handler(awakening({ kind: "app", content: "work", meta: { type: "work_available", event_id: "e1" } }), identityHome);
+    expect(input.mock.calls[0][1]).toContain(`run ${quoted} --identity-home '/joined identity' events stream --json`);
+    await expect(handler(awakening({ kind: "mail", content: "sender secret", meta: { type: "mail", trust_status: "unverified", decrypted: "false" } }), identityHome)).rejects.toThrow("terminal delivery held");
+    expect(input.mock.calls[1][1]).toBe(`[aweb] 1 message held (could not decrypt). Run: ${quoted} --identity-home '/joined identity' mail inbox`);
+  });
+
+  test("a room notice teaches no room command", async () => {
+    const input = vi.fn(async (_home: string, _text: string) => {});
+    await handlerWith(input)(awakening({ kind: "room", content: "New team room post from alice: hi.", meta: { type: "room", message_id: messageID } }), identityHome);
+    expect(input.mock.calls[0][1]).not.toContain("room read");
+    expect(input.mock.calls[0][1]).not.toContain("Recovery:");
+  });
+
+  test.each(["relative/aweb", "/bad\naweb", "/bad\x1baweb", ""])("refuses unsafe executable %j", (unsafe) => {
+    expect(() => createTerminalAwakeningHandler({ home: "/terminal", awCommand: unsafe, session: { inspect: async () => ({ state: "unknown" }), input: async () => {} } })).toThrow("bound executable");
+  });
+});
+
 test("held notice uses registered identity, omits sender content and ambient text, and retries failed input", async () => {
   const input = vi.fn().mockRejectedValueOnce(new Error("input refused")).mockResolvedValue(undefined);
   const handler = createTerminalAwakeningHandler({ home: "/agent", session: {
     inspect: async () => ({ present: true, state: "idle" }), input,
   } });
-  const ambient = handler(awakening({ kind: "work", content: "ambient secret", deliveryIntent: "ambient" }));
+  const ambient = handler(awakening({ kind: "app", content: "ambient secret", deliveryIntent: "ambient" }));
   const held = awakening({ kind: "mail", content: "sender secret", meta: { trust_status: "unverified", subject: "sender subject", from: "sender name", identity_home: "/forged" } });
   await expect(handler(held, "/joined identity")).rejects.toThrow("input refused");
   await expect(handler(held, "/joined identity")).rejects.toThrow("terminal delivery held");

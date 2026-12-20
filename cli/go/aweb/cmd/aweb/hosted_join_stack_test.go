@@ -1,0 +1,175 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/awebai/aw/aweb/awconfig"
+	"github.com/awebai/aw/aweb/awid"
+)
+
+// hostedCloud is a component double for the hosted service's CLI routes:
+// sign-in, person/bind, and the session's team-invitation inspect and
+// accept. It admits the person with a certificate the real registry
+// already holds, so the client's install runs against the real stack.
+type hostedCloud struct {
+	t                 *testing.T
+	origin            string
+	person, key, team string
+	certificateID     string
+	name              string
+	// unnamed is an invitation that leaves the name to the person.
+	unnamed bool
+	// taken is a name another member of the team has.
+	taken   string
+	accepts int
+}
+
+func (c *hostedCloud) serve(w http.ResponseWriter, r *http.Request) {
+	const session = "session_abcdefghijklmnopQRSTUV012"
+	body, _ := io.ReadAll(r.Body)
+	reply := func(status int, v any) {
+		w.WriteHeader(status)
+		json.NewEncoder(w).Encode(v)
+	}
+	signedIn := func() map[string]any {
+		scopes := []string{"cli.person_bind", "cli.team_accept"}
+		sort.Strings(scopes)
+		return map[string]any{"session": map[string]any{"session_id": session, "account_id": "c520bcc9-7fdb-4407-ab8e-465cb2b07058", "scopes": scopes, "audience": c.origin,
+			"expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339), "idle_expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}, "person": nil}
+	}
+	switch r.Method + " " + r.URL.Path {
+	case "POST /api/v1/cli/sign-in/start":
+		reply(202, map[string]any{"attempt_id": "AbCdefghijklmnop_QRSTUVWXYZ0123-4", "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": "aweb.ai"})
+	case "POST /api/v1/cli/sign-in/complete":
+		var asked struct {
+			Code string `json:"code"`
+		}
+		json.Unmarshal(body, &asked)
+		if asked.Code != "12345678" {
+			c.t.Errorf("the code read after the invitation was %q", asked.Code)
+		}
+		reply(200, signedIn())
+	case "GET /api/v1/cli/sessions/" + session:
+		reply(200, signedIn())
+	case "POST /api/v1/cli/sessions/" + session + "/person/bind":
+		reply(200, map[string]any{"person": map[string]any{"did_aw": c.person, "did_key": c.key}})
+	case "POST /api/v1/cli/sessions/" + session + "/team-invitations/inspect":
+		hint := &c.name
+		if c.unnamed {
+			hint = nil
+		}
+		reply(200, map[string]any{"invite_id": "7d3c8a50-0000-4000-8000-000000000001", "team_id": c.team, "alias_hint": hint, "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339), "status": "open"})
+	case "POST /api/v1/cli/sessions/" + session + "/team-invitations/accept":
+		c.accepts++
+		var accept map[string]any
+		json.Unmarshal(body, &accept)
+		if c.taken != "" && accept["name"] == c.taken {
+			reply(409, map[string]any{"code": "name_taken"})
+			return
+		}
+		if accept["subject_id"] != c.person || accept["subject_did_key"] != c.key || accept["identity_scope"] != "global" || accept["name"] != c.name {
+			c.t.Errorf("the acceptance names %v", accept)
+		}
+		if r.Header.Get(awid.HeaderIdentityID) != c.person {
+			c.t.Error("the acceptance was not signed as the session's person")
+		}
+		reply(200, map[string]any{"status": "admitted", "invite_id": "7d3c8a50-0000-4000-8000-000000000001", "admission_id": "a1", "certificate_id": c.certificateID,
+			"team_id": c.team, "server_url": c.origin + "/api", "subject_id": c.person, "subject_did_key": c.key, "identity_scope": "global", "name": c.name, "team_cert": "-", "certificate_status": "active"})
+	default:
+		c.t.Errorf("unexpected hosted operation %s %s", r.Method, r.URL.Path)
+		w.WriteHeader(500)
+	}
+}
+
+// A person whose selected custody holds a file lock while open (the
+// founder's protected original) joins a hosted invitation end to end: the
+// admission phase releases that custody, the sign-in and the invitation
+// before the install opens the custody again, and the install reads the
+// admitted certificate back active at the real registry.
+func TestHostedJoinInstallsThroughTheSelectedCustodyItSignedWith(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newFoundedWorld(t, ctx)
+	selection, _ := selectedFounder(t, w)
+	dir, err := awconfig.HumanRecordDir(selection.Domain, selection.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	teamID := awid.BuildTeamID(w.domain, "admin")
+	cert, err := awconfig.LoadTeamCertificateForTeamFromIdentityHome(dir, teamID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := awconfig.LoadHumanRecord(selection.Domain, selection.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cloud := &hostedCloud{t: t, person: selection.ID, key: record.DIDKey, team: teamID, certificateID: cert.CertificateID, name: cert.Alias, unnamed: true, taken: "taken"}
+	peer := httptest.NewServer(http.HandlerFunc(cloud.serve))
+	defer peer.Close()
+	cloud.origin = peer.URL
+	envelope, _ := json.Marshal(map[string]any{"v": 1, "t": "aw_inv_hostedJoinStackBearer", "a": peer.URL + "/api"})
+	token := "aw_inv_v1_" + base64.RawURLEncoding.EncodeToString(envelope)
+
+	previous := teamServiceResolver
+	teamServiceResolver = w.stack.TXTResolver()
+	t.Cleanup(func() { teamServiceResolver = previous })
+	noHomeSelected(t)
+
+	// A name somebody else has is refused, and leaves the invitation open to
+	// another.
+	var out, errOut bytes.Buffer
+	root := newRootCommand(&out, &errOut)
+	root.SetIn(strings.NewReader(token + "\n12345678\n"))
+	root.SetArgs([]string{"team", "join", "--address", cert.Alias + "@example.test", "--name", "taken"})
+	atTerminal(t, nil)
+	if err := root.Execute(); err == nil || !strings.Contains(errOut.String(), "already has somebody called taken") || !strings.Contains(out.String(), "(name_taken)") {
+		t.Fatalf("joining under a taken name: %v\n%s%s", err, out.String(), errOut.String())
+	}
+	// Where the invitation gives the name, another cannot be given.
+	cloud.unnamed, cloud.taken = false, cert.Alias
+	out.Reset()
+	errOut.Reset()
+	root = newRootCommand(&out, &errOut)
+	root.SetIn(strings.NewReader(token + "\n12345678\n"))
+	root.SetArgs([]string{"team", "join", "--address", cert.Alias + "@example.test"})
+	if err := root.Execute(); err == nil || !strings.Contains(errOut.String(), "ask who invited you") || strings.Contains(errOut.String(), "--name") {
+		t.Fatalf("an invitation under a taken name: %v\n%s%s", err, out.String(), errOut.String())
+	}
+	cloud.unnamed, cloud.taken, cloud.accepts = true, "", 0
+	out.Reset()
+	errOut.Reset()
+	root = newRootCommand(&out, &errOut)
+	root.SetIn(strings.NewReader(token + "\n12345678\n"))
+	root.SetArgs([]string{"team", "join", "--address", cert.Alias + "@example.test", "--json"})
+	atTerminal(t, nil)
+	if err := root.Execute(); err != nil {
+		t.Fatalf("the hosted join: %v\n%s%s", err, out.String(), errOut.String())
+	}
+	var answer hostedJoinOutput
+	if err := json.Unmarshal(out.Bytes(), &answer); err != nil {
+		t.Fatalf("the hosted join's answer: %v: %s", err, out.String())
+	}
+	if answer.Identity.Status != "registered" || answer.Identity.ID != selection.ID ||
+		answer.Admission.Status != "already_joined" || answer.Admission.TeamID != teamID ||
+		answer.Admission.CertificateID != cert.CertificateID || answer.Admission.Membership != "active" {
+		t.Fatalf("the hosted join answered %+v", answer)
+	}
+	if cloud.accepts != 1 {
+		t.Fatalf("the acceptance was sent %d times", cloud.accepts)
+	}
+	if strings.Contains(out.String()+errOut.String(), "aw_inv_hostedJoinStackBearer") {
+		t.Fatal("the invitation's bearer was printed")
+	}
+}

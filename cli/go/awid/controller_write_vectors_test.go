@@ -43,7 +43,9 @@ func (r *recordWrite) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func TestControllerWritesMatchThePythonClientBytes(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "vectors", "awid-controller-writes-v1.json"))
+	// aw is frozen with the released registry, so it reads the released
+	// client's bytes, kept in testdata.
+	raw, err := os.ReadFile(filepath.Join("testdata", "awid-controller-writes-v1.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

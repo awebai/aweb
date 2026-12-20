@@ -1,0 +1,339 @@
+# The framework's pull-request CI (framework/.github/workflows/pull-request.yml),
+# run from aweb's root: GitHub reads workflows only here. It runs that file's
+# steps, in fewer jobs: GitHub runs twenty of the organisation's jobs at once,
+# and a landing's framework and client checks must fit in them together. Two
+# things are aweb's own: `changes`, which decides whether a branch needs
+# the other jobs, and the private framework bundle's packager, launcher and
+# development pair builder tests (docs/design/aweb-cli.md section 2.8.1).
+name: Framework CI
+
+on:
+  push:
+    paths:
+      - "framework/**"
+      - ".github/workflows/framework.yml"
+      - "scripts/framework-bundle.mjs"
+      - "scripts/test-framework-bundle.mjs"
+      - "scripts/test-aweb-framework-launcher.mjs"
+      - "scripts/build-aweb-dev-pair.sh"
+      - "scripts/install-aweb.sh"
+      - "scripts/test-build-aweb-dev-pair.mjs"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  # The last passing run on one-organisation.
+  actions: read
+
+concurrency:
+  # A branch's newer push cancels its older run. A run in progress on one-organisation finishes:
+  # it is the check of what landed; of the runs waiting behind it, GitHub keeps the newest.
+  group: framework-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/one-organisation' }}
+
+defaults:
+  run:
+    working-directory: framework
+
+jobs:
+  # A push or PR into one-organisation runs the framework checks. On other
+  # branches, run those checks when the change touches their inputs.
+  changes:
+    name: Does this branch change the framework?
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: .
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+
+      - id: decide
+        if: >-
+          (github.event_name == 'push' && github.ref != 'refs/heads/one-organisation') ||
+          (github.event_name == 'pull_request' && github.base_ref != 'one-organisation')
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          range=origin/one-organisation...HEAD
+          if test "$GITHUB_EVENT_NAME" = pull_request; then
+            range="$PR_BASE_SHA...$PR_HEAD_SHA"
+          fi
+          changed="$(git diff --name-only "$range" -- \
+            framework .github/workflows/framework.yml \
+            scripts/framework-bundle.mjs scripts/test-framework-bundle.mjs \
+            scripts/test-aweb-framework-launcher.mjs \
+            scripts/build-aweb-dev-pair.sh scripts/test-build-aweb-dev-pair.mjs \
+            scripts/install-aweb.sh)"
+          printf '%s\n' "$changed"
+          if test -z "$changed"; then echo "run=false" >> "$GITHUB_OUTPUT"; fi
+
+  # Four shards run the suite in parallel
+  # (node --test --test-shard). Every shard installs the desktop deps, so no
+  # Desktop suite is skipped.
+  tests:
+    name: Node 22 / tests (shard ${{ matrix.shard }}/4)
+    needs: changes
+    if: needs.changes.outputs.run != 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The workspace-layout guard reads the six import pins with `git cat-file`/`git show`;
+          # those are ancestor commits a shallow checkout does not have (main red since f34207e9).
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install supported-node dependencies
+        run: npm ci
+
+      - name: Install desktop package dependencies
+        # Root `npm test` discovers packages/desktop suites (jsdom/marked/
+        # dompurify imports). The Electron binary is not needed for tests —
+        # skip its download; postinstall builds the renderer vendor bundle
+        # (esbuild) as part of ci.
+        run: npm ci
+        working-directory: framework/packages/desktop
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+
+      - name: Unit and integration tests
+        run: npm test -- --test-shard=${{ matrix.shard }}/4
+
+  # The short checks, one after another in one job: GitHub runs twenty of the organisation's jobs
+  # at once. Their order matters: each step's comment says what it must run before. A failed check
+  # does not hide the ones after it.
+  checks:
+    name: Node 22 / check, validate, pack, smoke, Desktop, session, bundle
+    needs: changes
+    if: needs.changes.outputs.run != 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The workspace-layout guard reads the six import pins with `git cat-file`/`git show`;
+          # those are ancestor commits a shallow checkout does not have (main red since f34207e9).
+          fetch-depth: 0
+
+      # Each side of each boundary of engines.node (^22.13.0 || >=23.4.0), and a major below it.
+      # Before any install: the check must load without the kernel or its dependencies.
+      - uses: actions/setup-node@v4
+        if: ${{ !cancelled() }}
+        with:
+          node-version: "20"
+      - name: Node 20, the startup Node check (refuse)
+        if: ${{ !cancelled() }}
+        run: node scripts/check-unsupported-node.mjs refuse
+
+      - uses: actions/setup-node@v4
+        if: ${{ !cancelled() }}
+        with:
+          node-version: "22.12.0"
+      - name: Node 22.12.0, the startup Node check (refuse)
+        if: ${{ !cancelled() }}
+        run: node scripts/check-unsupported-node.mjs refuse
+
+      - uses: actions/setup-node@v4
+        if: ${{ !cancelled() }}
+        with:
+          node-version: "22.13.0"
+      - name: Node 22.13.0, the startup Node check (accept)
+        if: ${{ !cancelled() }}
+        run: node scripts/check-unsupported-node.mjs accept
+
+      - uses: actions/setup-node@v4
+        if: ${{ !cancelled() }}
+        with:
+          node-version: "23.3.0"
+      - name: Node 23.3.0, the startup Node check (refuse)
+        if: ${{ !cancelled() }}
+        run: node scripts/check-unsupported-node.mjs refuse
+
+      - uses: actions/setup-node@v4
+        if: ${{ !cancelled() }}
+        with:
+          node-version: "23.4.0"
+      - name: Node 23.4.0, the startup Node check (accept)
+        if: ${{ !cancelled() }}
+        run: node scripts/check-unsupported-node.mjs accept
+
+      - uses: actions/setup-node@v4
+        if: ${{ !cancelled() }}
+        with:
+          node-version: 22
+
+      # The release's desktop-build installs and tests inside packages/desktop only, with no root
+      # install, so a Desktop test that reaches a root-only dependency passes in the shards and
+      # fails at the tag. Before the root install, so it runs the way the release does. The tests
+      # do not need the Electron binary; one that did would fail here, before a tag.
+      - name: Install desktop package dependencies only
+        if: ${{ !cancelled() }}
+        run: npm ci
+        working-directory: framework/packages/desktop
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+
+      - name: Desktop tests, Desktop-only install
+        if: ${{ !cancelled() }}
+        run: test ! -e ../../node_modules && npm test
+        working-directory: framework/packages/desktop
+
+      - name: Install supported-node dependencies
+        if: ${{ !cancelled() }}
+        run: npm ci
+
+      - name: Kernel and CLI syntax
+        if: ${{ !cancelled() }}
+        run: npm run check
+
+      - name: Pi adapter TypeScript syntax
+        if: ${{ !cancelled() }}
+        run: npm run check:pi
+
+      - name: Generated package mirrors match their catalog pins
+        if: ${{ !cancelled() }}
+        run: node scripts/check-mirrors.mjs --verify
+
+      - name: Schemas, manifests, config examples, and public links
+        if: ${{ !cancelled() }}
+        run: npm run validate
+
+      - name: Dry-run both npm packages
+        if: ${{ !cancelled() }}
+        run: npm run pack:check
+
+      - name: Clean-room packed-artifact smoke test
+        if: ${{ !cancelled() }}
+        run: npm run smoke:tarball
+
+      # A fixture never inherits the session that runs the suite (awebai/oats#972). The shards run
+      # with none of a session's variables, so a test that reads one passes there and fails for the
+      # next developer agent. This runs the suites that followed one with every such variable set to
+      # a value that cannot work (scripts/test-session-inheritance.mjs).
+      - name: The suites that followed a session variable, with every one poisoned
+        if: ${{ !cancelled() }}
+        run: npm run test:session
+
+      # The private framework bundle (aweb's own): the packager's conformance to the digest vector,
+      # and the launcher staged from the real framework and run as the native aweb runs it. Last,
+      # because the launcher test stages the runtime closure, which this install leaves alone in
+      # node_modules.
+      - uses: actions/setup-go@v6
+        if: ${{ !cancelled() }}
+        with:
+          go-version-file: cli/go/go.mod
+
+      - name: Install the framework's runtime closure
+        if: ${{ !cancelled() }}
+        run: npm ci --omit=dev --ignore-scripts
+
+      - name: Packager conformance to the bundle digest vector
+        if: ${{ !cancelled() }}
+        run: node scripts/test-framework-bundle.mjs
+        working-directory: .
+
+      - name: Launcher staged and run as the native aweb runs it
+        if: ${{ !cancelled() }}
+        run: node scripts/test-aweb-framework-launcher.mjs
+        working-directory: .
+
+      - name: Development pair built for a target other than the runner's
+        if: ${{ !cancelled() }}
+        run: node scripts/test-build-aweb-dev-pair.mjs
+        working-directory: .
+
+  # The lifecycle of a home on a session provider, every schedule (docs/design/
+  # 2026-11-20-provider-home-lifecycle.md; test/session-provider-explorer.test.mjs): for each verb,
+  # the kernel ends at each seam it passes, then another verb runs, then an input, and the page's
+  # invariants are checked. The shards above run a seeded sample of the schedules, in seconds, on
+  # every change. This job runs them ALL (about a quarter of an hour) for a change that touches
+  # the lifecycle (scripts/provider-lifecycle-changed.mjs holds the list of files), and
+  # provider-lifecycle-nightly.yml runs them all on main every night. The job itself always runs
+  # and decides in its own step: a job skipped by a workflow's path filter would leave the gate
+  # below without a result to wait on.
+  provider-lifecycle:
+    name: Node 22 / session-provider lifecycle, every schedule
+    needs: changes
+    if: needs.changes.outputs.run != 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # A branch's change is what it adds to one-organisation. one-organisation's is everything
+      # since its last passing run: a landing's run can be replaced by the next one's while it
+      # waits. (No base runs every schedule.)
+      - name: What does this push change?
+        id: base
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if test "$GITHUB_REF" = refs/heads/one-organisation; then
+            sha="$(gh run list --workflow framework.yml --branch one-organisation --event push --status success --limit 1 --json headSha --jq '.[0].headSha // ""')"
+          else
+            sha=origin/one-organisation
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Does this change touch the session-provider lifecycle?
+        id: changes
+        run: node scripts/provider-lifecycle-changed.mjs
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || steps.base.outputs.sha }}
+          HEAD_SHA: ${{ github.sha }}
+
+      # (Only an explicit "false" skips: a decision that wrote nothing runs every schedule.)
+      - name: Install supported-node dependencies
+        if: steps.changes.outputs.run != 'false'
+        run: npm ci
+
+      - name: Every schedule of the session-provider lifecycle
+        if: steps.changes.outputs.run != 'false'
+        run: npm run test:provider-lifecycle
+
+  # The one check to wait on (the name reviewers and merge tooling already know).
+  gate:
+    # GitHub calls a run whose tests were all skipped a success, so this name says which it was.
+    name: ${{ needs.changes.outputs.run == 'false' && 'No test ran, this commit is NOT tested' || 'Node 22 / test, validate, pack, smoke' }}
+    needs: [changes, tests, checks, provider-lifecycle]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    # The gate checks out nothing, so it runs where the runner starts, not in framework/.
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - name: No test ran
+        if: needs.changes.outputs.run == 'false'
+        run: echo "::warning::No test ran. This branch changes nothing Framework CI tests, so this run does not show that the commit passes."
+
+      - name: All shards and gates passed
+        if: needs.changes.outputs.run != 'false'
+        run: |
+          test "${{ needs.changes.result }}" = success
+          test "${{ needs.tests.result }}" = success
+          test "${{ needs.checks.result }}" = success
+          test "${{ needs.provider-lifecycle.result }}" = success || test "${{ needs.provider-lifecycle.result }}" = skipped

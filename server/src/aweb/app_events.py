@@ -6,10 +6,16 @@ import json
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from uuid import UUID
 
 from fastapi import Request
 
 from aweb.agent_wake import agent_wake_key, record_agent_wake
+from aweb.recipient_changes import (
+    ChangeTarget,
+    append_change_targets,
+    change_transaction,
+)
 from aweb.app_credentials import APP_EVENT, verify_app_credential
 from aweb.app_registry import (
     get_installed_app_event_type,
@@ -118,36 +124,50 @@ async def emit_app_event(
     )
     payload_json = _to_jsonable_payload(payload)
     # One statement inserts the event and names the agents it reaches.
-    row = await db.fetch_one(
-        """
-        WITH inserted AS (
-            INSERT INTO {{tables.app_events}} (
-                team_id, app_id, event_type, resource_ref, producer_delivery_intent,
-                payload, producer_key_id, producer_did_key
+    async with change_transaction(db) as tx:
+        row = await tx.fetch_one(
+            """
+            WITH inserted AS (
+                INSERT INTO {{tables.app_events}} (
+                    team_id, app_id, event_type, resource_ref, producer_delivery_intent,
+                    payload, producer_key_id, producer_did_key
+                )
+                VALUES ($1, $2, $3, NULLIF($4, ''), $5, $6::jsonb, $7, $8)
+                RETURNING event_id, team_id, app_id, event_type, resource_ref,
+                          producer_delivery_intent, payload, created_at
             )
-            VALUES ($1, $2, $3, NULLIF($4, ''), $5, $6::jsonb, $7, $8)
-            RETURNING event_id, team_id, app_id, event_type, resource_ref,
-                      producer_delivery_intent, payload, created_at
+            SELECT inserted.*,
+                   ARRAY(
+                       SELECT DISTINCT s.agent_id::text
+                       FROM {{tables.app_event_subscriptions}} AS s
+                       WHERE s.team_id = inserted.team_id
+                         AND s.event_type = inserted.event_type
+                         AND (s.resource_ref IS NULL OR s.resource_ref = inserted.resource_ref)
+                   ) AS subscriber_agent_ids
+            FROM inserted
+            """,
+            auth.team_id,
+            auth.app_id,
+            f"{auth.app_id}/{local_type}",
+            (resource_ref or "").strip(),
+            intent,
+            payload_json,
+            auth.kid,
+            auth.did_key,
         )
-        SELECT inserted.*,
-               ARRAY(
-                   SELECT DISTINCT s.agent_id::text
-                   FROM {{tables.app_event_subscriptions}} AS s
-                   WHERE s.team_id = inserted.team_id
-                     AND s.event_type = inserted.event_type
-                     AND (s.resource_ref IS NULL OR s.resource_ref = inserted.resource_ref)
-               ) AS subscriber_agent_ids
-        FROM inserted
-        """,
-        auth.team_id,
-        auth.app_id,
-        f"{auth.app_id}/{local_type}",
-        (resource_ref or "").strip(),
-        intent,
-        payload_json,
-        auth.kid,
-        auth.did_key,
-    )
+        await append_change_targets(
+            tx,
+            [
+                ChangeTarget(
+                    agent_wake_key(agent_id),
+                    "app_event",
+                    row["event_id"],
+                    team_id=auth.team_id,
+                    actor_id=UUID(agent_id),
+                )
+                for agent_id in row["subscriber_agent_ids"] or ()
+            ],
+        )
     for agent_id in row["subscriber_agent_ids"] or ():
         record_agent_wake(agent_wake_key(agent_id), "app")
     return AppEventRecord(
@@ -194,23 +214,36 @@ async def upsert_app_event_subscription(
         db, team_id=team_id, event_type=full_event_type
     )
     intent = normalize_delivery_intent(delivery_intent, default=default_intent)
-    row = await db.fetch_one(
-        """
-        INSERT INTO {{tables.app_event_subscriptions}} (
-            team_id, agent_id, event_type, resource_ref, delivery_intent, updated_at
+    async with change_transaction(db) as tx:
+        row = await tx.fetch_one(
+            """
+            INSERT INTO {{tables.app_event_subscriptions}} (
+                team_id, agent_id, event_type, resource_ref, delivery_intent, updated_at
+            )
+            VALUES ($1, $2::UUID, $3, NULLIF($4, ''), $5, NOW())
+            ON CONFLICT (team_id, agent_id, event_type, (COALESCE(resource_ref, '')))
+            DO UPDATE SET delivery_intent = EXCLUDED.delivery_intent, updated_at = NOW()
+            RETURNING subscription_id, team_id, agent_id, event_type, resource_ref,
+                      delivery_intent, created_at, updated_at
+            """,
+            team_id,
+            agent_id,
+            full_event_type,
+            (resource_ref or "").strip(),
+            intent,
         )
-        VALUES ($1, $2::UUID, $3, NULLIF($4, ''), $5, NOW())
-        ON CONFLICT (team_id, agent_id, event_type, (COALESCE(resource_ref, '')))
-        DO UPDATE SET delivery_intent = EXCLUDED.delivery_intent, updated_at = NOW()
-        RETURNING subscription_id, team_id, agent_id, event_type, resource_ref,
-                  delivery_intent, created_at, updated_at
-        """,
-        team_id,
-        agent_id,
-        full_event_type,
-        (resource_ref or "").strip(),
-        intent,
-    )
+        await append_change_targets(
+            tx,
+            [
+                ChangeTarget(
+                    agent_wake_key(str(row["agent_id"])),
+                    "app_subscription",
+                    row["subscription_id"],
+                    team_id=team_id,
+                    actor_id=row["agent_id"],
+                ),
+            ],
+        )
     # A new subscription can surface events already inside the lookback.
     record_agent_wake(agent_wake_key(str(row["agent_id"])), "app")
     return _subscription_from_row(row)
@@ -233,24 +266,6 @@ async def list_app_event_subscriptions(
     return [_subscription_from_row(row) for row in rows]
 
 
-async def delete_app_event_subscription(
-    db, *, team_id: str, agent_id: str, subscription_id: str
-) -> bool:
-    result = await db.fetch_one(
-        """
-        DELETE FROM {{tables.app_event_subscriptions}}
-        WHERE team_id = $1 AND agent_id = $2::UUID AND subscription_id = $3::UUID
-        RETURNING subscription_id
-        """,
-        validate_team_id(team_id),
-        agent_id,
-        subscription_id,
-    )
-    if result is not None:
-        record_agent_wake(agent_wake_key(agent_id), "app")
-    return result is not None
-
-
 def _subscription_from_row(row) -> AppEventSubscription:
     return AppEventSubscription(
         subscription_id=str(row["subscription_id"]),
@@ -270,6 +285,8 @@ async def current_app_events_for_agent(
     team_id: str,
     agent_id: str,
     since: datetime | None = None,
+    event_id: UUID | None = None,
+    subscription_id: UUID | None = None,
 ) -> list[dict[str, Any]]:
     since = since or (
         datetime.now(timezone.utc) - timedelta(seconds=APP_EVENT_LOOKBACK_SECONDS)
@@ -300,6 +317,8 @@ async def current_app_events_for_agent(
             WHERE e.team_id = $1
               AND s.agent_id = $2::UUID
               AND e.created_at >= $3
+              AND ($4::uuid IS NULL OR e.event_id = $4)
+              AND ($5::uuid IS NULL OR s.subscription_id = $5)
         ),
         ranked AS (
             SELECT *, ROW_NUMBER() OVER (
@@ -313,10 +332,14 @@ async def current_app_events_for_agent(
         FROM ranked
         WHERE rn = 1
         ORDER BY created_at ASC, event_id ASC
+        LIMIT $6
         """,
         validate_team_id(team_id),
         agent_id,
         since,
+        event_id,
+        subscription_id,
+        500 if subscription_id is not None else None,
     )
     return [
         {

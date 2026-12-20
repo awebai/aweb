@@ -3,7 +3,7 @@
 services:
   logs:
     extends:
-      file: ../../naapp/logs/compose.logs.yaml
+      file: services/compose.logs.yaml
       service: logs
     image: ${LOGS_IMAGE:?LOGS_IMAGE is required, logs.image}
     networks: [services]

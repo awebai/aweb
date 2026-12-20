@@ -59,9 +59,16 @@ async def operate(args, parser):
         if configured
         else None
     )
+    verifiers = {}
+    for pin in args.mailbox_verifier:
+        verifier, separator, key = pin.partition("=")
+        if not separator or verifier in verifiers:
+            raise Refused("mailbox_verifier_invalid")
+        verifiers[verifier] = key
     holder = Holder(
         store,
         registry=registry,
+        mailbox_verifiers=verifiers,
         origin=args.origin,
         approval_origin=args.approval_origin,
         rp_id=args.rp_id,
@@ -73,6 +80,19 @@ async def operate(args, parser):
         return parse(sys.stdin.buffer.read(4 * 1024 * 1024 + 1))
 
     try:
+        if args.command == "admission":
+            from .admission import Admission
+
+            worker = Admission(
+                store,
+                registry,
+                team=args.team,
+                service=args.service,
+                holder=args.holder,
+            )
+            journal = store.directory / ("admission-" + worker.controller.team)
+            await worker.run(args.aweb, journal, holder.gate)
+            return None
         if args.command == "serve":
             import uvicorn
 
@@ -123,6 +143,13 @@ def main():
     parser.add_argument("--grading", choices=("passkey_only", "hardware"))
     parser.add_argument("--mds-cache", type=Path)
     parser.add_argument("--mds-manifest", type=Path)
+    parser.add_argument(
+        "--mailbox-verifier",
+        action="append",
+        default=[],
+        metavar="BASE_URL=DID_KEY",
+        help="An email verifier this issuer trusts for verified-email invitations, and its statement key; repeatable",
+    )
     commands = parser.add_subparsers(dest="command", required=True)
     initialize = commands.add_parser("init")
     initialize.add_argument("--organisation", required=True)
@@ -144,6 +171,11 @@ def main():
     issue = commands.add_parser("issue-person")
     issue.add_argument("--person", required=True)
     issue.add_argument("--identity-key", required=True)
+    admission = commands.add_parser("admission")
+    admission.add_argument("--team", required=True)
+    admission.add_argument("--service", required=True)
+    admission.add_argument("--holder", required=True)
+    admission.add_argument("--aweb", type=Path, required=True)
     service = commands.add_parser("serve")
     service.add_argument("--bind", default="127.0.0.1")
     service.add_argument("--port", default=8081, type=int)

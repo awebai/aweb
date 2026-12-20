@@ -14,6 +14,7 @@ from aweb.inbound_modes import (
     normalize_inbound_mode,
 )
 from aweb.member_team_key import MemberReadLock, current_member_team_ids_for_identities
+from aweb.messaging.contact_domains import contact_domain_matches
 from aweb.messaging.contacts import IdentityContactMatch, identity_contact_match
 from aweb.messaging.refusals import (
     CONTACT_REBIND_ACTION,
@@ -51,6 +52,17 @@ class DeliverySender:
     def contact_did(self) -> str:
         dids = self.identity_dids()
         return next((did for did in dids if did.startswith("did:aw:")), self.did)
+
+
+def domain_authority_for_message(runtime, payload):
+    """Only attested messages can use a domain opt-in.
+
+    Callers still run the ordinary payload and signature validation before
+    committing delivery. The earlier policy check never stores a message.
+    """
+    if payload.encrypted_envelope or (payload.signature and payload.signed_payload):
+        return runtime.contact_domain_reader
+    return None
 
 
 class DeliveryPolicyRefused(ForbiddenError):
@@ -155,7 +167,7 @@ class NeedDeliveryFact:
 
 @dataclass(frozen=True)
 class DeliveryAdmitted:
-    pass
+    domain_contact: bool = False
 
 
 @dataclass(frozen=True)
@@ -175,7 +187,7 @@ DeliveryStep = (
 
 
 def decide_delivery(facts: DeliveryFacts) -> DeliveryStep:
-    """Global And Local Identities (docs/identity-messaging-contract.md:81-99).
+    """Global And Local Identities (docs/identity-messaging-contract.md:81-109).
 
     Global contacts-only always applies to continuations. Local participants
     may continue a stored route. Otherwise only current team intersection or an
@@ -200,6 +212,8 @@ def decide_delivery(facts: DeliveryFacts) -> DeliveryStep:
         return NeedDeliveryFact(DeliveryFact.CONTACT_MATCH)
     if facts.contact_match is IdentityContactMatch.MATCHED:
         return DeliveryAdmitted()
+    if facts.contact_match is IdentityContactMatch.DOMAIN_MATCHED:
+        return DeliveryAdmitted(domain_contact=True)
     # An exact contact independently admits the sender. Otherwise an
     # unavailable membership read must retain its cause and retry status.
     if facts.shared_team is SharedTeam.UNAVAILABLE:
@@ -231,8 +245,9 @@ async def authorize_delivery(
     sender: DeliverySender,
     attempt: DeliveryAttempt,
     registry_client,
-) -> None:
-    """Enforce Global And Local Identities (docs/identity-messaging-contract.md:81-99) on
+    domain_authority=None,
+) -> DeliveryAdmitted:
+    """Enforce Global And Local Identities (docs/identity-messaging-contract.md:81-109) on
     every transport.
 
     Reads the facts ``decide_delivery`` asks for, in its order, and acts on
@@ -271,17 +286,34 @@ async def authorize_delivery(
                 for field in ("did_aw", "did_key")
                 if recipient.get(field)
             ]
-            facts = replace(
-                facts,
-                contact_match=await identity_contact_match(
-                    db,
-                    owner_dids=owner_dids,
-                    address=sender.address,
-                    sender_did=sender.contact_did(),
-                ),
+            sender_did = sender.contact_did()
+            match = await identity_contact_match(
+                db, owner_dids=owner_dids, address=sender.address, sender_did=sender_did
             )
+            if (
+                facts.global_recipient
+                and match is IdentityContactMatch.NOT_FOUND
+                and domain_authority is not None
+                and await contact_domain_matches(
+                    db,
+                    owner=str(recipient.get("did_aw") or ""),
+                    address=sender.address,
+                    did_aw=sender_did,
+                    did_key=next(
+                        (
+                            did
+                            for did in sender.identity_dids()
+                            if did.startswith("did:key:")
+                        ),
+                        "",
+                    ),
+                    authority=domain_authority,
+                )
+            ):
+                match = IdentityContactMatch.DOMAIN_MATCHED
+            facts = replace(facts, contact_match=match)
     if isinstance(step, DeliveryAdmitted):
-        return
+        return step
     if isinstance(step, DeliveryMembershipUnavailable):
         raise membership_error
     raise DeliveryPolicyRefused(code=step.code, detail=step.detail)

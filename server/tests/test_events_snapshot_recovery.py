@@ -64,7 +64,8 @@ class SnapshotHarness:
             await asyncio.sleep(0)
 
         async def fetch_all(query, *args):
-            if "WITH unread AS" in query:
+            # The mail snapshot returns the unread window and total in one read.
+            if "{{tables.messages}}" in query and " AS unread_count" in query:
                 kind = "mail"
             elif "array_agg(p2.alias" in query:
                 kind = "chat"
@@ -103,15 +104,9 @@ class SnapshotHarness:
                 ]
             return []
 
-        async def fetch_val(query, *args):
-            # This mail/chat fixture has no room notices to refresh.
-            assert "SELECT EXISTS" in query and "{{tables.room_post_notices}}" in query
-            return False
-
         manager = SimpleNamespace(
             fetch_one=AsyncMock(return_value={"did_key": "did:key:test", "did_aw": ""}),
             fetch_all=fetch_all,
-            fetch_val=fetch_val,
         )
         db = SimpleNamespace(get_manager=lambda name="aweb": manager)
         request = SimpleNamespace(is_disconnected=AsyncMock(return_value=False))

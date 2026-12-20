@@ -16,7 +16,7 @@ and are not release authority for the OSS gateway.
 | Agent Card / JSON-RPC / bridge behavior | `cli/go/internal/a2a/`, `cli/go/internal/a2agw/`, and `docs/vectors/a2a-v1.json` / `a2a-bridge-envelope-v0.json` |
 | `aw a2a` commands | `cli/go/cmd/aw/a2a.go` and live Cobra help |
 | Gateway binary/image | `cli/go/cmd/aweb-a2a-gw/`, `cli/go/Dockerfile.a2a-gw`, and release workflow/Make targets |
-| AWID publication/delegation | `a2a-awid-publication-contract.md`, `awid/src/awid_service/routes/a2a_publications.py`, migration `007_a2a_publications.sql`, and publication vector |
+| AWID publication/delegation | `a2a-awid-publication-contract.md`, `awid/src/awid_service/routes/a2a_publications.py`, `001_registry.sql`, and publication vector |
 | Public operator config | `docs/examples/a2a-gateway.yaml` |
 
 The A2A gateway is experimental. Releasing it does not move A2A into aweb's
@@ -66,8 +66,8 @@ Record:
 - exact non-merge commit count reviewed;
 - `make test-a2a` results and the release gate evidence;
 - the gateway image tag and source repository/commit stamped into the image;
-- AWID service version and confirmation that migration
-  `007_a2a_publications.sql` is applied on the target registry;
+- AWID service version and confirmation that its migrations are applied on the
+  target registry;
 - validated public config digest or the operator's reviewed derivative;
 - live Agent Card URL, digest, RPC URL, route id, and publication assertion id;
 - whether the route is local/unverified or AWID publication-verified; and
@@ -92,8 +92,8 @@ When both AWID and gateway behavior change:
 7. Verify the served card back through AWID.
 8. Enable public traffic last.
 
-Do not edit migration `007_a2a_publications.sql` after application. Every schema
-change is a new ordered AWID migration.
+Do not edit an AWID migration after application. Every schema change is a new
+ordered AWID migration.
 
 ## Image and configuration check
 

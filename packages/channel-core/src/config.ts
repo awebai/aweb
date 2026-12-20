@@ -17,6 +17,14 @@ export interface AgentConfig {
   alias: string;
   teamID: string;
   registryURL: string;
+  /** workspace.yaml's aweb_url exactly as stored, before baseURL's trim. */
+  storedBaseURL?: string;
+  /** identity.yaml's registry_url exactly as stored, before registryURL's trim. */
+  storedIdentityRegistryURL?: string;
+  /** The selected membership's teams.yaml aweb_url exactly as stored ("" when none). */
+  teamServiceURL?: string;
+  /** The selected membership's teams.yaml registry_url exactly as stored ("" when none). */
+  teamRegistryURL?: string;
   signingKey: Uint8Array;
   teamCertificateHeader: string;
   authMode?: "team" | "grant";
@@ -28,7 +36,6 @@ export interface AgentConfig {
 interface WorkspaceMembership {
   team_id?: string;
   alias?: string;
-  role_name?: string;
   workspace_id?: string;
   cert_path?: string;
   joined_at?: string;
@@ -45,6 +52,8 @@ interface TeamMembership {
   alias?: string;
   cert_path?: string;
   joined_at?: string;
+  aweb_url?: string;
+  registry_url?: string;
 }
 
 interface TeamStateConfig {
@@ -168,7 +177,7 @@ export async function resolveConfig(workdir: string, options: ResolveConfigOptio
   if (identityHome.external) preflightFile(workspacePath, "workspace config");
   const workspace = await readYAML<WorkspaceConfig>(workspacePath);
   if (!workspace) {
-    throw new Error("current directory is not initialized for aw; run `aw init` or `aw run` first");
+    throw new Error("current directory is not initialized for aw; run `aw init` first");
   }
 
   const baseURL = (workspace.aweb_url || "").trim();
@@ -182,7 +191,7 @@ export async function resolveConfig(workdir: string, options: ResolveConfigOptio
   if (identityHome.external) preflightFile(teamsPath, "team state");
   const teamState = await readYAML<TeamStateConfig>(teamsPath);
   if (!teamState) {
-    throw new Error("worktree team state is missing .aw/teams.yaml; run `aw init` or `aw id team add` first");
+    throw new Error("worktree team state is missing .aw/teams.yaml; run `aw init` or `aw team join <token>` first");
   }
   const activeTeam = (options.teamID || teamState.active_team || "").trim();
   const teamMembership = (teamState.memberships || []).find((item) => (item.team_id || "").trim() === activeTeam);
@@ -228,6 +237,10 @@ export async function resolveConfig(workdir: string, options: ResolveConfigOptio
     alias,
     teamID,
     registryURL,
+    storedBaseURL: workspace.aweb_url || "",
+    storedIdentityRegistryURL: identity?.registry_url || "",
+    teamServiceURL: teamMembership.aweb_url || "",
+    teamRegistryURL: teamMembership.registry_url || "",
     signingKey,
     teamCertificateHeader: encodeTeamCertificateHeader(certificate),
   };

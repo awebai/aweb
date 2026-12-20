@@ -10,6 +10,16 @@ cleanup_work() {
   [[ ! -e "$work" ]]
 }
 
+# The run's staged installed pair is read-only while its lane and worlds use it (stage_installed_pair.py). Once
+# every runner and container is gone, only that copy's own directory becomes owner-writable, so the work
+# directory's removal can take its three files; nothing else in the work directory changes mode.
+release_installed_pair() {
+  [[ -n "${installed_pair:-}" && -e "$installed_pair" ]] || return 0
+  [[ "$installed_pair" == "$work/docker-bind/installed-pair" && -d "$installed_pair" && ! -L "$installed_pair" ]] \
+    || return 1
+  chmod u+w "$installed_pair"
+}
+
 # The cleanup verdict, which the VM supervisor reads back as its receipt.
 write_cleanup_verdict() {
   if [[ "$1" -ne 0 ]]; then
@@ -31,6 +41,7 @@ cleanup() {
   trap - EXIT
   trap '' INT TERM
   set +e
+  python3 "$ROOT/scripts/candidate_timing.py" "$LOG_DIR/gate-timing.tsv" phase cleanup begin
   filters=("aweb.candidate-gate=$resource_label")
   for item in "${suite_projects[@]}"; do filters+=("com.docker.compose.project=$item"); done
   # Stop every runner before removing anything it could recreate: the run's
@@ -97,6 +108,7 @@ cleanup() {
   ! docker image inspect "$IMAGE" >/dev/null 2>&1 || cleanup_failure "gate image still present"
   # A daemon outage must not look like successful absence checks.
   docker info >/dev/null 2>&1 || cleanup_failure "docker daemon unavailable"
+  release_installed_pair || cleanup_failure "installed pair copy not released"
   cleanup_work || cleanup_failure "work directory not removed"
   printf 'absence-check\tstatus=%s\n' "$cleanup_status" >> "$LOG_DIR/owned-resources.tsv"
   if [[ -f "$LOG_DIR/host-before.json" ]]; then
@@ -106,6 +118,7 @@ cleanup() {
     cleanup_failure "no host baseline"
   fi
   write_cleanup_verdict "$cleanup_status"
+  python3 "$ROOT/scripts/candidate_timing.py" "$LOG_DIR/gate-timing.tsv" phase cleanup end "exit=$cleanup_status"
   [[ "$original_status" -ne 0 ]] && exit "$original_status"
   exit "$cleanup_status"
 }

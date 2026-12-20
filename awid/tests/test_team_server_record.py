@@ -225,13 +225,14 @@ async def test_rotation_leaves_the_record_refused_until_re_signed(
     new_did = did_from_public_key(new_pub)
     rotated = await client.post(
         f"/v1/namespaces/{domain}/teams/ops/rotate",
-        json={"new_team_did_key": new_did},
+        json={"expected_team_did_key": team_did, "new_team_did_key": new_did},
         headers=_sign(
             ns_key,
             ns_did,
             domain=domain,
             operation="rotate_team_key",
             name="ops",
+            expected_team_did_key=team_did,
             new_team_did_key=new_did,
         ),
     )

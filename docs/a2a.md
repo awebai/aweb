@@ -99,7 +99,7 @@ Human-facing prose may say "submitted", "working", or "completed", but implement
 - **aweb address**: routable name such as `acme.com/help` or `team.aweb.ai/support`.
 - **AWID identity**: durable `did:aw` identity with current `did:key` and signed, hash-chained key history.
 - **AWID registry**: DNS-rooted, federated registry for identities, addresses, delegation, and public directory data.
-- **aweb agent**: an agent with a workspace, `.aw` state, role instructions, and mail/chat identity.
+- **aweb agent**: an agent with a workspace, `.aw` state, and mail/chat identity.
 - **Bridge gateway identity**: the gateway's own aweb/AWID identity. It is not the same as the bridged agent identity unless explicitly hosted-custodial.
 - **A2A publication assertion**: AWID fact saying an address is exposed through a card URL/route/gateway under a specific digest and expiry.
 - **Bridge delegation**: AWID fact authorizing a gateway identity to bridge for an address under scoped conditions.
@@ -278,11 +278,11 @@ Current generated aweb Agent Cards expose JSON-RPC v1.0 interfaces only. Every g
 
 Unauthenticated routes omit `securitySchemes` and `securityRequirements` rather than emitting empty objects/arrays in canonical digest vectors. `streaming: false` and `pushNotifications: false` are deliberate advertised capabilities for initial generated cards and are part of the digest bytes; `extendedAgentCard: false` is omitted unless we deliberately advertise extended-card support state.
 
-This digest is the byte contract used by AWID A2A publication assertions. A
-later change to the A2A source version, card field shape, digest bytes, or
-canonicalization rule must update the canonical fixture, pass the relevant
-conformance tests, and receive independent protocol/security review before
-implementation follows it.
+This digest is the byte contract used by AWID A2A publication assertions.
+Changing the A2A source version, card field shape, digest bytes, or
+canonicalization rule requires updating the canonical fixture, passing the
+relevant conformance tests, and obtaining independent protocol/security review
+before implementation follows it.
 
 ### 5.3 Root Router Card
 

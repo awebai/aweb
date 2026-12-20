@@ -4,7 +4,7 @@ A grant lets a worker holding a fresh session Ed25519 keypair authenticate
 and act AS the grant's subject identity for mail/chat, without holding the
 subject's root keys. Scope enforcement lives here: a grant can only reach
 the messaging surfaces its scopes allow, and can never reach mint/revoke,
-session-leases, reservations, federation, workspaces, or admin surfaces.
+session-leases, federation, workspaces, or admin surfaces.
 """
 
 from __future__ import annotations
@@ -41,6 +41,7 @@ GRANT_AUTH_KIND = "identity-grant"
 
 _GENERIC_DETAIL = "identity grant rejected"
 _OUT_OF_SCOPE_DETAIL = "outside grant scope"
+_SUBJECT_INACTIVE_DETAIL = "grant subject identity is not active"
 _READ_METHODS = {"GET", "HEAD"}
 
 
@@ -248,7 +249,9 @@ async def _require_request_grant_validity(request: Request, row) -> str:
     if state is GrantValidityState.EXPIRED:
         raise HTTPException(status_code=403, detail="grant expired")
     if state is GrantValidityState.SUBJECT_INACTIVE:
-        raise HTTPException(status_code=403, detail=_GENERIC_DETAIL)
+        # The holder has proved the grant key by now; its stream names this
+        # cause too (grant_subject_inactive), so the request does as well.
+        raise HTTPException(status_code=403, detail=_SUBJECT_INACTIVE_DETAIL)
     if state in (
         GrantValidityState.ISSUER_SUPERSEDED,
         GrantValidityState.ISSUER_REVOKED,

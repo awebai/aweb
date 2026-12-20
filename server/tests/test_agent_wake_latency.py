@@ -30,11 +30,6 @@ from test_awid_transport import awid, db_infra  # noqa: F401  (fixtures)
 from test_dashboard_privacy import TEAM, _request, privacy_app  # noqa: F401  (fixture)
 from test_app_events_http import _make_app_keypair, _signed_app_headers
 from test_messages_http import _signed_team_headers
-from test_team_room import (
-    metadata as room_metadata,
-    post as room_post,
-    post_payload as room_post_payload,
-)
 
 __all__ = ["awid", "db_infra", "privacy_app", "route_pair"]
 
@@ -318,19 +313,6 @@ async def test_rest_control_signal_wakes_target(wake_app):
     assert event["signal_id"] == sent.json()["signal_id"]
 
 
-@pytest.mark.asyncio
-async def test_room_post_wakes_team_members(wake_app):
-    env = wake_app
-    room = await room_metadata(env)
-    async with agent_stream(env, "bob") as next_event:
-        await _quiet(next_event)
-        started = time.monotonic()
-        sent = await room_post(env, room)
-        assert sent.status_code == 200, sent.text
-        event = await _expect_within_bound(next_event, started, "actionable_room_post")
-    assert event["message_id"] == sent.json()["message_id"]
-
-
 async def _install_emitting_app(env):
     signing_key, did_key = _make_app_keypair()
     await install_app(
@@ -566,20 +548,6 @@ async def test_mcp_mark_chat_read_wakes_reader(wake_app, mcp_call):
 
 
 @pytest.mark.asyncio
-async def test_mcp_room_post_wakes_team_members(wake_app, mcp_call):
-    env = wake_app
-    room = await room_metadata(env)
-    async with agent_stream(env, "bob") as next_event:
-        await _quiet(next_event)
-        started = time.monotonic()
-        posted = await mcp_call(
-            "alice", "room_post", signed_post=room_post_payload(env, room)
-        )
-        event = await _expect_within_bound(next_event, started, "actionable_room_post")
-    assert event["message_id"] == posted["message_id"]
-
-
-@pytest.mark.asyncio
 async def test_stream_on_a_host_without_agent_wakes_says_so_once(
     privacy_app, monkeypatch, caplog
 ):  # noqa: F811
@@ -655,15 +623,29 @@ async def test_a_send_that_commits_then_fails_still_wakes_the_recipient(
 
     env = wake_app
     commit_continuation = mail_send_module._commit_mail_continuation
+    committed_message_id = None
 
-    async def commit_then_fail(db, *, message, recipient, sender, registry_client):
-        await commit_continuation(
+    async def commit_then_fail(
+        db,
+        *,
+        message,
+        recipient,
+        sender,
+        registry_client,
+        domain_authority,
+        standing_request,
+    ):
+        nonlocal committed_message_id
+        stored = await commit_continuation(
             db,
             message=message,
             recipient=recipient,
             sender=sender,
             registry_client=registry_client,
+            domain_authority=domain_authority,
+            standing_request=standing_request,
         )
+        committed_message_id = str(stored.message_id)
         raise RuntimeError("failed after the message committed")
 
     first = await _send_mail(env, subject="opening")
@@ -686,5 +668,7 @@ async def test_a_send_that_commits_then_fails_still_wakes_the_recipient(
             },
         )
         assert response.status_code == 500
+        assert committed_message_id is not None, "mail continuation did not commit"
         event = await _expect_within_bound(next_event, started, "actionable_mail")
+    assert event["message_id"] == committed_message_id
     assert event["subject"] == "committed"

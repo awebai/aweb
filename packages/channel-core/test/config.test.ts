@@ -166,6 +166,36 @@ describe("resolveConfig", () => {
     await expect(resolveConfig(workdir)).rejects.toThrow(/certificate path escapes AWEB_IDENTITY_HOME/);
   });
 
+  test("returns the selected membership's service and registry, and the stored base and identity registry, as stored", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "channel-config-"));
+    const awDir = join(dir, ".aw");
+    mkdirSync(join(awDir, "team-certs"), { recursive: true });
+    const seed = new Uint8Array(32).fill(7);
+    const { did } = await writeTeamCertificate(join(awDir, "team-certs", "backend__acme.com.pem"), seed, {
+      team_id: "backend:acme.com",
+      alias: "support",
+    });
+    writeSigningKey(join(awDir, "signing.key"), seed);
+    writeWorkspaceBinding(awDir, "backend:acme.com", "support", "team-certs/backend__acme.com.pem");
+    writeFileSync(join(awDir, "teams.yaml"), [
+      "active_team: backend:acme.com",
+      "memberships:",
+      "  - team_id: backend:acme.com",
+      "    alias: support",
+      "    cert_path: team-certs/backend__acme.com.pem",
+      "    aweb_url: https://app.aweb.ai/mount",
+      "    registry_url: HTTPS://API.AWDID.ORG",
+      "",
+    ].join("\n"));
+    writeFileSync(join(awDir, "identity.yaml"), [`did: ${did}`, ""].join("\n"));
+
+    const config = await resolveConfig(dir);
+    expect(config.teamServiceURL).toBe("https://app.aweb.ai/mount");
+    expect(config.teamRegistryURL).toBe("HTTPS://API.AWDID.ORG");
+    expect(config.storedBaseURL).toBe("https://app.aweb.ai");
+    expect(config.storedIdentityRegistryURL).toBe("");
+  });
+
   test("loads channel config when workspace omits active_team and teams.yaml selects the team", async () => {
     const dir = mkdtempSync(join(tmpdir(), "channel-config-"));
     const awDir = join(dir, ".aw");

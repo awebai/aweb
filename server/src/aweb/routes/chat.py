@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from aweb.identity_binding import verified_key_sql
 
 from aweb.messaging.kinds import ContentMode
 
@@ -19,6 +18,7 @@ from aweb.identity_metadata import native_participant_reference
 
 import anyio
 import asyncio
+import base64
 import json
 import logging
 import time
@@ -65,13 +65,14 @@ from aweb.identity_auth_deps import MessagingAuth, get_messaging_auth
 from aweb.messaging.chat import (
     HANG_ON_EXTENSION_SECONDS,
     MAX_CHAT_MARK_READ_IDS,
+    PENDING_PAGE_DEFAULT,
+    PENDING_PAGE_MAX,
     get_message_history,
     get_pending_conversations,
     resolve_session_actor_did,
     wake_chat_session_participants,
 )
 from aweb.messaging.chat_read import mark_chat_read
-from aweb.messaging.activity_stream import SessionActivity
 from aweb.messaging.contacts import (
     get_contact_addresses,
     is_address_in_contacts,
@@ -92,7 +93,6 @@ from aweb.grant_streams import (
     grant_terminal_sse,
     require_valid_stream_grant,
 )
-from aweb.member_team_key import current_member_sql
 from aweb.service_errors import RESOURCE_NOT_FOUND_DETAIL
 
 logger = logging.getLogger(__name__)
@@ -276,7 +276,11 @@ async def create_or_send(
     if attachment_context is not None:
         with attachment_context:
             return await create_or_send(request, payload, db=db, redis=redis, auth=auth)
-    runtime = messaging_runtime(request.app.state)
+    runtime = messaging_runtime(
+        request.app.state,
+        source_ip=request_client_address(request),
+        standing_request=request,
+    )
     sender = replace(
         auth, id_chain=getattr(getattr(request, "state", None), "id_chain", None)
     )
@@ -322,6 +326,28 @@ async def create_or_send(
 class PendingResponse(BaseModel):
     pending: list[dict[str, Any]]
     messages_waiting: int = 0
+    has_more: bool = False
+    next_cursor: str | None = None
+
+
+def _page_cursor(at: datetime, session_id: str) -> str:
+    """An opaque keyset cursor: the last row's activity time and session id."""
+    # Full precision: activity times differ by microseconds within a second.
+    stamp = at.astimezone(timezone.utc).isoformat()
+    raw = json.dumps({"at": stamp, "id": session_id}, separators=(",", ":"))
+    return base64.urlsafe_b64encode(raw.encode()).decode().rstrip("=")
+
+
+def _parse_page_cursor(cursor: str | None) -> tuple[datetime, str] | None:
+    if not cursor:
+        return None
+    try:
+        raw = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
+        data = json.loads(raw)
+        at = datetime.fromisoformat(str(data["at"]).replace("Z", "+00:00"))
+        return at, str(UUID(str(data["id"])))
+    except (ValueError, KeyError, TypeError) as exc:
+        raise HTTPException(status_code=422, detail="Invalid cursor") from exc
 
 
 @router.get("/pending", response_model=PendingResponse)
@@ -330,8 +356,12 @@ async def pending(
     db=Depends(get_db),
     redis=Depends(get_redis),
     auth: MessagingAuth = Depends(get_messaging_auth),
+    limit: int = Query(PENDING_PAGE_DEFAULT, ge=1, le=PENDING_PAGE_MAX),
+    cursor: str | None = Query(default=None),
 ) -> PendingResponse:
+    """A keyset page of pending chats (aweb-aegq.4.10)."""
     del request
+    before = _parse_page_cursor(cursor)
     actor_dids = _actor_dids(auth)
     actor_did = actor_dids[0] if actor_dids else ""
     if not actor_did:
@@ -343,16 +373,33 @@ async def pending(
         str(actor_agent["agent_id"]) if actor_agent else None
     )
 
+    # Each routing DID's page after the same key; the union's first `limit`
+    # rows are the page, and a further row means another page.
     conversations_by_session: dict[str, dict[str, Any]] = {}
     for participant_did in actor_dids:
         rows = await get_pending_conversations(
             db,
             participant_did=participant_did,
             participant_agent_id=actor_agent_id,
+            limit=limit,
+            before=before,
         )
         for row in rows:
             conversations_by_session.setdefault(row["session_id"], row)
-    conversations = list(conversations_by_session.values())
+    ordered = sorted(
+        conversations_by_session.values(),
+        key=lambda row: (row["last_activity"], row["session_id"]),
+        reverse=True,
+    )
+    has_more = len(ordered) > limit
+    conversations = ordered[:limit]
+    next_cursor = (
+        _page_cursor(
+            conversations[-1]["last_activity"], conversations[-1]["session_id"]
+        )
+        if has_more
+        else None
+    )
 
     aweb_db = db.get_manager("aweb")
     mail_unread = await aweb_db.fetch_value(
@@ -479,7 +526,10 @@ async def pending(
         )
 
     return PendingResponse(
-        pending=pending_items, messages_waiting=int(mail_unread or 0)
+        pending=pending_items,
+        messages_waiting=int(mail_unread or 0),
+        has_more=has_more,
+        next_cursor=next_cursor,
     )
 
 
@@ -691,7 +741,6 @@ async def _sse_events(
     cursor: int,
     receipts_after: int,
     delivery_team_id: str | None = None,
-    include_activity: bool = False,
 ) -> AsyncIterator[str]:
     aweb_db = db.get_manager("aweb")
     session_id_str = str(session_id)
@@ -730,31 +779,14 @@ async def _sse_events(
     backoff = ReconnectBackoff(initial_delay=0.1, maximum_delay=5.0)
 
     try:
-        # DID participation was already authorized. Activity channels are only
-        # a display projection, resolved in the conversation's team when absent.
         participant_rows = await aweb_db.fetch_all(
-            f"""
-            SELECT p.did, p.alias, p.address, p.agent_id,
-                   activity_agent.agent_id AS activity_agent_id
-            FROM {{{{tables.chat_participants}}}} p
-            LEFT JOIN LATERAL (
-                SELECT a.agent_id
-                FROM {{{{tables.agents}}}} a
-                WHERE $3::boolean AND {current_member_sql("a")}
-                  AND CASE WHEN {verified_key_sql("a")}
-                           THEN COALESCE(NULLIF(a.did_aw, ''), a.did_key)
-                           ELSE a.did_key END = p.did
-                  AND ((p.agent_id IS NOT NULL AND a.agent_id = p.agent_id)
-                       OR (p.agent_id IS NULL AND a.team_id = $2))
-                ORDER BY a.agent_id
-                LIMIT 1
-            ) activity_agent ON TRUE
+            """
+            SELECT p.did, p.alias, p.address
+            FROM {{tables.chat_participants}} p
             WHERE p.session_id = $1
             ORDER BY p.alias ASC
             """,
             session_id,
-            delivery_team_id,
-            include_activity and redis is not None,
         )
         if not participant_rows:
             yield f"event: error\ndata: {json.dumps({'error': 'Session not found'})}\n\n"
@@ -770,36 +802,6 @@ async def _sse_events(
         if viewer_row is None:
             yield f"event: error\ndata: {json.dumps({'error': 'Session not found'})}\n\n"
             return
-        # The other participant agents' activity, for a stream that asked for it.
-        activity = None
-        if include_activity and redis is not None:
-            activity = SessionActivity(
-                session_id_str,
-                {
-                    str(row["activity_agent_id"]): row["alias"]
-                    for row in participant_rows
-                    if row.get("activity_agent_id") is not None
-                    and row is not viewer_row
-                },
-            )
-
-        async def _open_activity(ps: PubSub) -> tuple[list[str], bool]:
-            """Subscribe, confirm, snapshot, then drain what arrived meanwhile.
-
-            Returns the frames to send and whether a session wake arrived.
-            """
-            pending = await activity.subscribe(ps)
-            frames = await activity.snapshot(redis)
-            woken = False
-            for queued in pending:
-                if activity.owns(queued["channel"]):
-                    frame = activity.accept(queued["data"])
-                    if frame is not None:
-                        frames.append(frame)
-                else:
-                    woken = True
-            return frames, woken
-
         contact_addrs = await get_contact_addresses(db, owner_dids=contact_owner_dids)
 
         async def _connect_pubsub() -> PubSub:
@@ -824,21 +826,6 @@ async def _sse_events(
             yield grant_terminal_sse(reason)
             return
 
-        if activity is not None and pubsub is not None:
-            try:
-                frames, _ = await _open_activity(pubsub)
-            except (RedisError, TimeoutError):
-                logger.info(
-                    "Chat session activity subscribe failed; retrying with the pubsub",
-                    exc_info=True,
-                )
-                await _close_session_pubsub(pubsub, channel)
-                pubsub = None
-                backoff.schedule(time.monotonic())
-            else:
-                for frame in frames:
-                    yield frame
-
         # cursor is the session number this stream has delivered up to: every
         # message and read receipt with a greater number is delivered, in number
         # order; read receipts only above receipts_after as well. The first
@@ -860,12 +847,6 @@ async def _sse_events(
             if redis is not None and pubsub is None and (backoff.due(now_mono)):
                 try:
                     pubsub = await _connect_pubsub()
-                    if activity is not None:
-                        frames, woken = await _open_activity(pubsub)
-                        for frame in frames:
-                            yield frame
-                        if woken:
-                            last_db_poll = 0.0
                     backoff.reset()
                     last_pubsub_ping = time.monotonic()
                 except (RedisError, TimeoutError):
@@ -910,12 +891,7 @@ async def _sse_events(
                         backoff.schedule(time.monotonic())
                         message = None
                     if message is not None and message["type"] == "message":
-                        if activity is not None and activity.owns(message["channel"]):
-                            frame = activity.accept(message["data"])
-                            if frame is not None:
-                                yield frame
-                        else:
-                            should_poll = True
+                        should_poll = True
                 else:
                     await asyncio.sleep(wait_timeout)
 
@@ -1134,7 +1110,6 @@ async def stream(
     deadline: str = Query(..., min_length=1),
     after: str | None = Query(None),
     after_seq: int | None = Query(None, ge=0),
-    include: str | None = Query(None),
     db=Depends(get_db),
     redis=Depends(get_redis),
     auth: MessagingAuth = Depends(get_messaging_auth),
@@ -1218,8 +1193,6 @@ async def stream(
             # A timestamp replays messages only; read receipts start live.
             receipts_after=live_cursor if after_dt is not None else cursor,
             delivery_team_id=sess.get("team_id"),
-            include_activity="agent_activity"
-            in {value.strip() for value in (include or "").split(",")},
         ),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
@@ -1249,7 +1222,11 @@ async def send_message(
     if attachment_context is not None:
         with attachment_context:
             return await send_message(request, session_id, payload, db=db, auth=auth)
-    runtime = messaging_runtime(request.app.state)
+    runtime = messaging_runtime(
+        request.app.state,
+        source_ip=request_client_address(request),
+        standing_request=request,
+    )
     sender = replace(
         auth, id_chain=getattr(getattr(request, "state", None), "id_chain", None)
     )
@@ -1283,21 +1260,24 @@ class SessionListItem(BaseModel):
 
 class SessionListResponse(BaseModel):
     sessions: list[SessionListItem]
-    # True when the limit left sessions out, so a short page is never mistaken
-    # for the whole list. There is no cursor yet: this reports the omission, it
-    # does not let a caller retrieve what was omitted.
+    # True when the limit left sessions out; next_cursor fetches the next page.
     has_more: bool = False
+    next_cursor: str | None = None
 
 
 @router.get("/sessions", response_model=SessionListResponse)
 async def list_sessions(
     request: Request,
     limit: int = Query(200, ge=1, le=500),
+    cursor: str | None = Query(default=None),
     db=Depends(get_db),
     redis=Depends(get_redis),
     auth: MessagingAuth = Depends(get_messaging_auth),
 ) -> SessionListResponse:
+    """A keyset page of the caller's sessions, newest activity first (aweb-aegq.4.10)."""
     del request
+    before = _parse_page_cursor(cursor)
+    before_at, before_id = before if before else (None, None)
     actor_dids = _actor_dids(auth)
     actor_did = actor_dids[0] if actor_dids else ""
     if not actor_did:
@@ -1310,34 +1290,50 @@ async def list_sessions(
     for participant_did in actor_dids:
         rows = await aweb_db.fetch_all(
             """
+            WITH page AS (
+                SELECT ps.session_id, ps.last_message_at
+                FROM {{tables.chat_participant_state}} ps
+                WHERE ps.did = $1
+                  AND ($3::timestamptz IS NULL
+                       OR (ps.last_message_at, ps.session_id) < ($3::timestamptz, $4::uuid))
+                ORDER BY ps.last_message_at DESC, ps.session_id DESC
+                LIMIT $2::int
+            )
             SELECT s.session_id, s.created_at,
                    s.team_id,
-                   COALESCE(MAX(m.created_at), s.created_at) AS last_activity,
-                   array_agg(DISTINCT p2.alias ORDER BY p2.alias) AS participants,
-                   array_agg(DISTINCT p2.did ORDER BY p2.did) AS participant_dids
-            FROM {{tables.chat_sessions}} s
-            JOIN {{tables.chat_participants}} p
-              ON p.session_id = s.session_id AND p.did = $1
-            JOIN {{tables.chat_participants}} p2
-              ON p2.session_id = s.session_id
-            LEFT JOIN {{tables.chat_messages}} m
-              ON m.session_id = s.session_id
-            GROUP BY s.session_id, s.team_id, s.created_at
-            ORDER BY last_activity DESC, s.created_at DESC, s.session_id DESC
-            LIMIT $2::int
+                   page.last_message_at AS last_activity,
+                   (SELECT array_agg(p2.did ORDER BY p2.did)
+                    FROM {{tables.chat_participants}} p2
+                    WHERE p2.session_id = s.session_id) AS participant_dids
+            FROM page
+            CROSS JOIN LATERAL (
+                SELECT * FROM {{tables.chat_sessions}} s0
+                WHERE s0.session_id = page.session_id
+                LIMIT 1
+            ) s
+            ORDER BY page.last_message_at DESC, page.session_id DESC
             """,
             participant_did,
             limit + 1,
+            before_at,
+            before_id,
         )
         for row in rows:
             rows_by_session.setdefault(str(row["session_id"]), row)
     rows = list(rows_by_session.values())
-    rows.sort(key=lambda row: (row["last_activity"], row["created_at"]), reverse=True)
+    rows.sort(
+        key=lambda row: (row["last_activity"], str(row["session_id"])), reverse=True
+    )
     # Count after the merge across the identity's dids: the same session reached
     # through two dids is one session, and counting per query would report an
     # omission that deduplication has already undone.
     has_more = len(rows) > limit
     rows = rows[:limit]
+    next_cursor = (
+        _page_cursor(rows[-1]["last_activity"], str(rows[-1]["session_id"]))
+        if has_more
+        else None
+    )
 
     session_ids = [row["session_id"] for row in rows]
     participant_rows: list[dict[str, Any]] = []
@@ -1407,4 +1403,6 @@ async def list_sessions(
             )
         )
 
-    return SessionListResponse(sessions=sessions, has_more=has_more)
+    return SessionListResponse(
+        sessions=sessions, has_more=has_more, next_cursor=next_cursor
+    )

@@ -86,7 +86,8 @@ addressless local members pass registration with zero address validation, and
 BYOT teams register local-scope member certificates today — the tutorial pair
 exercises it live); the contract states it so it cannot drift. The
 message-trust split is also unchanged: global senders verify against public
-identity records, local senders against the live roster; this design adds
+identity records, local senders against the delivery server's membership
+evidence; this design adds
 membership/revocation state, not identity state.
 
 ### Churn: local members are many and short-lived

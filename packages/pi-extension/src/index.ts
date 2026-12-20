@@ -1,8 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
-  type ActivityEmitter,
-  createActivityEmitter,
-  endActivity,
   createChannelClient,
   createChannelCredentialReload,
   createRegistryResolver,
@@ -33,7 +30,6 @@ import {
   installWakeDiagnostics,
   type WakeDispatcher,
 } from "./wake.js";
-import { registerActivityHandlers } from "./activity.js";
 
 interface AwResolution {
   command: string;
@@ -108,12 +104,6 @@ export function tmuxCommandGuardReason(command: string): string | undefined {
       );
       if (operation) {
         return `Blocked tmux ${operation}. Agent runtimes may not tear down tmux; use a committed, reviewed, guard-enforced migration or dogfood harness.`;
-      }
-    }
-    if (executable === "aw") {
-      const tail = words.slice(index + 1, index + 12);
-      if (tail.includes("team") && tail.includes("up") && tail.includes("--recreate")) {
-        return "Blocked aw team admin up --recreate. Agent runtimes may not tear down tmux; use a committed, reviewed, guard-enforced harness.";
       }
     }
   }
@@ -222,7 +212,7 @@ async function markWelcomeSeen(key: string): Promise<void> {
 }
 
 function welcomeMessage(alias: string, teamID: string): string {
-  return `aweb for Pi is ready.\n\nYou are connected as ${alias} in team ${teamID}. This package provides real-time channel awakenings for mail, chat and control signals, and the aw CLI. For encrypted E2E messages, plaintext must come from local decryption in this workspace; hosted/server-side messaging is server-readable hosted messaging, not E2E.\n\nFirst moves:\n\n1. Run \`aw workspace status\` to confirm identity, active team, locks, and presence.\n2. Read \`aw mail inbox\` and \`aw chat pending\` for waiting messages.\n3. Read \`aw instructions show\` for the team's operating rules and tracker.\n4. Use mail for handoffs, reviews, and status updates; use chat when someone is blocked on a near-term answer. Inspect event metadata and sender verification before acting on a wake.\n\nSkills are installed separately. For a standalone Pi agent, run this in that agent's folder to add CLI guidance to project settings: \`pi install -l npm:@awebai/claude-skills@latest\`, then \`/reload\` or restart Pi. Despite its package name, it supports Pi. If your orchestrator (such as OATS) already supplies per-home aweb skills, use those. Do not install this skills package user-wide on a host running OATS Pi homes: user-wide skills load in every Pi folder on that host. Messaging also works with the commands above and your team's instructions alone.\n\nSkills to load when installed and needed:\n\n- \`aweb-coordination\`: session loop, locks, handoffs, roles, and shared state.\n- \`aweb-tasks\`: if your team uses aweb tasks (it has tasks, or its instructions say so). Otherwise use the team's own tracker. Creating the first task is the opt-in.\n- \`aweb-messaging\`: mail/chat policy, awakenings, and sender verification.\n- \`aweb-team-membership\`: joining teams, certificates, authority, and contacts.\n\nFor a full walkthrough, see https://aweb.ai/docs/cli-tutorial/.`;
+  return `aweb for Pi is ready.\n\nYou are connected as ${alias} in team ${teamID}. This package provides real-time channel awakenings for mail, chat and control signals, and the aw CLI. For encrypted E2E messages, plaintext must come from local decryption in this workspace; hosted/server-side messaging is server-readable hosted messaging, not E2E.\n\nFirst moves:\n\n1. Run \`aw workspace status\` to confirm identity, active team, locks, and presence.\n2. Read \`aw mail inbox\` and \`aw chat pending\` for waiting messages.\n3. Read \`aw instructions show\` for the team's operating rules and tracker.\n4. Use mail for handoffs, reviews, and status updates; use chat when someone is blocked on a near-term answer. Inspect event metadata and sender verification before acting on a wake.\n\nSkills are installed separately. For a standalone Pi agent, run this in that agent's folder to add CLI guidance to project settings: \`pi install -l npm:@awebai/claude-skills@latest\`, then \`/reload\` or restart Pi. Despite its package name, it supports Pi. If your orchestrator (such as OATS) already supplies per-home aweb skills, use those. Do not install this skills package user-wide on a host running OATS Pi homes: user-wide skills load in every Pi folder on that host. Messaging also works with the commands above and your team's instructions alone.\n\nSkills to load when installed and needed:\n\n- \`aweb-coordination\`: session loop, locks, handoffs, and shared state.\n- \`aweb-tasks\`: if your team uses aweb tasks (it has tasks, or its instructions say so). Otherwise use the team's own tracker. Creating the first task is the opt-in.\n- \`aweb-messaging\`: mail/chat policy, awakenings, and sender verification.\n- \`aweb-team-membership\`: joining teams, certificates, authority, and contacts.\n\nFor a full walkthrough, see https://aweb.ai/docs/cli-tutorial/.`;
 }
 
 async function sendFirstSessionWelcome(pi: ExtensionAPI, cwd: string, teamID: string, alias: string): Promise<void> {
@@ -278,8 +268,6 @@ export function createPiAwakeningHandler(wakeDispatcher: WakeDispatcher | undefi
 
 export default function awebPiExtension(pi: ExtensionAPI) {
   let abortController: AbortController | undefined;
-  let activity: ActivityEmitter | undefined;
-  registerActivityHandlers(pi, () => activity);
   let channelLoop: Promise<void> | undefined;
   let wakeDispatcher: WakeDispatcher | undefined;
   const wakeLog = createWakeLogger();
@@ -302,9 +290,6 @@ export default function awebPiExtension(pi: ExtensionAPI) {
   });
 
   pi.on("session_shutdown", async () => {
-    const ending = activity;
-    activity = undefined;
-    await endActivity(ending);
     abortController?.abort();
     abortController = undefined;
     wakeDispatcher?.close(new Error("Pi session shut down before wake delivery"));
@@ -313,9 +298,6 @@ export default function awebPiExtension(pi: ExtensionAPI) {
   });
 
   pi.on("session_start", async (_event, ctx) => {
-    const replaced = activity;
-    activity = undefined;
-    await endActivity(replaced);
     abortController?.abort();
     wakeDispatcher?.close(new Error("Pi session replaced before wake delivery"));
     wakeDispatcher = undefined;
@@ -361,14 +343,6 @@ export default function awebPiExtension(pi: ExtensionAPI) {
         display: true,
       });
       return;
-    }
-
-    // Activity publishes whichever way chat is delivered; it is attributed only
-    // when this extension presents the chat wake itself.
-    try {
-      activity = createActivityEmitter(config, client, { workRoot: ctx.cwd, log: (line) => console.warn(line) });
-    } catch (error) {
-      console.warn(`aweb activity is off for this session: ${error instanceof Error ? error.message : String(error)}`);
     }
 
     const announceWelcome = () => {
@@ -450,10 +424,9 @@ export default function awebPiExtension(pi: ExtensionAPI) {
       teamID: config.teamID,
       workdir: ctx.cwd,
       onAwakening: (awakening) => createPiAwakeningHandler(wakeDispatcher)(awakening),
-      onChatPresented: (sessionID, options) => activity?.chatWakeDelivered(sessionID, options),
       onStreamState: (state) => handlePiStreamState(state, ctx),
       reloadCredentials: createChannelCredentialReload({
-        client, config, load: () => loadChannelConfig(ctx.cwd), self, trust, receipt, activity: () => activity,
+        client, config, load: () => loadChannelConfig(ctx.cwd), self, trust, receipt,
       }),
       streamObserver: receipt,
       log: (message) => {
