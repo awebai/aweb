@@ -549,7 +549,10 @@ under the existing revocation check. A revoked or inactive member is
 When `state` is `active`, `member_did_key` is the member row's current did:key,
 read with the projection from the same row (never from the message); otherwise
 it is null. Readers compare it with the signing key, so mail signed before a
-`replace-key` does not verify (aweb-aegq.3.1, aweb-aegm.11).
+`replace-key` does not verify (aweb-aegq.3.1, aweb-aegm.11). `member_alias`
+is the same row's current alias, also set only when `active`: a reader checks
+that the signed sender name is that alias, so the name binds to the signing key
+at read time, as the roster read did.
 The projection includes humans without publishing them in the agent roster.
 HTTP and MCP inbox and contact-mail reads use this same projection owner after
 participant authorization; MCP carries the stored delivery team and sender ID
@@ -635,11 +638,12 @@ is settled by the projection with no roster read (aweb-aegq.3.1):
 
 | Evidence after signature and recipient checks | Result |
 | --- | --- |
-| `active`, `member_did_key` equal to the signed `did:key`, team/label agree | `verified` |
+| `active`, `member_did_key` equal to the signed `did:key`, `member_alias` equal to the signed name's alias, team/label agree | `verified` |
 | `active`, `member_did_key` present but different from the signed `did:key` | `identity_mismatch` |
+| `active`, `member_alias` different from the signed name's alias | `identity_mismatch` |
 | `inactive`, or contradictory team/label or projected DID | `identity_mismatch` |
 | `unknown` | `verification_stale` |
-| Projection missing, or `active` without `member_did_key` (an older server) | The authenticated live roster path, unchanged |
+| Projection missing, or `active` without `member_did_key` and `member_alias` (an older server) | The authenticated live roster path, unchanged |
 | Failed signature or recipient mismatch | Preserve failure; never promote |
 
 The local-sender pin rule is unchanged, with the projection as its evidence: the

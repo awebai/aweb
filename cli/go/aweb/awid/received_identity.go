@@ -16,6 +16,7 @@ type SenderMembership struct {
 	// MemberDIDKey is the member row's current did:key, sent only while the
 	// membership is active. A server that predates it sends none.
 	MemberDIDKey string `json:"member_did_key,omitempty"`
+	MemberAlias  string `json:"member_alias,omitempty"`
 }
 
 // receivedRegistry isolates key/log caches by the delivery team's registry.
@@ -255,7 +256,10 @@ func (c *Client) projectedSameTeamSenderTrust(status VerificationStatus, rawAddr
 		!c.isCurrentTeamRosterReference(trustAddress) {
 		return status, false
 	}
-	if member.State == "active" && member.MemberDIDKey == "" {
+	// A server that sends the member's current key sends its alias with it;
+	// without both the projection cannot bind the signed name to the key, and
+	// the roster path decides as before.
+	if member.State == "active" && (member.MemberDIDKey == "" || member.MemberAlias == "") {
 		return status, false
 	}
 	if !status.Trusted() {
@@ -269,6 +273,10 @@ func (c *Client) projectedSameTeamSenderTrust(status VerificationStatus, rawAddr
 	case member.State != "active":
 		return VerificationStale, true
 	case member.MemberDIDKey != did:
+		return IdentityMismatch, true
+	case teamMemberAlias(chain.Team, trustAddress) != member.MemberAlias:
+		// The signed sender name must be this member's current alias: the
+		// name binds to the signing key at read time, as the roster made it.
 		return IdentityMismatch, true
 	}
 	return c.verifyResolvedLocalSender(&agentMeta{DID: member.MemberDIDKey, IdentityScope: IdentityModeLocal, Resolved: true, Authoritative: true}, rawAddress, trustAddress, did, status), true
@@ -321,4 +329,15 @@ func (c *Client) ReceivedAddressIDTreeEnrollment(ctx context.Context, address, s
 		return unknown
 	}
 	return key.IDTreeEnrollmentOf(stableID, didKey, registry.now())
+}
+
+// teamMemberAlias is the alias a same-team roster reference names.
+func teamMemberAlias(team *TeamRosterResolver, address string) string {
+	if _, alias, ok := splitTeamMemberReference(address); ok {
+		return alias
+	}
+	if _, alias, ok := team.reference(address); ok {
+		return alias
+	}
+	return ""
 }

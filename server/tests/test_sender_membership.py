@@ -74,6 +74,7 @@ async def test_sender_standing_sees_registration_after_a_warm_list(
         "member_did_aw": None,
         "state": "active",
         "member_did_key": sender.did,
+        "member_alias": "alice",
     }
 
     async with registry_listener(env) as (writer, origin):
@@ -111,6 +112,7 @@ async def test_sender_standing_sees_registration_after_a_warm_list(
                 "member_did_aw": None,
                 "state": registered_state,
                 "member_did_key": sender.did if registered_state == "active" else None,
+                "member_alias": "alice" if registered_state == "active" else None,
             }
             await assert_admission("alice", _REQUIRED_CASES["registered"])
             unregistered = await env.client.get(paths["carol"], headers=headers(reader))
@@ -177,6 +179,7 @@ async def test_sender_membership_mail_and_chat_is_current_and_participant_scoped
                 "member_did_aw": stable_id,
                 "state": state,
                 "member_did_key": sender.did if state == "active" else None,
+                "member_alias": "alice" if state == "active" else None,
             }
     query = urlencode(
         {

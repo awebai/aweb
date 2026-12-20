@@ -522,8 +522,8 @@ describe("channel-core dispatchAgentEvent", () => {
     const alice = { alias: "alice", seed: b64ToBytes(vectors.seed), did: vectors.did };
     const carol = member("carol", 7);
     const rotatedCarol = member("carol", 11);
-    type Row = { sender: typeof alice; membership: { team_id: string; member_did_aw: string; state: string; member_did_key?: string } };
-    const active = (current: typeof alice) => ({ team_id: teamID, member_did_aw: "", state: "active", member_did_key: current.did });
+    type Row = { sender: typeof alice; membership: { team_id: string; member_did_aw: string; state: string; member_did_key?: string; member_alias?: string } };
+    const active = (current: typeof alice) => ({ team_id: teamID, member_did_aw: "", state: "active", member_did_key: current.did, member_alias: current.alias });
     async function batch(prefix: string, rows: Row[]) {
       return Promise.all(rows.map(async ({ sender, membership }, index) => {
         const env: MessageEnvelope = {

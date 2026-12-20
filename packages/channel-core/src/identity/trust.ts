@@ -131,6 +131,7 @@ export interface SenderMembership {
   state: "active" | "inactive" | "unknown";
   /** The member row's current did:key, sent only while active; a server that predates it sends none. */
   member_did_key?: string | null;
+  member_alias?: string | null;
 }
 
 interface ReceivedSenderCheck {
@@ -636,8 +637,11 @@ export class SenderTrustManager {
     const member = context.senderMembership;
     const selected = this.teamID;
     if (!member || !selected || member.team_id !== selected || member.member_did_aw) return;
-    if (this.teamRosterAliasReference(rawAddress) === undefined) return;
-    if (member.state === "active" && !member.member_did_key) return;
+    const alias = this.teamRosterAliasReference(rawAddress);
+    if (alias === undefined) return;
+    // A server that sends the member's current key sends its alias with it;
+    // without both the roster path decides, as before.
+    if (member.state === "active" && (!member.member_did_key || !member.member_alias)) return;
     const result = { did: context.fromDID || "", status: status || "unverified" };
     if (!isTrustedVerificationStatus(result.status)) return result;
     const protectedTeam = context.senderTeamID || "";
@@ -647,7 +651,9 @@ export class SenderTrustManager {
       result.status = "identity_mismatch";
     } else if (member.state !== "active" || !context.fromDID) {
       result.status = "verification_stale";
-    } else if (member.member_did_key !== context.fromDID) {
+    } else if (member.member_did_key !== context.fromDID || member.member_alias !== alias) {
+      // The signed sender name must be this member's current alias: the name
+      // binds to the signing key at read time, as the roster made it.
       result.status = "identity_mismatch";
     } else {
       result.status = "verified";

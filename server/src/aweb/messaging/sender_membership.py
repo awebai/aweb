@@ -41,6 +41,10 @@ class SenderMembership(BaseModel):
     # reader compares it with the signing key, so mail signed before a
     # replace-key does not verify (aweb-aegq.3.1).
     member_did_key: str | None = None
+    # The member row's current alias, set with ``member_did_key``: a reader
+    # checks that the signed sender name is this member's, so the signed
+    # name still binds to the signing key at read time (aweb-aegq.3.1).
+    member_alias: str | None = None
 
 
 async def sender_memberships(
@@ -70,7 +74,7 @@ async def sender_memberships(
         member_rows
         if member_rows is not None
         else await db.get_manager("aweb").fetch_all(
-            f"""SELECT a.agent_id, a.team_id, {verified_identity_field_sql(IdentityProjectionField.STABLE_DID, agent="a")} AS did_aw, a.did_key, a.status, a.deleted_at, a.certificate_id, """
+            f"""SELECT a.agent_id, a.team_id, {verified_identity_field_sql(IdentityProjectionField.STABLE_DID, agent="a")} AS did_aw, a.did_key, a.alias, a.status, a.deleted_at, a.certificate_id, """
             + member_key_columns_sql("a")
             + " "
             "FROM {{tables.agents}} AS a WHERE a.agent_id = ANY($1::uuid[])",
@@ -78,7 +82,7 @@ async def sender_memberships(
         )
     )
     pending: dict[str, list[tuple[str, SenderMembership]]] = {}
-    current_keys: list[tuple[SenderMembership, str | None]] = []
+    current_keys: list[tuple[SenderMembership, str | None, str | None]] = []
     for member in members:
         key = (str(member["team_id"]), str(member["agent_id"]))
         if key not in result:
@@ -86,7 +90,11 @@ async def sender_memberships(
         projection = result[key]
         projection.member_did_aw = str(member.get("did_aw") or "").strip() or None
         current_keys.append(
-            (projection, str(member.get("did_key") or "").strip() or None)
+            (
+                projection,
+                str(member.get("did_key") or "").strip() or None,
+                str(member.get("alias") or "").strip() or None,
+            )
         )
         if not current_member(member):
             projection.state = SenderMembershipState.INACTIVE
@@ -122,12 +130,13 @@ async def sender_memberships(
 
 def _with_current_keys(
     result: dict[tuple[str, str], SenderMembership],
-    current_keys: list[tuple[SenderMembership, str | None]],
+    current_keys: list[tuple[SenderMembership, str | None, str | None]],
 ) -> dict[tuple[str, str], SenderMembership]:
-    """Each active projection carries its row's current did:key; no other does."""
-    for projection, did_key in current_keys:
+    """Each active projection carries its row's current did:key and alias; no other does."""
+    for projection, did_key, alias in current_keys:
         if projection.state is SenderMembershipState.ACTIVE:
             projection.member_did_key = did_key
+            projection.member_alias = alias
     return result
 
 

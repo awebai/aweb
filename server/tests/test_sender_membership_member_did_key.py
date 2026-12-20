@@ -76,6 +76,7 @@ async def test_an_active_sender_carries_its_current_key(privacy_app):
     membership = await _inbox_membership(env, bob)
     assert membership["state"] == "active"
     assert membership["member_did_key"] == alice.did
+    assert membership["member_alias"] == "alice"
     assert await _mcp_membership(env, bob) == membership
 
 
@@ -90,4 +91,5 @@ async def test_a_removed_sender_carries_no_key(privacy_app):
     membership = await _inbox_membership(env, bob)
     assert membership["state"] == "inactive"
     assert membership["member_did_key"] is None
+    assert membership["member_alias"] is None
     assert await _mcp_membership(env, bob) == membership

@@ -9945,8 +9945,9 @@ var SenderTrustManager = class {
     const member = context.senderMembership;
     const selected = this.teamID;
     if (!member || !selected || member.team_id !== selected || member.member_did_aw) return;
-    if (this.teamRosterAliasReference(rawAddress) === void 0) return;
-    if (member.state === "active" && !member.member_did_key) return;
+    const alias = this.teamRosterAliasReference(rawAddress);
+    if (alias === void 0) return;
+    if (member.state === "active" && (!member.member_did_key || !member.member_alias)) return;
     const result = { did: context.fromDID || "", status: status2 || "unverified" };
     if (!isTrustedVerificationStatus(result.status)) return result;
     const protectedTeam = context.senderTeamID || "";
@@ -9954,7 +9955,7 @@ var SenderTrustManager = class {
       result.status = "identity_mismatch";
     } else if (member.state !== "active" || !context.fromDID) {
       result.status = "verification_stale";
-    } else if (member.member_did_key !== context.fromDID) {
+    } else if (member.member_did_key !== context.fromDID || member.member_alias !== alias) {
       result.status = "identity_mismatch";
     } else {
       result.status = "verified";

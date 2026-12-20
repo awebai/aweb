@@ -185,8 +185,8 @@ async def test_two_human_ids_from_other_domains_can_act_in_one_team(
         assert len({sender.issuer_key for sender in senders}) == 2
         assert all(domain != TEAM.split(":", 1)[1] for domain in issuer_domains)
 
-        for key, sender, domain in zip(
-            holder_keys, senders, issuer_domains, strict=True
+        for index, (key, sender, domain) in enumerate(
+            zip(holder_keys, senders, issuer_domains, strict=True), 1
         ):
             message_id = await _send_mail(
                 env, key=key, sender=sender, receiver=receiver
@@ -206,6 +206,7 @@ async def test_two_human_ids_from_other_domains_can_act_in_one_team(
                 "member_did_aw": sender.stable_id,
                 "state": "active",
                 "member_did_key": sender.did_key,
+                "member_alias": f"member-{index}",
             }
             assert mail["verification_status"] == "verified"
             assert (

@@ -45,7 +45,8 @@
         "team_id": "backend:acme.com",
         "state": "active",
         "member_did_aw": "",
-        "member_did_key": "did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs"
+        "member_did_key": "did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs",
+        "member_alias": "alice"
       }
     },
     {
@@ -91,7 +92,8 @@
         "team_id": "backend:acme.com",
         "state": "active",
         "member_did_aw": "",
-        "member_did_key": "did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs"
+        "member_did_key": "did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs",
+        "member_alias": "alice"
       }
     },
     {
@@ -122,7 +124,8 @@
         "team_id": "backend:acme.com",
         "state": "active",
         "member_did_aw": "",
-        "member_did_key": "did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs"
+        "member_did_key": "did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs",
+        "member_alias": "alice"
       }
     },
     {
@@ -135,13 +138,45 @@
         "team_id": "backend:acme.com",
         "state": "active",
         "member_did_aw": "",
-        "member_did_key": "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK"
+        "member_did_key": "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK",
+        "member_alias": "alice"
       },
       "pin_store_before": {
         "pins": {},
         "addresses": {}
       },
       "expected_status": "identity_mismatch"
+    },
+    {
+      "name": "active-current-key-under-another-members-name-is-a-mismatch",
+      "raw_address": "alice",
+      "trust_address": "backend:acme.com/alice",
+      "from_did": "did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs",
+      "pin_store_before": {
+        "pins": {
+          "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK": {
+            "address": "alice",
+            "stable_id": "",
+            "did_key": "",
+            "first_seen": "2026-01-01T00:00:00Z",
+            "last_seen": "2026-01-01T00:00:00Z",
+            "server": "",
+            "confirmed_by": ""
+          }
+        },
+        "addresses": {
+          "alice": "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK"
+        }
+      },
+      "expected_status": "identity_mismatch",
+      "selected_team": "backend:acme.com",
+      "sender_membership": {
+        "team_id": "backend:acme.com",
+        "state": "active",
+        "member_did_aw": "",
+        "member_did_key": "did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs",
+        "member_alias": "carol"
+      }
     },
     {
       "name": "inactive-is-a-mismatch",
@@ -187,7 +222,8 @@
         "team_id": "backend:acme.com",
         "state": "active",
         "member_did_aw": "did:aw:2Sx7mUzYTRKqn6PsXxLxBNjcdZu3",
-        "member_did_key": "did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs"
+        "member_did_key": "did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs",
+        "member_alias": "alice"
       },
       "pin_store_before": {
         "pins": {},
@@ -213,6 +249,36 @@
       "expected_path": "roster"
     },
     {
+      "name": "active-current-key-without-alias-takes-the-roster-path",
+      "raw_address": "alice",
+      "trust_address": "backend:acme.com/alice",
+      "from_did": "did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs",
+      "pin_store_before": {
+        "pins": {
+          "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK": {
+            "address": "alice",
+            "stable_id": "",
+            "did_key": "",
+            "first_seen": "2026-01-01T00:00:00Z",
+            "last_seen": "2026-01-01T00:00:00Z",
+            "server": "",
+            "confirmed_by": ""
+          }
+        },
+        "addresses": {
+          "alice": "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK"
+        }
+      },
+      "selected_team": "backend:acme.com",
+      "sender_membership": {
+        "team_id": "backend:acme.com",
+        "state": "active",
+        "member_did_aw": "",
+        "member_did_key": "did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs"
+      },
+      "expected_path": "roster"
+    },
+    {
       "name": "another-team-takes-the-cross-team-rule",
       "raw_address": "alice",
       "trust_address": "backend:acme.com/alice",
@@ -222,7 +288,8 @@
         "team_id": "frontend:acme.com",
         "state": "active",
         "member_did_aw": "",
-        "member_did_key": "did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs"
+        "member_did_key": "did:key:z6MktojHN9D8obak7C9wjpTzCRrdE5zC6cxt5ANUFnQskgbs",
+        "member_alias": "alice"
       },
       "pin_store_before": {
         "pins": {},
@@ -241,7 +308,8 @@
         "team_id": "frontend:acme.com",
         "state": "active",
         "member_did_aw": "",
-        "member_did_key": "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK"
+        "member_did_key": "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK",
+        "member_alias": "alice"
       },
       "pin_store_before": {
         "pins": {},
