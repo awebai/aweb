@@ -19,6 +19,7 @@ from nacl.signing import SigningKey
 
 from awid.did import did_from_public_key
 from awid.signing import canonical_json_bytes, sign_message
+from aweb.lifecycle_agent import AgentDisposition, apply_agent_disposition_on
 from aweb.api import create_app
 from aweb.error_responses import install_service_error_handlers
 from identity_binding_support import register_global_identity
@@ -986,6 +987,44 @@ async def test_grant_with_revoked_issuing_certificate_is_rejected(aweb_cloud_db)
         after.json()["detail"]
         == "grant issuing certificate revoked. This grant was issued from a certificate that is no longer current. Ask the issuer for a new grant, or enable renewal on launch and restart the seat if you use OATS."
     )
+
+
+@pytest.mark.asyncio
+async def test_grant_whose_subject_is_inactive_is_refused_under_that_cause(
+    aweb_cloud_db,
+):
+    """aweb-adyx.11.12: a seat whose subject is no longer active is told so, as
+    its event stream is (grant_subject_inactive), not with the generic refusal
+    an unauthenticated grant request gets."""
+    app, agent_id = await _fixture(aweb_cloud_db.env)
+    signing_key, did_key = _session_keypair()
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        grant_id = (
+            await _mint(client, grant_did_key=did_key, scopes=["mail.send"])
+        ).json()["grant_id"]
+        async with aweb_cloud_db.aweb_db.transaction() as tx:
+            retired = await apply_agent_disposition_on(
+                tx,
+                agent_ids=[agent_id],
+                team_id=TEAM_ID,
+                disposition=AgentDisposition.RETIRED,
+                deleted_at=datetime.now(timezone.utc),
+            )
+        assert retired == 1
+        after = await client.post(
+            "/v1/messages",
+            headers=_grant_headers(
+                signing_key=signing_key,
+                did_key=did_key,
+                grant_id=grant_id,
+                method="POST",
+                path="/v1/messages",
+            ),
+        )
+    assert after.status_code == 403
+    assert after.json()["detail"] == "grant subject identity is not active"
 
 
 @pytest.mark.asyncio

@@ -334,7 +334,7 @@ describe("SenderTrustManager", () => {
       "",
       () => now,
     ) as SenderTrustManager & {
-      resolveAuthenticatedTeamRoster(): Promise<ReturnType<typeof localRoster>>;
+      resolveAuthenticatedTeamRoster(): Promise<{ byAlias: ReadonlyMap<string, { did_key?: string }> }>;
     };
 
     await trust.resolveAuthenticatedTeamRoster();
@@ -366,7 +366,7 @@ describe("SenderTrustManager", () => {
       () => now,
       () => 0.5,
     ) as SenderTrustManager & {
-      resolveAuthenticatedTeamRoster(): Promise<ReturnType<typeof localRoster>>;
+      resolveAuthenticatedTeamRoster(): Promise<{ byAlias: ReadonlyMap<string, { did_key?: string }> }>;
     };
 
     const requests = [
@@ -389,9 +389,7 @@ describe("SenderTrustManager", () => {
     expect(get).toHaveBeenCalledTimes(1);
 
     now = 50_001;
-    await expect(trust.resolveAuthenticatedTeamRoster()).resolves.toMatchObject({
-      team_id: "backend:acme.com",
-    });
+    expect((await trust.resolveAuthenticatedTeamRoster()).byAlias.get("alice")?.did_key).toBe("did:key:zretry");
     expect(get).toHaveBeenCalledTimes(2);
   });
 
@@ -415,7 +413,7 @@ describe("SenderTrustManager", () => {
       () => shortNow,
       () => 0,
     ) as SenderTrustManager & {
-      resolveAuthenticatedTeamRoster(): Promise<ReturnType<typeof localRoster>>;
+      resolveAuthenticatedTeamRoster(): Promise<{ byAlias: ReadonlyMap<string, { did_key?: string }> }>;
     };
     const long = new SenderTrustManager(
       authenticatedTeamClient({ get: longGet }),
@@ -426,20 +424,20 @@ describe("SenderTrustManager", () => {
       () => longNow,
       () => 0.999999,
     ) as SenderTrustManager & {
-      resolveAuthenticatedTeamRoster(): Promise<ReturnType<typeof localRoster>>;
+      resolveAuthenticatedTeamRoster(): Promise<{ byAlias: ReadonlyMap<string, { did_key?: string }> }>;
     };
 
     await expect(short.resolveAuthenticatedTeamRoster()).rejects.toBe(shortFailure);
     await expect(long.resolveAuthenticatedTeamRoster()).rejects.toBe(longFailure);
     shortNow = 10_001;
     longNow = 10_001;
-    await expect(short.resolveAuthenticatedTeamRoster()).resolves.toMatchObject({ team_id: "backend:acme.com" });
+    expect((await short.resolveAuthenticatedTeamRoster()).byAlias.get("alice")?.did_key).toBe("did:key:zShort");
     await expect(long.resolveAuthenticatedTeamRoster()).rejects.toBe(longFailure);
     expect(shortGet).toHaveBeenCalledTimes(2);
     expect(longGet).toHaveBeenCalledTimes(1);
 
     longNow = 30_001;
-    await expect(long.resolveAuthenticatedTeamRoster()).resolves.toMatchObject({ team_id: "backend:acme.com" });
+    expect((await long.resolveAuthenticatedTeamRoster()).byAlias.get("alice")?.did_key).toBe("did:key:zLong");
     expect(longGet).toHaveBeenCalledTimes(2);
   });
 

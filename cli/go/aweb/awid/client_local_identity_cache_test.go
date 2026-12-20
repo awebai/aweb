@@ -155,12 +155,15 @@ func TestNormalizeSenderTrustRejectsUnauthoritativeRosterRefreshes(t *testing.T)
 		name         string
 		statusCode   int
 		agents       []AgentView
+		truncated    bool
 		fromStableID string
 		status       VerificationStatus
 		rawAddress   string
 		want         VerificationStatus
 	}{
 		{name: "absent", agents: nil, want: IdentityMismatch},
+		{name: "truncated absence", truncated: true, want: VerificationStale},
+		{name: "truncated match", truncated: true, agents: []AgentView{{Alias: "alice", DIDKey: currentDID, IdentityScope: IdentityModeLocal}}, want: Verified},
 		{name: "empty", agents: []AgentView{{Alias: "alice", IdentityScope: IdentityModeLocal}}, want: VerificationStale},
 		{name: "malformed", agents: []AgentView{{Alias: "alice", DIDKey: "did:key:not-valid", IdentityScope: IdentityModeLocal}}, want: VerificationStale},
 		{name: "non-local", agents: []AgentView{{Alias: "alice", DIDKey: currentDID, IdentityScope: IdentityModeGlobal}}, want: IdentityMismatch},
@@ -187,7 +190,7 @@ func TestNormalizeSenderTrustRejectsUnauthoritativeRosterRefreshes(t *testing.T)
 					w.WriteHeader(tc.statusCode)
 					return
 				}
-				_ = json.NewEncoder(w).Encode(ListAgentsResponse{TeamID: "backend:acme.com", Agents: tc.agents})
+				_ = json.NewEncoder(w).Encode(ListAgentsResponse{TeamID: "backend:acme.com", Agents: tc.agents, Truncated: tc.truncated})
 			}))
 			t.Cleanup(server.Close)
 			client, err := NewWithCertificate(server.URL, selfKey, testTeamCertificate(t, selfKey, "bob"))
