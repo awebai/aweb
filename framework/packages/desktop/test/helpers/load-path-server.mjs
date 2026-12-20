@@ -33,9 +33,12 @@ export const FIXTURE_DEPLOYMENT = '/fixture/base/northwind-workspace';
 export const FAKE_OBSERVED_AT = '2026-01-01T00:00:00.000Z';
 
 const FAKE = `#!${process.execPath}
-import { appendFileSync, readFileSync, existsSync } from 'node:fs';
+import { appendFileSync, readFileSync, existsSync, openSync, constants } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-const [scriptDir, log] = [process.env.FAKE_SCRIPT_DIR, process.env.FAKE_LOG];
+const scriptDir = process.env.FAKE_SCRIPT_DIR;
+// The fixture owns this path. An in-flight command may outlive the backend;
+// it can finish on the open fd after unlink, but cannot recreate the log.
+const log = openSync(process.env.FAKE_LOG, constants.O_WRONLY | constants.O_APPEND);
 const config = () => JSON.parse(readFileSync(scriptDir + '/config.json', 'utf8')); // written atomically (rename) by the helper
 const a = process.argv.slice(2);
 const verb = a[0] === 'workspace' && a[1] === 'status' ? 'workspace-status' : a[0] === 'operation' ? 'operation-run'
@@ -73,8 +76,9 @@ process.exit(out?.ok === false ? 1 : 0);
 `;
 
 const FAKE_TMUX = `#!${process.execPath}
-import { appendFileSync } from 'node:fs';
-appendFileSync(new URL('./tmux-calls.jsonl', import.meta.url), JSON.stringify({ argv: process.argv.slice(2), env: process.env }) + '\\n');
+import { appendFileSync, constants } from 'node:fs';
+appendFileSync(new URL('./tmux-calls.jsonl', import.meta.url), JSON.stringify({ argv: process.argv.slice(2), env: process.env }) + '\\n',
+  { flag: constants.O_WRONLY | constants.O_APPEND });
 process.stderr.write('no server running on /nonexistent/tmux-socket\\n');
 process.exit(1);
 `;
@@ -120,9 +124,11 @@ export async function startLoadPathServer({ probe = v => v, gated = [], extra = 
   writeFileSync(join(temp, 'package.json'), '{"type":"module"}'); // the extensionless fake is ESM whatever the temp path
   // The server, started as every test starts it (helpers/backend-server.mjs): a fresh credential, a private
   // socket, and `request` (fetch-shaped, authorized) over it. `tokenFile(deployment)` names a --token-file instead of fd 3.
+  const extraEnv = env({ dir: temp });
+  if (extraEnv.FAKE_LOG && extraEnv.FAKE_LOG !== log) writeFileSync(extraEnv.FAKE_LOG, '', { flag: 'a' });
   const server = await startBackend({ dirs: deployments, detached: true, tokenFile: tokenFile ? tokenFile(deployment) : null,
     env: { ...process.env, OATS_DESKTOP_OATS_BIN: fake, FAKE_SCRIPT_DIR: script, FAKE_LOG: log, PATH: '/nonexistent', SHELL: '/bin/false',
-      OATS_INSTANCE_HOME: undefined, OATS_INSTANCE: undefined, OATS_DEPLOYMENT: undefined, ...env({ dir: temp }) } });
+      OATS_INSTANCE_HOME: undefined, OATS_INSTANCE: undefined, OATS_DEPLOYMENT: undefined, ...extraEnv } });
   const { request } = server;
   const stderr = server.stderr;
   const ws = `?ws=${encodeURIComponent(deployment)}`;
