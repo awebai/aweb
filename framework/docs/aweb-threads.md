@@ -8,32 +8,39 @@ parses, and what it does by itself. It is the one place of each convention
 below: an app parses exactly what this page says, and a change to it is a
 change here first.
 
-An organisation turns the rules on by listing `aweb.threads` under
-`defaults.capabilities` in `aweb-org.yaml`. The agent that comes with aweb,
-`aweb-agent`, always has them.
+An organisation with a compatible kernel and `aweb.messaging` can
+select `aweb.threads` under `defaults.capabilities` or on an individual
+soul. These are person–agent thread rules. An organisation that wants
+the starter roles adds the optional `aweb.threads-starter-roles`
+capability to the souls that use those roles. Each team decides which
+souls it has and what each soul can do.
 
-The rules are the starter. An organisation gets them with no setup, so that
-it works on its first day, and then makes them its own by asking its aweb
-agent. That holds for the four roles that the rules name (a maintainer, a
-product expert, developers and reviewers): an organisation changes a role,
-adds one, or takes one away. So an app does not depend on a role's name.
+## Verified lines
 
-Everything here is version 1: plain mail with a marked first line, so that it
-works in any client that reads mail. "What is made to change" at the end says
-which parts are expected to move.
+The first-line conventions in this document apply only to mail whose
+signature verifies and whose sender is the conversation's agent
+participant. This rule applies to `parent:`, `view:`, `thinking:`,
+`state:`, `starting:`, `title:` and `moved:`. An app shows mail as an
+ordinary message when either check fails. It cannot change the thread's
+title, parent, view, work state or move target on the strength of that mail.
+The one exception is the person's rename: a verified mail of the person
+whose whole body, trimmed, is one `title: ` line ("The quiet lines").
 
 ## A thread
 
 A thread is one aweb mail conversation between a person and one agent. Its
 subject is its title. It has one matter, and a goal only when the person wants
 a result. aweb holds two facts of its state: whether it is resolved
-(`aweb mail resolve`, `aweb mail reopen`), and whether a question is open in
-it (`aweb mail ask`, one at a time).
+(`"$AWEB_STANDING_CLIENT" mail resolve`, `"$AWEB_STANDING_CLIENT" mail reopen`), and whether a question is open in
+it (`"$AWEB_STANDING_CLIENT" mail ask`, one at a time).
 
 **What needs the person.** An app's list of threads marks only the threads
 that need the person: an open question. Inside a thread, the question says
-what to do. An agent that could not do its task asks; "failed" is the state of
-an agent that broke (its process ended in an error), never of a task.
+what to do. The person can pick a choice or close the question with a verified
+plain reply to the agent. They can also resolve the thread and leave the
+question dropped without an answer. An agent that could not do its task asks;
+"failed" is the state of an agent that broke (its process ended in an error),
+never of a task.
 
 ## The view
 
@@ -57,11 +64,7 @@ stages, and a capability that gives an agent a view says what it holds.
 
 ## The thinking line
 
-**Made to change.** This section, and the agents' rule "Answer at once" that
-it serves, are the rule for an agent whose words reach an app only as mail.
-An agent in the stream form sends neither by hand: its bridge sends its words
-as a live draft, and each of its thinking lines as a draft and then as this
-mail ("The live draft", below).
+This convention applies when the app draws thinking lines.
 
 A thinking line is a mail of the agent in the conversation of the person's
 message: a reply to that message. Its body, after any white space at its
@@ -78,17 +81,8 @@ space).
   use it as the thread's last line, and does not mark the thread unread for
   it. A line whose text is empty is dropped.
 
-**What an app shows.** While the person waits, the app shows the newest
-line's text, quietly, under the person's message, for at most 3 minutes after
-the line came. When the agent's next mail in the thread that is a message
-comes (not a thinking line, a parent line, a quiet line or a moved line),
-the app folds the lines since the person's message into
-one row above that mail: "Thought for N s", N the whole seconds from the
-person's message to that mail. A line that comes after that mail, at most
-10 s after it and with no new message of the person, joins that row too. A
-later line, or one after a new message of the person, is a waiting line
-again. The row opens to show each line with its detail. An app may keep only
-the newest 8 lines of one answer.
+The app decides when and how it shows progress. A thinking line is a
+display convention and carries no timing promise.
 
 ## A link to a thread
 
@@ -99,14 +93,23 @@ a new thread for a new matter, in the thread where the matter came up; and
 when a matter moves to its owner's thread, as the last message of the old
 thread:
 
-```
-Continues in [Login page on a phone](thread:0d3f6c1e-8a57-4b0e-9a36-5f2f1f0c7b12).
-```
+For example, write “Continues in” followed by `[Login page on a phone]`
+and `(thread:0d3f6c1e-8a57-4b0e-9a36-5f2f1f0c7b12)` without a space
+between the label and the target.
 
 ## The parent of a thread
 
-A thread can work for another thread: its parent. It is a fact of the work,
-which the agents give, and not which agent started which. The client gives it
+A thread can work for another thread, its parent. It is a fact of the work,
+which the agents give, and not which agent started which. The parent is a
+mail line. In the child conversation the agent sends an ordinary mail with
+`parent: <conversation_id>` on the first line (lowercase, a colon, one
+space). The identifier is a lowercase UUID, as aweb prints it. The newest
+valid line holds, and `parent: none` clears the parent. Later lines in that
+mail are ignored, and a value that is neither sets no parent. The identifier
+grants no access. An agent gives a parent only where the app parses the
+line.
+
+**What the client does.** The client gives the parent
 to an app: the `thread` object of `aweb mail show --json` has
 `parent_conversation_id` when the thread has a parent
 (`aweb mail threads --state --json` too). An agent sets it with `--parent` on
@@ -120,24 +123,19 @@ person) is sent with no loop check. On read it gives no
 `parent_conversation_id` for a stored parent line that names the thread
 itself or comes back to it.
 
-Under it, the parent travels as a mail of the agent in the child thread, like
-the thinking line. Its body, after any white space at its start, begins with
-the eight characters `parent: ` (lowercase, a colon, one space). The rest of
-that first line, with the white space at both ends taken off, is the parent's
-conversation ID, or the word `none`; later lines are dropped. A value that is
-neither sets no parent. Only an agent's mail whose signature is verified is
-a parent line: a person's mail that starts with `parent: ` is a message, and
-so is an unverified one. The conversation ID is a UUID in lowercase, as aweb
-prints it. The newest parent line of a thread holds, and `none` takes the
-parent away. In a thread that the person is in, the parent line is a line
-like the quiet lines below: the client leaves it out of its own text output
-and unread counts, and it is never the thread's last line. It hides the mail
-by its key alone and does not check its signature for that: the signature
-decides only whether the mail sets the parent. Between two agents
-it is a message, as every mail is (`docs/mail-and-chat.md`, "Lines are not
-messages"): shown and counted. The parent itself, `parent_conversation_id`,
-is read from it in both. The mail stays in `messages` of the `--json` output,
-so an app that lists a person's messages leaves it out itself.
+The client reads a parent from an agent's mail whose signature is verified:
+a person's mail that starts with `parent: ` is a message, and so is an
+unverified one. It does not check that the sender is the conversation's agent
+participant: that check is the app's ("Verified lines"). In a thread that the
+person is in, the parent line is a line like the quiet lines below: the
+client leaves it out of its own text output and unread counts, and it is
+never the thread's last line. It hides the mail by its key alone and does not
+check its signature for that: the signature decides only whether the mail
+sets the parent. Between two agents it is a message, as every mail is
+(`docs/mail-and-chat.md`, "Lines are not messages"): shown and counted. The
+parent itself, `parent_conversation_id`, is read from it in both. The mail
+stays in `messages` of the `--json` output, so an app that lists a person's
+messages leaves it out itself.
 
 What an app does with it:
 
@@ -160,14 +158,9 @@ What an app does with it:
   agent gives a parent only where its app nests by it (the rules, "A
   thread").
 
-Which thread is on top is the organisation's choice, and the fact carries
-each of them. The starter that comes with aweb puts one thread of the
-maintainer on top for each big thing, with the plan's thread and the others
-under it (the rules, "More agents"); an organisation may put the plan's
-thread on top instead.
-
-In a resolved thread, the box where the person writes says that a message
-makes the thread active again.
+The organisation chooses which threads are on top. The optional starter
+roles (`aweb.threads-starter-roles`) put one thread of the maintainer on top
+for each big thing, with the plan's thread and the others under it.
 
 ## Who may hold a top-level thread
 
@@ -227,30 +220,30 @@ two agents every mail is a message (`docs/mail-and-chat.md`, "Lines are not
 messages"). The person's one-line `title: ` rename does not close an open
 question.
 
-**`state: `** Only an agent's verified mail is a state line. After the key
-comes one word, `working`, `waiting` or `idle`; any other word, and the line
-is dropped. The rest of the line, trimmed, is the note: plain text, cut at
+**`state: `** After the verification and participant checks, read one
+word after the key, `working`, `waiting` or `idle`. Drop a line with a
+different state. The rest of the line, trimmed, is the note: plain text, cut at
 120 characters. For each thread an app shows "needs you" while a question is
 open (that needs no line, and it wins); else working, waiting with the note,
-or nothing. A thinking line and a live draft are signs of `working` too, and
-so is a `state: working` line: the app stops showing `working` 3 minutes
-after the last sign, whichever it was, so an agent that broke never shows as
-working for long. A message of the agent ends `working`; it does not end
-`waiting`.
+or nothing. A thinking line and a live draft are signs of `working` too.
+The app decides how long it shows that state. An agent message clears
+`working` and leaves `waiting` as it is.
 
-**`starting: `** Only an agent's verified mail, in the PARENT thread. After
-the key: `<the new agent's name> | <title>`, cut at the first ` | `, each
+**`starting: `** Check the agent participant of the parent conversation.
+After the key comes `<the new agent's name> | <title>`. Split at the first
+` | `, with each
 part trimmed, the title cut at 60 characters. A line with no ` | `, an empty
 name or an empty title is dropped. The app shows at once a child row under
 the parent with that title and "Starting", until a thread of that agent with
-that parent exists, or 10 minutes passed.
+that parent exists or the app ends its starting display.
 
-**`title: `** After the key: the new title, trimmed, cut at 60 characters; an
-empty one is dropped. It counts from an agent of the thread, and from the
-person when the person's app sends it for a rename; the newest holds. The
-app shows it in place of the first mail's subject, everywhere. aweb's own
-subject does not change. A rename by the person is an act: the agent does
-not answer it.
+**`title: `** After the key comes the new title. Trim it and cut it to
+60 characters. Drop an empty title. The newest line sets the app's display
+title: a line of the verified agent participant, or the person's rename, a
+verified mail of the person whose whole body, trimmed, is that one line,
+which the person's app sends. The mail subject stays the one set by the
+first message. A rename by the person is an act: the agent does not answer
+it.
 
 ## A thread that moved
 
@@ -259,8 +252,8 @@ exists. The agent passes the person's words on to that thread, and writes
 one line in the new one. Its body, after any white space at its start,
 begins with the seven characters `moved: ` (lowercase, a colon, one space).
 The rest of that first line, trimmed, is the conversation ID of the thread
-where the matter goes on; later lines are dropped. Only an agent's verified
-mail is a moved line. It counts only when the target is another thread of
+where the matter goes on. Ignore later lines. After the verification and
+participant checks, count it only when the target is another thread of
 the same person; the newest holds. It is never a message of the thread, it
 folds no thinking lines, and it ends no wait. A line break is LF; CRLF counts
 as LF.
@@ -294,215 +287,23 @@ the selected part there, as quoted lines at the start of the person's message.
 
 ## The person's acts
 
-The person's Resolve and Reopen reach the agent as a mail from the person
-whose body is exactly `Resolved.` or `Reopened.`. An app shows neither as a
-message.
+Resolve and Reopen reach the agent as verified thread acts whose
+bodies are `Resolved.` and `Reopened.`. The agent treats the mail as the
+person's act only when its signature verifies, its `from_stable_id`
+matches the `human_id` returned by `who`, and it reached the agent's
+own identity.
 
 ## The archive
 
-Archive is a state of the person's list, kept by the app. It deletes nothing,
-and it is not the agent's act: an agent says that a thread is done, and resolves.
-
-- **A resolved thread** is archived when the person has seen its last message.
-- **A resolved thread that has a parent** is hidden under its parent, with
-  the other done ones, and is archived with the parent ("The parent of
-  a thread").
-- **A quiet thread** is archived when it has had no message for 7 days and no
-  question is open in it.
-- **A new message,** of the person or of the agent, brings an archived thread
-  back.
-- **The person archives a thread with one key.** That also resolves it, so
-  that its agent knows that it is closed.
-- **A thread with an open question is never archived** by the app.
-
-## The decision step
-
-Two decisions about threads need no full agent turn: where a new thread goes,
-and whether a thread is done. Each is one call of the decision step: a
-few facts in, a structured decision out. The step decides alone only what the
-person can undo with one key. What costs, what stays, and what would reach
-people that the person did not pick, it only proposes.
-
-**The contract.** One JSON object in, one out. Every answer says how sure it
-is; an answer that is not sure is never acted on.
-
-```json
-{ "decide": "route",
-  "message": "<the person's first message>",
-  "souls": [ { "soul": "<name>", "for": "<its one line>",
-               "agents": [ { "name": "<an agent that runs>",
-                             "threads": [ { "conversation_id": "<an open thread>", "title": "<its subject>", "goal": "<its goal, or null>" } ] } ] } ] }
-```
-
-```json
-{ "to": "<an agent that runs, or null>", "into": "<one of its open threads, or null>", "new_agent_of": "<a soul, or null>", "sure": true, "why": "<one line>" }
-```
-
-```json
-{ "decide": "archive",
-  "title": "<the thread's subject>", "goal": "<its goal, or null>", "open_question": false,
-  "messages": [ { "from": "person", "text": "<one of the last ten messages>" } ] }
-```
-
-**The routing rule.** A new feature or an idea for a project that has a
-maintainer goes to that maintainer: `into` one of its open threads when the
-message continues it, else a new thread with it. A matter that is completely
-new, or of another domain, gets a new thread: with the agent that owns that
-domain, or `new_agent_of` the soul that would.
-
-```json
-{ "archive": true, "sure": true, "why": "<one line>" }
-```
-
-`sure` in a `route` answer is about the soul, not the agent. When several
-agents of the owning soul run, the step takes the one whose open threads are
-nearest to the matter, and the first one when the threads do not tell. Each of
-them can take the thread, so that choice is not a doubt. Without this rule a
-small model answers "not sure" for every soul that has two agents.
-
-| | Where a new thread goes | Whether a thread is done |
-|---|---|---|
-| **When** | The person writes a new thread and picks no agent. | A thread that is not resolved has been quiet for a day, with no open question and the agent's message last. |
-| **It decides alone** | `to`, with `into` null: the message goes to that agent, as a new thread. The app shows the choice, and the person changes it with one key. A receiver that does not own the matter passes it on once. | `archive`: the thread is archived. A new message brings it back. |
-| **It only proposes** | `into`: the client opens that thread with the message in its composer, not sent, and the person's own send sends it. `new_agent_of`: a new agent of that soul. The person confirms, because an agent costs and stays. | Nothing. |
-| **Not sure** | The thread goes to [the organisation's aweb agent](#the-organisations-aweb-agent). It finds out with the person what they meant, and then passes the thread to the agent that owns it; or what is missing in the workspace, and offers to add it. It never asks the person to pick an agent. | Nothing happens, and the 7 days decide. |
-| **It never** | Answers the person, or does the work. Sends a message into a thread that exists. | Resolves a thread: that is the owner's word. Archives a thread where the person wrote last, or where a question is open. |
-
-**Why `into` is only a proposal.** A thread's title and its goal are text
-that anyone in the thread can set, and they are in the step's input: they can
-steer its answer. A message that is sent into a thread reaches everyone in
-that thread, also people that the person did not pick. So a client never
-sends the person's message into a thread that exists on the step's word. It
-opens that thread with the text in the composer, not sent, and the person's
-own send does it. A new thread with an agent of the organisation (`to`, with
-`into` null) still goes by itself: it reaches that one agent, and the person
-sees the choice and changes it with one key.
-
-**What the person is told is the client's own words.** The line that says
-why a message goes where it goes is made by the client, from facts that it
-knows: the agent's name, its soul's line, a thread's title shown as that
-thread's title. It is never the step's `why`: the text that can steer the
-answer can steer that line too, and it would read as aweb's own reason. `why`
-is for the log.
-
-**What stands behind it.** aweb picks the model by itself, and it has no
-setting and no screen. The contract names no model and no vendor, so that a
-person with any harness has one, and so that the step depends on none. One of
-these answers it:
-
-- **By default, the small model of the person's own subscription,** through
-  their harness's print mode. It needs no key.
-- **On request, a decision model:** a model made for this shape, context in
-  and a structured decision out. A person who wants one asks the
-  organisation's aweb agent, which adds it behind the same contract. It may
-  need a key, and it is never required.
-- **Rules only, with no model.** A new thread with no agent picked goes to
-  the organisation's aweb agent, which finds its owner with the person: with
-  no model, aweb cannot decide on a soul. A thread is archived only by the two fixed
-  rules above.
-
-So the step makes the two decisions faster and never carries them alone: with
-no model, every thread still has an owner (the aweb agent, when aweb cannot
-place it) and still closes.
-
-A soul's one line is what the step routes by. Write it so that a stranger
-could send work by it: what the soul owns, in the words a person would use.
-
-Version 1 ships the rule and this contract. The step is not built yet.
-
-## The organisation's aweb agent
-
-An organisation has one aweb agent: an agent of the soul `aweb-agent`, the
-soul that comes with aweb. A thread that the decision step is not sure of
-goes to it, and so does a thread that no agent can take. Several agents of
-that soul may run, so the soul alone does not say which one it is. The
-organisation names it in `aweb-org.yaml`, as a permanent agent of that soul:
-
-```yaml
-teams:
-  main:
-    souls: [aweb-agent]
-    permanent-agents:
-      aweb-agent: { soul: aweb-agent, owner: <the person's did:aw> }
-```
-
-- **The mark.** The organisation's aweb agent is the permanent agent whose
-  `soul` is `aweb-agent`. An organisation has one; when the file names
-  several, it is the first in the file.
-- **What a client reads.** `aweb status --json` marks that agent. Not built
-  yet: until it is, a client takes the soul row whose `key` is
-  `oats.framework/aweb-agent` (a repository's soul of the same name has
-  another key). When exactly one agent of that row runs and takes threads,
-  that is the organisation's aweb agent. When several run, it is the first.
-  When none runs, the client starts one, and the thread goes to it: an
-  aweb agent that is stopped, not retired (`aweb start <name>`), and only
-  when there is none, a new one (`aweb spawn aweb-agent --team <team>`). So
-  a stop and a later thread never make a second aweb agent. It is the one
-  agent that a client starts without the person's yes, so that a thread that
-  aweb cannot place always has an owner.
-
-## More than one person
-
-With several people, a maintainer belongs to one person, not to a project.
-It controls what that person owns, and it answers to that person.
-
-- **A person's new thread goes to that person's own agents.** The decision
-  step is given only those: an agent takes a thread only from its own person
-  ("Who the person is", in the rules).
-- **When a person needs a thing that another person owns, their maintainers
-  talk:** one message, from the one maintainer to the other.
-- **A person signs off by hand on everything that goes to another person,**
-  each time: a need, and an answer too. The maintainer asks its person, with
-  the exact message in the question; the yes is for that one message. So
-  each person controls what reaches the others, and nobody gets spam from
-  another person's agents.
-- **An app needs nothing new for it.** The sign-off is a question like any
-  other, and the message arrives as work from another agent: the receiving
-  maintainer files it, or opens a thread with its own person.
-
-How `aweb status` names the person of each agent is not built yet.
-
-## What aweb recommends
-
-Two rules are recommendations, not defaults. They come from one way of
-working, and not every organisation wants them. The default rules do not hold
-them: by default, a change is not done until it has landed, how it lands is
-the organisation's choice, and where
-its rules say nothing, the person says yes to the finished change before it
-takes effect outside the agent's own work (a merge, a push, a thing applied
-on a machine), also when they asked for the change or agreed to its plan. An
-organisation turns a recommendation on by asking its aweb agent, and it is
-then one of that organisation's own rules.
-
-- **A small change takes the small path.** A setting of the person's own
-  machines and tools, which the person asks to change, needs no plan and no
-  pull request: the maintainer changes it, pushes, and says in the thread
-  what it changed. A change of structure still goes to a product expert
-  first.
-- **Agree once.** When the person agreed to a change, the agents merge the
-  pull requests that carry it out, and do not ask a second time.
-
-How the aweb agent turns one on is not built yet. Until it is, an
-organisation writes the rule into its own rules.
-
-## Agents that are not threads
-
-A soul says whether its agents work in threads: one with `aweb.threads: off`
-under `capabilities` in its `soul.yaml` (a developer, a reviewer) gets none of
-these rules. It runs as a plain terminal agent under the thread that it works
-for, and never writes to the person. An app lists no thread for it: it shows
-it in the agents panel of that thread, and opens its terminal from there.
-How aweb records which thread an agent works for is not built yet.
+Archive is a state of the person's list that the app keeps. The agent
+resolves a thread when its matter is done. The app owns when and how
+to archive it.
 
 ## The live draft
 
-Built in this fork, on the branch `agents/elderwand-aweb-defaults-stream`
-(the server's route and events, the client's `aweb mail draft`, and Claude's
-stream form in `aweb.messaging`); it lands with these rules. With a live
-draft, an agent's words in its own session are its answer: a bridge sends
-them to the app as the agent writes them, and the final mail takes the
-draft's place on the screen. An agent in that form (`AWEB_DELIVERY=stream`)
-sends no thinking line and no reply with the client.
+When a bridge supplies live drafts, the app can show the words while
+the agent writes. The final mail replaces the draft. In stream form
+(`AWEB_DELIVERY=stream`), follow the bridge's rules for sending.
 
 The event is `message_draft`:
 
@@ -517,21 +318,3 @@ The event is `message_draft`:
 | `final` | True on the last event of the message. |
 
 A draft is never stored and is never a message of the thread: the mail is.
-
-## What is made to change
-
-- **The view** is one mail that the agent writes. A capability that keeps
-  work in a tracker may later fill it from there, so that the agent keeps the
-  tracker true and writes no view.
-- **The thinking line,** and the rule that an agent's words go by mail and
-  not in its session, go for every agent when every harness has a stream
-  form. Until then "Answer at once" in the rules is how such an agent answers.
-- **The parent line** goes when aweb holds the parent of a thread itself, for
-  example as a signed act of the thread. The option and the field of the
-  client stay.
-- **The quiet lines and the moved line** go the same way: the state of a
-  thread becomes a fact that the harness reports, and a title, a start and a
-  move become acts of the thread. Until then an agent writes each line.
-- **The decision step** moves into aweb when it is built. So does the mark
-  of the organisation's aweb agent in `aweb status`, and the way that agent
-  adds a decision model or turns a recommendation on.

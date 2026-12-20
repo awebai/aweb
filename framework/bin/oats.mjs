@@ -79,6 +79,7 @@ const { loadLocal, validateWorkspace, validateLocal, discoverPackageSouls, unloc
 const { discoveredTeamKeys, isTeamRefusal, localTeamsClosedProblem, recordedTeams, reportRows, soulKeyOf, soulTeams, teamKeyOf, teamModel } = await kernelImport("teams", () => import("../lib/teams.mjs"));
 const { LAUNCH_KEY_UNCHECKED, LAUNCH_PREFERENCE_UNMATCHED, LAUNCH_PROBLEM_TEXT_MAX, launchKeyQuoted, launchKeysUnmatched, launchLayers, soulLaunchCommand, uncheckedSentences, unmatchedKeyMessage } = await kernelImport("launch-preference", () => import("../lib/launch-preference.mjs"));
 const { ORG_FILE, canonicalDeploymentPath, deploymentAbove, isDeployment } = await kernelImport("deployment-path", () => import("../lib/deployment-path.mjs"));
+const { canonicalHomePath } = await kernelImport("real-path", () => import("../lib/real-path.mjs"));
 const { readHomeRecord, readRetireFacts } = await kernelImport("instance-listing", () => import("../lib/instance-listing.mjs"));
 const { clientCommand, isFrameworkPair } = await kernelImport("framework-pair", () => import("../lib/framework-pair.mjs"));
 const { safeText, terminalText } = await kernelImport("refused-text", () => import("../lib/refused-text.mjs"));
@@ -134,12 +135,19 @@ const AWEB_USAGE = {
     "      Start an agent in a team. The team's souls are in aweb-org.yaml.",
     "      --team <team>       the team it joins",
     "      --harness <name>    what runs it: claude, codex, pi or antigravity (agy)",
+    "      --launch-config <name>  use a named launch configuration from the machine",
     "      --model <model>     the model it uses",
     "      --name <name>       what it is called; otherwise the soul's name and a number",
   ],
   status: ["  aweb status", "      Your agents here, and whether each is running.", "      --json --watch      the same as JSON, a line now and one at each change"],
   stop: ["  aweb stop <agent>", "      Stop an agent, and the agents it started.", "      --no-recursive      stop it alone"],
-  start: ["  aweb start <agent>", "      Start a stopped agent again.", "      --resume            carry on from where it was, after a crash or a restart"],
+  start: [
+    "  aweb start <agent>",
+    "      Start a stopped agent again with its recorded launch settings.",
+    "      --launch-config <name>  select a named launch configuration for this start",
+    "      --no-yolo           record this launch with yolo disabled",
+    "      --resume            carry on from where it was, after a crash or a restart",
+  ],
   retire: ["  aweb retire <agent>", "      End an agent: its id stops being valid, and its files are removed."],
   session: [
     "  aweb session input --home <home> --text-file <file>",
@@ -3839,10 +3847,9 @@ async function triggerFromPackage(T, from, sets, idFlag) {
   return T.packageTriggerTemplate(readLock(scheduleScopeOf(dirFlag())), from, sets, { id: idFlag, remote: bindRemote(remoteModule, remoteOptionsFromEnv()) });
 }
 
-async function sessionCmd() {
+async function sessionCmd(home = flag("home")) {
   try {
     if (flag("native-record") !== undefined) throw Object.assign(new Error(NATIVE_RECORD_REFUSED), { code: "E_BAD_ARGS" });
-    const home = flag("home");
     let result;
     if (args[1] === "attach") {
       if (JSON_MODE) throw Object.assign(new Error("session attach is interactive; omit --json"), { code: "E_BAD_ARGS" });
@@ -3980,16 +3987,27 @@ function requireOrganisationsHome() {
   if (flag("server") !== undefined) return cmdFail("E_BAD_ARGS", "--server names a machine's OATS deployment: aweb runs the agents of an organisation, on this machine");
   const home = flag("home");
   if (typeof home !== "string" || !isAbsolute(home)) return;
-  const directory = dirname(dirname(dirname(dirname(realOrResolved(home)))));
+  const canonical = canonicalHomePath(home);
+  const root = agentsRootOfHome(canonical);
+  if (basename(root) !== "agents" || basename(dirname(canonical)) !== "instances") {
+    return cmdFail("E_HOME_MISMATCH", `${home} is not an agent of an organisation: expected <organisation>/agents/<soul>/instances/<name>`);
+  }
+  const directory = dirname(root);
   if (!existsSync(join(directory, ORG_FILE))) return cmdFail("E_HOME_MISMATCH", `${home} is not an agent of an organisation: ${directory} has no ${ORG_FILE}, so aweb leaves it alone`);
+  if (args[1] === "inspect" && !existsSync(canonical)) return canonical;
   // refuseOthersHome's test, read with node:fs alone: `session inspect` is a hot read (lib/hot-reads.mjs), and
   // a wake runs it for every mail, so it must not load the module that reads a whole status row.
-  const read = (name) => { try { return JSON.parse(readFileSync(join(home, name), "utf8")); } catch (e) { return e?.code === "ENOENT" ? undefined : null; } };
+  const read = (name) => {
+    const path = join(canonical, name);
+    try { return statSync(path).isFile() ? JSON.parse(readFileSync(path, "utf8")) : null; }
+    catch (e) { return e?.code === "ENOENT" ? undefined : null; }
+  };
   const record = read("instance.json");
-  if (record === undefined && !existsSync(join(home, ".oats-rollback-incomplete.json"))) return;
   // A spawn that failed wrote no more of its record than its modules: its marker says whose it is.
-  const from = record?.workspace ?? read(".oats-rollback-incomplete.json")?.cleanup?.workspace;
-  if (from?.commit === null && from.standalone === false) return;
+  const cleanup = record !== null && record?.workspace === undefined ? read(".oats-rollback-incomplete.json") : undefined;
+  const evidence = record?.workspace === undefined ? cleanup : record;
+  const from = record?.workspace ?? cleanup?.cleanup?.workspace;
+  if (evidence?.instance === basename(canonical) && from?.commit === null && from.standalone === false) return canonical;
   cmdFail("E_HOME_MISMATCH", `${home} is not an agent of this organisation${record === null ? ": its record cannot be read" : ", so aweb leaves it alone"}`);
 }
 
@@ -5315,7 +5333,11 @@ if (cmd === "session" && args[1] === "start" && flag("server") !== undefined && 
 if (cmd === "session" && args[1] === "start" && flag("server") !== undefined && args.includes("--continue")) cmdFail("E_BAD_ARGS", "--continue is local only: run it on the deployment host");
 // `session` names its agent by --home, and aweb's wake service runs it from its own directory: its
 // organisation is the home's, never the working directory's (requireOrganisationsHome).
-if (AWEB_COMMANDS.has(cmd) && isFrameworkPair()) { if (cmd === "session") requireOrganisationsHome(); else requireOrganisation(); }
+let sessionHome;
+if (AWEB_COMMANDS.has(cmd) && isFrameworkPair()) {
+  if (cmd === "session") sessionHome = requireOrganisationsHome();
+  else requireOrganisation();
+}
 if (cmd === "status" && flag("server") !== undefined && args.includes("--watch")) cmdFail("E_BAD_ARGS", "--watch is of this machine's instances: it takes no --server");
 if (flag("server") !== undefined && ROUTED_COMMANDS.has(cmd)) await serverRouteCmd();
 else if (cmd === "server") await serverCmd();
@@ -5346,7 +5368,7 @@ else if (cmd === "pane") await paneCmd();
 else if (cmd === "tui") await tuiCmd();
 else if (cmd === "version" || cmd === "--version" || cmd === "-v") versionCmd();
 else if (cmd === "reader") await readerCmd();
-else if (cmd === "session") await sessionCmd();
+else if (cmd === "session") await sessionCmd(sessionHome);
 else if (cmd === "start") await startCmd();
 else if (cmd === "stop") stopCmd();
 else if (cmd === "schedule") await scheduleCmd();

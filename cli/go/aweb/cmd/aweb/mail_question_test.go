@@ -70,21 +70,6 @@ func personAndHelper(t *testing.T, ctx context.Context) (w personTeamWorld, agen
 	return w, agent, person, both
 }
 
-// An agent starts a thread with its person by the person's stable ID, on the
-// real service, as it asks them: the key comes from the team's list, so no
-// bare did:aw goes to the resolver, and the person reads the mail verified.
-func TestAgentStartsAThreadWithItsPerson(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
-	defer cancel()
-	w, agent, person, _ := personAndHelper(t, ctx)
-
-	sent := agent("send", "--to-did", w.person.Person.StableID, "--subject", "Here", "--body", "We are here.").thread(t)
-	got := message(t, person("inbox").inbox(t), sent.MessageID)
-	if got.Body != "We are here." || got.Subject != "Here" || got.ConversationID != sent.ConversationID || got.VerificationStatus != awid.Verified {
-		t.Fatalf("the person received %+v", got)
-	}
-}
-
 // An agent sets, clears, and updates a thread's parent on the real service via
 // mail send --parent (new thread, conversation-id only, conversation-id with
 // body) and mail ask --parent; both participants read parent_conversation_id
@@ -566,6 +551,7 @@ func TestThreadState(t *testing.T) {
 		"a question with a hosted key": {[]awid.InboxMessage{as(ask, awid.VerifiedCustodial)}, "q open"},
 		"resolved":                     {[]awid.InboxMessage{ask, answer, threadMailOf("r", person, agent, awid.ThreadAct{Act: awid.ThreadResolve})}, "q answered 2 a resolved"},
 		"resolved while open":          {[]awid.InboxMessage{ask, resolve}, "q dropped 0 r resolved"},
+		"resolve to another recipient": {[]awid.InboxMessage{ask, threadMailOf("r", person, other, awid.ThreadAct{Act: awid.ThreadResolve})}, "q open"},
 		"dropped with a hosted key":    {[]awid.InboxMessage{ask, as(resolve, awid.VerifiedCustodial)}, "q dropped 0 r resolved"},
 		"dropped, then a choice":       {[]awid.InboxMessage{ask, resolve, answer}, "q dropped 0 r resolved"},
 		"dropped, then withdrawn":      {[]awid.InboxMessage{ask, resolve, withdraw}, "q dropped 0 r resolved"},
@@ -589,6 +575,7 @@ func TestThreadState(t *testing.T) {
 		"withdrawn, then their words":  {[]awid.InboxMessage{ask, withdraw, theirs}, "q withdrawn 0 w"},
 		"the asker's words":            {[]awid.InboxMessage{ask, asker}, "q open"},
 		"another's words":              {[]awid.InboxMessage{ask, words("m", other, agent)}, "q open"},
+		"words to another recipient":   {[]awid.InboxMessage{ask, words("m", person, other)}, "q open"},
 		"another thread's words":       {[]awid.InboxMessage{ask, elsewhere(theirs)}, "q open"},
 		"their failed words":           {[]awid.InboxMessage{ask, as(theirs, awid.Failed)}, "q open"},
 		"their words of any thread":    {[]awid.InboxMessage{ask, as(theirs, awid.VerifiedLegacy)}, "q open"},

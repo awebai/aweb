@@ -2,7 +2,7 @@
 # run from aweb's root: GitHub reads workflows only here. It runs that file's
 # steps, in fewer jobs: GitHub runs twenty of the organisation's jobs at once,
 # and a landing's framework and client checks must fit in them together. Two
-# things are aweb's own: `changes`, which decides whether a branch's push needs
+# things are aweb's own: `changes`, which decides whether a branch needs
 # the other jobs, and the private framework bundle's packager, launcher and
 # development pair builder tests (docs/design/aweb-cli.md section 2.8.1).
 name: Framework CI
@@ -19,15 +19,6 @@ on:
       - "scripts/install-aweb.sh"
       - "scripts/test-build-aweb-dev-pair.mjs"
   pull_request:
-    paths:
-      - "framework/**"
-      - ".github/workflows/framework.yml"
-      - "scripts/framework-bundle.mjs"
-      - "scripts/test-framework-bundle.mjs"
-      - "scripts/test-aweb-framework-launcher.mjs"
-      - "scripts/build-aweb-dev-pair.sh"
-      - "scripts/install-aweb.sh"
-      - "scripts/test-build-aweb-dev-pair.mjs"
   workflow_dispatch:
 
 permissions:
@@ -46,9 +37,8 @@ defaults:
     working-directory: framework
 
 jobs:
-  # A push that merges one-organisation into a branch brings the base's framework changes, which
-  # the base's own run checks. A branch's push needs the other jobs only when the branch itself
-  # changes what this workflow tests. (Only an explicit "false" skips them.)
+  # A push or PR into one-organisation runs the framework checks. On other
+  # branches, run those checks when the change touches their inputs.
   changes:
     name: Does this branch change the framework?
     runs-on: ubuntu-latest
@@ -65,9 +55,18 @@ jobs:
           filter: blob:none
 
       - id: decide
-        if: github.event_name == 'push' && github.ref != 'refs/heads/one-organisation'
+        if: >-
+          (github.event_name == 'push' && github.ref != 'refs/heads/one-organisation') ||
+          (github.event_name == 'pull_request' && github.base_ref != 'one-organisation')
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          changed="$(git diff --name-only origin/one-organisation...HEAD -- \
+          range=origin/one-organisation...HEAD
+          if test "$GITHUB_EVENT_NAME" = pull_request; then
+            range="$PR_BASE_SHA...$PR_HEAD_SHA"
+          fi
+          changed="$(git diff --name-only "$range" -- \
             framework .github/workflows/framework.yml \
             scripts/framework-bundle.mjs scripts/test-framework-bundle.mjs \
             scripts/test-aweb-framework-launcher.mjs \

@@ -1,10 +1,8 @@
 ## Fixed
 
-- **Cross-registry mail and chat addressing (`aweb mail send --to-address`,
-  `aweb chat`)**: when sending to an address whose domain is not held by the
-  caller's own pinned registry (404), the client now discovers the recipient
-  domain's registry via strict external-registry verification
-  (`StrictFederationExternalResolver`), binds `to_did` and `to_stable_id` in
-  the signed payload before sending, and refuses before sending with a plain
-  error naming the address and the registries asked when no registry holds the
-  address.
+- **Cross-registry plaintext mail and chat addressing** now independently
+  selects the registry for the recipient’s address, including the configured
+  registry where outbound policy calls for it, and verifies the current
+  identity before signing the recipient binding. Sends that require a binding
+  report whether the authoritative registry confirmed the address is absent or
+  the binding could not be verified.

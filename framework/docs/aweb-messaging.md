@@ -232,14 +232,39 @@ app makes, holds it for moments. A home still held then stops the start with
 `seat_binding_unavailable`, admit `intended`, and [retire](#retire) settles
 that admission.
 
+An automatic start from `aweb-org.yaml` uses `team_founder_home` when the
+selected person's founder home is on this computer: that home admits the seat
+here, and no key holder is asked. Otherwise it uses `team_key_holder` for an
+own-domain team, and the service's invitation for a hosted team. With
+`team_key_holder`, the machine requests admission for its seat, and a refusal
+or unavailable holder ends the attempt through that route. Upstream aweb
+(1915daa8) uses `team_key_holder` for every own-domain start, also on the
+founder's computer; this fork keeps the local admission there, so a start on
+the founder's computer needs no holder that answers.
+
+For the first own-domain start through the key holder, founding must be complete and the ordinary
+team's service and organisation record must be published. The person running the
+agent must be a current member and enroll their launch machine with
+`aweb machine add`. The operator keeps the team's holder online where its
+current signing key is already held. On a supported custodian host,
+`aweb wake service install` starts the unit under the custodian account and
+`aweb wake service status` reports whether the unit is running. An existing
+standing wake store can also use the [foreground broker](../../docs/design/aweb-cli.md#28-the-wake-service)
+under the operator's supervisor. The team's published service carries the
+signed request and response. Custody isolation requires a host or OS
+account outside the agent runtime's access. A user-local wake unit and
+private files under the agent's own OS account provide no such isolation.
+
 With `team_key_holder` set, the key is on its founder's computer, where a key
 holder signs for the agents of the team's members. The binding and the intent
 are a hand-off's, and the start asks with
 `id team add-member --key-holder`. On `key_holder_waiting` or
-`seat_binding_unavailable` it asks the same again while the hook has room. Any
-other refusal ends the start at once. `key_holder_unanswered` is one: the
-request has passed its end, and nothing can admit it later. However it ends
-without an admission, the start says what that command said.
+`seat_binding_unavailable` it asks the same again while the hook has room.
+Without the exact signed answer after the request deadline, the admission
+stays pending with `seat_binding_unavailable`. Keep the original request and
+retry it to read the holder's answer. The holder decides within the request's
+lifetime. A registry certificate alone leaves the outcome unsettled. Other
+refusals end the start at once and the start reports the refusal.
 
 The answer is read as the controller's admission is (operation `admit`),
 and its exact bytes are the owner's receipt. The Admission the steps after
@@ -539,46 +564,62 @@ with a `--settings` of the launch's own, is refused before Claude starts
 
 ## Retire
 
-An agent's id dies when it is retired. Retire undoes what the receipt it is
-handed proves the start did outside the home, and the kernel then removes the
-home, with the seat's key in it: the recovery copy leaves the seat's identity
-home out.
+Explicit retirement of a local seat ends its membership and releases its
+name. Stopping a runtime keeps its identity. Ending a permanent agent's run
+leaves its permanent identity and address in place.
+
+Retire undoes the effects the seat receipt proves. After confirmation the
+kernel removes the home and the seat's key. The recovery copy excludes the
+seat identity home.
+
 - It runs the client that the home's settings pin when a move set another
   client there ([Upgrade](#upgrade)) and that client's bytes are
   `client_sha256`. Otherwise it runs the binding's client, the client of the
   start, as before.
-- It removes the home's wake registration (`aweb wake deregister`), if it has one, and
-  revokes the seat's membership with the team's key, in the founder home that
-  admitted it (`aweb id team remove-member --founder-home`). In a hosted team,
-  whose key its service keeps, the seat's own key asks that service to end it
-  (`aweb id team leave`), and so it asks a team's key holder
-  (`aweb id team leave --key-holder`). Running any of them again changes
-  nothing.
-- A start that asked a key holder and ended unanswered is asked again: an
-  admitted seat leaves, `key_holder_unanswered` leaves nothing to remove, and
-  any other answer keeps the home (`seat_admission_unsettled`).
-- A start whose admission by a founder home did not end (admit `intended`) is
-  settled the same way. Only the founder home's own record of that attempt
-  says how far it went, so retire runs the start's own request again
+- Retire removes the home's wake registration with `aweb wake deregister`.
+- For a connected own-domain seat it uses the receipt's exact workspace and
+  certificate with `aweb workspace delete WORKSPACE_ID --retire-member
+  --expect-certificate CERT`. The seat signs its own workspace delete and
+  the native client saves the confirmed cleanup before asking the selected
+  team controller to revoke. `--founder-home` uses the founder's existing
+  team key in its own home. `--key-holder` uses the existing remote leave
+  request. Retire keeps the home on uncertain or pending outcomes. A retry
+  with a confirmed cleanup receipt resumes revocation without a second
+  delete.
+- If connect began and its exact workspace is unconfirmed, the result is
+  `seat_workspace_unsettled`. Retire preserves the seat credential for
+  workspace cleanup before revocation.
+- If connect never began, retire releases the exact certificate through
+  `aweb id team remove-member --founder-home` or
+  `aweb id team leave --key-holder`. On a hosted team, the seat's own key
+  requests leave through the team's service and retire keeps the home
+  until that service confirms revocation.
+
+- Retire retries the original request of a start that asked a key holder. A
+  confirmed admission can proceed to cleanup. A pending native result keeps
+  the home and its receipt (`seat_admission_unsettled`). An older pinned
+  native client can return its terminal `key_holder_unanswered` result.
+- A start whose admission by a founder home did not end (admit `intended`)
+  is settled the same way. Only the founder home's own record of that
+  attempt says how far it went, so retire runs the start's own request again
   (`aweb id team add-member --founder-home`), which answers from that record.
   The founder home signs for what the request names, so retire first checks
-  that the request is the bytes that the receipt pins: one that changed, or
-  that cannot be read, runs nothing and keeps the home. The key holder's
-  request is checked the same way.
-  The member that the answer names is then removed. Where the start had
-  admitted nothing, this run admits the seat, and the same retire removes it.
-  A certificate that the team's registry shows revoked, from an earlier
-  retire, leaves nothing to remove. Any other answer keeps the home
-  (`seat_admission_unsettled`), and the next retire asks again: a `pending`
-  answer, another registration that is not current, an answer that is not
-  this attempt's, a refusal, or a request that cannot be read.
+  that the request at the fixed artifact path is the bytes that the receipt
+  pins: one that changed, or that cannot be read, runs nothing and keeps the
+  home (`seat_admission_unreadable`). The member that the answer names is
+  then released as above. Where the start had admitted nothing, this run
+  admits the seat, and the same retire releases it. A certificate that the
+  team's registry shows revoked, from an earlier retire, leaves nothing to
+  release. Any other answer keeps the home (`seat_admission_unsettled`), and
+  the next retire asks again.
 - A step that fails keeps the home, and the next retire goes on:
-  `seat_wake_registered`, `seat_member`. `seat_member` is also the answer for
-  a team no founder home on this computer holds the key of; it names the
-  certificate for whoever holds the key to remove.
+  `seat_wake_registered`, `seat_member`, or `seat_workspace_unsettled`.
+  `seat_member` also reports a missing controller selector and names the
+  certificate to reconcile.
 - So does an admission that did not end with no founder home and no key
-  holder to ask (`seat_admission_unsettled`), or whose result is not the one
-  the receipt pins (`seat_admission_unreadable`).
+  holder to ask (`seat_admission_unsettled`),
+  or whose result is not the one the receipt pins
+  (`seat_admission_unreadable`).
 - With no step started and no seat home, there is `nothing-to-delete`.
 - An incomplete cleanup that keeps the home is also a seat home the receipt does not account for
   (`seat_home_unaccounted`), a home moved since its binding

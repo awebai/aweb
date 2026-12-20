@@ -245,6 +245,7 @@ if (args[0] === "channel") {
   appendFileSync(dir + "/client.jsonl", JSON.stringify({ home: argv[1], args, body: file < 0 ? null : readFileSync(args[file + 1], "utf8") }) + "\\n");
   const chosen = args.includes("--draft-message-id");
   if (chosen && existsSync(dir + "/refuse-chosen-id")) { console.error("aweb: a message ID is chosen only for a plain mail this identity signs; nothing was sent"); process.exit(1); }
+  if (chosen && existsSync(dir + "/refuse-encrypted-reply")) { console.error("Error: Live drafts are plaintext: the server has read their text, so the reply that replaces them is not encrypted. Reply without --e2ee, or send an encrypted reply without --draft-message-id"); process.exit(1); }
   if (args[1] === "reply" && existsSync(dir + "/fail-reply")) { console.error("aweb: the service answered 503"); process.exit(1); }
   if (args[1] === "reply" && existsSync(dir + "/fail-reply-once")) { require("node:fs").rmSync(dir + "/fail-reply-once"); console.error("aweb: the service answered 503 database_unavailable"); process.exit(1); }
   if (args[1] === "ack" && existsSync(dir + "/fail-ack-once")) { require("node:fs").rmSync(dir + "/fail-ack-once"); console.error("aweb: the service answered 503 database_unavailable"); process.exit(1); }
@@ -589,6 +590,13 @@ test("where the client refuses the chosen ID before it sends, the reply goes wit
   assert.deepEqual(replies.map((c) => c.body), ["Yes.\n", "Yes.\n"]);
   assert.ok(!existsSync(join(r.home, ".aweb-stream", "unsent")), "nothing is kept: the reply was sent");
   assert.deepEqual(readdirSync(join(r.home, ".aweb-stream", "waiting")), [], "the mail was marked read, so no record of it is left");
+});
+
+test("where the reply command refuses the drafts' ID for a reply that would be encrypted, the reply goes without it", async (t) => {
+  const r = await bridge(t, { awakenings: [mail()], turns: [[START, text(0, "Yes.")]], files: ["refuse-encrypted-reply"] });
+  const replies = r.client.filter((c) => c.args[1] === "reply");
+  assert.deepEqual(replies.map((c) => c.args.includes("--draft-message-id")), [true, false]);
+  assert.ok(!existsSync(join(r.home, ".aweb-stream", "unsent")), "nothing is kept: the reply was sent");
 });
 
 test("a reply that is not sent is kept in the home, and Claude is told where it is", async (t) => {

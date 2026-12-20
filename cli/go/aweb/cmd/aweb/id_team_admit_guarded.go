@@ -217,6 +217,8 @@ type admissionKeeper struct {
 	// recovered marks the kept record registered in a recovery, which
 	// opens no key. ctx is the run's: a wait for the home ends with it.
 	recovered func(ctx context.Context, record *admissionRecord) error
+	// checkRecovery revalidates a remote request before using a kept record.
+	checkRecovery func(ctx context.Context, effect seatBindingEffect, record *admissionRecord, resolver awid.TXTResolver) error
 }
 
 // homeAdmissionKeeper is the bound team-key home T: its records and its
@@ -425,6 +427,11 @@ func executeGuardedAdmit(ctx context.Context, keeper admissionKeeper, effect sea
 		}
 		if err := record.boundTo(effect); err != nil {
 			return guardedAdmitOutput{}, err
+		}
+		if keeper.checkRecovery != nil {
+			if err := keeper.checkRecovery(ctx, effect, record, resolver); err != nil {
+				return guardedAdmitOutput{}, err
+			}
 		}
 		return recoverAdmission(ctx, keeper, effect, record, resolver)
 	}

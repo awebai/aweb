@@ -33,10 +33,10 @@ func newFounderSeatWorld(t *testing.T, ctx context.Context) (seatBindingMembersh
 
 // newFounderSeatWorldIn is newFounderSeatWorld in the founding's team named
 // team.
-func newFounderSeatWorldIn(t *testing.T, ctx context.Context, team string) (seatBindingMembershipWorld, foundedWorld) {
+func newFounderSeatWorldIn(t *testing.T, ctx context.Context, team string, env ...string) (seatBindingMembershipWorld, foundedWorld) {
 	t.Helper()
 	// The founder's machine is not the person's.
-	f := newFoundedWorldIn(t, ctx, filepath.Join(canonicalDir(t), "founder"))
+	f := newFoundedWorldIn(t, ctx, filepath.Join(canonicalDir(t), "founder"), env...)
 	resolver := f.stack.TXTResolver()
 	teamID := awid.BuildTeamID(f.domain, team)
 	base := f.stack.ServerURL

@@ -204,8 +204,9 @@ scripts/thread-scenarios.sh --aweb <aweb executable> \
     in scenario 10 it holds a copy of A's home, with A's key.
 - **A `FAIL` always means that the client did a wrong thing.** A step of the
   script itself that fails (copying A's home, setting its `aweb_url`,
-  finding a spawned agent's identity home) prints an `ERROR` line and stops
-  its scenario. So does a command that fails on an answer 5xx of the service
+  finding a spawned agent's identity home), or a command that only sets a
+  scenario up (listing the agents before a spawn), prints an `ERROR` line and
+  stops its scenario. So does a command that fails on an answer 5xx of the service
   (the client's error says `http 5xx`): the client's JSON error would read as
   an empty list or no value, and make a `FAIL` that is not the client's. The
   scenario's next check prints an `ERROR` line with the service's words in

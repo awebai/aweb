@@ -55,6 +55,26 @@ and the exact `dpkg` inventory string. Start with the operator's verified base
 receipt. Empty hashes or an unverified base are refused. Package/binary identity
 and source-derived requirements are checked again on every VM.
 
+## Landing check
+
+Run the reviewed gate tooling from any host with Git and a POSIX shell.
+Set `TOOLING` to an aweb checkout containing this checker and `REPO` to the
+checkout whose proposed landing you are inspecting.
+
+```sh
+"$TOOLING/scripts/vm-gate/check-landing.sh" "$REPO" "$REF"
+```
+
+Use this check for landings to aweb `one-organisation` and pilot `main`.
+Supply the proposed commit SHA or a ref that resolves to it. The checker
+finds the checkout root, fetches `origin` with pruning, and resolves the ref to
+a commit. It reports matching paths and line numbers from that commit's tree.
+Exit 0 means no matches, 1 means there are findings for landing review, and 2
+means the checker could not complete the scan.
+
+The three pattern groups live in [landing-patterns.txt](landing-patterns.txt).
+Change them through a reviewed tooling change.
+
 ## Run
 
 ```sh
@@ -303,7 +323,10 @@ gate sizes itself from the machine it runs on.
   missing row is red. `ac` also runs on a native host.
 - `aweb-cloud`: the pilot repository, on `ac`'s path with its own facts, kept
   with ac's in one table (`release.CLOUD_PROJECTS`). `--image` must name
-  `ghcr.io/awebai/awebai-org` (and ac's `ghcr.io/awebai/ac`). The guest runs
+  `ghcr.io/awebai/awebai-org` (and ac's `ghcr.io/awebai/ac`). With
+  `--image-archive`, the image's own OCI export, its index and amd64 member
+  are read from that file, checked against their digests and the commit, and
+  no registry is asked. The guest runs
   the pilot's own gate script, as its Makefile does, so its exit survives:
   `python3 scripts/gate.py --require-release` with `RELEASE_IMAGE`,
   `RELEASE_IMAGE_ARCHIVE` and `RELEASE_IMAGE_MEMBER` for a release, bare
@@ -350,6 +373,20 @@ gate sizes itself from the machine it runs on.
   its checkouts and run directories are root's alone. The host contract still
   holds as the gate user in prepare. Every other spec keeps the gate user's
   UID-1000 path. `servers` runs only in a guest.
+  The spec's closed `images` member may name `registry`, the qualified awid
+  registry export, and `cloud`, the Cloud release export. Each names its
+  linux/amd64 manifest, config, revision and archive digest, and the completed
+  servers run that kept the export: run id, spec digest, source, step,
+  artifact and that run's receipt. Admission judges the run by the launcher's
+  own records under `state_root`, following no link, and holds the receipt to
+  them. A `cloud` entry also names the release's image index, which the
+  export's layout must name and which must be in the operator config's
+  `servers_cloud_indexes`; its one linux/amd64 member must be the manifest.
+  Staging freezes a run-owned copy and reads every blob it reaches. Before
+  any step, root loads each copy for linux/amd64 into the guest's containerd
+  store and proves it by the immutable digest the layout names, the
+  platform-selected manifest and the revision; the steps read the record at
+  `/opt/vm-gate/images/<name>.json`. Nothing is pulled.
 
 ### Merak
 
@@ -400,3 +437,93 @@ admission. Each run creates its own IPv4 bridge and nftables table before
 booting its launcher. The table filters both original and translated destinations,
 restricts forwarding to the physical public uplink and pins DNS to 1.1.1.1
 and 9.9.9.9. Closure removes the launcher, bridge and table in that order.
+
+### Pilot scale diagnostics on Merak
+
+Dispatch grants one slot for a dataset build or one named scenario at one
+scale. Check the release queue before each allocation. Use the normal pinned
+guest base and a pinned launcher image built with the harness disk support in
+`merak/boot.sh`. The operator's Merak settings include:
+
+| Setting | Value |
+| --- | --- |
+| `harness_pilot_repo` | Absolute path of the operator's aweb-cloud checkout |
+| `harness_cleanup_reserve_bytes` | Host disk space reserved for cleanup |
+| `harness_slot_seconds` | Object with separate `build` and `measure` windows, sized from step 0 |
+| `release_timeout_seconds` | Execution budget, at most 14,400 seconds |
+
+Pass the estimated peak bytes that coexist in the guest, including staged
+dumps, databases and replicas, WAL, restore files and images. Admission checks
+the host's current free space for that overlay growth, export disks and cleanup.
+Guest preparation compares the estimate with 70% of its current free space.
+
+```sh
+vm-gate harness build --repo "$pilot" --sha "$commit" --seed seed.json \
+  --guest-peak-bytes "$peak" --full-export-bytes "$full" --small-export-bytes "$small"
+
+vm-gate harness measure --repo "$pilot" --sha "$commit" --scale small \
+  --scenario restore --manifest-sha256 "$manifest_digest" --guest-peak-bytes "$peak"
+```
+
+Both operations run their fixed Make target as gateuser in the detached pilot
+checkout. The launcher supplies `HARNESS_SOURCE_SHA` and an empty
+`HARNESS_OUTPUT` directory.
+
+* `make harness-build` reads `HARNESS_SEED_SPEC` (JSON fields `cohort_seed`,
+  `scale_parameters` and `cloner_version`). It writes `full.dump`,
+  `small.dump`, `full.json` and `small.json` to the output directory. Each
+  manifest carries `scale`, `seed`, `migration_heads` (object of revisions),
+  `bytes`, `sha256` (lowercase hex) and `created_at` (timestamp with zone).
+  Both scales share the seed and migration heads. The compressed dumps together
+  fit within 150 GB. Merak exposes only the two bounded export devices.
+* `make harness-run` reads `HARNESS_MANIFEST` and `HARNESS_DATASET`, restored
+  from one read-only device. It receives one `HARNESS_SCENARIO`, touches
+  `HARNESS_SCENARIO_STARTED` at the end of restore, then has up to 90 minutes
+  for the scenario. It writes a JSON object to `HARNESS_OUTPUT/report.json`.
+  The guest retains the report under `/var/log/vm-gate/harness/`.
+
+Dispatch owns `~/.local/share/aweb-gates/datasets/current` on Merak. Each disk
+begins with a 4-byte big-endian manifest length and canonical JSON, followed
+by dump bytes at offset 65536. Under the host slot lock, the host verifies
+both exports after guest removal and publishes them with one atomic rename.
+The host journals the previous generation before switching the pointer. During
+recovery it restores that generation unless a per-run publication receipt
+commits the new pair. Old-generation deletion errors have their own receipt
+field and leave the committed pair usable. The next harness admission
+also clears abandoned generations. A measurement hashes its input before
+guest boot. The run's `summary.json` records the pilot commit under
+`sha`, the tooling commit under `tooling_sha`, the execution budget, total slot occupancy under
+`cleanup.slot_seconds`, and either both published manifest digests under
+`cleanup.published` or the retained report path and digest. These diagnostics
+use a run-local ledger. The host reserves the existing `cleanup_seconds` budget
+within each slot and measures elapsed time through lock release. If the optional
+launcher memory probe cannot fit its Docker timeout before the work cutoff, the
+host records `skipped_for_cleanup` and starts removal. A slot overrun
+fails qualification and preserves the target exit and resource removal evidence.
+If the helper stops before recording the release time, reconciliation reports
+the slot as unverified.
+
+### Hosted founder diagnostic
+
+`run --project aweb-cloud --diagnostic hosted-founder --intent branch` is a
+disposable diagnostic, with its own receipt kind and `release_qualified: false`.
+It accepts no arbitrary command/stage selector or release image. It selects
+exactly `image founder` from the pinned Cloud source, requires its pinned sink
+repository and the existing three-file `--pair` / `--pair-receipt-sha256`, and
+reuses the pair-source bundle and private-channel teardown. Cloud consumes the
+existing `AWEB_GATE_PAIR_*` variables. The required diagnostic rows are
+`tool-image`, `image`, and `founder`; missing, duplicate, malformed, failed or
+unexpected coverage refuses success. The ordinary full-project invocation and
+its all-stage verdict remain unchanged.
+
+```sh
+VM_GATE_CONFIG=/path/to/operator.json gate/vm-gate run \
+  --project aweb-cloud --diagnostic hosted-founder --intent branch \
+  --repo /path/to/cloud --sha <exact-cloud-sha> --machine merak \
+  --sink-repo /path/to/ac --pair /path/to/three-file-pair \
+  --pair-receipt-sha256 <receipt-sha256> --receipt /path/to/diagnostic.json
+```
+
+Source, sink, pair and platform are admitted before Docker. A sink-delivered code
+qualifies this diagnostic only: real outbound delivery to an authorised readable
+mailbox, public-CA TLS and customer hosted E2E remain separate.

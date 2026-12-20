@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/spf13/cobra"
@@ -62,7 +64,8 @@ func newMailDraftCmd() *cobra.Command {
 			"conversation_id, message_id, in_reply_to, seq, kind, text and final, until the\n" +
 			"input ends. When drafts arrive faster than the server takes them, only the\n" +
 			"newest draft of each mail is sent. A draft that fails is reported on standard\n" +
-			"error and not sent again.\n\n" +
+			"error and not sent again, except a final or a step draft that the server\n" +
+			"refused as too fast (429): it is sent one time more after the wait.\n\n" +
 			"With --local, send nothing to the server: hand each draft to the event streams\n" +
 			"that this user runs on this machine with --local-drafts. It is a stopgap for a\n" +
 			"server that has no live drafts, for one machine and one user. The draft's\n" +
@@ -83,7 +86,8 @@ func newMailDraftCmd() *cobra.Command {
 				}
 				defer done()
 				if stdin {
-					return sendDraftLines(ctx, cmd.InOrStdin(), cmd.ErrOrStderr(), func(ctx context.Context, draft awid.MessageDraft) error {
+					// No server holds a pace on the local path.
+					return sendDraftLines(ctx, cmd.InOrStdin(), cmd.ErrOrStderr(), 0, func(ctx context.Context, draft awid.MessageDraft) error {
 						_, err := send(ctx, draft)
 						return err
 					})
@@ -115,7 +119,7 @@ func newMailDraftCmd() *cobra.Command {
 					return err
 				}
 				defer c.Close()
-				return sendDraftLines(ctx, cmd.InOrStdin(), cmd.ErrOrStderr(), c.Client.SendMessageDraft)
+				return sendDraftLines(ctx, cmd.InOrStdin(), cmd.ErrOrStderr(), awid.MessageDraftMinInterval, c.Client.SendMessageDraft)
 			}
 			text, err := draftBody(kind, body, bodyFile)
 			if err != nil {
@@ -177,13 +181,32 @@ func draftSlot(draft awid.MessageDraft) string {
 	return draft.MessageID + "\x00status"
 }
 
+// draftResendAfter says whether a draft that failed with err is sent one time
+// more, and after how long. Only the server answers 429 (too fast), so only
+// the server path resends. Only the final draft and a step are resent: no
+// later draft of the mail says again what they say. The wait is the answer's
+// Retry-After, or else interval.
+func draftResendAfter(err error, draft awid.MessageDraft, interval time.Duration) (time.Duration, bool) {
+	if status, ok := awid.HTTPStatusCode(err); !ok || status != http.StatusTooManyRequests || !(draft.Final || draft.Kind == "step") {
+		return 0, false
+	}
+	if header, ok := awid.HTTPRetryAfter(err); ok {
+		if wait, ok := retryAfterHint(header); ok {
+			return wait, true
+		}
+	}
+	return interval, true
+}
+
 // sendDraftLines sends the drafts read from in, one JSON object for each
 // line, until in ends. A line is replaced by a newer line of the same mail
 // and the same slot (draftSlot) that arrives before it is sent, so a slow
 // server gets the newest text and the newest status, and not a queue. What
-// waits is sent in the order of its lines. A line or a send that fails is
-// reported on errOut and dropped: a draft is worth nothing later.
-func sendDraftLines(ctx context.Context, in io.Reader, errOut io.Writer, send func(context.Context, awid.MessageDraft) error) error {
+// waits is sent in the order of its lines. A send starts interval after the
+// last one ended. A line or a send that fails is reported on errOut and
+// dropped: a draft is worth nothing later. The one exception is
+// draftResendAfter's.
+func sendDraftLines(ctx context.Context, in io.Reader, errOut io.Writer, interval time.Duration, send func(context.Context, awid.MessageDraft) error) error {
 	var mu sync.Mutex
 	waiting := map[string]awid.MessageDraft{}
 	var order []string
@@ -236,13 +259,48 @@ func sendDraftLines(ctx context.Context, in io.Reader, errOut io.Writer, send fu
 		delete(waiting, slot)
 		return draft, true
 	}
+	sleep := func(d time.Duration) bool {
+		wait := time.NewTimer(d)
+		defer wait.Stop()
+		select {
+		case <-ctx.Done():
+			return false
+		case <-wait.C:
+			return true
+		}
+	}
+	// The next send starts interval after the last one ended: the server
+	// refuses a faster draft of a mail, and a newer line that arrives during
+	// the wait replaces the one that waits.
+	var lastEnded time.Time
+	pace := func() bool {
+		return lastEnded.IsZero() || sleep(interval-time.Since(lastEnded))
+	}
 	flush := func() {
 		for {
+			mu.Lock()
+			held := len(order) > 0
+			mu.Unlock()
+			if !held || !pace() {
+				return
+			}
 			draft, ok := next()
 			if !ok {
 				return
 			}
-			if err := send(ctx, draft); err != nil && ctx.Err() == nil {
+			err := send(ctx, draft)
+			lastEnded = time.Now()
+			if wait, again := draftResendAfter(err, draft, interval); again {
+				// A newer line of the same slot says it better: it goes next.
+				mu.Lock()
+				_, newer := waiting[draftSlot(draft)]
+				mu.Unlock()
+				if !newer && sleep(wait) {
+					err = send(ctx, draft)
+					lastEnded = time.Now()
+				}
+			}
+			if err != nil && ctx.Err() == nil {
 				fmt.Fprintf(errOut, "aweb mail draft: draft %d of message %s: %v\n", draft.Seq, draft.MessageID, err)
 			}
 		}

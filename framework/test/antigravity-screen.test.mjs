@@ -15,11 +15,20 @@ test("Antigravity compares the displayed workspace with the exact path across a 
   assert.equal(matchAntigravityTrust(frame(first, second), { workspace, width: 80 }), entry);
   assert.equal(matchAntigravityTrust(frame(first, second), { workspace, width: 81 }), null);
   assert.equal(matchAntigravityTrust(frame(first, ` ${second}`), { workspace, width: 80 }), null);
+  assert.equal(matchAntigravityTrust(frame(first, `${second} `), { workspace, width: 80 }), null);
   assert.equal(matchAntigravityTrust(frame(first, "", second), { workspace, width: 80 }), null);
   assert.equal(matchAntigravityTrust(frame(first.replace("/fresh/", "/fre sh/"), second), { workspace, width: 80 }), null);
   const spaced = "/private/tmp/exact fixture/home";
   assert.equal(matchAntigravityTrust(frame(spaced), { workspace: spaced, width: 80 }), entry);
   assert.equal(matchAntigravityTrust(frame(spaced.replace(" ", "  ")), { workspace: spaced, width: 80 }), null);
+});
+
+test("a printed space on its own wrapped workspace row prevents trust", () => {
+  const first = `/${"a".repeat(76)}`;
+  const second = "b".repeat(77);
+  const options = { workspace: first + second, width: 80 };
+  assert.equal(matchAntigravityTrust(frame(first, second), options), entry);
+  assert.equal(matchAntigravityTrust(frame(first, second, " "), options), null);
 });
 
 test("Antigravity distinguishes retained text from an unread or unrecognized post-paste screen", () => {

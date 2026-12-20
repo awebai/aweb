@@ -22,19 +22,11 @@
   on stdin, all on the event stream's connection. A later start with the
   cursor asks the service 3 times; a send into a known thread is one request.
   See `docs/mail-and-chat.md`, "A program's copy of a person's mail".
-- A person's words answer an agent's question (this fork). While a question
-  is open, the next plain mail in its thread that the person asked signed
-  closes it: `answered`, with no `choice`, and `closed_by` names the mail.
-  Before, only `aweb mail answer` with a choice's number closed it, so a
-  person who answered in words could not resolve the thread until the agent
-  withdrew the question. No new verb and nothing new on the wire: each reader
-  works it out from the same signed mail. A choice after the words is refused
-  `question_closed`. See `docs/mail-and-chat.md`, "Questions in a thread".
-- The person asked can resolve a thread over their open question (this fork).
-  `aweb mail resolve` refused them `question_open`; now their resolve closes
-  the question as `dropped`, a state of its own, and resolves the thread. The
-  mail is the same as any resolve. The agent that asked is still refused
-  `question_open` and withdraws its question first.
+- The person asked can answer an open question with a plain mail to its
+  asker. The question is `answered` without a `choice`, and `closed_by`
+  names the reply. The person can also resolve the thread over the open
+  question, leaving it `dropped` with no answer. The asker must withdraw an
+  open question before resolving. See [Questions in a thread](docs/mail-and-chat.md#questions-in-a-thread).
 - A command that opens a team's key from a founder home waits for a home
   that another run holds (this fork): `aweb team invite`, and `aweb id team
   add-member`, `remove-member`, `register` and `set-server`, each with

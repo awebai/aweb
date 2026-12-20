@@ -2,7 +2,7 @@
   "v": 2,
   "governing_contract": "docs/id-certificates.md",
   "interpretation": [
-    "Each creation path is converted only when its actual constructor and real journey prove a chain or the required refusal. Legacy paths retain their existing behavior for now; reasons are explicit.",
+    "Each creation path is converted only when its actual constructor and real journey prove a chain or the required refusal. Legacy paths retain their existing behavior until they meet that requirement. This inventory records the reasons.",
     "Key rotation, team/session/encryption keys and reused projections are not new identity ancestry.",
     "Cloud coverage belongs to the application repository. Public external runtime paths remain listed with their repository owner.",
     "The one primitive-use check permits shared owners and explicit exceptions for individual calls. Each exemption must resolve to one observed call."

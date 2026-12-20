@@ -10,6 +10,7 @@ qualification cases.
 
 from __future__ import annotations
 
+import asyncio
 import socket
 import subprocess
 import time
@@ -19,8 +20,10 @@ import httpx
 import pytest
 import pytest_asyncio
 
+from awid.did import public_key_from_did
 from awid.member_standing import RegistryFeedReader
 from awid.registry import CachedRegistryClient
+from aweb import standing_admission
 from aweb.standing_admission import StandingFeeds
 from cross_issuer_stack import ID_DOMAIN, ID_ORIGIN, TEAM_ORIGIN, cross_issuer_stack
 
@@ -229,6 +232,85 @@ async def test_another_registrys_feed_is_followed_only_where_standing_is_require
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("exemption", ["home", "pin", "none"])
+async def test_named_followers_renew_their_slot_until_idle(
+    stack, monkeypatch, exemption
+):
+    monkeypatch.setattr(standing_admission, "MAX_NAMED_REGISTRIES_FOLLOWED", 1)
+    idle = standing_admission.NAMED_REGISTRY_IDLE_SECONDS
+    moment = 100.0
+    polled = asyncio.Event()
+    created = []
+    home = TEAM_ORIGIN if exemption == "home" else None
+    pins = {}
+    if exemption == "pin":
+        team_key = await stack.registry_client.registry_signing_key(
+            registry_url=TEAM_ORIGIN
+        )
+        pins[TEAM_ORIGIN] = public_key_from_did(team_key)
+
+    def clock():
+        polled.set()
+        return moment
+
+    def reader_for(issuer):
+        created.append(issuer)
+        return RegistryFeedReader(stack.registry_client, issuer)
+
+    feeds = StandingFeeds(
+        clock=stack.clock.interval,
+        reader_for=reader_for,
+        poll_interval=0.001,
+        home=home,
+        pins=pins,
+        monotonic=clock,
+    )
+    try:
+        first = feeds.follower(ID_ORIGIN)
+        assert first is not None
+        first_task = feeds._tasks[ID_ORIGIN]
+        async with asyncio.timeout(5):
+            while first.registry_key is None:
+                await asyncio.sleep(0.001)
+        expected_key = await stack.registry_client.registry_signing_key(
+            registry_url=ID_ORIGIN
+        )
+        assert first.registry_key == public_key_from_did(expected_key)
+        exempt = feeds.follower(TEAM_ORIGIN)
+        alternate = "https://unused-registry.test"
+        assert feeds.follower(alternate) is None
+        if exemption == "none":
+            assert exempt is None
+            assert created == [ID_ORIGIN]
+        else:
+            assert exempt is not None
+            assert created == [ID_ORIGIN, TEAM_ORIGIN]
+
+        moment += idle - 1
+        assert feeds.follower(ID_ORIGIN) is first
+        polled.clear()
+        moment += 2
+        await asyncio.wait_for(polled.wait(), timeout=5)
+        assert not first_task.done()
+        assert feeds.follower(alternate) is None
+
+        moment += idle
+        await asyncio.wait_for(first_task, timeout=5)
+        assert ID_ORIGIN not in feeds._tasks
+        assert ID_ORIGIN not in feeds._followers
+        replacement = feeds.follower(TEAM_ORIGIN)
+        assert replacement is not None
+        if exempt is not None:
+            assert replacement is exempt
+            replacement = feeds.follower(ID_ORIGIN)
+            assert replacement is not None and replacement is not first
+        assert alternate not in created
+    finally:
+        await feeds.aclose()
+    assert not feeds._tasks and not feeds._followers and not feeds._last_needed
+
+
+@pytest.mark.asyncio
 async def test_a_connect_with_a_wrong_id_statement_refuses_and_records_nothing(stack):
     member = await stack.global_member("otto")
     other = await stack.global_member("pia")
@@ -267,7 +349,6 @@ async def test_an_id_statement_cannot_age_out_before_its_handle_is_recorded(
     stack, expire
 ):
     """Connect re-decides the carried ID statement after the member-row wait."""
-    import asyncio
     from uuid import UUID
 
     member = await stack.global_member("late")

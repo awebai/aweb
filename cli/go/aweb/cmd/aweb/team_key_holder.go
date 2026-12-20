@@ -12,12 +12,12 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
-	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/atomicfile"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/registrysel"
@@ -45,8 +45,7 @@ const (
 	keyHolderReads = 5 * time.Minute
 	keyHolderRests = time.Minute
 
-	codeKeyHolderWaiting    = "key_holder_waiting"
-	codeKeyHolderUnanswered = "key_holder_unanswered"
+	codeKeyHolderWaiting = "key_holder_waiting"
 )
 
 // signedAnswer is a holder's answer, as the service carries it.
@@ -186,25 +185,31 @@ func (h *teamKeyHolder) answerTeam(ctx context.Context, team orgcreate.HeldTeam)
 
 // answer decides the request signed, and signs the answer.
 func (h *teamKeyHolder) answer(ctx context.Context, held heldTeam, service heldService, signed string, key ed25519.PrivateKey) (signedAnswer, error) {
-	sum := sha256.Sum256([]byte(signed))
-	text := teamAdmissionAnswerText{TeamID: held.id, ServiceURL: service.origin, RequestSHA256: hex.EncodeToString(sum[:])}
 	answer, err := decide(ctx, held, []byte(signed), h.resolver)
 	if err != nil {
 		return signedAnswer{}, err
 	}
+	text, err := encodeHolderAnswer(held.id, service.origin, signed, answer)
+	if err != nil {
+		return signedAnswer{}, err
+	}
+	return signedAnswer{Answer: text, Signature: signaturewire.SignStd(key, []byte(teamAdmissionAnswerType+text))}, nil
+}
+
+func encodeHolderAnswer(team, origin, signed string, answer teamAdmissionAnswer) (string, error) {
+	sum := sha256.Sum256([]byte(signed))
+	text := teamAdmissionAnswerText{TeamID: team, ServiceURL: origin, RequestSHA256: hex.EncodeToString(sum[:])}
+	var err error
 	switch {
 	case answer.refused != nil:
 		text.Refused = &teamAdmissionRefused{Code: answer.refused.code, Message: answer.refused.message}
 	case answer.certificate != nil:
 		if text.Certificate, err = awid.EncodeTeamCertificateHeader(answer.certificate); err != nil {
-			return signedAnswer{}, err
+			return "", err
 		}
 	}
 	raw, err := json.Marshal(text)
-	if err != nil {
-		return signedAnswer{}, err
-	}
-	return signedAnswer{Answer: string(raw), Signature: signaturewire.SignStd(key, []byte(teamAdmissionAnswerType+string(raw)))}, nil
+	return string(raw), err
 }
 
 // decide is held's home's answer to the request signed, of either kind.
@@ -231,9 +236,12 @@ func (h *teamKeyHolder) hold(ctx context.Context, team orgcreate.HeldTeam, servi
 	if err != nil {
 		return nil, err
 	}
+	return postHolderQueue(ctx, service, statement, signaturewire.SignStd(key, []byte(teamAdmissionListType+statement)), answers)
+}
+
+func postHolderQueue(ctx context.Context, service heldService, statement, signature string, answers []signedAnswer) ([]string, error) {
 	body, err := json.Marshal(map[string]any{
-		"statement": statement, "signature": signaturewire.SignStd(key, []byte(teamAdmissionListType+statement)),
-		"answers": append([]signedAnswer{}, answers...),
+		"statement": statement, "signature": signature, "answers": append([]signedAnswer{}, answers...),
 	})
 	if err != nil {
 		return nil, err
@@ -273,7 +281,7 @@ func (h *teamKeyHolder) service(ctx context.Context, team orgcreate.HeldTeam, do
 // askKeyHolder has the holder of the team's key admit effect's agent: the
 // machine the agent runs on asks for it, at the team's service, and the same
 // effect asks the same thing until the holder answers or the request ends.
-// The agent's certificate answers it, whenever it was made.
+// Only the holder's signed answer to that request can settle the admission.
 func askKeyHolder(ctx context.Context, file string, effect seatBindingEffect, resolver awid.TXTResolver) (guardedAdmitOutput, error) {
 	b := effect.binding
 	if b.Team.Admission != "handoff" {
@@ -291,10 +299,10 @@ func askKeyHolder(ctx context.Context, file string, effect seatBindingEffect, re
 	if err != nil {
 		return guardedAdmitOutput{}, err
 	}
-	// The signed request, once the service has it.
+	// Keep the original bytes before the first POST, which can be accepted
+	// even when the client never receives a response.
 	kept := awconfig.RecoveryFile{Home: awconfig.IdentityHome{Root: filepath.Dir(file)}, Name: filepath.Base(file) + ".request"}
 	signed, err := kept.ReadBounded(maxTeamAdmissionRequestBytes)
-	asked := err == nil
 	if errors.Is(err, fs.ErrNotExist) {
 		if err := checkTeamWithoutPowers(ctx, resolver, b.Team); err != nil {
 			var fault *holderFault
@@ -304,6 +312,16 @@ func askKeyHolder(ctx context.Context, file string, effect seatBindingEffect, re
 			return guardedAdmitOutput{}, err
 		}
 		signed, err = signTeamAdmissionRequest(effect, member.cert.TeamDIDKey, machine.self.key, seatEvidenceNow())
+		if err == nil {
+			path, pathErr := kept.Path()
+			if pathErr != nil {
+				return guardedAdmitOutput{}, pathErr
+			}
+			err = atomicfile.WriteExclusive(path, signed, 0o600)
+			if errors.Is(err, fs.ErrExist) {
+				signed, err = kept.ReadBounded(maxTeamAdmissionRequestBytes)
+			}
+		}
 	}
 	if err != nil {
 		return guardedAdmitOutput{}, seatBindingUnavailable("the request in %s: %v", filepath.Dir(file), err)
@@ -312,36 +330,24 @@ func askKeyHolder(ctx context.Context, file string, effect seatBindingEffect, re
 	if err != nil {
 		return guardedAdmitOutput{}, err
 	}
-	if request.effect.seat.DIDKey != effect.seat.DIDKey || request.effect.binding.Team.ID != b.Team.ID || request.effect.arguments["name"] != effect.arguments["name"] {
-		return guardedAdmitOutput{}, seatBindingMismatch("the request in %s is not this one", filepath.Dir(file))
+	expected, err := teamAdmissionRequestText(effect, member.cert.TeamDIDKey, request.madeAt, request.endsAt)
+	if err != nil {
+		return guardedAdmitOutput{}, err
+	}
+	if request.text != expected {
+		return guardedAdmitOutput{}, seatBindingMismatch("the retained request does not match the admission intent at %s", file)
 	}
 
-	ended := !seatEvidenceNow().Before(request.ends)
 	var out teamAdmissionAsked
 	asking := askService(ctx, base, signed, &out)
+	ended := !seatEvidenceNow().Before(request.ends)
 	// The service keeps a request that has ended only for a while: what it
 	// says of one it no longer has settles nothing.
 	if asking != nil && !ended {
 		return guardedAdmitOutput{}, asking
 	}
-	if !asked {
-		if err := kept.Write(signed); err != nil {
-			return guardedAdmitOutput{}, err
-		}
-	}
 	if out.Answer != nil {
 		cert, err := out.Answer.certificate(request, member.cert.TeamDIDKey, origin)
-		var refused *refusal
-		if errors.As(err, &refused) && refused.code == codeAgentAdmittedAlready {
-			// By another computer with the same key, which answered second.
-			found, registryErr := registeredOf(ctx, effect, resolver)
-			if registryErr != nil {
-				return guardedAdmitOutput{}, registryErr
-			}
-			if found != nil {
-				cert, err = found, nil
-			}
-		}
 		if err != nil {
 			return guardedAdmitOutput{}, err
 		}
@@ -352,19 +358,7 @@ func askKeyHolder(ctx context.Context, file string, effect seatBindingEffect, re
 		return guardedAdmitOutput{}, &refusal{code: codeKeyHolderWaiting, exit: 1,
 			message: fmt.Sprintf("Waiting for %s to let this agent into %s. If it is off, start the agent again when it is on.", whose, b.Team.Name)}
 	}
-	// The holder may have admitted the agent and not said so.
-	cert, err := registeredOf(ctx, effect, resolver)
-	if err != nil {
-		return guardedAdmitOutput{}, err
-	}
-	if cert != nil {
-		return admittedByHolder(ctx, effect, cert, resolver)
-	}
-	var unavailable *refusal
-	if errors.As(asking, &unavailable) && unavailable.code == codeSeatBindingUnavailable {
-		return guardedAdmitOutput{}, asking
-	}
-	return guardedAdmitOutput{}, refuse(codeKeyHolderUnanswered, "No answer from %s. Start the agent again when it is on.", whose)
+	return guardedAdmitOutput{}, seatBindingUnavailable("No signed answer from %s for this admission. Retry the same admission with --expected-binding-file %q. If the answer stays unavailable, ask the team's key holder to reconcile the retained request.", whose, file)
 }
 
 // teamAdmissionAsked is the service's answer to a request.
@@ -427,7 +421,11 @@ func (a signedAnswer) read(teamID, teamDIDKey, origin, digest string) (teamAdmis
 		return text, err
 	}
 	signature, err := signaturewire.DecodeStdStrict(a.Signature)
-	if err != nil || !ed25519.Verify(team, []byte(teamAdmissionAnswerType+a.Answer), signature) {
+	if err != nil || !signaturewire.Verify(signaturewire.Proof{
+		PublicKey: team,
+		Payload:   []byte(teamAdmissionAnswerType + a.Answer),
+		Signature: signature,
+	}) {
 		return text, seatBindingMismatch("the answer to the request is not signed by the team's key")
 	}
 	if err := json.Unmarshal([]byte(a.Answer), &text); err != nil {
@@ -474,42 +472,6 @@ func admittedByHolder(ctx context.Context, effect seatBindingEffect, cert *awid.
 	}
 }
 
-// registeredOf is the current certificate the team's registry has of
-// effect's agent, read with the agent's own key; nil when it has none.
-func registeredOf(ctx context.Context, effect seatBindingEffect, resolver awid.TXTResolver) (*awid.TeamCertificate, error) {
-	b := effect.binding
-	key, err := awid.LoadSigningKey(filepath.Join(b.SeatHome, "signing.key"))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, seatBindingUnavailable("read the agent's key: %v", err)
-	}
-	registry, err := currentCertificateRegistry(ctx, resolver, b.Team.Namespace, b.Team.RegistryURL)
-	if err != nil {
-		return nil, seatBindingUnavailable("%v", err)
-	}
-	listed, err := registry.ListCertificates(ctx, b.Team.RegistryURL, b.Team.Namespace, b.Team.Name, true, key)
-	var refused *awid.RegistryError
-	if errors.As(err, &refused) && refused.StatusCode == http.StatusForbidden {
-		// A private team's, which shows it to its members alone.
-		return nil, nil
-	}
-	if err != nil {
-		return nil, seatBindingUnavailable("read the members of %s: %v", b.Team.ID, err)
-	}
-	for _, found := range listed {
-		if found.MemberDIDKey == effect.seat.DIDKey && found.RevokedAt == "" {
-			cert, err := registry.FetchTeamCertificate(ctx, b.Team.RegistryURL, b.Team.Namespace, b.Team.Name, found.CertificateID, key)
-			if err != nil {
-				return nil, seatBindingUnavailable("read this agent's certificate in %s: %v", b.Team.ID, err)
-			}
-			return cert, nil
-		}
-	}
-	return nil, nil
-}
-
 // serviceFault is whether err is the service's own failure, which may pass,
 // and no refusal.
 func serviceFault(err error) bool {
@@ -522,10 +484,11 @@ func serviceFault(err error) bool {
 func startKeyHolder(ctx context.Context, service func() (wakeservice.Service, error), errOut io.Writer) {
 	out, err := startWakeService(ctx, service)
 	if err != nil {
-		fmt.Fprintf(errOut, "Warning: %v. Until the wake service runs here, the agents that other members start wait for this computer; aweb machine add starts it.\n", err)
+		fmt.Fprintf(errOut, "Warning: %v. New agent starts in ordinary teams, including yours from another computer, wait for the holder on this computer.\n", err)
+		fmt.Fprintln(errOut, "On the holder's computer, run `aweb wake service install` or rerun `aweb machine add`. Without a supported service manager, supervise `aweb wake run --framework-node <absolute-node-path>` with its standing wake store.")
 		return
 	}
-	fmt.Fprintln(errOut, "While this computer is on, it lets the agents that members start into ordinary teams, without asking anybody.")
+	fmt.Fprintln(errOut, "While the wake service runs here, it admits agents that members start into ordinary teams, including yours from another computer.")
 	for _, warning := range out.Warnings {
 		fmt.Fprintf(errOut, "Warning: %s\n", warning)
 	}

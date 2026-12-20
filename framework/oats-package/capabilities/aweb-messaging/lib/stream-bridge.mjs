@@ -719,10 +719,12 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       };
       // The drafts' message ID is the reply's only where the mail is a plain one this seat signs.
       // The client refuses it otherwise, before it sends anything; the reply then goes without it.
+      // Both refusals come before any request: the signer's ("nothing was sent"), and the reply
+      // command's for a reply that would be encrypted ("Live drafts are plaintext").
       if (!turn.target.conversationId) { runClient(reply, "sending the reply").then((r) => r.ok ? sent() : kept(r.diagnostic)); return; }
       runClient([...reply, "--draft-message-id", turn.draftId], "sending the reply under the drafts' message ID").then((first) => {
         if (first.ok) return sent();
-        if (!/nothing was sent/.test(first.diagnostic)) return kept(first.diagnostic);
+        if (!/nothing was sent|Live drafts are plaintext/.test(first.diagnostic)) return kept(first.diagnostic);
         return runClient(reply, "sending the reply").then((r) => r.ok ? sent() : kept(r.diagnostic));
       });
     };

@@ -251,10 +251,17 @@ async def test_the_holder_takes_a_request_and_its_machine_reads_the_answer(world
 @pytest.mark.asyncio
 async def test_a_request_ends_and_its_answer_is_still_read(world):
     agent = await world.agent()
-    signed = await world.request(agent)
+    now = (await world.env.db.fetch_value("SELECT clock_timestamp()")).replace(
+        microsecond=0
+    )
+    deadline = now + timedelta(seconds=2)
+    signed = await world.request(
+        agent, at=now, change=lambda request: request.update(ends_at=_at(deadline))
+    )
     assert (await world.ask(signed)).status_code == 200
-    await world.env.db.execute(
-        "UPDATE {{tables.team_admission_requests}} SET ends_at = now() - interval '1 second'"
+    await world.env.db.fetch_value(
+        "SELECT pg_sleep(GREATEST(0, EXTRACT(EPOCH FROM $1::timestamptz - clock_timestamp())))",
+        deadline,
     )
 
     assert (await world.hold()).json()["requests"] == []

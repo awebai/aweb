@@ -30,7 +30,7 @@ const OBSERVES = { "read-call": ["read-call"], "local-inputs": ["local-inputs"],
 
 const READS = {
   version: { ...DISPATCH, core: ["version"], version: ["version"], "kernel-features": ["kernel-features"], schedule: ["automation-api"], automations: ["automation-api"], "session-viewer": ["session-viewer"] },
-  "session inspect": { ...DISPATCH, ...AWEB, ...LISTS, "refused-text": ["refused-text"], core: ["session-inspect"] },
+  "session inspect": { ...DISPATCH, ...AWEB, ...LISTS, "real-path": ["real-path"], "refused-text": ["refused-text"], core: ["session-inspect"] },
   status: { ...DISPATCH, ...AWEB, ...LISTS, ...OBSERVES, "roster-read": ["roster-read"], "workspace-read": ["workspace-read"], core: ["instance-listing"], "status-words": ["status-words"] },
   "status --server": { ...DISPATCH, ...AWEB, "status-words": ["status-words"], servers: ["servers"] },
   "workspace status": { ...DISPATCH, ...LISTS, ...OBSERVES, "workspace-read": ["workspace-read"] },
@@ -59,6 +59,7 @@ const LEAVES = {
   "kernel-features": () => import("./kernel-features.mjs"),
   "local-inputs": () => import("./local-inputs.mjs"),
   "read-call": () => import("./read-call.mjs"),
+  "real-path": () => import("./real-path.mjs"),
   "refused-text": () => import("./refused-text.mjs"),
   remote: () => import("./remote.mjs"),
   "resolved-deployment": () => import("./resolved-deployment.mjs"),

@@ -175,7 +175,10 @@ func (r *NetFederationTXTResolver) LookupFederationTXT(ctx context.Context, name
 				return FederationTXTLookup{Outcome: "timeout"}, nil
 			}
 		}
-		return FederationTXTLookup{Outcome: "servfail"}, nil
+		if isDNSFallbackFailure(err) {
+			return FederationTXTLookup{Outcome: "servfail"}, nil
+		}
+		return FederationTXTLookup{}, err
 	}
 	for _, record := range records {
 		if strings.HasPrefix(strings.TrimSpace(record), "awid=") {
@@ -195,6 +198,12 @@ type StrictFederationRegistryAuthority struct {
 }
 
 func DiscoverStrictFederationRegistry(ctx context.Context, resolver FederationTXTOutcomeResolver, senderDomain, registeredDomain string, originContext FederationOriginContext) (StrictFederationRegistryAuthority, error) {
+	return discoverFederationRegistry(ctx, resolver, senderDomain, registeredDomain, originContext, "")
+}
+
+// fallback is only supplied for outbound recipients. Inbound keeps the
+// public default and its existing fail-closed discovery policy.
+func discoverFederationRegistry(ctx context.Context, resolver FederationTXTOutcomeResolver, senderDomain, registeredDomain string, originContext FederationOriginContext, fallback string) (StrictFederationRegistryAuthority, error) {
 	canonicalAddress, err := CanonicalFederationAddress(senderDomain + "/_")
 	if err != nil {
 		return StrictFederationRegistryAuthority{}, federationReason("sender_registry_discovery_failed")
@@ -215,11 +224,19 @@ func DiscoverStrictFederationRegistry(ctx context.Context, resolver FederationTX
 		name := "_awid." + candidate
 		lookup, err := resolver.LookupFederationTXT(ctx, name)
 		if err != nil {
+			if fallback != "" && (isDNSFallbackFailure(err) || errors.Is(err, context.DeadlineExceeded)) {
+				return StrictFederationRegistryAuthority{RegistryOrigin: fallback}, nil
+			}
 			return StrictFederationRegistryAuthority{}, federationReason("sender_registry_discovery_failed")
 		}
 		switch lookup.Outcome {
 		case "nxdomain", "nodata", "no_awid_record":
 			continue
+		case "timeout", "servfail", "unreachable", "connection_refused":
+			if fallback != "" {
+				return StrictFederationRegistryAuthority{RegistryOrigin: fallback}, nil
+			}
+			return StrictFederationRegistryAuthority{}, federationReason("sender_registry_discovery_failed")
 		case "record":
 		default:
 			return StrictFederationRegistryAuthority{}, federationReason("sender_registry_discovery_failed")
@@ -234,7 +251,7 @@ func DiscoverStrictFederationRegistry(ctx context.Context, resolver FederationTX
 		if len(records) != 1 {
 			return StrictFederationRegistryAuthority{}, federationReason("sender_registry_discovery_failed")
 		}
-		controller, registry, explicit, err := parseStrictFederationTXT(records[0], originContext)
+		controller, registry, explicit, err := parseStrictFederationTXT(records[0], originContext, fallback)
 		if err != nil {
 			return StrictFederationRegistryAuthority{}, err
 		}
@@ -247,6 +264,9 @@ func DiscoverStrictFederationRegistry(ctx context.Context, resolver FederationTX
 			RegistryOrigin:   registry,
 		}, nil
 	}
+	if fallback != "" {
+		return StrictFederationRegistryAuthority{RegistryOrigin: fallback}, nil
+	}
 	return StrictFederationRegistryAuthority{
 		Selection:        "public_default",
 		AuthorityName:    "",
@@ -256,7 +276,7 @@ func DiscoverStrictFederationRegistry(ctx context.Context, resolver FederationTX
 	}, nil
 }
 
-func parseStrictFederationTXT(record string, originContext FederationOriginContext) (string, string, bool, error) {
+func parseStrictFederationTXT(record string, originContext FederationOriginContext, configuredOrigin string) (string, string, bool, error) {
 	fields := map[string]string{}
 	for _, raw := range strings.Split(record, ";") {
 		part := strings.TrimSpace(raw)
@@ -283,6 +303,9 @@ func parseStrictFederationTXT(record string, originContext FederationOriginConte
 	registry, explicit := fields["registry"]
 	if !explicit {
 		registry = DefaultAWIDRegistryURL
+	}
+	if configuredOrigin != "" && SameRegistryOrigin(registry, configuredOrigin) {
+		return controller, configuredOrigin, explicit, nil
 	}
 	registry, err := CanonicalFederationRegistryOrigin(registry, originContext)
 	if err != nil {

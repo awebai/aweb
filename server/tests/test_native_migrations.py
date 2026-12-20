@@ -1,6 +1,7 @@
 """A host applies and checks every native migration module through one owner."""
 
 import shutil
+from uuid import UUID
 
 import asyncpg
 import pytest
@@ -8,6 +9,15 @@ from pgdbm import AsyncMigrationManager
 from pgdbm.errors import QueryError
 
 from aweb.db import DatabaseInfra
+from aweb.messaging.contacts import add_contact
+from test_events_http import _http_events, _next_named, privacy_app
+from test_thread_state_delivery import (
+    _acknowledged_thread,
+    _read_as_bob,
+    _signed_followup,
+)
+
+__all__ = ["privacy_app"]
 
 
 def test_complete_native_migration_inventory_is_packaged():
@@ -166,9 +176,11 @@ async def test_upgrade_from_002_adds_empty_domain_contacts_and_keeps_exact_conta
             migrations_path=str(hooks.migrations_path),
             module_name=hooks.module_name,
         ).apply_pending_migrations()
-        await db.execute(
-            "INSERT INTO {{tables.contacts}} (owner_did, contact_address, label) "
-            "VALUES ('did:aw:fixture', 'example.test/old', 'retained')"
+        await add_contact(
+            infra,
+            owner_did="did:aw:fixture",
+            contact_address="example.test/old",
+            label="retained",
         )
         next_migration = NativeMigration(legacy.module_name, "004_contact_domains.sql")
         pending = await pending_native_migrations(db)
@@ -192,3 +204,51 @@ async def test_upgrade_from_002_adds_empty_domain_contacts_and_keeps_exact_conta
         )
     finally:
         await infra.close()
+
+
+@pytest.mark.asyncio
+async def test_native_upgrade_verifies_retained_notice_before_suppressing_replay(
+    privacy_app,
+):
+    from aweb.migrations import apply_native_migrations, pending_native_migrations
+
+    env = privacy_app
+    cid = await _acknowledged_thread(env)
+    valid = _signed_followup(env, cid, act={"act": "resolve"})
+    invalid = _signed_followup(env, cid, act={"act": "reopen"}, body="Reopened.")
+    bob = env.actors["bob"]
+    # Write rows in the pre-003 shape, including an unverifiable legacy
+    # signature. NULL is what migration 003 leaves on every old row.
+    for payload in (valid, invalid):
+        # unreachable-state: pre-003 unread mail with NULL notice classification, including a retained mismatched signature.
+        await env.db.execute(
+            """
+            INSERT INTO {{tables.messages}}
+                (message_id, conversation_id, from_did, to_did, subject, body,
+                 signature, signed_payload, thread_state_notice)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULL)
+            """,
+            UUID(payload["message_id"]),
+            UUID(cid),
+            payload["from_did"],
+            bob.did,
+            payload["subject"],
+            payload["body"],
+            valid["signature"],
+            payload["signed_payload"],
+        )
+    readiness = await pending_native_migrations(env.db)
+    assert readiness.pending == ()
+    assert not readiness.ready
+    assert readiness.pending_thread_state_notices
+    await apply_native_migrations(env.db)
+    assert (await pending_native_migrations(env.db)).ready
+    await apply_native_migrations(env.db)
+    async with _http_events(env) as (frames, _):
+        event = await _next_named(frames, "actionable_mail")
+        assert event["message_id"] == invalid["message_id"]
+        assert event["unread_count"] == 1
+    history = await _read_as_bob(env, f"/v1/messages/conversations/{cid}")
+    assert {valid["message_id"], invalid["message_id"]} <= {
+        m["message_id"] for m in history["messages"]
+    }

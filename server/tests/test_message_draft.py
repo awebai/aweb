@@ -72,6 +72,9 @@ def test_buffer_refuses_what_is_not_a_draft(data):
 
 
 def test_buffer_is_bounded_and_forgets_the_oldest_mail_first():
+    # The oldest mail's draft goes without a trace, by design: a draft is
+    # content in transit, never state. Nothing refers to it, and that mail's
+    # next draft, or its final signed mail, replaces it whole.
     buffer = DraftBuffer()
     for index in range(MAX_PENDING_DRAFTS + 2):
         assert buffer.add(json.dumps(_draft(f"m{index}")))

@@ -111,7 +111,11 @@ func readTeamLeaveRequest(signed []byte) (*agentLeaveRequest, error) {
 		return nil, seatBindingInputRefusal("request.certificate: %v", err)
 	}
 	signature, err := signaturewire.DecodeStdStrict(encoded)
-	if err != nil || !ed25519.Verify(key, []byte(teamLeaveRequestType+text), signature) {
+	if err != nil || !signaturewire.Verify(signaturewire.Proof{
+		PublicKey: key,
+		Payload:   []byte(teamLeaveRequestType + text),
+		Signature: signature,
+	}) {
 		return nil, seatBindingMismatch("the request is not signed by the agent whose certificate it carries")
 	}
 	digest := sha256.Sum256(signed)
@@ -137,6 +141,12 @@ func answerTeamLeave(ctx context.Context, held heldTeam, request *agentLeaveRequ
 // leaveByKeyHolder has the holder of the team's key take the home's agent off
 // the team. It has left once the team's registry says so.
 func leaveByKeyHolder(ctx context.Context, home standinghome.Home, request teamLeaveRequest, resolver awid.TXTResolver) (teamRemoveMemberOutput, error) {
+	return leaveByKeyHolderAt(ctx, home, request, resolver, "", "")
+}
+
+// leaveByKeyHolderAt preserves the pin and member checked by exact workspace
+// retirement when that operation uses the existing remote leave request.
+func leaveByKeyHolderAt(ctx context.Context, home standinghome.Home, request teamLeaveRequest, resolver awid.TXTResolver, pin, memberDIDKey string) (teamRemoveMemberOutput, error) {
 	var none teamRemoveMemberOutput
 	name, domain, certificateID := strings.TrimSpace(request.Team), awconfig.NormalizeDomain(request.Namespace), strings.TrimSpace(request.CertificateID)
 	if name == "" || domain == "" || certificateID == "" {
@@ -151,9 +161,15 @@ func leaveByKeyHolder(ctx context.Context, home standinghome.Home, request teamL
 		return none, err
 	}
 	did := awid.ComputeDIDKey(key.Public().(ed25519.PublicKey))
-	registryURL, err := registrysel.DomainRegistry(ctx, resolver, domain, "")
+	if memberDIDKey != "" && did != memberDIDKey {
+		return none, seatBindingMismatch("this home's key changed after workspace cleanup")
+	}
+	registryURL, err := registrysel.DomainRegistry(ctx, resolver, domain, pin)
 	if err != nil {
 		return none, seatBindingUnavailable("%v", err)
+	}
+	if pin != "" && !awid.SameRegistryOrigin(registryURL, pin) {
+		return none, seatBindingMismatch("the team's registry changed after workspace cleanup")
 	}
 	registry, err := registrysel.Client(resolver, registryURL)
 	if err != nil {

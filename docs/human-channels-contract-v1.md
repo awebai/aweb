@@ -100,6 +100,9 @@ The registry contains `signed-via-v1`, `human-alias-v1`, `human-send-uow-v1`,
 `chat-export-checkpoints-v1`, `presence-intents-v1`,
 `presence-binding-intents-v1`, `native-chat-receipts-v1`.
 
+Status: `signed-via-v1` is registered, not implemented, and outside product
+spec v1. Its registry entry is a reserved name, not a commitment to build it.
+
 `managed-chat-encrypted-v1`, `group-reshare-v1` and `group-federation-v1` are
 reserved **refused** boundaries, not frozen wire algorithms. X-E2/X-GF supply
 their annexes; Athena must review each exact annex SHA before freezing/enabling.

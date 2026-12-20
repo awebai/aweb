@@ -467,11 +467,12 @@ covered() {
   printf 'COVERED %s.%s %s: %s\n' "$SCN" "$NCHK" "$1" "$2"
 }
 
-# script_error <what> <why>: a step of the script itself failed, not the
-# client; the scenario stops there.
+# script_error <what> <why>: a step that only prepares the checks failed (a
+# step of the script itself, or a command that sets a scenario up), not a
+# check; the scenario stops there.
 script_error() {
   TOTAL_ERROR=$((TOTAL_ERROR + 1))
-  printf 'ERROR %s %s: %s (a step of the script, not the client)\n' "$SCN" "$1" "$2"
+  printf 'ERROR %s %s: %s (a step that prepares the checks, not a check; this scenario stops here)\n' "$SCN" "$1" "$2"
 }
 
 # eq <what> <expected> <got> [conversation id]

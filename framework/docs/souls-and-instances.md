@@ -252,6 +252,33 @@ Install and configure the CLI under the OS account running tmux. That account
 owns the provider sign-in, settings, trust entries, and conversation history
 shared by its Antigravity instances. [Google's CLI setup guide](https://antigravity.google/docs/getting-started/?tab=cli#setup)
 
+On an isolated host where the operator has explicitly approved unattended
+Antigravity launches, put the executable and permission policy in the
+[machine launch configurations](configuration.md#this-machines-launch-configurations)
+file at `~/.oats/config/launch-configs.yaml` (or under `$OATS_HOME_DIR/config/`).
+For example, a named configuration for an approved installation is
+
+```yaml
+launch-configs:
+  agy-unattended:
+    harness: antigravity
+    executable: /opt/agents/bin/agy
+    yolo: true
+```
+
+Select it with `aweb spawn <soul> --team <team> --launch-config agy-unattended`.
+An entry with `default: true` is this machine's baseline for new launches that
+select Antigravity without naming a configuration.
+For a stopped agent, `aweb start <agent> --launch-config agy-unattended`
+records the selected recipe. Ordinary `aweb start` and
+`oats session restart --home <home>` reuse the recorded executable and policy.
+To clear the recorded `yolo` setting for a stopped agent while keeping the
+rest of its recipe, run `aweb start <agent> --no-yolo`. To also drop the
+recorded configuration and use the pane's `agy`, run
+`aweb start <agent> --launch-config none --no-yolo`.
+The machine file stays outside the organisation. Without an explicit policy,
+Antigravity keeps its interactive permission behavior.
+
 The CLI reads the instance's `AGENTS.md` and `.agents/skills` from its home.
 The initial prompt tells it to read `TASK.md`. A workspace-trust prompt for
 that exact home can receive one Enter when it matches the captured prompt.
@@ -1253,8 +1280,8 @@ again because the home is. The home's comparison after the hooks holds every
 entry the home copy carries, as its bytes and permission bits, the kernel's
 own records included: `.oats-events.jsonl`, `.oats-stop.json`,
 `.oats-stop-receipt.json` and `.oats-stop-receipt.*.json`,
-`.oats-restart.json`, `.oats-agents-md.*.previous`, `.claude/settings.json`,
-and every field of `instance.json`. A hook that writes one of them has the
+`.oats-restart.json`, `.oats-rollback-incomplete.json`,
+`.oats-agents-md.*.previous`, `.claude/settings.json`, and every field of `instance.json`. A hook that writes one of them has the
 home copied again. Those records are left out only of the comparison with the
 spawn baseline, which decides whether the home has anything to preserve at
 all. When a hook moved only the work, the recovery holds them as of the

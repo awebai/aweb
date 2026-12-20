@@ -1146,6 +1146,10 @@ func IsMessageDraftMark(kind string) bool {
 // MaxMessageDraftTextBytes is the server's bound on a draft's text.
 const MaxMessageDraftTextBytes = 32 * 1024
 
+// MessageDraftMinInterval is the server's shortest time between two drafts of
+// one mail by one sender (MIN_DRAFT_INTERVAL_MS); a faster draft is refused.
+const MessageDraftMinInterval = 100 * time.Millisecond
+
 // MaxMessageDraftStepChars is the bound on a step draft's text, in
 // characters.
 const MaxMessageDraftStepChars = 120
