@@ -54,25 +54,15 @@ async def append_pending_nudge(result: Any, db_infra: Any) -> Any:
                 FROM {{{{tables.agents}}}} a
                 WHERE a.team_id = $1 AND a.agent_id = $2
                   AND {current_member_sql("a")}
-            ),
-            mine AS MATERIALIZED (
-                SELECT p.session_id, p.did, p.current_did_key
-                FROM {{{{tables.chat_participants}}}} p CROSS JOIN actor a
-                WHERE p.did = ANY($3::text[])
             )
             SELECT
                 (SELECT COUNT(*) FROM {{{{tables.messages}}}} m
                  WHERE {UNREAD_MAIL_SQL}
                    AND {incoming_mail_sql("$3")}) AS unread_mail,
-                (SELECT COUNT(*) FROM mine p
-                 JOIN {{{{tables.chat_messages}}}} m ON m.session_id = p.session_id
-                 WHERE m.from_did <> p.did
-                   AND m.from_did IS DISTINCT FROM p.current_did_key
-                   AND NOT EXISTS (
-                       SELECT 1 FROM {{{{tables.chat_message_reads}}}} r
-                       WHERE r.session_id = m.session_id AND r.did = p.did
-                         AND r.message_id = m.message_id
-                   )) AS unread_chat_messages
+                -- The maintained counts of the caller's unread sessions (aweb-aegq.4.10).
+                (SELECT COALESCE(SUM(ps.unread_count), 0)::bigint
+                 FROM {{{{tables.chat_participant_state}}}} ps
+                 WHERE ps.did = ANY($3::text[]) AND ps.unread_count > 0) AS unread_chat_messages
             FROM actor a
             """,
             auth.team_id,

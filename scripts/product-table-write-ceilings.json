@@ -46,7 +46,7 @@
     "server/tests/test_attachments_http.py": 3,
     "server/tests/test_awid_transport.py": 1,
     "server/tests/test_chat_http.py": 151,
-    "server/tests/test_chat_read_race.py": 5,
+    "server/tests/test_chat_read_race.py": 3,
     "server/tests/test_chat_service.py": 11,
     "server/tests/test_chat_session_authority_http.py": 4,
     "server/tests/test_chat_session_seq.py": 6,
@@ -148,6 +148,7 @@
   "marked_files": {
     "awid/tests/test_standing_feed_migration.py": 3,
     "key-holder/tests/attestation_inventory_migration.py": 2,
+    "server/tests/test_chat_participant_state_migration.py": 2,
     "server/tests/test_native_migrations.py": 4
   },
   "nonliteral_files": {
@@ -187,6 +188,7 @@
     "awid/tests/test_revocation_page_plan.py": 2,
     "scripts/vm-gate/tests/test_servers_root.py": 2,
     "server/tests/test_app_manifest_fetch.py": 1,
+    "server/tests/test_chat_participant_state.py": 1,
     "server/tests/test_leave_path_query_plans.py": 2,
     "server/tests/test_live_authority_http.py": 1,
     "server/tests/test_mail_inbox_query_plan.py": 3,
