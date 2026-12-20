@@ -239,10 +239,19 @@ async def test_mcp_read_tools_accept_old_new_and_expand_contract_shapes(
     assert old_shape["messages_marked"] == 1
     assert new_shape["messages_marked"] == 1
     assert disagreeing_both["messages_marked"] == 0
-    assert {row["message_id"] for row in read_rows} == {
-        str(first_message_id),
-        str(exact_message_id),
-    }
+    # The exact id stores its mark; the read up to the first message moved
+    # bob's watermark over it instead (aweb-aegq.4.10).
+    assert {row["message_id"] for row in read_rows} == {str(exact_message_id)}
+    assert await aweb_cloud_db.aweb_db.fetch_value(
+        """
+        SELECT ps.read_through_seq >= m.seq
+        FROM {{tables.chat_participant_state}} ps
+        JOIN {{tables.chat_messages}} m ON m.session_id = ps.session_id
+        WHERE ps.session_id = $1 AND ps.did = 'did:aw:alice' AND m.message_id = $2
+        """,
+        session_id,
+        first_message_id,
+    )
     assert neither_shape == {"error": "up_to_message_id or message_ids is required"}
     description = collector.descriptions[tool_name]
     assert "up_to_message_id" in description

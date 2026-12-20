@@ -23,6 +23,7 @@ from awid.federation_errors import FederationAuthorityError
 from aweb.messaging.chat import (
     HANG_ON_EXTENSION_SECONDS,
     get_message_history,
+    PENDING_PAGE_DEFAULT,
     get_pending_conversations,
     resolve_session_actor_did,
     wake_chat_session_participants,
@@ -625,7 +626,7 @@ async def check_chats(
             participant_did=actor_did,
             participant_agent_id=actor_agent_id,
         )
-        for row in rows:
+        for row in rows[:PENDING_PAGE_DEFAULT]:
             conversations_by_session.setdefault(row["session_id"], row)
     conversations = list(conversations_by_session.values())
     for row in conversations:

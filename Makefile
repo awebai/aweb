@@ -12,7 +12,7 @@ SERVER_PYTEST_PARALLEL = $(if $(filter-out 0,$(SERVER_TEST_WORKERS)),-n $(SERVER
 	test-channel-integration \
 	sync-doc-copies sync-skill-copies list-awid-site-docs sync-awid-site-docs check-awid-site-docs verify-site deploy-site \
 	test-npm-exact-publish test-pypi-exact-publish test-oci-exact-publish \
-	cli-e2e _candidate-gate-docker-boundaries _candidate-gate-compose-adoption _candidate-channel-version _candidate-node-deps \
+	_candidate-gate-docker-boundaries _candidate-gate-compose-adoption _candidate-channel-version _candidate-node-deps \
 	_candidate-unit-channel _candidate-unit-channel-core _candidate-unit-pi _candidate-oats _candidate-oats-proof-helpers \
 	_candidate-artifact-server _candidate-artifact-awid-package _candidate-artifact-awid-image \
 	_candidate-artifact-channel _candidate-artifact-pi _candidate-artifact-skills _candidate-artifact-a2a-image
@@ -820,10 +820,6 @@ _candidate-artifact-a2a-image:
 		--build-arg DATE=1970-01-01T00:00:00Z \
 		--output type=oci,dest=/tmp/aweb-candidate-gate/a2a-gateway.oci.tar cli/go
 	test -s /tmp/aweb-candidate-gate/a2a-gateway.oci.tar
-
-# Real-stack CLI journey retained in the fixed local release gate.
-cli-e2e:
-	COMPOSE_BAKE="$${CLI_E2E_COMPOSE_BAKE:-}" $(MAKE) -C cli e2e
 
 # Turns on the repository's hooks: .githooks/pre-commit formats staged Python
 # and Go at every commit. Run once per clone.

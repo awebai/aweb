@@ -75,6 +75,17 @@ func newWhoCmd() *cobra.Command {
 // from the home's pinned registry; the domain's root comes from its _awid
 // DNS record. A presentation that needs no evidence is answered offline.
 func executeWho(ctx context.Context, home standinghome.Home, registry string, resolver awid.TXTResolver) (whoAnswer, error) {
+	return executeWhoReading(ctx, home, registry, resolver, nil)
+}
+
+// ownStatus is the status reader of a home's own chain at its pinned
+// registry, for the domain's checked authority.
+type ownStatus func(registry, domain string, authority awid.DomainAuthority) (idexchange.Status, error)
+
+// executeWhoReading is executeWho whose status evidence is read through
+// status, when it is not nil: a command's parent checks share their reads
+// (mail_parent.go). With nil, the check has a status client of its own.
+func executeWhoReading(ctx context.Context, home standinghome.Home, registry string, resolver awid.TXTResolver, status ownStatus) (whoAnswer, error) {
 	identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(home.Root, "identity.yaml"))
 	if err != nil {
 		return whoAnswer{}, err
@@ -86,7 +97,7 @@ func executeWho(ctx context.Context, home standinghome.Home, registry string, re
 	if err != nil {
 		return whoAnswer{}, err
 	}
-	result, err := verifyOwnIdentity(ctx, identity, bundle, resolver)
+	result, err := verifyOwnIdentityReading(ctx, identity, bundle, resolver, status)
 	if err != nil {
 		return whoAnswer{}, err
 	}
@@ -98,6 +109,12 @@ func executeWho(ctx context.Context, home standinghome.Home, registry string, re
 // checked against the domain's _awid record; a presentation that needs no
 // evidence is answered offline.
 func verifyOwnIdentity(ctx context.Context, identity *awconfig.WorktreeIdentity, bundle map[string]any, resolver awid.TXTResolver) (idexchange.WhoResult, error) {
+	return verifyOwnIdentityReading(ctx, identity, bundle, resolver, nil)
+}
+
+// verifyOwnIdentityReading is verifyOwnIdentity whose status evidence is read
+// through status, when it is not nil.
+func verifyOwnIdentityReading(ctx context.Context, identity *awconfig.WorktreeIdentity, bundle map[string]any, resolver awid.TXTResolver, status ownStatus) (idexchange.WhoResult, error) {
 	id := identity.DID
 	if identity.StableID != "" {
 		id = identity.StableID
@@ -157,7 +174,11 @@ func verifyOwnIdentity(ctx context.Context, identity *awconfig.WorktreeIdentity,
 			if err != nil {
 				return idexchange.WhoResult{}, err
 			}
-			opts.Status = idexchange.StatusFor(client, domain, authority)
+			if status == nil {
+				opts.Status = idexchange.StatusFor(client, domain, authority)
+			} else if opts.Status, err = status(pin, domain, authority); err != nil {
+				return idexchange.WhoResult{}, err
+			}
 		}
 		if identity.StableID != "" {
 			opts.ReceivedEnrollment = func(ctx context.Context, id, key string) awid.IDTreeEnrollmentResult {

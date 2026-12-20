@@ -30,6 +30,9 @@ type threadState struct {
 	ResolvedBy           string           `json:"resolved_by,omitempty"`
 	Questions            []threadQuestion `json:"questions"`
 	ParentConversationID string           `json:"parent_conversation_id,omitempty"`
+	// threadParentCheck says which verified line gave the parent, and names
+	// a newer parent line whose evidence could not be got (mail_parent.go).
+	threadParentCheck
 	// Unknown says why the thread's state cannot be told now: what is above
 	// is only as far as it could be read.
 	Unknown     string `json:"unknown,omitempty"`
@@ -270,7 +273,7 @@ func readThreads(ctx context.Context, c messaging, page *awid.ConversationsRespo
 	for i := range answer.Conversations {
 		item := &answer.Conversations[i]
 		if loop, _ := walkThreadParents(ctx, c, item.ConversationID, item.Thread.ParentConversationID, knownParents); loop {
-			item.Thread.ParentConversationID = ""
+			item.Thread.dropLoopParent()
 		}
 	}
 	return answer, nil
@@ -485,7 +488,16 @@ func newMailAskCmd() *cobra.Command {
 				return err
 			}
 			defer c.Close()
-			who, err := executeWho(ctx, c.Home, "", teamServiceResolver)
+			if parentID != "" {
+				// The parent's check of the agent comes first, so that a
+				// check that could not be made now refuses as that
+				// (checkParentAgent), and not as no person.
+				if err := checkParentAgent(ctx, c); err != nil {
+					return err
+				}
+			}
+			// The command's one check of the agent (checkSelf).
+			who, err := c.parentStatus.checkSelf(ctx, c.Home)
 			if err != nil {
 				return fmt.Errorf("find the person you answer to: %w", err)
 			}
@@ -799,6 +811,9 @@ func formatThreadState(state threadState) string {
 	var sb strings.Builder
 	if state.ParentConversationID != "" {
 		fmt.Fprintf(&sb, "Parent: %s\n", termtext.Line(state.ParentConversationID))
+	}
+	if check := state.ParentCheck; check != nil {
+		sb.WriteString(check.text())
 	}
 	for _, question := range state.Questions {
 		id := termtext.Line(question.MessageID)
