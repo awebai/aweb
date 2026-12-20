@@ -274,3 +274,43 @@ async def test_delayed_registry_response_cannot_restore_a_displaced_origin(
         assert len(first.transport.calls) == 1
         assert len(second.transport.calls) == expected_reads
         assert len(registry_audience_dns.queries) == expected_reads + 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "read",
+    [
+        "team",
+        "team-fresh",
+        "key-after-signature-failure",
+        "certificate-status",
+        "certificates",
+    ],
+)
+async def test_dns_outage_never_asks_the_configured_registry(
+    team_registries, registry_audience_dns, read
+):
+    # aweb-adhc: a DNS lookup error is not an answer naming the configured
+    # registry. The default registry holds the same team under another key, so
+    # asking it would return a different team's authority and certificates.
+    client, first, second, keys, name = team_registries
+    registry_audience_dns.answer = AuthorityAnswer.UNAVAILABLE
+    reads = {
+        "team": lambda: client.get_team(DOMAIN, name),
+        "team-fresh": lambda: client.get_team_fresh(DOMAIN, name),
+        "key-after-signature-failure": lambda: (
+            client.refresh_team_key_after_signature_failure(
+                DOMAIN, name, rejected_key=keys["first"]
+            )
+        ),
+        "certificate-status": lambda: client.get_team_certificate_status_fresh(
+            DOMAIN, name, "second-revoked"
+        ),
+        "certificates": lambda: client.list_team_certificates(DOMAIN, name),
+    }
+
+    with pytest.raises(RegistryError) as unavailable:
+        await reads[read]()
+    assert unavailable.value.status_code == 503
+    assert unavailable.value.code == "unavailable"
+    assert first.transport.calls == [] and second.transport.calls == []
