@@ -1274,8 +1274,12 @@ transaction exits. A cascade with no side effects reports post-commit completion
 with no outbox operation and schedules no replay, including an idempotent
 workspace-removal retry inside an outer transaction.
 
-Replay locks pending rows and records each delivered effect so an ordinary
-retry does not apply it twice. Chat-waiting delivery uses a strict Redis path;
+Replay claims pending rows and records each delivered effect so an ordinary
+retry does not apply it twice. The claim and settlement are short database
+writes with Redis delivery between them. The workspace deletion request's
+inline claim budget starts when replay begins. If effects remain pending at
+expiry, the route returns `503 post_commit_cleanup_pending` and the durable
+outbox can still complete the work. Chat-waiting delivery uses a strict Redis path;
 failures remain pending rather than inheriting the best-effort SSE-disconnect
 semantics. Failed global rows receive a persisted, bounded exponential retry
 schedule, and recovery selects only due rows in bounded batches so a full

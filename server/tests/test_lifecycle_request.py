@@ -134,6 +134,7 @@ async def test_zero_effect_completion_requires_no_replay_handle():
         effects=_CommittedLifecycleEffects(
             operation_id=uuid4(), effect_count=0, chat_participants=(), presence_ids=()
         ),
+        replay_claim_budget_seconds=2.0,
     )
     assert result.post_commit_status == "completed"
     assert result.outbox_operation_id is None

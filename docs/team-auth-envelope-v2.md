@@ -136,6 +136,16 @@ member's nearest registered identity selects a different registry, connect
 carries that identity's statement only as the source of the handle it
 records; the live check remains connect's authority.
 
+After the cutover, team-certificate authentication requires a registered team
+certificate even when `AWEB_REQUIRE_REGISTERED_CERTIFICATES` is permissive. The
+registry issues [ordinary standing](awid-sot.md#member-standing-statements) only
+for the exact active team certificate. A `Certificate not found` response from
+the [exact certificate status endpoint](awid-sot.md#teams) supplies no evidence
+of membership for a live decision. This follows the
+[trust model](spec/trust-model/TrustWeb/Model.lean#L186-L197), where standing
+requires membership in the registry's member set. The registration setting
+continues to govern the legacy path.
+
 In that cross-issuer connect request, `standing` is a one-element array
 containing the ID statement. Connect reads live identity evidence after
 receiving the signed request, so the statement's cut precedes that evidence
