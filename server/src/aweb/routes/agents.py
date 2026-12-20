@@ -1,11 +1,18 @@
 from __future__ import annotations
 
-from aweb.member_team_key import current_member_sql, members_in_standing
+from aweb.member_team_key import (
+    current_member_sql,
+    member_key_columns_sql,
+    members_in_standing,
+)
+from aweb.messaging.sender_membership import SenderMembershipState, sender_memberships
 
 from aweb.identity_binding import IdentityProjectionField, verified_identity_field_sql
 from aweb.application_state import application_registry_client
 from aweb.grant_liveness_policy import GrantLivenessFailurePolicy
 
+import base64
+import binascii
 import json
 import logging
 from datetime import datetime, timezone
@@ -17,7 +24,7 @@ from awid.address_names import OCCUPANCY_BATCH_LIMIT, address_name_key
 from awid.dns_auth import validate_did_key, verify_signed_json_request
 from awid.e2ee_keys import validate_encryption_key_assertion
 from awid.team_ids import parse_team_id
-from fastapi import APIRouter, Body, Depends, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
 from pgdbm import AsyncDatabaseManager, TransactionManager
 from pgdbm.errors import QueryError
 from pydantic import (
@@ -418,22 +425,18 @@ def _identity_global_name_prefix(identity: TeamIdentity) -> str:
     return raw
 
 
-@router.get("", response_model=ListAgentsResponse)
-async def list_agents(
-    request: Request,
-    db=Depends(get_db),
-    redis=Depends(get_redis),
-    identity: TeamIdentity = Depends(team_identity_with_grant_scope(GRANT_SCOPE_ANY)),
-) -> ListAgentsResponse:
-    """List agents in the current team."""
-    aweb_db = db.get_manager("aweb")
-
-    rows = await aweb_db.fetch_all(
-        f"""
-        SELECT a.agent_id, a.certificate_id, a.alias, a.did_key,
+# The roster's member query, shared by the complete list, the paged list and
+# the two lookups, so one roster entry means the same row in each
+# (aweb-aegq.4.9). ``key_sql`` narrows it with an indexed predicate on the
+# team's live rows: (team_id, alias) or (team_id, did_key), both unique, or
+# did_aw. ``tail`` orders and bounds it.
+def _member_rows_sql(key_sql: str = "", tail: str = "ORDER BY a.alias") -> str:
+    return f"""
+        SELECT a.agent_id, a.team_id, a.certificate_id, a.alias, a.did_key,
                projected.did_aw, projected.address,
                a.human_name, a.agent_type, a.human_verified_key, a.identity_scope,
-               a.inbound_mode, a.status,
+               a.inbound_mode, a.status, a.deleted_at,
+               {member_key_columns_sql("a")},
                e.encryption_key_id,
                e.encryption_public_key,
                e.algorithm AS encryption_key_algorithm,
@@ -472,20 +475,181 @@ async def list_agents(
         ) e ON TRUE
         WHERE a.team_id = $1 AND {current_member_sql("a")}
           AND {agent_listing_predicate_sql("a")}
-        ORDER BY a.alias
-        """,
-        identity.team_id,
-    )
+          {key_sql}
+        {tail}
+        """
+
+
+MEMBER_PAGE_MAX = 200
+
+
+class AgentsPageResponse(ListAgentsResponse):
+    """One keyset page of the roster: ``has_more`` and ``next_cursor``
+    exist only on the paged form, so the complete list stays byte-for-byte
+    what its released callers read (aweb-aegq.4.9)."""
+
+    has_more: bool
+    next_cursor: Optional[str] = None
+
+
+class MemberView(AgentView):
+    """One member by key: a roster entry plus the sender_membership state
+    of that member (docs/identity-messaging-contract.md)."""
+
+    team_id: str
+    standing: SenderMembershipState
+
+
+MEMBER_NOT_FOUND = {"code": "member_not_found"}
+
+
+def _encode_member_cursor(alias: str) -> str:
+    return base64.urlsafe_b64encode(json.dumps([alias]).encode()).decode().rstrip("=")
+
+
+def _decode_member_cursor(cursor: str) -> str:
+    try:
+        padded = cursor + "=" * (-len(cursor) % 4)
+        [alias] = json.loads(base64.urlsafe_b64decode(padded.encode()))
+    except (ValueError, TypeError, binascii.Error) as exc:
+        raise HTTPException(status_code=422, detail={"code": "invalid_cursor"}) from exc
+    if not isinstance(alias, str) or not alias:
+        raise HTTPException(status_code=422, detail={"code": "invalid_cursor"})
+    return alias
+
+
+@router.get("", response_model=AgentsPageResponse | ListAgentsResponse)
+async def list_agents(
+    request: Request,
+    limit: Optional[int] = Query(default=None, ge=1, le=MEMBER_PAGE_MAX),
+    cursor: Optional[str] = Query(default=None, min_length=1, max_length=512),
+    db=Depends(get_db),
+    redis=Depends(get_redis),
+    identity: TeamIdentity = Depends(team_identity_with_grant_scope(GRANT_SCOPE_ANY)),
+) -> AgentsPageResponse | ListAgentsResponse:
+    """List agents in the current team.
+
+    With ``limit``, one keyset page ordered by alias (unique among a team's
+    live members): at most ``limit`` rows read, and ``next_cursor`` while
+    ``has_more``. Without it, the complete list, kept for the released
+    callers docs/aweb-sot.md names.
+    """
+    aweb_db = db.get_manager("aweb")
+    if limit is None:
+        if cursor is not None:
+            raise HTTPException(
+                status_code=422, detail={"code": "cursor_without_limit"}
+            )
+        rows = await aweb_db.fetch_all(_member_rows_sql(), identity.team_id)
+        has_more, next_cursor = False, None
+    else:
+        args: list[Any] = [identity.team_id]
+        after = ""
+        if cursor is not None:
+            args.append(_decode_member_cursor(cursor))
+            after = "AND a.alias > $2"
+        args.append(limit + 1)
+        rows = await aweb_db.fetch_all(
+            _member_rows_sql(after, f"ORDER BY a.alias LIMIT ${len(args)}"), *args
+        )
+        has_more = len(rows) > limit
+        rows = rows[:limit]
+        next_cursor = _encode_member_cursor(rows[-1]["alias"]) if has_more else None
     # The roster is what a reader verifies a same-team sender against
     # (docs/trust-model.md:617-625), so a revoked admitting certificate is not
-    # a current member here either.
+    # a current member here either. A page may therefore hold fewer than
+    # ``limit`` entries while ``has_more`` holds.
     rows = await members_in_standing(
         application_registry_client(request.app.state),
         identity.team_id,
         rows,
         request=request,
     )
+    agents = await _agent_views(request, aweb_db, redis, identity.team_id, rows)
+    if limit is None:
+        return ListAgentsResponse(team_id=identity.team_id, agents=agents)
+    return AgentsPageResponse(
+        team_id=identity.team_id,
+        agents=agents,
+        has_more=has_more,
+        next_cursor=next_cursor,
+    )
 
+
+@router.get("/by-alias/{alias}", response_model=MemberView)
+async def get_member_by_alias(
+    alias: str,
+    request: Request,
+    response: Response,
+    db=Depends(get_db),
+    redis=Depends(get_redis),
+    identity: TeamIdentity = Depends(team_identity_with_grant_scope(GRANT_SCOPE_ANY)),
+) -> MemberView:
+    """One current member of the caller's team by alias: one keyed read."""
+    return await _member_view(
+        request, response, db, redis, identity.team_id, "AND a.alias = $2", alias
+    )
+
+
+@router.get("/by-did/{did}", response_model=MemberView)
+async def get_member_by_did(
+    did: str,
+    request: Request,
+    response: Response,
+    db=Depends(get_db),
+    redis=Depends(get_redis),
+    identity: TeamIdentity = Depends(team_identity_with_grant_scope(GRANT_SCOPE_ANY)),
+) -> MemberView:
+    """One current member of the caller's team by did:key or verified did:aw."""
+    if did.startswith("did:key:"):
+        key_sql = "AND a.did_key = $2"
+    elif did.startswith("did:aw:"):
+        key_sql = "AND a.did_aw = $2 AND projected.did_aw = $2"
+    else:
+        raise HTTPException(status_code=422, detail={"code": "invalid_member_did"})
+    return await _member_view(
+        request, response, db, redis, identity.team_id, key_sql, did
+    )
+
+
+async def _member_view(
+    request: Request,
+    response: Response,
+    db,
+    redis,
+    team_id: str,
+    key_sql: str,
+    key: str,
+) -> MemberView:
+    """The lookup: a live member row, never an HTTP-cached answer; its standing
+    is the sender_membership state, current to the server's certificate cache.
+    "No current member" and "a member of another team" are one 404."""
+    response.headers["Cache-Control"] = "no-store"
+    aweb_db = db.get_manager("aweb")
+    rows = await aweb_db.fetch_all(_member_rows_sql(key_sql, "LIMIT 2"), team_id, key)
+    if len(rows) != 1:
+        raise HTTPException(
+            status_code=404,
+            detail=MEMBER_NOT_FOUND,
+            headers={"Cache-Control": "no-store"},
+        )
+    [row] = rows
+    memberships = await sender_memberships(
+        request,
+        db,
+        [{"team_id": team_id, "from_agent_id": row["agent_id"]}],
+        member_rows=[row],
+    )
+    standing = memberships[(team_id, str(row["agent_id"]))].state
+    [view] = await _agent_views(request, aweb_db, redis, team_id, [row])
+    fields = {name: getattr(view, name) for name in AgentView.model_fields}
+    return MemberView(**fields, team_id=team_id, standing=standing)
+
+
+async def _agent_views(
+    request: Request, aweb_db, redis, team_id: str, rows
+) -> list[AgentView]:
+    """Roster entries for member rows, with each one's newest workspace."""
     # Redis or grant activity can make any workspace of a listed agent the newest.
     workspace_rows = await aweb_db.fetch_all(
         f"""SELECT w.workspace_id, w.agent_id, w.workspace_type, w.hostname,
@@ -498,7 +662,7 @@ async def list_agents(
            ORDER BY w.last_seen_at DESC NULLS LAST, w.created_at DESC, w.workspace_id,
                     grant_liveness.grant_liveness_last_seen_at DESC,
                     grant_liveness.grant_liveness_grant_id""",
-        identity.team_id,
+        team_id,
         get_presence_ttl_seconds(),
         [row["agent_id"] for row in rows],
     )
@@ -552,7 +716,7 @@ async def list_agents(
             )
         )
 
-    return ListAgentsResponse(team_id=identity.team_id, agents=agents)
+    return agents
 
 
 def _encryption_assertion_from_row(row) -> EncryptionKeyAssertion | None:

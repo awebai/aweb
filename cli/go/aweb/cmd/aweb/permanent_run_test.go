@@ -242,7 +242,7 @@ func testPermanentRun(t *testing.T, mode string) {
 			t.Fatal(err)
 		}
 		if _, err := readMachineCustodyAdmission(dir); err == nil {
-			t.Fatal("a new attachment reached a draining incarnation")
+			t.Fatal("a new attachment reached a draining custody unit")
 		}
 		if err := finish(true); err != nil {
 			t.Fatal(err)
