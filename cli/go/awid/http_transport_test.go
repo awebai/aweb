@@ -20,10 +20,8 @@ func TestNewAPITransportTunedForHostileNetworks(t *testing.T) {
 	if transport == http.DefaultTransport {
 		t.Fatal("API transport must not be raw http.DefaultTransport")
 	}
-	// Below Uvicorn's default keep-alive of 5s, so a pooled connection is not
-	// reused as the server closes it (aweb-adyx.44.1).
-	if transport.IdleConnTimeout <= 0 || transport.IdleConnTimeout >= 5*time.Second {
-		t.Fatalf("IdleConnTimeout=%s, want below the server's 5s keep-alive", transport.IdleConnTimeout)
+	if transport.IdleConnTimeout != 15*time.Second {
+		t.Fatalf("IdleConnTimeout=%s, want 15s", transport.IdleConnTimeout)
 	}
 	if transport.TLSHandshakeTimeout <= 0 {
 		t.Fatal("TLSHandshakeTimeout must be finite")

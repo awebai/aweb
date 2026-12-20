@@ -133,16 +133,7 @@ func APITimeout() time.Duration {
 // Keepalives stay enabled: the awid client is shared by long-lived
 // processes (gateway, channel daemons) and multi-request commands, where
 // per-request TLS handshakes on flaky WiFi would hurt more than stale-reuse
-// risk. Instead, an idle connection is dropped before the server end would
-// close it (aweb-adyx.44.1). A server closes a connection that stays idle past
-// its keep-alive; a request that reuses it as that close is in flight fails
-// with EOF, and only safe requests and sends with a message_id are retried.
-// Uvicorn's default keep-alive is 5s, and a proxy in front sets its own, so
-// apiIdleConnTimeout stays below 5s with room for a request's transit time.
-// (Go's default, 90s, would reuse connections long after any of them.)
-// apiIdleConnTimeout is how long an API connection may wait in the pool.
-const apiIdleConnTimeout = 3 * time.Second
-
+// risk. The 15s IdleConnTimeout bounds that reuse window instead.
 func NewAPITransport() *http.Transport {
 	return &http.Transport{
 		Proxy: http.ProxyFromEnvironment,
@@ -159,7 +150,7 @@ func NewAPITransport() *http.Transport {
 		// (probes) still bound the total via their http.Client.Timeout.
 		ResponseHeaderTimeout: APITimeout(),
 		ExpectContinueTimeout: 1 * time.Second,
-		IdleConnTimeout:       apiIdleConnTimeout,
+		IdleConnTimeout:       15 * time.Second,
 		MaxIdleConns:          10,
 		MaxIdleConnsPerHost:   4,
 	}

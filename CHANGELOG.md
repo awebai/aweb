@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- The aweb client drops a pooled connection after 3 seconds idle, down from
+- The `aweb` client (not the frozen `aw`) drops a pooled connection after 3 seconds idle, down from
   15, so it is gone before the server's keep-alive closes it (Uvicorn's
   default is 5 seconds). Before, a request that reused a connection idle
   between 5 and 15 seconds could fail with EOF. Most writes (team, identity,

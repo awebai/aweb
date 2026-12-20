@@ -38,8 +38,8 @@ func TestConfigureAnsweringMountHintWrapsTunedTransports(t *testing.T) {
 	if base == http.DefaultTransport {
 		t.Fatal("transport base must not be raw http.DefaultTransport")
 	}
-	if want := awid.NewAPITransport().IdleConnTimeout; base.IdleConnTimeout != want {
-		t.Fatalf("transport base IdleConnTimeout=%s, want tuned %s", base.IdleConnTimeout, want)
+	if base.IdleConnTimeout != 15*time.Second {
+		t.Fatalf("transport base IdleConnTimeout=%s, want tuned 15s", base.IdleConnTimeout)
 	}
 	if httpClient.Timeout != awid.APITimeout() {
 		t.Fatalf("HTTP client Timeout=%s, want APITimeout()=%s", httpClient.Timeout, awid.APITimeout())
