@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from uuid import UUID
+
 from aweb.team_registry import native_database_manager
 from aweb.identity_binding import (
     IdentityProjectionField,
@@ -105,11 +107,24 @@ async def lookup_identity_metadata_by_did(
     return result
 
 
+def _agent_uuid(agent_id) -> UUID | None:
+    try:
+        return UUID((agent_id or "").strip())
+    except ValueError:
+        return None
+
+
 async def lookup_identity_metadata_by_agent_id(
     db_or_manager, agent_ids: list[str]
 ) -> dict[str, dict[str, str]]:
+    # Compare uuid to uuid so agents_pkey answers: an id that is not a uuid
+    # names no agent (aweb-aegq.4.2).
     unique_agent_ids = sorted(
-        {(agent_id or "").strip() for agent_id in agent_ids if (agent_id or "").strip()}
+        {
+            uuid
+            for uuid in (_agent_uuid(agent_id) for agent_id in agent_ids)
+            if uuid is not None
+        }
     )
     if not unique_agent_ids:
         return {}
@@ -120,7 +135,7 @@ async def lookup_identity_metadata_by_agent_id(
         SELECT agent_id::text AS agent_id, {verified_identity_field_sql(IdentityProjectionField.STABLE_DID)} AS did_aw, did_key, {verified_identity_field_sql(IdentityProjectionField.ADDRESS)} AS address
         FROM {{{{tables.agents}}}}
         WHERE deleted_at IS NULL
-          AND agent_id::text = ANY($1::text[])
+          AND agent_id = ANY($1::uuid[])
         """,
         unique_agent_ids,
     )
