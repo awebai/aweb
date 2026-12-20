@@ -635,6 +635,52 @@ class GuestScript(CloudFixture, unittest.TestCase):
             if "=" in line
         )
 
+    def test_a_descendant_imports_only_the_pinned_annotated_rollback_tag(self):
+        ref = release.CLOUD_ROLLBACK_TEST_TAG_REF
+        git(self.cloud, "tag", "-a", "v0.2.1", self.cloud_main, "-m", "prior release")
+        expected_tag = git(self.cloud, "rev-parse", ref + "^{tag}")
+        git(self.cloud, "tag", "-a", "v0.2.1", self.cloud_main, "-f", "-m", "wrong tag")
+        wrong_tag = git(self.cloud, "rev-parse", ref + "^{tag}")
+        self.cloud_sha = self.train_head()
+        bundle = self.remote / "cloud.bundle"
+        with patch.multiple(release, CLOUD_ROLLBACK_TEST_TAG=expected_tag,
+                            CLOUD_ROLLBACK_TEST_COMMIT=self.cloud_main):
+            self.bundle = release.cloud_bundle(self.cloud, self.cloud_sha, bundle)
+            self.assertEqual(set(git(self.cloud, "bundle", "list-heads", str(bundle)).splitlines()),
+                             {f"{self.cloud_sha} refs/heads/main", f"{expected_tag} {ref}"})
+            self.assertEqual(git(self.cloud, "rev-parse", ref), wrong_tag)
+            result = self.run_script()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(git(self.home / "cloud-source", "rev-parse", ref + "^{tag}"), expected_tag)
+            self.assertEqual(git(self.home / "cloud-source", "rev-parse", ref + "^{commit}"), self.cloud_main)
+
+            for tag in (None, wrong_tag):
+                with self.subTest(tag=tag):
+                    refs = ["refs/heads/main"]
+                    if tag:
+                        refs.append(ref)
+                    git(self.cloud, "bundle", "create", str(bundle), *refs)
+                    self.bundle = release.sha256(bundle)
+                    (self.record / "release-gate.pwd").unlink(missing_ok=True)
+                    self.assertEqual(self.run_script().returncode, 70)
+                    self.assertFalse((self.record / "release-gate.pwd").exists())
+
+            with patch.object(release, "CLOUD_ROLLBACK_TEST_TAG", "f" * 40):
+                with self.assertRaisesRegex(Refused, "verified annotated v0.2.1"):
+                    release.cloud_bundle(self.cloud, self.cloud_sha, bundle)
+
+    def test_an_unrelated_head_omits_the_rollback_tag(self):
+        self.cloud_sha = git(self.cloud, "commit-tree", "HEAD^{tree}", "-m", "unrelated")
+        bundle = self.remote / "cloud.bundle"
+        with patch.multiple(release, CLOUD_ROLLBACK_TEST_TAG="f" * 40,
+                            CLOUD_ROLLBACK_TEST_COMMIT=self.cloud_main):
+            self.bundle = release.cloud_bundle(self.cloud, self.cloud_sha, bundle)
+            self.assertEqual(git(self.cloud, "bundle", "list-heads", str(bundle)),
+                             f"{self.cloud_sha} refs/heads/main")
+            result = self.run_script()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(git(self.home / "cloud-source", "tag", "--list"), "")
+
     def test_the_cloud_release_gate_runs_alone_with_its_own_inputs(self):
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stderr)
