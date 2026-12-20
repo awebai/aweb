@@ -461,7 +461,7 @@ async def test_chat_message_reads_reference_their_participant_and_message(
     }
     assert "chat_messages_session_message_unique" in message_constraints
     assert "aapc_chat_messages_session_message_unique" not in message_constraints
-    # The only triggers are the participant-state upkeep of migration 008
+    # The only triggers are the participant-state upkeep of migration 017
     # (aweb-aegq.4.10); the retired orphan-skip trigger stays gone.
     assert {
         row["tgname"]

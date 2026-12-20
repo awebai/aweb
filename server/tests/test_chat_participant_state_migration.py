@@ -1,7 +1,7 @@
-"""Migration 008 backfills chat state for sessions that predate it (aweb-aegq.4.10).
+"""Migration 017 backfills chat state for sessions that predate it (aweb-aegq.4.10).
 
 Reason 3 (does not scale), Juan's yes of 20 December. A deployment upgrading
-to 008 holds sessions with no participant state; readiness reports the
+to 017 holds sessions with no participant state; readiness reports the
 backfill as pending, and apply_native_migrations makes every participant's
 row from the session's history: its unread count and its watermark over the
 read prefix, by the rule pending used before.
@@ -25,7 +25,7 @@ def _did(name):
 
 
 @pytest.mark.asyncio
-async def test_upgrade_to_008_backfills_every_participants_state(
+async def test_upgrade_to_017_backfills_every_participants_state(
     shared_test_pool, tmp_path
 ):
     from aweb.migrations import (
@@ -40,8 +40,10 @@ async def test_upgrade_to_008_backfills_every_participants_state(
     try:
         db = infra.get_manager("aweb")
         legacy, hooks = native_migration_modules()
-        for path in sorted(legacy.migrations_path.glob("00[1-7]_*.sql")):
-            shutil.copyfile(path, tmp_path / path.name)
+        # Every migration below this one, as a deployment upgrading to it holds.
+        for path in sorted(legacy.migrations_path.glob("*.sql")):
+            if path.name < "017_":
+                shutil.copyfile(path, tmp_path / path.name)
         await AsyncMigrationManager(
             db, migrations_path=str(tmp_path), module_name=legacy.module_name
         ).apply_pending_migrations()
@@ -51,7 +53,7 @@ async def test_upgrade_to_008_backfills_every_participants_state(
             module_name=hooks.module_name,
         ).apply_pending_migrations()
 
-        # unreachable-state: a team row written directly, standing in for the deployment's team before 008.
+        # unreachable-state: a team row written directly, standing in for the deployment's team before 017.
         await db.execute(
             "INSERT INTO {{tables.teams}} (team_id, namespace, team_name, team_did_key) "
             "VALUES ($1, 'state-backfill.example', 'backend', 'did:key:z6MkTeam')",
@@ -72,7 +74,7 @@ async def test_upgrade_to_008_backfills_every_participants_state(
             sent.append((sender, stored["message_id"], stored["seq"]))
         first, _, third, fourth, _ = sent
         for message in (first, third):
-            # unreachable-state: exact-id read marks stored before 008, when the product read path did not yet know the state table.
+            # unreachable-state: exact-id read marks stored before 017, when the product read path did not yet know the state table.
             await db.execute(
                 "INSERT INTO {{tables.chat_message_reads}} (session_id, did, message_id) "
                 "VALUES ($1, $2, $3)",
@@ -82,7 +84,7 @@ async def test_upgrade_to_008_backfills_every_participants_state(
             )
 
         state_migration = NativeMigration(
-            legacy.module_name, "008_chat_participant_state.sql"
+            legacy.module_name, "017_chat_participant_state.sql"
         )
         assert state_migration in (await pending_native_migrations(db)).pending
         # The schema step alone leaves the old sessions to the backfill.

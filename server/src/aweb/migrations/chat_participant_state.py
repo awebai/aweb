@@ -1,4 +1,4 @@
-"""Backfill chat state per participant for sessions created before migration 008.
+"""Backfill chat state per participant for sessions created before migration 017.
 
 Each batch takes up to 100 sessions in session_id order, makes every
 participant's state row from the session's history with the function the

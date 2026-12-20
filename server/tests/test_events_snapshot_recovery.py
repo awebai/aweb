@@ -64,7 +64,8 @@ class SnapshotHarness:
             await asyncio.sleep(0)
 
         async def fetch_all(query, *args):
-            if "WITH unread AS" in query:
+            # The mail snapshot returns the unread window and total in one read.
+            if "{{tables.messages}}" in query and " AS unread_count" in query:
                 kind = "mail"
             elif "array_agg(p2.alias" in query:
                 kind = "chat"

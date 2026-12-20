@@ -19,6 +19,7 @@ from .chat_participant_state import (
     backfill_chat_participant_state,
     has_unbackfilled_chat_state,
 )
+from .mail_conversation_summary import backfill_mail_summary, has_pending_mail_summary
 from .thread_state_notices import (
     classify_stored_thread_state_notices,
     has_unclassified_thread_state_notices,
@@ -59,6 +60,7 @@ class AppliedNativeMigrations:
 class PendingNativeMigrations:
     pending: tuple[NativeMigration, ...]
     pending_thread_state_notices: bool = False
+    pending_mail_summary: bool = False
     pending_chat_state: bool = False
 
     @property
@@ -67,6 +69,7 @@ class PendingNativeMigrations:
         return (
             not self.pending
             and not self.pending_thread_state_notices
+            and not self.pending_mail_summary
             and not self.pending_chat_state
         )
 
@@ -77,6 +80,8 @@ class PendingNativeMigrations:
             return "Native migrations are current."
         if self.pending_thread_state_notices:
             return "Pending thread state notice classification. Run apply_native_migrations(db) before serving traffic."
+        if self.pending_mail_summary:
+            return "Pending mail conversation summary backfill. Run apply_native_migrations(db) before serving traffic."
         if self.pending_chat_state:
             return "Pending chat participant state backfill. Run apply_native_migrations(db) before serving traffic."
         names = ", ".join(
@@ -136,6 +141,7 @@ async def apply_native_migrations(db: AsyncDatabaseManager) -> AppliedNativeMigr
             result = await _manager(db, module).apply_pending_migrations()
             if module.module_name == "aweb-aweb":
                 await classify_stored_thread_state_notices(db)
+                await backfill_mail_summary(db)
                 await backfill_chat_participant_state(db)
         except Exception as exc:
             logger.exception("Native migration apply failed for %s", module.module_name)
@@ -183,14 +189,16 @@ async def pending_native_migrations(
         return PendingNativeMigrations(tuple(pending))
     try:
         pending_notices = await has_unclassified_thread_state_notices(db)
+        pending_mail_summary = await has_pending_mail_summary(db)
         pending_chat_state = await has_unbackfilled_chat_state(db)
     except Exception as exc:
         logger.exception(
-            "Could not check the native data backfills (thread state notices, chat state)"
+            "Could not check the native data backfills (thread state notices, mail summary, chat state)"
         )
         raise NativeMigrationError(operation="check", module_name="aweb-aweb") from exc
     return PendingNativeMigrations(
         (),
         pending_thread_state_notices=pending_notices,
+        pending_mail_summary=pending_mail_summary,
         pending_chat_state=pending_chat_state,
     )

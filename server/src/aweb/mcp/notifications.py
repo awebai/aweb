@@ -12,8 +12,7 @@ from mcp.types import CallToolResult, TextContent
 
 from aweb.mcp.auth import get_auth, primary_auth_did
 from aweb.member_team_key import current_member_sql
-from aweb.messaging.mail_attribution import incoming_mail_sql
-from aweb.messaging.thread_notices import UNREAD_MAIL_SQL
+from aweb.messaging.mail_summary import mail_unread_total_sql
 
 logger = logging.getLogger(__name__)
 
@@ -56,9 +55,7 @@ async def append_pending_nudge(result: Any, db_infra: Any) -> Any:
                   AND {current_member_sql("a")}
             )
             SELECT
-                (SELECT COUNT(*) FROM {{{{tables.messages}}}} m
-                 WHERE {UNREAD_MAIL_SQL}
-                   AND {incoming_mail_sql("$3")}) AS unread_mail,
+                {mail_unread_total_sql("$3")} AS unread_mail,
                 -- The maintained counts of the caller's unread sessions (aweb-aegq.4.10).
                 (SELECT COALESCE(SUM(ps.unread_count), 0)::bigint
                  FROM {{{{tables.chat_participant_state}}}} ps
