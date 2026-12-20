@@ -27,6 +27,7 @@ begin() { nohup "$@" >> "$d/log" 2>&1 < /dev/null & echo $! > "$d/pid"; }
 const fakeLaunchctl = managerPrelude + `
 case $1 in
 print)
+  [ -f "$d/print-fails" ] && { echo "Could not query the domain" >&2; exit 5; }
   [ -f "$d/loaded" ] || exit 113
   if alive; then printf 'job = {\n\tstate = running\n\tpid = %s\n}\n' "$(cat "$d/pid")"
   else printf 'job = {\n\tstate = not running\n}\n'; fi ;;
@@ -76,7 +77,13 @@ func wakeServiceWorld(t *testing.T, ctx context.Context) func(goos string) wakes
 		}
 		service.GOOS, service.Version, service.Commit = goos, "0.1.0", "abc1234"
 		service.Systemd = tools
+		// Remove reads the default wake store for a recorded custody drain,
+		// so it runs under the HOME the service was taken in.
+		home := os.Getenv("HOME")
 		t.Cleanup(func() {
+			restore := os.Getenv("HOME")
+			_ = os.Setenv("HOME", home)
+			defer func() { _ = os.Setenv("HOME", restore) }()
 			if _, err := service.Remove(context.Background()); err != nil {
 				t.Errorf("stop the test's service: %v", err)
 			}
@@ -276,5 +283,35 @@ func TestAddingTheMachineStartsItsWakeService(t *testing.T) {
 	out, err = add(selected)
 	if calls := managerCalls(t); err != nil || strings.Count(out, "\n") != 1 || len(calls) != 0 {
 		t.Fatalf("add again: %q, %v, calls %q", out, err, calls)
+	}
+}
+
+// A launchd query that fails, other than launchd's "no such job", leaves the
+// plist and the job in place: removing the plist of a job still loaded would
+// leave a running service no command can see.
+func TestRemovingTheWakeServiceNeedsLaunchdsAnswer(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	take := wakeServiceWorld(t, ctx)
+	t.Setenv("HOME", canonicalDir(t))
+	service := take("darwin")
+	if started, _, err := service.Install(ctx); err != nil || !started {
+		t.Fatalf("install: %t, %v", started, err)
+	}
+	fails := filepath.Join(os.Getenv("HOME"), ".manager", "print-fails")
+	writeFileMode(t, fails, "", 0o600)
+	removed, err := service.Remove(ctx)
+	var refused *wakeservice.Error
+	if !errors.As(err, &refused) || refused.Code != wakeservice.CodeManager || removed {
+		t.Fatalf("a failed launchd query still removed the service: %t, %v", removed, err)
+	}
+	if _, err := os.Stat(service.UnitPath()); err != nil {
+		t.Fatalf("the plist of a job launchd may still hold was removed: %v", err)
+	}
+	if err := os.Remove(fails); err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := service.Remove(ctx); err != nil || !removed {
+		t.Fatalf("remove once launchd answers: %t, %v", removed, err)
 	}
 }
