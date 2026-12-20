@@ -75,9 +75,6 @@ func runCLI(args []string, out, errOut io.Writer) int {
 		}
 		return 0
 	}
-	if err := attachPermanentRunFixture(root, args); err != nil {
-		return reportCommandError(root, stdout, err, true)
-	}
 	if code, dispatched, err := dispatchFrameworkCommand(root, args); dispatched {
 		if err == nil {
 			return code

@@ -158,17 +158,15 @@ type Registration struct {
 	// True only for an accepted normalized in-memory snapshot. Reconciliation
 	// validates fresh disk state; dispatch must retain this last-good snapshot.
 	bindingsNormalized  bool
-	permanentReceive    *PermanentReceive
-	Permanent           *PermanentReceiverKey `json:"permanent_receiver,omitempty"`
-	Home                string                `json:"home"`
-	IdentityHome        string                `json:"identity_home"`
-	Delivery            string                `json:"delivery"`
-	RuntimeDelivery     string                `json:"runtime_delivery,omitempty"`
-	PrimaryIdentityHome string                `json:"primary_identity_home,omitempty"`
-	ReceiveIdentities   []ReceiveIdentity     `json:"receive_identities,omitempty"`
-	PresenceIdentities  []PresenceIdentity    `json:"presence_identities,omitempty"`
-	Backend             string                `json:"backend,omitempty"`
-	RegisteredAt        time.Time             `json:"registered_at"`
+	Home                string             `json:"home"`
+	IdentityHome        string             `json:"identity_home"`
+	Delivery            string             `json:"delivery"`
+	RuntimeDelivery     string             `json:"runtime_delivery,omitempty"`
+	PrimaryIdentityHome string             `json:"primary_identity_home,omitempty"`
+	ReceiveIdentities   []ReceiveIdentity  `json:"receive_identities,omitempty"`
+	PresenceIdentities  []PresenceIdentity `json:"presence_identities,omitempty"`
+	Backend             string             `json:"backend,omitempty"`
+	RegisteredAt        time.Time          `json:"registered_at"`
 }
 
 // Validate enforces explicit receive ownership, no double-consumed identity
@@ -185,16 +183,6 @@ func (r Registration) Normalized() (Registration, error) { return r.normalized()
 
 func (r Registration) normalized() (Registration, error) {
 	r = r.clone()
-	if r.Permanent != nil {
-		// The owner checks the live seat for admission. Historical completion
-		// must remain readable after the worker's grant material is gone.
-		if err := r.ValidatePermanentReceiver(); err != nil {
-			return Registration{}, err
-		}
-		r.IdentityHome = r.PrimaryIdentityHome
-		r.bindingsNormalized = true
-		return r, nil
-	}
 	if strings.TrimSpace(r.Home) == "" || !filepath.IsAbs(strings.TrimSpace(r.Home)) {
 		return Registration{}, fmt.Errorf("--home must be an absolute instance home path")
 	}

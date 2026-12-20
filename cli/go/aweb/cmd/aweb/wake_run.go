@@ -28,21 +28,12 @@ import (
 func newWakeRunCommand(stateDir *string, stateDirFlag func(*cobra.Command), noArgs cobra.PositionalArgs) *cobra.Command {
 	var maxStreams int
 	var frameworkBin, frameworkNode string
-	var permanentFixture *bool
 	cmd := &cobra.Command{
 		Use:   "run",
 		Short: "Run the standing wake broker in the foreground",
 		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			var cfg wake.Config
-			if *permanentFixture {
-				if *stateDir == "" {
-					return usage("the permanent wake fixture requires its own explicit --state-dir")
-				}
-				if err := configurePermanentWakeFixture(&cfg, *stateDir); err != nil {
-					return err
-				}
-			}
 			store, err := wakeStore(*stateDir, false)
 			if err != nil {
 				return err
@@ -91,28 +82,25 @@ func newWakeRunCommand(stateDir *string, stateDirFlag func(*cobra.Command), noAr
 
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
-			if *stateDir == "" && (permanentFixture == nil || !*permanentFixture) {
+			if *stateDir == "" {
 				cfg.Store = store
 				if err := configureMachineCustody(ctx, &cfg, proof); err != nil {
 					logf("resident custody unavailable in the wake process: %v", err)
 				}
 			}
 			broker, err := wake.NewBroker(wake.Config{
-				AuthorizePermanentReceive: cfg.AuthorizePermanentReceive,
-				AuthorizePermanentOutcome: cfg.AuthorizePermanentOutcome,
-				RecoverPermanentMint:      cfg.RecoverPermanentMint,
-				AttachResidentCustody:     cfg.AttachResidentCustody,
-				Store:                     store,
-				Session:                   &session.ExecClient{Node: interpreter.Path, Launcher: proof.Launcher},
-				Framework:                 framework,
-				ChannelCore:               wake.NewChannelCoreRunner(store),
-				OpenStream:                wakeStreamOpener,
-				ReloadStream:              wakeStreamOpener,
-				Heartbeat:                 wakeHeartbeat,
-				MaxStreams:                maxStreams,
-				Version:                   version,
-				Commit:                    commit,
-				PinStorePath:              pins,
+				AttachResidentCustody: cfg.AttachResidentCustody,
+				Store:                 store,
+				Session:               &session.ExecClient{Node: interpreter.Path, Launcher: proof.Launcher},
+				Framework:             framework,
+				ChannelCore:           wake.NewChannelCoreRunner(store),
+				OpenStream:            wakeStreamOpener,
+				ReloadStream:          wakeStreamOpener,
+				Heartbeat:             wakeHeartbeat,
+				MaxStreams:            maxStreams,
+				Version:               version,
+				Commit:                commit,
+				PinStorePath:          pins,
 				// The exclusive register answers a stored registration as
 				// held only when the standing loader accepts it.
 				AcceptRegistration: acceptStandingRegistration,
@@ -164,7 +152,6 @@ func newWakeRunCommand(stateDir *string, stateDirFlag func(*cobra.Command), noAr
 	cmd.Flags().StringVar(&frameworkBin, "framework-bin", "", "Absolute path of the launcher of a relocated copy of the bound framework bundle (default $"+frameworkBinEnv+", else framework/aweb-framework beside this executable)")
 	cmd.Flags().StringVar(&frameworkNode, "framework-node", "", "Absolute canonical path of the pinned host Node.js that runs the framework")
 	stateDirFlag(cmd)
-	permanentFixture = permanentWakeFixtureOptions(cmd)
 	return cmd
 }
 
