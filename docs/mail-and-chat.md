@@ -129,7 +129,7 @@ settled by the read of the message by its ID (`GET /v1/messages/{id}`).
 | `sent` | The service stored the mail now, or answered an exact retry with its stored result. | 0 |
 | `sent_before` | The ID is taken, or the service refused the send, and the read by ID shows this mail: the same sender, conversation and body, and for a thread act the same act (for a question, the same choices and version). For a new thread: the same sender, recipient, subject and body. Nothing was sent again. | 0 |
 | `sent_before_body_not_compared` | As `sent_before`, but the stored mail is encrypted: its sender and its conversation (or recipient) are compared, its body is not. | 0 |
-| `conflict` | Another message has the ID: another sender, conversation, recipient, subject, body or choices. Nothing was sent. Code `message_id_conflict`. Send this mail under a new ID. | 2 |
+| `conflict` | Another message has the ID: another sender, conversation, recipient, subject, body or act. Nothing was sent. Code `message_id_conflict`. Send this mail under a new ID. | 2 |
 | `unknown` | The outcome cannot be told: no answer, a 5xx, or a 409 for the ID whose read fails, is missing (404) or does not verify. Code `unknown_outcome`. Run the same command again under the same ID. | 75 |
 
 With `--json`, the answer has `result` beside `message_id`, and
@@ -680,6 +680,11 @@ reads the same to every client that knows it.
   mail: they show no question for it. A person on such a client cannot pick
   a choice; they write words, and the agent closes the question with
   `answered_by`.
+- A mail of the person that carries an act of version 2 (`answered_by`, or a
+  v2 ask) is an act to this client, not words: it does not close an open v1
+  question, while a client before version 2 reads it as words that do. This
+  client never sends those acts from the person, so only a crafted mail does
+  this.
 
 **A dropped question.** The person asked may resolve the thread while the
 question to them is open. They send the resolve to the asker. It is the same

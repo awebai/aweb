@@ -66,16 +66,20 @@ func TestThreadActVectors(t *testing.T) {
 	}
 }
 
-// threadActV2Vectors are mails of two parties, an agent and its person, with
-// the acts of a v2 question and mails whose field is no act.
+// threadActV2Party is a party of the v2 vectors.
+type threadActV2Party struct {
+	DID      string `json:"did"`
+	StableID string `json:"stable_id"`
+}
+
+// threadActV2Vectors are mails of an agent and its person (and one to another
+// identity), with the acts of a v2 question and mails whose field is no act.
 type threadActV2Vectors struct {
-	Agent, Person struct {
-		DID      string `json:"did"`
-		StableID string `json:"stable_id"`
-	}
-	Messages []struct {
+	Agent, Person, Other threadActV2Party
+	Messages             []struct {
 		Name           string     `json:"name"`
 		From           string     `json:"from"`
+		To             string     `json:"to"`
 		MessageID      string     `json:"message_id"`
 		ConversationID string     `json:"conversation_id"`
 		SignedPayload  string     `json:"signed_payload"`
@@ -93,11 +97,12 @@ func TestThreadActV2Vectors(t *testing.T) {
 	if err := json.Unmarshal(raw, &vectors); err != nil {
 		t.Fatal(err)
 	}
+	parties := map[string]threadActV2Party{"agent": vectors.Agent, "person": vectors.Person, "other": vectors.Other}
 	read := map[string]int{}
 	for _, v := range vectors.Messages {
-		sender, recipient := vectors.Agent, vectors.Person
-		if v.From == "person" {
-			sender, recipient = vectors.Person, vectors.Agent
+		sender, recipient := parties[v.From], parties[v.To]
+		if sender.DID == "" || recipient.DID == "" {
+			t.Fatalf("%s: from %q to %q", v.Name, v.From, v.To)
 		}
 		if status, err := VerifySignedPayload(v.SignedPayload, v.Signature, sender.DID, sender.DID); err != nil || status != Verified {
 			t.Errorf("%s: %s, %v", v.Name, status, err)

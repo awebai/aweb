@@ -209,18 +209,32 @@ func (s *threadState) answeredBy(id string, act *awid.SignedThreadAct, words map
 	if !ok || by.at <= open.askedAt {
 		return false, ""
 	}
-	switch by.message.VerificationStatus {
-	case awid.Verified, awid.VerifiedCustodial:
-	case awid.Failed, awid.VerifiedLegacy:
-		return false, ""
-	default:
+	if why, unchecked := personWords(by.message, open); unchecked {
 		return false, fmt.Sprintf("message %s cannot be checked (%s)", act.By, by.message.VerificationStatus)
-	}
-	if from, to := by.message.SignedMailParties(); from != open.person.stableID || to != open.asker.id() {
+	} else if why != "" {
 		return false, ""
 	}
 	open.State, open.ClosedBy, open.AnsweredByAct = questionAnswered, act.By, id
 	return true, ""
+}
+
+// personWords says whether message, a plain mail of the thread, is the words
+// of the person that question asks, to its asker, which an answered_by act
+// can name: "" when it is, and else why not. unchecked is set when its
+// signature cannot be checked now. The state (answeredBy) and the command
+// that sends the act (theirWords) both read words by it.
+func personWords(message awid.InboxMessage, question *threadQuestion) (why string, unchecked bool) {
+	switch message.VerificationStatus {
+	case awid.Verified, awid.VerifiedCustodial:
+	case awid.Failed, awid.VerifiedLegacy:
+		return fmt.Sprintf("its signature is %s", message.VerificationStatus), false
+	default:
+		return fmt.Sprintf("it cannot be checked now (%s)", message.VerificationStatus), true
+	}
+	if from, to := message.SignedMailParties(); from != question.person.stableID || to != question.asker.id() {
+		return "it is not the person's own mail to the one who asked", false
+	}
+	return "", false
 }
 
 // resolutionPeer returns the other party if caller can resolve or reopen.
@@ -949,15 +963,10 @@ func theirWords(conversationID string, messages []awid.InboxMessage, question *t
 		case message.ThreadAct() != nil:
 			return awid.InboxMessage{}, refuse("not_their_words", "message %s is a thread act, not words", by)
 		}
-		switch message.VerificationStatus {
-		case awid.Verified, awid.VerifiedCustodial:
-		case awid.Failed, awid.VerifiedLegacy:
-			return awid.InboxMessage{}, refuse("not_their_words", "message %s does not count: its signature is %s", by, message.VerificationStatus)
-		default:
-			return awid.InboxMessage{}, &refusal{code: "not_their_words", exit: exitUnknownOutcome, message: fmt.Sprintf("message %s cannot be checked now (%s); nothing was sent", by, message.VerificationStatus)}
-		}
-		if from, to := message.SignedMailParties(); from != question.person.stableID || to != question.asker.id() {
-			return awid.InboxMessage{}, refuse("not_their_words", "message %s is not the person's own mail to you", by)
+		if why, unchecked := personWords(message, question); unchecked {
+			return awid.InboxMessage{}, &refusal{code: "not_their_words", exit: exitUnknownOutcome, message: fmt.Sprintf("message %s: %s; nothing was sent", by, why)}
+		} else if why != "" {
+			return awid.InboxMessage{}, refuse("not_their_words", "message %s does not count: %s", by, why)
 		}
 		return message, nil
 	}

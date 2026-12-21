@@ -593,14 +593,17 @@ to a reader that does not know the field. See
 
 ### `thread-act-v2.json`
 
-A v2 question and the act `answered_by`, between two parties, an agent and its
-person, each with its own key: the signed mails, among them acts that are no
-act (a `v` other than 2, a `v` on another act, `answered_by` with a field
-missing or added), and threads of those mails. Each thread gives every mail
-the status its reader's checks gave it, and the state both participants
-derive from them: words leave a v2 question open and still close a v1 one,
-`answered_by` counts only when its `by` is the person's counted words after
-the question, and a `by` that cannot be checked stops the derivation. See
+A v2 question and the act `answered_by`, between an agent and its person,
+each with its own key (`other` is only a recipient): the signed mails, among
+them acts that are no act (a `v` other than 2, a `v` on another act,
+`answered_by` with a field missing or added), and threads of those mails.
+Each thread gives every mail the status its reader's checks gave it, and the
+state both participants derive from them: words leave a v2 question open and
+still close a v1 one; `answered_by` counts only from the asker to the person,
+on the open v2 question, when its `by` is the person's counted words after the
+question; it does not count to another recipient, on an unknown or closed
+question, after a withdraw, a second time, or when `by` names an act; and a
+`by` that cannot be checked stops the derivation. See
 [questions in a thread](../mail-and-chat.md#questions-in-a-thread), "Words and a question".
 
 ### `decision-display-v1.json`

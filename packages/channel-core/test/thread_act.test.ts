@@ -16,9 +16,11 @@ const vectorsV2 = JSON.parse(
 ) as {
   agent: Party;
   person: Party;
+  other: Party;
   messages: {
     name: string;
     from: "agent" | "person";
+    to: "agent" | "person" | "other";
     message_id: string;
     conversation_id: string;
     body: string;
@@ -48,8 +50,8 @@ test("mail with a thread act is verified mail", async () => {
 test("mail with a v2 question's act is verified mail", async () => {
   expect(vectorsV2.messages.length).toBeGreaterThan(0);
   for (const m of vectorsV2.messages) {
-    const [sender, recipient] =
-      m.from === "person" ? [vectorsV2.person, vectorsV2.agent] : [vectorsV2.agent, vectorsV2.person];
+    const sender = vectorsV2[m.from];
+    const recipient = vectorsV2[m.to];
     expect(await verifySignedPayload(m.signed_payload, m.signature, sender.did, sender.did), m.name).toBe("verified");
     expect(signedPayloadConversationStatus(m.signed_payload, m.conversation_id), m.name).toBe("verified");
     expect(

@@ -650,6 +650,7 @@ func TestThreadActV2Derivation(t *testing.T) {
 	var vectors struct {
 		Agent    party `json:"agent"`
 		Person   party `json:"person"`
+		Other    party `json:"other"`
 		Messages []struct {
 			Name           string `json:"name"`
 			From           string `json:"from"`
@@ -679,11 +680,12 @@ func TestThreadActV2Derivation(t *testing.T) {
 	if err := json.Unmarshal(raw, &vectors); err != nil {
 		t.Fatal(err)
 	}
+	parties := map[string]party{"agent": vectors.Agent, "person": vectors.Person, "other": vectors.Other}
 	mails := map[string]awid.InboxMessage{}
 	for _, m := range vectors.Messages {
-		sender := vectors.Agent
-		if m.From == "person" {
-			sender = vectors.Person
+		sender, ok := parties[m.From]
+		if !ok {
+			t.Fatalf("%s: from %q", m.Name, m.From)
 		}
 		mails[m.Name] = awid.InboxMessage{MessageID: m.MessageID, ConversationID: m.ConversationID, FromDID: sender.DID, FromStableID: sender.StableID, SignedPayload: m.SignedPayload}
 	}
