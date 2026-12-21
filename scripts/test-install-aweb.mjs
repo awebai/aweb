@@ -350,6 +350,21 @@ test('a Node.js another user could change is refused, naming every path, before 
   assert.doesNotMatch(own.stdout + own.stderr, /Downloading/);
 });
 
+// A Node.js older than 16 gets the floor message before anything else runs
+// it, the ownership check included, whose String.prototype.replaceAll needs
+// Node 15 (aweb-aegn.12.5). The stand-in is this Node, preloaded to report
+// 14.21.3 and to lack what Node 14 lacks.
+test('a Node.js older than 16 is told the floor, and nothing is installed', () => {
+  const shim = join(root, 'node-14.mjs');
+  writeFileSync(shim, 'Object.defineProperty(process, "versions", { value: { ...process.versions, node: "14.21.3" } });\n'
+    + 'Object.defineProperty(process, "version", { value: "v14.21.3" });\ndelete String.prototype.replaceAll;\n');
+  const old = install({ url: 'https://127.0.0.1:9/never', env: { NODE_OPTIONS: `--import=${pathToFileURL(shim)}` } });
+  refused(old, /^install-aweb\.sh: aweb needs Node\.js 16 or later; this is 14\.21\.3\.$/m);
+  assert.ok(old.stderr.includes('https://nodejs.org/en/download'), old.stderr);
+  assert.doesNotMatch(old.stderr, /replaceAll|TypeError|other users may/);
+  assert.doesNotMatch(old.stdout + old.stderr, /Downloading/);
+});
+
 test('piped to sh, the directory it runs from never selects a local install', () => {
   // What a pair beside an install.sh looked like: under curl | sh, $0 is "sh".
   const run = install({ url: release('ambient'), files: { sh: '', 'build-receipt.json': '{"version":"9.9.9"}' } });
