@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/personlocal"
@@ -464,7 +465,13 @@ func TestJourneyMessagesKeepTheStandard(t *testing.T) {
 // Each success on the journey says what is now true and the command to
 // type next (the first-run analysis, W4: J29, J35, J36, J37).
 func TestJourneySuccessesSayWhatIsNext(t *testing.T) {
-	t.Setenv("TZ", "UTC")
+	// The expiry is said in this machine's time zone: time.Local is read
+	// once per process, so the wanted text is computed in it, not set.
+	expires, err := time.Parse(time.RFC3339, "2026-12-28T14:00:00Z")
+	if err != nil {
+		t.Fatal(err)
+	}
+	until := expires.Local().Format("Mon 2 Jan 15:04 MST")
 	for name, c := range map[string]struct{ got, want string }{
 		"J35, a new thread": {newThreadSent("aweb-agent-1", " Hello ", "c-1", "m-1"),
 			"Sent to aweb-agent-1: \"Hello\". The answer comes by mail; read it with:\n\n  aweb mail inbox\n\nDetail: conversation_id=c-1, message_id=m-1\n"},
@@ -479,7 +486,7 @@ func TestJourneySuccessesSayWhatIsNext(t *testing.T) {
 				"To reply, write your answer in a file and run this, with the Message ID of the mail you answer in place of MESSAGE_ID and the file's name in place of FILE:\n\n  aweb mail reply MESSAGE_ID --body-file FILE\n"},
 		"J29, an invitation": {formatHostedInvite(hostedInviteOutput{Address: "bob@example.com", TeamID: "main:acme.aweb.ai", AliasHint: "bob",
 			ExpiresAt: "2026-12-28T14:00:00Z", Invitation: "aw_inv_v1_example", Service: "https://dashboard.aweb.ai"}),
-			"Invited bob@example.com to main:acme.aweb.ai, until Mon 28 Dec 14:00 UTC.\nTheir name in the team: bob\n" +
+			"Invited bob@example.com to main:acme.aweb.ai, until " + until + ".\nTheir name in the team: bob\n" +
 				"Send them this, privately; the invitation works only for bob@example.com:\n\n" +
 				"  1. Install aweb.\n  2. Run: aweb auth login bob@example.com\n  3. Run: aweb team join\n     and paste this invitation when it asks:\n\naw_inv_v1_example\n"},
 	} {
