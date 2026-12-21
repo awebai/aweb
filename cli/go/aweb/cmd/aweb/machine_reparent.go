@@ -21,10 +21,10 @@ import (
 func newMachineReparentCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "re-parent",
-		Short: "Move this machine to the person signed in here. Its agents move with it; its ID, key and team memberships stay",
-		Long: "Move this machine to the person signed in here. Its agents move with it; its ID, key and team memberships stay.\n\n" +
+		Short: "Move this machine to the person signed in here. Agents you start on it from now on answer to you",
+		Long: "Move this machine to the person signed in here. " + agentsAfterMove + "\n\n" +
 			"Use it when you added this machine under an ID you no longer have, such as a lost key, and you are signed in with your new one. " +
-			"It shows from whom to whom the machine moves and how many agents follow, and asks once before you sign. " +
+			"It shows from whom to whom the machine moves, and asks once before you sign. " +
 			"A machine another person added is not yours to move: remove it with aweb machine remove.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -45,21 +45,19 @@ func newMachineReparentCommand() *cobra.Command {
 				if out.Status == "already_yours" {
 					return "This machine is already yours.\n"
 				}
-				return fmt.Sprintf("This machine is yours now. Its agents moved with it (%s).\n", agentCount(out.Agents))
+				return "This machine is yours now. " + agentsAfterMove + "\n"
 			})
 		},
 	}
 }
 
 // machineReparentOutput is aweb machine re-parent's answer: the machine, the
-// person it answers to now and the one it answered to, and how many agents
-// moved with it.
+// person it answers to now and the one it answered to.
 type machineReparentOutput struct {
 	Status  string `json:"status"`
 	ID      string `json:"did_aw"`
 	HumanID string `json:"human_id"`
 	From    string `json:"from,omitempty"`
-	Agents  int    `json:"agents"`
 }
 
 // executeMachineReparent moves this machine to the person signed in here
@@ -67,7 +65,8 @@ type machineReparentOutput struct {
 // person signs the machine's certificate under themselves, the machine's own
 // key proves it, and the registry replaces the head the machine has
 // installed. Its ID, key and team memberships stay, and its agents, whose
-// parent is the machine, move with it. A machine already theirs answers so.
+// parent is the machine, answer to the person from their next start. A
+// machine already theirs answers so.
 func executeMachineReparent(ctx context.Context, person *personSelection, registry string, resolver awid.TXTResolver) (machineReparentOutput, error) {
 	machine, err := addedMachineHome()
 	if err != nil {
@@ -116,10 +115,6 @@ func reparentMachineAt(ctx context.Context, person *personSelection, registry st
 	if err != nil {
 		return machineReparentOutput{}, err
 	}
-	agents, err := awconfig.IDIssuanceFileStore{Dir: awconfig.IdentityIssuanceDir(machine.Root)}.Subjects()
-	if err != nil {
-		return machineReparentOutput{}, err
-	}
 	issuer := issuerSelection{Person: person}
 	invitation, err := executeIDChildInvite(ctx, issuer, idChildInviteRequest{Kind: "agent", Recipient: who.ID, SubjectID: who.ID, SubjectKey: identity.DID, Expires: machineInvitationExpiry, Resolver: resolver})
 	if err != nil {
@@ -133,7 +128,7 @@ func reparentMachineAt(ctx context.Context, person *personSelection, registry st
 		return machineReparentOutput{}, err
 	}
 	// The request was made here, by this command: the person is asked only
-	// whether to move the machine, from whom to whom, with its agents.
+	// whether to move the machine, from whom to whom.
 	confirm := *person
 	confirm.Show = io.Discard
 	to := person.Address
@@ -145,7 +140,7 @@ func reparentMachineAt(ctx context.Context, person *personSelection, registry st
 		was = from
 	}
 	confirm.Confirm = func(string) (bool, error) {
-		return person.Confirm(fmt.Sprintf("Move this machine from %s to %s? Its agents move with it (%s); its ID, key and team memberships stay. [y/N] ", was, to, agentCount(len(agents))))
+		return person.Confirm(fmt.Sprintf("Move this machine from %s to %s? %s [y/N] ", was, to, agentsAfterMove))
 	}
 	response, read, err := approveIDChild(ctx, issuerSelection{Person: &confirm}, requested.RequestID, resolver, nil)
 	if err != nil {
@@ -158,7 +153,7 @@ func reparentMachineAt(ctx context.Context, person *personSelection, registry st
 		}
 		return machineReparentOutput{}, err
 	}
-	return machineReparentOutput{Status: "moved", ID: who.ID, HumanID: person.ID, From: from, Agents: len(agents)}, nil
+	return machineReparentOutput{Status: "moved", ID: who.ID, HumanID: person.ID, From: from}, nil
 }
 
 // addedMachineHome is this user's machine identity, once it has been added:
@@ -190,10 +185,8 @@ func machineHead(machine standinghome.Home) (string, error) {
 	return chain.Leaf().CertificateID()
 }
 
-// agentCount is n agents, in words.
-func agentCount(n int) string {
-	if n == 1 {
-		return "1 agent"
-	}
-	return fmt.Sprintf("%d agents", n)
-}
+// agentsAfterMove is what a move does to the machine's agents and the rest:
+// a running agent carries the machine's chain from its start, so it answers
+// to the new person once restarted (id-certificates.md: descendants keep the
+// old ancestry until refreshed; aweb-fable 609f871c).
+const agentsAfterMove = "Agents you start on it from now on answer to you; agents running now do once restarted. Its ID, key and team memberships stay."

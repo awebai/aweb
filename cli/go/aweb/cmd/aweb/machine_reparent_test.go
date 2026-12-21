@@ -7,9 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
@@ -32,6 +34,11 @@ func TestAMachineMovesToThePersonSignedInHere(t *testing.T) {
 		Prompt:   func(string) ([]byte, error) { return []byte(personPassphrase), nil },
 		Terminal: func() error { return nil },
 		Confirm:  func(string) (bool, error) { return true, nil }}
+	// A machine not added yet has nothing to move.
+	var notAdded *refusal
+	if out, err := executeMachineReparent(ctx, original, w.Stack.RegistryURL, resolver); !errors.As(err, &notAdded) || notAdded.code != "machine_not_added" {
+		t.Fatalf("a move before the machine is added: %+v, %v", out, err)
+	}
 	added, err := executeMachineAdd(ctx, original, w.Stack.RegistryURL, resolver)
 	if err != nil || added.Status != "added" {
 		t.Fatalf("add: %+v, %v", added, err)
@@ -66,7 +73,7 @@ func TestAMachineMovesToThePersonSignedInHere(t *testing.T) {
 	// No sign-in here names the person who added it, so the question names
 	// their ID.
 	was := w.Person.StableID
-	question := "Move this machine from " + was + " to ana.new@example.test? Its agents move with it (1 agent); its ID, key and team memberships stay. [y/N] "
+	question := "Move this machine from " + was + " to ana.new@example.test? " + agentsAfterMove + " [y/N] "
 
 	// A no signs nothing: the machine still answers to the founder.
 	var declined *awid.IDCertificateError
@@ -93,9 +100,32 @@ func TestAMachineMovesToThePersonSignedInHere(t *testing.T) {
 	if err != nil || who.ID != added.ID || who.HumanID == nil || *who.HumanID != replaced.Person.StableID {
 		t.Fatalf("the moved machine is %+v (%v), want %s under %s", who, err, added.ID, replaced.Person.StableID)
 	}
+	// The agent running through the move still carries the machine's old
+	// certificate, so it does not verify, and what it is shown says why and
+	// what to do.
 	agentWho, err := executeWho(ctx, agent, "", resolver)
-	if err != nil || agentWho.HumanID == nil || *agentWho.HumanID != replaced.Person.StableID {
-		t.Fatalf("the machine's agent answers to %+v (%v), want %s", agentWho, err, replaced.Person.StableID)
+	if err != nil || agentWho.Reason != string(awid.IDRefusalSupersededCertificate) {
+		t.Fatalf("the running agent after the move: %+v (%v), want superseded_certificate", agentWho, err)
+	}
+	hint := "Its machine was moved to another person after it started; restart this agent to answer to them."
+	if shown := formatWhoAnswer(agentWho); !strings.HasSuffix(shown, "Human: unknown (superseded_certificate)\n"+hint+"\n") {
+		t.Fatalf("aweb who on the running agent shows:\n%s", shown)
+	}
+	// The check reads the agent's kept answer: nothing leaves.
+	raw, err := awid.New("http://127.0.0.1:9")
+	if err != nil {
+		t.Fatal(err)
+	}
+	running := messaging{Client: &aweb.Client{Client: raw}, Home: agent, parentStatus: &parentStatus{self: &parentSelf{who: agentWho, since: time.Now()}}}
+	var unverified *refusal
+	if err := checkParentAgent(ctx, running); !errors.As(err, &unverified) || unverified.code != "parent_requires_agent" ||
+		unverified.message != "the selected agent could not be verified; nothing was sent. "+hint {
+		t.Fatalf("the running agent's --parent: %v", err)
+	}
+	// An agent started after the move carries the new chain.
+	restarted := w.seatUnderMachine(t, ctx, resolvedHome(t, root), added.ID)
+	if who, err := executeWho(ctx, restarted, "", resolver); err != nil || who.HumanID == nil || *who.HumanID != replaced.Person.StableID {
+		t.Fatalf("an agent started after the move answers to %+v (%v), want %s", who, err, replaced.Person.StableID)
 	}
 	if now, err := os.ReadFile(filepath.Join(root, "signing.key")); err != nil || !bytes.Equal(now, key) {
 		t.Fatalf("the machine's key changed: %v", err)
@@ -104,11 +134,22 @@ func TestAMachineMovesToThePersonSignedInHere(t *testing.T) {
 		t.Fatalf("the machine's chain is still the founder's: %v", err)
 	}
 
-	// A move at the head read before the last one is refused, and changes
-	// nothing here.
+	// Asked again, the machine is already theirs: nothing is signed.
+	asked = nil
+	if again, err := executeMachineReparent(ctx, replacement(true), w.Stack.RegistryURL, resolver); err != nil || again.Status != "already_yours" || len(asked) != 0 {
+		t.Fatalf("a second move: %+v, %v, asked %q", again, err, asked)
+	}
+
+	// A move to a third person at the head read before the last move is
+	// refused, and changes nothing here.
+	third := registeredPerson(t, ctx, w.Stack, w.Stack.RegistryURL, w.Domain, w.NamespaceKey)
+	late := &personSelection{ID: third.Person.StableID, Domain: third.Domain, Keychain: third.Keychain, Show: &bytes.Buffer{}, Address: "someone@example.test",
+		Prompt:   func(string) ([]byte, error) { return []byte(personPassphrase), nil },
+		Terminal: func() error { return nil },
+		Confirm:  func(string) (bool, error) { return true, nil }}
 	chain, _ = os.ReadFile(filepath.Join(root, standinghome.InstalledChainFile))
 	var stale *refusal
-	if out, err := reparentMachineAt(ctx, replacement(true), w.Stack.RegistryURL, resolver, before); !errors.As(err, &stale) || stale.code != "head_conflict" {
+	if out, err := reparentMachineAt(ctx, late, w.Stack.RegistryURL, resolver, before); !errors.As(err, &stale) || stale.code != "head_conflict" {
 		t.Fatalf("a move at a stale head: %+v, %v", out, err)
 	}
 	if now, err := os.ReadFile(filepath.Join(root, standinghome.InstalledChainFile)); err != nil || !bytes.Equal(now, chain) {

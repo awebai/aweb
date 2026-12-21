@@ -365,6 +365,9 @@ func formatWhoAnswer(out whoAnswer) string {
 		fmt.Fprintf(&b, "No human: no human in its chain\n")
 	default:
 		fmt.Fprintf(&b, "Human: %s (%s)\n", out.Outcome, out.Reason)
+		if hint := movedMachineHint(out); hint != "" {
+			fmt.Fprintf(&b, "%s\n", hint)
+		}
 	}
 	if len(out.Chain) > 0 {
 		fmt.Fprintf(&b, "Chain: %s", out.Domain)
@@ -374,6 +377,18 @@ func formatWhoAnswer(out whoAnswer) string {
 		b.WriteString("\n")
 	}
 	return b.String()
+}
+
+// movedMachineHint is the sentence for a local agent still carrying its
+// machine's certificate from before the machine was moved to another person
+// (aweb machine re-parent): a superseded registered certificate above a
+// did:key agent. Restarting the agent gives it the machine's current chain
+// (aweb-fable 609f871c).
+func movedMachineHint(who whoAnswer) string {
+	if who.Reason == string(awid.IDRefusalSupersededCertificate) && strings.HasPrefix(who.ID, "did:key:") {
+		return "Its machine was moved to another person after it started; restart this agent to answer to them."
+	}
+	return ""
 }
 
 // exportMailEnvelope is aw's: the one exact message's original signed bytes,
