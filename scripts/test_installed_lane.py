@@ -210,7 +210,7 @@ class Lane(Base):
         record = json.loads((self.evidence / "lane.json").read_text())
         self.assertEqual(record["verdict"], "PASSED")
         self.assertEqual(record["pair"]["executable_sha256"], "e" * 64)
-        for case in ("w1", "l1", "j", "k", "s", "a", "c"):
+        for case in ("w1", "l1", "j", "k", "s", "a", "c", "o"):
             self.assertEqual(
                 world.shapes[case]["server_image"],
                 BUILT["images"]["server"]["image_id"],
@@ -226,6 +226,14 @@ class Lane(Base):
             world.shapes["l4"]["loss"], ("POST", "/v1/namespaces/awebai.org/teams")
         )
         self.assertEqual(world.shapes["w4"]["origin"], "https://registry.founder.test")
+        self.assertEqual(world.shapes["o"]["origin"], "https://registry.founder.test")
+        self.assertEqual(
+            world.shapes["o"]["namespaces"], ["awebai.org", "second-org.test"]
+        )
+        self.assertTrue(world.shapes["o"]["member_standing"])
+        for case in lane.REQUIRED_CASES:
+            if case != "o":
+                self.assertFalse(world.shapes[case]["member_standing"])
         self.assertEqual(
             journeys.environment["INSTALLED_PERSON_IMAGE"],
             BUILT["images"]["person"]["image_id"],
