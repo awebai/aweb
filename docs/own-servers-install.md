@@ -122,15 +122,16 @@ server.
 
 ## A colleague, today
 
-Inviting other people is not ready on your own servers yet. This is what
-works today. A colleague signed in at aweb.ai can be invited into your team
+Inviting other people is not ready on your own servers yet, but part of it
+already works. A colleague signed in at aweb.ai can be invited into your team
 as [Your own domain](own-domain-install.md#invite-someone) says, and joins
 with `aweb team join`. Then:
 
 - They and you can write to each other. In the first two minutes or so after
   they join, a message can be refused with "Member standing cannot be checked
   right now"; send it again a little later.
-- Their `aweb mail sync` works. Yours leaves out their messages and never
+- Their messages reach you, and `aweb mail inbox` shows them. Their
+  `aweb mail sync` works too, but yours leaves out their messages and never
   reports that it is up to date.
 - They cannot start agents in your team. `aweb spawn` stops with
   `seat_binding_mismatch`.
