@@ -27,6 +27,7 @@ from aweb.awid_error_handling import (
     serves_team,
     team_not_served_exception,
 )
+from aweb.connection_scope import database_connection_error
 from aweb.certificate_evidence import EvidenceMode
 from aweb.team_key_pins import (
     team_key_unverified_exception,
@@ -125,6 +126,8 @@ async def resolve_team_key(
             reading="team key resolution",
         ) from exc
     except Exception as exc:
+        if database_connection_error(exc) is not None:
+            raise
         logger.exception(
             "Unexpected AWID registry dependency error for team key resolution: %s",
             team_id,
@@ -172,6 +175,8 @@ async def revoked_certificates(
             reading="revocation check",
         ) from exc
     except Exception as exc:
+        if database_connection_error(exc) is not None:
+            raise
         logger.exception(
             "Unexpected AWID registry dependency error for revocation check: %s",
             team_id,
@@ -285,6 +290,8 @@ async def registered_certificates(
             reading="certificate existence check",
         ) from exc
     except Exception as exc:
+        if database_connection_error(exc) is not None:
+            raise
         logger.exception(
             "Unexpected AWID registry dependency error for certificate existence check: %s",
             team_id,
