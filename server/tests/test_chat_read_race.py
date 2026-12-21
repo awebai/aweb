@@ -14,6 +14,8 @@ from aweb.messaging.chat import (
     send_in_session,
 )
 from aweb.lifecycle import _cleanup_chat_participants
+from aweb.messaging.chat_models import SendMessageRequest
+from aweb.messaging.chat_send import _record_wait
 from aweb.service_errors import ValidationError
 from member_rows import member_name_prefix
 
@@ -473,14 +475,13 @@ async def test_participant_cleanup_and_send_take_the_session_row_in_one_order(
         participant_rows=[alice, bob],
         created_by="alice",
     )
-    await aweb_db.execute(
-        """
-        UPDATE {{tables.chat_sessions}}
-        SET wait_seconds = 60, wait_started_at = now(), wait_started_by = $2
-        WHERE session_id = $1
-        """,
-        session_id,
-        bob["agent_id"],
+    # Bob's last message started a wait, as a send with wait_seconds records it.
+    await _record_wait(
+        db,
+        SendMessageRequest(body="wait for me", wait_seconds=60),
+        session_id=session_id,
+        message={"created_at": datetime.now(timezone.utc)},
+        actor_agent_id=str(bob["agent_id"]),
     )
 
     async def cleanup():
