@@ -203,10 +203,85 @@ test("what the key holder was asked is asked again, once its time is past; a mem
   assert.equal(changed.meta.reason, "seat_admission_unreadable");
 });
 
+test("a founder home's admission that did not end is asked again: the member it names is removed, and any other answer keeps the home", (t) => {
+  const h = home(t);
+  const team = { admission: "handoff", registry_url: "https://registry.example" };
+  const suspended = startedSeat(h, "import", team);
+  const intent = artifactRefs(h).intent("admit");
+  const request = JSON.stringify({ call: { arguments: { team: "admin", namespace: "acme.example", did: MEMBER, name: "dev-1" } } });
+  writeFileSync(intent, request);
+  const pinned = createHash("sha256").update(request).digest("hex");
+  const asked = withStep(suspended, "admit", { state: "intended", attempt_key: "k", intent: { path: intent, sha256: pinned } });
+  const { binding } = asked;
+  const answered = (fields = {}, admission = {}) => {
+    const json = {
+      surface: { name: "standing-seat-binding", version: 1 }, mode: "effect", operation: "admit", binding_id: binding.binding_id, attempt_key: "k", intent_sha256: pinned,
+      status: "admitted", registration: "current", ...fields,
+      admission: { team_id: binding.team.id, registry_url: "https://registry.example", member_did_key: "did:key:z6MkSeat", certificate_id: CERTIFICATE, ...admission },
+    };
+    return { status: 0, json, stdout: `${JSON.stringify(json)}\n` };
+  };
+  const again = ["/pair/aweb", "id", "team", "add-member", "--team", "admin", "--namespace", "acme.example", "--did", "did:key:z6MkSeat", "--name", "dev-1", "--local", "--expected-binding-file", intent, "--founder-home", "/founder", "--json"];
+  const admission = (answer) => ({ answer: (argv) => argv.includes("add-member") ? answer : nativeSuccess(argv) });
+
+  // The start admitted nothing (this run admits), or its answer was lost: the member is removed.
+  for (const status of ["admitted", "recovered", "already_admitted"]) {
+    const r = retire(h, asked, admission(answered({ status })));
+    assert.deepEqual([r.ran, r.meta], [[again, remove], { retired: true }], status);
+  }
+  // A retire that ran before removed the member: nothing is left to remove.
+  const removed = retire(h, asked, admission(answered({ status: "not_current", registration: "revoked" })));
+  assert.deepEqual([removed.ran, removed.meta], [[again], { retired: true }]);
+
+  // Whatever does not say that, of this attempt, keeps the home, and removes nothing.
+  const kept = {
+    "pending": answered({ status: "pending", registration: "unknown" }),
+    "not current under a stale key": answered({ status: "not_current", registration: "stale_key" }),
+    "not current, invalid": answered({ status: "not_current", registration: "invalid" }),
+    "another attempt's": answered({ attempt_key: "another" }),
+    "another intent's": answered({ intent_sha256: "1".repeat(64) }),
+    "another binding's": answered({ binding_id: "another" }),
+    "another seat's": answered({}, { member_did_key: "did:key:z6MkOther" }),
+    "another team's": answered({}, { team_id: "other:acme.example" }),
+    "revoked, of another seat": answered({ status: "not_current", registration: "revoked" }, { member_did_key: "did:key:z6MkOther" }),
+    "revoked, of another attempt": answered({ status: "not_current", registration: "revoked", attempt_key: "another" }),
+    "admitted with no certificate": answered({}, { certificate_id: "" }),
+    "admitted, registration unknown": answered({ registration: "unknown" }),
+    "no JSON": { status: 0, json: null, stdout: "" },
+    "ended by its limit": { status: -1, json: null, stdout: "" },
+  };
+  for (const [what, answer] of Object.entries(kept)) {
+    const r = retire(h, asked, admission(answer));
+    assert.deepEqual([r.ran, r.meta], [[again], { retired: false, reason: "seat_admission_unsettled" }], what);
+    assert.match(r.warning, /home is kept, and the next retire asks again/, what);
+  }
+  const held = retire(h, asked, admission({ status: 1, json: { error: { code: "seat_binding_unavailable", message: "founder home /founder stayed held by other runs" } } }));
+  assert.deepEqual([held.ran, held.meta.reason], [[again], "seat_admission_unsettled"]);
+  assert.match(held.warning, /stayed held by other runs/);
+
+  // The removal that fails keeps the home, and the next retire asks and removes again.
+  const failing = retire(h, asked, { answer: (argv) => argv.includes("add-member") ? answered({ status: "already_admitted" }) : { status: 1, json: { error: { code: "x", message: "rate limit exceeded" } } } });
+  assert.deepEqual([failing.ran, failing.meta.reason], [[again, remove], "seat_member"]);
+
+  // A request at another path than the fixed one asks nothing.
+  const lost = retire(h, withStep(suspended, "admit", { state: "intended", attempt_key: "k", intent: { path: join(h, "gone.json"), sha256: pinned } }), admission(answered()));
+  assert.deepEqual([lost.ran, lost.meta.reason], [[], "seat_admission_unreadable"]);
+  assert.match(lost.warning, /original admission intent could not be verified/);
+
+  // A request that is not the bytes the receipt pins asks nothing: the founder home would sign for
+  // whatever the file names now.
+  writeFileSync(intent, JSON.stringify({ call: { arguments: { team: "admin", namespace: "acme.example", did: "did:key:z6MkOther", name: "x" } } }));
+  const changed = retire(h, asked, admission(answered()));
+  assert.deepEqual([changed.ran, changed.meta.reason], [[], "seat_admission_unreadable"]);
+  assert.match(changed.warning, /original admission intent could not be verified/);
+});
+
 test("an admission whose outcome is not known, or not the receipt's, keeps the home", (t) => {
   const h = home(t);
   const intended = withStep(startedSeat(h, "import"), "admit", { state: "intended", attempt_key: "k", intent: { path: "/i", sha256: "0".repeat(64) } });
-  assert.equal(retire(h, intended).meta.reason, "seat_admission_unsettled");
+  // With no founder home and no key holder, there is no admitter on this computer to ask.
+  const alone = retire(h, intended, { env: { OATS_SETTINGS: "{}" } });
+  assert.deepEqual([alone.ran, alone.meta.reason], [[], "seat_admission_unsettled"]);
   const done = startedSeat(h, "admit");
   writeFileSync(artifactRefs(h).result("admit"), "{}");
   const changed = retire(h, done);
