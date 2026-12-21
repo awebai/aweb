@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/termtext"
@@ -42,18 +43,25 @@ type threadState struct {
 
 // threadQuestion is one question of a thread. ClosedBy is the message that
 // answered, withdrew or dropped it. An answered question with no Choice was
-// answered in words: ClosedBy is the person's mail that says them. A dropped
-// question's ClosedBy is the person's resolution of the thread.
+// answered in words: ClosedBy is the person's mail that says them, and for a
+// v2 question AnsweredByAct is the asker's act that says so. A dropped
+// question's ClosedBy is the person's resolution of the thread. V is 1 for a
+// question asked with no version, whose person's next words close it, and 2
+// for one that only an act closes.
 type threadQuestion struct {
-	MessageID string   `json:"message_id"`
-	To        string   `json:"to"`
-	Text      *string  `json:"text"`
-	Choices   []string `json:"choices"`
-	State     string   `json:"state"`
-	Choice    int      `json:"choice,omitempty"`
-	ClosedBy  string   `json:"closed_by,omitempty"`
-	asker     threadIdentity
-	person    threadIdentity
+	MessageID     string   `json:"message_id"`
+	To            string   `json:"to"`
+	V             int      `json:"v"`
+	Text          *string  `json:"text"`
+	Choices       []string `json:"choices"`
+	State         string   `json:"state"`
+	Choice        int      `json:"choice,omitempty"`
+	ClosedBy      string   `json:"closed_by,omitempty"`
+	AnsweredByAct string   `json:"answered_by_act,omitempty"`
+	asker         threadIdentity
+	person        threadIdentity
+	// askedAt is the question's place in the thread's mail.
+	askedAt int
 }
 
 // threadIdentity is a participant as a signature names them.
@@ -98,14 +106,18 @@ func (s *threadState) question(messageID string) *threadQuestion {
 func threadStateOf(conversationID string, messages []awid.InboxMessage, binding [2]string) threadState {
 	state := threadState{Questions: []threadQuestion{}}
 	counted := map[string]bool{}
+	// words are the thread's plain mails so far, by message ID, each with
+	// its place: what an answered_by act can name.
+	words := map[string]placedMail{}
 	conflict := false
-	for _, message := range messages {
+	for at, message := range messages {
 		id := message.MessageID
 		if counted[id] || message.ConversationID != conversationID {
 			continue
 		}
 		act := message.ThreadAct()
 		if act == nil {
+			words[id] = placedMail{at: at, message: message}
 			if len(state.Questions) == 0 {
 				if sender, recipient := message.SignedMailParties(); sender != "" && recipient != "" && sender != recipient {
 					if binding == [2]string{sender, recipient} || binding == [2]string{recipient, sender} {
@@ -115,8 +127,8 @@ func threadStateOf(conversationID string, messages []awid.InboxMessage, binding 
 					}
 				}
 			}
-			if open := state.open(); open != nil {
-				// The person's own words answer the question asked of them.
+			if open := state.open(); open != nil && open.V == 1 {
+				// The person's own words answer a v1 question asked of them.
 				switch message.VerificationStatus {
 				case awid.Verified, awid.VerifiedCustodial:
 					if sender, recipient := message.SignedMailParties(); sender == open.person.stableID && recipient == open.asker.id() {
@@ -150,7 +162,19 @@ func threadStateOf(conversationID string, messages []awid.InboxMessage, binding 
 			state.Unknown = "the conversation's signed mail does not establish its participant pair"
 			break
 		}
-		counted[id] = state.apply(id, act)
+		if act.Act == awid.ThreadAnsweredBy {
+			counts, unknown := state.answeredBy(id, act, words)
+			if unknown != "" {
+				// What comes after it waits for it.
+				state.Unknown = unknown
+				break
+			}
+			counted[id] = counts
+			continue
+		}
+		if counted[id] = state.apply(id, act); counted[id] && act.Act == awid.ThreadAsk {
+			state.Questions[len(state.Questions)-1].askedAt = at
+		}
 	}
 	if len(messages) > 0 && len(state.Questions) == 0 && (conflict || state.parties[0] == "") {
 		if state.Unknown == "" {
@@ -159,6 +183,44 @@ func threadStateOf(conversationID string, messages []awid.InboxMessage, binding 
 		state.Resolved, state.ResolvedBy = false, ""
 	}
 	return state
+}
+
+// placedMail is a mail of the thread and its place in the thread's mail.
+type placedMail struct {
+	at      int
+	message awid.InboxMessage
+}
+
+// answeredBy counts the asker's answered_by act id when it counts
+// (docs/mail-and-chat.md, "Words and a question"): it is from the asker to
+// the person asked, the question is open and of v2, and By names a plain mail
+// of words, after the question and before this act, that counts and that the
+// person asked signed to the asker. Then the question is answered in those
+// words. unknown says why the state cannot be told from here: the words'
+// mail cannot be checked.
+func (s *threadState) answeredBy(id string, act *awid.SignedThreadAct, words map[string]placedMail) (counts bool, unknown string) {
+	open := s.open()
+	sender := threadIdentity{act.FromDID, act.FromStableID}
+	recipient := threadIdentity{act.ToDID, act.ToStableID}
+	if open == nil || open.MessageID != act.Question || open.V != awid.ThreadAskV2 || !open.asker.is(sender) || !open.person.is(recipient) {
+		return false, ""
+	}
+	by, ok := words[act.By]
+	if !ok || by.at <= open.askedAt {
+		return false, ""
+	}
+	switch by.message.VerificationStatus {
+	case awid.Verified, awid.VerifiedCustodial:
+	case awid.Failed, awid.VerifiedLegacy:
+		return false, ""
+	default:
+		return false, fmt.Sprintf("message %s cannot be checked (%s)", act.By, by.message.VerificationStatus)
+	}
+	if from, to := by.message.SignedMailParties(); from != open.person.stableID || to != open.asker.id() {
+		return false, ""
+	}
+	open.State, open.ClosedBy, open.AnsweredByAct = questionAnswered, act.By, id
+	return true, ""
 }
 
 // resolutionPeer returns the other party if caller can resolve or reopen.
@@ -193,7 +255,11 @@ func (s *threadState) apply(id string, act *awid.SignedThreadAct) bool {
 		if context, ok := strings.CutSuffix(act.Body, "\n\n"+numberedChoices(act.Choices)); ok {
 			text = &context
 		}
-		s.Questions = append(s.Questions, threadQuestion{MessageID: id, To: person.stableID, Text: text, Choices: act.Choices, State: questionOpen, asker: sender, person: person})
+		version := 1
+		if act.V == awid.ThreadAskV2 {
+			version = awid.ThreadAskV2
+		}
+		s.Questions = append(s.Questions, threadQuestion{MessageID: id, To: person.stableID, V: version, Text: text, Choices: act.Choices, State: questionOpen, asker: sender, person: person})
 	case awid.ThreadAnswer:
 		if !closes || !open.person.is(sender) || act.Choice > len(open.Choices) || open.Choices[act.Choice-1] != act.Text {
 			return false
@@ -465,8 +531,10 @@ func newMailAskCmd() *cobra.Command {
 		Long: "Ask the person you answer to a question, with up to five choices.\n\n" +
 			"It starts a thread titled by --subject, or asks in the thread --conversation-id\n" +
 			"names, which has one open question at a time. The person answers with a choice,\n" +
-			"or in words: their next mail in the thread closes the question. Either way the\n" +
-			"answer arrives as mail. If their words did not answer it, ask again.",
+			"which closes the question, or in words, which do not: when their words answer\n" +
+			"it, close it with aweb mail answered <message-id> --by <their message>; when they\n" +
+			"do not, answer what they wrote and leave the question open, or withdraw it.\n" +
+			"Either way the answer arrives as mail.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			messageID, err := chosenMessageID(cmd, chosenID)
@@ -484,7 +552,7 @@ func newMailAskCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			act := awid.ThreadAct{Act: awid.ThreadAsk, Choices: choices}
+			act := awid.ThreadAct{Act: awid.ThreadAsk, Choices: choices, V: awid.ThreadAskV2}
 			if !act.Valid() {
 				return usage("a question has one to five choices: give each with --choice, one line of at most 200 characters, no two the same")
 			}
@@ -666,7 +734,8 @@ func newMailAnswerCmd() *cobra.Command {
 		Short: "Answer a question sent to you, by the number of a choice",
 		Long: "Answer a question sent to you, by the number of a choice.\n\n" +
 			"To answer in words, write in its thread (aweb mail reply, or aweb mail send\n" +
-			"--conversation-id): your next mail there closes the question.",
+			"--conversation-id). The one who asked closes the question with your words. A\n" +
+			"question asked with no version (v1) is closed by your next mail there.",
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			messageID, err := chosenMessageID(cmd, chosenID)
@@ -773,13 +842,144 @@ func newMailWithdrawCmd() *cobra.Command {
 	return cmd
 }
 
+// newMailAnsweredCmd is the asker's act that says which of the person's
+// mails answered its v2 question in words.
+func newMailAnsweredCmd() *cobra.Command {
+	var by, body, bodyFile, chosenID string
+	cmd := &cobra.Command{
+		Use:   "answered <message-id> --by <message-id>",
+		Short: "Close a question you asked with the person's words that answer it",
+		Long: "Close a question you asked with the person's words that answer it.\n\n" +
+			"The person's words in the thread do not close a question; when a mail of\n" +
+			"theirs answers it, name that mail with --by. It must be the person's own mail to\n" +
+			"you in the thread, after the question. The question then reads as answered,\n" +
+			"with no choice, closed by that mail. A question asked with no version (v1) is\n" +
+			"closed by the person's next mail already.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			messageID, err := chosenMessageID(cmd, chosenID)
+			if err != nil {
+				return err
+			}
+			by = strings.TrimSpace(by)
+			if by == "" {
+				return usage("name the person's mail that answers the question: --by <message-id>")
+			}
+			text := ""
+			if body != "" || bodyFile != "" {
+				if text, err = resolveMailBody(body, bodyFile); err != nil {
+					return err
+				}
+			}
+			ctx := commandContext(cmd)
+			c, err := newContinuationClient(ctx, cmd, keysUnused)
+			if err != nil {
+				return err
+			}
+			defer c.Close()
+			questionID := strings.TrimSpace(args[0])
+			conversationID, messages, state, question, err := questionThread(ctx, c, questionID)
+			if err != nil {
+				return err
+			}
+			if !question.asker.is(c.identity()) {
+				return refuse("not_yours", "you did not ask this question")
+			}
+			if question.V != awid.ThreadAskV2 {
+				return refuse("question_v1", "this question was asked with no version (v1): the person's next mail in the thread closes it")
+			}
+			// A retry finds the question closed by its own act: the send under
+			// its ID tells what is true, and sends nothing again.
+			retry := messageID != "" && question.AnsweredByAct == messageID
+			if question.State == questionAnswered && question.Choice == 0 && question.ClosedBy == by && !retry {
+				return printOutput(cmd, threadActAnswer{ConversationID: conversationID, Thread: state}, formatThreadAct)
+			}
+			if question.State != questionOpen && !retry {
+				return closedRefusal(question)
+			}
+			words, err := theirWords(conversationID, messages, question, by)
+			if err != nil {
+				return err
+			}
+			if text == "" {
+				text = fmt.Sprintf("Your message of %s answers this question.", mailTime(words))
+			}
+			c.describeMail("question "+questionID, "answered", text)
+			req, err := threadMail(conversationID, messages, awid.ThreadAct{Act: awid.ThreadAnsweredBy, Question: questionID, By: by}, text)
+			if err != nil {
+				return err
+			}
+			chooseMessageID(req, messageID)
+			req.ToStableID = question.person.stableID
+			answer, err := sendThreadAct(ctx, c, req)
+			if err != nil {
+				return err
+			}
+			return printOutput(cmd, answer, formatThreadAct)
+		},
+	}
+	cmd.Flags().StringVar(&by, "by", "", "The person's mail that answers the question")
+	cmd.Flags().StringVar(&body, "body", "", "What to say instead of the default line (inline; prefer --body-file)")
+	cmd.Flags().StringVar(&bodyFile, "body-file", "", "Read what to say from this file")
+	addMessageIDFlag(cmd, &chosenID)
+	return cmd
+}
+
+// theirWords is the mail by of the thread conversationID when it can close
+// question: a plain mail of words, after the question, that counts and that
+// the person asked signed to the asker. Else it says why not. It reads the
+// thread as threadStateOf does: a mail of another conversation is none of it,
+// and a repeated mail is read where it came first.
+func theirWords(conversationID string, messages []awid.InboxMessage, question *threadQuestion, by string) (awid.InboxMessage, error) {
+	asked := false
+	for _, message := range messages {
+		if message.ConversationID != conversationID {
+			continue
+		}
+		if message.MessageID == question.MessageID {
+			asked = true
+			continue
+		}
+		if message.MessageID != by {
+			continue
+		}
+		switch {
+		case !asked:
+			return awid.InboxMessage{}, refuse("not_their_words", "message %s came before the question", by)
+		case message.ThreadAct() != nil:
+			return awid.InboxMessage{}, refuse("not_their_words", "message %s is a thread act, not words", by)
+		}
+		switch message.VerificationStatus {
+		case awid.Verified, awid.VerifiedCustodial:
+		case awid.Failed, awid.VerifiedLegacy:
+			return awid.InboxMessage{}, refuse("not_their_words", "message %s does not count: its signature is %s", by, message.VerificationStatus)
+		default:
+			return awid.InboxMessage{}, &refusal{code: "not_their_words", exit: exitUnknownOutcome, message: fmt.Sprintf("message %s cannot be checked now (%s); nothing was sent", by, message.VerificationStatus)}
+		}
+		if from, to := message.SignedMailParties(); from != question.person.stableID || to != question.asker.id() {
+			return awid.InboxMessage{}, refuse("not_their_words", "message %s is not the person's own mail to you", by)
+		}
+		return message, nil
+	}
+	return awid.InboxMessage{}, refuse("not_their_words", "message %s is not in the question's thread", by)
+}
+
+// mailTime is when message was sent, for a reader.
+func mailTime(message awid.InboxMessage) string {
+	if at, err := time.Parse(time.RFC3339Nano, message.CreatedAt); err == nil {
+		return at.UTC().Format("2006-01-02 15:04 UTC")
+	}
+	return message.MessageID
+}
+
 // newMailResolveCmd marks a thread resolved, or, with reopen, no longer.
 func newMailResolveCmd(reopen bool) *cobra.Command {
 	var human, humanDomain string
 	use, short, act, body := "resolve", "Mark a thread resolved", awid.ThreadResolve, "Resolved."
 	long := "Mark a thread resolved.\n\n" +
 		"An agent's open question keeps the agent from it: the agent withdraws the\n" +
-		"question first. The person asked may resolve over it: that drops the question,\n" +
+		"question first, or closes it with the person's words (aweb mail answered).\n" +
+		"The person asked may resolve over it: that drops the question,\n" +
 		"which then reads as dropped, not as answered."
 	if reopen {
 		use, short, long, act, body = "reopen", "Reopen a resolved thread", "", awid.ThreadReopen, "Reopened."
@@ -870,6 +1070,10 @@ func formatThreadState(state threadState) string {
 		case questionOpen:
 			fmt.Fprintf(&sb, "Open question %s\n%sAnswer it with: aweb mail answer %s <number>\n", id, numberedChoices(question.Choices), id)
 		case questionAnswered:
+			if question.Choice == 0 && question.AnsweredByAct != "" {
+				fmt.Fprintf(&sb, "Question %s was answered in words: message %s, as message %s says\n", id, termtext.Line(question.ClosedBy), termtext.Line(question.AnsweredByAct))
+				continue
+			}
 			if question.Choice == 0 {
 				fmt.Fprintf(&sb, "Question %s was answered in words: message %s\n", id, termtext.Line(question.ClosedBy))
 				continue

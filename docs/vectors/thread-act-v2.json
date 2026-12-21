@@ -1,0 +1,864 @@
+{
+  "agent": {
+    "seed_hex": "0707070707070707070707070707070707070707070707070707070707070707",
+    "did": "did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z",
+    "stable_id": "did:aw:agent",
+    "address": "acme.com/agent"
+  },
+  "person": {
+    "seed_hex": "0808080808080808080808080808080808080808080808080808080808080808",
+    "did": "did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P",
+    "stable_id": "did:aw:person",
+    "address": "acme.com/person"
+  },
+  "messages": [
+    {
+      "name": "a v2 question",
+      "from": "agent",
+      "message_id": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a01",
+      "conversation_id": "5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+      "body": "Which colour?\n\n1. Red\n2. Blue\n",
+      "signed_payload": "{\"body\":\"Which colour?\\n\\n1. Red\\n2. Blue\\n\",\"conversation_id\":\"5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a01\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"ask\",\"choices\":[\"Red\",\"Blue\"],\"v\":2},\"timestamp\":\"2026-12-10T12:00:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "UTy1Ai7MrUGlQ7eUGwW/LF7Db5vWr8XDPQKy6im/+gOnv3vmaJ9lDROKEINmCBN1f9G58jNMXvboGF9yhNQcAg",
+      "act": {
+        "act": "ask",
+        "choices": [
+          "Red",
+          "Blue"
+        ],
+        "v": 2
+      }
+    },
+    {
+      "name": "a v1 question",
+      "from": "agent",
+      "message_id": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a02",
+      "conversation_id": "5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+      "body": "Which colour?\n\n1. Red\n2. Blue\n",
+      "signed_payload": "{\"body\":\"Which colour?\\n\\n1. Red\\n2. Blue\\n\",\"conversation_id\":\"5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a02\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"ask\",\"choices\":[\"Red\",\"Blue\"]},\"timestamp\":\"2026-12-10T12:00:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "MJrG0X3YRFwHzWZuzTz97IejFvoj6moz0JaMvHqADlaOuVjO0tvhlXHxVGxiY4Pw7CjY1AdoBBcHqE4no/j8Aw",
+      "act": {
+        "act": "ask",
+        "choices": [
+          "Red",
+          "Blue"
+        ]
+      }
+    },
+    {
+      "name": "the person's words",
+      "from": "person",
+      "message_id": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a03",
+      "conversation_id": "5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+      "body": "Blue, please.",
+      "signed_payload": "{\"body\":\"Blue, please.\",\"conversation_id\":\"5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d\",\"from\":\"acme.com/person\",\"from_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"from_stable_id\":\"did:aw:person\",\"message_id\":\"7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a03\",\"priority\":\"normal\",\"subject\":\"Colour\",\"timestamp\":\"2026-12-10T12:01:00Z\",\"to\":\"acme.com/agent\",\"to_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"to_stable_id\":\"did:aw:agent\",\"type\":\"mail\"}",
+      "signature": "070U+6M60CdVxXHiB3iEIVOx+U8YWRIDkaWo03Km+PlykjW69CDsSWz1HjByuFLYMqrAvNJixmLqyhxuesM/Dg",
+      "act": null
+    },
+    {
+      "name": "the asker's words",
+      "from": "agent",
+      "message_id": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a04",
+      "conversation_id": "5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+      "body": "I think blue.",
+      "signed_payload": "{\"body\":\"I think blue.\",\"conversation_id\":\"5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a04\",\"priority\":\"normal\",\"subject\":\"Colour\",\"timestamp\":\"2026-12-10T12:01:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "TIvvdq0PBRUnzeG1thCSQgCPj5yKmQ1smINZjYArPOcFDINu+bopCJEzB+cIiUD27DoQ8uHpR1W0v9LPOI4TDA",
+      "act": null
+    },
+    {
+      "name": "answered_by",
+      "from": "agent",
+      "message_id": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a05",
+      "conversation_id": "5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+      "body": "Your message of 2026-12-10 12:01 UTC answers this question.",
+      "signed_payload": "{\"body\":\"Your message of 2026-12-10 12:01 UTC answers this question.\",\"conversation_id\":\"5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a05\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"answered_by\",\"by\":\"7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a03\",\"question\":\"7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a01\"},\"timestamp\":\"2026-12-10T12:02:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "HLPMxVwOimG2B+Kh1wa5S3kz/6CR3qwT1qxZc0hT1oNVbQsBBJodumRViSPDn8g3vBSSjpwVmtj6IcoUhqpqDg",
+      "act": {
+        "act": "answered_by",
+        "by": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a03",
+        "question": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a01"
+      }
+    },
+    {
+      "name": "answered_by naming the asker's words",
+      "from": "agent",
+      "message_id": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a06",
+      "conversation_id": "5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+      "body": "Your message of 2026-12-10 12:01 UTC answers this question.",
+      "signed_payload": "{\"body\":\"Your message of 2026-12-10 12:01 UTC answers this question.\",\"conversation_id\":\"5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a06\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"answered_by\",\"by\":\"7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a04\",\"question\":\"7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a01\"},\"timestamp\":\"2026-12-10T12:02:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "s05URAxfi774oe/CVKkm1IJCFIRmCy/FaR+gTLvP8MrYHaklIKc6GMweGp/KzifctOa3QpCraFUzyFS8S5lFAA",
+      "act": {
+        "act": "answered_by",
+        "by": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a04",
+        "question": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a01"
+      }
+    },
+    {
+      "name": "answered_by from the person",
+      "from": "person",
+      "message_id": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a07",
+      "conversation_id": "5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+      "body": "Your message of 2026-12-10 12:01 UTC answers this question.",
+      "signed_payload": "{\"body\":\"Your message of 2026-12-10 12:01 UTC answers this question.\",\"conversation_id\":\"5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d\",\"from\":\"acme.com/person\",\"from_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"from_stable_id\":\"did:aw:person\",\"message_id\":\"7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a07\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"answered_by\",\"by\":\"7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a03\",\"question\":\"7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a01\"},\"timestamp\":\"2026-12-10T12:02:00Z\",\"to\":\"acme.com/agent\",\"to_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"to_stable_id\":\"did:aw:agent\",\"type\":\"mail\"}",
+      "signature": "OpiqEC4cvldYke4QNKYM9zFiS4ae/rWki4N0EN6Rneq65jALhMBeKRwuN3pr7yvWdesT917ufqQDvogARxC+Dw",
+      "act": {
+        "act": "answered_by",
+        "by": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a03",
+        "question": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a01"
+      }
+    },
+    {
+      "name": "answered_by of a v1 question",
+      "from": "agent",
+      "message_id": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a08",
+      "conversation_id": "5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+      "body": "Your message of 2026-12-10 12:01 UTC answers this question.",
+      "signed_payload": "{\"body\":\"Your message of 2026-12-10 12:01 UTC answers this question.\",\"conversation_id\":\"5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a08\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"answered_by\",\"by\":\"7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a03\",\"question\":\"7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a02\"},\"timestamp\":\"2026-12-10T12:02:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "//5Uvz3OHyqieTR3RIRJQewJlgUY/ngIf5UKA3NOXBI2fNYv6ae8o/3GbWYNBHH+CBwPwmzwGlWdfxMcWNtVCw",
+      "act": {
+        "act": "answered_by",
+        "by": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a03",
+        "question": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a02"
+      }
+    },
+    {
+      "name": "the person's choice",
+      "from": "person",
+      "message_id": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a09",
+      "conversation_id": "5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+      "body": "2. Blue",
+      "signed_payload": "{\"body\":\"2. Blue\",\"conversation_id\":\"5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d\",\"from\":\"acme.com/person\",\"from_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"from_stable_id\":\"did:aw:person\",\"message_id\":\"7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a09\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"answer\",\"choice\":2,\"question\":\"7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a01\",\"text\":\"Blue\"},\"timestamp\":\"2026-12-10T12:03:00Z\",\"to\":\"acme.com/agent\",\"to_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"to_stable_id\":\"did:aw:agent\",\"type\":\"mail\"}",
+      "signature": "X0HndNXR7r3JVIvQvmw1/J/mtBjHrr5flUaFT6wNodzJT07sOfEZaoVIg/YOy1nZkOE5DuVbqiV7VVOvxfLTBQ",
+      "act": {
+        "act": "answer",
+        "choice": 2,
+        "question": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a01",
+        "text": "Blue"
+      }
+    },
+    {
+      "name": "the person resolves",
+      "from": "person",
+      "message_id": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a0a",
+      "conversation_id": "5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+      "body": "Resolved.",
+      "signed_payload": "{\"body\":\"Resolved.\",\"conversation_id\":\"5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d\",\"from\":\"acme.com/person\",\"from_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"from_stable_id\":\"did:aw:person\",\"message_id\":\"7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a0a\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"resolve\"},\"timestamp\":\"2026-12-10T12:04:00Z\",\"to\":\"acme.com/agent\",\"to_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"to_stable_id\":\"did:aw:agent\",\"type\":\"mail\"}",
+      "signature": "qkiFIdcQBowLYUOlVWotL5BzBogTPv6QoLlujfZOqQzfM5H042owHRCftgANlF23aL4R7ZFPa/OBmHlWB8hcAw",
+      "act": {
+        "act": "resolve"
+      }
+    },
+    {
+      "name": "an ask with v 1",
+      "from": "agent",
+      "message_id": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a0b",
+      "conversation_id": "5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+      "body": "Which colour?\n\n1. Red\n2. Blue\n",
+      "signed_payload": "{\"body\":\"Which colour?\\n\\n1. Red\\n2. Blue\\n\",\"conversation_id\":\"5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a0b\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"ask\",\"choices\":[\"Red\",\"Blue\"],\"v\":1},\"timestamp\":\"2026-12-10T12:05:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "IiBh3q7nY73hs9QKZtgVwneAlbPRp1QrodnTHdhQcFWWwlTMbe5uWtcEspucRJMzncEtqt5X0lpgrkUTMc9YAg",
+      "act": null
+    },
+    {
+      "name": "an ask with v as a string",
+      "from": "agent",
+      "message_id": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a0c",
+      "conversation_id": "5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+      "body": "Which colour?\n\n1. Red\n2. Blue\n",
+      "signed_payload": "{\"body\":\"Which colour?\\n\\n1. Red\\n2. Blue\\n\",\"conversation_id\":\"5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a0c\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"ask\",\"choices\":[\"Red\",\"Blue\"],\"v\":\"2\"},\"timestamp\":\"2026-12-10T12:05:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "cIW3e+i3mZVqb5wtzOdz2AmKSRdyJ6EzPfHWge+cQRFvtGE6rs5lZoqNRFSxq+8SXAoLbzz1pdxJwN7ZmQIgDQ",
+      "act": null
+    },
+    {
+      "name": "a v on another act",
+      "from": "agent",
+      "message_id": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a0d",
+      "conversation_id": "5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+      "body": "Your message of 2026-12-10 12:01 UTC answers this question.",
+      "signed_payload": "{\"body\":\"Your message of 2026-12-10 12:01 UTC answers this question.\",\"conversation_id\":\"5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a0d\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"answered_by\",\"by\":\"7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a03\",\"question\":\"7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a01\",\"v\":2},\"timestamp\":\"2026-12-10T12:05:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "zKtS4JOL8INS7jMisiNqdaJpfRdpSEIjn44+CVXpnIO3C3IN3nvg+FKS6SLOch91lwZ4eFY4JTcYJfkOqq64BQ",
+      "act": null
+    },
+    {
+      "name": "answered_by with no by",
+      "from": "agent",
+      "message_id": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a0e",
+      "conversation_id": "5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+      "body": "Your message answers this question.",
+      "signed_payload": "{\"body\":\"Your message answers this question.\",\"conversation_id\":\"5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a0e\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"answered_by\",\"question\":\"7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a01\"},\"timestamp\":\"2026-12-10T12:05:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "y7uIsZ/dSr3yqOdP2vWGBMPavOzhyXeCEf9RUXiyArEavHjz9qAblv6cv3X2AnSus0XMkv4YwpcTWSlbjeFsDw",
+      "act": null
+    },
+    {
+      "name": "answered_by with a choice",
+      "from": "agent",
+      "message_id": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a0f",
+      "conversation_id": "5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+      "body": "Your message of 2026-12-10 12:01 UTC answers this question.",
+      "signed_payload": "{\"body\":\"Your message of 2026-12-10 12:01 UTC answers this question.\",\"conversation_id\":\"5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a0f\",\"priority\":\"normal\",\"subject\":\"Colour\",\"thread_act\":{\"act\":\"answered_by\",\"by\":\"7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a03\",\"choice\":2,\"question\":\"7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a01\"},\"timestamp\":\"2026-12-10T12:05:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "eNFcxQvn3/Pk2Fpcj83H5fsrOq6+FPtrUjh3l1+OjIodIKXD3l/u76McJsfYxzM4LtNcjc66E3W4zVF/P1keCA",
+      "act": null
+    }
+  ],
+  "threads": [
+    {
+      "name": "words leave a v2 question open",
+      "mail": [
+        {
+          "message": "a v2 question",
+          "status": "verified"
+        },
+        {
+          "message": "the person's words",
+          "status": "verified"
+        }
+      ],
+      "questions": [
+        {
+          "message_id": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a01",
+          "v": 2,
+          "state": "open",
+          "choice": null,
+          "closed_by": null,
+          "answered_by_act": null
+        }
+      ],
+      "resolved": false,
+      "resolved_by": null,
+      "unknown": false
+    },
+    {
+      "name": "words close a v1 question",
+      "mail": [
+        {
+          "message": "a v1 question",
+          "status": "verified"
+        },
+        {
+          "message": "the person's words",
+          "status": "verified"
+        }
+      ],
+      "questions": [
+        {
+          "message_id": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a02",
+          "v": 1,
+          "state": "answered",
+          "choice": null,
+          "closed_by": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a03",
+          "answered_by_act": null
+        }
+      ],
+      "resolved": false,
+      "resolved_by": null,
+      "unknown": false
+    },
+    {
+      "name": "answered_by names the person's words",
+      "mail": [
+        {
+          "message": "a v2 question",
+          "status": "verified"
+        },
+        {
+          "message": "the person's words",
+          "status": "verified"
+        },
+        {
+          "message": "answered_by",
+          "status": "verified"
+        }
+      ],
+      "questions": [
+        {
+          "message_id": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a01",
+          "v": 2,
+          "state": "answered",
+          "choice": null,
+          "closed_by": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a03",
+          "answered_by_act": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a05"
+        }
+      ],
+      "resolved": false,
+      "resolved_by": null,
+      "unknown": false
+    },
+    {
+      "name": "the person's words signed by a hosted key",
+      "mail": [
+        {
+          "message": "a v2 question",
+          "status": "verified"
+        },
+        {
+          "message": "the person's words",
+          "status": "verified_custodial"
+        },
+        {
+          "message": "answered_by",
+          "status": "verified"
+        }
+      ],
+      "questions": [
+        {
+          "message_id": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a01",
+          "v": 2,
+          "state": "answered",
+          "choice": null,
+          "closed_by": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a03",
+          "answered_by_act": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a05"
+        }
+      ],
+      "resolved": false,
+      "resolved_by": null,
+      "unknown": false
+    },
+    {
+      "name": "answered_by signed by a hosted key",
+      "mail": [
+        {
+          "message": "a v2 question",
+          "status": "verified"
+        },
+        {
+          "message": "the person's words",
+          "status": "verified"
+        },
+        {
+          "message": "answered_by",
+          "status": "verified_custodial"
+        }
+      ],
+      "questions": [
+        {
+          "message_id": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a01",
+          "v": 2,
+          "state": "answered",
+          "choice": null,
+          "closed_by": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a03",
+          "answered_by_act": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a05"
+        }
+      ],
+      "resolved": false,
+      "resolved_by": null,
+      "unknown": false
+    },
+    {
+      "name": "a choice after words",
+      "mail": [
+        {
+          "message": "a v2 question",
+          "status": "verified"
+        },
+        {
+          "message": "the person's words",
+          "status": "verified"
+        },
+        {
+          "message": "the person's choice",
+          "status": "verified"
+        }
+      ],
+      "questions": [
+        {
+          "message_id": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a01",
+          "v": 2,
+          "state": "answered",
+          "choice": 2,
+          "closed_by": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a09",
+          "answered_by_act": null
+        }
+      ],
+      "resolved": false,
+      "resolved_by": null,
+      "unknown": false
+    },
+    {
+      "name": "answered_by after a choice",
+      "mail": [
+        {
+          "message": "a v2 question",
+          "status": "verified"
+        },
+        {
+          "message": "the person's words",
+          "status": "verified"
+        },
+        {
+          "message": "the person's choice",
+          "status": "verified"
+        },
+        {
+          "message": "answered_by",
+          "status": "verified"
+        }
+      ],
+      "questions": [
+        {
+          "message_id": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a01",
+          "v": 2,
+          "state": "answered",
+          "choice": 2,
+          "closed_by": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a09",
+          "answered_by_act": null
+        }
+      ],
+      "resolved": false,
+      "resolved_by": null,
+      "unknown": false
+    },
+    {
+      "name": "a choice after answered_by",
+      "mail": [
+        {
+          "message": "a v2 question",
+          "status": "verified"
+        },
+        {
+          "message": "the person's words",
+          "status": "verified"
+        },
+        {
+          "message": "answered_by",
+          "status": "verified"
+        },
+        {
+          "message": "the person's choice",
+          "status": "verified"
+        }
+      ],
+      "questions": [
+        {
+          "message_id": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a01",
+          "v": 2,
+          "state": "answered",
+          "choice": null,
+          "closed_by": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a03",
+          "answered_by_act": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a05"
+        }
+      ],
+      "resolved": false,
+      "resolved_by": null,
+      "unknown": false
+    },
+    {
+      "name": "by that failed its check",
+      "mail": [
+        {
+          "message": "a v2 question",
+          "status": "verified"
+        },
+        {
+          "message": "the person's words",
+          "status": "failed"
+        },
+        {
+          "message": "answered_by",
+          "status": "verified"
+        }
+      ],
+      "questions": [
+        {
+          "message_id": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a01",
+          "v": 2,
+          "state": "open",
+          "choice": null,
+          "closed_by": null,
+          "answered_by_act": null
+        }
+      ],
+      "resolved": false,
+      "resolved_by": null,
+      "unknown": false
+    },
+    {
+      "name": "by that names no conversation",
+      "mail": [
+        {
+          "message": "a v2 question",
+          "status": "verified"
+        },
+        {
+          "message": "the person's words",
+          "status": "verified_legacy"
+        },
+        {
+          "message": "answered_by",
+          "status": "verified"
+        }
+      ],
+      "questions": [
+        {
+          "message_id": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a01",
+          "v": 2,
+          "state": "open",
+          "choice": null,
+          "closed_by": null,
+          "answered_by_act": null
+        }
+      ],
+      "resolved": false,
+      "resolved_by": null,
+      "unknown": false
+    },
+    {
+      "name": "by not from the person",
+      "mail": [
+        {
+          "message": "a v2 question",
+          "status": "verified"
+        },
+        {
+          "message": "the asker's words",
+          "status": "verified"
+        },
+        {
+          "message": "answered_by naming the asker's words",
+          "status": "verified"
+        }
+      ],
+      "questions": [
+        {
+          "message_id": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a01",
+          "v": 2,
+          "state": "open",
+          "choice": null,
+          "closed_by": null,
+          "answered_by_act": null
+        }
+      ],
+      "resolved": false,
+      "resolved_by": null,
+      "unknown": false
+    },
+    {
+      "name": "by before the question",
+      "mail": [
+        {
+          "message": "the person's words",
+          "status": "verified"
+        },
+        {
+          "message": "a v2 question",
+          "status": "verified"
+        },
+        {
+          "message": "answered_by",
+          "status": "verified"
+        }
+      ],
+      "questions": [
+        {
+          "message_id": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a01",
+          "v": 2,
+          "state": "open",
+          "choice": null,
+          "closed_by": null,
+          "answered_by_act": null
+        }
+      ],
+      "resolved": false,
+      "resolved_by": null,
+      "unknown": false
+    },
+    {
+      "name": "by after the act",
+      "mail": [
+        {
+          "message": "a v2 question",
+          "status": "verified"
+        },
+        {
+          "message": "answered_by",
+          "status": "verified"
+        },
+        {
+          "message": "the person's words",
+          "status": "verified"
+        }
+      ],
+      "questions": [
+        {
+          "message_id": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a01",
+          "v": 2,
+          "state": "open",
+          "choice": null,
+          "closed_by": null,
+          "answered_by_act": null
+        }
+      ],
+      "resolved": false,
+      "resolved_by": null,
+      "unknown": false
+    },
+    {
+      "name": "by not in the thread",
+      "mail": [
+        {
+          "message": "a v2 question",
+          "status": "verified"
+        },
+        {
+          "message": "answered_by",
+          "status": "verified"
+        }
+      ],
+      "questions": [
+        {
+          "message_id": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a01",
+          "v": 2,
+          "state": "open",
+          "choice": null,
+          "closed_by": null,
+          "answered_by_act": null
+        }
+      ],
+      "resolved": false,
+      "resolved_by": null,
+      "unknown": false
+    },
+    {
+      "name": "an act from someone other than the asker",
+      "mail": [
+        {
+          "message": "a v2 question",
+          "status": "verified"
+        },
+        {
+          "message": "the person's words",
+          "status": "verified"
+        },
+        {
+          "message": "answered_by from the person",
+          "status": "verified"
+        }
+      ],
+      "questions": [
+        {
+          "message_id": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a01",
+          "v": 2,
+          "state": "open",
+          "choice": null,
+          "closed_by": null,
+          "answered_by_act": null
+        }
+      ],
+      "resolved": false,
+      "resolved_by": null,
+      "unknown": false
+    },
+    {
+      "name": "an act on a v1 question",
+      "mail": [
+        {
+          "message": "a v1 question",
+          "status": "verified"
+        },
+        {
+          "message": "the person's words",
+          "status": "verified"
+        },
+        {
+          "message": "answered_by of a v1 question",
+          "status": "verified"
+        }
+      ],
+      "questions": [
+        {
+          "message_id": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a02",
+          "v": 1,
+          "state": "answered",
+          "choice": null,
+          "closed_by": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a03",
+          "answered_by_act": null
+        }
+      ],
+      "resolved": false,
+      "resolved_by": null,
+      "unknown": false
+    },
+    {
+      "name": "by that cannot be checked yet",
+      "mail": [
+        {
+          "message": "a v2 question",
+          "status": "verified"
+        },
+        {
+          "message": "the person's words",
+          "status": "verification_stale"
+        },
+        {
+          "message": "answered_by",
+          "status": "verified"
+        },
+        {
+          "message": "the person's choice",
+          "status": "verified"
+        }
+      ],
+      "questions": [
+        {
+          "message_id": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a01",
+          "v": 2,
+          "state": "open",
+          "choice": null,
+          "closed_by": null,
+          "answered_by_act": null
+        }
+      ],
+      "resolved": false,
+      "resolved_by": null,
+      "unknown": true
+    },
+    {
+      "name": "by signed by a key the person no longer has",
+      "mail": [
+        {
+          "message": "a v2 question",
+          "status": "verified"
+        },
+        {
+          "message": "the person's words",
+          "status": "identity_mismatch"
+        },
+        {
+          "message": "answered_by",
+          "status": "verified"
+        }
+      ],
+      "questions": [
+        {
+          "message_id": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a01",
+          "v": 2,
+          "state": "open",
+          "choice": null,
+          "closed_by": null,
+          "answered_by_act": null
+        }
+      ],
+      "resolved": false,
+      "resolved_by": null,
+      "unknown": true
+    },
+    {
+      "name": "words that cannot be checked leave a v2 question open",
+      "mail": [
+        {
+          "message": "a v2 question",
+          "status": "verified"
+        },
+        {
+          "message": "the person's words",
+          "status": "verification_stale"
+        },
+        {
+          "message": "the person's choice",
+          "status": "verified"
+        }
+      ],
+      "questions": [
+        {
+          "message_id": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a01",
+          "v": 2,
+          "state": "answered",
+          "choice": 2,
+          "closed_by": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a09",
+          "answered_by_act": null
+        }
+      ],
+      "resolved": false,
+      "resolved_by": null,
+      "unknown": false
+    },
+    {
+      "name": "words that cannot be checked stop a v1 thread",
+      "mail": [
+        {
+          "message": "a v1 question",
+          "status": "verified"
+        },
+        {
+          "message": "the person's words",
+          "status": "verification_stale"
+        }
+      ],
+      "questions": [
+        {
+          "message_id": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a02",
+          "v": 1,
+          "state": "open",
+          "choice": null,
+          "closed_by": null,
+          "answered_by_act": null
+        }
+      ],
+      "resolved": false,
+      "resolved_by": null,
+      "unknown": true
+    },
+    {
+      "name": "words, then the person resolves",
+      "mail": [
+        {
+          "message": "a v2 question",
+          "status": "verified"
+        },
+        {
+          "message": "the person's words",
+          "status": "verified"
+        },
+        {
+          "message": "the person resolves",
+          "status": "verified"
+        }
+      ],
+      "questions": [
+        {
+          "message_id": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a01",
+          "v": 2,
+          "state": "dropped",
+          "choice": null,
+          "closed_by": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a0a",
+          "answered_by_act": null
+        }
+      ],
+      "resolved": true,
+      "resolved_by": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a0a",
+      "unknown": false
+    },
+    {
+      "name": "answered_by, then the person resolves",
+      "mail": [
+        {
+          "message": "a v2 question",
+          "status": "verified"
+        },
+        {
+          "message": "the person's words",
+          "status": "verified"
+        },
+        {
+          "message": "answered_by",
+          "status": "verified"
+        },
+        {
+          "message": "the person resolves",
+          "status": "verified"
+        }
+      ],
+      "questions": [
+        {
+          "message_id": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a01",
+          "v": 2,
+          "state": "answered",
+          "choice": null,
+          "closed_by": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a03",
+          "answered_by_act": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a05"
+        }
+      ],
+      "resolved": true,
+      "resolved_by": "7a1e0b52-3c4d-4e5f-8a6b-1c2d3e4f5a0a",
+      "unknown": false
+    }
+  ]
+}
