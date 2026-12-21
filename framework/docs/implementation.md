@@ -614,8 +614,12 @@ scaling by call count.
 `aweb-org.yaml`. `parseOrgDefinition(bytes)` takes the file's content and
 returns either its definition, with every field present, or the problems that
 refuse it, each with its place in the file. It reads no disk, network or
-registry. The launcher's private `org-definition` command runs it for
-`aweb org check`.
+registry. The launcher's private `org-definition` command answers
+`aweb org check` with `lib/org-automations.mjs` `checkOrgDefinition`: that
+reading, and then each automation expanded by the scheduler's own kinds, as
+discovery expands it, so a declaration the scheduler would refuse (a name too
+long for its triggers' or agents' names) is refused at its place before it is
+applied.
 
 ## Tests and gates
 
