@@ -51,6 +51,9 @@ func TestForgetRequestCompressionProbesAReusedBaseAgain(t *testing.T) {
 	gzipServer.Listener = second
 	gzipServer.Start()
 	defer gzipServer.Close()
+	// Forget it before the port is free again (defers run last first): a
+	// later test's server on this port must not inherit "gzip" (aweb-aeha).
+	defer ForgetRequestCompression(gzipServer.URL)
 	if gzipServer.URL != plain.URL {
 		t.Fatalf("second server at %s, want the reused base %s", gzipServer.URL, plain.URL)
 	}
