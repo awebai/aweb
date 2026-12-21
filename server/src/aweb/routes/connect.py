@@ -1034,7 +1034,7 @@ async def _verified_standing_identity(
     )
 
 
-def _with_id_standing(
+async def _with_id_standing(
     request: Request,
     cert_info: dict,
     *,
@@ -1070,7 +1070,7 @@ def _with_id_standing(
     feeds = getattr(request.app.state, "standing_feeds", None)
     if feeds is None:
         raise standing_unavailable("this server is not following a standing feed")
-    receipt = admit_connect_id_statement(
+    receipt = await admit_connect_id_statement(
         feeds,
         standing,
         issuer=identity_issuer,
@@ -1130,7 +1130,7 @@ async def connect_endpoint(
     # Use the registry-resolved team key (verified by verify_request_certificate)
     team_did_key = cert_info.get("verified_team_did_key", "")
     standing_issuer = await _selected_registry_origin(request, cert_info["team_id"])
-    standing_identity = _with_id_standing(
+    standing_identity = await _with_id_standing(
         request,
         cert_info,
         team_issuer=standing_issuer,
