@@ -208,6 +208,11 @@ func (s *mailSync) run(ctx context.Context, input io.Reader, since string) error
 			if row.ConversationID == "" {
 				return nil
 			}
+			if reason := mailSyncWithheldReason(row); reason != "" {
+				// A mail that cannot be verified or read is reported without its
+				// content, and the sync goes on past it (aweb-aegm.13).
+				return s.emit(mailSyncLine{Type: "withheld", MessageID: row.MessageID, ConversationID: row.ConversationID, Code: reason})
+			}
 			row.Signature, row.SignedPayload, row.Encrypted = "", "", nil
 			return s.emit(mailSyncLine{Type: "mail", Mail: &row})
 		}, func(cursor string, incomplete bool) error {
@@ -256,6 +261,22 @@ loop:
 		return nil
 	}
 	return watchErr
+}
+
+// mailSyncWithheldReason is why a row is withheld: its decryption error code
+// (encryption_key_missing, decrypt_failed), or the verification status of a
+// row that is not verified. It is empty for a verified, readable row.
+func mailSyncWithheldReason(row awid.InboxMessage) string {
+	if row.DecryptError != "" {
+		return row.DecryptError
+	}
+	if row.VerificationStatus == awid.Verified || row.VerificationStatus == awid.VerifiedCustodial {
+		return ""
+	}
+	if row.VerificationStatus == "" {
+		return string(awid.Unverified)
+	}
+	return string(row.VerificationStatus)
 }
 
 func (s *mailSync) emit(line mailSyncLine) error {
