@@ -18,7 +18,7 @@ var shownCommands = []string{
 	// An organization, its teams and this machine.
 	"org", "org create", "org prepare", "org plan", "org check", "org apply",
 	"team", "team invite", "team join",
-	"machine", "machine add",
+	"machine", "machine add", "machine remove",
 	"workspace", "workspace connect",
 	"id", "id namespace", "id namespace set-delivery-origin",
 	// Agents.
