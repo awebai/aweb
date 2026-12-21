@@ -127,9 +127,9 @@ settled by the read of the message by its ID (`GET /v1/messages/{id}`).
 | `result` | What is true | Exit |
 |---|---|---|
 | `sent` | The service stored the mail now, or answered an exact retry with its stored result. | 0 |
-| `sent_before` | The ID is taken, or the service refused the send, and the read by ID shows this mail: the same sender, conversation and body, and for a question the same choices. For a new thread: the same sender, recipient, subject and body. Nothing was sent again. | 0 |
+| `sent_before` | The ID is taken, or the service refused the send, and the read by ID shows this mail: the same sender, conversation and body, and for a thread act the same act (for a question, the same choices and version). For a new thread: the same sender, recipient, subject and body. Nothing was sent again. | 0 |
 | `sent_before_body_not_compared` | As `sent_before`, but the stored mail is encrypted: its sender and its conversation (or recipient) are compared, its body is not. | 0 |
-| `conflict` | Another message has the ID: another sender, conversation, recipient, subject, body or choices. Nothing was sent. Code `message_id_conflict`. Send this mail under a new ID. | 2 |
+| `conflict` | Another message has the ID: another sender, conversation, recipient, subject, body or act. Nothing was sent. Code `message_id_conflict`. Send this mail under a new ID. | 2 |
 | `unknown` | The outcome cannot be told: no answer, a 5xx, or a 409 for the ID whose read fails, is missing (404) or does not verify. Code `unknown_outcome`. Run the same command again under the same ID. | 75 |
 
 With `--json`, the answer has `result` beside `message_id`, and
@@ -163,7 +163,10 @@ chooses the ID, and the answer has no `result`.
   the key and the stable ID.
 - **`mail answer`** under the ID that answered the question already does not
   refuse the question as answered: it sends again, and the result says
-  whether it was this answer.
+  whether it was this answer. **`mail answered`** is the same under the ID of
+  the act that closed the question. Without that ID, when the question is
+  already answered by the same words, it sends nothing and answers the
+  thread's state.
 - **`mail reply --draft-message-id`** names the ID of the reply's drafts and
   of the reply. With `--message-id` too, the two must be the same ID; else the
   command is refused before any request.
@@ -519,6 +522,13 @@ Drafts stay on the server that took them: a participant on another aweb server
 gets none. The wake path is unchanged; a wake still carries no content
 (`server/src/aweb/agent_wake.py`). `aweb mail draft` sends a draft, and
 `aweb events stream --json` prints each `message_draft` event as one line.
+`aweb mail draft --kind` takes every kind above, and checks the rules of a
+mark and of a `step` before any request. A mark and a `step` need no body.
+With `--stdin`, the newest `text` draft and the newest status of a mail wait
+apart, as the server holds them, so a status never replaces the text that
+waits. What waits is sent in the order of its lines. A line that is not a
+valid draft is reported and dropped before it waits, so it never replaces a
+draft that waits.
 
 A draft exists only in a plaintext conversation, so the server has read its
 text. The reply that replaces drafts is therefore never encrypted:
@@ -613,17 +623,20 @@ about that parent's links.
 ### Questions in a thread
 
 An agent asks the person it answers to a question with up to five choices. The
-person answers it with a signed choice, or in words: their next plain mail in
-the thread. `aweb mail ask`, `answer`, `withdraw`, `resolve` and `reopen` each
+person answers it with a signed choice. Their words in the thread close only a
+question asked before version 2 ("Words and a question", below).
+`aweb mail ask`, `answer`, `answered`, `withdraw`, `resolve` and `reopen` each
 send one ordinary plain mail in the thread. Its body says in words what it
 does, for a reader that knows no more, and its signed payload carries one more
 field, `thread_act`:
 
 | `thread_act` | Who | Counts when |
 |---|---|---|
-| `{"act":"ask","choices":["Red","Blue"]}` | the agent, to its person | no question is open and the thread is not resolved |
+| `{"act":"ask","choices":["Red","Blue"],"v":2}` | the agent, to its person | no question is open and the thread is not resolved |
+| `{"act":"ask","choices":["Red","Blue"]}` | the agent, to its person | the same: a v1 question, which clients before version 2 send |
 | `{"act":"answer","choice":2,"question":"MESSAGE_ID","text":"Blue"}` | the person asked | that question is open, and `text` is its choice of that number |
-| none: a plain mail | the person asked, to the asker | a question to them is open: their words answer it |
+| none: a plain mail | the person asked, to the asker | a v1 question to them is open: their words answer it |
+| `{"act":"answered_by","by":"MESSAGE_ID","question":"MESSAGE_ID"}` | the agent that asked, to the person asked | that question is open and of v2, and `by` names the person's words that answer it ("Words and a question") |
 | `{"act":"withdraw","question":"MESSAGE_ID"}` | the agent that asked | that question is open |
 | `{"act":"resolve"}`, `{"act":"reopen"}` | either participant | no question is open and the requested state differs |
 | `{"act":"resolve"}` | the person asked, to the asker | a question to them is open: it drops the question and resolves the thread |
@@ -631,18 +644,54 @@ field, `thread_act`:
 Choices are numbered from 1. There are one to five, all different, each one
 line of at most 200 printable characters. The field is canonical JSON, as the
 payload is: one with another field, a name given twice or a value spelled
-otherwise is no act, and the mail is ordinary mail. A typed "2" is ordinary
-mail too: it takes no choice.
+otherwise is no act, and the mail is ordinary mail. `v` is 2 or absent, and
+only an ask has it: any other `v`, or a `v` on another act, is no act. A typed
+"2" is ordinary mail too: it takes no choice.
 
-**An answer in words.** While a question is open, the next plain mail the
-person asked signs to its asker in the thread closes it. The question is
-`answered`, with no `choice`, and `closed_by` names that mail. A client that
-signs both parties can send this as ordinary mail. The agent receives the
-words as ordinary mail. When they do not answer
-the question, it asks again. The asker's own plain mail leaves its question
-open, and so does a plain mail that came before the question. A choice after
-the words is refused `question_closed`. A client that does not know this rule
-still reads the question as open until the agent withdraws it.
+**Words and a question.** A question has a version: `v` 2, or none (v1). New
+clients ask only v2 questions; a v1 question keeps its rule, so a thread
+reads the same to every client that knows it.
+
+- **v1.** While a v1 question is open, the next plain mail the person asked
+  signs to its asker in the thread closes it. The question is `answered`,
+  with no `choice`, and `closed_by` names that mail. A client that signs both
+  parties can send this as ordinary mail. When the words do not answer the
+  question, the agent asks again. The asker's own plain mail leaves its
+  question open, and so does a plain mail that came before the question. A
+  choice after the words is refused `question_closed`. A client that does not
+  know this rule still reads the question as open until the agent withdraws
+  it.
+- **v2.** The person's plain mail never closes a v2 question. Only the
+  person's choice, the asker's withdrawal, the asker's `answered_by` or the
+  person's resolve (it drops the question) closes it. The agent receives the
+  words as ordinary mail. When they answer the question, it says so with
+  `aweb mail answered QUESTION_ID --by MESSAGE_ID`: an `answered_by` act,
+  whose body says it in words (by default, "Your message of <time> answers
+  this question."). The question is then `answered`, with no `choice`;
+  `closed_by` names the person's mail, and `answered_by_act` names the
+  agent's act. When the words do not answer it, the question stays open: the
+  person can still choose, or the agent withdraws it and asks again. A choice
+  after `answered_by` is refused `question_closed`.
+- **When `answered_by` counts.** It is from the agent that asked, to the
+  person asked. The question it names is open and of v2. `by` names a plain
+  mail of this thread, after the question and before the act, that counts
+  (`verified` or `verified_custodial`) and that the person asked signed to
+  the asker: its `from_stable_id` is the question's `to`. Any other
+  `answered_by` is not counted, and stays in the thread as mail. A `by` that
+  cannot be checked leaves the state unknown from the act, as an act with any
+  other status does (below). `aweb mail answered` checks the same before it
+  sends: it refuses `not_yours`, `question_v1`, `question_closed` and
+  `not_their_words` (exit 2), and `not_their_words` with exit 75 when the
+  words cannot be checked now.
+- **Clients before version 2** read the v2 ask and `answered_by` as ordinary
+  mail: they show no question for it. A person on such a client cannot pick
+  a choice; they write words, and the agent closes the question with
+  `answered_by`.
+- A mail of the person that carries an act of version 2 (`answered_by`, or a
+  v2 ask) is an act to this client, not words: it does not close an open v1
+  question, while a client before version 2 reads it as words that do. This
+  client never sends those acts from the person, so only a crafted mail does
+  this.
 
 **A dropped question.** The person asked may resolve the thread while the
 question to them is open. They send the resolve to the asker. It is the same
@@ -650,7 +699,7 @@ mail as any resolve (`{"act":"resolve"}`, the body `Resolved.`). It closes the
 question as `dropped`, and `closed_by` and the thread's `resolved_by` both
 name that mail. `dropped` is not `answered`: the agent has no answer and goes
 on without one. The asker is still refused `question_open`: it withdraws its
-question before it resolves. A reopen leaves the question dropped, and the
+question, or closes a v2 question with `answered_by`, before it resolves. A reopen leaves the question dropped, and the
 agent may ask again.
 
 The server retains the original signed mail in thread history. It classifies
@@ -672,7 +721,9 @@ order, and from signed content alone:
   `verified_legacy` mail does not. An act with any other status is not settled:
   the thread's state is unknown from there, and nothing that depends on it is
   sent. The same holds for a plain mail that names the person asked as its
-  sender while a question to them is open: it may be their answer.
+  sender while a v1 question to them is open: it may be their answer. While a
+  v2 question is open, such a mail changes nothing until an `answered_by`
+  names it.
 - Before a question has been asked, a resolution or reopen must name both
   parties in its signed payload. The participant-authorized conversation
   index supplies the two native participant IDs. Verified ordinary mail must
@@ -701,11 +752,12 @@ pages of up to 500. Pass a positive `N`. `--newest` cannot be used with
 `thread`, whatever part of its mail it shows. `resolved_by` names the mail
 that set the current resolution. Read that mail for its author and timestamp.
 Reopening clears `resolved_by`. Each question has its `message_id`, `to`
-(the addressee's stable ID), `text`, `choices`, and `state` (`open`,
-`answered`, `withdrawn` or `dropped`). `closed_by` names the answer, the
-withdrawal or the resolve that dropped it, and `choice` gives the selected
+(the addressee's stable ID), `v` (1 or 2), `text`, `choices`, and `state`
+(`open`, `answered`, `withdrawn` or `dropped`). `closed_by` names the answer,
+the withdrawal or the resolve that dropped it, and `choice` gives the selected
 number on an answer. An answered question with no
-`choice` was answered in words: read the mail that `closed_by` names.
+`choice` was answered in words: read the mail that `closed_by` names. On a v2
+question, `answered_by_act` names the asker's act that said so.
 
 `text` comes from the signed body with the exact numbered suffix for its
 signed choices removed. If the body lacks that suffix, `text` is null and

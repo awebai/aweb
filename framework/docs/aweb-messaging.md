@@ -225,8 +225,10 @@ its kept record, and writes the answer when that run settles.
 With `team_founder_home` set instead, the key is in a founder home on this
 computer. The binding and the intent are a hand-off's, and the start runs the
 founder's guarded admission of that intent itself
-(`id team add-member --founder-home`), once: a founder home another run holds
-stops it with `seat_binding_unavailable`, admit `intended`.
+(`id team add-member --founder-home`), once. That command waits up to 15
+seconds for a founder home another run holds, such as a person's signer,
+which holds the home shared while it opens. A home still held then stops the
+start with `seat_binding_unavailable`, admit `intended`.
 
 An automatic start from `aweb-org.yaml` uses `team_key_holder` for an
 own-domain team, including when the selected person founded the team. The
@@ -374,13 +376,27 @@ seat identity home.
 - Retire retries the original request of a start that asked a key holder. A
   confirmed admission can proceed to cleanup. A pending native result keeps
   the home and its receipt (`seat_admission_unsettled`).
+- A hand-off start whose admission by a founder home did not end (admit
+  `intended`) is settled the same way. Only the founder home's own record of
+  that attempt says how far it went, so retire runs the start's own request
+  again (`aweb id team add-member --founder-home`), which answers from that
+  record. A hosted or a team-key-home binding asks no founder home.
+  The founder home signs for what the request names, so retire first checks
+  that the request at the fixed artifact path is the bytes that the receipt
+  pins: one that changed, or that cannot be read, runs nothing and keeps the
+  home (`seat_admission_unreadable`). The member that the answer names is
+  then released as above. Where the start had admitted nothing, this run
+  admits the seat, and the same retire releases it. A certificate that the
+  team's registry shows revoked, from an earlier retire, leaves nothing to
+  release. Any other answer keeps the home (`seat_admission_unsettled`), and
+  the next retire asks again.
 - A step that fails keeps the home, and the next retire goes on:
   `seat_wake_registered`, `seat_member`, or `seat_workspace_unsettled`.
   `seat_member` also reports a missing controller selector and names the
   certificate to reconcile.
-- So does an admission whose outcome is not known (`seat_admission_unsettled`),
-  or whose result is not the one the receipt pins
-  (`seat_admission_unreadable`).
+- So does an admission that did not end with no key holder to ask, and no
+  founder home for a hand-off binding (`seat_admission_unsettled`), or whose
+  result is not the one the receipt pins (`seat_admission_unreadable`).
 - With no step started and no seat home, there is `nothing-to-delete`.
 - An incomplete cleanup that keeps the home is also a seat home the receipt does not account for
   (`seat_home_unaccounted`), a home moved since its binding

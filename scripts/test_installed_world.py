@@ -50,6 +50,7 @@ class Docker:
         services="",
         snapshot_hangs=False,
         snapshot_error=None,
+        logs="",
     ):
         self.calls, self.timeouts, self.fail, self.left = [], [], fail or {}, left or {}
         self.probes, self.ready_after, self.clock = 0, ready_after, clock
@@ -60,6 +61,7 @@ class Docker:
         )
         self.owned, self.roster, self.services = list(owned or []), roster, services
         self.snapshot_hangs, self.snapshot_error = snapshot_hangs, snapshot_error
+        self.logs = logs
 
     def __call__(self, argv, timeout=None, **kwargs):
         self.calls.append(list(argv))
@@ -76,6 +78,8 @@ class Docker:
             if self.snapshot_error is not None:
                 return Result(argv, 1, "", self.snapshot_error)
             return Result(argv, 0, self.services, "")
+        if argv[:2] == ["docker", "compose"] and "logs" in argv:
+            return Result(argv, 0, self.logs, "")
         if "ready-probe" in text:
             self.probes += 1
             if self.hang:
@@ -780,6 +784,177 @@ class Server(unittest.TestCase):
                 ["bob-issuer.test"],
                 server_image=SERVER,
             )
+
+
+SELF_HOSTED = "https://registry.founder.test"
+OWN_NAMESPACES = ["awebai.org", "second-org.test"]
+
+
+class FrontLog(unittest.TestCase):
+    def test_the_front_writes_no_error_log_for_any_site(self):
+        caddy = world.caddyfile(ORIGIN, server=True, services={"mail.test": "mail:80"})
+        self.assertTrue(
+            caddy.startswith(
+                "{\n    log default {\n        exclude http.log.error\n    }\n}\n"
+            )
+        )
+        self.assertEqual(caddy.count("log default"), 1)
+        self.assertEqual(caddy.count("reverse_proxy"), 3)
+
+
+class OwnServersWorld(unittest.TestCase):
+    """Case o's world: the organisation's own registry and server, its two namespaces on that registry."""
+
+    def test_the_server_reads_the_organisation_s_own_registry_with_member_standing_off(
+        self,
+    ):
+        work = Path(tempfile.mkdtemp()) / "world"
+        world.up(
+            work,
+            AWID,
+            CLI,
+            SELF_HOSTED,
+            OWN_NAMESPACES,
+            run=Docker(),
+            clock=Clock(),
+            server_image=SERVER,
+        )
+        env = dict(
+            line.split("=", 1)
+            for line in (work / "private/server.env").read_text().splitlines()
+        )
+        self.assertEqual(env["AWID_REGISTRY_URL"], SELF_HOSTED)
+        self.assertNotIn("AWEB_MEMBER_STANDING", env)
+        corefile = (work / "world/dns/Corefile").read_text()
+        for namespace in OWN_NAMESPACES:
+            self.assertIn(f"{namespace} {{", corefile)
+
+
+TRUSTED_LOG = (
+    "server-1  | WARNING aweb.standing_admission Member standing's clock is trusted: "
+    "adjtimex state 0, status 0x2001, maxerror 16000 us\n"
+)
+
+
+class MemberStanding(unittest.TestCase):
+    """Case o's server runs member standing, as server/docker-compose.own.yml does, and the world is ready only once
+    the server logged that its standing clock is trusted."""
+
+    def up(self, docker, **shape):
+        work = Path(tempfile.mkdtemp()) / "w"
+        state = world.up(
+            work,
+            AWID,
+            CLI,
+            SELF_HOSTED,
+            OWN_NAMESPACES,
+            run=docker,
+            clock=Clock(),
+            server_image=SERVER,
+            **shape,
+        )
+        return work, state
+
+    def env(self, work):
+        return dict(
+            line.split("=", 1)
+            for line in (work / "private/server.env").read_text().splitlines()
+        )
+
+    def test_the_server_runs_standing_once_its_clock_is_trusted(self):
+        docker = Docker(logs=TRUSTED_LOG)
+        work, state = self.up(docker, member_standing=True)
+        self.assertEqual(self.env(work)["AWEB_MEMBER_STANDING"], "true")
+        self.assertEqual(state["server"]["member_standing"], "on")
+        self.assertTrue(state["ready"])
+        self.assertEqual(len(docker.compose("logs")), 1)
+
+    def test_a_clock_not_trusted_leaves_the_world_not_ready_with_what_the_server_said(
+        self,
+    ):
+        said = "Member standing's clock is not trusted: adjtimex state 5, status 0x41, maxerror 16000000 us"
+        for logs in ("server-1  | WARNING " + said + "\n", "", "server-1  | started\n"):
+            with (
+                self.subTest(logs=logs),
+                self.assertRaises(world.WorldNotReady) as raised,
+            ):
+                self.up(Docker(logs=logs), member_standing=True)
+            if logs.strip().endswith("us"):
+                self.assertIn(said, str(raised.exception))
+
+    def test_a_failed_log_read_leaves_the_world_not_ready(self):
+        with self.assertRaises(world.WorldNotReady):
+            self.up(
+                Docker(logs=TRUSTED_LOG, fail={"logs --no-color": 1}),
+                member_standing=True,
+            )
+
+    def test_without_standing_the_server_has_none_and_its_log_is_not_read(self):
+        docker = Docker()
+        work, state = self.up(docker)
+        self.assertNotIn("AWEB_MEMBER_STANDING", self.env(work))
+        self.assertEqual(state["server"]["member_standing"], "off")
+        self.assertEqual(docker.compose("logs"), [])
+
+    def test_standing_needs_a_server(self):
+        work = Path(tempfile.mkdtemp()) / "w"
+        with self.assertRaises(world.Refused):
+            world.claim(
+                work, AWID, CLI, SELF_HOSTED, OWN_NAMESPACES, member_standing=True
+            )
+        self.assertFalse(work.exists())
+
+
+class ForwardingDNS(unittest.TestCase):
+    """A forwarding world sends every name it does not serve to its DNS container's resolver, unchanged, and never
+    serves a live name; the default world forwards nothing."""
+
+    def corefile(self, work):
+        return (work / "world" / "dns" / "Corefile").read_text()
+
+    def test_a_forwarding_world_forwards_after_its_own_zones(self):
+        work = Path(tempfile.mkdtemp()) / "w"
+        state = world.up(
+            work,
+            AWID,
+            CLI,
+            SELF_HOSTED,
+            ["awebai.org"],
+            run=Docker(logs=TRUSTED_LOG),
+            clock=Clock(),
+            server_image=SERVER,
+            member_standing=True,
+            forward_dns=True,
+        )
+        self.assertTrue(state["forward_dns"])
+        corefile = self.corefile(work)
+        self.assertTrue(
+            corefile.endswith(". {\n    forward . /etc/resolv.conf\n    errors\n}\n")
+        )
+        for zone in state["zones"]:
+            self.assertLess(corefile.index(f"{zone} {{"), corefile.index(". {"))
+
+    def test_the_default_world_forwards_nothing(self):
+        work = Path(tempfile.mkdtemp()) / "w"
+        state = world.up(
+            work, AWID, CLI, SELF_HOSTED, ["awebai.org"], run=Docker(), clock=Clock()
+        )
+        self.assertFalse(state["forward_dns"])
+        self.assertNotIn("forward", self.corefile(work))
+
+    def test_a_forwarding_world_refuses_to_serve_a_live_name(self):
+        for origin, namespaces in (
+            (ORIGIN, ["awebai.org"]),  # the default registry host's zone is awdid.org
+            (SELF_HOSTED, ["awebai.org", "pilot.aweb.ai"]),
+            (SELF_HOSTED, ["awebai.org", "aweb.ai"]),
+            (SELF_HOSTED, ["awebai.org", "ai"]),
+        ):
+            work = Path(tempfile.mkdtemp()) / "w"
+            with self.assertRaises(world.Refused, msg=(origin, namespaces)):
+                world.claim(work, AWID, CLI, origin, namespaces, forward_dns=True)
+            self.assertFalse(work.exists())
+        # The same zones without forwarding are the world's own.
+        world.claim(Path(tempfile.mkdtemp()) / "w", AWID, CLI, ORIGIN, ["awebai.org"])
 
 
 class MailboxServices(unittest.TestCase):

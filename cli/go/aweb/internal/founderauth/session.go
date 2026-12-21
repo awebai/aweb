@@ -279,9 +279,20 @@ func openProfile(o Options, home func(Options) (string, error)) (p *Profile, req
 	if o.signing {
 		take = awconfig.TryLockShared
 	}
+	// Only a lock that another call holds is another invocation's. A lock
+	// file that cannot be opened or locked for another reason is that error,
+	// with its path.
 	lock, err := take(lockPath)
-	if err != nil {
+	if errors.Is(err, awconfig.ErrLockUnavailable) {
 		return nil, false, fmt.Errorf("another invocation owns this retained sign-in; resume it after that invocation finishes: %w", err)
+	}
+	if err != nil {
+		// An open's error already names the file: the message names it once.
+		var pathErr *os.PathError
+		if errors.As(err, &pathErr) && pathErr.Path == lockPath {
+			err = fmt.Errorf("%s: %w", pathErr.Op, pathErr.Err)
+		}
+		return nil, false, fmt.Errorf("hosted founder lock %s: %w", lockPath, err)
 	}
 	p = &Profile{options: o, store: awconfig.RecoveryFile{Home: awconfig.IdentityHome{Root: o.Home, Source: awconfig.IdentityHomeFlag}, Name: "login.json"}, unlock: func() { lock.Close() }}
 	return p, requested, nil
