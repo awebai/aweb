@@ -84,7 +84,7 @@ order:
      seat home, of the certificate of its Admission: admit's commitment, with
      admit's kept output as the owner's receipt. It continues that Admission
      as its prior;
-   - connect, `workspace connect --team <team id> --service <api_base>`,
+   - connect, `team connect --team <team id> --service <api_base>`,
      from the seat home, to the bound team at the bound service. It
      continues the same Admission;
    - wake, `wake register --registration-json W`, of the registration file

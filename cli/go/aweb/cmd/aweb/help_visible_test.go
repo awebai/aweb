@@ -53,16 +53,15 @@ func TestHelpShowsWhatAPersonUses(t *testing.T) {
 // What help shows is said in the product spec's words (aweb-adyx.11.11, V2):
 // none of the words its words table retires (namespace, controller, seat,
 // standing; a certificate only as the spec's team certificate), and none of
-// its "Words that go". Names keep theirs until they are renamed, which
-// changes behaviour: the command `workspace connect` becomes `team connect`
-// (V3), `id namespace` waits on its own decision, and the flag
-// --controller-key stays for now. Only the names themselves are left out: in
-// a usage line, a command list and cobra's "help for" label.
+// its "Words that go". The flag --controller-key keeps its name (renaming a
+// flag changes behaviour), so only that name is left out. The commands that
+// had one, `workspace connect` and `id namespace set-delivery-origin`, are
+// `team connect` and `org set-delivery-origin` (V3).
 func TestHelpSaysTheSpecsWords(t *testing.T) {
 	retired := regexp.MustCompile(`(?i)\b(namespaces?|controllers?|seats?|standing|fleet|instances?|operators?|deployments?|messaging provider|oats|workspaces?)\b`)
 	certificate := regexp.MustCompile(`(?i)\bcertificates?\b`)
 	spec := regexp.MustCompile(`(?i)\bteam(?:'s)? certificate\b`)
-	names := regexp.MustCompile(`\baweb (?:id namespace|workspace)\b|help for (?:namespace|workspace)|^\s*(?:namespace|workspace)\s{2,}|--controller-key\b`)
+	names := regexp.MustCompile(`--controller-key\b`)
 	for _, path := range append([]string{""}, shownCommands...) {
 		// An agent verb's help is the framework's (aweb hands it over); its
 		// line on the root page is aweb's, and is read there.
@@ -81,6 +80,25 @@ func TestHelpSaysTheSpecsWords(t *testing.T) {
 			if len(certificate.FindAllString(line, -1)) > len(spec.FindAllString(line, -1)) {
 				t.Errorf("aweb %s --help says certificate outside the team's: %s", path, strings.TrimSpace(line))
 			}
+		}
+	}
+}
+
+// A person's team commands are under team, and an organization's under org
+// (aweb-adyx.11.11, V3): `workspace connect` is `team connect`, and `id
+// namespace set-delivery-origin` is `org set-delivery-origin`. The old paths
+// are gone, with no alias: nothing released calls them.
+func TestTeamAndOrgCommandsAreWhereAPersonLooks(t *testing.T) {
+	for _, path := range []string{"team connect", "org set-delivery-origin"} {
+		var out bytes.Buffer
+		if exit := runCLI(append(strings.Fields(path), "--help"), &out, &out); exit != 0 || !strings.Contains(out.String(), "aweb "+path) {
+			t.Errorf("aweb %s --help: exit %d: %s", path, exit, out.String())
+		}
+	}
+	for _, path := range []string{"workspace connect", "id namespace set-delivery-origin"} {
+		var out bytes.Buffer
+		if exit := runCLI(append(strings.Fields(path), "--team", "t"), &out, &out); exit == 0 || !strings.Contains(out.String(), "unknown") {
+			t.Errorf("aweb %s still runs: exit %d: %s", path, exit, out.String())
 		}
 	}
 }

@@ -334,7 +334,7 @@ async def test_registration_names_aweb_connect_at_the_exact_service_base(registe
     assert response.status_code == 200, response.text
     steps = response.json()["next_steps"]
     assert [step["command"] for step in steps if step["required"]] == [
-        f"aweb workspace connect --service {SERVICE}/api --team {TEAM}"
+        f"aweb team connect --service {SERVICE}/api --team {TEAM}"
     ]
     assert not any(step["command"].startswith("aw ") for step in steps), steps
 
@@ -344,4 +344,4 @@ async def test_registration_names_aweb_connect_at_the_exact_service_base(registe
     assert standalone.status_code == 200, standalone.text
     assert [
         step["command"] for step in standalone.json()["next_steps"] if step["required"]
-    ] == [f"aweb workspace connect --service {SERVICE} --team {TEAM}"]
+    ] == [f"aweb team connect --service {SERVICE} --team {TEAM}"]

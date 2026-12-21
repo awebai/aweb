@@ -41,7 +41,7 @@ import (
 //     default (docs/awid-sot.md:1240-1243); the replacement passes the same
 //     checks and is written under the same lock.
 //
-// A new membership records no service; workspace connect fills it in. A
+// A new membership records no service; team connect fills it in. A
 // rerun of the same certificate keeps the membership as it is.
 
 type teamInstallCertOutput struct {

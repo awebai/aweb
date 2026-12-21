@@ -94,7 +94,7 @@ func TestMailInAnAgentRuntimeHasNoPerson(t *testing.T) {
 	for _, args := range [][]string{
 		{"mail", "inbox"},
 		{"mail", "send", "--to", "seat", "--subject", "hi", "--body", "hello"},
-		{"workspace", "connect", "--service", "https://service.example.test", "--team", "work:example.test"},
+		{"team", "connect", "--service", "https://service.example.test", "--team", "work:example.test"},
 	} {
 		var out, errOut bytes.Buffer
 		if exit := runCLI(args, &out, &errOut); exit == 0 || !strings.Contains(out.String()+errOut.String(), "no standing identity at ") {

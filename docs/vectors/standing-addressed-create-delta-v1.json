@@ -29,7 +29,7 @@
     ]
   },
   "founder_delivery_origin": {
-    "argv": ["CLIENT", "id", "namespace", "set-delivery-origin", "--domain", "D", "--origin", "O", "--founder-home", "F", "--json"],
+    "argv": ["CLIENT", "org", "set-delivery-origin", "--domain", "D", "--origin", "O", "--founder-home", "F", "--json"],
     "authority": "The completed founding's original namespace controller and pin, selected exclusively and checked against current D.",
     "cases": [
       "An explicit change sets the default for inheriting addresses. An identical retry reads back unchanged and sends no write.",

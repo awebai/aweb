@@ -30,7 +30,7 @@ import (
 // `aweb id team create`, so holds its team key and the namespace
 // controller's pin, checked against the namespace's _awid record before any
 // registry request. show-server runs in any home, and reports the record as
-// workspace connect verifies it (readTeamServer).
+// team connect verifies it (readTeamServer).
 
 // teamServiceResolver is the DNS resolver the team service commands and the
 // seat-binding preflight read _awid records with.
@@ -64,7 +64,7 @@ func newTeamRegisterCmd() *cobra.Command {
 		Long: "Register the team --team names (canonical team id) with the aweb service at\n" +
 			"--service, the service's API base with its mount (for example\n" +
 			"https://example.com/api, or https://example.com for a service served at its\n" +
-			"origin's root), as set-server and workspace connect name it. The request is\n" +
+			"origin's root), as set-server and team connect name it. The request is\n" +
 			"signed, naming the service's public origin, with the team key this home\n" +
 			"holds, which must be the key the team's registry pins.",
 		Args: cobra.NoArgs,

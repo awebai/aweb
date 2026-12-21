@@ -143,7 +143,7 @@ func TestAServedFoundingSaysHowToSetItsDeliveryOrigin(t *testing.T) {
 	if err := serveFounding(ctx, &served, base, resolver); err != nil {
 		t.Fatalf("serve at %s: %v", base, err)
 	}
-	want := "aweb id namespace set-delivery-origin --domain " + w.domain + " --origin " + origin + " --founder-home " + shellQuoteIfNeeded(w.home)
+	want := "aweb org set-delivery-origin --domain " + w.domain + " --origin " + origin + " --founder-home " + shellQuoteIfNeeded(w.home)
 	if served.DeliveryOriginCommand != want {
 		t.Fatalf("delivery origin command %q, want %q", served.DeliveryOriginCommand, want)
 	}
@@ -195,7 +195,7 @@ func TestAFoundingWhoseNamespaceCannotBeReadIsStillServed(t *testing.T) {
 	if out.Service != base || !out.Connected {
 		t.Fatalf("served at %q, connected %t; want %s and connected", out.Service, out.Connected, base)
 	}
-	want := "aweb id namespace set-delivery-origin --domain " + w.domain + " --origin " + origin + " --founder-home " + shellQuoteIfNeeded(w.home)
+	want := "aweb org set-delivery-origin --domain " + w.domain + " --origin " + origin + " --founder-home " + shellQuoteIfNeeded(w.home)
 	if out.DeliveryOriginCommand != want || !out.DeliveryOriginUnchecked {
 		t.Fatalf("command %q, unchecked %t; want %q, unchecked", out.DeliveryOriginCommand, out.DeliveryOriginUnchecked, want)
 	}

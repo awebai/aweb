@@ -79,7 +79,7 @@ def _team_service_register_next_steps(
     return [
         TeamServiceRegisterNextStep(
             label="Connect each member's home",
-            command=f"aweb workspace connect --service {service_base} --team {canonical_team_id}",
+            command=f"aweb team connect --service {service_base} --team {canonical_team_id}",
             description=(
                 "Run with each member's identity home, which already holds this "
                 "team's certificate."

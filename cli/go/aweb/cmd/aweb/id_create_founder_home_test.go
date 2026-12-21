@@ -113,7 +113,7 @@ func TestAddressedAgentThroughExistingFounding(t *testing.T) {
 	}
 	setOrigin := func(domain, origin string, authority ...string) awebRun {
 		t.Helper()
-		args := []string{"id", "namespace", "set-delivery-origin", "--domain", domain, "--origin", origin, "--json"}
+		args := []string{"org", "set-delivery-origin", "--domain", domain, "--origin", origin, "--json"}
 		return runAweb(t, ctx, client, canonicalDir(t), service, []string{clientZoneEnv + "=" + world.stack.zoneAddress()}, append(args, authority...)...)
 	}
 	founder := []string{"--founder-home", world.home}

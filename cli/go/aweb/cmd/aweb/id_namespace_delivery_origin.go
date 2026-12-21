@@ -14,7 +14,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// id namespace set-delivery-origin is aw's (cli/go/cmd/aw/
+// org set-delivery-origin is aw's id namespace set-delivery-origin (cli/go/cmd/aw/
 // id_namespace_delivery_origin.go at 8a93651be7): the namespace
 // controller signs the registry's update_namespace with the canonical
 // origin, unless the registry already records that origin. What the
@@ -43,7 +43,7 @@ type idNamespaceSetDeliveryOriginRequest struct {
 	Resolver    awid.TXTResolver
 }
 
-func newIDNamespaceSetDeliveryOriginCmd() *cobra.Command {
+func newOrgSetDeliveryOriginCmd() *cobra.Command {
 	var request idNamespaceSetDeliveryOriginRequest
 	cmd := &cobra.Command{
 		Use:   "set-delivery-origin",
