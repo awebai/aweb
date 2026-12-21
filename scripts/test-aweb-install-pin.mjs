@@ -92,3 +92,18 @@ cat "$FAKE_CURL_BYTES" > "$out"
   }
   assert.ok(checked >= 2, `only ${checked} blocks could be run here`);
 });
+
+// The page's attestation check names this repository and the workflow that attests every released file, and that
+// workflow attests on the tag run with the permissions the attestation needs.
+test('the page checks a release file against the release workflow that attests it', () => {
+  const line = /^gh attestation verify (\S+) --repo (\S+) --signer-workflow (\S+)$/m.exec(PAGE);
+  assert.ok(line, 'the page has no gh attestation verify line');
+  assert.equal(line[2], 'awebai/aweb');
+  assert.equal(line[3], 'awebai/aweb/.github/workflows/aweb-release.yml');
+  const workflow = readFileSync(join(ROOT, '.github', 'workflows', 'aweb-release.yml'), 'utf8');
+  const build = workflow.slice(workflow.indexOf('\n  build:'), workflow.indexOf('\n  publish:'));
+  assert.match(build, /\n {6}id-token: write\n/);
+  assert.match(build, /\n {6}attestations: write\n/);
+  assert.match(build, /- name: Attest every file of the release\n {8}if: github\.event_name == 'push'\n {8}uses: actions\/attest@v4\n {8}with:\n {10}subject-path: release\/\*\n/);
+  assert.ok(build.indexOf('uses: actions/attest@v4') < build.indexOf('uses: actions/upload-artifact@v4'), 'the files are attested before they leave the build');
+});
