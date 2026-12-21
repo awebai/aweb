@@ -657,7 +657,7 @@ func TestMailShowTextNamesHowToReply(t *testing.T) {
 	}
 	show := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
 		"--identity-home", alice.Root, "--team", w.teamID, "mail", "show", "--message-id", sent.MessageID)
-	if show.exit != 0 || !strings.Contains(string(show.stdout), "To reply: aweb mail reply <message-id> --body-file <file>") {
+	if show.exit != 0 || !strings.Contains(string(show.stdout), "\n  aweb mail reply "+sent.MessageID+" --body-file FILE\n") {
 		t.Fatalf("mail show text: exit %d; stdout=%s", show.exit, show.stdout)
 	}
 	reply := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,

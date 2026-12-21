@@ -82,14 +82,22 @@ func senderLabel(alias, address, stableID, did string) string {
 	return alias + " (" + label + ")"
 }
 
-// writeMailReplyHint is aw's (cli/go/cmd/aw/format.go:259-266), naming this
-// client: it says once how to reply when any listed message has an id.
+// writeMailReplyHint says once how to reply when any listed message has an
+// id (the first-run analysis, J37): the command to paste, with the id in it
+// when one message is listed, and capital placeholders glossed otherwise.
 func writeMailReplyHint(sb *strings.Builder, messages []awid.InboxMessage) {
+	var ids []string
 	for _, msg := range messages {
-		if strings.TrimSpace(msg.MessageID) != "" {
-			sb.WriteString("\nTo reply: aweb mail reply <message-id> --body-file <file>\n")
-			return
+		if id := strings.TrimSpace(msg.MessageID); id != "" {
+			ids = append(ids, id)
 		}
+	}
+	switch len(ids) {
+	case 0:
+	case 1:
+		sb.WriteString("\nTo reply, write your answer in a file and run this, with the file's name in place of FILE:\n\n  aweb mail reply " + termtext.Line(ids[0]) + " --body-file FILE\n")
+	default:
+		sb.WriteString("\nTo reply, write your answer in a file and run this, with the Message ID of the mail you answer in place of MESSAGE_ID and the file's name in place of FILE:\n\n  aweb mail reply MESSAGE_ID --body-file FILE\n")
 	}
 }
 
@@ -105,10 +113,23 @@ type inboxContinuation struct {
 // client and the selection flags it has.
 func formatMailInbox(resp *awid.InboxResponse, continuation inboxContinuation) string {
 	if len(resp.Messages) == 0 {
-		return "No messages.\n"
+		if continuation.showAll {
+			return "No messages.\n"
+		}
+		// The unread inbox marks mail read as it shows it: say where read
+		// mail is (the first-run analysis, J36).
+		return "No new messages. Mail you have already read is listed with:\n\n  aweb mail inbox --show-all\n"
 	}
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("MAILS: %d\n\n", len(resp.Messages)))
+	// The first-run analysis, J37: how many, in words.
+	count := fmt.Sprintf("%d messages", len(resp.Messages))
+	if len(resp.Messages) == 1 {
+		count = "1 message"
+	}
+	if !continuation.showAll {
+		count = strings.Replace(count, " message", " new message", 1)
+	}
+	sb.WriteString(count + ":\n\n")
 	seenConversations := map[string]bool{}
 	for _, msg := range resp.Messages {
 		conversationID := strings.TrimSpace(msg.ConversationID)
