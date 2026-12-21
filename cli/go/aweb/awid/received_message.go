@@ -51,6 +51,8 @@ type receivedMessage struct {
 	senderMembership        *SenderMembership
 	rotationAnnouncement    *RotationAnnouncement
 	replacementAnnouncement *ReplacementAnnouncement
+	// idChain is the ID chain the row presents for its sender, unverified.
+	idChain map[string]any
 
 	subject              string
 	body                 string
@@ -316,7 +318,7 @@ func (c *Client) bindAndNormaliseReceived(ctx context.Context, r *receivedMessag
 		r.status, r.isContact = c.NormalizeReceivedSender(ctx, r.status, ReceivedSender{
 			Address: r.fromAddress, Alias: r.trustAlias, DID: r.fromDID, StableID: r.fromStableID,
 			Membership: r.senderMembership, Rotation: r.rotationAnnouncement, Replacement: r.replacementAnnouncement,
-			IsContact: r.isContact, Binding: &binding,
+			IsContact: r.isContact, Binding: &binding, IDChain: r.idChain,
 		})
 	}
 }
