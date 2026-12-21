@@ -206,8 +206,11 @@ func crossSeatPin(t *testing.T, seat, teamID string) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := standinghome.AdmissionRegistry(resolvedHome(t, seat), teamID); !standinghome.CrossedRegistry(err) {
-		t.Fatalf("the seat's selection is not crossed: %v", err)
+	// A seat under a registered machine may record a team at another
+	// registry than its own pin (aweb-adyx.43.3): the guard is that it no
+	// longer selects the bound team's registry.
+	if got, err := standinghome.AdmissionRegistry(resolvedHome(t, seat), teamID); err == nil && got != "https://registry.elsewhere.test" {
+		t.Fatalf("the seat selects %q, not the crossed pin", got)
 	}
 }
 

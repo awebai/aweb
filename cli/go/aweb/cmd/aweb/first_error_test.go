@@ -8,6 +8,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -270,8 +271,12 @@ func keepsTheStandard(t *testing.T, text string) {
 // a command group (a mistyped subcommand), a group that only prints help, a
 // flag it does not take, or arguments it refuses.
 func printedCommandError(command string) error {
+	words, err := shellWords(command)
+	if err != nil {
+		return err
+	}
 	root := newRootCommand(io.Discard, io.Discard)
-	found, rest, err := root.Find(strings.Fields(command))
+	found, rest, err := root.Find(words)
 	if err != nil {
 		return err
 	}
@@ -291,6 +296,57 @@ func printedCommandError(command string) error {
 	return found.ValidateArgs(positional)
 }
 
+// shellWords splits a printed command line as a POSIX shell would split
+// its words: single quotes, double quotes and backslashes, nothing run.
+func shellWords(line string) ([]string, error) {
+	var words []string
+	var word strings.Builder
+	inWord, quote := false, rune(0)
+	runes := []rune(line)
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		switch {
+		case quote == '\'':
+			if r == '\'' {
+				quote = 0
+			} else {
+				word.WriteRune(r)
+			}
+		case quote == '"':
+			if r == '"' {
+				quote = 0
+			} else if r == '\\' && i+1 < len(runes) && strings.ContainsRune("$`\"\\", runes[i+1]) {
+				i++
+				word.WriteRune(runes[i])
+			} else {
+				word.WriteRune(r)
+			}
+		case r == '\'' || r == '"':
+			quote, inWord = r, true
+		case r == '\\' && i+1 < len(runes):
+			i++
+			word.WriteRune(runes[i])
+			inWord = true
+		case r == ' ' || r == '\t':
+			if inWord {
+				words = append(words, word.String())
+				word.Reset()
+				inWord = false
+			}
+		default:
+			word.WriteRune(r)
+			inWord = true
+		}
+	}
+	if quote != 0 {
+		return nil, fmt.Errorf("an unclosed %c quote", quote)
+	}
+	if inWord {
+		words = append(words, word.String())
+	}
+	return words, nil
+}
+
 // The printed-command check refuses what would not run as printed, and
 // takes what would (aweb-expert-reviewer's return of PR 560, item 2).
 func TestPrintedCommandsAreChecked(t *testing.T) {
@@ -299,7 +355,10 @@ func TestPrintedCommandsAreChecked(t *testing.T) {
 			t.Errorf("aweb %s was refused: %v", good, err)
 		}
 	}
-	for _, bad := range []string{"auth logni EMAIL", "auth", "wake service", "nosuch", "machine add --nosuch", "mail inbox --show-al"} {
+	if err := printedCommandError("auth select --auth-home '/tmp/a home' EMAIL"); err != nil {
+		t.Errorf("a quoted path is one argument: %v", err)
+	}
+	for _, bad := range []string{"auth logni EMAIL", "auth", "wake service", "nosuch", "machine add --nosuch", "mail inbox --show-al", "auth select --auth-home /tmp/a home EMAIL", "auth select 'EMAIL"} {
 		if printedCommandError(bad) == nil {
 			t.Errorf("aweb %s was taken", bad)
 		}
@@ -330,15 +389,14 @@ var journeyMessageCeilings = map[string]int{
 	"hosted_invite.go":        1,
 	"hosted_join.go":          1,
 	"hosted_join_context.go":  3,
-	"join_connect.go":         1,
 	"mail.go":                 1,
 	"mail_send.go":            1,
 	"mail_sync.go":            2,
 	"mail_team_recipient.go":  1,
 	"org.go":                  2,
 	"person_custody.go":       4,
-	"person_participation.go": 3,
-	"spawn.go":                3,
+	"person_participation.go": 2,
+	"spawn.go":                2,
 	"team_invite.go":          1,
 	"wake_service.go":         6,
 }
@@ -475,7 +533,12 @@ func TestOrgCreateSaysHowToSwitchSignIn(t *testing.T) {
 			"You are acting as the founder of your own domain, and making an organization here needs the sign-in with your email address. To use it, run this, with your email address in place of EMAIL:\n\n  aweb auth select EMAIL" + login + "\n"},
 		"another service named": {personlocal.Selection{Version: 1, Kind: "hosted", ID: "did:aw:example", Domain: "hosted.example", Registry: "https://registry.example.test", Origin: "https://cloud.example.test", Address: "alice@example.test"},
 			[]string{"org", "create", "acme", "--service", "https://other.example.test"},
-			"--service names another sign-in than the one in use. Run the same command without --service, or switch to that sign-in with this, with its email address in place of EMAIL:\n\n  aweb auth select EMAIL --service https://other.example.test" + login + " --service https://other.example.test\n"},
+			"--service names another sign-in than the one in use. Run the same command without it, or switch to that sign-in with this, with its email address in place of EMAIL:\n\n  aweb auth select --service https://other.example.test EMAIL" +
+				"\n\nIf you have not signed in with it on this machine, run:\n\n  aweb auth login --service https://other.example.test EMAIL\n"},
+		"every sign-in flag, a home with a space": {personlocal.Selection{Version: 1, Kind: "hosted", ID: "did:aw:example", Domain: "hosted.example", Registry: "https://registry.example.test", Origin: "https://cloud.example.test", Address: "alice@example.test"},
+			[]string{"org", "create", "acme", "--service", "https://other.example.test", "--registry", "https://registry.other.test", "--auth-home", "/tmp/a home"},
+			"--service names another sign-in than the one in use. Run the same command without it, or switch to that sign-in with this, with its email address in place of EMAIL:\n\n  aweb auth select --service https://other.example.test --registry https://registry.other.test --auth-home '/tmp/a home' EMAIL" +
+				"\n\nIf you have not signed in with it on this machine, run:\n\n  aweb auth login --service https://other.example.test --registry https://registry.other.test --auth-home '/tmp/a home' EMAIL\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("HOME", canonicalDir(t))
@@ -493,6 +556,22 @@ func TestOrgCreateSaysHowToSwitchSignIn(t *testing.T) {
 				t.Fatalf("%v exited %d, said:\n%s%s\nwant:\n%s", c.args, exit, out.String(), errOut.String(), c.want)
 			}
 			keepsTheStandard(t, errOut.String())
+			// A shell reads each printed command as the words it means:
+			// the home with a space stays one argument.
+			for _, line := range strings.Split(errOut.String(), "\n") {
+				command, ok := strings.CutPrefix(line, "  aweb ")
+				if !ok {
+					continue
+				}
+				argv, err := exec.Command("sh", "-c", "for a in "+command+`; do printf '%s\n' "$a"; done`).Output()
+				if err != nil {
+					t.Fatalf("sh could not read %q: %v", command, err)
+				}
+				words, _ := shellWords(command)
+				if want := strings.Join(words, "\n") + "\n"; string(argv) != want {
+					t.Errorf("sh reads %q as %q, the check as %q", command, argv, want)
+				}
+			}
 			out.Reset()
 			errOut.Reset()
 			runCLI(append(c.args, "--json"), &out, &errOut)

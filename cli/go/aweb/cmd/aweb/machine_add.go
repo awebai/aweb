@@ -13,6 +13,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/founderauth"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/awebai/aw/aweb/internal/wakeservice"
@@ -97,11 +98,33 @@ func serviceNotRunning(added string, err error) error {
 	if errors.As(err, &not) {
 		code, cause = not.code, not.message
 	}
-	text := added + ", but aweb cannot run in the background on it, so your agents will not receive mail yet.\n" + cause
+	// What the refusal shows is that the background service could not be
+	// set up; whether mail reaches the agents another way (an aweb run by
+	// hand) it does not know (aweb-expert-reviewer's return of PR 562, 3).
+	text := added + ", but aweb could not set up its background service on it.\n" + cause
 	if !strings.Contains(cause, "\n  aweb ") {
 		text += "\nWhen that is fixed, run:\n\n  aweb wake service install"
 	}
 	return &refusal{code: code, message: text, exit: 1}
+}
+
+// machineAtAnotherRegistry refuses a machine whose ID is registered at
+// another registry than the person in use (the first-run analysis, J17). A
+// sign-in alone does not change who is in use, so the way on is to switch:
+// to the saved sign-in whose ID is at the machine's registry, by its exact
+// select command, or else to sign in with one, then add the machine
+// (aweb-expert-reviewer's return of PR 562, item 2).
+func machineAtAnotherRegistry(machineRegistry, personRegistry string) error {
+	text := fmt.Sprintf("This machine's ID is registered at %s, and the ID of the person in use here at %s, so it cannot be added for them.", machineRegistry, personRegistry)
+	if saved, err := founderauth.SignIns(); err == nil {
+		for _, s := range saved {
+			if awid.SameRegistryOrigin(s.Registry, machineRegistry) {
+				return refuse("machine_registry", "%s It can be added for %s, whose ID is registered there. To switch to them and add it, run:\n\n  %s\n  aweb machine add", text, s.Name(), s.SelectCommand())
+			}
+		}
+	}
+	return refuse("machine_registry", "%s To add it, sign in with the email address whose ID is registered there, in place of EMAIL, switch to it, and add the machine:\n\n  %s\n  %s\n  aweb machine add", text,
+		personlocal.AuthCommand("login", "", "--registry", machineRegistry), personlocal.AuthCommand("select", "", "--registry", machineRegistry))
 }
 
 // machineHomePath is the one home of this machine's identity, for this user.
@@ -234,7 +257,7 @@ func machineIdentity(ctx context.Context, root, registry string, resolver awid.T
 	identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(root, "identity.yaml"))
 	if err == nil {
 		if !awid.SameRegistryOrigin(registry, identity.RegistryURL) {
-			return "", "", refuse("machine_registry", "This machine's ID is registered at %s, and yours at %s, so it cannot be added for you. To add it, sign in with the email address whose ID is registered there:\n\n  aweb auth login EMAIL --registry %s", identity.RegistryURL, registry, identity.RegistryURL)
+			return "", "", machineAtAnotherRegistry(identity.RegistryURL, registry)
 		}
 		return identity.StableID, identity.DID, nil
 	}
@@ -273,7 +296,50 @@ func addedMachine(ctx context.Context, root, personID string, resolver awid.TXTR
 		return machineAddOutput{}, refuse("machine_unverified", "this machine's id could not be verified now: %s", who.Reason)
 	}
 	if *who.HumanID != personID {
-		return machineAddOutput{}, refuse("machine_not_yours", "this machine was added by %s, not by you (%s)", *who.HumanID, personID)
+		return machineAddOutput{}, machineNotYours(*who.HumanID, personID)
 	}
 	return machineAddOutput{Status: "already_added", ID: who.ID, HumanID: *who.HumanID}, nil
+}
+
+// machineNotYours refuses a machine whose person is adderID to personID. It
+// names both by the email a person knows them by, when a sign-in on this
+// computer holds the ID (founderauth.SignIns, or the selected person), and
+// gives the exact command that switches to the person who added it. The
+// IDs follow as a trailing detail (aweb-adyx.11.20).
+func machineNotYours(adderID, personID string) *refusal {
+	detail := fmt.Sprintf("Detail: added by %s; you are %s", adderID, personID)
+	you := "you"
+	if name := signInName(personID); name != "" {
+		you = name
+	}
+	if adder, ok := signInFor(adderID); ok {
+		return refuse("machine_not_yours", "This machine was added by %s, not by the sign-in you are using now (%s).\nTo carry on as %s, run:\n\n  %s\n\n%s",
+			adder.Name(), you, adder.Name(), adder.SelectCommand(), detail)
+	}
+	return refuse("machine_not_yours", "This machine was added by another person, who is not signed in on this computer, so it cannot be added as %s.\nThis machine cannot be handed over from here yet.\n%s", you, detail)
+}
+
+// signInFor is the sign-in on this computer whose person is id: the selected
+// person, or one of the email sign-ins kept here.
+func signInFor(id string) (personlocal.Selection, bool) {
+	if selected, err := personlocal.Selected(); err == nil && selected.ID == id {
+		return selected, true
+	}
+	signIns, err := founderauth.SignIns()
+	if err != nil {
+		return personlocal.Selection{}, false
+	}
+	for _, s := range signIns {
+		if s.ID == id {
+			return s, true
+		}
+	}
+	return personlocal.Selection{}, false
+}
+
+func signInName(id string) string {
+	if s, ok := signInFor(id); ok {
+		return s.Name()
+	}
+	return ""
 }

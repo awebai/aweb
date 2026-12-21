@@ -214,7 +214,7 @@ var startRequests = map[string]struct{ requests, status int }{
 	"id child approve":                        {1, 1},
 	"id team add-member":                      {4, 1},
 	"id team fetch-cert":                      {2, 0},
-	"workspace connect":                       {6, 1},
+	"team connect":                            {6, 1},
 }
 
 // An agent's start asks the registry no more than its commands need.
@@ -279,7 +279,7 @@ func TestRegistryRequestsOfMessages(t *testing.T) {
 	asked.receiving(t)
 	ann, bob := w.binding.Team.ReaderHome, resolvedHome(t, w.op.teamWorld(t).memberNamed(t, ctx, "bob")).Root
 	for _, home := range []string{ann, bob} {
-		w.client(t, ctx, asked, home, "workspace", "connect", "--service", w.binding.Team.APIBase, "--team", w.binding.Team.ID)
+		w.client(t, ctx, asked, home, "team", "connect", "--service", w.binding.Team.APIBase, "--team", w.binding.Team.ID)
 	}
 	step := func(round, home string, args ...string) map[string]any {
 		answer, requests := w.client(t, ctx, asked, home, args...)
