@@ -1,0 +1,1 @@
+- `aweb` refuses an address whose own `_awid` record names the old product's registry before any registry request; `mail send` and `chat send` report it as `registry_frozen`.

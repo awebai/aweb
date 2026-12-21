@@ -1256,7 +1256,9 @@ Own-domain signer and result details:
   reports the sender's evidence unavailable with `sender_registry_discovery_failed`.
   The selected registry is never the frozen one, and it replaces only the
   registry choice, never the evidence: the full cohort is still required, and
-  its answer never replaces another origin's evidence. `awid-sot.md`:604-606,
+  its answer never replaces another origin's evidence. An address whose own
+  `_awid` record names the frozen registry is refused before any request, and
+  `mail send` and `chat send` report it as `registry_frozen`. `awid-sot.md`:604-606,
   where absence selects the canonical public registry, continues to govern the
   receiving service.
   All keys remain distinct. The command refuses a crossed pin, key, subject or
