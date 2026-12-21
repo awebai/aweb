@@ -161,16 +161,13 @@ func TestSeatBindingRefusalTextIsBounded(t *testing.T) {
 	}
 }
 
-// A fresh seat's first admission must be at its issuer's registry (r4 §2.1):
-// the known split, with the person and machine at R and the team at TR, is
-// refused at before_create though each fact verifies on its own, and resolve
-// still reports those facts (Protocol's G5 e59dc2d5 review detector, kept as
-// a control). The same-registry answer is TestSeatBindingPreflight's.
-func TestSeatBindingPreflightRefusesTheKnownRegistrySplit(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
-	defer cancel()
+// newSplitSeatWorld is a seat binding across two registries: the person and
+// machine at R, and a private team with its signed server record and the
+// person's current global membership at TR, with env added to the stack's.
+func newSplitSeatWorld(t *testing.T, ctx context.Context, env ...string) (seatBindingMembershipWorld, *crossIssuerWorld) {
+	t.Helper()
 	t.Setenv("HOME", canonicalDir(t))
-	cross := newCrossIssuerWorld(t, ctx, "AW_COMMAND_SERVER_HOST=localhost", "AW_COMMAND_SERVER_MOUNT=/api")
+	cross := newCrossIssuerWorld(t, ctx, append([]string{"AW_COMMAND_SERVER_HOST=localhost", "AW_COMMAND_SERVER_MOUNT=/api"}, env...)...)
 	personStack := cross.stack
 	personStack.RegistryURL = cross.idRegistry
 	person := registeredPerson(t, ctx, personStack, cross.idRegistry, cross.idDomain, cross.idNamespaceKey)
@@ -217,6 +214,22 @@ func TestSeatBindingPreflightRefusesTheKnownRegistrySplit(t *testing.T) {
 	if awid.SameRegistryOrigin(w.binding.Issuer.RegistryURL, w.binding.Team.RegistryURL) {
 		t.Fatalf("the issuer's registry %s is the team's", w.binding.Issuer.RegistryURL)
 	}
+	return w, cross
+}
+
+// A seat whose machine is at another registry than its team is a seat like
+// any other (docs/aweb-sot.md, "Local membership evidence for standing": "a
+// local seat whose nearest registered identity is its machine at the other
+// registry"; aweb-adyx.43.3). Across R and TR, each fact verifies on its own,
+// resolve answers, and before_create answers too, with the machine's home
+// unchanged and the seat home still absent. The first version refused this
+// split (r4 §2.1); this was its control. The same-registry answer is
+// TestSeatBindingPreflight's.
+func TestSeatBindingPreflightAnswersAcrossTwoRegistries(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w, cross := newSplitSeatWorld(t, ctx)
+	machine := w.machine
 	bound := w.bindingJSON(t)
 	machineBefore := treeOf(t, machine.Root)
 	resolver := cross.stack.TXTResolver()
@@ -231,15 +244,14 @@ func TestSeatBindingPreflightRefusesTheKnownRegistrySplit(t *testing.T) {
 		w.preflight(t, file).answer(t, "surface", "mode", "binding")
 	})
 
-	t.Run("before_create refuses the split", func(t *testing.T) {
+	t.Run("before_create answers the split", func(t *testing.T) {
 		membership := handbackRef(t, encodeMembershipHandback(w.handback))
 		file := writeSeatBindingJSON(t, map[string]any{
 			"surface": seatBindingTestSurface(), "mode": "check", "stage": "before_create", "binding": bound,
 			"membership": map[string]any{"path": membership.Path, "sha256": membership.SHA256},
 		})
-		run := w.preflight(t, file)
-		if run.exit != 2 || run.refusal(t)["code"] != codeSeatBindingMismatch {
-			t.Fatalf("exit %d, %s; want %s with exit 2", run.exit, run.stdout, codeSeatBindingMismatch)
+		if run := w.preflight(t, file); run.exit != 0 {
+			t.Fatalf("exit %d, %s; want before_create's answer", run.exit, run.stdout)
 		}
 	})
 

@@ -28,6 +28,7 @@ REQUIRED_CASES = [
     "s",
     "a",
     "c",
+    "o",
 ]
 
 

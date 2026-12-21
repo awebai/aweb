@@ -147,6 +147,43 @@ class Admission(unittest.TestCase):
             self.assertEqual((done.returncode, done.stdout), (0, expected), done.stderr)
 
 
+class SelfTests(unittest.TestCase):
+    """A focused run's selector reaches the gate run, never the wrapper self-tests that run before it in
+    test-candidate-ledger: they start gates of their own, which would refuse it (Dispatch, Merak, 0c535207)."""
+
+    def recipe(self, target, **environ):
+        clean = {
+            k: v for k, v in os.environ.items() if not k.startswith(("AWEB_", "GATE_"))
+        }
+        made = subprocess.run(
+            ["make", "-n", "-C", str(ROOT), target],
+            env={**clean, **environ},
+            text=True,
+            capture_output=True,
+            timeout=60,
+        )
+        self.assertEqual(made.returncode, 0, made.stderr)
+        return made.stdout.splitlines()
+
+    def test_every_self_test_runs_without_the_selector(self):
+        lines = self.recipe("test-candidate-ledger", AWEB_GATE_INSTALLED_CASE="o")
+        tests = [line for line in lines if "python3 scripts/test_" in line]
+        self.assertEqual(len(tests), 3)
+        for line in tests:
+            self.assertTrue(
+                line.startswith("env -u AWEB_GATE_INSTALLED_CASE python3 "), line
+            )
+
+    def test_the_gate_run_itself_keeps_it(self):
+        lines = self.recipe("candidate-gate", AWEB_GATE_INSTALLED_CASE="o")
+        gate = [
+            line
+            for line in lines
+            if line.strip() == "bash scripts/candidate-docker-gate.sh"
+        ]
+        self.assertEqual(len(gate), 1)
+
+
 class Records(unittest.TestCase):
     def suite(self, exits=0, **environ):
         with tempfile.TemporaryDirectory() as temporary:

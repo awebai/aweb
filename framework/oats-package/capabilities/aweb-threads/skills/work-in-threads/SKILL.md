@@ -34,9 +34,12 @@ when they are the reason for the new thread.
 ## Ask and wait
 
 Ask one short question with choices when you need the person's decision.
-End your turn and let the answer come in the thread. The person's verified
-reply in words closes the question. If their reply leaves the decision open,
-respond to it and ask again.
+End your turn and let the answer come in the thread. The person's choice
+closes the question. Their reply in words does not: when it settles the
+decision, close the question with it,
+`"$AWEB_STANDING_CLIENT" mail answered <question_message_id> --by <message_id of their reply>`.
+If their reply leaves the decision open, respond to it; the question stays
+open.
 Resolve when the matter is done and the thread has no open question.
 Use `"$AWEB_STANDING_CLIENT" mail reopen <conversation_id>` if work resumes.
 See `/thread-messages` for the question and answer commands.
