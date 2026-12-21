@@ -48,7 +48,7 @@ func hostNode() (string, error) {
 
 // frameworkVerbs are the framework's commands aweb runs as given.
 var frameworkVerbs = map[string]string{
-	"spawn":  "Spawn an agent instance through the framework",
+	"spawn":  "Start a new agent",
 	"status": "The agents here, and whether each runs",
 	"stop":   "Stop an agent",
 	"start":  "Start a stopped agent again",

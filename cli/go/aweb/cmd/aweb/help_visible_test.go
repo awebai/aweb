@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -46,5 +47,39 @@ func TestHelpShowsWhatAPersonUses(t *testing.T) {
 	var mail bytes.Buffer
 	if exit := runCLI([]string{"mail", "--help"}, &mail, &mail); exit != 0 || strings.Contains(mail.String(), "\n  sync ") {
 		t.Fatalf("mail --help lists sync: exit %d: %s", exit, mail.String())
+	}
+}
+
+// What help shows is said in the product spec's words (aweb-adyx.11.11, V2):
+// none of the words its words table retires (namespace, controller, seat,
+// standing; a certificate only as the spec's team certificate), and none of
+// its "Words that go". Names keep theirs until they are renamed, which
+// changes behaviour: the command `workspace connect` becomes `team connect`
+// (V3), `id namespace` waits on its own decision, and the flag
+// --controller-key stays for now. Only the names themselves are left out.
+func TestHelpSaysTheSpecsWords(t *testing.T) {
+	retired := regexp.MustCompile(`(?i)\b(namespaces?|controllers?|seats?|standing|fleet|instances?|operators?|deployments?|messaging provider|oats)\b`)
+	certificate := regexp.MustCompile(`(?i)\bcertificates?\b`)
+	spec := regexp.MustCompile(`(?i)\bteam(?:'s)? certificate\b`)
+	names := regexp.MustCompile(`\bid namespace\b|help for namespace|^\s*namespace\s{2,}|--controller-key\b`)
+	for _, path := range append([]string{""}, shownCommands...) {
+		// An agent verb's help is the framework's (aweb hands it over); its
+		// line on the root page is aweb's, and is read there.
+		if _, verb := frameworkVerbs[path]; verb {
+			continue
+		}
+		var out bytes.Buffer
+		if exit := runCLI(append(strings.Fields(path), "--help"), &out, &out); exit != 0 {
+			t.Fatalf("aweb %s --help: exit %d: %s", path, exit, out.String())
+		}
+		for _, line := range strings.Split(out.String(), "\n") {
+			line = names.ReplaceAllString(line, "")
+			if word := retired.FindString(line); word != "" {
+				t.Errorf("aweb %s --help says %q: %s", path, word, strings.TrimSpace(line))
+			}
+			if len(certificate.FindAllString(line, -1)) > len(spec.FindAllString(line, -1)) {
+				t.Errorf("aweb %s --help says certificate outside the team's: %s", path, strings.TrimSpace(line))
+			}
+		}
 	}
 }

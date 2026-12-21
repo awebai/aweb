@@ -1,0 +1,1 @@
+- The help a person reads says the product's words: an organization and its key instead of a namespace and its controller, "Start a new agent" for spawn, and no seat or standing; the framework's `--expected-binding-file` and the older `--namespace` spelling of `--domain` work as before, unlisted (aweb-adyx.11.11).
