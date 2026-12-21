@@ -232,35 +232,58 @@ func TestInstalledPairRunsTheOrganisationsSchedule(t *testing.T) {
 		}
 		return ""
 	}
-	for until := time.Now().Add(4 * time.Minute); ; time.Sleep(10 * time.Second) {
-		raw := installed("schedule", "show", "product/nightly", "--json")
-		if err := json.Unmarshal(raw, &shown); err != nil {
-			t.Fatalf("schedule show: %s, %v", raw, err)
+	// show is the installed schedule show, and false while the organisation's
+	// automations have no snapshot yet: the timer's first tick takes it.
+	show := func() ([]byte, bool) {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, bin, "schedule", "show", "product/nightly", "--json")
+		cmd.Env, cmd.Dir = env, w.directory
+		raw, err := cmd.Output()
+		if err == nil {
+			return raw, true
+		}
+		var answer struct {
+			Error struct{ Code, Message string } `json:"error"`
+		}
+		if json.Unmarshal(raw, &answer) != nil || answer.Error.Code != "E_SCHEDULE_UNKNOWN" || !strings.Contains(answer.Error.Message, "no automations snapshot yet") {
+			t.Fatalf("installed aweb schedule show: %v %s", err, raw)
 		}
 		receipt["schedule_show"] = json.RawMessage(raw)
-		schedule := shown.Result.Schedule
-		candidates := []*run{schedule.LastRun}
-		if len(schedule.RecentRuns) > 0 {
-			candidates = append(candidates, &schedule.RecentRuns[0]) // newest first
-		}
-		var observed *run
-		for _, candidate := range candidates {
-			if candidate != nil && fresh(candidate) {
-				observed = candidate
-				break
+		return raw, false
+	}
+	var last []byte
+	for until := time.Now().Add(4 * time.Minute); ; time.Sleep(10 * time.Second) {
+		raw, ok := show()
+		last = raw
+		if ok {
+			if err := json.Unmarshal(raw, &shown); err != nil {
+				t.Fatalf("schedule show: %s, %v", raw, err)
 			}
-		}
-		if observed != nil {
-			if slices.Contains(failed, observed.Outcome) {
-				t.Fatalf("the run after the registration did not launch: %+v", *observed)
+			receipt["schedule_show"] = json.RawMessage(raw)
+			schedule := shown.Result.Schedule
+			candidates := []*run{schedule.LastRun}
+			if len(schedule.RecentRuns) > 0 {
+				candidates = append(candidates, &schedule.RecentRuns[0]) // newest first
 			}
-			if marker := started(observed.Home); marker != "" && observed.RunID != "" {
-				if !schedule.RunsHere {
-					t.Fatalf("the schedule ran, though it does not run here: %s", raw)
+			var observed *run
+			for _, candidate := range candidates {
+				if candidate != nil && fresh(candidate) {
+					observed = candidate
+					break
 				}
-				receipt["run"] = map[string]string{"run_id": observed.RunID, "scheduled_for": observed.ScheduledFor, "started_at": observed.StartedAt,
-					"instance": observed.Instance, "home": observed.Home, "outcome": observed.Outcome, "harness_marker": marker}
-				break
+			}
+			if observed != nil {
+				if slices.Contains(failed, observed.Outcome) {
+					t.Fatalf("the run after the registration did not launch: %+v", *observed)
+				}
+				if marker := started(observed.Home); marker != "" && observed.RunID != "" {
+					if !schedule.RunsHere {
+						t.Fatalf("the schedule ran, though it does not run here: %s", raw)
+					}
+					receipt["run"] = map[string]string{"run_id": observed.RunID, "scheduled_for": observed.ScheduledFor, "started_at": observed.StartedAt,
+						"instance": observed.Instance, "home": observed.Home, "outcome": observed.Outcome, "harness_marker": marker}
+					break
+				}
 			}
 		}
 		if time.Now().After(until) {
@@ -268,7 +291,7 @@ func TestInstalledPairRunsTheOrganisationsSchedule(t *testing.T) {
 			receipt["tick_journal"] = string(journal)
 			entries, _ := os.ReadDir(markers)
 			receipt["markers"] = len(entries)
-			t.Fatalf("no run of product/nightly after %s whose harness started, in four minutes: %s", registered.Format(time.RFC3339), raw)
+			t.Fatalf("no run of product/nightly after %s whose harness started, in four minutes: %s", registered.Format(time.RFC3339), last)
 		}
 	}
 	witnessed = true
