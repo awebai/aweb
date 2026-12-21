@@ -73,7 +73,9 @@ func readSignIn(home string) (personlocal.Selection, bool) {
 }
 
 // HoldsSession reports whether the sign-in kept in home holds a session
-// that has not yet expired, as far as this computer knows: aweb auth logout
+// the service could accept, as far as this computer knows: a valid session
+// ID (sessionPath's test) and both deadlines parseable and ahead (accept's).
+// Anything else is signed out, so nothing that needs a session is offered: aweb auth logout
 // ends the session and keeps the person (Profile.Logout). Nothing is locked,
 // written or asked of the service.
 func HoldsSession(home string) bool {
@@ -87,11 +89,12 @@ func HoldsSession(home string) bool {
 		return false
 	}
 	var s state
-	if json.Unmarshal(raw, &s) != nil || s.Session == nil {
+	if json.Unmarshal(raw, &s) != nil || s.Session == nil || !sessionToken.MatchString(s.Session.ID) {
 		return false
 	}
+	// Both deadlines, as accept requires them of the service's answer.
 	for _, at := range []string{s.Session.ExpiresAt, s.Session.IdleExpiresAt} {
-		if until, err := time.Parse(time.RFC3339, at); at != "" && (err != nil || !time.Now().Before(until)) {
+		if until, err := time.Parse(time.RFC3339Nano, at); err != nil || !until.After(time.Now()) {
 			return false
 		}
 	}
