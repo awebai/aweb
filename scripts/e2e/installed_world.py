@@ -250,11 +250,27 @@ def zone_text(zone: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-def corefile(served: dict) -> str:
-    """One block per zone; no forwarder, so every other name is refused."""
+# The live service's names. A forwarding world never serves them: it must not answer for the trust roots it
+# forwards to.
+LIVE_NAMES = ("aweb.ai", "awdid.org", "awid.ai")
+
+
+def corefile(served: dict, forward: bool = False) -> str:
+    """One block per zone. With no forwarder every other name is refused; with FORWARD every other name goes to
+    the resolver the DNS container was given, unchanged (`forward . /etc/resolv.conf`)."""
     return "".join(
         f"{name} {{\n    file /zones/{name}.db\n    errors\n}}\n" for name in served
-    )
+    ) + (". {\n    forward . /etc/resolv.conf\n    errors\n}\n" if forward else "")
+
+
+def refuse_live_zones(served: dict) -> None:
+    """A forwarding world serves no zone that is, holds or lies under a live name."""
+    for name in served:
+        for live in LIVE_NAMES:
+            if name == live or name.endswith("." + live) or live.endswith("." + name):
+                raise Refused(
+                    f"a forwarding world cannot serve {name}: it would answer for the live {live}"
+                )
 
 
 def add_txt(served: dict, name: str, value: str, replace: bool = False) -> dict:
@@ -589,6 +605,7 @@ def claim(
     services: str | None = None,
     second: dict | None = None,
     member_standing: bool = False,
+    forward_dns: bool = False,
 ) -> dict:
     """WORK, fresh, for this world alone, and its state naming the project: nothing else is touched, so work that
     already exists (another world's or not) is refused before any Docker call. SECOND, when given, is the second
@@ -600,6 +617,8 @@ def claim(
         raise Refused(
             "member standing is the server's: a world without one cannot have it"
         )
+    if forward_dns:
+        refuse_live_zones(served)
     if server_image:
         if SERVER_NAMESPACE not in served or served[SERVER_NAMESPACE]["registry"]:
             raise Refused(
@@ -628,6 +647,7 @@ def claim(
         "ca_pem": str(work / "world" / "tls" / "ca.pem"),
         "image": awid_image,
         "second": second,
+        "forward_dns": forward_dns,
         "loss": dict(zip(("method", "path"), loss_target(*loss))) if loss else None,
         "server": {
             "host": SERVER_HOST,
@@ -814,7 +834,7 @@ def start(work: Path, state: dict, run=subprocess.run, clock=time) -> dict:
         )
     write(
         work / "world" / "dns" / "Corefile",
-        corefile(state["zones"]).encode("utf-8"),
+        corefile(state["zones"], bool(state.get("forward_dns"))).encode("utf-8"),
         0o644,
     )
     (work / "world" / "front" / "Caddyfile").write_text(
@@ -916,6 +936,7 @@ def up(
     services: str | None = None,
     second: dict | None = None,
     member_standing: bool = False,
+    forward_dns: bool = False,
 ) -> dict:
     """claim then start, with no teardown of its own: `held` is the world's owner."""
     return start(
@@ -932,6 +953,7 @@ def up(
             services,
             second,
             member_standing,
+            forward_dns,
         ),
         run=run,
         clock=clock,
@@ -1467,6 +1489,7 @@ def held(
     outcome: dict | None = None,
     second: dict | None = None,
     member_standing: bool = False,
+    forward_dns: bool = False,
 ):
     """The world for one case. Teardown is armed only once this call has claimed WORK; the case's own failure
     stays the raised one, with teardown's errors attached as a note; a case that passed fails if its world could
@@ -1485,6 +1508,7 @@ def held(
             services,
             second,
             member_standing,
+            forward_dns,
         ),
         None,
     )

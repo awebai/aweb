@@ -229,12 +229,10 @@ class Lane(Base):
         )
         self.assertEqual(world.shapes["w4"]["origin"], "https://registry.founder.test")
         self.assertEqual(world.shapes["o"]["origin"], "https://registry.founder.test")
+        # The colleague's ID is at the same registry: a second registry is the manual case's.
+        self.assertIsNone(world.shapes["o"]["second"])
         self.assertEqual(
-            world.shapes["o"]["second"],
-            {
-                "origin": "https://registry.colleague.test",
-                "namespaces": ["second-org.test"],
-            },
+            world.shapes["o"]["namespaces"], ["awebai.org", "second-org.test"]
         )
         self.assertIsNone(world.shapes["w4"]["second"])
         self.assertTrue(world.shapes["o"]["member_standing"])

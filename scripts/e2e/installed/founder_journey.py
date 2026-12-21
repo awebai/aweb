@@ -34,12 +34,13 @@ thread b40444a1):
   l1-l6  prepare; publish; create with the designated write's answer lost after it committed (any nonzero exit,
       kept); exactly that loss recorded; the same create once more completes with every original
   o   your own servers, a colleague in (docs/own-servers-install.md; aweb-adyx.43): the organisation founded at its
-      own registry, its teams served by its own server, member standing at that server's default, off, as
-      server/docker-compose.own.yml leaves it; a colleague whose ID is at a second registry (their own founding
-      there, the selected person a colleague signed in elsewhere also is) invited into main by ID as the guide
-      says, joined from their home, mail both ways; the founder's key holder running in her wake service; the
+      own registry, its teams served by its own server with member standing on, as server/docker-compose.own.yml
+      sets it; a colleague whose ID is in their own namespace at the same registry (their own founding there, the
+      selected person a colleague signed in elsewhere also is) invited into main by ID as the guide says, joined
+      from their home, mail both ways and synced; the founder's key holder running in her wake service; the
       colleague adds their computer and starts an agent there, which the key holder lets into main; mail both
-      ways between that agent and the founder
+      ways between that agent and the founder; the colleague and the agent removed. A colleague whose ID is at
+      another registry is the manual case (scripts/e2e/manual/own_servers_colleague.md)
 """
 
 import base64
@@ -72,8 +73,6 @@ DEFAULT_ORIGIN = "https://api.awdid.org"
 # The world's aweb server (installed_world.SERVER_HOST), which a founding at DEFAULT_ORIGIN names to serve its teams.
 SERVICE = "https://service.awebai.org"
 SELF_HOSTED_ORIGIN = "https://registry.founder.test"
-# Case o's second registry: where the colleague's ID is, as a person signed in at aweb.ai has theirs at aweb.ai's.
-COLLEAGUE_ORIGIN = "https://registry.colleague.test"
 # Case o: the colleague's HOME, their organisation's directory, and the directory `team join` leaves them in their
 # home for the organisation they joined (aweb join_start.go startDirectory: the domain's first label).
 COLLEAGUE_HOME = "/w/bob"
@@ -1146,15 +1145,33 @@ CASES = {
         "services": "alice-org.test",
     },
     # Your own servers, with a colleague (aweb-adyx.43): the world's registry is the organisation's own, and its
-    # server the organisation's; the colleague's ID is at the second registry, in their own namespace.
+    # server the organisation's; the colleague's ID is in their own namespace at the same registry. A colleague
+    # whose ID is at another registry is the manual case ox (scripts/e2e/manual/own_servers_colleague.md): the
+    # organisation's server reads that ID at the registry the colleague's domain names, and a
+    # DNS-selected registry must be on a public address (awid registry_transport.py, RegistryOverrideTransport),
+    # which no registry in this world is.
     "o": {
         "origin": SELF_HOSTED_ORIGIN,
         "loss": None,
         "namespaces": [DOMAIN, SECOND_DOMAIN],
-        "second": {"origin": COLLEAGUE_ORIGIN, "namespaces": [SECOND_DOMAIN]},
         "member_standing": True,
     },
+    # Manual, never a gate lane (installed_cases.REQUIRED_CASES does not name it): your own servers, with a colleague
+    # whose ID is at aweb.ai's live registry (scripts/e2e/manual/own_servers_colleague.md). The world forwards the
+    # names it does not serve, so its server reads the colleague's ID where their domain says, over public DNS and
+    # TLS, under its production policy. This journey makes the founder's half; the colleague's is typed by hand.
+    "ox": {
+        "origin": SELF_HOSTED_ORIGIN,
+        "loss": None,
+        "namespaces": [DOMAIN],
+        "member_standing": True,
+        "forward_dns": True,
+        "manual": True,
+    },
 }
+# Where the manual case's colleague lives in the CLI container: their own home, which is kept until the proof is
+# closed.
+MANUAL_COLLEAGUE_HOME = "/w/colleague"
 
 
 class Journey:
@@ -1194,6 +1211,10 @@ class Journey:
             raise Unexpected(
                 f"the world serves the namespaces {self.state.get('namespaces')}, not {namespaces}"
             )
+        if bool(self.state.get("forward_dns")) != bool(CASES[case].get("forward_dns")):
+            raise Unexpected(
+                f"the world forwards DNS: {bool(self.state.get('forward_dns'))}, not {bool(CASES[case].get('forward_dns'))}"
+            )
         if self.state.get("second") != CASES[case].get("second"):
             raise Unexpected(
                 f"the world's second registry is {self.state.get('second')}, not {CASES[case].get('second')}"
@@ -1228,6 +1249,13 @@ class Journey:
             # Node reads only its own: aweb's message channel runs on it.
             "-e",
             "NODE_EXTRA_CA_CERTS=/b7/ca.pem",
+            # A forwarding world reaches the live service too: Go adds every file in SSL_CERT_DIR to SSL_CERT_FILE's,
+            # so the image's public roots join the world's CA (Node already adds NODE_EXTRA_CA_CERTS to its own).
+            *(
+                ["-e", "SSL_CERT_DIR=/etc/ssl/certs"]
+                if self.state.get("forward_dns")
+                else []
+            ),
             "-v",
             f"{self.state['ca_pem']}:/b7/ca.pem:ro",
             "--user",
@@ -1350,7 +1378,9 @@ class Journey:
             "/w/cwd",
             "--entrypoint",
             "sleep",
-            self.machine_image if self.case in ("s", "o") else self.state["image"],
+            self.machine_image
+            if self.case in ("s", "o", "ox")
+            else self.state["image"],
             "infinity",
         ]
         result = self.call("cli-start", argv)
@@ -3263,9 +3293,61 @@ class Journey:
             selected=True,
         )
 
+    def ox(self) -> None:
+        """The manual case's founder half (scripts/e2e/manual/own_servers_colleague.md): OX1 the organisation at its
+        own registry, served by its own server with member standing on, and the founder in main; OX2 her key
+        holder. Then the colleague's home, empty, and manual.json naming the two terminals; the rest is typed."""
+        self.prepare_spawner()
+        self.founder_account()
+        (self.fs / MANUAL_COLLEAGUE_HOME.removeprefix("/w/")).mkdir(mode=0o700)
+        prepared = self.prepare("main", registry=SELF_HOSTED_ORIGIN, name="ox1-prepare")
+        self.publish(prepared)
+        first = self.aw_call(
+            "ox1-create",
+            [*finish_argv(prepared, NAME), "--service", SERVICE],
+            Expect(0, "created", "organisation_ready", served=True),
+            SELF_HOSTED_ORIGIN,
+        )
+        check_originals(prepared, first, ORIGINAL)
+        self.roster(first)
+        self.founder_join("ox1-founder-join", first)
+        self.start_founder_wake()
+        (self.work / "manual.json").write_text(
+            json.dumps(
+                {
+                    "case": "ox",
+                    "team": f"main:{DOMAIN}",
+                    "founder_id": first["founder_id"],
+                    "founder_terminal": [
+                        "docker",
+                        "exec",
+                        "-it",
+                        "-w",
+                        "/w/cwd",
+                        self.cli,
+                        "bash",
+                    ],
+                    "colleague_terminal": [
+                        "docker",
+                        "exec",
+                        "-it",
+                        "-w",
+                        MANUAL_COLLEAGUE_HOME,
+                        "-e",
+                        f"HOME={MANUAL_COLLEAGUE_HOME}",
+                        self.cli,
+                        "bash",
+                    ],
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
     def o(self) -> None:
         """Your own servers, with a colleague (aweb-adyx.43). O1 the organisation at its own registry, served by its
-        own server; O2 the colleague's ID at the second registry; O3 invited by ID and joined; O4 mail both ways;
+        own server; O2 the colleague's ID in their own namespace at the same registry; O3 invited by ID and joined; O4 mail both ways;
         O5 the founder's key holder; O6 the colleague's computer and agent, let into main; O7 the agent's mail both
         ways."""
         self.prepare_spawner()
@@ -3287,11 +3369,11 @@ class Journey:
         check_originals(prepared, first, ORIGINAL)
         self.roster(first)
         self.founder_join("o1-founder-join", first)
-        # O2: the colleague's ID, at the second registry: their own founding there, so that they are the person
-        # signed in on their computer, as one signed in at aweb.ai is.
+        # O2: the colleague's ID, in their own namespace at the same registry: their own founding there, so that they
+        # are the person signed in on their computer, as one signed in at aweb.ai is.
         theirs = self.prepare(
             "bob",
-            registry=COLLEAGUE_ORIGIN,
+            registry=SELF_HOSTED_ORIGIN,
             name="o2-prepare",
             domain=SECOND_DOMAIN,
             cwd=COLLEAGUE_ORG,
@@ -3302,7 +3384,7 @@ class Journey:
             "o2-create",
             finish_argv(theirs, "bob", SECOND_DOMAIN),
             Expect(0, "created", "organisation_ready"),
-            COLLEAGUE_ORIGIN,
+            SELF_HOSTED_ORIGIN,
             env=bob_env,
             domain=SECOND_DOMAIN,
             cwd=COLLEAGUE_ORG,
@@ -3898,7 +3980,7 @@ class Journey:
             raise Unexpected(str(failed)) from failed
 
     def run(self) -> None:
-        if self.case in ("j", "m", "k", "a", "c", "s", "o"):
+        if self.case in ("j", "m", "k", "a", "c", "s", "o", "ox"):
             self.e5 = self.adapter()
             self.person = f"{self.state['project']}-person"
             self.exchange = self.fs / "exchange"
@@ -3908,7 +3990,7 @@ class Journey:
             for directory in ("cwd-second", "issuer"):
                 (self.fs / directory).mkdir(mode=0o700)
             self.passphrases, self.homes = {}, {}
-        if self.case in ("k", "s", "o"):
+        if self.case in ("k", "s", "o", "ox"):
             self.machine = f"{self.state['project']}-machine"
             self.machine_image = os.environ.get(MACHINE_IMAGE_ENV, "")
             if not re.fullmatch(r"sha256:[0-9a-f]{64}", self.machine_image):

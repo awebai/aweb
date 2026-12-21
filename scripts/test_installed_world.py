@@ -1458,6 +1458,58 @@ class ServiceLogs(unittest.TestCase):
             self.assertNotIn(value, reasons)
 
 
+class ForwardingDNS(unittest.TestCase):
+    """A forwarding world sends every name it does not serve to its DNS container's resolver, unchanged, and never
+    serves a live name; the default world forwards nothing."""
+
+    def corefile(self, work):
+        return (work / "world" / "dns" / "Corefile").read_text()
+
+    def test_a_forwarding_world_forwards_after_its_own_zones(self):
+        work = Path(tempfile.mkdtemp()) / "w"
+        state = world.up(
+            work,
+            AWID,
+            CLI,
+            SELF_HOSTED,
+            ["awebai.org"],
+            run=Docker(logs=TRUSTED_LOG),
+            clock=Clock(),
+            server_image=SERVER,
+            member_standing=True,
+            forward_dns=True,
+        )
+        self.assertTrue(state["forward_dns"])
+        corefile = self.corefile(work)
+        self.assertTrue(
+            corefile.endswith(". {\n    forward . /etc/resolv.conf\n    errors\n}\n")
+        )
+        for zone in state["zones"]:
+            self.assertLess(corefile.index(f"{zone} {{"), corefile.index(". {"))
+
+    def test_the_default_world_forwards_nothing(self):
+        work = Path(tempfile.mkdtemp()) / "w"
+        state = world.up(
+            work, AWID, CLI, SELF_HOSTED, ["awebai.org"], run=Docker(), clock=Clock()
+        )
+        self.assertFalse(state["forward_dns"])
+        self.assertNotIn("forward", self.corefile(work))
+
+    def test_a_forwarding_world_refuses_to_serve_a_live_name(self):
+        for origin, namespaces in (
+            (ORIGIN, ["awebai.org"]),  # the default registry host's zone is awdid.org
+            (SELF_HOSTED, ["awebai.org", "pilot.aweb.ai"]),
+            (SELF_HOSTED, ["awebai.org", "aweb.ai"]),
+            (SELF_HOSTED, ["awebai.org", "ai"]),
+        ):
+            work = Path(tempfile.mkdtemp()) / "w"
+            with self.assertRaises(world.Refused, msg=(origin, namespaces)):
+                world.claim(work, AWID, CLI, origin, namespaces, forward_dns=True)
+            self.assertFalse(work.exists())
+        # The same zones without forwarding are the world's own.
+        world.claim(Path(tempfile.mkdtemp()) / "w", AWID, CLI, ORIGIN, ["awebai.org"])
+
+
 class SecondRegistryRefusals(unittest.TestCase):
     def claim(self, second, origin=SELF_HOSTED, namespaces=OWN_NAMESPACES):
         return world.claim(

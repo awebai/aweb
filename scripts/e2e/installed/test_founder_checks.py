@@ -1249,18 +1249,83 @@ class Spawn(unittest.TestCase):
         )
 
 
+class ManualCrossRegistry(unittest.TestCase):
+    """The manual case ox: a forwarding world for the founder's half, never a required case."""
+
+    def test_ox_is_manual_and_no_gate_case(self):
+        import installed_cases
+
+        self.assertTrue(fj.CASES["ox"]["manual"])
+        self.assertTrue(fj.CASES["ox"]["forward_dns"])
+        self.assertTrue(fj.CASES["ox"]["member_standing"])
+        self.assertEqual(fj.CASES["ox"]["origin"], fj.SELF_HOSTED_ORIGIN)
+        self.assertNotIn("ox", installed_cases.REQUIRED_CASES)
+        self.assertEqual(
+            [
+                c
+                for c in installed_cases.REQUIRED_CASES
+                if fj.CASES[c].get("forward_dns")
+            ],
+            [],
+        )
+        with self.assertRaises(installed_cases.SelectionRefused):
+            installed_cases.selected_case({installed_cases.SELECTOR: "ox"})
+
+    def journey_against(self, forward_dns):
+        work = Path(tempfile.mkdtemp())
+        state = {
+            "origin": fj.SELF_HOSTED_ORIGIN,
+            "namespaces": [fj.DOMAIN],
+            "second": None,
+            "forward_dns": forward_dns,
+            "project": "p",
+        }
+        (work / "state.json").write_text(json.dumps(state))
+        receipt = work / "receipt.json"
+        receipt.write_text(
+            json.dumps(
+                {
+                    "framework": {"bundle_sha256": "a", "source_revision": "r"},
+                    "executable_sha256": "b",
+                    "version": "v",
+                }
+            )
+        )
+        return lambda case: fj.Journey(work, case, work, work, receipt, work)
+
+    def test_only_a_forwarding_world_s_containers_add_the_public_roots(self):
+        for forward in (True, False):
+            state = {
+                "network": "n",
+                "dns_ip": "10.0.0.2",
+                "ca_pem": "/ca.pem",
+                "forward_dns": forward,
+            }
+            argv = fj.Journey.network(
+                types.SimpleNamespace(state=state, user="1000:1000")
+            )
+            self.assertIn("SSL_CERT_FILE=/b7/ca.pem", argv)
+            self.assertEqual("SSL_CERT_DIR=/etc/ssl/certs" in argv, forward, forward)
+
+    def test_the_journey_refuses_a_world_whose_forwarding_is_not_the_case_s(self):
+        with self.assertRaises(fj.Unexpected):
+            self.journey_against(False)("ox")
+        with self.assertRaises(fj.Unexpected):
+            self.journey_against(True)("w4")
+
+
 class OwnServers(unittest.TestCase):
     """Case o's judges: a creation at the organisation's own registry served by its own server, delivery and the
     inbox of each direction, the colleague's main row, and the founder's key holder."""
 
-    def test_the_case_is_the_organisation_s_registry_and_a_second_for_the_colleague(
+    def test_the_case_is_the_organisation_s_registry_with_the_colleague_s_namespace_on_it(
         self,
     ):
         self.assertEqual(fj.CASES["o"]["origin"], fj.SELF_HOSTED_ORIGIN)
-        self.assertEqual(
-            fj.CASES["o"]["second"],
-            {"origin": fj.COLLEAGUE_ORIGIN, "namespaces": [fj.SECOND_DOMAIN]},
-        )
+        self.assertEqual(fj.CASES["o"]["namespaces"], [fj.DOMAIN, fj.SECOND_DOMAIN])
+        # A colleague from another registry is the manual case, never the gate's.
+        self.assertNotIn("second", fj.CASES["o"])
+        self.assertFalse(hasattr(fj, "COLLEAGUE_ORIGIN"))
         self.assertIsNone(fj.CASES["o"]["loss"])
 
     def test_a_creation_at_its_own_registry_names_the_server_only_when_expected(self):
@@ -1579,7 +1644,11 @@ class OwnServersStanding(unittest.TestCase):
     def test_the_case_runs_member_standing(self):
         self.assertTrue(fj.CASES["o"]["member_standing"])
         self.assertFalse(
-            any(c.get("member_standing") for n, c in fj.CASES.items() if n != "o")
+            any(
+                c.get("member_standing")
+                for n, c in fj.CASES.items()
+                if n not in ("o", "ox")
+            )
         )
 
 
