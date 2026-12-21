@@ -23,6 +23,12 @@ const PLATFORM = { 'darwin-arm64': 'darwin-arm64', 'linux-x64': 'linux-amd64' }[
 // chain must pass the bundle ownership rule: a shared /tmp does not.
 const root = mkdtempSync(join(realpathSync(homedir()), '.aweb-install-test-'));
 const served = join(root, 'served');
+// The installer refuses a Node.js a group or others can write, as a CI
+// runner's tool cache is; it runs this one, through a private wrapper, as
+// test-build-aweb-dev-pair.mjs does.
+const nodeBin = join(root, 'node-bin');
+mkdirSync(nodeBin, { mode: 0o700 });
+writeFileSync(join(nodeBin, 'node'), `#!/bin/sh\nexec '${process.execPath}' "$@"\n`, { mode: 0o700 });
 let server, base, ca;
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -85,7 +91,7 @@ function install({ url, version = VERSION, env = {}, path = process.env.PATH, fi
   const home = join(root, `home-${++homes}`);
   mkdirSync(home, { mode: 0o700 });
   for (const [name, content] of Object.entries(files)) writeFileSync(join(home, name), content);
-  const variables = { HOME: home, PATH: path, CURL_CA_BUNDLE: ca, ...env };
+  const variables = { HOME: home, PATH: `${nodeBin}:${path}`, CURL_CA_BUNDLE: ca, ...env };
   if (url !== undefined) variables.AWEB_RELEASE_BASE_URL = url;
   // null: no AWEB_VERSION at all.
   if (version !== null) variables.AWEB_VERSION = version;
@@ -107,10 +113,10 @@ test('the release for this platform is downloaded, verified and installed, and a
   assert.equal(first.status, 0, first.stderr);
   assert.match(first.stdout, new RegExp(`aweb ${VERSION.replaceAll('.', '\\.')} is installed`));
   assert.equal(realpathSync(first.link), join(first.release, 'aweb'));
-  const version = spawnSync(first.link, ['version', '--json'], { encoding: 'utf8', env: { HOME: first.home, PATH: process.env.PATH } });
+  const version = spawnSync(first.link, ['version', '--json'], { encoding: 'utf8', env: { HOME: first.home, PATH: `${nodeBin}:${process.env.PATH}` } });
   assert.equal(JSON.parse(version.stdout).version, VERSION);
   const again = spawnSync('sh', ['-s'], { input: INSTALLER, encoding: 'utf8', cwd: first.home,
-    env: { HOME: first.home, PATH: process.env.PATH, CURL_CA_BUNDLE: ca, AWEB_RELEASE_BASE_URL: url, AWEB_VERSION: VERSION } });
+    env: { HOME: first.home, PATH: `${nodeBin}:${process.env.PATH}`, CURL_CA_BUNDLE: ca, AWEB_RELEASE_BASE_URL: url, AWEB_VERSION: VERSION } });
   assert.equal(again.status, 0, again.stderr);
   assert.equal(readlinkSync(first.link), join(first.release, 'aweb'));
 });
