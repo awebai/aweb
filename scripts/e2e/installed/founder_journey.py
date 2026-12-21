@@ -87,9 +87,12 @@ KEY_HOLDER_WAIT = 60
 WAKE_LOG_LINES = 40
 # Case o: how long a mail sync has to show the message it is checked for and the receipt after it.
 SYNC_WAIT = 30
-# Case o: a removed member's send is refused with one of these codes in its --json error envelope (aweb
-# errors.go errorEnvelope): the server's standing refusals (aweb standing_admission) or the revoked certificate.
-REVOCATION_REFUSALS = {"standing_denied", "standing_invalid", "certificate_revoked"}
+# Case o: a removed member's send is refused, in its --json error envelope (aweb errors.go errorEnvelope), by its
+# revoked certificate, or by the server's team feed denying its team statement: standing_denied with the team
+# statement's invalidation (aweb standing_admission._statement_refusal; awid member_standing "credential standing was
+# invalidated"). No other standing refusal is a revocation's.
+CERTIFICATE_REVOKED = "certificate_revoked"
+TEAM_INVALIDATED = "team statement: credential standing was invalidated"
 # Case o: how long a removal has to reach the server (its standing feed is read every 5 s: awid member_standing
 # FeedFollower), tried every REMOVAL_EVERY seconds.
 REMOVAL_WAIT = 60
@@ -440,7 +443,7 @@ def check_synced(
     stdout: str, exit_code: int, team: str, message_id: str, sender: str
 ) -> None:
     """`aweb mail sync --json`, its stdin closed once it had shown what was looked for (exit 0), or stopped after its
-    bound (143): a ready line for TEAM first, then MESSAGE_ID from SENDER, verified, and a synced line after it
+    bound (143, or 137 if it had to be killed): a ready line for TEAM first, then MESSAGE_ID from SENDER, verified, and a synced line after it
     (mail_sync.go mailSyncLine); no error or withheld line."""
     try:
         lines = [json.loads(line) for line in stdout.splitlines() if line.strip()]
@@ -457,7 +460,7 @@ def check_synced(
     ]
     mail = lines[found[0]].get("mail") or {} if len(found) == 1 else {}
     ok = (
-        exit_code in (0, 143)
+        exit_code in (0, 143, 137)
         and bool(lines)
         and lines[0] == {"type": "ready", "v": 1, "team": team}
         and len(found) == 1
@@ -475,23 +478,30 @@ def check_synced(
 
 def check_refused_send(stdout: str, exit_code: int, stderr: str) -> str:
     """A `mail send --json` after its sender's certificate was revoked: nonzero, and stdout exactly one error
-    envelope whose code is a revocation refusal, or whose reason is revoked; that code."""
+    envelope saying so: certificate_revoked, reason revoked, or standing_denied whose message or detail is the team
+    statement's invalidation; that code."""
     try:
         answer = json.loads(stdout)
     except ValueError:
         answer = None
     error = answer.get("error") if isinstance(answer, dict) else None
-    code = error.get("code") if isinstance(error, dict) else None
+    error = error if isinstance(error, dict) else {}
+    code = error.get("code")
+    said = f"{error.get('message') or ''} {error.get('detail') or ''}"
     refused = (
         exit_code != 0
         and isinstance(answer, dict)
         and set(answer) == {"error"}
-        and (code in REVOCATION_REFUSALS or error.get("reason") == "revoked")
+        and (
+            code == CERTIFICATE_REVOKED
+            or error.get("reason") == "revoked"
+            or (code == "standing_denied" and TEAM_INVALIDATED in said)
+        )
     )
     if not refused:
         raise Unexpected(
             f"the removed member's send exited {exit_code} with {stdout.strip()[:400]!r} "
-            f"{stderr.strip()[:400]!r}; expected a revocation refusal ({sorted(REVOCATION_REFUSALS)})"
+            f"{stderr.strip()[:400]!r}; expected its revocation's refusal"
         )
     return code
 
@@ -502,14 +512,31 @@ def screened(text: str, lines: int = WAKE_LOG_LINES) -> str:
     return "".join(SECRET_LIKE.sub("[screened]", line) + "\n" for line in kept)
 
 
-def check_key_holder(status: dict, team: str, registry: str) -> None:
-    """`aweb wake status --json` of the founder's running wake service: its key holder holds TEAM's key, read at
-    REGISTRY (aweb wake/status.go KeyHolderStatus), and has logged no failure."""
-    holder = status.get("key_holder") or {}
-    teams = [(t.get("team_id"), t.get("registry")) for t in holder.get("teams") or []]
-    if (team, registry) not in teams or holder.get("last_error"):
+def key_holder_fields(status) -> dict:
+    """What of `aweb wake status --json`'s key_holder is kept as evidence: its teams, whether it holds none, and
+    its last error screened (aweb wake/status.go KeyHolderStatus)."""
+    holder = status.get("key_holder") if isinstance(status, dict) else None
+    holder = holder if isinstance(holder, dict) else {}
+    return {
+        "teams": [
+            {"team_id": str(t.get("team_id")), "registry": str(t.get("registry"))}
+            for t in holder.get("teams") or []
+            if isinstance(t, dict)
+        ],
+        "none": holder.get("none") is True,
+        "last_error": screened(str(holder["last_error"]), 1).strip()
+        if holder.get("last_error")
+        else None,
+    }
+
+
+def check_key_holder(fields: dict, team: str, registry: str) -> None:
+    """The founder's running wake service, as key_holder_fields keeps it: its key holder holds TEAM's key, read at
+    REGISTRY, and has logged no failure."""
+    teams = [(t["team_id"], t["registry"]) for t in fields["teams"]]
+    if (team, registry) not in teams or fields["last_error"]:
         raise Unexpected(
-            f"the founder's key holder reports {holder}; expected it to hold {team} at {registry}, with no error"
+            f"the founder's key holder reports {fields}; expected it to hold {team} at {registry}, with no error"
         )
 
 
@@ -3613,7 +3640,7 @@ class Journey:
     ) -> None:
         """`aweb --json mail sync SELECT`, its stdin held open until it has shown MESSAGE_ID and a synced line after
         it, or SYNC_WAIT passes; then its stdin closes, which ends it, and it is stopped if it has not ended within
-        5 s. Judged by check_synced."""
+        5 s, and killed if it has not ended 2 s after that. Judged by check_synced."""
         sync = shlex.join([CLI, "--json", "mail", "sync", *select])
         mark = shlex.quote(f'"message_id":"{message_id}"')
         script = (
@@ -3626,7 +3653,9 @@ class Journey:
             'END { exit !found }\' "$out" && break; sleep 1; done; '
             'kill "$holder" 2>/dev/null; i=0; '
             'while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 5 ]; do sleep 1; i=$((i + 1)); done; '
-            'kill "$pid" 2>/dev/null; wait "$pid"; code=$?; cat "$out"; rm -f "$f" "$out"; exit "$code"'
+            'kill "$pid" 2>/dev/null; i=0; '
+            'while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 2 ]; do sleep 1; i=$((i + 1)); done; '
+            'kill -KILL "$pid" 2>/dev/null; wait "$pid"; code=$?; cat "$out"; rm -f "$f" "$out"; exit "$code"'
         )
         result = self.native_raw(
             name, ["sh", "-c", script], env=env, cwd=cwd, timeout=SYNC_WAIT + 30
@@ -3693,8 +3722,24 @@ class Journey:
             f'case "$out" in *"main:{DOMAIN}"*) break;; esac; '
             '[ "$(date +%s)" -lt "$end" ] || break; sleep 1; done; printf "%s\\n" "$out"'
         )
-        status = self.native_raw("o5-key-holder", ["sh", "-c", wait])
-        # Read outside the numbered calls, which keep their whole output: only the screened tail is kept.
+        # The status and the log are read outside the numbered calls, which keep their whole output: the holder's
+        # error is in both (team_key_holder.go), so only the status's allowed fields and the log's screened tail
+        # are kept.
+        try:
+            asked = subprocess.run(
+                ["docker", "exec", "-w", "/w/cwd", self.cli, "sh", "-c", wait],
+                capture_output=True,
+                text=True,
+                timeout=KEY_HOLDER_WAIT + 30,
+            )
+            status = json.loads(asked.stdout) if asked.stdout.strip() else {}
+        except (OSError, subprocess.TimeoutExpired, ValueError):
+            status = {}
+        fields = key_holder_fields(status)
+        self.step += 1
+        (self.calls / f"{self.step:02d}-key-holder.json").write_text(
+            json.dumps(fields, indent=2) + "\n", encoding="utf-8"
+        )
         try:
             read = subprocess.run(
                 ["docker", "exec", self.cli, "cat", FOUNDER_WAKE_LOG],
@@ -3714,11 +3759,7 @@ class Journey:
             screened(logged), encoding="utf-8"
         )
         try:
-            check_key_holder(
-                self.answer_of("o5-key-holder", status),
-                f"main:{DOMAIN}",
-                SELF_HOSTED_ORIGIN,
-            )
+            check_key_holder(fields, f"main:{DOMAIN}", SELF_HOSTED_ORIGIN)
         except Unexpected as failed:
             raise Unexpected(
                 f"{failed}; the wake service said: {screened(logged, 8)!r}"

@@ -1374,7 +1374,9 @@ class OwnServers(unittest.TestCase):
             "teams": [{"team_id": "main:awebai.org", "registry": fj.SELF_HOSTED_ORIGIN}]
         }
         fj.check_key_holder(
-            {"key_holder": held}, "main:awebai.org", fj.SELF_HOSTED_ORIGIN
+            fj.key_holder_fields({"key_holder": held}),
+            "main:awebai.org",
+            fj.SELF_HOSTED_ORIGIN,
         )
         for status in (
             {},
@@ -1399,7 +1401,36 @@ class OwnServers(unittest.TestCase):
             },
         ):
             with self.subTest(status=status), self.assertRaises(fj.Unexpected):
-                fj.check_key_holder(status, "main:awebai.org", fj.SELF_HOSTED_ORIGIN)
+                fj.check_key_holder(
+                    fj.key_holder_fields(status),
+                    "main:awebai.org",
+                    fj.SELF_HOSTED_ORIGIN,
+                )
+
+    def test_the_key_holder_keeps_only_its_allowed_fields_and_a_screened_error(self):
+        token = "C" * 40
+        status = {
+            "key_holder": {
+                "teams": [
+                    {"team_id": "main:awebai.org", "registry": "r", "secret": token}
+                ],
+                "last_error": f"poll failed {token}",
+                "other": token,
+            },
+            "homes": [token],
+        }
+        self.assertEqual(
+            fj.key_holder_fields(status),
+            {
+                "teams": [{"team_id": "main:awebai.org", "registry": "r"}],
+                "none": False,
+                "last_error": "poll failed [screened]",
+            },
+        )
+        self.assertEqual(
+            fj.key_holder_fields("not an object"),
+            {"teams": [], "none": False, "last_error": None},
+        )
 
 
 class OwnServersStanding(unittest.TestCase):
@@ -1420,7 +1451,7 @@ class OwnServersStanding(unittest.TestCase):
         return "".join(json.dumps(line) + "\n" for line in lines)
 
     def test_a_sync_shows_ready_the_mail_verified_and_synced(self):
-        for code in (0, 143):
+        for code in (0, 143, 137):
             fj.check_synced(
                 self.lines(self.READY, self.MAIL, self.SYNCED),
                 code,
@@ -1484,30 +1515,49 @@ class OwnServersStanding(unittest.TestCase):
             fj.check_revoked(answer, 0, "cert-b")
 
     def test_a_removed_member_s_send_is_refused_by_its_revocation(self):
-        for code in sorted(fj.REVOCATION_REFUSALS):
-            self.assertEqual(
-                fj.check_refused_send(
-                    json.dumps({"error": {"code": code, "http_status": 403}}), 2, ""
-                ),
-                code,
-            )
-        fj.check_refused_send(
-            json.dumps(
-                {"error": {"code": "team_certificate_invalid", "reason": "revoked"}}
-            ),
-            2,
-            "",
+        denied = (
+            "Member standing is not established here (team statement: credential standing was invalidated). "
+            "Run aw connect with your current team certificate, then retry."
         )
+        for error in (
+            {"code": "certificate_revoked", "http_status": 403},
+            {"code": "team_certificate_invalid", "reason": "revoked"},
+            {"code": "standing_denied", "message": denied, "http_status": 403},
+            {"code": "standing_denied", "message": "refused", "detail": denied},
+        ):
+            self.assertEqual(
+                fj.check_refused_send(json.dumps({"error": error}), 2, ""),
+                error["code"],
+            )
+        neighbours = (
+            # The server's other standing refusals, which no revocation gives (standing_admission.py:367-387).
+            {
+                "code": "standing_denied",
+                "message": "Member standing is not established here (no live-connect row binds this credential).",
+            },
+            {
+                "code": "standing_denied",
+                "message": "Member standing is not established here (ID statement: credential standing was invalidated).",
+            },
+            {
+                "code": "standing_invalid",
+                "message": "standing must be an array of one team statement",
+            },
+            {"code": "standing_required"},
+        )
+        for error in neighbours:
+            with self.subTest(error=error), self.assertRaises(fj.Unexpected):
+                fj.check_refused_send(json.dumps({"error": error}), 2, "")
         for stdout, code in (
             ('{"message_id": "m-9", "status": "delivered"}', 0),
             ('{"message_id": "m-9", "status": "delivered"}', 1),
             ("", 0),
             ("", 125),
             ("", 1),
-            ('{"error": {"code": "standing_denied"}}', 0),
+            ('{"error": {"code": "certificate_revoked"}}', 0),
             ('{"error": {"code": "rate_limited"}}', 2),
             ('{"error": {"code": "standing_unavailable"}}', 2),
-            ('{"error": {"code": "standing_denied"}, "message_id": "m-9"}', 2),
+            ('{"error": {"code": "certificate_revoked"}, "message_id": "m-9"}', 2),
             ("Error response from daemon: No such container", 125),
         ):
             with (
@@ -1554,15 +1604,20 @@ class OwnServersSteps(unittest.TestCase):
     def test_a_refusal_is_awaited_past_an_unrelated_failure_each_try_given_the_time_left(
         self,
     ):
-        refused = json.dumps({"error": {"code": "standing_denied"}})
+        refused = json.dumps({"error": {"code": "certificate_revoked"}})
+        neighbour = json.dumps({"error": {"code": "standing_invalid"}})
         journey = self.journey(
-            [self.Result(125, "", "no such container"), self.Result(2, refused)]
+            [
+                self.Result(125, "", "no such container"),
+                self.Result(2, neighbour),
+                self.Result(2, refused),
+            ]
         )
         with mock.patch.object(fj.time, "sleep"):
             fj.Journey.refused_send(
                 journey, "o8", ["aweb", "mail", "send"], (), "/w/cwd"
             )
-        self.assertEqual(journey.calls_made, ["o8-1", "o8-2"])
+        self.assertEqual(journey.calls_made, ["o8-1", "o8-2", "o8-3"])
         self.assertTrue(all(0 < t <= fj.REMOVAL_WAIT for t in journey.timeouts))
 
     def test_no_refusal_within_the_bound_fails_with_the_last_answer(self):
@@ -1588,27 +1643,38 @@ class OwnServersSteps(unittest.TestCase):
         token = "B" * 48
         calls = Path(tempfile.mkdtemp())
         names = []
-
-        def native_raw(name, argv, env=(), stdin=None, cwd="/w/cwd", timeout=None):
-            names.append(name)
-            return self.Result(0, json.dumps({"key_holder": {"teams": []}}))
-
         journey = types.SimpleNamespace(
             cli="c",
             calls=calls,
             step=0,
             call=lambda name, argv, **k: (names.append(name), self.Result(0))[1],
-            native_raw=native_raw,
-            answer_of=lambda name, result: json.loads(result.stdout),
         )
-        logged = subprocess.CompletedProcess([], 0, f"started\nsecret {token}\n", "")
-        with mock.patch.object(fj.subprocess, "run", return_value=logged):
+        # The holder's error is both in its status and in its log (team_key_holder.go).
+        status = json.dumps(
+            {"key_holder": {"teams": [], "last_error": f"admission failed: {token}"}}
+        )
+        answers = [
+            subprocess.CompletedProcess([], 0, status + "\n", ""),
+            subprocess.CompletedProcess(
+                [], 0, f"started\nadmission failed: {token}\n", ""
+            ),
+        ]
+        with mock.patch.object(fj.subprocess, "run", side_effect=answers):
             with self.assertRaises(fj.Unexpected) as raised:
                 fj.Journey.start_founder_wake(journey)
-        self.assertEqual(names, ["o5-founder-wake", "o5-key-holder"])
-        kept = (calls / "01-founder-wake-log.txt").read_text()
-        self.assertEqual(kept, "started\nsecret [screened]\n")
+        self.assertEqual(names, ["o5-founder-wake"])
+        self.assertEqual(
+            (calls / "02-founder-wake-log.txt").read_text(),
+            "started\nadmission failed: [screened]\n",
+        )
+        self.assertEqual(
+            json.loads((calls / "01-key-holder.json").read_text())["last_error"],
+            "admission failed: [screened]",
+        )
+        for kept in calls.iterdir():
+            self.assertNotIn(token, kept.read_text())
         self.assertNotIn(token, str(raised.exception))
+        self.assertIn("admission failed: [screened]", str(raised.exception))
 
 
 if __name__ == "__main__":
