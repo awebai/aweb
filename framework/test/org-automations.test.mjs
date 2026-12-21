@@ -16,6 +16,7 @@ const A = await import("../lib/automations.mjs");
 const T = await import("../lib/triggers.mjs");
 const S = await import("../lib/schedule.mjs");
 const { parseRepoRef } = await import("../lib/remote.mjs");
+const { parseOrgDefinition } = await import("../lib/org-definition.mjs");
 
 const ORG = "acme.test";
 const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "init.defaultBranch=main", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -53,6 +54,8 @@ function organisation(t, text = orgFile(NIGHTLY + REVIEW)) {
 const answered = (commit, organization = ORG) => () => ({ organization, registry_url: "https://registry.acme.test", definition_commit: commit });
 const KINDS = (dir) => [T.triggerKind(), S.scheduleKind({ dep: dir })];
 const discover = (dir, io, taken) => O.discoverOrgAutomations(dir, { kinds: KINDS(dir), taken, io: { tz: "Europe/Madrid", ...io } });
+// The fixtures' triggers watch the organisation's own repository (no team repositories).
+const REVIEW_ID = `product/${O.repositoryTriggerName("review", "github.com/acme/org")}`;
 const ids = (found) => [...found.byKind.schedule, ...found.byKind.trigger].map((a) => a.id);
 
 test("the applied commit's automations are what runs, whatever the working file says", async (t) => {
@@ -61,7 +64,7 @@ test("the applied commit's automations are what runs, whatever the working file 
   writeFileSync(join(o.dir, "aweb-org.yaml"), orgFile('      extra: { soul: reviewer, owner: carla, runs: build-1, schedule: "* * * * *" }\n'));
   const found = await discover(o.dir, { applied: answered(o.head) });
   assert.deepEqual(found.problems, []);
-  assert.deepEqual(ids(found), ["product/nightly", "product/review"]);
+  assert.deepEqual(ids(found), ["product/nightly", REVIEW_ID]);
   assert.equal(found.organisation.commit, o.head);
   const [nightly] = found.byKind.schedule;
   assert.deepEqual(nightly.definition, { ...nightly.definition, kind: "spawn", cron: "0 6 * * *", tz: "Europe/Madrid", agent: "reviewer" });
@@ -94,7 +97,7 @@ test("a commit that is on origin but not here is fetched once, and then runs", a
   const found = await discover(o.dir, { applied: answered(applied), fetchOrigin: async (dir) => { fetches++; git(dir, "fetch", "-q", "origin"); return {}; } });
   assert.equal(fetches, 1);
   assert.deepEqual(found.problems, []);
-  assert.deepEqual(ids(found), ["product/nightly", "product/review"]);
+  assert.deepEqual(ids(found), ["product/nightly", REVIEW_ID]);
   // The fetch only adds objects: the working tree and its branch are as they were.
   assert.equal(git(o.dir, "rev-parse", "HEAD"), o.head);
   assert.equal(readFileSync(join(o.dir, "aweb-org.yaml"), "utf8"), orgFile(NIGHTLY));
@@ -156,10 +159,43 @@ test("a team's own repositories are what its trigger watches, one trigger each, 
   for (const key of ["github.com/acme/web", "github.com/other/web", "github.com/acme/api"]) assert.ok(again.byKind.trigger.some((a) => a.id === named(key)));
 });
 
+test("adding a repository keeps the trigger of the one it watched, its past runs and what it already handled", async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "org-trigger-state-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const at = "2026-12-21T12:00:00.000Z", now = new Date(at);
+  const poll = { complete: true, prs: [{ number: 7, url: "https://github.com/acme/web/pull/7", headSha: "h", base: "main", draft: false, labels: [], createdAt: at, updatedAt: at }] };
+  const triggers = async (repositories) => {
+    const parsed = parseOrgDefinition(Buffer.from(`organization: ${ORG}\nteams:\n  admin: {}\n  product:\n    repositories: ${JSON.stringify(repositories)}\n    souls: [reviewer]\n    machines: { build-1: {} }\n    automations:\n${REVIEW}`));
+    assert.deepEqual(parsed.problems, []);
+    const found = O.orgAutomationEntries({ organization: ORG, commit: "0".repeat(40), definition: parsed.definition }, { origin: null, tz: "UTC", parseRepoRef });
+    assert.deepEqual(found.problems, []);
+    for (const e of found.byKind.trigger) { e.definition = await T.triggerKind().expand(e); e.placement = { runsHere: true, reason: null, enabledHere: true }; }
+    return found.byKind.trigger;
+  };
+  const asDef = (e) => ({ ...e.definition, qid: e.id });
+  // One repository: the PR is handled and recorded under the trigger's name.
+  const [alone] = await triggers(["github.com/acme/web"]);
+  const state = { prs: {}, pending: {}, fired: {} };
+  const [handled] = T.foldPoll(asDef(alone), state, poll, now);
+  state.fired[handled] = { ...state.pending[handled], at };
+  delete state.pending[handled];
+  mkdirSync(S.stateDir(root), { recursive: true });
+  writeFileSync(join(S.stateDir(root), "triggers.json"), JSON.stringify({ version: 1, triggers: { [alone.id]: state } }));
+  // Two repositories: the first's trigger has the same name, its past run, and does not take the PR again.
+  const both = await triggers(["github.com/acme/web", "github.com/acme/api"]);
+  const web = both.find((e) => e.definition.on.repo === "github.com/acme/web");
+  assert.equal(web.id, alone.id);
+  assert.equal(T.triggerStatus(root, web.id, { triggers: both }).triggers[0].fired.length, 1);
+  assert.deepEqual(T.foldPoll(asDef(web), T.readTriggerState(root).triggers[web.id], poll, now), []);
+  // Two spellings of one repository are one trigger.
+  const spelled = await triggers(["github.com/acme/web", "https://github.com/acme/web.git"]);
+  assert.deepEqual(spelled.map((e) => [e.id, e.definition.on.repo]), [[alone.id, "github.com/acme/web"]]);
+});
+
 test("an automation whose id a member's automation already has is not listed, and the team's others are", async (t) => {
   const o = organisation(t);
   const found = await discover(o.dir, { applied: answered(o.head) }, { schedule: new Set(["product/nightly"]), trigger: new Set() });
-  assert.deepEqual(ids(found), ["product/review"]);
+  assert.deepEqual(ids(found), [REVIEW_ID]);
   assert.deepEqual(found.problems.map((p) => [p.code, p.message]), [["E_AUTOMATION_DUPLICATE", "schedule product/nightly is also a member repository's; the organisation's is not listed — rename the automation or the member"]]);
 });
 
@@ -219,7 +255,7 @@ test("an organisation's automation starts its agent in the team that declared it
   assert.ok(spawned.includes("--team=product"), `the scheduled spawn names its team: ${JSON.stringify(spawned)}`);
   // The trigger's own path (trigger test, through its run definition) names it too.
   const gh = (args) => (args[0] === "auth" ? { status: 0, stdout: "Logged in to github.com account kb-bot (keyring)\n", stderr: "" } : { status: 0, stdout: "{}", stderr: "" });
-  await T.testTrigger(o.dir, "product/review", { io: { oatsBin: oats.bin, gh }, ctx });
+  await T.testTrigger(o.dir, REVIEW_ID, { io: { oatsBin: oats.bin, gh }, ctx });
   const triggered = oats.calls().slice(2);
   assert.ok(triggered.length > 0 && triggered.every((argv) => argv.includes("--team=product")), `the trigger's spawn names its team: ${JSON.stringify(triggered)}`);
 });

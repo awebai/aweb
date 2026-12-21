@@ -91,9 +91,10 @@ export async function appliedDefinition(dir, { applied, fetchOrigin }) {
 const scheduleTask = (org, team, a) => `Automation ${a.id} of team ${team} (${org}) started you on its schedule (${a.schedule}). Do the work your soul is for.`;
 const triggerTask = (org, team, a) => `Automation ${a.id} of team ${team} (${org}) started you for pull request {repo}#{number} ({url}), on ${a.on}. Do the work your soul is for.`;
 
-/** The name of a trigger that watches one of several repositories: the automation's, then 8 hex of SHA-256
- *  over the repository's full key, so two repositories with the same last name are two triggers, and each
- *  keeps its name (and its run state, keyed by it) whatever else the team lists. */
+/** The name of the trigger that watches one repository: the automation's, then 8 hex of SHA-256 over the
+ *  repository's canonical key (parseRepoRef's: `github.com/acme/web` however it is spelled). It does not
+ *  depend on what else the team lists, so a trigger keeps its name, and its run state (keyed by it), when
+ *  repositories are added or removed, and two repositories with the same last name are two triggers. */
 export const repositoryTriggerName = (automation, key) => `${automation}-${createHash("sha256").update(String(key), "utf8").digest("hex").slice(0, 8)}`;
 
 /** The entries (lib/automations.mjs's shape, before each kind expands them) of an applied definition.
@@ -122,12 +123,16 @@ export function orgAutomationEntries({ organization, commit, definition }, { ori
       }
       const watched = team.repositories.length ? team.repositories : origin ? [origin.ref] : [];
       if (!watched.length) problems.push({ code: "E_AUTOMATION_SCHEMA", kind: "trigger", repoKey: null, path: `${ORG_FILE}#${base.origin.pointer}`, message: `trigger ${team.name}/${a.id}: team ${team.name} lists no repositories and this directory has no origin, so there is nothing to watch` });
+      const seen = new Set(); // two spellings of one repository are one trigger
       for (const ref of watched) {
         let key = null;
         try { ({ key } = parseRepoRef(ref)); } catch { key = null; }
-        const name = watched.length > 1 ? repositoryTriggerName(a.id, key ?? String(ref)) : a.id;
+        const repo = key ?? String(ref);
+        if (seen.has(repo)) continue;
+        seen.add(repo);
+        const name = repositoryTriggerName(a.id, repo);
         add({ ...base, kind: "trigger", id: `${team.name}/${name}`, name,
-          source: { definition: { on: { source: "github.pull_request", repo: key ?? String(ref), events: [a.on.slice("pull_request.".length)] },
+          source: { definition: { on: { source: "github.pull_request", repo, events: [a.on.slice("pull_request.".length)] },
             spawn: { soul: a.soul, task: triggerTask(organization, team.name, a) } } } });
       }
     }

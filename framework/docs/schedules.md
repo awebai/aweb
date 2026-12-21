@@ -788,9 +788,8 @@ In an organisation's directory (the one that holds `aweb-org.yaml`,
 [workspaces.md](workspaces.md)), the automations a team declares under
 `automations:` are triggers and schedules too (product spec section 12).
 `oats automations refresh`, and the tick that runs it every ten minutes, add
-them to the snapshot beside the members' own. Each is named
-`<team>/<automation>`; a team that has the name of a member repository is
-refused (`E_AUTOMATION_DUPLICATE`).
+them to the snapshot beside the members' own, named after the team that
+declares them (below).
 
 **They run as the organisation applied them.** The refresh asks the pair's
 `aweb org applied --json` which commit the signed organisation record names
@@ -833,13 +832,17 @@ organisation's file was reviewed and applied.
 - with `on: pull_request.<event>` (`opened`, `reopened`, `ready_for_review`,
   `labeled` or `synchronize`), as a `github.pull_request` trigger of each
   repository the team lists, or, with none, of the organisation's own
-  repository. When the team lists more than one, each is
-  `<team>/<automation>-<8 hex>`, the hex being SHA-256 of the repository's full
-  key (`github.com/acme/web`), so two repositories with the same last name are
-  two triggers, and adding one leaves the others' names and run state as they
-  were.
+  repository.
 
-An automation is named `<team>/<id>`, as a member's are `<member>/<id>`; one
+A schedule is named `<team>/<automation>`. A trigger is named
+`<team>/<automation>-<8 hex>` for each repository it watches, the hex being
+SHA-256 of the repository's canonical key (`github.com/acme/web`, however the
+file spells it), even when it watches one: adding or removing a repository
+leaves the others' names, and so their past runs and the pull requests they
+already handled, as they were. Two repositories with the same last name are two
+triggers; two spellings of one repository are one.
+
+A member's automations are named `<member>/<id>`; an organisation's
 whose name a member's automation of the same kind already has is not listed
 (`E_AUTOMATION_DUPLICATE`), and the team's others are. `aweb org check` refuses
 a `schedule:` the scheduler cannot run, with the scheduler's own cron check.
