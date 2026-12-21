@@ -1206,8 +1206,15 @@ class Spawn(unittest.TestCase):
         journey.cli = "p-cli"
         calls = []
 
-        def at_terminal(name, argv, prompts=()):
-            calls.append((name, argv, [p[0] for p in prompts]))
+        def at_terminal(name, argv, prompts=(), succeed=True):
+            calls.append((name, argv, [p[0] for p in prompts], succeed))
+            self.assertEqual(
+                prompts[0][1],
+                fj.re.escape(
+                    "Add this machine, so the agents on it act for you? aweb will also run in the background so mail "
+                    "reaches them, and Claude Code will trust their folders. [y/N] "
+                ),
+            )
             return {"exit": 0}
 
         answer = {"status": "added", "did_aw": "did:aw:M", "human_id": "did:aw:F"}
@@ -1221,6 +1228,7 @@ class Spawn(unittest.TestCase):
                     "machine-add",
                     "docker exec -it -w /w/cwd p-cli aweb machine add --json".split(),
                     ["add"],
+                    True,
                 )
             ],
         )
@@ -1231,6 +1239,60 @@ class Spawn(unittest.TestCase):
         ):
             with self.subTest(change=change), self.assertRaises(fj.Unexpected):
                 fj.check_machine_added({**answer, **change}, "did:aw:F")
+
+    def test_a_machine_whose_service_cannot_run_is_added_and_exits_1_with_its_code(
+        self,
+    ):
+        journey = fj.Journey.__new__(fj.Journey)
+        journey.cli = "p-cli"
+        terminals, calls = [], []
+        refusal = {
+            "error": {
+                "code": "wake_service_home",
+                "message": "This machine is added, but ...",
+            }
+        }
+
+        def run(exit_code, answer, held=0, unmanaged="wake_service_home"):
+            journey.at_terminal = lambda name, argv, prompts=(), succeed=True: (
+                terminals.append(succeed) or {"exit": exit_code}
+            )
+            journey.terminal_answer = lambda name, result: answer
+            journey.call = lambda name, argv, **kw: (
+                calls.append(argv) or subprocess.CompletedProcess(argv, held, "", "")
+            )
+            journey.add_own_machine(
+                "did:aw:B", "o6", "/w/bob", "/w/bob/awebai", unmanaged=unmanaged
+            )
+
+        run(1, refusal)
+        self.assertEqual(terminals, [False])
+        self.assertEqual(
+            calls,
+            [
+                [
+                    "docker",
+                    "exec",
+                    "p-cli",
+                    "test",
+                    "-s",
+                    "/w/bob/.config/aw/machine/identity.yaml",
+                ]
+            ],
+        )
+        for name, exit_code, answer, held in (
+            (
+                "a success",
+                0,
+                {"status": "added", "did_aw": "did:aw:M", "human_id": "did:aw:B"},
+                0,
+            ),
+            ("another code", 1, {"error": {"code": "wake_service_failed"}}, 0),
+            ("a usage exit", 2, refusal, 0),
+            ("no machine ID", 1, refusal, 1),
+        ):
+            with self.subTest(name), self.assertRaises(fj.Unexpected):
+                run(exit_code, answer, held)
 
     def test_a_start_sets_nothing_by_hand(self):
         journey = fj.Journey.__new__(fj.Journey)

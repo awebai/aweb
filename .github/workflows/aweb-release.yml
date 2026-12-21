@@ -2,7 +2,10 @@
 # each supported platform once (scripts/build-aweb-release.sh), verifies it,
 # publishes those bytes as the tag's GitHub Release on this repository, and
 # reads them back. Pushing that tag is the publication decision. A pull request
-# that changes the release build runs its test, and publishes nothing.
+# that changes the release build runs its test, and publishes nothing. Every
+# file the tag run publishes carries a GitHub build attestation (keyless: signed
+# with this workflow's own identity through Sigstore), made before the draft;
+# docs/native-aweb-install.md says how to check one with `gh attestation verify`.
 name: aweb release
 
 on:
@@ -94,10 +97,33 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # The build attestation of every file the tag run built: keyless, signed with
+  # this workflow's identity through Sigstore. Its own job, on the tag run only,
+  # so the token that can sign is never in a job that runs a pull request's
+  # code. Nothing is drafted until it has attested.
+  attest:
+    name: Attest every file of the release
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: aweb-release
+          path: release
+      - uses: actions/attest@v4
+        with:
+          subject-path: release/*
+
   publish:
     name: Draft the GitHub Release, read it back, and publish it while no key is pinned
     if: github.event_name == 'push'
-    needs: build
+    needs: [build, attest]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

@@ -63,7 +63,7 @@ func deliveryOriginCommand(ctx context.Context, out *orgcreate.Result, resolver 
 	if err != nil {
 		return "", false
 	}
-	command := "aweb id namespace set-delivery-origin --domain " + out.Domain + " --origin " + origin +
+	command := "aweb org set-delivery-origin --domain " + out.Domain + " --origin " + origin +
 		" --founder-home " + shellQuoteIfNeeded(out.KeysDirectory)
 	registry, err := registrysel.Client(resolver, out.Registry)
 	if err != nil {
