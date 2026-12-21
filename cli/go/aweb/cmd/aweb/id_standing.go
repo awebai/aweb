@@ -47,6 +47,9 @@ type idStatementSource struct {
 	// read from the registry's authenticated signing-key read to verify it.
 	cached    json.RawMessage
 	cachedKey string
+	// machineRegistryKey is the registry key a seat last verified its
+	// machine's kept statement with (machineStatement).
+	machineRegistryKey string
 	// selection, when set, is the bound home's reading the statement is kept
 	// for: it seeds cached and receives each newly acquired statement.
 	home      standinghome.Home
@@ -90,13 +93,21 @@ func (s *idStatementSource) Statement(ctx context.Context, teamRegistry string) 
 	registered, ok, err := s.registeredCertificate()
 	if errors.Is(err, standinghome.ErrRegisteredByAnother) {
 		// A seat whose nearest registered identity is its machine holds no key
-		// that can read the machine's statement, and supplies none: a service
-		// that checks member standing refuses it (aweb-adyx.43.3).
-		return nil, false, nil
+		// that can read the machine's statement: it carries the one its
+		// machine keeps, or none (aweb-adyx.43.3).
+		return s.machineStatement(ctx)
 	}
 	if err != nil || !ok {
 		return nil, false, err
 	}
+	return s.acquire(ctx, registered)
+}
+
+// acquire is the statement of registered, the holder's own registered
+// certificate: the cached one while it is usable, or a fresh read of
+// /v1/did/{did_aw}/full at the identity's registry, signed with the holder's
+// own key and verified for that certificate, key and registry.
+func (s *idStatementSource) acquire(ctx context.Context, registered awid.IDCertificateView) (json.RawMessage, bool, error) {
 	digest, err := awid.IDCertificateSHA256(registered.Signed())
 	if err != nil {
 		return nil, true, err

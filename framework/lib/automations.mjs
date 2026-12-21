@@ -42,6 +42,7 @@ import { editLocal } from "./local-edit.mjs";
 import { writeThroughPrivateFile } from "./write-through-private-file.mjs";
 import { AUTOMATIONS_API } from "./automation-api.mjs";
 import { machineOf, originOf } from "./org-machine.mjs";
+import { kernelCommand } from "./kernel-command.mjs";
 import { parseRepoRef } from "./remote.mjs";
 export { AUTOMATIONS_API } from "./automation-api.mjs";
 
@@ -407,14 +408,14 @@ export function originLinks(origin, clonePathOf) {
   return { url, localPath: clone ? join(clone, origin.path) : null };
 }
 /** Which declared machine the organisation's directory `dir` runs on (lib/org-machine.mjs machineOf). */
-function machineHere(dir) {
+export function machineHere(dir) {
   const origin = originOf(dir, { parseRepoRef });
   return machineOf(dir, { origin, parseRepoRef });
 }
 /** `oats automations refresh --json` as a child (the tick is synchronous; discovery is not). */
 function refreshViaCli(dep, io) {
   if (io?.refresh) return io.refresh(dep);
-  const bin = io?.oatsBin || new URL("../bin/oats.mjs", import.meta.url).pathname;
+  const bin = io?.oatsBin || kernelCommand();
   const r = spawnSync(process.execPath, [bin, "automations", "refresh", "--dir", dep, "--json"], { cwd: dep, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: io?.refreshTimeoutMs || 180_000, env: io?.childEnv ? io.childEnv() : process.env });
   let env = null;
   try { env = JSON.parse(String(r.stdout || "").trim().split("\n").pop()); } catch { env = null; }
