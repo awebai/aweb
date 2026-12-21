@@ -18,6 +18,8 @@ one, since this host's kernel clock is not qualified.
 from __future__ import annotations
 
 import asyncio
+import logging
+import time
 
 import httpx
 import pytest
@@ -101,6 +103,26 @@ async def test_the_first_standing_checked_request_on_a_cold_server_is_served(sta
 
 
 @pytest.mark.asyncio
+async def test_the_first_standing_checked_request_right_after_start_is_served(stack):
+    feeds = _feeds(stack)
+    stack.app.state.standing_feeds = feeds
+    try:
+        member = await stack.local_member("cora")
+        connected = await stack.connect(member)
+        assert connected.status_code == 200, connected.text
+        team = await stack.team_statement(member)
+        # The server starts its home follower; the request arrives while
+        # that follower's first sync, which has no floor yet, may be running.
+        feeds.start()
+
+        response = await stack.get_team(member, [team])
+
+        assert response.status_code == 200, response.text
+    finally:
+        await feeds.aclose()
+
+
+@pytest.mark.asyncio
 async def test_with_standing_on_the_home_follower_reads_its_key_at_build(stack):
     reads = _recorded(stack)
     feeds = build_standing_feeds(stack.registry_client)
@@ -122,3 +144,51 @@ async def test_with_standing_off_no_follower_starts(stack, monkeypatch):
     finally:
         await feeds.aclose()
     assert reads.paths == []
+
+
+@pytest.mark.asyncio
+async def test_replay_a_join_then_send_logs_each_step_of_the_cold_window(stack, caplog):
+    """The own-servers sequence, replayed: start, join, send until served.
+
+    Logs, against one monotonic origin, the server's first key read and its
+    result, the admission floor, each range outcome, the first complete head
+    and each attempted admission, beside every registry read and every
+    answer. No attempt waits on time: a refused send is retried once the
+    follower next reads the registry, or at once. Run with
+    ``-o log_cli=true --log-cli-level=INFO`` to read the timeline.
+    """
+    origin = time.monotonic()
+    timeline = logging.getLogger("standing.replay")
+
+    def log(event: str) -> None:
+        timeline.info("+%.3fs %s", time.monotonic() - origin, event)
+
+    caplog.set_level(logging.DEBUG, logger="awid.member_standing")
+    caplog.set_level(logging.DEBUG, logger="aweb.standing_admission")
+    caplog.set_level(logging.INFO, logger="standing.replay")
+    reads = _recorded(stack, log)
+    feeds = _feeds(stack)
+    stack.app.state.standing_feeds = feeds
+    try:
+        log("server start: followers started")
+        feeds.start()
+        member = await stack.local_member("cora")
+        connected = await stack.connect(member)
+        log(f"join: connect -> {connected.status_code}")
+        team = await stack.team_statement(member)
+        log(f"team statement fetched, cut {team['cut']}")
+        answers = []
+        for attempt in range(1, 4):
+            reads.range_read.clear()
+            response = await stack.get_team(member, [team])
+            answers.append(response.status_code)
+            log(f"send {attempt} -> {response.status_code} {response.text[:160]}")
+            if response.status_code == 200:
+                break
+            try:
+                await asyncio.wait_for(reads.range_read.wait(), timeout=10)
+            except TimeoutError:
+                log("no range read within 10 s of the refusal")
+    finally:
+        await feeds.aclose()
+    assert answers == [200]
