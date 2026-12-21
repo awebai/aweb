@@ -958,12 +958,13 @@ type screenedShow struct {
 
 // frameworkErrorCodes is the framework's error codes, every E_ literal of
 // its source: a receipt keeps a code only when it is exactly one of them. The
-// installed pair is built from this same source.
+// installed pair is built from this same source, read from the package's own
+// directory (processDirectory) whatever directory a case has moved to since.
 var frameworkErrorCodes = sync.OnceValue(func() map[string]bool {
 	known := map[string]bool{}
 	literal := regexp.MustCompile("[\"'`](E_[A-Z0-9_]+)[\"'`]")
 	for _, dir := range []string{"lib", "bin"} {
-		files, _ := filepath.Glob(filepath.Join("../../../../../framework", dir, "*.mjs"))
+		files, _ := filepath.Glob(filepath.Join(processDirectory, "../../../../../framework", dir, "*.mjs"))
 		for _, file := range files {
 			raw, err := os.ReadFile(file)
 			if err != nil {
@@ -994,4 +995,32 @@ func screenShow(a scheduleAnswer, instances string) screenedShow {
 		show.Newest = screenRun(&schedule.RecentRuns[0], instances)
 	}
 	return show
+}
+
+// The screen keeps the framework's codes when the first read of them comes
+// after a case has moved to another directory, as the installed case does:
+// in a process of its own, so that nothing has read them before.
+func TestTheErrorCodeScreenReadsTheSourceAfterAMove(t *testing.T) {
+	if os.Getenv("AWEB_ERROR_CODES_COLD") == "" {
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestTheErrorCodeScreenReadsTheSourceAfterAMove$", "-test.count=1", "-test.v")
+		cmd.Env = append(os.Environ(), "AWEB_ERROR_CODES_COLD=1")
+		if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "--- PASS: TestTheErrorCodeScreenReadsTheSourceAfterAMove") {
+			t.Fatalf("the screen in a fresh process after a move: %v\n%s", err, out)
+		}
+		return
+	}
+	t.Chdir(t.TempDir())
+	run := screenRun(&scheduledRun{RunID: "0123456789abcdef01234567", Outcome: "unknown", ScheduledFor: "2026-12-21T20:38:00Z", StartedAt: "2026-12-21T20:38:01Z", Error: "spawn failed", ErrorCode: "E_REMOTE_UNREADABLE"}, "/tmp/instances")
+	if run.Code != "E_REMOTE_UNREADABLE" {
+		t.Fatalf("a known run code after a move: %q", run.Code)
+	}
+	for code, want := range map[string]string{"E_REMOTE_UNREADABLE": "E_REMOTE_UNREADABLE", "E_SCREENING_SENTINEL": "other"} {
+		var refused scheduleAnswer
+		if err := json.Unmarshal([]byte(`{"ok":false,"error":{"code":"`+code+`","message":"refused"}}`), &refused); err != nil {
+			t.Fatal(err)
+		}
+		if got := screenShow(refused, "/tmp/instances"); got.State != "refused" || got.Code != want {
+			t.Fatalf("a refusal coded %s after a move: %+v", code, got)
+		}
+	}
 }
