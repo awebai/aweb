@@ -25,9 +25,16 @@ import (
 // It runs only as the ordinary login whose home is AWEB_ORG_TICK_HOME, with
 // passwordless sudo for the stack's CA and the resolver route
 // (installedPairStack), the pair installed at AWEB_ORG_TICK_PAIR, and tmux and
-// git on PATH. It writes its receipt to AWEB_ORG_TICK_RECEIPT. The agent's
-// harness is a stand-in `claude` that waits and exits: the witness is the
-// scheduler's run on the installed pair, not a model's work.
+// git on PATH. It writes its receipt to AWEB_ORG_TICK_RECEIPT, after its
+// cleanup. The agent's harness is a stand-in `claude` that leaves a marker
+// when it starts, waits and exits: the witness is the scheduler's run on the
+// installed pair, not a model's work. The run counted is one that started
+// after the registration and whose harness left its marker in the run's home.
+//
+// Run it with `go test -timeout 20m` (the case's context is twelve minutes,
+// and cleanup is bounded on its own). It is witnessed only by the test's
+// PASS together with a receipt whose result is "pass": without its inputs it
+// skips, and a skip witnesses nothing.
 func TestInstalledPairRunsTheOrganisationsSchedule(t *testing.T) {
 	pair := os.Getenv("AWEB_ORG_TICK_PAIR")
 	home := os.Getenv("AWEB_ORG_TICK_HOME")
@@ -42,13 +49,19 @@ func TestInstalledPairRunsTheOrganisationsSchedule(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Minute)
 	defer cancel()
-	receipt := map[string]any{}
-	defer func() {
+	// The receipt is written by the first cleanup registered, so last: after
+	// the service is removed, with the removal's output and the final verdict.
+	receipt := map[string]any{"result": "fail"}
+	witnessed := false
+	t.Cleanup(func() {
+		if witnessed && !t.Failed() {
+			receipt["result"] = "pass"
+		}
 		data, _ := json.MarshalIndent(receipt, "", "  ")
 		if err := os.WriteFile(receiptPath, append(data, '\n'), 0o600); err != nil {
 			t.Error(err)
 		}
-	}()
+	})
 	bin := filepath.Join(pair, "aweb")
 	receipt["pair"] = map[string]string{"aweb": bin, "aweb_sha256": fileSHA(t, bin)}
 
@@ -99,8 +112,11 @@ func TestInstalledPairRunsTheOrganisationsSchedule(t *testing.T) {
 
 	// The stand-in harness, on the PATH the installed aweb runs with: the
 	// timer's unit records that PATH.
-	harness := canonicalDir(t)
-	writeFileMode(t, filepath.Join(harness, "claude"), "#!/bin/sh\nprintf '> '\nsleep 20\n", 0o755)
+	// It leaves a marker when it starts, naming the directory it started in
+	// and the instance home it was given, so the run read back is one whose
+	// harness ran.
+	harness, markers := canonicalDir(t), canonicalDir(t)
+	writeFileMode(t, filepath.Join(harness, "claude"), "#!/bin/sh\nprintf '%s\\n%s\\n' \"$PWD\" \"${OATS_INSTANCE_HOME:-}\" > "+markers+"/started-$$\nprintf '> '\nsleep 20\n", 0o755)
 	for i, entry := range env {
 		if strings.HasPrefix(entry, "PATH=") {
 			env[i] = "PATH=" + harness + ":" + strings.TrimPrefix(entry, "PATH=")
@@ -131,14 +147,24 @@ func TestInstalledPairRunsTheOrganisationsSchedule(t *testing.T) {
 		t.Fatalf("add the machine: %v", err)
 	}
 	t.Cleanup(func() {
-		cmd := exec.Command(bin, "wake", "service", "remove", "--json")
+		removing, stop := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer stop()
+		cmd := exec.CommandContext(removing, bin, "wake", "service", "remove", "--json")
 		cmd.Env, cmd.Dir = env, home
 		out, err := cmd.CombinedOutput()
 		receipt["remove"] = string(out)
 		if err != nil {
-			t.Errorf("remove the service and the timer: %v %s", err, out)
+			t.Errorf("remove the service: %v %s", err, out)
 		}
+		// The organisation's directory is still registered, so the timer stays
+		// (docs/design/aweb-cli.md section 2.8.2) until the guest is discarded.
+		after, _ := exec.Command("systemctl", "--user", "show", "--no-pager", "-p", "ActiveState", "oats-schedule-tick.timer").CombinedOutput()
+		receipt["timer_after_remove"] = map[string]string{"expected": "ActiveState=active: a directory is still registered", "observed": strings.TrimSpace(string(after))}
 	})
+	tmux, _ := exec.CommandContext(ctx, "sh", "-c", "command -v tmux && tmux -V").CombinedOutput()
+	receipt["tmux"] = strings.TrimSpace(string(tmux))
+	registered := time.Now().UTC().Truncate(time.Second)
+	receipt["registered_at"] = registered.Format(time.RFC3339)
 	var added machineAddOutput
 	raw := installed("machine", "add", "--json")
 	receipt["machine_add"] = json.RawMessage(raw)
@@ -156,40 +182,88 @@ func TestInstalledPairRunsTheOrganisationsSchedule(t *testing.T) {
 	}
 	receipt["timer"], receipt["unit"] = string(timer), string(service)
 
-	// The timer's tick runs the schedule; aweb schedule show reads the run.
-	type shown struct {
+	// The timer's tick runs the schedule after the registration, its harness
+	// starts, and aweb schedule show reads that run back.
+	type run struct {
+		RunID        string `json:"runId"`
+		Outcome      string `json:"outcome"`
+		ScheduledFor string `json:"scheduledFor"`
+		StartedAt    string `json:"startedAt"`
+		Instance     string `json:"instance"`
+		Home         string `json:"home"`
+	}
+	var shown struct {
 		Result struct {
 			Schedule struct {
-				RunsHere   bool             `json:"runsHere"`
-				LastRun    map[string]any   `json:"lastRun"`
-				RecentRuns []map[string]any `json:"recentRuns"`
+				RunsHere   bool  `json:"runsHere"`
+				LastRun    *run  `json:"lastRun"`
+				RecentRuns []run `json:"recentRuns"`
 			} `json:"schedule"`
 		} `json:"result"`
 	}
-	ran := []string{"launched", "active", "ended", "stopped"}
-	var last shown
+	failed := []string{"launch-failed", "failed", "unknown", "refused", "invalid", "blocked", "skipped"}
+	fresh := func(r *run) bool {
+		if r == nil || r.Home == "" {
+			return false
+		}
+		started, err := time.Parse(time.RFC3339Nano, r.StartedAt)
+		return err == nil && !started.Before(registered)
+	}
+	// started is the marker of a harness that ran in home, or "".
+	started := func(home string) string {
+		entries, _ := os.ReadDir(markers)
+		for _, entry := range entries {
+			raw, err := os.ReadFile(filepath.Join(markers, entry.Name()))
+			if err != nil {
+				continue
+			}
+			lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+			for _, dir := range lines {
+				if dir != "" && (dir == home || strings.HasPrefix(dir, home+"/")) {
+					return string(raw)
+				}
+			}
+		}
+		return ""
+	}
 	for until := time.Now().Add(4 * time.Minute); ; time.Sleep(10 * time.Second) {
 		raw := installed("schedule", "show", "product/nightly", "--json")
-		if err := json.Unmarshal(raw, &last); err != nil {
+		if err := json.Unmarshal(raw, &shown); err != nil {
 			t.Fatalf("schedule show: %s, %v", raw, err)
 		}
 		receipt["schedule_show"] = json.RawMessage(raw)
-		runs := last.Result.Schedule.RecentRuns
-		if len(runs) > 0 {
-			outcome, _ := runs[len(runs)-1]["outcome"].(string)
-			if !slices.Contains(ran, outcome) {
-				t.Fatalf("the schedule ran and did not launch: %s", raw)
+		schedule := shown.Result.Schedule
+		candidates := []*run{schedule.LastRun}
+		if len(schedule.RecentRuns) > 0 {
+			candidates = append(candidates, &schedule.RecentRuns[0]) // newest first
+		}
+		var observed *run
+		for _, candidate := range candidates {
+			if candidate != nil && fresh(candidate) {
+				observed = candidate
+				break
 			}
-			break
+		}
+		if observed != nil {
+			if slices.Contains(failed, observed.Outcome) {
+				t.Fatalf("the run after the registration did not launch: %+v", *observed)
+			}
+			if marker := started(observed.Home); marker != "" && observed.RunID != "" {
+				if !schedule.RunsHere {
+					t.Fatalf("the schedule ran, though it does not run here: %s", raw)
+				}
+				receipt["run"] = map[string]string{"run_id": observed.RunID, "scheduled_for": observed.ScheduledFor, "started_at": observed.StartedAt,
+					"instance": observed.Instance, "home": observed.Home, "outcome": observed.Outcome, "harness_marker": marker}
+				break
+			}
 		}
 		if time.Now().After(until) {
 			journal, _ := exec.CommandContext(ctx, "journalctl", "--user", "--no-pager", "-o", "cat", "-u", "oats-schedule-tick.service").CombinedOutput()
 			receipt["tick_journal"] = string(journal)
-			t.Fatalf("no run of product/nightly in four minutes: %s", raw)
+			entries, _ := os.ReadDir(markers)
+			receipt["markers"] = len(entries)
+			t.Fatalf("no run of product/nightly after %s whose harness started, in four minutes: %s", registered.Format(time.RFC3339), raw)
 		}
 	}
-	if !last.Result.Schedule.RunsHere {
-		t.Fatalf("the schedule ran, though it does not run here: %+v", last.Result.Schedule)
-	}
-	receipt["result"] = "pass"
+	witnessed = true
 }
