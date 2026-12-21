@@ -2214,6 +2214,14 @@ function printSyncReport(ctx, synced) {
 async function takeAutomationSnapshot(ctx, discovery, lock, { write = true } = {}) {
   const kinds = await automationKinds(ctx.deploymentDir, lock, ctx.remoteOptions);
   const found = await A.discoverAutomations(discovery, { remote: kinds.remote, memberName: memberLabel, kinds: [kinds.trigger, kinds.schedule], previous: A.readSnapshot(ctx.deploymentDir) });
+  // An organisation's directory adds the automations its applied aweb-org.yaml declares (lib/org-automations.mjs).
+  if (ctx.local?.organisation) {
+    const { discoverOrgAutomations } = await import("../lib/org-automations.mjs");
+    const memberLabels = new Set(Object.values(found.members).map((m) => m.name));
+    const org = await discoverOrgAutomations(ctx.deploymentDir, { kinds: [kinds.trigger, kinds.schedule], memberLabels });
+    for (const [kind, list] of Object.entries(org.byKind)) found.byKind[kind] = [...found.byKind[kind], ...list].sort((x, y) => x.id.localeCompare(y.id));
+    found.problems.push(...org.problems);
+  }
   const snap = A.snapshotOf(discovery, found, { souls: A.soulIndexOf(discovery, memberLabel) });
   // A workspace with no triggers or schedules leaves nothing behind (onboard creates what the
   // kernel needs and nothing else); a snapshot that existed is replaced, so a removal lands.

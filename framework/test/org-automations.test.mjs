@@ -1,0 +1,197 @@
+import "../scripts/test-file-tmpdir.mjs";
+// An organisation's automations (product spec section 12; aweb-adyk.24): declared in aweb-org.yaml, run only
+// as the organisation applied them (the Git blob at the signed record's definition_commit, never the working
+// file) and only on the machine they name (aweb-local.yaml machine:). The repositories are real Git
+// repositories; the signed record's read is the native client's (cli/go/aweb org_apply_test.go tests it
+// against the real registry), so here it is the `applied` seam, answering as that command does.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const O = await import("../lib/org-automations.mjs");
+const A = await import("../lib/automations.mjs");
+const T = await import("../lib/triggers.mjs");
+const S = await import("../lib/schedule.mjs");
+const { parseRepoRef } = await import("../lib/remote.mjs");
+
+const ORG = "acme.test";
+const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "init.defaultBranch=main", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+const orgFile = (automations, { repositories = "" } = {}) => `organization: ${ORG}
+teams:
+  admin: {}
+  product:
+    souls: [reviewer]
+    machines: { build-1: {}, build-2: {} }${repositories}
+    automations:
+${automations}`;
+const NIGHTLY = '      nightly: { soul: reviewer, owner: carla, runs: build-1, schedule: "0 6 * * *" }\n';
+const REVIEW = "      review: { soul: reviewer, owner: carla, runs: build-1, on: pull_request.opened }\n";
+
+/** An organisation's repository: a bare origin, at a path that names it as a github.com repository, and the
+ *  organisation's directory, a clone of it with aweb-org.yaml committed and pushed. */
+function organisation(text = orgFile(NIGHTLY + REVIEW)) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "org-automations-")));
+  const origin = join(root, "github.com", "acme", "org.git");
+  mkdirSync(origin, { recursive: true });
+  git(origin, "init", "-q", "--bare");
+  const dir = join(root, "org");
+  git(root, "clone", "-q", origin, dir);
+  writeFileSync(join(dir, "aweb-org.yaml"), text);
+  git(dir, "add", "aweb-org.yaml");
+  git(dir, "commit", "-q", "-m", "organisation");
+  git(dir, "push", "-q", "origin", "HEAD:main");
+  // The origin's URL as the organisation names it, so originOf reads github.com/acme/org.
+  git(dir, "remote", "set-url", "origin", `file://${origin}`);
+  git(dir, "config", "url.file://" + join(root, "github.com") + "/.insteadOf", "https://github.com/");
+  git(dir, "remote", "set-url", "origin", "https://github.com/acme/org.git");
+  return { root, origin, dir, head: git(dir, "rev-parse", "HEAD") };
+}
+const answered = (commit, organization = ORG) => () => ({ organization, registry_url: "https://registry.acme.test", definition_commit: commit });
+const KINDS = (dir) => [T.triggerKind(), S.scheduleKind({ dep: dir })];
+const discover = (dir, io) => O.discoverOrgAutomations(dir, { kinds: KINDS(dir), memberLabels: new Set(), io: { tz: "Europe/Madrid", ...io } });
+const ids = (found) => [...found.byKind.schedule, ...found.byKind.trigger].map((a) => a.id);
+
+test("the applied commit's automations are what runs, whatever the working file says", async () => {
+  const o = organisation();
+  // Added, changed and removed in the working file only: none of it is read.
+  writeFileSync(join(o.dir, "aweb-org.yaml"), orgFile('      extra: { soul: reviewer, owner: carla, runs: build-1, schedule: "* * * * *" }\n'));
+  const found = await discover(o.dir, { applied: answered(o.head) });
+  assert.deepEqual(found.problems, []);
+  assert.deepEqual(ids(found), ["product/nightly", "product/review"]);
+  assert.equal(found.organisation.commit, o.head);
+  const [nightly] = found.byKind.schedule;
+  assert.deepEqual(nightly.definition, { ...nightly.definition, kind: "spawn", cron: "0 6 * * *", tz: "Europe/Madrid", agent: "reviewer" });
+  assert.match(nightly.definition.task, /^Automation nightly of team product \(acme\.test\) started you on its schedule \(0 6 \* \* \*\)\./);
+  assert.deepEqual([nightly.runsOn, nightly.owner, nightly.origin.kind, nightly.origin.team, nightly.origin.commit], ["product/build-1", "carla", "organisation", "product", o.head]);
+  const [review] = found.byKind.trigger;
+  assert.deepEqual(review.definition.on, { source: "github.pull_request", repo: "github.com/acme/org", events: ["opened"], labels: [], poll: "2m" });
+  assert.equal(review.definition.spawn.soul, "reviewer");
+  // A pull request's title and body never reach the task: only its repository, number and link.
+  assert.deepEqual(T.templateFields(review.definition.spawn.task), ["repo", "number", "url"]);
+});
+
+test("an automation that is only in the working file does not run", async () => {
+  const o = organisation(orgFile(NIGHTLY));
+  writeFileSync(join(o.dir, "aweb-org.yaml"), orgFile(NIGHTLY + REVIEW));
+  git(o.dir, "commit", "-q", "-am", "add review, not applied");
+  const found = await discover(o.dir, { applied: answered(o.head) });
+  assert.deepEqual(ids(found), ["product/nightly"]);
+});
+
+test("a commit that is on origin but not here is fetched once, and then runs", async () => {
+  const o = organisation(orgFile(NIGHTLY));
+  const other = join(o.root, "other");
+  git(o.root, "clone", "-q", o.origin, other);
+  writeFileSync(join(other, "aweb-org.yaml"), orgFile(NIGHTLY + REVIEW));
+  git(other, "commit", "-q", "-am", "add review");
+  git(other, "push", "-q", "origin", "HEAD:main");
+  const applied = git(other, "rev-parse", "HEAD");
+  let fetches = 0;
+  const found = await discover(o.dir, { applied: answered(applied), fetchOrigin: async (dir) => { fetches++; git(dir, "fetch", "-q", "origin"); return {}; } });
+  assert.equal(fetches, 1);
+  assert.deepEqual(found.problems, []);
+  assert.deepEqual(ids(found), ["product/nightly", "product/review"]);
+  // The fetch only adds objects: the working tree and its branch are as they were.
+  assert.equal(git(o.dir, "rev-parse", "HEAD"), o.head);
+  assert.equal(readFileSync(join(o.dir, "aweb-org.yaml"), "utf8"), orgFile(NIGHTLY));
+});
+
+test("a commit that was never pushed runs nothing, and says why", async () => {
+  const o = organisation();
+  const other = join(o.root, "other");
+  git(o.root, "clone", "-q", o.origin, other);
+  git(other, "commit", "-q", "--allow-empty", "-m", "applied here, never pushed");
+  const found = await discover(o.dir, { applied: answered(git(other, "rev-parse", "HEAD")), fetchOrigin: async (dir) => { git(dir, "fetch", "-q", "origin"); return {}; } });
+  assert.deepEqual(ids(found), []);
+  assert.equal(found.organisation, null);
+  assert.equal(found.problems.length, 1);
+  assert.equal(found.problems[0].code, "E_ORG_APPLIED_UNAVAILABLE");
+  assert.match(found.problems[0].message, /not in this repository even after fetching origin: it was most likely applied from a commit that was never pushed/);
+});
+
+test("a record that cannot be read, or names no commit, runs nothing", async () => {
+  const o = organisation();
+  for (const [applied, says] of [
+    [() => ({ why: "DNS names no organization at acme.test", code: "organization_not_found" }), /could not be read, so none of its automations run: DNS names no organization/],
+    [() => ({ organization: ORG, registry_url: "https://r", definition_commit: null }), /names no full commit id/],
+    [() => ({ organization: ORG, registry_url: "https://r", definition_commit: "abc123" }), /names no full commit id/],
+  ]) {
+    const found = await discover(o.dir, { applied, fetchOrigin: async () => assert.fail("nothing is fetched for a record that names no commit") });
+    assert.deepEqual(ids(found), []);
+    assert.equal(found.problems.length, 1);
+    assert.match(found.problems[0].message, says);
+  }
+});
+
+test("a record whose commit is another organisation's runs nothing", async () => {
+  const o = organisation();
+  const found = await discover(o.dir, { applied: answered(o.head, "other.test") });
+  assert.deepEqual(ids(found), []);
+  assert.match(found.problems[0].message, /the record read is other\.test's, but the aweb-org\.yaml at its commit [0-9a-f]+ is acme\.test's/);
+});
+
+test("a team's own repositories are what its trigger watches, one trigger each", async () => {
+  const o = organisation(orgFile(REVIEW, { repositories: "\n    repositories: [github.com/acme/web, github.com/acme/api]" }));
+  const found = await discover(o.dir, { applied: answered(o.head) });
+  assert.deepEqual(found.problems, []);
+  assert.deepEqual(found.byKind.trigger.map((a) => [a.id, a.definition.on.repo]), [["product/review-web", "github.com/acme/web"], ["product/review-api", "github.com/acme/api"]]);
+});
+
+test("aweb-local.yaml says which declared machine this is, with its two keys and nothing else", () => {
+  const o = organisation();
+  const origin = O.originOf(o.dir, { parseRepoRef });
+  assert.deepEqual(origin, { key: "github.com/acme/org", ref: "git:github.com/acme/org" });
+  const machine = (text) => { if (text !== null) writeFileSync(join(o.dir, "aweb-local.yaml"), text); return O.machineOf(o.dir, { origin, parseRepoRef }); };
+  assert.match(machine(null).reason, /this machine has no aweb-local\.yaml beside aweb-org\.yaml, so it runs none of the organisation's automations/);
+  assert.deepEqual(machine("organization: github.com/acme/org\nmachine: product/build-1\n"), { machine: "product/build-1" });
+  assert.match(machine("organization: github.com/acme/org\nmachine: product/build-1\nlaunch: { harness: claude }\n").reason, /has launch, which this version of aweb does not read/);
+  assert.match(machine("organization: github.com/acme/org\nmachine: build-1\n").reason, /machine: names this machine as <team>\/<machine>/);
+  assert.match(machine("organization: github.com/acme/other\nmachine: product/build-1\n").reason, /names organization github\.com\/acme\/other, but this directory's origin is github\.com\/acme\/org/);
+  assert.match(machine("machine: product/build-1\n").reason, /organization: names the repository/);
+});
+
+test("an organisation's automation runs on the machine it names, with no owner or trust check", async () => {
+  const o = organisation();
+  const found = await discover(o.dir, { applied: answered(o.head) });
+  const [nightly] = found.byKind.schedule;
+  // No gh is asked: io.gh fails the test if it is.
+  const io = { gh: () => assert.fail("an organisation's automation asks no gh login") };
+  const place = (machine) => A.placementOf(nightly, { host: A.hostOf({ organisation: o.dir }, { machine }), io, cache: new Map() });
+  assert.deepEqual(place({ machine: "product/build-1" }), { runsHere: true, reason: null, enabledHere: true });
+  assert.deepEqual(place({ machine: "product/build-2" }), { runsHere: false, reason: "assigned-elsewhere", detail: "runs on product/build-1; this machine is product/build-2", enabledHere: true });
+  assert.deepEqual(place({ machine: null, reason: "no file" }), { runsHere: false, reason: "host-unnamed", detail: "no file", enabledHere: true });
+  // A member's automation keeps its owner and trust checks.
+  const member = { ...nightly, origin: { kind: "workspace" }, runsOn: "kb-host", owner: "github.com/kb-bot", id: "ws/nightly" };
+  assert.equal(A.placementOf(member, { host: A.hostOf({ host: { name: "kb-host" } }), io: { gh: () => ({ status: 0, stdout: "someone-else\n" }) }, cache: new Map() }).reason, "owner-mismatch");
+});
+
+/** A stand-in for the kernel's own CLI child: it records its argv and answers a spawn or a preview. */
+function recordingOats(root) {
+  const bin = join(root, "oats-recorder.mjs"), record = join(root, "argv.json");
+  writeFileSync(bin, `import { appendFileSync } from "node:fs";
+appendFileSync(${JSON.stringify(record)}, JSON.stringify(process.argv.slice(2)) + "\\n");
+console.log(JSON.stringify({ ok: true, result: { agent: "reviewer", modules: [], instance: "reviewer-nightly-1", home: ${JSON.stringify(join(root, "no-home"))} } }));
+`);
+  chmodSync(bin, 0o755);
+  return { bin, calls: () => readFileSync(record, "utf8").trim().split("\n").map((l) => JSON.parse(l)) };
+}
+
+test("an organisation's automation starts its agent in the team that declared it", async () => {
+  const o = organisation();
+  const found = await discover(o.dir, { applied: answered(o.head) });
+  const oats = recordingOats(o.root);
+  const placed = (a) => ({ ...a, placement: { runsHere: true, reason: null, enabledHere: true } });
+  const ctx = { schedules: found.byKind.schedule.map(placed), triggers: found.byKind.trigger.map(placed) };
+  S.runNow(o.dir, "product/nightly", { now: new Date("2026-12-21T05:00:00Z"), io: { oatsBin: oats.bin, noLaunch: true }, ctx });
+  const [spawned] = oats.calls();
+  assert.equal(spawned[0], "spawn");
+  assert.equal(spawned[1], "reviewer");
+  assert.ok(spawned.includes("--team=product"), `the scheduled spawn names its team: ${JSON.stringify(spawned)}`);
+  const review = T.triggerEntries(o.dir, ctx).find((e) => e.id === "product/review");
+  const preview = T.previewSoul(o.dir, { ...review.definition, qid: review.id, team: review.origin.team }, { oatsBin: oats.bin });
+  assert.equal(preview.ok, true);
+  assert.ok(oats.calls().at(-1).includes("--team=product"), "the trigger's spawn names its team");
+});

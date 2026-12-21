@@ -782,6 +782,66 @@ checkout of that member (for you to commit and push), or prints it anywhere
 else. `oats trigger test <member>/<id>` and `oats schedule test <member>/<id>`
 check the placement and everything else on this host.
 
+## An organisation's automations
+
+In an organisation's directory (the one that holds `aweb-org.yaml`,
+[workspaces.md](workspaces.md)), the automations a team declares under
+`automations:` are triggers and schedules too (product spec section 12).
+`oats automations refresh`, and the tick that runs it every ten minutes, add
+them to the snapshot beside the members' own. Each is named
+`<team>/<automation>`; a team that has the name of a member repository is
+refused (`E_AUTOMATION_DUPLICATE`).
+
+**They run as the organisation applied them.** The refresh asks the pair's
+`aweb org applied --json` which commit the signed organisation record names
+(`definition_commit`), and reads `aweb-org.yaml` as the Git blob at that
+commit (`--no-replace-objects`). The working file is never read for them: an
+automation added, changed or removed only there changes nothing until the
+file is committed, pushed and applied. When the commit is not in the
+directory's repository, the refresh runs `git fetch origin` once, with the
+remote's own refspec, and nothing else. Nothing of the organisation runs,
+and the snapshot names the reason (`E_ORG_APPLIED_UNAVAILABLE`), when:
+
+- the record cannot be read or verified, or names no commit (it was applied
+  from a file that differed from its commit);
+- the commit is still missing after the fetch (most likely it was applied
+  from a commit that was never pushed);
+- the file at the commit is another organisation's than the record's.
+
+No earlier answer is reused, and there is no fallback to the working file.
+
+**They run on the machine they name, and only there.** A machine says which
+declared machine it is in its own `aweb-local.yaml`, beside `aweb-org.yaml`
+and never in Git:
+
+```yaml
+organization: github.com/acme/org   # the repository that holds aweb-org.yaml
+machine: product/build-1            # <team>/<machine>, as aweb-org.yaml declares it
+```
+
+The file has only these two keys; any other key, a `machine:` that is not
+`<team>/<machine>`, or an `organization:` that is not this directory's origin
+means the machine runs none of the organisation's automations
+(`host-unnamed`, with the reason). An automation whose `runs:` is another
+machine is `assigned-elsewhere`. There is no owner (`gh`) or
+`automations.trust` check for them: what runs unattended was checked when the
+organisation's file was reviewed and applied.
+
+**What runs.** An automation of a soul runs:
+
+- with `schedule:`, as a spawn schedule: its cron in this machine's time zone;
+- with `on: pull_request.<event>` (`opened`, `reopened`, `ready_for_review`,
+  `labeled` or `synchronize`), as a `github.pull_request` trigger of each
+  repository the team lists (`<team>/<automation>-<repository>` when it lists
+  more than one), or, with none, of the organisation's own repository.
+
+Its agent starts in the team that declared it (`--team <team>`), and its task
+names the automation and what started it; a pull request's title and body
+never reach it. `aweb org check` refuses an automation of a permanent agent,
+one with neither `schedule:` nor `on:` (always on), and one with both: those
+do not run yet. Past runs are the machine's own, as for every schedule and
+trigger: `oats schedule show`, `oats trigger status`.
+
 ## Commands
 
 ```sh

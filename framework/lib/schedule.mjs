@@ -720,6 +720,8 @@ function spawnSelectorArgs(opts) {
   if (opts.backend) argv.push(`--backend=${opts.backend}`);
   if (opts.repo) argv.push(`--repo=${opts.repo}`);
   if (opts.yolo === true) argv.push("--yolo"); else if (opts.yolo === false) argv.push("--no-yolo");
+  // An organisation's automation starts its agent in the team that declared it (lib/org-automations.mjs).
+  if (opts.team) argv.push(`--team=${opts.team}`);
   return argv;
 }
 /** The kernel's own `oats spawn <agent> --preview --json` in the deployment, with the job's
@@ -810,7 +812,7 @@ function withoutHold(record) {
 function launchSpawn(ws, def, minute, io) {
   const { root, agent, discover } = resolveScheduledAgent(ws, def);
   const purpose = `${def.purpose || def.id}-${purposeSuffix(minute)}`;
-  const opts = { discover, task: def.task.trimEnd() + scheduleBlock(def, minute), purpose, launchConfig: def.launchConfig, harness: def.harness, model: def.model, yolo: def.yolo, backend: def.backend, repo: def.repo, launch: io?.noLaunch === true ? false : true, automation: def.workspace?.qid ?? localId(def.id) };
+  const opts = { discover, task: def.task.trimEnd() + scheduleBlock(def, minute), purpose, launchConfig: def.launchConfig, harness: def.harness, model: def.model, yolo: def.yolo, backend: def.backend, repo: def.repo, team: def.workspace?.origin?.kind === "organisation" ? def.workspace.origin.team : undefined, launch: io?.noLaunch === true ? false : true, automation: def.workspace?.qid ?? localId(def.id) };
   let r;
   if (io?.spawn) r = io.spawn(root, agent, opts);
   else r = spawnViaCli(ws, root, agent, opts, workspaceSpawnContext(ws), io);

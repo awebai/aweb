@@ -41,6 +41,8 @@ import { parseConfigData } from "./config-data.mjs";
 import { editLocal } from "./local-edit.mjs";
 import { writeThroughPrivateFile } from "./write-through-private-file.mjs";
 import { AUTOMATIONS_API } from "./automation-api.mjs";
+import { machineOf, originOf } from "./org-automations.mjs";
+import { parseRepoRef } from "./remote.mjs";
 export { AUTOMATIONS_API } from "./automation-api.mjs";
 
 export const SNAPSHOT_MAX_AGE_MS = 10 * 60_000;
@@ -254,12 +256,13 @@ const snapshotAge = (snap, now) => (snap?.takenAt ? now.getTime() - Date.parse(s
 
 /** The host's own facts from oats-local.yaml (never in Git): its name and, per kind, the
  *  workspace ids it does not run (`triggers.disabled`, `schedules.disabled`). */
-export function hostOf(local) {
+export function hostOf(local, { machine = null } = {}) {
   const name = isObject(local?.host) && typeof local.host.name === "string" ? local.host.name : null;
   const disabled = Object.fromEntries(KIND_NAMES.map((k) => [k, new Set(Array.isArray(local?.[`${k}s`]?.disabled) ? local[`${k}s`].disabled : [])]));
   const t = isObject(local?.automations) ? local.automations.trust : undefined;
   const trust = t === "*" ? "*" : new Set(Array.isArray(t) ? t : []);
-  return { name, disabled, trust };
+  // In an organisation's directory, which declared machine this is (lib/org-automations.mjs machineOf).
+  return { name, disabled, trust, machine: machine?.machine ?? null, machineReason: machine?.reason ?? null };
 }
 /** Whether this host's `automations.trust` admits a workspace automation (`<member>/<id>`). */
 export const trusted = (host, id) => host.trust === "*" || !!host.trust?.has(id);
@@ -343,7 +346,12 @@ export function ghLogin(ghHost, { io, cache, lookup } = {}) {
 export function placementOf(a, { host, io, cache, lookup }) {
   const enabledHere = a.enabled !== false && !host.disabled[a.kind]?.has(a.id);
   let reason = null, detail;
-  if (!host.name) { reason = "host-unnamed"; detail = "this host has no host.name in oats-local.yaml"; }
+  // An organisation's automation was checked when its file was reviewed and applied (product spec section 14):
+  // it runs on the machine it names, and only there; no owner or trust check is added on the host.
+  if (a.origin?.kind === "organisation") {
+    if (!host.machine) { reason = "host-unnamed"; detail = host.machineReason ?? "this machine does not say which declared machine it is"; }
+    else if (a.runsOn !== host.machine) { reason = "assigned-elsewhere"; detail = `runs on ${a.runsOn}; this machine is ${host.machine}`; }
+  } else if (!host.name) { reason = "host-unnamed"; detail = "this host has no host.name in oats-local.yaml"; }
   else if (a.runsOn !== host.name) { reason = "assigned-elsewhere"; detail = `runs on ${a.runsOn}; this host is ${host.name}`; }
   else {
     const owner = parseOwner(a.owner);
@@ -375,7 +383,7 @@ export function automationContext(dep, { local, io, now = new Date(), refresh = 
     refreshed = refreshViaCli(dep, io);
     if (refreshed.ok) snapshot = readSnapshot(dep);
   }
-  const host = hostOf(local);
+  const host = hostOf(local, { machine: local?.organisation ? machineHere(local.organisation) : null });
   const place = (list) => (list || []).map((a) => ({ ...a, origin: { ...a.origin, ...originLinks(a.origin, clonePathOf) }, placement: placementOf(a, { host, io, cache, lookup }) }));
   const ctx = { snapshot, host, ...Object.fromEntries(KIND_NAMES.map((k) => [`${k}s`, place(snapshot?.[`${k}s`])])), refresh: refreshed };
   /** The login this host's gh is authenticated as on each GitHub host the listed items (and
@@ -397,6 +405,11 @@ export function originLinks(origin, clonePathOf) {
   let clone = null;
   try { clone = clonePathOf ? clonePathOf(origin.repoKey) : null; } catch { clone = null; }
   return { url, localPath: clone ? join(clone, origin.path) : null };
+}
+/** Which declared machine the organisation's directory `dir` runs on (lib/org-automations.mjs machineOf). */
+function machineHere(dir) {
+  const origin = originOf(dir, { parseRepoRef });
+  return machineOf(dir, { origin, parseRepoRef });
 }
 /** `oats automations refresh --json` as a child (the tick is synchronous; discovery is not). */
 function refreshViaCli(dep, io) {

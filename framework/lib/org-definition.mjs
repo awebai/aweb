@@ -12,6 +12,8 @@ import { parseRepoRef } from "./remote.mjs";
 const LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,126}[a-z0-9])?$/;
 const MACHINE_RE = /^[a-z0-9][a-z0-9_-]{0,127}$/;
+// The pull request events the trigger poller infers (lib/triggers.mjs).
+const ON_RE = /^pull_request\.(?:opened|reopened|ready_for_review|labeled|synchronize)$/;
 const OPERATION_RE = /^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$/;
 const BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 
@@ -154,7 +156,15 @@ function readDefinition(root, refuse) {
       if (declared.runs === undefined) refuse(where, `${who} does not say where it runs. Add runs:, with a machine of team ${name}.`);
       const runs = text(declared.runs, `${where}/runs`, "a machine's name");
       if (runs !== null && !machines.some((row) => row.id === runs)) refuse(`${where}/runs`, `${who} runs on ${runs}, which is not a machine of team ${name}. Add it to ${name}'s machines, or name one of them.`);
-      automations.push({ id, permanentAgent, soul, owner, runs, schedule: text(declared.schedule, `${where}/schedule`, "a schedule"), on: text(declared.on, `${where}/on`, "an event") });
+      const schedule = text(declared.schedule, `${where}/schedule`, "a schedule"), on = text(declared.on, `${where}/on`, "an event");
+      // This version runs an automation of a soul, on a schedule or a trigger. One of a permanent agent, and
+      // one that is always on, wait for the permanent run: refused here, never accepted and left unrun.
+      if (permanentAgent !== null) {
+        if (declared.soul === undefined && permanentAgents.some((row) => row.name === permanentAgent)) refuse(`${where}/permanent-agent`, `${who} runs a permanent agent, which this version of aweb cannot run yet. Name a soul with soul: and owner:, or remove the automation.`);
+      } else if (declared.schedule === undefined && declared.on === undefined) refuse(where, `${who} has no schedule: and no on:, so it would always be on, which this version of aweb cannot run yet. Add schedule: or on:.`);
+      if (on !== null && !ON_RE.test(on)) refuse(`${where}/on`, `${who} starts on ${on}, which aweb does not watch. Use pull_request.opened, pull_request.reopened, pull_request.ready_for_review, pull_request.labeled or pull_request.synchronize.`);
+      if (declared.schedule !== undefined && declared.on !== undefined) refuse(where, `${who} has both schedule: and on:. Keep one: a schedule, or a trigger.`);
+      automations.push({ id, permanentAgent, soul, owner, runs, schedule, on });
     }
 
     const operations = list(value.operations, `${at}/operations`, "an operation's name, like teams.rotate", (found) => OPERATION_RE.test(found));
