@@ -402,14 +402,28 @@ func (p *Profile) loadState(raw []byte) error {
 	if err := orgcreate.CheckProtectedPath(filepath.Join(p.options.Home, "login.json"), false); err != nil {
 		return err
 	}
+	decoded, err := decodeState(raw)
+	if err != nil {
+		return err
+	}
+	p.state = decoded
+	return nil
+}
+
+// decodeState decodes a retained login.json as loadState accepts it: one
+// JSON object, with no member it does not know.
+func decodeState(raw []byte) (*state, error) {
 	if _, err := awid.DecodeJSONObject(raw); err != nil {
-		return fmt.Errorf("retained founder sign-in is malformed: %w", err)
+		return nil, fmt.Errorf("retained founder sign-in is malformed: %w", err)
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 	decoder.DisallowUnknownFields()
-	p.state = &state{}
-	return decoder.Decode(p.state)
+	s := &state{}
+	if err := decoder.Decode(s); err != nil {
+		return nil, err
+	}
+	return s, nil
 }
 func sameScopes(a, b []string) bool {
 	x := append([]string(nil), a...)
