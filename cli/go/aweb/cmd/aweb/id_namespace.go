@@ -44,10 +44,9 @@ type idNamespacePrepareControllerOutput struct {
 var controllerNow = time.Now
 
 func newIDNamespaceCommand() *cobra.Command {
-	namespace := &cobra.Command{Use: "namespace", Short: "Namespaces this home controls"}
+	namespace := &cobra.Command{Use: "namespace", Short: "Organizations whose key this home holds"}
 	namespace.AddCommand(newIDNamespacePrepareControllerCmd())
 	namespace.AddCommand(newIDNamespaceRegisterCmd())
-	namespace.AddCommand(newIDNamespaceSetDeliveryOriginCmd())
 	return namespace
 }
 

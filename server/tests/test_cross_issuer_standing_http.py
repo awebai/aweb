@@ -222,9 +222,10 @@ async def test_another_registrys_feed_is_followed_only_where_standing_is_require
     finally:
         await feeds.aclose()
     if required:
-        # The first connect finds the feed not read yet.
-        assert response.status_code == 503, response.text
+        # The first connect finds the feed cold and reads it at once.
+        assert response.status_code == 200, response.text
         assert followed == [ID_ORIGIN]
+        assert (await stack.row(member))["standing_id_handle"] == id_statement["handle"]
     else:
         assert response.status_code == 200, response.text
         assert followed == []

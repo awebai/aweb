@@ -14,12 +14,12 @@ import (
 )
 
 func AddFlags(cmd *cobra.Command, create bool) {
-	cmd.Flags().String("root-domain", "", "Exact own-domain namespace; no hosted login is required")
+	cmd.Flags().String("root-domain", "", "Your organization's own domain, exactly; no hosted sign-in is needed")
 	cmd.Flags().String("registry", "", "Registry origin (prepare defaults to "+orgcreate.DefaultFounderRegistry+"; create checks saved/DNS selection)")
 	cmd.Flags().String("home", "", "Protected founder setup directory (default: with your other keys, outside this directory)")
 	cmd.Flags().String("member-name", "", "Your name in the organisation's teams (default: yours from your email address, or your account on this computer)")
 	if create {
-		cmd.Flags().String("controller-key", "", "Protected Ed25519 PEM namespace-controller key file (direct create)")
+		cmd.Flags().String("controller-key", "", "The organization's key, as a protected Ed25519 PEM file (direct create)")
 		cmd.Flags().String("founder-key", "", "Protected Ed25519 PEM founder-subject key file (direct create)")
 		cmd.Flags().String("admin-key", "", "Protected Ed25519 PEM initial admin-team key file (direct create)")
 		cmd.Flags().String("founder-id", "", "Fresh founder did:aw matching --founder-key (otherwise derived)")

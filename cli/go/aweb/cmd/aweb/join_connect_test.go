@@ -45,7 +45,7 @@ func TestJoiningConnects(t *testing.T) {
 	w.op.register(t, w.op.base).answer(t, registerKeys...)
 	w.op.setServer(t, w.op.base).answer(t, serverKeys...)
 	if connectJoined(ctx, person, "https://other.example/api", w.op.teamID, resolver, &errOut) ||
-		!strings.Contains(errOut.String(), "aweb workspace connect --team "+w.op.teamID) {
+		!strings.Contains(errOut.String(), "aweb team connect --team "+w.op.teamID) {
 		t.Fatalf("another service than the team's: %s", errOut.String())
 	}
 	errOut.Reset()
@@ -94,6 +94,6 @@ func TestJoiningConnects(t *testing.T) {
 		t.Fatal(err)
 	}
 	if teams, err = awconfig.LoadTeamStateFromIdentityHome(dir); err != nil || teams.ActiveTeam != second {
-		t.Fatalf("after workspace connect: %+v, %v", teams, err)
+		t.Fatalf("after team connect: %+v, %v", teams, err)
 	}
 }

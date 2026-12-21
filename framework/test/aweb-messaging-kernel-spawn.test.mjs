@@ -80,7 +80,7 @@ test("the kernel's spawn of a soul with aweb.messaging runs create, issuance, ad
   // Every read, check and effect ran through the pinned client, in order; create, connect and the
   // wake registration name the seat home.
   const calls = readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l));
-  assert.deepEqual(calls.map((a) => { const at = a.findIndex((x) => ["id", "workspace", "wake"].includes(x)); return a.slice(at, at + 3).join(" "); }), ["id team show-server", "id seat-binding preflight", "id seat-binding preflight", "id create --local", "id child invite", "id parent request", "id child receive", "id child approve", "id parent import", "id team add-member", "id team fetch-cert", "workspace connect --team", "wake register --registration-json"]);
+  assert.deepEqual(calls.map((a) => { const at = a.findIndex((x) => ["id", "team", "wake"].includes(x)); return a.slice(at, at + 3).join(" "); }), ["id team show-server", "id seat-binding preflight", "id seat-binding preflight", "id create --local", "id child invite", "id parent request", "id child receive", "id child approve", "id parent import", "id team add-member", "id team fetch-cert", "team connect --team", "wake register --registration-json"]);
   const seatHome = join(realpathSync(home), ".aweb-standing-seat");
   assert.deepEqual(calls[3].slice(0, 2), ["--identity-home", seatHome]);
   assert.deepEqual(calls[11].slice(0, 2), ["--identity-home", seatHome]);
