@@ -335,10 +335,11 @@ var afterServiceRead func()
 // (LoadService) and the command that writes it (workspace connect) both use
 // this one rule.
 //
-// The two pins may differ only for a home that is its own nearest registered
-// identity, as its installed chain shows: the identity's pin then selects
-// where its ID statement is read, and the membership's pin, which the team's
-// own certificate checks recorded, is the team's registry. A domain string or
+// The two pins may differ only for a home whose own installed chain (its
+// leaf is this home) names a registered identity: the home itself, or a local
+// seat's machine above it. The identity's pin then selects where that
+// identity's chain and ID statement are read, and the membership's pin, which
+// the team's own certificate checks recorded, is the team's registry. A domain string or
 // a second URL alone never makes the pins two authorities.
 func TeamRegistry(home Home, team string) (string, error) {
 	registry, _, err := Registries(home, team)
@@ -368,7 +369,7 @@ func Registries(home Home, team string) (string, string, error) {
 	if !errors.As(err, &crossed) {
 		return registry, registry, err
 	}
-	if !chainNamesARegisteredIdentity(home) {
+	if !chainNamesARegisteredIdentity(home, identity) {
 		return "", "", err
 	}
 	identityRegistry, err := pinnedRegistry(home, team, identity.RegistryURL)
@@ -381,36 +382,52 @@ func Registries(home Home, team string) (string, string, error) {
 	return registry, identityRegistry, nil
 }
 
-// chainNamesARegisteredIdentity reports whether the home's installed chain
-// names a registered identity, its nearest, whose registry the identity pin
-// is: the home's own did:aw, or for a local seat its registered machine. Only
-// then may a team's registry differ from that pin: the team's facts are read
-// at the team's registry and the identity's at its own (docs/aweb-sot.md,
-// "Local membership evidence for standing": a local seat whose nearest
-// registered identity is its machine at the other registry; aweb-adyx.43.3).
-func chainNamesARegisteredIdentity(home Home) bool {
+// chainNamesARegisteredIdentity reports whether the home's installed chain is
+// the home's own and names a registered identity: its leaf is this home (its
+// stable ID, or for a local seat its did:key), and its nearest registered
+// certificate is that leaf or, for a local seat, its machine above it. Only
+// then may a team's registry differ from the identity pin: the team's facts
+// are read at the team's registry and the chain at the identity's
+// (docs/aweb-sot.md, "Local membership evidence for standing": a local seat
+// whose nearest registered identity is its machine at the other registry;
+// aweb-adyx.43.3). A chain that is not this home's makes no two authorities.
+func chainNamesARegisteredIdentity(home Home, identity *awconfig.WorktreeIdentity) bool {
 	bundle, err := LoadInstalledChain(home.Root)
 	if err != nil || bundle == nil {
 		return false
 	}
 	chain, err := awid.IDChainFromBundle(bundle)
-	if err != nil {
+	if err != nil || !chainIsHome(identity, chain) {
 		return false
 	}
 	_, ok := chain.NearestRegistered()
 	return ok
 }
 
-// ErrRegisteredByAnother is RegisteredCertificate's refusal of a chain whose
-// nearest registered identity is another identity's, such as a local seat's
-// machine.
+// chainIsHome reports whether chain's leaf is identity: its stable ID when it
+// has one, otherwise its did:key.
+func chainIsHome(identity *awconfig.WorktreeIdentity, chain awid.IDChain) bool {
+	if identity == nil {
+		return false
+	}
+	leaf := chain.Leaf().ID()
+	if self := strings.TrimSpace(identity.StableID); self != "" {
+		return leaf == self
+	}
+	return leaf != "" && leaf == strings.TrimSpace(identity.DID)
+}
+
+// ErrRegisteredByAnother is RegisteredCertificate's refusal of a home's own
+// chain whose nearest registered identity is an ancestor of its leaf, as a
+// local seat's machine is.
 var ErrRegisteredByAnother = errors.New("the nearest registered identity is another identity's")
 
 // RegisteredCertificate is the installed chain's nearest registered
 // certificate when it is identity's own. It reports false, with no error,
-// when the chain names no registered identity, and refuses one held by
-// another identity, such as a local seat's machine, whose key alone can read
-// that identity's ID statement.
+// when the chain names no registered identity. It refuses a chain whose leaf
+// is not this identity, and, with ErrRegisteredByAnother, this identity's own
+// chain whose nearest registered identity is an ancestor, such as a local
+// seat's machine, whose key alone can read that identity's ID statement.
 func RegisteredCertificate(identity *awconfig.WorktreeIdentity, bundle map[string]any) (awid.IDCertificateView, bool, error) {
 	if identity == nil || bundle == nil {
 		return awid.IDCertificateView{}, false, nil
@@ -422,6 +439,9 @@ func RegisteredCertificate(identity *awconfig.WorktreeIdentity, bundle map[strin
 	nearest, ok := chain.NearestRegistered()
 	if !ok {
 		return awid.IDCertificateView{}, false, nil
+	}
+	if !chainIsHome(identity, chain) {
+		return awid.IDCertificateView{}, true, fmt.Errorf("the installed chain's leaf %s is not this identity", chain.Leaf().ID())
 	}
 	if nearest.ID() != strings.TrimSpace(identity.StableID) {
 		return awid.IDCertificateView{}, true, fmt.Errorf("this identity's nearest registered identity %s is held by another identity, whose key must read its ID statement: %w", nearest.ID(), ErrRegisteredByAnother)

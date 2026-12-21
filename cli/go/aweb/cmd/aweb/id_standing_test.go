@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"net/http"
 	"os"
@@ -215,7 +216,7 @@ func TestIDStatementSourceSuppliesNothingForASeatUnderARegisteredParent(t *testi
 	_, machineChain := world.registeredMember(t, ctx, machineKey)
 	seatKey := newKey(t)
 	seat := &awconfig.WorktreeIdentity{DID: didOf(seatKey), RegistryURL: world.idRegistry}
-	source := newIDStatementSource(seat, machineChain, seatKey, world.idRegistry, awid.NewAWIDRegistryClient(world.stack.RegistryHTTPClient(t), nil), world.stack.TXTResolver())
+	source := newIDStatementSource(seat, seatChainUnder(t, machineChain, machineKey, seatKey), seatKey, world.idRegistry, awid.NewAWIDRegistryClient(world.stack.RegistryHTTPClient(t), nil), world.stack.TXTResolver())
 	machine := awid.ComputeStableID(machineKey.Public().(ed25519.PublicKey))
 	setup := world.fullReads(t, machine)
 
@@ -225,6 +226,50 @@ func TestIDStatementSourceSuppliesNothingForASeatUnderARegisteredParent(t *testi
 	}
 	if reads := world.fullReads(t, machine) - setup; reads != 0 {
 		t.Fatalf("%d /full reads for a seat that holds no registered key", reads)
+	}
+}
+
+// seatChainUnder is machineChain with a local seat's leaf, at seatKey, issued
+// by the machine's key: the chain a seat under its machine installs.
+func seatChainUnder(t *testing.T, machineChain map[string]any, machineKey, seatKey ed25519.PrivateKey) map[string]any {
+	t.Helper()
+	chain, err := awid.IDChainFromBundle(machineChain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	machine := chain.Leaf()
+	certificate := map[string]any{"v": 1, "type": "aweb.id-certificate", "id": didOf(seatKey), "domain": machine.Fields()["domain"],
+		"parent": map[string]any{"kind": "identity", "id": machine.ID()}, "kind": "agent",
+		"issuer_key": didOf(machineKey), "issued_at": time.Now().UTC().Format(time.RFC3339)}
+	payload, err := awid.IDCertificateSigningBytes(certificate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed := map[string]any{"certificate": certificate, "signature": base64.RawURLEncoding.EncodeToString(ed25519.Sign(machineKey, payload))}
+	certificates := append([]any{}, chain.SignedCertificates()...)
+	return map[string]any{"v": 1, "type": "aweb.id-chain", "certificates": append(certificates, signed)}
+}
+
+// A registered home whose installed chain is another identity's, not its
+// own (its leaf is not the home), is refused before any request: it is not a
+// seat under its machine, and supplies no silence.
+func TestIDStatementSourceRefusesAForeignChain(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	world := newCrossIssuerWorld(t, ctx)
+	otherKey := newKey(t)
+	_, otherChain := world.registeredMember(t, ctx, otherKey)
+	key := newKey(t)
+	identity := &awconfig.WorktreeIdentity{DID: didOf(key), StableID: awid.ComputeStableID(key.Public().(ed25519.PublicKey)), RegistryURL: world.idRegistry}
+	source := newIDStatementSource(identity, otherChain, key, world.idRegistry, awid.NewAWIDRegistryClient(world.stack.RegistryHTTPClient(t), nil), world.stack.TXTResolver())
+	other := awid.ComputeStableID(otherKey.Public().(ed25519.PublicKey))
+	setup := world.fullReads(t, other)
+
+	if _, _, err := source.Statement(ctx, world.teamRegistry); err == nil || !strings.Contains(err.Error(), "is not this identity") {
+		t.Fatalf("a home with another identity's chain: %v; want a refusal", err)
+	}
+	if reads := world.fullReads(t, other) - setup; reads != 0 {
+		t.Fatalf("%d /full reads for a home whose chain is not its own", reads)
 	}
 }
 

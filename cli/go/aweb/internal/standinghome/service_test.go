@@ -626,12 +626,71 @@ func TestLoadServiceOfTheSameIssuerHasOnePin(t *testing.T) {
 	}
 }
 
+// machineSeatHome is a local seat's bound home under a registered machine: its
+// identity is the seat's did:key with no stable ID, and its installed chain
+// runs from the namespace to the machine's did:aw and on to a seat leaf, at
+// the home's own key unless leafKey names another.
+func machineSeatHome(t *testing.T, identityRegistry, teamRegistry string, leafKey func(self string) string) Home {
+	t.Helper()
+	home := boundHome(t, pilotBase, identityRegistry, pilotBase, teamRegistry)
+	seatPublic, _, err := awid.GenerateKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	self := awid.ComputeDIDKey(seatPublic)
+	identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(home.Root, "identity.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity.DID = self
+	if err := awconfig.SaveWorktreeIdentityTo(filepath.Join(home.Root, "identity.yaml"), identity); err != nil {
+		t.Fatal(err)
+	}
+	namespacePublic, namespace, err := awid.GenerateKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	machinePublic, machine, err := awid.GenerateKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	machineID := awid.ComputeStableID(machinePublic)
+	sign := func(certificate map[string]any, key ed25519.PrivateKey) map[string]any {
+		payload, err := awid.IDCertificateSigningBytes(certificate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return map[string]any{"certificate": certificate, "signature": base64.RawURLEncoding.EncodeToString(ed25519.Sign(key, payload))}
+	}
+	machineCert := sign(map[string]any{"v": 1, "type": "aweb.id-certificate", "id": machineID, "domain": "awebai.org",
+		"parent": map[string]any{"kind": "namespace", "id": "awebai.org"}, "kind": "agent",
+		"issuer_key": awid.ComputeDIDKey(namespacePublic), "issued_at": "2026-11-30T12:00:00Z"}, namespace)
+	seatCert := sign(map[string]any{"v": 1, "type": "aweb.id-certificate", "id": leafKey(self), "domain": "awebai.org",
+		"parent": map[string]any{"kind": "identity", "id": machineID}, "kind": "agent",
+		"issuer_key": awid.ComputeDIDKey(machinePublic), "issued_at": "2026-11-30T12:00:01Z"}, machine)
+	if err := awconfig.SaveInstalledIDChain(home.Root, map[string]any{"v": 1, "type": "aweb.id-chain", "certificates": []any{machineCert, seatCert}}); err != nil {
+		t.Fatal(err)
+	}
+	return home
+}
+
 // A local seat whose nearest registered identity is its machine, at the
 // identity pin, may be a member of a team another registry serves: the
 // team's facts are read at the membership's pin and the chain at the
 // identity's (docs/aweb-sot.md, "Local membership evidence for standing";
-// aweb-adyx.43.3).
+// aweb-adyx.43.3). Its chain is its own: the leaf is the seat's key.
 func TestLoadServiceKeepsASeatUnderItsMachineTwoPins(t *testing.T) {
+	service, err := LoadService(machineSeatHome(t, pilotRegistry, teamRegistryElsewhere, itself), pilotTeam)
+	if err != nil || service.Registry != teamRegistryElsewhere || service.IdentityRegistry != pilotRegistry {
+		t.Fatalf("service %+v, %v; want the team's pin for the team and the identity's pin kept apart", service, err)
+	}
+}
+
+// Two different pins are not two authorities by themselves: they are refused
+// as crossed unless the home's own installed chain, whose leaf is this home,
+// names a registered identity, the home's own or its machine's, and each
+// must still be a usable registry.
+func TestLoadServiceRefusesTwoPinsWithoutTheirAuthority(t *testing.T) {
 	another := func(string) string {
 		public, _, err := awid.GenerateKeypair()
 		if err != nil {
@@ -639,24 +698,23 @@ func TestLoadServiceKeepsASeatUnderItsMachineTwoPins(t *testing.T) {
 		}
 		return awid.ComputeStableID(public)
 	}
-	service, err := LoadService(registeredHome(t, pilotRegistry, teamRegistryElsewhere, another), pilotTeam)
-	if err != nil || service.Registry != teamRegistryElsewhere || service.IdentityRegistry != pilotRegistry {
-		t.Fatalf("service %+v, %v; want the team's pin for the team and the identity's pin kept apart", service, err)
+	anotherKey := func(string) string {
+		public, _, err := awid.GenerateKeypair()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return awid.ComputeDIDKey(public)
 	}
-}
-
-// Two different pins are not two authorities by themselves: they are refused
-// as crossed unless the installed chain names a registered identity, the
-// home's own or its machine's, and each must still be a usable registry.
-func TestLoadServiceRefusesTwoPinsWithoutTheirAuthority(t *testing.T) {
 	cases := map[string]struct {
 		home Home
 		want string
 	}{
-		"no installed chain":  {boundHome(t, pilotBase, pilotRegistry, pilotBase, teamRegistryElsewhere), "crossed"},
-		"frozen identity pin": {registeredHome(t, registrysel.FrozenOrigin, teamRegistryElsewhere, itself), "frozen"},
-		"frozen team pin":     {registeredHome(t, pilotRegistry, registrysel.FrozenOrigin, itself), "frozen"},
-		"malformed team pin":  {registeredHome(t, pilotRegistry, "https://user@team-registry.example", itself), "registry"},
+		"no installed chain":          {boundHome(t, pilotBase, pilotRegistry, pilotBase, teamRegistryElsewhere), "crossed"},
+		"another registered identity": {registeredHome(t, pilotRegistry, teamRegistryElsewhere, another), "crossed"},
+		"a seat leaf for another key": {machineSeatHome(t, pilotRegistry, teamRegistryElsewhere, anotherKey), "crossed"},
+		"frozen identity pin":         {registeredHome(t, registrysel.FrozenOrigin, teamRegistryElsewhere, itself), "frozen"},
+		"frozen team pin":             {registeredHome(t, pilotRegistry, registrysel.FrozenOrigin, itself), "frozen"},
+		"malformed team pin":          {registeredHome(t, pilotRegistry, "https://user@team-registry.example", itself), "registry"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
