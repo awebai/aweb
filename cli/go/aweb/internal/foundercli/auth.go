@@ -22,8 +22,8 @@ import (
 
 func AddAuthFlags(cmd *cobra.Command) {
 	cmd.Flags().String("service", founderauth.DefaultOrigin, "Hosted founder service origin for this sign-in")
-	cmd.Flags().String("auth-home", "", "Protected retained email sign-in home (default per service/address in user state)")
-	cmd.Flags().String("registry", "", "Explicit modern registry pin for the hosted identity")
+	cmd.Flags().String("auth-home", "", "Where this machine keeps your email sign-in (default: one for each service and email)")
+	cmd.Flags().String("registry", "", "The registry that holds your ID, when it is not the one the service names")
 }
 func authOptions(cmd *cobra.Command, address string) (founderauth.Options, error) {
 	get := func(flag string) string { s, _ := cmd.Flags().GetString(flag); return s }
@@ -129,7 +129,7 @@ func writeAuth(cmd *cobra.Command, address string, result founderauth.IdentityRe
 		}
 	} else if err == nil {
 		if address == "" {
-			fmt.Fprintf(cmd.OutOrStdout(), "Selected founder: %s in %s\n", result.ID, result.Domain)
+			fmt.Fprintf(cmd.OutOrStdout(), "Signed in as the founder of %s.\n", result.Domain)
 		} else {
 			fmt.Fprintf(cmd.OutOrStdout(), "Signed in as %s.\n", address)
 		}
@@ -304,8 +304,8 @@ func NewAuthCommand(resolver awid.TXTResolver) *cobra.Command {
 		return err
 	}}
 	AddAuthFlags(choose)
-	choose.Flags().String("founder-home", "", "Existing completed own-domain founder home to select")
-	choose.Flags().String("root-domain", "", "Exact domain of that completed founder")
+	choose.Flags().String("founder-home", "", "The home of an organization you founded on this machine")
+	choose.Flags().String("root-domain", "", "That organization's domain")
 	auth.AddCommand(choose)
 	return auth
 }

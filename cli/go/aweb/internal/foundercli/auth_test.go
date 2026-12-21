@@ -114,3 +114,32 @@ func TestCompletedAnswersKeepSelectionAdvisoryAndSuccessfulStatus(t *testing.T) 
 		}
 	}
 }
+
+// auth status names a selected founder by their organization's domain, as
+// a person recognises it, not by their did (aweb-adyx.11.18).
+func TestAuthStatusNamesTheFounderByTheirOrganization(t *testing.T) {
+	cmd := &cobra.Command{}
+	cmd.PersistentFlags().Bool("json", false, "")
+	var output bytes.Buffer
+	cmd.SetOut(&output)
+	if err := writeAuth(cmd, "", founderauth.IdentityResult{Status: "registered", ID: "did:aw:founder", Domain: "acme.example"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := output.String(); got != "Signed in as the founder of acme.example.\n" {
+		t.Fatalf("auth status says %q", got)
+	}
+}
+
+// The sign-in flags say what they are in plain words (aweb-adyx.11.18).
+func TestAuthFlagsSayWhatTheyAre(t *testing.T) {
+	cmd := &cobra.Command{}
+	AddAuthFlags(cmd)
+	for flag, want := range map[string]string{
+		"auth-home": "Where this machine keeps your email sign-in (default: one for each service and email)",
+		"registry":  "The registry that holds your ID, when it is not the one the service names",
+	} {
+		if got := cmd.Flag(flag).Usage; got != want {
+			t.Errorf("--%s says %q, want %q", flag, got, want)
+		}
+	}
+}

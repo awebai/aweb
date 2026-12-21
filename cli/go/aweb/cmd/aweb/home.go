@@ -14,13 +14,24 @@ import (
 // no home here, nobody signed in on this machine, and no agent runtime.
 const notSignedIn = "you are not signed in; sign in with: aweb auth login <email>"
 
-// noIdentity is a command's refusal of a home that holds no identity: the
-// sign-in message when nothing selected that home (noHome), nobody is signed
-// in here and no agent runtime runs the command; otherwise which home it is.
+// noAgentHere is what it says to a person signed in on this machine, in a
+// directory with no agent: the next steps after signing in
+// (docs/native-aweb-install.md, sections 4 to 6).
+const noAgentHere = "there is no agent in this directory; you are signed in, so next make your organization with: aweb org create <name>, or start an agent in your organization's directory with: aweb spawn aweb-agent"
+
+// noIdentity is a command's refusal of a home that holds no identity. When
+// nothing selected that home (noHome) and no agent runtime runs the
+// command, it tells a person what to do next: sign in, when nobody is
+// signed in here, or else make or use an agent. Otherwise it says which
+// home it is.
 func noIdentity(home standinghome.Home) error {
 	if noHome(home) && agentRuntimeMarker() == "" {
-		if _, err := personlocal.Selected(); errors.Is(err, personlocal.ErrNoSelection) {
+		_, err := personlocal.Selected()
+		switch {
+		case errors.Is(err, personlocal.ErrNoSelection):
 			return errors.New(notSignedIn)
+		case err == nil:
+			return errors.New(noAgentHere)
 		}
 	}
 	return fmt.Errorf("no standing identity at %s", home.Root)

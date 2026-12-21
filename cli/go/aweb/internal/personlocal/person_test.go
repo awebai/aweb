@@ -284,7 +284,7 @@ func TestSelectionRequiresExplicitMatchingPersonAndAnExplicitSwitch(t *testing.T
 	other := original
 	other.Kind, other.ID, other.Home = "hosted", "did:aw:other", filepath.Join(userHome, "login")
 	err = Select(other)
-	if err == nil || !strings.Contains(err.Error(), "selected_person_conflict") || !strings.Contains(err.Error(), original.ID) || !strings.Contains(err.Error(), "auth select") {
+	if err == nil || !strings.Contains(err.Error(), "selected_person_conflict") || !strings.Contains(err.Error(), "the founder of "+original.Domain) || !strings.Contains(err.Error(), "aweb auth select") {
 		t.Fatalf("silent switch/action: %v", err)
 	}
 	current, err := Selected()
@@ -376,14 +376,36 @@ func TestCompletionRetainsAnotherSelectionAsAnAdvisory(t *testing.T) {
 	}
 	t.Setenv("HOME", root)
 	first := Selection{Version: 1, Kind: "founder", ID: "did:aw:first", Home: filepath.Join(root, "founder"), Domain: "example.com", Registry: "https://registry.example.test"}
-	second := Selection{Version: 1, Kind: "hosted", ID: "did:aw:second", Home: filepath.Join(root, "hosted"), Domain: "other.example", Registry: first.Registry}
+	second := Selection{Version: 1, Kind: "hosted", ID: "did:aw:second", Home: filepath.Join(root, "hosted"), Domain: "other.example", Address: "pat@other.example", Registry: first.Registry}
 	advisory, err := SelectForCompletion(first)
 	if err != nil || advisory != nil {
 		t.Fatalf("empty selection: %+v %v", advisory, err)
 	}
 	advisory, err = SelectForCompletion(second)
-	if err != nil || advisory == nil || advisory.Status != "retained_other" || advisory.ID != first.ID || advisory.Domain != first.Domain || !strings.Contains(advisory.Message, "aweb auth select") {
+	if err != nil || advisory == nil || advisory.Status != "retained_other" || advisory.ID != first.ID || advisory.Domain != first.Domain {
 		t.Fatalf("completed outcome advisory: %+v %v", advisory, err)
+	}
+	// The person is told, in words they recognise, that the sign-in worked,
+	// who this machine still acts as, and the exact command to switch
+	// (aweb-adyx.11.18): no did, no "selected person".
+	want := "Your sign-in worked, but this machine was already set up as the founder of example.com, and it still acts as them. To act as pat@other.example here, run: aweb auth select pat@other.example"
+	if advisory.Message != want {
+		t.Fatalf("the advisory says %q, want %q", advisory.Message, want)
+	}
+	// A founder completing while a hosted login is selected is told the
+	// founder's own selection command.
+	hostedFirst := second
+	hostedFirst.ID = "did:aw:third"
+	if err := Choose(hostedFirst); err != nil {
+		t.Fatal(err)
+	}
+	advisory, err = SelectForCompletion(first)
+	want = "Your sign-in worked, but this machine was already set up as pat@other.example, and it still acts as them. To act as the founder of example.com here, run: aweb auth select --founder-home " + first.Home + " --root-domain example.com"
+	if err != nil || advisory == nil || advisory.Message != want {
+		t.Fatalf("the founder's advisory: %+v, %v; want %q", advisory, err, want)
+	}
+	if err := Choose(first); err != nil {
+		t.Fatal(err)
 	}
 	current, err := Selected()
 	if err != nil || current != first {

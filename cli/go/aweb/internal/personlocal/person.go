@@ -179,7 +179,7 @@ func selectPerson(ctx context.Context, s Selection, replace bool, priorLogin *Se
 	default:
 		sameLogin := priorLogin != nil && current == *priorLogin && current.Kind == "hosted"
 		if !replace && !(s.Kind == "founder" && sameLogin) {
-			message := fmt.Sprintf("The selected person remains %s in %s. Use aweb auth select with the new person's ADDRESS or original founder home to switch explicitly.", current.ID, current.Domain)
+			message := fmt.Sprintf("Your sign-in worked, but this machine was already set up as %s, and it still acts as them. To act as %s here, run: %s", current.who(), s.who(), s.selectCommand())
 			return &SelectionError{Code: "selected_person_conflict", Message: message, Retained: &SelectionAdvisory{Status: "retained_other", ID: current.ID, Domain: current.Domain, Message: message}}
 		}
 	}
@@ -192,6 +192,30 @@ func selectPerson(ctx context.Context, s Selection, replace bool, priorLogin *Se
 	}
 	return store.Write(raw)
 }
+
+// who names s as its person recognises it: their email, or the founder of
+// the organization's domain; never a did.
+func (s Selection) who() string {
+	switch {
+	case s.Kind == "founder":
+		return "the founder of " + s.Domain
+	case s.Address != "":
+		return s.Address
+	}
+	return "another person signed in at " + s.Domain
+}
+
+// selectCommand is the exact aweb auth select command that selects s.
+func (s Selection) selectCommand() string {
+	switch {
+	case s.Kind == "founder":
+		return "aweb auth select --founder-home " + s.Home + " --root-domain " + s.Domain
+	case s.Address != "":
+		return "aweb auth select " + s.Address
+	}
+	return "aweb auth select ADDRESS"
+}
+
 func Selected() (Selection, error) {
 	var s Selection
 	store, err := selectionStore()

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -41,6 +42,24 @@ func TestAnEmptyHomeSaysHowToSignIn(t *testing.T) {
 			got := run(args...)
 			if !strings.Contains(got, notSignedIn) || strings.Contains(got, "standing") {
 				t.Fatalf("%v: %q, want only %q", args, got, notSignedIn)
+			}
+		}
+	})
+	// Signed in, in a directory with no agent, the person is told there is
+	// no agent here and what to type next (aweb-adyx.11.18), whether or not
+	// they act at a terminal: a command a person runs as themselves never
+	// gets here.
+	t.Run("signed in, no agent here", func(t *testing.T) {
+		fresh(t)
+		signedIn(t, "pat@example.test")
+		atTerminal(t, errors.New("no terminal"))
+		for _, args := range commands {
+			if args[0] == "who" {
+				continue // who answers for the signed-in person
+			}
+			got := run(args...)
+			if !strings.Contains(got, noAgentHere) || strings.Contains(got, "standing") || strings.Contains(got, notSignedIn) {
+				t.Fatalf("%v: %q, want only %q", args, got, noAgentHere)
 			}
 		}
 	})
