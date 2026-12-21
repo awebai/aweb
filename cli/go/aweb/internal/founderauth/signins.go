@@ -80,7 +80,8 @@ func readSignIn(home string) (personlocal.Selection, bool) {
 //   - signed_out: no session, as aweb auth logout leaves it, or one that
 //     LoginSession takes up again (a valid ID, of the saved account), so
 //     signing in again recovers it;
-//   - damaged: a profile that cannot be read, or a session record Open or
+//   - damaged: a profile that cannot be read or that login cannot decode
+//     (decodeState, loadState's), or a session record Open or
 //     LoginSession refuses (an invalid ID, or another account), which only
 //     restoring the original state recovers.
 func SessionStateOf(home string) string {
@@ -93,8 +94,8 @@ func SessionStateOf(home string) string {
 	if err != nil {
 		return "damaged"
 	}
-	var s state
-	if json.Unmarshal(raw, &s) != nil || (s.AccountID != "" && !uuid.MatchString(s.AccountID)) {
+	s, err := decodeState(raw)
+	if err != nil || (s.AccountID != "" && !uuid.MatchString(s.AccountID)) {
 		return "damaged"
 	}
 	if s.Session == nil {
