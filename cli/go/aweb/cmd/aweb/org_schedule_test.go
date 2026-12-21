@@ -86,6 +86,8 @@ type scheduledWorld struct {
 	w      foundedWorld
 	commit string
 	mirror []string
+	// remote and ref are the catalog's oats.framework repository and tag.
+	remote, ref string
 }
 
 func scheduledOrganisation(t *testing.T, ctx context.Context, source string) scheduledWorld {
@@ -142,8 +144,8 @@ func scheduleIn(t *testing.T, ctx context.Context, w foundedWorld, source string
 		t.Fatalf("applied from %v, not the commit %s", got, commit)
 	}
 	writeFileMode(t, filepath.Join(w.directory, "aweb-local.yaml"), "organization: github.com/acme/org\nmachine: product/build-1\n", 0o644)
-	remote, mirror := frameworkMirror(t, ctx, source)
-	return scheduledWorld{w: w, commit: commit, mirror: []string{"GIT_CONFIG_COUNT=2",
+	remote, ref, mirror := frameworkMirror(t, ctx, source)
+	return scheduledWorld{w: w, commit: commit, remote: remote, ref: ref, mirror: []string{"GIT_CONFIG_COUNT=2",
 		"GIT_CONFIG_KEY_0=url.file://" + mirror + ".insteadOf", "GIT_CONFIG_VALUE_0=" + remote,
 		"GIT_CONFIG_KEY_1=protocol.file.allow", "GIT_CONFIG_VALUE_1=always"}}
 }
@@ -151,8 +153,8 @@ func scheduleIn(t *testing.T, ctx context.Context, w foundedWorld, source string
 // frameworkMirror is a repository on this machine holding the oats.framework
 // package of the framework at source, at the tag source's catalog pins: what
 // that tag holds when it is cut from this source. remote is the catalog's
-// repository, which git is to fetch from mirror instead.
-func frameworkMirror(t *testing.T, ctx context.Context, source string) (remote, mirror string) {
+// repository, which git is to fetch from mirror instead, and ref its tag.
+func frameworkMirror(t *testing.T, ctx context.Context, source string) (remote, ref, mirror string) {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(source, "package-catalog.json"))
 	if err != nil {
@@ -184,5 +186,5 @@ func frameworkMirror(t *testing.T, ctx context.Context, source string) (remote, 
 			t.Fatalf("git %v: %v %s", args, err, out)
 		}
 	}
-	return pkg.URL, mirror
+	return pkg.URL, pkg.Ref, mirror
 }

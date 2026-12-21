@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -255,6 +256,22 @@ func TestInstalledPairRunsTheOrganisationsSchedule(t *testing.T) {
 		receipt["schedule_show"] = json.RawMessage(raw)
 		return raw, false
 	}
+	// diagnose records, for a run that failed or never came, what the timer's
+	// tick logged and what git sees in a unit of this user's systemd, as the
+	// tick does: the redirect to the mirror, and a fetch through it.
+	diagnose := func() {
+		reading, done := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer done()
+		journal, _ := exec.CommandContext(reading, "journalctl", "--user", "--no-pager", "-o", "cat", "-u", "oats-schedule-tick.service").CombinedOutput()
+		receipt["tick_journal"] = string(journal)
+		manager, err := exec.CommandContext(reading, "systemctl", "--user", "show-environment").CombinedOutput()
+		receipt["manager_environment"] = fmt.Sprintf("%s%v", manager, err)
+		probe := "env | grep '^GIT_' | sort; " +
+			"oid=$(git ls-remote " + world.remote + " refs/tags/" + world.ref + " 2>&1); echo \"ls-remote $? $oid\"; " +
+			"d=$(mktemp -d) && git -C \"$d\" init -q && git -C \"$d\" fetch -q --depth 1 --no-tags " + world.remote + " \"${oid%%[[:space:]]*}\" 2>&1; echo \"fetch $?\"; rm -rf \"$d\""
+		unit, err := exec.CommandContext(reading, "systemd-run", "--user", "--wait", "--pipe", "--collect", "--quiet", "--", "/bin/sh", "-c", probe).CombinedOutput()
+		receipt["unit_git_probe"] = fmt.Sprintf("%s%v", unit, err)
+	}
 	var last []byte
 	for until := time.Now().Add(4 * time.Minute); ; time.Sleep(10 * time.Second) {
 		raw, ok := show()
@@ -278,6 +295,7 @@ func TestInstalledPairRunsTheOrganisationsSchedule(t *testing.T) {
 			}
 			if observed != nil {
 				if slices.Contains(failed, observed.Outcome) {
+					diagnose()
 					t.Fatalf("the run after the registration did not launch: %+v", *observed)
 				}
 				if marker := started(observed.Home); marker != "" && observed.RunID != "" {
@@ -291,8 +309,7 @@ func TestInstalledPairRunsTheOrganisationsSchedule(t *testing.T) {
 			}
 		}
 		if time.Now().After(until) {
-			journal, _ := exec.CommandContext(ctx, "journalctl", "--user", "--no-pager", "-o", "cat", "-u", "oats-schedule-tick.service").CombinedOutput()
-			receipt["tick_journal"] = string(journal)
+			diagnose()
 			entries, _ := os.ReadDir(markers)
 			receipt["markers"] = len(entries)
 			t.Fatalf("no run of product/nightly after %s whose harness started, in four minutes: %s", registered.Format(time.RFC3339), last)
