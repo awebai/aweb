@@ -9,6 +9,11 @@ import math
 from aweb.live_authority import elapsed
 
 STATUS_MAX_AGE_SECONDS = 2
+# One fresh read per team per pace; a read may wait longer than one pace, so
+# the read queued behind one same-team read is served, and the read behind
+# two is refused. Freshness counts from when the read begins.
+TEAM_PACE_SECONDS = 1
+MAX_WAIT_SECONDS = 1.5
 
 
 class MailChangeReadBudget:
@@ -62,7 +67,7 @@ class MailChangeReadBudget:
         requested = elapsed()
         took_slot = False
         try:
-            async with asyncio.timeout(1):
+            async with asyncio.timeout(MAX_WAIT_SECONDS):
                 await self._slots.acquire()
                 took_slot = True
                 async with self._pace:
@@ -77,7 +82,7 @@ class MailChangeReadBudget:
                     if earliest > now:
                         await asyncio.sleep(earliest - now)
                     began = elapsed()
-                    if not 0 <= began - requested <= 1:
+                    if not 0 <= began - requested <= MAX_WAIT_SECONDS:
                         raise TimeoutError
                     self._issuer_next = {
                         key: until
@@ -91,7 +96,7 @@ class MailChangeReadBudget:
                     }
                     self._process_next = began + 0.25
                     self._issuer_next[issuer] = began + 0.5
-                    self._team_next[team] = began + 1
+                    self._team_next[team] = began + TEAM_PACE_SECONDS
             yield began
         finally:
             if took_slot:
