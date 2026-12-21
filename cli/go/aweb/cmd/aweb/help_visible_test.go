@@ -48,6 +48,12 @@ func TestHelpShowsWhatAPersonUses(t *testing.T) {
 	if exit := runCLI([]string{"auth", "--help"}, &auth, &auth); exit != 0 || !strings.Contains(auth.String(), "\n  list ") {
 		t.Fatalf("auth --help does not list list: exit %d: %s", exit, auth.String())
 	}
+	// machine remove is how a person frees a machine another person added
+	// (aweb-adyx.11.20): the machine help lists it.
+	var machine bytes.Buffer
+	if exit := runCLI([]string{"machine", "--help"}, &machine, &machine); exit != 0 || !strings.Contains(machine.String(), "\n  remove ") {
+		t.Fatalf("machine --help does not list remove: exit %d: %s", exit, machine.String())
+	}
 	// mail sync is a program's stream: a person's mail help does not list it.
 	var mail bytes.Buffer
 	if exit := runCLI([]string{"mail", "--help"}, &mail, &mail); exit != 0 || strings.Contains(mail.String(), "\n  sync ") {
