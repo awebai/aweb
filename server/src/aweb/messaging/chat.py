@@ -837,6 +837,13 @@ async def mark_messages_read(
 
     read_time = datetime.now(timezone.utc)
     async with aweb_db.transaction() as tx:
+        # A send takes the session row for its seq before the participant-state
+        # rows its triggers update; take them in that order here, or the two
+        # deadlock (aweb-aegm.12).
+        await tx.execute(
+            "SELECT 1 FROM {{tables.chat_sessions}} WHERE session_id = $1 FOR NO KEY UPDATE",
+            session_id,
+        )
         marked = await tx.fetch_all(
             """
             INSERT INTO {{tables.chat_message_reads}}
@@ -937,6 +944,13 @@ async def mark_messages_read_up_to(
 
     read_time = datetime.now(timezone.utc)
     async with aweb_db.transaction() as tx:
+        # A send takes the session row for its seq before the participant-state
+        # rows its triggers update; take them in that order here, or the two
+        # deadlock (aweb-aegm.12).
+        await tx.execute(
+            "SELECT 1 FROM {{tables.chat_sessions}} WHERE session_id = $1 FOR NO KEY UPDATE",
+            session_id,
+        )
         # The watermark moves; no mark is stored per message (aweb-aegq.4.10).
         newly_read = await tx.fetch_value(
             "SELECT {{tables.chat_participant_state_read_through}}($1, $2, $3)",
