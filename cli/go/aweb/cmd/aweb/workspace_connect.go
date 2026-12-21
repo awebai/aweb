@@ -17,6 +17,7 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
+	streampolicy "github.com/awebai/aw/aweb/run"
 	"github.com/spf13/cobra"
 )
 
@@ -610,7 +611,7 @@ func tryConnect(ctx context.Context, client *awid.Client, body connectRequest) (
 				Code string `json:"code"`
 			} `json:"detail"`
 		}
-		wait, hinted := retryAfterHint(resp.Header.Get("Retry-After"))
+		wait, hinted := streampolicy.RetryAfterWait(resp.Header.Get("Retry-After"), time.Now())
 		if resp.StatusCode == http.StatusServiceUnavailable && hinted && wait <= 10*time.Second &&
 			json.Unmarshal(data, &answer) == nil && answer.Detail.Code == "standing_unavailable" {
 			return nil, wait, refusal
