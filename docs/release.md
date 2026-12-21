@@ -367,13 +367,17 @@ supported platform, darwin/arm64 and linux/amd64, from the tagged commit:
 - the pair's build receipt.
 It writes `checksums.txt` over every file. The workflow publishes those bytes as
 the tag's GitHub Release on `awebai/aweb`, marked as a prerelease for an `-rc`.
-It then downloads them again and verifies them against `checksums.txt`.
+It publishes only while the tag on `origin` still names the commit the files
+were built from. It then downloads them again and verifies them, while the tag
+still names that commit. `--verify` refuses unless the directory holds exactly
+the six files of that version and `checksums.txt`, each matching, with every
+receipt naming that version, its platform and the commit.
 
 Build and check the same release locally, without publishing:
 
 ```sh
 scripts/build-aweb-release.sh --version 1.2.3 --out "$HOME/aweb-release"
-scripts/build-aweb-release.sh --verify "$HOME/aweb-release"
+scripts/build-aweb-release.sh --verify "$HOME/aweb-release" --version 1.2.3 --commit "$(git rev-parse HEAD)"
 ```
 
 The output's parent directories must be writable only by you, because each pair

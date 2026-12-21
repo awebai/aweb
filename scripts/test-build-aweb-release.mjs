@@ -13,10 +13,13 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const BUILDER = fileURLToPath(new URL('./build-aweb-release.sh', import.meta.url));
+const TAG_COMMIT = fileURLToPath(new URL('./aweb-release-tag-commit.sh', import.meta.url));
 const VERSION = '0.0.0-rc.1';
+// Each installer's format and architecture: a 64-bit Mach-O's magic and
+// cputype (CPU_TYPE_ARM64), an ELF's magic and e_machine (EM_X86_64).
 const PLATFORMS = [
-  { target: 'darwin/arm64', file: 'darwin-arm64', magic: 'cffaedfe' },
-  { target: 'linux/amd64', file: 'linux-amd64', magic: '7f454c46' },
+  { target: 'darwin/arm64', file: 'darwin-arm64', arch: head => [head.toString('hex', 0, 4), head.readUInt32LE(4)], want: ['cffaedfe', 0x0100000c] },
+  { target: 'linux/amd64', file: 'linux-amd64', arch: head => [head.toString('hex', 0, 4), head.readUInt16LE(18)], want: ['7f454c46', 0x3e] },
 ];
 
 // The pair builder installs into its output, whose parent chain must pass
@@ -45,7 +48,8 @@ test('a release holds a verified pair for each platform, and --verify refuses an
   assert.equal(lines.pop(), '');
   assert.deepEqual(lines, [...expected].sort().map(name => `${sha256(join(out, name))}  ${name}`));
 
-  for (const { target, file, magic } of PLATFORMS) {
+  const revision = spawnSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+  for (const { target, file, arch, want } of PLATFORMS) {
     const receipt = JSON.parse(readFileSync(join(out, `build-receipt-${file}.json`), 'utf8'));
     assert.equal(receipt.version, VERSION);
     assert.equal(receipt.target, target);
@@ -53,10 +57,11 @@ test('a release holds a verified pair for each platform, and --verify refuses an
     assert.equal(receipt.archive_sha256, sha256(join(out, receipt.archive)));
     assert.equal(receipt.installer, `aweb-release-pair-${file}`);
     assert.equal(receipt.installer_sha256, sha256(join(out, receipt.installer)));
-    assert.equal(readFileSync(join(out, receipt.installer)).subarray(0, 4).toString('hex'), magic, `${receipt.installer} is not for ${target}`);
+    assert.deepEqual(arch(readFileSync(join(out, receipt.installer)).subarray(0, 20)), want, `${receipt.installer} is not for ${target}`);
+    assert.equal(receipt.framework.source_revision, revision);
   }
 
-  const verify = () => build('--verify', out);
+  const verify = (version = VERSION, commit = revision) => build('--verify', out, '--version', version, '--commit', commit);
   assert.equal(verify().status, 0, verify().stderr);
   const refused = (change, reason) => {
     const keep = join(out, '..', 'keep');
@@ -78,6 +83,26 @@ test('a release holds a verified pair for each platform, and --verify refuses an
   refused(() => appendFileSync(join(out, 'checksums.txt'), `${'0'.repeat(64)}  aweb-release-pair-linux-amd64\n`), /aweb-release-pair-linux-amd64 is listed twice/);
   refused(() => appendFileSync(join(out, 'checksums.txt'), 'not a line\n'), /line 7 of checksums\.txt is not "SHA256  NAME"/);
   refused(() => copyFileSync(join(out, 'checksums.txt'), join(out, 'checksums.txt.bak')), /checksums\.txt\.bak is not in checksums\.txt/);
+  // A smaller set whose checksums.txt matches it is still not the release.
+  const only = (names) => {
+    for (const name of readdirSync(out)) if (name !== 'checksums.txt' && !names.includes(name)) rmSync(join(out, name));
+    const list = join(out, 'checksums.txt');
+    writeFileSync(list, readFileSync(list, 'utf8').split('\n').filter(line => names.some(name => line.endsWith(`  ${name}`))).map(line => `${line}\n`).join(''));
+  };
+  refused(() => only([]), /checksums\.txt does not list aweb-0\.0\.0-rc\.1-darwin-arm64\.tar\.gz/);
+  refused(() => only([`aweb-${VERSION}-darwin-arm64.tar.gz`]), /checksums\.txt does not list aweb-release-pair-darwin-arm64/);
+  refused(() => only(expected.filter(name => !name.includes('linux'))), /checksums\.txt does not list aweb-0\.0\.0-rc\.1-linux-amd64\.tar\.gz/);
+  // Another version's or another commit's release.
+  const other = (version, commit, reason) => {
+    const run = verify(version, commit);
+    assert.equal(run.status, 1, run.stdout);
+    assert.match(run.stderr, reason);
+  };
+  other('0.0.0-rc.2', revision, /checksums\.txt does not list aweb-0\.0\.0-rc\.2-darwin-arm64\.tar\.gz/);
+  other(VERSION, 'f'.repeat(40), new RegExp(`build-receipt-darwin-arm64\\.json was built from ${revision}, not f{40}`));
+  for (const args of [[out], [out, '--version', VERSION], [out, '--commit', revision], [out, '--version', 'dev', '--commit', revision], [out, '--version', VERSION, '--commit', 'HEAD']]) {
+    assert.equal(build('--verify', ...args).status, 2, JSON.stringify(args));
+  }
   assert.equal(existsSync(join(out, '..', 'keep')), false);
 });
 
@@ -92,4 +117,35 @@ test('a version that is not a release version, or an output that exists, is refu
   const run = build('--version', VERSION, '--out', root);
   assert.equal(run.status, 1);
   assert.match(run.stderr, /already exists/);
+});
+
+test("the release tag's commit is the one origin names now, through an annotated tag, and an absent tag is refused", t => {
+  const root = scratch(t), origin = join(root, 'origin.git'), work = join(root, 'work');
+  const git = (cwd, ...args) => {
+    const run = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd, encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr);
+    return run.stdout.trim();
+  };
+  git(root, 'init', '-q', '--bare', origin);
+  git(root, 'init', '-q', work);
+  git(work, 'commit', '-q', '--allow-empty', '-m', 'first');
+  const first = git(work, 'rev-parse', 'HEAD');
+  git(work, 'commit', '-q', '--allow-empty', '-m', 'second');
+  const second = git(work, 'rev-parse', 'HEAD');
+  git(work, 'remote', 'add', 'origin', origin);
+  git(work, 'tag', '-a', 'aweb-v1.2.3', '-m', 'release', first);
+  git(work, 'tag', 'aweb-v1.2.4', second);
+  git(work, 'push', '-q', origin, '--tags');
+  const tagged = tag => spawnSync('bash', [TAG_COMMIT, tag], { cwd: work, encoding: 'utf8' });
+  assert.equal(tagged('aweb-v1.2.3').stdout, `${first}\n`, 'an annotated tag names its commit');
+  assert.equal(tagged('aweb-v1.2.4').stdout, `${second}\n`, 'a lightweight tag is its commit');
+  // Moved on origin after this checkout was made.
+  git(work, 'tag', '-f', '-a', 'aweb-v1.2.3', '-m', 'moved', second);
+  git(work, 'push', '-q', '-f', origin, 'refs/tags/aweb-v1.2.3');
+  git(work, 'tag', '-f', '-a', 'aweb-v1.2.3', '-m', 'release', first);
+  assert.equal(tagged('aweb-v1.2.3').stdout, `${second}\n`, "origin's tag, not this checkout's");
+  const absent = tagged('aweb-v9.9.9');
+  assert.equal(absent.status, 1);
+  assert.match(absent.stderr, /origin has no tag aweb-v9\.9\.9/);
+  assert.equal(tagged('server-v1.2.3').status, 2);
 });

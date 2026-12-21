@@ -13,6 +13,7 @@ on:
     paths:
       - "scripts/build-aweb-release.sh"
       - "scripts/test-build-aweb-release.mjs"
+      - "scripts/aweb-release-tag-commit.sh"
       - "scripts/build-aweb-dev-pair.sh"
       - "scripts/framework-bundle.mjs"
       - "scripts/release_versions.py"
@@ -55,7 +56,7 @@ jobs:
           set -euo pipefail
           version="${GITHUB_REF_NAME#aweb-v}"
           scripts/build-aweb-release.sh --version "$version" --out "$HOME/aweb-release"
-          scripts/build-aweb-release.sh --verify "$HOME/aweb-release"
+          scripts/build-aweb-release.sh --verify "$HOME/aweb-release" --version "$version" --commit "$GITHUB_SHA"
           mkdir release
           cp "$HOME"/aweb-release/* release/
       - uses: actions/upload-artifact@v4
@@ -83,13 +84,19 @@ jobs:
         with:
           name: aweb-release
           path: release
+      # The commit the remote tag names now: the files are published only
+      # if it is the commit they were built from (docs/release.md: one exact
+      # tested commit), and read back only while it still is.
       - name: Publish the verified files
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          scripts/build-aweb-release.sh --verify release
           version="${GITHUB_REF_NAME#aweb-v}"
+          tagged="$(scripts/aweb-release-tag-commit.sh "$GITHUB_REF_NAME")"
+          [[ "$tagged" == "$GITHUB_SHA" ]] \
+            || { echo "$GITHUB_REF_NAME now names $tagged, not $GITHUB_SHA, which this run built" >&2; exit 1; }
+          scripts/build-aweb-release.sh --verify release --version "$version" --commit "$tagged"
           prerelease=()
           [[ "$version" == *-rc.* ]] && prerelease=(--prerelease)
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
@@ -101,6 +108,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          version="${GITHUB_REF_NAME#aweb-v}"
           gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --dir readback
-          scripts/build-aweb-release.sh --verify readback
+          tagged="$(scripts/aweb-release-tag-commit.sh "$GITHUB_REF_NAME")"
+          [[ "$tagged" == "$GITHUB_SHA" ]] \
+            || { echo "$GITHUB_REF_NAME now names $tagged, not $GITHUB_SHA, which this run built and published" >&2; exit 1; }
+          scripts/build-aweb-release.sh --verify readback --version "$version" --commit "$tagged"
           cmp release/checksums.txt readback/checksums.txt
