@@ -393,6 +393,8 @@ class Walk:
             "aweb team invite named no team for Bob, or no invitation"
         )
         team = invited_into[1]
+        certificate = re.search(r"^Certificate: (\S+)\r?$", joining, re.M)
+        assert certificate, "aweb team invite printed no certificate for Bob"
         # The invitation goes in on stdin from a file and the answer out to
         # another, so neither passes through the terminal's output.
         run("docker", "exec", "-i", "-w", "/home/person", BOB, "sh", "-c", "umask 077; cat > team.invitation",
@@ -443,6 +445,11 @@ class Walk:
         assert '"operation":"namespace_reset"' in recovered and new[1] in recovered, (
             recovered
         )
+        # Bob's old ID still holds "bob" in the team; the guide removes it.
+        removed = self.founder(
+            block("aweb id team remove-member").strip().replace("CERT", certificate[1])
+        )
+        assert certificate[1] in removed, removed
 
     def walk(self):
         self.certificates()

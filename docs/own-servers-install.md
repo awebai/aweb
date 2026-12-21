@@ -254,7 +254,8 @@ check sends to his address. He then has his ID, and runs `aweb who` and
 sends you the line it shows. Invite him into your team by that line, as
 [Your own domain](own-domain-install.md#invite-someone) says, and he joins
 with `aweb team join`. Always invite by the ID he sends, not by his address
-alone.
+alone. Keep the `Certificate:` line the invitation command prints: it is how
+you remove him from the team later.
 
 The mail check sends at most 20 codes an hour for everyone together, and 5 an
 hour to one address.
@@ -294,8 +295,9 @@ docker compose start key-holder
 
 Only a key that is gone, with no copy, or that someone else may have, needs
 replacing. Replacing the key ends every ID under `people.acme.com`, yours
-included. Each person needs a new ID: invite them again, and add the new ID
-to their teams. Your organization and its teams are not affected.
+included. Each person needs a new ID: remove their old one from each team,
+invite them again, and add the new ID to their teams. Your organization and
+its teams are not affected.
 
 To replace it, set the old key aside and make a new one, in `aweb/server`:
 
@@ -315,9 +317,17 @@ docker compose run --rm -T key-holder --registry-origin https://registry.acme.co
 docker compose start key-holder
 ```
 
-The old key can issue nothing from then on. Give yourself an ID there again
-and invite your people again, as above, then keep a new copy of the key
-holder.
+The old key can issue nothing from then on. Give yourself an ID there again,
+as above. Then, for each person, remove their old ID from the team, on your
+own computer, with the `Certificate:` line you kept in place of `CERT`:
+
+```sh
+aweb id team remove-member --team main --namespace acme.com --cert-id CERT --founder-home ~/.config/aw/founder/acme.com
+```
+
+Until you do, their old ID keeps their name in the team, and inviting the new
+one by that name is refused. Then invite each person again, as above, and
+keep a new copy of the key holder.
 
 ## A colleague, today
 
