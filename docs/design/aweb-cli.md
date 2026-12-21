@@ -2592,7 +2592,10 @@ registry than its team, carries its machine's ID statement (aweb-adyx.43.3).
 Only the machine's key can read that statement, and a seat never holds it, so
 the machine keeps it. The wake service (`aweb wake run`) reads the machine's
 own statement from `GET /v1/did/{did_aw}/full` at the machine's registry,
-signed with the machine's key, every 10 minutes. It does so only while the
+signed with the machine's key, when it starts and again once the kept one has
+less than 20 minutes left (every 10 minutes). It looks every minute, on the
+wall clock, so a computer that slept past that renews within a minute of
+waking, and a read that fails is tried again a minute later. It does so only while the
 machine's chain verifies up to a person (`aweb who`). It keeps the verified
 statement in the machine's home as `id-standing.json`. A home whose nearest
 registered identity is another's reads none. The seat reads the kept
@@ -2603,8 +2606,16 @@ identity of the seat's own chain; the statement must bind that chain's
 certificate and the key the machine's record names, at the seat's pinned
 registry, against that registry's key; and it must have more than a minute
 left. Otherwise the seat carries none, and a service that checks member
-standing refuses it. A seat that connected before its machine kept a
-statement connects again to record the handle. Once the machine, or its
+standing refuses it with `standing_invalid`, naming the wake service
+(`aweb wake service status`). Connect records the handle of the ID statement
+it carries, and a connection that recorded none is refused every request
+that needs one (`standing_denied`). So a seat whose machine keeps no usable
+statement yet, such as one started just after `aweb machine add`, waits up to
+75 seconds at connect for the wake service to keep one, saying so on stderr,
+and connects with it (aweb-adyx.43.3.1). If none is kept by then, it connects
+without, since a service that does not check member standing admits it, and
+says to check the wake service and start the agent again; its connection
+then needs a later connect to record the handle. Once the machine, or its
 person, is revoked, the machine's next refresh finds that its chain does not
 verify, keeps no new statement and removes the kept one, so its seats are
 refused from then on; a chain that cannot be checked keeps the statement
