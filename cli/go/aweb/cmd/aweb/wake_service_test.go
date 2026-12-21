@@ -426,3 +426,23 @@ func TestRemovingTheWakeServiceWhereTheFrameworkCannotRun(t *testing.T) {
 		t.Fatalf("a timer that cannot be removed: %q, %v", out, err)
 	}
 }
+
+// A Node.js the proof refuses is not aweb's: reinstalling aweb cannot fix
+// it, so the refusal does not say to (aweb-adyx.11.19, item 1, from the
+// customer walk). A refused bundle still says it.
+func TestARefusedNodeIsNotFixedByInstallingAwebAgain(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	bin, framework := releaseLayout(t, ctx, "/usr/bin/false")
+	node := framework
+	node.Node = "node"
+	_, err := wakeServiceOf(bin, node)
+	if err == nil || !strings.Contains(err.Error(), "the interpreter") || strings.Contains(err.Error(), "install aweb again") {
+		t.Fatalf("a refused Node.js: %v", err)
+	}
+	bundle := framework
+	bundle.Launcher = filepath.Join(t.TempDir(), "aweb-framework")
+	if _, err := wakeServiceOf(bin, bundle); err == nil || !strings.HasSuffix(err.Error(), "install aweb again") {
+		t.Fatalf("a refused bundle: %v", err)
+	}
+}

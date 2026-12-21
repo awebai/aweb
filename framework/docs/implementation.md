@@ -703,7 +703,7 @@ nobody asserted is then one nobody expected. The root run holds the rule
 `node --test` would pick, `scripts/run-tests.mjs` gives the run a second
 reporter (`scripts/test-warnings-reporter.mjs`) that reads what each test file
 wrote to its stderr and stdout and records every line that holds
-`oats: warning:`. When there is one the run fails, even if every test passed,
+`oats: warning:`, or `aweb: warning:` from a kernel aweb's launcher started. When there is one the run fails, even if every test passed,
 and names each file, its count and the lines. A file's output is what its
 worker wrote and what a child wrote that has the worker's stderr or stdout as
 its own; a line a child wrote into a pipe the test reads is the test's, and
