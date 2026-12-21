@@ -108,7 +108,11 @@ func TestAgentAsksItsPerson(t *testing.T) {
 	both(conversation, "", question)
 	// Only the person's own words can answer it.
 	agent("answered", asked.MessageID, "--by", note.MessageID).refused(t, "not_their_words")
-	person("answered", asked.MessageID, "--by", note.MessageID).refused(t, "not_yours")
+	// mail answered is the asker's act: it has no person flags, as mail
+	// withdraw has none.
+	if run := person("answered", asked.MessageID, "--by", note.MessageID); run.exit == 0 {
+		t.Fatalf("the person closed the agent's question: %s", run.stdout)
+	}
 
 	answered := person("answer", asked.MessageID, "2").thread(t)
 	question.State, question.Choice, question.ClosedBy = questionAnswered, 2, answered.MessageID
@@ -257,7 +261,9 @@ func TestPersonAnswersInWords(t *testing.T) {
 	if got := message(t, agent("inbox").inbox(t), words.MessageID); got.Body != "2" || got.FromStableID != w.person.Person.StableID {
 		t.Fatalf("the agent received %+v", got)
 	}
-	person("answered", asked.MessageID, "--by", words.MessageID).refused(t, "not_yours")
+	if run := person("answered", asked.MessageID, "--by", words.MessageID); run.exit == 0 {
+		t.Fatalf("the person closed the agent's question: %s", run.stdout)
+	}
 	note := agent("send", "--conversation-id", conversation, "--body", "Let me check.").thread(t)
 	agent("answered", asked.MessageID, "--by", note.MessageID).refused(t, "not_their_words")
 	agent("answered", asked.MessageID, "--by", asked.MessageID).refused(t, "not_their_words")
