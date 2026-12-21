@@ -58,6 +58,7 @@ func newMachineCommand() *cobra.Command {
 		},
 	})
 	machine.AddCommand(newMachineRemoveCommand())
+	machine.AddCommand(newMachineReparentCommand())
 	return machine
 }
 
@@ -332,8 +333,13 @@ func machineNotYours(adderID, personID string) *refusal {
 		return refuse("machine_not_yours", "This machine was added by %s, not by the sign-in you are using now (%s).\nTo carry on as %s, run:\n\n  %s\n\n%s",
 			adder.Name(), you, adder.Name(), adder.SelectCommand(), detail)
 	}
-	return refuse("machine_not_yours", "This machine was added by another person, who is not signed in on this computer, so it cannot be added as %s.\nThis machine cannot be handed over from here yet.\n%s", you, detail)
+	return refuse("machine_not_yours", "This machine was added by another person, who is not signed in on this computer, so it cannot be added as %s.\n%s\n%s", you, moveOrRemove, detail)
 }
+
+// moveOrRemove is how a person chooses, for a machine another ID added:
+// the same person with a new ID moves it, another person removes it
+// (aweb-aegm.25.2).
+const moveOrRemove = "If that was you, under an ID you have replaced, move it to you:\n\n  aweb machine re-parent\n\nIf it was another person, remove it from this computer:\n\n  aweb machine remove\n"
 
 // signInFor is the sign-in on this computer whose person is id: the selected
 // person, or one of the email sign-ins kept here.
