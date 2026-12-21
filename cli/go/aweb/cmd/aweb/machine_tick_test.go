@@ -43,8 +43,11 @@ esac
 
 // tickerWorld is the repository's framework, installed beside a bound aweb,
 // with the stand-in managers on PATH and a fresh HOME. It returns the
-// framework's client and the timer's unit file under that HOME.
-func tickerWorld(t *testing.T) (orgClient, string) {
+// framework's client, the timer's unit file under that HOME, and the file
+// that names the command the timer runs: on macOS the one launchd plist; on
+// Linux the systemd service the timer starts, whose ExecStart is the command
+// (framework/lib/schedule-host.mjs renderSystemdUnits).
+func tickerWorld(t *testing.T) (orgClient, string, string) {
 	t.Helper()
 	c := newOrgClient(t)
 	tools := canonicalDir(t)
@@ -56,11 +59,13 @@ func tickerWorld(t *testing.T) (orgClient, string) {
 	for _, name := range []string{"OATS_INSTANCE_HOME", "OATS_HOME", "OATS_HOME_DIR", "XDG_CONFIG_HOME"} {
 		t.Setenv(name, "")
 	}
-	unit := filepath.Join(home, ".config", "systemd", "user", "oats-schedule-tick.timer")
+	units := filepath.Join(home, ".config", "systemd", "user")
+	unit, command := filepath.Join(units, "oats-schedule-tick.timer"), filepath.Join(units, "oats-schedule-tick.service")
 	if runtime.GOOS == "darwin" {
 		unit = filepath.Join(home, "Library", "LaunchAgents", "ai.oats.schedule-tick.plist")
+		command = unit
 	}
-	return c, unit
+	return c, unit, command
 }
 
 // organisationDirectory is an organisation's checkout: its origin, its
@@ -100,7 +105,7 @@ func registered(t *testing.T) []string {
 // no machine, the tick drops it, and removing the wake service removes the
 // timer.
 func TestAddingTheMachineInItsOrganisationRunsTheOrganisationsAutomations(t *testing.T) {
-	c, unit := tickerWorld(t)
+	c, unit, command := tickerWorld(t)
 	ctx := t.Context()
 
 	elsewhere, err := installMachineTick(ctx, c.framework, canonicalDir(t))
@@ -128,7 +133,7 @@ func TestAddingTheMachineInItsOrganisationRunsTheOrganisationsAutomations(t *tes
 	if ticked.lines() != "The automations of the organisation in "+org+" now run here, as product/build-1.\n" {
 		t.Fatalf("what the add says: %q", ticked.lines())
 	}
-	content, err := os.ReadFile(unit)
+	content, err := os.ReadFile(command)
 	if err != nil || !strings.Contains(string(content), c.framework.Launcher) || strings.Contains(string(content), "bin/oats.mjs") {
 		t.Fatalf("the unit does not run the pair's launcher %s: %v\n%s", c.framework.Launcher, err, content)
 	}
