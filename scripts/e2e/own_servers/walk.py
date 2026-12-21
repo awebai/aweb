@@ -53,8 +53,12 @@ def say(text):
     print(text, flush=True)
 
 
-def run(*argv, check=True, **kw):
-    say("+ " + " ".join(map(str, argv))[:300])
+def run(*argv, check=True, quiet=None, **kw):
+    """Run ARGV and return its output. With QUIET, a label, neither the
+    command nor its output is printed, even on failure: only the label and
+    the exit status, for a call that carries or answers a secret (a code, an
+    invitation, a password)."""
+    say(f"+ ({quiet})" if quiet else "+ " + " ".join(map(str, argv))[:300])
     done = subprocess.run(
         list(map(str, argv)),
         text=True,
@@ -62,9 +66,9 @@ def run(*argv, check=True, **kw):
         stderr=subprocess.STDOUT,
         **kw,
     )
-    say(done.stdout[-4000:])
+    say(f"exit {done.returncode}" if quiet else done.stdout[-4000:])
     if check and done.returncode:
-        raise SystemExit(f"exit {done.returncode}: {argv}")
+        raise SystemExit(f"exit {done.returncode}: {quiet or argv}")
     return done.stdout
 
 
@@ -92,14 +96,14 @@ class Walk:
             "WALK_DNS": DNS,
         }
 
-    def guide(self, containing, **values):
+    def guide(self, containing, quiet=None, **values):
         """Run one of the guide's blocks on the server, as it is written, with
         its placeholders (YOUR-ID, THE-KEY and the like) given VALUES."""
         text = block(containing)
         for placeholder, value in values.items():
             assert placeholder in text, (placeholder, containing)
             text = text.replace(placeholder, value)
-        return run("bash", "-euc", text, cwd=self.server, env=self.env)
+        return run("bash", "-euc", text, cwd=self.server, env=self.env, quiet=quiet)
 
     def with_people(self):
         """The guide's settings now name docker-compose.people.yml; the walk's
@@ -164,8 +168,10 @@ class Walk:
     def person(self, *argv, at="/home/person", check=True, who=PERSON, **kw):
         return run("docker", "exec", "-w", at, who, *argv, check=check, **kw)
 
-    def at_terminal(self, command, at, who=PERSON, rules=()):
-        say(f"$ {command}")
+    def at_terminal(self, command, at, who=PERSON, rules=(), quiet=None):
+        """COMMAND at a real terminal; its output. With QUIET, a label, only
+        the label and the exit status are printed, even on failure."""
+        say(f"$ ({quiet})" if quiet else f"$ {command}")
         answer = terminal(
             ["docker", "exec", "-it", "-w", at, who, "bash", "-lc", command],
             [
@@ -181,6 +187,11 @@ class Walk:
             ],
             timeout=180,
         )
+        if quiet:
+            say(f"exit {answer['exit']}")
+            if answer["exit"] != 0 or answer["error"]:
+                raise SystemExit(f"{quiet}: exit {answer['exit']}")
+            return answer["stdout"]
         say(json.dumps(answer, indent=1).replace("\\n", "\n"))
         if answer["exit"] != 0 or answer["error"]:
             raise SystemExit(f"{command}: exit {answer['exit']}, {answer['error']}")
@@ -235,10 +246,16 @@ class Walk:
                     raise SystemExit(f"{url} is not healthy")
                 time.sleep(3)
 
-    def founder(self, command):
+    def founder(self, command, quiet=None):
         return self.at_terminal(
-            f"export PATH=$HOME/aweb:$PATH; {command}", "/home/person/acme"
+            f"export PATH=$HOME/aweb:$PATH; {command}", "/home/person/acme", quiet=quiet
         )
+
+    def bob(self, command, quiet=None, rules=()):
+        return self.at_terminal(
+            f"export PATH=$HOME/aweb:$PATH; {command}", "/home/person", who=BOB,
+            rules=rules, quiet=quiet,
+        )  # fmt: skip
 
     def mailed_code(self, _match, seconds):
         """The newest code the mail check sent Bob, read from Mailpit's API
@@ -247,8 +264,15 @@ class Walk:
         while time.monotonic() < deadline:
             listing = json.loads(
                 self.person(
-                    "curl", "-sS", "-m", "5", MAILPIT["messages"], who=BOB, check=False
-                )
+                    "curl",
+                    "-sS",
+                    "-m",
+                    "5",
+                    MAILPIT["messages"],
+                    who=BOB,
+                    check=False,
+                    quiet="Mailpit's list of mails",
+                )  # fmt: skip
                 or "{}"
             )
             mine = [
@@ -260,7 +284,7 @@ class Walk:
             if mine:
                 read = json.loads(self.person(
                     "curl", "-sS", "-m", "5", MAILPIT["message"].replace("{message_id}", mine[0]["ID"]),
-                    who=BOB,
+                    who=BOB, quiet="the mail check's mail to Bob",
                 ))  # fmt: skip
                 found = re.findall(
                     r"^Your code for \S+ is (\d{12})\r?$", read["Text"], re.M
@@ -290,6 +314,7 @@ class Walk:
         self.with_people()
         self.guide(
             "printf '%s' 'YOUR-MAIL-USERNAME'",
+            quiet="the guide's mail account files, with a password",
             **{
                 "YOUR-MAIL-USERNAME": "ids",
                 "YOUR-MAIL-PASSWORD": secrets.token_hex(12),
@@ -334,53 +359,74 @@ class Walk:
             .replace("YOUR-ID", me[1])
         )
         invited = self.founder(
-            block("aweb id invite").strip().replace("YOUR-ID", me[1])
+            block("aweb id invite").strip().replace("YOUR-ID", me[1]),
+            quiet="aweb id invite, which prints the invitation",
         )
         invitation = re.search(r"aw_id_invite_v1_[A-Za-z0-9_-]+", invited)
-        assert invitation, invited
+        assert invitation, "aweb id invite printed no invitation"
 
         say("\n== Bob, on his own computer")
         self.start_person(BOB)
-        self.at_terminal(
-            "export PATH=$HOME/aweb:$PATH; " + block("aweb id enroll").strip(), "/home/person", who=BOB,
+        self.bob(
+            block("aweb id enroll").strip(),
+            quiet="aweb id enroll, with the invitation and the mailed code",
             rules=[
-                Rule("paste", r"Paste the invitation you were sent: ", invitation[0]),
+                Rule("paste", r"Paste the invitation you were sent: ", invitation[0], redact=True),
                 Rule("code", r"Enter the 12-digit code \S+ mailed to \S+; [^\n]*: ", self.mailed_code,
                      secret=True, redact=True),
             ],
         )  # fmt: skip
-        who = self.at_terminal(
-            "export PATH=$HOME/aweb:$PATH; aweb who", "/home/person", who=BOB
-        )
+        who = self.bob("aweb who")
         line = re.search(rf"(did:aw:\S+) --human-domain {re.escape(PEOPLE)}", who)
         assert line, who
-        joining = self.founder(block("aweb team invite BOBS-LINE", "own-domain-install.md").strip()
-                               .replace("BOBS-LINE", line[0]))  # fmt: skip
+        bob = line[1]
+        joining = self.founder(
+            block("aweb team invite BOBS-LINE", "own-domain-install.md").strip().replace("BOBS-LINE", line[0]),
+            quiet="aweb team invite, which prints the invitation",
+        )  # fmt: skip
+        invited_into = re.search(
+            rf"^Invited {re.escape(bob)} \(did:key:\S+, issued by {re.escape(PEOPLE)}\) into (\S+) as bob\.\r?$",
+            joining, re.M,
+        )  # fmt: skip
         team_invitation = re.search(r"aweb_team_invitation_v1_[A-Za-z0-9_-]+", joining)
-        assert team_invitation, joining
-        joined = self.at_terminal(
-            f"export PATH=$HOME/aweb:$PATH; cd ~ && aweb team join --human {line[1]} --human-domain {PEOPLE} --json",
-            "/home/person", who=BOB,
-            rules=[Rule("paste", r"Paste the team invitation you were sent: ", team_invitation[0])],
-        )  # fmt: skip
-        team = re.search(r'"team_id":\s*"([^"]+)"', joined)
-        assert team, joined
-        self.founder(
-            f"aweb mail send --team {team[1]} --to bob --subject Welcome --body 'From the founder'"
+        assert invited_into and team_invitation, (
+            "aweb team invite named no team for Bob, or no invitation"
         )
-        inbox = self.at_terminal(
-            f"export PATH=$HOME/aweb:$PATH; aweb mail inbox --human {line[1]} --human-domain {PEOPLE} "
-            f"--team {team[1]} --json",
-            "/home/person", who=BOB,
-        )  # fmt: skip
+        team = invited_into[1]
+        # The invitation goes in on stdin from a file and the answer out to
+        # another, so neither passes through the terminal's output.
+        run("docker", "exec", "-i", "-w", "/home/person", BOB, "sh", "-c", "umask 077; cat > team.invitation",
+            input=team_invitation[0] + "\n", quiet="the team invitation, to Bob's computer")  # fmt: skip
+        self.bob(
+            f"aweb team join --human {bob} --human-domain {PEOPLE} --json < team.invitation > join.json",
+            quiet="aweb team join",
+        )
+        joined = json.loads(
+            self.person("cat", "join.json", who=BOB, quiet="Bob's join answer")
+        )
+        expected = {
+            "status": "joined",
+            "team_id": team,
+            "member_did_aw": bob,
+            "member_domain": PEOPLE,
+            "membership": "active",
+            "connected": True,
+        }
+        got = {name: joined.get(name) for name in expected}
+        assert got == expected, f"Bob's join answered {got}"
+        self.founder(
+            f"aweb mail send --team {team} --to bob --subject Welcome --body 'From the founder'"
+        )
+        inbox = self.bob(
+            f"aweb mail inbox --human {bob} --human-domain {PEOPLE} --team {team} --json"
+        )
         sender = re.search(r'"from_alias":\s*"([^"]+)"', inbox)
         assert sender and "From the founder" in inbox, inbox
-        self.at_terminal(
-            f"export PATH=$HOME/aweb:$PATH; aweb mail send --human {line[1]} --human-domain {PEOPLE} "
-            f"--team {team[1]} --to {sender[1]} --subject Thanks --body 'From Bob'",
-            "/home/person", who=BOB,
-        )  # fmt: skip
-        assert "From Bob" in self.founder(f"aweb mail inbox --team {team[1]}")
+        self.bob(
+            f"aweb mail send --human {bob} --human-domain {PEOPLE} --team {team} "
+            f"--to {sender[1]} --subject Thanks --body 'From Bob'"
+        )
+        assert "From Bob" in self.founder(f"aweb mail inbox --team {team}")
         self.guide("tar key-holder -C /var/lib/aweb-key-holder -cf - state")
         assert (self.server / "key-holder.tar").stat().st_size > 0
 
