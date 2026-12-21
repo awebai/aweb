@@ -2611,7 +2611,7 @@ standing refuses it with `standing_invalid`, naming the wake service
 it carries, and a connection that recorded none is refused every request
 that needs one (`standing_denied`). So a seat whose machine keeps no usable
 statement yet, such as one started just after `aweb machine add`, waits up to
-75 seconds at connect for the wake service to keep one, saying so on stderr,
+40 seconds at connect (inside the 75 seconds a seat's start gives its connect step) for the wake service to keep one, saying so on stderr,
 and connects with it (aweb-adyx.43.3.1). If none is kept by then, it connects
 without, since a service that does not check member standing admits it, and
 says to check the wake service and start the agent again; its connection

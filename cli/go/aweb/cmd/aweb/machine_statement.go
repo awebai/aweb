@@ -135,9 +135,12 @@ func runMachineStatementKeeper(ctx context.Context, resolver awid.TXTResolver, l
 
 // machineStatementWait bounds how long a connect waits for the statement its
 // machine keeps, polling every machineStatementPoll: a seat started just after
-// its machine was added, or while a read is being retried, connects once the
-// wake service has kept one (aweb-adyx.43.3.1).
-var machineStatementWait, machineStatementPoll = 75 * time.Second, time.Second
+// its machine was added connects once the wake service has kept one
+// (aweb-adyx.43.3.1). A seat's start gives its whole connect step 75 seconds
+// (framework seat-start.mjs EFFECT_TIMEOUT_MS), and connect itself may wait
+// for the service after this, so the wait leaves it room to connect without
+// and say why.
+var machineStatementWait, machineStatementPoll = 40 * time.Second, time.Second
 
 // awaitMachineStatement is for a connect whose seat's nearest registered
 // identity is this computer's machine, at another registry than teamRegistry,
