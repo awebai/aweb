@@ -198,7 +198,7 @@ func newIDParentCommand() *cobra.Command {
 	parent := &cobra.Command{Use: "parent", Short: "Request and import this identity's certificate from a parent"}
 
 	var invitationID, parentID, requestDomain, out, human, humanDomain, requestBinding string
-	var rootParent bool
+	var rootParent, reParent bool
 	request := &cobra.Command{
 		Use:   "request",
 		Short: "Write a signed request for your certificate against a parent's invitation",
@@ -208,7 +208,12 @@ func newIDParentCommand() *cobra.Command {
 			"With --human DID --human-domain D --root-parent, the person prepared on this\n" +
 			"machine by `aweb id human init` asks the namespace root of D for their first\n" +
 			"certificate. With --root-parent and no --human, this home's local did:key\n" +
-			"seat asks the namespace root of --domain for its certificate." + humanSigningHelp,
+			"seat asks the namespace root of --domain for its certificate.\n\n" +
+			"With --re-parent, this registered identity moves to another person: the\n" +
+			"request names the certificate it has installed now, and the import replaces\n" +
+			"exactly that one at the registry. Its ID, key and team memberships stay. If\n" +
+			"the certificate changed in between, the import is refused (head_conflict)\n" +
+			"and nothing changes." + humanSigningHelp,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if strings.TrimSpace(out) == "" || out == "-" {
@@ -221,7 +226,16 @@ func newIDParentCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			summary, raw, err := executeIDParentRequest(sel.Home, idParentRequestInput{InvitationID: invitationID, Parent: parentID, Domain: requestDomain, RootParent: rootParent, Person: sel.Person})
+			replaces := ""
+			if reParent {
+				if sel.Person != nil {
+					return usage("--re-parent moves this home's registered identity; it takes no --human")
+				}
+				if replaces, err = installedHead(sel.Home); err != nil {
+					return err
+				}
+			}
+			summary, raw, err := executeIDParentRequest(sel.Home, idParentRequestInput{InvitationID: invitationID, Parent: parentID, Domain: requestDomain, RootParent: rootParent, Person: sel.Person, Replaces: replaces})
 			if err != nil {
 				return err
 			}
@@ -239,6 +253,7 @@ func newIDParentCommand() *cobra.Command {
 	request.Flags().StringVar(&humanDomain, "human-domain", "", "The person's domain, with --human")
 	request.Flags().StringVar(&requestBinding, "expected-binding-file", "", "A seat binding's request effect: keep the seat's request once and publish only its bytes")
 	request.Flags().BoolVar(&rootParent, "root-parent", false, "The parent is the namespace root: of the person's domain with --human, else of --domain for this home's local seat")
+	request.Flags().BoolVar(&reParent, "re-parent", false, "Move this registered identity to the parent you name, replacing the certificate it has installed now")
 
 	var importDomain, registry, importHuman, importHumanDomain, importBinding string
 	importCmd := &cobra.Command{

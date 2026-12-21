@@ -93,7 +93,7 @@ func reparentMachine(ctx context.Context, machine standinghome.Home, person *per
 	if *who.HumanID == person.ID {
 		return machineReparentOutput{Status: "already_yours", ID: who.ID, HumanID: person.ID}, nil
 	}
-	head, err := machineHead(machine)
+	head, err := installedHead(machine)
 	if err != nil {
 		return machineReparentOutput{}, err
 	}
@@ -176,20 +176,6 @@ func addedMachineHome() (standinghome.Home, error) {
 		return standinghome.Home{}, err
 	}
 	return standinghome.Resolve(root, &root)
-}
-
-// machineHead is the certificate ID of the head the machine has installed:
-// the one a move replaces.
-func machineHead(machine standinghome.Home) (string, error) {
-	bundle, err := standinghome.LoadInstalledChain(machine.Root)
-	if err != nil {
-		return "", err
-	}
-	chain, err := awid.IDChainFromBundle(bundle)
-	if err != nil {
-		return "", err
-	}
-	return chain.Leaf().CertificateID()
 }
 
 // agentsAfterMove is what a move does to the machine's agents and the rest:

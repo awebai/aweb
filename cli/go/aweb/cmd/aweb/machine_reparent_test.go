@@ -92,7 +92,7 @@ func TestAMachineMovesToThePersonSignedInHere(t *testing.T) {
 	if err != nil || who.HumanID == nil || *who.HumanID != w.Person.StableID {
 		t.Fatalf("after a no the machine answers to %+v (%v), want %s", who.HumanID, err, w.Person.StableID)
 	}
-	before, err := machineHead(resolvedHome(t, root))
+	before, err := installedHead(resolvedHome(t, root))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +187,7 @@ func TestAMovedMachineReadsItsStatement(t *testing.T) {
 		Prompt:   func(string) ([]byte, error) { return []byte(personPassphrase), nil },
 		Terminal: func() error { return nil },
 		Confirm:  func(string) (bool, error) { return true, nil }}
-	head, err := machineHead(w.machine)
+	head, err := installedHead(w.machine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +195,7 @@ func TestAMovedMachineReadsItsStatement(t *testing.T) {
 	if err != nil || moved.Status != "moved" || moved.HumanID != replaced.Person.StableID || moved.From != w.person.Person.StableID {
 		t.Fatalf("move: %+v, %v", moved, err)
 	}
-	if now, err := machineHead(w.machine); err != nil || now == head {
+	if now, err := installedHead(w.machine); err != nil || now == head {
 		t.Fatalf("the machine's head after the move: %s, %v", now, err)
 	}
 	if expiry, err := keepMachineStatement(ctx, w.machine.Root, resolver); err != nil || !expiry.After(time.Now()) {
