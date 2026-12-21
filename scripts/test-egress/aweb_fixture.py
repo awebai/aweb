@@ -259,6 +259,10 @@ def awid_answers(
         answers[("_awid." + team_domain, "TXT")] = [
             f'"awid=v1; controller={team_controller}; registry={team_registry_url};"'
         ]
+        # A client that reaches this DNS-named registry through its pinned
+        # transport, which resolves the host itself (isolated development
+        # only), finds it on loopback.
+        answers[(TEAM_REGISTRY_HOST, "A")] = ["127.0.0.1"]
     return answers
 
 

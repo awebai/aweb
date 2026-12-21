@@ -522,6 +522,13 @@ Drafts stay on the server that took them: a participant on another aweb server
 gets none. The wake path is unchanged; a wake still carries no content
 (`server/src/aweb/agent_wake.py`). `aweb mail draft` sends a draft, and
 `aweb events stream --json` prints each `message_draft` event as one line.
+`aweb mail draft --kind` takes every kind above, and checks the rules of a
+mark and of a `step` before any request. A mark and a `step` need no body.
+With `--stdin`, the newest `text` draft and the newest status of a mail wait
+apart, as the server holds them, so a status never replaces the text that
+waits. What waits is sent in the order of its lines. A line that is not a
+valid draft is reported and dropped before it waits, so it never replaces a
+draft that waits.
 
 A draft exists only in a plaintext conversation, so the server has read its
 text. The reply that replaces drafts is therefore never encrypted:
