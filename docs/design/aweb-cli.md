@@ -2614,8 +2614,12 @@ statement yet, such as one started just after `aweb machine add`, waits up to
 40 seconds at connect (inside the 75 seconds a seat's start gives its connect step) for the wake service to keep one, saying so on stderr,
 and connects with it (aweb-adyx.43.3.1). If none is kept by then, it connects
 without, since a service that does not check member standing admits it, and
-says to check the wake service and start the agent again; its connection
-then needs a later connect to record the handle. Once the machine, or its
+says to check the wake service; its connection then needs a later connect
+to record the handle. That connect is automatic: when the service refuses one
+of the seat's requests `standing_denied`, and the machine now keeps a
+statement the seat can carry, the seat connects again once, through the same
+connect and with the credential the request is signed with, and the request
+is retried once (`ReconnectForStanding`, aweb-adyx.43.3.1). Once the machine, or its
 person, is revoked, the machine's next refresh finds that its chain does not
 verify, keeps no new statement and removes the kept one, so its seats are
 refused from then on; a chain that cannot be checked keeps the statement
