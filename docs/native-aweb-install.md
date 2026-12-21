@@ -83,8 +83,8 @@ the Mac build is signed, macOS blocks a copy a browser downloaded.
 
 ## 2. If the installer stopped
 
-If it printed a `chmod` command, run that command, then run `sh install-aweb.sh`
-again.
+If it printed a `chmod` command, run that command, then run the same command
+from step 1 again.
 Node.js installed with nvm on Ubuntu needs this.
 
 If it refused a directory because its group can write to it, as some Linux
