@@ -87,6 +87,24 @@ def _consumer(names: str | Iterable[str], *root_markers: str) -> ConsumerSpec:
 SERVER_CONSUMER = PurePosixPath("server/tests/test_identity_conformance_vectors.py")
 GO_CONSUMER = PurePosixPath("cli/go/internal/conformance/conformance_test.go")
 ROOT_CONSUMERS = {
+    PurePosixPath("cli/go/aweb/awid/cross_registry_send_test.go"): _consumer(
+        "identity-log-v1.json",
+        'loadFederationVector(t, "identity-log-v1.json"',
+    ),
+    PurePosixPath("cli/go/aweb/awid/no_default_registry_test.go"): _consumer(
+        "dns-txt-v1.json",
+        'filepath.Join("..", "..", "..", "..", "docs", "vectors", "dns-txt-v1.json")',
+    ),
+    PurePosixPath("cli/go/aweb/cmd/aweb/mail_parent_registry_test.go"): _consumer(
+        "id-certificates-v1.json",
+        '"../../../../../docs/vectors/id-certificates-v1.json"',
+    ),
+    PurePosixPath(
+        "packages/channel-core/test/received_sender_registry.test.ts"
+    ): _consumer(
+        "id-certificates-v1.json",
+        '"../../../docs/vectors/id-certificates-v1.json"',
+    ),
     PurePosixPath("cli/go/aweb/internal/agentinvitation/requests_test.go"): _consumer(
         "id-certificates-v1.json",
         'filepath.Join("..", "..", "..", "..", "..", "docs", "vectors", "id-certificates-v1.json")',
@@ -852,6 +870,10 @@ NON_CONSUMING_CODE_REFERENCES = {
         "docs/vectors/framework-bundle-digest-v1.json",
     ),
     PurePosixPath("cli/go/aweb/internal/releasepair/doc.go"): (
+        "docs/vectors/framework-bundle-digest-v1.json",
+    ),
+    # The CI selector's test names the vector as a path that selects suites; it reads no vector.
+    PurePosixPath("scripts/test_ci_select.py"): (
         "docs/vectors/framework-bundle-digest-v1.json",
     ),
     PurePosixPath("awid/src/awid/external_authority.py"): (

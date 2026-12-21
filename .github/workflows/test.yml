@@ -65,6 +65,21 @@ jobs:
       - name: Check the SOT inventories against source
         run: make test-sot-source-inventories
 
+  vector-provenance:
+    name: Vector provenance
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      # Every reference to a public vector names a classified consumer or a
+      # non-consuming mention, and each failure mode is proven by the
+      # self-test. Standard library and git only.
+      - name: Check public-vector provenance
+        run: make test-vector-provenance
+
   extension-docs:
     name: Extension docs
     if: github.event_name != 'push' || github.ref != 'refs/heads/one-organisation'
