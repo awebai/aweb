@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -10,9 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
-	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
@@ -24,10 +21,6 @@ import (
 // holder's own read), and a seat never holds it. So the machine reads its own
 // statement and keeps it in its home (standinghome.MachineStatementFile), and
 // the seat reads the kept one without writing and verifies it again.
-
-// machineStatementHome is the home of this user's machine, whose kept
-// statement a seat carries: the one machine identity aweb machine add makes.
-var machineStatementHome = machineHomePath
 
 // machineStatementInterval is how often the wake service reads the machine's
 // statement again. A statement lives 30 minutes (docs/awid-sot.md, "Acquiring
@@ -123,72 +116,4 @@ func runMachineStatementKeeper(ctx context.Context, resolver awid.TXTResolver, l
 		case <-time.After(wait):
 		}
 	}
-}
-
-// machineStatement is the statement a seat carries for its machine: the one
-// this user's machine keeps, when the machine is the nearest registered
-// identity of the seat's own chain, the statement binds the certificate that
-// chain holds and the key the machine's record names, at the registry the
-// seat is pinned at, verified against that registry's key and more than a
-// minute from expiry. It is read without writing, and the seat signs nothing
-// for it. Otherwise the seat supplies none, as before: a service that checks
-// member standing refuses it, and one that does not admits it.
-func (s *idStatementSource) machineStatement(ctx context.Context) (json.RawMessage, bool, error) {
-	chain, err := awid.IDChainFromBundle(s.chain)
-	if err != nil {
-		return nil, false, nil
-	}
-	nearest, ok := chain.NearestRegistered()
-	if !ok {
-		return nil, false, nil
-	}
-	root, err := machineStatementHome()
-	if err != nil {
-		return nil, false, nil
-	}
-	kept, err := standinghome.ReadMachineStatement(root)
-	if err != nil || kept == nil {
-		return nil, false, nil
-	}
-	machine, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(root, standinghome.IdentityFile))
-	if err != nil || machine.StableID != nearest.ID() || kept.ID != nearest.ID() || kept.DIDKey != machine.DID ||
-		!awid.SameRegistryOrigin(kept.Registry, s.registry) {
-		return nil, false, nil
-	}
-	digest, err := awid.IDCertificateSHA256(nearest.Signed())
-	if err != nil || digest != kept.CertificateSHA256 {
-		return nil, false, nil
-	}
-	for fresh := false; ; fresh = true {
-		if s.machineRegistryKey == "" || fresh {
-			key, err := s.registrySigningKey(ctx, nearest.Domain())
-			if err != nil {
-				return nil, false, nil
-			}
-			s.machineRegistryKey = key
-		}
-		expiry, err := awid.VerifyMemberStanding(kept.Statement, s.registry, s.machineRegistryKey, digest, machine.DID, time.Now())
-		if err == nil && time.Now().Add(time.Minute).Before(expiry) {
-			return kept.Statement, true, nil
-		}
-		if err == nil || fresh {
-			return nil, false, nil
-		}
-	}
-}
-
-// registrySigningKey is the key of the seat's registry, read after the
-// domain's _awid record allows that registry as its pin.
-func (s *idStatementSource) registrySigningKey(ctx context.Context, domain string) (string, error) {
-	if _, err := registrysel.CheckPin(ctx, s.resolver, domain, s.registry); err != nil {
-		return "", err
-	}
-	client := s.client
-	if client == nil {
-		client = awid.NewAWIDRegistryClient(nil, nil)
-	}
-	if err := client.Resolver.TrustRegistryOrigin(s.registry); err != nil {
-		return "", err
-	}
-	return client.RegistrySigningKey(ctx, s.registry)
 }

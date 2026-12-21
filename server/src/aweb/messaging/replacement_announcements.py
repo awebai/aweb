@@ -13,6 +13,7 @@ only decides what it is willing to carry.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import json
 
 from awid.signing import canonical_json_bytes, verify_did_key_signature
 
@@ -94,6 +95,36 @@ async def store_replacement_announcement(db, announcement: dict) -> None:
         announcement["timestamp"],
         announcement["controller_signature"],
     )
+
+
+def signer_did_key(signed_payload: str | None) -> str | None:
+    """The did:key named by a message's signed payload, if any.
+
+    An announcement names the replacement's did:key, which signed the
+    message; a stored message's from_did may be the stable did:aw.
+    """
+    try:
+        signed = json.loads(signed_payload or "")
+    except ValueError:
+        return None
+    signer = signed.get("from_did") if isinstance(signed, dict) else None
+    return signer if isinstance(signer, str) and signer.startswith("did:key:") else None
+
+
+async def announcements_by_message(db, messages) -> dict[str, dict]:
+    """The kept announcement for each (message_id, address, signed_payload) whose
+    sender has one, keyed by message_id."""
+    senders = {
+        message_id: (address, signer)
+        for message_id, address, signed_payload in messages
+        if address and (signer := signer_did_key(signed_payload))
+    }
+    kept = await replacement_announcements_for(db, set(senders.values()))
+    return {
+        message_id: kept[sender]
+        for message_id, sender in senders.items()
+        if sender in kept
+    }
 
 
 async def replacement_announcements_for(

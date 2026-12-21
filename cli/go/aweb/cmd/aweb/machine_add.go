@@ -144,18 +144,6 @@ type wrapped struct{ err error }
 func (w wrapped) Error() string { return strings.TrimSuffix(w.err.Error(), ".") }
 func (w wrapped) Unwrap() error { return w.err }
 
-// machineHomePath is the one home of this machine's identity, for this user.
-func machineHomePath() (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	if home, err = filepath.EvalSymlinks(home); err != nil {
-		return "", err
-	}
-	return filepath.Join(home, ".config", "aw", "machine"), nil
-}
-
 // executeMachineAdd gives this machine its identity, registered at registry,
 // and the person's signature for it: the machine's own `id create
 // --no-address`, the person's `id child invite`, the machine's `id parent

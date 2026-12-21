@@ -163,6 +163,52 @@ def _announce(controller, claims):
     }
 
 
+async def _chat(binary, root, child, body):
+    sent = await _cli(
+        binary,
+        root,
+        child,
+        "--json",
+        "chat",
+        "send-and-leave",
+        "--plaintext",
+        RECEIVER,
+        body,
+    )
+    return sent["session_id"]
+
+
+async def _chat_history(env, receiver, session_id):
+    """The session's messages as the receiver's service returns them."""
+    shown = await env.client.get(
+        f"/v1/chat/sessions/{session_id}/messages",
+        headers=messaging_actor_headers(receiver),
+    )
+    assert shown.status_code == 200, shown.text
+    return shown.json()["messages"]
+
+
+async def _chat_streamed(env, receiver, session_id, count):
+    """The first ``count`` message events the receiver's stream replays."""
+    deadline = _wire(datetime.now(timezone.utc) + timedelta(seconds=30))
+    events = []
+    async with env.client.stream(
+        "GET",
+        f"/v1/chat/sessions/{session_id}/stream",
+        params={"deadline": deadline, "after_seq": 0},
+        headers=messaging_actor_headers(receiver),
+    ) as response:
+        assert response.status_code == 200
+        async for line in response.aiter_lines():
+            if line.startswith("data: "):
+                event = json.loads(line[len("data: ") :])
+                if event.get("type") == "message":
+                    events.append(event)
+                    if len(events) == count:
+                        break
+    return events
+
+
 def _wire(moment):
     return moment.replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
@@ -195,6 +241,7 @@ async def test_a_replacement_announcement_reaches_the_new_keys_messages(
             env, old_root, _home(env, old_root, old, now), registry_url
         )
         first = await _send(binary, old_root, old_env, "before the loss")
+        session = await _chat(binary, old_root, old_env, "chat before the loss")
 
         # The key is lost. The person's replacement ID takes the address: a
         # new key and did:aw, the address reassigned by its controller.
@@ -328,3 +375,15 @@ async def test_a_replacement_announcement_reaches_the_new_keys_messages(
             )
         # A message the lost key signed carries none.
         assert before.get("replacement_announcement") is None
+
+        # Chat carries it the same way: history and the stream both attach it
+        # to the new key's message, and not to the lost key's.
+        # The two keys' chats are separate sessions, so no page mixes them; the
+        # per-message rule is pinned by the mail checks above (aweb-aegm.25.4).
+        replaced = await _chat(binary, new_root, new_env, "chat after")
+        for session_id, expected in ((session, None), (replaced, announcement)):
+            history = await _chat_history(env, receiver, session_id)
+            streamed = await _chat_streamed(env, receiver, session_id, len(history))
+            for messages in (history, streamed):
+                assert len(messages) == 1, messages
+                assert messages[0].get("replacement_announcement") == expected, messages

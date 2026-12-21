@@ -1171,7 +1171,7 @@ Hosted sign-in inputs and custody:
   `aweb auth logout` revokes a hosted session and retains the person's original
   key and memberships. Either accepts ADDRESS to inspect or revoke a retained sign-in.
   The frozen `aw` device login and its status/logout remain unchanged.
-- `aweb auth list` names the people saved on this computer: every email
+- `aweb auth list` names the people saved on this machine: every email
   sign-in kept in the user state's `founder-auth` profiles whose own ID is
   registered, signed out or not (a sign-out keeps the person), and the
   selected person, marked in use. It ends with the
@@ -1179,6 +1179,54 @@ Hosted sign-in inputs and custody:
   there is nobody (exit 0). It reads only, and selects nothing. `--json`
   gives `sign_ins`: each `address`, `name`, `did_aw`, `domain`, `service`,
   `in_use`.
+- `aweb auth cancel-replacement` stops a replacement of your ID that you did
+  not ask for (aweb-aegm.25.3; name aweb-fable 5c9d315a). It runs as the
+  person in use here, a hosted sign-in whose key is the ID being replaced, at
+  an interactive terminal; a person who is not a hosted sign-in is refused
+  with `replacement_not_hosted`, before anything is signed. It looks the
+  pending replacement up, shows "Cancel the replacement of OLD by NEW (moves
+  at TIME)?", asks once, and
+  cancels it. It answers `cancelled`, `too_late`, `frozen`, `none_pending` or
+  `declined`.
+
+  The service interface (a deliberate public operator interface, baselined
+  in `scripts/check-private-boundary.py`):
+  - Both requests go to the sign-in's recorded service origin, the one
+    `aweb auth login --service` names, which is also the audience. Each is a
+    `POST` whose body is the two bytes `{}` with `Content-Type:
+    application/json`, and no redirect is followed.
+    - Lookup: `/api/v1/person-replacements/lookup`.
+    - Cancel: `/api/v1/person-replacements/{instruction}/cancel`.
+  - The signed payload is canonical JSON: keys sorted, no whitespace, UTF-8.
+    It has exactly these fields:
+    - `v`: 1;
+    - `type`: `aweb.person-replace-lookup` or `aweb.person-replace-cancel`;
+    - `aud`: the canonical service origin;
+    - `method`: `POST`;
+    - `path`: the request path;
+    - `body_sha256`: lowercase hex SHA-256 of the body;
+    - `timestamp`: RFC 3339 UTC, `2006-01-02T15:04:05Z`, equal to the header;
+    - the claims: `replaced`, the old did:aw; the cancel adds `instruction`
+      and `replacement`, as the lookup gave them.
+  - The headers:
+    - `X-AWEB-Timestamp`: the timestamp;
+    - `X-AWEB-Signed-Payload`: the payload bytes, base64url without padding;
+    - `Authorization: DIDKey <old did:key> <signature>`: the Ed25519
+      signature by the old key over the payload bytes, standard base64
+      without padding.
+  - The answers:
+    - Lookup: 200 `{"instruction", "replaced", "replacement", "moves_at"}`,
+      or 404 with `detail.code` `no_replacement_pending`. The client refuses
+      an answer unless `instruction` matches `[A-Za-z0-9_-]{1,64}`,
+      `replaced` is the ID asked about, and `replacement` is a different
+      canonical did:aw. `moves_at` is shown only as the RFC 3339 time it
+      parses to, in UTC; a value that does not parse is left out, and so is
+      the "(moves at TIME)" clause.
+    - Cancel: 200 `{"state":"cancelled"}`, or 409 `{"state":"too_late"}` or
+      `{"state":"frozen"}`.
+    - Any other refusal carries `{"detail":{"code":...}}`.
+  - Vectors: the service's `test_old_key_envelope_vectors.py`, pinned here by
+    `cli/go/aweb/awid/person_replace_test.go`.
 - On the invocation that starts the public writes for a new own-domain
   founding, successful completion selects the verified founder in place of
   the hosted login that was selected when the command started, provided that
@@ -1435,6 +1483,7 @@ rather than treating it as naming no registry.
 | `aweb id team members [--team-id T] [--human DID --human-domain D] [--include-revoked] [--json]` | The person lists a team they are a member of, as its private list is read by a member: signed through their custody, at the registry their membership pins, which T's `_awid` record must allow. T defaults to their active team. Without `--human` it is the person signed in on this machine, at a terminal, where no home is selected (section 1.2); a home reads as before. The answer is `id team members`': `{team_id, members: [{certificate_id, team_id, alias, member_address?, member_did_key, member_did_aw?, identity_scope, issued_at, revoked_at?, kind?}]}`. `kind`, in a person's list alone, is `human` or `agent`: a `local` member is an agent, and what a member with its own ID is, that ID's current certificate says, verified at the team's registry. It is absent where that could not be established, as for an ID another registry serves. |
 | `aweb events stream [--team T] [--human DID --human-domain D] [--json]` | The person's own events as they arrive, in their active team or T: for a mail, that it waits, without marking it read. Without `--human` it is the person signed in on this machine, at a terminal, where no home is selected (section 1.2); a home's stream is as before. Their custody is opened for each connection to the service and released once it is open. A custody that another call holds is waited for, at the first connection too (section 1.2). It ends when it is stopped or the process that started it ends. |
 | `aweb team invite-agent --service S --team T --request REQ --response RESP --out FILE --human DID --human-domain D [--name A] [--json]` | A member person mints a hosted team's invitation for one agent they issued, such as their machine's seat, which then accepts it with `id team accept-invitation`. The agent is the subject its certificate request REQ and its issuer's response RESP prepare (`idexchange.OfferedAdmissionSubject`): the issuer must be the request's parent, and the issued chain must be signed for the requested key. The service reads that it is current. The person signs once, through their custody, with their installed membership of T (its certificate and their chain), after the membership's registry passes T's `_awid` record and T's server record, read as the member, names exactly S. The mint is section 3.2's `POST /api/v1/spawn/agent-invitations` at S, with no redirect, cookie or retry. The answer must be the invitation of exactly that agent (subject ID and key), its creator and issuer domain, to T at S, with the name A when given and none otherwise, and a token naming S; anything else refuses `invitation_answer_invalid` with nothing written, and a service refusal keeps its code. The token can be given only once, so before anything is minted FILE must not exist and its directory must take a mode 0600 file under a temporary name; after the checked answer the token is written there, synced and linked into place, so it appears whole and never replaces a file. A token that cannot be put in place after the mint is left in that temporary file, which the refusal names. It is never printed. Answer: `{status: "invited", invite_id, team_id, subject_id, alias_hint?, expires_at, invitation_file}`. |
+| `aweb team remove NAME\|ADDRESS [--cert-id C] [--team T] [--registry R] [--founder-home H] [--json]` | Takes a person out of a team by the name they have in it, or their address, with no certificate ID (product spec Appendix H, "Let people in and out"; aweb-adyx.11.11). It is `aweb id team remove-member`'s removal: the person's certificate is revoked, and so is every member that answers to them, their agents included; a person who still owns one of the team's permanent agents is not removed until the team names another owner. The member is found in the team's roster, read with the team's key, compared without case: the one member with that name or address, or, when only one revoked member has it, that one, so a removal that stopped part way finishes. None is refused as usage, naming the active members; more than one, an active holder beside a revoked one included (the registry gives a revoked member's name to someone new), is refused naming their certificates. `--cert-id` binds the choice to one certificate, which must have the name, and a removal that stops part way says to run it again with the person's `--cert-id`. Only a person is removed: a member whose verified chain answers to someone else, or a local member, is refused before anything is revoked, pointing at `aweb id team remove-member --cert-id`. On the machine its organization was made on, the founder removes from the main team unless `--team` names another; elsewhere `--team` is required. The answer is remove-member's. |
 | `aweb mail ask (--subject S \| --conversation-id C) (--body B \| --body-file F) --choice A ... [--json]` | The agent's question, with one to five choices, to the person its own chain says it answers to (`no_person` when that is nobody), who is a member of its team. It starts a thread or asks in theirs. The thread has one open question at a time (`question_open`), and none while it is resolved (`thread_resolved`). The question is of version 2: the person's words do not close it, and the agent says that words answered it with `mail answered`. Answers `{message_id, conversation_id, thread}`, where `thread` is the thread's state (docs/mail-and-chat.md, "Questions in a thread"). |
 | `aweb mail answered MESSAGE_ID --by WORDS_ID [--body B \| --body-file F] [--json]` | The agent that asked closes its open v2 question with the person's words: WORDS_ID is the person's verified plain mail to it in the thread, after the question. The question reads as answered, with no choice, `closed_by` WORDS_ID and `answered_by_act` this act. Refused `not_yours` for another's question, `question_v1` for a question whose person's words close it already, `question_closed`, and `not_their_words` for any other mail (exit 75 when the words cannot be checked now). The same words again send nothing and answer the same thread. |
 | `aweb mail withdraw MESSAGE_ID [--body B \| --body-file F] [--json]` | The agent withdraws its own open question. |
