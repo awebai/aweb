@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 from awid_service.deps import get_db as get_db_infra
+from awid_service.id_revocation import revoked_through_chain
 from awid_service.id_tree_clock import app_clock, serialization_time
 from awid_service.standing_feed import (
     MemberStandingStatement,
@@ -725,31 +726,36 @@ async def get_full(
     # (docs/awid-sot.md, the commit rule).
     row = await db.fetch_one(
         """
-        WITH RECURSIVE ancestors(id, depth) AS (
-            SELECT c.parent_id, 1
+        WITH RECURSIVE chain(id, kind, registered_at, parent_kind, parent_id, depth) AS (
+            SELECT c.id, c.kind, c.registered_at, c.parent_kind, c.parent_id, 0
             FROM {{tables.id_certificates}} c
             WHERE c.id = $1 AND c.superseded_at IS NULL
-              AND c.parent_kind = 'identity'
             UNION ALL
-            SELECT c.parent_id, a.depth + 1
-            FROM {{tables.id_certificates}} c
-            JOIN ancestors a ON c.id = a.id
-            WHERE c.superseded_at IS NULL AND c.parent_kind = 'identity'
-              AND a.depth < $2
+            SELECT p.id, p.kind, p.registered_at, p.parent_kind, p.parent_id,
+                   ch.depth + 1
+            FROM {{tables.id_certificates}} p
+            JOIN chain ch ON p.id = ch.parent_id
+            WHERE ch.parent_kind = 'identity' AND p.superseded_at IS NULL
+              AND ch.depth < $2
         )
         SELECT m.did_aw, m.current_did_key, m.created_at, m.updated_at,
                c.signed_json, c.standing_handle, c.standing_handle_ended,
                i.revoked_at, feed.position AS standing_cut,
-               EXISTS (
-                   SELECT 1 FROM ancestors a
-                   JOIN {{tables.id_identities}} r ON r.id = a.id
-                   WHERE r.revoked_at IS NOT NULL
-               ) AS ancestor_revoked
+               chain_rows.kinds AS chain_kinds,
+               chain_rows.registered AS chain_registered,
+               chain_rows.cutoffs AS chain_cutoffs
         FROM {{tables.did_aw_mappings}} m
         LEFT JOIN {{tables.id_certificates}} c
             ON c.id = m.did_aw AND c.superseded_at IS NULL
         LEFT JOIN {{tables.id_identities}} i ON i.id = m.did_aw
         LEFT JOIN {{tables.standing_feed_head}} feed ON feed.singleton
+        LEFT JOIN LATERAL (
+            SELECT array_agg(ch.kind ORDER BY ch.depth) AS kinds,
+                   array_agg(ch.registered_at ORDER BY ch.depth) AS registered,
+                   array_agg(r.effective_from ORDER BY ch.depth) AS cutoffs
+            FROM chain ch
+            JOIN {{tables.id_identities}} r ON r.id = ch.id
+        ) chain_rows ON TRUE
         WHERE m.did_aw = $1
         """,
         did_aw,
@@ -766,7 +772,7 @@ async def get_full(
         and observed is not None
         and row["signed_json"] is not None
         and row["revoked_at"] is None
-        and not row["ancestor_revoked"]
+        and not revoked_through_chain(_chain_path(row))
         and not row["standing_handle_ended"]
         and row["standing_cut"] is not None
     ):
@@ -790,6 +796,18 @@ async def get_full(
         updated_at=row["updated_at"],
         standing=standing,
     )
+
+
+def _chain_path(row) -> list[dict]:
+    """The /full row's current chain, from the ID up."""
+    return [
+        {"kind": kind, "registered_at": registered, "effective_from": cutoff}
+        for kind, registered, cutoff in zip(
+            row["chain_kinds"] or (),
+            row["chain_registered"] or (),
+            row["chain_cutoffs"] or (),
+        )
+    ]
 
 
 @router.get(
