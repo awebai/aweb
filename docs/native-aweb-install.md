@@ -83,9 +83,21 @@ the Mac build is signed, macOS blocks a copy a browser downloaded.
 
 ## 2. If the installer stopped
 
-If it printed a `chmod` command, run that command, then run the same command
-from step 1 again.
-Node.js installed with nvm on Ubuntu needs this.
+aweb runs only a Node.js that nobody but you or root can change. If the
+installer stopped there, it named every file and directory in the way, with
+its owner.
+
+If it printed a `chmod` command for your own files, as Node.js installed with
+nvm on Ubuntu needs, run that command, then run the same command from step 1
+again.
+
+For files someone else owns, it prints no command: use a Node.js you installed
+yourself, such as the download from
+[nodejs.org](https://nodejs.org/en/download), or ask whoever administers them.
+For example, if you unpacked the nodejs.org download into `/usr/local` as root
+yourself, the files it names there keep the owner of whoever built the
+download, and `sudo chown root` on each of those paths fixes them.
+`aweb machine add` applies the same rule and says the same.
 
 If it refused a directory because its group can write to it, as some Linux
 systems set up `~/.local`, run `chmod g-w` on that directory and try again.

@@ -5,7 +5,10 @@
 name: Client CI
 
 on:
+  # A branch is checked by its pull request; a push runs only on one-organisation, so one
+  # commit is not queued twice (push and pull_request).
   push:
+    branches: [one-organisation]
     paths:
       - "cli/go/**"
       - "server/**"
@@ -43,7 +46,7 @@ env:
   REDIS_URL: redis://localhost:6379/0
 
 jobs:
-  # one-organisation pushes and PRs into it run every suite. Other pushes run
+  # one-organisation pushes run every suite; a pull request runs the suites its changes touch. Other pushes run
   # only the suites they touch. A plain merge of one-organisation touches none.
   # Two things a branch's run leaves to
   # one-organisation's: the client suite runs the framework, and the server suite runs the aw and
@@ -54,14 +57,30 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      shards: ${{ steps.decide.outputs.shards }}
+      shards: ${{ steps.select.outputs.shards || steps.decide.outputs.shards }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           filter: blob:none
 
+      # A pull request runs Client CI when its own changes touch anything a shard reads (scripts/ci_select.py:
+      # the lists below and what they leave to one-organisation's run), and when it changes CI or a path no list names.
+      - id: select
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 scripts/test_ci_select.py
+          git diff --name-only --no-renames "$PR_BASE_SHA...$PR_HEAD_SHA" > "$RUNNER_TEMP/changed"
+          cat "$RUNNER_TEMP/changed"
+          python3 scripts/ci_select.py client < "$RUNNER_TEMP/changed" > "$RUNNER_TEMP/shards"
+          cat "$RUNNER_TEMP/shards"
+          echo "shards=$(cat "$RUNNER_TEMP/shards")" >> "$GITHUB_OUTPUT"
+
       - id: decide
+        if: github.event_name != 'pull_request'
         run: |
           touches() {
             test "$GITHUB_EVENT_NAME" != push && return 0

@@ -95,6 +95,26 @@ func TestAnEmptyHomeSaysHowToSignIn(t *testing.T) {
 			}
 		}
 	})
+	// Run from inside an agent runtime, as a person's own agent session runs
+	// it, a selected person is told the same (aweb-adyx.11.19, item 7, from
+	// the coordinator's run on a machine whose founder is selected).
+	t.Run("an agent runtime, a person selected, no agent here", func(t *testing.T) {
+		fresh(t)
+		home, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("HOME", home)
+		if err := personlocal.Select(personlocal.Selection{Version: 1, Kind: "founder", ID: "did:aw:founder", Domain: "acme.example",
+			Home: filepath.Join(home, "founder"), Registry: "https://registry.example.test"}); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("CLAUDECODE", "1")
+		got := run("mail", "inbox")
+		if !strings.Contains(got, "there is no agent in this directory") || !strings.Contains(got, "aweb machine add") || strings.Contains(got, "standing") {
+			t.Fatalf("in an agent runtime, a founder is told %q", got)
+		}
+	})
 	t.Run("an agent runtime", func(t *testing.T) {
 		fresh(t)
 		t.Setenv("CLAUDECODE", "1")
