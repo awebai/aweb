@@ -17,7 +17,7 @@ const notSignedIn = "you are not signed in; sign in with: aweb auth login <email
 // noAgentHere is what it says to a person signed in on this machine, in a
 // directory with no agent: the next steps after signing in
 // (docs/native-aweb-install.md, sections 4 to 6).
-const noAgentHere = "there is no agent in this directory; you are signed in, so next make your organization with: aweb org create <name>, or start an agent in your organization's directory with: aweb spawn aweb-agent"
+const noAgentHere = "there is no agent in this directory; you are signed in, so next make your organization with: aweb org create <name>; then, in your organization's directory, add this machine once with: aweb machine add, and start an agent with: aweb spawn aweb-agent"
 
 // noIdentity is a command's refusal of a home that holds no identity. When
 // nothing selected that home (noHome) and no agent runtime runs the

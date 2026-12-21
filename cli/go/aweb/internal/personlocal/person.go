@@ -205,15 +205,62 @@ func (s Selection) who() string {
 	return "another person signed in at " + s.Domain
 }
 
-// selectCommand is the exact aweb auth select command that selects s.
+// HostedDefaults are what aweb auth select assumes when it reopens a hosted
+// sign-in named only by its email: the service, the registry and the
+// protected home for a service and email. founderauth, which owns them,
+// sets them; selectCommand names a selector only where s differs, and every
+// selector when they are unset.
+var HostedDefaults struct {
+	Origin, Registry string
+	Home             func(origin, address string) (string, error)
+}
+
+// selectCommand is the exact aweb auth select command that selects s, each
+// value shell-quoted, so it can be pasted as it is printed.
 func (s Selection) selectCommand() string {
+	args := []string{"aweb", "auth", "select"}
 	switch {
 	case s.Kind == "founder":
-		return "aweb auth select --founder-home " + s.Home + " --root-domain " + s.Domain
+		args = append(args, "--founder-home", s.Home, "--root-domain", s.Domain)
 	case s.Address != "":
-		return "aweb auth select " + s.Address
+		args = append(args, s.Address)
+		origin := HostedDefaults.Origin
+		if s.Origin != "" && !awid.SameRegistryOrigin(s.Origin, origin) {
+			args, origin = append(args, "--service", s.Origin), s.Origin
+		}
+		home := ""
+		if HostedDefaults.Home != nil && origin != "" {
+			home, _ = HostedDefaults.Home(origin, s.Address)
+		}
+		if home == "" || home != s.Home {
+			args = append(args, "--auth-home", s.Home)
+		}
+		if HostedDefaults.Registry == "" || !awid.SameRegistryOrigin(s.Registry, HostedDefaults.Registry) {
+			args = append(args, "--registry", s.Registry)
+		}
+	default:
+		return "aweb auth select ADDRESS"
 	}
-	return "aweb auth select ADDRESS"
+	for i, arg := range args {
+		args[i] = shellQuoteIfNeeded(arg)
+	}
+	return strings.Join(args, " ")
+}
+
+// shellQuoteIfNeeded is cmd/aweb's (format.go:166, from aw's
+// teamUpShellQuoteIfNeeded): a value left as it is when every rune is
+// shell-safe, single-quoted otherwise.
+func shellQuoteIfNeeded(s string) string {
+	if s == "" {
+		return "''"
+	}
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || strings.ContainsRune("_@%+=:,./-", r) {
+			continue
+		}
+		return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
+	}
+	return s
 }
 
 func Selected() (Selection, error) {

@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -377,6 +379,7 @@ func TestCompletionRetainsAnotherSelectionAsAnAdvisory(t *testing.T) {
 	t.Setenv("HOME", root)
 	first := Selection{Version: 1, Kind: "founder", ID: "did:aw:first", Home: filepath.Join(root, "founder"), Domain: "example.com", Registry: "https://registry.example.test"}
 	second := Selection{Version: 1, Kind: "hosted", ID: "did:aw:second", Home: filepath.Join(root, "hosted"), Domain: "other.example", Address: "pat@other.example", Registry: first.Registry}
+	hostedDefaults(t, "https://app.example.test", first.Registry, second.Home)
 	advisory, err := SelectForCompletion(first)
 	if err != nil || advisory != nil {
 		t.Fatalf("empty selection: %+v %v", advisory, err)
@@ -591,5 +594,52 @@ func TestOnlyAnAbsentSelectionHasTheNoSelectionSentinel(t *testing.T) {
 				t.Fatalf("%s: %v; absent=%v", kind, err, absent)
 			}
 		})
+	}
+}
+
+// hostedDefaults stands in for founderauth's defaults: origin and registry,
+// and home for every service and email.
+func hostedDefaults(t *testing.T, origin, registry, home string) {
+	t.Helper()
+	previous := HostedDefaults
+	HostedDefaults.Origin, HostedDefaults.Registry = origin, registry
+	HostedDefaults.Home = func(string, string) (string, error) { return home, nil }
+	t.Cleanup(func() { HostedDefaults = previous })
+}
+
+// The command the advisory prints reaches the sign-in it names when pasted
+// into a shell as printed: values with spaces stay one argument, and a
+// hosted sign-in away from auth select's defaults names its service,
+// protected home and registry (aweb-adyx.11.18, review d703453f).
+func TestTheSwitchCommandPastesAsPrinted(t *testing.T) {
+	const origin, registry = "https://app.example.test", "https://registry.example.test"
+	defaultHome := "/state/founder-auth/pat"
+	hostedDefaults(t, origin, registry, defaultHome)
+	for name, c := range map[string]struct {
+		s    Selection
+		want []string
+	}{
+		"a founder home with a space": {
+			s:    Selection{Kind: "founder", Home: "/Users/pat/My Org/founder", Domain: "acme.example"},
+			want: []string{"aweb", "auth", "select", "--founder-home", "/Users/pat/My Org/founder", "--root-domain", "acme.example"},
+		},
+		"a default hosted sign-in": {
+			s:    Selection{Kind: "hosted", Address: "pat@acme.example", Origin: origin, Home: defaultHome, Registry: registry},
+			want: []string{"aweb", "auth", "select", "pat@acme.example"},
+		},
+		"a hosted sign-in of its own": {
+			s: Selection{Kind: "hosted", Address: "pat@acme.example", Origin: "https://other.example.test", Home: "/Users/pat/sign in's", Registry: "https://reg.other.example.test"},
+			want: []string{"aweb", "auth", "select", "pat@acme.example", "--service", "https://other.example.test",
+				"--auth-home", "/Users/pat/sign in's", "--registry", "https://reg.other.example.test"},
+		},
+	} {
+		printed := c.s.selectCommand()
+		out, err := exec.Command("/bin/sh", "-c", "set -- "+printed+"; for a; do printf '%s\\n' \"$a\"; done").Output()
+		if err != nil {
+			t.Fatalf("%s: %s: %v", name, printed, err)
+		}
+		if got := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n"); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: %s pastes as %q, want %q", name, printed, got, c.want)
+		}
 	}
 }

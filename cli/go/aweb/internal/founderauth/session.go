@@ -28,10 +28,19 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/pathpreflight"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/registryselection"
 )
 
 const DefaultOrigin = "https://dashboard.aweb.ai"
+
+// The selection's switch command names only what differs from what
+// OpenExisting and openProfile assume (personlocal.HostedDefaults).
+func init() {
+	personlocal.HostedDefaults.Origin = DefaultOrigin
+	personlocal.HostedDefaults.Registry = orgcreate.DefaultFounderRegistry
+	personlocal.HostedDefaults.Home = ProfileHome
+}
 
 const DefaultScope = "cli.org_create cli.person_bind cli.person_issue"
 
