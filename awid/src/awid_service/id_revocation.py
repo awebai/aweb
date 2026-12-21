@@ -182,6 +182,9 @@ async def _actor(tx, root, subject_id, parent_did, keys, signer) -> str:
 # or after it was never valid ('-infinity'), and nor is anything under it.
 # end_affected_standing walks this rule down from a revoked ID;
 # revoked_through_chain applies it up an ID's current chain. Keep them alike.
+# The same statement ends the live team certificates this registry holds for
+# each affected ID (member_did_aw): a service admits a same-registry member on
+# its team statement alone (docs/awid-sot.md:1470-1477).
 _END_AFFECTED = """
 WITH RECURSIVE affected(id, invalid_from) AS (
     SELECT $1::text, $2::timestamptz
@@ -193,13 +196,27 @@ WITH RECURSIVE affected(id, invalid_from) AS (
     JOIN affected a ON c.parent_id = a.id
     WHERE c.superseded_at IS NULL AND c.parent_kind = 'identity'
       AND (c.kind = 'agent' OR c.registered_at >= a.invalid_from)
+),
+ids AS (SELECT DISTINCT id FROM affected),
+ended_ids AS (
+    UPDATE {{tables.id_certificates}} c
+    SET standing_handle_ended = TRUE
+    FROM ids a
+    WHERE c.id = a.id AND c.superseded_at IS NULL
+      AND NOT c.standing_handle_ended
+    RETURNING c.standing_handle
+),
+ended_members AS (
+    UPDATE {{tables.team_certificates}} t
+    SET standing_handle_ended = TRUE
+    FROM ids a
+    WHERE t.member_did_aw = a.id AND t.revoked_at IS NULL
+      AND NOT t.standing_handle_ended AND t.standing_handle IS NOT NULL
+    RETURNING t.standing_handle
 )
-UPDATE {{tables.id_certificates}} c
-SET standing_handle_ended = TRUE
-FROM (SELECT DISTINCT id FROM affected) a
-WHERE c.id = a.id AND c.superseded_at IS NULL
-  AND NOT c.standing_handle_ended
-RETURNING c.standing_handle
+SELECT standing_handle FROM ended_ids
+UNION ALL
+SELECT standing_handle FROM ended_members
 """
 
 
