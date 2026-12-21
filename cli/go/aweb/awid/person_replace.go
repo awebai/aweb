@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // personReplaceInstruction is the form of an instruction the service names a
@@ -181,12 +182,19 @@ func (c PersonReplaceClient) send(ctx context.Context, e PersonReplaceEnvelope) 
 // decodePersonReplacement is a lookup answer for replaced, refused unless
 // every field has its form: the instruction a bounded token, replaced the ID
 // asked about, and the replacement a canonical did:aw other than it. What it
-// returns goes into the cancel's signed path and claims.
+// returns goes into the cancel's signed path and claims. moves_at is shown to
+// the person about to answer, so it is kept only as the RFC 3339 time it
+// parses to, in UTC; anything else is dropped, never printed.
 func decodePersonReplacement(body []byte, replaced string) (*PersonReplacement, error) {
 	var r PersonReplacement
 	if err := json.Unmarshal(body, &r); err != nil || !personReplaceInstruction.MatchString(r.Instruction) ||
 		r.Replaced != replaced || !ownerDIDAW.MatchString(r.Replacement) || r.Replacement == replaced {
 		return nil, fmt.Errorf("the service's lookup answer is malformed; nothing was cancelled")
+	}
+	movesAt, err := time.Parse(time.RFC3339, r.MovesAt)
+	r.MovesAt = ""
+	if err == nil {
+		r.MovesAt = movesAt.UTC().Format(time.RFC3339)
 	}
 	return &r, nil
 }
