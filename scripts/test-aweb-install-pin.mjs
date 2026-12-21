@@ -1,8 +1,9 @@
 // The install page runs the installer it pins: docs/native-aweb-install.md
 // downloads scripts/install-aweb.sh from one full commit and checks one
-// SHA-256 before running it. That commit's installer must be this tree's,
-// byte for byte, with that digest. A change to the installer therefore needs
-// a following commit that pins it, before the head passes.
+// SHA-256 before running it. That commit must be in this branch's history and
+// its installer must have that digest. The page may pin an earlier reviewed
+// installer than this tree's on purpose: a newer one goes on the page in its
+// own change (an installer that refuses every release never does).
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -15,8 +16,9 @@ import { fileURLToPath } from 'node:url';
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const PAGE = readFileSync(join(ROOT, 'docs', 'native-aweb-install.md'), 'utf8');
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+const pinnedCommit = () => /https:\/\/raw\.githubusercontent\.com\/awebai\/aweb\/([0-9a-f]{40})\/scripts\/install-aweb\.sh/.exec(PAGE)?.[1];
 
-test('the install page pins the commit and digest of this tree\'s installer', () => {
+test('the install page pins the digest of an installer in this branch\'s history', () => {
   const urls = [...PAGE.matchAll(/https:\/\/raw\.githubusercontent\.com\/awebai\/aweb\/([^/\s]+)\/scripts\/install-aweb\.sh/g)].map(m => m[1]);
   assert.ok(urls.length > 0, 'the page downloads no installer');
   assert.deepEqual([...new Set(urls)].length, 1, `the page names more than one installer: ${urls}`);
@@ -30,8 +32,8 @@ test('the install page pins the commit and digest of this tree\'s installer', ()
   const pinned = spawnSync('git', ['show', `${commit}:scripts/install-aweb.sh`], { cwd: ROOT, maxBuffer: 1 << 24 });
   assert.equal(pinned.status, 0, `the pinned commit ${commit} is not in this repository: ${pinned.stderr}`);
   assert.equal(sha256(pinned.stdout), digests[0], 'the page names another digest than its pinned installer has');
-  assert.equal(sha256(pinned.stdout), sha256(readFileSync(join(ROOT, 'scripts', 'install-aweb.sh'))),
-    `the page pins ${commit}, whose installer is not this tree's; pin the commit that last changed scripts/install-aweb.sh`);
+  const ancestor = spawnSync('git', ['merge-base', '--is-ancestor', commit, 'HEAD'], { cwd: ROOT });
+  assert.equal(ancestor.status, 0, `the page pins ${commit}, which is not in this branch's history`);
 });
 
 // Each command block on the page, pasted into a shell: the installer runs
@@ -41,7 +43,9 @@ test('the install page pins the commit and digest of this tree\'s installer', ()
 test('the page\'s command blocks run the installer only after a successful download and a matching checksum', t => {
   const blocks = [...PAGE.matchAll(/```sh\n([\s\S]*?)```/g)].map(m => m[1]).filter(block => block.includes('install-aweb.sh'));
   assert.ok(blocks.length >= 2, 'the page has no install blocks');
-  const installer = readFileSync(join(ROOT, 'scripts', 'install-aweb.sh'));
+  // The bytes the page pins, which the good download serves.
+  const installer = spawnSync('git', ['show', `${pinnedCommit()}:scripts/install-aweb.sh`], { cwd: ROOT, maxBuffer: 1 << 24 }).stdout;
+  assert.ok(installer.length > 0, 'the pinned installer could not be read');
   const root = mkdtempSync(join(tmpdir(), 'aweb-install-page-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const bin = join(root, 'bin');

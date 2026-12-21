@@ -39,16 +39,16 @@ In a terminal, run this one command. It downloads the installer, checks it,
 and runs it only if the check passes. On macOS:
 
 ```sh
-curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/61a56972fb3e70e708991af1714ab4cc94e033f6/scripts/install-aweb.sh &&
-  echo "395acfe6552f9837705e7ae8ca856f9bd3154402a3a7956ecaf0e9be079bcf33  install-aweb.sh" | shasum -a 256 -c &&
+curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/8b56dbe2418164c733cc2d52e4223bc3e3319234/scripts/install-aweb.sh &&
+  echo "1fc3fc4b5a1460ef0afc04ed011a7d79712cf32552dcba348e9c7113f45d85d7  install-aweb.sh" | shasum -a 256 -c &&
   sh install-aweb.sh
 ```
 
 On Linux:
 
 ```sh
-curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/61a56972fb3e70e708991af1714ab4cc94e033f6/scripts/install-aweb.sh &&
-  echo "395acfe6552f9837705e7ae8ca856f9bd3154402a3a7956ecaf0e9be079bcf33  install-aweb.sh" | sha256sum -c &&
+curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/8b56dbe2418164c733cc2d52e4223bc3e3319234/scripts/install-aweb.sh &&
+  echo "1fc3fc4b5a1460ef0afc04ed011a7d79712cf32552dcba348e9c7113f45d85d7  install-aweb.sh" | sha256sum -c &&
   sh install-aweb.sh
 ```
 
@@ -66,16 +66,16 @@ match, it stops and installs nothing.
 To install a particular release, name it in the last line. On macOS:
 
 ```sh
-curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/61a56972fb3e70e708991af1714ab4cc94e033f6/scripts/install-aweb.sh &&
-  echo "395acfe6552f9837705e7ae8ca856f9bd3154402a3a7956ecaf0e9be079bcf33  install-aweb.sh" | shasum -a 256 -c &&
+curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/8b56dbe2418164c733cc2d52e4223bc3e3319234/scripts/install-aweb.sh &&
+  echo "1fc3fc4b5a1460ef0afc04ed011a7d79712cf32552dcba348e9c7113f45d85d7  install-aweb.sh" | shasum -a 256 -c &&
   AWEB_VERSION=1.2.3 sh install-aweb.sh
 ```
 
 On Linux:
 
 ```sh
-curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/61a56972fb3e70e708991af1714ab4cc94e033f6/scripts/install-aweb.sh &&
-  echo "395acfe6552f9837705e7ae8ca856f9bd3154402a3a7956ecaf0e9be079bcf33  install-aweb.sh" | sha256sum -c &&
+curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/8b56dbe2418164c733cc2d52e4223bc3e3319234/scripts/install-aweb.sh &&
+  echo "1fc3fc4b5a1460ef0afc04ed011a7d79712cf32552dcba348e9c7113f45d85d7  install-aweb.sh" | sha256sum -c &&
   AWEB_VERSION=1.2.3 sh install-aweb.sh
 ```
 
