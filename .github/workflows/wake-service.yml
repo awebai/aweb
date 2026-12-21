@@ -4,7 +4,15 @@
 name: Wake service
 
 on:
+  # A branch is checked by its pull request; a push runs only on one-organisation.
   push:
+    branches: [one-organisation]
+    paths:
+      - "cli/go/aweb/internal/wakeservice/**"
+      - "cli/go/aweb/cmd/aweb/wake_service*.go"
+      - "cli/go/aweb/cmd/aweb/wake_run.go"
+      - ".github/workflows/wake-service.yml"
+  pull_request:
     paths:
       - "cli/go/aweb/internal/wakeservice/**"
       - "cli/go/aweb/cmd/aweb/wake_service*.go"
