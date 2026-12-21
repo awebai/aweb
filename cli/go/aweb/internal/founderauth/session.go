@@ -28,10 +28,19 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/pathpreflight"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/registryselection"
 )
 
 const DefaultOrigin = "https://dashboard.aweb.ai"
+
+// The selection's switch command names only what differs from what
+// OpenExisting and openProfile assume (personlocal.HostedDefaults).
+func init() {
+	personlocal.HostedDefaults.Origin = DefaultOrigin
+	personlocal.HostedDefaults.Registry = orgcreate.DefaultFounderRegistry
+	personlocal.HostedDefaults.Home = ProfileHome
+}
 
 const DefaultScope = "cli.org_create cli.person_bind cli.person_issue"
 
@@ -270,9 +279,20 @@ func openProfile(o Options, home func(Options) (string, error)) (p *Profile, req
 	if o.signing {
 		take = awconfig.TryLockShared
 	}
+	// Only a lock that another call holds is another invocation's. A lock
+	// file that cannot be opened or locked for another reason is that error,
+	// with its path.
 	lock, err := take(lockPath)
-	if err != nil {
+	if errors.Is(err, awconfig.ErrLockUnavailable) {
 		return nil, false, fmt.Errorf("another invocation owns this retained sign-in; resume it after that invocation finishes: %w", err)
+	}
+	if err != nil {
+		// An open's error already names the file: the message names it once.
+		var pathErr *os.PathError
+		if errors.As(err, &pathErr) && pathErr.Path == lockPath {
+			err = fmt.Errorf("%s: %w", pathErr.Op, pathErr.Err)
+		}
+		return nil, false, fmt.Errorf("hosted founder lock %s: %w", lockPath, err)
 	}
 	p = &Profile{options: o, store: awconfig.RecoveryFile{Home: awconfig.IdentityHome{Root: o.Home, Source: awconfig.IdentityHomeFlag}, Name: "login.json"}, unlock: func() { lock.Close() }}
 	return p, requested, nil
@@ -526,6 +546,7 @@ func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Contex
 			return err
 		}
 	}
+	resumed := false
 	if p.state.AttemptID != "" {
 		if !sessionToken.MatchString(p.state.AttemptID) {
 			return fmt.Errorf("retained sign-in attempt ID is invalid")
@@ -542,6 +563,7 @@ func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Contex
 			case "completed":
 				return p.accept(sessionAnswer{answer.Session, answer.Person})
 			case "pending":
+				resumed = true
 			default:
 				return fmt.Errorf("unrecognised retained sign-in status")
 			}
@@ -587,10 +609,22 @@ func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Contex
 			return err
 		}
 	}
+	if resumed {
+		// No new email is sent for a pending attempt: the person is asked
+		// for the code they were sent before.
+		if err := p.showResumed(); err != nil {
+			return err
+		}
+	}
 	{
 		code, err := readCode(ctx)
 		if err != nil {
 			return err
+		}
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			// A code was read after the command stopped waiting; the attempt
+			// is kept, so a rerun asks for it again.
+			return refusal("sign_in_out_of_time", "The code was entered after this command stopped waiting, so it was not sent. Run this again: it asks for the code from the email again while that code is valid, or sends a new one.")
 		}
 		code = strings.TrimSpace(code)
 		if !signInCode.MatchString(code) {
@@ -634,6 +668,17 @@ func (p *Profile) showIssuerDomain() error {
 		show = os.Stderr
 	}
 	_, err := fmt.Fprintf(show, "Signing in at %s: your ID is under %s.\n", p.state.Origin, p.state.IssuerDomain)
+	return err
+}
+
+// showResumed tells the person that the code emailed earlier still works
+// and that no new email was sent.
+func (p *Profile) showResumed() error {
+	show := p.options.Show
+	if show == nil {
+		show = os.Stderr
+	}
+	_, err := fmt.Fprintf(show, "We emailed a code to %s earlier and it still works, so no new email was sent: enter that code.\n", p.state.Address)
 	return err
 }
 func (p *Profile) Logout(ctx context.Context) error {

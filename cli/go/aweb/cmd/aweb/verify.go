@@ -69,8 +69,7 @@ func newVerifyCmd() *cobra.Command {
 			"Each domain's registry is the one its _awid record names. --registry supplies\n" +
 			"one where the record names none or the frozen registry, and cannot\n" +
 			"contradict a named one; without it such a domain's evidence is unavailable.\n" +
-			"This public route reads no identity, and changes no standing identity's\n" +
-			"registry pin.",
+			"It does not use your local identity or change your registry settings.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			input := cmd.InOrStdin()

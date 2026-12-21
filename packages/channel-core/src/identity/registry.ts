@@ -1,6 +1,8 @@
 import { escapeJSONString as escapeJSON } from "./canonical.js";
 import { verifyBytes } from "./signature_wire.js";
-import { keyResponseIdTree, type IdTreeEnrollment } from "./id_certificates.js";
+import { decodeIdChain, keyResponseIdTree, type IdChain, type IdTreeEnrollment } from "./id_certificates.js";
+import { canonicalJSONValue } from "./canonical.js";
+import { idStatusRequest, verifyIdChain, type IdSubject } from "./id_verification.js";
 import { IdStatusClient } from "./id_status.js";
 import * as dns from "node:dns/promises";
 import { isIP } from "node:net";
@@ -298,16 +300,27 @@ export class RegistryResolver {
     if (read) this.forcedReads.set(key, { ...read, failed });
   }
 
-  /** Addressless receive authority comes only from the selected delivery team.
-   * Each registry has independent key/log caches; no address is manufactured. */
+  /** An addressless sender's key is read at the registry their presented ID
+   * chain selects when that registry's status evidence verifies the chain for
+   * this exact sender and key, otherwise at the selected delivery team's
+   * (docs/identity-messaging-contract.md, "Received global senders without an
+   * address"; aweb-adyx.43.2). Each registry has independent key/log caches;
+   * no address is manufactured. An ID the team's registry already verified
+   * (checkpointHeldAt) is not moved to another registry by a chain. */
   async verifyReceivedIdentity(
     teamID: string, stableID: string, did: string, checkpointFor?: (registryURL: string) => VerifiedLogHead | undefined,
+    idChain?: unknown, checkpointHeldAt?: (registryURL: string) => boolean,
     early?: EarlyReceivedKeyRead,
   ): Promise<{ registryURL: string; result: StableIdentityVerification }> {
     try {
       const separator = teamID.indexOf(":");
       if (separator < 1 || teamID.indexOf(":", separator + 1) !== -1) throw new Error("invalid delivery team");
-      const registryURL = (await this.discoverRegistry(teamID.slice(separator + 1))).replace(/\/+$/, "");
+      const teamRegistryURL = (await this.discoverRegistry(teamID.slice(separator + 1))).replace(/\/+$/, "");
+      const registryURL = await this.senderChainRegistry(teamRegistryURL, idChain, stableID, did);
+      if (registryURL === null) throw new Error("the registry the sender's ID chain selects does not verify it");
+      if (registryURL !== teamRegistryURL && checkpointHeldAt?.(teamRegistryURL)) {
+        throw new Error("the team's registry already verified this ID; its chain does not move it");
+      }
       let scoped = this.receivedRegistries.get(registryURL);
       if (!scoped) {
         scoped = new RegistryResolver(this.fetchImpl, this.resolveTxtImpl, this.now, { defaultRegistryURL: this.defaultRegistryURL });
@@ -317,7 +330,11 @@ export class RegistryResolver {
       if (checkpoint) scoped.seedVerifiedHead(registryURL, stableID, checkpoint);
       // A read that began at this mail's event is this check's own fresh read.
       // One for another sender or team, or one that began too long ago, is not.
-      const answer = early?.take(teamID, stableID, this.now());
+      // It was read at the team's registry, so only a check that reads there
+      // takes it: a registry the sender's ID chain selects is read anew, and
+      // the team's read, also one that failed, decides nothing there.
+      const taken = early?.take(teamID, stableID, this.now());
+      const answer = registryURL === teamRegistryURL ? taken : undefined;
       return { registryURL, result: await scoped.verifyStableIdentityAtRegistry(registryURL, stableID, did, true, answer) };
     } catch (error) {
       return { registryURL: "", result: { outcome: "OK_DEGRADED", error: String(error) } };
@@ -343,6 +360,58 @@ export class RegistryResolver {
     // A read that no check takes must not end the process when it fails.
     answer.catch(() => {});
     return new EarlyReceivedKeyRead(teamID, stableID, startedAt, answer);
+  }
+
+  /** The registry a presented ID chain selects for an addressless sender, the
+   * team's registry when it selects none, or null when the selection decides
+   * nothing. The chain's domain is a lookup hint: its own _awid record, read
+   * independently of the team's pin, names the registry, and a registry other
+   * than the team's is used only when its status evidence verifies the chain
+   * for this sender and key, as the server's selected_id_registry requires.
+   * The team's registry is never asked in place of a selection that fails. */
+  private async senderChainRegistry(teamRegistryURL: string, idChain: unknown, stableID: string, did: string): Promise<string | null> {
+    if (idChain === undefined || idChain === null) return teamRegistryURL;
+    let chain: IdChain;
+    try {
+      const decoded = decodeIdChain(new TextEncoder().encode(canonicalJSONValue(idChain, "invalid chain")));
+      if (!decoded.ok) return teamRegistryURL;
+      chain = decoded.value;
+    } catch { return teamRegistryURL; }
+    const subject: IdSubject = { id: stableID, did_key: did, team_member_did_aw: null, team_member_did_key: null };
+    const plan = idStatusRequest(chain, subject);
+    if (plan.lookup !== "status") return teamRegistryURL;
+    const domain = plan.request.domain;
+    let authority: DomainAuthority;
+    try {
+      authority = await discoverAuthoritativeRegistry(domain, this.resolveTxtImpl, null);
+    } catch { return teamRegistryURL; }
+    // No record, or one that names no registry: the chain selects nothing.
+    if (!authority.registryURL) return teamRegistryURL;
+    if (isFrozenRegistry(authority.registryURL)) return null;
+    let selected: string;
+    try { selected = canonicalServerOrigin(authority.registryURL); } catch { return null; }
+    if (selected === canonicalServerOrigin(teamRegistryURL)) return teamRegistryURL;
+    if (!authority.controllerDid) return null;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const response = await this.fetchImpl(`${selected}/v1/id-certificates/status`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(plan.request),
+        redirect: "error", signal: controller.signal,
+      });
+      if (!response.ok) return null;
+      const status = await readBoundedJSON(response);
+      if (!status || typeof status !== "object" || Array.isArray(status)) return null;
+      const evidence = {
+        status: status as Record<string, unknown>, age_seconds: 0,
+        namespace_authority: { domain, dns_name: authority.dnsName, inherited: authority.inherited, controller_key: authority.controllerDid },
+      };
+      return verifyIdChain(chain, subject, evidence).identity_valid === true ? selected : null;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /** Enrollment from the very key snapshot used to authenticate an addressless sender. */

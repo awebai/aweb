@@ -30,7 +30,7 @@ type grantMintAnswer struct {
 }
 
 // newMintWorld is a grant world whose team's verified server record names
-// the resident's service, as workspace connect requires of a bound member.
+// the resident's service, as team connect requires of a bound member.
 func newMintWorld(t *testing.T) *grantWorld {
 	t.Helper()
 	t.Setenv("HOME", canonicalDir(t))

@@ -1,12 +1,50 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
+	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/spf13/cobra"
 )
+
+// notSignedIn is what a command that needs an identity says to a new person:
+// no home here, nobody signed in on this machine, and no agent runtime.
+const notSignedIn = "you are not signed in; sign in with: aweb auth login <email>"
+
+// noAgentHere is what it says to a person signed in on this machine, in a
+// directory with no agent: the next steps after signing in
+// (docs/native-aweb-install.md, sections 4 to 6). An own-domain founder
+// has an organization already; an email sign-in may not, and org create
+// makes a hosted one.
+func noAgentHere(selection personlocal.Selection) string {
+	const agent = "in your organization's directory, add this machine once with: aweb machine add, and start an agent with: aweb spawn aweb-agent"
+	if selection.Kind == "founder" {
+		return "there is no agent in this directory; you are signed in, so next, " + agent
+	}
+	return "there is no agent in this directory; you are signed in, so next, if you have no organization yet, make one with: aweb org create <name>; then, " + agent
+}
+
+// noIdentity is a command's refusal of a home that holds no identity. When
+// nothing selected that home (noHome), it tells a person what to do next:
+// with a person signed in on this machine, that there is no agent here and
+// how to make one, from any runtime, an agent session included; with
+// nobody signed in and no agent runtime, how to sign in. Otherwise it says
+// which home it is: an agent runtime signs in with no email.
+func noIdentity(home standinghome.Home) error {
+	if noHome(home) {
+		selection, err := personlocal.Selected()
+		switch {
+		case err == nil:
+			return errors.New(noAgentHere(selection))
+		case errors.Is(err, personlocal.ErrNoSelection) && agentRuntimeMarker() == "":
+			return errors.New(notSignedIn)
+		}
+	}
+	return fmt.Errorf("no standing identity at %s", home.Root)
+}
 
 // selectedHome resolves the standing home through the one resolver, passing
 // --identity-home by presence so an empty value is refused, not ignored.
@@ -21,7 +59,7 @@ func selectedHome(cmd *cobra.Command) (standinghome.Home, error) {
 		return standinghome.Home{}, usage("this is a grant seat; run from the resident's own standing home")
 	}
 	if home.State != standinghome.StateStanding {
-		return standinghome.Home{}, fmt.Errorf("no standing identity at %s", home.Root)
+		return standinghome.Home{}, noIdentity(home)
 	}
 	return home, nil
 }
@@ -35,7 +73,7 @@ func selectedMessagingHome(cmd *cobra.Command) (standinghome.Home, error) {
 		return standinghome.Home{}, err
 	}
 	if home.State != standinghome.StateStanding && home.State != standinghome.StateGrantSeat {
-		return standinghome.Home{}, fmt.Errorf("no standing identity at %s", home.Root)
+		return standinghome.Home{}, noIdentity(home)
 	}
 	return home, nil
 }
@@ -49,7 +87,7 @@ func inspectingHome(cmd *cobra.Command) (standinghome.Home, error) {
 		return standinghome.Home{}, err
 	}
 	if home.State != standinghome.StateFresh && home.State != standinghome.StateStanding {
-		return standinghome.Home{}, fmt.Errorf("no standing identity at %s", home.Root)
+		return standinghome.Home{}, noIdentity(home)
 	}
 	return home, nil
 }
@@ -70,7 +108,7 @@ func creatableHome(cmd *cobra.Command) (standinghome.Home, error) {
 		return home, nil
 	}
 	if home.State != standinghome.StateStanding {
-		return standinghome.Home{}, fmt.Errorf("no standing identity at %s", home.Root)
+		return standinghome.Home{}, noIdentity(home)
 	}
 	return home, nil
 }

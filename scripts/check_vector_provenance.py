@@ -294,7 +294,12 @@ ROOT_CONSUMERS = {
         'filepath.Join("..", "..", "..", "docs", "vectors", "awid-controller-request-v2.json")',
     ),
     PurePosixPath("cli/go/aweb/awid/thread_act_test.go"): _consumer(
-        "thread-act-v1.json", '"../../../../docs/vectors/thread-act-v1.json"'
+        ("thread-act-v1.json", "thread-act-v2.json"),
+        '"../../../../docs/vectors/thread-act-v1.json"',
+        '"../../../../docs/vectors/thread-act-v2.json"',
+    ),
+    PurePosixPath("cli/go/aweb/cmd/aweb/mail_question_test.go"): _consumer(
+        "thread-act-v2.json", '"../../../../../docs/vectors/thread-act-v2.json"'
     ),
     PurePosixPath("cli/go/aweb/cmd/aweb/mail_points_test.go"): _consumer(
         "points-v1.json", '"../../../../../docs/vectors/points-v1.json"'
@@ -692,8 +697,9 @@ ROOT_CONSUMERS = {
         'new URL("../../../docs/vectors/e2ee-v2-cross-language.json", import.meta.url)',
     ),
     PurePosixPath("packages/channel-core/test/thread_act.test.ts"): _consumer(
-        "thread-act-v1.json",
+        ("thread-act-v1.json", "thread-act-v2.json"),
         'new URL("../../../docs/vectors/thread-act-v1.json", import.meta.url)',
+        'new URL("../../../docs/vectors/thread-act-v2.json", import.meta.url)',
     ),
     PurePosixPath(
         "packages/channel-core/test/id_certificates_codec.test.ts"

@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 )
 
@@ -306,6 +307,37 @@ func TestReopenUsesTheRetainedScopeSelection(t *testing.T) {
 	}
 }
 
+// Only a sign-in lock that another call holds is another invocation's. A
+// lock file that cannot be opened is its own error, naming the lock's path
+// once, and never says that another invocation owns the sign-in.
+func TestSignInLockErrorsSayTheirCause(t *testing.T) {
+	o := testOptions(t, "https://cloud.example.test")
+	p, err := Open(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockPath := filepath.Join(p.options.Home, "login.lock")
+
+	_, err = Open(o)
+	if !errors.Is(err, awconfig.ErrLockUnavailable) || !strings.Contains(fmt.Sprint(err), "another invocation owns this retained sign-in") {
+		t.Fatalf("a sign-in lock another call holds gave %v; want another invocation's", err)
+	}
+	p.Close()
+
+	if os.Geteuid() == 0 {
+		t.Skip("root opens a read-only file for writing")
+	}
+	if err := os.Chmod(lockPath, 0400); err != nil {
+		t.Fatal(err)
+	}
+	_, err = Open(o)
+	text := fmt.Sprint(err)
+	if !errors.Is(err, os.ErrPermission) || errors.Is(err, awconfig.ErrLockUnavailable) || strings.Contains(text, "another invocation") ||
+		!strings.Contains(text, "hosted founder lock") || strings.Count(text, lockPath) != 1 {
+		t.Fatalf("a sign-in lock that cannot be opened gave %v; want its own permission error, naming the lock's path once", err)
+	}
+}
+
 func TestTeamAcceptIsAnAdditiveScopeNotADefault(t *testing.T) {
 	if strings.Contains(DefaultScope, "cli.team_accept") {
 		t.Fatal("the founder default scopes request team acceptance")
@@ -454,5 +486,137 @@ func TestResumedSignInKeepsItsOriginalIssuerDomain(t *testing.T) {
 	defer again.Close()
 	if again.Domain() != "pilot.example" {
 		t.Fatalf("the sign-in's issuer domain became %q", again.Domain())
+	}
+}
+
+// A code entered after the command stopped waiting is said to be late, not
+// blamed on the connection (aweb-adyx.11.19, item 5, from the customer
+// walk), and nothing is sent with it: a rerun resumes the retained attempt,
+// which takes the emailed code while it is valid, or asks for a new one. A
+// reader that fails after the wait keeps its own answer.
+func TestACodeEnteredAfterTheWaitSaysSo(t *testing.T) {
+	const attempt = "AbCdefghijklmnop_QRSTUVWXYZ0123-4"
+	completes := 0
+	var origin string
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		checkSigned(t, r, origin)
+		switch r.Method + " " + r.URL.Path {
+		case "POST /api/v1/cli/sign-in/start":
+			w.WriteHeader(202)
+			json.NewEncoder(w).Encode(map[string]any{"attempt_id": attempt, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": "aweb.ai"})
+		case "GET /api/v1/cli/sign-in/attempts/" + attempt:
+			json.NewEncoder(w).Encode(map[string]any{"state": "pending"})
+		case "POST /api/v1/cli/sign-in/complete":
+			completes++
+			w.WriteHeader(500)
+		default:
+			t.Errorf("unexpected operation: %s %s", r.Method, r.URL)
+			w.WriteHeader(500)
+		}
+	}))
+	defer peer.Close()
+	origin = peer.URL
+	o := testOptions(t, origin)
+	o.Client = peer.Client()
+	pending := &Error{Status: 202, Code: "sign_in_pending", Message: "The code we emailed is still to be entered; run this again and enter it."}
+	for _, c := range []struct {
+		name string
+		code string
+		err  error
+		want string
+	}{
+		{"a code typed late", "68195342", nil, "sign_in_out_of_time"},
+		{"input closed late", "", pending, "sign_in_pending"},
+	} {
+		p, err := Open(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The wait runs out while the person is at the prompt, and only then.
+		ctx := &expiring{Context: t.Context(), done: make(chan struct{})}
+		err = p.LoginSession(ctx, func(context.Context) (string, error) {
+			close(ctx.done)
+			return c.code, c.err
+		})
+		p.Close()
+		var refused *Error
+		if !errors.As(err, &refused) || refused.Code != c.want || strings.Contains(err.Error(), "can't reach") {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if c.want == "sign_in_out_of_time" && !strings.Contains(err.Error(), "Run this again") {
+			t.Fatalf("%s says no rerun: %v", c.name, err)
+		}
+	}
+	if completes != 0 {
+		t.Fatalf("a late code was sent %d times", completes)
+	}
+}
+
+// expiring is a context whose deadline passes when done is closed.
+type expiring struct {
+	context.Context
+	done chan struct{}
+}
+
+func (e *expiring) Done() <-chan struct{} { return e.done }
+func (e *expiring) Err() error {
+	select {
+	case <-e.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
+// A sign-in run again while its emailed code is still valid sends no new
+// email and asks for that code: the person is told so before the prompt
+// (aweb-adyx.11.19, item 6, from the customer walk's repeated team join).
+func TestAResumedSignInSaysTheEarlierCodeStillWorks(t *testing.T) {
+	const attempt = "AbCdefghijklmnop_QRSTUVWXYZ0123-4"
+	starts := 0
+	var origin string
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		checkSigned(t, r, origin)
+		switch r.Method + " " + r.URL.Path {
+		case "POST /api/v1/cli/sign-in/start":
+			starts++
+			w.WriteHeader(202)
+			json.NewEncoder(w).Encode(map[string]any{"attempt_id": attempt, "expires_at": time.Now().Add(10 * time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": "aweb.ai"})
+		case "GET /api/v1/cli/sign-in/attempts/" + attempt:
+			json.NewEncoder(w).Encode(map[string]any{"state": "pending", "expires_at": time.Now().Add(9 * time.Minute).UTC().Format(time.RFC3339)})
+		default:
+			t.Errorf("unexpected operation: %s %s", r.Method, r.URL)
+			w.WriteHeader(500)
+		}
+	}))
+	defer peer.Close()
+	origin = peer.URL
+	o := testOptions(t, origin)
+	o.Client = peer.Client()
+	var shown bytes.Buffer
+	o.Show = &shown
+	stopped := errors.New("stopped at the prompt")
+	for run := 1; run <= 2; run++ {
+		p, err := Open(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var before string
+		err = p.LoginSession(t.Context(), func(context.Context) (string, error) {
+			before = shown.String()
+			return "", stopped
+		})
+		p.Close()
+		if !errors.Is(err, stopped) {
+			t.Fatalf("run %d: %v", run, err)
+		}
+		told := strings.Contains(before, "still works")
+		if run == 1 && told || run == 2 && !(told && strings.Contains(before, "alice@example.test") && strings.Contains(before, "no new email")) {
+			t.Fatalf("run %d was told before the prompt: %q", run, before)
+		}
+		shown.Reset()
+	}
+	if starts != 1 {
+		t.Fatalf("the second run started %d sign-ins", starts)
 	}
 }

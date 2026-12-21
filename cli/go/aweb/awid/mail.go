@@ -1084,6 +1084,7 @@ func receivedMailMessage(m *InboxMessage) receivedMessage {
 		signingKeyID:            m.SigningKeyID,
 		signedPayload:           m.SignedPayload,
 		senderMembership:        m.SenderMembership,
+		idChain:                 m.IDChain,
 		rotationAnnouncement:    m.RotationAnnouncement,
 		replacementAnnouncement: m.ReplacementAnnouncement,
 		subject:                 m.Subject,
@@ -1198,12 +1199,13 @@ const MaxMessageDraftTextBytes = 32 * 1024
 // one mail by one sender (MIN_DRAFT_INTERVAL_MS); a faster draft is refused.
 const MessageDraftMinInterval = 100 * time.Millisecond
 
-// MaxMessageDraftStepChars is the bound on a step draft's text, in
-// characters.
+// MaxMessageDraftStepChars is the server's bound on a step draft's text, in
+// characters (MAX_DRAFT_STEP_CHARS).
 const MaxMessageDraftStepChars = 120
 
 // checkStepText refuses a step's text that is not one short line of plain
-// text: a reader shows it as it is, beside the mail so far.
+// text: a reader shows it as it is, beside the mail so far. It refuses what
+// the server refuses: the Unicode categories Cc, Zl and Zp.
 func checkStepText(text string) error {
 	if utf8.RuneCountInString(text) > MaxMessageDraftStepChars {
 		return fmt.Errorf("aweb: a step draft's text is at most %d characters", MaxMessageDraftStepChars)

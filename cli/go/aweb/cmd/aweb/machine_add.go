@@ -8,10 +8,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/founderauth"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/awebai/aw/aweb/internal/wakeservice"
@@ -65,9 +67,9 @@ func runMachineAdd(cmd *cobra.Command, person *personSelection, registry string,
 	if err != nil {
 		return err
 	}
-	added := "This machine is yours: the agents it runs answer to you.\n"
+	added, yours := "This machine is yours: the agents it runs answer to you.\n", "This machine is yours"
 	if out.Status == "already_added" {
-		added = "This machine is already yours.\n"
+		added, yours = "This machine is already yours.\n", "This machine is already yours"
 	}
 	started, err := startWakeService(cmd.Context(), service)
 	var not *refusal
@@ -75,14 +77,35 @@ func runMachineAdd(cmd *cobra.Command, person *personSelection, registry string,
 		started, err = wakeServiceOutput{Warnings: []string{not.message + "."}}, nil
 	}
 	if err != nil {
-		if flag := cmd.Flag("json"); flag == nil || flag.Value.String() != "true" {
-			fmt.Fprint(cmd.OutOrStdout(), added)
-		}
-		return err
+		// The machine is added and its service is not running: one refusal
+		// says both, and the command fails, so a rerun starts the service.
+		return serviceNotStarted(yours, err)
 	}
 	out.WakeService = started
 	return printOutput(cmd, out, func(any) string { return added + started.lines() })
 }
+
+// serviceNotStarted is the refusal of a machine add whose machine is added,
+// as yours says, and whose wake service did not start, for cause. A refused
+// cause keeps its code and exit.
+func serviceNotStarted(yours string, cause error) error {
+	const format = "%s, but its wake service did not start: %w. Once that is fixed, run aweb machine add again to start it."
+	err := fmt.Errorf(format, yours, wrapped{cause})
+	var refused *refusal
+	if errors.As(cause, &refused) {
+		again := *refused
+		again.message = err.Error()
+		return &again
+	}
+	return err
+}
+
+// wrapped prints its error without a final full stop and keeps it for
+// errors.Is.
+type wrapped struct{ err error }
+
+func (w wrapped) Error() string { return strings.TrimSuffix(w.err.Error(), ".") }
+func (w wrapped) Unwrap() error { return w.err }
 
 // machineHomePath is the one home of this machine's identity, for this user.
 func machineHomePath() (string, error) {
@@ -253,7 +276,50 @@ func addedMachine(ctx context.Context, root, personID string, resolver awid.TXTR
 		return machineAddOutput{}, refuse("machine_unverified", "this machine's id could not be verified now: %s", who.Reason)
 	}
 	if *who.HumanID != personID {
-		return machineAddOutput{}, refuse("machine_not_yours", "this machine was added by %s, not by you (%s)", *who.HumanID, personID)
+		return machineAddOutput{}, machineNotYours(*who.HumanID, personID)
 	}
 	return machineAddOutput{Status: "already_added", ID: who.ID, HumanID: *who.HumanID}, nil
+}
+
+// machineNotYours refuses a machine whose person is adderID to personID. It
+// names both by the email a person knows them by, when a sign-in on this
+// computer holds the ID (founderauth.SignIns, or the selected person), and
+// gives the exact command that switches to the person who added it. The
+// IDs follow as a trailing detail (aweb-adyx.11.20).
+func machineNotYours(adderID, personID string) *refusal {
+	detail := fmt.Sprintf("Detail: added by %s; you are %s", adderID, personID)
+	you := "you"
+	if name := signInName(personID); name != "" {
+		you = name
+	}
+	if adder, ok := signInFor(adderID); ok {
+		return refuse("machine_not_yours", "This machine was added by %s, not by the sign-in you are using now (%s).\nTo carry on as %s, run:\n\n  %s\n\n%s",
+			adder.Name(), you, adder.Name(), adder.SelectCommand(), detail)
+	}
+	return refuse("machine_not_yours", "This machine was added by another person, who is not signed in on this computer, so it cannot be added as %s.\nThis machine cannot be handed over from here yet.\n%s", you, detail)
+}
+
+// signInFor is the sign-in on this computer whose person is id: the selected
+// person, or one of the email sign-ins kept here.
+func signInFor(id string) (personlocal.Selection, bool) {
+	if selected, err := personlocal.Selected(); err == nil && selected.ID == id {
+		return selected, true
+	}
+	signIns, err := founderauth.SignIns()
+	if err != nil {
+		return personlocal.Selection{}, false
+	}
+	for _, s := range signIns {
+		if s.ID == id {
+			return s, true
+		}
+	}
+	return personlocal.Selection{}, false
+}
+
+func signInName(id string) string {
+	if s, ok := signInFor(id); ok {
+		return s.Name()
+	}
+	return ""
 }

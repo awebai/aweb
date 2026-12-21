@@ -8522,9 +8522,6 @@ function hasExactKeys(value, keys) {
   return actual.length === keys.length && actual.every((key, index) => key === keys[index]);
 }
 
-// packages/channel-core/src/identity/id_status.ts
-import * as dns from "node:dns/promises";
-
 // packages/channel-core/src/identity/id_verification.ts
 var ID_STATUS_FRESH_SECONDS = 60;
 function idStatusCacheMode(ageSeconds) {
@@ -8858,6 +8855,7 @@ function idRequestDisposition(result, subject, originalAuthPassed) {
 }
 
 // packages/channel-core/src/identity/id_status.ts
+import * as dns from "node:dns/promises";
 var IdStatusClient = class {
   constructor(fetchImpl = fetch, resolveTxt3 = dns.resolveTxt, now = Date.now, options = {}) {
     this.fetchImpl = fetchImpl;
@@ -9131,13 +9129,23 @@ var RegistryResolver = class _RegistryResolver {
     const read = this.forcedReads.get(key);
     if (read) this.forcedReads.set(key, { ...read, failed });
   }
-  /** Addressless receive authority comes only from the selected delivery team.
-   * Each registry has independent key/log caches; no address is manufactured. */
-  async verifyReceivedIdentity(teamID, stableID, did, checkpointFor, early) {
+  /** An addressless sender's key is read at the registry their presented ID
+   * chain selects when that registry's status evidence verifies the chain for
+   * this exact sender and key, otherwise at the selected delivery team's
+   * (docs/identity-messaging-contract.md, "Received global senders without an
+   * address"; aweb-adyx.43.2). Each registry has independent key/log caches;
+   * no address is manufactured. An ID the team's registry already verified
+   * (checkpointHeldAt) is not moved to another registry by a chain. */
+  async verifyReceivedIdentity(teamID, stableID, did, checkpointFor, idChain, checkpointHeldAt, early) {
     try {
       const separator = teamID.indexOf(":");
       if (separator < 1 || teamID.indexOf(":", separator + 1) !== -1) throw new Error("invalid delivery team");
-      const registryURL = (await this.discoverRegistry(teamID.slice(separator + 1))).replace(/\/+$/, "");
+      const teamRegistryURL = (await this.discoverRegistry(teamID.slice(separator + 1))).replace(/\/+$/, "");
+      const registryURL = await this.senderChainRegistry(teamRegistryURL, idChain, stableID, did);
+      if (registryURL === null) throw new Error("the registry the sender's ID chain selects does not verify it");
+      if (registryURL !== teamRegistryURL && checkpointHeldAt?.(teamRegistryURL)) {
+        throw new Error("the team's registry already verified this ID; its chain does not move it");
+      }
       let scoped = this.receivedRegistries.get(registryURL);
       if (!scoped) {
         scoped = new _RegistryResolver(this.fetchImpl, this.resolveTxtImpl, this.now, { defaultRegistryURL: this.defaultRegistryURL });
@@ -9145,7 +9153,8 @@ var RegistryResolver = class _RegistryResolver {
       }
       const checkpoint = checkpointFor?.(registryURL);
       if (checkpoint) scoped.seedVerifiedHead(registryURL, stableID, checkpoint);
-      const answer = early?.take(teamID, stableID, this.now());
+      const taken = early?.take(teamID, stableID, this.now());
+      const answer = registryURL === teamRegistryURL ? taken : void 0;
       return { registryURL, result: await scoped.verifyStableIdentityAtRegistry(registryURL, stableID, did, true, answer) };
     } catch (error) {
       return { registryURL: "", result: { outcome: "OK_DEGRADED", error: String(error) } };
@@ -9170,6 +9179,68 @@ var RegistryResolver = class _RegistryResolver {
     answer.catch(() => {
     });
     return new EarlyReceivedKeyRead(teamID, stableID, startedAt, answer);
+  }
+  /** The registry a presented ID chain selects for an addressless sender, the
+   * team's registry when it selects none, or null when the selection decides
+   * nothing. The chain's domain is a lookup hint: its own _awid record, read
+   * independently of the team's pin, names the registry, and a registry other
+   * than the team's is used only when its status evidence verifies the chain
+   * for this sender and key, as the server's selected_id_registry requires.
+   * The team's registry is never asked in place of a selection that fails. */
+  async senderChainRegistry(teamRegistryURL, idChain, stableID, did) {
+    if (idChain === void 0 || idChain === null) return teamRegistryURL;
+    let chain;
+    try {
+      const decoded = decodeIdChain(new TextEncoder().encode(canonicalJSONValue(idChain, "invalid chain")));
+      if (!decoded.ok) return teamRegistryURL;
+      chain = decoded.value;
+    } catch {
+      return teamRegistryURL;
+    }
+    const subject = { id: stableID, did_key: did, team_member_did_aw: null, team_member_did_key: null };
+    const plan = idStatusRequest(chain, subject);
+    if (plan.lookup !== "status") return teamRegistryURL;
+    const domain = plan.request.domain;
+    let authority;
+    try {
+      authority = await discoverAuthoritativeRegistry(domain, this.resolveTxtImpl, null);
+    } catch {
+      return teamRegistryURL;
+    }
+    if (!authority.registryURL) return teamRegistryURL;
+    if (isFrozenRegistry(authority.registryURL)) return null;
+    let selected;
+    try {
+      selected = canonicalServerOrigin(authority.registryURL);
+    } catch {
+      return null;
+    }
+    if (selected === canonicalServerOrigin(teamRegistryURL)) return teamRegistryURL;
+    if (!authority.controllerDid) return null;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5e3);
+    try {
+      const response = await this.fetchImpl(`${selected}/v1/id-certificates/status`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(plan.request),
+        redirect: "error",
+        signal: controller.signal
+      });
+      if (!response.ok) return null;
+      const status = await readBoundedJSON(response);
+      if (!status || typeof status !== "object" || Array.isArray(status)) return null;
+      const evidence = {
+        status,
+        age_seconds: 0,
+        namespace_authority: { domain, dns_name: authority.dnsName, inherited: authority.inherited, controller_key: authority.controllerDid }
+      };
+      return verifyIdChain(chain, subject, evidence).identity_valid === true ? selected : null;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
   }
   /** Enrollment from the very key snapshot used to authenticate an addressless sender. */
   async receivedIdEnrollment(teamID, stableID, did) {
@@ -10720,11 +10791,19 @@ var SenderTrustManager = class {
       return check;
     }
     if (!this.teamID || membership.team_id !== this.teamID) return check;
-    const verified = await this.registry.verifyReceivedIdentity(this.teamID, stableID, context.fromDID, (registryURL) => {
-      const head = context.pinStore.receivedIdentityCheckpoint(registryURL, stableID);
-      check.checkpoint = head;
-      return head;
-    }, context.earlyKeyRead);
+    const verified = await this.registry.verifyReceivedIdentity(
+      this.teamID,
+      stableID,
+      context.fromDID,
+      (registryURL) => {
+        const head = context.pinStore.receivedIdentityCheckpoint(registryURL, stableID);
+        check.checkpoint = head;
+        return head;
+      },
+      context.senderIdChain,
+      (registryURL) => context.pinStore.receivedIdentityCheckpoint(registryURL, stableID) !== void 0,
+      context.earlyKeyRead
+    );
     if (verified.result.error) console.error("aweb: received sender identity verification:", verified.result.error);
     if (verified.result.outcome === "HARD_ERROR") check.status = "identity_mismatch";
     if (verified.result.outcome === "OK_VERIFIED" && verified.result.currentDidKey === context.fromDID && verified.result.verifiedHead) {
@@ -12275,6 +12354,7 @@ async function normalizeAndPersistMessageTrust(options, msg, fromAlias, fromAddr
         // signed-envelope normalization cannot supply membership authority.
         senderAddress: fromAddress?.trim() || (msg.signed_from?.includes("/") ? msg.signed_from : ""),
         senderMembership: msg.sender_membership,
+        senderIdChain: msg.id_chain,
         presentationRoster,
         senderTeamID: msg.signed_from_team_id,
         projectedSenderDID: msg.projected_from_did,

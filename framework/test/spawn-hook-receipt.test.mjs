@@ -9,7 +9,7 @@ import { dirname, join } from "node:path";
 import { CLI, git, v2Deployment } from "./helpers/v2-deployment.mjs";
 import { contentDigest } from "../lib/remote.mjs";
 import { writeLock } from "../lib/packages.mjs";
-import { runFaulted } from "./helpers/fs-gate-preload.mjs";
+import { runFaulted, startGated } from "./helpers/fs-gate-preload.mjs";
 import { FAKE_CAPABILITY, providerDeployment } from "./helpers/session-provider-fixture.mjs";
 import { processStartToken, thisScope } from "../lib/worktree-hooks.mjs";
 import { spawn as spawnChild } from "node:child_process";
@@ -276,12 +276,32 @@ test("a recorded group from another process scope (a home moved, T21): retire se
 
 test("frame 1's file sync fails before its rename (T22b): no ack, no effect, a broken receipt contract naming the sync, and retire is handed what the marker held before, {}", async (t) => {
   const fx = deployment(t);
-  // An fsync takes a descriptor, so the gate matches every one: armed once the hook is about to send
-  // frame 1, the first is frame 1's file sync.
-  const r = runFaulted([CLI, "spawn", "dev", "--name", "dev-t22b", "--no-launch", "--json"], { cwd: fx.dep, env: fx.env, gateDir: join(fx.base, "faults-t22b"),
-    gates: [{ name: "filesync", fn: "fsyncSync", prefix: "", armed: join(fx.root, "dev-t22b.sending-1"), nth: 1, throws: "EIO" }] });
-  assert.deepEqual(r.fired, ["filesync"]);
-  brokeReceipt(fx, "dev-t22b", r, /receipt frame 1 was not committed: the marker's file sync failed \(EIO\), before its rename: the marker is as it was; it was not acknowledged, and its process group was ended/, {});
+  const name = "dev-t22b";
+  const sending = join(fx.root, `${name}.sending-1`);
+  const gateDir = join(fx.base, "faults-t22b");
+  const run = startGated([CLI, "spawn", "dev", "--name", name, "--no-launch", "--json"], { cwd: fx.dep, env: fx.env, gateDir,
+    gates: [
+      { name: "group", fn: "writeFileSync", prefix: "", contains: '"hookPgid":' },
+      { name: "frame", fn: "writeFileSync", prefix: "", contains: '"step": "intended"', when: "after" },
+      { name: "filesync", fn: "fsyncSync", prefix: "", armed: join(gateDir, "frame.entered"), throws: "EIO" },
+    ] });
+  try {
+    // The hook can announce frame 1 before the kernel syncs the group marker. Force that order.
+    await run.waitGate("group");
+    await waitUntil(() => existsSync(sending), "the hook announces frame 1 before the kernel syncs its group marker");
+    run.release("group");
+    // The durable writer syncs this descriptor immediately after writing the frame's bytes.
+    await run.waitGate("frame");
+    assert.equal(run.entered("filesync"), false, "the group marker sync did not take the fault");
+    run.release("frame");
+    const { code, stdout, stderr, timedOut } = await run.done;
+    assert.deepEqual(timedOut, []);
+    assert.equal(run.entered("filesync"), true, "frame 1's file sync took the fault");
+    const result = { status: code, stdout, stderr, json: () => JSON.parse(stdout.trim().split("\n").pop()) };
+    brokeReceipt(fx, name, result, /receipt frame 1 was not committed: the marker's file sync failed \(EIO\), before its rename: the marker is as it was; it was not acknowledged, and its process group was ended/, {});
+  } finally {
+    await run.finish();
+  }
   assert.deepEqual(lines(fx, "ledger"), []);
 });
 

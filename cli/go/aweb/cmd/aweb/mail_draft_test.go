@@ -16,6 +16,14 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 )
 
+// The message IDs of the drafts that the tests read: a draft names its mail
+// by a UUID.
+const (
+	mail1 = "1b2c3d4e-0000-4000-8000-000000000001"
+	mail2 = "1b2c3d4e-0000-4000-8000-000000000002"
+	mail3 = "1b2c3d4e-0000-4000-8000-000000000003"
+)
+
 func draftJSON(t *testing.T, messageID string, seq int, text string, final bool) string {
 	t.Helper()
 	return draftKindJSON(t, messageID, seq, "text", text, final)
@@ -44,7 +52,7 @@ func TestSendDraftLinesSendsEachLineUntilTheInputEnds(t *testing.T) {
 	reader, writer := io.Pipe()
 	go func() {
 		defer writer.Close()
-		for _, line := range []string{draftJSON(t, "m-1", 1, "He", false), "\n", draftJSON(t, "m-1", 2, "Hello", true)} {
+		for _, line := range []string{draftJSON(t, mail1, 1, "He", false), "\n", draftJSON(t, mail1, 2, "Hello", true)} {
 			_, _ = writer.Write([]byte(line))
 			time.Sleep(50 * time.Millisecond)
 		}
@@ -89,12 +97,12 @@ func TestSendDraftLinesKeepsOnlyTheNewestWaitingDraftOfEachMail(t *testing.T) {
 			return nil
 		})
 	}()
-	_, _ = writer.Write([]byte(draftJSON(t, "m-1", 1, "a", false)))
+	_, _ = writer.Write([]byte(draftJSON(t, mail1, 1, "a", false)))
 	<-firstStarted
 	for seq := 2; seq <= 5; seq++ {
-		_, _ = writer.Write([]byte(draftJSON(t, "m-1", seq, strings.Repeat("a", seq), seq == 5)))
+		_, _ = writer.Write([]byte(draftJSON(t, mail1, seq, strings.Repeat("a", seq), seq == 5)))
 	}
-	_, _ = writer.Write([]byte(draftJSON(t, "m-2", 1, "other", false)))
+	_, _ = writer.Write([]byte(draftJSON(t, mail2, 1, "other", false)))
 	writer.Close()
 	// The lines above are read while the first send is still held.
 	time.Sleep(100 * time.Millisecond)
@@ -106,7 +114,7 @@ func TestSendDraftLinesKeepsOnlyTheNewestWaitingDraftOfEachMail(t *testing.T) {
 	for _, draft := range sent {
 		got = append(got, [2]any{draft.MessageID, draft.Seq})
 	}
-	want := [][2]any{{"m-1", 1}, {"m-1", 5}, {"m-2", 1}}
+	want := [][2]any{{mail1, 1}, {mail1, 5}, {mail2, 1}}
 	if len(got) != len(want) {
 		t.Fatalf("sent %v, want %v", got, want)
 	}
@@ -145,15 +153,15 @@ func TestSendDraftLinesAStatusThatWaitsNeverReplacesTheAnswersText(t *testing.T)
 			return nil
 		})
 	}()
-	_, _ = writer.Write([]byte(draftKindJSON(t, "m-1", 1, "received", "", false)))
+	_, _ = writer.Write([]byte(draftKindJSON(t, mail1, 1, "received", "", false)))
 	<-firstStarted
 	for _, line := range []string{
-		draftKindJSON(t, "m-1", 2, "text", "I look at", false),
-		draftKindJSON(t, "m-1", 3, "text", "I look at the file.", false),
-		draftKindJSON(t, "m-1", 4, "step", "Read the file", false),
-		draftKindJSON(t, "m-1", 5, "thinking_started", "", false),
-		draftKindJSON(t, "m-2", 1, "step", "Another mail's step", false),
-		draftKindJSON(t, "m-1", 6, "step", "Run the tests", false),
+		draftKindJSON(t, mail1, 2, "text", "I look at", false),
+		draftKindJSON(t, mail1, 3, "text", "I look at the file.", false),
+		draftKindJSON(t, mail1, 4, "step", "Read the file", false),
+		draftKindJSON(t, mail1, 5, "thinking_started", "", false),
+		draftKindJSON(t, mail2, 1, "step", "Another mail's step", false),
+		draftKindJSON(t, mail1, 6, "step", "Run the tests", false),
 	} {
 		_, _ = writer.Write([]byte(line))
 	}
@@ -168,7 +176,7 @@ func TestSendDraftLinesAStatusThatWaitsNeverReplacesTheAnswersText(t *testing.T)
 	for _, draft := range sent {
 		got = append(got, [3]any{draft.MessageID, draft.Seq, draft.Kind})
 	}
-	want := [][3]any{{"m-1", 1, "received"}, {"m-1", 3, "text"}, {"m-2", 1, "step"}, {"m-1", 6, "step"}}
+	want := [][3]any{{mail1, 1, "received"}, {mail1, 3, "text"}, {mail2, 1, "step"}, {mail1, 6, "step"}}
 	if len(got) != len(want) {
 		t.Fatalf("sent %v, want %v", got, want)
 	}
@@ -182,6 +190,71 @@ func TestSendDraftLinesAStatusThatWaitsNeverReplacesTheAnswersText(t *testing.T)
 	}
 }
 
+// A line that the server would refuse is reported before it waits: it never
+// replaces a valid draft of the same mail that waits.
+func TestSendDraftLinesReportsAnInvalidLineAndKeepsTheDraftThatWaits(t *testing.T) {
+	t.Parallel()
+	reader, writer := io.Pipe()
+	firstStarted := make(chan struct{})
+	release := make(chan struct{})
+	var mu sync.Mutex
+	var sent []awid.MessageDraft
+	var once sync.Once
+	var errOut bytes.Buffer
+	done := make(chan error, 1)
+	go func() {
+		done <- sendDraftLines(context.Background(), reader, &errOut, 0, func(_ context.Context, draft awid.MessageDraft) error {
+			once.Do(func() {
+				close(firstStarted)
+				<-release
+			})
+			mu.Lock()
+			sent = append(sent, draft)
+			mu.Unlock()
+			return nil
+		})
+	}()
+	_, _ = writer.Write([]byte(draftKindJSON(t, mail1, 1, "received", "", false)))
+	<-firstStarted
+	for _, line := range []string{
+		draftKindJSON(t, mail1, 2, "text", "So far", false),
+		draftKindJSON(t, mail1, 3, "step", "Read the file", false),
+		draftKindJSON(t, mail1, 4, "received", "a mark with text", false),
+		draftKindJSON(t, mail1, 5, "tool", "Read the file", false),
+		draftKindJSON(t, mail1, 6, "text", "So far, and final", true),
+		draftKindJSON(t, mail1, 7, "step", "Run the tests", true),
+		draftKindJSON(t, "m-1", 8, "text", "not a UUID", false),
+	} {
+		_, _ = writer.Write([]byte(line))
+	}
+	writer.Close()
+	// The lines above are read while the first send is still held.
+	time.Sleep(100 * time.Millisecond)
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	got := make([][2]any, 0, len(sent))
+	for _, draft := range sent {
+		got = append(got, [2]any{draft.Seq, draft.Kind})
+	}
+	want := [][2]any{{1, "received"}, {3, "step"}, {6, "text"}}
+	if len(got) != len(want) {
+		t.Fatalf("sent %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("sent %v, want %v", got, want)
+		}
+	}
+	report := errOut.String()
+	for _, refused := range []string{"draft 4 of message " + mail1 + ": aweb: a received draft is a mark", "draft 5 of message " + mail1 + ": aweb: a draft's kind is", "draft 7 of message " + mail1 + ": aweb: a step draft is never final", "draft 8 of message m-1: aweb: a draft needs the UUIDs"} {
+		if !strings.Contains(report, refused) {
+			t.Errorf("stderr does not report %q:\n%s", refused, report)
+		}
+	}
+}
+
 func TestSendDraftLinesReportsABadLineAndAFailedSendAndGoesOn(t *testing.T) {
 	t.Parallel()
 	reader, writer := io.Pipe()
@@ -190,8 +263,8 @@ func TestSendDraftLinesReportsABadLineAndAFailedSendAndGoesOn(t *testing.T) {
 		for _, line := range []string{
 			"not json\n",
 			`{"message_id":"m-0","sequence":1}` + "\n",
-			draftJSON(t, "m-1", 1, "refused", false),
-			draftJSON(t, "m-2", 1, "taken", false),
+			draftJSON(t, mail1, 1, "refused", false),
+			draftJSON(t, mail2, 1, "taken", false),
 		} {
 			_, _ = writer.Write([]byte(line))
 			time.Sleep(50 * time.Millisecond)
@@ -200,7 +273,7 @@ func TestSendDraftLinesReportsABadLineAndAFailedSendAndGoesOn(t *testing.T) {
 	var errOut bytes.Buffer
 	var sent []string
 	err := sendDraftLines(context.Background(), reader, &errOut, 0, func(_ context.Context, draft awid.MessageDraft) error {
-		if draft.MessageID == "m-1" {
+		if draft.MessageID == mail1 {
 			return errors.New("503 Live drafts are not available now")
 		}
 		sent = append(sent, draft.MessageID)
@@ -209,11 +282,11 @@ func TestSendDraftLinesReportsABadLineAndAFailedSendAndGoesOn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(sent) != 1 || sent[0] != "m-2" {
+	if len(sent) != 1 || sent[0] != mail2 {
 		t.Fatalf("sent: %v", sent)
 	}
 	report := errOut.String()
-	if strings.Count(report, "a line is not a draft") != 2 || !strings.Contains(report, "draft 1 of message m-1: 503") {
+	if strings.Count(report, "a line is not a draft") != 2 || !strings.Contains(report, "draft 1 of message "+mail1+": 503") {
 		t.Fatalf("stderr:\n%s", report)
 	}
 }
@@ -306,7 +379,7 @@ func TestSendDraftLinesWaitsTheIntervalAfterEachSend(t *testing.T) {
 	t.Parallel()
 	const interval = 40 * time.Millisecond
 	var lines strings.Builder
-	for _, id := range []string{"m-1", "m-2", "m-3"} {
+	for _, id := range []string{mail1, mail2, mail3} {
 		lines.WriteString(draftJSON(t, id, 1, id, false))
 	}
 	var starts, ends []time.Time

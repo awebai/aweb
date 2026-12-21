@@ -7,6 +7,10 @@ network to SUBNET (compose.test.yaml gives the resolver, the front and SMTP fixe
 registry its served namespaces and a standing signer. The registry signs standing with its configured signer, as a
 deployment's does: its origin is HTTPS, so AWID_STANDING_SIGNING_KEY_FILE loads, and no app code is replaced.
 
+A case may ask for member standing on its server, as server/docker-compose.own.yml runs it
+(AWEB_MEMBER_STANDING=true): the world is ready only once the server has logged that its standing clock is trusted,
+the line docs/own-servers-install.md has its operator check.
+
 The run owns everything it makes:
 - WORK (fresh; on the gate's daemon-visible bind root) holds state.json, written with the Compose project's name
   before any service starts, so teardown always knows what to remove;
@@ -55,6 +59,10 @@ SIGNER_IN_REGISTRY = "/run/aweb-test/standing.pem"
 SERVER_HOST = "service.awebai.org"
 SERVER_NAMESPACE = "awebai.org"
 SERVER_SERVICES = ["server-db", "server-redis", "server"]
+# The line a server with member standing logs at its start when it can admit by standing
+# (aweb standing_admission.build_standing_feeds; awid standing_clock.kernel_clock_report).
+STANDING_CLOCK_LINE = "Member standing's clock is "
+STANDING_CLOCK_TRUSTED = STANDING_CLOCK_LINE + "trusted"
 # Case m's operator services in one served namespace D other than awebai.org: the key holder and the mailbox
 # verifier (started by the case on the world's network as holder and verifier) behind the front at holder.D and
 # verify.D, and the compose test world's smtp service, Mailpit at the verified case m's digest, at mail.D on the
@@ -233,11 +241,27 @@ def zone_text(zone: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-def corefile(served: dict) -> str:
-    """One block per zone; no forwarder, so every other name is refused."""
+# The live service's names. A forwarding world never serves them: it must not answer for the trust roots it
+# forwards to.
+LIVE_NAMES = ("aweb.ai", "awdid.org", "awid.ai")
+
+
+def corefile(served: dict, forward: bool = False) -> str:
+    """One block per zone. With no forwarder every other name is refused; with FORWARD every other name goes to
+    the resolver the DNS container was given, unchanged (`forward . /etc/resolv.conf`)."""
     return "".join(
         f"{name} {{\n    file /zones/{name}.db\n    errors\n}}\n" for name in served
-    )
+    ) + (". {\n    forward . /etc/resolv.conf\n    errors\n}\n" if forward else "")
+
+
+def refuse_live_zones(served: dict) -> None:
+    """A forwarding world serves no zone that is, holds or lies under a live name."""
+    for name in served:
+        for live in LIVE_NAMES:
+            if name == live or name.endswith("." + live) or live.endswith("." + name):
+                raise Refused(
+                    f"a forwarding world cannot serve {name}: it would answer for the live {live}"
+                )
 
 
 def add_txt(served: dict, name: str, value: str, replace: bool = False) -> dict:
@@ -267,6 +291,11 @@ def add_txt(served: dict, name: str, value: str, replace: bool = False) -> dict:
     return zone
 
 
+# Caddy's error log writes a failed request whole, its query and headers (the AWID service token and the ID chain
+# among them), through the default logger even with no access log: the front writes none.
+FRONT_GLOBAL = "{\n    log default {\n        exclude http.log.error\n    }\n}\n"
+
+
 def caddyfile(
     origin: str,
     upstream: str = "registry:8010",
@@ -277,7 +306,7 @@ def caddyfile(
         [(f"https://{SERVER_HOST}", "server:8000")] if server else []
     )
     sites += [(f"https://{host}", route) for host, route in (services or {}).items()]
-    return "".join(
+    return FRONT_GLOBAL + "".join(
         f"{site} {{\n    tls /tls/server.pem /tls/server.key\n    reverse_proxy {to}\n}}\n"
         for site, to in sites
     )
@@ -307,6 +336,11 @@ def server_services(work: Path, state: dict) -> dict:
             "AWEB_DISCOVERY_ORIGIN": origin,
             "AWEB_REQUIRE_REGISTERED_CERTIFICATES": "true",
             "AWEB_ENFORCE_TEAM_KEY_PINS": "true",
+            **(
+                {"AWEB_MEMBER_STANDING": "true"}
+                if state["server"]["member_standing"] == "on"
+                else {}
+            ),
         },
     )
     write_env(
@@ -539,10 +573,18 @@ def claim(
     loss: tuple[str, str] | None = None,
     server_image: str | None = None,
     services: str | None = None,
+    member_standing: bool = False,
+    forward_dns: bool = False,
 ) -> dict:
     """WORK, fresh, for this world alone, and its state naming the project: nothing else is touched, so work that
     already exists (another world's or not) is refused before any Docker call."""
     served = zones(origin, namespaces, FRONT_IP)
+    if member_standing and not server_image:
+        raise Refused(
+            "member standing is the server's: a world without one cannot have it"
+        )
+    if forward_dns:
+        refuse_live_zones(served)
     if server_image:
         if SERVER_NAMESPACE not in served or served[SERVER_NAMESPACE]["registry"]:
             raise Refused(
@@ -570,12 +612,13 @@ def claim(
         "dns_ip": DNS_IP,
         "ca_pem": str(work / "world" / "tls" / "ca.pem"),
         "image": awid_image,
+        "forward_dns": forward_dns,
         "loss": dict(zip(("method", "path"), loss_target(*loss))) if loss else None,
         "server": {
             "host": SERVER_HOST,
             "origin": f"https://{SERVER_HOST}",
             "image": server_image,
-            "member_standing": "off",
+            "member_standing": "on" if member_standing else "off",
             "live": None,
         }
         if server_image
@@ -662,7 +705,7 @@ def start(work: Path, state: dict, run=subprocess.run, clock=time) -> dict:
         )
     write(
         work / "world" / "dns" / "Corefile",
-        corefile(state["zones"]).encode("utf-8"),
+        corefile(state["zones"], bool(state.get("forward_dns"))).encode("utf-8"),
         0o644,
     )
     (work / "world" / "front" / "Caddyfile").write_text(
@@ -718,6 +761,8 @@ def start(work: Path, state: dict, run=subprocess.run, clock=time) -> dict:
         if state["server"]:
             wait_ready(work, state, run, clock, state["server"]["origin"] + "/live")
             state["server"]["live"] = "200"
+            if state["server"]["member_standing"] == "on":
+                standing_clock(work, state, run)
     except WorldNotReady:
         # Kept beside the failure for its diagnosis; held's teardown still follows, and this failure stays first.
         try:
@@ -748,6 +793,8 @@ def up(
     loss: tuple[str, str] | None = None,
     server_image: str | None = None,
     services: str | None = None,
+    member_standing: bool = False,
+    forward_dns: bool = False,
 ) -> dict:
     """claim then start, with no teardown of its own: `held` is the world's owner."""
     return start(
@@ -762,10 +809,30 @@ def up(
             loss,
             server_image,
             services,
+            member_standing,
+            forward_dns,
         ),
         run=run,
         clock=clock,
     )
+
+
+def standing_clock(work: Path, state: dict, run) -> None:
+    """The server with member standing logged, at its start, that its standing clock is trusted; otherwise the world
+    is not ready, and what it logged instead is the reason."""
+    logged = call(
+        run, compose(work, state, "logs", "--no-color", "server"), work, state
+    )
+    said = [
+        line[line.index(STANDING_CLOCK_LINE) :]
+        for line in (logged.stdout or "").splitlines()
+        if STANDING_CLOCK_LINE in line
+    ]
+    if logged.returncode or not any(x.startswith(STANDING_CLOCK_TRUSTED) for x in said):
+        raise WorldNotReady(
+            f"the server did not log that its standing clock is trusted (exit {logged.returncode}): "
+            f"{said or tail(logged.stderr)}"
+        )
 
 
 def wait_ready(work: Path, state: dict, run, clock, url: str) -> None:
@@ -982,6 +1049,8 @@ def held(
     server_image: str | None = None,
     services: str | None = None,
     outcome: dict | None = None,
+    member_standing: bool = False,
+    forward_dns: bool = False,
 ):
     """The world for one case. Teardown is armed only once this call has claimed WORK; the case's own failure
     stays the raised one, with teardown's errors attached as a note; a case that passed fails if its world could
@@ -998,6 +1067,8 @@ def held(
             loss,
             server_image,
             services,
+            member_standing,
+            forward_dns,
         ),
         None,
     )

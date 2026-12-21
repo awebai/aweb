@@ -290,6 +290,20 @@ test("a founder home's admission that did not end is asked again: the member it 
   assert.match(changed.warning, /original admission intent could not be verified/);
 });
 
+test("a founder home is asked again only for a hand-off binding: a hosted or a team-key-home binding asks nothing", (t) => {
+  for (const team of [{ admission: "hosted", api_base: "https://app.example/api" }, { admission_home: "/team-key" }]) {
+    const h = home(t);
+    const started = startedSeat(h, "import", team);
+    const intent = artifactRefs(h).intent("admit");
+    const request = JSON.stringify({ call: { arguments: { team: "admin", namespace: "acme.example", did: MEMBER, name: "dev-1" } } });
+    writeFileSync(intent, request);
+    const pinned = createHash("sha256").update(request).digest("hex");
+    const asked = withStep(started, "admit", { state: "intended", attempt_key: "k", intent: { path: intent, sha256: pinned } });
+    const r = retire(h, asked);
+    assert.deepEqual([r.ran, r.meta], [[], { retired: false, reason: "seat_admission_unsettled" }], JSON.stringify(team));
+  }
+});
+
 test("an admission whose outcome is not known, or not the receipt's, keeps the home", (t) => {
   const h = home(t);
   const intended = withStep(startedSeat(h, "import"), "admit", { state: "intended", attempt_key: "k", intent: { path: "/i", sha256: "0".repeat(64) } });

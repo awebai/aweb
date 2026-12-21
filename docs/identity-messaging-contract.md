@@ -571,14 +571,27 @@ Encrypted-envelope normalization never overwrites this server-attested field.
 For an addressless global sender, the client reports `verified` only when the
 message signature verifies, recipient binding passes, the projection is active
 and binds the signed stable ID to the selected delivery team, and the public
-DID key/log read at that team's registry establishes that the signer is the
-current key. Identity proof comes from AWID; current membership comes from the
+DID key/log read at the registry selected below establishes that the signer is
+the current key. Identity proof comes from AWID; current membership comes from the
 delivery server. Self-custodial and grant recipients use the same checks. A
 grant recipient binds delivery to its resident identity, not its session key.
 No private AWID member read or additional custody permission is needed.
 
-The registry is selected from the delivery team's configuration/authority,
-never a sender-supplied URL, alias, or unrelated global identity's home registry.
+The registry is the delivery team's (from its configuration/authority), unless
+the message's ID chain selects another, and never a sender-supplied URL, alias,
+or unrelated global identity's home registry. The chain is unverified and its
+domain only a lookup hint: the client reads that domain's own `_awid` record,
+independently of the team's registry pin, and uses the registry it names only
+when that registry's ID-certificate status, checked against the record's
+controller, gives `identity_valid` for this exact sender ID and signing key
+(the server's `selected_id_registry` rule). The DID key/log is then read there.
+A registry that does not hold the ID, cannot be read, or does not verify the
+chain gives `verification_stale`, with no retry at the team's or any other
+registry. A chain whose domain has no record, or whose record names no registry
+or the team's, selects the team's registry. An ID the team's registry already
+holds a receive checkpoint for keeps its continuity there: a chain selecting
+another registry gives `verification_stale`. The membership projection alone
+never establishes the key. Go and channel-core apply the same rule.
 Key/log caches and durable receive checkpoints are scoped by registry and stable
 ID. Existing rotation/log and anti-rollback checks apply. A wrong key or inactive
 membership gives `identity_mismatch`; an unavailable registry, missing projection

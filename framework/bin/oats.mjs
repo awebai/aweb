@@ -269,7 +269,7 @@ const lifecycleFail = (e, fallback, details, exit) => {
 const spawnFail = (e) => lifecycleFail(e, "E_SPAWN_FAILED", spawnRefusalDetails(e), e?.code === "E_INTERRUPTED" ? e.exitStatus : undefined);
 const jsonOk = (result) => { console.log(JSON.stringify({ schemaVersion: 1, ok: true, result, ...envelopeWarnings() })); };
 // Text mode (or a JSON answer printed before the read): the warning goes to stderr, never stdout.
-process.on("exit", () => { const w = runtimeNameWarning(); if (w && !warningDelivered) process.stderr.write(`oats: warning: ${w.message}\n`); });
+process.on("exit", () => { const w = runtimeNameWarning(); if (w && !warningDelivered) process.stderr.write(`${clientCommand()}: warning: ${w.message}\n`); });
 
 function shortPath(p) {
   if (!p) return p;
@@ -1530,7 +1530,7 @@ async function worktreeCmd() {
       console.log(r.rolledBack
         ? `rolled back the interrupted add of ${r.path}; branch ${r.branch} ${r.branchKept ? `kept${r.branchKeptReason ? ` (${r.branchKeptReason})` : ""}` : "not left behind"}`
         : `removed ${r.path}; branch ${r.branch} kept`);
-      for (const w of r.warnings || []) console.error(`oats: warning: ${w}`);
+      for (const w of r.warnings || []) console.error(`${clientCommand()}: warning: ${w}`);
       return;
     }
     const r = await W.worktreeAdd(resolve(home), { purpose: value("purpose"), branch: value("branch"), base: value("base"), repo: value("repo"), preview: args.includes("--preview") });
@@ -1542,7 +1542,7 @@ async function worktreeCmd() {
       return;
     }
     console.log(r.resumed ? `${r.path} is already made (branch ${r.branch} from ${r.base} @ ${String(r.baseOid).slice(0, 12)}); nothing was run` : `made ${r.path}: branch ${r.branch} from origin's ${r.base} @ ${String(r.baseOid).slice(0, 12)}${r.hooks.length ? `; worktree hooks: ${r.hooks.map((h) => `${h.capability} ${h.ok ? "ok" : "FAILED"}`).join(", ")}` : ""}`);
-    for (const w of r.warnings || []) console.error(`oats: warning: ${w}`);
+    for (const w of r.warnings || []) console.error(`${clientCommand()}: warning: ${w}`);
   } catch (e) {
     if (TYPED_CLI_FAILURES.has(e?.code)) throw e;
     return lifecycleFail(e, "E_LIFECYCLE_FAILED", e.details, e.exitStatus);
@@ -1898,7 +1898,7 @@ function commandSession() {
 /** What the read session found worth telling the operator (a remote that cannot serve partial fetches),
  *  once, on stderr when the command ends: stdout, and so every JSON answer, is unchanged. */
 function sayReadNotices() {
-  for (const notice of readSession?.notices.splice(0) ?? []) process.stderr.write(`oats: warning: ${notice}\n`);
+  for (const notice of readSession?.notices.splice(0) ?? []) process.stderr.write(`${clientCommand()}: warning: ${notice}\n`);
 }
 /** Which kernel command forms take --max-age: THE allow-list (docs/desktop-cli-api.md "Observation reuse").
  *  → null when this form reads with observation reuse, else the E_BAD_ARGS message. `head` is argv before `--`.
@@ -1951,16 +1951,16 @@ function remoteCacheDir() {
 }
 /** Say a lifted read's answer (lib/read-call.mjs: `{ exit, answer, stderr }`) as the command always did. JSON
  *  mode prints the answer (`indent`: status's document is printed indented; a failure envelope never is),
- *  text mode a failure as `oats: <message>`; then the read session's notices, and a failure exits. On a
+ *  text mode a failure as `${clientCommand()}: <message>`; then the read session's notices, and a failure exits. On a
  *  text failure the deprecated-name warning comes before the notices, as the exit hooks said them. */
 function sayRead(read, { indent } = {}) {
   if (JSON_MODE) {
     if (read.answer && Object.hasOwn(read.answer, "warnings")) warningDelivered = true;
     console.log(read.exit === 0 && indent ? JSON.stringify(read.answer, null, indent) : JSON.stringify(read.answer));
   } else {
-    console.error(`oats: ${read.answer.error.message}`);
+    console.error(`${clientCommand()}: ${read.answer.error.message}`);
     const w = runtimeNameWarning();
-    if (w && !warningDelivered) { process.stderr.write(`oats: warning: ${w.message}\n`); warningDelivered = true; }
+    if (w && !warningDelivered) { process.stderr.write(`${clientCommand()}: warning: ${w.message}\n`); warningDelivered = true; }
   }
   process.stderr.write(read.stderr);
   if (read.exit) process.exit(read.exit);
@@ -1989,12 +1989,12 @@ async function harnessTokenCmd() {
     return cmdFail("E_BAD_ARGS", usage);
   }
   try {
-    const result = await harnessToken({ action: args[2], harness: args[3], server: valueFlag("server"), name: valueFlag("name"), input: args.includes("--stdin") ? process.stdin : undefined }, { debug: args.includes("--debug") ? (line) => console.error(`oats: ${line}`) : undefined });
+    const result = await harnessToken({ action: args[2], harness: args[3], server: valueFlag("server"), name: valueFlag("name"), input: args.includes("--stdin") ? process.stdin : undefined }, { debug: args.includes("--debug") ? (line) => console.error(`${clientCommand()}: ${line}`) : undefined });
     if (JSON_MODE) jsonOk(result);
     else {
       console.log(result.action === "set" ? `Installed ${result.harness} credential for ${result.name} on ${result.server}: ${result.fingerprint}.` : result.action === "remove" ? `Removed ${result.harness} credential for ${result.name} on ${result.server}.` : `${result.harness} credential for ${result.name} on ${result.server}: ${result.fingerprint}, replaced ${result.replacedAt}.`);
       for (const row of result.staleInstances ?? []) console.log(terminalText(`  ${row.instance} (${row.agent}): started ${row.startedAt}; picks up the token at its next start.`));
-      for (const warning of result.warnings) console.error(`oats: warning: ${warning}`);
+      for (const warning of result.warnings) console.error(`${clientCommand()}: warning: ${warning}`);
     }
   } catch (e) { cmdFail(e.code || "E_HARNESS_TOKEN_DELIVERY", JSON_MODE ? e.message : terminalText(e.message)); }
 }
@@ -2230,6 +2230,14 @@ function printSyncReport(ctx, synced) {
 async function takeAutomationSnapshot(ctx, discovery, lock, { write = true } = {}) {
   const kinds = await automationKinds(ctx.deploymentDir, lock, ctx.remoteOptions);
   const found = await A.discoverAutomations(discovery, { remote: kinds.remote, memberName: memberLabel, kinds: [kinds.trigger, kinds.schedule], previous: A.readSnapshot(ctx.deploymentDir) });
+  // An organisation's directory adds the automations its applied aweb-org.yaml declares (lib/org-automations.mjs).
+  if (ctx.local?.organisation) {
+    const { discoverOrgAutomations } = await import("../lib/org-automations.mjs");
+    const taken = Object.fromEntries(Object.entries(found.byKind).map(([kind, list]) => [kind, new Set(list.map((a) => a.id))]));
+    const org = await discoverOrgAutomations(ctx.deploymentDir, { kinds: [kinds.trigger, kinds.schedule], taken });
+    for (const [kind, list] of Object.entries(org.byKind)) found.byKind[kind] = [...found.byKind[kind], ...list].sort((x, y) => x.id.localeCompare(y.id));
+    found.problems.push(...org.problems);
+  }
   const snap = A.snapshotOf(discovery, found, { souls: A.soulIndexOf(discovery, memberLabel) });
   // A workspace with no triggers or schedules leaves nothing behind (onboard creates what the
   // kernel needs and nothing else); a snapshot that existed is replaced, so a removal lands.
@@ -3916,7 +3924,7 @@ async function sessionCmd(home = flag("home")) {
       // stderr, before the client takes the terminal, and only when something was removed.
       const onSwept = ({ sessions, tables }) => {
         const n = (count, what) => `${count} ${what}${count === 1 ? "" : "s"}`;
-        if (sessions + tables > 0) console.error(`oats: removed ${n(sessions, "leftover viewer session")} and ${n(tables, "key table")} of earlier attaches`);
+        if (sessions + tables > 0) console.error(`${clientCommand()}: removed ${n(sessions, "leftover viewer session")} and ${n(tables, "key table")} of earlier attaches`);
       };
       // --no-status-line (feature session-attach-no-status-line): a viewer without its status line,
       // the scroll keys, for a caller that shows them itself.
@@ -4113,7 +4121,7 @@ function stopCmd() {
 /** Prints a stop's receipt. */
 function stopAnswer(receipt) {
   // Not part of the receipt, whose shape is contract: on stderr in both modes.
-  for (const w of receipt[STOP_WARNINGS] || []) console.error(`oats: warning: ${w}`);
+  for (const w of receipt[STOP_WARNINGS] || []) console.error(`${clientCommand()}: warning: ${w}`);
   if (JSON_MODE) { jsonOk(receipt); return; }
   for (const r of receipt.results) console.log(`  ${r.instance}: ${r.ok ? (r.stopped ? "stopped" : `already ${r.state}`) : `${r.code} — ${r.message}`}`);
   console.log(stopClosingLine(receipt));
@@ -4328,7 +4336,7 @@ async function onboardCmd() {
   catch (e) { listed = { code: typeof e?.code === "string" && e.code.startsWith("E_") ? e.code : "E_DEPLOYMENTS_WRITE", message: String(e?.message ?? e) }; }
   const result = { onboardApi: 2, standalone: standalone || undefined, local: localFile, dir, agents: join(dir, "agents"), lock: synced.lockFile, sync: synced.report, hosting, next: { clone: clones, spawn: spawnHint, souls: soulNames.slice(0, 3) }, listed };
   if (JSON_MODE) { jsonOk(result); return; }
-  if (listed !== true) console.error(`oats: ${shortPath(dir)} was onboarded, but not added to this computer's deployments list: ${listed.message}`);
+  if (listed !== true) console.error(`${clientCommand()}: ${shortPath(dir)} was onboarded, but not added to this computer's deployments list: ${listed.message}`);
 
   console.log(`Onboarded ${shortPath(dir)} into workspace ${workspaceName(synced.discovery)} (${synced.discovery.key} @ ${short(synced.discovery.commit)}).${standalone ? `\n  (${standaloneNote(synced.discovery, { from: " from here" })})` : ""}\n`);
   printSyncReport(ctx, synced);
@@ -4802,7 +4810,7 @@ async function recordCmd(sub) {
     // imported into this process, so the variable is set here, over whatever the caller's
     // environment held; packages/record imports nothing of the kernel.
     const { node, warning } = stableNode({ consequence: "the capture hooks and the capture service stop when it goes away", remedy: "run `oats setup` again" });
-    if (warning) console.error(`oats: warning: ${warning}`);
+    if (warning) console.error(`${clientCommand()}: warning: ${warning}`);
     process.env.OATS_NODE_BIN = node;
   }
   await import(new URL(`../packages/record/bin/${sub}.mjs`, import.meta.url));
@@ -4944,7 +4952,7 @@ async function serverCmd() {
     } catch (e) { warnings.push(`workspace key unknown: ${e.message}; oats server check ${id} learns it once the host answers`); }
     if (JSON_MODE) { jsonOk({ id, ...entry, ...operatorRoute, workspaceKey: entry.workspaceKey ?? null, file: SERVERS_FILE(), ...(warnings.length ? { warnings } : {}) }); return; }
     console.log(`Registered server ${id} → ssh ${entry.sshHost}, workspace ${entry.workspace}${entry.workspaceKey ? ` (workspace ${entry.workspaceKey})` : ""} (${shortPath(SERVERS_FILE())}). Verify it with \`oats server check ${id}\`.`);
-    for (const w of warnings) console.error(`oats: warning: ${w}`);
+    for (const w of warnings) console.error(`${clientCommand()}: warning: ${w}`);
     return;
   }
   if (sub === "remove") {
@@ -5039,7 +5047,7 @@ function capabilityRouteCmd() {
   if (JSON_MODE) {
     if (!r.stdout?.length) bail(r.status === 255 ? "E_SSH" : "E_REMOTE_ENVELOPE", r.status === 255 ? `ssh to ${server.sshHost} failed running ${shown} on server ${id}` : `${shown} on server ${id} exited ${r.status} with no envelope`, { server: id, status: r.status });
     process.stdout.write(r.stdout);
-  } else if (r.status === 255) console.error(`oats: ${shown} on server ${id} ended with exit 255 (ssh to ${server.sshHost} failed, or the command itself exited 255)`);
+  } else if (r.status === 255) console.error(`${clientCommand()}: ${shown} on server ${id} ended with exit 255 (ssh to ${server.sshHost} failed, or the command itself exited 255)`);
   process.exitCode = r.status;
 }
 
@@ -5192,7 +5200,7 @@ async function serverRouteCmd() {
     // ssh exits 255 for its own failures: a link that died under the viewer
     // (keepalives unanswered, the master or the host's sshd gone), or one
     // never made. Say what is known rather than ending silently.
-    if (r.status === 255) console.error(`\noats: ssh to ${route.target.sshHost} ended with an error (exit 255); if the link was lost, the instance keeps running on ${id}. Reattach with: oats session attach --server ${id} --home ${shellQuote(route.home)}${detachKey !== undefined ? ` --detach-key ${shellQuote(detachKey)}` : ""}`);
+    if (r.status === 255) console.error(`\n${clientCommand()}: ssh to ${route.target.sshHost} ended with an error (exit 255); if the link was lost, the instance keeps running on ${id}. Reattach with: oats session attach --server ${id} --home ${shellQuote(route.home)}${detachKey !== undefined ? ` --detach-key ${shellQuote(detachKey)}` : ""}`);
     process.exit(r.status ?? 1);
   }
   // A spawn's argv is checked here, before the server is contacted.
@@ -5383,7 +5391,7 @@ if (cmd && KERNEL_COMMANDS.has(cmd) && wantsHelp) { if (JSON_MODE) { jsonOk({ co
 if (cmd === "spawn") { const task = spawnTaskAsFlag(args); if (task.problem) cmdFail(task.problem.code, task.problem.message); args.splice(0, args.length, ...task.argv); }
 // A deprecated alias of the related-work flag or verb (lib/command-flags.mjs SAME_WORK_ALIASES) works as the
 // new spelling, and says so once on stderr, never in a --json answer: before it runs or is sent to a host.
-{ const deprecated = sameWorkDeprecation(rawArgs); if (deprecated) process.stderr.write(`oats: ${deprecated}\n`); }
+{ const deprecated = sameWorkDeprecation(rawArgs); if (deprecated) process.stderr.write(`${clientCommand()}: ${deprecated}\n`); }
 // Session resume and continue are local only (#1559, D1): a server manages its own instances.
 if (cmd === "session" && args[1] === "start" && flag("server") !== undefined && args.includes("--resume")) cmdFail("E_BAD_ARGS", RESUME_LOCAL_ONLY);
 if (cmd === "session" && args[1] === "start" && flag("server") !== undefined && args.includes("--continue")) cmdFail("E_BAD_ARGS", "--continue is local only: run it on the deployment host");
@@ -5448,7 +5456,7 @@ else if (cmd === "experimental") await experimentalCmd();
 else if (cmd && Object.hasOwn(REMOVED_VERBS, cmd)) {
   const message = `unknown command "${cmd}" — removed by the workspace model v2; use ${REMOVED_VERBS[cmd]}`;
   if (JSON_MODE) jsonFail("E_UNKNOWN_COMMAND", message, { removed: cmd, replacement: REMOVED_VERBS[cmd] });
-  console.error(`oats: ${message}\n`);
+  console.error(`${clientCommand()}: ${message}\n`);
   console.log(usageText());
   process.exit(1);
 }
@@ -5459,7 +5467,7 @@ else if (cmd && !cmd.startsWith("--") && !HELP_WORDS.has(cmd) && await capabilit
 // text must NOT contaminate stdout — still one envelope object, nonzero exit.
 else if (cmd && !cmd.startsWith("--") && !HELP_WORDS.has(cmd) && JSON_MODE) jsonFail("E_UNKNOWN_COMMAND", `unknown command "${cmd}" — no kernel subcommand or active capability namespace matches`);
 else {
-  if (cmd && !HELP_WORDS.has(cmd) && !cmd.startsWith("--")) console.error(`oats: unknown command "${cmd}" — no kernel subcommand or active capability namespace matches\n`);
+  if (cmd && !HELP_WORDS.has(cmd) && !cmd.startsWith("--")) console.error(`${clientCommand()}: unknown command "${cmd}" — no kernel subcommand or active capability namespace matches\n`);
   console.log(usageText());
   // exitCode, not exit(): the usage is ~20 KB, and exit() cuts off whatever a pipe has not drained yet.
   process.exitCode = cmd && !HELP_WORDS.has(cmd) ? 1 : 0;
@@ -5990,7 +5998,7 @@ Layers: ${LAYERS.join(", ")}. Workspace model v2: docs/design/2026-09-23-workspa
   // After a retire has returned, nothing is answered as an error, a typed failure included (the dispatch).
   if (retireReturned || !TYPED_CLI_FAILURES.has(e?.code)) throw e;
   // Same two renderings as every other typed failure: one envelope on stdout in
-  // --json mode, one `oats: <message>` line on stderr otherwise. The message
+  // --json mode, one `${clientCommand()}: <message>` line on stderr otherwise. The message
   // already names the offending file — the readers re-raise it with one.
   if (JSON_MODE) jsonFail(e.code, e.message, e.details?.unconfirmed === true ? e.details : undefined);
   die(e.message);

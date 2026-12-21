@@ -218,7 +218,7 @@ func personMessaging(ctx context.Context, p *personSelection, team, operation st
 		return messaging{}, err
 	}
 	if membership.awebURL == "" {
-		return messaging{}, usage("human %s's membership of %s is not connected; run `aweb workspace connect --team %s --human %s --human-domain %s` first (you may leave out the last two if you are signed in as them here)", record.StableID, membership.teamID, membership.teamID, record.StableID, record.Domain)
+		return messaging{}, usage("human %s's membership of %s is not connected; run `aweb team connect --team %s --human %s --human-domain %s` first (you may leave out the last two if you are signed in as them here)", record.StableID, membership.teamID, membership.teamID, record.StableID, record.Domain)
 	}
 	session, err := custody.session(p, selected)
 	if err != nil {
@@ -459,7 +459,7 @@ func personTeamService(ctx context.Context, resolver awid.TXTResolver, given, pe
 	return base, nil
 }
 
-// executePersonConnect is workspace connect's person form, aw's runHumanConnect
+// executePersonConnect is team connect's person form, aw's runHumanConnect
 // (cmd/aw/human_participation.go:296-337) with the standing connect's checks.
 // Before any request to the service: serviceURL is an exact canonical base;
 // the person is at a terminal, their record and chain are current as a

@@ -619,14 +619,14 @@ def connect(home, team_id):
             "--json",
             "--identity-home",
             home,
-            "workspace",
+            "team",
             "connect",
             "--service",
             SERVER,
             "--team",
             team_id,
         ),
-        "aweb workspace connect",
+        "aweb team connect",
     )
 
 
