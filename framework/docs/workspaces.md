@@ -136,7 +136,12 @@ act on those alone, on this machine. They refuse a directory whose nearest
 file is an `oats-local.yaml`, or that has neither (`E_LOCAL_MISSING`), and
 `--server` (`E_BAD_ARGS`). `stop`, `start` and `retire` refuse an agent whose
 record is not of an organisation's directory, such as one OATS made there
-before it became one (`E_HOME_MISMATCH`).
+before it became one (`E_HOME_MISMATCH`). Before its first agent the
+directory has no `agents/`: `aweb status` answers that there are no agents yet,
+with the `aweb spawn` command that starts one, and exits 0, and its `--json`
+lists none. `stop`, `start` and `retire` say the same and refuse
+(`E_NO_DEPLOYMENT`). A spawn of a soul no team offers names the ones the teams
+do, and the command that starts one (`E_SOUL_UNKNOWN`).
 
 `aweb session input --home <home> --text-file <file>` types a line into the
 session of an organisation's agent, and `aweb session inspect --home <home>`

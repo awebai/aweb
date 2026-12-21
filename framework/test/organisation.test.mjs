@@ -108,7 +108,8 @@ test("a team starts only the souls it offers, and the file aweb org create write
   org.write(`organization: acme.example\nrepositories: [${souls.ref}]\nteams:\n  admin: {}\n  product: { souls: [helper] }\n`);
   const { error } = org.spawn("helper", "--team", "admin");
   assert.equal(error.code, "E_TEAM_ADMIN");
-  assert.match(error.message, /aweb spawn helper --team product$/);
+  // The first-run analysis, J42.
+  assert.equal(error.message, "Agents do not start in the admin team, which only manages the organization. To start this one in product, run:\n\n  aweb spawn helper --team product");
   assert.equal(org.spawn("other", "--team", "product").error.code, "E_TEAM_NOT_ELIGIBLE");
   assert.equal(org.spawn("helper", "--team", "product").error, undefined);
 });
@@ -649,11 +650,24 @@ async function beside(t, { under = false } = {}) {
   };
 }
 const spawnHelper = (w, options) => w.aweb(["spawn", "helper", "--team", "product", "--no-launch"], options);
+// An agent the organisation does not offer is named, with the ones it does and the command (the first-run
+// analysis, J41).
+test("an agent the organisation does not offer says which it does, and how to start one", async (t) => {
+  const w = await beside(t);
+  const { error } = w.aweb(["spawn", "nope", "--team", "product", "--no-launch", "--harness", "claude"]);
+  assert.equal(error?.code, "E_SOUL_UNKNOWN", JSON.stringify(error));
+  assert.equal(error.message, 'No agent called "nope" can be started in this organization. The ones you can start are: helper. To start one, run:\n\n  aweb spawn helper --team product');
+  w.untouched();
+});
 const VERBS = [["status"], ["stop", "theirs"], ["start", "theirs"], ["retire", "theirs", "--force"], ["retire", "theirs", "--plan"]];
 
 test("an organisation's agents are its own directory's, not the nearest agents/ above it", async (t) => {
   const w = await beside(t, { under: true });
-  for (const args of VERBS) assert.equal(w.aweb(args).error?.code, "E_NO_DEPLOYMENT", args.join(" "));
+  // Before its first agent the organisation's roster is empty (the first-run analysis, T4c), and the
+  // commands that need an agent refuse.
+  const empty = w.aweb(["status"]);
+  assert.deepEqual([empty.error, empty.agents], [undefined, []], JSON.stringify(empty));
+  for (const args of VERBS.slice(1)) assert.equal(w.aweb(args).error?.code, "E_NO_DEPLOYMENT", args.join(" "));
   assert.equal(spawnHelper(w).error, undefined);
   for (const args of VERBS.slice(1)) assert.equal(w.aweb(args).error?.code, "E_SESSION_UNKNOWN", args.join(" "));
   // Nor the nearest below it, in an agent's own work.
@@ -709,7 +723,8 @@ test("where OATS runs, and where nothing does, every command refuses", async (t)
     for (const args of [...VERBS, ["spawn", "dev", "--no-launch", "--harness", "claude"]]) {
       const { error } = w.aweb(args, { cwd, env: { PI_AGENTS_ROOT: w.fx.root } });
       assert.equal(error?.code, "E_LOCAL_MISSING", `${args.join(" ")} in ${cwd}`);
-      assert.match(error.message, /your organisation's directory/);
+      // The first-run analysis, J40.
+      assert.equal(error.message, "This directory is not part of an organization. Go to your organization's directory, the one that holds aweb-org.yaml, and run the command again. If you have not made an organization yet, run:\n\n  aweb org create NAME");
     }
   }
   assert.equal(w.aweb(["stop", "theirs", "--server", "elsewhere"]).error.code, "E_BAD_ARGS");
