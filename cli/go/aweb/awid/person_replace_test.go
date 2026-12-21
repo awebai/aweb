@@ -68,3 +68,37 @@ func TestPersonReplaceEnvelopesMatchTheServiceVectors(t *testing.T) {
 		}
 	}
 }
+
+// A lookup answer goes into the cancel's signed path and claims, so one whose
+// instruction could steer the old key's signature to another route, or whose
+// replacement is not a canonical did:aw, is refused: nothing is cancelled.
+func TestALookupAnswerOutOfFormIsRefused(t *testing.T) {
+	id := func(seed byte) string {
+		key := make([]byte, ed25519.SeedSize)
+		key[0] = seed
+		return ComputeStableID(ed25519.NewKeyFromSeed(key).Public().(ed25519.PublicKey))
+	}
+	replaced, replacement := id(1), id(2)
+	answer := func(instruction, old, new string) []byte {
+		return []byte(`{"instruction":"` + instruction + `","replaced":"` + old + `","replacement":"` + new + `","moves_at":"2026-12-22T10:00:00+00:00"}`)
+	}
+	if r, err := decodePersonReplacement(answer("6f1e2d3c-4b5a-4978-8a6b-5c4d3e2f1a0b", replaced, replacement), replaced); err != nil || r.Instruction != "6f1e2d3c-4b5a-4978-8a6b-5c4d3e2f1a0b" || r.Replacement != replacement {
+		t.Fatalf("a good answer: %+v, %v", r, err)
+	}
+	for _, bad := range [][]byte{
+		answer("a/../b", replaced, replacement),
+		answer("x?y", replaced, replacement),
+		answer("a#b", replaced, replacement),
+		answer("a%2Fb", replaced, replacement),
+		answer("..", replaced, replacement),
+		answer("", replaced, replacement),
+		answer("ok", id(3), replacement),
+		answer("ok", replaced, "did:aw:not canonical"),
+		answer("ok", replaced, "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"),
+		answer("ok", replaced, replaced),
+	} {
+		if r, err := decodePersonReplacement(bad, replaced); err == nil {
+			t.Fatalf("an answer out of form was taken: %s -> %+v", bad, r)
+		}
+	}
+}

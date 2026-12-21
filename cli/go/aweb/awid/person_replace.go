@@ -10,8 +10,15 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 )
+
+// personReplaceInstruction is the form of an instruction the service names a
+// replacement by. It goes into the path the old key signs, so nothing else is
+// accepted: no "/", "?", "#", "." or "%" can steer the signature to another
+// route.
+var personReplaceInstruction = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 // PersonReplacement is a pending replacement of a person's ID, as the hosted
 // service answers its old key's lookup: the instruction that names it, the
@@ -111,11 +118,7 @@ func (c PersonReplaceClient) Lookup(ctx context.Context, replaced string) (*Pers
 	}
 	switch {
 	case status == http.StatusOK:
-		var r PersonReplacement
-		if err := json.Unmarshal(body, &r); err != nil || r.Instruction == "" || r.Replaced != replaced || r.Replacement == "" {
-			return nil, fmt.Errorf("the service's lookup answer is malformed")
-		}
-		return &r, nil
+		return decodePersonReplacement(body, replaced)
 	case status == http.StatusNotFound && refusalCode(body) == "no_replacement_pending":
 		return nil, nil
 	}
@@ -173,6 +176,19 @@ func (c PersonReplaceClient) send(ctx context.Context, e PersonReplaceEnvelope) 
 		return 0, nil, err
 	}
 	return response.StatusCode, answer, nil
+}
+
+// decodePersonReplacement is a lookup answer for replaced, refused unless
+// every field has its form: the instruction a bounded token, replaced the ID
+// asked about, and the replacement a canonical did:aw other than it. What it
+// returns goes into the cancel's signed path and claims.
+func decodePersonReplacement(body []byte, replaced string) (*PersonReplacement, error) {
+	var r PersonReplacement
+	if err := json.Unmarshal(body, &r); err != nil || !personReplaceInstruction.MatchString(r.Instruction) ||
+		r.Replaced != replaced || !ownerDIDAW.MatchString(r.Replacement) || r.Replacement == replaced {
+		return nil, fmt.Errorf("the service's lookup answer is malformed; nothing was cancelled")
+	}
+	return &r, nil
 }
 
 // refusalCode is the code of a {"detail":{"code":...}} refusal, or empty.

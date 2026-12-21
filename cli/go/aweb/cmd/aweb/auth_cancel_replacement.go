@@ -88,7 +88,11 @@ func executeCancelReplacement(ctx context.Context, selection personlocal.Selecti
 		return cancelReplacementOutput{State: "none_pending", Replaced: selection.ID}, nil
 	}
 	out := cancelReplacementOutput{Replaced: pending.Replaced, Replacement: pending.Replacement, MovesAt: pending.MovesAt}
-	yes, err := confirm(fmt.Sprintf("Cancel the replacement of %s by %s (moves at %s)? [y/N] ", pending.Replaced, pending.Replacement, pending.MovesAt))
+	when := ""
+	if pending.MovesAt != "" {
+		when = " (moves at " + pending.MovesAt + ")"
+	}
+	yes, err := confirm(fmt.Sprintf("Cancel the replacement of %s by %s%s? [y/N] ", pending.Replaced, pending.Replacement, when))
 	if err != nil {
 		return cancelReplacementOutput{}, err
 	}
