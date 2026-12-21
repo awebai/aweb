@@ -35,22 +35,26 @@ and sign in.
 
 ## 1. Install
 
-In a terminal, download the installer, check it, and run it. On macOS:
+In a terminal, run this one command. It downloads the installer, checks it,
+and runs it only if the check passes. On macOS:
 
 ```sh
-curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/8b56dbe2418164c733cc2d52e4223bc3e3319234/scripts/install-aweb.sh
-echo "1fc3fc4b5a1460ef0afc04ed011a7d79712cf32552dcba348e9c7113f45d85d7  install-aweb.sh" | shasum -a 256 -c
-sh install-aweb.sh
+curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/8b56dbe2418164c733cc2d52e4223bc3e3319234/scripts/install-aweb.sh &&
+  echo "1fc3fc4b5a1460ef0afc04ed011a7d79712cf32552dcba348e9c7113f45d85d7  install-aweb.sh" | shasum -a 256 -c &&
+  sh install-aweb.sh
 ```
 
-On Linux, the second line is:
+On Linux:
 
 ```sh
-echo "1fc3fc4b5a1460ef0afc04ed011a7d79712cf32552dcba348e9c7113f45d85d7  install-aweb.sh" | sha256sum -c
+curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/8b56dbe2418164c733cc2d52e4223bc3e3319234/scripts/install-aweb.sh &&
+  echo "1fc3fc4b5a1460ef0afc04ed011a7d79712cf32552dcba348e9c7113f45d85d7  install-aweb.sh" | sha256sum -c &&
+  sh install-aweb.sh
 ```
 
-Stop unless it says `install-aweb.sh: OK`. The link names the exact reviewed
-installer, so the check shows you run that installer and no other.
+The link names the exact reviewed installer, and the check shows you run that
+installer and no other. If the check fails, the command stops with `FAILED`
+and runs nothing.
 
 The installer downloads the newest aweb release for your machine from
 [aweb's releases](https://github.com/awebai/aweb/releases). It checks every file
@@ -58,10 +62,20 @@ against the release's `checksums.txt` before it installs anything. If the
 checksums are missing, or a file doesn't match them, it stops and installs
 nothing.
 
-To install a particular release, name it in the last line:
+To install a particular release, name it in the last line. On macOS:
 
 ```sh
-AWEB_VERSION=1.2.3 sh install-aweb.sh
+curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/8b56dbe2418164c733cc2d52e4223bc3e3319234/scripts/install-aweb.sh &&
+  echo "1fc3fc4b5a1460ef0afc04ed011a7d79712cf32552dcba348e9c7113f45d85d7  install-aweb.sh" | shasum -a 256 -c &&
+  AWEB_VERSION=1.2.3 sh install-aweb.sh
+```
+
+On Linux:
+
+```sh
+curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/8b56dbe2418164c733cc2d52e4223bc3e3319234/scripts/install-aweb.sh &&
+  echo "1fc3fc4b5a1460ef0afc04ed011a7d79712cf32552dcba348e9c7113f45d85d7  install-aweb.sh" | sha256sum -c &&
+  AWEB_VERSION=1.2.3 sh install-aweb.sh
 ```
 
 Install with these commands, not by downloading the files in a browser: until
@@ -69,7 +83,8 @@ the Mac build is signed, macOS blocks a copy a browser downloaded.
 
 ## 2. If the installer stopped
 
-If it printed a `chmod` command, run that command, then run step 1 again.
+If it printed a `chmod` command, run that command, then run `sh install-aweb.sh`
+again.
 Node.js installed with nvm on Ubuntu needs this.
 
 If it refused a directory because its group can write to it, as some Linux
