@@ -358,20 +358,29 @@ never batch this step.
 
 ## The aweb client
 
-`aweb-vX.Y.Z` or `aweb-vX.Y.Z-rc.N` publishes the `aweb` client.
+`aweb-vX.Y.Z` or `aweb-vX.Y.Z-rc.N` releases the `aweb` client.
 `.github/workflows/aweb-release.yml` checks the tag, then runs
 `scripts/build-aweb-release.sh` once. That builds the release pair for each
 supported platform, darwin/arm64 and linux/amd64, from the tagged commit:
 - the archive;
 - that platform's `aweb-release-pair` installer;
 - the pair's build receipt.
-It writes `checksums.txt` over every file. The workflow publishes those bytes as
-the tag's GitHub Release on `awebai/aweb`, marked as a prerelease for an `-rc`.
-It publishes only while the tag on `origin` still names the commit the files
-were built from. It then downloads them again and verifies them, while the tag
-still names that commit. `--verify` refuses unless the directory holds exactly
-the six files of that version and `checksums.txt`, each matching, with every
-receipt naming that version, its platform and the commit.
+It writes `checksums.txt` over every file. It then writes
+`release-manifest.json`, which lists those files and `checksums.txt` with
+their sha256 and size, and `release-statement.txt`, the statement the release
+key signs (`scripts/aweb-release-manifest.mjs create`).
+
+The workflow creates the tag's GitHub Release on `awebai/aweb` as a draft with
+those bytes, marked as a prerelease for an `-rc`. It drafts only while the tag
+on `origin` still names the commit the files were built from. It then
+downloads them again and verifies them, while the tag still names that commit.
+`--verify` refuses unless:
+- the directory holds exactly the six files of that version, `checksums.txt`,
+  the manifest and the statement;
+- each file matches;
+- every receipt names that version, its platform and the commit;
+- the manifest and statement are those files', that version's and that
+  commit's.
 
 Build and check the same release locally, without publishing:
 
@@ -382,6 +391,55 @@ scripts/build-aweb-release.sh --verify "$HOME/aweb-release" --version 1.2.3 --co
 
 The output's parent directories must be writable only by you, because each pair
 is installed there once. A shared `/tmp` is refused.
+
+### Signing the aweb client
+
+`scripts/install-aweb.sh` installs a release only if `release-manifest.sig`
+holds a signature of `release-statement.txt` by a key it pins, for exactly the
+version it installs and no older than its pinned minimum, and every file it
+installs matches the signed manifest. Without the signature, a release cannot
+be installed. The pins are in `scripts/aweb-release-pins.json`.
+`scripts/generate-aweb-install-verifier.mjs` writes them, and the one verifier
+`scripts/aweb-release-verify.cjs`, into the installer. CI refuses an installer
+that does not carry them (`--check`). The installer pins no key until the
+release key is set up. Until then it refuses every release.
+
+The release key is an on-device Ed25519 key in PIV slot 9c of a YubiKey with
+firmware 5.7 or later, PIN and touch ALWAYS. The signing runs on the operator's
+machine; no runner holds the key. The draft run's summary names the tag and
+the commit SHA it built and drafted. That SHA is the one the release is
+approved at, and every step below names it, from a clean checkout of
+`awebai/aweb` whose `origin` is that repository:
+
+1. Download the draft and check it at that commit:
+   `gh release download aweb-vV --repo awebai/aweb --dir draft`, then
+   `scripts/build-aweb-release.sh --verify draft --version V --commit SHA`.
+2. Sign the statement on the YubiKey: `ykman script
+   scripts/sign_aweb_release_statement.py --serial SERIAL --public-key KEY.pem
+   --statement draft/release-statement.txt --signature raw-signature`. It
+   shows the exact statement, asks you to type SIGN, asks for the PIV PIN and
+   for a touch, and writes the raw signature only when it verifies. One failed
+   command stops the ceremony. Do not guess PINs, regenerate keys or change
+   the device's configuration.
+3. `node scripts/aweb-release-manifest.mjs attach-signature --dir draft
+   --key-id KEY_ID --raw-signature raw-signature` writes
+   `draft/release-manifest.sig` only once the release verifies with it and
+   the installer's pins.
+4. `node scripts/aweb-release-manifest.mjs publish --dir draft --version V
+   --commit SHA` checks that `origin`'s tag `aweb-vV` names SHA, that the
+   release is signed at SHA and that the hosted release is still a draft. It
+   uploads `release-manifest.sig` to the draft, downloads the draft and
+   requires exactly the approved files, byte for byte, verified. It then
+   checks the tag again and publishes the draft. Any failure stops it, and
+   the release stays a draft.
+5. Read the published release back: `node scripts/aweb-release-manifest.mjs
+   readback --url https://github.com/awebai/aweb/releases/download/aweb-vV
+   --version V --commit SHA`. It requires the tag to name SHA. It downloads
+   the signed metadata first and authenticates it for V at SHA, then
+   downloads and verifies the files the authenticated manifest names.
+
+With GitHub's immutable releases on for the repository, a published release's
+tag and assets cannot change afterwards.
 
 ## PyPI publication
 

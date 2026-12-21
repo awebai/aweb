@@ -20,6 +20,13 @@ on:
       - "scripts/install-aweb.sh"
       - "scripts/test-install-aweb.mjs"
       - "scripts/test-aweb-install-pin.mjs"
+      - "scripts/aweb-release-verify.cjs"
+      - "scripts/aweb-release-manifest.mjs"
+      - "scripts/aweb-release-pins.json"
+      - "scripts/generate-aweb-install-verifier.mjs"
+      - "scripts/test-aweb-release-signing.mjs"
+      - "scripts/sign_aweb_release_statement.py"
+      - "scripts/test_sign_aweb_release_statement.py"
       - "docs/native-aweb-install.md"
       - ".github/workflows/aweb-release.yml"
 
@@ -55,6 +62,16 @@ jobs:
       - name: The install page runs the installer it pins
         if: github.event_name == 'pull_request'
         run: node --test scripts/test-aweb-install-pin.mjs
+      - uses: astral-sh/setup-uv@v7
+        if: github.event_name == 'pull_request'
+      - name: The YubiKey signing script, without a device
+        if: github.event_name == 'pull_request'
+        run: uv run --project server python -m unittest scripts/test_sign_aweb_release_statement.py
+      - name: The signed release manifest, and the installer carries its verifier and pins
+        if: github.event_name == 'pull_request'
+        run: |
+          node --test scripts/test-aweb-release-signing.mjs
+          node scripts/generate-aweb-install-verifier.mjs --check
       - name: The tag names a release version at this commit
         if: github.event_name == 'push'
         run: python3 scripts/publish_release.py --check-tag "$GITHUB_REF_NAME"
@@ -78,7 +95,7 @@ jobs:
           retention-days: 7
 
   publish:
-    name: Publish the GitHub Release and read it back
+    name: Draft the GitHub Release and read it back
     if: github.event_name == 'push'
     needs: build
     runs-on: ubuntu-latest
@@ -94,10 +111,12 @@ jobs:
         with:
           name: aweb-release
           path: release
-      # The commit the remote tag names now: the files are published only
-      # if it is the commit they were built from (docs/release.md: one exact
-      # tested commit), and read back only while it still is.
-      - name: Publish the verified files
+      # The commit the remote tag names now: the files are drafted only if it
+      # is the commit they were built from (docs/release.md: one exact tested
+      # commit), and read back only while it still is. The draft has every
+      # file but the signature; the operator signs the statement, uploads
+      # release-manifest.sig and publishes the draft (docs/release.md).
+      - name: Draft the verified files
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -109,11 +128,11 @@ jobs:
           scripts/build-aweb-release.sh --verify release --version "$version" --commit "$tagged"
           prerelease=()
           [[ "$version" == *-rc.* ]] && prerelease=(--prerelease)
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
             --title "aweb $version" "${prerelease[@]}" \
             --notes "The aweb client $version for macOS (Apple silicon) and Linux (x86-64). Install it as docs/native-aweb-install.md says." \
             release/*
-      - name: Read the release back
+      - name: Read the draft back
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -122,6 +141,8 @@ jobs:
           gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --dir readback
           tagged="$(scripts/aweb-release-tag-commit.sh "$GITHUB_REF_NAME")"
           [[ "$tagged" == "$GITHUB_SHA" ]] \
-            || { echo "$GITHUB_REF_NAME now names $tagged, not $GITHUB_SHA, which this run built and published" >&2; exit 1; }
+            || { echo "$GITHUB_REF_NAME now names $tagged, not $GITHUB_SHA, which this run built and drafted" >&2; exit 1; }
           scripts/build-aweb-release.sh --verify readback --version "$version" --commit "$tagged"
           cmp release/checksums.txt readback/checksums.txt
+          cmp release/release-statement.txt readback/release-statement.txt
+          echo "Drafted $GITHUB_REF_NAME at $tagged. Sign its release-statement.txt and publish it with --commit $tagged, as docs/release.md says." >> "$GITHUB_STEP_SUMMARY"

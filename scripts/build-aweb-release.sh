@@ -12,12 +12,17 @@
 #   aweb-release-pair-OS-ARCH     that platform's installer
 #   build-receipt-OS-ARCH.json    the pair's receipt, naming both
 # checksums.txt is sha256sum's format, as goreleaser writes it for aw: one
-# "SHA256  NAME" line for every other file, sorted by name.
+# "SHA256  NAME" line for each of those files, sorted by name.
+# release-manifest.json lists those files and checksums.txt, and
+# release-statement.txt is the statement the release key signs
+# (scripts/aweb-release-manifest.mjs create); the signature is added later,
+# as docs/release.md says.
 #
 # --verify refuses unless DIR is exactly VERSION's release built from commit
 # SHA: checksums.txt lists exactly the three files of each platform, each
 # once, DIR holds exactly those files and checksums.txt, each matches its
-# digest, and each receipt names VERSION, its platform and SHA.
+# digest, each receipt names VERSION, its platform and SHA, and the manifest
+# and statement are those files' and VERSION's, at SHA.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PLATFORMS=(darwin/arm64 linux/amd64)
@@ -25,7 +30,7 @@ PLATFORMS=(darwin/arm64 linux/amd64)
 usage() { echo "usage: $0 --version VERSION --out DIR | --verify DIR --version VERSION --commit SHA" >&2; exit 2; }
 
 verify() {
-  node - "$1" "$2" "$3" "${PLATFORMS[@]}" <<'EOF'
+  AWEB_RELEASE_VERIFIER="$ROOT/scripts/aweb-release-verify.cjs" node - "$1" "$2" "$3" "${PLATFORMS[@]}" <<'EOF'
 const fs = require('fs'), path = require('path'), crypto = require('crypto');
 const [dir, version, commit, ...platforms] = process.argv.slice(2);
 const refuse = (why) => { console.error(`${dir}: ${why}`); process.exit(1); };
@@ -46,8 +51,9 @@ lines.forEach((line, i) => {
 });
 for (const name of expected) if (!listed.has(name)) refuse(`checksums.txt does not list ${name}`);
 for (const name of listed.keys()) if (!expected.includes(name)) refuse(`checksums.txt lists ${name}, which is not in aweb ${version}`);
+const own = ['checksums.txt', 'release-manifest.json', 'release-statement.txt'];
 for (const name of fs.readdirSync(dir).sort()) {
-  if (name !== 'checksums.txt' && !listed.has(name)) refuse(`${name} is not in checksums.txt`);
+  if (!own.includes(name) && !listed.has(name)) refuse(`${name} is not in checksums.txt`);
 }
 for (const [name, want] of listed) {
   const file = path.join(dir, name);
@@ -63,7 +69,21 @@ for (const target of platforms) {
   if (receipt.archive !== `aweb-${version}-${name}.tar.gz` || receipt.installer !== `aweb-release-pair-${name}`) refuse(`${file} names ${receipt.archive} and ${receipt.installer}`);
   if (receipt.framework?.source_revision !== commit) refuse(`${file} was built from ${receipt.framework?.source_revision}, not ${commit}`);
 }
-console.log(`${dir}: aweb ${version} from ${commit}, ${listed.size} files matching checksums.txt`);
+// The manifest and statement, before they are signed: the manifest lists
+// exactly these files and checksums.txt, and the statement names it.
+for (const name of own.slice(1)) if (!fs.existsSync(path.join(dir, name))) refuse(`${name} is missing`);
+const { canonical } = require(process.env.AWEB_RELEASE_VERIFIER);
+const manifestBytes = fs.readFileSync(path.join(dir, 'release-manifest.json'));
+const manifest = JSON.parse(manifestBytes);
+const entry = (name) => { const b = fs.readFileSync(path.join(dir, name)); return { sha256: crypto.createHash('sha256').update(b).digest('hex'), size: b.length }; };
+const artifacts = Object.fromEntries([...listed.keys(), 'checksums.txt'].sort().map((name) => [name, entry(name)]));
+if (canonical(manifest) !== manifestBytes.toString('utf8')
+    || canonical(manifest) !== canonical({ artifacts, schema: 'aweb-release-manifest-v1', source_commit: commit, version })) {
+  refuse('release-manifest.json is not the manifest of these files, this version and this commit');
+}
+const statement = `aweb-release-statement-v1\nversion=${version}\nsource_commit=${commit}\nmanifest_sha256=${crypto.createHash('sha256').update(manifestBytes).digest('hex')}\n`;
+if (fs.readFileSync(path.join(dir, 'release-statement.txt'), 'utf8') !== statement) refuse('release-statement.txt is not the statement of release-manifest.json');
+console.log(`${dir}: aweb ${version} from ${commit}, ${listed.size} files matching checksums.txt and the manifest`);
 EOF
 }
 
@@ -123,6 +143,7 @@ done
   printf '%s  %s\n' "$(shasum -a 256 "$name" | cut -d' ' -f1)" "$name"
 done) > "$WORK/checksums.txt"
 mv "$WORK/checksums.txt" "$STAGE/checksums.txt"
+node "$ROOT/scripts/aweb-release-manifest.mjs" create --dir "$STAGE" --version "$VERSION" --commit "$(git -C "$ROOT" rev-parse --verify HEAD)"
 verify "$STAGE" "$VERSION" "$(git -C "$ROOT" rev-parse --verify HEAD)" >/dev/null
 mv "$STAGE" "$OUT"
 cat "$OUT/checksums.txt"

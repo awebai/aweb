@@ -41,7 +41,7 @@ test('a release holds a verified pair for each platform, and --verify refuses an
   const expected = PLATFORMS.flatMap(({ file }) => [
     `aweb-${VERSION}-${file}.tar.gz`, `aweb-release-pair-${file}`, `build-receipt-${file}.json`,
   ]);
-  assert.deepEqual(readdirSync(out).sort(), [...expected, 'checksums.txt'].sort());
+  assert.deepEqual(readdirSync(out).sort(), [...expected, 'checksums.txt', 'release-manifest.json', 'release-statement.txt'].sort());
 
   // checksums.txt is sha256sum's format, sorted by name, one line per other file.
   const lines = readFileSync(join(out, 'checksums.txt'), 'utf8').split('\n');
@@ -80,6 +80,11 @@ test('a release holds a verified pair for each platform, and --verify refuses an
   refused(() => rmSync(archive), /aweb-0\.0\.0-rc\.1-linux-amd64\.tar\.gz is missing/);
   refused(() => writeFileSync(join(out, 'extra'), ''), /extra is not in checksums\.txt/);
   refused(() => rmSync(join(out, 'checksums.txt')), /checksums\.txt is missing/);
+  // The manifest and statement are these files', this version's and this commit's.
+  refused(() => rmSync(join(out, 'release-manifest.json')), /release-manifest\.json is missing/);
+  refused(() => writeFileSync(join(out, 'release-manifest.json'), readFileSync(join(out, 'release-manifest.json'), 'utf8').replace(/"size":\d+/, '"size":1')),
+    /release-manifest\.json is not the manifest of these files/);
+  refused(() => appendFileSync(join(out, 'release-statement.txt'), 'x'), /release-statement\.txt is not the statement/);
   refused(() => appendFileSync(join(out, 'checksums.txt'), `${'0'.repeat(64)}  aweb-release-pair-linux-amd64\n`), /aweb-release-pair-linux-amd64 is listed twice/);
   refused(() => appendFileSync(join(out, 'checksums.txt'), 'not a line\n'), /line 7 of checksums\.txt is not "SHA256  NAME"/);
   refused(() => copyFileSync(join(out, 'checksums.txt'), join(out, 'checksums.txt.bak')), /checksums\.txt\.bak is not in checksums\.txt/);
