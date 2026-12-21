@@ -447,7 +447,10 @@ async def admit_member_standing(
             raise _invalid("standing must be an array of one team statement")
     elif not isinstance(standing, list) or len(standing) != 2:
         raise _invalid(
-            "standing must be an array of the team and ID statements", _NO_ID_STATEMENT
+            "standing must be an array of the team and ID statements",
+            _NO_ID_STATEMENT
+            if isinstance(standing, list) and len(standing) == 1
+            else None,
         )
     team = await _admit_statement(
         feeds,
