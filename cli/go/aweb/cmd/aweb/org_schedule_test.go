@@ -96,6 +96,9 @@ type scheduledWorld struct {
 	mirror []string
 	// remote and ref are the catalog's oats.framework repository and tag.
 	remote, ref string
+	// souls is the organisation's souls repository; tagCommit the commit the
+	// mirror's tag names.
+	souls, tagCommit string
 }
 
 func scheduledOrganisation(t *testing.T, ctx context.Context, source string) scheduledWorld {
@@ -153,7 +156,7 @@ func scheduleIn(t *testing.T, ctx context.Context, w foundedWorld, source string
 	}
 	writeFileMode(t, filepath.Join(w.directory, "aweb-local.yaml"), "organization: github.com/acme/org\nmachine: product/build-1\n", 0o644)
 	remote, ref, mirror := frameworkMirror(t, ctx, source)
-	return scheduledWorld{w: w, commit: commit, remote: remote, ref: ref, mirror: []string{"GIT_CONFIG_COUNT=2",
+	return scheduledWorld{w: w, commit: commit, remote: remote, ref: ref, souls: souls, tagCommit: git(mirror, "rev-parse", "refs/tags/"+ref+"^{commit}"), mirror: []string{"GIT_CONFIG_COUNT=2",
 		"GIT_CONFIG_KEY_0=url.file://" + mirror + ".insteadOf", "GIT_CONFIG_VALUE_0=" + remote,
 		"GIT_CONFIG_KEY_1=protocol.file.allow", "GIT_CONFIG_VALUE_1=always"}}
 }
@@ -450,14 +453,31 @@ func TestTheGateCaseDiagnosticsKeepOnlyTheMirror(t *testing.T) {
 	if _, stderr, err := runRecorded("ls-remote", absentRepo); err == nil || !strings.Contains(stderr, secret) {
 		t.Fatalf("a recorded ls-remote of a missing repository: %v, %q", err, stderr)
 	}
+	// A fetch, in a directory named as a framework cache is, of an object its
+	// remote does not hold: what the tick's failed fetch was.
+	cacheName, wanted, unknown := strings.Repeat("c4", 32), strings.Repeat("ab", 20), strings.Repeat("cd", 20)
+	cacheDir := filepath.Join(t.TempDir(), cacheName)
+	if _, _, err := runRecorded("init", "-q", "--bare", cacheDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, err := runRecorded("-C", cacheDir, "fetch", "-q", "file://"+repoDir, wanted); err == nil || !strings.Contains(stderr, "not our ref") {
+		t.Fatalf("a recorded fetch of an object its remote lacks: %v, %q", err, stderr)
+	}
+	if _, _, err := runRecorded("-C", cacheDir, "fetch", "-q", "file://"+repoDir, unknown); err == nil {
+		t.Fatal("a recorded fetch of another object its remote lacks succeeded")
+	}
 	calls, err := os.ReadFile(log)
 	if err != nil {
 		t.Fatal(err)
 	}
-	recorded := screenGitCalls(string(calls) + secret + "\nfetchx 1 not-found\nfetch 1 s3cret-reason\n")
-	if strings.Contains(string(calls), secret) || recorded.Calls != 3 || recorded.Other != 3 ||
-		!reflect.DeepEqual(recorded.Failed, []string{"ls-remote 128 not-a-repository"}) {
+	recorded := screenGitCalls(string(calls)+secret+"\nfetchx 1 not-found - -\nfetch 1 s3cret-reason - -\nfetch 1 - "+secret+" -\n",
+		map[string]string{cacheName: "package"}, map[string]string{wanted: "tag"})
+	if strings.Contains(string(calls), secret) || recorded.Calls != 6 || recorded.Other != 4 ||
+		!reflect.DeepEqual(recorded.Failed, []string{"ls-remote 128 not-a-repository - -", "fetch 128 not-our-ref package tag", "fetch 128 not-our-ref package other"}) {
 		t.Fatalf("the recorded calls: %q, %+v", calls, recorded)
+	}
+	if data, _ := json.Marshal(recorded); strings.Contains(string(data), cacheName) || strings.Contains(string(data), wanted) {
+		t.Fatalf("the screened calls keep a cache's name or an object id: %s", data)
 	}
 
 	// The recorder passes git's stderr through as it is written, and a kill of
@@ -614,9 +634,14 @@ var (
 	}
 )
 
+// hexGlob is a shell pattern for n lowercase hexadecimal characters.
+func hexGlob(n int) string { return strings.Repeat("[0-9a-f]", n) }
+
 // gitRecorder is a git that runs real and appends, for each call, a line to
-// log in fixed words only: the subcommand (gitRecorderVerbs), git's exit and
-// which of gitRecorderReasons its error matched, or "-". Its streams pass
+// log in fixed words only: the subcommand (gitRecorderVerbs), git's exit,
+// which of gitRecorderReasons its error matched, or "-", and for a failed
+// call the name of its -C directory when that is a framework cache's
+// (64 hex characters) and the object id it names, each or "-". Its streams pass
 // through as git writes them: stderr through tee into a scratch file in
 // log's directory, which a trap removes, as the case's own directory does if
 // the recorder is killed outright.
@@ -629,7 +654,9 @@ func gitRecorder(real, log string) string {
 	scratch := q(filepath.Join(filepath.Dir(log), "git-stderr.XXXXXX"))
 	return "#!/bin/sh\n" +
 		"err=; rcf=\ntrap 'rm -f \"$err\" \"$rcf\"' EXIT\ntrap 'exit 143' TERM INT HUP\n" +
-		"verb=other\nfor a in \"$@\"; do case \"$skip\" in 1) skip=; continue ;; esac\n" +
+		"verb=other; cache=-; oid=-; prev=\nfor a in \"$@\"; do case \"$prev\" in -C) case \"${a##*/}\" in " + hexGlob(64) + ") cache=${a##*/} ;; esac ;; esac; prev=\"$a\"\n" +
+		"  case \"$a\" in " + hexGlob(40) + "|" + hexGlob(64) + ") oid=\"$a\" ;; esac\ndone\n" +
+		"for a in \"$@\"; do case \"$skip\" in 1) skip=; continue ;; esac\n" +
 		"  case \"$a\" in -C|-c) skip=1 ;; -*) ;; *) verb=\"$a\"; break ;; esac\ndone\n" +
 		"case \"$verb\" in " + strings.Join(gitRecorderVerbs, "|") + ") ;; *) verb=other ;; esac\n" +
 		"err=$(mktemp " + scratch + ") && rcf=$(mktemp " + scratch + ") || exit 1\n" +
@@ -637,11 +664,12 @@ func gitRecorder(real, log string) string {
 		"rc=$(cat \"$rcf\"); [ -n \"$rc\" ] || rc=1\nwhy=-\n" +
 		"if [ \"$rc\" -ne 0 ]; then t=$(tr 'A-Z' 'a-z' <\"$err\")\n  for p in " + strings.Join(reasons, " ") + "; do\n" +
 		"    if printf '%s' \"$t\" | grep -Eq \"${p#*:}\"; then why=${p%%:*}; break; fi\n  done\nfi\n" +
-		"printf '%s %s %s\\n' \"$verb\" \"$rc\" \"$why\" >>" + q(log) + "\nexit \"$rc\"\n"
+		"[ \"$rc\" -ne 0 ] || { cache=-; oid=-; }\n" +
+		"printf '%s %s %s %s %s\\n' \"$verb\" \"$rc\" \"$why\" \"$cache\" \"$oid\" >>" + q(log) + "\nexit \"$rc\"\n"
 }
 
 // gitCallRecord is the git calls gitRecorder logged: how many, and the
-// failed ones in its fixed words.
+// failed ones in its fixed words, their cache and object as what they are.
 type gitCallRecord struct {
 	Calls  int      `json:"calls"`
 	Failed []string `json:"failed"`
@@ -649,11 +677,26 @@ type gitCallRecord struct {
 }
 
 // screenGitCalls keeps of gitRecorder's log only lines in its form whose
-// subcommand and reason are its own; any other line is counted.
-func screenGitCalls(log string) gitCallRecord {
+// subcommand and reason are its own; any other line is counted. A failed
+// call's cache is named by caches (a cache's directory name to what it
+// holds) and its object by objects (an object id to what it is), else
+// "other"; neither name nor id is kept.
+func screenGitCalls(log string, caches, objects map[string]string) gitCallRecord {
 	reasons := []string{"-"}
 	for _, r := range gitRecorderReasons {
 		reasons = append(reasons, r.name)
+	}
+	hex := regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
+	named := func(value string, known map[string]string) (string, bool) {
+		switch {
+		case value == "-":
+			return "-", true
+		case !hex.MatchString(value):
+			return "", false
+		case known[value] != "":
+			return known[value], true
+		}
+		return "other", true
 	}
 	record := gitCallRecord{Failed: []string{}}
 	for _, line := range strings.Split(strings.TrimSpace(log), "\n") {
@@ -661,14 +704,20 @@ func screenGitCalls(log string) gitCallRecord {
 			continue
 		}
 		fields := strings.Fields(line)
-		if len(fields) != 3 || strings.Join(fields, " ") != line || !slices.Contains(gitRecorderVerbs, fields[0]) ||
+		if len(fields) != 5 || strings.Join(fields, " ") != line || !slices.Contains(gitRecorderVerbs, fields[0]) ||
 			!regexp.MustCompile(`^[0-9]{1,3}$`).MatchString(fields[1]) || !slices.Contains(reasons, fields[2]) {
+			record.Other++
+			continue
+		}
+		cache, okCache := named(fields[3], caches)
+		object, okObject := named(fields[4], objects)
+		if !okCache || !okObject {
 			record.Other++
 			continue
 		}
 		record.Calls++
 		if fields[1] != "0" {
-			record.Failed = append(record.Failed, line)
+			record.Failed = append(record.Failed, strings.Join([]string{fields[0], fields[1], fields[2], cache, object}, " "))
 		}
 	}
 	return record

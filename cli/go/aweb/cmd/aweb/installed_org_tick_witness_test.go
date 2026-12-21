@@ -5,6 +5,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -78,6 +81,20 @@ func TestInstalledPairRunsTheOrganisationsSchedule(t *testing.T) {
 	w, selection, env := installedPairStack(t, ctx, home)
 	world := scheduleIn(t, ctx, w, source)
 	receipt["applied"] = map[string]string{"organization": w.domain, "definition_commit": world.commit}
+	// The framework names its cache of a repository by its key
+	// (framework/lib/remote.mjs cacheDirOf); a failed git call's cache is
+	// named by what it holds.
+	keys, err := exec.CommandContext(ctx, "node", "--input-type=module", "-e",
+		"import {parseRepoRef} from "+strconv.Quote(filepath.Join(filepath.Dir(bin), "framework", "lib", "remote.mjs"))+
+			"; for (const u of process.argv.slice(1)) console.log(parseRepoRef(u).key)", world.remote, world.souls).Output()
+	if err != nil {
+		t.Fatalf("the framework's repository keys: %v", err)
+	}
+	caches := map[string]string{}
+	for i, key := range strings.Split(strings.TrimSpace(string(keys)), "\n") {
+		sum := sha256.Sum256([]byte(key))
+		caches[hex.EncodeToString(sum[:])] = []string{"package", "souls"}[min(i, 1)]
+	}
 	// What the login's framework cache held before this case ran.
 	remotes := filepath.Join(home, ".cache", "oats", "remotes")
 	receipt["cache_before"] = cacheInventory(remotes)
@@ -282,7 +299,7 @@ func TestInstalledPairRunsTheOrganisationsSchedule(t *testing.T) {
 			"--since", fmt.Sprintf("@%d", registered.Unix()))
 		receipt["cache_at_failure"] = cacheInventory(remotes)
 		calls, _ := os.ReadFile(gitCalls)
-		receipt["git_calls"] = screenGitCalls(string(calls))
+		receipt["git_calls"] = screenGitCalls(string(calls), caches, map[string]string{world.tagCommit: "tag"})
 		receipt["tick_journal"] = map[string]any{"since": registered.Format(time.RFC3339), "ticks": screenJournal(journal, "product~nightly"), "error": failureClassOf(err)}
 		manager, err := bounded(30*time.Second, "systemctl", "--user", "show-environment")
 		receipt["unit_environment"] = map[string]any{"mirror": mirrorPresence(manager, world.mirror), "error": failureClassOf(err)}
