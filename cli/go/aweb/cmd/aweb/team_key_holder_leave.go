@@ -133,8 +133,8 @@ func answerTeamLeave(ctx context.Context, held heldTeam, request *agentLeaveRequ
 	}
 	ctx, cancel := context.WithDeadline(ctx, request.ends)
 	defer cancel()
-	_, err := removeTeamMember(ctx, teamRemoveMemberRequest{Team: request.team.Name, Namespace: request.team.Namespace, CertificateID: request.cert.CertificateID},
-		founderTeamController(held.home, resolver))
+	_, err := removeTeamMember(ctx, teamRemoveMemberRequest{Team: request.team.Name, Namespace: request.team.Namespace, CertificateID: request.cert.CertificateID, agentLeaving: true},
+		founderTeamController(held.home, resolver), resolver)
 	return teamAdmissionAnswer{}, err
 }
 
