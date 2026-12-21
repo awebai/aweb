@@ -1,0 +1,106 @@
+# The aweb client release. A pushed aweb-vX.Y.Z[-rc.N] tag builds the pair for
+# each supported platform once (scripts/build-aweb-release.sh), verifies it,
+# publishes those bytes as the tag's GitHub Release on this repository, and
+# reads them back. Pushing that tag is the publication decision. A pull request
+# that changes the release build runs its test, and publishes nothing.
+name: aweb release
+
+on:
+  push:
+    tags: ["aweb-v*"]
+  pull_request:
+    branches: [one-organisation]
+    paths:
+      - "scripts/build-aweb-release.sh"
+      - "scripts/test-build-aweb-release.mjs"
+      - "scripts/build-aweb-dev-pair.sh"
+      - "scripts/framework-bundle.mjs"
+      - "scripts/release_versions.py"
+      - ".github/workflows/aweb-release.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aweb-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build and verify both platforms
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: cli/go/go.mod
+          cache-dependency-path: cli/go/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: The release build and its checks
+        if: github.event_name == 'pull_request'
+        run: node --test scripts/test-build-aweb-release.mjs
+      - name: The tag names a release version at this commit
+        if: github.event_name == 'push'
+        run: python3 scripts/publish_release.py --check-tag "$GITHUB_REF_NAME"
+      - name: Build the release
+        if: github.event_name == 'push'
+        # The pairs install into their output once, which needs a parent chain
+        # no group or other can write: the runner's home, not its temp.
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#aweb-v}"
+          scripts/build-aweb-release.sh --version "$version" --out "$HOME/aweb-release"
+          scripts/build-aweb-release.sh --verify "$HOME/aweb-release"
+          mkdir release
+          cp "$HOME"/aweb-release/* release/
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push'
+        with:
+          name: aweb-release
+          path: release/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish the GitHub Release and read it back
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: aweb-release
+          path: release
+      - name: Publish the verified files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          scripts/build-aweb-release.sh --verify release
+          version="${GITHUB_REF_NAME#aweb-v}"
+          prerelease=()
+          [[ "$version" == *-rc.* ]] && prerelease=(--prerelease)
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "aweb $version" "${prerelease[@]}" \
+            --notes "The aweb client $version for macOS (Apple silicon) and Linux (x86-64). Install it as docs/native-aweb-install.md says." \
+            release/*
+      - name: Read the release back
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --dir readback
+          scripts/build-aweb-release.sh --verify readback
+          cmp release/checksums.txt readback/checksums.txt
