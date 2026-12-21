@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -44,7 +45,7 @@ func TestIDTeamRemoveMemberRevokesTheExactCertificate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("remove-member: %v", err)
 	}
-	if out != (teamRemoveMemberOutput{Status: "revoked", TeamID: world.teamID, CertificateID: ada.CertificateID}) {
+	if !reflect.DeepEqual(out, teamRemoveMemberOutput{Status: "revoked", TeamID: world.teamID, CertificateID: ada.CertificateID}) {
 		t.Fatalf("remove-member answered %+v", out)
 	}
 	world.wantStatuses(t, ctx, map[string]string{ada.CertificateID: "revoked", bob.CertificateID: "active"})

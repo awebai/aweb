@@ -179,7 +179,7 @@ func selectPerson(ctx context.Context, s Selection, replace bool, priorLogin *Se
 	default:
 		sameLogin := priorLogin != nil && current == *priorLogin && current.Kind == "hosted"
 		if !replace && !(s.Kind == "founder" && sameLogin) {
-			message := fmt.Sprintf("The selected person remains %s in %s. Use aweb auth select with the new person's ADDRESS or original founder home to switch explicitly.", current.ID, current.Domain)
+			message := fmt.Sprintf("Your sign-in worked, but this machine was already set up as %s, and it still acts as them. To act as %s here, run: %s", current.who(), s.who(), s.selectCommand())
 			return &SelectionError{Code: "selected_person_conflict", Message: message, Retained: &SelectionAdvisory{Status: "retained_other", ID: current.ID, Domain: current.Domain, Message: message}}
 		}
 	}
@@ -192,6 +192,82 @@ func selectPerson(ctx context.Context, s Selection, replace bool, priorLogin *Se
 	}
 	return store.Write(raw)
 }
+
+// who names s as its person recognises it: their email, or the founder of
+// the organization's domain; never a did.
+func (s Selection) who() string {
+	switch {
+	case s.Kind == "founder":
+		return "the founder of " + s.Domain
+	case s.Address != "":
+		return s.Address
+	}
+	return "another person signed in at " + s.Domain
+}
+
+// HostedDefaults are what aweb auth select assumes when it reopens a hosted
+// sign-in named only by its email: the service, the registry and the
+// protected home for a service and email. founderauth, which owns them,
+// sets them; selectCommand names a selector only where s differs, and every
+// selector when they are unset.
+var HostedDefaults struct {
+	Origin, Registry string
+	Home             func(origin, address string) (string, error)
+}
+
+// selectCommand is the exact aweb auth select command that selects s, each
+// value shell-quoted, so it can be pasted as it is printed.
+func (s Selection) selectCommand() string {
+	args := []string{"aweb", "auth", "select"}
+	switch {
+	case s.Kind == "founder":
+		args = append(args, "--founder-home", s.Home, "--root-domain", s.Domain)
+	case s.Address != "":
+		origin := HostedDefaults.Origin
+		if s.Origin != "" && !awid.SameRegistryOrigin(s.Origin, origin) {
+			args, origin = append(args, "--service", s.Origin), s.Origin
+		}
+		home := ""
+		if HostedDefaults.Home != nil && origin != "" {
+			home, _ = HostedDefaults.Home(origin, s.Address)
+		}
+		if home == "" || home != s.Home {
+			args = append(args, "--auth-home", s.Home)
+		}
+		if HostedDefaults.Registry == "" || !awid.SameRegistryOrigin(s.Registry, HostedDefaults.Registry) {
+			args = append(args, "--registry", s.Registry)
+		}
+		// The email last, after the selectors, and after "--" when it would
+		// read as a flag.
+		if strings.HasPrefix(s.Address, "-") {
+			args = append(args, "--")
+		}
+		args = append(args, s.Address)
+	default:
+		return "aweb auth select ADDRESS"
+	}
+	for i, arg := range args {
+		args[i] = shellQuoteIfNeeded(arg)
+	}
+	return strings.Join(args, " ")
+}
+
+// shellQuoteIfNeeded is cmd/aweb's (format.go:166, from aw's
+// teamUpShellQuoteIfNeeded): a value left as it is when every rune is
+// shell-safe, single-quoted otherwise.
+func shellQuoteIfNeeded(s string) string {
+	if s == "" {
+		return "''"
+	}
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || strings.ContainsRune("_@%+=:,./-", r) {
+			continue
+		}
+		return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
+	}
+	return s
+}
+
 func Selected() (Selection, error) {
 	var s Selection
 	store, err := selectionStore()

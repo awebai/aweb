@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -161,13 +162,13 @@ func TestFounderHomeRemovesAMemberOfItsAdminTeam(t *testing.T) {
 		t.Fatal(err)
 	}
 	remove := func(team string) (teamRemoveMemberOutput, error) {
-		return removeTeamMember(ctx, teamRemoveMemberRequest{Team: team, Namespace: w.domain, CertificateID: invited.CertificateID}, founderTeamController(w.home, resolver))
+		return removeTeamMember(ctx, teamRemoveMemberRequest{Team: team, Namespace: w.domain, CertificateID: invited.CertificateID}, founderTeamController(w.home, resolver), resolver)
 	}
 
 	if out, err := remove("crew"); err == nil || !strings.Contains(err.Error(), "admin team") {
 		t.Fatalf("another team's member: %+v, %v", out, err)
 	}
-	if out, err := remove("admin"); err != nil || out != (teamRemoveMemberOutput{Status: "revoked", TeamID: teamID, CertificateID: invited.CertificateID}) {
+	if out, err := remove("admin"); err != nil || !reflect.DeepEqual(out, teamRemoveMemberOutput{Status: "revoked", TeamID: teamID, CertificateID: invited.CertificateID}) {
 		t.Fatalf("remove: %+v, %v", out, err)
 	}
 	if out, err := remove("admin"); err != nil || out.Status != "already_revoked" {
