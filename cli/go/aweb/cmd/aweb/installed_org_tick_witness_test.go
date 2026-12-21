@@ -149,6 +149,8 @@ func TestInstalledPairRunsTheOrganisationsSchedule(t *testing.T) {
 	t.Cleanup(func() {
 		removing, stop := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer stop()
+		reading, done := context.WithTimeout(context.Background(), 30*time.Second)
+		defer done()
 		cmd := exec.CommandContext(removing, bin, "wake", "service", "remove", "--json")
 		cmd.Env, cmd.Dir = env, home
 		out, err := cmd.CombinedOutput()
@@ -158,11 +160,24 @@ func TestInstalledPairRunsTheOrganisationsSchedule(t *testing.T) {
 		}
 		// The organisation's directory is still registered, so the timer stays
 		// (docs/design/aweb-cli.md section 2.8.2) until the guest is discarded.
-		after, _ := exec.Command("systemctl", "--user", "show", "--no-pager", "-p", "ActiveState", "oats-schedule-tick.timer").CombinedOutput()
-		receipt["timer_after_remove"] = map[string]string{"expected": "ActiveState=active: a directory is still registered", "observed": strings.TrimSpace(string(after))}
+		after, err := exec.CommandContext(reading, "systemctl", "--user", "show", "--no-pager", "-p", "ActiveState", "oats-schedule-tick.timer").CombinedOutput()
+		observed := map[string]string{"expected": "ActiveState=active: a directory is still registered", "observed": strings.TrimSpace(string(after))}
+		if err != nil {
+			observed["error"] = err.Error()
+			t.Errorf("read the timer after removal: %v %s", err, after)
+		} else if observed["observed"] != "ActiveState=active" {
+			t.Errorf("the timer after removal: %s, not ActiveState=active", after)
+		}
+		receipt["timer_after_remove"] = observed
 	})
-	tmux, _ := exec.CommandContext(ctx, "sh", "-c", "command -v tmux && tmux -V").CombinedOutput()
+	// tmux, as the process that runs the installed pair finds it.
+	probe := exec.CommandContext(ctx, "sh", "-c", "command -v tmux && tmux -V")
+	probe.Env = env
+	tmux, err := probe.CombinedOutput()
 	receipt["tmux"] = strings.TrimSpace(string(tmux))
+	if err != nil {
+		t.Fatalf("tmux under the installed pair's PATH: %v %s", err, tmux)
+	}
 	registered := time.Now().UTC().Truncate(time.Second)
 	receipt["registered_at"] = registered.Format(time.RFC3339)
 	var added machineAddOutput
@@ -202,8 +217,9 @@ func TestInstalledPairRunsTheOrganisationsSchedule(t *testing.T) {
 		} `json:"result"`
 	}
 	failed := []string{"launch-failed", "failed", "unknown", "refused", "invalid", "blocked", "skipped"}
+	// A run is fresh by when it started; a launch that failed may have no home.
 	fresh := func(r *run) bool {
-		if r == nil || r.Home == "" {
+		if r == nil {
 			return false
 		}
 		started, err := time.Parse(time.RFC3339Nano, r.StartedAt)
@@ -211,6 +227,9 @@ func TestInstalledPairRunsTheOrganisationsSchedule(t *testing.T) {
 	}
 	// started is the marker of a harness that ran in home, or "".
 	started := func(home string) string {
+		if home == "" {
+			return ""
+		}
 		entries, _ := os.ReadDir(markers)
 		for _, entry := range entries {
 			raw, err := os.ReadFile(filepath.Join(markers, entry.Name()))
