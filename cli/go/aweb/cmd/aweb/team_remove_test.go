@@ -103,6 +103,34 @@ func TestTeamRemoveTakesOnlyAPerson(t *testing.T) {
 	team.wantStatuses(t, ctx, map[string]string{w.certificateID: "active", added.CertificateID: "active"})
 }
 
+// The person is always named: a blank name is refused before anything is
+// read, even with --cert-id naming a real certificate, here the person's
+// machine; and a --cert-id given empty is refused, never taken as no
+// binding. Both certificates stay active.
+func TestTeamRemoveNeedsANameAndAnyBindingGiven(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+	w := newPersonTeamWorld(t, ctx)
+	resolver := w.op.stack.TXTResolver()
+	_, _, added := admittedMachine(t, ctx, w)
+	team := w.op.teamWorld(t)
+	for _, c := range []struct {
+		args []string
+		says string
+	}{
+		{[]string{"   ", "--cert-id", added.CertificateID}, "name the person"},
+		{[]string{"", "--cert-id", added.CertificateID}, "name the person"},
+		{[]string{"person", "--cert-id", " "}, "--cert-id is empty"},
+	} {
+		args := append([]string{"team", "remove"}, c.args...)
+		run := runCommandLine(t, resolver, w.op.home, append(args, "--team", w.op.teamID, "--registry", w.op.pin(t))...)
+		if said := string(run.stdout) + string(run.stderr); run.exit == 0 || !strings.Contains(said, c.says) {
+			t.Fatalf("%q: exit %d %s", c.args, run.exit, said)
+		}
+	}
+	team.wantStatuses(t, ctx, map[string]string{w.certificateID: "active", added.CertificateID: "active"})
+}
+
 // A removal that stopped part way, the person's certificate revoked and
 // their machine still in, stays bound to that person when their name is
 // given to someone new: the name alone is refused as naming either, and
