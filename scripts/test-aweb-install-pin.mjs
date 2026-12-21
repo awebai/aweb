@@ -92,3 +92,27 @@ cat "$FAKE_CURL_BYTES" > "$out"
   }
   assert.ok(checked >= 2, `only ${checked} blocks could be run here`);
 });
+
+// The page's attestation check names this repository, the workflow that attests every released file and the
+// release's tag. That workflow attests in a job of its own, on the tag run only, before anything is drafted; the
+// signing permissions are in no other job, so no job that runs a pull request's code holds them.
+test('the page checks a release file against the release workflow and tag that attest it', () => {
+  const line = /^gh attestation verify aweb-(\S+)-darwin-arm64\.tar\.gz --repo (\S+) --signer-workflow (\S+) --source-ref (\S+)$/m.exec(PAGE);
+  assert.ok(line, 'the page has no gh attestation verify line');
+  assert.equal(line[2], 'awebai/aweb');
+  assert.equal(line[3], 'awebai/aweb/.github/workflows/aweb-release.yml');
+  assert.equal(line[4], `refs/tags/aweb-v${line[1]}`, 'the source ref is not the file\'s release tag');
+  const workflow = readFileSync(join(ROOT, '.github', 'workflows', 'aweb-release.yml'), 'utf8');
+  const jobs = Object.fromEntries([...workflow.split('\njobs:\n')[1].matchAll(/^ {2}([a-z]+):\n([\s\S]*?)(?=^ {2}[a-z]+:\n|(?![\s\S]))/gm)].map(m => [m[1], m[2]]));
+  assert.deepEqual(Object.keys(jobs), ['build', 'attest', 'publish']);
+  for (const [name, body] of Object.entries(jobs)) {
+    if (name !== 'attest') assert.doesNotMatch(body, /id-token|attestations:/, `${name} holds a signing permission`);
+  }
+  assert.doesNotMatch(workflow.split('\njobs:\n')[0], /id-token|attestations:/, 'the workflow grants a signing permission to every job');
+  const attest = jobs.attest;
+  assert.match(attest, /\n {4}if: github\.event_name == 'push'\n {4}needs: build\n/);
+  assert.match(attest, /\n {6}id-token: write\n/);
+  assert.match(attest, /\n {6}attestations: write\n/);
+  assert.match(attest, /- uses: actions\/attest@v4\n {8}with:\n {10}subject-path: release\/\*\n/);
+  assert.match(jobs.publish, /\n {4}needs: \[build, attest\]\n/, 'a release can be drafted before it is attested');
+});
