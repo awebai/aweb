@@ -8,7 +8,8 @@ To use a domain you own, such as `acme.com`, read
 
 ## Before you start
 
-You need Node.js, Git and tmux. On macOS, with Homebrew:
+You need Node.js, Git and tmux, and curl to install. On macOS, which has curl,
+with Homebrew:
 
 ```sh
 brew install node git tmux
@@ -18,7 +19,7 @@ On Ubuntu or Debian, get Node.js 24 from
 [nodejs.org](https://nodejs.org/en/download), and the rest with:
 
 ```sh
-sudo apt install git tmux
+sudo apt install curl git tmux
 ```
 
 Tell Git who you are:
@@ -32,44 +33,43 @@ Your first agent runs in Claude Code. Install it as
 [its guide says](https://code.claude.com/docs/en/setup), run `claude` once,
 and sign in.
 
-The person giving you aweb sends you four files, and their checksums,
-`SHA256SUMS`, in a message. Do not take the checksums from where the files
-are: whoever could change the files there could change the checksums too. If
-you fetch the files yourself, use `scp` rather than a browser: macOS blocks
-this build when a browser downloaded it.
+## 1. Install
 
-## 1. Check the files
-
-Save `SHA256SUMS` beside the four files. In a terminal, go to that directory
-and run this on macOS:
+In a terminal, run:
 
 ```sh
-shasum -a 256 -c SHA256SUMS
+curl -fsSL https://raw.githubusercontent.com/awebai/aweb/main/scripts/install-aweb.sh | sh
 ```
 
-or this on Linux:
+This downloads the newest aweb release for your machine from
+[aweb's releases](https://github.com/awebai/aweb/releases). The installer
+checks every file against the release's `checksums.txt` before it installs
+anything. If the checksums are missing, or a file doesn't match them, it stops
+and installs nothing.
+
+To install a particular release, name it:
 
 ```sh
-sha256sum -c SHA256SUMS
+curl -fsSL https://raw.githubusercontent.com/awebai/aweb/main/scripts/install-aweb.sh | AWEB_VERSION=1.2.3 sh
 ```
 
-Stop unless there are four lines and each says `OK`.
+Install with this command, not by downloading the files in a browser: until
+the Mac build is signed, macOS blocks a copy a browser downloaded.
 
-## 2. Install
+## 2. If the installer stopped
 
-```sh
-sh install.sh
-```
+If it printed a `chmod` command, run that command, then run step 1 again.
+Node.js installed with nvm on Ubuntu needs this.
 
-If it stops and prints a `chmod` command, run that command, then run step 2
-again. Node.js installed with nvm on Ubuntu needs this.
-
-If it refuses a directory because its group can write to it, as some Linux
+If it refused a directory because its group can write to it, as some Linux
 systems set up `~/.local`, run `chmod g-w` on that directory and try again.
+
+If it says aweb has no release for your machine, aweb runs on macOS with Apple
+silicon and on Linux (x86-64) only.
 
 ## 3. Put it on your PATH
 
-Run the line that step 2 printed, and add it to `~/.zshrc` (macOS) or
+Run the line that step 1 printed, and add it to `~/.zshrc` (macOS) or
 `~/.bashrc` (Linux), so that new terminals find `aweb` too. If it printed no
 line, there is nothing to do. Then this shows the version you installed:
 
@@ -146,5 +146,6 @@ the organization, and prints the commands that start an agent of Bob's there.
 
 ## Later: a new version
 
-Do steps 1 to 3 with the new files, then run `aweb wake service install`. Keep
-the old version's directory while any agent you started with it is still there.
+Do steps 1 to 3 again, which installs the newest release, then run
+`aweb wake service install`. Keep the old version's directory while any agent
+you started with it is still there.

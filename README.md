@@ -118,8 +118,8 @@ offline-delivery, and reconnect proof in full.
 ## Try aweb
 
 The new client, `aweb`, has its own
-[installation guide](docs/native-aweb-install.md). It is not released yet: you
-need the files it names. It is separate from the npm release below.
+[installation guide](docs/native-aweb-install.md), which installs it with one
+command. It is separate from the npm release below.
 
 You can run the complete OSS stack yourself or use the
 [aweb.ai hosted service](https://aweb.ai/), which has a generous free tier.
