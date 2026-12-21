@@ -72,31 +72,41 @@ func readSignIn(home string) (personlocal.Selection, bool) {
 	return personlocal.Selection{Version: 1, Kind: "hosted", ID: s.ID, Home: home, Domain: s.IssuerDomain, Origin: s.Origin, Address: s.Address, Registry: s.Registry}, true
 }
 
-// HoldsSession reports whether the sign-in kept in home holds a session
-// the service could accept, as far as this computer knows: a valid session
-// ID (sessionPath's test) and both deadlines parseable and ahead (accept's).
-// Anything else is signed out, so nothing that needs a session is offered: aweb auth logout
-// ends the session and keeps the person (Profile.Logout). Nothing is locked,
-// written or asked of the service.
-func HoldsSession(home string) bool {
+// SessionStateOf says what the sign-in kept in home lets its person do, as
+// far as this computer knows, read without a lock, a write or the service:
+//
+//   - held: a valid session ID (sessionPath's test) with both deadlines
+//     parseable and ahead (accept's), which the service could accept;
+//   - signed_out: no session, as aweb auth logout leaves it, or one that
+//     LoginSession takes up again (a valid ID, of the saved account), so
+//     signing in again recovers it;
+//   - damaged: a profile that cannot be read, or a session record Open or
+//     LoginSession refuses (an invalid ID, or another account), which only
+//     restoring the original state recovers.
+func SessionStateOf(home string) string {
 	file := filepath.Join(home, "login.json")
 	if orgcreate.CheckProtectedPath(home, true) != nil || orgcreate.CheckProtectedPath(file, false) != nil {
-		return false
+		return "damaged"
 	}
 	store := awconfig.RecoveryFile{Home: awconfig.IdentityHome{Root: home, Source: awconfig.IdentityHomeFlag}, Name: "login.json"}
 	raw, err := store.ReadBounded(131072)
 	if err != nil {
-		return false
+		return "damaged"
 	}
 	var s state
-	if json.Unmarshal(raw, &s) != nil || s.Session == nil || !sessionToken.MatchString(s.Session.ID) {
-		return false
+	if json.Unmarshal(raw, &s) != nil || (s.AccountID != "" && !uuid.MatchString(s.AccountID)) {
+		return "damaged"
 	}
-	// Both deadlines, as accept requires them of the service's answer.
+	if s.Session == nil {
+		return "signed_out"
+	}
+	if !sessionToken.MatchString(s.Session.ID) || !uuid.MatchString(s.Session.AccountID) || (s.AccountID != "" && s.AccountID != s.Session.AccountID) {
+		return "damaged"
+	}
 	for _, at := range []string{s.Session.ExpiresAt, s.Session.IdleExpiresAt} {
 		if until, err := time.Parse(time.RFC3339Nano, at); err != nil || !until.After(time.Now()) {
-			return false
+			return "signed_out"
 		}
 	}
-	return true
+	return "held"
 }

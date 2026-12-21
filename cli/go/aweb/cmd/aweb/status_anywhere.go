@@ -35,6 +35,7 @@ type statusAnywhere struct {
 	lines []string
 	step  string
 	login string // the aweb auth login command of a signed-out person
+	kept  string // where a damaged sign-in is kept
 }
 
 // statusPerson is the person in use on this computer. signed_out is a
@@ -44,6 +45,7 @@ type statusPerson struct {
 	Name      string `json:"name"`
 	ID        string `json:"did_aw"`
 	SignedOut bool   `json:"signed_out"`
+	Damaged   bool   `json:"damaged,omitempty"`
 }
 
 // statusMachine is this machine's identity: not_added, unfinished (an add
@@ -112,11 +114,20 @@ func readStatusAnywhere(cmd *cobra.Command) (statusAnywhere, error) {
 	switch {
 	case err == nil:
 		s.Person = &statusPerson{Name: selected.Name(), ID: selected.ID}
-		if selected.Kind == "hosted" && !founderauth.HoldsSession(selected.Home) {
+		session := "held"
+		if selected.Kind == "hosted" {
+			session = founderauth.SessionStateOf(selected.Home)
+		}
+		switch session {
+		case "signed_out":
 			s.Person.SignedOut = true
 			s.login = "aweb auth login " + strings.TrimPrefix(selected.SelectCommand(), "aweb auth select ")
 			s.lines = append(s.lines, selected.Name()+" is in use on this computer, and is signed out.")
-		} else {
+		case "damaged":
+			s.Person.SignedOut, s.Person.Damaged = true, true
+			s.kept = filepath.Join(selected.Home, "login.json")
+			s.lines = append(s.lines, selected.Name()+" is in use on this computer, and its saved sign-in is damaged, so signing in again cannot recover it.")
+		default:
 			s.lines = append(s.lines, "Signed in as "+selected.Name()+".")
 		}
 		if s.Organizations, err = organizationsOf(selected); err != nil {
@@ -177,6 +188,8 @@ func nextStep(s statusAnywhere) (string, string) {
 	switch {
 	case s.Person == nil:
 		return "To sign in with your email (EMAIL), run", "aweb auth login EMAIL"
+	case s.Person.Damaged:
+		return "Restore " + s.kept + " from a backup. To see the other sign-ins on this computer, run", "aweb auth list"
 	case s.Person.SignedOut:
 		return "To sign in again as " + s.Person.Name + ", run", s.login
 	case len(s.Organizations) == 0:
