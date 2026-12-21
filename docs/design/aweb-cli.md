@@ -1299,8 +1299,11 @@ person's team commands are under `team` (`team invite`, `team join`, `team
 connect`), and an organization's under `org` (`org create`, `org plan`, `org
 apply`, `org set-delivery-origin`). `team connect` was `workspace connect`, and
 `org set-delivery-origin` was `id namespace set-delivery-origin`; the old paths
-are gone, with no alias. A command group refuses a subcommand it does not
-have (exit 2), as root does, so an old path is never taken for a group's help.
+are gone, with no alias. A command group followed by a word that is none of
+its subcommands is refused (exit 2, "unknown command"), whether it is run,
+given `--help` or asked for after `aweb help`, so an old path is never taken
+for its group's help (`unknownSubcommand`, before cobra runs). A group alone
+is still its help.
 
 ## 3. Identity commands for B10
 

@@ -89,6 +89,10 @@ func runCLI(args []string, out, errOut io.Writer) int {
 		globals, _ := parseDispatchGlobals(args)
 		return reportCommandError(root, stdout, err, globals.json)
 	}
+	if err := unknownSubcommand(root, args); err != nil {
+		globals, _ := parseDispatchGlobals(args)
+		return reportCommandError(root, stdout, err, globals.json)
+	}
 	if err := root.Execute(); err != nil {
 		jsonOutput, _ := root.PersistentFlags().GetBool("json")
 		return reportCommandError(root, stdout, err, jsonOutput)
@@ -175,7 +179,6 @@ func newRootCommand(out, errOut io.Writer) *cobra.Command {
 	root.AddCommand(newMachineCommand())
 	root.AddCommand(newProtectedAdmissionWorker())
 	hidePlumbing(root)
-	refuseUnknownSubcommands(root)
 	return root
 }
 

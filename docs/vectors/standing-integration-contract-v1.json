@@ -881,7 +881,7 @@
         "CLIENT",
         "--identity-home",
         "H",
-        "workspace",
+        "team",
         "connect",
         "--service",
         "URL",

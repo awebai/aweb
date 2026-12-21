@@ -95,10 +95,29 @@ func TestTeamAndOrgCommandsAreWhereAPersonLooks(t *testing.T) {
 			t.Errorf("aweb %s --help: exit %d: %s", path, exit, out.String())
 		}
 	}
+	// An old path is refused however it is asked for: run, with --help, after
+	// `aweb help`, and with a global flag before it. It is never taken for
+	// its group's help.
 	for _, path := range []string{"workspace connect", "id namespace set-delivery-origin"} {
+		words := strings.Fields(path)
+		for _, args := range [][]string{
+			append(slices.Clone(words), "--team", "t"),
+			append(slices.Clone(words), "--help"),
+			append([]string{"help"}, words...),
+			append([]string{"--identity-home", t.TempDir()}, append(slices.Clone(words), "--help")...),
+		} {
+			var out bytes.Buffer
+			if exit := runCLI(args, &out, &out); exit != 2 || !strings.Contains(out.String(), "unknown command") {
+				t.Errorf("aweb %s: exit %d: %s", strings.Join(args, " "), exit, out.String())
+			}
+		}
+	}
+	// A group with no subcommand named, or with a flag's value after it, is
+	// still its help.
+	for _, args := range [][]string{{"team"}, {"team", "--help"}, {"help", "team"}, {"--identity-home", t.TempDir(), "team", "--help"}} {
 		var out bytes.Buffer
-		if exit := runCLI(append(strings.Fields(path), "--team", "t"), &out, &out); exit == 0 || !strings.Contains(out.String(), "unknown") {
-			t.Errorf("aweb %s still runs: exit %d: %s", path, exit, out.String())
+		if exit := runCLI(args, &out, &out); exit != 0 || !strings.Contains(out.String(), "aweb team [command]") {
+			t.Errorf("aweb %s: exit %d: %s", strings.Join(args, " "), exit, out.String())
 		}
 	}
 }
