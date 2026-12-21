@@ -257,20 +257,32 @@ func TestInstalledPairRunsTheOrganisationsSchedule(t *testing.T) {
 		return raw, false
 	}
 	// diagnose records, for a run that failed or never came, what the timer's
-	// tick logged and what git sees in a unit of this user's systemd, as the
-	// tick does: the redirect to the mirror, and a fetch through it.
+	// tick logged since the registration, whether this user's systemd gives its
+	// units the mirror's settings, and what git answers in such a unit, as the
+	// tick does (mirrorProbe). No other value of either environment is kept.
 	diagnose := func() {
-		reading, done := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer done()
-		journal, _ := exec.CommandContext(reading, "journalctl", "--user", "--no-pager", "-o", "cat", "-u", "oats-schedule-tick.service").CombinedOutput()
-		receipt["tick_journal"] = string(journal)
-		manager, err := exec.CommandContext(reading, "systemctl", "--user", "show-environment").CombinedOutput()
-		receipt["manager_environment"] = fmt.Sprintf("%s%v", manager, err)
-		probe := "env | grep '^GIT_' | sort; " +
-			"oid=$(git ls-remote " + world.remote + " refs/tags/" + world.ref + " 2>&1); echo \"ls-remote $? $oid\"; " +
-			"d=$(mktemp -d) && git -C \"$d\" init -q && git -C \"$d\" fetch -q --depth 1 --no-tags " + world.remote + " \"${oid%%[[:space:]]*}\" 2>&1; echo \"fetch $?\"; rm -rf \"$d\""
-		unit, err := exec.CommandContext(reading, "systemd-run", "--user", "--wait", "--pipe", "--collect", "--quiet", "--", "/bin/sh", "-c", probe).CombinedOutput()
-		receipt["unit_git_probe"] = fmt.Sprintf("%s%v", unit, err)
+		bounded := func(limit time.Duration, name string, args ...string) (string, error) {
+			running, done := context.WithTimeout(context.Background(), limit)
+			defer done()
+			cmd := exec.CommandContext(running, name, args...)
+			// A child that keeps the pipes open cannot hold the case past the bound.
+			cmd.WaitDelay = 5 * time.Second
+			out, err := cmd.CombinedOutput()
+			return string(out), err
+		}
+		journal, err := bounded(30*time.Second, "journalctl", "--user", "--no-pager", "-o", "cat", "-u", "oats-schedule-tick.service",
+			"--since", fmt.Sprintf("@%d", registered.Unix()))
+		if len(journal) > 64<<10 {
+			journal = journal[len(journal)-64<<10:]
+		}
+		receipt["tick_journal"] = map[string]string{"since": registered.Format(time.RFC3339), "log": journal, "error": fmt.Sprint(err)}
+		manager, err := bounded(30*time.Second, "systemctl", "--user", "show-environment")
+		receipt["unit_environment"] = map[string]any{"mirror": mirrorPresence(manager, world.mirror), "error": fmt.Sprint(err)}
+		// systemd stops the probe's unit, with its git children, after a
+		// minute; the client's own bound comes after that.
+		probe, err := bounded(90*time.Second, "systemd-run", "--user", "--wait", "--pipe", "--collect", "--quiet",
+			"--property=RuntimeMaxSec=60s", "--property=TimeoutStopSec=10s", "--", "/bin/sh", "-c", mirrorProbe(world.remote, world.ref, world.mirror))
+		receipt["unit_git_probe"] = map[string]string{"output": probe, "error": fmt.Sprint(err)}
 	}
 	var last []byte
 	for until := time.Now().Add(4 * time.Minute); ; time.Sleep(10 * time.Second) {

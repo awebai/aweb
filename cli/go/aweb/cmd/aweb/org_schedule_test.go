@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -187,4 +188,105 @@ func frameworkMirror(t *testing.T, ctx context.Context, source string) (remote, 
 		}
 	}
 	return pkg.URL, pkg.Ref, mirror
+}
+
+// mirrorPresence is, for each expected NAME=VALUE, whether environment (one
+// NAME=VALUE a line, as systemctl --user show-environment prints it) has it:
+// "matches", "differs" or "absent". No value of environment is kept.
+func mirrorPresence(environment string, expected []string) map[string]string {
+	have := map[string]string{}
+	for _, line := range strings.Split(environment, "\n") {
+		if name, value, ok := strings.Cut(line, "="); ok {
+			have[name] = value
+		}
+	}
+	presence := map[string]string{}
+	for _, entry := range expected {
+		name, want, _ := strings.Cut(entry, "=")
+		switch got, ok := have[name]; {
+		case !ok:
+			presence[name] = "absent"
+		case got == want:
+			presence[name] = "matches"
+		default:
+			presence[name] = "differs"
+		}
+	}
+	return presence
+}
+
+// mirrorProbe is a shell script that says what git sees where it runs: for
+// each expected NAME=VALUE whether it is there, the lookup of remote's tag ref
+// with git's exit and its error text apart, and, only for a valid object id of
+// that tag, a shallow fetch of it into a temporary repository it removes on
+// any exit. It prints no value of its environment.
+func mirrorProbe(remote, ref string, expected []string) string {
+	q := func(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+	var script strings.Builder
+	script.WriteString("d=$(mktemp -d) || exit 1\ntrap 'rm -rf \"$d\"' EXIT\ntrap 'exit 143' TERM INT\n")
+	for _, entry := range expected {
+		name, want, _ := strings.Cut(entry, "=")
+		script.WriteString("if [ \"${" + name + "+set}\" != set ]; then echo " + q(name+" absent") +
+			"; elif [ \"$" + name + "\" = " + q(want) + " ]; then echo " + q(name+" matches") + "; else echo " + q(name+" differs") + "; fi\n")
+	}
+	tag := "refs/tags/" + ref
+	script.WriteString("git ls-remote " + q(remote) + " " + q(tag) + " >\"$d/out\" 2>\"$d/err\"; rc=$?\n" +
+		"echo \"ls-remote exit $rc\"; sed 's/^/ls-remote stderr: /' \"$d/err\"\n" +
+		"oid=$(awk -v ref=" + q(tag) + " '$2 == ref {print $1}' \"$d/out\")\n" +
+		"valid=no\ncase \"$oid\" in *[!0-9a-f]*|'') ;; *) if [ ${#oid} -eq 40 ] || [ ${#oid} -eq 64 ]; then valid=yes; fi ;; esac\n" +
+		"if [ \"$rc\" -eq 0 ] && [ \"$valid\" = yes ]; then\n" +
+		"  echo \"tag " + ref + " $oid\"\n" +
+		"  git init -q \"$d/repo\" && git -C \"$d/repo\" fetch -q --depth 1 --no-tags " + q(remote) + " \"$oid\" 2>\"$d/ferr\"; echo \"fetch exit $?\"; sed 's/^/fetch stderr: /' \"$d/ferr\"\n" +
+		"else\n  echo " + q("fetch skipped: no valid object id for "+tag) + "\nfi\n")
+	return script.String()
+}
+
+// The gate case's diagnostics keep whether the mirror's settings are there
+// and what git answers through them, never another value of the environment:
+// not an unrelated setting, and not a git configuration value.
+func TestTheGateCaseDiagnosticsKeepOnlyTheMirror(t *testing.T) {
+	source, err := filepath.Abs("../../../../../framework")
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote, ref, mirror := frameworkMirror(t, t.Context(), source)
+	expected := []string{"GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=url.file://" + mirror + ".insteadOf", "GIT_CONFIG_VALUE_0=" + remote,
+		"GIT_CONFIG_KEY_1=protocol.file.allow", "GIT_CONFIG_VALUE_1=always"}
+	const secret = "s3cret-not-for-a-receipt"
+
+	manager := strings.Join(append([]string{"UNRELATED_TOKEN=" + secret, "GIT_CONFIG_PARAMETERS='credential.token=" + secret + "'"}, expected[:4]...), "\n") + "\nGIT_CONFIG_VALUE_1=never\n"
+	presence := mirrorPresence(manager, expected)
+	if data, _ := json.Marshal(presence); strings.Contains(string(data), secret) || len(presence) != 5 ||
+		presence["GIT_CONFIG_VALUE_0"] != "matches" || presence["GIT_CONFIG_VALUE_1"] != "differs" {
+		t.Fatalf("the manager's environment as recorded: %s", data)
+	}
+	if got := mirrorPresence("", expected)["GIT_CONFIG_COUNT"]; got != "absent" {
+		t.Fatalf("an empty environment: %s", got)
+	}
+
+	probe := func(ref string, env []string) string {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", mirrorProbe(remote, ref, expected))
+		cmd.Env = append(append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + canonicalDir(t), "UNRELATED_TOKEN=" + secret, "GIT_SECRET_TOKEN=" + secret}, env...),
+			"GIT_CONFIG_PARAMETERS='credential.token="+secret+"'")
+		out, err := cmd.CombinedOutput()
+		if err != nil || strings.Contains(string(out), secret) {
+			t.Fatalf("probe of %s: %v\n%s", ref, err, out)
+		}
+		return string(out)
+	}
+	if out := probe(ref, expected); strings.Count(out, " matches\n") != 5 || !strings.Contains(out, "ls-remote exit 0\n") ||
+		!strings.Contains(out, "tag "+ref+" ") || !strings.Contains(out, "fetch exit 0\n") {
+		t.Fatalf("probe through the mirror:\n%s", out)
+	}
+	if out := probe("framework/v0.0.0-absent", expected); !strings.Contains(out, "ls-remote exit 0\n") ||
+		!strings.Contains(out, "fetch skipped: no valid object id for refs/tags/framework/v0.0.0-absent\n") || strings.Contains(out, "fetch exit") {
+		t.Fatalf("probe of a tag the mirror lacks:\n%s", out)
+	}
+	missing := slices.Clone(expected)
+	missing[1] = "GIT_CONFIG_KEY_0=url.file:///nonexistent/aweb.git.insteadOf"
+	if out := probe(ref, missing); !strings.Contains(out, "ls-remote exit 128\n") || !strings.Contains(out, "does not appear to be a git repository") ||
+		!strings.Contains(out, "fetch skipped") {
+		t.Fatalf("probe through a mirror that is not there:\n%s", out)
+	}
 }
