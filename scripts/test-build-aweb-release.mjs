@@ -16,10 +16,12 @@ const BUILDER = fileURLToPath(new URL('./build-aweb-release.sh', import.meta.url
 const TAG_COMMIT = fileURLToPath(new URL('./aweb-release-tag-commit.sh', import.meta.url));
 const VERSION = '0.0.0-rc.1';
 // Each installer's format and architecture: a 64-bit Mach-O's magic and
-// cputype (CPU_TYPE_ARM64), an ELF's magic and e_machine (EM_X86_64).
+// cputype (CPU_TYPE_ARM64), an ELF's magic and e_machine (EM_X86_64,
+// EM_AARCH64).
 const PLATFORMS = [
   { target: 'darwin/arm64', file: 'darwin-arm64', arch: head => [head.toString('hex', 0, 4), head.readUInt32LE(4)], want: ['cffaedfe', 0x0100000c] },
   { target: 'linux/amd64', file: 'linux-amd64', arch: head => [head.toString('hex', 0, 4), head.readUInt16LE(18)], want: ['7f454c46', 0x3e] },
+  { target: 'linux/arm64', file: 'linux-arm64', arch: head => [head.toString('hex', 0, 4), head.readUInt16LE(18)], want: ['7f454c46', 0xb7] },
 ];
 
 // The pair builder installs into its output, whose parent chain must pass
@@ -86,7 +88,7 @@ test('a release holds a verified pair for each platform, and --verify refuses an
     /release-manifest\.json is not the manifest of these files/);
   refused(() => appendFileSync(join(out, 'release-statement.txt'), 'x'), /release-statement\.txt is not the statement/);
   refused(() => appendFileSync(join(out, 'checksums.txt'), `${'0'.repeat(64)}  aweb-release-pair-linux-amd64\n`), /aweb-release-pair-linux-amd64 is listed twice/);
-  refused(() => appendFileSync(join(out, 'checksums.txt'), 'not a line\n'), /line 7 of checksums\.txt is not "SHA256  NAME"/);
+  refused(() => appendFileSync(join(out, 'checksums.txt'), 'not a line\n'), /line 10 of checksums\.txt is not "SHA256  NAME"/);
   refused(() => copyFileSync(join(out, 'checksums.txt'), join(out, 'checksums.txt.bak')), /checksums\.txt\.bak is not in checksums\.txt/);
   // A smaller set whose checksums.txt matches it is still not the release.
   const only = (names) => {

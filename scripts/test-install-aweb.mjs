@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const VERSION = '0.0.1';
-const PLATFORM = { 'darwin-arm64': 'darwin-arm64', 'linux-x64': 'linux-amd64' }[`${process.platform}-${process.arch}`];
+const PLATFORM = { 'darwin-arm64': 'darwin-arm64', 'linux-x64': 'linux-amd64', 'linux-arm64': 'linux-arm64' }[`${process.platform}-${process.arch}`];
 
 // The release and pair builders install into their output once, whose parent
 // chain must pass the bundle ownership rule: a shared /tmp does not.
@@ -216,11 +216,32 @@ test('a release that is not signed by a pinned key, for this version, over these
   }) }), /checksums\.txt does not match the signed manifest/);
   // Signed by the release key, for another version, at this version's address.
   refused(install({ url: release('signed-other-version', dir => resign(dir, '0.0.2')) }), /signed as aweb 0\.0\.2, not 0\.0\.1/);
-  // The committed installer pins no key yet, and refuses every release.
-  refused(install({ url: `${base}/good`, installer: readFileSync(script('install-aweb.sh'), 'utf8') }), /pins no release key/);
   // A release older than the installer's minimum.
   const floor = pinnedInstaller('floor', { keys: { 'aweb-test': releaseKey.raw }, minimum_version: '0.0.2' });
   refused(install({ url: `${base}/good`, installer: floor.installer }), /aweb 0\.0\.1 is older than 0\.0\.2/);
+});
+
+// The committed installer pins no key yet: checksums.txt is the check, as for
+// aweb 0.1.0 and the installer the install page pins, and the release
+// workflow publishes without a signature under the same pins.
+test('while it pins no key, the installer checks checksums.txt only, and still refuses a file that does not match it', () => {
+  const committed = readFileSync(script('install-aweb.sh'), 'utf8');
+  const pinned = spawnSync(process.execPath, [script('aweb-release-verify.cjs'), '--pins', script('aweb-release-pins.json'), 'pinned'], { encoding: 'utf8' });
+  assert.equal(pinned.stdout, 'checksums\n', 'the committed pins name a key: this test is for the installer before the keys');
+  const unsigned = (dir) => { for (const name of ['release-manifest.json', 'release-statement.txt', 'release-manifest.sig']) rmSync(join(dir, name)); };
+  const run = install({ url: release('checksums-only', unsigned), installer: committed });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(readlinkSync(run.link), join(run.release, 'aweb'));
+  const archive = `aweb-${VERSION}-${PLATFORM}.tar.gz`;
+  refused(install({ url: release('checksums-only-changed', dir => { unsigned(dir); appendFileSync(join(dir, archive), 'x'); }), installer: committed }),
+    new RegExp(`${archive.replaceAll('.', '\\.')} does not match checksums\\.txt`));
+  refused(install({ url: release('checksums-only-missing', dir => { unsigned(dir); rmSync(join(dir, 'checksums.txt')); }), installer: committed }),
+    /could not download checksums\.txt/);
+  // The same release with a key pinned: no signature, no install.
+  refused(install({ url: `${base}/checksums-only` }), /could not download release-manifest\.json/);
+  // Pins the verifier cannot read are a refusal, never checksums.
+  refused(install({ url: `${base}/checksums-only`, installer: committed.replace(/^const AWEB_RELEASE_PINS = .*;$/m, 'const AWEB_RELEASE_PINS = {"minimum_version":"0.0.0"};') }),
+    /release pins are unusable/);
 });
 
 test('a release source that is not HTTPS, a version that is not a release version, or a mirror without a version is refused', () => {
@@ -242,10 +263,16 @@ test('a platform without a release is refused, naming the platforms that have on
     return `${bin}:${process.env.PATH}`;
   };
   for (const [system, machine, translated, name] of [
-    ['Darwin', 'x86_64', 0, 'darwin/amd64'], ['Linux', 'aarch64', null, 'linux/arm64'], ['FreeBSD', 'amd64', null, 'freebsd/amd64'],
+    ['Darwin', 'x86_64', 0, 'darwin/amd64'], ['Linux', 'riscv64', null, 'linux/riscv64'], ['FreeBSD', 'amd64', null, 'freebsd/amd64'],
   ]) {
     refused(install({ url: `${base}/good`, path: fake(system, machine, translated) }),
-      new RegExp(`aweb has no release for ${name}: it runs on darwin/arm64 and linux/amd64`));
+      new RegExp(`aweb has no release for ${name}: it runs on darwin/arm64, linux/amd64 and linux/arm64`));
+  }
+  // Linux on arm64, as uname spells it there, asks for the linux-arm64 pair.
+  for (const machine of ['aarch64', 'arm64']) {
+    const run = install({ url: release(`linux-${machine}`), path: fake('Linux', machine, null) });
+    if (PLATFORM === 'linux-arm64') assert.equal(run.status, 0, run.stderr);
+    else assert.match(run.stdout, /Downloading aweb 0\.0\.1 for linux\/arm64/, run.stderr);
   }
   // An Apple silicon Mac whose shell runs under Rosetta reports x86_64: it
   // gets the Apple silicon release, which only an Apple silicon Mac can run.

@@ -361,7 +361,8 @@ never batch this step.
 `aweb-vX.Y.Z` or `aweb-vX.Y.Z-rc.N` releases the `aweb` client.
 `.github/workflows/aweb-release.yml` checks the tag, then runs
 `scripts/build-aweb-release.sh` once. That builds the release pair for each
-supported platform, darwin/arm64 and linux/amd64, from the tagged commit:
+supported platform, darwin/arm64, linux/amd64 and linux/arm64, from the
+tagged commit:
 - the archive;
 - that platform's `aweb-release-pair` installer;
 - the pair's build receipt.
@@ -370,12 +371,17 @@ It writes `checksums.txt` over every file. It then writes
 their sha256 and size, and `release-statement.txt`, the statement the release
 key signs (`scripts/aweb-release-manifest.mjs create`).
 
-The workflow creates the tag's GitHub Release on `awebai/aweb` as a draft with
-those bytes, marked as a prerelease for an `-rc`. It drafts only while the tag
+The workflow creates the tag's GitHub Release on `awebai/aweb` with those
+bytes, marked as a prerelease for an `-rc`. While
+`scripts/aweb-release-pins.json` pins no release key, it publishes the
+release, and `checksums.txt` is the installer's check. Once a key is pinned,
+it creates the release as a draft for the operator to sign and publish
+(below). Both follow `scripts/aweb-release-verify.cjs pinned`, which the
+installer built from the same pins also asks. It releases only while the tag
 on `origin` still names the commit the files were built from. It then
 downloads them again and verifies them, while the tag still names that commit.
 `--verify` refuses unless:
-- the directory holds exactly the six files of that version, `checksums.txt`,
+- the directory holds exactly the nine files of that version, `checksums.txt`,
   the manifest and the statement;
 - each file matches;
 - every receipt names that version, its platform and the commit;
@@ -394,15 +400,19 @@ is installed there once. A shared `/tmp` is refused.
 
 ### Signing the aweb client
 
-`scripts/install-aweb.sh` installs a release only if `release-manifest.sig`
-holds a signature of `release-statement.txt` by a key it pins, for exactly the
-version it installs and no older than its pinned minimum, and every file it
-installs matches the signed manifest. Without the signature, a release cannot
-be installed. The pins are in `scripts/aweb-release-pins.json`.
+Once it pins a release key, `scripts/install-aweb.sh` installs a release only
+if `release-manifest.sig` holds a signature of `release-statement.txt` by a
+key it pins, for exactly the version it installs and no older than its pinned
+minimum, and every file it installs matches the signed manifest. Without the
+signature, such an installer installs nothing; it never falls back to
+`checksums.txt` alone. The pins are in `scripts/aweb-release-pins.json`.
 `scripts/generate-aweb-install-verifier.mjs` writes them, and the one verifier
 `scripts/aweb-release-verify.cjs`, into the installer. CI refuses an installer
-that does not carry them (`--check`). The installer pins no key until the
-release key is set up. Until then it refuses every release.
+that does not carry them (`--check`). Until the release key is set up the pins
+name no key, the installer checks `checksums.txt` only, and the workflow
+publishes releases unsigned. The change that pins the first key also sets the
+pinned minimum to the first signed release and puts its installer on the
+install page.
 
 The release key is an on-device Ed25519 key in PIV slot 9c of a YubiKey with
 firmware 5.7 or later, PIN and touch ALWAYS. The signing runs on the operator's

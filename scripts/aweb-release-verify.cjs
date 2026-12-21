@@ -6,6 +6,7 @@
 //
 //   node aweb-release-verify.cjs --pins FILE authenticate DIR VERSION
 //   node aweb-release-verify.cjs --pins FILE files DIR VERSION NAME...
+//   node aweb-release-verify.cjs --pins FILE pinned
 //
 // authenticate: DIR/release-manifest.sig is a canonical envelope whose
 // statement is signed by a pinned key; the statement is aweb VERSION, at or
@@ -13,6 +14,11 @@
 // manifest the statement names; and DIR/checksums.txt matches its entry.
 // files: authenticate, then each NAME in DIR matches its manifest entry,
 // size and digest. Any failure prints one line and exits 1.
+// pinned: prints "signed" when the pins name a release key, so a release
+// must be signed and verified, or "checksums" when they name none, so the
+// release is checked against its checksums.txt only, as aweb 0.1.0 was. The
+// installer and the release workflow both ask it, from the same pins; any
+// other answer is a refusal. Once a key is pinned there is no fallback.
 //
 // Re-cut from the aw release verifier (cli/go/internal/releaseverify,
 // agents/aweb-protocol-expert-install 46533bce5e) for aweb, with its own
@@ -73,10 +79,14 @@ function parseStatement(statement) {
   return { version: m[1], commit: m[2], manifestSHA256: m[3] };
 }
 
-function checkPins(pins) {
+function checkPinsShape(pins) {
   if (!pins || typeof pins !== 'object' || typeof pins.keys !== 'object' || !pins.keys) refuse('the release pins have no keys');
-  if (Object.keys(pins.keys).length === 0) refuse('this installer pins no release key, so no release can be verified');
   versionKey(pins.minimum_version);
+}
+
+function checkPins(pins) {
+  checkPinsShape(pins);
+  if (Object.keys(pins.keys).length === 0) refuse('this installer pins no release key, so no release can be verified');
 }
 
 function authenticate(fs, path, crypto, pins, dir, version) {
@@ -146,6 +156,12 @@ function run(pins, argv) {
   const fs = require('fs'), path = require('path'), crypto = require('crypto');
   const [mode, dir, version, ...names] = argv;
   try {
+    if (mode === 'pinned') {
+      if (argv.length !== 1) refuse('pinned takes no arguments');
+      checkPinsShape(pins);
+      console.log(Object.keys(pins.keys).length > 0 ? 'signed' : 'checksums');
+      return;
+    }
     if (mode !== 'authenticate' && mode !== 'files') refuse(`unknown mode ${JSON.stringify(mode)}`);
     if (!dir || !version) refuse('a directory and a version are required');
     const manifest = authenticate(fs, path, crypto, pins, dir, version);
@@ -164,6 +180,6 @@ if (typeof AWEB_RELEASE_PINS !== 'undefined') {
   run(AWEB_RELEASE_PINS, process.argv.slice(2)); // eslint-disable-line no-undef
 } else if (require.main === module) {
   const argv = process.argv.slice(2);
-  if (argv[0] !== '--pins' || !argv[1]) { console.error('usage: aweb-release-verify.cjs --pins FILE authenticate|files DIR VERSION [NAME...]'); process.exit(2); }
+  if (argv[0] !== '--pins' || !argv[1]) { console.error('usage: aweb-release-verify.cjs --pins FILE authenticate|files DIR VERSION [NAME...] | --pins FILE pinned'); process.exit(2); }
   run(JSON.parse(require('fs').readFileSync(argv[1], 'utf8')), argv.slice(2));
 }

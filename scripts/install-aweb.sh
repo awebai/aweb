@@ -4,11 +4,14 @@
 # Downloaded, checked and run, as docs/native-aweb-install.md says. It
 # downloads this platform's release from the aweb-vVERSION GitHub Release
 # (scripts/build-aweb-release.sh builds it, docs/release.md signs it) and
-# refuses, installing nothing, unless the release's manifest is signed by a
-# key this file pins, for exactly that version and no older than the pinned
-# minimum, and every file it installs matches the signed manifest and the
-# release's checksums.txt. There is no skip. The pins and the verifier sit in
-# the generated block below (scripts/generate-aweb-install-verifier.mjs).
+# refuses, installing nothing, unless every file it installs matches the
+# release's checksums.txt. When this file pins a release key, it also refuses
+# unless the release's manifest is signed by a pinned key, for exactly that
+# version and no older than the pinned minimum, and every file matches the
+# signed manifest. While it pins none, checksums.txt is the check, as for
+# aweb 0.1.0; the release workflow follows the same rule from the same pins
+# (the verifier's "pinned"). There is no skip. The pins and the verifier sit
+# in the generated block below (scripts/generate-aweb-install-verifier.mjs).
 #   AWEB_VERSION            the release to install; without it, the highest
 #                           aweb-vX.Y.Z release that is not a release candidate
 #   AWEB_RELEASE_BASE_URL   an HTTPS mirror holding aweb-vVERSION/ releases,
@@ -55,6 +58,7 @@ const AWEB_RELEASE_PINS = {"keys":{},"minimum_version":"0.0.0"};
 //
 //   node aweb-release-verify.cjs --pins FILE authenticate DIR VERSION
 //   node aweb-release-verify.cjs --pins FILE files DIR VERSION NAME...
+//   node aweb-release-verify.cjs --pins FILE pinned
 //
 // authenticate: DIR/release-manifest.sig is a canonical envelope whose
 // statement is signed by a pinned key; the statement is aweb VERSION, at or
@@ -62,6 +66,11 @@ const AWEB_RELEASE_PINS = {"keys":{},"minimum_version":"0.0.0"};
 // manifest the statement names; and DIR/checksums.txt matches its entry.
 // files: authenticate, then each NAME in DIR matches its manifest entry,
 // size and digest. Any failure prints one line and exits 1.
+// pinned: prints "signed" when the pins name a release key, so a release
+// must be signed and verified, or "checksums" when they name none, so the
+// release is checked against its checksums.txt only, as aweb 0.1.0 was. The
+// installer and the release workflow both ask it, from the same pins; any
+// other answer is a refusal. Once a key is pinned there is no fallback.
 //
 // Re-cut from the aw release verifier (cli/go/internal/releaseverify,
 // agents/aweb-protocol-expert-install 46533bce5e) for aweb, with its own
@@ -122,10 +131,14 @@ function parseStatement(statement) {
   return { version: m[1], commit: m[2], manifestSHA256: m[3] };
 }
 
-function checkPins(pins) {
+function checkPinsShape(pins) {
   if (!pins || typeof pins !== 'object' || typeof pins.keys !== 'object' || !pins.keys) refuse('the release pins have no keys');
-  if (Object.keys(pins.keys).length === 0) refuse('this installer pins no release key, so no release can be verified');
   versionKey(pins.minimum_version);
+}
+
+function checkPins(pins) {
+  checkPinsShape(pins);
+  if (Object.keys(pins.keys).length === 0) refuse('this installer pins no release key, so no release can be verified');
 }
 
 function authenticate(fs, path, crypto, pins, dir, version) {
@@ -195,6 +208,12 @@ function run(pins, argv) {
   const fs = require('fs'), path = require('path'), crypto = require('crypto');
   const [mode, dir, version, ...names] = argv;
   try {
+    if (mode === 'pinned') {
+      if (argv.length !== 1) refuse('pinned takes no arguments');
+      checkPinsShape(pins);
+      console.log(Object.keys(pins.keys).length > 0 ? 'signed' : 'checksums');
+      return;
+    }
     if (mode !== 'authenticate' && mode !== 'files') refuse(`unknown mode ${JSON.stringify(mode)}`);
     if (!dir || !version) refuse('a directory and a version are required');
     const manifest = authenticate(fs, path, crypto, pins, dir, version);
@@ -213,7 +232,7 @@ if (typeof AWEB_RELEASE_PINS !== 'undefined') {
   run(AWEB_RELEASE_PINS, process.argv.slice(2)); // eslint-disable-line no-undef
 } else if (require.main === module) {
   const argv = process.argv.slice(2);
-  if (argv[0] !== '--pins' || !argv[1]) { console.error('usage: aweb-release-verify.cjs --pins FILE authenticate|files DIR VERSION [NAME...]'); process.exit(2); }
+  if (argv[0] !== '--pins' || !argv[1]) { console.error('usage: aweb-release-verify.cjs --pins FILE authenticate|files DIR VERSION [NAME...] | --pins FILE pinned'); process.exit(2); }
   run(JSON.parse(require('fs').readFileSync(argv[1], 'utf8')), argv.slice(2));
 }
 AWEB_RELEASE_VERIFIER
@@ -221,7 +240,7 @@ AWEB_RELEASE_VERIFIER
 # END generated release verifier
 
 REPOSITORY=awebai/aweb
-PLATFORMS="darwin/arm64 and linux/amd64"
+PLATFORMS="darwin/arm64, linux/amd64 and linux/arm64"
 
 # This machine's release platform, as GOOS/GOARCH (cli/go/install.sh's
 # detect_platform). A Mac's shell under Rosetta reports x86_64.
@@ -240,7 +259,7 @@ platform() {
     arch=arm64
   fi
   case "$os/$arch" in
-    darwin/arm64|linux/amd64) echo "$os/$arch" ;;
+    darwin/arm64|linux/amd64|linux/arm64) echo "$os/$arch" ;;
     *) stop "aweb has no release for $os/$arch: it runs on $PLATFORMS" ;;
   esac
 }
@@ -333,22 +352,32 @@ download() {
   name=$(printf '%s' "$target" | tr / -)
   archive="aweb-$version-$name.tar.gz" installer="aweb-release-pair-$name" receipt="build-receipt-$name.json"
 
+  check=$(verify_signed pinned) || stop "this installer's release pins are unusable; nothing was installed"
+  case "$check" in
+    signed|checksums) ;;
+    *) stop "this installer's release pins are unusable; nothing was installed" ;;
+  esac
+
   echo "Downloading aweb $version for $target..."
   fetch "$url/checksums.txt" "$dir/checksums.txt" \
     || stop "could not download checksums.txt from $url, so the release cannot be verified; nothing was installed"
-  # The signed manifest authenticates checksums.txt before anything else is
-  # downloaded.
-  for file in release-manifest.json release-manifest.sig; do
-    fetch "$url/$file" "$dir/$file" \
-      || stop "could not download $file from $url, so the release cannot be shown to be aweb's; nothing was installed"
-  done
-  verify_signed authenticate "$dir" "$version" || stop "the release is not verified; nothing was installed"
+  if [ "$check" = signed ]; then
+    # The signed manifest authenticates checksums.txt before anything else
+    # is downloaded.
+    for file in release-manifest.json release-manifest.sig; do
+      fetch "$url/$file" "$dir/$file" \
+        || stop "could not download $file from $url, so the release cannot be shown to be aweb's; nothing was installed"
+    done
+    verify_signed authenticate "$dir" "$version" || stop "the release is not verified; nothing was installed"
+  fi
   for file in "$receipt" "$installer" "$archive"; do
     fetch "$url/$file" "$dir/$file" || stop "could not download $file from $url; nothing was installed"
   done
   verify "$dir" "$receipt" "$installer" "$archive"
-  verify_signed files "$dir" "$version" "$receipt" "$installer" "$archive" \
-    || stop "the release is not verified; nothing was installed"
+  if [ "$check" = signed ]; then
+    verify_signed files "$dir" "$version" "$receipt" "$installer" "$archive" \
+      || stop "the release is not verified; nothing was installed"
+  fi
 
   node -e '
 const [file, version, target, archive, installer] = process.argv.slice(1);

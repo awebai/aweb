@@ -25,7 +25,7 @@
 # and statement are those files' and VERSION's, at SHA.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-PLATFORMS=(darwin/arm64 linux/amd64)
+PLATFORMS=(darwin/arm64 linux/amd64 linux/arm64)
 
 usage() { echo "usage: $0 --version VERSION --out DIR | --verify DIR --version VERSION --commit SHA" >&2; exit 2; }
 
