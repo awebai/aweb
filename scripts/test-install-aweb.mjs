@@ -316,41 +316,38 @@ test('without AWEB_VERSION it installs the highest aweb release, read from every
 });
 
 // A Node.js another user could change is refused before anything is
-// downloaded, naming every path that breaks the rule, with its owner, and what
-// fixes them, as aweb's own proof does (aweb-adyx.11.19, item 1, from the
-// customer walk's nodejs.org tarball unpacked as root). The installer runs as
-// another operator (a Node --import shim), so every path the test owns is
-// someone else's. Outside the operator's home a path anyone may use goes to
-// root; one only its owner may use gets no command, which would lock the
-// operator out, and a pointer to a Node.js of their own.
-test('a Node.js another user owns is refused, naming every path and the fix, before anything is downloaded', () => {
+// downloaded, naming every path that breaks the rule, with its owner, as
+// aweb's own proof does (aweb-adyx.11.19, item 1, from the customer walk's
+// nodejs.org tarball unpacked as root). The installer runs as another
+// operator (a Node --import shim), so every path the test owns is someone
+// else's: it proposes no command for them, and points to a Node.js of the
+// operator's own. The operator's own group-writable directory, as nvm makes
+// one, gets a chmod, alone on its line.
+test('a Node.js another user could change is refused, naming every path, before anything is downloaded', () => {
   const shim = join(root, 'another-operator.mjs');
   writeFileSync(shim, 'const euid = process.geteuid() + 1; process.geteuid = () => euid;\n');
-  const asAnother = { NODE_OPTIONS: `--import=${pathToFileURL(shim)}` };
   const uid = process.geteuid();
   const says = (run, said) => assert.ok(run.stderr.includes(said), `the refusal does not say ${JSON.stringify(said)}:\n${run.stderr}`);
 
-  // The private wrapper every test runs.
-  const privately = install({ url: 'https://127.0.0.1:9/never', env: asAnother });
-  refused(privately, /other users may be able to change your Node\.js, so aweb would not run it/);
+  const another = install({ url: 'https://127.0.0.1:9/never', env: { NODE_OPTIONS: `--import=${pathToFileURL(shim)}` } });
+  refused(another, /other users may be able to change your Node\.js, so aweb would not run it/);
   const wrapper = join(nodeBin, 'node');
-  says(privately, `  ${wrapper} is owned by uid ${uid}\n`);
-  says(privately, `owned by you (uid ${uid + 1}) or root`);
-  says(privately, `Only their owner may use ${wrapper} ${nodeBin} `);
-  says(privately, 'https://nodejs.org/en/download');
-  assert.doesNotMatch(privately.stderr, /chown root/);
-  assert.doesNotMatch(privately.stdout + privately.stderr, /Downloading/);
+  says(another, `\n  ${wrapper} is owned by uid ${uid}\n`);
+  says(another, `\n  ${nodeBin} is owned by uid ${uid}\n`);
+  says(another, `owned by you (uid ${uid + 1}) or root`);
+  says(another, 'https://nodejs.org/en/download');
+  assert.doesNotMatch(another.stderr, /chown|chmod/);
+  assert.doesNotMatch(another.stdout + another.stderr, /Downloading/);
 
-  // A wrapper anyone may use, as the tarball's files are.
-  const shared = join(root, 'shared-bin');
-  mkdirSync(shared, { mode: 0o755 });
-  chmodSync(shared, 0o755);
-  writeFileSync(join(shared, 'node'), `#!/bin/sh\nexec '${process.execPath}' "$@"\n`, { mode: 0o755 });
-  chmodSync(join(shared, 'node'), 0o755);
-  const openly = install({ url: 'https://127.0.0.1:9/never', env: { ...asAnother, PATH: `${shared}:${process.env.PATH}` } });
-  refused(openly, /other users may be able to change your Node\.js/);
-  says(openly, `  sudo chown root ${join(shared, 'node')} ${shared}`);
-  assert.doesNotMatch(openly.stdout + openly.stderr, /Downloading/);
+  const shared = join(root, 'group-bin');
+  mkdirSync(shared, { mode: 0o700 });
+  writeFileSync(join(shared, 'node'), `#!/bin/sh\nexec '${process.execPath}' "$@"\n`, { mode: 0o700 });
+  chmodSync(shared, 0o770);
+  const own = install({ url: 'https://127.0.0.1:9/never', env: { PATH: `${shared}:${process.env.PATH}` } });
+  refused(own, /other users may be able to change your Node\.js/);
+  says(own, `\n  chmod g-w ${shared}\n`);
+  assert.doesNotMatch(own.stderr, /sudo|go-w/);
+  assert.doesNotMatch(own.stdout + own.stderr, /Downloading/);
 });
 
 test('piped to sh, the directory it runs from never selects a local install', () => {

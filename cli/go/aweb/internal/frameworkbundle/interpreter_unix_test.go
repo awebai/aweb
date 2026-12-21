@@ -237,16 +237,15 @@ func TestCheckNodeRefusesUnsafeOwnershipOrPermissions(t *testing.T) {
 	})
 	t.Run("owned by another user", func(t *testing.T) {
 		node := fakeNode(t, canonicalTempDir(t), "v22.13.0")
-		err := checkNodeOwnership(node, uint32(os.Geteuid())+1, "")
+		err := checkNodeOwnership(node, uint32(os.Geteuid())+1)
 		wantRefusal(t, err, StepInterpreter, "is owned by uid")
 	})
-	// Every offending path is named at once, with its owner, and the fix: a
-	// person who fixes the first one is not then refused for the next
-	// (aweb-adyx.11.19, item 1, from the customer walk's nodejs.org tarball).
-	// Outside the operator's home, a path anyone may use goes to root, which
-	// the tarball unpacked as root needs; chmod clears only what the rule
-	// refuses.
-	t.Run("every offending path, at once, with the fix", func(t *testing.T) {
+	// Every offending path is named at once, with its owner, so a person who
+	// fixes the first one is not then refused for the next (aweb-adyx.11.19,
+	// item 1, from the customer walk's nodejs.org tarball). Whose another
+	// user's path should be is not the proof's to guess: it proposes no
+	// command for it, and points to a Node.js of the operator's own.
+	t.Run("every offending path, at once, and no command for another's", func(t *testing.T) {
 		bin := filepath.Join(canonicalTempDir(t), "local", "bin")
 		if err := os.MkdirAll(bin, 0o755); err != nil {
 			t.Fatal(err)
@@ -260,48 +259,52 @@ func TestCheckNodeRefusesUnsafeOwnershipOrPermissions(t *testing.T) {
 		}
 		// As another operator, every path the test owns is someone else's.
 		uid, other := uint32(os.Geteuid()), uint32(os.Geteuid())+1
-		detail := nodeRefusal(t, checkNodeOwnership(node, other, "/no/such/home"))
+		detail := nodeRefusal(t, checkNodeOwnership(node, other))
 		for _, want := range []string{
-			fmt.Sprintf("%s is owned by uid %d", node, uid),
-			fmt.Sprintf("%s is owned by uid %d", bin, uid),
-			fmt.Sprintf("%s is owned by uid %d and writable by another user", local, uid),
+			fmt.Sprintf("\n  %s is owned by uid %d\n", node, uid),
+			fmt.Sprintf("\n  %s is owned by uid %d\n", bin, uid),
+			fmt.Sprintf("\n  %s is owned by uid %d and writable by another user", local, uid),
 			fmt.Sprintf("owned by you (uid %d) or root", other),
-			"sudo chown root " + node + " " + bin + " " + local,
-			"sudo chmod g-w " + local,
+			"https://nodejs.org/en/download",
+			"ask whoever administers them",
 		} {
 			if !strings.Contains(detail, want) {
 				t.Errorf("the refusal does not say %q:\n%s", want, detail)
 			}
 		}
-		if strings.Contains(detail, "go-w") {
-			t.Errorf("the fix clears a bit the rule allows:\n%s", detail)
+		if strings.Contains(detail, "chown") || strings.Contains(detail, "chmod") {
+			t.Errorf("the refusal proposes changing another user's path:\n%s", detail)
 		}
 	})
-	// A path only its owner may use would be lost to the operator if given
-	// to root: it gets no command, and the operator is pointed to a Node.js
-	// of their own.
-	t.Run("a private path is not given to root", func(t *testing.T) {
-		dir := filepath.Join(canonicalTempDir(t), "private")
-		if err := os.Mkdir(dir, 0o700); err != nil {
+	// The operator's own paths are fixed by a chmod that clears only the
+	// refused bits, alone on its line, with nothing pasted after it. A
+	// shared ancestor, such as a sticky scratch directory root owns, is
+	// named, never a command's target.
+	t.Run("the operator's own paths get a chmod on a line of its own", func(t *testing.T) {
+		dir := filepath.Join(canonicalTempDir(t), "nvm")
+		if err := os.Mkdir(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
 		node := fakeNode(t, dir, "v22.13.0")
-		chmod(t, node, 0o700)
-		detail := nodeRefusal(t, checkNodeOwnership(node, uint32(os.Geteuid())+1, "/no/such/home"))
-		if strings.Contains(detail, "chown root "+node) || strings.Contains(detail, dir+" ") && strings.Contains(detail, "chown root "+dir) ||
-			!strings.Contains(detail, "https://nodejs.org/en/download") || !strings.Contains(detail, node+" is owned by uid") {
-			t.Fatalf("a private node:\n%s", detail)
+		chmod(t, dir, 0o775)
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+		if runtime.GOOS == "darwin" && os.Getegid() == macOSAdminGroup {
+			t.Skip("the operator's group is the admin group")
+		}
+		detail := nodeRefusal(t, checkNodeOwnership(node, uint32(os.Geteuid())))
+		if !strings.Contains(detail, "\n  chmod g-w "+dir+"\n") || strings.Contains(detail, "go-w") || strings.Contains(detail, "sudo") {
+			t.Fatalf("an operator's group-writable directory:\n%s", detail)
 		}
 	})
-	// In the operator's home, a path another user owns is given to the
-	// operator, never to root.
-	t.Run("a path in the operator's home is given to the operator", func(t *testing.T) {
-		home := canonicalTempDir(t)
-		node := fakeNode(t, home, "v22.13.0")
-		other := uint32(os.Geteuid()) + 1
-		detail := nodeRefusal(t, checkNodeOwnership(node, other, home))
-		if !strings.Contains(detail, fmt.Sprintf("sudo chown %d %s", other, node)) || strings.Contains(detail, "chown root "+node) {
-			t.Fatalf("a node in the operator's home:\n%s", detail)
+	t.Run("a shared ancestor is named, never changed", func(t *testing.T) {
+		var found nodeProblems
+		operator := uint32(os.Geteuid())
+		scratch := syscall.Stat_t{Uid: 0}
+		scratch.Mode = typedMode(scratch.Mode, syscall.S_IFDIR|syscall.S_ISVTX|0o777)
+		found.add("/tmp", scratch, uint32(scratch.Mode), operator)
+		detail := found.refusal("/tmp/node", operator)
+		if !strings.Contains(detail, "\n  /tmp is writable by another user") || strings.Contains(detail, "chmod") || !strings.Contains(detail, "ask whoever administers them") {
+			t.Fatalf("a shared scratch directory:\n%s", detail)
 		}
 	})
 }
@@ -323,12 +326,15 @@ func TestTheNodeFixClearsOnlyTheRefusedBits(t *testing.T) {
 	var found nodeProblems
 	admin := syscall.Stat_t{Uid: operator, Gid: macOSAdminGroup}
 	admin.Mode = typedMode(admin.Mode, syscall.S_IFDIR|0o777)
-	found.add("/opt/homebrew", admin, nodeDirectoryMode("darwin", admin), operator, "")
+	found.add("/opt/homebrew", admin, nodeDirectoryMode("darwin", admin), operator)
 	plain := syscall.Stat_t{Uid: operator}
 	plain.Mode = typedMode(plain.Mode, syscall.S_IFDIR|0o777)
-	found.add("/opt/other", plain, nodeDirectoryMode("darwin", plain), operator, "")
-	if fix := found.fix(operator); fix != "chmod o-w /opt/homebrew && chmod go-w /opt/other" {
-		t.Fatalf("fix: %q", fix)
+	found.add("/opt/other", plain, nodeDirectoryMode("darwin", plain), operator)
+	if commands := found.commands(); strings.Join(commands, "|") != "chmod o-w /opt/homebrew|chmod go-w /opt/other" {
+		t.Fatalf("commands: %q", commands)
+	}
+	if detail := found.refusal("/opt/other/node", operator); !strings.HasSuffix(detail, "\n  chmod go-w /opt/other\nThen run this again.") {
+		t.Fatalf("refusal:\n%s", detail)
 	}
 }
 

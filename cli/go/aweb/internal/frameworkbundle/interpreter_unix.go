@@ -56,7 +56,7 @@ func CheckNode(path string) (Interpreter, error) {
 	if !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
 		return Interpreter{}, refuse(StepInterpreter, "the interpreter %s is not an executable regular file", path)
 	}
-	if err := checkNodeOwnership(path, uint32(os.Geteuid()), operatorHome()); err != nil {
+	if err := checkNodeOwnership(path, uint32(os.Geteuid())); err != nil {
 		return Interpreter{}, err
 	}
 	answer, err := probeNodeVersion(path)
@@ -83,20 +83,19 @@ func CheckNode(path string) (Interpreter, error) {
 // and writable by neither group nor others, save for a directory's group
 // write on macOS (checkNodeDirectory). It names every path that breaks the
 // rule in one refusal, with what fixes them, so fixing the first is not
-// followed by a refusal for the next. home is the operator's home, whose
-// paths are the operator's to own.
-func checkNodeOwnership(path string, euid uint32, home string) error {
+// followed by a refusal for the next.
+func checkNodeOwnership(path string, euid uint32) error {
 	var stat syscall.Stat_t
 	if err := syscall.Lstat(path, &stat); err != nil {
 		return refuse(StepInterpreter, "the interpreter %s cannot be read: %v", path, err)
 	}
 	var found nodeProblems
-	found.add(path, stat, uint32(stat.Mode), euid, home)
+	found.add(path, stat, uint32(stat.Mode), euid)
 	err := eachControllingDirectory(path, func(dir string, stat syscall.Stat_t) error {
 		if stat.Mode&syscall.S_IFMT != syscall.S_IFDIR {
 			return refuse(StepOwnership, "the controlling directory %s is not a directory", dir)
 		}
-		found.add(dir, stat, nodeDirectoryMode(runtime.GOOS, stat), euid, home)
+		found.add(dir, stat, nodeDirectoryMode(runtime.GOOS, stat), euid)
 		return nil
 	})
 	if err != nil {
@@ -109,47 +108,25 @@ func checkNodeOwnership(path string, euid uint32, home string) error {
 	if len(found.said) == 0 {
 		return nil
 	}
-	detail := fmt.Sprintf("the interpreter %s is in files another user could change: %s. Each must be owned by you (uid %d) or root, and writable only by its owner.", path, strings.Join(found.said, "; "), euid)
-	if fix := found.fix(euid); fix != "" {
-		detail += " Fix them, then run this again: " + fix + "."
-	}
-	if len(found.private) > 0 {
-		detail += " Only their owner may use " + shellWords(found.private) + ", so giving them to root would lock you out: install Node.js as yourself instead, from https://nodejs.org/en/download."
-	}
-	return refuse(StepInterpreter, "%s", detail)
-}
-
-// operatorHome is the operator's home directory, canonical, or "" when it
-// cannot be named.
-func operatorHome() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	if home, err = filepath.EvalSymlinks(home); err != nil {
-		return ""
-	}
-	return home
+	return refuse(StepInterpreter, "%s", found.refusal(path, euid))
 }
 
 // nodeProblems are the paths of an interpreter that break the ownership
-// rule, as said and as the commands that fix them need them.
+// rule, as said, and how far a command can fix them. Only the operator's
+// own paths are given a command, a chmod that clears just the write bits
+// the rule refuses: whose any other path should be, and who may change it,
+// is not this command's to guess.
 type nodeProblems struct {
 	said []string
-	// toRoot are paths another user owns that anyone may use, outside the
-	// operator's home: root's, as a system install is. toOperator are those
-	// in the operator's home. private are the rest, which only their owner
-	// may use: given to root they would lock the operator out.
-	toRoot, toOperator, private []string
-	// clear is, for each chmod argument (go-w, g-w, o-w), the paths whose
-	// refused write bits it clears; asRoot holds those the operator will
-	// not own.
-	clear  map[string][]string
-	asRoot map[string]bool
+	// clear is, for each chmod argument (go-w, g-w, o-w), the operator's
+	// own paths whose refused bits it clears.
+	clear map[string][]string
+	// others are the paths only someone else may fix.
+	others []string
 }
 
 // add records what is wrong with path, whose mode is the one the rule reads.
-func (n *nodeProblems) add(path string, stat syscall.Stat_t, mode uint32, euid uint32, home string) {
+func (n *nodeProblems) add(path string, stat syscall.Stat_t, mode uint32, euid uint32) {
 	ownedBad := stat.Uid != euid && stat.Uid != 0
 	refused := mode & 0o022
 	switch {
@@ -159,51 +136,59 @@ func (n *nodeProblems) add(path string, stat syscall.Stat_t, mode uint32, euid u
 		n.said = append(n.said, fmt.Sprintf("%s is owned by uid %d", path, stat.Uid))
 	case refused != 0:
 		n.said = append(n.said, fmt.Sprintf("%s is writable by another user (mode %s)", path, fileMode(stat)))
+	default:
+		return
 	}
-	owner := stat.Uid
-	if ownedBad {
-		switch {
-		case home != "" && home != "/" && (path == home || strings.HasPrefix(path, home+"/")):
-			n.toOperator, owner = append(n.toOperator, path), euid
-		case uint32(stat.Mode)&0o005 == 0o005:
-			n.toRoot, owner = append(n.toRoot, path), 0
-		default:
-			n.private = append(n.private, path)
-			return
-		}
+	if stat.Uid != euid {
+		n.others = append(n.others, path)
+		return
 	}
-	if refused != 0 {
-		arg := map[uint32]string{0o022: "go-w", 0o020: "g-w", 0o002: "o-w"}[refused]
-		if n.clear == nil {
-			n.clear, n.asRoot = map[string][]string{}, map[string]bool{}
-		}
-		n.clear[arg] = append(n.clear[arg], path)
-		if owner != euid {
-			n.asRoot[arg] = true
-		}
+	arg := map[uint32]string{0o022: "go-w", 0o020: "g-w", 0o002: "o-w"}[refused]
+	if n.clear == nil {
+		n.clear = map[string][]string{}
 	}
+	n.clear[arg] = append(n.clear[arg], path)
 }
 
-// fix is the commands that make every recorded path pass, save the private
-// ones, which no command here should change.
-func (n *nodeProblems) fix(euid uint32) string {
+// commands are the chmods that fix the operator's own paths, one a line.
+func (n *nodeProblems) commands() []string {
 	var commands []string
-	if len(n.toRoot) > 0 {
-		commands = append(commands, "sudo chown root "+shellWords(n.toRoot))
-	}
-	if len(n.toOperator) > 0 {
-		commands = append(commands, fmt.Sprintf("sudo chown %d %s", euid, shellWords(n.toOperator)))
-	}
 	for _, arg := range []string{"o-w", "g-w", "go-w"} {
 		if paths := n.clear[arg]; len(paths) > 0 {
-			chmod := "chmod " + arg + " " + shellWords(paths)
-			if n.asRoot[arg] {
-				chmod = "sudo " + chmod
-			}
-			commands = append(commands, chmod)
+			commands = append(commands, "chmod "+arg+" "+shellWords(paths))
 		}
 	}
-	return strings.Join(commands, " && ")
+	return commands
+}
+
+// refusal is the interpreter's refusal: every offending path on a line of
+// its own, then each command alone on its line, and prose last, so nothing
+// is pasted with a command.
+func (n *nodeProblems) refusal(path string, euid uint32) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "the interpreter %s is in files another user could change:\n", path)
+	for _, line := range n.said {
+		fmt.Fprintf(&b, "  %s\n", line)
+	}
+	fmt.Fprintf(&b, "Each must be owned by you (uid %d) or root, and writable only by its owner.", euid)
+	if commands := n.commands(); len(commands) > 0 {
+		b.WriteString(" Yours are fixed by:\n")
+		for _, command := range commands {
+			fmt.Fprintf(&b, "  %s\n", command)
+		}
+		if len(n.others) == 0 {
+			b.WriteString("Then run this again.")
+		}
+	}
+	if len(n.others) > 0 {
+		if len(n.clear) > 0 {
+			b.WriteString("For the others, use")
+		} else {
+			b.WriteString(" Use")
+		}
+		b.WriteString(" a Node.js you installed yourself in a place only you or root can change, such as the download from https://nodejs.org/en/download, or ask whoever administers them to restore their owner and permissions.")
+	}
+	return b.String()
 }
 
 // shellWords is paths as one shell command's arguments, each quoted only

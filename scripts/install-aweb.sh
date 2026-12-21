@@ -32,41 +32,38 @@ command -v node >/dev/null || stop "install Node.js first"
 # cli/go/aweb/internal/frameworkbundle): every path from it to / must be owned
 # by you or root, and writable by neither group nor others, as nvm makes it
 # under umask 002 and the nodejs.org download unpacked as root does not. Every
-# offending path is named at once, with what fixes them, as aweb says it.
+# offending path is named at once, as aweb names them. Only your own paths get
+# a command, a chmod that clears just the refused write bits: whose any other
+# path should be is not the installer's to guess.
 node -e '
-const fs = require("fs"), os = require("os"), path = require("path");
+const fs = require("fs"), path = require("path");
 const node = fs.realpathSync(process.argv[1]), euid = process.geteuid();
-let home = ""; try { home = fs.realpathSync(os.homedir()); } catch {}
-const said = [], toRoot = [], toOperator = [], priv = [], clear = { "o-w": [], "g-w": [], "go-w": [] }, asRoot = {};
+const said = [], clear = { "o-w": [], "g-w": [], "go-w": [] }, others = [];
 for (let at = node; ; at = path.dirname(at)) {
   const { mode, gid, uid } = fs.lstatSync(at);
   const admin = process.platform === "darwin" && gid === 80 && at !== node;
   const ownedBad = uid !== euid && uid !== 0, refused = mode & (admin ? 0o002 : 0o022);
-  if (ownedBad && refused) said.push(`${at} is owned by uid ${uid} and writable by another user`);
-  else if (ownedBad) said.push(`${at} is owned by uid ${uid}`);
-  else if (refused) said.push(`${at} is writable by another user`);
-  let owner = uid, mine = home !== "" && home !== "/" && (at === home || at.startsWith(home + "/"));
-  if (ownedBad && mine) { toOperator.push(at); owner = euid; }
-  else if (ownedBad && (mode & 0o005) === 0o005) { toRoot.push(at); owner = 0; }
-  else if (ownedBad) { priv.push(at); }
-  if (refused && !(ownedBad && owner === uid)) {
-    const arg = { [0o022]: "go-w", [0o020]: "g-w", [0o002]: "o-w" }[refused];
-    clear[arg].push(at);
-    if (owner !== euid) asRoot[arg] = true;
+  if (ownedBad || refused) {
+    if (ownedBad && refused) said.push(`${at} is owned by uid ${uid} and writable by another user`);
+    else if (ownedBad) said.push(`${at} is owned by uid ${uid}`);
+    else said.push(`${at} is writable by another user`);
+    if (uid !== euid) others.push(at);
+    else clear[{ [0o022]: "go-w", [0o020]: "g-w", [0o002]: "o-w" }[refused]].push(at);
   }
   if (at === path.dirname(at)) break;
 }
 if (said.length) {
   const quote = at => /^[A-Za-z0-9\/._+@:,-]+$/.test(at) ? at : "\x27" + at.split("\x27").join("\x27\\\x27\x27") + "\x27";
-  const words = paths => paths.map(quote).join(" "), fix = [];
-  if (toRoot.length) fix.push("sudo chown root " + words(toRoot));
-  if (toOperator.length) fix.push(`sudo chown ${euid} ` + words(toOperator));
-  for (const arg of ["o-w", "g-w", "go-w"]) if (clear[arg].length) fix.push((asRoot[arg] ? "sudo " : "") + `chmod ${arg} ` + words(clear[arg]));
+  const commands = ["o-w", "g-w", "go-w"].filter(arg => clear[arg].length).map(arg => `chmod ${arg} ` + clear[arg].map(quote).join(" "));
   console.error("install-aweb.sh: other users may be able to change your Node.js, so aweb would not run it:");
   for (const line of said) console.error("  " + line);
   console.error(`Each must be owned by you (uid ${euid}) or root, and writable only by its owner.`);
-  if (fix.length) console.error("Run this, then install again:\n  " + fix.join(" && "));
-  if (priv.length) console.error(`Only their owner may use ${words(priv)}, so giving them to root would lock you out: install Node.js as yourself instead, from https://nodejs.org/en/download.`);
+  if (commands.length) {
+    console.error("Yours are fixed by:");
+    for (const command of commands) console.error("  " + command);
+    if (!others.length) console.error("Then install again.");
+  }
+  if (others.length) console.error((commands.length ? "For the others, use" : "Use") + " a Node.js you installed yourself in a place only you or root can change, such as the download from https://nodejs.org/en/download, or ask whoever administers them to restore their owner and permissions.");
   process.exit(1);
 }
 ' "$(command -v node)"
