@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -59,6 +60,7 @@ func hidePlumbing(root *cobra.Command) {
 // also says whether --json is given as a flag, for the refusal's form.
 func unknownSubcommand(root *cobra.Command, args []string) (refused error, jsonOutput bool) {
 	cmd := root
+	askedHelp := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		cmd.InheritedFlags() // merges the parents' persistent flags into Flags
@@ -74,7 +76,15 @@ func unknownSubcommand(root *cobra.Command, args []string) (refused error, jsonO
 			name, value, hasValue := strings.Cut(arg[2:], "=")
 			flag := flags.Lookup(name)
 			if name == "json" && flag != nil {
-				jsonOutput = !hasValue || value == "true" || value == "1"
+				jsonOutput = true
+				if hasValue {
+					parsed, err := strconv.ParseBool(value)
+					if err != nil {
+						// The flag's own refusal is cobra's to give.
+						return nil, false
+					}
+					jsonOutput = parsed
+				}
 			}
 			if !hasValue && takesValue(flag) {
 				i++
@@ -83,8 +93,10 @@ func unknownSubcommand(root *cobra.Command, args []string) (refused error, jsonO
 			if short := arg[1:]; len(short) == 1 && takesValue(flags.ShorthandLookup(short)) {
 				i++
 			}
-		case arg == "help":
+		case arg == "help" && cmd == root && !askedHelp:
 			// `aweb help PATH` asks for PATH's help, as PATH --help does.
+			// help is root's verb: inside a group it is an unknown word.
+			askedHelp = true
 		case refused != nil:
 		default:
 			if next := subcommandNamed(cmd, arg); next != nil {

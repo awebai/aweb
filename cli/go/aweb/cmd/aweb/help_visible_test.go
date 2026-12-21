@@ -138,6 +138,10 @@ func TestAnUnknownSubcommandIsJSONOnlyWithTheFlag(t *testing.T) {
 		{[]string{"team", "typo"}, false},
 		{[]string{"org", "json"}, false},
 		{[]string{"team", "--", "json"}, false},
+		{[]string{"team", "--json=TRUE", "typo"}, true},
+		{[]string{"team", "--json=t", "typo"}, true},
+		{[]string{"team", "--json=false", "typo"}, false},
+		{[]string{"team", "--json=F", "typo"}, false},
 	} {
 		var stdout, stderr bytes.Buffer
 		exit := runCLI(c.args, &stdout, &stderr)
@@ -150,5 +154,25 @@ func TestAnUnknownSubcommandIsJSONOnlyWithTheFlag(t *testing.T) {
 		if c.json && !isJSON || !c.json && !isText {
 			t.Errorf("aweb %s: want json %v: stdout %q stderr %q", strings.Join(c.args, " "), c.json, stdout.String(), stderr.String())
 		}
+	}
+}
+
+// A malformed --json value is the flag's own refusal, not an unknown
+// command; and help is a verb of root alone: inside a group it is an
+// unknown word like any other.
+func TestHelpAndJSONAreReadAsCobraReadsThem(t *testing.T) {
+	var out bytes.Buffer
+	if exit := runCLI([]string{"team", "--json=maybe", "typo"}, &out, &out); exit == 0 || strings.Contains(out.String(), "unknown command") || !strings.Contains(out.String(), "maybe") {
+		t.Errorf("a malformed --json: exit %d: %s", exit, out.String())
+	}
+	for _, args := range [][]string{{"team", "help", "connect"}, {"team", "help"}} {
+		var out bytes.Buffer
+		if exit := runCLI(args, &out, &out); exit != 2 || !strings.Contains(out.String(), `unknown command "help" for "aweb team"`) {
+			t.Errorf("aweb %s: exit %d: %s", strings.Join(args, " "), exit, out.String())
+		}
+	}
+	out.Reset()
+	if exit := runCLI([]string{"help", "team", "connect"}, &out, &out); exit != 0 || !strings.Contains(out.String(), "aweb team connect") {
+		t.Errorf("aweb help team connect: exit %d: %s", exit, out.String())
 	}
 }
