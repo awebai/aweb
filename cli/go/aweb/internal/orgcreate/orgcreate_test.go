@@ -265,6 +265,22 @@ func TestFounderRefusalsBeforeEffects(t *testing.T) {
 		_, err := Prepare(o)
 		code(t, err, "founding_in_progress")
 	})
+	t.Run("lock_unopenable", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root opens a read-only file for writing")
+		}
+		o := options(t)
+		Prepare(o)
+		lockPath := filepath.Join(o.Home, "founder.lock")
+		if err := os.Chmod(lockPath, 0400); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Prepare(o)
+		var refused *Error
+		if errors.As(err, &refused) || !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), "founder lock") {
+			t.Fatalf("a founder lock that cannot be opened gave %v; want its own permission error, not a refusal", err)
+		}
+	})
 	t.Run("changed_key", func(t *testing.T) {
 		o := options(t)
 		Prepare(o)

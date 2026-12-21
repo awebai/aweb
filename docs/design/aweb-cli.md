@@ -2250,6 +2250,10 @@ releases the lock before returning the signer and rechecks the person's record
 at each signature. A long-running command such as `aweb mail sync` can then
 run beside an operation that needs the founder home exclusively.
 `FounderStatus` keeps the shared lock for its current-founder check.
+Only a founder lock that another call holds refuses `founding_in_progress`.
+A lock file that cannot be opened or locked for another reason, such as its
+mode or its owner, gives that error with the lock's path, since no other
+call is there to wait for.
 
 The founder makes another team of the domain from the same home: `aweb id
 team create --name N --namespace <domain> --founder-home HOME`. It is the
