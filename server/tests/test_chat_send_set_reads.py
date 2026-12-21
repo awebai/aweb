@@ -9,6 +9,7 @@ through the product's ensure_session, and policy through its own routes.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from uuid import uuid4
 
@@ -19,6 +20,7 @@ from pgdbm.core import TransactionManager
 from awid.identity_observation import IdentityKind
 from awid.ratelimit import NoOpRateLimiter
 from aweb.application_state import application_registry_client
+from aweb.maintenance import run_native_maintenance
 from aweb.messaging.chat import ensure_session
 from messaging_actor_support import (
     admit_messaging_actor,
@@ -42,11 +44,19 @@ _METHODS = (
 
 
 class _Statements:
-    """Counts every statement the database managers and transactions run."""
+    """Counts the statements one operation runs, and no other task's.
+
+    Recording counts the statements of the task that started it and of every
+    task started while it runs: a request the test sends, and any task that
+    request starts. A task that was already running, such as the outbox
+    recovery loop, is not the operation, and its statements are not counted
+    (aweb-aegq.4.26).
+    """
 
     def __init__(self, monkeypatch):
-        self.recording = False
         self.count = 0
+        self._recorder = None
+        self._earlier: set[asyncio.Task] = set()
         for cls in (AsyncDatabaseManager, TransactionManager):
             for name in _METHODS:
                 if not hasattr(cls, name):
@@ -54,13 +64,27 @@ class _Statements:
 
                 def wrap(original):
                     async def observed(manager, sql, *args, **kwargs):
-                        if self.recording:
+                        if self._counts(asyncio.current_task()):
                             self.count += 1
                         return await original(manager, sql, *args, **kwargs)
 
                     return observed
 
                 monkeypatch.setattr(cls, name, wrap(getattr(cls, name)))
+
+    def _counts(self, task) -> bool:
+        if self._recorder is None:
+            return False
+        return task is self._recorder or task not in self._earlier
+
+    def start(self) -> None:
+        self.count = 0
+        self._recorder = asyncio.current_task()
+        self._earlier = asyncio.all_tasks() - {self._recorder}
+
+    def stop(self) -> None:
+        self._recorder = None
+        self._earlier = set()
 
 
 async def _admit(env, alias, *, human=False):
@@ -117,6 +141,25 @@ def _prefix():
     return "s" + uuid4().hex[:8]
 
 
+def _maintenance_when(env, release):
+    """A native maintenance pass, started now, that runs once release is set.
+
+    It stands for the outbox recovery loop's tick: a task that was running
+    before the send and runs statements while the send does
+    (aweb-aegq.4.26)."""
+
+    async def run():
+        await release.wait()
+        await run_native_maintenance(
+            db_infra=env.app.state.db,
+            redis=env.app.state.redis,
+            registry_client=application_registry_client(env.app.state),
+            on_mutation=getattr(env.app.state, "on_mutation", None),
+        )
+
+    return asyncio.create_task(run())
+
+
 @pytest.mark.asyncio
 async def test_a_send_runs_the_same_statements_at_any_participant_count(
     shared_test_pool, monkeypatch
@@ -139,12 +182,21 @@ async def test_a_send_runs_the_same_statements_at_any_participant_count(
                 alias = f"{prefix}-p{len(members):03d}"
                 members.append((alias, await _admit(env, alias)))
             session_id = await _session(env, sender, members)
-            statements.count = 0
-            statements.recording = True
+            # On CI the recovery loop's tick once fell inside the largest
+            # send, {2: 21, 20: 21, 200: 33}; here a maintenance pass always
+            # does.
+            release = asyncio.Event()
+            maintenance = _maintenance_when(env, release) if size == 200 else None
+            statements.start()
+            release.set()
             response = await _send(env, sender, session_id)
-            statements.recording = False
+            if maintenance is not None:
+                await maintenance
+            statements.stop()
             assert response.status_code == 200, response.text
             counts[size] = statements.count
+        # The send's own request is counted: a count of nothing proves nothing.
+        assert counts[2] > 0, counts
         assert counts[2] == counts[20] == counts[200], counts
 
 
@@ -286,10 +338,10 @@ async def test_the_agent_chat_check_reads_every_recipients_kind_at_once(
             {"did_key": humans[1].did_key, "alias": cyan},
         ]
         statements = _Statements(monkeypatch)
-        statements.recording = True
+        statements.start()
         with pytest.raises(HumanChatRefused) as refused:
             await require_agent_chat(env.infra, recipients)
-        statements.recording = False
+        statements.stop()
         assert refused.value.recipients == [amber, cyan]
         assert statements.count == 1
 
@@ -329,12 +381,12 @@ async def test_the_liveness_set_read_decides_each_participant_as_its_single_read
                 single = error.detail
                 break
         statements = _Statements(monkeypatch)
-        statements.recording = True
+        statements.start()
         with pytest.raises(ParticipantRetiredError) as refused:
             await require_live_mail_participants(
                 env.infra, participants, {}, human_only=True
             )
-        statements.recording = False
+        statements.stop()
         assert single == refused.value.detail
         assert refused.value.detail["message"].startswith(f"{prefix}-bravo has moved")
         assert statements.count == 1
@@ -366,9 +418,9 @@ async def test_an_unreadable_inbound_policy_is_refused_as_its_single_read(
         await set_messaging_inbound_mode(env, bravo, "contacts_only")
         dids = [amber.stable_id, "did:aw:" + uuid4().hex, bravo.stable_id]
         statements = _Statements(monkeypatch)
-        statements.recording = True
+        statements.start()
         modes = await effective_inbound_modes(env.db, dids, for_share=True)
-        statements.recording = False
+        statements.stop()
         assert statements.count == 1
         single = [await outcome({"policy_did_aw": did}) for did in dids]
         batched = [
