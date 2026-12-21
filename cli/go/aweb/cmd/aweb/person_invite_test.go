@@ -371,12 +371,17 @@ func TestTeamInviteCommandLine(t *testing.T) {
 // person's, under the person's own ID and key, with their active membership
 // of the team.
 //
-// The recipient's verification is recorded apart from delivery: it verifies
-// an addressless sender only at its own delivery team's registry
+// The recipient verifies the mail: the person's ID is at the registry their
+// ID chain's domain selects, not the team's (aweb-adyx.43.2). A stale row
+// stops a selected person's mail sync for good (mail_changes.go), as the
+// own-servers manual case showed.
+//
+// HELD: the RED test of a trust rule change Juan decides (aweb-adyx.43.2,
+// first raised on aweb-adyx.11.6.2). The contract today
 // (docs/identity-messaging-contract.md, "Received global senders without an
-// address"), where this person is not registered, so the mail reads
-// verification_stale. That is the open gap of aweb-adyx.11.6.2, held for
-// Juan's trust decision; end-to-end acceptance stays open until it closes.
+// address") verifies an addressless sender only at the delivery team's
+// registry, where this person is not registered, so the mail reads
+// verification_stale and this test fails.
 func TestOutsidePersonConnectsAndMailsTheirTeam(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
@@ -398,8 +403,8 @@ func TestOutsidePersonConnectsAndMailsTheirTeam(t *testing.T) {
 	if m := *received.SenderMembership; m.TeamID != w.op.teamID || m.MemberDIDAW != w.person.Person.StableID || m.State != "active" {
 		t.Fatalf("the service attests the sender as %+v", m)
 	}
-	if received.VerificationStatus != awid.VerificationStale {
-		t.Fatalf("the recipient verified the outside person's mail as %q; the recorded gap is %q: update this test with the recipient change", received.VerificationStatus, awid.VerificationStale)
+	if received.VerificationStatus != awid.Verified {
+		t.Fatalf("the recipient verified the outside person's mail as %q, want %q", received.VerificationStatus, awid.Verified)
 	}
 }
 
