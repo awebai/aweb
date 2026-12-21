@@ -1,12 +1,30 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
+	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/spf13/cobra"
 )
+
+// notSignedIn is what a command that needs an identity says to a new person:
+// no home here, nobody signed in on this machine, and no agent runtime.
+const notSignedIn = "you are not signed in; sign in with: aweb auth login <email>"
+
+// noIdentity is a command's refusal of a home that holds no identity: the
+// sign-in message when nothing selected that home (noHome), nobody is signed
+// in here and no agent runtime runs the command; otherwise which home it is.
+func noIdentity(home standinghome.Home) error {
+	if noHome(home) && agentRuntimeMarker() == "" {
+		if _, err := personlocal.Selected(); errors.Is(err, personlocal.ErrNoSelection) {
+			return errors.New(notSignedIn)
+		}
+	}
+	return fmt.Errorf("no standing identity at %s", home.Root)
+}
 
 // selectedHome resolves the standing home through the one resolver, passing
 // --identity-home by presence so an empty value is refused, not ignored.
@@ -21,7 +39,7 @@ func selectedHome(cmd *cobra.Command) (standinghome.Home, error) {
 		return standinghome.Home{}, usage("this is a grant seat; run from the resident's own standing home")
 	}
 	if home.State != standinghome.StateStanding {
-		return standinghome.Home{}, fmt.Errorf("no standing identity at %s", home.Root)
+		return standinghome.Home{}, noIdentity(home)
 	}
 	return home, nil
 }
@@ -35,7 +53,7 @@ func selectedMessagingHome(cmd *cobra.Command) (standinghome.Home, error) {
 		return standinghome.Home{}, err
 	}
 	if home.State != standinghome.StateStanding && home.State != standinghome.StateGrantSeat {
-		return standinghome.Home{}, fmt.Errorf("no standing identity at %s", home.Root)
+		return standinghome.Home{}, noIdentity(home)
 	}
 	return home, nil
 }
@@ -49,7 +67,7 @@ func inspectingHome(cmd *cobra.Command) (standinghome.Home, error) {
 		return standinghome.Home{}, err
 	}
 	if home.State != standinghome.StateFresh && home.State != standinghome.StateStanding {
-		return standinghome.Home{}, fmt.Errorf("no standing identity at %s", home.Root)
+		return standinghome.Home{}, noIdentity(home)
 	}
 	return home, nil
 }
@@ -70,7 +88,7 @@ func creatableHome(cmd *cobra.Command) (standinghome.Home, error) {
 		return home, nil
 	}
 	if home.State != standinghome.StateStanding {
-		return standinghome.Home{}, fmt.Errorf("no standing identity at %s", home.Root)
+		return standinghome.Home{}, noIdentity(home)
 	}
 	return home, nil
 }
