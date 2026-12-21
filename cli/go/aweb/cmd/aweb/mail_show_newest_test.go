@@ -93,12 +93,13 @@ func TestMailShowNewestPreservesWholeThreadState(t *testing.T) {
 	_, agent, person, _ := personAndHelper(t, ctx)
 	ask := agent("ask", "--subject", "Shape", "--body", "Which shape?", "--choice", "Round").thread(t)
 	answer := person("reply", ask.MessageID, "--body", "Neither.").thread(t)
+	closed := agent("answered", ask.MessageID, "--by", answer.MessageID).thread(t)
 	show := agent("show", "--conversation-id", ask.ConversationID, "--newest", "1").thread(t)
-	if len(show.Messages) != 1 || show.Messages[0].MessageID != answer.MessageID {
-		t.Fatalf("the newest window should show only %s, got %+v", answer.MessageID, show.Messages)
+	if len(show.Messages) != 1 || show.Messages[0].MessageID != closed.MessageID {
+		t.Fatalf("the newest window should show only %s, got %+v", closed.MessageID, show.Messages)
 	}
 	question := show.Thread.question(ask.MessageID)
-	if question == nil || question.State != questionAnswered || question.ClosedBy != answer.MessageID || question.Choice != 0 {
-		t.Fatalf("answer in words should close the question outside the window: %+v", show.Thread)
+	if question == nil || question.State != questionAnswered || question.ClosedBy != answer.MessageID || question.Choice != 0 || question.AnsweredByAct != closed.MessageID {
+		t.Fatalf("the answer in words should close the question outside the window: %+v", show.Thread)
 	}
 }

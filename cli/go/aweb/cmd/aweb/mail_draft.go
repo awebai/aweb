@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -61,8 +62,10 @@ func newMailDraftCmd() *cobra.Command {
 			"With --stdin, read one draft for each line, as a JSON object with the fields\n" +
 			"conversation_id, message_id, in_reply_to, seq, kind, text and final, until the\n" +
 			"input ends. When drafts arrive faster than the server takes them, only the\n" +
-			"newest draft of each mail is sent. A draft that fails is reported on standard\n" +
-			"error and not sent again.",
+			"newest text and the newest status of each mail are sent. A line that is not a\n" +
+			"valid draft is reported on standard error and dropped, and never replaces a\n" +
+			"draft that waits. A draft that fails is reported on standard error and not\n" +
+			"sent again.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			single := conversationID != "" || messageID != "" || inReplyTo != "" || seq != 0 ||
@@ -79,7 +82,8 @@ func newMailDraftCmd() *cobra.Command {
 				defer c.Close()
 				return sendDraftLines(ctx, cmd.InOrStdin(), cmd.ErrOrStderr(), awid.MessageDraftMinInterval, c.Client.SendMessageDraft)
 			}
-			text, err := resolveMailBody(body, bodyFile)
+			kind = strings.TrimSpace(kind)
+			text, err := draftBody(kind, body, bodyFile)
 			if err != nil {
 				return err
 			}
@@ -109,7 +113,7 @@ func newMailDraftCmd() *cobra.Command {
 	cmd.Flags().StringVar(&messageID, "message-id", "", "The message ID that the final mail will have")
 	cmd.Flags().StringVar(&inReplyTo, "in-reply-to", "", "The mail of the conversation that the draft answers")
 	cmd.Flags().IntVar(&seq, "seq", 0, "1 for the first draft of a message ID, then one more for each")
-	cmd.Flags().StringVar(&kind, "kind", "text", "text: the whole mail so far. thinking: one line that says what you do now")
+	cmd.Flags().StringVar(&kind, "kind", "text", "text: the whole mail so far. thinking: one line that says what you do now. model_thinking: your model's thinking so far. step: one short line that describes a step of work with a tool, or no text. received, thinking_started: a mark with no text")
 	cmd.Flags().BoolVar(&final, "final", false, "This is the last draft of the message ID")
 	cmd.Flags().StringVar(&body, "body", "", "The whole text so far (inline; prefer --body-file)")
 	cmd.Flags().StringVar(&bodyFile, "body-file", "", "Read the whole text so far from this file")
@@ -117,12 +121,36 @@ func newMailDraftCmd() *cobra.Command {
 	return cmd
 }
 
+// draftBody is the text of the one draft that the flags describe, for its
+// trimmed kind. A mark has no text, so it takes no body, and a step may have
+// none.
+func draftBody(kind, body, bodyFile string) (string, error) {
+	if (awid.IsMessageDraftMark(kind) || kind == "step") && body == "" && bodyFile == "" {
+		return "", nil
+	}
+	return resolveMailBody(body, bodyFile)
+}
+
+// draftSlot names where a draft waits to be sent. A mail's answer so far (a
+// text draft) and its status (every other kind) wait apart, as the server
+// holds them: a status says what happens now and carries no answer, so it
+// must not replace the answer's newest text.
+func draftSlot(draft awid.MessageDraft) string {
+	if draft.Kind == "" || draft.Kind == "text" {
+		return draft.MessageID + "\x00text"
+	}
+	return draft.MessageID + "\x00status"
+}
+
 // sendDraftLines sends the drafts read from in, one JSON object for each
 // line, until in ends. A line is replaced by a newer line of the same mail
-// that arrives before it is sent, so a slow server gets the newest text and
-// not a queue. A send starts interval after the last one ended. A line or a
-// send that fails is reported on errOut and dropped: a draft is worth nothing
-// later.
+// and the same slot (draftSlot) that arrives before it is sent, so a slow
+// server gets the newest text and the newest status, and not a queue. What
+// waits is sent in the order of its lines, so a reader gets each mail's seq in
+// order. A send starts interval after the last one ended. A line that is not
+// a valid draft (awid.MessageDraft.Validate) is reported on errOut and dropped
+// before it waits, so it never replaces a draft that waits. A send that fails
+// is reported on errOut and dropped: a draft is worth nothing later.
 func sendDraftLines(ctx context.Context, in io.Reader, errOut io.Writer, interval time.Duration, send func(context.Context, awid.MessageDraft) error) error {
 	var mu sync.Mutex
 	waiting := map[string]awid.MessageDraft{}
@@ -148,11 +176,17 @@ func sendDraftLines(ctx context.Context, in io.Reader, errOut io.Writer, interva
 				continue
 			}
 			draft := line.draft()
-			mu.Lock()
-			if _, held := waiting[draft.MessageID]; !held {
-				order = append(order, draft.MessageID)
+			if err := draft.Validate(); err != nil {
+				fmt.Fprintf(errOut, "aweb mail draft: draft %d of message %s: %v\n", draft.Seq, draft.MessageID, err)
+				continue
 			}
-			waiting[draft.MessageID] = draft
+			slot := draftSlot(draft)
+			mu.Lock()
+			if _, held := waiting[slot]; held {
+				order = slices.DeleteFunc(order, func(other string) bool { return other == slot })
+			}
+			order = append(order, slot)
+			waiting[slot] = draft
 			mu.Unlock()
 			select {
 			case wake <- struct{}{}:
@@ -168,10 +202,10 @@ func sendDraftLines(ctx context.Context, in io.Reader, errOut io.Writer, interva
 		if len(order) == 0 {
 			return awid.MessageDraft{}, false
 		}
-		id := order[0]
+		slot := order[0]
 		order = order[1:]
-		draft := waiting[id]
-		delete(waiting, id)
+		draft := waiting[slot]
+		delete(waiting, slot)
 		return draft, true
 	}
 	// The next send starts interval after the last one ended: the server
