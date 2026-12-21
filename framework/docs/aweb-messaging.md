@@ -398,6 +398,24 @@ What the bridge does with each thing that arrives:
   marked read when Claude takes it: Claude echoes each message that it takes
   (`--replay-user-messages`, with the message's `uuid`), and the bridge's turn
   starts there.
+- **The reply never comes twice.** The drafts' message ID is also the reply's
+  chosen ID (`--message-id`,
+  [One message for one message ID](../../docs/mail-and-chat.md)). A try whose
+  outcome the client cannot tell (`unknown`, exit 75: a 5xx, or an answer that
+  was lost; or a run of the client that gave no answer in 60 s) is made again
+  under the same ID, once at each of the bridge's retry steps (5 s, 15 s, 60 s
+  and 5 minutes). When an earlier try arrived,
+  the client answers `sent_before`, and that counts as sent. A `conflict`
+  (another message holds the ID) is never tried again. An encrypted
+  conversation has no drafts, and its reply has a chosen ID of its own. Two
+  refusals come before any request, and the reply then goes in another form:
+  for a reply that would be encrypted, the drafts' ID is refused ("Live drafts
+  are plaintext"), and the reply goes under the chosen ID alone; a seat that
+  cannot choose an ID at all sends the reply with none, and tries it once.
+- **A conversation's replies keep the order of their turns.** While a reply
+  waits for its next try, a later reply or read line in the same conversation
+  waits until that reply is sent or kept. Other conversations do not wait, and
+  neither do the later turn's thinking lines and `state:` lines.
 - **A mail of the person that the turn does not answer** (`[no reply]`, or
   no text) gets one quiet line as its reply, `state: read`
   (`reyero.app-threads`, "A thread's state"): the agent read it, and nothing
@@ -406,7 +424,8 @@ What the bridge does with each thing that arrives:
   holds. Only the bridge sends it; the agent never does. Nothing for a mail
   of an agent, for a turn that sent a reply, or for a turn that ended in an
   error. A send that fails is tried again as the read mark is, while the
-  bridge runs; a stop of the bridge ends the tries, and the line is not sent.
+  bridge runs, under one message ID of its own in every try; a stop of the
+  bridge ends the tries, and the line is not sent.
   The person is the seat's own person, as below.
 - **A turn on a mail of the person keeps that mail's thread's state**
   (`reyero.app-threads`, "A thread's state"). The thread is the mail's
@@ -524,8 +543,17 @@ Its limits:
   ([The state of a thread](../../docs/mail-and-chat.md)): a newer line whose
   sender cannot be checked now is `state_check`, and that turn has no gate.
 - An encrypted conversation has no drafts: its reply is sent as one mail.
-- A reply that the client could not send is kept in the home
-  (`.aweb-stream/unsent/<message id>.md`), and the agent is told to send it.
+- A reply that the client could not send is kept in the home, in
+  `.aweb-stream/unsent/<mail id>.<message id>.md`: the mail it answers, and
+  the message ID to send it under (`--message-id`), so that it never comes
+  twice; after a `conflict`, a new one. A seat that cannot choose an ID keeps
+  it as `<mail id>.md`, and sends it with none. The agent is told to send it,
+  with that ID. A stop of the bridge while a reply waits for its next try
+  keeps it there too, with one line on the terminal; the agent is not told,
+  and whoever sends it later takes the ID from the file's name.
+- Only the reply and the read line go under a chosen ID. A thinking line and
+  the bridge's other `state:` lines are tried once, so the bridge never sends
+  them twice.
 - **A mail does not interrupt a turn.** Turns run one at a time. A turn ends
   at Claude's `result`. A mail waits until the turns before it ended, and a
   turn can last a long time (hours, for a developer that waits in its turn for

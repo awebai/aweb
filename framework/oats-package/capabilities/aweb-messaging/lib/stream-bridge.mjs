@@ -113,6 +113,16 @@ const CLIENT_TIMEOUT_MS = 60_000;
 export const ACK_RETRY_MS = [5_000, 15_000, 60_000, 300_000];
 /** A message that could not be marked read for this long is not tried again. */
 export const ACK_GIVE_UP_MS = 7 * 24 * 60 * 60 * 1000;
+/** The client's exit for a send under a chosen message ID whose outcome it cannot tell (`unknown`,
+ *  sysexits' EX_TEMPFAIL): the same send under the same ID may be made again, and the client
+ *  answers `sent_before` when an earlier try arrived (docs/mail-and-chat.md, "One message for one
+ *  message ID"). */
+export const EXIT_OUTCOME_UNKNOWN = 75;
+// The client's words for another message under the chosen ID (`conflict`): never tried again. They
+// also say "nothing was sent", so they are read before any refusal that does.
+const ID_TAKEN = /message ID \S+ is taken by another message/;
+// The client's words for a seat that cannot choose a message ID: the send goes with none.
+const ID_NOT_CHOSEN = /a message ID is chosen only for a plain mail this identity signs/;
 const STOP_GRACE_MS = 5_000;
 /** How long the start waits for `aweb who` before it gives Claude anything, so that a message of
  *  the person that waited across a stop goes first. */
@@ -548,7 +558,7 @@ export class WaitingStore {
  * `io`: `{ stdin, stdout, stderr }` of the bridge's terminal. `spawnChild` and `timers` are
  * injected by tests.
  */
-export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout, signals = process, receivedWaitMs = RECEIVED_WAIT_MS, ackRetryMs = ACK_RETRY_MS, workingEveryMs = WORKING_EVERY_MS }) {
+export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout, signals = process, receivedWaitMs = RECEIVED_WAIT_MS, ackRetryMs = ACK_RETRY_MS, workingEveryMs = WORKING_EVERY_MS, clientTimeoutMs = CLIENT_TIMEOUT_MS }) {
   const launch = readBridgeArgs(argv);
   const say = (text) => io.stdout.write(`[${clock()}] ${text}\n`);
   let seat, claudePath, draftArgs, thinkingOptions;
@@ -582,23 +592,31 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
 
     // ---- the seat's client: one run at a time, in order, so a thread's mails keep their order ----
     // `capture`: the run's answer on stdout is kept, up to SHOW_MAX_BYTES (the gate's read).
+    // `heldBy`: asked when the run's place in the queue comes; a promise that it returns holds the
+    // run, which then gives its place up and answers `held` (a reply behind an earlier reply that
+    // waits for its next try, sendReply). `timedOut`: the run was stopped after clientTimeoutMs.
     let clientRuns = Promise.resolve();
-    const runClient = (args, what, { capture = false } = {}) => {
-      const run = clientRuns.then(() => new Promise((done) => {
-        const child = spawnChild(seat.client, clientArgs(args), { cwd, env, stdio: ["ignore", capture ? "pipe" : "ignore", "pipe"] });
-        let diagnostic = "", bytes = 0;
-        const out = [];
-        child.stderr.on("data", (chunk) => { diagnostic = (diagnostic + chunk).slice(-2000); });
-        if (capture) child.stdout.on("data", (chunk) => { bytes += chunk.length; if (bytes <= SHOW_MAX_BYTES) out.push(chunk); });
-        const timer = setTimer(() => child.kill("SIGKILL"), CLIENT_TIMEOUT_MS);
-        child.once("error", (error) => { clearTimer(timer); done({ ok: false, diagnostic: error.message, stdout: "" }); });
-        child.once("close", (code) => {
-          clearTimer(timer);
-          if (bytes > SHOW_MAX_BYTES) return done({ ok: false, diagnostic: `its answer is longer than ${SHOW_MAX_BYTES} bytes`, stdout: "" });
-          done({ ok: code === 0, diagnostic: oneLine(diagnostic), stdout: Buffer.concat(out).toString("utf8") });
+    const runClient = (args, what, { capture = false, heldBy = null } = {}) => {
+      const run = clientRuns.then(() => {
+        const held = heldBy?.();
+        if (held) return { ok: false, held, diagnostic: "", stdout: "" };
+        return new Promise((done) => {
+          const child = spawnChild(seat.client, clientArgs(args), { cwd, env, stdio: ["ignore", capture ? "pipe" : "ignore", "pipe"] });
+          let diagnostic = "", bytes = 0, timedOut = false;
+          const out = [];
+          child.stderr.on("data", (chunk) => { diagnostic = (diagnostic + chunk).slice(-2000); });
+          if (capture) child.stdout.on("data", (chunk) => { bytes += chunk.length; if (bytes <= SHOW_MAX_BYTES) out.push(chunk); });
+          const timer = setTimer(() => { timedOut = true; child.kill("SIGKILL"); }, clientTimeoutMs);
+          child.once("error", (error) => { clearTimer(timer); done({ ok: false, diagnostic: error.message, stdout: "" }); });
+          child.once("close", (code) => {
+            clearTimer(timer);
+            if (timedOut) return done({ ok: false, code, timedOut, diagnostic: oneLine(`${diagnostic} the client gave no answer in ${Math.max(1, Math.round(clientTimeoutMs / 1000))} s`), stdout: "" });
+            if (bytes > SHOW_MAX_BYTES) return done({ ok: false, diagnostic: `its answer is longer than ${SHOW_MAX_BYTES} bytes`, stdout: "" });
+            done({ ok: code === 0, code, diagnostic: oneLine(diagnostic), stdout: Buffer.concat(out).toString("utf8") });
+          });
         });
-      }));
-      clientRuns = run.then((result) => { if (!result.ok) say(`${what} failed: ${result.diagnostic || "no diagnostic"}`); });
+      });
+      clientRuns = run.then((result) => { if (!result.ok && !result.held) say(`${what} failed: ${result.diagnostic || "no diagnostic"}`); });
       return run;
     };
     const bodyFile = (name, text) => { const file = join(scratch, name); writeFileSync(file, text, { mode: 0o600 }); return file; };
@@ -682,12 +700,20 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // A turn on a mail of the person that answers nothing: one quiet line, so that the reader's
     // app does not wait for an answer that never comes. Tried again as the read mark is, while the
     // bridge runs.
-    const sendReadLine = (messageId, file = bodyFile(`${randomUUID()}.md`, `${READ_LINE}\n`), since = now(), attempt = 0) => {
-      return runClient(["mail", "reply", messageId, "--body-file", file], "sending the read line").then((result) => {
+    // The read line goes under one message ID of its own in all its tries, so a try whose answer was
+    // lost after the service stored it is not a second line; a seat that cannot choose an ID sends
+    // it with none. Like a reply, it waits behind an earlier reply in its conversation (`key`) that
+    // waits for its next try; it holds no reply back itself.
+    const sendReadLine = (messageId, key, file = bodyFile(`${randomUUID()}.md`, `${READ_LINE}\n`), since = now(), attempt = 0, chosen = randomUUID()) => {
+      const args = ["mail", "reply", messageId, "--body-file", file, ...(chosen ? ["--message-id", chosen] : [])];
+      return runClient(args, "sending the read line", { heldBy: () => replyHeld(key) }).then((result) => {
+        if (result.held) return result.held.then(() => sendReadLine(messageId, key, file, since, attempt, chosen));
         if (result.ok) { say(`the read line went to ${messageId}`); return rmSync(file, { force: true }); }
+        if (ID_TAKEN.test(result.diagnostic)) { rmSync(file, { force: true }); return say(`the read line to ${messageId} is not tried again: another message holds its ID`); }
+        if (chosen && ID_NOT_CHOSEN.test(result.diagnostic)) return sendReadLine(messageId, key, file, since, attempt, "");
         if (ended) return;
         if (now() - since > ACK_GIVE_UP_MS) { rmSync(file, { force: true }); return say(`the read line to ${messageId} is not tried again`); }
-        later("sending the read line", attempt, () => sendReadLine(messageId, file, since, attempt + 1));
+        later("sending the read line", attempt, () => sendReadLine(messageId, key, file, since, attempt + 1, chosen));
       });
     };
     // ---- a thread's state (U3, U4): a state line is a mail into the thread's conversation, never
@@ -752,6 +778,25 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       const kept = promise.catch((error) => say(`the gate failed: ${oneLine(error?.message ?? error)}`)).finally(() => pending.delete(kept));
       pending.add(kept);
     };
+    // A reply that waits for its next try: the bridge's end waits for it, and ends the wait (the
+    // reply is then kept in the home).
+    const replyWaits = new Set();
+    const retryWait = (what, step) => new Promise((resolve) => {
+      if (ended) return resolve(false);
+      const wait = ackRetryMs[Math.min(step, ackRetryMs.length - 1)];
+      say(`${what}: its outcome cannot be told; it is tried again under the same message ID in ${Math.max(1, Math.round(wait / 1000))} s`);
+      const done = (go) => { clearTimer(timer); replyWaits.delete(done); resolve(go); };
+      const timer = setTimer(() => done(!ended), wait);
+      replyWaits.add(done);
+    });
+    // A conversation's replies keep the order of their turns. While a reply waits for its next try,
+    // it holds its conversation: a later reply or read line there gives its place in the client's
+    // queue up when its place comes, waits until that reply is sent or kept, and then takes a new
+    // place. Other conversations, and the turn's other lines (a thinking line, a `state:` line), do
+    // not wait. The key is the mail's conversation, or, where the mail names none, the mail itself.
+    const replyHolds = new Map();
+    const replyHeld = (key, own = null) => { const hold = replyHolds.get(key); return hold && hold !== own ? hold.settled : null; };
+    const conversationOf = (turn) => turn.awakening?.meta?.conversation_id || turn.target.messageId;
     /** The turn of an awakening of the seat's channel, or of a record that waited across a stop. */
     const turnOf = (awakening, mark, record, why = "") => {
       const target = replyTarget(awakening);
@@ -766,7 +811,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       let help = "", settled = false;
       const child = spawnChild(claudePath, ["--help"], { cwd, env, stdio: ["ignore", "pipe", "ignore"] });
       child.stdout.on("data", (chunk) => { if (help.length < 262_144) help += chunk; });
-      const timer = setTimer(() => child.kill("SIGKILL"), CLIENT_TIMEOUT_MS);
+      const timer = setTimer(() => child.kill("SIGKILL"), clientTimeoutMs);
       const done = () => {
         if (settled) return;
         settled = true;
@@ -784,7 +829,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       let answer = "", diagnostic = "", settled = false;
       child.stdout.on("data", (chunk) => { answer = (answer + chunk).slice(-65_536); });
       child.stderr.on("data", (chunk) => { diagnostic = (diagnostic + chunk).slice(-2000); });
-      const timer = setTimer(() => child.kill("SIGKILL"), CLIENT_TIMEOUT_MS);
+      const timer = setTimer(() => child.kill("SIGKILL"), clientTimeoutMs);
       const done = (ok) => {
         if (settled) return;
         settled = true;
@@ -878,7 +923,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         else {
           say(read.noReply ? "no reply" : "the turn wrote no reply");
           // A turn that ended in an error read nothing to its end: the reader's app keeps waiting.
-          if (!result.is_error && fromPerson(turn.awakening, humanId)) replied = sendReadLine(turn.target.messageId);
+          if (!result.is_error && fromPerson(turn.awakening, humanId)) replied = sendReadLine(turn.target.messageId, conversationOf(turn));
         }
       }
       // A turn that ended in an error has no answer: `idle` after it would say that nothing
@@ -887,28 +932,82 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       else if (turn.thread) { const generation = threadTurns.get(turn.thread); keep(replied.then(() => gate(turn, generation))); }
       startNext();
     };
+    // The reply is one mail under one message ID, the drafts' (turn.draftId), which the client is
+    // also given as the chosen ID (--message-id). A try whose outcome the client cannot tell (exit
+    // 75, `unknown`) is made again under that ID at each of the bridge's retry steps, and the client
+    // answers `sent_before` (exit 0) when an earlier try arrived: so the reply never comes twice. A
+    // `conflict` (another message holds the ID) is never tried again. From its first unknown outcome
+    // until it is sent or kept, it holds its conversation (replyHolds).
     const sendReply = (turn, answer) => {
-      const file = bodyFile(`${turn.draftId}.md`, `${answer}\n`);
+      const id = turn.draftId, key = conversationOf(turn);
+      const file = bodyFile(`${id}.md`, `${answer}\n`);
       const reply = ["mail", "reply", turn.target.messageId, "--body-file", file];
       const sent = () => { say(`sent the reply to ${turn.target.messageId}`); rmSync(file, { force: true }); };
-      const kept = (diagnostic) => {
+      // `again`: the message ID that the agent sends it under, or "" where the seat cannot choose one.
+      // The kept file's name holds it: `<mail id>.<message id>.md`, or `<mail id>.md` with none.
+      const kept = (diagnostic, again, taken = false) => {
         mkdirSync(unsent, { recursive: true, mode: 0o700 });
-        const keep = join(unsent, `${turn.target.messageId}.md`);
+        const keep = join(unsent, again ? `${turn.target.messageId}.${again}.md` : `${turn.target.messageId}.md`);
         writeFileSync(keep, `${answer}\n`, { mode: 0o600 });
         rmSync(file, { force: true });
+        const why = taken ? ` Another message holds its message ID ${id}, so send it under a new one.`
+          : again ? " Send it under the same message ID: if an earlier try arrived, nothing is sent again." : "";
+        const how = again ? ` --message-id ${again}` : "";
+        if (ended) return say(`the reply to ${turn.target.messageId} is kept in ${keep}: send it with mail reply ${turn.target.messageId} --body-file ${keep}${how}`);
         enqueue({ label: "the reply was not sent: Claude is told", target: null, read: null,
-          input: `<channel source="aweb" type="channel" notice="reply_not_sent">\nYour reply to the mail ${turn.target.messageId} was not sent: ${diagnostic || "the aweb client failed"}. Its text is in ${keep}. Send it yourself: "$AWEB_STANDING_CLIENT" --identity-home "$AWEB_STANDING_IDENTITY_HOME" mail reply ${turn.target.messageId} --body-file ${keep}\n</channel>` });
+          input: `<channel source="aweb" type="channel" notice="reply_not_sent">\nYour reply to the mail ${turn.target.messageId} was not sent: ${diagnostic || "the aweb client failed"}. Its text is in ${keep}.${why} Send it yourself: "$AWEB_STANDING_CLIENT" --identity-home "$AWEB_STANDING_IDENTITY_HOME" mail reply ${turn.target.messageId} --body-file ${keep}${how}\n</channel>` });
       };
-      // The drafts' message ID is the reply's only where the mail is a plain one this seat signs.
-      // The client refuses it otherwise, before it sends anything; the reply then goes without it.
-      // Both refusals come before any request: the signer's ("nothing was sent"), and the reply
-      // command's for a reply that would be encrypted ("Live drafts are plaintext").
-      if (!turn.target.conversationId) return runClient(reply, "sending the reply").then((r) => r.ok ? sent() : kept(r.diagnostic));
-      return runClient([...reply, "--draft-message-id", turn.draftId], "sending the reply under the drafts' message ID").then((first) => {
-        if (first.ok) return sent();
-        if (!/nothing was sent|Live drafts are plaintext/.test(first.diagnostic)) return kept(first.diagnostic);
-        return runClient(reply, "sending the reply").then((r) => r.ok ? sent() : kept(r.diagnostic));
-      });
+      // The drafts' ID goes only where the mail is a plain one; an encrypted conversation has no
+      // drafts, and its reply still has a chosen ID. Two refusals come before any request, and the
+      // reply then goes in another form: the reply command's for a reply that would be encrypted
+      // ("Live drafts are plaintext": under the chosen ID alone), and the signer's for a seat that
+      // cannot choose an ID (with none).
+      // A run killed after clientTimeoutMs is an outcome that cannot be told too. The hold is taken and
+      // ended in the same step as the try's answer is read, before the client's queue goes on, so a
+      // later reply's place never comes between them.
+      let own = null;
+      const hold = () => {
+        if (own) return;
+        let end;
+        own = { settled: new Promise((resolve) => { end = resolve; }), end: () => end() };
+        replyHolds.set(key, own);
+      };
+      const run = async () => {
+        let args = turn.target.conversationId ? [...reply, "--draft-message-id", id, "--message-id", id] : [...reply, "--message-id", id];
+        let what = turn.target.conversationId ? "sending the reply under the drafts' message ID" : "sending the reply under its message ID";
+        let chosen = id, waited = false;
+        try {
+          for (let step = 0; ; step++) {
+            const result = await runClient(args, what, { heldBy: () => replyHeld(key, own) });
+            if (result.held) {
+              if (!waited) say(`the reply to ${turn.target.messageId} waits for the reply before it in its conversation`);
+              waited = true; step--;
+              await result.held;
+              continue;
+            }
+            if (result.ok) return sent();
+            if (ID_TAKEN.test(result.diagnostic)) { say(`the reply to ${turn.target.messageId} is not tried again: another message holds its ID`); return kept(result.diagnostic, randomUUID(), true); }
+            if (chosen && (result.code === EXIT_OUTCOME_UNKNOWN || result.timedOut)) {
+              hold();
+              if (step < ackRetryMs.length && await retryWait(what, step)) continue;
+              return kept(result.diagnostic, chosen);
+            }
+            if (args.includes("--draft-message-id") && /Live drafts are plaintext/.test(result.diagnostic)) {
+              args = [...reply, "--message-id", id]; what = "sending the reply under its message ID"; step = -1;
+            } else if (chosen && ID_NOT_CHOSEN.test(result.diagnostic)) {
+              args = reply; what = "sending the reply"; chosen = ""; step = -1;
+            } else return kept(result.diagnostic, chosen);
+          }
+        } finally {
+          if (own) { if (replyHolds.get(key) === own) replyHolds.delete(key); own.end(); own = null; }
+        }
+      };
+      // The bridge's end waits for a reply that is still being sent; a failure of its own is said,
+      // and never stops that end.
+      const sending = run().catch((error) => say(`sending the reply to ${turn.target.messageId} failed: ${oneLine(error?.message ?? error)}`));
+      const tracked = sending.finally(() => pending.delete(tracked));
+      pending.add(tracked);
+      return sending;
     };
 
     // A line of Claude's stream in the bridge's turn.
@@ -1101,6 +1200,8 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       if (ended) return;
       ended = true;
       for (const timer of [channelTimer, typedTimer, current?.timer, current?.workingTimer, ...[...received.values()].map((mark) => mark.timer), ...retryTimers]) if (timer) clearTimer(timer);
+      // A reply that waits for its next try is kept in the home, and not tried again.
+      for (const done of [...replyWaits]) done(false);
       typedLines.close();
       stopChild(channel);
       for (const [name, handler] of handlers) signals.removeListener(name, handler);
