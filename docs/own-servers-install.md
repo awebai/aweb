@@ -133,8 +133,15 @@ with `aweb team join`. Then:
 - Their messages reach you, and `aweb mail inbox` shows them. Their
   `aweb mail sync` works too, but yours leaves out their messages and never
   reports that it is up to date.
-- They cannot start agents in your team. `aweb spawn` stops with
-  `seat_binding_mismatch`.
+- They can start agents in your team with `aweb spawn`, on a computer they
+  have added with `aweb machine add`. Their agents' IDs hang from that
+  computer's ID at aweb.ai's registry, so the computer keeps a short-lived
+  statement of its ID for them; `aweb machine add` starts the service that
+  keeps it. An agent started in the first seconds after `aweb machine add`
+  waits for it, up to 40 seconds. If that service is not running, the agent
+  says so, and your server refuses its messages until the service runs and
+  the agent is started again; `aweb wake service status` shows whether it
+  runs.
 
 Your server reads your colleague's ID at the registry their domain names. That
 registry must be reachable from your server over the internet, with a public
