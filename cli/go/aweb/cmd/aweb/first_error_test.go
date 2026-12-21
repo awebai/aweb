@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -253,14 +254,49 @@ func keepsTheStandard(t *testing.T, text string) {
 		if !ok {
 			continue
 		}
-		root := newRootCommand(io.Discard, io.Discard)
-		found, rest, err := root.Find(strings.Fields(command))
-		if err != nil || found == root {
-			t.Errorf("%q is not an aweb command: %v", line, err)
-			continue
-		}
-		if err := found.ParseFlags(rest); err != nil {
+		if err := printedCommandError(command); err != nil {
 			t.Errorf("%q: %v", line, err)
+		}
+	}
+}
+
+// printedCommandError is why a printed command line, after "aweb ", would
+// not run as printed: a command that does not exist, a word left over below
+// a command group (a mistyped subcommand), a group that only prints help, a
+// flag it does not take, or arguments it refuses.
+func printedCommandError(command string) error {
+	root := newRootCommand(io.Discard, io.Discard)
+	found, rest, err := root.Find(strings.Fields(command))
+	if err != nil {
+		return err
+	}
+	if found == root {
+		return fmt.Errorf("not an aweb command")
+	}
+	if err := found.ParseFlags(rest); err != nil {
+		return err
+	}
+	positional := found.Flags().Args()
+	if found.HasSubCommands() && len(positional) > 0 {
+		return fmt.Errorf("%q is not a command of %q", positional[0], found.CommandPath())
+	}
+	if !found.Runnable() {
+		return fmt.Errorf("%q only prints its help", found.CommandPath())
+	}
+	return found.ValidateArgs(positional)
+}
+
+// The printed-command check refuses what would not run as printed, and
+// takes what would (aweb-expert-reviewer's return of PR 560, item 2).
+func TestPrintedCommandsAreChecked(t *testing.T) {
+	for _, good := range []string{"auth login EMAIL", "auth login EMAIL --registry https://registry.example", "machine add", "wake service install", "mail inbox --show-all", "org create NAME", "team join"} {
+		if err := printedCommandError(good); err != nil {
+			t.Errorf("aweb %s was refused: %v", good, err)
+		}
+	}
+	for _, bad := range []string{"auth logni EMAIL", "auth", "wake service", "nosuch", "machine add --nosuch", "mail inbox --show-al"} {
+		if printedCommandError(bad) == nil {
+			t.Errorf("aweb %s was taken", bad)
 		}
 	}
 }
@@ -416,5 +452,48 @@ func TestJourneyMessagesKeepTheStandard(t *testing.T) {
 		for _, path := range paths {
 			t.Logf("%q: %d,", path, counts[path])
 		}
+	}
+}
+
+// org create with a person in use who cannot make an organization here says
+// how to switch to one who can, with commands that run, and --json keeps
+// sign_in_required and the exit of nobody signed in, 2 (aweb-expert-reviewer's return of PR 560, item 3).
+func TestOrgCreateSaysHowToSwitchSignIn(t *testing.T) {
+	login := "\n\nIf you have not signed in with it on this machine, run:\n\n  aweb auth login EMAIL"
+	for name, c := range map[string]struct {
+		selection personlocal.Selection
+		args      []string
+		want      string
+	}{
+		"an own-domain founder in use": {personlocal.Selection{Version: 1, Kind: "founder", ID: "did:aw:founder", Domain: "acme.example", Registry: "https://registry.example.test"},
+			[]string{"org", "create", "acme"},
+			"You are acting as the founder of your own domain, and making an organization here needs the sign-in with your email address. To use it, run this, with your email address in place of EMAIL:\n\n  aweb auth select EMAIL" + login + "\n"},
+		"another service named": {personlocal.Selection{Version: 1, Kind: "hosted", ID: "did:aw:example", Domain: "hosted.example", Registry: "https://registry.example.test", Origin: "https://cloud.example.test", Address: "alice@example.test"},
+			[]string{"org", "create", "acme", "--service", "https://other.example.test"},
+			"--service names another sign-in than the one in use. Run the same command without --service, or switch to that sign-in with this, with its email address in place of EMAIL:\n\n  aweb auth select EMAIL --service https://other.example.test" + login + " --service https://other.example.test\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("HOME", canonicalDir(t))
+			noHomeSelected(t)
+			for _, marker := range agentRuntimeMarkers {
+				t.Setenv(marker, "")
+			}
+			t.Chdir(t.TempDir())
+			c.selection.Home = filepath.Join(t.TempDir(), "original")
+			if err := personlocal.Select(c.selection); err != nil {
+				t.Fatal(err)
+			}
+			var out, errOut bytes.Buffer
+			if exit := runCLI(c.args, &out, &errOut); exit != 2 || errOut.String() != c.want {
+				t.Fatalf("%v exited %d, said:\n%s%s\nwant:\n%s", c.args, exit, out.String(), errOut.String(), c.want)
+			}
+			keepsTheStandard(t, errOut.String())
+			out.Reset()
+			errOut.Reset()
+			runCLI(append(c.args, "--json"), &out, &errOut)
+			if !strings.Contains(out.String(), `"code":"sign_in_required"`) {
+				t.Fatalf("--json: %s", out.String())
+			}
+		})
 	}
 }
