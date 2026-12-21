@@ -6,18 +6,16 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, platform, userInfo } from "node:os";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
 import { isFrameworkPair } from "./framework-pair.mjs";
 import { hostScheduleDir, scheduleError } from "./schedule.mjs";
-import { PKG_ROOT } from "./version.mjs";
+import { kernelCommand } from "./kernel-command.mjs";
 import { stableNode as stableNodeRule, unitPathEntries } from "./stable-node.mjs";
 
 export const LAUNCHD_LABEL = "ai.oats.schedule-tick";
 export const SYSTEMD_UNIT = "oats-schedule-tick";
-const OATS_BIN = join(dirname(fileURLToPath(import.meta.url)), "..", "bin", "oats.mjs");
 /** What the unit runs with node: under the native pair its launcher (docs/design/aweb-cli.md section
  *  2.8.1), so the tick is the pair's kernel as every other aweb command is; otherwise bin/oats.mjs. */
-const unitBin = () => (isFrameworkPair() ? join(PKG_ROOT, "aweb-framework") : OATS_BIN);
+const unitBin = kernelCommand;
 /** The usual prefixes every unit PATH ends with, whether or not this host has them. */
 const FALLBACK_PATH = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"];
 const reinstall = () => (isFrameworkPair()

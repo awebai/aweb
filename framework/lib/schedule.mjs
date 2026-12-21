@@ -23,11 +23,11 @@
  *  its host slot too, unless it is a command whose process exit was observed. */
 import { hostRunAdmissionOpen, hostRunChildArgs } from "./host-run-admission.mjs";
 import { runScheduleCommand } from "./schedule-command.mjs";
+import { kernelCommand } from "./kernel-command.mjs";
 import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
 import { Cron } from "croner";
 import { validateCron } from "./schedule-cron.mjs";
 export { validateCron } from "./schedule-cron.mjs";
@@ -53,7 +53,6 @@ export { childEnv, scopeAutomations } from "./automation-scope.mjs";
 export const SCHEDULE_FILE = "oats-schedules.json";
 const ID_RE = SCHEDULE_NAME_RE;
 const MESSAGE_MAX = 256 * 1024;
-const OATS_BIN = join(dirname(fileURLToPath(import.meta.url)), "..", "bin", "oats.mjs");
 const COMMAND_TIMEOUT_MS = 5 * 60 * 1000;
 
 export function scheduleError(code, message, extra) { return Object.assign(new Error(message), { code, ...(extra || {}) }); }
@@ -735,7 +734,7 @@ function spawnPreview(ws, def, { root, discover }, io) {
   if (context.error) throw scheduleError(context.error.code, context.error.message);
   if (String(def.agent).startsWith("-")) throw scheduleError("E_SCHEDULE_INVALID", `agent: ${JSON.stringify(def.agent)} is not a soul name`, { field: "agent" });
   const argv = ["spawn", def.agent, `--dir=${context.dir}`, ...(discover ? [] : [`--agents-root=${root}`]), "--preview", "--json", ...spawnSelectorArgs(def)];
-  const r = runScheduleCommand(process.execPath, hostRunChildArgs(io?.oatsBin || OATS_BIN, argv, true), { cwd: context.dir, timeout: io?.commandTimeoutMs || COMMAND_TIMEOUT_MS, graceMs: io?.commandGraceMs, maxBuffer: 16 * 1024 * 1024, env: childEnv() });
+  const r = runScheduleCommand(process.execPath, hostRunChildArgs(io?.oatsBin || kernelCommand(), argv, true), { cwd: context.dir, timeout: io?.commandTimeoutMs || COMMAND_TIMEOUT_MS, graceMs: io?.commandGraceMs, maxBuffer: 16 * 1024 * 1024, env: childEnv() });
   const unconfirmed = (message) => scheduleError("E_SPAWN_FAILED", message, { unconfirmed: true });
   if (r.interrupted === true) throw unconfirmed("the spawn preview was interrupted; its result is unconfirmed");
   if (r.error?.code === "ETIMEDOUT" || (r.status === null && ["SIGTERM", "SIGKILL"].includes(r.signal))) throw unconfirmed("the spawn preview timed out; its result is unconfirmed");
@@ -770,7 +769,7 @@ function spawnViaCli(ws, root, agent, opts, context, io) {
   writeFileSync(taskFile, opts.task, { mode: 0o600 });
   argv.push(`--task-file=${taskFile}`);
   let r;
-  try { r = runScheduleCommand(process.execPath, hostRunChildArgs(io?.oatsBin || OATS_BIN, argv, true), { cwd: context.dir, timeout: io?.commandTimeoutMs || COMMAND_TIMEOUT_MS, graceMs: io?.commandGraceMs, maxBuffer: 16 * 1024 * 1024, env: childEnv() }); }
+  try { r = runScheduleCommand(process.execPath, hostRunChildArgs(io?.oatsBin || kernelCommand(), argv, true), { cwd: context.dir, timeout: io?.commandTimeoutMs || COMMAND_TIMEOUT_MS, graceMs: io?.commandGraceMs, maxBuffer: 16 * 1024 * 1024, env: childEnv() }); }
   finally { try { rmSync(taskFile, { force: true }); } catch { /* best effort */ } }
   const interrupted = r.interrupted === true;
   const timedOut = r.error?.code === "ETIMEDOUT" || (!interrupted && r.status === null && ["SIGTERM", "SIGKILL"].includes(r.signal));
@@ -855,7 +854,7 @@ function launchCommand(ws, def, io) {
   let envelope, timedOut = false, interrupted = false, raw = "", exit;
   if (io?.command) { envelope = io.command({ cwd: def.cwd, argv }); exit = { status: null, signal: null }; }
   else {
-    const r = runScheduleCommand(process.execPath, hostRunChildArgs(io?.oatsBin || OATS_BIN, argv, true), { cwd: def.cwd, timeout: io?.commandTimeoutMs || COMMAND_TIMEOUT_MS, graceMs: io?.commandGraceMs, maxBuffer: 16 * 1024 * 1024, env: childEnv() });
+    const r = runScheduleCommand(process.execPath, hostRunChildArgs(io?.oatsBin || kernelCommand(), argv, true), { cwd: def.cwd, timeout: io?.commandTimeoutMs || COMMAND_TIMEOUT_MS, graceMs: io?.commandGraceMs, maxBuffer: 16 * 1024 * 1024, env: childEnv() });
     interrupted = r.interrupted === true;
     timedOut = r.error?.code === "ETIMEDOUT" || (!interrupted && r.status === null && ["SIGTERM", "SIGKILL"].includes(r.signal));
     if (r.status !== null || r.signal !== null) exit = { status: r.status, signal: r.signal };
@@ -1008,7 +1007,7 @@ function performWake(def, io, { startIfStopped = true, canStart = true, reserve,
  *  `io.oatsBin` and `io.commandTimeoutMs` are the test seams. */
 function startProviderHomeViaCli(home, io) {
   const deployment = dirname(dirname(dirname(dirname(home))));
-  const r = runScheduleCommand(process.execPath, hostRunChildArgs(io?.oatsBin || OATS_BIN, ["session", "start", `--home=${home}`, "--json"], true), { cwd: deployment, timeout: io?.commandTimeoutMs || COMMAND_TIMEOUT_MS, graceMs: io?.commandGraceMs, maxBuffer: 16 * 1024 * 1024, env: childEnv() });
+  const r = runScheduleCommand(process.execPath, hostRunChildArgs(io?.oatsBin || kernelCommand(), ["session", "start", `--home=${home}`, "--json"], true), { cwd: deployment, timeout: io?.commandTimeoutMs || COMMAND_TIMEOUT_MS, graceMs: io?.commandGraceMs, maxBuffer: 16 * 1024 * 1024, env: childEnv() });
   // (As for a spawn's child: a child that was interrupted or timed out leaves its effects
   // unconfirmed even where it printed an envelope.)
   const interrupted = r.interrupted === true;

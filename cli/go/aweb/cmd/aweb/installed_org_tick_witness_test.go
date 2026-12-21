@@ -65,50 +65,36 @@ func TestInstalledPairRunsTheOrganisationsSchedule(t *testing.T) {
 	bin := filepath.Join(pair, "aweb")
 	receipt["pair"] = map[string]string{"aweb": bin, "aweb_sha256": fileSHA(t, bin)}
 
-	// The organisation's file is read by the repository's framework in this
-	// process (as org apply's own tests do); everything after the apply is
-	// the installed pair's.
+	// The organisation applies a file, committed, whose team product runs a
+	// schedule on its machine build-1 every minute; everything after the
+	// apply is the installed pair's.
+	source, err := filepath.Abs("../../../../../framework")
+	if err != nil {
+		t.Fatal(err)
+	}
 	useFramework(t, newOrgClient(t).framework)
 	w, selection, env := installedPairStack(t, ctx, home)
-	o := foundedOrg{w}
-	t.Chdir(w.directory)
-	git := func(dir string, args ...string) string {
-		t.Helper()
-		out, err := exec.CommandContext(ctx, "git", append([]string{"-C", dir, "-c", "user.name=witness", "-c", "user.email=witness@example.test"}, args...)...).CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %v %s", args, err, out)
+	world := scheduleIn(t, ctx, w, source)
+	receipt["applied"] = map[string]string{"organization": w.domain, "definition_commit": world.commit}
+	// The timer's tick fetches the framework's package from the catalog's
+	// repository, whose tag is cut at a release: git fetches it from the
+	// mirror of this source instead, through the environment this user's
+	// systemd gives the units it starts.
+	if out, err := exec.CommandContext(ctx, "systemctl", append([]string{"--user", "set-environment"}, world.mirror...)...).CombinedOutput(); err != nil {
+		t.Fatalf("give the units the mirror: %v %s", err, out)
+	}
+	t.Cleanup(func() {
+		names := make([]string, 0, len(world.mirror))
+		for _, entry := range world.mirror {
+			names = append(names, strings.SplitN(entry, "=", 2)[0])
 		}
-		return strings.TrimSpace(string(out))
-	}
-
-	// The soul the team offers, from a repository on this machine.
-	souls := canonicalDir(t)
-	writeFileMode(t, filepath.Join(souls, "souls", "reviewer", "soul.yaml"), "schemaVersion: 2\nname: reviewer\ndescription: Reviews.\nwork: directory\nlaunch:\n  harness: claude\n", 0o644)
-	writeFileMode(t, filepath.Join(souls, "souls", "reviewer", "AGENTS.md"), "# reviewer\n", 0o644)
-	git(souls, "init", "-q")
-	git(souls, "add", "-A")
-	git(souls, "commit", "-q", "-m", "reviewer")
-
-	// The organisation applies a file, committed, whose team product runs a
-	// schedule on its machine build-1 every minute.
-	o.createTeam(t, "product")
-	definition := "organization: " + w.domain + "\nrepositories: [" + souls + "]\nteams:\n  admin: {}\n  main: {}\n" +
-		"  product: { souls: [reviewer], machines: { build-1: {} }, automations: { nightly: { soul: reviewer, owner: founder, runs: build-1, schedule: \"* * * * *\" } } }\n"
-	writeFileMode(t, filepath.Join(w.directory, "aweb-org.yaml"), definition, 0o644)
-	git(w.directory, "init", "-q")
-	git(w.directory, "remote", "add", "origin", "https://github.com/acme/org.git")
-	git(w.directory, "add", "aweb-org.yaml")
-	git(w.directory, "commit", "-q", "-m", "the organisation")
-	applied, err := o.apply(t, "")
-	if err != nil {
-		t.Fatalf("apply: %q, %v", applied, err)
-	}
-	commit := git(w.directory, "rev-parse", "HEAD")
-	if got := o.published(t)["definition_commit"]; got != commit {
-		t.Fatalf("applied from %v, not the commit %s", got, commit)
-	}
-	receipt["applied"] = map[string]string{"organization": w.domain, "definition_commit": commit}
-	writeFileMode(t, filepath.Join(w.directory, "aweb-local.yaml"), "organization: github.com/acme/org\nmachine: product/build-1\n", 0o644)
+		unsetting, done := context.WithTimeout(context.Background(), 30*time.Second)
+		defer done()
+		if out, err := exec.CommandContext(unsetting, "systemctl", append([]string{"--user", "unset-environment"}, names...)...).CombinedOutput(); err != nil {
+			t.Errorf("take the mirror from the units: %v %s", err, out)
+		}
+	})
+	receipt["package_mirror"] = world.mirror
 
 	// The stand-in harness, on the PATH the installed aweb runs with: the
 	// timer's unit records that PATH.
