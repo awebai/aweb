@@ -98,8 +98,13 @@ Address residence and human classification remain independent of membership.
 Exact active identity-contact matching has one owner and retains contact locks
 through an existing delivery transaction. Send refusals end with a concrete
 recovery sentence. A named `recipient_policy_rejected` refusal retains that code
-as `reason` in both HTTP and MCP, beside its actionable human detail. Federation
-retains its stable reason separately from that human detail.
+as `reason` in both HTTP and MCP, beside its actionable human detail. A new mail
+whose resolved recipient is its sender (the same agent, or one of the sender's
+DIDs as the recipient's DID or key) is refused before anything is stored with
+HTTP 400 and reason `self_send`: an inbox holds mail from others, so it would
+never be seen. This matches the refusal of a self-chat. Stored self-mail and
+replies in its threads are unchanged. Federation retains its stable reason
+separately from that human detail.
 
 Native sends keep their current policy decision through the message commit.
 Mail rechecks admission inside its new-thread or continuation transaction.
