@@ -75,6 +75,7 @@ from aweb.messaging.chat import (
     wake_chat_session_participants,
 )
 from aweb.messaging.chat_read import mark_chat_read
+from aweb.messaging.mail_summary import mail_unread_total_sql
 from aweb.messaging.contacts import (
     get_contact_addresses,
     is_address_in_contacts,
@@ -405,12 +406,10 @@ async def pending(
     )
 
     aweb_db = db.get_manager("aweb")
+    # The inbox's own unread count: incoming mail only, maintained with each
+    # message write, so one keyed row instead of a count over the mailbox.
     mail_unread = await aweb_db.fetch_value(
-        """
-        SELECT COUNT(*)::int
-        FROM {{tables.messages}}
-        WHERE to_did = ANY($1::text[]) AND read_at IS NULL
-        """,
+        f"SELECT {mail_unread_total_sql('$1')}",
         actor_dids,
     )
 
