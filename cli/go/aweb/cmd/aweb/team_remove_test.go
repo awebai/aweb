@@ -43,8 +43,12 @@ func TestRemovingAPersonByName(t *testing.T) {
 	team.wantStatuses(t, ctx, map[string]string{w.certificateID: "revoked", added.CertificateID: "revoked"})
 }
 
-// The member named is the one active member with that name or address;
-// with none, or more than one, the refusal says so and names who is there.
+// The member named is the one member with that name or address, compared
+// without case: an active one, or, when only one revoked member has it, that
+// one, so a removal that stopped part way finishes. None is refused, naming
+// who is there; more than one, or an active holder beside a revoked one, is
+// refused naming the certificates and the --cert-id that binds to one. With
+// --cert-id the member is that certificate, and it must have the name.
 func TestTheMemberNamedIsExactlyOne(t *testing.T) {
 	roster := []awid.RegistryCertificate{
 		{CertificateID: "c-bob", Alias: "bob", MemberAddress: "acme.com/bob"},
@@ -52,21 +56,86 @@ func TestTheMemberNamedIsExactlyOne(t *testing.T) {
 		{CertificateID: "c-ann", Alias: "ann"},
 		{CertificateID: "c-twin1", Alias: "twin"},
 		{CertificateID: "c-twin2", Alias: "Twin"},
+		{CertificateID: "c-dan-old", Alias: "dan", RevokedAt: "2026-12-01T00:00:00Z"},
+		{CertificateID: "c-dan", Alias: "dan"},
 	}
-	for who, want := range map[string]string{"bob": "c-bob", "BOB": "c-bob", "acme.com/bob": "c-bob", "ann": "c-ann", "carol": "c-old"} {
-		got, err := memberNamed(roster, who)
-		if err != nil || got.CertificateID != want {
-			t.Errorf("%s: got %+v, %v; want %s", who, got, err, want)
+	for _, c := range []struct{ who, cert, want string }{
+		{"bob", "", "c-bob"}, {"BOB", "", "c-bob"}, {"acme.com/bob", "", "c-bob"}, {"ann", "", "c-ann"}, {"carol", "", "c-old"},
+		{"dan", "c-dan-old", "c-dan-old"}, {"dan", "c-dan", "c-dan"}, {"twin", "c-twin2", "c-twin2"},
+	} {
+		got, err := memberNamed(roster, c.who, c.cert)
+		if err != nil || got.CertificateID != c.want {
+			t.Errorf("%s %s: got %+v, %v; want %s", c.who, c.cert, got, err, c.want)
 		}
 	}
-	for who, says := range map[string]string{"dave": "no member named dave", "twin": "2 members are named twin", "": "name the person"} {
-		if _, err := memberNamed(roster, who); err == nil || !strings.Contains(err.Error(), says) {
-			t.Errorf("%q: got %v; want it to say %q", who, err, says)
+	for _, c := range []struct{ who, cert, says string }{
+		{"dave", "", "no member named dave"},
+		{"twin", "", "2 members are named twin, with certificates c-twin1, c-twin2: name one with --cert-id"},
+		{"dan", "", "2 members are named dan, with certificates c-dan, c-dan-old: name one with --cert-id"},
+		{"", "", "name the person"},
+		{"bob", "c-ann", "the certificate c-ann is not bob's"},
+		{"bob", "c-nobody", "the certificate c-nobody is not bob's"},
+	} {
+		if _, err := memberNamed(roster, c.who, c.cert); err == nil || !strings.Contains(err.Error(), c.says) {
+			t.Errorf("%q %q: got %v; want it to say %q", c.who, c.cert, err, c.says)
 		}
 	}
-	if _, err := memberNamed(roster, "dave"); err == nil || !strings.Contains(err.Error(), "ann, bob") {
+	if _, err := memberNamed(roster, "dave", ""); err == nil || !strings.Contains(err.Error(), "ann, bob, dan, twin, Twin") {
 		t.Errorf("the refusal does not name who is there: %v", err)
 	}
+}
+
+// team remove takes out a person: given the name of an agent or a machine,
+// here the person's registered machine, it refuses before revoking
+// anything, and the person and the machine stay in the team.
+func TestTeamRemoveTakesOnlyAPerson(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+	w := newPersonTeamWorld(t, ctx)
+	_, _, added := admittedMachine(t, ctx, w)
+	team := w.op.teamWorld(t)
+
+	run := runCommandLine(t, w.op.stack.TXTResolver(), w.op.home, "team", "remove", "laptop", "--team", w.op.teamID, "--registry", w.op.pin(t))
+	if run.exit == 0 || !strings.Contains(string(run.stderr), "laptop is not a person") || !strings.Contains(string(run.stderr), "aweb id team remove-member --cert-id "+added.CertificateID) {
+		t.Fatalf("removing a machine by its name: exit %d %s %s", run.exit, run.stdout, run.stderr)
+	}
+	team.wantStatuses(t, ctx, map[string]string{w.certificateID: "active", added.CertificateID: "active"})
+}
+
+// A removal that stopped part way, the person's certificate revoked and
+// their machine still in, stays bound to that person when their name is
+// given to someone new: the name alone is refused as naming either, and
+// --cert-id finishes the first removal while the new holder stays.
+func TestAReissuedNameDoesNotRedirectARemoval(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+	w := newPersonTeamWorld(t, ctx)
+	resolver := w.op.stack.TXTResolver()
+	_, _, added := admittedMachine(t, ctx, w)
+	team := w.op.teamWorld(t)
+	if err := team.registry.RevokeCertificate(ctx, team.stack.RegistryURL, team.domain, team.team, w.certificateID, team.teamKey); err != nil {
+		t.Fatalf("revoke the person alone, as a removal that stopped: %v", err)
+	}
+	replacement := team.admit(t, ctx, "person", newKey(t))
+
+	run := runCommandLine(t, resolver, w.op.home, "team", "remove", "person", "--team", w.op.teamID, "--registry", w.op.pin(t))
+	if run.exit == 0 || !strings.Contains(string(run.stderr), "--cert-id") || !strings.Contains(string(run.stderr), w.certificateID) {
+		t.Fatalf("removing a reissued name: exit %d %s %s", run.exit, run.stdout, run.stderr)
+	}
+	team.wantStatuses(t, ctx, map[string]string{replacement.CertificateID: "active", added.CertificateID: "active"})
+
+	run = runCommandLine(t, resolver, w.op.home, "team", "remove", "person", "--cert-id", w.certificateID, "--team", w.op.teamID, "--registry", w.op.pin(t))
+	if run.exit != 0 {
+		t.Fatalf("finish the first removal: exit %d %s %s", run.exit, run.stdout, run.stderr)
+	}
+	var out teamRemoveMemberOutput
+	if err := json.Unmarshal(run.stdout, &out); err != nil {
+		t.Fatalf("the removal's answer: %v %s", err, run.stdout)
+	}
+	if out.CertificateID != w.certificateID || len(out.Agents) != 1 || out.Agents[0].CertificateID != added.CertificateID {
+		t.Fatalf("finishing answered %+v", out)
+	}
+	team.wantStatuses(t, ctx, map[string]string{w.certificateID: "revoked", added.CertificateID: "revoked", replacement.CertificateID: "active"})
 }
 
 // The invite help's example names the issuer domain `aweb who` prints for
