@@ -205,6 +205,14 @@ func (s Selection) who() string {
 	return "another person signed in at " + s.Domain
 }
 
+// Name is how s's person recognises themselves: their email, or the founder
+// of the organization's domain; never a did.
+func (s Selection) Name() string { return s.who() }
+
+// SelectCommand is the exact aweb auth select command that selects s, safe
+// to paste as printed.
+func (s Selection) SelectCommand() string { return s.selectCommand() }
+
 // HostedDefaults are what aweb auth select assumes when it reopens a hosted
 // sign-in named only by its email: the service, the registry and the
 // protected home for a service and email. founderauth, which owns them,
