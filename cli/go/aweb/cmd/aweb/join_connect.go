@@ -32,7 +32,8 @@ func connectJoined(ctx context.Context, p *personSelection, service, teamID stri
 	}
 	var none *teamServerRecordMissing
 	if !errors.As(err, &none) {
-		fmt.Fprintf(errOut, "You are in %s, but could not connect to it: %v\nTo try again, run:\n\n  aweb team connect --team %s\n", teamID, err, teamID)
+		// The first-run analysis, J15: what could not happen, then the cause.
+		fmt.Fprintf(errOut, "You are in %s, but this computer could not connect to its service.\nDetail: %v\nTo try again, run:\n\n  aweb team connect --team %s\n", teamID, err, teamID)
 	}
 	return false
 }

@@ -44,8 +44,11 @@ func TestJoiningConnects(t *testing.T) {
 	}
 	w.op.register(t, w.op.base).answer(t, registerKeys...)
 	w.op.setServer(t, w.op.base).answer(t, serverKeys...)
+	// The first-run analysis, J15: what could not happen, the cause on its
+	// own Detail line, then the command.
 	if connectJoined(ctx, person, "https://other.example/api", w.op.teamID, resolver, &errOut) ||
-		!strings.Contains(errOut.String(), "aweb team connect --team "+w.op.teamID) {
+		!strings.HasPrefix(errOut.String(), "You are in "+w.op.teamID+", but this computer could not connect to its service.\nDetail: ") ||
+		!strings.HasSuffix(errOut.String(), "\nTo try again, run:\n\n  aweb team connect --team "+w.op.teamID+"\n") {
 		t.Fatalf("another service than the team's: %s", errOut.String())
 	}
 	errOut.Reset()
