@@ -151,6 +151,9 @@ func TestTheEverydayVerbsReachTheFramework(t *testing.T) {
 		{"status"}, {"stop", "helper-1"}, {"start", "helper-1", "--resume"}, {"retire", "helper-1"},
 		{"session", "input", "--home", "/agents/helper/instances/helper-1", "--text-file", "/tmp/line"},
 		{"session", "inspect", "--home", "/agents/helper/instances/helper-1", "--json"},
+		{"schedule", "list"}, {"schedule", "show", "product/nightly"}, {"schedule", "test", "product/nightly"},
+		{"trigger", "list"}, {"trigger", "show", "product/review"}, {"trigger", "status"}, {"trigger", "test", "product/review"},
+		{"automations", "refresh"},
 	} {
 		oats, record := recordingOats(t)
 
@@ -187,6 +190,44 @@ func TestSessionHandsOverOnlyInputAndInspect(t *testing.T) {
 		}
 		if !strings.Contains(errOut.String(), "aweb session takes input or inspect") {
 			t.Fatalf("%q: stderr = %q, want the usage of aweb session", args, errOut.String())
+		}
+	}
+}
+
+// Of the framework's schedule, trigger and automations commands, aweb hands
+// over the reads alone: what runs unattended changes in aweb-org.yaml,
+// applied (product spec section 12). A read given a flag that makes it act is
+// refused too.
+func TestAutomationsHandOverOnlyTheReads(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		says string
+	}{
+		{[]string{"schedule"}, "aweb schedule takes list, show ID or test ID"},
+		{[]string{"schedule", "add", "nightly", "--file", "spec.json"}, "aweb schedule takes list, show ID or test ID"},
+		{[]string{"schedule", "run", "product/nightly"}, "aweb schedule takes list, show ID or test ID"},
+		{[]string{"schedule", "host", "install"}, "aweb schedule takes list, show ID or test ID"},
+		{[]string{"schedule", "tick"}, "aweb schedule takes list, show ID or test ID"},
+		{[]string{"schedule", "list", "--server", "build-1"}, "does not take --server"},
+		{[]string{"trigger", "add", "--file", "trigger.json"}, "aweb trigger takes list, show ID, status [ID] or test ID"},
+		{[]string{"trigger", "poll", "product/review", "--run-source"}, "aweb trigger takes list, show ID, status [ID] or test ID"},
+		{[]string{"trigger", "test", "product/review", "--run-source"}, "does not take --run-source"},
+		{[]string{"automations"}, "aweb automations takes refresh"},
+	} {
+		framework, record := recordingFramework(t)
+		useFramework(t, framework)
+		var out, errOut bytes.Buffer
+
+		code := runCLI(tc.args, &out, &errOut)
+
+		if code == 0 {
+			t.Fatalf("%q: exit = 0, want a refusal", tc.args)
+		}
+		if _, err := os.Stat(record); !os.IsNotExist(err) {
+			t.Fatalf("%q: the framework ran: %v", tc.args, err)
+		}
+		if !strings.Contains(errOut.String(), tc.says) {
+			t.Fatalf("%q: stderr = %q, want %q", tc.args, errOut.String(), tc.says)
 		}
 	}
 }
@@ -260,6 +301,10 @@ func TestAwebJSONBeforeSpawnIsTheFrameworksToo(t *testing.T) {
 		{[]string{"--json", "spawn", "--preview", "oats-kernel-expert"}, []string{"spawn", "--json", "--preview", "oats-kernel-expert"}},
 		{[]string{"--json", "spawn"}, []string{"spawn", "--json"}},
 		{[]string{"--json=false", "spawn", "oats-kernel-expert"}, []string{"spawn", "oats-kernel-expert"}},
+		// The automations reads take their ID right after the subcommand, so --json goes last.
+		{[]string{"--json", "schedule", "show", "product/nightly"}, []string{"schedule", "show", "product/nightly", "--json"}},
+		{[]string{"--json", "trigger", "status"}, []string{"trigger", "status", "--json"}},
+		{[]string{"--json", "automations", "refresh"}, []string{"automations", "refresh", "--json"}},
 	} {
 		oats, record := recordingOats(t)
 
