@@ -78,6 +78,9 @@ func TestInstalledPairRunsTheOrganisationsSchedule(t *testing.T) {
 	w, selection, env := installedPairStack(t, ctx, home)
 	world := scheduleIn(t, ctx, w, source)
 	receipt["applied"] = map[string]string{"organization": w.domain, "definition_commit": world.commit}
+	// What the login's framework cache held before this case ran.
+	remotes := filepath.Join(home, ".cache", "oats", "remotes")
+	receipt["cache_before"] = cacheInventory(remotes)
 	// The timer's tick fetches the framework's package from the catalog's
 	// repository, whose tag is cut at a release: git fetches it from the
 	// mirror of this source instead, through the environment this user's
@@ -110,6 +113,9 @@ func TestInstalledPairRunsTheOrganisationsSchedule(t *testing.T) {
 			env[i] = "PATH=" + harness + ":" + strings.TrimPrefix(entry, "PATH=")
 		}
 	}
+	// This case's own commands take the mirror as the timer's units do, so
+	// none of them reads the catalog's repository itself.
+	env = append(env, world.mirror...)
 	installed := func(args ...string) []byte {
 		t.Helper()
 		cmd := exec.CommandContext(ctx, bin, args...)
@@ -266,6 +272,7 @@ func TestInstalledPairRunsTheOrganisationsSchedule(t *testing.T) {
 		}
 		journal, err := bounded(30*time.Second, "journalctl", "--user", "--no-pager", "-o", "cat", "-u", "oats-schedule-tick.service",
 			"--since", fmt.Sprintf("@%d", registered.Unix()))
+		receipt["cache_at_failure"] = cacheInventory(remotes)
 		receipt["tick_journal"] = map[string]any{"since": registered.Format(time.RFC3339), "ticks": screenJournal(journal, "product~nightly"), "error": failureClassOf(err)}
 		manager, err := bounded(30*time.Second, "systemctl", "--user", "show-environment")
 		receipt["unit_environment"] = map[string]any{"mirror": mirrorPresence(manager, world.mirror), "error": failureClassOf(err)}

@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -347,9 +349,9 @@ func TestTheGateCaseDiagnosticsKeepOnlyTheMirror(t *testing.T) {
 		"\nnode: something " + secret + "\n"
 	record := screenJournal(journal, "product~nightly")
 	want := tickRecord{Considered: []tickEntry{
-		{ID: "product~nightly", Minute: "2026-12-21T17:34", Action: "launch-failed", Error: "not-found"},
+		{ID: "product~nightly", Minute: "2026-12-21T17:34", Action: "launch-failed", Error: "not-found", Form: "git-not-found"},
 		{ID: "product~nightly", Minute: "invalid", Action: "other"},
-		{ID: "host", Action: "error", Error: "other"},
+		{ID: "host", Action: "error", Error: "other", Form: "other"},
 	}, OtherJobs: 1, OtherLines: 1}
 	if data, _ := json.Marshal(record); strings.Contains(string(data), secret) || !reflect.DeepEqual(record, want) {
 		t.Fatalf("the screened journal: %s", data)
@@ -368,7 +370,7 @@ func TestTheGateCaseDiagnosticsKeepOnlyTheMirror(t *testing.T) {
 	}
 	screenedShown := screenShow(answer, instances)
 	if data, _ := json.Marshal(screenedShown); strings.Contains(string(data), secret) || screenedShown.State != "shown" ||
-		*screenedShown.LastRun != (screenedRun{RunID: "6830e3fc7111a7139569fc92", Outcome: "launch-failed", ScheduledFor: "2026-12-21T17:34:00Z", StartedAt: "2026-12-21T17:34:00.263Z", Error: "not-found"}) ||
+		*screenedShown.LastRun != (screenedRun{RunID: "6830e3fc7111a7139569fc92", Outcome: "launch-failed", ScheduledFor: "2026-12-21T17:34:00Z", StartedAt: "2026-12-21T17:34:00.263Z", Error: "not-found", Form: "git-not-found"}) ||
 		*screenedShown.Newest != (screenedRun{RunID: "invalid", Outcome: "other", ScheduledFor: "invalid", StartedAt: "2026-12-21T17:35:00Z", Instance: "other", Home: "other"}) {
 		t.Fatalf("the screened answer: %s", data)
 	}
@@ -388,6 +390,37 @@ func TestTheGateCaseDiagnosticsKeepOnlyTheMirror(t *testing.T) {
 		if data, _ := json.Marshal(screenShow(refused, instances)); strings.Contains(string(data), secret) || screenShow(refused, instances).State != state {
 			t.Fatalf("the screened refusal: %s", data)
 		}
+	}
+
+	// A run's error keeps the form of the framework's message, never its words.
+	oid := strings.Repeat("ab", 20)
+	for text, form := range map[string]string{
+		"remote https://" + secret + "/aweb.git has no ref matching framework/v1.32.0":                           "no-ref",
+		"remote https://" + secret + "/aweb.git returned a non-OID for framework/v1.32.0":                        "non-oid",
+		oid + " in https://" + secret + "/aweb.git is missing, not a commit":                                     "not-a-commit",
+		"cannot read remote https://" + secret + " (not-found): blob " + oid + " at " + oid + " was not fetched": "blob-not-fetched",
+		"cannot fetch commit 5adadada98ef of oats.framework into the clone /tmp/" + secret + " from its remote":  "clone-fetch",
+		"spawn: cannot read remote https://github.com/awebai/aweb.git (not-found)":                               "git-not-found",
+		"cannot read remote https://" + secret + " (unknown): " + secret:                                         "git-unknown",
+		secret: "other",
+	} {
+		if got := errorForm(text); got != form {
+			t.Errorf("errorForm(%q) = %s, want %s", text, got, form)
+		}
+	}
+	// And the framework's cache as counts and its known records.
+	cache := filepath.Join(t.TempDir(), "remotes")
+	if got := cacheInventory(cache); got.Error != "absent" || got.Repositories != 0 {
+		t.Fatalf("an absent cache: %+v", got)
+	}
+	for _, dir := range []string{strings.Repeat("0a", 32), strings.Repeat("1b", 32), ".observed", ".locks", secret} {
+		if err := os.MkdirAll(filepath.Join(cache, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := cacheInventory(cache)
+	if data, _ := json.Marshal(got); got.Repositories != 2 || !reflect.DeepEqual(got.Records, []string{".locks", ".observed", "other"}) || strings.Contains(string(data), secret) {
+		t.Fatalf("the cache: %s", data)
 	}
 }
 
@@ -437,6 +470,60 @@ func screenProbe(out, ref string, expected []string) []string {
 	return screened
 }
 
+// errorForm is which of the framework's remote-read failures a run's error
+// is, by the fixed form of its message (framework/lib/remote.mjs and
+// lib/core.mjs), with a git failure's reason; "other" for any other text.
+func errorForm(text string) string {
+	for _, form := range []struct{ name, pattern string }{
+		{"no-ref", `remote \S+ has no ref matching `},
+		{"non-oid", `remote \S+ returned a non-OID for `},
+		{"not-a-commit", `[0-9a-f]{40,64} in \S+ is (a [a-z]+|missing), not a commit`},
+		{"blob-not-fetched", `cannot read remote \S+ \(not-found\): blob [0-9a-f]{40,64} at [0-9a-f]{40,64} was not fetched`},
+		{"clone-fetch", `cannot fetch commit [0-9a-f]+ of \S+ into the clone `},
+	} {
+		if regexp.MustCompile(form.pattern).MatchString(text) {
+			return form.name
+		}
+	}
+	if m := regexp.MustCompile(`cannot read remote \S+ \((not-found|auth|network|timeout|unknown|killed|cache)\)`).FindStringSubmatch(text); m != nil {
+		return "git-" + m[1]
+	}
+	return "other"
+}
+
+// cacheEntry is how a receipt keeps the framework's remote cache: how many
+// repositories it holds and which of its records are there.
+type cacheEntry struct {
+	Repositories int      `json:"repositories"`
+	Records      []string `json:"records"`
+	Error        string   `json:"error,omitempty"`
+}
+
+var cacheRepositoryForm = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+func cacheInventory(dir string) cacheEntry {
+	entries, err := os.ReadDir(dir)
+	inventory := cacheEntry{Records: []string{}}
+	if err != nil {
+		inventory.Error = "absent"
+		if !errors.Is(err, fs.ErrNotExist) {
+			inventory.Error = "unreadable"
+		}
+		return inventory
+	}
+	for _, entry := range entries {
+		switch name := entry.Name(); {
+		case cacheRepositoryForm.MatchString(name):
+			inventory.Repositories++
+		case slices.Contains([]string{".locks", ".observed", ".parsed"}, name):
+			inventory.Records = append(inventory.Records, name)
+		default:
+			inventory.Records = append(inventory.Records, "other")
+		}
+	}
+	return inventory
+}
+
 // allowed is value when allow has it, else "other".
 func allowed(allow []string, value string) string {
 	if slices.Contains(allow, value) {
@@ -459,6 +546,7 @@ type tickEntry struct {
 	Minute string `json:"minute,omitempty"`
 	Action string `json:"action"`
 	Error  string `json:"error_class,omitempty"`
+	Form   string `json:"error_form,omitempty"`
 }
 
 // tickRecord is the tick's journal as a receipt keeps it.
@@ -501,7 +589,7 @@ func screenJournal(journal, id string) tickRecord {
 				continue
 			}
 			if c.Error != "" {
-				entry.Error = failureClass(c.Error)
+				entry.Error, entry.Form = failureClass(c.Error), errorForm(c.Error)
 			}
 			record.Considered = append(record.Considered, entry)
 		}
@@ -553,6 +641,7 @@ type screenedRun struct {
 	Instance     string `json:"instance,omitempty"`
 	Home         string `json:"home,omitempty"`
 	Error        string `json:"error_class,omitempty"`
+	Form         string `json:"error_form,omitempty"`
 }
 
 var (
@@ -587,7 +676,7 @@ func screenRun(r *scheduledRun, instances string) *screenedRun {
 		}
 	}
 	if r.Error != "" {
-		screened.Error = failureClass(r.Error)
+		screened.Error, screened.Form = failureClass(r.Error), errorForm(r.Error)
 	}
 	return screened
 }
