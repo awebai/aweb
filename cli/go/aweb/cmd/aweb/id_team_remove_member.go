@@ -27,6 +27,9 @@ import (
 type teamRemoveMemberRequest struct {
 	Team, Namespace, CertificateID string
 	Registry                       string
+	// Member is team remove's person, by name or address, when no
+	// CertificateID is given: found in the team's roster (memberNamed).
+	Member string
 	// agentLeaving is an agent's own leave: its one certificate, which no
 	// other member answers to.
 	agentLeaving bool
@@ -99,7 +102,7 @@ func removeTeamMember(ctx context.Context, request teamRemoveMemberRequest, sour
 	if domain == "" {
 		return teamRemoveMemberOutput{}, fmt.Errorf("--namespace is required")
 	}
-	if certificateID == "" {
+	if certificateID == "" && strings.TrimSpace(request.Member) == "" {
 		return teamRemoveMemberOutput{}, fmt.Errorf("--cert-id is required")
 	}
 	teamID := awid.BuildTeamID(domain, team)
@@ -114,6 +117,9 @@ func removeTeamMember(ctx context.Context, request teamRemoveMemberRequest, sour
 	// The whole roster, revoked certificates included: a rerun after a
 	// failed revocation finds the removed person and finishes.
 	roster, err := controller.registry.ListCertificates(ctx, controller.pin, domain, team, false, controller.key)
+	if status, ok := awid.HTTPStatusCode(err); ok && status == http.StatusForbidden && certificateID == "" {
+		return teamRemoveMemberOutput{}, fmt.Errorf("the team's members could not be listed, so %s cannot be found: only the team's key lists them: %w", strings.TrimSpace(request.Member), err)
+	}
 	if status, ok := awid.HTTPStatusCode(err); ok && status == http.StatusForbidden {
 		// The registry reads a team-key-signed roster for the team's key
 		// alone: with another key, its own refusal of the revocation says so.
@@ -124,6 +130,13 @@ func removeTeamMember(ctx context.Context, request teamRemoveMemberRequest, sour
 	}
 	if err != nil {
 		return teamRemoveMemberOutput{}, fmt.Errorf("list the team's members: %w", err)
+	}
+	if certificateID == "" {
+		member, err := memberNamed(roster, request.Member)
+		if err != nil {
+			return teamRemoveMemberOutput{}, err
+		}
+		certificateID = member.CertificateID
 	}
 	var plan personRemoval
 	person := false
