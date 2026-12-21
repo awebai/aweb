@@ -35,25 +35,36 @@ and sign in.
 
 ## 1. Install
 
-In a terminal, run:
+In a terminal, download the installer, check it, and run it. On macOS:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/awebai/aweb/main/scripts/install-aweb.sh | sh
+curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/8b56dbe2418164c733cc2d52e4223bc3e3319234/scripts/install-aweb.sh
+echo "1fc3fc4b5a1460ef0afc04ed011a7d79712cf32552dcba348e9c7113f45d85d7  install-aweb.sh" | shasum -a 256 -c
+sh install-aweb.sh
 ```
 
-This downloads the newest aweb release for your machine from
-[aweb's releases](https://github.com/awebai/aweb/releases). The installer
-checks every file against the release's `checksums.txt` before it installs
-anything. If the checksums are missing, or a file doesn't match them, it stops
-and installs nothing.
-
-To install a particular release, name it:
+On Linux, the second line is:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/awebai/aweb/main/scripts/install-aweb.sh | AWEB_VERSION=1.2.3 sh
+echo "1fc3fc4b5a1460ef0afc04ed011a7d79712cf32552dcba348e9c7113f45d85d7  install-aweb.sh" | sha256sum -c
 ```
 
-Install with this command, not by downloading the files in a browser: until
+Stop unless it says `install-aweb.sh: OK`. The link names the exact reviewed
+installer, so the check shows you run that installer and no other.
+
+The installer downloads the newest aweb release for your machine from
+[aweb's releases](https://github.com/awebai/aweb/releases). It checks every file
+against the release's `checksums.txt` before it installs anything. If the
+checksums are missing, or a file doesn't match them, it stops and installs
+nothing.
+
+To install a particular release, name it in the last line:
+
+```sh
+AWEB_VERSION=1.2.3 sh install-aweb.sh
+```
+
+Install with these commands, not by downloading the files in a browser: until
 the Mac build is signed, macOS blocks a copy a browser downloaded.
 
 ## 2. If the installer stopped
