@@ -267,8 +267,8 @@ func homeTeamAuthority(home standinghome.Home, resolver awid.TXTResolver) teamAu
 var (
 	founderHomeWait = 15 * time.Second
 	founderHomePoll = 20 * time.Millisecond
-	// whenFounderHomeHeld is called at each try that finds the home held, set
-	// by tests.
+	// whenFounderHomeHeld is called at each try that finds the home, or a
+	// person's custody (openPersonCustody), held; set by tests.
 	whenFounderHomeHeld func()
 )
 
@@ -278,11 +278,24 @@ var (
 // open's own. Nothing is kept between two tries: open takes the home's lock
 // with one try and holds nothing when that fails.
 func aloneInFounderHome[T any](ctx context.Context, open func() (T, error)) (T, error) {
+	return whileHeld(ctx, foundingInProgress, open)
+}
+
+// foundingInProgress reports whether err is a founder home that another run
+// holds (orgcreate's founding_in_progress).
+func foundingInProgress(err error) bool {
+	var refused *orgcreate.Error
+	return errors.As(err, &refused) && refused.Code == "founding_in_progress"
+}
+
+// whileHeld is open's answer once what it opens is free: while held says that
+// another run holds it, open is asked again every founderHomePoll, until
+// founderHomeWait has passed or ctx ends. The refusal is then open's own.
+func whileHeld[T any](ctx context.Context, held func(error) bool, open func() (T, error)) (T, error) {
 	deadline := time.Now().Add(founderHomeWait)
 	for {
 		opened, err := open()
-		var refused *orgcreate.Error
-		if err == nil || !errors.As(err, &refused) || refused.Code != "founding_in_progress" {
+		if err == nil || !held(err) {
 			return opened, err
 		}
 		if whenFounderHomeHeld != nil {
