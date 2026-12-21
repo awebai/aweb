@@ -138,6 +138,7 @@ export const BRIDGE_RULES = `You run behind aweb's stream bridge. No person read
 - Only your person sees thinking lines: in a turn on another agent's mail the bridge sends none, and your reply is your other text.
 - Text between two tool calls is part of the reply. Write there only what the reader should read.
 - Your thinking reaches nobody. What the reader must read, write as text, also before a tool call.
+- Write the whole answer as text after your last tool call: the reader gets only your text, and an answer that is only in your thinking is lost.
 - While you use a tool, the reader sees that a step started. For a command, the reader sees its description: write it for the reader, in plain words, with no path, no command and no secret.
 - In every other turn (a chat event, a control event, a notice, your first task, a line that a person typed), your text reaches nobody. Answer with the aweb client: "$AWEB_STANDING_CLIENT" --identity-home "$AWEB_STANDING_IDENTITY_HOME" <command>.
 - A chat event (type="chat") with sender_waiting="true" has a sender that waits: answer soon, with the aweb client's chat send-and-wait <from> --body-file <file>. A control event (type="control") is a signal: on "pause" stop and wait, on "resume" go on, on "interrupt" stop and wait for new instructions.

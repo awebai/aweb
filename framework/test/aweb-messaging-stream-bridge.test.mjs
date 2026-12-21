@@ -1308,6 +1308,13 @@ test("the agent is told in one rule that mail comes only between turns", () => {
   assert.match(BRIDGE_RULES, /^- Mail comes only between turns: when you wait for an answer, end your turn\.$/m);
 });
 
+// Task task-d15-06 (21 December 2026): an agent wrote its whole answer to the person only in its
+// thinking, then a tool call, then one last sentence, and the reader got only that sentence. The
+// bridge kept every text that Claude streamed: the answer was never text.
+test("the agent is told to write the whole answer as text after its last tool call, beside the rule that its thinking reaches nobody", () => {
+  assert.match(BRIDGE_RULES, /^- Your thinking reaches nobody\. What the reader must read, write as text, also before a tool call\.\n- Write the whole answer as text after your last tool call: the reader gets only your text, and an answer that is only in your thinking is lost\.$/m);
+});
+
 test("the agent is told the gate in one short rule", () => {
   assert.match(BRIDGE_RULES, /open question, a waiting state, or be resolved/);
 });

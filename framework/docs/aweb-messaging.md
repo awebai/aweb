@@ -530,11 +530,15 @@ Its limits:
 - The model's thinking is never the reply: with
   `AWEB_STREAM_MODEL_THINKING: on` it is a draft, and without it the reader
   gets none of it. The agent is told that its thinking reaches nobody, and to
-  write what the reader must read as text, also before a tool call. Nothing
-  checks it. On 19 December 2026 a coordinator and an expert each wrote lines
-  meant for the reader only in their thinking (1 of the coordinator's 403
-  thinking blocks of the day, 6 of the expert's 642), and the reader never
-  got them.
+  write what the reader must read as text, also before a tool call; and to
+  write the whole answer as text after its last tool call. Nothing checks it.
+  On 19 December 2026 a coordinator and an expert each wrote lines meant for
+  the reader only in their thinking (1 of the coordinator's 403 thinking
+  blocks of the day, 6 of the expert's 642), and the reader never got them.
+  On 21 December 2026 a lead wrote its whole answer to the person only in its
+  thinking, then made a tool call, then wrote one last sentence: the reader
+  got only that sentence. The bridge kept every text of the turn; the answer
+  was never text.
 - Drafts that come faster than the client sends them are not queued: a step
   that ends at once can give way to the `thinking_started` after it.
 - The gate's read reads the whole thread, and the client checks each mail's
