@@ -158,6 +158,12 @@ func hostWakeService() (wakeservice.Service, error) {
 func wakeServiceOf(executable string, framework frameworkbundle.Framework) (wakeservice.Service, error) {
 	proof, node, err := framework.Prove()
 	if err != nil {
+		// The Node.js is the machine's, not aweb's: installing aweb again
+		// cannot fix it, and the interpreter's refusal says what does.
+		var refused *frameworkbundle.Refusal
+		if errors.As(err, &refused) && refused.Step == frameworkbundle.StepInterpreter {
+			return wakeservice.Service{}, refuse(wake.CodeServicePath, "this aweb cannot run the wake service: %v", err)
+		}
 		return wakeservice.Service{}, refuse(wake.CodeServicePath, "this aweb cannot run the wake service: %v; install aweb again", err)
 	}
 	service, err := bareWakeService()

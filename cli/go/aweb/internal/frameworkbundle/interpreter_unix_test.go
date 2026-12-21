@@ -5,6 +5,7 @@ package frameworkbundle
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -238,6 +239,41 @@ func TestCheckNodeRefusesUnsafeOwnershipOrPermissions(t *testing.T) {
 		node := fakeNode(t, canonicalTempDir(t), "v22.13.0")
 		err := checkNodeOwnership(node, uint32(os.Geteuid())+1)
 		wantRefusal(t, err, StepInterpreter, "is owned by uid")
+	})
+	// Every offending path is named at once, with its owner, and the fix: a
+	// person who fixes the first one is not then refused for the next
+	// (aweb-adyx.11.19, item 1, from the customer walk's nodejs.org tarball).
+	t.Run("every offending path, at once, with the fix", func(t *testing.T) {
+		bin := filepath.Join(canonicalTempDir(t), "local", "bin")
+		if err := os.MkdirAll(bin, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		node := fakeNode(t, bin, "v22.13.0")
+		chmod(t, filepath.Dir(bin), 0o775)
+		t.Cleanup(func() { _ = os.Chmod(filepath.Dir(bin), 0o755) })
+		if runtime.GOOS == "darwin" && os.Getegid() == macOSAdminGroup {
+			t.Skip("the operator's group is the admin group")
+		}
+		// As another operator, every path the test owns is someone else's.
+		uid, other := uint32(os.Geteuid()), uint32(os.Geteuid())+1
+		err := checkNodeOwnership(node, other)
+		var refused *Refusal
+		if !errors.As(err, &refused) || refused.Step != StepInterpreter {
+			t.Fatalf("refusal: %v", err)
+		}
+		local := filepath.Dir(bin)
+		for _, want := range []string{
+			fmt.Sprintf("%s is owned by uid %d", node, uid),
+			fmt.Sprintf("%s is owned by uid %d", bin, uid),
+			fmt.Sprintf("%s is owned by uid %d and writable by another user", local, uid),
+			fmt.Sprintf("owned by you (uid %d) or root", other),
+			"sudo chown root " + node + " " + bin + " " + local,
+			"sudo chmod go-w " + local,
+		} {
+			if !strings.Contains(refused.Detail, want) {
+				t.Errorf("the refusal does not say %q:\n%s", want, refused.Detail)
+			}
+		}
 	})
 }
 

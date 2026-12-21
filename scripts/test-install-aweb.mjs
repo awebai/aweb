@@ -15,7 +15,7 @@ import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, 
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const VERSION = '0.0.1';
@@ -313,6 +313,27 @@ test('without AWEB_VERSION it installs the highest aweb release, read from every
     /could not list the aweb releases/);
   refused(install({ url, version: null, env: { AWEB_RELEASES_API_URL: 'http://127.0.0.1:1/releases' } }),
     /AWEB_RELEASES_API_URL must be an https:\/\/ URL/);
+});
+
+// A Node.js another user could change is refused before anything is
+// downloaded, naming every path that breaks the rule, with its owner, and the
+// commands that fix them all, as aweb's own proof does (aweb-adyx.11.19,
+// item 1, from the customer walk's nodejs.org tarball unpacked as root). The
+// installer runs as another operator, so every path the test owns is someone
+// else's.
+test('a Node.js another user owns is refused, naming every path and the fix, before anything is downloaded', () => {
+  const shim = join(root, 'another-operator.mjs');
+  writeFileSync(shim, 'const uid = process.getuid() + 1; process.getuid = () => uid;\n');
+  const run = install({ url: 'https://127.0.0.1:9/never', env: { NODE_OPTIONS: `--import=${pathToFileURL(shim)}` } });
+  refused(run, /other users may be able to change your Node\.js, so aweb would not run it/);
+  const uid = process.getuid(), wrapper = join(nodeBin, 'node');
+  for (const said of [
+    `  ${wrapper} is owned by uid ${uid}\n`,
+    `  ${nodeBin} is owned by uid ${uid}\n`,
+    `owned by you (uid ${uid + 1}) or root`,
+    `  sudo chown root ${wrapper} ${nodeBin} ${root} `,
+  ]) assert.ok(run.stderr.includes(said), `the refusal does not say ${JSON.stringify(said)}:\n${run.stderr}`);
+  assert.doesNotMatch(run.stdout + run.stderr, /Downloading/);
 });
 
 test('piped to sh, the directory it runs from never selects a local install', () => {

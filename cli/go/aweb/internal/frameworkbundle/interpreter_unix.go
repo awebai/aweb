@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -80,20 +81,22 @@ func CheckNode(path string) (Interpreter, error) {
 // checkNodeOwnership applies the ownership and permission rule to the
 // interpreter and every directory above it: owned by the operator or root,
 // and writable by neither group nor others, save for a directory's group
-// write on macOS (checkNodeDirectory).
+// write on macOS (checkNodeDirectory). It names every path that breaks the
+// rule in one refusal, with the commands that fix them, so fixing the first
+// is not followed by a refusal for the next.
 func checkNodeOwnership(path string, euid uint32) error {
 	var stat syscall.Stat_t
 	if err := syscall.Lstat(path, &stat); err != nil {
 		return refuse(StepInterpreter, "the interpreter %s cannot be read: %v", path, err)
 	}
-	if stat.Uid != euid && stat.Uid != 0 {
-		return refuse(StepInterpreter, "the interpreter %s is owned by uid %d, neither the operator (uid %d) nor root", path, stat.Uid, euid)
-	}
-	if fileMode(stat).Perm()&0o022 != 0 {
-		return refuse(StepInterpreter, "the interpreter %s is writable by another user (mode %s)", path, fileMode(stat))
-	}
+	var found nodeProblems
+	found.add(path, stat, uint32(stat.Mode), euid)
 	err := eachControllingDirectory(path, func(dir string, stat syscall.Stat_t) error {
-		return checkNodeDirectory(runtime.GOOS, dir, stat, euid)
+		if stat.Mode&syscall.S_IFMT != syscall.S_IFDIR {
+			return refuse(StepOwnership, "the controlling directory %s is not a directory", dir)
+		}
+		found.add(dir, stat, nodeDirectoryMode(runtime.GOOS, stat), euid)
+		return nil
 	})
 	if err != nil {
 		var refusal *Refusal
@@ -102,7 +105,71 @@ func checkNodeOwnership(path string, euid uint32) error {
 		}
 		return err
 	}
-	return nil
+	if len(found.said) == 0 {
+		return nil
+	}
+	return refuse(StepInterpreter, "the interpreter %s is in files another user could change: %s. Each must be owned by you (uid %d) or root, and writable only by its owner. Fix them, then run this again: %s",
+		path, strings.Join(found.said, "; "), euid, found.fix())
+}
+
+// nodeProblems are the paths of an interpreter that break the ownership
+// rule, as said and as the commands that fix them need them.
+type nodeProblems struct {
+	said           []string
+	owned, open    []string
+	openNeedsAdmin bool
+}
+
+// add records what is wrong with path, whose mode is the one the rule reads.
+func (n *nodeProblems) add(path string, stat syscall.Stat_t, mode uint32, euid uint32) {
+	ownedBad := stat.Uid != euid && stat.Uid != 0
+	openBad := mode&0o022 != 0
+	switch {
+	case ownedBad && openBad:
+		n.said = append(n.said, fmt.Sprintf("%s is owned by uid %d and writable by another user (mode %s)", path, stat.Uid, fileMode(stat)))
+	case ownedBad:
+		n.said = append(n.said, fmt.Sprintf("%s is owned by uid %d", path, stat.Uid))
+	case openBad:
+		n.said = append(n.said, fmt.Sprintf("%s is writable by another user (mode %s)", path, fileMode(stat)))
+	}
+	if ownedBad {
+		n.owned = append(n.owned, path)
+	}
+	if openBad {
+		n.open = append(n.open, path)
+		// A path the operator does not own is root's once fixed, or already.
+		n.openNeedsAdmin = n.openNeedsAdmin || stat.Uid != euid
+	}
+}
+
+// fix is the commands that make every recorded path pass.
+func (n *nodeProblems) fix() string {
+	var commands []string
+	if len(n.owned) > 0 {
+		commands = append(commands, "sudo chown root "+shellWords(n.owned))
+	}
+	if len(n.open) > 0 {
+		chmod := "chmod go-w " + shellWords(n.open)
+		if n.openNeedsAdmin {
+			chmod = "sudo " + chmod
+		}
+		commands = append(commands, chmod)
+	}
+	return strings.Join(commands, " && ")
+}
+
+// shellWords is paths as one shell command's arguments, each quoted only
+// when it needs to be.
+func shellWords(paths []string) string {
+	words := make([]string, len(paths))
+	for i, path := range paths {
+		if path != "" && strings.Trim(path, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-+@:,") == "" {
+			words[i] = path
+		} else {
+			words[i] = "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
+		}
+	}
+	return strings.Join(words, " ")
 }
 
 // macOSAdminGroup is macOS's admin group, which Homebrew gives write to the
@@ -117,6 +184,16 @@ func checkNodeDirectory(goos, dir string, stat syscall.Stat_t, euid uint32) erro
 		stat.Mode &^= syscall.S_IWGRP
 	}
 	return checkControllingDirectory(dir, stat, euid)
+}
+
+// nodeDirectoryMode is the mode the rule reads for a directory above the
+// interpreter: on macOS without the admin group's write.
+func nodeDirectoryMode(goos string, stat syscall.Stat_t) uint32 {
+	mode := uint32(stat.Mode)
+	if goos == "darwin" && stat.Gid == macOSAdminGroup {
+		mode &^= syscall.S_IWGRP
+	}
+	return mode
 }
 
 // probeNodeVersion runs path --version with no environment, no input, the

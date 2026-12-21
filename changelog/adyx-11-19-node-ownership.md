@@ -1,0 +1,1 @@
+- A Node.js that another user could change is refused once, by the installer and by `aweb machine add` alike, naming every file and directory in the way, its owner, and the `sudo chown root` / `chmod go-w` commands that fix them all; the refusal no longer says to install aweb again (aweb-adyx.11.19).

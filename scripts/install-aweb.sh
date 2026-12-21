@@ -28,20 +28,34 @@ umask 077
 
 stop() { echo "install-aweb.sh: $1" >&2; exit 1; }
 command -v node >/dev/null || stop "install Node.js first"
-# aweb refuses a Node.js that a group or others can write (checkNodeOwnership,
-# cli/go/aweb/internal/frameworkbundle), as nvm makes it under umask 002.
+# aweb refuses a Node.js that another user could change (checkNodeOwnership,
+# cli/go/aweb/internal/frameworkbundle): every path from it to / must be owned
+# by you or root, and writable by neither group nor others, as nvm makes it
+# under umask 002 and the nodejs.org download unpacked as root does not. Every
+# offending path is named at once, with the commands that fix them.
 node -e '
-const fs = require("fs"), path = require("path"), node = fs.realpathSync(process.argv[1]), open = [];
+const fs = require("fs"), path = require("path"), node = fs.realpathSync(process.argv[1]), uid = process.getuid();
+const said = [], owned = [], open = [];
+let openNeedsAdmin = false;
 for (let at = node; ; at = path.dirname(at)) {
-  const { mode, gid } = fs.statSync(at);
+  const { mode, gid, uid: owner } = fs.lstatSync(at);
   const admin = process.platform === "darwin" && gid === 80 && at !== node;
-  if (mode & (admin ? 0o002 : 0o022)) open.push(at);
+  const ownedBad = owner !== uid && owner !== 0, openBad = (mode & (admin ? 0o002 : 0o022)) !== 0;
+  if (ownedBad && openBad) said.push(`${at} is owned by uid ${owner} and writable by another user`);
+  else if (ownedBad) said.push(`${at} is owned by uid ${owner}`);
+  else if (openBad) said.push(`${at} is writable by another user`);
+  if (ownedBad) owned.push(at);
+  if (openBad) { open.push(at); openNeedsAdmin ||= owner !== uid; }
   if (at === path.dirname(at)) break;
 }
-if (open.length) {
-  const quote = at => "\x27" + at.replaceAll("\x27", "\x27\\\x27\x27") + "\x27";
-  console.error("install-aweb.sh: other users may be able to change your Node.js, so aweb would not run it.");
-  console.error("Run this, then install again:\n  chmod go-w " + open.map(quote).join(" "));
+if (said.length) {
+  const quote = at => /^[A-Za-z0-9\/._+@:,-]+$/.test(at) ? at : "\x27" + at.replaceAll("\x27", "\x27\\\x27\x27") + "\x27";
+  const fix = [];
+  if (owned.length) fix.push("sudo chown root " + owned.map(quote).join(" "));
+  if (open.length) fix.push((openNeedsAdmin ? "sudo " : "") + "chmod go-w " + open.map(quote).join(" "));
+  console.error("install-aweb.sh: other users may be able to change your Node.js, so aweb would not run it:");
+  for (const line of said) console.error("  " + line);
+  console.error(`Each must be owned by you (uid ${uid}) or root, and writable only by its owner. Run this, then install again:\n  ` + fix.join(" && "));
   process.exit(1);
 }
 ' "$(command -v node)"
