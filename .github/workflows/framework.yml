@@ -33,7 +33,7 @@ concurrency:
   # A branch's newer push cancels its older run. A run in progress on one-organisation finishes:
   # it is the check of what landed; of the runs waiting behind it, GitHub keeps the newest.
   group: framework-ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/one-organisation' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/one-organisation' && github.ref != 'refs/heads/agents/elderwand-aweb-defaults-stream' }}
 
 defaults:
   run:

@@ -26,7 +26,7 @@ permissions:
 concurrency:
   # A branch's newer push cancels its older run; a run in progress on one-organisation finishes.
   group: wake-service-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/one-organisation' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/one-organisation' && github.ref != 'refs/heads/agents/elderwand-aweb-defaults-stream' }}
 
 jobs:
   wake-service:
