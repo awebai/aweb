@@ -832,8 +832,17 @@ organisation's file was reviewed and applied.
 - with `schedule:`, as a spawn schedule: its cron in this machine's time zone;
 - with `on: pull_request.<event>` (`opened`, `reopened`, `ready_for_review`,
   `labeled` or `synchronize`), as a `github.pull_request` trigger of each
-  repository the team lists (`<team>/<automation>-<repository>` when it lists
-  more than one), or, with none, of the organisation's own repository.
+  repository the team lists, or, with none, of the organisation's own
+  repository. When the team lists more than one, each is
+  `<team>/<automation>-<8 hex>`, the hex being SHA-256 of the repository's full
+  key (`github.com/acme/web`), so two repositories with the same last name are
+  two triggers, and adding one leaves the others' names and run state as they
+  were.
+
+An automation is named `<team>/<id>`, as a member's are `<member>/<id>`; one
+whose name a member's automation of the same kind already has is not listed
+(`E_AUTOMATION_DUPLICATE`), and the team's others are. `aweb org check` refuses
+a `schedule:` the scheduler cannot run, with the scheduler's own cron check.
 
 Its agent starts in the team that declared it (`--team <team>`), and its task
 names the automation and what started it; a pull request's title and body

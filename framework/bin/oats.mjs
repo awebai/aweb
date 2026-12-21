@@ -2217,8 +2217,8 @@ async function takeAutomationSnapshot(ctx, discovery, lock, { write = true } = {
   // An organisation's directory adds the automations its applied aweb-org.yaml declares (lib/org-automations.mjs).
   if (ctx.local?.organisation) {
     const { discoverOrgAutomations } = await import("../lib/org-automations.mjs");
-    const memberLabels = new Set(Object.values(found.members).map((m) => m.name));
-    const org = await discoverOrgAutomations(ctx.deploymentDir, { kinds: [kinds.trigger, kinds.schedule], memberLabels });
+    const taken = Object.fromEntries(Object.entries(found.byKind).map(([kind, list]) => [kind, new Set(list.map((a) => a.id))]));
+    const org = await discoverOrgAutomations(ctx.deploymentDir, { kinds: [kinds.trigger, kinds.schedule], taken });
     for (const [kind, list] of Object.entries(org.byKind)) found.byKind[kind] = [...found.byKind[kind], ...list].sort((x, y) => x.id.localeCompare(y.id));
     found.problems.push(...org.problems);
   }

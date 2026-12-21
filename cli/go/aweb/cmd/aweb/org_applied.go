@@ -59,7 +59,7 @@ func runOrgApplied(ctx context.Context, out io.Writer, resolver awid.TXTResolver
 	}
 	commit, _ := plan.current["definition_commit"].(string)
 	if commit == "" {
-		return refuse("definition_commit_unavailable", "The applied record of %s names no commit: it was applied from a file that differs from its commit. Commit aweb-org.yaml, push it, and apply it again.", domain)
+		return refuse("definition_commit_unavailable", "The applied record of %s names no commit: it was not applied from a committed aweb-org.yaml. Commit it, push it, and apply it again.", domain)
 	}
 	answer := orgAppliedOutput{Organization: domain, RegistryURL: plan.registryURL, DefinitionCommit: commit}
 	if asJSON {

@@ -7,6 +7,7 @@ import { parseConfigData } from "./config-data.mjs";
 import { decodeUtf8, lineAt } from "./canonical-json.mjs";
 import { classifyPackageValue } from "./packages.mjs";
 import { parseRepoRef } from "./remote.mjs";
+import { validateCron } from "./schedule-cron.mjs";
 
 // The names the registry can hold (docs/awid-sot.md).
 const LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -162,6 +163,8 @@ function readDefinition(root, refuse) {
       if (permanentAgent !== null) {
         if (declared.soul === undefined && permanentAgents.some((row) => row.name === permanentAgent)) refuse(`${where}/permanent-agent`, `${who} runs a permanent agent, which this version of aweb cannot run yet. Name a soul with soul: and owner:, or remove the automation.`);
       } else if (declared.schedule === undefined && declared.on === undefined) refuse(where, `${who} has no schedule: and no on:, so it would always be on, which this version of aweb cannot run yet. Add schedule: or on:.`);
+      // The scheduler's own check: the zone is the running machine's, so only the cron is checked here.
+      if (schedule !== null) { try { validateCron(schedule, "UTC", "schedule"); } catch (e) { refuse(`${where}/schedule`, `${who} has schedule ${JSON.stringify(schedule)}, which the scheduler cannot run (${e.message.replace(/^schedule: /, "")}). Use five cron fields: minute hour day month weekday.`); } }
       if (on !== null && !ON_RE.test(on)) refuse(`${where}/on`, `${who} starts on ${on}, which aweb does not watch. Use pull_request.opened, pull_request.reopened, pull_request.ready_for_review, pull_request.labeled or pull_request.synchronize.`);
       if (declared.schedule !== undefined && declared.on !== undefined) refuse(where, `${who} has both schedule: and on:. Keep one: a schedule, or a trigger.`);
       automations.push({ id, permanentAgent, soul, owner, runs, schedule, on });

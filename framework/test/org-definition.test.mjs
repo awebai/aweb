@@ -111,6 +111,8 @@ for (const [name, text, pointer] of [
   ["an automation of a permanent agent, which does not run yet", team(`souls: [s], machines: { m: {} }, permanent-agents: { a: { soul: s, owner: ${ownerDID} } }, automations: { n: { permanent-agent: a, runs: m, schedule: "0 6 * * *" } }`), "/teams/product/automations/n/permanent-agent"],
   ["an automation that is always on, which does not run yet", team("souls: [s], machines: { m: {} }, automations: { n: { soul: s, owner: ana, runs: m } }"), "/teams/product/automations/n"],
   ["an automation with both a schedule and a trigger", team('souls: [s], machines: { m: {} }, automations: { n: { soul: s, owner: ana, runs: m, schedule: "0 6 * * *", on: pull_request.opened } }'), "/teams/product/automations/n"],
+  ["an automation on a schedule the scheduler cannot run", team('souls: [s], machines: { m: {} }, automations: { n: { soul: s, owner: ana, runs: m, schedule: "not-a-cron" } }'), "/teams/product/automations/n/schedule"],
+  ["an automation on a schedule with a field out of range", team('souls: [s], machines: { m: {} }, automations: { n: { soul: s, owner: ana, runs: m, schedule: "0 25 * * *" } }'), "/teams/product/automations/n/schedule"],
   ["an automation on an event aweb does not watch", team("souls: [s], machines: { m: {} }, automations: { n: { soul: s, owner: ana, runs: m, on: push } }"), "/teams/product/automations/n/on"],
   ["a name no operation has", "organization: acme.com\nteams:\n  admin: { operations: [teams.rotate, nonsense] }\n", "/teams/admin/operations/1"],
   ["an operation in two teams", "organization: acme.com\nteams:\n  admin: { operations: [teams.rotate] }\n  b: { operations: [teams.create, teams.rotate] }\n", "/teams/b/operations/1"],

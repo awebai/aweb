@@ -10,13 +10,13 @@
  *  This version runs an automation of a soul, on a schedule (the machine's own time zone) or on a pull request
  *  event of the team's repositories (or, with none, the organisation's own). lib/org-definition.mjs refuses
  *  the others. */
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseConfigData } from "./config-data.mjs";
 import { ORG_FILE } from "./deployment-path.mjs";
 import { gitRead } from "./instance-git.mjs";
 import { parseOrgDefinition } from "./org-definition.mjs";
-import { memberNameOf } from "./teams.mjs";
 import { GIT_FETCH_TIMEOUT_MS, parseRepoRef as parseRef, runGit, scrubGitLine } from "./remote.mjs";
 
 /** The machine's own file, beside the organisation's (Appendix D). */
@@ -91,24 +91,32 @@ export async function appliedDefinition(dir, { applied, fetchOrigin }) {
 const scheduleTask = (org, team, a) => `Automation ${a.id} of team ${team} (${org}) started you on its schedule (${a.schedule}). Do the work your soul is for.`;
 const triggerTask = (org, team, a) => `Automation ${a.id} of team ${team} (${org}) started you for pull request {repo}#{number} ({url}), on ${a.on}. Do the work your soul is for.`;
 
+/** The name of a trigger that watches one of several repositories: the automation's, then 8 hex of SHA-256
+ *  over the repository's full key, so two repositories with the same last name are two triggers, and each
+ *  keeps its name (and its run state, keyed by it) whatever else the team lists. */
+export const repositoryTriggerName = (automation, key) => `${automation}-${createHash("sha256").update(String(key), "utf8").digest("hex").slice(0, 8)}`;
+
 /** The entries (lib/automations.mjs's shape, before each kind expands them) of an applied definition.
  *  `origin` is the organisation's own repository (originOf), which a trigger of a team with no
- *  repositories watches; `tz` the machine's zone; `memberLabels` the workspace's member names, which a
- *  team's name may not repeat (both name `<scope>/<id>`). → `{ byKind: { schedule, trigger }, problems }` */
-export function orgAutomationEntries({ organization, commit, definition }, { origin, tz, memberLabels = new Set(), parseRepoRef }) {
+ *  repositories watches; `tz` the machine's zone; `taken` the ids the members' own automations already
+ *  have, per kind (both are named `<scope>/<id>`): an entry with one of them is not listed.
+ *  → `{ byKind: { schedule, trigger }, problems }` */
+export function orgAutomationEntries({ organization, commit, definition }, { origin, tz, taken = { schedule: new Set(), trigger: new Set() }, parseRepoRef }) {
   const byKind = { schedule: [], trigger: [] }, problems = [];
-  for (const team of definition.teams) {
-    if (!team.automations.length) continue;
-    if (memberLabels.has(team.name)) {
-      problems.push({ code: "E_AUTOMATION_DUPLICATE", repoKey: origin?.key ?? null, path: `${ORG_FILE}#/teams/${team.name}`, message: `team ${team.name} has the name of a member repository: automations are named <team>/<id> and members' <member>/<id>, so team ${team.name}'s are not listed — rename one` });
-      continue;
+  const add = (entry) => {
+    if (taken[entry.kind]?.has(entry.id)) {
+      problems.push({ code: "E_AUTOMATION_DUPLICATE", kind: entry.kind, repoKey: origin?.key ?? null, path: `${ORG_FILE}#${entry.origin.pointer}`, message: `${entry.kind} ${entry.id} is also a member repository's; the organisation's is not listed — rename the automation or the member` });
+      return;
     }
+    byKind[entry.kind].push(entry);
+  };
+  for (const team of definition.teams) {
     for (const a of team.automations) {
       if (a.soul === null) continue; // refused by the definition's reader; nothing else is run
       const base = { member: team.name, description: null, owner: a.owner, runsOn: `${team.name}/${a.runs}`, enabled: true,
         origin: { kind: ORGANISATION, repoKey: origin?.key ?? null, path: ORG_FILE, commit, team: team.name, pointer: `/teams/${team.name}/automations/${a.id}` } };
       if (a.schedule !== null) {
-        byKind.schedule.push({ ...base, kind: "schedule", id: `${team.name}/${a.id}`, name: a.id,
+        add({ ...base, kind: "schedule", id: `${team.name}/${a.id}`, name: a.id,
           source: { definition: { kind: "spawn", cron: a.schedule, tz, agent: a.soul, task: scheduleTask(organization, team.name, a) } } });
         continue;
       }
@@ -117,8 +125,8 @@ export function orgAutomationEntries({ organization, commit, definition }, { ori
       for (const ref of watched) {
         let key = null;
         try { ({ key } = parseRepoRef(ref)); } catch { key = null; }
-        const name = watched.length > 1 && key ? `${a.id}-${memberNameOf(key)}` : a.id;
-        byKind.trigger.push({ ...base, kind: "trigger", id: `${team.name}/${name}`, name,
+        const name = watched.length > 1 ? repositoryTriggerName(a.id, key ?? String(ref)) : a.id;
+        add({ ...base, kind: "trigger", id: `${team.name}/${name}`, name,
           source: { definition: { on: { source: "github.pull_request", repo: key ?? String(ref), events: [a.on.slice("pull_request.".length)] },
             spawn: { soul: a.soul, task: triggerTask(organization, team.name, a) } } } });
       }
@@ -141,12 +149,12 @@ async function fetchOrigin(dir) {
  *  descriptors), for the snapshot: what discoverAutomations answers for the members.
  *  `io.applied` and `io.fetchOrigin` are the seams of the two reads that leave this process.
  *  → `{ byKind: { schedule, trigger }, problems, organisation: { commit } | null }` */
-export async function discoverOrgAutomations(dir, { kinds, memberLabels, io = {} }) {
+export async function discoverOrgAutomations(dir, { kinds, taken, io = {} }) {
   const applied = io.applied ?? (await import("./seat-settings.mjs")).appliedRecord;
   const origin = originOf(dir, { parseRepoRef: parseRef });
   const read = await appliedDefinition(dir, { applied, fetchOrigin: io.fetchOrigin ?? fetchOrigin });
   if (read.problem) return { byKind: { schedule: [], trigger: [] }, problems: [{ ...read.problem, repoKey: origin?.key ?? null, path: ORG_FILE }], organisation: null };
-  const found = orgAutomationEntries(read, { origin, tz: io.tz ?? machineZone(), memberLabels, parseRepoRef: parseRef });
+  const found = orgAutomationEntries(read, { origin, tz: io.tz ?? machineZone(), taken, parseRepoRef: parseRef });
   for (const list of Object.values(found.byKind)) for (const a of list) {
     const desc = kinds.find((k) => k.kind === a.kind);
     try { a.definition = await desc.expand(a); }
