@@ -106,6 +106,26 @@ func (s IDIssuanceFileStore) EntryForSubject(subject string) (*awid.IDIssuanceEn
 	})
 }
 
+// Subjects are the distinct IDs this identity has issued certificates to, in
+// the order of their first certificate's ID: the children that name it as
+// their parent.
+func (s IDIssuanceFileStore) Subjects() ([]string, error) {
+	entries, err := s.filter(func(*awid.IDIssuanceEntry) bool { return true }, false)
+	if err != nil {
+		return nil, err
+	}
+	var subjects []string
+	seen := map[string]bool{}
+	for _, entry := range entries {
+		certificate, _ := entry.Signed["certificate"].(map[string]any)
+		if id, _ := certificate["id"].(string); id != "" && !seen[id] {
+			seen[id] = true
+			subjects = append(subjects, id)
+		}
+	}
+	return subjects, nil
+}
+
 // ResignEntries are the entries that carry a received re-sign request, in
 // the order of their certificate IDs.
 func (s IDIssuanceFileStore) ResignEntries() ([]*awid.IDIssuanceEntry, error) {
