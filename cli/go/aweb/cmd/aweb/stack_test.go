@@ -576,6 +576,21 @@ func freshDomain(t *testing.T) string {
 	return fmt.Sprintf("who-%s.test", hex.EncodeToString(suffix))
 }
 
+func TestRealStackReclaimsIdleTopologies(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	// Each mount has its own stack configuration. Finished tests return
+	// their leases, so creating another topology can reclaim an idle one.
+	for _, mount := range []string{"/budget-one", "/budget-two", "/budget-three", "/budget-four"} {
+		t.Run(mount, func(t *testing.T) {
+			startRealStack(t, ctx, freshDomain(t), didOf(newKey(t)), "", "AW_COMMAND_SERVER_MOUNT="+mount)
+			if n := len(sharedStacks); n > 3 {
+				t.Fatalf("%d cached stacks, want at most three", n)
+			}
+		})
+	}
+}
+
 // With AW_COMMAND_DNS_ZONE_DIR the fixture also writes each of its domains'
 // records as <dir>/<domain>.zone, for a resolver that serves zone files
 // (CoreDNS's file plugin): the zone's own TXT records under a serial above
