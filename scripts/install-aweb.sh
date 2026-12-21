@@ -28,6 +28,14 @@ umask 077
 
 stop() { echo "install-aweb.sh: $1" >&2; exit 1; }
 command -v node >/dev/null || stop "install Node.js first"
+# The floor before anything else runs Node: the checks below and the release
+# verifier need Node.js 16 (its NODE_FLOOR), and this line runs on any Node.
+node_version="$(node -e 'console.log(process.versions.node)')" || stop "could not run Node.js"
+case "${node_version%%.*}" in
+  ''|*[!0-9]*) stop "could not read the version of Node.js: $node_version" ;;
+esac
+[ "${node_version%%.*}" -ge 16 ] || stop "aweb needs Node.js 16 or later; this is $node_version.
+Install a newer Node.js, such as the download from https://nodejs.org/en/download, and install again."
 # aweb refuses a Node.js that another user could change (checkNodeOwnership,
 # cli/go/aweb/internal/frameworkbundle): every path from it to / must be owned
 # by you or root, and writable by neither group nor others, as nvm makes it

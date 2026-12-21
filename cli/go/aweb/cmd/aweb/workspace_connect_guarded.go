@@ -42,7 +42,7 @@ func connectEffectArguments(value any) (map[string]any, error) {
 	return map[string]any{"team_id": teamID, "api_base": apiBase}, nil
 }
 
-// runGuardedConnect is `workspace connect --expected-binding-file F`.
+// runGuardedConnect is `team connect --expected-binding-file F`.
 func runGuardedConnect(cmd *cobra.Command, file, team, service string) error {
 	if flag := cmd.Flag("json"); flag == nil || flag.Value.String() != "true" {
 		return usage("--expected-binding-file answers only as JSON: pass --json")

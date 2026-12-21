@@ -34,15 +34,15 @@ func TestPeopleAreToldInWords(t *testing.T) {
 		}, "bobco is ready, at bobco.example. Its settings are in aweb-org.yaml, in this directory.\nIts keys are in /home/bob/keys. Back them up, and keep them private: whoever has them controls it.\nIts teams are served at https://dashboard.aweb.ai/api.\n\nNext, so your agents can run on this computer:\n\n  aweb machine add\n", false},
 		"an organisation whose addresses have no delivery origin": {func(cmd *cobra.Command) error {
 			return WriteAnswer(cmd, false, orgcreate.Result{Status: "created", Name: "bobco", Domain: "bobco.example", KeysDirectory: "/home/bob/keys", Service: "https://dashboard.aweb.ai/api",
-				DeliveryOriginCommand: "aweb id namespace set-delivery-origin --domain bobco.example --origin https://dashboard.aweb.ai --founder-home /home/bob/keys"}, nil)
+				DeliveryOriginCommand: "aweb org set-delivery-origin --domain bobco.example --origin https://dashboard.aweb.ai --founder-home /home/bob/keys"}, nil)
 		}, "bobco is ready, at bobco.example. Its settings are in aweb-org.yaml, in this directory.\nIts keys are in /home/bob/keys. Back them up, and keep them private: whoever has them controls it.\nIts teams are served at https://dashboard.aweb.ai/api.\n" +
-			"\nMail from other servers reaches its addresses only once bobco.example names where to deliver it. To name its service, run:\n\n  aweb id namespace set-delivery-origin --domain bobco.example --origin https://dashboard.aweb.ai --founder-home /home/bob/keys\n" +
+			"\nMail from other servers reaches its addresses only once bobco.example names where to deliver it. To name its service, run:\n\n  aweb org set-delivery-origin --domain bobco.example --origin https://dashboard.aweb.ai --founder-home /home/bob/keys\n" +
 			"\nNext, so your agents can run on this computer:\n\n  aweb machine add\n", false},
 		"an organisation whose delivery origin could not be checked": {func(cmd *cobra.Command) error {
 			return WriteAnswer(cmd, false, orgcreate.Result{Status: "created", Name: "bobco", Domain: "bobco.example", KeysDirectory: "/home/bob/keys", Service: "https://dashboard.aweb.ai/api",
-				DeliveryOriginCommand: "aweb id namespace set-delivery-origin --domain bobco.example --origin https://dashboard.aweb.ai --founder-home /home/bob/keys", DeliveryOriginUnchecked: true}, nil)
+				DeliveryOriginCommand: "aweb org set-delivery-origin --domain bobco.example --origin https://dashboard.aweb.ai --founder-home /home/bob/keys", DeliveryOriginUnchecked: true}, nil)
 		}, "bobco is ready, at bobco.example. Its settings are in aweb-org.yaml, in this directory.\nIts keys are in /home/bob/keys. Back them up, and keep them private: whoever has them controls it.\nIts teams are served at https://dashboard.aweb.ai/api.\n" +
-			"\nMail from other servers reaches its addresses only once bobco.example names where to deliver it. Whether it does could not be read; if it does not, run this to name its service:\n\n  aweb id namespace set-delivery-origin --domain bobco.example --origin https://dashboard.aweb.ai --founder-home /home/bob/keys\n" +
+			"\nMail from other servers reaches its addresses only once bobco.example names where to deliver it. Whether it does could not be read; if it does not, run this to name its service:\n\n  aweb org set-delivery-origin --domain bobco.example --origin https://dashboard.aweb.ai --founder-home /home/bob/keys\n" +
 			"\nNext, so your agents can run on this computer:\n\n  aweb machine add\n", false},
 		"an organisation that changed": {func(cmd *cobra.Command) error {
 			return WriteAnswer(cmd, false, orgcreate.Result{Status: "created", Name: "bobco", Domain: "bobco.example", DefinitionMissing: true}, nil)
@@ -88,9 +88,9 @@ func TestPeopleAreToldInWords(t *testing.T) {
 }
 
 // The code prompt says what was sent and where to type it; with no code to
-// read, the sign-in says it needs a terminal, with the person's email in
-// the command, and --json keeps sign_in_pending (the first-run analysis, J3
-// and J6).
+// read, it answers founderauth.ErrNoTerminal, which the sign-in turns into
+// its sign_in_pending refusal with its exact command (the first-run
+// analysis, J3 and J6; founderauth's TestSignInRefusalsInWords).
 func TestTheCodePromptInWords(t *testing.T) {
 	for name, c := range map[string]struct {
 		input string
@@ -98,7 +98,7 @@ func TestTheCodePromptInWords(t *testing.T) {
 		err   string
 	}{
 		"a code":  {"68195342\n", "68195342", ""},
-		"no code": {"", "", "aweb needs you to type the emailed code at a terminal. Open a terminal and run:\n\n  aweb auth login alice@example.com"},
+		"no code": {"", "", founderauth.ErrNoTerminal.Error()},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cmd := &cobra.Command{}
@@ -109,8 +109,7 @@ func TestTheCodePromptInWords(t *testing.T) {
 			if errOut.String() != "We emailed an 8-digit code to alice@example.com. Type it here: " {
 				t.Fatalf("prompted %q", errOut.String())
 			}
-			var refused *founderauth.Error
-			if code != c.code || (c.err == "") != (err == nil) || (err != nil && (err.Error() != c.err || !errors.As(err, &refused) || refused.Code != "sign_in_pending")) {
+			if code != c.code || (c.err == "") != (err == nil) || (err != nil && !errors.Is(err, founderauth.ErrNoTerminal)) {
 				t.Fatalf("read %q, %v", code, err)
 			}
 		})
