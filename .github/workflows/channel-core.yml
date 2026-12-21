@@ -1,7 +1,8 @@
 # packages/channel-core is released code: the Claude Code channel plugin and
 # the pi extension build it in, and aweb embeds two builds of it
 # (cli/go/aweb/internal/channelstdio and internal/wake), as the frozen aw does
-# one (cli/go/internal/wake). This runs its tests and checks that every
+# one (cli/go/internal/wake). This runs its tests, which also read the
+# conformance vectors and build aw, and checks that every
 # committed build still matches its source, so a channel-core change cannot
 # land with a stale embedded bundle.
 name: Channel core
@@ -11,9 +12,11 @@ on:
     branches: [one-organisation]
     paths:
       - "packages/**"
-      - "cli/go/aweb/internal/channelstdio/**"
-      - "cli/go/aweb/internal/wake/**"
-      - "cli/go/internal/wake/**"
+      # The embedded bundles, and the aw that pin_store_cas.test.ts builds.
+      - "cli/go/**"
+      # Conformance vectors the tests read.
+      - "test-vectors/**"
+      - "docs/vectors/**"
       - "scripts/check-aweb-channel-stdio-bundle.sh"
       - "scripts/check-wake-channel-core-bundle.sh"
       - ".github/workflows/channel-core.yml"
@@ -21,9 +24,11 @@ on:
     branches: [one-organisation]
     paths:
       - "packages/**"
-      - "cli/go/aweb/internal/channelstdio/**"
-      - "cli/go/aweb/internal/wake/**"
-      - "cli/go/internal/wake/**"
+      # The embedded bundles, and the aw that pin_store_cas.test.ts builds.
+      - "cli/go/**"
+      # Conformance vectors the tests read.
+      - "test-vectors/**"
+      - "docs/vectors/**"
       - "scripts/check-aweb-channel-stdio-bundle.sh"
       - "scripts/check-wake-channel-core-bundle.sh"
       - ".github/workflows/channel-core.yml"
@@ -49,6 +54,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      # pin_store_cas.test.ts builds ./cmd/aw from cli/go.
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: cli/go/go.mod
+          cache-dependency-path: cli/go/go.sum
       - name: Install channel-core and the pinned bundler
         run: |
           npm ci --no-audit --no-fund --prefix packages/channel-core
