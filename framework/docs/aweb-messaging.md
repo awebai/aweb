@@ -531,7 +531,9 @@ Its limits:
   `AWEB_STREAM_MODEL_THINKING: on` it is a draft, and without it the reader
   gets none of it. The agent is told that its thinking reaches nobody, and to
   write what the reader must read as text, also before a tool call; and to
-  write the whole answer as text after its last tool call. Nothing checks it.
+  end with the answer as text after its last tool call, without writing
+  again what it wrote before it, which is already in the reply. Nothing
+  checks it.
   On 19 December 2026 a coordinator and an expert each wrote lines meant for
   the reader only in their thinking (1 of the coordinator's 403 thinking
   blocks of the day, 6 of the expert's 642), and the reader never got them.
