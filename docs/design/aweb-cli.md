@@ -2255,6 +2255,14 @@ without it the hosted one, `https://dashboard.aweb.ai/api`, for an
 organization that the hosted registry records; with another registry and no
 `--service` the teams are left unserved. A team already served is left as it
 is, and `--service` naming another service refuses as `team_served_elsewhere`.
+When the teams are served and the namespace names no delivery origin, the
+answer gives `delivery_origin_command`: `aweb id namespace set-delivery-origin
+--domain <domain> --origin <the service's origin> --founder-home HOME`, which
+the founder runs as its own step. It is not run for them, because the origin
+is the route every inheriting address shares. A namespace that names an origin
+gets no command. The read is advice: a namespace that cannot be read gives the
+command with `delivery_origin_unchecked`, for the case that it names none, and
+the founding goes on to connect the founder and start its key holder.
 
 The founding binds a team to its messaging service from the same
 founder home: `aweb id team register --team admin:<domain> --service BASE
