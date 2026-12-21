@@ -226,6 +226,9 @@ func TestFirstRunRefusalsInWords(t *testing.T) {
 // word for the computer an agent runs on is "machine", which stays.
 var retiredWords = regexp.MustCompile(`(?i)\b(namespaces?|workspaces?|instances?|operators?|deployments?|fleets?|seats?|standing|oats|controllers?|retained|original|custody|bundles?|brokers?|holders?|protected homes?|organisations?)\b|did:aw:|did:key:|\.aweb-`)
 
+// pathInText is an absolute path in a message.
+var pathInText = regexp.MustCompile(`/[^\s()]+`)
+
 // keepsTheStandard checks a message a person reads against the message
 // standard (the first-run analysis, section 3): no retired word or did
 // (rules 1, 4 and 8), no error code at the head of a line (rule 7), no
@@ -238,7 +241,9 @@ func keepsTheStandard(t *testing.T, text string) {
 		if strings.HasPrefix(line, "Detail:") {
 			continue
 		}
-		if word := retiredWords.FindString(line); word != "" {
+		// A path is named in full when the next step needs it (rule 2),
+		// whatever its file is called.
+		if word := retiredWords.FindString(pathInText.ReplaceAllString(line, "PATH")); word != "" {
 			t.Errorf("%q says %q", line, word)
 		}
 		if code := regexp.MustCompile(`^[a-z]+_[a-z_]+: `).FindString(line); code != "" {
@@ -270,22 +275,21 @@ func keepsTheStandard(t *testing.T, text string) {
 // a retired word. A file may only go down: a new message keeps the standard
 // from its first line, and a head that fixes messages lowers its number.
 var journeyMessageCeilings = map[string]int{
-	"../../internal/founderauth/organization.go":         23,
-	"../../internal/founderauth/person.go":               11,
-	"../../internal/founderauth/selected.go":             4,
-	"../../internal/founderauth/session.go":              33,
-	"../../internal/founderauth/subject.go":              4,
-	"../../internal/founderauth/team_invitation.go":      1,
-	"../../internal/foundercli/auth.go":                  5,
-	"../../internal/foundercli/hosted.go":                2,
-	"../../internal/foundercli/org.go":                   1,
-	"../../internal/frameworkbundle/binding.go":          1,
-	"../../internal/frameworkbundle/bundle_unix.go":      5,
-	"../../internal/frameworkbundle/interpreter_unix.go": 1,
-	"../../internal/frameworkbundle/proof_other.go":      2,
-	"../../internal/personlocal/person.go":               8,
-	"../../internal/wakeservice/managed_pid_unix.go":     1,
-	"../../internal/wakeservice/wakeservice.go":          1,
+	"../../internal/founderauth/organization.go":     23,
+	"../../internal/founderauth/person.go":           11,
+	"../../internal/founderauth/selected.go":         4,
+	"../../internal/founderauth/session.go":          33,
+	"../../internal/founderauth/subject.go":          4,
+	"../../internal/founderauth/team_invitation.go":  1,
+	"../../internal/foundercli/auth.go":              5,
+	"../../internal/foundercli/hosted.go":            2,
+	"../../internal/foundercli/org.go":               1,
+	"../../internal/frameworkbundle/binding.go":      1,
+	"../../internal/frameworkbundle/bundle_unix.go":  5,
+	"../../internal/frameworkbundle/proof_other.go":  2,
+	"../../internal/personlocal/person.go":           8,
+	"../../internal/wakeservice/managed_pid_unix.go": 1,
+	"../../internal/wakeservice/wakeservice.go":      1,
 	"home.go":                 1,
 	"hosted_invite.go":        1,
 	"hosted_join.go":          1,

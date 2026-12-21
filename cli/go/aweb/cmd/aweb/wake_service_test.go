@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -206,8 +207,11 @@ func TestTheWakeServiceRefuses(t *testing.T) {
 	}
 	mac := service
 	mac.GOOS = "darwin"
-	if _, _, err := mac.Install(ctx); !errors.As(err, &refused) || refused.Code != wakeservice.CodeUnsupervised {
-		t.Fatalf("a broker the manager does not run: %v", err)
+	if _, _, err := mac.Install(ctx); !errors.As(err, &refused) || refused.Code != wakeservice.CodeUnsupervised ||
+		!regexp.MustCompile(`^aweb is already running in a terminal on this machine \(process (\d+)\)\. Stop it \(press Ctrl-C in that terminal, or run kill \d+\), then run:\n\n  aweb wake service install$`).MatchString(refused.Message) {
+		t.Fatalf("a broker the manager does not run (the first-run analysis, J22): %v", err)
+	} else {
+		keepsTheStandard(t, refused.Message)
 	}
 
 	// launchd and systemd know the service by the person, whatever HOME is.
@@ -227,13 +231,19 @@ func TestTheWakeServiceRefuses(t *testing.T) {
 			if _, err := hostWakeService(); !errors.As(err, &not) || not.code != code {
 				t.Fatalf("with %s: %v", name, err)
 			}
+			// The first-run analysis, J24.
+			if want := "This must be run in a terminal of your own, not inside an agent session (" + name + " is set). Open a terminal and run the same command there."; code == "wake_service_inside_instance" && not.message != want {
+				t.Fatalf("with %s: %q, want %q", name, not.message, want)
+			}
 		})
 	}
 }
 
-// Adding the machine starts its wake service and says so in one line; adding
-// it again does nothing and says nothing more. A service that cannot start
-// leaves the machine added, and says both.
+// Adding the machine starts its wake service, and says the machine is added
+// only then, with what to type next; adding it again starts nothing and says
+// the same. A service that cannot run or start leaves the machine added, and
+// the command says "added, but", why and what to run, and exits 1 (the
+// first-run analysis, T4a, J19, J20, J21).
 func TestAddingTheMachineStartsItsWakeService(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
@@ -252,13 +262,24 @@ func TestAddingTheMachineStartsItsWakeService(t *testing.T) {
 		return out.String(), err
 	}
 
+	notDone := func(t *testing.T, err error, code, want string) {
+		t.Helper()
+		var not *refusal
+		if !errors.As(err, &not) || not.exit != 1 || not.code != code || not.message != want {
+			t.Fatalf("said %v, want exit 1, %s:\n%s", err, code, want)
+		}
+		keepsTheStandard(t, not.message)
+	}
 	cannot := errors.New("the service cannot start here")
 	out, err := add(func() (wakeservice.Service, error) { return wakeservice.Service{}, cannot })
-	if !errors.Is(err, cannot) || strings.Count(out, "\n") != 1 || !strings.Contains(out, "is yours") {
-		t.Fatalf("a service that cannot start: %q, %v", out, err)
+	notDone(t, err, "wake_service_failed", "This machine is added, but aweb cannot run in the background on it, so your agents will not receive mail yet.\n"+
+		"the service cannot start here\nWhen that is fixed, run:\n\n  aweb wake service install")
+	if out != "" {
+		t.Fatalf("a service that cannot start printed %q", out)
 	}
 
-	// A machine that cannot have the service is added all the same.
+	// A machine that cannot have the service is added all the same, and is
+	// told how to run aweb by hand.
 	nowhere := func() (wakeservice.Service, error) {
 		service, err := bareWakeService()
 		service.GOOS = "plan9"
@@ -267,23 +288,54 @@ func TestAddingTheMachineStartsItsWakeService(t *testing.T) {
 	noSystemd := take("linux")
 	noSystemd.Systemd = filepath.Join(t.TempDir(), "none")
 	notRunning := func() (wakeservice.Service, error) { return noSystemd, nil }
-	for _, service := range []func() (wakeservice.Service, error){hostWakeService, nowhere, notRunning} {
-		if out, err := add(service); err != nil || strings.Count(out, "\nWarning: ") != 1 || strings.Contains(out, "The wake service now runs") {
-			t.Fatalf("a machine without the service: %q, %v", out, err)
+	const unsupported = "This machine is already added, but aweb cannot run in the background on it, so your agents will not receive mail yet.\n" +
+		"This machine has neither launchd nor systemd, so aweb cannot keep itself running in the background. Run this in a terminal of your own and leave it open, with the full path of your Node.js in place of NODE:\n\n  aweb wake run --framework-node NODE"
+	for _, service := range []func() (wakeservice.Service, error){nowhere, notRunning} {
+		out, err := add(service)
+		notDone(t, err, wakeservice.CodeUnsupported, unsupported)
+		if out != "" {
+			t.Fatalf("a machine without the service printed %q", out)
 		}
 	}
+	var not *refusal
+	if _, err := add(hostWakeService); !errors.As(err, &not) || not.exit != 1 || not.code != codeWakeServiceHome ||
+		!strings.HasPrefix(not.message, "This machine is already added, but aweb cannot run in the background on it") || !strings.HasSuffix(not.message, "\n  aweb wake service install") {
+		t.Fatalf("under another HOME: %v", err)
+	}
 
+	const added = "This machine is already added: the agents it runs answer to you. aweb runs in the background on it, so mail reaches your agents.\n" +
+		"Next, in your organization's directory, start an agent:\n\n  aweb spawn aweb-agent\n"
 	service := take("darwin")
 	selected := func() (wakeservice.Service, error) { return service, nil }
 	out, err = add(selected)
-	if err != nil || !strings.Contains(out, "already yours") || strings.Count(out, "The wake service now runs") != 1 || strings.Count(out, "\n") != 2 {
+	if err != nil || out != added {
 		t.Fatalf("add: %q, %v", out, err)
 	}
+	keepsTheStandard(t, out)
 	managerCalls(t)
 	out, err = add(selected)
-	if calls := managerCalls(t); err != nil || strings.Count(out, "\n") != 1 || len(calls) != 0 {
+	if calls := managerCalls(t); err != nil || out != added || len(calls) != 0 {
 		t.Fatalf("add again: %q, %v, calls %q", out, err, calls)
 	}
+}
+
+// A service the manager starts but whose broker never runs says so, where
+// its log is and what to run once fixed (the first-run analysis, J23).
+func TestAWakeServiceThatDoesNotStartSaysWhereToLook(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	take := wakeServiceWorld(t, ctx)
+	t.Setenv("HOME", canonicalDir(t))
+	service := take("darwin")
+	service.Broker = func() (wakeservice.Daemon, error) { return wakeservice.Daemon{}, nil }
+	var refused *wakeservice.Error
+	_, _, err := service.Install(ctx)
+	want := "aweb's background service is installed but did not start. To see why, read its log in "
+	if !errors.As(err, &refused) || refused.Code != wakeservice.CodeNotRunning || !strings.HasPrefix(refused.Message, want) ||
+		!strings.HasSuffix(refused.Message, ". When that is fixed, run:\n\n  aweb wake service install") {
+		t.Fatalf("said %v, want it to start %q", err, want)
+	}
+	keepsTheStandard(t, refused.Message)
 }
 
 // A launchd query that fails, other than launchd's "no such job", leaves the
@@ -326,12 +378,13 @@ func TestARefusedNodeIsNotFixedByInstallingAwebAgain(t *testing.T) {
 	node := framework
 	node.Node = "node"
 	_, err := wakeServiceOf(bin, node)
-	if err == nil || !strings.Contains(err.Error(), "the interpreter") || strings.Contains(err.Error(), "install aweb again") {
+	if err == nil || !strings.HasPrefix(err.Error(), "aweb cannot use the Node.js it found: the interpreter") || strings.Contains(err.Error(), "install aweb again") || strings.Contains(err.Error(), "bundle") {
 		t.Fatalf("a refused Node.js: %v", err)
 	}
 	bundle := framework
 	bundle.Launcher = filepath.Join(t.TempDir(), "aweb-framework")
-	if _, err := wakeServiceOf(bin, bundle); err == nil || !strings.HasSuffix(err.Error(), "install aweb again") {
+	if _, err := wakeServiceOf(bin, bundle); err == nil || !strings.HasPrefix(err.Error(), "aweb's installed files did not pass their check (") ||
+		!strings.HasSuffix(err.Error(), "Install aweb again, the way you installed it first.") || strings.Contains(err.Error(), "bundle") {
 		t.Fatalf("a refused bundle: %v", err)
 	}
 }

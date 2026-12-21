@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/awebai/aw/aweb/awconfig"
@@ -57,31 +58,50 @@ func newMachineCommand() *cobra.Command {
 }
 
 // runMachineAdd adds this machine, then installs and starts the wake service
-// given names. A machine that cannot have the service is added with a
-// warning. One whose service fails to start says both, and the next add
-// tries the service again.
+// given names. It says the machine is added only with the service running,
+// and what to do next (the first-run analysis, T4a and J19). A machine whose
+// service cannot run, or fails to start, stays added: the command says so
+// first, then why and what to run, and exits 1; the next add tries the
+// service again.
 func runMachineAdd(cmd *cobra.Command, person *personSelection, registry string, resolver awid.TXTResolver, service func() (wakeservice.Service, error)) error {
 	out, err := executeMachineAdd(cmd.Context(), person, registry, resolver)
 	if err != nil {
 		return err
 	}
-	added := "This machine is yours: the agents it runs answer to you.\n"
+	added := "This machine is added"
 	if out.Status == "already_added" {
-		added = "This machine is already yours.\n"
+		added = "This machine is already added"
 	}
 	started, err := startWakeService(cmd.Context(), service)
-	var not *refusal
-	if errors.As(err, &not) && (not.code == wakeservice.CodeUnsupported || not.code == codeWakeServiceHome) {
-		started, err = wakeServiceOutput{Warnings: []string{not.message + "."}}, nil
-	}
 	if err != nil {
-		if flag := cmd.Flag("json"); flag == nil || flag.Value.String() != "true" {
-			fmt.Fprint(cmd.OutOrStdout(), added)
-		}
-		return err
+		return serviceNotRunning(added, err)
 	}
 	out.WakeService = started
-	return printOutput(cmd, out, func(any) string { return added + started.lines() })
+	return printOutput(cmd, out, func(any) string {
+		text := added + ": the agents it runs answer to you. aweb runs in the background on it, so mail reaches your agents.\n"
+		for _, warning := range started.Warnings {
+			text += "Warning: " + warning + "\n"
+		}
+		return text + "Next, in your organization's directory, start an agent:\n\n  aweb spawn aweb-agent\n"
+	})
+}
+
+// serviceNotRunning is machine add's answer when the machine is added and
+// its wake service does not run: "Done, but", the cause, and the command to
+// run once it is fixed, unless the cause gives its own; exit 1, as a step
+// that ran and failed (the first-run analysis, T4a and P5). --json keeps
+// the cause's code.
+func serviceNotRunning(added string, err error) error {
+	code, cause := "wake_service_failed", err.Error()
+	var not *refusal
+	if errors.As(err, &not) {
+		code, cause = not.code, not.message
+	}
+	text := added + ", but aweb cannot run in the background on it, so your agents will not receive mail yet.\n" + cause
+	if !strings.Contains(cause, "\n  aweb ") {
+		text += "\nWhen that is fixed, run:\n\n  aweb wake service install"
+	}
+	return &refusal{code: code, message: text, exit: 1}
 }
 
 // machineHomePath is the one home of this machine's identity, for this user.
@@ -142,10 +162,10 @@ func executeMachineAdd(ctx context.Context, person *personSelection, registry st
 	confirm.Show = io.Discard
 	name := person.Address
 	if name == "" {
-		name = "your id " + person.ID
+		name = "you"
 	}
 	confirm.Confirm = func(string) (bool, error) {
-		return person.Confirm(fmt.Sprintf("Add this machine to %s? The agents it runs will be yours, and Claude will trust their folders. [y/N] ", name))
+		return person.Confirm(fmt.Sprintf("Add this machine, so the agents on it act for %s? aweb will also run in the background so mail reaches them, and Claude Code will trust their folders. [y/N] ", name))
 	}
 	response, read, err := approveIDChild(ctx, issuerSelection{Person: &confirm}, requestID, resolver, nil)
 	if err != nil {
@@ -214,7 +234,7 @@ func machineIdentity(ctx context.Context, root, registry string, resolver awid.T
 	identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(root, "identity.yaml"))
 	if err == nil {
 		if !awid.SameRegistryOrigin(registry, identity.RegistryURL) {
-			return "", "", refuse("machine_registry", "this machine's id is at the registry %s, not yours, %s", identity.RegistryURL, registry)
+			return "", "", refuse("machine_registry", "This machine's ID is registered at %s, and yours at %s, so it cannot be added for you. To add it, sign in with the email address whose ID is registered there:\n\n  aweb auth login EMAIL --registry %s", identity.RegistryURL, registry, identity.RegistryURL)
 		}
 		return identity.StableID, identity.DID, nil
 	}

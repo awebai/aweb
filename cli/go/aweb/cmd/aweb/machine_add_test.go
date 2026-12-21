@@ -60,7 +60,7 @@ func TestAFounderAddsTheirMachine(t *testing.T) {
 	if err != nil || who.ID != out.ID || who.HumanID == nil || *who.HumanID != selection.ID {
 		t.Fatalf("the machine declined at first is %+v (%v), want %s", who, err, out.ID)
 	}
-	question := "Add this machine to ana@example.test? The agents it runs will be yours, and Claude will trust their folders. [y/N] "
+	question := "Add this machine, so the agents on it act for ana@example.test? aweb will also run in the background so mail reaches them, and Claude Code will trust their folders. [y/N] "
 	if !slices.Equal(asked, []string{question, question}) || shown.Len() != 0 {
 		t.Fatalf("asked %q, and showed %q", asked, shown.String())
 	}
@@ -155,4 +155,23 @@ func TestAStoppedMachineAddFinishesWithoutAskingAgain(t *testing.T) {
 	if made, _ := request(); made.State != awconfig.IDRequestImported || asked != 1 {
 		t.Fatalf("finished %s, asked %d times", made.State, asked)
 	}
+}
+
+// A machine whose ID is at another registry than the person's says where
+// each is and how to sign in with the one that matches (the first-run
+// analysis, J17).
+func TestAMachineAtAnotherRegistrySaysWhichSignInAddsIt(t *testing.T) {
+	root := t.TempDir()
+	if err := awconfig.SaveWorktreeIdentityTo(root+"/identity.yaml", &awconfig.WorktreeIdentity{SchemaVersion: 1, DID: "did:key:zMachine", StableID: "did:aw:machine", IdentityScope: "global",
+		RegistryURL: "https://registry-a.example.test"}); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := machineIdentity(context.Background(), root, "https://registry-b.example.test", nil)
+	const want = "This machine's ID is registered at https://registry-a.example.test, and yours at https://registry-b.example.test, so it cannot be added for you. " +
+		"To add it, sign in with the email address whose ID is registered there:\n\n  aweb auth login EMAIL --registry https://registry-a.example.test"
+	var not *refusal
+	if !errors.As(err, &not) || not.code != "machine_registry" || not.message != want {
+		t.Fatalf("said %v, want %q", err, want)
+	}
+	keepsTheStandard(t, not.message)
 }

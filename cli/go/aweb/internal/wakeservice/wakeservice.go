@@ -156,7 +156,7 @@ func (h Host) supported() error {
 			return nil
 		}
 	}
-	return fail(CodeUnsupported, "this machine has neither launchd nor systemd to keep the wake service running: run `aweb wake run --framework-node` with your Node.js's real path under a supervisor of your own")
+	return fail(CodeUnsupported, "This machine has neither launchd nor systemd, so aweb cannot keep itself running in the background. Run this in a terminal of your own and leave it open, with the full path of your Node.js in place of NODE:\n\n  aweb wake run --framework-node NODE")
 }
 
 // Install writes the unit and starts it, and reports whether it did: a
@@ -181,7 +181,7 @@ func (s Service) Install(ctx context.Context) (started bool, warnings []string, 
 		return false, nil, err
 	}
 	if broker.Running && broker.PID != pid {
-		return false, nil, fail(CodeUnsupervised, "a wake broker started by hand is already running (pid %d); stop it, then rerun", broker.PID)
+		return false, nil, fail(CodeUnsupervised, "aweb is already running in a terminal on this machine (process %d). Stop it (press Ctrl-C in that terminal, or run kill %d), then run:\n\n  aweb wake service install", broker.PID, broker.PID)
 	}
 	warnings = s.warnings(ctx)
 	if installed == text && s.runs(broker, pid) {
@@ -208,7 +208,7 @@ func (s Service) Install(ctx context.Context) (started bool, warnings []string, 
 			return true, warnings, nil
 		}
 		if time.Now().After(until) {
-			return false, nil, fail(CodeNotRunning, "the wake service is in place at %s, but its broker is not running: %s, fix the cause, then rerun", s.UnitPath(), s.logStep())
+			return false, nil, fail(CodeNotRunning, "aweb's background service is installed but did not start. To see why, %s. When that is fixed, run:\n\n  aweb wake service install", s.logStep())
 		}
 		if err := pause(ctx); err != nil {
 			return false, nil, err
