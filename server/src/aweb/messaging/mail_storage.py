@@ -14,10 +14,12 @@ from enum import Enum, auto
 from typing import Any, ClassVar, Mapping, NamedTuple, Protocol
 from uuid import UUID, uuid4
 
-from aweb.agent_wake import record_did_wakes
+from pgdbm import TransactionManager
+
+from aweb.agent_wake import did_wake_key, record_did_wakes
 from aweb.attachment_service import attachment_transaction
+from aweb.db import TransactionInfra
 from aweb.messaging.kinds import ContentMode, MessagePriorityValue, MessageKind
-from aweb.messaging.mail_changes import record_mail_change
 from aweb.messaging.message_replay import (
     StoredMessageClaim,
     read_stored_message,
@@ -25,6 +27,11 @@ from aweb.messaging.message_replay import (
 )
 from aweb.messaging.sender_address import sender_address_for_storage
 from aweb.messaging.thread_notices import is_thread_state_notice
+from aweb.recipient_changes import (
+    ChangeTarget,
+    append_change_targets,
+    did_change_targets,
+)
 from aweb.service_errors import ServiceError, ValidationError
 
 
@@ -51,6 +58,7 @@ class MailRecipient:
     address: str | None = None
     agent_id: str | None = None
     signed_did: str | None = None
+    current_did_key: str | None = None
     wake_dids: tuple[str | None, ...] = ()
 
     def __post_init__(self) -> None:
@@ -162,6 +170,9 @@ async def store_mail(db, *, message: MailStorageInput) -> StoredMail:
     message_id = message.message_id or uuid4()
     created_at = datetime.now(timezone.utc)
     aweb_db = db.get_manager("aweb")
+    if not isinstance(aweb_db, TransactionManager):
+        async with aweb_db.transaction() as tx:
+            return await store_mail(TransactionInfra(db, tx), message=message)
     if (
         message.message_id is not None
         and message.id_availability is MailIdAvailability.UNDETERMINED
@@ -204,6 +215,15 @@ async def store_mail(db, *, message: MailStorageInput) -> StoredMail:
         from_did=message.sender.did,
         to_did=to_did,
     )
+    sender_agent_id = _optional_uuid(message.sender.agent_id, field="from_agent_id")
+    recipient_agent_id = _optional_uuid(message.recipient.agent_id, field="to_agent_id")
+    if sender_agent_id is not None and recipient_agent_id is not None:
+        own_send = sender_agent_id == recipient_agent_id
+    else:
+        own_send = message.sender.did in (
+            message.recipient.did,
+            message.recipient.current_did_key,
+        )
     row = await aweb_db.fetch_one(
         """
         INSERT INTO {{tables.messages}}
@@ -212,9 +232,9 @@ async def store_mail(db, *, message: MailStorageInput) -> StoredMail:
              conversation_id, message_version, content_mode, encrypted_envelope,
              encrypted_ciphertext, encrypted_key_wraps, encrypted_ciphertext_hash, encrypted_ciphertext_size,
              encrypted_key_wraps_hash, encrypted_inner_header_hash, encrypted_suite, encrypted_signing_key_id,
-             signed_envelope_hash, id_chain, thread_state_notice)
+             signed_envelope_hash, id_chain, thread_state_notice, own_send)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
-                $17, $18, $19::jsonb, $20, $21::jsonb, $22, $23, $24, $25, $26, $27, $28, $29::jsonb, $30)
+                $17, $18, $19::jsonb, $20, $21::jsonb, $22, $23, $24, $25, $26, $27, $28, $29::jsonb, $30, $31)
         RETURNING message_id, created_at
         """,
         message_id,
@@ -227,8 +247,8 @@ async def store_mail(db, *, message: MailStorageInput) -> StoredMail:
         message.content.body,
         message.priority,
         message.local_team_id,
-        _optional_uuid(message.sender.agent_id, field="from_agent_id"),
-        _optional_uuid(message.recipient.agent_id, field="to_agent_id"),
+        sender_agent_id,
+        recipient_agent_id,
         message.attestation.signature,
         message.attestation.signed_payload,
         created_at,
@@ -257,17 +277,42 @@ async def store_mail(db, *, message: MailStorageInput) -> StoredMail:
         if message.attestation.id_chain is not None
         else None,
         notice,
+        own_send,
     )
     if not row:
         raise ServiceError("Failed to create message")
 
-    if conversation_id is not None:
-        record_mail_change(
-            message_id,
-            message.local_team_id,
-            sender=(message.sender.agent_id, message.sender.did),
-            recipient=(message.recipient.agent_id, to_did),
-        )
+    changes: list[ChangeTarget] = []
+    if conversation_id is not None and message.local_team_id:
+        for actor_id, did in dict.fromkeys(
+            (
+                (message.sender.agent_id, message.sender.did),
+                (message.recipient.agent_id, to_did),
+            )
+        ):
+            if actor_id:
+                changes.append(
+                    ChangeTarget(
+                        did_wake_key(did),
+                        "passive_mail",
+                        message_id,
+                        conversation_id,
+                        message.local_team_id,
+                        UUID(str(actor_id)),
+                    )
+                )
+    wake_dids = tuple(did for did in message.recipient.wake_dids if did)
     if not notice:
-        record_did_wakes((did for did in message.recipient.wake_dids if did), "mail")
+        changes.extend(
+            did_change_targets(
+                wake_dids,
+                "mail",
+                message_id,
+                conversation_id=conversation_id,
+                team_id=message.local_team_id,
+            )
+        )
+    await append_change_targets(aweb_db, changes)
+    if not notice:
+        record_did_wakes(wake_dids, "mail")
     return StoredMail(UUID(str(row["message_id"])), row["created_at"])

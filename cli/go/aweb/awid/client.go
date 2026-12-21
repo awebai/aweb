@@ -367,6 +367,7 @@ type Client struct {
 	pinMigrationObserver    func(PinMigrationDecline)
 	metaCache               sync.Map     // address → *agentMeta; cached resolver results
 	latestClientVersion     atomic.Value // last seen X-Latest-Client-Version header (string)
+	memberLookupUnsupported atomic.Bool  // the server lacks the member lookup routes (aweb-aegq.4.9)
 }
 
 // WarmRequestCompression asks this client's server now, without waiting,

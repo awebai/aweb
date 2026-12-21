@@ -421,11 +421,12 @@ async def test_inner_failure_after_response_start_never_sends_a_second_response(
     assert len(starts) == 1
     assert starts[0]["status"] == 202
     assert starts[0]["headers"] == [(b"accept-encoding", b"gzip")]
+    # The application's error is the ASGI server's to log, once; this wrapper
+    # logs only its own faults, never as a decompression failure (aweb-aegq.4.17).
     records = [
         record for record in caplog.records if record.name == "aweb.request_compression"
     ]
-    assert len(records) == 1
-    assert records[0].exc_info[1] is error
+    assert records == []
 
 
 @pytest.mark.asyncio
@@ -477,8 +478,9 @@ async def test_application_error_reaches_asgi_server_after_one_response(
     bodies = [message for message in sent if message["type"] == "http.response.body"]
     assert len(bodies) == 1
     assert bodies[0]["body"] == (b"partial" if started else b"Internal server error")
+    # The application's error is the ASGI server's to log, once; this wrapper
+    # logs only its own faults, never as a decompression failure (aweb-aegq.4.17).
     records = [
         record for record in caplog.records if record.name == "aweb.request_compression"
     ]
-    assert len(records) == 1
-    assert records[0].exc_info[1] is error
+    assert records == []

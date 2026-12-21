@@ -676,3 +676,62 @@ func TestCrossIssuerConnectRefusesAPrivateTeamAtAnotherRegistry(t *testing.T) {
 		t.Fatal("the server never read the team at its registry")
 	}
 }
+
+// Another process holding the home while an ordinary client acquires the ID
+// statement only skips publishing it: the statement, verified for this
+// process's installed certificate and key, serves the request all the same
+// (aweb-adyx.25.6, the ID side of aweb-adyx.25.5). Once the home is free, the
+// next client acquires and publishes it.
+func TestCrossIssuerIDStatementIsUsedWhenAnotherProcessHoldsTheHome(t *testing.T) {
+	t.Setenv("HOME", canonicalDir(t))
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	world := newCrossIssuerWorld(t, ctx, "AWEB_MEMBER_STANDING=true", "AW_COMMAND_SERVER_HOST=localhost", "AW_COMMAND_SERVER_MOUNT=/api")
+	member := world.admitToTeam(t, ctx, "seat")
+	teamID := world.servedTeam(t, ctx, member)
+	previous := identityPinResolver
+	identityPinResolver = world.stack.TXTResolver()
+	t.Cleanup(func() { identityPinResolver = previous })
+	home := recordedHome(t, member, teamID, world.idRegistry, world.teamRegistry)
+	if _, err := executeWorkspaceConnect(ctx, home, world.stack.ServerURL, teamID, world.stack.TXTResolver()); err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	stored := func() *awid.CachedMemberStanding {
+		t.Helper()
+		state, err := awconfig.LoadTeamStateFromIdentityHome(home.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return state.Membership(teamID).IdentityStanding
+	}
+	inbox := func() error {
+		c, _, err := newTeamClient(ctx, home, "")
+		if err != nil {
+			return err
+		}
+		_, err = c.Inbox(ctx, awid.InboxParams{Limit: 1})
+		return err
+	}
+	if stored() != nil {
+		t.Fatal("the connected home already keeps an ID statement")
+	}
+
+	reader, err := awconfig.TryLockShared(filepath.Join(home.Root, standinghome.MarkerFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = inbox()
+	_ = reader.Close()
+	if err != nil {
+		t.Fatalf("an ordinary request while another process holds the home: %v", err)
+	}
+	if stored() != nil {
+		t.Fatal("published under another process's lock")
+	}
+	if err := inbox(); err != nil {
+		t.Fatalf("an ordinary request once the home is free: %v", err)
+	}
+	if stored() == nil {
+		t.Fatal("the statement was not published once the home was free")
+	}
+}

@@ -440,9 +440,9 @@ func unconfirmedTeamKey(t *testing.T, home string, cert *awid.TeamCertificate) *
 	var rechecks atomic.Int32
 	recheckTeamKey = func(ctx context.Context, home standinghome.Home, membership *awconfig.TeamMembership, registryURL string, cert *awid.TeamCertificate) error {
 		rechecks.Add(1)
-		return recheckUnconfirmedTeamKey(ctx, home, membership, registryURL, cert)
+		return recheckStandingTeamKey(ctx, home, membership, registryURL, cert)
 	}
-	t.Cleanup(func() { recheckTeamKey = recheckUnconfirmedTeamKey })
+	t.Cleanup(func() { recheckTeamKey = recheckStandingTeamKey })
 	return &rechecks
 }
 

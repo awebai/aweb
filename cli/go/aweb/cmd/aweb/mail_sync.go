@@ -228,12 +228,6 @@ type mailSync struct {
 	seen      map[string]struct{}
 	seenOrder []string
 	outErr    error
-
-	// roster is the read of the team roster that the sender checks of each
-	// act share. A command reads the roster once for all its checks
-	// (awid.WithSenderRosterRead), and this one runs for hours: each act
-	// takes the read of the last awid.SenderRosterLife, or a new one.
-	roster awid.SenderRosterRenewal
 }
 
 func runMailSync(cmd *cobra.Command, since string) error {
@@ -320,14 +314,8 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 	// failing does not keep a mail that comes in from the program.
 	streamEnded := make(chan error, 1)
 	go func() {
-		source := &syncEvents{sync: s, personEvents: &personEvents{
-			person: s.person, team: s.team, operation: s.operation, startedBy: os.Getppid(),
-			// The first open, above, has shown that the person can follow.
-			opened:  true,
-			prepare: s.shareConnections,
-		}}
 		streamEnded <- followEvents(ctx, eventsFollow{
-			source: source, lines: s.lines, asJSON: true, keepalive: keepalive,
+			source: s.events(), lines: s.lines, asJSON: true, keepalive: keepalive,
 			out: s.lines.out, errOut: s.errOut, name: "aweb mail sync", printed: s.eventPrinted,
 		})
 	}()
@@ -452,6 +440,18 @@ func (s *mailSync) ask() {
 	}
 }
 
+// events is the person's event stream for the process, after its first
+// open, which has shown that the person can follow. The catch-up is the
+// process's cursor: a stream starts with no retained event cursor, the one
+// that `aweb events stream --human` keeps for the person
+// (personEvents.noCursor).
+func (s *mailSync) events() *syncEvents {
+	return &syncEvents{sync: s, personEvents: &personEvents{
+		person: s.person, team: s.team, operation: s.operation, startedBy: os.Getppid(),
+		opened: true, prepare: s.shareConnections, noCursor: true,
+	}}
+}
+
 // syncEvents is the person's event stream for the process. A stream that
 // opens after one that did not is the service back: mail may have come in
 // that no event will say, so a catch-up is asked for.
@@ -494,7 +494,6 @@ func (s *mailSync) eventPrinted(ev *awid.AgentEvent) {
 // printed, or that is older than the cursor that the program gave, the
 // program already has, and nothing is read for it.
 func (s *mailSync) fetch(ctx context.Context, arrival syncArrival) {
-	ctx = s.roster.Context(ctx)
 	if s.printed(arrival.messageID) {
 		return
 	}
@@ -569,7 +568,6 @@ func (s *mailSync) printThread(ctx context.Context, m messaging, conversationID 
 // than that. It prints the error line of a read that fails, and no synced
 // line then.
 func (s *mailSync) catchUp(ctx context.Context, m messaging) error {
-	ctx = s.roster.Context(ctx)
 	s.lastCatchUp = time.Now()
 	err := s.readThreads(ctx, m)
 	if err != nil {
@@ -809,7 +807,6 @@ func (s *mailSync) readLine(ctx context.Context, line []byte, sends chan<- syncO
 // prints the line of the mail as the service holds it, after the line of its
 // thread when the thread is new.
 func (s *mailSync) send(ctx context.Context, op syncOp) {
-	ctx = s.roster.Context(ctx)
 	failed := func(code string, err error) {
 		s.emit(syncErrorLine{Type: "error", ID: op.ID, Code: code, Message: syncErrorText(err)})
 	}

@@ -103,6 +103,11 @@ aweb id namespace set-delivery-origin --domain "$DOMAIN" \
   --origin "$DELIVERY_ORIGIN" --founder-home "$FOUNDER_HOME"
 ```
 
+`aweb org create` gives this command, filled in with the service's origin,
+when the service serves the founding's teams and the namespace names no
+delivery origin yet. Mail from another server reaches the namespace's
+addresses only through that origin.
+
 Use the canonical origin for delivery and the full mounted service URL for
 `aweb workspace connect`. Replacing an existing default affects every
 address that inherits it.

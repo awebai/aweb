@@ -6,12 +6,15 @@ ASGI, with real PostgreSQL. The cases without a fixture read no database.
 
 import asyncio
 import json
+from contextlib import AsyncExitStack
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from time import monotonic
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
+from pgdbm import AsyncDatabaseManager
 
 from aweb.federation.errors import LocalRecipientNotFoundError
 from aweb.mcp.tools.refusals import SendRefusalMode
@@ -288,6 +291,94 @@ async def test_a_first_chat_to_an_address_records_the_senders_contact(chat_serve
             "status": "active",
         }
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("via", ["http", "mcp"])
+async def test_chat_listener_refresh_does_not_write_wait_horizon(
+    chat_server, monkeypatch, via
+):
+    from aweb.mcp.tools import chat as mcp_chat
+    from aweb.routes import chat as http_chat
+
+    session_id, _ = await chat_server.first_chat(
+        "rest", "pilot", "hello", to_alias="bob"
+    )
+    redis = chat_server.fixture.redis
+    key = f"chat:waiting:{session_id}"
+    did = chat_server.dids["pilot"]
+    statements = []
+    execute = AsyncDatabaseManager.execute
+
+    async def observe(manager, sql, *args, **kwargs):
+        result = await execute(manager, sql, *args, **kwargs)
+        if (
+            "INSERT INTO {{tables.chat_listener_horizons}}" in sql
+            and str(args[0]) == session_id
+        ):
+            statements.append(args)
+        return result
+
+    async def renewed_score(previous):
+        async with asyncio.timeout(8):
+            while True:
+                score = await redis.zscore(key, did)
+                if score is not None and (previous is None or score > previous):
+                    return score
+                await asyncio.sleep(0.05)
+
+    monkeypatch.setattr(AsyncDatabaseManager, "execute", observe)
+    # Accelerate the two 30-second timer intervals. PostgreSQL, Redis and
+    # both request handlers still execute their normal code.
+    start = monotonic()
+    clock = SimpleNamespace(monotonic=lambda: start + 15 * (monotonic() - start))
+    monkeypatch.setattr(http_chat if via == "http" else mcp_chat, "time", clock)
+    # The MCP call stays open through both timer intervals and an extension.
+    monkeypatch.setattr(chat_server.client, "timeout", 15.0)
+
+    async with AsyncExitStack() as cleanup:
+        task = None
+        if via == "http":
+            sk, did_key = chat_server.keys["pilot"]
+            deadline = datetime.now(timezone.utc) + timedelta(seconds=240)
+            response = await cleanup.enter_async_context(
+                chat_server.client.stream(
+                    "GET",
+                    f"/v1/chat/sessions/{session_id}/stream",
+                    params={"deadline": deadline.isoformat()},
+                    headers={
+                        **_signed_identity_headers(sk, did_key, did),
+                        "X-Team-ID": TEAM,
+                    },
+                )
+            )
+            assert response.status_code == 200, await response.aread()
+        else:
+            task = asyncio.create_task(
+                chat_server.continued_chat(
+                    "mcp", "pilot", session_id, "please wait", wait_seconds=240
+                )
+            )
+            cleanup.callback(task.cancel)
+
+        opening_score = await renewed_score(None)
+        assert len(statements) == 1
+        first_refresh = await renewed_score(opening_score)
+        await renewed_score(first_refresh)
+        assert len(statements) == 1
+        if via == "http":
+            assert statements[0][1] == deadline + timedelta(seconds=90)
+        else:
+            await chat_server.rest_chat(
+                "bob", {"body": "hang on", "hang_on": True}, session_id=session_id
+            )
+            async with asyncio.timeout(5):
+                while len(statements) == 1:
+                    await asyncio.sleep(0.05)
+            assert len(statements) == 2
+            assert statements[1][1] > statements[0][1]
+            await chat_server.rest_chat("bob", {"body": "here"}, session_id=session_id)
+            await asyncio.wait_for(task, timeout=5)
 
 
 @pytest.mark.asyncio

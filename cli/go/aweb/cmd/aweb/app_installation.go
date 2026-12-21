@@ -4,17 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"net/http"
 	"net/url"
 	"os"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
 	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awid"
+	streampolicy "github.com/awebai/aw/aweb/run"
 	"github.com/spf13/cobra"
 )
 
@@ -47,16 +46,6 @@ type installationUnavailable struct {
 
 func (e *installationUnavailable) Error() string { return "app_installation_unavailable" }
 
-// retryAfterHint reads an unavailable answer's Retry-After as delta-seconds
-// (aw: app_installation_approval.go:46-55).
-func retryAfterHint(value string) (time.Duration, bool) {
-	seconds, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
-	if err != nil || seconds < 0 || seconds > int64(math.MaxInt64/int64(time.Second)) || strings.TrimSpace(value) == "" || strings.ContainsAny(value, "+-") {
-		return 0, false
-	}
-	return time.Duration(seconds) * time.Second, true
-}
-
 // activeInstallation is aw's (app_installation_approval.go:58-80). There is
 // no cache: a decision must observe the team's current installation.
 func activeInstallation(ctx context.Context, client *aweb.Client, teamID, appID string) (appInstallationReceipt, error) {
@@ -72,7 +61,7 @@ func activeInstallation(ctx context.Context, client *aweb.Client, teamID, appID 
 		}
 		unavailable := &installationUnavailable{}
 		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusServiceUnavailable {
-			unavailable.retryAfter, unavailable.hinted = retryAfterHint(apiErr.RetryAfter)
+			unavailable.retryAfter, unavailable.hinted = streampolicy.RetryAfterWait(apiErr.RetryAfter, time.Now())
 		}
 		return current, unavailable
 	}

@@ -261,6 +261,7 @@ var personCommands = map[string][]string{
 // anything is read; a complete selection then needs a person at a real
 // terminal, outside an agent runtime.
 func TestPersonSelectorGuards(t *testing.T) {
+	const agentRuntimeRefusal = "refuses inside an agent runtime (OATS_INSTANCE_HOME is set)"
 	t.Setenv("HOME", canonicalDir(t))
 	decoy := filepath.Join(canonicalDir(t), "decoy")
 	if err := standinghome.WriteMarker(decoy); err != nil {
@@ -281,7 +282,7 @@ func TestPersonSelectorGuards(t *testing.T) {
 			"an explicit home":         {append(append([]string{}, selected...), "--identity-home", decoy), "", personHomeConflict},
 			"an ambient standing home": {selected, standinghome.EnvVar, personHomeConflict},
 			"an ambient aw home":       {selected, "AWEB_IDENTITY_HOME", personHomeConflict},
-			"an agent runtime":         {selected, "OATS_INSTANCE_HOME", "needs a human at a"},
+			"an agent runtime":         {selected, "OATS_INSTANCE_HOME", agentRuntimeRefusal},
 		} {
 			t.Run(command+"/"+name, func(t *testing.T) {
 				t.Setenv(standinghome.EnvVar, "")
@@ -294,7 +295,7 @@ func TestPersonSelectorGuards(t *testing.T) {
 				if exit == 0 || !strings.Contains(stdout.String(), c.refuse) {
 					t.Fatalf("exit %d, stdout %s, stderr %s; want a refusal saying %q", exit, stdout.String(), stderr.String(), c.refuse)
 				}
-				if c.refuse != "needs a human at a" && (exit != 2 || !strings.Contains(stdout.String(), `"code":"error"`)) {
+				if c.refuse != agentRuntimeRefusal && (exit != 2 || !strings.Contains(stdout.String(), `"code":"error"`)) {
 					t.Fatalf("exit %d, stdout %s; want a usage refusal", exit, stdout.String())
 				}
 			})

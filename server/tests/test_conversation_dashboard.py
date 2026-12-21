@@ -8,6 +8,15 @@ from uuid import UUID, uuid4
 import pytest
 import pytest_asyncio
 
+from aweb.messaging.conversations import create_conversation
+from aweb.messaging.mail_storage import (
+    MailAttestation,
+    MailRecipient,
+    MailSender,
+    MailStorageInput,
+    PlaintextMailContent,
+    store_mail,
+)
 from identity_binding_support import register_global_identity
 from test_dashboard_privacy import TEAM, _request as _key_request, privacy_app  # noqa: F401
 from test_messages_http import _make_keypair, _signed_identity_headers
@@ -58,6 +67,43 @@ async def mail(env, sender="alice", **values):
     return response.json()
 
 
+async def stored_self_mail(env, sender):
+    """A self-mail thread as the send route stored it before aweb-aegn.16
+    refused self-mail: one initiator participant and an own send."""
+    identity = env.actors[sender]
+    participant = {
+        "did": env.human_did,
+        "agent_id": str(identity.id),
+        "alias": sender,
+        "transport_hint": "local",
+        "current_did_key": identity.did,
+    }
+    conversation = await create_conversation(
+        env.infra,
+        conversation_type="mail",
+        created_by_did=env.human_did,
+        initiator=participant,
+        recipients=[participant],
+    )
+    stored = await store_mail(
+        env.infra,
+        message=MailStorageInput(
+            sender=MailSender(
+                did=env.human_did, alias=sender, agent_id=str(identity.id)
+            ),
+            recipient=MailRecipient(did=env.human_did, alias=sender),
+            content=PlaintextMailContent(subject="First subject", body="incoming"),
+            attestation=MailAttestation(),
+            priority="normal",
+            conversation_id=conversation["conversation_id"],
+        ),
+    )
+    return {
+        "message_id": str(stored.message_id),
+        "conversation_id": str(conversation["conversation_id"]),
+    }
+
+
 @pytest.mark.asyncio
 async def test_bound_details_and_whole_thread_batch_unread_across_teams(human_messages):
     env = human_messages
@@ -83,7 +129,7 @@ async def test_bound_details_and_whole_thread_batch_unread_across_teams(human_me
     separate = await mail(env)
     await mail(env, "carol")
     await mail(env, "bob", conversation_id=first["conversation_id"], body="outgoing")
-    self_sent = await mail(env, "bob")
+    self_sent = await stored_self_mail(env, "bob")
     # A stored multi-peer thread contributes its incoming count under each peer.
     await env.db.execute(
         "INSERT INTO {{tables.conversation_participants}} (conversation_id,did,agent_id,alias,transport_hint) VALUES ($1,$2,$3,'alice','local')",

@@ -423,6 +423,7 @@ export default function awebPiExtension(pi: ExtensionAPI) {
       signal,
       teamID: config.teamID,
       workdir: ctx.cwd,
+      cursorPresentation: "pi-extension",
       onAwakening: (awakening) => createPiAwakeningHandler(wakeDispatcher)(awakening),
       onStreamState: (state) => handlePiStreamState(state, ctx),
       reloadCredentials: createChannelCredentialReload({

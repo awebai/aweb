@@ -42,6 +42,7 @@ from aweb.messaging.delivery_policy import (
 )
 
 from aweb.agent_wake import record_did_wakes
+from aweb.recipient_changes import append_change_targets, did_change_targets
 from aweb.messaging.chat_policy import HumanChatRefused, recipient_label
 
 import hashlib
@@ -803,6 +804,7 @@ async def _store_mail(
                 agent_id=str(recipient_storage_agent_id)
                 if recipient_storage_agent_id is not None
                 else None,
+                current_did_key=recipient.get("did_key"),
                 wake_dids=(recipient.get("did_aw"), recipient.get("did_key")),
             ),
             content=content,
@@ -1103,9 +1105,22 @@ async def _deliver_federated_phase_b(
                 id_chain=id_chain,
             )
             # Mail storage owns the wake decision for its admitted recipient.
-            record_did_wakes(
-                (recipient.get("did_aw"), recipient.get("did_key")), "chat"
+            wake_dids = tuple(
+                did
+                for did in (recipient.get("did_aw"), recipient.get("did_key"))
+                if did
             )
+            await append_change_targets(
+                tx,
+                did_change_targets(
+                    wake_dids,
+                    "chat",
+                    UUID(envelope.message_id),
+                    conversation_id=UUID(envelope.conversation_id),
+                    team_id=recipient.get("team_id"),
+                ),
+            )
+            record_did_wakes(wake_dids, "chat")
 
         created_at: datetime = message["created_at"]
         result: dict[str, object] = {

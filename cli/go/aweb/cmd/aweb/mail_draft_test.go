@@ -390,3 +390,30 @@ func TestSendDraftLinesSendsAFinalOrAStepOneTimeMoreAfterA429(t *testing.T) {
 		t.Fatalf("stderr:\n%s", report)
 	}
 }
+
+// A 429's Retry-After is read by run.RetryAfterWait, the one parser: seconds
+// or an HTTP-date. A value that it reads as its cap (one it cannot read, or
+// one of 5 minutes or more) is no hint, so a live draft waits only interval.
+func TestDraftResendAfterReadsRetryAfterBelowItsCap(t *testing.T) {
+	final := awid.MessageDraft{Final: true}
+	interval := 250 * time.Millisecond
+	for _, c := range []struct {
+		header string
+		want   time.Duration
+	}{
+		{"0", 0},
+		{"3", 3 * time.Second},
+		{time.Now().Add(time.Minute).UTC().Format(http.TimeFormat), time.Minute},
+		{"soon", interval},
+		{"300", interval},
+		{"", interval},
+	} {
+		wait, again := draftResendAfter(&awid.APIError{StatusCode: http.StatusTooManyRequests, RetryAfter: c.header}, final, interval)
+		if !again || wait > c.want || wait < c.want-2*time.Second {
+			t.Errorf("Retry-After %q: wait %v, again %v; want about %v", c.header, wait, again, c.want)
+		}
+	}
+	if _, again := draftResendAfter(&awid.APIError{StatusCode: http.StatusTooManyRequests, RetryAfter: "1"}, awid.MessageDraft{}, interval); again {
+		t.Error("a draft that is neither final nor a step is resent")
+	}
+}

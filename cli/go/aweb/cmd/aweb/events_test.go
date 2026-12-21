@@ -152,25 +152,37 @@ func eventsBefore(t *testing.T, backend *string, mount string, stream func(open 
 
 func eventsService(t *testing.T, stream func(open int64, w http.ResponseWriter, r *http.Request)) (*atomic.Int64, *eventsFixture) {
 	t.Helper()
+	opens, members := eventsServiceMembers(t, []string{"seat"}, stream)
+	return opens, members[0]
+}
+
+// eventsServiceMembers is eventsService for several members of one team,
+// each with its own bound home.
+func eventsServiceMembers(t *testing.T, aliases []string, stream func(open int64, w http.ResponseWriter, r *http.Request)) (*atomic.Int64, []*eventsFixture) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	t.Cleanup(cancel)
 	var backend string
 	opens, origin := eventsBefore(t, &backend, "/mount", stream)
 	world := newTeamWorld(t, ctx, "AWEB_MEMBER_STANDING=true", "AW_COMMAND_STANDING=true", "AW_COMMAND_SERVER_MOUNT=/mount", "AW_COMMAND_SERVER_PUBLIC_ORIGIN="+origin)
 	backend = strings.TrimSuffix(world.stack.ServerListenerURL, "/mount")
-	key := newKey(t)
-	cert := world.admit(t, ctx, "seat", key)
-	connectMember(t, ctx, world.stack.ServerURL, key, cert)
-	home := boundMember(t, world, "seat", key, cert, world.stack.ServerURL)
-	selected, err := standinghome.LoadSignedService(home, world.teamID)
-	if err != nil {
-		t.Fatal(err)
+	var members []*eventsFixture
+	for _, alias := range aliases {
+		key := newKey(t)
+		cert := world.admit(t, ctx, alias, key)
+		connectMember(t, ctx, world.stack.ServerURL, key, cert)
+		home := boundMember(t, world, alias, key, cert, world.stack.ServerURL)
+		selected, err := standinghome.LoadSignedService(home, world.teamID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		source := &teamStandingSource{home: home, signed: selected, cached: selected.Membership.Standing, registry: world.registry}
+		if _, err := source.Statements(ctx); err != nil {
+			t.Fatalf("acquire actual registry evidence: %v", err)
+		}
+		members = append(members, &eventsFixture{home: home, userDir: canonicalDir(t)})
 	}
-	source := &teamStandingSource{home: home, signed: selected, cached: selected.Membership.Standing, registry: world.registry}
-	if _, err := source.Statements(ctx); err != nil {
-		t.Fatalf("acquire actual registry evidence: %v", err)
-	}
-	return opens, &eventsFixture{home: home, userDir: canonicalDir(t)}
+	return opens, members
 }
 
 // runEvents runs `aweb events stream` for a home bound to base.
@@ -391,4 +403,131 @@ func TestEventsStreamEscapesTheServersDetailOnStderr(t *testing.T) {
 	if strings.Contains(stderr, "\x1b") || !strings.Contains(stderr, `\x1b[31mended`) {
 		t.Fatalf("stderr does not escape the control: %q", stderr)
 	}
+}
+
+// eventsUnavailable answers an open the server granted with 503 and
+// Retry-After, as a service under load does.
+func eventsUnavailable(w http.ResponseWriter, retryAfter string) {
+	w.Header().Set("Retry-After", retryAfter)
+	w.WriteHeader(http.StatusServiceUnavailable)
+	fmt.Fprint(w, `{"detail":"service unavailable"}`)
+}
+
+// TestEventsStreamWaitsOutRetryAfterPlusTheJitteredDelay is aweb-aegq.4.25:
+// a stream refused with 503 and Retry-After is opened again only after that
+// wait plus the transient delay of docs/event-stream-client-policy.md §3,
+// drawn between half of it and all of it (1 s, then 2 s).
+func TestEventsStreamWaitsOutRetryAfterPlusTheJitteredDelay(t *testing.T) {
+	var mu sync.Mutex
+	var opened []time.Time
+	_, base := eventsService(t, func(open int64, w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		opened = append(opened, time.Now())
+		mu.Unlock()
+		if open <= 2 {
+			eventsUnavailable(w, "1")
+			return
+		}
+		eventsServe(t, w, eventsConnected, eventsMail("m-after-503", "back"))
+	})
+	output, err := runEvents(t, base, 9, "--json")
+	if err != nil {
+		t.Fatalf("events stream exited non-zero after 503s (%v):\n%s", err, output)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(opened) < 3 {
+		t.Fatalf("the client opened %d stream(s); it must retry after a 503:\n%s", len(opened), output)
+	}
+	// The open's own round trip is added to each gap, so only the lower
+	// bounds are exact; the upper bounds allow it a second.
+	for i, window := range [][2]time.Duration{{1500 * time.Millisecond, 2 * time.Second}, {2 * time.Second, 3 * time.Second}} {
+		gap := opened[i+1].Sub(opened[i])
+		if gap < window[0] || gap > window[1]+time.Second {
+			t.Fatalf("retry %d came %s after the 503, want Retry-After 1 s plus a delay drawn in [%s, %s]", i+1, gap, window[0]-time.Second, window[1]-time.Second)
+		}
+	}
+	if !strings.Contains(output, "m-after-503") {
+		t.Fatalf("the stream that opened after the 503s did not deliver:\n%s", output)
+	}
+}
+
+// eventsCaller names the member that signed r: the did:key of its
+// Authorization header.
+func eventsCaller(r *http.Request) string {
+	fields := strings.Fields(r.Header.Get("Authorization"))
+	if len(fields) < 2 {
+		return ""
+	}
+	return fields[1]
+}
+
+// TestEventsStreamsThatFailedTogetherDoNotRetryTogether is aweb-aegq.4.25:
+// two members whose streams the service refuses together, with the same
+// Retry-After, each wait out that Retry-After and then their own draw of the
+// transient delay, so their retries do not land in step.
+func TestEventsStreamsThatFailedTogetherDoNotRetryTogether(t *testing.T) {
+	const refusals = 3
+	var mu sync.Mutex
+	opened := map[string][]time.Time{}
+	_, members := eventsServiceMembers(t, []string{"amber", "bravo"}, func(_ int64, w http.ResponseWriter, r *http.Request) {
+		caller := eventsCaller(r)
+		mu.Lock()
+		opened[caller] = append(opened[caller], time.Now())
+		n := len(opened[caller])
+		mu.Unlock()
+		if n <= refusals {
+			eventsUnavailable(w, "1")
+			return
+		}
+		eventsServe(t, w, eventsConnected)
+	})
+	var wg sync.WaitGroup
+	outputs := make([]string, len(members))
+	errs := make([]error, len(members))
+	for i, member := range members {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			outputs[i], errs[i] = runEvents(t, member, 14, "--json")
+		}()
+	}
+	wg.Wait()
+	for i := range members {
+		if errs[i] != nil {
+			t.Fatalf("member %d: events stream exited non-zero (%v):\n%s", i, errs[i], outputs[i])
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(opened) != 2 {
+		t.Fatalf("opens from %d callers, want 2", len(opened))
+	}
+	var gaps [][]time.Duration
+	for caller, times := range opened {
+		if len(times) <= refusals {
+			t.Fatalf("%s opened %d stream(s); it must retry past %d refusals", caller, len(times), refusals)
+		}
+		var own []time.Duration
+		for i := 0; i < refusals; i++ {
+			gap := times[i+1].Sub(times[i])
+			// Retry-After 1 s, then the transient delay of 1, 2 and 4 s drawn
+			// between half of it and all of it.
+			if least := time.Second + (time.Second<<i)/2; gap < least {
+				t.Fatalf("%s retry %d came %s after the 503, want at least %s", caller, i+1, gap, least)
+			}
+			own = append(own, gap)
+		}
+		gaps = append(gaps, own)
+	}
+	// Without jitter both members wait the same fixed delays, give or take the
+	// round trip. With it, each draw is uniform over 0.5, 1 and 2 s, so all
+	// three pairs of waits falling within 50 ms of each other has a chance of
+	// about one in a thousand.
+	for i := range gaps[0] {
+		if d := gaps[0][i] - gaps[1][i]; d > 50*time.Millisecond || d < -50*time.Millisecond {
+			return
+		}
+	}
+	t.Fatalf("the two members retried in step: %v and %v", gaps[0], gaps[1])
 }

@@ -1339,68 +1339,68 @@ var require_lockfile = __commonJS({
       });
     }
     function updateLock(file, options) {
-      const lock4 = locks[file];
-      if (lock4.updateTimeout) {
+      const lock5 = locks[file];
+      if (lock5.updateTimeout) {
         return;
       }
-      lock4.updateDelay = lock4.updateDelay || options.update;
-      lock4.updateTimeout = setTimeout(() => {
-        lock4.updateTimeout = null;
-        options.fs.stat(lock4.lockfilePath, (err2, stat) => {
-          const isOverThreshold = lock4.lastUpdate + options.stale < Date.now();
+      lock5.updateDelay = lock5.updateDelay || options.update;
+      lock5.updateTimeout = setTimeout(() => {
+        lock5.updateTimeout = null;
+        options.fs.stat(lock5.lockfilePath, (err2, stat) => {
+          const isOverThreshold = lock5.lastUpdate + options.stale < Date.now();
           if (err2) {
             if (err2.code === "ENOENT" || isOverThreshold) {
-              return setLockAsCompromised(file, lock4, Object.assign(err2, { code: "ECOMPROMISED" }));
+              return setLockAsCompromised(file, lock5, Object.assign(err2, { code: "ECOMPROMISED" }));
             }
-            lock4.updateDelay = 1e3;
+            lock5.updateDelay = 1e3;
             return updateLock(file, options);
           }
-          const isMtimeOurs = lock4.mtime.getTime() === stat.mtime.getTime();
+          const isMtimeOurs = lock5.mtime.getTime() === stat.mtime.getTime();
           if (!isMtimeOurs) {
             return setLockAsCompromised(
               file,
-              lock4,
+              lock5,
               Object.assign(
                 new Error("Unable to update lock within the stale threshold"),
                 { code: "ECOMPROMISED" }
               )
             );
           }
-          const mtime = mtimePrecision.getMtime(lock4.mtimePrecision);
-          options.fs.utimes(lock4.lockfilePath, mtime, mtime, (err3) => {
-            const isOverThreshold2 = lock4.lastUpdate + options.stale < Date.now();
-            if (lock4.released) {
+          const mtime = mtimePrecision.getMtime(lock5.mtimePrecision);
+          options.fs.utimes(lock5.lockfilePath, mtime, mtime, (err3) => {
+            const isOverThreshold2 = lock5.lastUpdate + options.stale < Date.now();
+            if (lock5.released) {
               return;
             }
             if (err3) {
               if (err3.code === "ENOENT" || isOverThreshold2) {
-                return setLockAsCompromised(file, lock4, Object.assign(err3, { code: "ECOMPROMISED" }));
+                return setLockAsCompromised(file, lock5, Object.assign(err3, { code: "ECOMPROMISED" }));
               }
-              lock4.updateDelay = 1e3;
+              lock5.updateDelay = 1e3;
               return updateLock(file, options);
             }
-            lock4.mtime = mtime;
-            lock4.lastUpdate = Date.now();
-            lock4.updateDelay = null;
+            lock5.mtime = mtime;
+            lock5.lastUpdate = Date.now();
+            lock5.updateDelay = null;
             updateLock(file, options);
           });
         });
-      }, lock4.updateDelay);
-      if (lock4.updateTimeout.unref) {
-        lock4.updateTimeout.unref();
+      }, lock5.updateDelay);
+      if (lock5.updateTimeout.unref) {
+        lock5.updateTimeout.unref();
       }
     }
-    function setLockAsCompromised(file, lock4, err2) {
-      lock4.released = true;
-      if (lock4.updateTimeout) {
-        clearTimeout(lock4.updateTimeout);
+    function setLockAsCompromised(file, lock5, err2) {
+      lock5.released = true;
+      if (lock5.updateTimeout) {
+        clearTimeout(lock5.updateTimeout);
       }
-      if (locks[file] === lock4) {
+      if (locks[file] === lock5) {
         delete locks[file];
       }
-      lock4.options.onCompromised(err2);
+      lock5.options.onCompromised(err2);
     }
-    function lock3(file, options, callback) {
+    function lock4(file, options, callback) {
       options = {
         stale: 1e4,
         update: null,
@@ -1430,7 +1430,7 @@ var require_lockfile = __commonJS({
             if (err3) {
               return callback(operation.mainError());
             }
-            const lock4 = locks[file2] = {
+            const lock5 = locks[file2] = {
               lockfilePath: getLockFile(file2, options),
               mtime,
               mtimePrecision: mtimePrecision2,
@@ -1439,7 +1439,7 @@ var require_lockfile = __commonJS({
             };
             updateLock(file2, options);
             callback(null, (releasedCallback) => {
-              if (lock4.released) {
+              if (lock5.released) {
                 return releasedCallback && releasedCallback(Object.assign(new Error("Lock is already released"), { code: "ERELEASED" }));
               }
               unlock(file2, { ...options, realpath: false }, releasedCallback);
@@ -1458,12 +1458,12 @@ var require_lockfile = __commonJS({
         if (err2) {
           return callback(err2);
         }
-        const lock4 = locks[file2];
-        if (!lock4) {
+        const lock5 = locks[file2];
+        if (!lock5) {
           return callback(Object.assign(new Error("Lock is not acquired/owned by you"), { code: "ENOTACQUIRED" }));
         }
-        lock4.updateTimeout && clearTimeout(lock4.updateTimeout);
-        lock4.released = true;
+        lock5.updateTimeout && clearTimeout(lock5.updateTimeout);
+        lock5.released = true;
         delete locks[file2];
         removeLock(file2, options, callback);
       });
@@ -1500,7 +1500,7 @@ var require_lockfile = __commonJS({
         }
       }
     });
-    module.exports.lock = lock3;
+    module.exports.lock = lock4;
     module.exports.unlock = unlock;
     module.exports.check = check;
     module.exports.getLocks = getLocks;
@@ -1578,7 +1578,7 @@ var require_proper_lockfile = __commonJS({
     "use strict";
     var lockfile = require_lockfile();
     var { toPromise, toSync, toSyncOptions } = require_adapter();
-    async function lock3(file, options) {
+    async function lock4(file, options) {
       const release = await toPromise(lockfile.lock)(file, options);
       return toPromise(release);
     }
@@ -1598,8 +1598,8 @@ var require_proper_lockfile = __commonJS({
     function checkSync(file, options) {
       return toSync(lockfile.check)(file, toSyncOptions(options));
     }
-    module.exports = lock3;
-    module.exports.lock = lock3;
+    module.exports = lock4;
+    module.exports.lock = lock4;
     module.exports.unlock = unlock;
     module.exports.lockSync = lockSync;
     module.exports.unlockSync = unlockSync;
@@ -3531,6 +3531,16 @@ var APIClient = class {
   baseURL;
   auth;
   standing;
+  eventCursorScope(presentation) {
+    return JSON.stringify([
+      presentation,
+      this.baseURL,
+      this.auth.teamID,
+      this.auth.stableID.trim() || this.auth.did,
+      this.auth.authMode ?? "team",
+      this.auth.grantID ?? ""
+    ]);
+  }
   /**
    * Take the credentials of a client built from the same identity home read
    * again: a renewed certificate or grant, or the key and certificate a key
@@ -3560,11 +3570,15 @@ var APIClient = class {
     if (this.auth.authMode !== "grant") return this.hasTeamCertificateAuth(teamID);
     return this.auth.teamID === teamID && (this.auth.grantID || "").trim() !== "" && this.auth.did.trim() !== "" && this.auth.signingKey.length === 32;
   }
-  async get(path) {
-    return this.request("GET", path);
+  async get(path, signal) {
+    return this.request("GET", path, void 0, false, signal);
   }
   async getFresh(path) {
     return this.request("GET", path, void 0, true);
+  }
+  /** One member of the authenticated team by alias, read fresh by key (aweb-aegq.4.9). */
+  async memberByAlias(alias) {
+    return this.getFresh(`/v1/agents/by-alias/${encodeURIComponent(alias)}`);
   }
   async post(path, body, signal) {
     return this.request("POST", path, body, false, signal);
@@ -3705,6 +3719,9 @@ var CLOCK = "(\\d{2}):(\\d{2}):(\\d{2})";
 var IMF_FIXDATE = new RegExp(`^${WEEKDAY}, (\\d{2}) ${MONTH} (\\d{4}) ${CLOCK} GMT$`);
 var RFC850_DATE = new RegExp(`^(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day, (\\d{2})-${MONTH}-(\\d{2}) ${CLOCK} GMT$`);
 var ASCTIME_DATE = new RegExp(`^${WEEKDAY} ${MONTH} ([ \\d]\\d) ${CLOCK} (\\d{4})$`);
+
+// packages/channel-core/src/event_cursor.ts
+var import_proper_lockfile2 = __toESM(require_proper_lockfile(), 1);
 
 // packages/channel-core/src/identity/encrypted.ts
 import { createHash as createHash3 } from "node:crypto";
@@ -3981,14 +3998,13 @@ function stableIdentityStandsFor(signed, name, shown, claim, displayed) {
 }
 
 // packages/channel-core/src/api/mail.ts
-async function fetchInbox(client, unreadOnly = true, limit = 50, messageID, log = (message) => console.error(message), reader = { did: "", stableID: "" }) {
+async function fetchInbox(client, unreadOnly = true, limit = 50, messageID, log = (message) => console.error(message), reader = { did: "", stableID: "" }, signal) {
   const params = new URLSearchParams();
   if (unreadOnly) params.set("unread_only", "true");
   if (limit > 0) params.set("limit", String(limit));
   if ((messageID || "").trim()) params.set("message_id", messageID.trim());
-  const resp = await client.get(
-    `/v1/messages/inbox?${params}`
-  );
+  const path = `/v1/messages/inbox?${params}`;
+  const resp = await client.get(path, ...signal ? [signal] : []);
   let verificationErrors = 0;
   for (const msg of resp.messages) {
     try {
@@ -4093,14 +4109,13 @@ async function verifyInboxMessage(msg) {
 }
 
 // packages/channel-core/src/api/chat.ts
-async function fetchHistory(client, sessionId, unreadOnly = false, limit = 50, messageID) {
+async function fetchHistory(client, sessionId, unreadOnly = false, limit = 50, messageID, signal) {
   const params = new URLSearchParams();
   if (unreadOnly) params.set("unread_only", "true");
   if (limit > 0) params.set("limit", String(limit));
   if ((messageID || "").trim()) params.set("message_id", messageID.trim());
-  const resp = await client.get(
-    `/v1/chat/sessions/${encodeURIComponent(sessionId)}/messages?${params}`
-  );
+  const path = `/v1/chat/sessions/${encodeURIComponent(sessionId)}/messages?${params}`;
+  const resp = await client.get(path, ...signal ? [signal] : []);
   for (const msg of resp.messages) {
     const rowConversation = msg.conversation_id;
     if (rowConversation && rowConversation !== sessionId) {
@@ -9669,6 +9684,21 @@ var TEAM_ROSTER_CACHE_TTL_MS = 6e4;
 var PRESENTATION_ROSTER_MAX_AGE_MS = 1e4;
 var TEAM_ROSTER_FAILURE_BACKOFF_MIN_MS = 1e4;
 var TEAM_ROSTER_FAILURE_BACKOFF_JITTER_MS = 2e4;
+var MEMBER_LOOKUP_UNSUPPORTED = /* @__PURE__ */ Symbol("member lookup unsupported");
+function lookupRefusal(error) {
+  const status2 = error?.statusCode;
+  if (status2 !== 404 && status2 !== 405) return void 0;
+  if (status2 === 404) {
+    try {
+      const body = String(error.body ?? "");
+      if (JSON.parse(body).detail?.code === "member_not_found") {
+        return "member_not_found";
+      }
+    } catch {
+    }
+  }
+  return MEMBER_LOOKUP_UNSUPPORTED;
+}
 var IncompleteTeamRosterError = class extends Error {
   constructor() {
     super("local alias is absent from an incomplete authenticated team roster");
@@ -9707,6 +9737,7 @@ var SenderTrustManager = class {
   localMismatchRefreshAfter = /* @__PURE__ */ new Map();
   teamRosterCache;
   teamRosterRequest;
+  memberLookupUnsupported = false;
   /** Reuse recent roster evidence for matching senders, with at most one refresh per presentation. */
   newPresentationRoster() {
     let reused;
@@ -9759,6 +9790,16 @@ var SenderTrustManager = class {
         trustAddress: this.canonicalTrustAddress(trimmedAddress),
         meta: this.unavailableAgentMeta(),
         receivedLocalSender: local
+      };
+      this.preparedMetadata.add(resolved2);
+      return resolved2;
+    }
+    const projected = context && !fromStableID && this.prepareProjectedSameTeamSender(status2, trimmedAddress, context);
+    if (projected) {
+      const resolved2 = {
+        trustAddress: this.canonicalTrustAddress(trimmedAddress),
+        meta: this.unavailableAgentMeta(),
+        projectedLocalSender: projected
       };
       this.preparedMetadata.add(resolved2);
       return resolved2;
@@ -9885,6 +9926,12 @@ var SenderTrustManager = class {
       if (local.did !== fromDID || fromStableID) return { status: "verification_stale", stored: false };
       return { status: local.status, stored: local.status === "verified" ? releaseTeamNamePin(store, rawAddress, rawAddress, this.now()) : false };
     }
+    if (resolved?.projectedLocalSender) {
+      const local = resolved.projectedLocalSender;
+      if (!acceptedInput || recipientBindingMismatch) return { status: status2, stored: false };
+      if (local.did !== fromDID || fromStableID) return { status: "verification_stale", stored: false };
+      return { status: local.status, stored: local.status === "verified" ? releaseTeamNamePin(store, rawAddress, resolved.trustAddress, this.now()) : false };
+    }
     if (resolved?.receivedSender) {
       const received = resolved.receivedSender;
       if (!acceptedInput || recipientBindingMismatch || !fromDID) return { status: status2, stored: false };
@@ -9987,7 +10034,7 @@ var SenderTrustManager = class {
     if (!isTrustedVerificationStatus(result.status)) return result;
     result.status = "verification_stale";
     if (!member) return result;
-    if (member.member_did_aw || member.state === "inactive" || protectedTeam && member.team_id && protectedTeam !== member.team_id || addressNamespace && member.team_id && !referenceMatches(member.team_id) || context.projectedSenderDID && context.projectedSenderDID !== context.fromDID) {
+    if (member.member_did_aw || member.state === "inactive" || member.member_did_key && member.member_did_key !== context.fromDID || protectedTeam && member.team_id && protectedTeam !== member.team_id || addressNamespace && member.team_id && !referenceMatches(member.team_id) || context.projectedSenderDID && context.projectedSenderDID !== context.fromDID) {
       result.status = "identity_mismatch";
       return result;
     }
@@ -9999,6 +10046,37 @@ var SenderTrustManager = class {
       return result;
     }
     result.status = "verified";
+    return result;
+  }
+  /**
+   * A same-team local sender settled by the read's own membership projection,
+   * with no roster read (aweb-aegq.3.1). The projection comes from the same
+   * authenticated delivery server as the roster, carries certificate standing
+   * the roster does not, and names the member's current key. Only a
+   * reference the live roster would answer (a member name, or an address in
+   * the selected team's namespace) whose projection settles the question is
+   * handled; anything else, including a server that omits
+   * member_did_key, returns undefined and takes the live roster path.
+   */
+  prepareProjectedSameTeamSender(status2, rawAddress, context) {
+    const member = context.senderMembership;
+    const selected = this.teamID;
+    if (!member || !selected || member.team_id !== selected || member.member_did_aw) return;
+    const alias = this.teamRosterAliasReference(rawAddress);
+    if (alias === void 0) return;
+    if (member.state === "active" && (!member.member_did_key || !member.member_alias)) return;
+    const result = { did: context.fromDID || "", status: status2 || "unverified" };
+    if (!isTrustedVerificationStatus(result.status)) return result;
+    const protectedTeam = context.senderTeamID || "";
+    if (member.state === "inactive" || protectedTeam && protectedTeam !== member.team_id || context.projectedSenderDID && context.projectedSenderDID !== context.fromDID) {
+      result.status = "identity_mismatch";
+    } else if (member.state !== "active" || !context.fromDID) {
+      result.status = "verification_stale";
+    } else if (member.member_did_key !== context.fromDID || member.member_alias !== alias) {
+      result.status = "identity_mismatch";
+    } else {
+      result.status = "verified";
+    }
     return result;
   }
   async prepareReceivedSender(status2, stableID, context) {
@@ -10372,6 +10450,13 @@ var SenderTrustManager = class {
     if (!(this.client.hasTeamRosterAuth?.(this.teamID) ?? this.client.hasTeamCertificateAuth(this.teamID))) {
       throw new Error("team roster resolution requires authenticated team access");
     }
+    const member = await this.lookupMember(localAlias);
+    if (member === null) {
+      throw Object.assign(new Error(`local alias ${localAlias} is not a current member of the authenticated team`), {
+        statusCode: 404
+      });
+    }
+    if (member !== void 0) return this.localIdentity(member, localAlias);
     const roster = presentationRoster ? await presentationRoster(localAlias) : await this.resolveAuthenticatedTeamRoster(forceRefresh);
     const response = roster.byAlias.get(localAlias);
     if (!response) {
@@ -10383,6 +10468,37 @@ var SenderTrustManager = class {
         statusCode: 404
       });
     }
+    return this.localIdentity(response, localAlias);
+  }
+  /**
+   * The member by alias, read fresh by key: the member, null for a definitive
+   * absence (member_not_found, or a certificate out of standing, which the
+   * roster omits too), or undefined when the server lacks the routes.
+   */
+  async lookupMember(alias) {
+    if (this.memberLookupUnsupported || typeof this.client.memberByAlias !== "function") return void 0;
+    let member;
+    try {
+      member = await this.client.memberByAlias(alias);
+    } catch (error) {
+      const refusal2 = lookupRefusal(error);
+      if (refusal2 === "member_not_found") return null;
+      if (refusal2 === MEMBER_LOOKUP_UNSUPPORTED) {
+        this.memberLookupUnsupported = true;
+        return void 0;
+      }
+      throw error;
+    }
+    if ((member.team_id || "").trim() !== this.teamID) {
+      throw new Error("member lookup answered for another team");
+    }
+    if (member.standing === "inactive") return null;
+    if (member.standing !== "active") {
+      throw new Error(`member ${alias} standing is ${JSON.stringify(member.standing)}: retry`);
+    }
+    return member;
+  }
+  localIdentity(response, localAlias) {
     const did = (response.did_key || "").trim();
     if (did) {
       extractPublicKey(did);
@@ -10502,7 +10618,7 @@ function isTeamScopedName(reference) {
 }
 
 // packages/channel-core/src/channel.ts
-var import_proper_lockfile2 = __toESM(require_proper_lockfile(), 1);
+var import_proper_lockfile3 = __toESM(require_proper_lockfile(), 1);
 import { dirname as dirname2, join as join2 } from "node:path";
 import { homedir } from "node:os";
 import { appendFile, mkdir, open, readFile as readFile4, rename, rm } from "node:fs/promises";
@@ -10844,7 +10960,7 @@ var DeliveryStore = class _DeliveryStore {
     await mkdir(dirname2(this.path), { recursive: true, mode: 448 });
     const own = new Map(this.entries);
     let compromised;
-    const release = await (0, import_proper_lockfile2.lock)(this.path, {
+    const release = await (0, import_proper_lockfile3.lock)(this.path, {
       realpath: false,
       stale: 3e4,
       update: 1e4,
@@ -10965,7 +11081,7 @@ function eventForMessage(event, messageID, conversationID) {
   };
 }
 async function consumeAgentEvents(options, dispatched, events, log = () => {
-}) {
+}, receipts) {
   const lanes = /* @__PURE__ */ new Map();
   const pending = /* @__PURE__ */ new Set();
   for await (const event of events) {
@@ -10975,9 +11091,10 @@ async function consumeAgentEvents(options, dispatched, events, log = () => {
     const previous = lane ? lanes.get(lane) : void 0;
     const job = (previous || Promise.resolve()).then(async () => {
       emitTrace(options, "lane_job_started", event, lane);
-      await dispatchAgentEventWithRetry(options, dispatched, event, log);
+      const applied = await dispatchAgentEventWithRetry(options, dispatched, event, log);
       pruneDispatched(dispatched);
       emitTrace(options, "lane_job_completed", event, lane);
+      return applied;
     }).catch((error) => {
       emitTrace(options, "lane_job_failed", event, lane);
       if (error instanceof RetryableAwakeningError && (event.type === "mail_message" || event.type === "chat_message" || event.type === "room_post") && !options.signal?.aborted) {
@@ -10985,7 +11102,9 @@ async function consumeAgentEvents(options, dispatched, events, log = () => {
       }
       const detail = error instanceof Error ? error.message : String(error);
       log(`aweb: could not process an incoming event: ${detail}; it remains pending`);
+      return false;
     });
+    receipts?.track(job, event);
     pending.add(job);
     if (lane) lanes.set(lane, job);
     void job.finally(() => {
@@ -10994,6 +11113,7 @@ async function consumeAgentEvents(options, dispatched, events, log = () => {
     });
   }
   await Promise.all([...pending]);
+  await receipts?.flush?.();
 }
 function announceMailEvent(options, dispatched, event) {
   if (!options.onMailEvent || event.type !== "mail_message") return;
@@ -11074,6 +11194,8 @@ function eventDispatchLane(event) {
       return "room";
     case "chat_message":
       return `chat:${event.session_id || event.conversation_id || "unknown"}`;
+    case "app_event":
+      return event.event_id ? `app:${event.event_id}` : "";
     default:
       return "";
   }
@@ -11120,10 +11242,9 @@ async function dispatchAgentEventWithRetry(options, dispatched, event, log) {
   while (true) {
     throwIfAborted(options.signal);
     try {
-      await dispatchAgentEvent(options, dispatched, event, log);
-      return;
+      return await applyAgentEvent(options, dispatched, event, log);
     } catch (error) {
-      const wait = error instanceof FetchFailedError && shouldRetryEvent(event) ? fetchRetryWait(error, fetchAttempt) : void 0;
+      const wait = error instanceof FetchFailedError && options.fetchRetry !== false && shouldRetryEvent(event) ? fetchRetryWait(error, fetchAttempt) : void 0;
       if (wait !== void 0) {
         fetchAttempt += 1;
         const id = typeof event.message_id === "string" && event.message_id ? ` ${event.message_id}` : "";
@@ -11139,15 +11260,12 @@ async function dispatchAgentEventWithRetry(options, dispatched, event, log) {
     }
   }
 }
-async function dispatchAgentEvent(options, dispatched, event, log = (message) => console.error(message)) {
+async function applyAgentEvent(options, dispatched, event, log) {
   switch (event.type) {
     case "mail_message":
-      await dispatchMailEvent(options, dispatched, event, log);
-      break;
-    case "chat_message": {
-      await dispatchChatEvent(options, dispatched, event);
-      break;
-    }
+      return dispatchMailEvent(options, dispatched, event, log);
+    case "chat_message":
+      return dispatchChatEvent(options, dispatched, event);
     case "room_post":
       await dispatchRoomPostEvent(options, dispatched, event);
       break;
@@ -11166,16 +11284,16 @@ async function dispatchAgentEvent(options, dispatched, event, log = (message) =>
       });
       break;
     case "app_event":
-      await dispatchAppEvent(options, dispatched, event);
-      break;
+      return dispatchAppEvent(options, dispatched, event);
     default:
       break;
   }
+  return true;
 }
 async function dispatchAppEvent(options, dispatched, event) {
-  if (!event.event_id) return;
+  if (!event.event_id) return false;
   const key = dispatchKey("app", event.app_event_type || "app_event", event.event_id);
-  if (dispatched.has(key) || options.deliveryStore?.has(key)) return;
+  if (dispatched.has(key) || options.deliveryStore?.has(key)) return true;
   const meta = {
     type: event.app_event_type || "app_event",
     event_id: event.event_id,
@@ -11194,16 +11312,20 @@ async function dispatchAppEvent(options, dispatched, event) {
     meta
   });
   await persistDeliveryMark(options, dispatched, key, event, eventDispatchLane(event));
+  return true;
 }
 async function dispatchMailEvent(options, dispatched, event, log) {
+  if (options.cursorPresentation && !event.message_id?.trim()) return false;
+  let applied = true;
   const earlyKeyRead = startEarlySenderReads(options, dispatched, event);
   emitTrace(options, "exact_fetch_started", event, "mail");
-  const messages = await fetchForDelivery(() => fetchInbox(options.client, true, MAIL_FETCH_LIMIT, event.message_id, log, options.self));
+  const messages = await fetchForDelivery(() => fetchInbox(options.client, true, MAIL_FETCH_LIMIT, event.message_id, log, options.self, options.signal));
   emitTrace(options, "exact_fetch_completed", event, "mail");
   const presentationRoster = options.trust.newPresentationRoster?.();
   for (const msg of messages) {
     const messageEvent = eventForMessage(event, msg.message_id, msg.conversation_id);
     if (msg.verification_error) {
+      applied = false;
       try {
         await options.undeliveredLog?.record({
           messageID: msg.message_id,
@@ -11233,6 +11355,7 @@ async function dispatchMailEvent(options, dispatched, event, log) {
     const decrypt = await resolveMailForDelivery(options, msg);
     emitTrace(options, "decrypt_completed", messageEvent, "mail");
     if (!decrypt) {
+      applied = false;
       await deliverAwakening(options, presentMessageAwakening({
         kind: "mail",
         content: "",
@@ -11284,6 +11407,7 @@ async function dispatchMailEvent(options, dispatched, event, log) {
       emitTrace(options, "ack_completed", messageEvent, "mail");
     }
   }
+  return applied;
 }
 async function dispatchRoomPostEvent(options, dispatched, event) {
   if (!options.teamID || event.team_id !== options.teamID || !event.room_id || !event.message_id) {
@@ -11313,10 +11437,11 @@ async function dispatchRoomPostEvent(options, dispatched, event) {
   await ackRoomNotice(options.client, post.message_id);
 }
 async function dispatchChatEvent(options, dispatched, event) {
-  if (!event.session_id) return;
+  if (!event.session_id) return false;
+  let applied = true;
   const lane = eventDispatchLane(event);
   emitTrace(options, "exact_fetch_started", event, lane);
-  const messages = await fetchForDelivery(() => fetchHistory(options.client, event.session_id, true, CHAT_FETCH_LIMIT, event.message_id));
+  const messages = await fetchForDelivery(() => fetchHistory(options.client, event.session_id, true, CHAT_FETCH_LIMIT, event.message_id, options.signal));
   emitTrace(options, "exact_fetch_completed", event, lane);
   const presentationRoster = options.trust.newPresentationRoster?.();
   const presentedMessageIds = [];
@@ -11335,6 +11460,7 @@ async function dispatchChatEvent(options, dispatched, event) {
     const decrypt = await resolveChatForDelivery(options, event.session_id, msg);
     emitTrace(options, "decrypt_completed", messageEvent, lane);
     if (!decrypt) {
+      applied = false;
       await deliverAwakening(options, presentMessageAwakening({
         kind: "chat",
         content: "",
@@ -11386,6 +11512,7 @@ async function dispatchChatEvent(options, dispatched, event) {
     await markRead(options.client, event.session_id, presentedMessageIds);
     emitTrace(options, "ack_completed", event, lane);
   }
+  return applied;
 }
 async function commitPinStore(options) {
   const writer = options.pinStoreWriter || createLocalAWPinStoreWriter({
@@ -11905,6 +12032,8 @@ var EventQueue = class {
     };
   }
 };
+var receiptVersion = 1;
+var tickets = /* @__PURE__ */ new WeakMap();
 var abort = new AbortController();
 var paused = false;
 var lastInputAt = "";
@@ -11917,6 +12046,16 @@ var consumers = [];
 function emit(payload) {
   process.stdout.write(`${JSON.stringify(payload)}
 `);
+}
+function receipt(bindingID, ticket, applied) {
+  if (!ticket) return;
+  emit({
+    type: "receipt",
+    receipt_version: receiptVersion,
+    binding_id: bindingID,
+    ticket,
+    result: applied ? "applied" : "failed"
+  });
 }
 function status(extra = {}) {
   emit({
@@ -12051,10 +12190,17 @@ async function start(init) {
       roomReader: "",
       onAwakening: (awakening) => onAwakening(awakening, init.bindings.length > 1 ? binding.identity_home : void 0),
       mailAcknowledgment: config.authMode === "grant" && !grantScopes.has("mail.send") ? "manual" : "delivery",
-      onTrace: (entry) => traceStatus(binding.binding_id, entry)
+      onTrace: (entry) => traceStatus(binding.binding_id, entry),
+      // A failed fetch is a failed receipt at once: the broker replays it
+      // from its cursor, so the lane does not hold it with fetches of its own.
+      fetchRetry: false
     }, /* @__PURE__ */ new Set(), queue, (message) => {
       lastError = message;
       status({ binding_id: binding.binding_id, error: message });
+    }, {
+      track(delivery, event) {
+        void delivery.then((applied) => receipt(binding.binding_id, tickets.get(event), applied));
+      }
     }));
   }
   const startup = {
@@ -12065,7 +12211,7 @@ async function start(init) {
   };
   await inspectStartupPresence(startup);
   if (abort.signal.aborted) return;
-  status({ ready: true });
+  status({ ready: true, receipt_version: receiptVersion });
   consumers.push(observeStartupPresence(startup));
 }
 async function main() {
@@ -12091,11 +12237,13 @@ async function main() {
         if ((type2 === "actionable_mail" || type2 === "mail_message") && !capabilities.scopes.has("mail.read")) {
           lastError = "grant lacks mail.read";
           status({ binding_id: msg.binding_id, error: lastError });
+          receipt(msg.binding_id, msg.ticket, false);
           continue;
         }
         if ((type2 === "actionable_chat" || type2 === "chat_message") && !capabilities.scopes.has("chat.read")) {
           lastError = "grant lacks chat.read";
           status({ binding_id: msg.binding_id, error: lastError });
+          receipt(msg.binding_id, msg.ticket, false);
           continue;
         }
       }
@@ -12103,7 +12251,15 @@ async function main() {
       if (!queue) {
         lastError = `unknown binding_id ${msg.binding_id}`;
         status({ binding_id: msg.binding_id, error: lastError });
+        receipt(msg.binding_id, msg.ticket, false);
         continue;
+      }
+      if (msg.ticket) {
+        if (msg.event.type === "mail_message" && !msg.event.message_id?.trim()) {
+          receipt(msg.binding_id, msg.ticket, false);
+          continue;
+        }
+        tickets.set(msg.event, msg.ticket);
       }
       queue.push(msg.event);
     } else if (msg.type === "pause") {

@@ -78,9 +78,10 @@ from aweb.message_events import ChatMessageSentContext
 from aweb.messaging.kinds import ContentModeValue, MessageTransport
 from aweb.identity_auth_deps import MessagingAuth, auth_dids, participant_dids
 from aweb.member_team_key import (
-    read_participant_identity_projection,
+    read_participant_identity_projections,
     recipient_not_found,
 )
+from aweb.inbound_modes import effective_inbound_modes
 from aweb.messaging.address_auth import (
     identity_recipient,
     local_recipient_for_own_route,
@@ -105,10 +106,10 @@ from aweb.messaging.contacts import (
 from aweb.messaging.chat_models import CreateSessionRequest, SendMessageRequest
 from aweb.messaging.conversations import close_conversation
 from aweb.messaging.encryption_custody import require_non_custodial_recipients
-from aweb.messaging.mail_routing import _require_live_mail_participant
+from aweb.messaging.mail_routing import require_live_mail_participants
 from aweb.messaging.messages import (
     authorize_message_delivery,
-    policy_rows_for_participant,
+    policy_rows_for_participants,
 )
 from aweb.messaging.participants import (
     messaging_participant_by_alias,
@@ -1263,17 +1264,24 @@ async def _resolve_session_recipient_rows(
         actor_dids,
     )
     recipient_rows: list[dict[str, Any]] = []
+    # Every participant's identity and policy rows in one statement each,
+    # decided per participant in the same order (aweb-aegq.4.23).
+    participant_dids = [str(row.get("did") or "") for row in rows]
+    projections = await read_participant_identity_projections(
+        db, participant_dids=participant_dids
+    )
+    all_policy_rows = await policy_rows_for_participants(db, participant_dids)
     for row in rows:
         participant = dict(row)
-        projection = await read_participant_identity_projection(
-            db, participant_did=participant.get("did") or ""
-        )
+        projection = projections.get(participant.get("did") or "")
+        if isinstance(projection, Exception):
+            raise projection
         resolved = (
             identity_recipient(projection, str(participant.get("address") or ""))
             if projection is not None
             else None
         )
-        policy_rows = await policy_rows_for_participant(db, participant)
+        policy_rows = all_policy_rows.get(str(participant.get("did") or "").strip(), [])
         policy: Mapping[str, Any] = resolved or (policy_rows[0] if policy_rows else {})
         resolved_projection: Mapping[str, Any] = resolved or {}
         participant_did = (participant.get("did") or "").strip()
@@ -1516,9 +1524,12 @@ async def _resolve_session_target(
     )
     # Succession is mail-only. Retired humans get a mail-directed refusal;
     # retired agents retain the existing chat behavior for live group members.
-    for row in recipient_rows:
-        if not _target_delivery_origin(row):
-            await _require_live_mail_participant(db, row, {}, human_only=True)
+    await require_live_mail_participants(
+        db,
+        [row for row in recipient_rows if not _target_delivery_origin(row)],
+        {},
+        human_only=True,
+    )
     for index, row in enumerate(recipient_rows):
         local = await local_recipient_for_own_route(db, row, runtime)
         if local is not None:
@@ -1555,25 +1566,27 @@ async def _resolve_session_target(
         conversation_id=str(session_uuid),
         conversation_type="chat",
     )
-    for row in recipient_rows:
-        if _target_delivery_origin(row):
-            continue
-        policy_rows = row.get("_policy_recipients") or []
-        if not policy_rows:
-            # No live local recipient: keep stored signature context, but
-            # there is no local delivery or policy to authorize.
-            continue
-        for policy_recipient in policy_rows:
-            await authorize_message_delivery(
-                db,
-                registry_client=runtime.registry_client,
-                domain_authority=runtime.contact_domain_reader,
-                recipient_agent=policy_recipient,
-                sender_did=actor_did,
-                sender_address=sender_address,
-                sender_verified_dids=auth_dids(auth),
-                stored_route_continuation=True,
-            )
+    authorized = [
+        policy_recipient
+        for row in recipient_rows
+        if not _target_delivery_origin(row)
+        # No live local recipient: keep stored signature context, but
+        # there is no local delivery or policy to authorize.
+        for policy_recipient in (row.get("_policy_recipients") or [])
+    ]
+    inbound_modes = await _inbound_modes_for(db, authorized)
+    for policy_recipient in authorized:
+        await authorize_message_delivery(
+            db,
+            registry_client=runtime.registry_client,
+            domain_authority=runtime.contact_domain_reader,
+            recipient_agent=policy_recipient,
+            sender_did=actor_did,
+            sender_address=sender_address,
+            sender_verified_dids=auth_dids(auth),
+            stored_route_continuation=True,
+            inbound_modes=inbound_modes,
+        )
     return ChatTarget(
         recipients=recipient_rows,
         source=source,
@@ -1629,6 +1642,19 @@ async def _dispatch_chat(
     return await _send_to_named_recipients(db, auth, target, payload, runtime)
 
 
+async def _inbound_modes_for(db, policies) -> dict[str, str | Exception]:
+    """The inbound modes recipient_inbound_mode reads for these recipients,
+    in one statement under the same share lock (aweb-aegq.4.23)."""
+    dids = [
+        str(did)
+        for policy in policies
+        if (did := policy.get("policy_did_aw", policy.get("did_aw")))
+    ]
+    if not dids:
+        return {}
+    return await effective_inbound_modes(db.get_manager("aweb"), dids, for_share=True)
+
+
 async def _authorize_local_chat_commit(
     db,
     *,
@@ -1657,20 +1683,28 @@ async def _authorize_local_chat_commit(
     policy_dids = [
         row.did or row.did_aw or row.did_key or "" for row in target.recipients
     ]
-    locked_policy_rows = {}
-    for did in dict.fromkeys(policy_dids):
-        locked_policy_rows[did] = await policy_rows_for_participant(
-            db,
-            {"did": did},
-            read_lock=MemberReadLock.SHARE,
-        )
+    # Every recipient's policy rows in one statement, locked in agent_id
+    # order (aweb-aegq.4.23).
+    found = await policy_rows_for_participants(
+        db, policy_dids, read_lock=MemberReadLock.SHARE
+    )
+    locked_policy_rows = {
+        did: found.get(str(did or "").strip(), []) for did in dict.fromkeys(policy_dids)
+    }
     if attempt is DeliveryAttempt.FIRST_CONTACT:
         await require_agent_chat(
             db, target.recipients, locked_policy_rows=locked_policy_rows
         )
-    for recipient, did in zip(target.recipients, policy_dids, strict=True):
-        policies = locked_policy_rows[did]
-        selected = policies if attempt is DeliveryAttempt.STORED_ROUTE else (recipient,)
+    selections = [
+        locked_policy_rows[did]
+        if attempt is DeliveryAttempt.STORED_ROUTE
+        else (recipient,)
+        for recipient, did in zip(target.recipients, policy_dids, strict=True)
+    ]
+    inbound_modes = await _inbound_modes_for(
+        db, [policy for selected in selections for policy in selected]
+    )
+    for selected in selections:
         for policy in selected:
             await authorize_delivery(
                 db,
@@ -1679,6 +1713,7 @@ async def _authorize_local_chat_commit(
                 attempt=attempt,
                 registry_client=runtime.registry_client,
                 domain_authority=domain_authority_for_message(runtime, payload),
+                inbound_modes=inbound_modes,
             )
     if attempt is DeliveryAttempt.STORED_ROUTE:
         await require_agent_chat(

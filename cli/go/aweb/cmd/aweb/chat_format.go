@@ -380,6 +380,9 @@ func formatChatPending(v any) string {
 			sb.WriteString(fmt.Sprintf("  CHAT: %s (unread: %d)%s%s\n", displayFrom, p.UnreadCount, undecryptable, openHint))
 		}
 	}
+	if result.MoreRemain {
+		sb.WriteString(fmt.Sprintf("\nMore pending conversations remain than the %d shown.\n", len(result.Pending)))
+	}
 
 	return sb.String()
 }

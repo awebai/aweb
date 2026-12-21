@@ -91,6 +91,14 @@ export class APIClient {
     private standing?: MemberStandingSource,
   ) {}
 
+  eventCursorScope(presentation: string): string {
+    return JSON.stringify([
+      presentation, this.baseURL, this.auth.teamID,
+      this.auth.stableID.trim() || this.auth.did,
+      this.auth.authMode ?? "team", this.auth.grantID ?? "",
+    ]);
+  }
+
   /**
    * Take the credentials of a client built from the same identity home read
    * again: a renewed certificate or grant, or the key and certificate a key
@@ -132,12 +140,17 @@ export class APIClient {
       && this.auth.signingKey.length === 32;
   }
 
-  async get<T>(path: string): Promise<T> {
-    return this.request("GET", path);
+  async get<T>(path: string, signal?: AbortSignal): Promise<T> {
+    return this.request("GET", path, undefined, false, signal);
   }
 
   async getFresh<T>(path: string): Promise<T> {
     return this.request("GET", path, undefined, true);
+  }
+
+  /** One member of the authenticated team by alias, read fresh by key (aweb-aegq.4.9). */
+  async memberByAlias<T>(alias: string): Promise<T> {
+    return this.getFresh(`/v1/agents/by-alias/${encodeURIComponent(alias)}`);
   }
 
   async post<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {

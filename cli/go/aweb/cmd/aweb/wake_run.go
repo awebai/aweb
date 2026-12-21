@@ -12,11 +12,11 @@ import (
 	"github.com/spf13/cobra"
 
 	aweb "github.com/awebai/aw/aweb"
+	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/awebai/aw/aweb/internal/standingwake"
 	"github.com/awebai/aw/aweb/internal/wake"
 	"github.com/awebai/aw/aweb/internal/wake/session"
-	awebrun "github.com/awebai/aw/aweb/run"
 )
 
 // newWakeRunCommand is aw's foreground broker (cli/go/cmd/aw/wake.go
@@ -33,6 +33,7 @@ func newWakeRunCommand(stateDir *string, stateDirFlag func(*cobra.Command), noAr
 		Short: "Run the standing wake broker in the foreground",
 		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			var cfg wake.Config
 			store, err := wakeStore(*stateDir, false)
 			if err != nil {
 				return err
@@ -79,18 +80,26 @@ func newWakeRunCommand(stateDir *string, stateDirFlag func(*cobra.Command), noAr
 			}
 			defer func() { _ = lock.Release() }()
 
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			if *stateDir == "" {
+				cfg.Store = store
+				if err := configureMachineCustody(ctx, &cfg, proof); err != nil {
+					logf("resident custody unavailable in the wake process: %v", err)
+				}
+			}
 			broker, err := wake.NewBroker(wake.Config{
-				Store:        store,
-				Session:      &session.ExecClient{Node: interpreter.Path, Launcher: proof.Launcher},
-				Framework:    framework,
-				ChannelCore:  wake.NewChannelCoreRunner(store),
-				OpenStream:   wakeStreamOpener,
-				ReloadStream: wakeStreamOpener,
-				Heartbeat:    wakeHeartbeat,
-				MaxStreams:   maxStreams,
-				Version:      version,
-				Commit:       commit,
-				PinStorePath: pins,
+				AttachResidentCustody: cfg.AttachResidentCustody,
+				Store:                 store,
+				Session:               &session.ExecClient{Node: interpreter.Path, Launcher: proof.Launcher},
+				Framework:             framework,
+				ChannelCore:           wake.NewChannelCoreRunner(store),
+				OpenCursorStream:      wakeStreamOpener,
+				Heartbeat:             wakeHeartbeat,
+				MaxStreams:            maxStreams,
+				Version:               version,
+				Commit:                commit,
+				PinStorePath:          pins,
 				// The exclusive register answers a stored registration as
 				// held only when the standing loader accepts it.
 				AcceptRegistration: acceptStandingRegistration,
@@ -99,9 +108,6 @@ func newWakeRunCommand(stateDir *string, stateDirFlag func(*cobra.Command), noAr
 			if err != nil {
 				return err
 			}
-
-			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-			defer stop()
 
 			controlErr, err := wake.StartControl(ctx, broker)
 			if err != nil {
@@ -153,16 +159,24 @@ func newWakeRunCommand(stateDir *string, stateDirFlag func(*cobra.Command), noAr
 // standing binding: the client every standing command signs a team request
 // with (newTeamClient). The broker reads events and keeps presence; it never
 // opens a message.
-func wakeStreamOpener(ctx context.Context, identityHome, teamID string) (awebrun.EventStreamOpener, error) {
-	client, err := wakeTeamClient(ctx, identityHome, teamID)
+func wakeStreamOpener(ctx context.Context, identityHome, teamID string) (wake.CursorStream, error) {
+	client, service, err := wakeTeamBinding(ctx, identityHome, teamID)
 	if err != nil {
-		return nil, err
+		return wake.CursorStream{}, err
 	}
-	return awebrun.NewEventStreamOpener(client.Client), nil
+	return wake.CursorStream{
+		Identity: client.DID(), Team: service.Team, Service: service.Base,
+		Open: func(ctx context.Context, deadline time.Time, after *string) (awid.EventSource, error) {
+			if after == nil {
+				return client.EventStream(ctx, deadline)
+			}
+			return client.EventStreamAfter(ctx, deadline, *after)
+		},
+	}, nil
 }
 
 func wakeHeartbeat(ctx context.Context, identityHome, teamID string) error {
-	client, err := wakeTeamClient(ctx, identityHome, teamID)
+	client, _, err := wakeTeamBinding(ctx, identityHome, teamID)
 	if err != nil {
 		return err
 	}
@@ -170,19 +184,18 @@ func wakeHeartbeat(ctx context.Context, identityHome, teamID string) error {
 	return err
 }
 
-// wakeTeamClient is the team client of a binding's identity home, which must
+// wakeTeamBinding resolves the team client of a binding's identity home, which must
 // be a standing home: a grant or frozen home is not served.
-func wakeTeamClient(ctx context.Context, identityHome, teamID string) (*aweb.Client, error) {
+func wakeTeamBinding(ctx context.Context, identityHome, teamID string) (*aweb.Client, standinghome.Service, error) {
 	value := identityHome
 	home, err := standinghome.Resolve("", &value)
 	if err != nil {
-		return nil, err
+		return nil, standinghome.Service{}, err
 	}
 	if home.State != standinghome.StateStanding {
-		return nil, fmt.Errorf("%s is not a standing identity home", identityHome)
+		return nil, standinghome.Service{}, fmt.Errorf("%s is not a standing identity home", identityHome)
 	}
-	client, _, err := newTeamClient(ctx, home, teamID)
-	return client, err
+	return newTeamClient(ctx, home, teamID)
 }
 
 func wakeLogger() func(string, ...any) {

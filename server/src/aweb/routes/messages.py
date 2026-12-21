@@ -22,9 +22,9 @@ from awid.ratelimit import RedisFixedWindowRateLimiter
 from aweb.messaging.mail_attribution import (
     exact_incoming_mail_sql,
     historical_recipients_sql,
-    incoming_mail_sql,
     readable_mail_sql,
 )
+from aweb.messaging.mail_summary import mail_unread_total_sql
 from aweb.messaging.thread_notices import ACTIONABLE_MAIL_SQL, UNREAD_MAIL_SQL
 
 from aweb.identity_auth_deps import auth_dids, participant_dids
@@ -608,8 +608,7 @@ async def unread_mail_count(
     if not dids:
         raise HTTPException(401, "Authenticated identity is missing a routing DID")
     count = await db.get_manager("aweb").fetch_val(
-        f"""SELECT COUNT(*) FROM {{{{tables.messages}}}} m
-            WHERE {incoming_mail_sql("$1")} AND {UNREAD_MAIL_SQL}""",
+        f"SELECT {mail_unread_total_sql('$1')}",
         dids,
     )
     return UnreadMailCount(unread_count=count)

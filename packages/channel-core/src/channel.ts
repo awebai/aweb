@@ -19,6 +19,7 @@ import { RegistryResolver, type EarlyReceivedKeyRead, type ResolveTxt } from "./
 import { SenderTrustManager, type SenderMembership } from "./identity/trust.js";
 import { isEncryptedMessage, verifyDecryptedMessage } from "./identity/encrypted.js";
 import { isTrustedVerificationStatus, type VerificationStatus } from "./identity/signing.js";
+import { EventCursor } from "./event_cursor.js";
 export { isTrustedVerificationStatus } from "./identity/signing.js";
 import {
   createLocalAWDecryptProvider,
@@ -106,6 +107,15 @@ export interface ChannelLoopOptions {
   chatAcknowledgment?: "delivery" | "manual";
   deliveryStore?: DeliveryStore;
   deliveryStorePath?: string;
+  /** Enable cursor mode for a presentation whose onAwakening waits for delivery. */
+  cursorPresentation?: string;
+  /**
+   * false: a mail or chat fetch that fails fails its delivery at once, for a
+   * caller that replays a failed delivery itself (the wake broker, from its
+   * receipts and cursor). Otherwise the lane reads it again first
+   * (FETCH_RETRY_DELAYS_MS).
+   */
+  fetchRetry?: boolean;
   undeliveredLog?: UndeliveredLog;
   undeliveredLogPath?: string;
   localDecrypt?: LocalDecryptProvider;
@@ -532,6 +542,11 @@ export async function startChannelLoop(options: ChannelLoopOptions & { teamID: s
   const deliveryStorePath = options.deliveryStorePath
     || (options.workdir ? join(options.workdir, ".aw", "channel-delivered-ids.json") : DEFAULT_DELIVERY_STORE_PATH);
   const deliveryStore = options.deliveryStore || await DeliveryStore.load(deliveryStorePath);
+  const log = options.log || (() => {});
+  const presentation = options.cursorPresentation;
+  const cursor = presentation ? new EventCursor(
+    deliveryStorePath, () => options.client.eventCursorScope(presentation), log,
+  ) : undefined;
   const undeliveredLogPath = options.undeliveredLogPath
     || (options.workdir ? join(options.workdir, ".aw", "channel-undelivered.jsonl") : DEFAULT_UNDELIVERED_LOG_PATH);
   const undeliveredLog = options.undeliveredLog || new UndeliveredLog(undeliveredLogPath);
@@ -567,9 +582,10 @@ export async function startChannelLoop(options: ChannelLoopOptions & { teamID: s
       },
       (event) => emitTrace(options, "frame_parsed", event, eventDispatchLane(event)),
       options.streamObserver,
-      { reloadCredentials: options.reloadCredentials },
+      { reloadCredentials: options.reloadCredentials, cursor },
     ),
-    options.log || (() => {}),
+    log,
+    cursor,
   );
 }
 
@@ -578,9 +594,13 @@ export async function consumeAgentEvents(
   dispatched: Set<string>,
   events: AsyncIterable<AgentEvent>,
   log: (message: string) => void = () => {},
+  receipts?: {
+    track(delivery: Promise<boolean>, event: AgentEvent): void;
+    flush?(): Promise<void>;
+  },
 ): Promise<void> {
-  const lanes = new Map<string, Promise<void>>();
-  const pending = new Set<Promise<void>>();
+  const lanes = new Map<string, Promise<boolean>>();
+  const pending = new Set<Promise<boolean>>();
 
   for await (const event of events) {
     const lane = eventDispatchLane(event);
@@ -590,9 +610,10 @@ export async function consumeAgentEvents(
     const job = (previous || Promise.resolve())
       .then(async () => {
         emitTrace(options, "lane_job_started", event, lane);
-        await dispatchAgentEventWithRetry(options, dispatched, event, log);
+        const applied = await dispatchAgentEventWithRetry(options, dispatched, event, log);
         pruneDispatched(dispatched);
         emitTrace(options, "lane_job_completed", event, lane);
+        return applied;
       })
       .catch((error) => {
         emitTrace(options, "lane_job_failed", event, lane);
@@ -601,7 +622,9 @@ export async function consumeAgentEvents(
         }
         const detail = error instanceof Error ? error.message : String(error);
         log(`aweb: could not process an incoming event: ${detail}; it remains pending`);
+        return false;
       });
+    receipts?.track(job, event);
     pending.add(job);
     if (lane) lanes.set(lane, job);
     void job.finally(() => {
@@ -611,6 +634,7 @@ export async function consumeAgentEvents(
   }
 
   await Promise.all([...pending]);
+  await receipts?.flush?.();
 }
 
 // The mail's event is told before its lane runs, so a mail that waits behind
@@ -712,6 +736,8 @@ function eventDispatchLane(event: AgentEvent): string {
       return "room";
     case "chat_message":
       return `chat:${event.session_id || event.conversation_id || "unknown"}`;
+    case "app_event":
+      return event.event_id ? `app:${event.event_id}` : "";
     default:
       return "";
   }
@@ -768,16 +794,15 @@ async function dispatchAgentEventWithRetry(
   dispatched: Set<string>,
   event: AgentEvent,
   log: (message: string) => void,
-): Promise<void> {
+): Promise<boolean> {
   let attempt = 0;
   let fetchAttempt = 0;
   while (true) {
     throwIfAborted(options.signal);
     try {
-      await dispatchAgentEvent(options, dispatched, event, log);
-      return;
+      return await applyAgentEvent(options, dispatched, event, log);
     } catch (error) {
-      const wait = error instanceof FetchFailedError && shouldRetryEvent(event) ? fetchRetryWait(error, fetchAttempt) : undefined;
+      const wait = error instanceof FetchFailedError && options.fetchRetry !== false && shouldRetryEvent(event) ? fetchRetryWait(error, fetchAttempt) : undefined;
       if (wait !== undefined) {
         fetchAttempt += 1;
         const id = typeof event.message_id === "string" && event.message_id ? ` ${event.message_id}` : "";
@@ -800,14 +825,20 @@ export async function dispatchAgentEvent(
   event: AgentEvent,
   log: (message: string) => void = (message) => console.error(message),
 ): Promise<void> {
+  await applyAgentEvent(options, dispatched, event, log);
+}
+
+async function applyAgentEvent(
+  options: Omit<ChannelLoopOptions, "signal" | "log"> & { signal?: AbortSignal },
+  dispatched: Set<string>,
+  event: AgentEvent,
+  log: (message: string) => void,
+): Promise<boolean> {
   switch (event.type) {
     case "mail_message":
-      await dispatchMailEvent(options, dispatched, event, log);
-      break;
-    case "chat_message": {
-      await dispatchChatEvent(options, dispatched, event);
-      break;
-    }
+      return dispatchMailEvent(options, dispatched, event, log);
+    case "chat_message":
+      return dispatchChatEvent(options, dispatched, event);
     case "room_post":
       await dispatchRoomPostEvent(options, dispatched, event);
       break;
@@ -826,21 +857,21 @@ export async function dispatchAgentEvent(
       });
       break;
     case "app_event":
-      await dispatchAppEvent(options, dispatched, event);
-      break;
+      return dispatchAppEvent(options, dispatched, event);
     default:
       break;
   }
+  return true;
 }
 
 async function dispatchAppEvent(
   options: Omit<ChannelLoopOptions, "signal" | "log"> & { signal?: AbortSignal },
   dispatched: Set<string>,
   event: AgentEvent,
-): Promise<void> {
-  if (!event.event_id) return;
+): Promise<boolean> {
+  if (!event.event_id) return false;
   const key = dispatchKey("app", event.app_event_type || "app_event", event.event_id);
-  if (dispatched.has(key) || options.deliveryStore?.has(key)) return;
+  if (dispatched.has(key) || options.deliveryStore?.has(key)) return true;
   const meta: Record<string, string> = {
     type: event.app_event_type || "app_event",
     event_id: event.event_id,
@@ -859,24 +890,28 @@ async function dispatchAppEvent(
     meta,
   });
   await persistDeliveryMark(options, dispatched, key, event, eventDispatchLane(event));
+  return true;
 }
 
 async function dispatchMailEvent(
-  options: Omit<ChannelLoopOptions, "signal" | "log">,
+  options: Omit<ChannelLoopOptions, "signal" | "log"> & { signal?: AbortSignal },
   dispatched: Set<string>,
   event: AgentEvent,
   log: (message: string) => void,
-): Promise<void> {
+): Promise<boolean> {
+  if (options.cursorPresentation && !event.message_id?.trim()) return false;
+  let applied = true;
   // The registry reads of this mail's sender begin here, beside the inbox
   // read: before, they began one after the other when the inbox read was done.
   const earlyKeyRead = startEarlySenderReads(options, dispatched, event);
   emitTrace(options, "exact_fetch_started", event, "mail");
-  const messages = await fetchForDelivery(() => fetchInbox(options.client, true, MAIL_FETCH_LIMIT, event.message_id, log, options.self));
+  const messages = await fetchForDelivery(() => fetchInbox(options.client, true, MAIL_FETCH_LIMIT, event.message_id, log, options.self, options.signal));
   emitTrace(options, "exact_fetch_completed", event, "mail");
   const presentationRoster = options.trust.newPresentationRoster?.();
   for (const msg of messages) {
     const messageEvent = eventForMessage(event, msg.message_id, msg.conversation_id);
     if (msg.verification_error) {
+      applied = false;
       // An audit write must never fail the delivery it observes. This message is
       // deliberately left unread and unacked, so it returns in every unread-only
       // fetch; letting a write failure escape would abort the rest of the batch
@@ -914,6 +949,7 @@ async function dispatchMailEvent(
     const decrypt = await resolveMailForDelivery(options, msg);
     emitTrace(options, "decrypt_completed", messageEvent, "mail");
     if (!decrypt) {
+      applied = false;
       await deliverAwakening(options, presentMessageAwakening({
         kind: "mail",
         content: "",
@@ -968,10 +1004,11 @@ async function dispatchMailEvent(
       emitTrace(options, "ack_completed", messageEvent, "mail");
     }
   }
+  return applied;
 }
 
 async function dispatchRoomPostEvent(
-  options: Omit<ChannelLoopOptions, "signal" | "log">,
+  options: Omit<ChannelLoopOptions, "signal" | "log"> & { signal?: AbortSignal },
   dispatched: Set<string>,
   event: AgentEvent,
 ): Promise<void> {
@@ -1005,14 +1042,15 @@ async function dispatchRoomPostEvent(
 }
 
 async function dispatchChatEvent(
-  options: Omit<ChannelLoopOptions, "signal" | "log">,
+  options: Omit<ChannelLoopOptions, "signal" | "log"> & { signal?: AbortSignal },
   dispatched: Set<string>,
   event: AgentEvent,
-): Promise<void> {
-  if (!event.session_id) return;
+): Promise<boolean> {
+  if (!event.session_id) return false;
+  let applied = true;
   const lane = eventDispatchLane(event);
   emitTrace(options, "exact_fetch_started", event, lane);
-  const messages = await fetchForDelivery(() => fetchHistory(options.client, event.session_id!, true, CHAT_FETCH_LIMIT, event.message_id));
+  const messages = await fetchForDelivery(() => fetchHistory(options.client, event.session_id!, true, CHAT_FETCH_LIMIT, event.message_id, options.signal));
   emitTrace(options, "exact_fetch_completed", event, lane);
   const presentationRoster = options.trust.newPresentationRoster?.();
   const presentedMessageIds: string[] = [];
@@ -1032,6 +1070,7 @@ async function dispatchChatEvent(
     const decrypt = await resolveChatForDelivery(options, event.session_id, msg);
     emitTrace(options, "decrypt_completed", messageEvent, lane);
     if (!decrypt) {
+      applied = false;
       await deliverAwakening(options, presentMessageAwakening({
         kind: "chat",
         content: "",
@@ -1086,6 +1125,7 @@ async function dispatchChatEvent(
     await markRead(options.client, event.session_id, presentedMessageIds);
     emitTrace(options, "ack_completed", event, lane);
   }
+  return applied;
 }
 
 async function commitPinStore(

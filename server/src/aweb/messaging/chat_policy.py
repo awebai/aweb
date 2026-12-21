@@ -111,6 +111,22 @@ def decide_agent_chat(
     return AgentChatAllowed()
 
 
+def _asked_human_kinds(
+    recipients: Sequence[Mapping[str, Any]],
+    locked_policy_rows: Mapping[str, Sequence[Mapping[str, Any]]] | None,
+) -> list[str]:
+    decision = decide_agent_chat(recipients, locked_policy_rows=locked_policy_rows)
+    asked: list[str] = []
+    try:
+        step = next(decision)
+        while True:
+            asked.append(step.did)
+            step = decision.send(False)
+    except StopIteration:
+        pass
+    return list(dict.fromkeys(asked))
+
+
 async def require_agent_chat(
     db,
     recipients: Sequence[Mapping[str, Any]],
@@ -126,19 +142,29 @@ async def require_agent_chat(
     and the required cutover revalidation, never a fresh per-send ancestry claim.
     """
     manager = db.get_manager("aweb")
+    # The DIDs decide_agent_chat asks about do not depend on its answers, so
+    # one statement reads every asked DID's kind; the decision then runs as
+    # before on those answers (aweb-aegq.4.23).
+    asked = _asked_human_kinds(recipients, locked_policy_rows)
+    humans: set[str] = set()
+    if asked:
+        rows = await manager.fetch_all(
+            f"""SELECT did_aw, did_key, ({verified_key_sql()}) AS verified
+                FROM {{{{tables.agents}}}} WHERE deleted_at IS NULL
+                 AND {human_predicate_sql()}
+                 AND ((did_aw = ANY($1::text[]) AND {verified_key_sql()})
+                      OR did_key = ANY($1::text[]))""",
+            asked,
+        )
+        for row in rows:
+            humans.add(row["did_key"])
+            if row["verified"]:
+                humans.add(row["did_aw"])
     decision = decide_agent_chat(recipients, locked_policy_rows=locked_policy_rows)
     try:
         step = next(decision)
         while True:
-            human = await manager.fetch_one(
-                f"""SELECT 1 FROM {{{{tables.agents}}}} WHERE deleted_at IS NULL
-                     AND {human_predicate_sql()}
-                     AND ((did_aw=$1 AND {verified_key_sql()})
-                          OR did_key=$1)
-                   LIMIT 1""",
-                step.did,
-            )
-            step = decision.send(bool(human))
+            step = decision.send(step.did in humans)
     except StopIteration as finished:
         verdict = finished.value
     if isinstance(verdict, AgentChatRefused):

@@ -2,6 +2,7 @@ import * as ed from "@noble/ed25519";
 import { afterEach, expect, test, vi } from "vitest";
 import { APIClient, computeDIDKey, PinStore, RegistryResolver, SenderTrustManager } from "../src/index.js";
 import { verifySignedPayload } from "../src/identity/signing.js";
+import { olderServerWithoutMemberLookup } from "./support/older_server.js";
 
 afterEach(() => vi.unstubAllGlobals());
 const team = "backend:acme.com";
@@ -25,6 +26,8 @@ test.each([
     authMode: "team", teamCertificateHeader: "synthetic-certificate",
   });
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    const older = olderServerWithoutMemberLookup(url);
+    if (older) return older;
     expect(url).toBe("https://aweb.example/v1/agents");
     return new Response(JSON.stringify({ team_id: team, agents: [] }), { status: 200 });
   }));

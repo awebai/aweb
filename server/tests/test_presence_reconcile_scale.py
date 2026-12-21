@@ -9,13 +9,20 @@ import pytest
 import pytest_asyncio
 from awid.db_config import build_database_config
 from awid.ratelimit import NoOpRateLimiter
+from awid.registry import RegistryClient
 from pgdbm import AsyncDatabaseManager
 
 from aweb.db import DatabaseInfra
 from aweb.embedding import OutboxRecoveryOwnership
 from aweb.maintenance import NativeMaintenanceError, run_native_maintenance
 from messaging_actor_support import admit_messaging_actor, register_messaging_team
-from test_dashboard_privacy import privacy_stack
+from test_dashboard_privacy import TEAM, privacy_stack
+from test_send_evidence_before_locks import (
+    SERVICE_TOKEN,
+    HeldRevocationRead,
+    eventually,
+)
+from test_workspace_liveness_http import GrantHeartbeatRoute, _send_grant_heartbeat
 
 
 @pytest_asyncio.fixture
@@ -84,36 +91,75 @@ async def test_an_on_time_tick_reconciles_presence_again(scale_app):
         )
 
     assert (await tick()).presence is not None
-    await asyncio.sleep(interval * 0.95)
+
+    async def cadence_elapsed():
+        return await env.db.fetch_value(
+            "SELECT expires_at <= clock_timestamp() FROM {{tables.maintenance_leases}} WHERE name=$1",
+            "presence_reconciliation",
+        )
+
+    assert await eventually(cadence_elapsed, seconds=interval + 5)
     assert (await tick()).presence is not None
 
 
+def _held_registry(env):
+    held = HeldRevocationRead(env.registry.transport)
+    held.armed = True
+    registry = RegistryClient(
+        registry_url="http://registry.test",
+        transport=held,
+        service_token=SERVICE_TOKEN,
+        domain_verifier=env.registry.namespace_authority,
+    )
+    return held, registry
+
+
 @pytest.mark.asyncio
-async def test_a_tick_does_not_start_a_walk_while_another_is_running(scale_app):
-    """A sweep that outlasts its interval keeps the stage; the next tick does not walk."""
+async def test_blocked_presence_registry_read_releases_pool_and_advisory_lock(
+    scale_app,
+    shared_test_database,
+):
     env = scale_app
-    await _admit_idle_teams(env, 1, domain=f"presence-{uuid4().hex[:12]}.test")
-    interval = 0.5
-
-    async def tick():
-        return await run_native_maintenance(
-            db_infra=env.infra,
-            redis=env.redis,
-            registry_client=env.app.state.awid_registry_client,
-            on_mutation=None,
-            interval_seconds=interval,
+    await _send_grant_heartbeat(env, path=GrantHeartbeatRoute.AGENT)
+    pool = await AsyncDatabaseManager.create_shared_pool(
+        build_database_config(
+            connection_string=shared_test_database.config.get_dsn(),
+            min_connections=1,
+            max_connections=1,
         )
-
-    async with env.infra.get_manager("aweb").transaction() as blocker:
-        # Hold the first sweep at its team scan past the end of its interval.
-        await blocker.execute("LOCK TABLE {{tables.teams}} IN ACCESS EXCLUSIVE MODE")
-        first = asyncio.create_task(tick())
-        await asyncio.sleep(interval * 2)
-        assert not first.done()
-        second = await asyncio.wait_for(tick(), timeout=5)
-        assert second.presence is None
-        assert not first.done()
-    assert (await asyncio.wait_for(first, timeout=10)).presence is not None
+    )
+    held, registry = _held_registry(env)
+    try:
+        infra = DatabaseInfra()
+        await infra.initialize(shared_pool=pool, run_migrations=False)
+        sweep = asyncio.create_task(
+            run_native_maintenance(
+                db_infra=infra,
+                redis=env.redis,
+                registry_client=registry,
+                on_mutation=None,
+            )
+        )
+        try:
+            release = await held.next_read(sweep)
+            assert release is not None, "presence sweep did not need its grant registry"
+            async with asyncio.timeout(5):
+                async with infra.get_manager("aweb").transaction() as probe:
+                    assert await probe.fetch_value(
+                        "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))",
+                        "aweb.maintenance.presence_reconciliation",
+                    )
+            held.armed = False
+            release.set()
+            assert (await asyncio.wait_for(sweep, timeout=10)).presence is not None
+        finally:
+            if not sweep.done():
+                sweep.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await sweep
+    finally:
+        await registry.aclose()
+        await pool.close()
 
 
 @pytest.mark.asyncio
@@ -147,51 +193,59 @@ async def test_presence_maintenance_progresses_on_a_one_connection_pool(
         await pool.close()
 
 
-_PENDING_TEAM_SCANS = """
-    SELECT count(*) FROM pg_locks
-    WHERE NOT granted AND relation = '{{tables.teams}}'::regclass
-"""
-
-
 @pytest.mark.asyncio
-async def test_losing_the_stage_stops_the_old_sweep(scale_app):
-    """When the owner's connection is lost, its sweep stops; only the next owner walks."""
+async def test_next_tick_recovers_presence_after_the_claimant_is_cancelled(scale_app):
     env = scale_app
-    await _admit_idle_teams(env, 1, domain=f"presence-{uuid4().hex[:12]}.test")
-    db = env.infra.get_manager("aweb")
-    interval = 0.5
+    await _send_grant_heartbeat(env, path=GrantHeartbeatRoute.AGENT)
+    await env.redis.delete(_snapshot_key(TEAM))
+    held, registry = _held_registry(env)
+    interval = 2.0
 
-    async def tick():
+    async def tick(registry_client):
         return await run_native_maintenance(
             db_infra=env.infra,
             redis=env.redis,
-            registry_client=env.app.state.awid_registry_client,
+            registry_client=registry_client,
             on_mutation=None,
             interval_seconds=interval,
         )
 
-    async with db.transaction() as blocker:
-        await blocker.execute("LOCK TABLE {{tables.teams}} IN ACCESS EXCLUSIVE MODE")
-        first = asyncio.create_task(tick())
-        async with asyncio.timeout(5):
-            while await db.fetch_value(_PENDING_TEAM_SCANS) < 1:
-                await asyncio.sleep(0.05)
-        owner = await db.fetch_value(
-            """
-            SELECT pid FROM pg_locks
-            WHERE locktype = 'advisory' AND granted
-              AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
-            """
+    sweep = asyncio.create_task(tick(registry))
+    try:
+        assert await held.next_read(sweep) is not None
+        sweep.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await sweep
+    finally:
+        if not sweep.done():
+            sweep.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await sweep
+        await registry.aclose()
+
+    db = env.infra.get_manager("aweb")
+    assert (
+        await db.fetch_value(
+            "SELECT expires_at FROM {{tables.maintenance_leases}} WHERE name=$1",
+            "presence_reconciliation",
         )
-        assert owner is not None
-        assert await db.fetch_value("SELECT pg_terminate_backend($1)", owner)
-        await asyncio.sleep(interval)
-        second = asyncio.create_task(tick())
-        await asyncio.sleep(interval)
-        assert await db.fetch_value(_PENDING_TEAM_SCANS) == 1
-    with pytest.raises(NativeMaintenanceError):
-        await asyncio.wait_for(first, timeout=10)
-    assert (await asyncio.wait_for(second, timeout=10)).presence is not None
+        is not None
+    )
+    assert await env.redis.get(_snapshot_key(TEAM)) is None
+
+    async def period_ended():
+        return await db.fetch_value(
+            "SELECT expires_at <= clock_timestamp() FROM {{tables.maintenance_leases}} WHERE name=$1",
+            "presence_reconciliation",
+        )
+
+    try:
+        assert await eventually(period_ended, seconds=interval + 5)
+        assert (await tick(env.app.state.awid_registry_client)).presence is not None
+        snapshot = json.loads(await env.redis.get(_snapshot_key(TEAM)))
+        assert "alice" in snapshot["online_aliases"]
+    finally:
+        await env.redis.delete(_snapshot_key(TEAM))
 
 
 @pytest.mark.asyncio

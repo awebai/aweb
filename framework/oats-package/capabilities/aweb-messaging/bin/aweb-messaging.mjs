@@ -8,6 +8,7 @@
 // binding-normalize and binding-bind are declared because the binding interface names them; the
 // kernel asks only for the check, and they refuse.
 import { readFileSync, readSync, writeSync } from "node:fs";
+import { hasPermanentGrant, hasPermanentReceipt, retirePermanentRun, startPermanentRun } from "../lib/permanent-run.mjs";
 import { runNative } from "../lib/native.mjs";
 import { checkReadiness } from "../lib/readiness.mjs";
 import { receiptPublisher } from "../lib/receipt.mjs";
@@ -30,7 +31,10 @@ function readAck() {
 const event = process.argv[2];
 if (event === "spawn") {
   const publish = receiptPublisher({ write: (line) => writeSync(3, line), readAck });
-  const answer = startSeat({ env: process.env, run: runNative, publish });
+  const settings = JSON.parse(process.env.OATS_SETTINGS || "{}");
+  const answer = Object.hasOwn(settings, "permanent_run")
+    ? startPermanentRun({ env: process.env, settings, origins: JSON.parse(process.env.OATS_SETTINGS_ORIGINS || "{}"), publish })
+    : startSeat({ env: process.env, run: runNative, publish });
   if (!answer.ok) {
     // The kernel shows an operator a failed hook's last-line warning whole; stderr it cuts.
     const reason = `aweb.messaging: ${answer.code}: ${answer.message}`;
@@ -42,7 +46,12 @@ if (event === "spawn") {
   // channel its mail comes through.
   console.log(JSON.stringify({ env: answer.env, ...(answer.launch ? { launch: answer.launch } : {}) }));
 } else if (event === "retire") {
-  console.log(JSON.stringify(retireSeat(process.env)));
+  let receipt;
+  try { receipt = JSON.parse(process.env.OATS_META || "{}"); } catch { receipt = null; }
+  const settings = JSON.parse(process.env.OATS_SETTINGS || "{}");
+  const answer = Object.hasOwn(settings, "permanent_run") || hasPermanentReceipt(receipt) || hasPermanentGrant(process.env.OATS_INSTANCE_HOME)
+    ? retirePermanentRun(process.env, receipt) : retireSeat(process.env);
+  console.log(JSON.stringify(answer));
 } else if (event === "upgrade") {
   const { status, answer } = upgradeSeat(process.env);
   console.log(JSON.stringify(answer));

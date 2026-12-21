@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -666,29 +667,17 @@ func classifyE2EEChatTargets(targetList string) (aliases []string, dids []string
 
 func (c *Client) e2eeChatRecipients(ctx context.Context, aliases []string, dids []string, addresses []string) ([]E2EERecipientKey, error) {
 	recipients := make([]E2EERecipientKey, 0, len(aliases)+len(dids)+len(addresses))
-	if len(aliases) > 0 {
-		resp, err := c.ListAgents(ctx)
+	// Each alias is one member by key, never the roster (aweb-aegq.4.9).
+	for _, alias := range aliases {
+		agent, err := c.e2eeRecipientAgent(ctx, "", alias)
 		if err != nil {
 			return nil, err
 		}
-		agentsByAlias := map[string]AgentView{}
-		for _, agent := range resp.Agents {
-			agentsByAlias[strings.TrimSpace(agent.Alias)] = agent
+		recipient, err := c.e2eeRecipientFromAgent(ctx, agent)
+		if err != nil {
+			return nil, err
 		}
-		for _, alias := range aliases {
-			agent, ok := agentsByAlias[strings.TrimSpace(alias)]
-			if !ok {
-				agent, err = c.e2eeRecipientAgent(ctx, "", alias)
-				if err != nil {
-					return nil, err
-				}
-			}
-			recipient, err := c.e2eeRecipientFromAgent(ctx, agent)
-			if err != nil {
-				return nil, err
-			}
-			recipients = append(recipients, recipient)
-		}
+		recipients = append(recipients, recipient)
 	}
 	for _, target := range addresses {
 		identity, err := c.ResolveIdentity(ctx, target)
@@ -737,6 +726,10 @@ func (c *Client) e2eeChatRecipients(ctx context.Context, aliases []string, dids 
 type ChatPendingResponse struct {
 	Pending         []ChatPendingItem `json:"pending"`
 	MessagesWaiting int               `json:"messages_waiting"`
+	// HasMore says the server left sessions out of this page; NextCursor
+	// fetches the next one (aweb-aegq.4.10). An older server sends neither.
+	HasMore    bool   `json:"has_more,omitempty"`
+	NextCursor string `json:"next_cursor,omitempty"`
 }
 
 type ChatPendingItem struct {
@@ -767,6 +760,10 @@ type ChatPendingParams struct {
 	// KeepUndecryptable blanks a preview this identity cannot decrypt and sets
 	// LastDecryptError, instead of failing the listing.
 	KeepUndecryptable bool
+	// Cursor continues from a previous page's NextCursor; Limit sets the page
+	// size (the server's default when zero).
+	Cursor string
+	Limit  int
 }
 
 func (c *Client) ChatPending(ctx context.Context) (*ChatPendingResponse, error) {
@@ -775,7 +772,7 @@ func (c *Client) ChatPending(ctx context.Context) (*ChatPendingResponse, error) 
 
 func (c *Client) ChatPendingWithParams(ctx context.Context, p ChatPendingParams) (*ChatPendingResponse, error) {
 	var out ChatPendingResponse
-	if err := c.Get(ctx, "/v1/chat/pending", &out); err != nil {
+	if err := c.Get(ctx, "/v1/chat/pending"+pageQuery(nil, p.Limit, p.Cursor), &out); err != nil {
 		return nil, err
 	}
 	for i := range out.Pending {
@@ -1229,10 +1226,15 @@ type ChatSessionItem struct {
 	CreatedAt            string   `json:"created_at"`
 	LastActivity         string   `json:"last_activity,omitempty"`
 	SenderWaiting        bool     `json:"sender_waiting,omitempty"`
+	// UnreadCount is the caller's unread messages in the session; an older
+	// server does not send it.
+	UnreadCount int `json:"unread_count,omitempty"`
 }
 
 type ChatListSessionsResponse struct {
-	Sessions []ChatSessionItem `json:"sessions"`
+	Sessions   []ChatSessionItem `json:"sessions"`
+	HasMore    bool              `json:"has_more,omitempty"`
+	NextCursor string            `json:"next_cursor,omitempty"`
 }
 
 func (c *Client) ChatListSessions(ctx context.Context) (*ChatListSessionsResponse, error) {
@@ -1241,4 +1243,51 @@ func (c *Client) ChatListSessions(ctx context.Context) (*ChatListSessionsRespons
 		return nil, err
 	}
 	return &out, nil
+}
+
+// MaxParticipantSessionPages bounds ChatSessionsWithParticipant's walk. A
+// server that knows the filter returns only matching sessions; an older one
+// ignores it and lists every session, which this bound keeps from becoming
+// a walk of the caller's whole history.
+const MaxParticipantSessionPages = 10
+
+// ChatSessionsWithParticipant returns the caller's sessions that have
+// participant, a did:aw, a did:key or an address (aweb-aegq.4.10.1), newest
+// activity first. The server reads them by key. An older server ignores the
+// filter, so a caller still checks each session's participants.
+func (c *Client) ChatSessionsWithParticipant(ctx context.Context, participant string) ([]ChatSessionItem, error) {
+	filter := url.Values{"participant": {strings.TrimSpace(participant)}}
+	var sessions []ChatSessionItem
+	cursor := ""
+	for page := 0; page < MaxParticipantSessionPages; page++ {
+		var out ChatListSessionsResponse
+		if err := c.Get(ctx, "/v1/chat/sessions"+pageQuery(filter, 500, cursor), &out); err != nil {
+			return nil, err
+		}
+		sessions = append(sessions, out.Sessions...)
+		if !out.HasMore || strings.TrimSpace(out.NextCursor) == "" {
+			break
+		}
+		cursor = out.NextCursor
+	}
+	return sessions, nil
+}
+
+// pageQuery is the query string of a keyset page: the given values plus a
+// limit and a cursor when set.
+func pageQuery(values url.Values, limit int, cursor string) string {
+	query := url.Values{}
+	for key, list := range values {
+		query[key] = list
+	}
+	if limit > 0 {
+		query.Set("limit", strconv.Itoa(limit))
+	}
+	if cursor = strings.TrimSpace(cursor); cursor != "" {
+		query.Set("cursor", cursor)
+	}
+	if len(query) == 0 {
+		return ""
+	}
+	return "?" + query.Encode()
 }

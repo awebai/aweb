@@ -5717,7 +5717,9 @@ async def test_cross_org_chat_create_persists_sender_address_without_local_metad
 
     app.state.redis = _FakeRedis()
     app.dependency_overrides[get_messaging_auth] = _amy_auth
-    monkeypatch.setattr(chat_routes, "register_waiting", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        chat_routes, "register_session_waiting", AsyncMock(return_value=None)
+    )
     monkeypatch.setattr(chat_routes, "unregister_waiting", AsyncMock(return_value=None))
     monkeypatch.setattr(chat_routes, "get_waiting_agents", AsyncMock(return_value=[]))
 
@@ -6522,7 +6524,9 @@ async def test_chat_stream_replay_includes_sender_stable_identity_for_current_ke
         )
 
     app.dependency_overrides[get_messaging_auth] = _auth_override
-    monkeypatch.setattr(chat_routes, "register_waiting", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        chat_routes, "register_session_waiting", AsyncMock(return_value=None)
+    )
     monkeypatch.setattr(chat_routes, "unregister_waiting", AsyncMock(return_value=None))
     monkeypatch.setattr(chat_routes, "get_waiting_agents", AsyncMock(return_value=[]))
 
@@ -6606,6 +6610,7 @@ async def test_chat_session_list_accepts_global_session_participant(aweb_cloud_d
             "created_at": created_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "last_activity": created_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "sender_waiting": False,
+            "unread_count": 0,
         }
     ]
 

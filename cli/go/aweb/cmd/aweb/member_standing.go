@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
 
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
@@ -84,7 +86,11 @@ func (s *teamStandingSource) Statements(ctx context.Context) ([]json.RawMessage,
 			return nil, fmt.Errorf("the selected registry did not supply a usable statement for this exact credential")
 		}
 		if s.sign == nil {
-			if err := standinghome.StoreMemberStanding(s.home, s.signed, evidence); err != nil {
+			// Publishing lets later processes reuse the statement. Another
+			// process holding the home (reading it, or publishing its own)
+			// only skips that: the statement is verified for this process's
+			// exact credential and serves it all the same (aweb-adyx.25.5).
+			if err := standinghome.StoreMemberStanding(s.home, s.signed, evidence); err != nil && !errors.Is(err, awconfig.ErrLockUnavailable) {
 				return nil, err
 			}
 		} else if s.keep != nil {

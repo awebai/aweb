@@ -591,7 +591,8 @@ gives one answer for an address that was retired and one that never existed, so
 no history cut is drawn.
 
 The delivering server can never delete a pin or its anti-rollback anchor. When
-the team roster gives a team-scoped member name to a local identity, the name's
+the team roster or the read's membership projection gives a team-scoped member
+name to a local identity, the name's
 previous holder's pin moves to a retired key (`retired:<name>@<time>`) that no
 lookup reaches, keeping its record and anchor, and the name is free for the
 holder the roster names. A pin at a real `domain/name` address is never touched
@@ -614,27 +615,26 @@ interval. Go and TypeScript clients both pass
 
 For a sender shown only by a display alias, with no address, `verified` means
 the message was signed by the key shown; there is no identity claim behind the
-alias, so this rule has nothing to confirm. A local team sender is still
-checked against the reader's own team roster.
+alias, so this rule has nothing to confirm. A local team sender is checked
+against the delivery server's read-time membership projection for its team (its
+current key and certificate standing), or against the reader's own team roster
+when the server does not provide it.
 
 The cases are shared by both clients in
 [`test-vectors/trust/first-contact-v1.json`](https://github.com/awebai/aweb/blob/main/test-vectors/trust/first-contact-v1.json).
 
 Local single-team identities skip persistent global TOFU pinning. Their current
-key is refreshed against the live team roster; a changed key that cannot be
+key is refreshed against the read's membership projection or, without it, the
+live team roster; a changed key that cannot be
 reconciled is not silently accepted.
 
-The `aweb` client (`cli/go/aweb/awid`, `TeamRosterResolver`) reads the team
-roster at most once for each command for its sender checks: the checks of one
-command share that read (`WithSenderRosterRead`). Only a successful read is
-shared: a failed read is `verification_stale`. Within one command, a member
-removed from the roster after the read still reads as a member, and one that
-joined after it is not found. Two kinds of command run for a long time, so
-they take a new read at most every 10 seconds (`SenderRosterRenewal`,
-`SenderRosterLife`, this fork): `aweb mail sync`, which runs for hours, and a
-chat wait (`aweb chat send-and-wait`, `aweb chat listen`), which `aweb chat
-extend-wait` can make 16 minutes long.
-`cli/go/awid` (the `aw` command) still reads the roster for each check.
+A command reads the live roster once for all the messages it verifies. A
+long-running read, such as `aweb mail sync`, keeps that read for its whole
+life, so a sender that the kept roster lacks gets one more read, and the read
+decides: a sender it lists is checked as usual, a sender it still lacks is
+`identity_mismatch`, and a failed read leaves that sender
+`verification_stale`. Each sender gets at most one such read in a command;
+its answer, the failure included, stands for the rest of the command.
 
 The visible outcomes mean:
 

@@ -410,19 +410,10 @@ func agentListRecipient(alias string, agent awid.AgentView) (*awid.ConfirmedReci
 	return recipient, nil
 }
 
-// clientAgentForAlias is aw's (cli/go/cmd/aw/helpers.go:600-615).
+// clientAgentForAlias is aw's (cli/go/cmd/aw/helpers.go:600-615), read by
+// key instead of from the whole roster (aweb-aegq.4.9).
 func clientAgentForAlias(ctx context.Context, c *aweb.Client, targetAlias string) (awid.AgentView, bool, error) {
-	resp, err := c.Client.ListAgents(ctx)
-	if err != nil {
-		return awid.AgentView{}, false, err
-	}
-	targetAlias = strings.TrimSpace(targetAlias)
-	for _, agent := range resp.Agents {
-		if strings.TrimSpace(agent.Alias) == targetAlias {
-			return agent, true, nil
-		}
-	}
-	return awid.AgentView{}, false, nil
+	return c.Client.TeamMemberByAlias(ctx, targetAlias)
 }
 
 // recipientLookupError is aw's (cli/go/cmd/aw/helpers.go:596-598).
@@ -506,6 +497,13 @@ func networkError(err error, target string) error {
 		return err
 	}
 	code, ok := awid.HTTPStatusCode(err)
+	// The service refuses mail to its own sender, saying why and what to do
+	// (aweb-aegn.16); that sentence is the whole answer.
+	if ok && code == http.StatusBadRequest && httpErrorReason(err) == "self_send" {
+		if detail := awid.DescribeError(err).Detail; detail != "" && detail != "self_send" {
+			return &plainRefusal{text: termtext.Line(detail), err: err}
+		}
+	}
 	if ok && code == http.StatusNotFound {
 		switch httpErrorReason(err) {
 		case "recipient_identity_not_found":

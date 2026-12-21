@@ -27,6 +27,7 @@ class DeliveryRefusalCode(StrEnum):
     CONVERSATION_EXISTS = "conversation_exists"
     RECIPIENT_IDENTITY_NOT_FOUND = "recipient_identity_not_found"
     REQUEST_INVALID = "request_invalid"
+    SELF_SEND = "self_send"
 
 
 CONTACT_REBIND_ACTION = "This address now belongs to a different identity. Check the contact and explicitly bind it again before sending."
@@ -64,6 +65,26 @@ class RecipientAddressNotFound(DeliveryRefusal):
             status_code=HTTPStatus.NOT_FOUND,
             detail=f"Recipient address not found: {address}. Check the address and try again.",
             code=DeliveryRefusalCode.RECIPIENT_IDENTITY_NOT_FOUND,
+        )
+
+
+class SelfSendRefused(DeliveryRefusal):
+    """A mail addressed to its own sender (aweb-aegn.16).
+
+    An inbox holds mail from others, so a self-addressed mail would be stored
+    and never seen. Refused as a self-chat is: 400, before anything is stored.
+    """
+
+    code: DeliveryRefusalCode
+
+    def __init__(self) -> None:
+        super().__init__(
+            status_code=HTTPStatus.BAD_REQUEST,
+            detail=(
+                "Mail to yourself is not delivered: an inbox holds mail from others. "
+                "To test your address, send to another agent or person."
+            ),
+            code=DeliveryRefusalCode.SELF_SEND,
         )
 
 

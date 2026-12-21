@@ -3,13 +3,16 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math/rand"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,6 +24,8 @@ import (
 	"github.com/awebai/aw/aweb/internal/localdrafts"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/termtext"
+	"github.com/awebai/aw/aweb/internal/wake"
+	streampolicy "github.com/awebai/aw/aweb/run"
 	"github.com/spf13/cobra"
 )
 
@@ -120,7 +125,11 @@ func followEvents(ctx context.Context, f eventsFollow) error {
 	// server/src/aweb/routes/events.py) and a proxy may cut one sooner. So
 	// the end of a stream is a reconnect, and only the context (--timeout or
 	// Ctrl-C) ends the subscription.
-	backoff := eventsReconnectInitialBackoff
+	// Reconnects are paced by docs/event-stream-client-policy.md §3, the
+	// transient delay every Go stream client keeps: an answer's Retry-After
+	// first, then a delay drawn between half of it and all of it, so clients
+	// that failed together do not come back together (aweb-aegq.4.25).
+	var delay streampolicy.StreamTransientDelay
 	for {
 		stream, closeStream, err := source.open(ctx)
 		if err != nil {
@@ -133,10 +142,9 @@ func followEvents(ctx context.Context, f eventsFollow) error {
 			if !source.retry(err) {
 				return err
 			}
-			if !sleepUntil(ctx, backoff) {
+			if !sleepUntil(ctx, delay.Next(err, time.Now(), rand.Float64())) {
 				return nil
 			}
-			backoff = nextEventsBackoff(backoff)
 			continue
 		}
 
@@ -172,15 +180,11 @@ func followEvents(ctx context.Context, f eventsFollow) error {
 		// stream delivers nothing substantive (the preamble does not count
 		// and keepalives are comments that never become events), so having
 		// lasted past the health threshold also counts as served.
-		healthy := delivered || streamLasted >= healthyStreamDuration()
-		if healthy {
-			backoff = eventsReconnectInitialBackoff
+		if delivered || streamLasted >= healthyStreamDuration() {
+			delay.Reset()
 		}
-		if !sleepUntil(ctx, backoff) {
+		if !sleepUntil(ctx, delay.Next(retryable, time.Now(), rand.Float64())) {
 			return nil
-		}
-		if !healthy {
-			backoff = nextEventsBackoff(backoff)
 		}
 	}
 }
@@ -190,6 +194,7 @@ func followEvents(ctx context.Context, f eventsFollow) error {
 type eventsSource interface {
 	open(ctx context.Context) (*awid.AgentEventStream, func(), error)
 	retry(err error) bool
+	remember(cursor string) error
 }
 
 // errEventsOver ends a subscription that has nobody left to tell.
@@ -207,19 +212,28 @@ func newEventsSource(ctx context.Context, cmd *cobra.Command) (eventsSource, err
 	if err != nil {
 		return nil, err
 	}
-	client, _, err := teamOrSeatClient(ctx, home, selectedTeam(cmd), newTeamClient)
+	client, service, err := teamOrSeatClient(ctx, home, selectedTeam(cmd), newTeamClient)
 	if err != nil {
 		return nil, err
 	}
-	return homeEvents{client}, nil
+	cursor, err := eventCursorFile(home.Root, client.DID(), client.GrantID(), service.Team, service.Base)
+	if err != nil {
+		return nil, err
+	}
+	return &homeEvents{client: client, cursor: cursor}, nil
 }
 
 // homeEvents is a home's: one client throughout.
-type homeEvents struct{ client *aweb.Client }
-
-func (s homeEvents) open(ctx context.Context) (*awid.AgentEventStream, func(), error) {
-	return openEventStream(ctx, s.client.Client)
+type homeEvents struct {
+	client *aweb.Client
+	cursor eventBookmark
 }
+
+func (s *homeEvents) open(ctx context.Context) (*awid.AgentEventStream, func(), error) {
+	return s.cursor.open(ctx, s.client.Client)
+}
+
+func (s *homeEvents) remember(cursor string) error { return s.cursor.remember(cursor) }
 
 // A request the server refuses on its merits is refused the same way on
 // every retry; retrying would hide the reason.
@@ -239,6 +253,12 @@ type personEvents struct {
 	opened, asks bool
 	// prepare, when set, is given each stream's client before it opens.
 	prepare func(*awid.Client)
+	// noCursor: each stream starts with no retained cursor, and none is kept
+	// (this fork: `aweb mail sync`, whose catch-up is its own cursor). The
+	// retained cursor is one file for the person, the team and the service,
+	// so a second process on it would skip what the first one read.
+	noCursor bool
+	cursor   eventBookmark
 }
 
 func (s *personEvents) open(ctx context.Context) (*awid.AgentEventStream, func(), error) {
@@ -255,11 +275,81 @@ func (s *personEvents) open(ctx context.Context) (*awid.AgentEventStream, func()
 	if s.prepare != nil {
 		s.prepare(m.Client.Client)
 	}
-	stream, closeStream, err := openEventStream(ctx, m.Client.Client)
+	var stream *awid.AgentEventStream
+	var closeStream func()
+	if s.noCursor {
+		stream, closeStream, err = openEventStream(ctx, m.Client.Client)
+	} else {
+		home, homeErr := loadHumanParent(s.person.Domain, s.person.ID)
+		if homeErr != nil {
+			return nil, nil, homeErr
+		}
+		cursor, cursorErr := eventCursorFile(home.dir, s.person.ID, s.person.Domain, m.Service.Team, m.Service.Base)
+		if cursorErr != nil {
+			return nil, nil, cursorErr
+		}
+		s.cursor = cursor
+		stream, closeStream, err = s.cursor.open(ctx, m.Client.Client)
+	}
 	if err == nil {
 		s.opened, s.asks, s.team = true, asks, m.Service.Team
 	}
 	return stream, closeStream, err
+}
+
+func (s *personEvents) remember(cursor string) error {
+	if s.noCursor {
+		return nil
+	}
+	return s.cursor.remember(cursor)
+}
+
+type eventBookmark struct {
+	file awconfig.RecoveryFile
+	last string
+}
+
+func eventCursorFile(home, identity, issuer, team, service string) (eventBookmark, error) {
+	userHome, err := os.UserHomeDir()
+	if err != nil {
+		return eventBookmark{}, fmt.Errorf("locate retained event cursor: %w", err)
+	}
+	// Like the channel delivery store, cursor state is scoped to the identity
+	// home but lives outside its credential layout.
+	root := filepath.Join(userHome, ".config", "aweb-standing", "event-cursors", wake.HomeKey(home))
+	scope := mailSyncCursorScope(identity, issuer, team, service)
+	return eventBookmark{file: awconfig.RecoveryFile{
+		Home: awconfig.IdentityHome{Root: root},
+		Name: scope,
+	}}, nil
+}
+
+// mailSyncCursorScope is upstream's, from their mail_sync.go: this fork's
+// `aweb mail sync` is its own (syncCursorScope), and only the retained event
+// cursor uses this scope.
+func mailSyncCursorScope(person, domain, team, service string) string {
+	sum := sha256.Sum256([]byte(strings.Join([]string{person, domain, team, service}, "\x00")))
+	return fmt.Sprintf("%x", sum[:8])
+}
+
+func (bookmark *eventBookmark) open(ctx context.Context, client *awid.Client) (*awid.AgentEventStream, func(), error) {
+	raw, err := bookmark.file.ReadBounded(8192)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, nil, fmt.Errorf("read retained event cursor: %w", err)
+	}
+	bookmark.last = string(raw)
+	return openEventStreamFrom(ctx, client, &bookmark.last)
+}
+
+func (bookmark *eventBookmark) remember(cursor string) error {
+	if cursor == "" || cursor == bookmark.last {
+		return nil
+	}
+	if err := bookmark.file.Write([]byte(cursor)); err != nil {
+		return fmt.Errorf("retain event cursor: %w", err)
+	}
+	bookmark.last = cursor
+	return nil
 }
 
 // retry is for what passes once a first stream has shown that the person can
@@ -281,15 +371,6 @@ func (s *personEvents) retry(err error) bool {
 	return fetchUnavailable(err)
 }
 
-// Reconnect pacing. The common case is one reconnect every few minutes at the
-// server's duration cap, where the delay is irrelevant; the backoff exists for a
-// stream that ends immediately and repeatedly, so the client does not spin
-// against a server that is refusing or failing.
-const (
-	eventsReconnectInitialBackoff = 250 * time.Millisecond
-	eventsReconnectMaxBackoff     = 30 * time.Second
-)
-
 // defaultHealthyStreamDuration is how long a stream must last to count as
 // served even though it carried nothing substantive: one server heartbeat
 // interval. It is deliberately not the server's duration cap, since a stream a
@@ -305,14 +386,6 @@ func healthyStreamDuration() time.Duration {
 		}
 	}
 	return defaultHealthyStreamDuration
-}
-
-func nextEventsBackoff(current time.Duration) time.Duration {
-	next := current * 2
-	if next > eventsReconnectMaxBackoff {
-		return eventsReconnectMaxBackoff
-	}
-	return next
 }
 
 // sleepUntil waits for d, reporting false when the context ended first so the
@@ -334,6 +407,10 @@ func sleepUntil(ctx context.Context, d time.Duration) bool {
 // context, so --timeout and Ctrl-C end a stream that is open and idle. The
 // returned close function releases the body and its context together.
 func openEventStream(ctx context.Context, client *awid.Client) (*awid.AgentEventStream, func(), error) {
+	return openEventStreamFrom(ctx, client, nil)
+}
+
+func openEventStreamFrom(ctx context.Context, client *awid.Client, after *string) (*awid.AgentEventStream, func(), error) {
 	deadline := time.Now().Add(24 * time.Hour)
 	if dl, ok := ctx.Deadline(); ok {
 		deadline = dl
@@ -346,8 +423,13 @@ func openEventStream(ctx context.Context, client *awid.Client) (*awid.AgentEvent
 	openCtx, cancelOpen := context.WithCancel(ctx)
 	streamCh := make(chan streamResult, 1)
 	go func() {
-		stream, err := client.EventStream(openCtx, deadline)
-		streamCh <- streamResult{stream: stream, err: err}
+		if after != nil {
+			stream, err := client.EventStreamAfter(openCtx, deadline, *after)
+			streamCh <- streamResult{stream: stream, err: err}
+		} else {
+			stream, err := client.EventStream(openCtx, deadline)
+			streamCh <- streamResult{stream: stream, err: err}
+		}
 	}()
 
 	select {
@@ -502,25 +584,48 @@ func drainEventStream(ctx context.Context, stream *awid.AgentEventStream, lines 
 		if err != nil {
 			return delivered, err, nil
 		}
-		if ev.Type != awid.AgentEventConnected && ev.Type != awid.AgentEventError {
-			delivered = true
-		}
-		if !printed.firstTime(ev) {
-			continue
-		}
-		if f.asJSON {
-			// Reconnecting cannot fix an output failure, and carrying on would
-			// drop the event without a trace.
-			if err := lines.event(ev); err != nil {
-				return delivered, nil, err
+		if ev.Type != awid.AgentEventCursor && printed.firstTime(ev) {
+			if ev.Type != awid.AgentEventConnected && ev.Type != awid.AgentEventError {
+				delivered = true
 			}
-		} else {
-			writeEventText(f.out, f.errOut, ev)
+			if f.asJSON {
+				// Reconnecting cannot fix an output failure, and carrying on
+				// would drop the event without a trace.
+				if err := lines.event(ev); err != nil {
+					return delivered, nil, err
+				}
+			} else {
+				output := &eventTextWriter{Writer: f.out}
+				diagnostic := &eventTextWriter{Writer: f.errOut}
+				writeEventText(output, diagnostic, ev)
+				if err := errors.Join(output.err, diagnostic.err); err != nil {
+					return delivered, nil, err
+				}
+			}
+			if f.printed != nil {
+				f.printed(ev)
+			}
 		}
-		if f.printed != nil {
-			f.printed(ev)
+		if err := f.source.remember(ev.Cursor); err != nil {
+			return delivered, nil, err
 		}
 	}
+}
+
+type eventTextWriter struct {
+	io.Writer
+	err error
+}
+
+func (w *eventTextWriter) Write(data []byte) (int, error) {
+	n, err := w.Writer.Write(data)
+	if n < len(data) && err == nil {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		w.err = err
+	}
+	return n, err
 }
 
 // classifyStreamEnd sorts why a stream ended. Only the failures reconnecting

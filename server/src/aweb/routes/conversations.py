@@ -1,6 +1,5 @@
 from __future__ import annotations
 from aweb.messaging.conversation_index import CONVERSATION_PAGE_SQL
-from aweb.messaging.mail_attribution import incoming_mail_sql
 from aweb.messaging.thread_notices import UNREAD_MAIL_SQL
 
 import json
@@ -193,22 +192,23 @@ async def unread_counts(
     peers = list(dict.fromkeys(participant_did))
     rows = await db.get_manager("aweb").fetch_all(
         f"""
-        WITH incoming AS MATERIALIZED (
-            SELECT conversation_id, from_did, COUNT(*) AS n
-            FROM {{{{tables.messages}}}} m
-            WHERE {incoming_mail_sql("$1")} AND {UNREAD_MAIL_SQL}
-            GROUP BY conversation_id, from_did
-        )
-        SELECT peer.did AS participant_did, COALESCE(SUM(i.n), 0)::bigint AS unread_count
+        SELECT peer.did AS participant_did,
+               threads.unread_count + legacy.unread_count AS unread_count
         FROM unnest($2::text[]) AS peer(did)
-        LEFT JOIN incoming i ON (
-            (i.conversation_id IS NULL AND i.from_did = peer.did)
-            OR EXISTS (
-                SELECT 1 FROM {{{{tables.conversation_participants}}}} cp
-                WHERE cp.conversation_id = i.conversation_id AND cp.did = peer.did
-            )
-        )
-        GROUP BY peer.did
+        CROSS JOIN LATERAL (
+            SELECT COALESCE(SUM(own.unread_count), 0)::bigint AS unread_count
+            FROM {{{{tables.conversation_participants}}}} member
+            JOIN {{{{tables.conversation_participants}}}} own USING (conversation_id)
+            WHERE member.did = peer.did AND own.did = ANY($1::text[])
+              AND own.unread_count > 0
+        ) threads
+        CROSS JOIN LATERAL (
+            SELECT COUNT(*) AS unread_count
+            FROM {{{{tables.messages}}}} m
+            WHERE m.conversation_id IS NULL AND m.from_did = peer.did
+              AND m.to_did = ANY($1::text[]) AND m.from_did <> ALL($1::text[])
+              AND {UNREAD_MAIL_SQL}
+        ) legacy
         """,
         actor_dids,
         peers,
@@ -324,7 +324,7 @@ async def list_conversations_for_auth(
             participant_addresses = row["participant_addresses"]
         elif kind == "mail":
             details = mail_participants.get(row["row_id"], [])
-            participants = row["participants"]
+            participants = [_conversation_label(p["alias"], p["did"]) for p in details]
             participant_dids_list = [p["did"] for p in details]
             participant_addresses = [p["address"] for p in details]
         else:

@@ -114,6 +114,9 @@ type HistoryResult struct {
 type PendingResult struct {
 	Pending         []PendingConversation `json:"pending"`
 	MessagesWaiting int                   `json:"messages_waiting"`
+	// MoreRemain says the server has more pending conversations than the
+	// pages read (MaxPendingPages) hold.
+	MoreRemain bool `json:"more_remain,omitempty"`
 }
 
 // PendingConversation represents a conversation with unread messages.

@@ -14,7 +14,7 @@ import asyncio
 import json
 import time
 import uuid as uuid_mod
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
 from fastapi import HTTPException
@@ -23,6 +23,7 @@ from awid.federation_errors import FederationAuthorityError
 from aweb.messaging.chat import (
     HANG_ON_EXTENSION_SECONDS,
     get_message_history,
+    PENDING_PAGE_DEFAULT,
     get_pending_conversations,
     resolve_session_actor_did,
     wake_chat_session_participants,
@@ -33,7 +34,12 @@ from aweb.messaging.verification import (
     message_verification_status,
     verified_signed_recipient_fields,
 )
-from aweb.messaging.waiting import register_waiting, unregister_waiting
+from aweb.messaging.waiting import (
+    record_session_wait_horizon,
+    register_session_waiting,
+    register_waiting,
+    unregister_waiting,
+)
 from aweb.messaging.chat_read import mark_chat_read as mark_chat_messages_read
 from aweb.mcp.auth import current_agent_wake_publisher, get_auth
 from aweb.mcp.signing import (
@@ -261,10 +267,18 @@ async def _wait_for_replies(
 ) -> tuple[list[dict], bool]:
     session_id_str = str(session_id)
     start = time.monotonic()
+    started_at = datetime.now(timezone.utc)
     absolute_deadline = start + MAX_TOTAL_WAIT_SECONDS
     deadline = start + wait_seconds
+    wait_until = started_at + timedelta(seconds=wait_seconds)
 
-    await register_waiting(redis, session_id_str, participant_did)
+    await register_session_waiting(
+        aweb_db,
+        redis,
+        session_id=session_id,
+        participant_did=participant_did,
+        deadline=wait_until,
+    )
     await wake_chat_session_participants(
         aweb_db, current_agent_wake_publisher(), session_id=session_id
     )
@@ -275,7 +289,9 @@ async def _wait_for_replies(
         while time.monotonic() < deadline:
             now_mono = time.monotonic()
             if now_mono - last_refresh >= 30:
-                await register_waiting(redis, session_id_str, participant_did)
+                await register_waiting(
+                    redis, session_id_str, participant_did, deadline=wait_until
+                )
                 last_refresh = now_mono
 
             new_msgs = await aweb_db.fetch_all(
@@ -312,8 +328,19 @@ async def _wait_for_replies(
                     last_seen_seq = row["seq"]
                     is_hang_on = bool(row["hang_on"])
                     if is_hang_on:
-                        extended = time.monotonic() + HANG_ON_EXTENSION_SECONDS
-                        deadline = min(max(deadline, extended), absolute_deadline)
+                        extended = min(
+                            time.monotonic() + HANG_ON_EXTENSION_SECONDS,
+                            absolute_deadline,
+                        )
+                        if extended > deadline:
+                            wait_until = started_at + timedelta(
+                                seconds=extended - start
+                            )
+                            if redis is not None:
+                                await record_session_wait_horizon(
+                                    aweb_db, session_id=session_id, deadline=wait_until
+                                )
+                            deadline = extended
                     replies.append(
                         {
                             "message_id": str(row["message_id"]),
@@ -625,7 +652,7 @@ async def check_chats(
             participant_did=actor_did,
             participant_agent_id=actor_agent_id,
         )
-        for row in rows:
+        for row in rows[:PENDING_PAGE_DEFAULT]:
             conversations_by_session.setdefault(row["session_id"], row)
     conversations = list(conversations_by_session.values())
     for row in conversations:

@@ -535,13 +535,15 @@ async def test_mcp_wait_returns_a_reply_stamped_before_the_callers_message(
     env = wake_app
     session_id = await _group_chat(env)
     waiting = asyncio.Event()
-    real_register_waiting = chat_tools.register_waiting
+    real_register_waiting = chat_tools.register_session_waiting
 
     async def observed_register_waiting(*args, **kwargs):
+        await real_register_waiting(*args, **kwargs)
         waiting.set()
-        return await real_register_waiting(*args, **kwargs)
 
-    monkeypatch.setattr(chat_tools, "register_waiting", observed_register_waiting)
+    monkeypatch.setattr(
+        chat_tools, "register_session_waiting", observed_register_waiting
+    )
     call = asyncio.create_task(
         mcp_call(
             "alice",

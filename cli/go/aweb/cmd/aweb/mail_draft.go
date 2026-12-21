@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
+	streampolicy "github.com/awebai/aw/aweb/run"
 	"github.com/spf13/cobra"
 )
 
@@ -185,13 +186,15 @@ func draftSlot(draft awid.MessageDraft) string {
 // more, and after how long. Only the server answers 429 (too fast), so only
 // the server path resends. Only the final draft and a step are resent: no
 // later draft of the mail says again what they say. The wait is the answer's
-// Retry-After, or else interval.
+// Retry-After (run.RetryAfterWait, the one parser), or else interval. A value
+// that it reads as its cap (one it cannot read, or one of 5 minutes or more)
+// is no hint: a live draft does not wait that long.
 func draftResendAfter(err error, draft awid.MessageDraft, interval time.Duration) (time.Duration, bool) {
 	if status, ok := awid.HTTPStatusCode(err); !ok || status != http.StatusTooManyRequests || !(draft.Final || draft.Kind == "step") {
 		return 0, false
 	}
 	if header, ok := awid.HTTPRetryAfter(err); ok {
-		if wait, ok := retryAfterHint(header); ok {
+		if wait, ok := streampolicy.RetryAfterWait(header, time.Now()); ok && wait < streampolicy.StreamRetryAfterMax {
 			return wait, true
 		}
 	}

@@ -186,3 +186,19 @@ func TestFormatChatPendingPrefersParticipantStableIDOverLastFromCurrentDID(t *te
 		t.Fatalf("pending output should not leak current did when participant stable identity is known:\n%s", out)
 	}
 }
+
+// When the read stopped before the server's last page, the list says so.
+func TestFormatChatPendingSaysWhenMoreRemain(t *testing.T) {
+	out := formatChatPending(&chat.PendingResult{
+		Pending:    []chat.PendingConversation{{SessionID: "s1", Participants: []string{"bob"}, LastFrom: "bob", UnreadCount: 1}},
+		MoreRemain: true,
+	})
+	if !strings.Contains(out, "More pending conversations remain than the 1 shown.") {
+		t.Fatalf("formatChatPending = %q", out)
+	}
+	if strings.Contains(formatChatPending(&chat.PendingResult{
+		Pending: []chat.PendingConversation{{SessionID: "s1", Participants: []string{"bob"}, LastFrom: "bob"}},
+	}), "remain") {
+		t.Fatal("a complete list says more remain")
+	}
+}

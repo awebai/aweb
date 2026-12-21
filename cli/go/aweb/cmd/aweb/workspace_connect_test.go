@@ -134,6 +134,52 @@ func TestWorkspaceConnectBindsTheHomeToItsTeamsService(t *testing.T) {
 	}
 }
 
+// Without --service, connect takes the service from the team's verified
+// server record: the one place that names the team's choice, and the one
+// --service would have to equal anyway (aweb-aegn.14).
+func TestWorkspaceConnectTakesTheServiceFromTheVerifiedRecord(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	world := newServiceTeam(t, ctx)
+	home, _ := world.seat(t, ctx, "seat")
+
+	out, err := executeWorkspaceConnect(ctx, resolvedHome(t, home), "", world.teamID, world.stack.TXTResolver())
+	if err != nil {
+		t.Fatalf("connect without --service: %v", err)
+	}
+	base, _, err := awid.CanonicalTeamServerURL(world.stack.ServerURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Status != "connected" || out.TeamID != world.teamID || out.AwebURL != base {
+		t.Fatalf("connect %+v, want %s connected at %s", out, world.teamID, base)
+	}
+	service, err := standinghome.LoadService(resolvedHome(t, home), world.teamID)
+	if err != nil {
+		t.Fatalf("the connected home's binding: %v", err)
+	}
+	if service.Base != base {
+		t.Fatalf("binding %+v, want %s", service, base)
+	}
+}
+
+// Without --service and with no published server record, connect says there
+// is no verified service for the team, and sends nothing.
+func TestWorkspaceConnectWithoutARecordSaysNoServiceIsVerified(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	world := newTeamWorld(t, ctx)
+	key := newKey(t)
+	cert := world.admit(t, ctx, "seat", key)
+	home := memberHome(t, world.stack.RegistryURL, world.teamID, "seat", key, cert)
+
+	_, err := executeWorkspaceConnect(ctx, resolvedHome(t, home), "", world.teamID, world.stack.TXTResolver())
+	if err == nil || !strings.Contains(err.Error(), "no team server record is published for "+world.teamID) {
+		t.Fatalf("connect without --service or record: %v, want no verified service", err)
+	}
+	wantUnbound(t, home)
+}
+
 // candidateService is a service at localhost that counts what it receives.
 func candidateService(t *testing.T) (string, func() int32) {
 	t.Helper()
