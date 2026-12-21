@@ -323,7 +323,7 @@ func TestThreadListWalkMatchesWholeReadsOnTheService(t *testing.T) {
 		agent("send", "--conversation-id", plain.ConversationID, "--body", fmt.Sprintf("Step %d.", i)).thread(t)
 	}
 	thinking := open("Thinking")
-	for _, body := range []string{"thinking: Let me look.", "Here it is.", "state: waiting for the review"} {
+	for _, body := range []string{"thinking: Let me look.", "Here it is.", "state: waiting for the review\non: task:fix-the-count"} {
 		agent("send", "--conversation-id", thinking.ConversationID, "--body", body).thread(t)
 	}
 	renamed := open("Renamed")

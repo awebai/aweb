@@ -444,11 +444,14 @@ export function threadOfTurn(awakening, humanId) {
 
 /** What the gate reads in the answer of `aweb mail show --conversation-id <id> --json`, or null
  *  when it cannot tell the thread's state (an answer that is not one, or `thread.unknown`): never
- *  a guess. `passes`: the thread says what is next (resolved, a question open, or waiting).
- *  `waiting`: the line to say again, in a thread that is not resolved, with its second line
- *  `on: <kind>:<id>` when the state names what it waits for (`thread.state.on`). `pending`: the message ID
- *  of a newer state line that could not be verified now (`thread.state_check`): the state may be
- *  out of date, so the gate passes and says nothing (the next turn's gate decides). */
+ *  a guess. `passes`: the thread says what is next (resolved, a question open, or a wait that
+ *  names what it waits for). `settled`: it says so with no waiting line (resolved, or a question
+ *  open). `waiting`: the line to say again, in a thread that is not resolved, with its second
+ *  line `on: <kind>:<id>`: only a wait whose `thread.state.on` names what it waits for in the
+ *  client's forms. A wait that names nothing (an old bare line) is no state: the client refuses
+ *  it, so the bridge never says it again. `pending`: the message ID of a newer state line that
+ *  could not be verified now (`thread.state_check`): the state may be out of date, so the gate
+ *  passes and says nothing (the next turn's gate decides). */
 export function gateOf(answer) {
   let value;
   try { value = JSON.parse(answer); } catch { return null; }
@@ -463,11 +466,13 @@ export function gateOf(answer) {
   const open = thread.questions.some((question) => question?.state === "open");
   const state = thread.state && typeof thread.state === "object" && !Array.isArray(thread.state) ? thread.state : null;
   const note = typeof state?.note === "string" ? state.note.split(/[\r\n]/)[0].trim() : "";
-  // What the line waits for goes again in its second line, when it is of the client's forms.
+  // What the line waits for goes again in its second line: only a wait of the client's forms is
+  // said again.
   const on = state?.on;
   const named = on && typeof on === "object" && Object.hasOwn(WAIT_ON_FORMS, on.kind) && typeof on.id === "string" && WAIT_ON_FORMS[on.kind].test(on.id);
-  const waiting = state?.word === "waiting" ? `state: waiting${note ? ` ${note}` : ""}${named ? `\non: ${on.kind}:${on.id}` : ""}` : null;
-  return { passes: thread.resolved || open || Boolean(waiting), waiting: thread.resolved ? null : waiting, pending: null };
+  const waiting = state?.word === "waiting" && named ? `state: waiting${note ? ` ${note}` : ""}\non: ${on.kind}:${on.id}` : null;
+  const settled = thread.resolved || open;
+  return { passes: settled || Boolean(waiting), settled, waiting: thread.resolved ? null : waiting, pending: null };
 }
 
 /**
@@ -755,6 +760,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       return runClient(["mail", "send", "--conversation-id", conversationId, "--body-file", file], what).then((result) => {
         rmSync(file, { force: true });
         if (result.ok) say(`${oneLine(line)} went to ${conversationId}`);
+        return result;
       });
     };
     // From the moment Claude took the turn's message, every workingEveryMs, until the turn ends.
@@ -773,9 +779,11 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     };
     const stopWorking = (turn) => { if (turn?.workingTimer) { clearTimer(turn.workingTimer); turn.workingTimer = null; } };
     // The gate, after the turn's reply: one read of the thread's state. It passes when the thread
-    // is resolved, a question is open in it, or it waits (that line is said again: the working
-    // lines came after it). Else the agent gets one extra turn, and after that one the bridge says
-    // `idle`. A read that fails or cannot tell makes no gate. A newer state line that could not be
+    // is resolved, a question is open in it, or it waits on a thing that it names (that line is
+    // said again: the working lines came after it). A wait that names nothing, and a wait whose
+    // send the client refuses (exit 2: say, it waits on the agent itself), are no state. Else the
+    // agent gets one extra turn, and after that one the bridge says `idle`: the bridge never
+    // leaves a thread with a wait that names nothing. A read that fails or cannot tell makes no gate. A newer state line that could not be
     // verified now (`state_check`) passes, and nothing is sent: `idle` over it would be a guess.
     // A turn on the thread that started after this one (`generation`, taken when this turn
     // ended), or that runs or waits, has its own gate: this one gives way to it, before its read
@@ -794,12 +802,21 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         const state = gateOf(result.stdout);
         if (!state) return say(`the thread's state of ${thread} cannot be told now: no gate for this turn`);
         if (state.pending) return say(`the state line ${oneLine(state.pending, 80)} of ${thread} could not be verified now: the gate passes, and the next turn's gate decides`);
-        if (state.waiting) return sendState(thread, state.waiting, "sending the waiting line again");
+        const noState = () => {
+          if (turn.gateTurn) return sendState(thread, IDLE_LINE, "sending the idle line");
+          if (ended || stopping) return;
+          say(`the thread ${thread} says nothing about what is next: Claude is asked one time`);
+          enqueue({ label: `the gate of the thread ${thread}: its text reaches nobody`, target: null, read: null, thread, gateTurn: true, input: gateNotice(thread) });
+        };
+        if (state.waiting) {
+          return sendState(thread, state.waiting, "sending the waiting line again").then((sent) => {
+            if (sent.code !== 2 || state.settled || givesWay()) return;
+            say(`the client refused the waiting line of ${thread}: it names nothing that the thread may wait for`);
+            return noState();
+          });
+        }
         if (state.passes) return;
-        if (turn.gateTurn) return sendState(thread, IDLE_LINE, "sending the idle line");
-        if (ended || stopping) return;
-        say(`the thread ${thread} says nothing about what is next: Claude is asked one time`);
-        enqueue({ label: `the gate of the thread ${thread}: its text reaches nobody`, target: null, read: null, thread, gateTurn: true, input: gateNotice(thread) });
+        return noState();
       });
     };
     // What the bridge's end waits for, besides the client's runs: each gate that started.

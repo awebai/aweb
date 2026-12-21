@@ -448,10 +448,16 @@ What the bridge does with each thing that arrives:
     bridge reads the thread's state one time
     (`aweb mail show --conversation-id <id> --newest 1 --json`, its `thread`).
     It passes when the thread is resolved, a question is open in it, or its
-    `state` is `waiting`. A `waiting` line in a thread that is not resolved is
-    sent again, because the turn's working lines came after it. It is sent
-    with its second line, `on: <kind>:<id>`, when `state.on` names what it
-    waits for in the client's forms (`aweb mail state`).
+    `state` is `waiting` with a `state.on` that names what it waits for in
+    the client's forms (`aweb mail state`). That `waiting` line, in a thread
+    that is not resolved, is sent again with its second line,
+    `on: <kind>:<id>`, because the turn's working lines came after it. A
+    wait that names nothing (an old bare line) is no state, and is never
+    sent again: the client refuses it. When the client refuses the line
+    that is sent again (exit 2: an old `on: agent:<the agent itself>`, say),
+    the thread has no state either, unless it is resolved or a question is
+    open in it. So the bridge never leaves a thread with a wait that names
+    nothing.
   - **When none holds,** the agent gets one more turn, one time, whose text
     reaches nobody: a notice (`notice="thread_state_missing"`) that says the
     thread is open and says nothing about what is next, and names the three

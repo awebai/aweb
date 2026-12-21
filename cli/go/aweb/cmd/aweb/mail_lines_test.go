@@ -45,7 +45,7 @@ func everyLine(conversation string) []string {
 		"parent: " + conversation,
 		"thinking: Let me look at the thread.",
 		"points: Two to go\n<items boxes>\n  <item>One</item>\n  <item done>Two</item>\n</items>",
-		"state: waiting for the review",
+		"state: waiting for the review\non: task:fix-the-count",
 		"starting: scratch-one | A better title",
 		"title: A better title",
 		"moved: " + conversation,
