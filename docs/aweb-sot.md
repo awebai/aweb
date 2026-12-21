@@ -823,7 +823,8 @@ write so that reads take a page of rows instead of counting history:
   readiness waits until its phase is `done`.
 - `recipient_change_heads` keeps each recipient's last change sequence number.
 - `recipient_changes` records each recipient's committed changes (mail, chat,
-  reads, sessions, control signals, app events and subscriptions) in sequence
+  reads, sessions, control signals, app events and subscriptions, and passive
+  mail) in sequence
   order, for cursor replay on `GET /v1/events/stream`.
 - `chat_participant_state` keeps one row per chat session and participant: its
   read watermark, its unread count, the session's latest message and, while a
