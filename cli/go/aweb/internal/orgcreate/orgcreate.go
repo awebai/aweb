@@ -251,9 +251,20 @@ func beginUnder(o Options, prepare, signing bool) (*operation, func(), error) {
 	if signing {
 		take = awconfig.TryLockShared
 	}
+	// Only a lock that another call holds is founding_in_progress, which a
+	// caller may wait for and retry. A lock file that cannot be opened or
+	// locked for another reason is that error, with its path.
 	lock, err := take(lockPath)
-	if err != nil {
+	if errors.Is(err, awconfig.ErrLockUnavailable) {
 		return nil, nil, refuse("founding_in_progress", "Another call owns this founder setup; retry the same command when it finishes.")
+	}
+	if err != nil {
+		// An open's error already names the file: the message names it once.
+		var pathErr *os.PathError
+		if errors.As(err, &pathErr) && pathErr.Path == lockPath {
+			err = fmt.Errorf("%s: %w", pathErr.Op, pathErr.Err)
+		}
+		return nil, nil, fmt.Errorf("founder lock %s: %w", lockPath, err)
 	}
 	finish := func() { _ = lock.Close() }
 	op := &operation{options: o, home: o.Home, store: awconfig.RecoveryFile{Home: awconfig.IdentityHome{Root: o.Home, Source: awconfig.IdentityHomeFlag}, Name: "founder.json"}}
