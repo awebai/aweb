@@ -2116,11 +2116,15 @@ lost connection can follow a commit whose acknowledgement was lost, or an
 earlier statement of the same request that already committed. So retry a
 write with the same idempotency key, such as the `message_id` of a send, so
 that a request that already took effect is recognised rather than repeated.
-The `aw` client already behaves this way. Its request transport does not
-retry a 503 that carries `Retry-After` by itself. It returns the answer to the
-caller, and its brief automatic retries cover only a bare 503, and only for
-safe methods and for sends that carry a `message_id`. The event stream waits
-out `Retry-After` before it reconnects
+The `aw` client already behaves this way. `database_unavailable` always
+carries `Retry-After`, so the client's request transport never retries it
+automatically: it always returns the answer to the caller. The transport's
+brief automatic retries cover only a bare 503 without `Retry-After`. Even
+then, they cover only safe methods and these idempotent sends: a POST with a
+`message_id` to `/v1/messages` (not one with `new_conversation`, where a
+lost response must not cause a second fresh send), to `/v1/chat/sessions`,
+or to `/v1/chat/sessions/{id}/messages`. The event stream waits out
+`Retry-After` before it reconnects
 ([event-stream client policy](event-stream-client-policy.md)).
 
 ### Server lifecycle
