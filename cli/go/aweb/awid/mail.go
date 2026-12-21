@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 type MessagePriority string
@@ -1017,6 +1019,7 @@ func receivedMailMessage(m *InboxMessage) receivedMessage {
 		signingKeyID:            m.SigningKeyID,
 		signedPayload:           m.SignedPayload,
 		senderMembership:        m.SenderMembership,
+		idChain:                 m.IDChain,
 		rotationAnnouncement:    m.RotationAnnouncement,
 		replacementAnnouncement: m.ReplacementAnnouncement,
 		subject:                 m.Subject,
@@ -1092,6 +1095,22 @@ func signedMailPriority(priority MessagePriority) string {
 // (docs/mail-and-chat.md, "Live drafts of a mail"). Text is the whole text
 // so far. The server stores nothing; the mail sent with the same MessageID
 // replaces the draft.
+//
+// Kind says what the draft is, so that a reader never guesses it from the
+// order or the time of the drafts:
+//   - "text": the mail so far;
+//   - "thinking": one line that the author wrote about what it does now;
+//   - "model_thinking": the thinking of the author's model so far, as the
+//     model's service gives it. It is never part of the mail;
+//   - "received" and "thinking_started": marks. The author has the mail that
+//     the draft answers; the author's model thinks, at the start or about
+//     the result of a step. A mark has no text and is never final;
+//   - "step": the author started one step of work with a tool. Its text is
+//     the author's own description of the step, one line of at most
+//     MaxMessageDraftStepChars characters, or empty. It is never final.
+//
+// A draft of kind "text" is the mail so far. Every other kind is a status: it
+// says what happens now, and leaves the mail so far as it is.
 type MessageDraft struct {
 	ConversationID string `json:"-"`
 	MessageID      string `json:"message_id"`
@@ -1102,6 +1121,12 @@ type MessageDraft struct {
 	Final          bool   `json:"final"`
 }
 
+// IsMessageDraftMark reports whether kind is a mark: a draft that says only
+// that a thing happened, with no text.
+func IsMessageDraftMark(kind string) bool {
+	return kind == "received" || kind == "thinking_started"
+}
+
 // MaxMessageDraftTextBytes is the server's bound on a draft's text.
 const MaxMessageDraftTextBytes = 32 * 1024
 
@@ -1109,25 +1134,64 @@ const MaxMessageDraftTextBytes = 32 * 1024
 // one mail by one sender (MIN_DRAFT_INTERVAL_MS); a faster draft is refused.
 const MessageDraftMinInterval = 100 * time.Millisecond
 
+// MaxMessageDraftStepChars is the server's bound on a step draft's text, in
+// characters (MAX_DRAFT_STEP_CHARS).
+const MaxMessageDraftStepChars = 120
+
+// checkStepText refuses a step's text that is not one short line of plain
+// text: a reader shows it as it is, beside the mail so far. It refuses what
+// the server refuses: the Unicode categories Cc, Zl and Zp.
+func checkStepText(text string) error {
+	if utf8.RuneCountInString(text) > MaxMessageDraftStepChars {
+		return fmt.Errorf("aweb: a step draft's text is at most %d characters", MaxMessageDraftStepChars)
+	}
+	for _, r := range text {
+		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
+			return errors.New("aweb: a step draft's text is one line, with no control character")
+		}
+	}
+	return nil
+}
+
+// Validate refuses a draft that no reader would take, and sets the default
+// kind. It asks nothing of a server.
+func (d *MessageDraft) Validate() error {
+	if !IsUUID(d.ConversationID) || !IsUUID(d.MessageID) || !IsUUID(d.InReplyTo) {
+		return errors.New("aweb: a draft needs the UUIDs of its conversation, its message and the mail it answers")
+	}
+	if d.Seq < 1 {
+		return errors.New("aweb: a draft's seq starts at 1")
+	}
+	switch d.Kind {
+	case "":
+		d.Kind = "text"
+	case "text", "thinking", "model_thinking":
+	case "received", "thinking_started":
+		if d.Text != "" || d.Final {
+			return fmt.Errorf("aweb: a %s draft is a mark: it has no text and is never final", d.Kind)
+		}
+	case "step":
+		if d.Final {
+			return errors.New("aweb: a step draft is never final")
+		}
+		if err := checkStepText(d.Text); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("aweb: a draft's kind is text, thinking, model_thinking, step, received or thinking_started, not %q", d.Kind)
+	}
+	if len(d.Text) > MaxMessageDraftTextBytes {
+		return fmt.Errorf("aweb: a draft's text is at most %d bytes", MaxMessageDraftTextBytes)
+	}
+	return nil
+}
+
 // SendMessageDraft shows the other participants of a mail conversation a
 // mail while it is written. It is unsigned and best effort: a draft that
 // fails is not retried, the next one replaces it.
 func (c *Client) SendMessageDraft(ctx context.Context, draft MessageDraft) error {
-	if !IsUUID(draft.ConversationID) || !IsUUID(draft.MessageID) || !IsUUID(draft.InReplyTo) {
-		return errors.New("aweb: a draft needs the UUIDs of its conversation, its message and the mail it answers")
-	}
-	if draft.Seq < 1 {
-		return errors.New("aweb: a draft's seq starts at 1")
-	}
-	switch draft.Kind {
-	case "":
-		draft.Kind = "text"
-	case "text", "thinking":
-	default:
-		return fmt.Errorf("aweb: a draft's kind is text or thinking, not %q", draft.Kind)
-	}
-	if len(draft.Text) > MaxMessageDraftTextBytes {
-		return fmt.Errorf("aweb: a draft's text is at most %d bytes", MaxMessageDraftTextBytes)
+	if err := draft.Validate(); err != nil {
+		return err
 	}
 	var out struct {
 		Status string `json:"status"`

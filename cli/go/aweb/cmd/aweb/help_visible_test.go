@@ -1,0 +1,86 @@
+package main
+
+import (
+	"bytes"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/spf13/cobra"
+)
+
+// Help shows a person what they use: the commands the install guides
+// (docs/native-aweb-install.md, own-domain-install.md, own-servers-install.md)
+// and the product spec's Appendix H, what people use it for, name. Every
+// other command is plumbing, hidden from help and still run as before
+// (aweb-adyx.11.11, V1).
+func TestHelpShowsWhatAPersonUses(t *testing.T) {
+	root := newRootCommand(&bytes.Buffer{}, &bytes.Buffer{})
+	var shown []string
+	var walk func(*cobra.Command)
+	walk = func(cmd *cobra.Command) {
+		for _, child := range cmd.Commands() {
+			if !child.IsAvailableCommand() || child.Name() == "completion" {
+				continue
+			}
+			shown = append(shown, strings.TrimPrefix(child.CommandPath(), "aweb "))
+			walk(child)
+		}
+	}
+	walk(root)
+	slices.Sort(shown)
+	want := slices.Clone(shownCommands)
+	slices.Sort(want)
+	if !slices.Equal(shown, want) {
+		t.Fatalf("help shows:\n%s\nwant:\n%s", strings.Join(shown, "\n"), strings.Join(want, "\n"))
+	}
+
+	// Hidden is not removed: a hidden command and its help still run.
+	for _, args := range [][]string{{"id", "team", "list"}, {"mail", "sync"}} {
+		var out bytes.Buffer
+		if exit := runCLI(append(args, "--help"), &out, &out); exit != 0 || !strings.Contains(out.String(), "Usage:") {
+			t.Fatalf("a hidden command's help %v: exit %d: %s", args, exit, out.String())
+		}
+	}
+	// mail sync is a program's stream: a person's mail help does not list it.
+	var mail bytes.Buffer
+	if exit := runCLI([]string{"mail", "--help"}, &mail, &mail); exit != 0 || strings.Contains(mail.String(), "\n  sync ") {
+		t.Fatalf("mail --help lists sync: exit %d: %s", exit, mail.String())
+	}
+}
+
+// What help shows is said in the product spec's words (aweb-adyx.11.11, V2):
+// none of the words its words table retires (namespace, controller, seat,
+// standing; a certificate only as the spec's team certificate), and none of
+// its "Words that go". Names keep theirs until they are renamed, which
+// changes behaviour: the command `workspace connect` becomes `team connect`
+// (V3), `id namespace` waits on its own decision, and the flag
+// --controller-key stays for now. Only the names themselves are left out: in
+// a usage line, a command list and cobra's "help for" label.
+func TestHelpSaysTheSpecsWords(t *testing.T) {
+	retired := regexp.MustCompile(`(?i)\b(namespaces?|controllers?|seats?|standing|fleet|instances?|operators?|deployments?|messaging provider|oats|workspaces?)\b`)
+	certificate := regexp.MustCompile(`(?i)\bcertificates?\b`)
+	spec := regexp.MustCompile(`(?i)\bteam(?:'s)? certificate\b`)
+	names := regexp.MustCompile(`\baweb (?:id namespace|workspace)\b|help for (?:namespace|workspace)|^\s*(?:namespace|workspace)\s{2,}|--controller-key\b`)
+	for _, path := range append([]string{""}, shownCommands...) {
+		// An agent verb's help is the framework's (aweb hands it over); its
+		// line on the root page is aweb's, and is read there.
+		if _, verb := frameworkVerbs[path]; verb {
+			continue
+		}
+		var out bytes.Buffer
+		if exit := runCLI(append(strings.Fields(path), "--help"), &out, &out); exit != 0 {
+			t.Fatalf("aweb %s --help: exit %d: %s", path, exit, out.String())
+		}
+		for _, line := range strings.Split(out.String(), "\n") {
+			line = names.ReplaceAllString(line, "")
+			if word := retired.FindString(line); word != "" {
+				t.Errorf("aweb %s --help says %q: %s", path, word, strings.TrimSpace(line))
+			}
+			if len(certificate.FindAllString(line, -1)) > len(spec.FindAllString(line, -1)) {
+				t.Errorf("aweb %s --help says certificate outside the team's: %s", path, strings.TrimSpace(line))
+			}
+		}
+	}
+}

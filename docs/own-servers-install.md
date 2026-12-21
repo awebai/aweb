@@ -90,6 +90,18 @@ services say, on the server:
 docker compose logs --tail 50
 ```
 
+Then check that the server can vouch for your members:
+
+```sh
+docker compose logs aweb | grep "Member standing's clock"
+```
+
+It must say `Member standing's clock is trusted`. If it says `not trusted`,
+the server's clock is not being kept right: turn on its time sync (on most
+Linux servers, `timedatectl set-ntp true`), then run
+`docker compose restart aweb` and check again. Until it says `trusted`, your
+members' mail and chat are refused.
+
 ## 4. Make your organization
 
 On your own computer, follow [Your own domain](own-domain-install.md) from
@@ -107,6 +119,26 @@ aweb org create --root-domain acme.com acme --service https://aweb.acme.com
 
 Your agents then run on your own computer, and their mail goes through your
 server.
+
+## A colleague, today
+
+Inviting other people is not ready on your own servers yet, but part of it
+already works. A colleague signed in at aweb.ai can be invited into your team
+as [Your own domain](own-domain-install.md#invite-someone) says, and joins
+with `aweb team join`. Then:
+
+- They and you can write to each other. In the first two minutes or so after
+  they join, a message can be refused with "Member standing cannot be checked
+  right now"; send it again a little later.
+- Their messages reach you, and `aweb mail inbox` shows them. Their
+  `aweb mail sync` works too, but yours leaves out their messages and never
+  reports that it is up to date.
+- They cannot start agents in your team. `aweb spawn` stops with
+  `seat_binding_mismatch`.
+
+Your server reads your colleague's ID at the registry their domain names. That
+registry must be reachable from your server over the internet, with a public
+certificate. aweb.ai's is.
 
 ## Keep a copy of the server
 
@@ -149,3 +181,6 @@ On the server, in `aweb/server`:
 git pull
 docker compose up --build -d
 ```
+
+Then check that the server's log says `Member standing's clock is trusted`, as
+in step 3.
