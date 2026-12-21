@@ -1,13 +1,16 @@
 // scripts/install-aweb.sh as a person runs it from the install page: piped to
 // sh, it downloads this platform's release from an aweb-v release over HTTPS,
-// verifies every file against the release's checksums.txt and installs it, or
-// refuses and installs nothing. The release is scripts/build-aweb-release.sh's,
-// served by a local HTTPS server with its own certificate. Builds from the
+// verifies the signed release manifest and every file against it and the
+// release's checksums.txt, and installs it, or refuses and installs nothing.
+// The release is scripts/build-aweb-release.sh's, signed with a test key by
+// scripts/aweb-release-manifest.mjs, and the installer is the committed one
+// with that key pinned (scripts/generate-aweb-install-verifier.mjs). A local
+// HTTPS server with its own certificate serves the release. Builds from the
 // committed HEAD, so it needs a clean framework/ and cli/go, a Node that runs
 // npm, curl and openssl. Slow: it builds the release once.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -15,7 +18,6 @@ import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
-const INSTALLER = readFileSync(join(ROOT, 'scripts', 'install-aweb.sh'), 'utf8');
 const VERSION = '0.0.1';
 const PLATFORM = { 'darwin-arm64': 'darwin-arm64', 'linux-x64': 'linux-amd64' }[`${process.platform}-${process.arch}`];
 
@@ -31,6 +33,48 @@ mkdirSync(nodeBin, { mode: 0o700 });
 writeFileSync(join(nodeBin, 'node'), `#!/bin/sh\nexec '${process.execPath}' "$@"\n`, { mode: 0o700 });
 let server, base, ca;
 
+// The test release key, pinned in the installer the tests run, and another.
+const keypair = () => {
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  return { privateKey, raw: Buffer.from(publicKey.export({ format: 'jwk' }).x, 'base64url').toString('base64') };
+};
+const releaseKey = keypair(), otherKey = keypair();
+const script = name => join(ROOT, 'scripts', name);
+// An installer with these pins, as the generator writes one.
+function pinnedInstaller(name, pins) {
+  const pinsFile = join(root, `${name}-pins.json`), output = join(root, `${name}-install-aweb.sh`);
+  writeFileSync(pinsFile, JSON.stringify(pins));
+  const generated = spawnSync(process.execPath, [script('generate-aweb-install-verifier.mjs'), '--pins', pinsFile, '--output', output], { encoding: 'utf8' });
+  assert.equal(generated.status, 0, generated.stderr);
+  return { pinsFile, installer: readFileSync(output, 'utf8') };
+}
+const PINNED = pinnedInstaller('test', { keys: { 'aweb-test': releaseKey.raw }, minimum_version: VERSION });
+const INSTALLER = PINNED.installer;
+
+// Sign the release in dir with key, as the operator does: the publisher
+// attaches the raw signature of release-statement.txt.
+function signRelease(dir, key = releaseKey, keyId = 'aweb-test') {
+  const raw = join(dir, '..', 'raw-signature');
+  writeFileSync(raw, sign(null, readFileSync(join(dir, 'release-statement.txt')), key.privateKey));
+  rmSync(join(dir, 'release-manifest.sig'), { force: true });
+  const attached = spawnSync(process.execPath, [script('aweb-release-manifest.mjs'), 'attach-signature', '--dir', dir, '--key-id', keyId,
+    '--raw-signature', raw, '--pins', PINNED.pinsFile], { encoding: 'utf8' });
+  rmSync(raw);
+  return attached;
+}
+// Write and sign a new manifest over dir's files: a consistent release,
+// signed by the release key, whatever its files say.
+function resign(dir, version = VERSION) {
+  const commit = JSON.parse(readFileSync(join(dir, 'release-manifest.json'), 'utf8')).source_commit;
+  for (const name of ['release-manifest.json', 'release-statement.txt', 'release-manifest.sig']) rmSync(join(dir, name), { force: true });
+  const created = spawnSync(process.execPath, [script('aweb-release-manifest.mjs'), 'create', '--dir', dir, '--version', version, '--commit', commit], { encoding: 'utf8' });
+  assert.equal(created.status, 0, created.stderr);
+  // The publisher verifies what it signs, so a release for another version
+  // is signed by hand.
+  const signed = signRelease(dir);
+  if (version === VERSION) assert.equal(signed.status, 0, signed.stderr);
+}
+
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 before(async () => {
@@ -38,6 +82,8 @@ before(async () => {
   const release = join(root, 'release');
   const built = spawnSync('bash', [join(ROOT, 'scripts', 'build-aweb-release.sh'), '--version', VERSION, '--out', release], { encoding: 'utf8' });
   assert.equal(built.status, 0, built.stderr);
+  const signed = signRelease(release);
+  assert.equal(signed.status, 0, signed.stderr);
   // Each case is a copy of the release, served under its own path.
   mkdirSync(served);
   cpSync(release, join(served, 'release'), { recursive: true });
@@ -78,16 +124,18 @@ function release(name, change = () => {}) {
   return `${base}/${name}`;
 }
 
-// Rewrite one file and its checksums.txt line, as a consistent but wrong release.
+// Rewrite one file and its checksums.txt line, and sign the result: a
+// consistent, signed, but wrong release.
 function rewrite(dir, name, edit) {
   const file = join(dir, name);
   writeFileSync(file, edit(readFileSync(file, 'utf8')));
   const list = join(dir, 'checksums.txt');
   writeFileSync(list, readFileSync(list, 'utf8').replace(new RegExp(`^[0-9a-f]{64}  ${name}$`, 'm'), `${sha256(readFileSync(file))}  ${name}`));
+  resign(dir);
 }
 
 let homes = 0;
-function install({ url, version = VERSION, env = {}, path = process.env.PATH, files = {} } = {}) {
+function install({ url, version = VERSION, env = {}, path = process.env.PATH, files = {}, installer = INSTALLER } = {}) {
   const home = join(root, `home-${++homes}`);
   mkdirSync(home, { mode: 0o700 });
   for (const [name, content] of Object.entries(files)) writeFileSync(join(home, name), content);
@@ -96,7 +144,7 @@ function install({ url, version = VERSION, env = {}, path = process.env.PATH, fi
   // null: no AWEB_VERSION at all.
   if (version !== null) variables.AWEB_VERSION = version;
   // As the install page runs it: curl ... | sh, from wherever the person is.
-  const run = spawnSync('sh', ['-s'], { input: INSTALLER, encoding: 'utf8', cwd: home, env: variables });
+  const run = spawnSync('sh', ['-s'], { input: installer, encoding: 'utf8', cwd: home, env: variables });
   return { ...run, home, release: join(home, '.local', 'share', 'aweb', version ?? ''), link: join(home, '.local', 'bin', 'aweb') };
 }
 
@@ -131,17 +179,43 @@ test('a release without its checksums, or whose files do not match them, is refu
     new RegExp(`${installer} does not match checksums\\.txt`));
   refused(install({ url: release('unlisted', dir => rewrite(dir, 'checksums.txt', text => text.replace(new RegExp(`^.*  ${receipt}\\n`, 'm'), ''))) }),
     new RegExp(`checksums\\.txt has no entry for ${receipt.replaceAll('.', '\\.')}`));
-  refused(install({ url: release('twice', dir => appendFileSync(join(dir, 'checksums.txt'), `${'0'.repeat(64)}  ${archive}\n`)) }),
+  refused(install({ url: release('twice', dir => { appendFileSync(join(dir, 'checksums.txt'), `${'0'.repeat(64)}  ${archive}\n`); resign(dir); }) }),
     new RegExp(`checksums\\.txt has more than one entry for ${archive.replaceAll('.', '\\.')}`));
   refused(install({ url: release('no-installer', dir => rmSync(join(dir, installer))) }),
     new RegExp(`could not download ${installer}`));
-  refused(install({ url: release('empty-checksums', dir => writeFileSync(join(dir, 'checksums.txt'), '')) }),
+  refused(install({ url: release('empty-checksums', dir => { writeFileSync(join(dir, 'checksums.txt'), ''); resign(dir); }) }),
     /checksums\.txt has no entry for/);
   // Consistent with its checksums, but not the release asked for.
   refused(install({ url: release('other-version', dir => rewrite(dir, receipt, text => text.replace(`"version": "${VERSION}"`, '"version": "0.0.0-rc.2"'))) }),
     new RegExp(`${receipt.replaceAll('.', '\\.')} is for aweb 0\\.0\\.0-rc\\.2, not ${VERSION.replaceAll('.', '\\.')}`));
   refused(install({ url: release('other-target', dir => rewrite(dir, receipt, text => text.replace(/"target": "[^"]+"/, '"target": "linux/riscv64"'))) }),
     new RegExp(`${receipt.replaceAll('.', '\\.')} is for linux/riscv64`));
+});
+
+test('a release that is not signed by a pinned key, for this version, over these files, is refused before anything is installed', () => {
+  const archive = `aweb-${VERSION}-${PLATFORM}.tar.gz`;
+  refused(install({ url: release('no-manifest', dir => rmSync(join(dir, 'release-manifest.json'))) }),
+    /could not download release-manifest\.json/);
+  refused(install({ url: release('unsigned', dir => rmSync(join(dir, 'release-manifest.sig'))) }),
+    /could not download release-manifest\.sig/);
+  refused(install({ url: release('other-key', dir => signRelease(dir, otherKey)) }), /not signed by pinned key aweb-test/);
+  refused(install({ url: release('unpinned-key', dir => signRelease(dir, otherKey, 'aweb-other')) }), /signed with key "aweb-other", which this installer does not pin/);
+  // checksums.txt changed after signing: refused before any other file is downloaded.
+  refused(install({ url: release('changed-checksums', dir => appendFileSync(join(dir, 'checksums.txt'), `${'0'.repeat(64)}  extra\n`)) }),
+    /checksums\.txt does not match the signed manifest/);
+  // An archive changed with its checksums.txt line, not re-signed.
+  refused(install({ url: release('changed-pair', dir => {
+    appendFileSync(join(dir, archive), 'x');
+    const list = join(dir, 'checksums.txt');
+    writeFileSync(list, readFileSync(list, 'utf8').replace(new RegExp(`^[0-9a-f]{64}  ${archive.replaceAll('.', '\\.')}$`, 'm'), `${sha256(readFileSync(join(dir, archive)))}  ${archive}`));
+  }) }), /checksums\.txt does not match the signed manifest/);
+  // Signed by the release key, for another version, at this version's address.
+  refused(install({ url: release('signed-other-version', dir => resign(dir, '0.0.2')) }), /signed as aweb 0\.0\.2, not 0\.0\.1/);
+  // The committed installer pins no key yet, and refuses every release.
+  refused(install({ url: `${base}/good`, installer: readFileSync(script('install-aweb.sh'), 'utf8') }), /pins no release key/);
+  // A release older than the installer's minimum.
+  const floor = pinnedInstaller('floor', { keys: { 'aweb-test': releaseKey.raw }, minimum_version: '0.0.2' });
+  refused(install({ url: `${base}/good`, installer: floor.installer }), /aweb 0\.0\.1 is older than 0\.0\.2/);
 });
 
 test('a release source that is not HTTPS, a version that is not a release version, or a mirror without a version is refused', () => {

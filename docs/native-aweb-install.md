@@ -57,10 +57,11 @@ installer and no other. If the check fails, the command stops with `FAILED`
 and runs nothing.
 
 The installer downloads the newest aweb release for your machine from
-[aweb's releases](https://github.com/awebai/aweb/releases). It checks every file
-against the release's `checksums.txt` before it installs anything. If the
-checksums are missing, or a file doesn't match them, it stops and installs
-nothing.
+[aweb's releases](https://github.com/awebai/aweb/releases). Before it installs
+anything, it checks that aweb's release key signed the release, for exactly
+that version, and that every file matches the signed list and the release's
+`checksums.txt`. If the signature is missing or wrong, or a file doesn't
+match, it stops and installs nothing.
 
 To install a particular release, name it in the last line. On macOS:
 
