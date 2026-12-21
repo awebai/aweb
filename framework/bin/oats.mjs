@@ -113,6 +113,7 @@ const { observeResolvedDeployment } = await kernelImport("resolved-deployment", 
 const { SESSION_RESUME_FEATURE } = await kernelImport("session-resume-contract", () => import("../lib/session-resume-contract.mjs"));
 const { BOARD_API, BUILTIN_SESSION_BACKENDS, KERNEL_FEATURES, LAUNCH_HARNESSES, READER_API, SESSION_PROVIDER_NAME_RE } = await kernelImport("kernel-features", () => import("../lib/kernel-features.mjs"));
 const { declaredTopLevelThreads } = await kernelImport("top-level-threads", () => import("../lib/top-level-threads.mjs"));
+const { forThreadOfFlags } = await kernelImport("thread-tie", () => import("../lib/thread-tie.mjs"));
 const { inheritedContextRefusal } = await kernelImport("captured-context", () => import("../lib/captured-context.mjs"));
 const { callSession, parseMaxAge, readBudget } = await kernelImport("read-call", () => import("../lib/read-call.mjs"));
 const { cachedWorkspace, legacyLayoutProblems, statusAnswer, statusView } = await kernelImport("roster-read", () => import("../lib/roster-read.mjs"));
@@ -1609,6 +1610,7 @@ async function instanceUpgradeCmd(name, bail) {
     }
     // Feature top-level-threads: the home's record, set to its soul's value (or restored by an undo).
     if (result.topLevelThreads) { const said = (v) => (v === null ? "not recorded" : String(v)); console.log(`  top-level threads: ${said(result.topLevelThreads.from)} → ${said(result.topLevelThreads.to)}`); }
+    if (result.teamTopLevelThreads) { const said = (v) => (v === null ? "not recorded" : v.length ? v.join(", ") : "none"); console.log(`  team's top-level threads: ${said(result.teamTopLevelThreads.from)} → ${said(result.teamTopLevelThreads.to)}`); }
     for (const row of result.kept || []) console.log(`  ${row.capability}: kept (${row.reason})`);
     for (const row of result.memberDrift || []) console.log(`  ${row.module}: member drift (${row.reason || row.status}); respawn to move it`);
     if (planOnly) console.log(`  home changed since spawn: ${result.homeChangedSinceSpawn ? "yes (retire preserves a recovery copy)" : "no"}`);
@@ -3052,6 +3054,10 @@ async function spawnCmd() {
   // --team <label>: the one team this start joins (aweb product spec §14), checked against the soul's teams here.
   const teamFlag = flag("team");
   if (teamFlag === true || (teamFlag !== undefined && !String(teamFlag).trim())) bail("E_BAD_ARGS", "--team needs a team label");
+  // Feature thread-tie: the thread the agent works for, refused here before any side effect; a preview
+  // checks it and shows nothing of it, and only an apply records it (lib/thread-tie.mjs).
+  const forThreadTie = forThreadOfFlags({ forThread: flag("for-thread"), threadTitle: flag("thread-title"), doing: flag("doing"), forTask: flag("for-task") });
+  if (forThreadTie.problem) bail("E_BAD_ARGS", forThreadTie.problem);
   const { permanentForegroundFD } = await import("../lib/permanent-run-foreground.mjs");
   if (permanentForegroundFD() !== null && flag("permanent") === undefined) {
     bail("E_BAD_ARGS", "--identity-home before spawn requires an explicit permanent declaration");
@@ -3337,6 +3343,7 @@ async function spawnCmd() {
       launch: !args.includes("--no-launch"),
       ...(triggerEvent ? { triggerEvent } : {}),
       ...(automation ? { automation } : {}),
+      ...(forThreadTie.record && !isPreview ? { forThread: forThreadTie.record } : {}),
       // K6: --preview decides everything and touches nothing; --base <ref>
       // selects a worktree's start point; --model @native-default is the
       // explicit "harness's own default" (distinct from omitting --model).
@@ -5666,6 +5673,10 @@ Usage:
       [--work-dir <owner-work>]             attached: the owner's work tree (always a child)
       [--permanent <name>]                  a run of a declared permanent agent of this team
                                             (aweb spawn from an organization; requires --team)
+      [--for-thread <conversation_id>]      the thread the agent works for, kept in its home:
+      [--thread-title <title>]              with --thread-title it opens its own thread under
+      [--doing <text>] [--for-task <slug>]  that one; with --doing it opens none (--for-task:
+                                            the Task it does, with --doing only)
       [--branch <b>] [--base <ref>]          worktree branch and starting ref;
                                             --base: worktree only; defaults to the soul
                                             commit observed by spawn (#445)

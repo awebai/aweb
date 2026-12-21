@@ -160,7 +160,17 @@ when that soul has no `threads.topLevel`: the plan's
 `topLevelThreads: {from, to}`, null for no record. That
 alone is a change, so a home spawned before the feature gets its record from
 `aweb refresh` when nothing else moves; an undo restores the previous home's
-record, or its lack of one. `--members --plan` is read-only and
+record, or its lack of one. In an organisation directory it also writes
+the record of the souls of the home's team that may hold top-level threads
+(feature `thread-tie`, `instance.json` `teamTopLevelThreads`: the sorted
+names of the souls the team offers whose `threads.topLevel` is `true`, `[]`
+for none) whenever it is not what `aweb-org.yaml` and the souls say now, and
+takes it away when the file no longer lists the home's team, or outside an
+organisation directory: the plan's `teamTopLevelThreads: {from, to}`, null
+for no record. That alone is a change too. When a soul the team may offer
+could not be read on this host, it keeps the record as it is; an undo
+restores the previous home's. The record of the thread the agent works for
+(`forThread`) is never changed by an upgrade. `--members --plan` is read-only and
 works on a running home too; applying still requires a stopped home. In an
 organisation directory (`aweb-org.yaml`), `--members` resolves `oats.framework`
 from the running build's own bound `pair` in memory rather than trusting a

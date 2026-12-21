@@ -198,29 +198,40 @@ func TestMatterOfEscape(t *testing.T) {
 	}
 }
 
-// The refusal's order: an escape refuses nothing and reads no child; then
-// children; then, with no Task, the open points.
+// The refusal's order: an escape refuses nothing and reads no child and no
+// agent; then children; then the agents that work for the thread; then, with
+// no Task, the open points.
 func TestMatterRefusal(t *testing.T) {
 	child := []openChild{{ConversationID: testParentUUID1, Title: "The sidebar count"}}
+	agent := []tiedAgent{{Name: "weasley-fix", LiveState: "working"}}
 	listOpen := []threadPoint{{"One", false}, {"Two", true}}
 	for _, tc := range []struct {
-		name     string
-		matter   threadMatter
-		children []openChild
-		want     string
+		name       string
+		matter     threadMatter
+		children   []openChild
+		agents     []tiedAgent
+		want       string
+		readAgents bool
 	}{
-		{"nothing open", threadMatter{points: []threadPoint{{"One", true}}}, nil, ""},
-		{"no list", threadMatter{}, nil, ""},
-		{"open points", threadMatter{points: listOpen}, nil, codeOpenPoints},
-		{"children before points", threadMatter{points: listOpen}, child, codeOpenChildren},
-		{"a Task skips the points", threadMatter{points: listOpen, task: "task-d13-21"}, nil, ""},
-		{"a Task does not skip children", threadMatter{points: listOpen, task: "task-d13-21"}, child, codeOpenChildren},
-		{"task none checks the points", threadMatter{points: listOpen, task: "none"}, nil, codeOpenPoints},
-		{"an escape", threadMatter{points: listOpen, escaped: true}, child, ""},
+		{"nothing open", threadMatter{points: []threadPoint{{"One", true}}}, nil, nil, "", true},
+		{"no list", threadMatter{}, nil, nil, "", true},
+		{"open points", threadMatter{points: listOpen}, nil, nil, codeOpenPoints, true},
+		{"children before points", threadMatter{points: listOpen}, child, nil, codeOpenChildren, false},
+		{"children before agents", threadMatter{}, child, agent, codeOpenChildren, false},
+		{"agents", threadMatter{}, nil, agent, codeOpenAgents, true},
+		{"agents before points", threadMatter{points: listOpen}, nil, agent, codeOpenAgents, true},
+		{"a Task skips the points", threadMatter{points: listOpen, task: "task-d13-21"}, nil, nil, "", true},
+		{"a Task does not skip children", threadMatter{points: listOpen, task: "task-d13-21"}, child, nil, codeOpenChildren, false},
+		{"a Task does not skip agents", threadMatter{points: listOpen, task: "task-d13-21"}, nil, agent, codeOpenAgents, true},
+		{"task none checks the points", threadMatter{points: listOpen, task: "none"}, nil, nil, codeOpenPoints, true},
+		{"an escape", threadMatter{points: listOpen, escaped: true}, child, agent, "", false},
+		{"an escape over agents", threadMatter{escaped: true}, nil, agent, "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			read := false
-			err := matterRefusal(tc.matter, func() ([]openChild, error) { read = true; return tc.children, nil })
+			read, readAgents := false, false
+			err := matterRefusal(tc.matter,
+				func() ([]openChild, error) { read = true; return tc.children, nil },
+				func() ([]tiedAgent, error) { readAgents = true; return tc.agents, nil })
 			code := ""
 			var r *refusal
 			if errors.As(err, &r) {
@@ -234,11 +245,18 @@ func TestMatterRefusal(t *testing.T) {
 			if read == tc.matter.escaped {
 				t.Fatalf("children read: %v, with escaped %v", read, tc.matter.escaped)
 			}
+			if readAgents != tc.readAgents {
+				t.Fatalf("agents read: %v; want %v", readAgents, tc.readAgents)
+			}
 		})
 	}
 	failed := errors.New("the list failed")
-	if err := matterRefusal(threadMatter{points: listOpen}, func() ([]openChild, error) { return nil, failed }); !errors.Is(err, failed) {
+	none := func() ([]tiedAgent, error) { return nil, nil }
+	if err := matterRefusal(threadMatter{points: listOpen}, func() ([]openChild, error) { return nil, failed }, none); !errors.Is(err, failed) {
 		t.Fatalf("a failed read of the children: %v; want it", err)
+	}
+	if err := matterRefusal(threadMatter{points: listOpen}, func() ([]openChild, error) { return nil, nil }, func() ([]tiedAgent, error) { return nil, failed }); !errors.Is(err, failed) {
+		t.Fatalf("a failed read of the agents: %v; want it", err)
 	}
 }
 
@@ -262,6 +280,12 @@ func TestResolveRefusalsListWhatIsOpen(t *testing.T) {
 		{openPointsRefusal([]string{"One"}),
 			"1 open point: One. Tick it done first, or, when the matter was dropped: aweb mail resolve <id> --dropped \"<why>\"",
 			`{"error":{"code":"open_points","message":%s},"points":["One"]}`},
+		{openAgentsRefusal([]tiedAgent{{"moody-fix", "idle"}, {"weasley-fix", "working"}}),
+			"2 agents still work for this thread: moody-fix (idle), weasley-fix (working). Resolve it when they are done, or, when the matter was dropped: aweb mail resolve <id> --dropped \"<why>\"",
+			`{"agents":[{"name":"moody-fix","liveState":"idle"},{"name":"weasley-fix","liveState":"working"}],"error":{"code":"open_agents","message":%s}}`},
+		{openAgentsRefusal([]tiedAgent{{"weasley-fix", "working"}}),
+			"1 agent still works for this thread: weasley-fix (working). Resolve it when it is done, or, when the matter was dropped: aweb mail resolve <id> --dropped \"<why>\"",
+			`{"agents":[{"name":"weasley-fix","liveState":"working"}],"error":{"code":"open_agents","message":%s}}`},
 	} {
 		var r *refusal
 		if !errors.As(tc.err, &r) || r.exit != 2 || r.message != tc.message {

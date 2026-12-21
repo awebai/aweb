@@ -160,6 +160,14 @@ func newMailSendCmd() *cobra.Command {
 				if targetKind, targetValue, err = nameMailRecipient(ctx, c, req, targetKind, targetValue, !encrypt, byStableTeamID); err != nil {
 					return err
 				}
+				// A new thread with the person has its parent from its
+				// first mail, when the agent's record says so
+				// (docs/mail-and-chat.md, "A new thread with the person").
+				if err := checkNewThreadParent(c, parent, func() (bool, error) {
+					return newThreadIsWithPerson(ctx, c, req)
+				}); err != nil {
+					return err
+				}
 			}
 			if encrypt {
 				if err := c.prepareToEncrypt(ctx); err != nil {

@@ -577,6 +577,13 @@ func newMailAskCmd() *cobra.Command {
 				return refuse("no_person", "the person you answer to could not be established (%s), so the question was not sent", who.Reason)
 			}
 			c.setPersonID(*who.HumanID)
+			// A question always goes to the person: a new thread for it
+			// has its parent when the agent's record says so.
+			if conversationID == "" {
+				if err := checkNewThreadParent(c, parentID, func() (bool, error) { return true, nil }); err != nil {
+					return err
+				}
+			}
 			var messages []awid.InboxMessage
 			if conversationID != "" {
 				var state threadState
@@ -846,12 +853,13 @@ func newMailResolveCmd(reopen bool) *cobra.Command {
 		"question first. The person asked may resolve over it: that drops the question,\n" +
 		"which then reads as dropped, not as answered.\n\n" +
 		"In a thread with the person, an agent's resolve is refused while its matter is\n" +
-		"open: a thread under it that is not resolved (open_children), or, when the thread\n" +
-		"names no Task, a point of the list that the app's pin shows that is not done\n" +
-		"(open_points). When the matter was dropped, --dropped \"<why>\" first sends the\n" +
-		"line `dropped: <why>`, and then resolves. A `dropped: ` or `moved: ` line of the\n" +
-		"thread's agent that is newer than the person's newest message lets the resolve\n" +
-		"pass too."
+		"open: a thread under it that is not resolved (open_children), an agent that\n" +
+		"still works for the thread (open_agents: one spawned with --for-thread for it,\n" +
+		"working or idle), or, when the thread names no Task, a point of the list that\n" +
+		"the app's pin shows that is not done (open_points). When the matter was\n" +
+		"dropped, --dropped \"<why>\" first sends the line `dropped: <why>`, and then\n" +
+		"resolves. A `dropped: ` or `moved: ` line of the thread's agent that is newer\n" +
+		"than the person's newest message lets the resolve pass too."
 	if reopen {
 		use, short, long, act, body = "reopen", "Reopen a resolved thread", "", awid.ThreadReopen, "Reopened."
 	}
