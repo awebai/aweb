@@ -24,8 +24,7 @@ func newMachineReparentCommand() *cobra.Command {
 		Short: "Move this machine to the person signed in here. Agents you start on it from now on answer to you",
 		Long: "Move this machine to the person signed in here. " + agentsAfterMove + "\n\n" +
 			"Use it when you added this machine under an ID you no longer have, such as a lost key, and you are signed in with your new one. " +
-			"It shows from whom to whom the machine moves, and asks once before you sign. " +
-			"A machine another person added is not yours to move: remove it with aweb machine remove.",
+			"Whoever is at this machine and signed in can move it to themselves: it asks once, naming from whom to whom, before you sign.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if flag := cmd.Flag("identity-home"); flag != nil && flag.Changed {
@@ -37,7 +36,7 @@ func newMachineReparentCommand() *cobra.Command {
 			}
 			person := &personSelection{ID: selection.ID, Domain: selection.Domain, Address: selection.Address, Confirm: awid.TerminalConfirmPrompt(), Show: cmd.ErrOrStderr()}
 			personAt(person)
-			out, err := executeMachineReparent(cmd.Context(), person, selection.Registry, &awid.NetTXTResolver{})
+			out, err := executeMachineReparent(cmd.Context(), person, &awid.NetTXTResolver{})
 			if err != nil {
 				return err
 			}
@@ -67,16 +66,28 @@ type machineReparentOutput struct {
 // installed. Its ID, key and team memberships stay, and its agents, whose
 // parent is the machine, answer to the person from their next start. A
 // machine already theirs answers so.
-func executeMachineReparent(ctx context.Context, person *personSelection, registry string, resolver awid.TXTResolver) (machineReparentOutput, error) {
+func executeMachineReparent(ctx context.Context, person *personSelection, resolver awid.TXTResolver) (machineReparentOutput, error) {
 	machine, err := addedMachineHome()
 	if err != nil {
 		return machineReparentOutput{}, err
 	}
+	return reparentMachine(ctx, machine, person, resolver)
+}
+
+// reparentMachine moves machine, the added machine's home, to person at the
+// head it has installed. A machine whose chain was revoked, or cut off by a
+// replaced organisation key, can no longer be moved: re-parenting comes
+// before revocation (id-certificates.md, "Preview retained branches and
+// re-parent them before offboarding/revoking their human").
+func reparentMachine(ctx context.Context, machine standinghome.Home, person *personSelection, resolver awid.TXTResolver) (machineReparentOutput, error) {
 	who, err := executeWho(ctx, machine, "", resolver)
 	if err != nil {
 		return machineReparentOutput{}, err
 	}
-	if who.Outcome != string(awid.IDChainOutcomeNearestHuman) || who.HumanID == nil {
+	switch {
+	case who.Reason == string(awid.IDRefusalRevoked) || who.Reason == string(awid.IDRefusalRootReplaced):
+		return machineReparentOutput{}, refuse("machine_unverified", "This machine's ID no longer verifies (%s), so it can no longer be moved: remove it with aweb machine remove, then add it again with aweb machine add.", who.Reason)
+	case who.Outcome != string(awid.IDChainOutcomeNearestHuman) || who.HumanID == nil:
 		return machineReparentOutput{}, refuse("machine_unverified", "this machine's id could not be verified now: %s", who.Reason)
 	}
 	if *who.HumanID == person.ID {
@@ -86,21 +97,17 @@ func executeMachineReparent(ctx context.Context, person *personSelection, regist
 	if err != nil {
 		return machineReparentOutput{}, err
 	}
-	return reparentMachineAt(ctx, person, registry, resolver, head)
+	return reparentMachineAt(ctx, machine, person, resolver, head)
 }
 
-// reparentMachineAt is the move at head, the certificate ID the registry is
-// to replace: the person's invitation for the machine's own ID and key, the
+// reparentMachineAt is the move of machine at head, the certificate ID the
+// registry is to replace: the person's invitation for the machine's own ID and key, the
 // machine's request recording head, the person's one confirmation and
 // signature, and the machine's import, which registers at head. A head that
 // has moved since is refused (head_conflict), and the machine keeps the chain
 // it has.
-func reparentMachineAt(ctx context.Context, person *personSelection, registry string, resolver awid.TXTResolver, head string) (machineReparentOutput, error) {
+func reparentMachineAt(ctx context.Context, machine standinghome.Home, person *personSelection, resolver awid.TXTResolver, head string) (machineReparentOutput, error) {
 	if err := person.Terminal(); err != nil {
-		return machineReparentOutput{}, err
-	}
-	machine, err := addedMachineHome()
-	if err != nil {
 		return machineReparentOutput{}, err
 	}
 	who, err := executeWho(ctx, machine, "", resolver)

@@ -381,11 +381,10 @@ func formatWhoAnswer(out whoAnswer) string {
 
 // movedMachineHint is the sentence for a local agent still carrying its
 // machine's certificate from before the machine was moved to another person
-// (aweb machine re-parent): a superseded registered certificate above a
-// did:key agent. Restarting the agent gives it the machine's current chain
-// (aweb-fable 609f871c).
+// (aweb machine re-parent; whoAnswer.MachineMoved). Restarting the agent
+// gives it the machine's current chain (aweb-fable 609f871c).
 func movedMachineHint(who whoAnswer) string {
-	if who.Reason == string(awid.IDRefusalSupersededCertificate) && strings.HasPrefix(who.ID, "did:key:") {
+	if who.MachineMoved {
 		return "Its machine was moved to another person after it started; restart this agent to answer to them."
 	}
 	return ""
