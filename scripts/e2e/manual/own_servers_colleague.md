@@ -43,45 +43,105 @@ registry instead. The world's server is not changed:
 2. The admitted pair under `PAIR_DIR`, with the four `AWEB_GATE_PAIR_*` pins
    set, as for the installed lane.
 
+These checks are the VM's. `up` repeats them from inside the world.
+
+## What is typed and what is kept
+
+The two terminals are private. What appears there while you type is not
+evidence and is never captured:
+- the test address;
+- the sign-in and join codes;
+- any passphrase;
+- the invitation.
+
+The run's record keeps only:
+- IDs (`did:aw`, team, certificate, message);
+- aliases and roles;
+- each step's outcome, and screened error codes and reasons.
+
+The steps say which fields to copy from each `--json` answer. Reading the
+mailbox for a code is the operator's own step, outside the record.
+
 ## The run
 
-1. `scripts/e2e/manual/own_servers_colleague.py up PAIR_DIR OUT`
+1. `python3 scripts/e2e/manual/own_servers_colleague.py up PAIR_DIR OUT`
    - It starts the forwarding world: the founder's own registry and server,
      with member standing on.
    - It runs the founder's half: the organisation made and the founder in
      main, then her wake service, whose key holder holds main's key.
-   - It prints `manual.json`, which names the two terminals. Each runs in its
-     own tmux pane on the VM.
+   - It runs the forwarding checks from inside the world's CLI container:
+     - `dashboard.aweb.ai` and `api.awdid.org` resolve to public addresses
+       through the world's DNS;
+     - their TLS verifies with the container's trust, its `SSL_CERT_FILE` and
+       `SSL_CERT_DIR`;
+     - the world's own server still resolves to its private front and
+       verifies with the world's CA.
+
+     The results go to `OUT/cases/ox/forwarding-check.json`, which is kept.
+   - Only then does it print `manual.json`, which names the two terminals and
+     what removal needs. Open each terminal in its own tmux pane on the VM.
+   - If it fails, it prints the `down` command for the world it left. Run it,
+     and do not go on.
 2. **Colleague's terminal:** `aweb auth login ADDRESS`, with the test address.
-   Read the code from the mailbox and type it into the pane, then `clear`.
-   Then `aweb who`, which shows their ID and the domain it is under.
+   Type the code from the mailbox, then `clear`. Then `aweb who --json`, and
+   keep `id` and `domain`.
 3. **Founder's terminal:**
-   `aweb team invite DID --human-domain DOMAIN --name bob`, with what step 2
-   showed. Note whether `DOMAIN` is the guide's `aweb.ai` or the one `aweb who`
-   showed.
-4. **Colleague's terminal:** `cd ~; aweb team join`. Paste only the
-   invitation, then type the code when asked and `clear`. The founder's server
-   reads the colleague's ID at the live registry here. This is the connect
-   that case o's world refused.
-5. Mail both ways, then sync on each side:
-   - the colleague runs `aweb mail send --to founder --subject Hello --body 'From Bob'`;
-   - the founder runs `aweb mail inbox`, then replies with `aweb mail send`;
-   - the colleague runs `aweb mail inbox`;
-   - each runs `aweb mail sync`. The colleague's sync goes through the server's
-     standing, read at the live registry.
-6. **Colleague's terminal**, in the directory the join named:
-   `aweb machine add`, then `aweb spawn aweb-agent --no-launch`. The founder's
-   key holder lets the agent into main. Then mail both ways between the agent
-   and the founder.
-7. **Founder's terminal:** remove the colleague, then their agent, with
-   `aweb id team remove-member`. Each is then refused when it sends.
-8. Record each step's command and output in the run's record, without the
-   code. The record is the evidence.
+   `aweb team invite ID --human-domain DOMAIN --name bob --json`, with step 2's
+   `id` and `domain`.
+   - Keep `certificate_id`, `member_did_aw`, `team_id` and `alias`; the
+     `invitation` is not kept.
+   - Note whether `DOMAIN` is the guide's `aweb.ai`.
+4. **Colleague's terminal:** `cd ~; aweb team join --json`. Paste only the
+   invitation, type the code if asked, then `clear`.
+   - Keep `team_id`, `alias`, `certificate_id` and `connected`.
+   - **`connected` must be `true` for `team_id` equal to manual.json's
+     `team`.** This is the connect that case o's world refused: the founder's
+     server reads the colleague's ID at the live registry. The CLI exits 0
+     after installing the membership even when the connect fails
+     (`team_invite.go`, `connectJoined`).
+   - On `false`, stop. Keep the screened refusal, and read the server's
+     records for this connect (`installed_world.service_logs`) before the
+     world goes down.
+5. Mail both ways, then sync on each side. Each command takes `--json`; keep
+   the message ID and the outcome.
+   - The colleague runs
+     `aweb mail send --team TEAM --to founder --subject Hello --body 'From Bob' --json`.
+   - The founder runs `aweb mail inbox --json` and keeps that message's ID and
+     verification, then replies with `aweb mail send`.
+   - The colleague runs `aweb mail inbox --json`.
+   - Each runs `aweb --json mail sync --team TEAM`. The colleague's sync goes
+     through the server's standing, read at the live registry.
+6. **Colleague's terminal**, in the directory the join named: `aweb machine add`,
+   then `aweb --json spawn aweb-agent --no-launch`.
+   - The founder's key holder lets the agent into main.
+   - Keep the agent's `certificate_id` from its admission: the agent home's
+     `.aweb-seat-binding-v1/07-result.json`, at `admission.certificate_id`.
+   - Then mail both ways between the agent and the founder, as in step 5, with
+     the agent's `--identity-home`.
+7. **Founder's terminal**, with manual.json's `team_name`, `namespace` and
+   `founder_home`, for the colleague's certificate and then the agent's:
+
+   ```sh
+   aweb id team remove-member --team TEAM_NAME --namespace NAMESPACE \
+     --cert-id CERTIFICATE_ID --founder-home FOUNDER_HOME --json
+   ```
+
+   Keep each answer's revoked certificate ID. Then each of them sends to the
+   founder with `--json`. That send counts as refused only with a nonzero exit
+   and one error envelope:
+   - `certificate_revoked`; or
+   - `reason` `revoked`; or
+   - `standing_denied` with the team invalidated (`check_refused_send`).
+
+   Any other failure is not the removal. Keep its code and try again, within
+   the same bound the gate journey uses (`refused_send`).
+8. The record is the evidence: each step's command, without its private
+   values, and the fields kept above.
 
 ## After the proof is closed
 
-`scripts/e2e/manual/own_servers_colleague.py down OUT` takes the world down and
-removes `OUT/cases/ox`. Then list the live objects for the service owner:
+`python3 scripts/e2e/manual/own_servers_colleague.py down OUT` takes down the
+world that `up` claimed in OUT, and nothing else, and removes `OUT/cases/ox`. Then list the live objects for the service owner:
 - the test address's ID, and what the sign-in made under it;
 - anything the run created at the live service.
 

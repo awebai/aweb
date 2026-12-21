@@ -3317,7 +3317,11 @@ class Journey:
                 {
                     "case": "ox",
                     "team": f"main:{DOMAIN}",
+                    "team_name": "main",
+                    "namespace": DOMAIN,
                     "founder_id": first["founder_id"],
+                    # The founding's admin key, which removal signs with (remove()).
+                    "founder_home": "/w/homes/main",
                     "founder_terminal": [
                         "docker",
                         "exec",

@@ -5,24 +5,32 @@
     own_servers_colleague.py down OUT
 
 `up` admits the pair exactly as the installed lane does (stage_installed_pair.admitted_pair: the four
-AWEB_GATE_PAIR_* pins; check_source: built from this checkout's source), builds the lane's images from this checkout (installed_images.build_all), and starts the
-ox world (installed_world.up, shaped by founder_journey.CASES["ox"]). That is the founder's own registry and server
-with member standing on, and a DNS that forwards every name it does not serve to the VM's resolver. Then it runs
-the journey's founder half (founder_journey.py, case ox) and prints OUT/cases/ox/manual.json, which names the
-founder's and the colleague's terminals. Nothing is taken down: the colleague's home and key live in that world
-until the proof is closed. The steps after that are typed by hand (own_servers_colleague.md).
+AWEB_GATE_PAIR_* pins; check_source: built from this checkout's source), builds the lane's images from this checkout
+(installed_images.build_all), and claims the ox world (installed_world.claim, shaped by founder_journey.CASES["ox"]).
+It writes OUT/ox-owner.json naming the claimed project before anything starts, then starts the world: the founder's
+own registry and server with member standing on, and a DNS that forwards every name it does not serve. It runs the
+journey's founder half (founder_journey.py, case ox), then the forwarding checks from inside the world's CLI
+container (forwarding_checks: the live names resolve to public addresses and their TLS verifies with the
+container's trust; the world's own server still resolves privately and verifies with the world's CA), kept in
+OUT/cases/ox/forwarding-check.json. Only when every check passes does it print OUT/cases/ox/manual.json, which names
+the founder's and the colleague's terminals. Nothing is taken down: the colleague's home and key live in that world
+until the proof is closed. The steps after that are typed by hand (own_servers_colleague.md). On any failure after
+the claim, the world stays as it is and `up` prints the one command that takes it down.
 
-`down` takes the world down (installed_world.down: the Compose project, the case's containers, read back) and
-removes OUT/cases/ox. Run it only when the proof is closed.
+`down` takes down only the world `up` claimed in OUT: OUT/ox-owner.json and OUT/cases/ox/state.json must name the
+same project, and that state must be a forwarding world. It runs installed_world.down (the Compose project and the
+case's containers, read back), then removes OUT/cases/ox and the owner record. Run it only when the proof is closed.
 
-`up` refuses an OUT that exists; `down` refuses an OUT without the ox world's state.
+`up` refuses an OUT that exists.
 """
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -41,24 +49,91 @@ from stage_installed_pair import admitted_pair, check_source  # noqa: E402
 
 CASE = "ox"
 REPO = E2E.parent.parent
-# The founder half: two foundings' worth of calls and the key holder's start.
+OWNER = "ox-owner.json"
+# The founder half: one founding's calls and the key holder's start.
 FOUNDER_TIMEOUT = 1800
+CHECK_TIMEOUT = 30
+# Names the colleague's sign-in and the server's reads reach: the hosted service and its registry.
+LIVE_HOSTS = ("dashboard.aweb.ai", "api.awdid.org")
 
 
-def up(pair_dir: Path, out: Path, environ=os.environ, run=subprocess.run) -> int:
-    if out.exists():
-        raise SystemExit(f"{out} exists: the manual case starts in a fresh OUT")
-    pair = admitted_pair(pair_dir, environ)
-    check_source(pair, REPO)
-    out.mkdir(parents=True)
-    built = installed_images.build_all(
-        REPO, out / "images", run=run, clock=time, environ=environ
+class CheckFailed(Exception):
+    """A step before the hand-off did not hold."""
+
+
+def owner_path(out: Path) -> Path:
+    return out / OWNER
+
+
+def down_command(out: Path) -> str:
+    return shlex.join([sys.executable, str(Path(__file__).resolve()), "down", str(out)])
+
+
+def addresses(cli: str, host: str, run) -> list[str]:
+    """HOST's IPv4 addresses as the CLI container resolves it: through the world's DNS."""
+    result = run(
+        ["docker", "exec", cli, "getent", "ahostsv4", host],
+        capture_output=True,
+        text=True,
+        timeout=CHECK_TIMEOUT,
     )
-    work = out / "cases" / CASE
-    awid = built["images"]["awid"]["image_id"]
-    installed_world.up(
-        work, awid, awid, run=run, **installed_lane.world_shape(CASE, built)
+    if result.returncode:
+        raise CheckFailed(
+            f"{host} does not resolve in the world (getent exit {result.returncode})"
+        )
+    found = sorted(
+        {line.split()[0] for line in result.stdout.splitlines() if line.split()}
     )
+    if not found:
+        raise CheckFailed(f"{host} resolves to no address in the world")
+    return found
+
+
+def tls_verified(cli: str, host: str, run) -> None:
+    """A TLS handshake with HOST from the CLI container, verified against the roots its environment names
+    (SSL_CERT_FILE and SSL_CERT_DIR, the two Go's roots read on Linux)."""
+    result = run(
+        [
+            *("docker", "exec", cli, "sh", "-c"),
+            f"openssl s_client -connect {host}:443 -servername {host} -verify_return_error -brief </dev/null",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=CHECK_TIMEOUT,
+    )
+    if (
+        result.returncode
+        or "Verification: OK" not in f"{result.stdout}\n{result.stderr}"
+    ):
+        raise CheckFailed(
+            f"{host}: TLS did not verify in the world (openssl exit {result.returncode})"
+        )
+
+
+def forwarding_checks(state: dict, run) -> dict:
+    """The live names resolve publicly through the world's DNS and verify with the container's trust; the world's
+    own server resolves to its private front and verifies with the world's CA. Only addresses and outcomes are kept."""
+    cli = f"{state['project']}-cli"
+    record = {}
+    for host in LIVE_HOSTS:
+        found = addresses(cli, host, run)
+        private = [a for a in found if not ipaddress.ip_address(a).is_global]
+        if private:
+            raise CheckFailed(
+                f"{host} resolves to non-public addresses in the world: {private}"
+            )
+        tls_verified(cli, host, run)
+        record[host] = {"addresses": found, "public": True, "tls": "verified"}
+    own = state["server"]["host"]
+    found = addresses(cli, own, run)
+    if any(ipaddress.ip_address(a).is_global for a in found):
+        raise CheckFailed(f"the world's own {own} resolves publicly: {found}")
+    tls_verified(cli, own, run)
+    record[own] = {"addresses": found, "public": False, "tls": "verified"}
+    return record
+
+
+def founder_half(work: Path, pair: dict, built: dict, environ, run) -> None:
     journey = run(
         [
             sys.executable,
@@ -81,25 +156,79 @@ def up(pair_dir: Path, out: Path, environ=os.environ, run=subprocess.run) -> int
     )
     verdict = json.loads((work / "journey.json").read_text(encoding="utf-8"))
     if journey.returncode or verdict.get("result") != "passed":
+        raise CheckFailed(
+            f"the founder half failed at step {verdict.get('step')}: {verdict.get('reason')}"
+        )
+
+
+def up(
+    pair_dir: Path,
+    out: Path,
+    environ=os.environ,
+    run=subprocess.run,
+    build=installed_images.build_all,
+    world=installed_world,
+) -> int:
+    if out.exists():
+        raise SystemExit(f"{out} exists: the manual case starts in a fresh OUT")
+    pair = admitted_pair(pair_dir, environ)
+    check_source(pair, REPO)
+    out.mkdir(parents=True)
+    built = build(REPO, out / "images", run=run, clock=time, environ=environ)
+    work = out / "cases" / CASE
+    awid = built["images"]["awid"]["image_id"]
+    state = world.claim(work, awid, awid, **installed_lane.world_shape(CASE, built))
+    owner_path(out).write_text(
+        json.dumps(
+            {"case": CASE, "project": state["project"], "work": str(work)}, indent=2
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    try:
+        state = world.start(work, state, run=run)
+        founder_half(work, pair, built, environ, run)
+        checks = forwarding_checks(state, run)
+        (work / "forwarding-check.json").write_text(
+            json.dumps(checks, indent=2) + "\n", encoding="utf-8"
+        )
+    except BaseException as error:
         print(
-            f"the founder half failed: {verdict.get('reason')}; the world is still up: "
-            f"{sys.argv[0]} down {out}",
+            f"ox did not reach the hand-off: {type(error).__name__}: {error}\n"
+            f"The world {state['project']} is left as it is; take it down with:\n  {down_command(out)}",
             file=sys.stderr,
         )
-        return 1
+        if isinstance(error, Exception):
+            return 1
+        raise
     print((work / "manual.json").read_text(encoding="utf-8"), end="")
     return 0
 
 
-def down(out: Path, run=subprocess.run) -> int:
+def down(out: Path, run=subprocess.run, world=installed_world) -> int:
     work = out / "cases" / CASE
-    state_path = work / "state.json"
-    if not state_path.is_file():
-        raise SystemExit(f"{out} holds no {CASE} world")
-    state = json.loads(state_path.read_text(encoding="utf-8"))
-    errors = installed_world.down(work, state, run=run)
+    try:
+        owner = json.loads(owner_path(out).read_text(encoding="utf-8"))
+        state = json.loads((work / "state.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise SystemExit(
+            f"{out} holds no ox world claimed by `up`: {type(error).__name__}: {error}"
+        )
+    if (
+        owner.get("project") != state.get("project")
+        or Path(owner.get("work", "")) != work
+    ):
+        raise SystemExit(
+            f"{out}: the owner record names {owner.get('project')}, the state {state.get('project')}"
+        )
+    if state.get("forward_dns") is not True:
+        raise SystemExit(
+            f"{out}: {state.get('project')} is not the ox case's forwarding world"
+        )
+    errors = world.down(work, state, run=run)
     if not errors:
         shutil.rmtree(work)
+        owner_path(out).unlink()
     for error in errors:
         print(error, file=sys.stderr)
     return 1 if errors or work.exists() else 0
