@@ -143,6 +143,13 @@ func dispatchFrameworkCommand(root *cobra.Command, args []string) (int, bool, er
 		return 1, true, usage("--team before %s is aweb's own flag, which %s does not read; give the framework's flags after %s", verb, verb, verb)
 	}
 	frameworkArgs := args[index+1:]
+	// Outside an organization's directory aweb answers status itself.
+	if verb == "status" && statusHereIsOurs(frameworkArgs, globals) {
+		if err := runStatusAnywhere(root, globals.json || slices.Contains(frameworkArgs, "--json")); err != nil {
+			return 1, true, err
+		}
+		return 0, true, nil
+	}
 	var owner *permanentForegroundStartup
 	if globals.identityHome != nil {
 		if (verb != "retire" && (verb != "spawn" || !slices.Contains(frameworkArgs, "--permanent"))) ||
