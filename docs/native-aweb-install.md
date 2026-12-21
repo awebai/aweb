@@ -88,8 +88,11 @@ same command from step 1 again. aweb runs only a Node.js that nobody but you
 or root can change: it names every file and directory in the way, and its
 owner. Node.js installed with nvm on Ubuntu needs the `chmod`. Node.js
 unpacked from the nodejs.org download as root needs the `chown`: its files
-keep the owner of whoever built them. `aweb machine add` applies the same
-rule and prints the same commands.
+keep the owner of whoever built them. If it says only their owner may use
+some of them, it prints no command for those, because giving them to root
+would lock you out: install Node.js as yourself from
+[nodejs.org](https://nodejs.org/en/download) instead. `aweb machine add`
+applies the same rule and says the same.
 
 If it refused a directory because its group can write to it, as some Linux
 systems set up `~/.local`, run `chmod g-w` on that directory and try again.
