@@ -10,9 +10,13 @@ ancestor.
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 import pytest
 import pytest_asyncio
 from nacl.signing import SigningKey
+
+from awid_service.id_tree_gate import wire_time
 
 from cross_issuer_stack import (
     ID_DOMAIN,
@@ -32,6 +36,8 @@ __all__ = ["redis_url"]
 
 ALICE = VECTORS["keys"]["alice"]
 AGENT = VECTORS["keys"]["global_agent"]
+BOB = VECTORS["keys"]["bob"]
+BOB_AGENT = VECTORS["keys"]["bob_agent"]
 
 
 @pytest_asyncio.fixture
@@ -113,6 +119,99 @@ async def _human_with_agent(stack):
     return member
 
 
+async def _register(stack, key, template, *, parent, issuer, chain):
+    registered = await stack.id_client.register_did(
+        key["did_key"], bytes.fromhex(key["seed_hex"])
+    )
+    assert registered.did_aw == key["did_aw"]
+    certificate = _signed_fixture_certificate(
+        template,
+        domain=ID_DOMAIN,
+        identity=key["did_aw"],
+        parent=parent,
+        issuer=issuer,
+    )
+    chain = {"v": 1, "type": "aweb.id-chain", "certificates": [*chain, certificate]}
+    signer = next(name for name, value in VECTORS["keys"].items() if value is key)
+    await stack.id_client.register_id_certificate(
+        chain,
+        signer=_fixture_signer(signer),
+        expected_head=None,
+        invitation_id=None,
+    )
+    stack.clock.advance(timedelta(minutes=1))
+    return chain
+
+
+async def _member(stack, key, alias, chain):
+    member = await stack._team_certificate(
+        bytes.fromhex(key["seed_hex"]),
+        key["did_key"],
+        alias,
+        did_aw=key["did_aw"],
+        address="",
+    )
+    member.id_chain = chain
+    return member
+
+
+async def _inviter_invitee_and_agent(stack):
+    """Person A, person B whom A invited, and B's agent: B and the agent are
+    members of the team at the other registry."""
+    a_chain = await _register(
+        stack,
+        ALICE,
+        "alice",
+        parent={"kind": "namespace", "id": ID_DOMAIN},
+        issuer="root",
+        chain=[],
+    )
+    b_chain = await _register(
+        stack,
+        BOB,
+        "bob",
+        parent={"kind": "identity", "id": ALICE["did_aw"]},
+        issuer="alice",
+        chain=a_chain["certificates"],
+    )
+    agent_chain = await _register(
+        stack,
+        BOB_AGENT,
+        "bob-agent",
+        parent={"kind": "identity", "id": BOB["did_aw"]},
+        issuer="bob",
+        chain=b_chain["certificates"],
+    )
+    invitee = await _member(stack, BOB, "bob", b_chain)
+    agent = await _member(stack, BOB_AGENT, "bob-agent", agent_chain)
+    return invitee, agent
+
+
+async def _registered_at(stack, did_aw):
+    return await stack.id_registry.db.fetch_value(
+        "SELECT registered_at FROM {{tables.id_certificates}} "
+        "WHERE id = $1 AND superseded_at IS NULL",
+        did_aw,
+    )
+
+
+async def _before_invitee(stack):
+    """A cutoff after A's registration and before B's."""
+    a = await _registered_at(stack, ALICE["did_aw"])
+    b = await _registered_at(stack, BOB["did_aw"])
+    return wire_time(a + (b - a) / 2)
+
+
+async def _revoke_inviter(stack, effective_from=None):
+    await stack.id_client.revoke_id_certificate(
+        ID_DOMAIN,
+        ALICE["did_aw"],
+        signer=_fixture_signer("root"),
+        expected_head=await _head(stack, ALICE["did_aw"]),
+        effective_from=effective_from,
+    )
+
+
 async def _full_standing(stack, member):
     path = f"/v1/did/{member.did_aw}/full"
     response = await stack.id_http.get(
@@ -177,6 +276,62 @@ async def test_no_member_statement_is_signed_under_a_revoked_ancestor(stack):
     )
 
     assert await _full_standing(stack, member) is None
+
+
+@pytest.mark.asyncio
+async def test_revoking_an_inviter_leaves_an_earlier_invitee_and_its_agent_standing(
+    stack,
+):
+    invitee, agent = await _inviter_invitee_and_agent(stack)
+    standing = {
+        member.alias: await _admitted(stack, member) for member in (invitee, agent)
+    }
+
+    await _revoke_inviter(stack)
+    await stack.sync()
+
+    for member in (invitee, agent):
+        response = await stack.get_team(member, standing[member.alias])
+        assert response.status_code == 200, (member.alias, response.text)
+        assert await _full_standing(stack, member) is not None, member.alias
+
+
+@pytest.mark.asyncio
+async def test_a_root_cutoff_before_an_invitees_registration_ends_it_and_its_agent(
+    stack,
+):
+    invitee, agent = await _inviter_invitee_and_agent(stack)
+    standing = {
+        member.alias: await _admitted(stack, member) for member in (invitee, agent)
+    }
+
+    await _revoke_inviter(stack, await _before_invitee(stack))
+    await stack.sync()
+
+    for member in (invitee, agent):
+        response = await stack.get_team(member, standing[member.alias])
+        assert response.status_code == 403, (member.alias, response.text)
+        assert _code(response) == "standing_denied"
+        assert await _full_standing(stack, member) is None, member.alias
+
+
+@pytest.mark.asyncio
+async def test_moving_a_cutoff_earlier_past_an_invitees_registration_ends_it(stack):
+    invitee, agent = await _inviter_invitee_and_agent(stack)
+    standing = {
+        member.alias: await _admitted(stack, member) for member in (invitee, agent)
+    }
+    await _revoke_inviter(stack)
+    await stack.sync()
+    assert (await stack.get_team(invitee, standing["bob"])).status_code == 200
+
+    await _revoke_inviter(stack, await _before_invitee(stack))
+    await stack.sync()
+
+    for member in (invitee, agent):
+        response = await stack.get_team(member, standing[member.alias])
+        assert response.status_code == 403, (member.alias, response.text)
+        assert _code(response) == "standing_denied"
 
 
 def _sign(seed: bytes, payload: bytes) -> bytes:
