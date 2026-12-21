@@ -91,6 +91,7 @@ func TestAFounderAddsTheirMachine(t *testing.T) {
 	}
 	if _, err := executeMachineAdd(ctx, other, selection.Registry, resolver); !errors.As(err, &not) || not.code != "machine_not_yours" ||
 		!strings.HasPrefix(not.message, "This machine was added by another person, who is not signed in on this computer") ||
+		!strings.Contains(not.message, "\n"+moveOrRemove+"\nDetail: ") ||
 		!strings.Contains(not.message, "\nDetail: added by "+selection.ID+"; you are "+w.person.Person.StableID) {
 		t.Fatalf("an add once nobody here holds the adder's ID: %v", err)
 	}
