@@ -11,8 +11,6 @@
  *  event of the team's repositories (or, with none, the organisation's own). lib/org-definition.mjs refuses
  *  the others. */
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { decodeUtf8, lineAt } from "./canonical-json.mjs";
 import { parseConfigData } from "./config-data.mjs";
 import { ORG_FILE } from "./deployment-path.mjs";
@@ -20,48 +18,10 @@ import { gitRead } from "./instance-git.mjs";
 import { parseOrgDefinition } from "./org-definition.mjs";
 import { GIT_FETCH_TIMEOUT_MS, parseRepoRef as parseRef, runGit, scrubGitLine } from "./remote.mjs";
 
-/** The machine's own file, beside the organisation's (Appendix D). */
-export const MACHINE_FILE = "aweb-local.yaml";
-/** The origin kind of an organisation's automation (lib/automations.mjs placementOf). */
-export const ORGANISATION = "organisation";
-const MACHINE_KEYS = ["organization", "machine"];
-const MACHINE_RE = /^([a-z0-9](?:[a-z0-9-]{0,126}[a-z0-9])?)\/([a-z0-9][a-z0-9_-]{0,127})$/;
+import { ORGANISATION, originOf } from "./org-machine.mjs";
+export { MACHINE_FILE, ORGANISATION, machineOf, originOf } from "./org-machine.mjs";
 const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
-const isMap = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const problem = (code, message) => ({ problem: { code, message } });
-
-/** This directory's repository, as its origin remote is configured (before any url.insteadOf rewrite, which
- *  says how to reach it, not which it is): `{ key, ref }` | null. */
-export function originOf(dir, { parseRepoRef }) {
-  const url = gitRead(dir, ["config", "--get", "remote.origin.url"]);
-  if (!url.ok) return null;
-  try { const { key } = parseRepoRef(url.out.trim()); return { key, ref: `git:${key}` }; } catch { return null; }
-}
-
-/** Which declared machine this host is, from `<dir>/aweb-local.yaml`, read for its two keys and nothing else.
- *  `origin` is the organisation directory's repository (originOf): the file's `organization:` must name it.
- *  → `{ machine: "<team>/<machine>" }` | `{ machine: null, reason }`, the reason in words for a person. */
-export function machineOf(dir, { origin, parseRepoRef }) {
-  const path = join(dir, MACHINE_FILE);
-  let bytes;
-  try { bytes = readFileSync(path); }
-  catch (e) {
-    if (e?.code === "ENOENT") return { machine: null, reason: `this machine has no ${MACHINE_FILE} beside ${ORG_FILE}, so it runs none of the organisation's automations; to run them here, write machine: <team>/<machine> in it` };
-    return { machine: null, reason: `${path} cannot be read (${e?.code || e?.message})` };
-  }
-  let doc;
-  try { doc = parseConfigData(bytes, { origin: { kind: "machine", path } }).value; }
-  catch (e) { return { machine: null, reason: `${path} is not YAML: ${e.message}` }; }
-  if (!isMap(doc)) return { machine: null, reason: `${path} is a mapping with organization: and machine:` };
-  const other = Object.keys(doc).filter((k) => !MACHINE_KEYS.includes(k));
-  if (other.length) return { machine: null, reason: `${path} has ${other.join(", ")}, which this version of aweb does not read; it reads only organization: and machine:` };
-  if (typeof doc.machine !== "string" || !MACHINE_RE.test(doc.machine)) return { machine: null, reason: `${path}: machine: names this machine as <team>/<machine>, a machine the organisation's file declares` };
-  let named = null;
-  try { named = typeof doc.organization === "string" ? parseRepoRef(doc.organization.includes(":") ? doc.organization : `git:${doc.organization}`).key : null; } catch { named = null; }
-  if (!named) return { machine: null, reason: `${path}: organization: names the repository that holds ${ORG_FILE}, such as github.com/acme/org` };
-  if (!origin || named !== origin.key) return { machine: null, reason: `${path} names organization ${named}, but this directory's origin is ${origin?.key ?? "not a repository"}` };
-  return { machine: doc.machine };
-}
 
 /** The definition the organisation applied, read in its directory `dir`: the signed record's commit
  *  (`applied(dir)`, lib/seat-settings.mjs appliedRecord), then aweb-org.yaml as the Git blob at that commit,

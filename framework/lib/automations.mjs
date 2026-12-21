@@ -41,7 +41,7 @@ import { parseConfigData } from "./config-data.mjs";
 import { editLocal } from "./local-edit.mjs";
 import { writeThroughPrivateFile } from "./write-through-private-file.mjs";
 import { AUTOMATIONS_API } from "./automation-api.mjs";
-import { machineOf, originOf } from "./org-automations.mjs";
+import { machineOf, originOf } from "./org-machine.mjs";
 import { parseRepoRef } from "./remote.mjs";
 export { AUTOMATIONS_API } from "./automation-api.mjs";
 
@@ -261,7 +261,7 @@ export function hostOf(local, { machine = null } = {}) {
   const disabled = Object.fromEntries(KIND_NAMES.map((k) => [k, new Set(Array.isArray(local?.[`${k}s`]?.disabled) ? local[`${k}s`].disabled : [])]));
   const t = isObject(local?.automations) ? local.automations.trust : undefined;
   const trust = t === "*" ? "*" : new Set(Array.isArray(t) ? t : []);
-  // In an organisation's directory, which declared machine this is (lib/org-automations.mjs machineOf).
+  // In an organisation's directory, which declared machine this is (lib/org-machine.mjs machineOf).
   return { name, disabled, trust, machine: machine?.machine ?? null, machineReason: machine?.reason ?? null };
 }
 /** Whether this host's `automations.trust` admits a workspace automation (`<member>/<id>`). */
@@ -406,7 +406,7 @@ export function originLinks(origin, clonePathOf) {
   try { clone = clonePathOf ? clonePathOf(origin.repoKey) : null; } catch { clone = null; }
   return { url, localPath: clone ? join(clone, origin.path) : null };
 }
-/** Which declared machine the organisation's directory `dir` runs on (lib/org-automations.mjs machineOf). */
+/** Which declared machine the organisation's directory `dir` runs on (lib/org-machine.mjs machineOf). */
 function machineHere(dir) {
   const origin = originOf(dir, { parseRepoRef });
   return machineOf(dir, { origin, parseRepoRef });
