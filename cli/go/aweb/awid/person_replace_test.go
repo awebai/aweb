@@ -41,8 +41,8 @@ func TestPersonReplaceEnvelopesMatchTheServiceVectors(t *testing.T) {
 		{
 			name:      "cancel",
 			envelope:  PersonReplaceCancel(PersonReplacement{Instruction: instruction, Replaced: replaced, Replacement: replacement}),
-			path:      "/api/v1/person-replacements/6f1e2d3c-4b5a-4978-8a6b-5c4d3e2f1a0b/cancel",
-			payload:   `{"aud":"https://app.aweb.ai","body_sha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a","instruction":"6f1e2d3c-4b5a-4978-8a6b-5c4d3e2f1a0b","method":"POST","path":"/api/v1/person-replacements/6f1e2d3c-4b5a-4978-8a6b-5c4d3e2f1a0b/cancel","replaced":"did:aw:2Wq7Ckq1T1hcBDpRiXm7EA2bvP1F","replacement":"did:aw:3Xr8Dlr2U2idCEqSjYn8FB3cwQ2G","timestamp":"2026-12-21T10:00:00Z","type":"aweb.person-replace-cancel","v":1}`,
+			path:      "/api/v1/person-replacements/" + instruction + "/cancel",
+			payload:   `{"aud":"https://app.aweb.ai","body_sha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a","instruction":"6f1e2d3c-4b5a-4978-8a6b-5c4d3e2f1a0b","method":"POST","path":"/api/v1/person-replacements/` + instruction + `/cancel","replaced":"did:aw:2Wq7Ckq1T1hcBDpRiXm7EA2bvP1F","replacement":"did:aw:3Xr8Dlr2U2idCEqSjYn8FB3cwQ2G","timestamp":"2026-12-21T10:00:00Z","type":"aweb.person-replace-cancel","v":1}`,
 			signature: "tbQAQ9lDmTOIE4j/rRBK4FHG5JbrnRhn8qlWINpufQMbSjf4i/0XXA2c7seu42SmJd5FkBMaUs1YhkyfBrl1CA",
 		},
 	}
