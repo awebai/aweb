@@ -179,7 +179,7 @@ func selectPerson(ctx context.Context, s Selection, replace bool, priorLogin *Se
 	default:
 		sameLogin := priorLogin != nil && current == *priorLogin && current.Kind == "hosted"
 		if !replace && !(s.Kind == "founder" && sameLogin) {
-			message := fmt.Sprintf("Your sign-in worked, but this machine was already set up as %s, and it still acts as them. To act as %s here, run: %s", current.who(), s.who(), s.selectCommand())
+			message := retainedMessage(current, s)
 			return &SelectionError{Code: "selected_person_conflict", Message: message, Retained: &SelectionAdvisory{Status: "retained_other", ID: current.ID, Domain: current.Domain, Message: message}}
 		}
 	}
@@ -191,6 +191,29 @@ func selectPerson(ctx context.Context, s Selection, replace bool, priorLogin *Se
 		return err
 	}
 	return store.Write(raw)
+}
+
+// retainedMessage tells a person whose new sign-in left current in use who
+// this machine is still set up for, in words they know, and the exact
+// command that switches to s (aweb-adyx.11.20, W7). Two sign-ins with one
+// email are not asserted to be one person: they are told apart by service,
+// or by registry, where those differ (D1).
+func retainedMessage(current, s Selection) string {
+	if current.who() != s.who() {
+		return fmt.Sprintf("This machine is still set up for %s, so your commands and agents here belong to %s.\nTo switch to %s, run:\n\n  %s",
+			current.who(), current.who(), s.who(), s.selectCommand())
+	}
+	where := func(x, other Selection) string {
+		switch {
+		case x.Origin != "" && other.Origin != "" && !awid.SameRegistryOrigin(x.Origin, other.Origin):
+			return " at " + x.Origin
+		case x.Registry != "" && other.Registry != "" && !awid.SameRegistryOrigin(x.Registry, other.Registry):
+			return " with the registry " + x.Registry
+		}
+		return ""
+	}
+	return fmt.Sprintf("This machine is still set up for an earlier sign-in of %s%s, so your commands and agents here belong to that sign-in.\nTo use the one you just made%s, run:\n\n  %s",
+		current.who(), where(current, s), where(s, current), s.selectCommand())
 }
 
 // who names s as its person recognises it: their email, or the founder of
