@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/foundercli"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/personlocal"
+	"github.com/awebai/aw/aweb/internal/registrysel"
 )
 
 // serveFounding has a service serve the teams of the own-domain founding
@@ -45,7 +47,34 @@ func serveFounding(ctx context.Context, out *orgcreate.Result, service string, r
 		return err
 	}
 	out.Service = serving
-	return nil
+	out.DeliveryOriginCommand, err = deliveryOriginCommand(ctx, out, resolver)
+	return err
+}
+
+// deliveryOriginCommand is the command that names the service's origin as
+// the founding's namespace delivery origin, or nothing when the namespace
+// already names one. Setting it is the controller's separate step
+// (docs/own-domain-install.md): mail from another server reaches the
+// namespace's addresses only through that origin, while mail on the same
+// service needs none.
+func deliveryOriginCommand(ctx context.Context, out *orgcreate.Result, resolver awid.TXTResolver) (string, error) {
+	_, origin, err := awid.CanonicalTeamServerURL(out.Service)
+	if err != nil {
+		return "", err
+	}
+	registry, err := registrysel.Client(resolver, out.Registry)
+	if err != nil {
+		return "", err
+	}
+	namespace, _, err := registry.GetNamespaceAt(ctx, out.Registry, out.Domain)
+	if err != nil {
+		return "", fmt.Errorf("%s is made, but its namespace could not be read at %s: %w", out.Name, out.Registry, err)
+	}
+	if strings.TrimSpace(namespace.DefaultDeliveryOrigin) != "" {
+		return "", nil
+	}
+	return "aweb id namespace set-delivery-origin --domain " + out.Domain + " --origin " + origin +
+		" --founder-home " + shellQuoteIfNeeded(out.KeysDirectory), nil
 }
 
 func connectFounding(ctx context.Context, out *orgcreate.Result, resolver awid.TXTResolver, errOut io.Writer) {
