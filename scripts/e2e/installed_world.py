@@ -291,6 +291,11 @@ def add_txt(served: dict, name: str, value: str, replace: bool = False) -> dict:
     return zone
 
 
+# Caddy's error log writes a failed request whole, its query and headers (the AWID service token and the ID chain
+# among them), through the default logger even with no access log: the front writes none.
+FRONT_GLOBAL = "{\n    log default {\n        exclude http.log.error\n    }\n}\n"
+
+
 def caddyfile(
     origin: str,
     upstream: str = "registry:8010",
@@ -301,7 +306,7 @@ def caddyfile(
         [(f"https://{SERVER_HOST}", "server:8000")] if server else []
     )
     sites += [(f"https://{host}", route) for host, route in (services or {}).items()]
-    return "".join(
+    return FRONT_GLOBAL + "".join(
         f"{site} {{\n    tls /tls/server.pem /tls/server.key\n    reverse_proxy {to}\n}}\n"
         for site, to in sites
     )

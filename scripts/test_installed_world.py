@@ -790,6 +790,18 @@ SELF_HOSTED = "https://registry.founder.test"
 OWN_NAMESPACES = ["awebai.org", "second-org.test"]
 
 
+class FrontLog(unittest.TestCase):
+    def test_the_front_writes_no_error_log_for_any_site(self):
+        caddy = world.caddyfile(ORIGIN, server=True, services={"mail.test": "mail:80"})
+        self.assertTrue(
+            caddy.startswith(
+                "{\n    log default {\n        exclude http.log.error\n    }\n}\n"
+            )
+        )
+        self.assertEqual(caddy.count("log default"), 1)
+        self.assertEqual(caddy.count("reverse_proxy"), 3)
+
+
 class OwnServersWorld(unittest.TestCase):
     """Case o's world: the organisation's own registry and server, its two namespaces on that registry."""
 
