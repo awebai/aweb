@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -65,16 +66,20 @@ func (o machineRemoveOutput) lines() string {
 // authority": proof from the ID itself), and its home is then cleared, all of
 // it, so that the next aweb machine add makes a fresh identity. It says first
 // what stops and asks at the terminal; nobody there, a no, or a revocation
-// the registry refuses changes nothing. A machine whose add never installed
-// its chain has nothing registered under it to stop, and its home is cleared
-// after the same question.
+// the registry refuses changes nothing. A machine whose add stopped before
+// it installed its chain may still have a registered certificate: that one is
+// revoked the same way before its key goes (removeUnfinishedMachine).
 //
 // What else knows the machine: the organization record's machine_ids holds
 // names from aweb-org.yaml, never this ID, so nothing there is left behind.
-// Neither the service nor the registry keeps a machine table: the agents
-// started here lose their authority at the registry's next check (the
-// 60-second status bound), and their team memberships stay until they are
-// removed (docs/design/oats-machine-identity.md section 5).
+// Neither the service nor the registry keeps a machine table. The agents
+// started here lose their authority when their chain is next checked: with
+// member standing on, the registry ends the standing of every credential
+// whose verified chain holds the revoked machine and appends it to its feed
+// (docs/awid-sot.md, member standing), so a server refuses once it applies
+// that range; with it off, within the 60-second status bound. Their team
+// memberships stay until they are removed
+// (docs/design/oats-machine-identity.md section 5).
 func executeMachineRemove(ctx context.Context, at machineRemover, resolver awid.TXTResolver) (machineRemoveOutput, error) {
 	root, err := machineHomePath()
 	if err != nil {
@@ -104,14 +109,7 @@ func executeMachineRemove(ctx context.Context, at machineRemover, resolver awid.
 		return machineRemoveOutput{}, err
 	}
 	if chain == nil {
-		ok, err := at.Confirm("This machine was not fully added. Clear what its add left, so that it can be added afresh? [y/N] ")
-		if err != nil {
-			return machineRemoveOutput{}, err
-		}
-		if !ok {
-			return machineRemoveOutput{}, refuse("machine_remove_declined", "Nothing was removed.")
-		}
-		return machineRemoveOutput{Status: "removed"}, clearMachineHome(root)
+		return removeUnfinishedMachine(ctx, root, at, resolver)
 	}
 	checked, err := awid.IDChainFromBundle(chain)
 	if err != nil {
@@ -170,4 +168,98 @@ func clearMachineHome(root string) error {
 		return fmt.Errorf("refusing to clear %q as the machine's home", root)
 	}
 	return os.RemoveAll(root)
+}
+
+// removeUnfinishedMachine removes a machine whose add stopped before its
+// chain was installed. The add registered the machine's ID first, and its
+// certificate under the person may be registered too: a live one is revoked
+// with the machine's key, as a finished machine's is, before the key that
+// alone can do so is removed. A registry that cannot answer changes nothing.
+func removeUnfinishedMachine(ctx context.Context, root string, at machineRemover, resolver awid.TXTResolver) (machineRemoveOutput, error) {
+	identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(root, "identity.yaml"))
+	if errors.Is(err, fs.ErrNotExist) {
+		// No identity was made: nothing is registered, nothing stops.
+		ok, err := at.Confirm("This machine's add stopped before it began. Clear what it left, so that it can be added afresh? [y/N] ")
+		if err != nil {
+			return machineRemoveOutput{}, err
+		}
+		if !ok {
+			return machineRemoveOutput{}, refuse("machine_remove_declined", "Nothing was removed.")
+		}
+		return machineRemoveOutput{Status: "removed"}, clearMachineHome(root)
+	}
+	if err != nil {
+		return machineRemoveOutput{}, err
+	}
+	registry, err := registrysel.Client(resolver, identity.RegistryURL)
+	if err != nil {
+		return machineRemoveOutput{}, err
+	}
+	domain, head, err := liveMachineCertificate(ctx, registry, identity.RegistryURL, identity.StableID)
+	if err != nil {
+		return machineRemoveOutput{}, fmt.Errorf("the registry could not say whether this machine was added, so nothing was removed: %w", err)
+	}
+	question := "This machine's add stopped before it finished. Clear it, so that it can be added afresh? [y/N] "
+	if head != "" {
+		question = "This machine's add stopped before it finished, but the machine is registered. Remove it? Any agent started on it stops. [y/N] "
+	}
+	ok, err := at.Confirm(question)
+	if err != nil {
+		return machineRemoveOutput{}, err
+	}
+	if !ok {
+		return machineRemoveOutput{}, refuse("machine_remove_declined", "Nothing was removed.")
+	}
+	if head != "" {
+		key, err := awid.LoadSigningKey(filepath.Join(root, "signing.key"))
+		if err != nil {
+			return machineRemoveOutput{}, err
+		}
+		if _, err := registry.RevokeIDCertificateAt(ctx, identity.RegistryURL, domain, identity.StableID, awid.KeySigner(key), &head, nil); err != nil {
+			return machineRemoveOutput{}, fmt.Errorf("the registry did not revoke this machine, so nothing was removed: %w", err)
+		}
+	}
+	return machineRemoveOutput{Status: "removed", ID: identity.StableID}, clearMachineHome(root)
+}
+
+// liveMachineCertificate is the domain and current certificate of id at
+// registryURL when a certificate is registered for it and not revoked, or
+// empty when none is. Anything the registry cannot answer is an error.
+func liveMachineCertificate(ctx context.Context, registry *awid.RegistryClient, registryURL, id string) (domain, head string, err error) {
+	key, err := registry.ResolveKeyAtOnce(ctx, registryURL, id)
+	if err != nil {
+		return "", "", err
+	}
+	enrollment := key.IDTreeEnrollment(time.Now())
+	switch {
+	case enrollment.State == "not_enrolled":
+		return "", "", nil
+	case enrollment.State != "enrolled" || enrollment.Domain == nil:
+		return "", "", fmt.Errorf("the machine's certificate state is %s", enrollment.State)
+	}
+	domain = *enrollment.Domain
+	status := &awid.IDStatusClient{Registry: registry, Route: func(context.Context, string) (string, error) { return registryURL, nil }}
+	answer, err := status.FetchIDCertificateStatus(ctx, domain, map[string]any{"v": 1, "domain": domain, "ids": []any{id}})
+	if err != nil {
+		return "", "", err
+	}
+	rows, _ := answer["identities"].([]any)
+	for _, raw := range rows {
+		row, _ := raw.(map[string]any)
+		if row == nil || row["id"] != id {
+			continue
+		}
+		if row["revocation"] != nil {
+			return "", "", nil
+		}
+		current, _ := row["current_certificate_id"].(string)
+		if current == "" {
+			return "", "", fmt.Errorf("the registry names no current certificate for this machine")
+		}
+		return domain, current, nil
+	}
+	if missing, _ := answer["missing"].([]any); len(missing) == 1 && missing[0] == id {
+		return "", "", nil
+	}
+	return "", "", fmt.Errorf("the registry's answer does not mention this machine")
 }
