@@ -277,8 +277,8 @@ func TestFounderRefusalsBeforeEffects(t *testing.T) {
 		}
 		_, err := Prepare(o)
 		var refused *Error
-		if errors.As(err, &refused) || !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), "founder lock") {
-			t.Fatalf("a founder lock that cannot be opened gave %v; want its own permission error, not a refusal", err)
+		if errors.As(err, &refused) || !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), "founder lock") || strings.Count(err.Error(), lockPath) != 1 {
+			t.Fatalf("a founder lock that cannot be opened gave %v; want its own permission error, naming the lock's path once, not a refusal", err)
 		}
 	})
 	t.Run("changed_key", func(t *testing.T) {
