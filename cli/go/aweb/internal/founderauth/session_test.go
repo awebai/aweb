@@ -456,3 +456,56 @@ func TestResumedSignInKeepsItsOriginalIssuerDomain(t *testing.T) {
 		t.Fatalf("the sign-in's issuer domain became %q", again.Domain())
 	}
 }
+
+// A sign-in run again while its emailed code is still valid sends no new
+// email and asks for that code: the person is told so before the prompt
+// (aweb-adyx.11.19, item 6, from the customer walk's repeated team join).
+func TestAResumedSignInSaysTheEarlierCodeStillWorks(t *testing.T) {
+	const attempt = "AbCdefghijklmnop_QRSTUVWXYZ0123-4"
+	starts := 0
+	var origin string
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		checkSigned(t, r, origin)
+		switch r.Method + " " + r.URL.Path {
+		case "POST /api/v1/cli/sign-in/start":
+			starts++
+			w.WriteHeader(202)
+			json.NewEncoder(w).Encode(map[string]any{"attempt_id": attempt, "expires_at": time.Now().Add(10 * time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": "aweb.ai"})
+		case "GET /api/v1/cli/sign-in/attempts/" + attempt:
+			json.NewEncoder(w).Encode(map[string]any{"state": "pending", "expires_at": time.Now().Add(9 * time.Minute).UTC().Format(time.RFC3339)})
+		default:
+			t.Errorf("unexpected operation: %s %s", r.Method, r.URL)
+			w.WriteHeader(500)
+		}
+	}))
+	defer peer.Close()
+	origin = peer.URL
+	o := testOptions(t, origin)
+	o.Client = peer.Client()
+	var shown bytes.Buffer
+	o.Show = &shown
+	stopped := errors.New("stopped at the prompt")
+	for run := 1; run <= 2; run++ {
+		p, err := Open(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var before string
+		err = p.LoginSession(t.Context(), func(context.Context) (string, error) {
+			before = shown.String()
+			return "", stopped
+		})
+		p.Close()
+		if !errors.Is(err, stopped) {
+			t.Fatalf("run %d: %v", run, err)
+		}
+		told := strings.Contains(before, "still works")
+		if run == 1 && told || run == 2 && !(told && strings.Contains(before, "alice@example.test") && strings.Contains(before, "no new email")) {
+			t.Fatalf("run %d was told before the prompt: %q", run, before)
+		}
+		shown.Reset()
+	}
+	if starts != 1 {
+		t.Fatalf("the second run started %d sign-ins", starts)
+	}
+}

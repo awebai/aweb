@@ -526,6 +526,7 @@ func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Contex
 			return err
 		}
 	}
+	resumed := false
 	if p.state.AttemptID != "" {
 		if !sessionToken.MatchString(p.state.AttemptID) {
 			return fmt.Errorf("retained sign-in attempt ID is invalid")
@@ -542,6 +543,7 @@ func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Contex
 			case "completed":
 				return p.accept(sessionAnswer{answer.Session, answer.Person})
 			case "pending":
+				resumed = true
 			default:
 				return fmt.Errorf("unrecognised retained sign-in status")
 			}
@@ -584,6 +586,13 @@ func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Contex
 	}
 	if p.state.Subject == nil {
 		if err := p.showIssuerDomain(); err != nil {
+			return err
+		}
+	}
+	if resumed {
+		// No new email is sent for a pending attempt: the person is asked
+		// for the code they were sent before.
+		if err := p.showResumed(); err != nil {
 			return err
 		}
 	}
@@ -634,6 +643,17 @@ func (p *Profile) showIssuerDomain() error {
 		show = os.Stderr
 	}
 	_, err := fmt.Fprintf(show, "Signing in at %s: your ID is under %s.\n", p.state.Origin, p.state.IssuerDomain)
+	return err
+}
+
+// showResumed tells the person that the code emailed earlier still works
+// and that no new email was sent.
+func (p *Profile) showResumed() error {
+	show := p.options.Show
+	if show == nil {
+		show = os.Stderr
+	}
+	_, err := fmt.Fprintf(show, "We emailed a code to %s earlier and it still works, so no new email was sent: enter that code.\n", p.state.Address)
 	return err
 }
 func (p *Profile) Logout(ctx context.Context) error {
