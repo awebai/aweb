@@ -36,8 +36,15 @@ func TestHelpShowsWhatAPersonUses(t *testing.T) {
 	}
 
 	// Hidden is not removed: a hidden command and its help still run.
-	var out bytes.Buffer
-	if exit := runCLI([]string{"id", "team", "list", "--help"}, &out, &out); exit != 0 || !strings.Contains(out.String(), "Usage:") {
-		t.Fatalf("a hidden command's help: exit %d: %s", exit, out.String())
+	for _, args := range [][]string{{"id", "team", "list"}, {"mail", "sync"}} {
+		var out bytes.Buffer
+		if exit := runCLI(append(args, "--help"), &out, &out); exit != 0 || !strings.Contains(out.String(), "Usage:") {
+			t.Fatalf("a hidden command's help %v: exit %d: %s", args, exit, out.String())
+		}
+	}
+	// mail sync is a program's stream: a person's mail help does not list it.
+	var mail bytes.Buffer
+	if exit := runCLI([]string{"mail", "--help"}, &mail, &mail); exit != 0 || strings.Contains(mail.String(), "\n  sync ") {
+		t.Fatalf("mail --help lists sync: exit %d: %s", exit, mail.String())
 	}
 }
