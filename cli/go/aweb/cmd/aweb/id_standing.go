@@ -88,6 +88,12 @@ func (s *idStatementSource) Statement(ctx context.Context, teamRegistry string) 
 		return nil, false, nil
 	}
 	registered, ok, err := s.registeredCertificate()
+	if errors.Is(err, standinghome.ErrRegisteredByAnother) {
+		// A seat whose nearest registered identity is its machine holds no key
+		// that can read the machine's statement, and supplies none: a service
+		// that checks member standing refuses it (aweb-adyx.43.3).
+		return nil, false, nil
+	}
 	if err != nil || !ok {
 		return nil, false, err
 	}

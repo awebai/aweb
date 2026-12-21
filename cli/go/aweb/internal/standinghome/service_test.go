@@ -626,10 +626,12 @@ func TestLoadServiceOfTheSameIssuerHasOnePin(t *testing.T) {
 	}
 }
 
-// Two different pins are not two authorities by themselves: they are refused
-// as crossed unless the installed chain shows the home is its own nearest
-// registered identity, and each must still be a usable registry.
-func TestLoadServiceRefusesTwoPinsWithoutTheirAuthority(t *testing.T) {
+// A local seat whose nearest registered identity is its machine, at the
+// identity pin, may be a member of a team another registry serves: the
+// team's facts are read at the membership's pin and the chain at the
+// identity's (docs/aweb-sot.md, "Local membership evidence for standing";
+// aweb-adyx.43.3).
+func TestLoadServiceKeepsASeatUnderItsMachineTwoPins(t *testing.T) {
 	another := func(string) string {
 		public, _, err := awid.GenerateKeypair()
 		if err != nil {
@@ -637,15 +639,24 @@ func TestLoadServiceRefusesTwoPinsWithoutTheirAuthority(t *testing.T) {
 		}
 		return awid.ComputeStableID(public)
 	}
+	service, err := LoadService(registeredHome(t, pilotRegistry, teamRegistryElsewhere, another), pilotTeam)
+	if err != nil || service.Registry != teamRegistryElsewhere || service.IdentityRegistry != pilotRegistry {
+		t.Fatalf("service %+v, %v; want the team's pin for the team and the identity's pin kept apart", service, err)
+	}
+}
+
+// Two different pins are not two authorities by themselves: they are refused
+// as crossed unless the installed chain names a registered identity, the
+// home's own or its machine's, and each must still be a usable registry.
+func TestLoadServiceRefusesTwoPinsWithoutTheirAuthority(t *testing.T) {
 	cases := map[string]struct {
 		home Home
 		want string
 	}{
-		"no installed chain":          {boundHome(t, pilotBase, pilotRegistry, pilotBase, teamRegistryElsewhere), "crossed"},
-		"another registered identity": {registeredHome(t, pilotRegistry, teamRegistryElsewhere, another), "crossed"},
-		"frozen identity pin":         {registeredHome(t, registrysel.FrozenOrigin, teamRegistryElsewhere, itself), "frozen"},
-		"frozen team pin":             {registeredHome(t, pilotRegistry, registrysel.FrozenOrigin, itself), "frozen"},
-		"malformed team pin":          {registeredHome(t, pilotRegistry, "https://user@team-registry.example", itself), "registry"},
+		"no installed chain":  {boundHome(t, pilotBase, pilotRegistry, pilotBase, teamRegistryElsewhere), "crossed"},
+		"frozen identity pin": {registeredHome(t, registrysel.FrozenOrigin, teamRegistryElsewhere, itself), "frozen"},
+		"frozen team pin":     {registeredHome(t, pilotRegistry, registrysel.FrozenOrigin, itself), "frozen"},
+		"malformed team pin":  {registeredHome(t, pilotRegistry, "https://user@team-registry.example", itself), "registry"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {

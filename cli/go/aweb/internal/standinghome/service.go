@@ -368,7 +368,7 @@ func Registries(home Home, team string) (string, string, error) {
 	if !errors.As(err, &crossed) {
 		return registry, registry, err
 	}
-	if !ownRegisteredIdentity(home, identity) {
+	if !chainNamesARegisteredIdentity(home) {
 		return "", "", err
 	}
 	identityRegistry, err := pinnedRegistry(home, team, identity.RegistryURL)
@@ -381,17 +381,30 @@ func Registries(home Home, team string) (string, string, error) {
 	return registry, identityRegistry, nil
 }
 
-// ownRegisteredIdentity reports whether the home's installed chain names the
-// home's own did:aw as its nearest registered identity. A seat under a
-// registered machine is not: the machine's pin is not the seat's to use.
-func ownRegisteredIdentity(home Home, identity *awconfig.WorktreeIdentity) bool {
+// chainNamesARegisteredIdentity reports whether the home's installed chain
+// names a registered identity, its nearest, whose registry the identity pin
+// is: the home's own did:aw, or for a local seat its registered machine. Only
+// then may a team's registry differ from that pin: the team's facts are read
+// at the team's registry and the identity's at its own (docs/aweb-sot.md,
+// "Local membership evidence for standing": a local seat whose nearest
+// registered identity is its machine at the other registry; aweb-adyx.43.3).
+func chainNamesARegisteredIdentity(home Home) bool {
 	bundle, err := LoadInstalledChain(home.Root)
+	if err != nil || bundle == nil {
+		return false
+	}
+	chain, err := awid.IDChainFromBundle(bundle)
 	if err != nil {
 		return false
 	}
-	_, ok, err := RegisteredCertificate(identity, bundle)
-	return ok && err == nil
+	_, ok := chain.NearestRegistered()
+	return ok
 }
+
+// ErrRegisteredByAnother is RegisteredCertificate's refusal of a chain whose
+// nearest registered identity is another identity's, such as a local seat's
+// machine.
+var ErrRegisteredByAnother = errors.New("the nearest registered identity is another identity's")
 
 // RegisteredCertificate is the installed chain's nearest registered
 // certificate when it is identity's own. It reports false, with no error,
@@ -411,7 +424,7 @@ func RegisteredCertificate(identity *awconfig.WorktreeIdentity, bundle map[strin
 		return awid.IDCertificateView{}, false, nil
 	}
 	if nearest.ID() != strings.TrimSpace(identity.StableID) {
-		return awid.IDCertificateView{}, true, fmt.Errorf("this identity's nearest registered identity %s is held by another identity, whose key must read its ID statement", nearest.ID())
+		return awid.IDCertificateView{}, true, fmt.Errorf("this identity's nearest registered identity %s is held by another identity, whose key must read its ID statement: %w", nearest.ID(), ErrRegisteredByAnother)
 	}
 	return nearest, true, nil
 }
@@ -434,6 +447,33 @@ func AdmissionRegistry(home Home, team string) (string, error) {
 		return "", fmt.Errorf("read the identity of %s: %w", filepath.ToSlash(home.Root), err)
 	}
 	return pinnedRegistry(home, team, identity.RegistryURL)
+}
+
+// AdmissionRegistryFor is AdmissionRegistry for a seat whose first admission
+// to team is at bound, the registry of a team its caller has verified (a seat
+// binding's, checked against its admission receipt): bound while home holds
+// no membership of team, under the same origin checks, and otherwise the
+// registry home records for team, which must be bound. The seat's chain stays
+// pinned at its issuer's registry, which may be another (aweb-adyx.43.3).
+func AdmissionRegistryFor(home Home, team, bound string) (string, error) {
+	teams, err := awconfig.LoadTeamStateFromIdentityHome(home.Root)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("read the teams of %s: %w", filepath.ToSlash(home.Root), err)
+	}
+	if teams != nil && selectedMembership(teams, team) != nil {
+		recorded, err := TeamRegistry(home, team)
+		if err != nil {
+			return "", err
+		}
+		if bound, err = pinnedRegistry(home, team, bound); err != nil {
+			return "", err
+		}
+		if recorded != bound {
+			return "", &crossedRegistryError{root: home.Root, team: team, named: bound, pinned: recorded}
+		}
+		return recorded, nil
+	}
+	return pinnedRegistry(home, team, bound)
 }
 
 // IdentityRegistry is the home's identity pin, identity.yaml's registry_url,

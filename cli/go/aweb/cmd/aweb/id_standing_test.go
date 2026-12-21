@@ -203,9 +203,11 @@ func TestIDStatementSourceIsSilentForTheSameIssuer(t *testing.T) {
 
 // A local seat's nearest registered identity is its machine, whose key the
 // seat does not hold: the seat cannot authenticate the machine's /full read,
-// so the source refuses, before any request, rather than present the team
-// statement alone.
-func TestIDStatementSourceRefusesASeatUnderARegisteredParent(t *testing.T) {
+// so the source supplies nothing and reads nothing. A service that checks
+// member standing refuses the seat (standing_invalid); one that does not
+// admits it on its team certificate (aweb-adyx.43.3). The first version
+// refused here, which kept the seat from any service.
+func TestIDStatementSourceSuppliesNothingForASeatUnderARegisteredParent(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	world := newCrossIssuerWorld(t, ctx)
@@ -217,9 +219,9 @@ func TestIDStatementSourceRefusesASeatUnderARegisteredParent(t *testing.T) {
 	machine := awid.ComputeStableID(machineKey.Public().(ed25519.PublicKey))
 	setup := world.fullReads(t, machine)
 
-	_, _, err := source.Statement(ctx, world.teamRegistry)
-	if err == nil || !strings.Contains(err.Error(), "held by another identity") {
-		t.Fatalf("want the registered-parent refusal, got %v", err)
+	raw, required, err := source.Statement(ctx, world.teamRegistry)
+	if err != nil || required || raw != nil {
+		t.Fatalf("a seat under its machine: raw=%s required=%v err=%v; want nothing supplied", raw, required, err)
 	}
 	if reads := world.fullReads(t, machine) - setup; reads != 0 {
 		t.Fatalf("%d /full reads for a seat that holds no registered key", reads)

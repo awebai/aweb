@@ -359,9 +359,6 @@ func handedOffAdmissible(ctx context.Context, effect seatBindingEffect, resolver
 	if err := chain.checkMachine(b, effect.seat); err != nil {
 		return seatBindingMembershipFacts{}, time.Time{}, err
 	}
-	if err := firstAdmissionRegistry(b, b.Issuer.RegistryURL, b.Team.RegistryURL); err != nil {
-		return seatBindingMembershipFacts{}, time.Time{}, err
-	}
 	member, err := readMembershipBytes(effect.evidence.membership, "the handed-off membership artifact", effect.membership.SHA256, b)
 	if err != nil {
 		return seatBindingMembershipFacts{}, time.Time{}, err
