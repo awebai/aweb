@@ -145,10 +145,12 @@ func (c *Client) normalizeReceivedSender(ctx context.Context, status Verificatio
 	if !decided {
 		return VerificationStale, nil
 	}
-	// Continuity: an ID already verified at another registry is not verified
-	// here, whichever registry the message selects.
-	if elsewhere, err := c.identityCheckpointElsewhere(registryURL, stableID); err != nil || elsewhere {
-		return VerificationStale, nil
+	// Continuity: an ID this team's registry already verified keeps its
+	// continuity there; a presented chain does not move it to another.
+	if registryURL != teamURL {
+		if held, err := c.identityCheckpoint(teamURL, stableID); err != nil || held != nil {
+			return VerificationStale, nil
+		}
 	}
 	checkpoint, err := c.identityCheckpoint(registryURL, stableID)
 	if err != nil {

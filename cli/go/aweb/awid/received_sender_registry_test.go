@@ -230,21 +230,27 @@ func TestAnAddresslessSenderWithNoSelectionIsCheckedAtTheTeamsRegistry(t *testin
 	}
 }
 
-// An ID verified at one registry keeps its continuity there: a message that
-// reaches it through another registry is not verified, and nothing is asked.
-func TestAnAddresslessSenderCheckpointedElsewhereIsNotVerified(t *testing.T) {
-	w := newSenderRegistryWorld(t, "")
+// An ID the delivery team's registry already verified keeps its continuity
+// there: a presented chain that selects another registry does not move it,
+// and no key is read. Without a selection, the team's registry decides as
+// before.
+func TestAChainDoesNotMoveAnIDTheTeamsRegistryVerified(t *testing.T) {
+	record := "awid=v1; controller=CONTROLLER; registry=" + senderSelectedURL + ";"
+	w := newSenderRegistryWorld(t, record)
+	w.selected.status = w.status
 	head := &VerifiedLogHead{Seq: 1, EntryHash: strings.Repeat("a", 64), CurrentDIDKey: w.sender.DID}
-	if err := w.client.saveIdentityCheckpoint(identityCheckpointWrite{RegistryURL: senderSelectedURL, StableID: w.sender.StableID, Head: head}); err != nil {
+	if err := w.client.saveIdentityCheckpoint(identityCheckpointWrite{RegistryURL: senderTeamURL, StableID: w.sender.StableID, Head: head}); err != nil {
 		t.Fatal(err)
 	}
 	if got := w.normalize(t); got != VerificationStale {
 		t.Fatalf("status %s, want %s", got, VerificationStale)
 	}
-	if asked := append(w.team.requests(), w.selected.requests()...); len(asked) != 0 {
-		t.Fatalf("a registry was asked %v", asked)
+	if asked := strings.Join(append(w.team.requests(), w.selected.requests()...), ","); strings.Contains(asked, "/key") {
+		t.Fatalf("a key was read: %s", asked)
 	}
-	if elsewhere, err := w.client.identityCheckpointElsewhere(senderSelectedURL, w.sender.StableID); err != nil || elsewhere {
-		t.Fatalf("the checkpoint's own registry is elsewhere: %v %v", elsewhere, err)
+	w.sender.IDChain = nil
+	w.normalize(t)
+	if asked := strings.Join(w.team.requests(), ","); !strings.Contains(asked, "/key") {
+		t.Fatalf("without a chain the team's registry was asked %q, want its key read", asked)
 	}
 }
