@@ -286,32 +286,68 @@ test('readback authenticates the signed metadata before it asks for any file, an
   const otherManifest = JSON.parse(readFileSync(join(elsewhere, 'release-manifest.json'), 'utf8'));
   writeFileSync(join(elsewhere, 'release-manifest.json'), canonical({ ...otherManifest, source_commit: COMMIT }));
   resign(elsewhere, { statement: `aweb-release-statement-v1\nversion=0.2.0\nsource_commit=${COMMIT}\nmanifest_sha256=${sha256(readFileSync(join(elsewhere, 'release-manifest.json')))}\n` });
-  refused(readback(elsewhere, 'elsewhere', { version: '0.2.0', commit: LATER }), /signed at [0-9a-f]{40}, not [0-9a-f]{40}/);
+  const signedElsewhere = readback(elsewhere, 'elsewhere', { version: '0.2.0', commit: LATER });
+  refused(signedElsewhere, /signed at [0-9a-f]{40}, not [0-9a-f]{40}/);
+  assert.deepEqual(signedElsewhere.asked, ['release-manifest.json', 'release-manifest.sig', 'checksums.txt']);
 });
 
-test('publish uploads and publishes only a verified release whose tag still names its commit', () => {
-  const bin = join(root, 'gh-bin'), calls = join(root, 'gh-calls.log');
-  mkdirSync(bin);
-  writeFileSync(join(bin, 'gh'), `#!/bin/sh\necho "$*" >> '${calls}'\n`);
-  chmodSync(join(bin, 'gh'), 0o755);
-  const run = (dir, version, commit) => {
-    writeFileSync(calls, '');
-    const result = publisher(['publish', '--dir', dir, '--version', version, '--commit', commit, '--pins', PINS], { PATH: `${bin}:${process.env.PATH}` });
-    return { ...result, calls: readFileSync(calls, 'utf8').split('\n').filter(Boolean) };
-  };
-  const dir = release();
-  const published = run(dir, '0.1.0', COMMIT);
+// A host double for gh: the release's state (GH_DRAFT) and its hosted files
+// (GH_HOSTED), which upload adds to and download copies. Every call is logged.
+const ghBin = join(root, 'gh-bin'), ghCalls = join(root, 'gh-calls.log');
+mkdirSync(ghBin);
+writeFileSync(join(ghBin, 'gh'), `#!/bin/sh
+echo "$*" >> '${ghCalls}'
+case "$1 $2" in
+  "release view") echo "{\\"isDraft\\":$GH_DRAFT}" ;;
+  "release upload") cp "$4" "$GH_HOSTED"/ ;;
+  "release download") while [ $# -gt 0 ]; do [ "$1" = --dir ] && dir="$2"; shift; done; mkdir -p "$dir"; cp "$GH_HOSTED"/* "$dir"/ ;;
+  "release edit") ;;
+  *) exit 1 ;;
+esac
+`);
+chmodSync(join(ghBin, 'gh'), 0o755);
+
+let drafts = 0;
+// Publish dir; the hosted draft holds dir's files without the signature,
+// changed by `host`.
+function publish(dir, version, commit, { draft = true, host = () => {} } = {}) {
+  const hosted = join(root, `hosted-${++drafts}`);
+  mkdirSync(hosted);
+  for (const name of readdirSync(dir)) if (name !== 'release-manifest.sig') cpSync(join(dir, name), join(hosted, name));
+  host(hosted);
+  writeFileSync(ghCalls, '');
+  const result = publisher(['publish', '--dir', dir, '--version', version, '--commit', commit, '--pins', PINS],
+    { PATH: `${ghBin}:${process.env.PATH}`, GH_DRAFT: String(draft), GH_HOSTED: hosted });
+  return { ...result, calls: readFileSync(ghCalls, 'utf8').split('\n').filter(Boolean).map((call) => call.split(' ').slice(0, 2).join(' ')) };
+}
+
+test('publish promotes only a draft that holds exactly the verified release, while its tag names its commit', () => {
+  const published = publish(release(), '0.1.0', COMMIT);
   assert.equal(published.status, 0, published.stderr);
-  assert.deepEqual(published.calls, [
-    `release upload aweb-v0.1.0 ${join(dir, 'release-manifest.sig')} --repo awebai/aweb`,
-    'release edit aweb-v0.1.0 --draft=false --repo awebai/aweb',
-  ]);
-  const moved = run(release({ version: '0.2.0' }), '0.2.0', COMMIT);
+  assert.deepEqual(published.calls, ['release view', 'release upload', 'release download', 'release edit']);
+
+  const moved = publish(release({ version: '0.2.0' }), '0.2.0', COMMIT);
   refused(moved, /aweb-v0\.2\.0 now names [0-9a-f]{40}, not [0-9a-f]{40}; nothing was uploaded/);
   assert.deepEqual(moved.calls, []);
   const unsigned = release();
   rmSync(join(unsigned, 'release-manifest.sig'));
-  const refusedUnsigned = run(unsigned, '0.1.0', COMMIT);
+  const refusedUnsigned = publish(unsigned, '0.1.0', COMMIT);
   refused(refusedUnsigned, /the release has no release-manifest\.sig/);
   assert.deepEqual(refusedUnsigned.calls, []);
+
+  // Already public: nothing is uploaded.
+  const open = publish(release(), '0.1.0', COMMIT, { draft: false });
+  refused(open, /aweb-v0\.1\.0's release is not a draft; nothing was uploaded/);
+  assert.deepEqual(open.calls, ['release view']);
+  // A draft missing a file, or holding a changed one, or an extra one: it
+  // stays a draft.
+  for (const [why, host, reason] of [
+    ['missing', (hosted) => rmSync(join(hosted, 'aweb-x.tar.gz')), /the draft holds .*, not .*; it stays a draft/],
+    ['changed', (hosted) => writeFileSync(join(hosted, 'aweb-x.tar.gz'), 'another archive'), /the draft's aweb-x\.tar\.gz is not the approved one; it stays a draft/],
+    ['extra', (hosted) => writeFileSync(join(hosted, 'extra.txt'), 'x'), /the draft holds .*, not .*; it stays a draft/],
+  ]) {
+    const incomplete = publish(release(), '0.1.0', COMMIT, { host });
+    refused(incomplete, reason);
+    assert.deepEqual(incomplete.calls, ['release view', 'release upload', 'release download'], why);
+  }
 });

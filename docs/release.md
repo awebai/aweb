@@ -426,10 +426,12 @@ approved at, and every step below names it, from a clean checkout of
    `draft/release-manifest.sig` only once the release verifies with it and
    the installer's pins.
 4. `node scripts/aweb-release-manifest.mjs publish --dir draft --version V
-   --commit SHA` checks that `origin`'s tag `aweb-vV` names SHA and that the
-   release is signed at SHA, uploads `release-manifest.sig` to the draft,
-   checks the tag again and publishes the draft. A tag that names another
-   commit stops it, and the release stays a draft.
+   --commit SHA` checks that `origin`'s tag `aweb-vV` names SHA, that the
+   release is signed at SHA and that the hosted release is still a draft. It
+   uploads `release-manifest.sig` to the draft, downloads the draft and
+   requires exactly the approved files, byte for byte, verified. It then
+   checks the tag again and publishes the draft. Any failure stops it, and
+   the release stays a draft.
 5. Read the published release back: `node scripts/aweb-release-manifest.mjs
    readback --url https://github.com/awebai/aweb/releases/download/aweb-vV
    --version V --commit SHA`. It requires the tag to name SHA. It downloads

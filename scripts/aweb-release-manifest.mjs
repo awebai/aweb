@@ -14,9 +14,10 @@
 //       the release is signed by a pinned key, for V at SHA, and every file
 //       matches the signed manifest
 //   publish --dir DIR --version V --commit SHA [--repo OWNER/NAME] [--pins FILE]
-//       while origin's tag aweb-vV names SHA: verifies DIR, uploads its
-//       release-manifest.sig to the draft release, checks the tag again and
-//       publishes the draft
+//       while origin's tag aweb-vV names SHA and its release is a draft:
+//       verifies DIR, uploads its release-manifest.sig to the draft, downloads
+//       the draft and requires exactly DIR's files, byte for byte, verified,
+//       checks the tag again and publishes the draft
 //   readback --url URL --version V --commit SHA [--pins FILE]
 //       while origin's tag names SHA: downloads the signed metadata from
 //       URL/NAME into a new directory, authenticates it for V at SHA, then
@@ -85,16 +86,17 @@ function runVerifier(pins, mode, dir, version, names = []) {
   if (run.status !== 0) stop((run.stderr || run.stdout).trim().replace(/^aweb release: /, '') || `the verifier exited ${run.status}`);
 }
 
-// The authenticated manifest's names; only after runVerifier authenticated dir.
-function signedNames(dir) {
-  return Object.keys(JSON.parse(readFileSync(join(dir, 'release-manifest.json'), 'utf8')).artifacts);
-}
-
-function verify(dir, version, commit, pins) {
+// Authenticate dir's signed metadata for version at commit, and return the
+// names the authenticated manifest lists.
+function authenticate(dir, version, commit, pins) {
   runVerifier(pins, 'authenticate', dir, version);
   const manifest = JSON.parse(readFileSync(join(dir, 'release-manifest.json'), 'utf8'));
   if (manifest.source_commit !== commit) stop(`the release is signed at ${manifest.source_commit}, not ${commit}`);
-  const names = Object.keys(manifest.artifacts);
+  return Object.keys(manifest.artifacts);
+}
+
+function verify(dir, version, commit, pins) {
+  const names = authenticate(dir, version, commit, pins);
   for (const name of readdirSync(dir)) if (!OWN.has(name) && !names.includes(name)) stop(`${name} is not in the signed manifest`);
   runVerifier(pins, 'files', dir, version, names);
   return names.length;
@@ -136,14 +138,40 @@ function requireTag(version, commit, when) {
 }
 
 function gh(args) {
-  const run = spawnSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'inherit', 'pipe'] });
+  const run = spawnSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   if (run.status !== 0) stop(`gh ${args.slice(0, 2).join(' ')} failed: ${(run.stderr || '').trim()}`);
+  return run.stdout;
+}
+
+// The hosted draft holds exactly dir's files, byte for byte, and verifies.
+function requireHostedDraft(tag, repo, dir, version, commit, pins) {
+  const hosted = mkdtempSync(join(tmpdir(), 'aweb-hosted-'));
+  try {
+    gh(['release', 'download', tag, '--repo', repo, '--dir', hosted]);
+    const local = readdirSync(dir).sort(), remote = readdirSync(hosted).sort();
+    if (local.join('\n') !== remote.join('\n')) {
+      stop(`the draft holds ${remote.join(', ') || 'nothing'}, not ${local.join(', ')}; it stays a draft`);
+    }
+    for (const name of local) {
+      if (!readFileSync(join(dir, name)).equals(readFileSync(join(hosted, name)))) stop(`the draft's ${name} is not the approved one; it stays a draft`);
+    }
+    verify(hosted, version, commit, pins);
+  } finally {
+    rmSync(hosted, { recursive: true, force: true });
+  }
 }
 
 function publish({ dir, version, commit, repo = 'awebai/aweb', pins = PINS }) {
   const tag = requireTag(version, commit, 'nothing was uploaded');
   const count = verify(dir, version, commit, pins);
+  let state;
+  try { state = JSON.parse(gh(['release', 'view', tag, '--repo', repo, '--json', 'isDraft'])); } catch (error) {
+    if (error instanceof Stop) throw error;
+    stop(`gh release view ${tag} answered something other than JSON`);
+  }
+  if (state?.isDraft !== true) stop(`${tag}'s release is not a draft; nothing was uploaded`);
   gh(['release', 'upload', tag, join(dir, 'release-manifest.sig'), '--repo', repo]);
+  requireHostedDraft(tag, repo, dir, version, commit, pins);
   requireTag(version, commit, 'the signature was uploaded to the draft, which stays a draft');
   gh(['release', 'edit', tag, '--draft=false', '--repo', repo]);
   console.log(`published ${tag}: aweb ${version} at ${commit}, ${count} files, signed by a pinned key`);
@@ -161,8 +189,7 @@ async function readback({ url, version, commit, pins = PINS }) {
     };
     // Only fixed names until the manifest is authenticated.
     for (const name of SIGNED) await get(name);
-    runVerifier(pins, 'authenticate', dir, version);
-    for (const name of signedNames(dir)) if (!existsSync(join(dir, name))) await get(name);
+    for (const name of authenticate(dir, version, commit, pins)) if (!existsSync(join(dir, name))) await get(name);
     const count = verify(dir, version, commit, pins);
     console.log(`${url}: aweb ${version} at ${commit}, ${count} files, signed by a pinned key`);
   } finally {
