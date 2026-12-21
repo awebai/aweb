@@ -32,10 +32,11 @@ async function scenario(kind) {
   const childFile = join(dir, "child.mjs"), runnerFile = join(dir, "runner.mjs");
   writeFileSync(childFile, `
 import { spawn } from 'node:child_process';
-import { appendFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 const dir = ${JSON.stringify(dir)};
 const name = process.argv.includes('--grandchild') ? 'grandchild' : 'child';
-process.on('SIGTERM', () => appendFileSync(dir + '/' + name + '.term', 'TERM\\n'));
+// Creating the marker is the receipt. SIGKILL can interrupt a later write.
+process.on('SIGTERM', () => mkdirSync(dir + '/' + name + '.term'));
 writeFileSync(dir + '/' + name + '.pid', String(process.pid));
 if (name === 'child') spawn(process.execPath, [${JSON.stringify(childFile)}, '--grandchild'], { stdio: 'inherit' });
 setInterval(() => {}, 1000);
@@ -116,7 +117,7 @@ process.stdout.write(JSON.stringify({ elapsedMs: Date.now() - started }));
       const pid = recordedPid(dir, name);
       assert.ok(pid, `${name} started before the deadline`);
       assert.equal(running(pid), false, `${name} must not continue after timeout returns`);
-      assert.match(readFileSync(join(dir, `${name}.term`), "utf8"), /TERM/, `${name} received graceful termination before escalation`);
+      assert.ok(existsSync(join(dir, `${name}.term`)), `${name} received graceful termination before escalation`);
     }
   } finally {
     clearTimeout(timer);
