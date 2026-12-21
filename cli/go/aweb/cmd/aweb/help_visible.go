@@ -20,7 +20,7 @@ var shownCommands = []string{
 	"auth", "auth list", "auth login", "auth logout", "auth select", "auth status",
 	// An organization, its teams and this machine.
 	"org", "org create", "org prepare", "org plan", "org check", "org apply", "org set-delivery-origin",
-	"team", "team invite", "team join", "team connect",
+	"team", "team invite", "team join", "team connect", "team remove",
 	"machine", "machine add", "machine remove",
 	// Agents.
 	"spawn", "start", "stop", "status", "retire", "who",
