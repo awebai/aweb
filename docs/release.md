@@ -406,9 +406,12 @@ release key is set up. Until then it refuses every release.
 
 The release key is an on-device Ed25519 key in PIV slot 9c of a YubiKey with
 firmware 5.7 or later, PIN and touch ALWAYS. The signing runs on the operator's
-machine; no runner holds the key. When the tag run has drafted the release:
+machine; no runner holds the key. The draft run's summary names the tag and
+the commit SHA it built and drafted. That SHA is the one the release is
+approved at, and every step below names it, from a clean checkout of
+`awebai/aweb` whose `origin` is that repository:
 
-1. Download the draft and check it, at the tagged commit:
+1. Download the draft and check it at that commit:
    `gh release download aweb-vV --repo awebai/aweb --dir draft`, then
    `scripts/build-aweb-release.sh --verify draft --version V --commit SHA`.
 2. Sign the statement on the YubiKey: `ykman script
@@ -420,13 +423,21 @@ machine; no runner holds the key. When the tag run has drafted the release:
    the device's configuration.
 3. `node scripts/aweb-release-manifest.mjs attach-signature --dir draft
    --key-id KEY_ID --raw-signature raw-signature` writes
-   `draft/release-manifest.sig`, then verifies the release with the
-   installer's pins.
-4. `gh release upload aweb-vV draft/release-manifest.sig --repo awebai/aweb`,
-   then `gh release edit aweb-vV --draft=false --repo awebai/aweb`.
-5. Read the published release back:
-   `node scripts/aweb-release-manifest.mjs readback --url
-   https://github.com/awebai/aweb/releases/download/aweb-vV --version V`.
+   `draft/release-manifest.sig` only once the release verifies with it and
+   the installer's pins.
+4. `node scripts/aweb-release-manifest.mjs publish --dir draft --version V
+   --commit SHA` checks that `origin`'s tag `aweb-vV` names SHA and that the
+   release is signed at SHA, uploads `release-manifest.sig` to the draft,
+   checks the tag again and publishes the draft. A tag that names another
+   commit stops it, and the release stays a draft.
+5. Read the published release back: `node scripts/aweb-release-manifest.mjs
+   readback --url https://github.com/awebai/aweb/releases/download/aweb-vV
+   --version V --commit SHA`. It requires the tag to name SHA. It downloads
+   the signed metadata first and authenticates it for V at SHA, then
+   downloads and verifies the files the authenticated manifest names.
+
+With GitHub's immutable releases on for the repository, a published release's
+tag and assets cannot change afterwards.
 
 ## PyPI publication
 

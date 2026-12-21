@@ -9,43 +9,62 @@
 //       DIR/release-statement.txt, the statement the release key signs
 //   attach-signature --dir DIR --key-id ID --raw-signature FILE [--pins FILE]
 //       writes DIR/release-manifest.sig from the 64-byte raw signature of
-//       DIR/release-statement.txt, then verifies the release
-//   verify --dir DIR --version V [--pins FILE]
-//       the release is signed by a pinned key and every artifact matches
-//   readback --url URL --version V [--pins FILE]
-//       downloads the release from URL/NAME into a new directory and
-//       verifies it there
-// --pins defaults to scripts/aweb-release-pins.json, the installer's.
+//       DIR/release-statement.txt, only once the release verifies with it
+//   verify --dir DIR --version V --commit SHA [--pins FILE]
+//       the release is signed by a pinned key, for V at SHA, and every file
+//       matches the signed manifest
+//   publish --dir DIR --version V --commit SHA [--repo OWNER/NAME] [--pins FILE]
+//       while origin's tag aweb-vV names SHA: verifies DIR, uploads its
+//       release-manifest.sig to the draft release, checks the tag again and
+//       publishes the draft
+//   readback --url URL --version V --commit SHA [--pins FILE]
+//       while origin's tag names SHA: downloads the signed metadata from
+//       URL/NAME into a new directory, authenticates it for V at SHA, then
+//       downloads and verifies the files the authenticated manifest names
+// --pins defaults to scripts/aweb-release-pins.json, the installer's. The tag
+// checks read origin of the repository this runs in
+// (scripts/aweb-release-tag-commit.sh).
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
 const verifier = require('./aweb-release-verify.cjs');
-const PINS = fileURLToPath(new URL('./aweb-release-pins.json', import.meta.url));
-const VERIFIER = fileURLToPath(new URL('./aweb-release-verify.cjs', import.meta.url));
+const here = (name) => fileURLToPath(new URL(name, import.meta.url));
+const PINS = here('./aweb-release-pins.json');
+const VERIFIER = here('./aweb-release-verify.cjs');
+const TAG_COMMIT = here('./aweb-release-tag-commit.sh');
+const SIGNED = ['release-manifest.json', 'release-manifest.sig', 'checksums.txt'];
 const OWN = new Set(['release-manifest.json', 'release-statement.txt', 'release-manifest.sig']);
+const COMMIT = /^[0-9a-f]{40}$|^[0-9a-f]{64}$/;
 
-const stop = (why, code = 1) => { console.error(`aweb-release-manifest: ${why}`); process.exit(code); };
+// A refusal: printed once at the top, after every cleanup has run.
+class Stop extends Error {
+  constructor(why, code = 1) { super(why); this.code = code; }
+}
+const stop = (why, code = 1) => { throw new Stop(why, code); };
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
-function options(argv, allowed) {
+function options(argv, required, optional = []) {
   const out = {};
   for (let i = 0; i < argv.length; i += 2) {
     const name = argv[i]?.replace(/^--/, '');
-    if (!allowed.includes(name) || argv[i + 1] === undefined) stop(`unexpected argument ${argv[i]}`, 2);
+    if (![...required, ...optional].includes(name) || argv[i + 1] === undefined) stop(`unexpected argument ${argv[i]}`, 2);
     out[name] = argv[i + 1];
   }
-  for (const name of allowed.filter((n) => n !== 'pins')) if (!(name in out)) stop(`--${name} is required`, 2);
+  for (const name of required) if (!(name in out)) stop(`--${name} is required`, 2);
+  if ('commit' in out && !COMMIT.test(out.commit)) stop('--commit must be a full commit SHA', 2);
+  if ('version' in out) {
+    try { verifier.compareVersions(out.version, out.version); } catch (error) { stop(error.message, 2); }
+  }
   return out;
 }
 
 function create({ dir, version, commit }) {
-  verifier.compareVersions(version, version);
-  if (!/^[0-9a-f]{40}$|^[0-9a-f]{64}$/.test(commit)) stop('--commit must be a full commit SHA', 2);
   const artifacts = {};
   for (const name of readdirSync(dir).sort()) {
     if (OWN.has(name)) stop(`${dir} already holds ${name}`);
@@ -60,29 +79,79 @@ function create({ dir, version, commit }) {
   writeFileSync(join(dir, 'release-statement.txt'), statement, { flag: 'wx' });
 }
 
-function verify(dir, version, pins) {
+// The shared verifier, run as the installer runs it.
+function runVerifier(pins, mode, dir, version, names = []) {
+  const run = spawnSync(process.execPath, [VERIFIER, '--pins', pins, mode, dir, version, ...names], { encoding: 'utf8' });
+  if (run.status !== 0) stop((run.stderr || run.stdout).trim().replace(/^aweb release: /, '') || `the verifier exited ${run.status}`);
+}
+
+// The authenticated manifest's names; only after runVerifier authenticated dir.
+function signedNames(dir) {
+  return Object.keys(JSON.parse(readFileSync(join(dir, 'release-manifest.json'), 'utf8')).artifacts);
+}
+
+function verify(dir, version, commit, pins) {
+  runVerifier(pins, 'authenticate', dir, version);
   const manifest = JSON.parse(readFileSync(join(dir, 'release-manifest.json'), 'utf8'));
-  const names = Object.keys(manifest.artifacts ?? {});
+  if (manifest.source_commit !== commit) stop(`the release is signed at ${manifest.source_commit}, not ${commit}`);
+  const names = Object.keys(manifest.artifacts);
   for (const name of readdirSync(dir)) if (!OWN.has(name) && !names.includes(name)) stop(`${name} is not in the signed manifest`);
-  const { spawnSync } = require('node:child_process');
-  const run = spawnSync(process.execPath, [VERIFIER, '--pins', pins, 'files', dir, version, ...names], { encoding: 'utf8' });
-  if (run.status !== 0) stop((run.stderr || run.stdout).trim().replace(/^aweb release: /, ''));
-  console.log(`${dir}: aweb ${version}, ${names.length} files, signed by a pinned key`);
+  runVerifier(pins, 'files', dir, version, names);
+  return names.length;
 }
 
 function attach({ dir, 'key-id': keyId, 'raw-signature': raw, pins = PINS }) {
+  const final = join(dir, 'release-manifest.sig');
+  if (existsSync(final)) stop(`${dir} already holds release-manifest.sig`);
   const signature = readFileSync(raw);
   if (signature.length !== 64) stop(`${raw} is ${signature.length} bytes, not a raw 64-byte Ed25519 signature`);
   const statement = readFileSync(join(dir, 'release-statement.txt'));
-  const version = /^version=(.+)$/m.exec(statement.toString('latin1'))?.[1];
-  if (existsSync(join(dir, 'release-manifest.sig'))) stop(`${dir} already holds release-manifest.sig`);
-  writeFileSync(join(dir, 'release-manifest.sig'),
-    verifier.canonical({ key_id: keyId, signature: signature.toString('base64'), statement: statement.toString('base64') }), { flag: 'wx' });
-  verify(dir, version, pins);
+  const fields = /^version=(.+)\nsource_commit=(.+)$/m.exec(statement.toString('latin1'));
+  if (!fields) stop('release-statement.txt names no version and commit');
+  const envelope = verifier.canonical({ key_id: keyId, signature: signature.toString('base64'), statement: statement.toString('base64') });
+  // The candidate is verified beside the release's files in a scratch
+  // directory; the final envelope is written only once it verifies.
+  const scratch = mkdtempSync(join(tmpdir(), 'aweb-attach-'));
+  try {
+    for (const name of readdirSync(dir)) symlinkSync(resolve(dir, name), join(scratch, name));
+    writeFileSync(join(scratch, 'release-manifest.sig'), envelope);
+    verify(scratch, fields[1], fields[2], pins);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+  writeFileSync(final, envelope, { flag: 'wx' });
 }
 
-async function readback({ url, version, pins = PINS }) {
+// The commit origin's tag names now.
+function tagCommit(tag) {
+  const run = spawnSync(TAG_COMMIT, [tag], { encoding: 'utf8' });
+  if (run.status !== 0) stop(`cannot read origin's ${tag}: ${(run.stderr || '').trim()}`);
+  return run.stdout.trim();
+}
+function requireTag(version, commit, when) {
+  const tag = `aweb-v${version}`;
+  const tagged = tagCommit(tag);
+  if (tagged !== commit) stop(`${tag} now names ${tagged}, not ${commit}; ${when}`);
+  return tag;
+}
+
+function gh(args) {
+  const run = spawnSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'inherit', 'pipe'] });
+  if (run.status !== 0) stop(`gh ${args.slice(0, 2).join(' ')} failed: ${(run.stderr || '').trim()}`);
+}
+
+function publish({ dir, version, commit, repo = 'awebai/aweb', pins = PINS }) {
+  const tag = requireTag(version, commit, 'nothing was uploaded');
+  const count = verify(dir, version, commit, pins);
+  gh(['release', 'upload', tag, join(dir, 'release-manifest.sig'), '--repo', repo]);
+  requireTag(version, commit, 'the signature was uploaded to the draft, which stays a draft');
+  gh(['release', 'edit', tag, '--draft=false', '--repo', repo]);
+  console.log(`published ${tag}: aweb ${version} at ${commit}, ${count} files, signed by a pinned key`);
+}
+
+async function readback({ url, version, commit, pins = PINS }) {
   if (!url.startsWith('https://')) stop('--url must be an https:// URL', 2);
+  requireTag(version, commit, 'the release was not read back');
   const dir = mkdtempSync(join(tmpdir(), 'aweb-readback-'));
   try {
     const get = async (name) => {
@@ -90,21 +159,33 @@ async function readback({ url, version, pins = PINS }) {
       if (!response.ok) stop(`${url}/${name}: HTTP ${response.status}`);
       writeFileSync(join(dir, name), Buffer.from(await response.arrayBuffer()));
     };
-    await get('release-manifest.json');
-    await get('release-manifest.sig');
-    const manifest = JSON.parse(readFileSync(join(dir, 'release-manifest.json'), 'utf8'));
-    for (const name of Object.keys(manifest.artifacts ?? {})) await get(name);
-    verify(dir, version, pins);
+    // Only fixed names until the manifest is authenticated.
+    for (const name of SIGNED) await get(name);
+    runVerifier(pins, 'authenticate', dir, version);
+    for (const name of signedNames(dir)) if (!existsSync(join(dir, name))) await get(name);
+    const count = verify(dir, version, commit, pins);
+    console.log(`${url}: aweb ${version} at ${commit}, ${count} files, signed by a pinned key`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
 
 const [command, ...rest] = process.argv.slice(2);
-switch (command) {
-  case 'create': create(options(rest, ['dir', 'version', 'commit'])); break;
-  case 'attach-signature': attach(options(rest, ['dir', 'key-id', 'raw-signature', 'pins'])); break;
-  case 'verify': { const o = options(rest, ['dir', 'version', 'pins']); verify(o.dir, o.version, o.pins ?? PINS); break; }
-  case 'readback': await readback(options(rest, ['url', 'version', 'pins'])); break;
-  default: stop('usage: aweb-release-manifest.mjs create|attach-signature|verify|readback ...', 2);
+try {
+  switch (command) {
+    case 'create': create(options(rest, ['dir', 'version', 'commit'])); break;
+    case 'attach-signature': attach(options(rest, ['dir', 'key-id', 'raw-signature'], ['pins'])); break;
+    case 'verify': {
+      const o = options(rest, ['dir', 'version', 'commit'], ['pins']);
+      console.log(`${o.dir}: aweb ${o.version} at ${o.commit}, ${verify(o.dir, o.version, o.commit, o.pins ?? PINS)} files, signed by a pinned key`);
+      break;
+    }
+    case 'publish': publish(options(rest, ['dir', 'version', 'commit'], ['repo', 'pins'])); break;
+    case 'readback': await readback(options(rest, ['url', 'version', 'commit'], ['pins'])); break;
+    default: stop('usage: aweb-release-manifest.mjs create|attach-signature|verify|publish|readback ...', 2);
+  }
+} catch (error) {
+  if (!(error instanceof Stop)) throw error;
+  console.error(`aweb-release-manifest: ${error.message}`);
+  process.exitCode = error.code;
 }

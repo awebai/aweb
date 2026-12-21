@@ -145,4 +145,4 @@ jobs:
           scripts/build-aweb-release.sh --verify readback --version "$version" --commit "$tagged"
           cmp release/checksums.txt readback/checksums.txt
           cmp release/release-statement.txt readback/release-statement.txt
-          echo "Drafted. Sign readback/release-statement.txt and publish it as docs/release.md says." >> "$GITHUB_STEP_SUMMARY"
+          echo "Drafted $GITHUB_REF_NAME at $tagged. Sign its release-statement.txt and publish it with --commit $tagged, as docs/release.md says." >> "$GITHUB_STEP_SUMMARY"

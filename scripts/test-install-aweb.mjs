@@ -62,6 +62,13 @@ function signRelease(dir, key = releaseKey, keyId = 'aweb-test') {
   rmSync(raw);
   return attached;
 }
+// The envelope another signer writes, which the publisher would refuse to
+// attach: a key the installer does not trust, or does not pin.
+function forgeSignature(dir, key, keyId) {
+  const statement = readFileSync(join(dir, 'release-statement.txt'));
+  const fields = { key_id: keyId, signature: sign(null, statement, key.privateKey).toString('base64'), statement: statement.toString('base64') };
+  writeFileSync(join(dir, 'release-manifest.sig'), JSON.stringify(fields) + '\n');
+}
 // Write and sign a new manifest over dir's files: a consistent release,
 // signed by the release key, whatever its files say.
 function resign(dir, version = VERSION) {
@@ -69,10 +76,8 @@ function resign(dir, version = VERSION) {
   for (const name of ['release-manifest.json', 'release-statement.txt', 'release-manifest.sig']) rmSync(join(dir, name), { force: true });
   const created = spawnSync(process.execPath, [script('aweb-release-manifest.mjs'), 'create', '--dir', dir, '--version', version, '--commit', commit], { encoding: 'utf8' });
   assert.equal(created.status, 0, created.stderr);
-  // The publisher verifies what it signs, so a release for another version
-  // is signed by hand.
   const signed = signRelease(dir);
-  if (version === VERSION) assert.equal(signed.status, 0, signed.stderr);
+  assert.equal(signed.status, 0, signed.stderr);
 }
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -198,8 +203,8 @@ test('a release that is not signed by a pinned key, for this version, over these
     /could not download release-manifest\.json/);
   refused(install({ url: release('unsigned', dir => rmSync(join(dir, 'release-manifest.sig'))) }),
     /could not download release-manifest\.sig/);
-  refused(install({ url: release('other-key', dir => signRelease(dir, otherKey)) }), /not signed by pinned key aweb-test/);
-  refused(install({ url: release('unpinned-key', dir => signRelease(dir, otherKey, 'aweb-other')) }), /signed with key "aweb-other", which this installer does not pin/);
+  refused(install({ url: release('other-key', dir => forgeSignature(dir, otherKey, 'aweb-test')) }), /not signed by pinned key aweb-test/);
+  refused(install({ url: release('unpinned-key', dir => forgeSignature(dir, otherKey, 'aweb-other')) }), /signed with key "aweb-other", which this installer does not pin/);
   // checksums.txt changed after signing: refused before any other file is downloaded.
   refused(install({ url: release('changed-checksums', dir => appendFileSync(join(dir, 'checksums.txt'), `${'0'.repeat(64)}  extra\n`)) }),
     /checksums\.txt does not match the signed manifest/);
