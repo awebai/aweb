@@ -277,6 +277,16 @@ func TestAddingTheMachineStartsItsWakeService(t *testing.T) {
 	if out != "" {
 		t.Fatalf("a service that cannot start printed %q", out)
 	}
+	out, err = add(func() (wakeservice.Service, error) {
+		return wakeservice.Service{}, refuse("wake_service_proof", "the proof failed")
+	})
+	// A refused service keeps its code (aweb-adyx.11.19, item 2); the step
+	// ran and failed, so the exit is 1.
+	notDone(t, err, "wake_service_proof", "This machine is already added, but aweb cannot run in the background on it, so your agents will not receive mail yet.\n"+
+		"the proof failed\nWhen that is fixed, run:\n\n  aweb wake service install")
+	if out != "" {
+		t.Fatalf("a refused service printed %q", out)
+	}
 
 	// A machine that cannot have the service is added all the same, and is
 	// told how to run aweb by hand.

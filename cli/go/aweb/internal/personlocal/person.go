@@ -207,6 +207,14 @@ func (s Selection) who() string {
 	return "another person signed in at " + s.Domain
 }
 
+// Name is how s's person recognises themselves: their email, or the founder
+// of the organization's domain; never a did.
+func (s Selection) Name() string { return s.who() }
+
+// SelectCommand is the exact aweb auth select command that selects s, safe
+// to paste as printed.
+func (s Selection) SelectCommand() string { return s.selectCommand() }
+
 // HostedDefaults are what aweb auth select assumes when it reopens a hosted
 // sign-in named only by its email: the service, the registry and the
 // protected home for a service and email. founderauth, which owns them,
@@ -239,17 +247,32 @@ func (s Selection) selectCommand() string {
 		if HostedDefaults.Registry == "" || !awid.SameRegistryOrigin(s.Registry, HostedDefaults.Registry) {
 			args = append(args, "--registry", s.Registry)
 		}
-		// The email last, after the selectors, and after "--" when it would
-		// read as a flag.
-		if strings.HasPrefix(s.Address, "-") {
-			args = append(args, "--")
-		}
-		args = append(args, s.Address)
+		return AuthCommand("select", s.Address, args[3:]...)
 	default:
 		return "aweb auth select ADDRESS"
 	}
 	for i, arg := range args {
 		args[i] = shellQuoteIfNeeded(arg)
+	}
+	return strings.Join(args, " ")
+}
+
+// AuthCommand is the exact "aweb auth VERB" command for an email, with the
+// selectors given as flag and value pairs, so it can be pasted as printed:
+// each value shell-quoted, the email last, after "--" when it would read as
+// a flag, and EMAIL, for the person to replace, when it is not known.
+func AuthCommand(verb, address string, selectors ...string) string {
+	args := []string{"aweb", "auth", verb}
+	for _, selector := range selectors {
+		args = append(args, shellQuoteIfNeeded(selector))
+	}
+	switch {
+	case address == "":
+		args = append(args, "EMAIL")
+	case strings.HasPrefix(address, "-"):
+		args = append(args, "--", shellQuoteIfNeeded(address))
+	default:
+		args = append(args, shellQuoteIfNeeded(address))
 	}
 	return strings.Join(args, " ")
 }

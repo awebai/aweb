@@ -41,10 +41,11 @@ func TestMessageIDInAnotherFormIsRefusedBeforeAnyRequest(t *testing.T) {
 	uuid := "6f1c2a52-3b5e-4c1d-9a7e-0d2f4b8c1e93"
 	for _, bad := range []string{strings.ToUpper(uuid), "m-1", uuid + "0", "{" + uuid + "}", ""} {
 		for name, args := range map[string][]string{
-			"send":   {"mail", "send", "--to", "bob", "--subject", "Plans", "--body", "What next?"},
-			"reply":  {"mail", "reply", uuid, "--body", "Yes"},
-			"ask":    {"mail", "ask", "--subject", "Plans", "--choice", "Yes", "--body", "Go?"},
-			"answer": {"mail", "answer", uuid, "1"},
+			"send":     {"mail", "send", "--to", "bob", "--subject", "Plans", "--body", "What next?"},
+			"reply":    {"mail", "reply", uuid, "--body", "Yes"},
+			"ask":      {"mail", "ask", "--subject", "Plans", "--choice", "Yes", "--body", "Go?"},
+			"answer":   {"mail", "answer", uuid, "1"},
+			"answered": {"mail", "answered", uuid, "--by", uuid},
 		} {
 			run := runAweb(t, ctx, bin, canonicalDir(t), server.URL, nil, append(args, "--message-id", bad, "--json")...)
 			if run.exit != 2 || !strings.Contains(string(run.stdout), "--message-id must be a lowercase UUID") {

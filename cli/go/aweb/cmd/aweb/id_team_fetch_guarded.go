@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/spf13/cobra"
 )
@@ -90,10 +91,22 @@ func executeGuardedFetch(ctx context.Context, home standinghome.Home, effect sea
 	if err := readActivation(b, effect.seat, admission); err != nil {
 		return guardedFetchOutput{}, err
 	}
-	if err := firstAdmissionRegistry(b, b.Issuer.RegistryURL, b.Team.RegistryURL); err != nil {
-		return guardedFetchOutput{}, err
+	// The seat's first certificate of the team is at the Admission's
+	// registry, which readActivation held to the binding's; its chain stays
+	// pinned at its issuer's, which may be another (aweb-adyx.43.3).
+	// The identity's own pin, its issuer's registry, is read again under the
+	// lock with the team's: neither may change before the install.
+	identityPin, err := standinghome.IdentityRegistry(home)
+	if err != nil {
+		return guardedFetchOutput{}, seatBindingMismatch("the seat's identity pin: %v", err)
 	}
-	registry, pin, err := admissionRegistry(ctx, home, admission.TeamID, resolver)
+	admissionAt := func() (string, error) {
+		if now, err := standinghome.IdentityRegistry(home); err != nil || now != identityPin {
+			return "", seatBindingMismatch("the identity pin of %s changed while installing; nothing was installed", home.Root)
+		}
+		return standinghome.AdmissionRegistryFor(home, admission.TeamID, admission.RegistryURL)
+	}
+	pin, err := admissionAt()
 	if err != nil {
 		if standinghome.CrossedRegistry(err) {
 			return guardedFetchOutput{}, seatBindingMismatch("the seat's own records disagree on %s's registry: %v", admission.TeamID, err)
@@ -102,6 +115,13 @@ func executeGuardedFetch(ctx context.Context, home standinghome.Home, effect sea
 	}
 	if !awid.SameRegistryOrigin(pin, admission.RegistryURL) {
 		return guardedFetchOutput{}, seatBindingMismatch("the seat admits %s at %s, not the admission's %s", admission.TeamID, pin, admission.RegistryURL)
+	}
+	if _, err := registrysel.CheckPin(ctx, resolver, b.Team.Namespace, pin); err != nil {
+		return guardedFetchOutput{}, seatBindingUnavailable("check team %s's registry %s: %v", admission.TeamID, pin, err)
+	}
+	registry := awid.NewAWIDRegistryClient(nil, resolver)
+	if err := registry.Resolver.TrustRegistryOrigin(pin); err != nil {
+		return guardedFetchOutput{}, seatBindingUnavailable("team %s's registry %s: %v", admission.TeamID, pin, err)
 	}
 	cert, err := registry.FetchTeamCertificate(ctx, pin, b.Team.Namespace, b.Team.Name, admission.CertificateID, issued.self.key)
 	if err != nil {
@@ -129,7 +149,7 @@ func executeGuardedFetch(ctx context.Context, home standinghome.Home, effect sea
 	if afterGuardedFetchChecks != nil {
 		afterGuardedFetchChecks()
 	}
-	status, target, err := commitExpectedTeamCertificate(home, cert, "fetch-cert", refuseReplacement, member, pin, expect)
+	status, target, err := commitExpectedTeamCertificate(home, cert, "fetch-cert", refuseReplacement, member, pin, admissionAt, expect)
 	if err != nil {
 		return guardedFetchOutput{}, err
 	}

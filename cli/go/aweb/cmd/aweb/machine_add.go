@@ -13,6 +13,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/founderauth"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/awebai/aw/aweb/internal/wakeservice"
@@ -273,7 +274,50 @@ func addedMachine(ctx context.Context, root, personID string, resolver awid.TXTR
 		return machineAddOutput{}, refuse("machine_unverified", "this machine's id could not be verified now: %s", who.Reason)
 	}
 	if *who.HumanID != personID {
-		return machineAddOutput{}, refuse("machine_not_yours", "this machine was added by %s, not by you (%s)", *who.HumanID, personID)
+		return machineAddOutput{}, machineNotYours(*who.HumanID, personID)
 	}
 	return machineAddOutput{Status: "already_added", ID: who.ID, HumanID: *who.HumanID}, nil
+}
+
+// machineNotYours refuses a machine whose person is adderID to personID. It
+// names both by the email a person knows them by, when a sign-in on this
+// computer holds the ID (founderauth.SignIns, or the selected person), and
+// gives the exact command that switches to the person who added it. The
+// IDs follow as a trailing detail (aweb-adyx.11.20).
+func machineNotYours(adderID, personID string) *refusal {
+	detail := fmt.Sprintf("Detail: added by %s; you are %s", adderID, personID)
+	you := "you"
+	if name := signInName(personID); name != "" {
+		you = name
+	}
+	if adder, ok := signInFor(adderID); ok {
+		return refuse("machine_not_yours", "This machine was added by %s, not by the sign-in you are using now (%s).\nTo carry on as %s, run:\n\n  %s\n\n%s",
+			adder.Name(), you, adder.Name(), adder.SelectCommand(), detail)
+	}
+	return refuse("machine_not_yours", "This machine was added by another person, who is not signed in on this computer, so it cannot be added as %s.\nThis machine cannot be handed over from here yet.\n%s", you, detail)
+}
+
+// signInFor is the sign-in on this computer whose person is id: the selected
+// person, or one of the email sign-ins kept here.
+func signInFor(id string) (personlocal.Selection, bool) {
+	if selected, err := personlocal.Selected(); err == nil && selected.ID == id {
+		return selected, true
+	}
+	signIns, err := founderauth.SignIns()
+	if err != nil {
+		return personlocal.Selection{}, false
+	}
+	for _, s := range signIns {
+		if s.ID == id {
+			return s, true
+		}
+	}
+	return personlocal.Selection{}, false
+}
+
+func signInName(id string) string {
+	if s, ok := signInFor(id); ok {
+		return s.Name()
+	}
+	return ""
 }

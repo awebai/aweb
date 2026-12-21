@@ -41,7 +41,7 @@ import (
 //     default (docs/awid-sot.md:1240-1243); the replacement passes the same
 //     checks and is written under the same lock.
 //
-// A new membership records no service; workspace connect fills it in. A
+// A new membership records no service; team connect fills it in. A
 // rerun of the same certificate keeps the membership as it is.
 
 type teamInstallCertOutput struct {
@@ -426,14 +426,17 @@ var saveAdmittedCertificate = awid.SaveTeamCertificate
 // are read again and must be those that were checked, before the update
 // begins.
 func commitTeamCertificate(home standinghome.Home, cert *awid.TeamCertificate, command string, replacement certificateReplacement, member certificateMember, pin string) (certificateInstallStatus, certificateTarget, error) {
-	return commitExpectedTeamCertificate(home, cert, command, replacement, member, pin, nil)
+	admissionAt := func() (string, error) { return standinghome.AdmissionRegistry(home, cert.Team) }
+	return commitExpectedTeamCertificate(home, cert, command, replacement, member, pin, admissionAt, nil)
 }
 
 // commitExpectedTeamCertificate is commitTeamCertificate with expect, when
 // given, checked inside the locked update against the exact file bytes
 // being recorded; with expect, a member or registry that changed under the
-// lock is a seat_binding_mismatch, the guarded install's refusal.
-func commitExpectedTeamCertificate(home standinghome.Home, cert *awid.TeamCertificate, command string, replacement certificateReplacement, member certificateMember, pin string, expect func(encoded []byte) error) (certificateInstallStatus, certificateTarget, error) {
+// lock is a seat_binding_mismatch, the guarded install's refusal. admissionAt
+// is where the certificate is admitted from, read again under the lock: it
+// must still be pin.
+func commitExpectedTeamCertificate(home standinghome.Home, cert *awid.TeamCertificate, command string, replacement certificateReplacement, member certificateMember, pin string, admissionAt func() (string, error), expect func(encoded []byte) error) (certificateInstallStatus, certificateTarget, error) {
 	encoded, err := awid.EncodeTeamCertificateFile(cert)
 	if err != nil {
 		return "", certificateTarget{}, err
@@ -463,7 +466,7 @@ func commitExpectedTeamCertificate(home standinghome.Home, cert *awid.TeamCertif
 			}
 			return fmt.Errorf("the identity of %s changed while installing; install again", filepath.ToSlash(home.Root))
 		}
-		recheck, err := standinghome.AdmissionRegistry(home, cert.Team)
+		recheck, err := admissionAt()
 		if err != nil {
 			if expect != nil && standinghome.CrossedRegistry(err) {
 				return seatBindingMismatch("the records of %s disagree on %s's registry while installing: %v", filepath.ToSlash(home.Root), cert.Team, err)

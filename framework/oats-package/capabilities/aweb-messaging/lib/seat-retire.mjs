@@ -91,6 +91,31 @@ function undo(receipt, home, env, run) {
     const admitted = answer.status === 0 && admittedSeat(binding, { did_key: a.did })(answer, { bindingId: binding.binding_id, attemptKey, intentSha256 });
     if (admitted && admitted.kept !== undefined) member = admitted.json.admission;
     if (!member) return incomplete("seat_admission_unsettled", `whether this agent became a member of ${binding.team.id} is not known (${answer.json?.error?.message ?? `exited ${answer.status}`}); the home is kept`);
+  } else if (steps.admit.state === "intended" && s.team_founder_home && binding.team.admission === "handoff") {
+    // The founder home's admission did not end, and only that home's own record of this attempt
+    // says how far it went. So the same request runs again (docs/design/aweb-cli.md, the guarded
+    // admission: the same request file F continues its attempt): it answers from that record, and
+    // where the start kept none it admits the seat now. Either way the membership it names is
+    // removed below. The founder home signs for what the request names, so it runs only when the
+    // request is the bytes the receipt pins, at the fixed artifact path, and only for a hand-off
+    // binding: a start asks a founder home for no other.
+    const unsettled = (said) => incomplete("seat_admission_unsettled", `whether this agent became a member of ${binding.team.id} is not known (${said}); the home is kept, and the next retire asks again`);
+    const intent = pinnedArtifact(home, "admit", "intent", steps.admit.intent);
+    const a = intent?.call?.arguments;
+    if (a?.team !== binding.team.name || a?.namespace !== binding.team.namespace ||
+        typeof a.did !== "string" || typeof a.name !== "string") {
+      return incomplete("seat_admission_unreadable", "the original admission intent could not be verified; the home is kept");
+    }
+    const answer = run([binding.client.path, "id", "team", "add-member", "--team", a.team, "--namespace", a.namespace, "--did", a.did, "--name", a.name, "--local", "--expected-binding-file", steps.admit.intent.path, "--founder-home", s.team_founder_home, "--json"], { timeoutMs: EFFECT_TIMEOUT_MS });
+    const { attempt_key: attemptKey, intent: { sha256: intentSha256 } } = steps.admit;
+    const admitted = answer.status === 0 && admittedSeat(binding, { did_key: a.did })(answer, { bindingId: binding.binding_id, attemptKey, intentSha256 });
+    if (!admitted) return unsettled(answer.json?.error?.message ?? `aweb id team add-member exited ${answer.status}`);
+    const named = admitted.kept !== undefined ? admitted.json.admission : null;
+    if (typeof named?.certificate_id === "string" && named.certificate_id && typeof named.member_did_key === "string" && named.member_did_key) member = named;
+    // With no member to remove, only this attempt's certificate shown revoked at the team's
+    // registry settles it: an earlier retire removed the member, and nothing is left to remove.
+    else if (admitted.refusal && answer.json.status === "not_current" && answer.json.registration === "revoked") return { meta: { retired: true } };
+    else return unsettled(admitted.refusal?.message ?? `the admission answered ${admitted.why ?? "with no certificate"}`);
   } else if (steps.admit.state === "intended") {
     return incomplete("seat_admission_unsettled", `whether this agent became a member of ${binding.team.id} is not known; the home is kept`);
   }

@@ -414,14 +414,14 @@ def workspace_connect_and_status():
     connected = answer(
         aweb(
             *home,
-            "workspace",
+            "team",
             "connect",
             "--service",
             SERVICE,
             "--team",
             member["team_id"],
         ),
-        "aweb workspace connect",
+        "aweb team connect",
     )
     if (connected["team_id"], connected["alias"]) != (
         member["team_id"],
@@ -1313,7 +1313,7 @@ def id_exchange_cross_issuer_admission():
     connected = answer(
         aweb(
             *member["flags"],
-            "workspace",
+            "team",
             "connect",
             "--service",
             SERVICE,
@@ -1373,7 +1373,7 @@ def id_team_list():
     """A member lists its recorded memberships with id team list: one
     membership of its team, active, at its registry, naming the certificate
     its home holds, with no service until the home connects; after
-    workspace connect it names the service and the workspace the server
+    team connect it names the service and the workspace the server
     stores. A chained key that was never admitted has no memberships to
     list: refused, with its home unchanged."""
     team = team_owned("lister")
@@ -2182,7 +2182,7 @@ PERSON_STEPS = [
         actor="person",
         attended=True,
         argv=[
-            "workspace",
+            "team",
             "connect",
             *_AS_PERSON,
             "--service",
@@ -2451,14 +2451,14 @@ def connect(home, team_id):
             "--json",
             "--identity-home",
             home,
-            "workspace",
+            "team",
             "connect",
             "--service",
             SERVICE,
             "--team",
             team_id,
         ),
-        "aweb workspace connect",
+        "aweb team connect",
     )
 
 
@@ -3701,8 +3701,7 @@ def served(member):
             "--json",
             "--identity-home",
             member["home"],
-            "id",
-            "namespace",
+            "org",
             "set-delivery-origin",
             "--namespace",
             member["domain"],
@@ -3710,7 +3709,7 @@ def served(member):
             SERVICE_ORIGIN,
             env=member.get("env"),
         ),
-        "aweb id namespace set-delivery-origin",
+        "aweb org set-delivery-origin",
     )
     if (answered.get("domain"), answered.get("origin")) != (
         member["domain"],
@@ -4907,14 +4906,14 @@ def id_grant_mint():
     answer(
         aweb(
             *home,
-            "workspace",
+            "team",
             "connect",
             "--service",
             SERVICE,
             "--team",
             member["team_id"],
         ),
-        "aweb workspace connect",
+        "aweb team connect",
     )
     out = WORK / "aweb" / "resident-grant-seat"
     minted = answer(
@@ -5001,14 +5000,14 @@ def id_grant_list_show_revoke():
     answer(
         aweb(
             *home,
-            "workspace",
+            "team",
             "connect",
             "--service",
             SERVICE,
             "--team",
             member["team_id"],
         ),
-        "aweb workspace connect",
+        "aweb team connect",
     )
     team = ["--team", member["team_id"], "id", "grant"]
     minted = answer(

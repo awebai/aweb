@@ -207,6 +207,10 @@ func configureSenderResolution(c *aweb.Client, pins *awid.PinStore, pinPath stri
 	if err != nil {
 		return err
 	}
+	// A received sender's presented ID chain names a domain whose own _awid
+	// record may select another registry (aweb-adyx.43.2); that record is
+	// read here, never through the team's pin.
+	teamRegistry.DNSResolver = identityPinResolver
 	c.SetResolver(&awid.ChainResolver{
 		DeliveryTeamRegistry: teamRegistry,
 		DIDKey:               &awid.DIDKeyResolver{},

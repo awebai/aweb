@@ -99,7 +99,7 @@ If the namespace delivery default needs configuration, the controller
 operator runs the existing delivery command as a separate step:
 
 ```sh
-aweb id namespace set-delivery-origin --domain "$DOMAIN" \
+aweb org set-delivery-origin --domain "$DOMAIN" \
   --origin "$DELIVERY_ORIGIN" --founder-home "$FOUNDER_HOME"
 ```
 
@@ -109,7 +109,7 @@ delivery origin yet. Mail from another server reaches the namespace's
 addresses only through that origin.
 
 Use the canonical origin for delivery and the full mounted service URL for
-`aweb workspace connect`. Replacing an existing default affects every
+`aweb team connect`. Replacing an existing default affects every
 address that inherits it.
 
 For a same-machine setup from this checkout, run the helper from your

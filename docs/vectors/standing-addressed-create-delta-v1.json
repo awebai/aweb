@@ -5,7 +5,7 @@
   "version": 1,
   "base": {
     "file": "docs/vectors/standing-integration-contract-v1.json",
-    "sha256": "2bd9e77f4551c56df66fd0161e65e3dbc6f0b287f967201c4f5b6634559d20df",
+    "sha256": "c90cf7e0dced0e80b1daba771fe6124adb8992273a270f6380883454d0fd30b2",
     "entry": "id_create_addressed"
   },
   "owner": "docs/design/aweb-cli.md#addressed-create-with-a-separate-controller-home",
@@ -29,7 +29,7 @@
     ]
   },
   "founder_delivery_origin": {
-    "argv": ["CLIENT", "id", "namespace", "set-delivery-origin", "--domain", "D", "--origin", "O", "--founder-home", "F", "--json"],
+    "argv": ["CLIENT", "org", "set-delivery-origin", "--domain", "D", "--origin", "O", "--founder-home", "F", "--json"],
     "authority": "The completed founding's original namespace controller and pin, selected exclusively and checked against current D.",
     "cases": [
       "An explicit change sets the default for inheriting addresses. An identical retry reads back unchanged and sends no write.",

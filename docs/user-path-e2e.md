@@ -28,7 +28,7 @@ of the `server` service. A team server record names plain http only on a
 loopback host, and AWID counts every name under `.localhost` as one. The stack
 serves the real app under `/api` at that origin, as a hosted service mounts
 it: `aweb id team register`, a team server record and
-`aweb workspace connect` name the mounted base,
+`aweb team connect` name the mounted base,
 `http://server.localhost:8000/api`, and the registration signs the origin.
 
 The disposable mounted OSS server and standalone OSS peer explicitly set
@@ -60,7 +60,7 @@ It returns its evidence, or raises.
   This case checks state effects; the built-binary Go control separately
   checks that the forms open no connections.
 - `aweb/workspace/connect-and-status` prepares a member, connects its standing
-  home with `aweb workspace connect`, checks `aweb workspace status`, and reads
+  home with `aweb team connect`, checks `aweb workspace status`, and reads
   the workspace back from the server's database.
 - `aweb/id-grant/mint` connects a member and mints a grant with
   `aweb id grant mint`. It reads the seat back independently (its four files,
@@ -119,7 +119,7 @@ It returns its evidence, or raises.
   invitation acceptance and two-service federation remain separate coverage.
 - `aweb/id-team/list` has a member list its recorded memberships: one
   membership, active, at its registry, naming the certificate its home holds,
-  with no service before `aweb workspace connect` and, after it, the service
+  with no service before `aweb team connect` and, after it, the service
   and the workspace the server stores. A key that was never admitted is
   refused, with its home unchanged.
 - `aweb/id-team/members` reads the roster by `--team-id` and by the active
@@ -199,7 +199,7 @@ It returns its evidence, or raises.
   chat extend-wait` answers in the existing session, stored as asking the
   sender to wait, and with no session refuses and starts none.
 - The delivery-policy cases give each global member's namespace this server's
-  origin as its delivery origin (`aweb id namespace set-delivery-origin`), as
+  origin as its delivery origin (`aweb org set-delivery-origin`), as
   aw's actors have, and check each policy set with `aweb inbound-mode` three
   ways: the command's answer, the policy shown again and the stored agent.
   A refused send is the service's refusal, exit 2, with the message and chat
