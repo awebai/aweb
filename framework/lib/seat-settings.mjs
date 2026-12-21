@@ -19,12 +19,12 @@ const SELECTORS = ["AWEB_IDENTITY_HOME", "AWEB_STANDING_IDENTITY_HOME"];
 const digest = (path) => createHash("sha256").update(readFileSync(path)).digest("hex");
 
 /** The client's one JSON answer, or why it gave none and that answer's code. */
-function ask(client, argv, input, ownerFD = null) {
+function ask(client, argv, input, ownerFD = null, cwd = undefined) {
   const env = { ...process.env };
   for (const k of SELECTORS) delete env[k];
   const stdio = [input === undefined ? "ignore" : "pipe", "pipe", "pipe"];
   if (ownerFD !== null) stdio.push(ownerFD);
-  const r = spawnSync(client, argv, { env, encoding: "utf8", timeout: CLIENT_TIMEOUT_MS, input, stdio });
+  const r = spawnSync(client, argv, { env, encoding: "utf8", timeout: CLIENT_TIMEOUT_MS, input, stdio, cwd });
   let json = null;
   try { json = JSON.parse(r.stdout); } catch { json = null; }
   if (r.status === 0 && json) return { json };
@@ -57,6 +57,18 @@ export function preparePermanentAgent(declaration) {
       !PERMANENT_BINDING_FIELDS.every((key) => Object.hasOwn(binding, key) && typeof binding[key] === "string" && binding[key] !== "") ||
       digest(path) !== sha256) return null;
   return { binding, client: { path, sha256 } };
+}
+
+/** The commit the organisation's signed record, as its registry holds it, was applied from: the pair's own
+ *  aweb client's `aweb org applied --json`, run in the organisation's directory `dir` (it reads only that
+ *  file's organization key, to find the record). → `{ organization, registry_url, definition_commit }`, or
+ *  `{ why, code }`. */
+export function appliedRecord(dir) {
+  let client;
+  try { client = nativeClient(); } catch (e) { return { why: `no aweb client beside the framework (${e.code || e.message})` }; }
+  const { json, why, code } = ask(client, ["org", "applied", "--json"], undefined, null, dir);
+  if (why) return { why, code };
+  return json;
 }
 
 /** The person's own current certificate in `team`, read at its registry and kept by its bytes: `{ person, kept,

@@ -225,8 +225,10 @@ its kept record, and writes the answer when that run settles.
 With `team_founder_home` set instead, the key is in a founder home on this
 computer. The binding and the intent are a hand-off's, and the start runs the
 founder's guarded admission of that intent itself
-(`id team add-member --founder-home`), once: a founder home another run holds
-stops it with `seat_binding_unavailable`, admit `intended`.
+(`id team add-member --founder-home`), once. That command waits up to 15
+seconds for a founder home another run holds, such as a person's signer,
+which holds the home shared while it opens. A home still held then stops the
+start with `seat_binding_unavailable`, admit `intended`.
 
 An automatic start from `aweb-org.yaml` uses `team_key_holder` for an
 own-domain team, including when the selected person founded the team. The

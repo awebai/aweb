@@ -71,7 +71,23 @@ func personAtTerminal(p *personSelection) error {
 	return keychainAtTerminal(p, id)
 }
 
+// personCustodyHeld reports whether err is a selected custody that another
+// call holds: an own-domain founder home's lock (orgcreate's
+// founding_in_progress) or a hosted sign-in's (awconfig.ErrLockUnavailable).
+// A person's signer takes it shared, so only a call that holds it alone (a
+// founding, a sign-in, a founder team's authority) keeps a person's command
+// out.
+func personCustodyHeld(err error) bool {
+	return foundingInProgress(err) || errors.Is(err, awconfig.ErrLockUnavailable)
+}
+
 // openPersonCustody opens p's custody for the command. The caller closes it.
+// A selected custody that another call holds is waited for, as a founder
+// home is (whileHeld: every founderHomePoll, for founderHomeWait, or until
+// ctx ends); one still held then is the custody's own refusal, with its code
+// and exit status, and says how long the command waited. Every person's
+// command opens its custody here: its reads, its sends, and each stream of
+// its events, the first one too.
 func openPersonCustody(ctx context.Context, p *personSelection) (*personCustody, error) {
 	id, domain := strings.TrimSpace(p.ID), awconfig.NormalizeDomain(p.Domain)
 	var signer founderauth.PersonSigner
@@ -80,7 +96,9 @@ func openPersonCustody(ctx context.Context, p *personSelection) (*personCustody,
 		if err := personlocal.CheckSelection(*p.retained, id, domain); err != nil {
 			return nil, err
 		}
-		signer, err = founderauth.OpenRetainedPerson(ctx, *p.retained)
+		signer, err = whileHeld(ctx, personCustodyHeld, func() (founderauth.PersonSigner, error) {
+			return founderauth.OpenRetainedPerson(ctx, *p.retained)
+		})
 	} else {
 		named, selectionErr := selectionNames(id, domain)
 		if selectionErr != nil {
@@ -92,7 +110,12 @@ func openPersonCustody(ctx context.Context, p *personSelection) (*personCustody,
 			}
 			return &personCustody{}, nil
 		}
-		signer, err = founderauth.OpenSelectedPerson(ctx, id, domain)
+		signer, err = whileHeld(ctx, personCustodyHeld, func() (founderauth.PersonSigner, error) {
+			return founderauth.OpenSelectedPerson(ctx, id, domain)
+		})
+	}
+	if err != nil && personCustodyHeld(err) && ctx.Err() == nil {
+		return nil, fmt.Errorf("--human signs as %s through the selected custody: %w (it stayed held by another call for the %s this command waits for it; retry the same command when that call ends)", id, err, founderHomeWait)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("--human signs as %s through the selected custody: %w", id, err)

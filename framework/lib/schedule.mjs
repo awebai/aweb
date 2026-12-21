@@ -29,6 +29,8 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Cron } from "croner";
+import { validateCron } from "./schedule-cron.mjs";
+export { validateCron } from "./schedule-cron.mjs";
 import { loadLocal } from "./workspace.mjs";
 import { noteRuntimeName } from "./deprecation.mjs";
 import { herdrSettingRemoved } from "./errors.mjs";
@@ -447,13 +449,6 @@ function liveLocks(wsList) {
 // ------------------------------------------------------------ validation
 
 function inside(ws, p) { return (resolve(p) + sep).startsWith(resolve(ws) + sep); }
-export function validateCron(cron, tz, field = "cron") {
-  if (typeof cron !== "string" || cron.trim().split(/\s+/).length !== 5) throw scheduleError("E_SCHEDULE_INVALID", `${field}: five fields required (minute hour day month weekday)`, { field });
-  if (typeof tz !== "string" || !tz.trim()) throw scheduleError("E_SCHEDULE_INVALID", "tz: an explicit IANA time zone is required", { field: "tz" });
-  try { new Intl.DateTimeFormat("en-US", { timeZone: tz }); } catch { throw scheduleError("E_SCHEDULE_INVALID", `tz: unknown time zone ${JSON.stringify(tz)}`, { field: "tz" }); }
-  try { return new Cron(cron.trim(), { timezone: tz, paused: true }); }
-  catch (e) { throw scheduleError("E_SCHEDULE_INVALID", `${field}: ${e.message}`, { field }); }
-}
 function validateMessage(message, field) {
   if (typeof message !== "string" || !message.trim() || message.includes("\0") || Buffer.byteLength(message) > MESSAGE_MAX) throw scheduleError("E_SCHEDULE_INVALID", `${field}: non-empty text without NUL, at most 256 KiB`, { field });
 }
@@ -712,6 +707,8 @@ export function workspaceSpawnContext(ws) {
  *  and its previews. (The yolo is the run's own: a session provider's check is asked with the
  *  launch that is planned, and one that launches only in full mode refuses a job by it.)
  *  Every value travels as ONE `--flag=value` token. */
+/** The team an organisation's automation declared, from a job's workspace origin; undefined otherwise. */
+const organisationTeam = (def) => (def?.workspace?.origin?.kind === "organisation" ? def.workspace.origin.team : undefined);
 function spawnSelectorArgs(opts) {
   const argv = [];
   if (opts.launchConfig) argv.push(`--launch-config=${opts.launchConfig}`);
@@ -720,6 +717,10 @@ function spawnSelectorArgs(opts) {
   if (opts.backend) argv.push(`--backend=${opts.backend}`);
   if (opts.repo) argv.push(`--repo=${opts.repo}`);
   if (opts.yolo === true) argv.push("--yolo"); else if (opts.yolo === false) argv.push("--no-yolo");
+  // An organisation's automation starts its agent in the team that declared it (lib/org-automations.mjs):
+  // the run and its preview both name it.
+  const team = opts.team ?? organisationTeam(opts);
+  if (team) argv.push(`--team=${team}`);
   return argv;
 }
 /** The kernel's own `oats spawn <agent> --preview --json` in the deployment, with the job's
@@ -810,7 +811,7 @@ function withoutHold(record) {
 function launchSpawn(ws, def, minute, io) {
   const { root, agent, discover } = resolveScheduledAgent(ws, def);
   const purpose = `${def.purpose || def.id}-${purposeSuffix(minute)}`;
-  const opts = { discover, task: def.task.trimEnd() + scheduleBlock(def, minute), purpose, launchConfig: def.launchConfig, harness: def.harness, model: def.model, yolo: def.yolo, backend: def.backend, repo: def.repo, launch: io?.noLaunch === true ? false : true, automation: def.workspace?.qid ?? localId(def.id) };
+  const opts = { discover, task: def.task.trimEnd() + scheduleBlock(def, minute), purpose, launchConfig: def.launchConfig, harness: def.harness, model: def.model, yolo: def.yolo, backend: def.backend, repo: def.repo, team: organisationTeam(def), launch: io?.noLaunch === true ? false : true, automation: def.workspace?.qid ?? localId(def.id) };
   let r;
   if (io?.spawn) r = io.spawn(root, agent, opts);
   else r = spawnViaCli(ws, root, agent, opts, workspaceSpawnContext(ws), io);
@@ -1570,7 +1571,7 @@ export function testSchedule(ws, qid, io, { now = new Date(), ctx = null } = {})
   const row = describe(ws, qid, io, { now, ctx });
   const { scope, name } = splitId(qid);
   const entry = scope === "local" ? null : (ctx?.schedules || []).find((x) => x.id === `${scope}/${name}`);
-  const def = entry ? { ...entry.definition, workspace: { qid: entry.id } } : readDefinitions(ws).jobs[name];
+  const def = entry ? { ...entry.definition, workspace: { qid: entry.id, origin: entry.origin } } : readDefinitions(ws).jobs[name];
   const problems = [];
   if (row.invalid) problems.push(`${row.qualifiedId} is invalid: ${row.invalid.message}`);
   if (!row.runsHere) problems.push(`${row.qualifiedId} does not run on this host (${row.reason ?? "disabled here"}${row.reasonDetail ? `: ${row.reasonDetail}` : ""})`);

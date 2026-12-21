@@ -43,7 +43,7 @@ teams:
     permanent-agents:
       release-maintainer: { soul: oats-maintainer, owner: ${ownerDID} }
     automations:
-      release: { permanent-agent: release-maintainer, runs: release-1 }
+      release: { soul: oats-maintainer, owner: ana, runs: release-1, schedule: "30 2 * * 1" }
     operations: [teams.rotate]
   product:
     souls: [oats-product-expert, oats.okf/knowledge-maintainer]
@@ -66,7 +66,7 @@ teams:
   assert.deepEqual(release, {
     name: "release", teamId: "release:oats.example", repositories: [], souls: ["oats-maintainer"], machines: [{ id: "release-1" }],
     permanentAgents: [{ name: "release-maintainer", address: "oats.example/release-maintainer", soul: "oats-maintainer", owner: ownerDID }],
-    automations: [{ id: "release", permanentAgent: "release-maintainer", soul: null, owner: null, runs: "release-1", schedule: null, on: null }],
+    automations: [{ id: "release", permanentAgent: null, soul: "oats-maintainer", owner: "ana", runs: "release-1", schedule: "30 2 * * 1", on: null }],
     operations: ["teams.rotate"],
   });
   assert.deepEqual(product.automations.map((a) => [a.soul, a.schedule, a.on]), [["oats.okf/knowledge-maintainer", null, "pull_request.opened"], ["oats-product-expert", "0 6 * * *", null]]);
@@ -102,18 +102,32 @@ for (const [name, text, pointer] of [
   ["an agent with an owner alias", team("souls: [s], permanent-agents: { a: { soul: s, owner: ana } }"), "/teams/product/permanent-agents/a/owner"],
   ["an agent with an owner DID of the wrong byte length", team("souls: [s], permanent-agents: { a: { soul: s, owner: did:aw:111111111111111111111 } }"), "/teams/product/permanent-agents/a/owner"],
   ["an agent with no soul", team(`permanent-agents: { a: { owner: ${ownerDID} } }`), "/teams/product/permanent-agents/a"],
-  ["an automation with no owner", team("souls: [s], machines: { m: {} }, automations: { n: { soul: s, runs: m } }"), "/teams/product/automations/n"],
-  ["an automation that runs nothing", team("machines: { m: {} }, automations: { n: { owner: ana, runs: m } }"), "/teams/product/automations/n"],
-  ["an automation that runs both", team(`souls: [s], machines: { m: {} }, permanent-agents: { a: { soul: s, owner: ${ownerDID} } }, automations: { n: { soul: s, permanent-agent: a, owner: ana, runs: m } }`), "/teams/product/automations/n"],
-  ["an automation of a soul not offered", team("machines: { m: {} }, automations: { n: { soul: s, owner: ana, runs: m } }"), "/teams/product/automations/n/soul"],
+  ["an automation with no owner", team("souls: [s], machines: { m: {} }, automations: { n: { soul: s, runs: m, on: pull_request.opened } }"), "/teams/product/automations/n"],
+  ["an automation that runs nothing", team("machines: { m: {} }, automations: { n: { owner: ana, runs: m, on: pull_request.opened } }"), "/teams/product/automations/n"],
+  ["an automation that runs both", team(`souls: [s], machines: { m: {} }, permanent-agents: { a: { soul: s, owner: ${ownerDID} } }, automations: { n: { soul: s, permanent-agent: a, owner: ana, runs: m, on: pull_request.opened } }`), "/teams/product/automations/n"],
+  ["an automation of a soul not offered", team("machines: { m: {} }, automations: { n: { soul: s, owner: ana, runs: m, on: pull_request.opened } }"), "/teams/product/automations/n/soul"],
   ["an automation of another team's agent", team("machines: { m: {} }, automations: { n: { permanent-agent: a, runs: m } }"), "/teams/product/automations/n/permanent-agent"],
-  ["an automation on another team's machine", team("souls: [s], automations: { n: { soul: s, owner: ana, runs: m } }"), "/teams/product/automations/n/runs"],
+  ["an automation on another team's machine", team("souls: [s], automations: { n: { soul: s, owner: ana, runs: m, on: pull_request.opened } }"), "/teams/product/automations/n/runs"],
+  ["an automation of a permanent agent, which does not run yet", team(`souls: [s], machines: { m: {} }, permanent-agents: { a: { soul: s, owner: ${ownerDID} } }, automations: { n: { permanent-agent: a, runs: m, schedule: "0 6 * * *" } }`), "/teams/product/automations/n/permanent-agent"],
+  ["an automation that is always on, which does not run yet", team("souls: [s], machines: { m: {} }, automations: { n: { soul: s, owner: ana, runs: m } }"), "/teams/product/automations/n"],
+  ["an automation with both a schedule and a trigger", team('souls: [s], machines: { m: {} }, automations: { n: { soul: s, owner: ana, runs: m, schedule: "0 6 * * *", on: pull_request.opened } }'), "/teams/product/automations/n"],
+  ["an automation on a schedule the scheduler cannot run", team('souls: [s], machines: { m: {} }, automations: { n: { soul: s, owner: ana, runs: m, schedule: "not-a-cron" } }'), "/teams/product/automations/n/schedule"],
+  ["an automation on a schedule with a field out of range", team('souls: [s], machines: { m: {} }, automations: { n: { soul: s, owner: ana, runs: m, schedule: "0 25 * * *" } }'), "/teams/product/automations/n/schedule"],
+  ["an automation on an event aweb does not watch", team("souls: [s], machines: { m: {} }, automations: { n: { soul: s, owner: ana, runs: m, on: push } }"), "/teams/product/automations/n/on"],
   ["a name no operation has", "organization: acme.com\nteams:\n  admin: { operations: [teams.rotate, nonsense] }\n", "/teams/admin/operations/1"],
   ["an operation in two teams", "organization: acme.com\nteams:\n  admin: { operations: [teams.rotate] }\n  b: { operations: [teams.create, teams.rotate] }\n", "/teams/b/operations/1"],
 ]) test(`${name} is refused at its place`, () => assert.deepEqual(at(text), [pointer]));
 
 test("owners are not needed when agents need not answer to a person", () => {
-  assert.deepEqual(at(withRule("false", "souls: [s], machines: { m: {} }, permanent-agents: { a: { soul: s } }, automations: { n: { soul: s, runs: m } }")), []);
+  assert.deepEqual(at(withRule("false", "souls: [s], machines: { m: {} }, permanent-agents: { a: { soul: s } }, automations: { n: { soul: s, runs: m, schedule: \"0 6 * * *\" } }")), []);
+});
+
+test("what does not run yet is refused with one plain sentence", () => {
+  const said = (body) => parse(team(body)).problems.map((p) => p.message);
+  assert.deepEqual(said(`souls: [s], machines: { m: {} }, permanent-agents: { a: { soul: s, owner: ${ownerDID} } }, automations: { n: { permanent-agent: a, runs: m } }`),
+    ["automation n runs a permanent agent, which this version of aweb cannot run yet. Name a soul with soul: and owner:, or remove the automation."]);
+  assert.deepEqual(said("souls: [s], machines: { m: {} }, automations: { n: { soul: s, owner: ana, runs: m } }"),
+    ["automation n has no schedule: and no on:, so it would always be on, which this version of aweb cannot run yet. Add schedule: or on:."]);
 });
 
 test("a file that is not YAML is one problem", () => {

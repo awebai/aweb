@@ -23,6 +23,7 @@
  */
 import { resetRuntimeNames, runtimeNameWarning } from "./deprecation.mjs";
 import { OWN_NAME_FAILURES } from "./errors.mjs";
+import { clientCommand } from "./framework-pair.mjs";
 import { activateLocalInputs, localRevision, resetLocalInputs } from "./local-inputs.mjs";
 import { createReadSession, MAX_AGE_LIMIT, READ_REMOTE_BUDGET_MS, resetGitProbes, resetSshCommand } from "./remote.mjs";
 import { resetKernelNode } from "./stable-node.mjs";
@@ -144,7 +145,7 @@ function openCall({ maxAge = null, session, cacheDir, deployments }) {
     /** A read verb's JSON with the observation block, only when --max-age was given (0 included). */
     withObservation: (doc) => (maxAge === null ? doc : { ...doc, observation: call.observation() }),
     /** What the session found worth telling the operator, taken out of it, as the CLI says it on stderr. */
-    notices: () => (used?.notices.splice(0) ?? []).map((notice) => `oats: warning: ${notice}\n`).join(""),
+    notices: () => (used?.notices.splice(0) ?? []).map((notice) => `${clientCommand()}: warning: ${notice}\n`).join(""),
   };
   return call;
 }
