@@ -909,6 +909,7 @@ func receivedChatMessage(m *ChatMessage, trustAlias string) receivedMessage {
 		signingKeyID:            m.SigningKeyID,
 		signedPayload:           m.SignedPayload,
 		senderMembership:        m.SenderMembership,
+		idChain:                 m.IDChain,
 		rotationAnnouncement:    m.RotationAnnouncement,
 		replacementAnnouncement: m.ReplacementAnnouncement,
 		body:                    m.Body,

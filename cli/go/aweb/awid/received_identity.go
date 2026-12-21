@@ -35,19 +35,7 @@ func (r *RegistryResolver) receivedRegistry(ctx context.Context, teamID string) 
 	if registryURL == "" {
 		return "", nil, fmt.Errorf("delivery team registry unavailable")
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.receivedRegistries == nil {
-		r.receivedRegistries = make(map[string]*RegistryResolver)
-	}
-	scoped := r.receivedRegistries[registryURL]
-	if scoped == nil {
-		scoped = NewRegistryResolver(r.HTTPClient, r.DNSResolver)
-		scoped.Now = r.Now
-		scoped.inheritRegistryPolicy(r)
-		r.receivedRegistries[registryURL] = scoped
-	}
-	return registryURL, scoped, nil
+	return registryURL, r.scopedReceivedRegistry(registryURL), nil
 }
 
 // ReceivedSender is what a received message says about its sender, as trust
@@ -65,6 +53,9 @@ type ReceivedSender struct {
 	// Binding is the delivery server's projection of the sender for a
 	// received read; nil when the read carries none.
 	Binding *ReceivedSenderBinding
+	// IDChain is the ID chain the message presents for its sender, unverified;
+	// nil when it carries none. Its domain is only a lookup hint.
+	IDChain map[string]any
 }
 
 // NormalizeReceivedSenderTrust is the released form of
@@ -144,9 +135,22 @@ func (c *Client) normalizeReceivedSender(ctx context.Context, status Verificatio
 	if teamID == "" || membership.TeamID != teamID {
 		return VerificationStale, nil
 	}
-	registryURL, registry, err := chain.DeliveryTeamRegistry.receivedRegistry(ctx, teamID)
+	teamURL, teamRegistry, err := chain.DeliveryTeamRegistry.receivedRegistry(ctx, teamID)
 	if err != nil {
 		return VerificationStale, nil
+	}
+	// The registry the sender's presented ID chain selects, when it verifies
+	// there; otherwise the delivery team's (aweb-adyx.43.2).
+	registryURL, registry, decided := c.senderChainRegistry(ctx, chain, teamURL, teamRegistry, sender)
+	if !decided {
+		return VerificationStale, nil
+	}
+	// Continuity: an ID this team's registry already verified keeps its
+	// continuity there; a presented chain does not move it to another.
+	if registryURL != teamURL {
+		if held, err := c.identityCheckpoint(teamURL, stableID); err != nil || held != nil {
+			return VerificationStale, nil
+		}
 	}
 	checkpoint, err := c.identityCheckpoint(registryURL, stableID)
 	if err != nil {

@@ -247,7 +247,7 @@ func TestPersonInstallsTheirMembershipCertificate(t *testing.T) {
 // operands but no person selectors.
 var personCommands = map[string][]string{
 	"fetch-cert": {"id", "team", "fetch-cert", "--team", "crew", "--namespace", "new.example", "--cert-id", "c1"},
-	"connect":    {"workspace", "connect", "--service", "https://service.example/api"},
+	"connect":    {"team", "connect", "--service", "https://service.example/api"},
 	"mail send":  {"mail", "send", "--to", "seat", "--subject", "Review", "--body", "Please review"},
 	"mail inbox": {"mail", "inbox"},
 	"mail show":  {"mail", "show", "--message-id", "m1"},
