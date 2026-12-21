@@ -246,7 +246,11 @@ func TestInstalledPairRunsTheOrganisationsSchedule(t *testing.T) {
 			Error struct{ Code, Message string } `json:"error"`
 		}
 		if json.Unmarshal(raw, &answer) != nil || answer.Error.Code != "E_SCHEDULE_UNKNOWN" || !strings.Contains(answer.Error.Message, "no automations snapshot yet") {
-			t.Fatalf("installed aweb schedule show: %v %s", err, raw)
+			var stderr []byte
+			if exit, ok := err.(*exec.ExitError); ok {
+				stderr = exit.Stderr
+			}
+			t.Fatalf("installed aweb schedule show: %v %s %s", err, raw, stderr)
 		}
 		receipt["schedule_show"] = json.RawMessage(raw)
 		return raw, false
