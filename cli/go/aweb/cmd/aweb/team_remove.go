@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
@@ -130,12 +131,16 @@ func memberNamed(roster []awid.RegistryCertificate, who, certificateID string) (
 		slices.SortStableFunc(names, func(a, b string) int { return strings.Compare(strings.ToLower(a), strings.ToLower(b)) })
 		return awid.RegistryCertificate{}, usage("no member named %s is in the team; its members are %s", who, strings.Join(names, ", "))
 	}
-	var ids []string
+	slices.SortFunc(matched, func(a, b awid.RegistryCertificate) int { return strings.Compare(a.CertificateID, b.CertificateID) })
+	var holders []string
 	for _, member := range matched {
-		ids = append(ids, member.CertificateID)
+		state := "active"
+		if revoked := strings.TrimSpace(member.RevokedAt); revoked != "" {
+			state = "revoked " + revoked
+		}
+		holders = append(holders, fmt.Sprintf("%s (%s)", member.CertificateID, state))
 	}
-	slices.Sort(ids)
-	return awid.RegistryCertificate{}, usage("%d members are named %s, with certificates %s: name one with --cert-id", len(matched), who, strings.Join(ids, ", "))
+	return awid.RegistryCertificate{}, usage("%d members are named %s: %s; name one with --cert-id", len(matched), who, strings.Join(holders, ", "))
 }
 
 // founderTeam is the founder's home and the team it removes from or invites
