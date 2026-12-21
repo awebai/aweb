@@ -2086,6 +2086,43 @@ prefix. The CLI's request-compression discovery reads `GET /health` and treats
 a non-2xx answer as no advertisement, so writes to a server that is not ready
 go uncompressed.
 
+### Database unavailable
+
+When a request cannot use the database, the server answers
+
+```
+503 {"detail": {"code": "database_unavailable", "retryable": true}}
+Retry-After: 1
+```
+
+in two cases:
+
+- **No connection.** The pool had no free connection within 10 seconds
+  (`ACQUIRE_TIMEOUT_SECONDS` in `aweb.connection_scope`). No statement of the
+  request ran.
+- **A lost connection.** The connection was lost while the request used it: a
+  killed or reset backend, a shutdown, a server in recovery and not yet
+  accepting connections, or one out of connection slots. These are the classes
+  in `DATABASE_CONNECTION_ERRORS`, plus a bare `asyncpg.InterfaceError`. The
+  server logs one warning naming the class.
+
+The server sends this answer only when no response has started. A connection
+lost while a stream or body is being sent ends that response, as any other
+failure would. A statement timeout, a data error and other database errors are
+not connection loss, so they answer as before.
+
+"Retryable" means the request can be sent again, but not always blindly. A
+lost connection can follow a commit whose acknowledgement was lost, or an
+earlier statement of the same request that already committed. So retry a
+write with the same idempotency key, such as the `message_id` of a send, so
+that a request that already took effect is recognised rather than repeated.
+The `aw` client already behaves this way. Its request transport does not
+retry a 503 that carries `Retry-After` by itself. It returns the answer to the
+caller, and its brief automatic retries cover only a bare 503, and only for
+safe methods and for sends that carry a `message_id`. The event stream waits
+out `Retry-After` before it reconnects
+([event-stream client policy](event-stream-client-policy.md)).
+
 ### Server lifecycle
 
 aweb starts up in this order:
