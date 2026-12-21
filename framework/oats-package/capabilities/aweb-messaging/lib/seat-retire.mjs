@@ -91,13 +91,14 @@ function undo(receipt, home, env, run) {
     const admitted = answer.status === 0 && admittedSeat(binding, { did_key: a.did })(answer, { bindingId: binding.binding_id, attemptKey, intentSha256 });
     if (admitted && admitted.kept !== undefined) member = admitted.json.admission;
     if (!member) return incomplete("seat_admission_unsettled", `whether this agent became a member of ${binding.team.id} is not known (${answer.json?.error?.message ?? `exited ${answer.status}`}); the home is kept`);
-  } else if (steps.admit.state === "intended" && s.team_founder_home) {
+  } else if (steps.admit.state === "intended" && s.team_founder_home && binding.team.admission === "handoff") {
     // The founder home's admission did not end, and only that home's own record of this attempt
     // says how far it went. So the same request runs again (docs/design/aweb-cli.md, the guarded
-    // admission: the same F continues its attempt): it answers from that record, and where the
-    // start kept none it admits the seat now. Either way the membership it names is removed below.
-    // The founder home signs for what the request names, so it runs only when the request is the
-    // bytes the receipt pins, at the fixed artifact path.
+    // admission: the same request file F continues its attempt): it answers from that record, and
+    // where the start kept none it admits the seat now. Either way the membership it names is
+    // removed below. The founder home signs for what the request names, so it runs only when the
+    // request is the bytes the receipt pins, at the fixed artifact path, and only for a hand-off
+    // binding: a start asks a founder home for no other.
     const unsettled = (said) => incomplete("seat_admission_unsettled", `whether this agent became a member of ${binding.team.id} is not known (${said}); the home is kept, and the next retire asks again`);
     const intent = pinnedArtifact(home, "admit", "intent", steps.admit.intent);
     const a = intent?.call?.arguments;
