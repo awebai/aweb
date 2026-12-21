@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"time"
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
@@ -69,4 +70,30 @@ func readSignIn(home string) (personlocal.Selection, bool) {
 		return personlocal.Selection{}, false
 	}
 	return personlocal.Selection{Version: 1, Kind: "hosted", ID: s.ID, Home: home, Domain: s.IssuerDomain, Origin: s.Origin, Address: s.Address, Registry: s.Registry}, true
+}
+
+// HoldsSession reports whether the sign-in kept in home holds a session
+// that has not yet expired, as far as this computer knows: aweb auth logout
+// ends the session and keeps the person (Profile.Logout). Nothing is locked,
+// written or asked of the service.
+func HoldsSession(home string) bool {
+	file := filepath.Join(home, "login.json")
+	if orgcreate.CheckProtectedPath(home, true) != nil || orgcreate.CheckProtectedPath(file, false) != nil {
+		return false
+	}
+	store := awconfig.RecoveryFile{Home: awconfig.IdentityHome{Root: home, Source: awconfig.IdentityHomeFlag}, Name: "login.json"}
+	raw, err := store.ReadBounded(131072)
+	if err != nil {
+		return false
+	}
+	var s state
+	if json.Unmarshal(raw, &s) != nil || s.Session == nil {
+		return false
+	}
+	for _, at := range []string{s.Session.ExpiresAt, s.Session.IdleExpiresAt} {
+		if until, err := time.Parse(time.RFC3339, at); at != "" && (err != nil || !time.Now().Before(until)) {
+			return false
+		}
+	}
+	return true
 }

@@ -14,6 +14,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/founderauth"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/awebai/aw/aweb/internal/termtext"
@@ -25,7 +26,7 @@ import (
 // person can act on, all read from this computer. Inside an organization's
 // directory the framework's status answers, as before.
 type statusAnywhere struct {
-	SignedIn      *statusPerson `json:"signed_in"`
+	Person        *statusPerson `json:"person"`
 	Organizations []string      `json:"organizations"`
 	Machine       statusMachine `json:"machine"`
 	WakeService   statusService `json:"wake_service"`
@@ -33,11 +34,16 @@ type statusAnywhere struct {
 
 	lines []string
 	step  string
+	login string // the aweb auth login command of a signed-out person
 }
 
+// statusPerson is the person in use on this computer. signed_out is a
+// hosted sign-in whose session has ended: aweb auth logout keeps the
+// person, and what they do at the service needs a session again.
 type statusPerson struct {
-	Name string `json:"name"`
-	ID   string `json:"did_aw"`
+	Name      string `json:"name"`
+	ID        string `json:"did_aw"`
+	SignedOut bool   `json:"signed_out"`
 }
 
 // statusMachine is this machine's identity: not_added, unfinished (an add
@@ -68,13 +74,14 @@ func statusHereIsOurs(args []string, globals dispatchGlobals) bool {
 }
 
 // inOrganizationDirectory reports whether dir is in a directory the
-// framework reads as a deployment: the nearest aweb-org.yaml or
-// oats-local.yaml walking up, as its loadLocal finds it
+// framework reads as a deployment: an aweb-org.yaml or oats-local.yaml
+// walking up, as its loadLocal finds one with existsSync
 // (framework/lib/workspace.mjs).
 func inOrganizationDirectory(dir string) bool {
 	for current := filepath.Clean(dir); ; current = filepath.Dir(current) {
 		for _, name := range []string{"aweb-org.yaml", "oats-local.yaml"} {
-			if _, err := os.Lstat(filepath.Join(current, name)); err == nil {
+			// existsSync follows a link, and a dangling one is no file.
+			if _, err := os.Stat(filepath.Join(current, name)); err == nil {
 				return true
 			}
 		}
@@ -104,8 +111,14 @@ func readStatusAnywhere(cmd *cobra.Command) (statusAnywhere, error) {
 	selected, err := personlocal.Selected()
 	switch {
 	case err == nil:
-		s.SignedIn = &statusPerson{Name: selected.Name(), ID: selected.ID}
-		s.lines = append(s.lines, "Signed in as "+selected.Name()+".")
+		s.Person = &statusPerson{Name: selected.Name(), ID: selected.ID}
+		if selected.Kind == "hosted" && !founderauth.HoldsSession(selected.Home) {
+			s.Person.SignedOut = true
+			s.login = "aweb auth login " + strings.TrimPrefix(selected.SelectCommand(), "aweb auth select ")
+			s.lines = append(s.lines, selected.Name()+" is in use on this computer, and is signed out.")
+		} else {
+			s.lines = append(s.lines, "Signed in as "+selected.Name()+".")
+		}
 		if s.Organizations, err = organizationsOf(selected); err != nil {
 			return statusAnywhere{}, err
 		}
@@ -162,8 +175,10 @@ func readStatusAnywhere(cmd *cobra.Command) (statusAnywhere, error) {
 func nextStep(s statusAnywhere) (string, string) {
 	const inOrg = " run this in your organization's directory"
 	switch {
-	case s.SignedIn == nil:
+	case s.Person == nil:
 		return "To sign in with your email (EMAIL), run", "aweb auth login EMAIL"
+	case s.Person.SignedOut:
+		return "To sign in again as " + s.Person.Name + ", run", s.login
 	case len(s.Organizations) == 0:
 		return "To make your organization, run", "aweb org create NAME"
 	case s.Machine.State == "other_person":
@@ -182,7 +197,7 @@ func nextStep(s statusAnywhere) (string, string) {
 // organizationsOf is the domains of the organizations the person is in:
 // a founder's own, and every team their record holds a membership of.
 func organizationsOf(person personlocal.Selection) ([]string, error) {
-	var domains []string
+	domains := []string{}
 	if person.Kind == "founder" && person.Domain != "" {
 		domains = append(domains, person.Domain)
 	}
