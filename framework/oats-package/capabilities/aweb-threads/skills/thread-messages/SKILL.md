@@ -19,8 +19,14 @@ in the choices. Use the pinned client.
 ```
 
 The person can pick a choice in the app or with the answer command.
-Their verified plain reply in the thread also closes the question.
-If their words leave the decision open, respond and ask again.
+Their plain reply in the thread does not close the question. When it
+settles the decision, close the question with it:
+
+```bash
+"$AWEB_STANDING_CLIENT" mail answered <question_message_id> --by <message_id of their reply>
+```
+
+If their words leave the decision open, respond; the question stays open.
 
 Withdraw a question that is still open when you no longer need the answer.
 

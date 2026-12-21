@@ -26,7 +26,7 @@ var shownCommands = []string{
 	"wake", "wake service", "wake service install", "wake service remove", "wake service status",
 	// Mail and chat between members. mail sync is a program's stream
 	// (docs/mail-and-chat.md), not a person's.
-	"mail", "mail ack", "mail answer", "mail ask", "mail draft", "mail inbox", "mail reopen", "mail reply",
+	"mail", "mail ack", "mail answer", "mail answered", "mail ask", "mail draft", "mail inbox", "mail reopen", "mail reply",
 	"mail resolve", "mail send", "mail show", "mail threads", "mail withdraw",
 	"chat", "chat extend-wait", "chat history", "chat pending", "chat read", "chat send", "chat send-and-leave", "chat send-and-wait",
 	"verify",

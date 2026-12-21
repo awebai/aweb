@@ -40,14 +40,14 @@ func (w seatBindingMembershipWorld) importEffect(t *testing.T, binding map[strin
 	t.Helper()
 	arguments := map[string]any{
 		"response_file": map[string]any{"path": response, "sha256": fileSHA256(t, response)},
-		"domain":        w.binding.Issuer.Domain, "registry_url": w.op.stack.RegistryURL,
+		"domain":        w.binding.Issuer.Domain, "registry_url": w.binding.Issuer.RegistryURL,
 	}
 	return writeSeatBindingJSON(t, w.exchangeEffect(t, binding, key, "import", attempt, arguments, requestPrior(t, requestID, q), false))
 }
 
 func (w seatBindingMembershipWorld) guardedImport(t *testing.T, resolver awid.TXTResolver, home, response, file string) commandRun {
 	t.Helper()
-	return runCommandLine(t, resolver, home, "id", "parent", "import", response, "--domain", w.binding.Issuer.Domain, "--registry", w.op.stack.RegistryURL, "--expected-binding-file", file)
+	return runCommandLine(t, resolver, home, "id", "parent", "import", response, "--domain", w.binding.Issuer.Domain, "--registry", w.binding.Issuer.RegistryURL, "--expected-binding-file", file)
 }
 
 func keptOutgoing(t *testing.T, seat, requestID string) *awconfig.IDOutgoingRequest {
