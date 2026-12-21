@@ -57,8 +57,8 @@ jobs:
           fetch-depth: 0
           filter: blob:none
 
-      # A pull request into one-organisation runs the framework when its changes read it (scripts/ci_select.py,
-      # the list below), and when it changes CI or a path no list names.
+      # A pull request into one-organisation runs the framework when its changes touch anything it reads
+      # (scripts/ci_select.py: the list below, cli/go and docs/vectors), and when it changes CI or a path no list names.
       - id: select
         if: github.event_name == 'pull_request' && github.base_ref == 'one-organisation'
         env:

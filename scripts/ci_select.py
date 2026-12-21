@@ -4,47 +4,38 @@
 Reads the changed paths, one per line, on standard input (`git diff --name-only --no-renames BASE...HEAD`), and
 prints, for `client`, the Client CI shards as a JSON list and, for `framework`, `true` or `false`.
 
-The suite rules are the ones the push runs use (.github/workflows/client.yml's `touches` lists and
-framework.yml's `changes` list), and READ_BY_NONE names the trees no suite reads. Two guards run everything: a
-change under .github/ or to this selector, and a path no list names, since nothing here can say no suite reads it.
+A pull request has no later run to catch what a suite reads from another suite's tree, so each list here is
+everything the suite reads: the push runs' lists (client.yml's `touches`, framework.yml's `changes`) and the
+inputs those leave to one-organisation's run. READ_BY_NONE names the trees no suite reads. Two guards run
+everything: a change under .github/ or to this selector, and a path no list names.
 """
 
 import json
 import sys
 
-# Client CI: each suite, its shard count, and the paths it reads (client.yml).
-CLIENT_SUITES = [
-    (
-        "client",
-        3,
-        [
-            "cli/go",
-            "server/src",
-            "awid/src",
-            "key-holder",
-            "mailbox-verifier",
-            "scripts/test-egress",
-            "docs/vectors",
-            "test-vectors",
-        ],
-    ),
-    ("awid", 1, ["awid", "docs/vectors", "test-vectors"]),
-    (
-        "server",
-        7,
-        [
-            "server",
-            "awid/src",
-            "scripts/test-egress",
-            "docs",
-            "test-vectors",
-            "deploy/team",
-            "packages",
-        ],
-    ),
+# Client CI's shards (client.yml). They run together or not at all: every shard prepares and uses the same
+# trees (`make prepare-native-cli-tests` syncs server, awid, key-holder, mailbox-verifier, cli/go and framework).
+CLIENT_SHARDS = [("client", 3), ("awid", 1), ("server", 7)]
+
+# Everything a Client CI shard reads: the three push lists, the whole server and awid projects (the native
+# client's real stack runs the frozen server project, stack_test.go), and the framework (the client suite loads
+# its files, registry_reads_test.go, and installs it).
+CLIENT_CI = [
+    "cli/go",
+    "server",
+    "awid",
+    "key-holder",
+    "mailbox-verifier",
+    "scripts/test-egress",
+    "docs",
+    "test-vectors",
+    "deploy/team",
+    "packages",
+    "framework",
 ]
 
-# Framework CI's inputs (framework.yml).
+# Everything Framework CI reads: its push list, the native client the development pair builds from cli/go
+# (scripts/build-aweb-dev-pair.sh), and the bundle digest vector (scripts/test-framework-bundle.mjs).
 FRAMEWORK = [
     "framework",
     "scripts/framework-bundle.mjs",
@@ -53,6 +44,8 @@ FRAMEWORK = [
     "scripts/build-aweb-dev-pair.sh",
     "scripts/test-build-aweb-dev-pair.mjs",
     "scripts/install-aweb.sh",
+    "cli/go",
+    "docs/vectors",
 ]
 
 # Trees none of these suites reads: release-note entries (Fast repository checks collects them) and the souls'
@@ -68,28 +61,20 @@ def under(path: str, prefixes: list[str]) -> bool:
 
 
 def classified(path: str) -> bool:
-    return (
-        under(path, READ_BY_NONE)
-        or under(path, FRAMEWORK)
-        or any(under(path, rule) for _, _, rule in CLIENT_SUITES)
-    )
+    return under(path, READ_BY_NONE) or under(path, FRAMEWORK) or under(path, CLIENT_CI)
 
 
 def runs_everything(paths: list[str]) -> bool:
     return any(under(p, EVERYTHING) or not classified(p) for p in paths)
 
 
-def shards(suite: str, of: int) -> list[dict]:
-    return [{"suite": suite, "shard": n, "of": of} for n in range(1, of + 1)]
-
-
 def client(paths: list[str]) -> list[dict]:
-    every = runs_everything(paths)
+    if not (runs_everything(paths) or any(under(p, CLIENT_CI) for p in paths)):
+        return []
     return [
-        shard
-        for suite, of, rule in CLIENT_SUITES
-        if every or any(under(p, rule) for p in paths)
-        for shard in shards(suite, of)
+        {"suite": suite, "shard": n, "of": of}
+        for suite, of in CLIENT_SHARDS
+        for n in range(1, of + 1)
     ]
 
 

@@ -64,8 +64,8 @@ jobs:
           fetch-depth: 0
           filter: blob:none
 
-      # A pull request runs the suites its own changes read (scripts/ci_select.py, the lists below), and
-      # everything when it changes CI or a path no list names.
+      # A pull request runs Client CI when its own changes touch anything a shard reads (scripts/ci_select.py:
+      # the lists below and what they leave to one-organisation's run), and when it changes CI or a path no list names.
       - id: select
         if: github.event_name == 'pull_request'
         env:

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The pull-request selector (ci_select.py) picks the suites a change reads, and everything when it cannot tell."""
+"""The pull-request selector (ci_select.py) picks every suite a change can affect, and everything when it cannot
+tell."""
 
 import re
 import subprocess
@@ -19,26 +20,47 @@ def suites(paths):
 
 
 class Selection(unittest.TestCase):
-    def test_a_guide_selects_no_client_awid_or_framework_shard(self):
-        # Every docs/**/*.md is read by the server suite (test_e2ee_language_guardrails globs them, and its
-        # contract tests read documents by path), so a document change runs the server's shards and nothing else.
-        paths = ["docs/own-domain-install.md", "docs/own-servers-install.md"]
-        self.assertEqual(suites(paths), ["server"] * 7)
+    def test_a_guide_selects_client_ci_and_not_the_framework(self):
+        # The server suite globs every docs/**/*.md (test_e2ee_language_guardrails) and reads contract documents by
+        # path; Client CI's shards run together.
+        paths = ["docs/own-domain-install.md"]
+        self.assertEqual(suites(paths), ALL_CLIENT)
         self.assertFalse(ci_select.framework(paths))
 
-    def test_a_cli_change_selects_the_client_shards_alone(self):
-        paths = ["cli/go/aweb/cmd/aweb/team_invite.go"]
-        self.assertEqual(suites(paths), ["client"] * 3)
-        self.assertFalse(ci_select.framework(paths))
+    def test_a_server_or_awid_change_selects_client_ci_and_not_the_framework(self):
+        for path in (
+            "server/src/aweb/x.py",
+            "server/uv.lock",
+            "awid/src/awid/x.py",
+            "key-holder/x.py",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(suites([path]), ALL_CLIENT)
+                self.assertFalse(ci_select.framework([path]))
 
-    def test_a_framework_change_selects_the_framework_alone(self):
-        paths = ["framework/lib/org-machine.mjs", "scripts/install-aweb.sh"]
+    def test_inputs_one_suite_reads_from_another_s_tree_select_both(self):
+        cases = {
+            # The client suite loads it (cli/go/aweb/cmd/aweb/registry_reads_test.go).
+            "framework/oats-package/capabilities/aweb-messaging/lib/seat-start.mjs": (
+                ALL_CLIENT,
+                True,
+            ),
+            # Framework CI's development pair builds the native client (scripts/build-aweb-dev-pair.sh).
+            "cli/go/aweb/cmd/aweb/wake_service.go": (ALL_CLIENT, True),
+            # Framework CI's bundle conformance reads it (scripts/test-framework-bundle.mjs).
+            "docs/vectors/framework-bundle-digest-v1.json": (ALL_CLIENT, True),
+            # The native client's real stack runs the frozen server project (stack_test.go).
+            "server/uv.lock": (ALL_CLIENT, False),
+        }
+        for path, (client, framework) in cases.items():
+            with self.subTest(path=path):
+                self.assertEqual(suites([path]), client)
+                self.assertEqual(ci_select.framework([path]), framework)
+
+    def test_a_framework_script_selects_the_framework_alone(self):
+        paths = ["scripts/install-aweb.sh", "scripts/test-framework-bundle.mjs"]
         self.assertEqual(suites(paths), [])
         self.assertTrue(ci_select.framework(paths))
-
-    def test_a_vector_selects_every_suite_that_reads_it(self):
-        self.assertEqual(suites(["test-vectors/x.json"]), ALL_CLIENT)
-        self.assertEqual(suites(["awid/README.md"]), ["awid"])
 
     def test_a_workflow_or_the_selector_selects_everything(self):
         for path in (
@@ -48,31 +70,20 @@ class Selection(unittest.TestCase):
             "scripts/test_ci_select.py",
         ):
             with self.subTest(path=path):
-                self.assertEqual(suites(["docs/x.md", path]), ALL_CLIENT)
-                self.assertTrue(ci_select.framework([path]))
+                self.assertEqual(suites(["changelog/x.md", path]), ALL_CLIENT)
+                self.assertTrue(ci_select.framework(["changelog/x.md", path]))
 
-    def test_a_path_no_rule_names_selects_everything(self):
+    def test_a_path_no_list_names_selects_everything(self):
         for path in (
             "Makefile",
             "scripts/e2e/installed_world.py",
             "cli/tests/x.sh",
             "README.md",
+            "skills/x.md",
         ):
             with self.subTest(path=path):
                 self.assertEqual(suites([path]), ALL_CLIENT)
                 self.assertTrue(ci_select.framework([path]))
-
-    def test_a_prefix_is_a_whole_path_component(self):
-        self.assertEqual(
-            suites(["awid-tools/x"]), ALL_CLIENT
-        )  # not "awid", so unclassified
-        self.assertEqual(suites(["docsite/x"]), ALL_CLIENT)
-
-    def test_a_release_note_or_a_knowledge_base_selects_nothing(self):
-        paths = ["changelog/adyx-1-x.md", "knowledge/aweb-expert/concepts/x.md"]
-        self.assertEqual(suites(paths), [])
-        self.assertFalse(ci_select.framework(paths))
-        self.assertEqual(suites(paths + ["cli/go/x.go"]), ["client"] * 3)
 
     def test_a_tree_some_suite_reads_is_not_read_by_none(self):
         # scripts/e2e: the server suite reads its compose files; scripts/vm-gate: scripts/test-egress reads its
@@ -83,37 +94,56 @@ class Selection(unittest.TestCase):
         ):
             with self.subTest(path=path):
                 self.assertEqual(suites([path]), ALL_CLIENT)
+                self.assertTrue(ci_select.framework([path]))
+
+    def test_a_release_note_or_a_knowledge_base_selects_nothing(self):
+        paths = ["changelog/adyx-1-x.md", "knowledge/aweb-expert/concepts/x.md"]
+        self.assertEqual(suites(paths), [])
+        self.assertFalse(ci_select.framework(paths))
+
+    def test_a_prefix_is_a_whole_path_component(self):
+        self.assertEqual(
+            suites(["awid-tools/x"]), ALL_CLIENT
+        )  # not "awid": unnamed, so everything
+        self.assertTrue(ci_select.framework(["changelogs/x"]))
 
     def test_no_change_selects_nothing(self):
         self.assertEqual(suites([]), [])
         self.assertFalse(ci_select.framework([]))
 
 
-class SameRulesAsThePushRuns(unittest.TestCase):
-    """The selector's lists are the workflows' own, so the two cannot drift apart unseen."""
+class TheWorkflowsAgree(unittest.TestCase):
+    """Each list holds at least what the push runs select on, and the shards are the workflow's own."""
 
     def workflow(self, name):
         return (HERE.parent / ".github/workflows" / name).read_text()
 
-    def test_the_client_rules_match_client_yml_touches(self):
-        text = self.workflow("client.yml")
-        found = re.findall(r"if touches ([^;]+); then shards (\w+) (\d+); fi", text)
-        self.assertEqual(
-            [(suite, int(of), rule.split()) for rule, suite, of in found],
-            [(suite, of, rule) for suite, of, rule in ci_select.CLIENT_SUITES],
+    def test_client_ci_reads_every_push_list_and_runs_its_shards(self):
+        found = re.findall(
+            r"if touches ([^;]+); then shards (\w+) (\d+); fi",
+            self.workflow("client.yml"),
         )
+        self.assertEqual(
+            [(suite, int(of)) for _, suite, of in found], ci_select.CLIENT_SHARDS
+        )
+        for rule, _, _ in found:
+            for path in rule.split():
+                with self.subTest(path=path):
+                    self.assertTrue(ci_select.under(path, ci_select.CLIENT_CI))
 
-    def test_the_framework_rules_match_framework_yml_changes(self):
+    def test_framework_ci_reads_its_push_list(self):
         text = self.workflow("framework.yml")
-        block = re.search(
-            r'git diff --name-only[^\n]*-- \\\n(.*?)\)"', text, re.S
-        ).group(1)
+        block = re.search(r'git diff --name-only[^\n]*-- \\\n(.*?)\)"', text, re.S)
+        self.assertIsNotNone(block)
         listed = [
             p
-            for p in block.replace("\\", " ").split()
-            if p != ".github/workflows/framework.yml"
+            for p in block.group(1).replace("\\", " ").split()
+            if not p.startswith(".github/")
         ]
-        self.assertEqual(listed, ci_select.FRAMEWORK)
+        self.assertTrue(listed)
+        for path in listed:
+            with self.subTest(path=path):
+                self.assertTrue(ci_select.under(path, ci_select.FRAMEWORK))
 
 
 class CommandLine(unittest.TestCase):
@@ -127,13 +157,8 @@ class CommandLine(unittest.TestCase):
         ).stdout.strip()
 
     def test_it_prints_what_the_workflows_read(self):
-        self.assertEqual(
-            self.run_it("client", "docs/a.md\n"),
-            "["
-            + ",".join(f'{{"suite":"server","shard":{n},"of":7}}' for n in range(1, 8))
-            + "]",
-        )
-        self.assertEqual(self.run_it("client", "\n"), "[]")
+        self.assertEqual(self.run_it("client", "changelog/a.md\n"), "[]")
+        self.assertEqual(self.run_it("client", "docs/a.md\n").count('"suite"'), 11)
         self.assertEqual(self.run_it("framework", "docs/a.md\n"), "false")
         self.assertEqual(self.run_it("framework", ".github/workflows/x.yml\n"), "true")
 
