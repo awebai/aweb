@@ -248,14 +248,16 @@ func TestAStepDraftIsOneShortLineOrEmptyAndNeverFinal(t *testing.T) {
 		}
 	}
 	for name, d := range map[string]MessageDraft{
-		"final":              draft("List agents", true),
-		"final with no text": draft("", true),
-		"too long":           draft(longest+"é", false),
-		"a line break":       draft("List agents\nand more", false),
-		"a carriage return":  draft("List agents\r", false),
-		"a tab":              draft("List\tagents", false),
-		"an escape":          draft("List \x1b[31magents", false),
-		"a line separator":   draft("List\u2028agents", false),
+		"final":                 draft("List agents", true),
+		"final with no text":    draft("", true),
+		"too long":              draft(longest+"é", false),
+		"a line break":          draft("List agents\nand more", false),
+		"a carriage return":     draft("List agents\r", false),
+		"a tab":                 draft("List\tagents", false),
+		"an escape":             draft("List \x1b[31magents", false),
+		"a line separator":      draft("List\u2028agents", false),
+		"a paragraph separator": draft("List\u2029agents", false),
+		"a C1 control":          draft("List\u0085agents", false),
 	} {
 		if err := d.Validate(); err == nil || !strings.Contains(err.Error(), "step draft") {
 			t.Errorf("a step draft with %s was accepted: %v", name, err)

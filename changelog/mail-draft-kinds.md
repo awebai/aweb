@@ -6,4 +6,5 @@
   final, with one line of at most 120 characters or no text. A mark and a
   `step` need no body. With `--stdin`, a mail's newest `text` draft and its
   newest status wait apart, so a status no longer replaces the text that
-  waits.
+  waits, and a line that is not a valid draft is reported before it waits,
+  so it no longer replaces a draft that waits.
