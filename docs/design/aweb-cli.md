@@ -1134,6 +1134,14 @@ Hosted sign-in inputs and custody:
   `aweb auth logout` revokes a hosted session and retains the person's original
   key and memberships. Either accepts ADDRESS to inspect or revoke a retained sign-in.
   The frozen `aw` device login and its status/logout remain unchanged.
+- `aweb auth list` names the people saved on this computer: every email
+  sign-in kept in the user state's `founder-auth` profiles whose own ID is
+  registered, signed out or not (a sign-out keeps the person), and the
+  selected person, marked in use. It ends with the
+  `aweb auth select` command for another one, or with how to sign in when
+  there is nobody (exit 0). It reads only, and selects nothing. `--json`
+  gives `sign_ins`: each `address`, `name`, `did_aw`, `domain`, `service`,
+  `in_use`.
 - On the invocation that starts the public writes for a new own-domain
   founding, successful completion selects the verified founder in place of
   the hosted login that was selected when the command started, provided that
