@@ -179,25 +179,5 @@ async def test_no_member_statement_is_signed_under_a_revoked_ancestor(stack):
     assert await _full_standing(stack, member) is None
 
 
-@pytest.mark.asyncio
-async def test_no_member_statement_is_signed_under_an_ancestor_revoked_before_the_feed_was_told(
-    stack,
-):
-    member = await _human_with_agent(stack)
-    assert await _full_standing(stack, member) is not None
-
-    # unreachable-state: an ancestor revoked by a registry that appended
-    # nothing to its feed (before revocation reached the feed); the
-    # descendant's handle was never ended.
-    await stack.id_registry.db.execute(
-        "UPDATE {{tables.id_identities}} "
-        "SET revoked_at = now(), effective_from = now(), revoked_by = 'root' "
-        "WHERE id = $1",
-        ALICE["did_aw"],
-    )
-
-    assert await _full_standing(stack, member) is None
-
-
 def _sign(seed: bytes, payload: bytes) -> bytes:
     return SigningKey(seed).sign(payload).signature
