@@ -11,8 +11,33 @@ import (
 )
 
 // notSignedIn is what a command that needs an identity says to a new person:
-// no home here, nobody signed in on this machine, and no agent runtime.
-const notSignedIn = "you are not signed in; sign in with: aweb auth login <email>"
+// no home here, nobody signed in on this machine, and no agent runtime. It is
+// the one text for that state, every command's (the first-run analysis, J1).
+var notSignedIn = personlocal.ErrNoSelection.Error()
+
+// notSignedInAgentSession is what any command says inside an agent session
+// with nobody signed in: a person signs in at a terminal of their own, never
+// from the agent's (the first-run analysis, T3). The variable that marks the
+// session is named, because it is what makes this a session. noAgent adds
+// that no agent is in this directory, for a command that would have acted as
+// one.
+func notSignedInAgentSession(marker string, noAgent bool) string {
+	here := " Nobody is signed in on this machine."
+	if noAgent {
+		here = " There is no agent in this directory, and nobody is signed in on this machine."
+	}
+	return fmt.Sprintf("You are inside an agent session (%s is set).%s\n"+
+		"To sign in, open a terminal of your own and run this, with your email address in place of EMAIL:\n\n  aweb auth login EMAIL", marker, here)
+}
+
+// notSignedInText is what a refusal for nobody signed in says where it is
+// read: inside an agent session, that it is one.
+func notSignedInText(err error, msg string) string {
+	if marker := agentRuntimeMarker(); marker != "" && errors.Is(err, personlocal.ErrNoSelection) && msg == notSignedIn {
+		return notSignedInAgentSession(marker, false)
+	}
+	return msg
+}
 
 // noAgentHere is what it says to a person signed in on this machine, in a
 // directory with no agent: the next steps after signing in
@@ -31,19 +56,24 @@ func noAgentHere(selection personlocal.Selection) string {
 // nothing selected that home (noHome), it tells a person what to do next:
 // with a person signed in on this machine, that there is no agent here and
 // how to make one, from any runtime, an agent session included; with
-// nobody signed in and no agent runtime, how to sign in. Otherwise it says
-// which home it is: an agent runtime signs in with no email.
+// nobody signed in, how to sign in, and inside an agent session that it is
+// one; a selection that cannot be read says why. A home named by flag or
+// environment is the one named, and the refusal says which.
 func noIdentity(home standinghome.Home) error {
 	if noHome(home) {
 		selection, err := personlocal.Selected()
 		switch {
 		case err == nil:
 			return errors.New(noAgentHere(selection))
-		case errors.Is(err, personlocal.ErrNoSelection) && agentRuntimeMarker() == "":
+		case !errors.Is(err, personlocal.ErrNoSelection):
+			return err
+		case agentRuntimeMarker() != "":
+			return errors.New(notSignedInAgentSession(agentRuntimeMarker(), true))
+		default:
 			return errors.New(notSignedIn)
 		}
 	}
-	return fmt.Errorf("no standing identity at %s", home.Root)
+	return fmt.Errorf("There is no aweb ID at %s. Name the directory that holds an agent's ID with --identity-home DIR, or run the command in that agent's own directory.", home.Root)
 }
 
 // selectedHome resolves the standing home through the one resolver, passing
@@ -103,7 +133,7 @@ func creatableHome(cmd *cobra.Command) (standinghome.Home, error) {
 	}
 	if home.State == standinghome.StateFresh {
 		if flag := cmd.Flag("identity-home"); flag == nil || !flag.Changed {
-			return standinghome.Home{}, fmt.Errorf("no standing identity at %s; name a fresh home explicitly with --identity-home", home.Root)
+			return standinghome.Home{}, errors.New("This directory holds no aweb ID. To make one, name a new, empty directory to keep it in, with --identity-home DIR.")
 		}
 		return home, nil
 	}

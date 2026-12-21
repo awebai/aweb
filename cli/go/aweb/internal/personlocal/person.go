@@ -28,7 +28,9 @@ type PersonSigner struct {
 
 // ErrNoSelection identifies a missing selected-person directory or reference.
 // Malformed references, custody and I/O failures never carry this sentinel.
-var ErrNoSelection = errors.New("no person is selected; run aweb auth login ADDRESS or finish your own-domain founding first")
+// Its text is the one every command shows a person who has not signed in
+// (the first-run analysis, J1): what is true, then the command to type.
+var ErrNoSelection = errors.New("You are not signed in on this machine. Run this, with your email address in place of EMAIL:\n\n  aweb auth login EMAIL")
 
 type Selection struct {
 	Version  int    `json:"v"`

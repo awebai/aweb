@@ -145,7 +145,7 @@ func TestOwnDomainPermanentAgentAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, attempt := range []struct{ destination, controller, diagnostic string }{
-		{worker, controller.Root, "no standing identity"},
+		{worker, controller.Root, "There is no aweb ID at " + worker},
 		{freshHome(t).Root, worker, "--controller-home must be a separate standing home"},
 	} {
 		run := runAweb(t, ctx, client, canonicalDir(t), service, []string{clientZoneEnv + "=" + world.stack.zoneAddress()},

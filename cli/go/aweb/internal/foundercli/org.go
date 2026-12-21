@@ -105,6 +105,9 @@ func WriteAnswer(cmd *cobra.Command, asJSON bool, out orgcreate.Result, err erro
 		out.Status = "failed"
 		out.Code = "founding_unavailable"
 		out.Message = err.Error()
+		if errors.Is(err, personlocal.ErrNoSelection) {
+			out.Code = "sign_in_required"
+		}
 		if errors.As(err, &refusal) {
 			out.Code = refusal.Code
 			out.Message = refusal.Message

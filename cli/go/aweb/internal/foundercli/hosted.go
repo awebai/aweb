@@ -2,11 +2,13 @@ package foundercli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/awebai/aw/aweb/internal/founderauth"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/spf13/cobra"
 )
 
@@ -41,7 +43,12 @@ func RunHostedCreate(cmd *cobra.Command, slug string, connect func(ctx context.C
 	}
 	o, err := authOptions(cmd, "")
 	if err != nil {
-		return write(&founderauth.Error{Code: "sign_in_required", Message: err.Error() + ". Run auth login ADDRESS or auth select ADDRESS for the original hosted person."})
+		// Nobody signed in is told so once, with the command to type;
+		// --json still names sign_in_required (the first-run analysis, J2).
+		if errors.Is(err, personlocal.ErrNoSelection) {
+			return write(err)
+		}
+		return write(&founderauth.Error{Code: "sign_in_required", Message: err.Error()})
 	}
 	p, err := founderauth.OpenExisting(o)
 	if err != nil {
