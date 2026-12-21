@@ -53,6 +53,7 @@ var entries = map[string]bool{
 	CreateAttemptFile:           true,
 	CreateAttemptFile + ".lock": true,
 	SeatCreateFile:              true,
+	MachineStatementFile:        true,
 	AdmissionsDir:               true,
 	"signing.key":               true,
 	"identity.yaml":             true,
