@@ -86,3 +86,33 @@ func TestPeopleAreToldInWords(t *testing.T) {
 		})
 	}
 }
+
+// The code prompt says what was sent and where to type it; with no code to
+// read, the sign-in says it needs a terminal, with the person's email in
+// the command, and --json keeps sign_in_pending (the first-run analysis, J3
+// and J6).
+func TestTheCodePromptInWords(t *testing.T) {
+	for name, c := range map[string]struct {
+		input string
+		code  string
+		err   string
+	}{
+		"a code":  {"68195342\n", "68195342", ""},
+		"no code": {"", "", "aweb needs you to type the emailed code at a terminal. Open a terminal and run:\n\n  aweb auth login alice@example.com"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cmd := &cobra.Command{}
+			var errOut bytes.Buffer
+			cmd.SetIn(bytes.NewBufferString(c.input))
+			cmd.SetErr(&errOut)
+			code, err := codeReader(cmd, "alice@example.com")(t.Context())
+			if errOut.String() != "We emailed an 8-digit code to alice@example.com. Type it here: " {
+				t.Fatalf("prompted %q", errOut.String())
+			}
+			var refused *founderauth.Error
+			if code != c.code || (c.err == "") != (err == nil) || (err != nil && (err.Error() != c.err || !errors.As(err, &refused) || refused.Code != "sign_in_pending")) {
+				t.Fatalf("read %q, %v", code, err)
+			}
+		})
+	}
+}

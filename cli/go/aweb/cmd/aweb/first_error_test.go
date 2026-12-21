@@ -278,7 +278,7 @@ var journeyMessageCeilings = map[string]int{
 	"../../internal/founderauth/organization.go":     23,
 	"../../internal/founderauth/person.go":           11,
 	"../../internal/founderauth/selected.go":         4,
-	"../../internal/founderauth/session.go":          33,
+	"../../internal/founderauth/session.go":          22,
 	"../../internal/founderauth/subject.go":          4,
 	"../../internal/founderauth/team_invitation.go":  1,
 	"../../internal/foundercli/auth.go":              5,
