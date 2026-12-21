@@ -1030,7 +1030,9 @@ class ServiceLogs(unittest.TestCase):
     def read(self, logs="", stderr="", **shape):
         docker = Docker(logs=TRUSTED_LOG + logs, logs_stderr=stderr)
         work, state = self.world(docker, **shape)
-        return docker, world.service_logs(work, state, run=docker, timeout=17)
+        return docker, world.service_logs(
+            work, state, run=docker, timeout=17, clock=Clock()
+        )
 
     def test_a_503_keeps_the_refusal_and_which_registry_answered_it(self):
         _, kept = self.read(
@@ -1308,13 +1310,84 @@ class ServiceLogs(unittest.TestCase):
         for value in (SHORT_PASSWORD, "second-org.test", "_awid", "503"):
             self.assertNotIn(value, kept)
 
-    def test_the_front_logs_each_site_as_json(self):
+    def test_the_front_logs_each_site_filtered_and_writes_no_error_log(self):
         caddy = world.caddyfile(ORIGIN, server=True, second=COLLEAGUE)
-        self.assertEqual(
-            caddy.count(
-                "    log {\n        output stdout\n        format json\n    }\n"
+        self.assertTrue(caddy.startswith(world.FRONT_GLOBAL))
+        self.assertIn("exclude http.log.error", world.FRONT_GLOBAL)
+        self.assertEqual(caddy.count(world.FRONT_LOG), 3)
+        for rule in (
+            "request>headers delete",
+            'request>uri regexp \\?.*$ ""',
+            "request>remote_port delete",
+            "request>tls delete",
+            "resp_headers delete",
+            "user_id delete",
+        ):
+            self.assertIn(f"            {rule}\n", world.FRONT_LOG)
+        self.assertNotIn("format json", caddy)
+
+    def timed(self, seconds, inspect_error=None):
+        """A docker whose logs read takes SECONDS of CLOCK and whose callers read raises INSPECT_ERROR."""
+        clock, docker = (
+            Clock(),
+            Docker(
+                logs=self.front(
+                    "10.0.0.1",
+                    "GET",
+                    "registry.founder.test",
+                    "/v1/registry/signing-key",
+                    200,
+                )
             ),
-            3,
+        )
+
+        def run(argv, timeout=None, **kwargs):
+            if "logs" in argv:
+                clock.now += seconds
+            if (
+                inspect_error is not None
+                and argv[1:3] == ["network", "inspect"]
+                and ".Containers" in " ".join(argv)
+            ):
+                docker.calls.append(list(argv))
+                docker.timeouts.append(timeout)
+                raise inspect_error
+            return docker(argv, timeout=timeout, **kwargs)
+
+        work, state = self.world(docker)
+        calls = len(docker.calls)
+        kept = world.service_logs(work, state, run=run, timeout=3, clock=clock)
+        return kept, docker.timeouts[calls:]
+
+    def test_the_logs_and_the_callers_share_one_bound(self):
+        kept, timeouts = self.timed(2.5)
+        self.assertEqual(timeouts, [3, 0.5])
+        self.assertEqual(
+            kept.splitlines(), ["front other GET registry /v1/registry/signing-key 200"]
+        )
+
+    def test_callers_the_bound_leaves_no_time_for_are_unknown_and_the_logs_are_kept(
+        self,
+    ):
+        kept, timeouts = self.timed(2.8)
+        self.assertEqual(timeouts, [3])
+        self.assertEqual(
+            kept.splitlines(),
+            [
+                "(callers unknown: the read's bound is spent)",
+                "front other GET registry /v1/registry/signing-key 200",
+            ],
+        )
+
+    def test_a_callers_read_that_times_out_keeps_the_logs(self):
+        kept, timeouts = self.timed(1.0, subprocess.TimeoutExpired(["docker"], 2))
+        self.assertEqual(timeouts, [3, 2.0])
+        self.assertEqual(
+            kept.splitlines(),
+            [
+                "(callers unknown: TimeoutExpired)",
+                "front other GET registry /v1/registry/signing-key 200",
+            ],
         )
 
     def test_stderr_goes_through_the_same_records(self):

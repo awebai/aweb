@@ -284,6 +284,25 @@ def add_txt(served: dict, name: str, value: str, replace: bool = False) -> dict:
     return zone
 
 
+# Caddy's error log writes a failed request whole (its query and its headers, a custom header's value too) through
+# the default logger, which no site's filter covers: the front writes none.
+FRONT_GLOBAL = "{\n    log default {\n        exclude http.log.error\n    }\n}\n"
+FRONT_LOG = (
+    "    log {\n"
+    "        output stdout\n"
+    "        format filter {\n"
+    "            wrap json\n"
+    "            request>headers delete\n"
+    '            request>uri regexp \\?.*$ ""\n'
+    "            request>remote_port delete\n"
+    "            request>tls delete\n"
+    "            resp_headers delete\n"
+    "            user_id delete\n"
+    "        }\n"
+    "    }\n"
+)
+
+
 def caddyfile(
     origin: str,
     upstream: str = "registry:8010",
@@ -296,11 +315,13 @@ def caddyfile(
     )
     sites += [(second, "registry2:8010")] if second else []
     sites += [(f"https://{host}", route) for host, route in (services or {}).items()]
-    return "".join(
+    return FRONT_GLOBAL + "".join(
         f"{site} {{\n    tls /tls/server.pem /tls/server.key\n    reverse_proxy {to}\n"
         # The front's access log names each request's caller, which the services behind it see only as the
-        # front; a failed case keeps its fixed fields alone (service_logs).
-        "    log {\n        output stdout\n        format json\n    }\n}\n"
+        # front. Caddy filters it before writing: no request or response header (the service token and ID chain
+        # among them), no query, port, TLS or user field. A failed case keeps its fixed fields alone (service_logs).
+        + FRONT_LOG
+        + "}\n"
         for site, to in sites
     )
 
@@ -1111,9 +1132,13 @@ def service_logs(
     run=subprocess.run,
     timeout: float = COMMAND_TIMEOUT,
     reasons=None,
+    clock=time,
 ) -> str:
     """The server's and each registry's last LOG_LINES as fixed records: what a failed case keeps to find its
-    cause. "" for a world that was not claimed; a fixed sentence when the logs could not be read."""
+    cause. "" for a world that was not claimed; a fixed sentence when the logs could not be read. TIMEOUT bounds
+    the whole read on CLOCK: the logs and then the callers share it, and callers it leaves no time for are
+    unknown while the logs already read are kept."""
+    deadline = clock.monotonic() + timeout
     if not isinstance(state, dict) or not state.get("project"):
         return ""
     services = [
@@ -1138,7 +1163,11 @@ def service_logs(
         return f"(the services' logs were not read: {type(error).__name__})\n"
     if logged.returncode:
         return f"(the services' logs were not read: exit {logged.returncode})\n"
-    callers, note = world_callers(work, state, run, timeout)
+    left = deadline - clock.monotonic()
+    if left < CALLERS_MINIMUM:
+        callers, note = {}, "(callers unknown: the read's bound is spent)\n"
+    else:
+        callers, note = world_callers(work, state, run, left)
     return note + screened_logs(
         logged.stdout,
         logged.stderr,
@@ -1146,6 +1175,10 @@ def service_logs(
         callers,
         world_hosts(state),
     )
+
+
+# The least time a callers read is started with; less leaves them unknown.
+CALLERS_MINIMUM = 0.5
 
 
 def world_hosts(state: dict) -> dict:
