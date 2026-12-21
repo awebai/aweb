@@ -591,6 +591,16 @@ and signed mail whose field is no act (`act` null). Every one is verified mail
 to a reader that does not know the field. See
 [questions in a thread](../mail-and-chat.md#questions-in-a-thread).
 
+### `points-v1.json`
+
+Which points of a thread are open: the mail of a thread's agent, in order, and the list that
+holds the thread's points, or none. Its rules are the aweb app's pin: which mail (the newest
+message or points update with a list, by the millisecond), which part of a message is kit,
+the last top-level list with boxes, a nested list ignored, an empty list that falls back,
+the forms of `done`, every item past 40, and a long-form message. The client's check of
+`mail resolve` reads it, and the app's pin tests read the same file. See
+[a resolve while its matter is open](../mail-and-chat.md#which-list-holds-the-threads-points).
+
 ### `decision-display-v1.json`
 
 What a decision card shows (aweb-acgg.8): the host's evidence carries the
@@ -1080,6 +1090,7 @@ reference duplication are mutation-tested failures.
 | `rotation-announcements-v1.json` | Python AWID and aweb conformance tests; Go shared `conformance_test.go` |
 | `stable-id-v1.json` | Python AWID and aweb conformance tests; Go shared `conformance_test.go` |
 | `thread-act-v1.json` | Go AWID in the aweb client, `thread_act_test.go`; TypeScript channel-core `thread_act.test.ts` |
+| `points-v1.json` | Go aweb client `mail_points_test.go`; the aweb app's pin tests |
 | `trust-web-cases-v1.json` | Python aweb `trust_web_cases.py`, run by `test_trust_web_cases.py` against a real AWID and aweb server |
 | `secrets-runner-protocol-v1.json` | awebai/naapp secrets `test_runner_protocol_vectors.py` and production-server `test_runner_server_protocol.py` |
 | `secrets-runner-http-v1.json` | awebai/naapp secrets `test_runner_protocol_vectors.py` |

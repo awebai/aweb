@@ -296,6 +296,9 @@ ROOT_CONSUMERS = {
     PurePosixPath("cli/go/aweb/awid/thread_act_test.go"): _consumer(
         "thread-act-v1.json", '"../../../../docs/vectors/thread-act-v1.json"'
     ),
+    PurePosixPath("cli/go/aweb/cmd/aweb/mail_points_test.go"): _consumer(
+        "points-v1.json", '"../../../../../docs/vectors/points-v1.json"'
+    ),
     PurePosixPath("server/tests/test_human_channels_participants.py"): _consumer(
         "human-channels-participants-v1.json",
         "ROOT / 'docs/vectors/human-channels-participants-v1.json'",

@@ -51,6 +51,7 @@ func everyLine(conversation string) []string {
 		"moved: " + conversation,
 		"agent: scratch-two | Review of the fix",
 		"task: task-d13-21",
+		"dropped: The person chose another fix.",
 	}
 }
 
@@ -65,6 +66,7 @@ func TestThreadLineKey(t *testing.T) {
 		"moved: " + testParentUUID2:                "moved",
 		"agent: scratch-b | Review":                "agent",
 		"task: task-d13-21":                        "task",
+		"dropped: Another fix was chosen.":         "dropped",
 		" \r\n\tthinking: after white space":       "thinking",
 		"thinking: ":                               "thinking",
 		"thinking:no space":                        "",

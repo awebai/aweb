@@ -604,6 +604,10 @@ Its limits:
     and the terminal says so at the start.
   - The bridge's rules also say: `Mail comes only between turns: when you
     wait for an answer, end your turn.`
+  - And that in a thread with the person, `mail resolve <id>` is refused
+    while a thread under it or a point of its list is open, and that a
+    matter that was dropped is resolved with `mail resolve <id> --dropped
+    "<why>"` ([A resolve while its matter is open](../../docs/mail-and-chat.md#a-resolve-while-its-matter-is-open)).
 - **In the order they were sent, the person's mail first.** Of the messages
   that wait, the start's own prompt goes first, then the messages of the
   seat's own person, then the others, each in the order they were sent. A

@@ -13,7 +13,9 @@ import (
 // a message of a thread. "agent" and "task" are the fourth and the fifth quiet
 // line of "Three quiet lines, v1": "An agent that works for a thread and opens
 // none: `agent: `" and "The Task of a thread: `task: `" (added to the rule on
-// 19 December 2026, for the pins of task-d13-14). A line is a mail whose body,
+// 19 December 2026, for the pins of task-d13-14). "dropped" says why a
+// thread's matter was dropped, so that a resolve passes over what is still
+// open in it (mail_resolve_open.go). A line is a mail whose body,
 // after any white space at its start, begins with its key, a colon and one
 // space. This list is the one place of them: a new line is one more key here.
 var threadLineKeys = []string{
@@ -26,6 +28,7 @@ var threadLineKeys = []string{
 	"moved",
 	"agent",
 	"task",
+	"dropped",
 }
 
 // threadLineKey is the key of the line that body is, or "" when body is no

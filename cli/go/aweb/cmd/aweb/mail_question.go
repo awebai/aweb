@@ -35,6 +35,9 @@ type threadState struct {
 	State *threadStateLine `json:"state,omitempty"`
 	// StateCheck names a newer state line whose evidence could not be got.
 	StateCheck *threadStateCheck `json:"state_check,omitempty"`
+	// Dropped is the thread's newest dropped line of its agent
+	// (foldThreadDropped), or nil.
+	Dropped *threadDropped `json:"dropped"`
 	// threadParentCheck says which verified line gave the parent, and names
 	// a newer parent line whose evidence could not be got (mail_parent.go).
 	threadParentCheck
@@ -344,6 +347,7 @@ func readThread(ctx context.Context, c messaging, conversationID string, indexed
 	state := threadStateOfForPerson(conversationID, messages, nativeThreadPair(indexed, conversationID, self), personID)
 	foldThreadParents(ctx, c, conversationID, messages, indexed, &state)
 	foldThreadStateLine(conversationID, messages, personID, c.identity(), &state)
+	foldThreadDropped(conversationID, messages, personID, c.identity(), &state)
 	return messages, state, nil
 }
 
@@ -835,12 +839,19 @@ func newMailWithdrawCmd() *cobra.Command {
 
 // newMailResolveCmd marks a thread resolved, or, with reopen, no longer.
 func newMailResolveCmd(reopen bool) *cobra.Command {
-	var human, humanDomain string
+	var human, humanDomain, dropped string
 	use, short, act, body := "resolve", "Mark a thread resolved", awid.ThreadResolve, "Resolved."
 	long := "Mark a thread resolved.\n\n" +
 		"An agent's open question keeps the agent from it: the agent withdraws the\n" +
 		"question first. The person asked may resolve over it: that drops the question,\n" +
-		"which then reads as dropped, not as answered."
+		"which then reads as dropped, not as answered.\n\n" +
+		"In a thread with the person, an agent's resolve is refused while its matter is\n" +
+		"open: a thread under it that is not resolved (open_children), or, when the thread\n" +
+		"names no Task, a point of the list that the app's pin shows that is not done\n" +
+		"(open_points). When the matter was dropped, --dropped \"<why>\" first sends the\n" +
+		"line `dropped: <why>`, and then resolves. A `dropped: ` or `moved: ` line of the\n" +
+		"thread's agent that is newer than the person's newest message lets the resolve\n" +
+		"pass too."
 	if reopen {
 		use, short, long, act, body = "reopen", "Reopen a resolved thread", "", awid.ThreadReopen, "Reopened."
 	}
@@ -850,6 +861,17 @@ func newMailResolveCmd(reopen bool) *cobra.Command {
 		Long:  long,
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			droppedSet := !reopen && cmd.Flags().Changed("dropped")
+			reason := ""
+			if droppedSet {
+				var err error
+				if reason, err = droppedReason(dropped); err != nil {
+					return err
+				}
+				if personRequested(cmd) {
+					return usage("--dropped is a line of the thread's agent; the person resolves with no reason")
+				}
+			}
 			ctx := commandContext(cmd)
 			c, err := newContinuationClient(ctx, cmd, keysUnused)
 			if err != nil {
@@ -881,6 +903,15 @@ func newMailResolveCmd(reopen bool) *cobra.Command {
 			if state.Resolved != reopen {
 				return printOutput(cmd, threadActAnswer{ConversationID: conversationID, Thread: state}, formatThreadAct)
 			}
+			if !reopen {
+				sendLine := func(body string) error { return sendThreadLine(ctx, cmd, c, conversationID, body) }
+				check := func() error {
+					return checkResolveMatter(ctx, c, conversationID, messages, state, c.threadPersonID(ctx))
+				}
+				if err := beforeResolve(reason, sendLine, check); err != nil {
+					return err
+				}
+			}
 			if len(state.Questions) == 0 {
 				if strings.HasPrefix(peer, "did:aw:") {
 					req.ToStableID = peer
@@ -896,6 +927,9 @@ func newMailResolveCmd(reopen bool) *cobra.Command {
 		},
 	}
 	addPersonFlags(cmd, &human, &humanDomain, "Act")
+	if !reopen {
+		cmd.Flags().StringVar(&dropped, "dropped", "", "Why the matter was dropped: one line of at most 120 characters, sent as `dropped: <why>` before the resolve")
+	}
 	return cmd
 }
 
@@ -950,6 +984,9 @@ func formatThreadState(state threadState) string {
 	}
 	if check := state.StateCheck; check != nil {
 		sb.WriteString(check.text())
+	}
+	if dropped := state.Dropped; dropped != nil {
+		fmt.Fprintf(&sb, "Dropped: %s (message %s)\n", termtext.Line(dropped.Reason), termtext.Line(dropped.MessageID))
 	}
 	if state.Resolved {
 		sb.WriteString("This thread is resolved.\n")
