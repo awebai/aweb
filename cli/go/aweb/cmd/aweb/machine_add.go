@@ -98,11 +98,33 @@ func serviceNotRunning(added string, err error) error {
 	if errors.As(err, &not) {
 		code, cause = not.code, not.message
 	}
-	text := added + ", but aweb cannot run in the background on it, so your agents will not receive mail yet.\n" + cause
+	// What the refusal shows is that the background service could not be
+	// set up; whether mail reaches the agents another way (an aweb run by
+	// hand) it does not know (aweb-expert-reviewer's return of PR 562, 3).
+	text := added + ", but aweb could not set up its background service on it.\n" + cause
 	if !strings.Contains(cause, "\n  aweb ") {
 		text += "\nWhen that is fixed, run:\n\n  aweb wake service install"
 	}
 	return &refusal{code: code, message: text, exit: 1}
+}
+
+// machineAtAnotherRegistry refuses a machine whose ID is registered at
+// another registry than the person in use (the first-run analysis, J17). A
+// sign-in alone does not change who is in use, so the way on is to switch:
+// to the saved sign-in whose ID is at the machine's registry, by its exact
+// select command, or else to sign in with one, then add the machine
+// (aweb-expert-reviewer's return of PR 562, item 2).
+func machineAtAnotherRegistry(machineRegistry, personRegistry string) error {
+	text := fmt.Sprintf("This machine's ID is registered at %s, and the ID of the person in use here at %s, so it cannot be added for them.", machineRegistry, personRegistry)
+	if saved, err := founderauth.SignIns(); err == nil {
+		for _, s := range saved {
+			if awid.SameRegistryOrigin(s.Registry, machineRegistry) {
+				return refuse("machine_registry", "%s It can be added for %s, whose ID is registered there. To switch to them and add it, run:\n\n  %s\n  aweb machine add", text, s.Name(), s.SelectCommand())
+			}
+		}
+	}
+	return refuse("machine_registry", "%s To add it, sign in with the email address whose ID is registered there, in place of EMAIL, switch to it, and add the machine:\n\n  %s\n  %s\n  aweb machine add", text,
+		personlocal.AuthCommand("login", "", "--registry", machineRegistry), personlocal.AuthCommand("select", "", "--registry", machineRegistry))
 }
 
 // machineHomePath is the one home of this machine's identity, for this user.
@@ -235,7 +257,7 @@ func machineIdentity(ctx context.Context, root, registry string, resolver awid.T
 	identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(root, "identity.yaml"))
 	if err == nil {
 		if !awid.SameRegistryOrigin(registry, identity.RegistryURL) {
-			return "", "", refuse("machine_registry", "This machine's ID is registered at %s, and yours at %s, so it cannot be added for you. To add it, sign in with the email address whose ID is registered there:\n\n  aweb auth login EMAIL --registry %s", identity.RegistryURL, registry, identity.RegistryURL)
+			return "", "", machineAtAnotherRegistry(identity.RegistryURL, registry)
 		}
 		return identity.StableID, identity.DID, nil
 	}

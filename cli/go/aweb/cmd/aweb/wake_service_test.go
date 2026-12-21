@@ -272,7 +272,7 @@ func TestAddingTheMachineStartsItsWakeService(t *testing.T) {
 	}
 	cannot := errors.New("the service cannot start here")
 	out, err := add(func() (wakeservice.Service, error) { return wakeservice.Service{}, cannot })
-	notDone(t, err, "wake_service_failed", "This machine is added, but aweb cannot run in the background on it, so your agents will not receive mail yet.\n"+
+	notDone(t, err, "wake_service_failed", "This machine is added, but aweb could not set up its background service on it.\n"+
 		"the service cannot start here\nWhen that is fixed, run:\n\n  aweb wake service install")
 	if out != "" {
 		t.Fatalf("a service that cannot start printed %q", out)
@@ -282,7 +282,7 @@ func TestAddingTheMachineStartsItsWakeService(t *testing.T) {
 	})
 	// A refused service keeps its code (aweb-adyx.11.19, item 2); the step
 	// ran and failed, so the exit is 1.
-	notDone(t, err, "wake_service_proof", "This machine is already added, but aweb cannot run in the background on it, so your agents will not receive mail yet.\n"+
+	notDone(t, err, "wake_service_proof", "This machine is already added, but aweb could not set up its background service on it.\n"+
 		"the proof failed\nWhen that is fixed, run:\n\n  aweb wake service install")
 	if out != "" {
 		t.Fatalf("a refused service printed %q", out)
@@ -298,7 +298,7 @@ func TestAddingTheMachineStartsItsWakeService(t *testing.T) {
 	noSystemd := take("linux")
 	noSystemd.Systemd = filepath.Join(t.TempDir(), "none")
 	notRunning := func() (wakeservice.Service, error) { return noSystemd, nil }
-	const unsupported = "This machine is already added, but aweb cannot run in the background on it, so your agents will not receive mail yet.\n" +
+	const unsupported = "This machine is already added, but aweb could not set up its background service on it.\n" +
 		"This machine has neither launchd nor systemd, so aweb cannot keep itself running in the background. Run this in a terminal of your own and leave it open, with the full path of your Node.js in place of NODE:\n\n  aweb wake run --framework-node NODE"
 	for _, service := range []func() (wakeservice.Service, error){nowhere, notRunning} {
 		out, err := add(service)
@@ -309,7 +309,7 @@ func TestAddingTheMachineStartsItsWakeService(t *testing.T) {
 	}
 	var not *refusal
 	if _, err := add(hostWakeService); !errors.As(err, &not) || not.exit != 1 || not.code != codeWakeServiceHome ||
-		!strings.HasPrefix(not.message, "This machine is already added, but aweb cannot run in the background on it") || !strings.HasSuffix(not.message, "\n  aweb wake service install") {
+		!strings.HasPrefix(not.message, "This machine is already added, but aweb could not set up its background service on it") || !strings.HasSuffix(not.message, "\n  aweb wake service install") {
 		t.Fatalf("under another HOME: %v", err)
 	}
 
