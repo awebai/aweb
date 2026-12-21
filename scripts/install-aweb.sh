@@ -47,7 +47,8 @@ for (let at = node; ; at = path.dirname(at)) {
     if (ownedBad && refused) said.push(`${at} is owned by uid ${uid} and writable by another user`);
     else if (ownedBad) said.push(`${at} is owned by uid ${uid}`);
     else said.push(`${at} is writable by another user`);
-    if (uid !== euid) others.push(at);
+    // A sticky directory is shared by design: never the target of a command.
+    if (uid !== euid || (mode & 0o1000)) others.push(at);
     else clear[{ [0o022]: "go-w", [0o020]: "g-w", [0o002]: "o-w" }[refused]].push(at);
   }
   if (at === path.dirname(at)) break;

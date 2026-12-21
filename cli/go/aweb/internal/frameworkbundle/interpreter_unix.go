@@ -139,7 +139,10 @@ func (n *nodeProblems) add(path string, stat syscall.Stat_t, mode uint32, euid u
 	default:
 		return
 	}
-	if stat.Uid != euid {
+	// A sticky directory is shared by design, as a scratch directory every
+	// user writes in is: never a command's target, whoever owns it, root
+	// included.
+	if stat.Uid != euid || uint32(stat.Mode)&syscall.S_ISVTX != 0 {
 		n.others = append(n.others, path)
 		return
 	}

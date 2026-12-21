@@ -296,15 +296,27 @@ func TestCheckNodeRefusesUnsafeOwnershipOrPermissions(t *testing.T) {
 			t.Fatalf("an operator's group-writable directory:\n%s", detail)
 		}
 	})
+	// A sticky directory is shared by design, such as a scratch directory
+	// everyone writes in: it is named, and never a command's target, whoever
+	// owns it and whoever the operator is, root included.
 	t.Run("a shared ancestor is named, never changed", func(t *testing.T) {
+		for _, c := range []struct{ owner, operator uint32 }{{0, 1001}, {0, 0}, {1001, 1001}} {
+			var found nodeProblems
+			scratch := syscall.Stat_t{Uid: c.owner}
+			scratch.Mode = typedMode(scratch.Mode, syscall.S_IFDIR|syscall.S_ISVTX|0o777)
+			found.add("/tmp", scratch, uint32(scratch.Mode), c.operator)
+			detail := found.refusal("/tmp/node", c.operator)
+			if !strings.Contains(detail, "\n  /tmp is writable by another user") || strings.Contains(detail, "chmod") || !strings.Contains(detail, "ask whoever administers them") {
+				t.Fatalf("a sticky scratch directory owned by uid %d, operator uid %d:\n%s", c.owner, c.operator, detail)
+			}
+		}
+		// The positive control: the operator's own plain 0775 directory.
 		var found nodeProblems
-		operator := uint32(os.Geteuid())
-		scratch := syscall.Stat_t{Uid: 0}
-		scratch.Mode = typedMode(scratch.Mode, syscall.S_IFDIR|syscall.S_ISVTX|0o777)
-		found.add("/tmp", scratch, uint32(scratch.Mode), operator)
-		detail := found.refusal("/tmp/node", operator)
-		if !strings.Contains(detail, "\n  /tmp is writable by another user") || strings.Contains(detail, "chmod") || !strings.Contains(detail, "ask whoever administers them") {
-			t.Fatalf("a shared scratch directory:\n%s", detail)
+		own := syscall.Stat_t{Uid: 1001}
+		own.Mode = typedMode(own.Mode, syscall.S_IFDIR|0o775)
+		found.add("/home/sam/nvm", own, uint32(own.Mode), 1001)
+		if detail := found.refusal("/home/sam/nvm/node", 1001); !strings.Contains(detail, "\n  chmod g-w /home/sam/nvm\n") {
+			t.Fatalf("the operator's own directory:\n%s", detail)
 		}
 	})
 }
