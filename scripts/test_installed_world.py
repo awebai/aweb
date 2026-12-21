@@ -51,6 +51,8 @@ class Docker:
         snapshot_hangs=False,
         snapshot_error=None,
         logs="",
+        logs_stderr="",
+        logs_error=None,
     ):
         self.calls, self.timeouts, self.fail, self.left = [], [], fail or {}, left or {}
         self.probes, self.ready_after, self.clock = 0, ready_after, clock
@@ -61,7 +63,7 @@ class Docker:
         )
         self.owned, self.roster, self.services = list(owned or []), roster, services
         self.snapshot_hangs, self.snapshot_error = snapshot_hangs, snapshot_error
-        self.logs = logs
+        self.logs, self.logs_stderr, self.logs_error = logs, logs_stderr, logs_error
 
     def __call__(self, argv, timeout=None, **kwargs):
         self.calls.append(list(argv))
@@ -79,7 +81,9 @@ class Docker:
                 return Result(argv, 1, "", self.snapshot_error)
             return Result(argv, 0, self.services, "")
         if argv[:2] == ["docker", "compose"] and "logs" in argv:
-            return Result(argv, 0, self.logs, "")
+            if self.logs_error is not None and "--tail" in argv:
+                raise self.logs_error
+            return Result(argv, 0, self.logs, self.logs_stderr)
         if "ready-probe" in text:
             self.probes += 1
             if self.hang:
@@ -982,8 +986,29 @@ class MemberStanding(unittest.TestCase):
         self.assertFalse(work.exists())
 
 
+# Values a service could log that are not public: a short password, a numeric code, a split credential.
+SHORT_PASSWORD, NUMERIC_CODE, SPLIT_CREDENTIAL = (
+    "hunter2",
+    "48213907",
+    "ab12.cd34-ef56:gh78",
+)
+REFUSED_503 = (
+    'server-1  | {"timestamp": "2026-12-21T12:00:00+00:00", "level": "WARNING", "logger": "aweb.id_chain_auth", '
+    '"message": "ID-tree request refused: evidence_unavailable", "function": "f", "line": 179}\n'
+    'registry2-1  | INFO:     172.20.0.9:40112 - "POST /v1/id-certificates/status HTTP/1.1" 503 Service Unavailable\n'
+    'server-1  | INFO:     172.20.0.5:51000 - "POST /v1/connect HTTP/1.1" 503 Service Unavailable\n'
+)
+KEPT_503 = [
+    'server WARNING aweb.id_chain_auth "ID-tree request refused:" codes=evidence_unavailable',
+    "registry2 POST /v1/id-certificates/status 503",
+    "server POST /v1/connect 503",
+]
+
+
 class ServiceLogs(unittest.TestCase):
-    """What a failed case keeps of its world's services: the server's and each registry's tail, screened."""
+    """What a failed case keeps of its world's services: an allowlist over the server's and each registry's
+    tail. Kept: an access line's method, route and status; an application line's level, logger, the fixed text its
+    log call opens with, its reason codes and its exception's class; each word one the public source spells."""
 
     def world(self, docker, **shape):
         work = Path(tempfile.mkdtemp()) / "w"
@@ -998,51 +1023,114 @@ class ServiceLogs(unittest.TestCase):
             **shape,
         )
 
-    def test_the_server_and_both_registries_are_read_and_every_long_token_screened(
-        self,
-    ):
+    def read(self, logs="", stderr="", **shape):
+        docker = Docker(logs=TRUSTED_LOG + logs, logs_stderr=stderr)
+        work, state = self.world(docker, **shape)
+        return docker, world.service_logs(work, state, run=docker, timeout=17)
+
+    def test_a_503_keeps_the_refusal_and_which_registry_answered_it(self):
+        _, kept = self.read(
+            REFUSED_503, server_image=SERVER, member_standing=True, second=SECOND
+        )
+        lines = kept.splitlines()
+        for line in KEPT_503:
+            self.assertIn(line, lines)
+
+    def test_short_split_and_numeric_values_and_unrecognized_lines_are_withheld(self):
         did = "did:aw:" + "W" * 27
-        docker = Docker(
-            logs=TRUSTED_LOG
-            + f"server-1  | WARNING ID-tree request refused: evidence_unavailable for {did}\n"
-            + "registry2-1  | token "
-            + "k" * 44
-            + " kept\n"
+        noisy = (
+            f'server-1  | {{"level": "INFO", "logger": "aweb.auth", "message": "password {SHORT_PASSWORD} code {NUMERIC_CODE}"}}\n'
+            f'server-1  | {{"level": "ERROR", "logger": "aweb.x", "message": "ID-tree request refused: {SPLIT_CREDENTIAL}", '
+            f'"exception": "Traceback\\nValueError: {SHORT_PASSWORD}"}}\n'
+            f'registry-1  | INFO:     1.2.3.4:5 - "GET /v1/did/{did}/key?token={SHORT_PASSWORD} HTTP/1.1" 200 OK\n'
+            f"registry-1  | free text {SPLIT_CREDENTIAL} {NUMERIC_CODE}\n"
+            f"registry2-1  | KeyError: {SHORT_PASSWORD}\n"
+            f"elsewhere-1  | {SHORT_PASSWORD}\n"
         )
-        work, state = self.world(
-            docker, server_image=SERVER, member_standing=True, second=SECOND
+        _, kept = self.read(
+            noisy,
+            stderr=f"compose warning {SPLIT_CREDENTIAL}\n",
+            server_image=SERVER,
+            second=SECOND,
         )
-        kept = world.service_logs(work, state, run=docker)
+        for value in (
+            SHORT_PASSWORD,
+            NUMERIC_CODE,
+            SPLIT_CREDENTIAL,
+            did,
+            "token",
+            "1.2.3.4",
+        ):
+            self.assertNotIn(value, kept)
+        lines = kept.splitlines()
+        self.assertIn(
+            'server ERROR aweb.x "ID-tree request refused:" exception=ValueError', lines
+        )
+        self.assertIn("registry GET /v1/did/{}/key 200", lines)
+        self.assertIn("registry2 exception KeyError", lines)
+        self.assertIn(
+            "(compose: 2 lines withheld)", lines
+        )  # the stray service and compose's own stderr
+        self.assertIn("(registry: 1 lines withheld)", lines)
+
+    def test_stderr_goes_through_the_same_allowlist(self):
+        _, kept = self.read(
+            stderr='registry-1  | INFO:     1.2.3.4:5 - "POST /v1/id-certificates/status HTTP/1.1" 503 x\n'
+            f"registry-1  | {SHORT_PASSWORD}\n"
+        )
+        self.assertIn("registry POST /v1/id-certificates/status 503", kept.splitlines())
+        self.assertNotIn(SHORT_PASSWORD, kept)
+
+    def test_each_world_shape_reads_its_own_services_within_the_given_bound(self):
+        docker, _ = self.read(server_image=SERVER, member_standing=True, second=SECOND)
         read = docker.compose("logs")[-1]
         self.assertEqual(
             read[read.index("--tail") + 1 :],
             [str(world.LOG_LINES), "registry", "registry2", "server"],
         )
-        # A did:aw is public and shorter than the screen's run: it stays, which is what finds a cause.
-        self.assertIn(f"ID-tree request refused: evidence_unavailable for {did}", kept)
-        self.assertIn("token [screened] kept", kept)
-        self.assertNotIn("k" * 44, kept)
-
-    def test_a_world_without_a_server_or_second_registry_reads_its_registry_alone(self):
-        docker = Docker()
-        work, state = self.world(docker)
-        world.service_logs(work, state, run=docker)
+        self.assertEqual(docker.timeouts[docker.calls.index(read)], 17)
+        docker, _ = self.read()
         read = docker.compose("logs")[-1]
         self.assertEqual(
             read[read.index("--tail") + 1 :], [str(world.LOG_LINES), "registry"]
         )
 
-    def test_unreadable_logs_say_so_and_no_world_reads_nothing(self):
-        docker = Docker(logs="x", fail={"--tail": 1})
-        work, state = self.world(docker)
-        self.assertEqual(
-            world.service_logs(work, state, run=docker),
-            "(the services' logs were not read: exit 1)\n",
-        )
+    def test_a_read_that_fails_times_out_or_cannot_spawn_says_so_and_no_world_reads_nothing(
+        self,
+    ):
+        for docker, said in (
+            (
+                Docker(fail={"--tail": 1}),
+                "(the services' logs were not read: exit 1)\n",
+            ),
+            (
+                Docker(logs_error=subprocess.TimeoutExpired(["docker"], 17)),
+                "(the services' logs were not read within 17s)\n",
+            ),
+            (
+                Docker(logs_error=FileNotFoundError("docker")),
+                "(the services' logs were not read: FileNotFoundError)\n",
+            ),
+        ):
+            work, state = self.world(docker)
+            self.assertEqual(
+                world.service_logs(work, state, run=docker, timeout=17), said
+            )
         calls = len(docker.calls)
         self.assertEqual(world.service_logs(work, {}, run=docker), "")
         self.assertEqual(world.service_logs(work, None, run=docker), "")
         self.assertEqual(len(docker.calls), calls)
+
+    def test_the_vocabulary_is_the_public_sources_words(self):
+        self.vocabulary = world.source_vocabulary()
+        self.assertIn("connect", self.vocabulary["routes"])
+        self.assertIn("id-certificates", self.vocabulary["routes"])
+        self.assertIn("evidence_unavailable", self.vocabulary["codes"])
+        self.assertIn("ID-tree request refused:", self.vocabulary["prefixes"])
+        for value in (SHORT_PASSWORD, NUMERIC_CODE, SPLIT_CREDENTIAL):
+            self.assertNotIn(
+                value, self.vocabulary["routes"] | self.vocabulary["codes"]
+            )
 
 
 class SecondRegistryRefusals(unittest.TestCase):

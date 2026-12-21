@@ -913,15 +913,129 @@ def up(
     )
 
 
-# What a failed case keeps of its world's services: each one's last LOG_LINES, screened.
+# What a failed case keeps of its world's services: each one's last LOG_LINES, read through an allowlist.
 LOG_LINES = 200
-# A long run of token characters (a key, a token, an invitation, an ID or a certificate id), never kept.
-SECRET_LIKE = re.compile(r"[A-Za-z0-9_+/=-]{32,}")
+# The services read, each with the label its log lines carry.
+LOGGED_SERVICES = ("registry", "registry2", "server")
+# Where the allowlist's words come from: the public source of the server and the registry. A word kept from a
+# log line is one these files spell literally, so it is public; everything else in a line is withheld.
+SOURCE_ROOTS = ("server/src", "awid/src")
+SERVICE_LINE = re.compile(r"^(registry2|registry|server)-\d+\s+\|\s?(.*)$")
+ACCESS_LINE = re.compile(
+    r'^(?:INFO|WARNING|ERROR):\s+\S+ - "(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) (\S+) HTTP/[0-9.]+" ([1-5]\d\d)\b'
+)
+ROUTE_LITERAL = re.compile(
+    r'(?:prefix\s*=\s*|@\w+\.(?:get|post|put|patch|delete|head|options|api_route)\(\s*)"(/[^"]*)"'
+)
+CODE_LITERAL = re.compile(r'"([a-z][a-z0-9]*(?:_[a-z0-9]+)+)"')
+LOG_PREFIX_LITERAL = re.compile(
+    r'logger\.(?:debug|info|warning|error|exception|critical)\(\s*f?"([^"%{\\]{8,})'
+)
+CODE_WORD = re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b")
+LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
+LOGGER_NAME = re.compile(r"^[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)*$")
+EXCEPTION_CLASS = re.compile(
+    r"^([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*(?:Error|Exception|Refusal|Timeout|Expired|Unavailable))(?::|$)"
+)
 
 
-def service_logs(work: Path, state, run=subprocess.run) -> str:
-    """The server's and each registry's last LOG_LINES, screened: what a failed case keeps to find its cause. ""
-    for a world with neither, or whose logs cannot be read (the reason, then)."""
+def source_vocabulary(repo: Path = REPO) -> dict:
+    """The words a kept log line may carry, read from the public source: route segments, snake_case string
+    literals (reason codes among them) and the fixed text that opens a log call."""
+    routes, codes, prefixes = set(), set(), set()
+    for root in SOURCE_ROOTS:
+        for path in sorted((repo / root).rglob("*.py")):
+            text = path.read_text(encoding="utf-8", errors="replace")
+            for literal in ROUTE_LITERAL.findall(text):
+                routes.update(s for s in literal.split("/") if s and "{" not in s)
+            codes.update(CODE_LITERAL.findall(text))
+            prefixes.update(p.rstrip() for p in LOG_PREFIX_LITERAL.findall(text))
+    return {
+        "routes": routes,
+        "codes": codes,
+        "prefixes": sorted(prefixes, key=len, reverse=True),
+    }
+
+
+def route_of(path: str, words: set) -> str:
+    """A request path with its query dropped and every segment the source does not spell replaced by {}."""
+    segments = path.split("?", 1)[0].split("#", 1)[0].split("/")
+    return "/".join(s if (not s or s in words) else "{}" for s in segments) or "/"
+
+
+def screened_line(service: str, payload: str, vocabulary: dict) -> str | None:
+    """What one service line keeps: an access line's method, route and status; an application line's level,
+    logger, the fixed text its log call opens with, the reason codes it names and its exception's class. None
+    when nothing in it is recognized."""
+    access = ACCESS_LINE.match(payload)
+    if access:
+        method, path, status = access.groups()
+        return f"{service} {method} {route_of(path, vocabulary['routes'])} {status}"
+    exception = EXCEPTION_CLASS.match(payload)
+    if exception:
+        return f"{service} exception {exception.group(1)}"
+    try:
+        record = json.loads(payload)
+    except ValueError:
+        return None
+    if not isinstance(record, dict) or not isinstance(record.get("message"), str):
+        return None
+    message = record["message"]
+    parts = [service]
+    if record.get("level") in LEVELS:
+        parts.append(record["level"])
+    if isinstance(record.get("logger"), str) and LOGGER_NAME.match(record["logger"]):
+        parts.append(record["logger"])
+    known = False
+    prefix = next((p for p in vocabulary["prefixes"] if message.startswith(p)), None)
+    if prefix:
+        parts.append(json.dumps(prefix))
+        message = message[len(prefix) :]
+        known = True
+    codes = [c for c in CODE_WORD.findall(message) if c in vocabulary["codes"]]
+    if codes:
+        parts.append("codes=" + ",".join(dict.fromkeys(codes)))
+        known = True
+    trace = record.get("exception")
+    if isinstance(trace, str) and trace.strip():
+        cls = EXCEPTION_CLASS.match(trace.strip().splitlines()[-1])
+        if cls:
+            parts.append("exception=" + cls.group(1))
+            known = True
+    return " ".join(parts) if known else None
+
+
+def screened_logs(stdout: str, stderr: str, vocabulary: dict) -> str:
+    """Both streams through the allowlist: the kept lines in order, then how many lines each source withheld."""
+    kept, withheld = [], {}
+    for line in [*(stdout or "").splitlines(), *(stderr or "").splitlines()]:
+        if not line.strip():
+            continue
+        labelled = SERVICE_LINE.match(line)
+        service = labelled.group(1) if labelled else "compose"
+        screened = (
+            screened_line(service, labelled.group(2), vocabulary) if labelled else None
+        )
+        if screened is None:
+            withheld[service] = withheld.get(service, 0) + 1
+        else:
+            kept.append(screened)
+    kept += [
+        f"({source}: {count} lines withheld)"
+        for source, count in sorted(withheld.items())
+    ]
+    return "".join(line + "\n" for line in kept)
+
+
+def service_logs(
+    work: Path,
+    state,
+    run=subprocess.run,
+    timeout: float = COMMAND_TIMEOUT,
+    vocabulary=None,
+) -> str:
+    """The server's and each registry's last LOG_LINES through the allowlist: what a failed case keeps to find
+    its cause. "" for a world that was not claimed; a fixed sentence when the logs could not be read."""
     if not isinstance(state, dict) or not state.get("project"):
         return ""
     services = [
@@ -937,14 +1051,18 @@ def service_logs(work: Path, state, run=subprocess.run) -> str:
             ),
             work,
             state,
+            timeout=timeout,
         )
     except subprocess.TimeoutExpired:
-        return "(the services' logs were not read within the bound)\n"
+        return f"(the services' logs were not read within {timeout:.0f}s)\n"
+    except OSError as error:
+        return f"(the services' logs were not read: {type(error).__name__})\n"
     if logged.returncode:
         return f"(the services' logs were not read: exit {logged.returncode})\n"
-    return "".join(
-        SECRET_LIKE.sub("[screened]", line) + "\n"
-        for line in logged.stdout.splitlines()
+    return screened_logs(
+        logged.stdout,
+        logged.stderr,
+        vocabulary if vocabulary is not None else source_vocabulary(),
     )
 
 
