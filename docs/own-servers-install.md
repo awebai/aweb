@@ -90,6 +90,18 @@ services say, on the server:
 docker compose logs --tail 50
 ```
 
+Then check that the server can vouch for your members:
+
+```sh
+docker compose logs aweb | grep "Member standing's clock"
+```
+
+It must say `Member standing's clock is trusted`. If it says `not trusted`,
+the server's clock is not being kept right: turn on its time sync (on most
+Linux servers, `timedatectl set-ntp true`), then run
+`docker compose restart aweb` and check again. Until it says `trusted`, your
+members' mail and chat are refused.
+
 ## 4. Make your organization
 
 On your own computer, follow [Your own domain](own-domain-install.md) from

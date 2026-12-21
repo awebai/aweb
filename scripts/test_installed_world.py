@@ -50,6 +50,7 @@ class Docker:
         services="",
         snapshot_hangs=False,
         snapshot_error=None,
+        logs="",
     ):
         self.calls, self.timeouts, self.fail, self.left = [], [], fail or {}, left or {}
         self.probes, self.ready_after, self.clock = 0, ready_after, clock
@@ -60,6 +61,7 @@ class Docker:
         )
         self.owned, self.roster, self.services = list(owned or []), roster, services
         self.snapshot_hangs, self.snapshot_error = snapshot_hangs, snapshot_error
+        self.logs = logs
 
     def __call__(self, argv, timeout=None, **kwargs):
         self.calls.append(list(argv))
@@ -76,6 +78,8 @@ class Docker:
             if self.snapshot_error is not None:
                 return Result(argv, 1, "", self.snapshot_error)
             return Result(argv, 0, self.services, "")
+        if argv[:2] == ["docker", "compose"] and "logs" in argv:
+            return Result(argv, 0, self.logs, "")
         if "ready-probe" in text:
             self.probes += 1
             if self.hang:
@@ -901,6 +905,81 @@ class SecondRegistry(unittest.TestCase):
         self.assertFalse(
             any(name in docker.compose("up")[0] for name in world.SECOND_SERVICES)
         )
+
+
+TRUSTED_LOG = (
+    "server-1  | WARNING aweb.standing_admission Member standing's clock is trusted: "
+    "adjtimex state 0, status 0x2001, maxerror 16000 us\n"
+)
+
+
+class MemberStanding(unittest.TestCase):
+    """Case o's server runs member standing, as server/docker-compose.own.yml does, and the world is ready only once
+    the server logged that its standing clock is trusted."""
+
+    def up(self, docker, **shape):
+        work = Path(tempfile.mkdtemp()) / "w"
+        state = world.up(
+            work,
+            AWID,
+            CLI,
+            SELF_HOSTED,
+            OWN_NAMESPACES,
+            run=docker,
+            clock=Clock(),
+            server_image=SERVER,
+            **shape,
+        )
+        return work, state
+
+    def env(self, work):
+        return dict(
+            line.split("=", 1)
+            for line in (work / "private/server.env").read_text().splitlines()
+        )
+
+    def test_the_server_runs_standing_once_its_clock_is_trusted(self):
+        docker = Docker(logs=TRUSTED_LOG)
+        work, state = self.up(docker, member_standing=True, second=SECOND)
+        self.assertEqual(self.env(work)["AWEB_MEMBER_STANDING"], "true")
+        self.assertEqual(state["server"]["member_standing"], "on")
+        self.assertTrue(state["ready"])
+        self.assertEqual(len(docker.compose("logs")), 1)
+
+    def test_a_clock_not_trusted_leaves_the_world_not_ready_with_what_the_server_said(
+        self,
+    ):
+        said = "Member standing's clock is not trusted: adjtimex state 5, status 0x41, maxerror 16000000 us"
+        for logs in ("server-1  | WARNING " + said + "\n", "", "server-1  | started\n"):
+            with (
+                self.subTest(logs=logs),
+                self.assertRaises(world.WorldNotReady) as raised,
+            ):
+                self.up(Docker(logs=logs), member_standing=True)
+            if logs.strip().endswith("us"):
+                self.assertIn(said, str(raised.exception))
+
+    def test_a_failed_log_read_leaves_the_world_not_ready(self):
+        with self.assertRaises(world.WorldNotReady):
+            self.up(
+                Docker(logs=TRUSTED_LOG, fail={"logs --no-color": 1}),
+                member_standing=True,
+            )
+
+    def test_without_standing_the_server_has_none_and_its_log_is_not_read(self):
+        docker = Docker()
+        work, state = self.up(docker)
+        self.assertNotIn("AWEB_MEMBER_STANDING", self.env(work))
+        self.assertEqual(state["server"]["member_standing"], "off")
+        self.assertEqual(docker.compose("logs"), [])
+
+    def test_standing_needs_a_server(self):
+        work = Path(tempfile.mkdtemp()) / "w"
+        with self.assertRaises(world.Refused):
+            world.claim(
+                work, AWID, CLI, SELF_HOSTED, OWN_NAMESPACES, member_standing=True
+            )
+        self.assertFalse(work.exists())
 
 
 class SecondRegistryRefusals(unittest.TestCase):

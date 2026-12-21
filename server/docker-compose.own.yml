@@ -56,6 +56,9 @@ services:
       AWEB_PUBLIC_ORIGIN: https://${AWEB_HOSTNAME}
       AWID_REGISTRY_URL: https://${REGISTRY_HOSTNAME}
       AWID_PUBLIC_REGISTRY_URL: https://${REGISTRY_HOSTNAME}
+      # Every member proves standing with a statement its registry signs
+      # (docs/team-auth-envelope-v2.md); mail sync needs it.
+      AWEB_MEMBER_STANDING: "true"
     depends_on:
       front:
         condition: service_started

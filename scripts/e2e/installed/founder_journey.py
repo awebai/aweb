@@ -52,6 +52,7 @@ import secrets
 import shlex
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -82,6 +83,16 @@ COLLEAGUE_START = f"{COLLEAGUE_HOME}/awebai"
 # what it holds.
 FOUNDER_WAKE_LOG = "/w/founder-wake.log"
 KEY_HOLDER_WAIT = 60
+# Case o: the founder's account, whose own home is HOME, as on her computer, and how much of her wake service's log
+# is kept as evidence, screened.
+FOUNDER_ACCOUNT = "machine"
+WAKE_LOG_LINES = 40
+# Case o: how long a removal has to reach the server (its standing feed is read every 5 s: awid member_standing
+# FeedFollower), tried every REMOVAL_EVERY seconds.
+REMOVAL_WAIT = 60
+REMOVAL_EVERY = 3
+# A long run of token characters, which a kept log line never shows.
+SECRET_LIKE = re.compile(r"[A-Za-z0-9_+/=-]{32,}")
 # The fields a founding original keeps from its preparation to every completion of it.
 ORIGINAL = (
     "founder_id",
@@ -420,6 +431,60 @@ def check_message(answer: dict, exit_code: int, message_id: str, want: dict) -> 
         raise Unexpected(
             f"the inbox exited {exit_code} with {found or answer}; expected {message_id} {want}"
         )
+
+
+def check_synced(
+    stdout: str, exit_code: int, team: str, message_id: str, sender: str
+) -> None:
+    """`aweb mail sync --json`, stopped after its bound (exit 124) or ended (0): a ready line for TEAM first, then
+    MESSAGE_ID from SENDER, verified, and a synced line (mail_sync.go mailSyncLine); no error or withheld line."""
+    try:
+        lines = [json.loads(line) for line in stdout.splitlines() if line.strip()]
+    except ValueError as error:
+        raise Unexpected(
+            f"the sync printed a line that is not JSON: {error}"
+        ) from error
+    kinds = [line.get("type") for line in lines]
+    mails = [
+        line.get("mail") or {}
+        for line in lines
+        if line.get("type") == "mail"
+        and (line.get("mail") or {}).get("message_id") == message_id
+    ]
+    ok = (
+        exit_code in (0, 124)
+        and bool(lines)
+        and lines[0] == {"type": "ready", "v": 1, "team": team}
+        and "synced" in kinds
+        and not {"error", "withheld"} & set(kinds)
+        and len(mails) == 1
+        and mails[0].get("from_stable_id") == sender
+        and mails[0].get("verification_status") == "verified"
+    )
+    if not ok:
+        raise Unexpected(
+            f"the sync exited {exit_code} with the lines {kinds} and {mails}; expected ready for {team}, "
+            f"{message_id} from {sender} verified, and synced"
+        )
+
+
+def check_refused_send(stdout: str, exit_code: int, stderr: str) -> None:
+    """A `mail send` after its sender's certificate was revoked: nonzero, and nothing delivered."""
+    try:
+        answer = json.loads(stdout) if stdout.strip() else {}
+    except ValueError:
+        answer = {}
+    if exit_code == 0 or (isinstance(answer, dict) and answer.get("message_id")):
+        raise Unexpected(
+            f"the removed member's send exited {exit_code} with {stdout.strip()[:400]} {stderr.strip()[:400]}; "
+            "expected a refusal"
+        )
+
+
+def screened(text: str, lines: int = WAKE_LOG_LINES) -> str:
+    """The last LINES of a log, with any long token-like run replaced: kept as evidence, never a secret."""
+    kept = text.splitlines()[-lines:]
+    return "".join(SECRET_LIKE.sub("[screened]", line) + "\n" for line in kept)
 
 
 def check_key_holder(status: dict, team: str, registry: str) -> None:
@@ -832,12 +897,14 @@ def check_added(answer: dict, exit_code: int, member: str) -> str:
     return answer["certificate_id"]
 
 
-def check_revoked(answer: dict, exit_code: int, certificate_id: str) -> None:
-    """`id team remove-member --cert-id`: exactly that certificate revoked in the admin team."""
+def check_revoked(
+    answer: dict, exit_code: int, certificate_id: str, team: str = f"admin:{DOMAIN}"
+) -> None:
+    """`id team remove-member --cert-id`: exactly that certificate revoked in TEAM, the admin team unless named."""
     if (
         exit_code != 0
         or answer.get("status") != "revoked"
-        or answer.get("team_id") != f"admin:{DOMAIN}"
+        or answer.get("team_id") != team
         or answer.get("certificate_id") != certificate_id
     ):
         raise Unexpected(
@@ -1043,6 +1110,7 @@ CASES = {
         "loss": None,
         "namespaces": [DOMAIN, SECOND_DOMAIN],
         "second": {"origin": COLLEAGUE_ORIGIN, "namespaces": [SECOND_DOMAIN]},
+        "member_standing": True,
     },
 }
 
@@ -3157,6 +3225,7 @@ class Journey:
         O5 the founder's key holder; O6 the colleague's computer and agent, let into main; O7 the agent's mail both
         ways."""
         self.prepare_spawner()
+        self.founder_account()
         main = f"main:{DOMAIN}"
         bob_env = (f"HOME={COLLEAGUE_HOME}",)
         for directory in (COLLEAGUE_HOME, COLLEAGUE_ORG):
@@ -3271,6 +3340,7 @@ class Journey:
             first["founder_id"],
             first["founder_key"],
         )
+        hello = message
         inbox = self.native_raw(
             "o4-founder-inbox",
             [
@@ -3346,6 +3416,36 @@ class Journey:
             message,
             {**founder_says, "subject": "Welcome", "body": "From the founder"},
         )
+        # O4: each of them syncs their mail to a program, the colleague through their own registry's standing.
+        synced = self.native_raw(
+            "o4-bob-sync",
+            [
+                *("timeout", "20", CLI, "--json", "mail", "sync"),
+                *("--human", bob, "--human-domain", SECOND_DOMAIN, "--team", main),
+            ],
+            env=bob_env,
+            stdin="",
+            cwd=COLLEAGUE_HOME,
+        )
+        check_synced(
+            synced.stdout, synced.returncode, main, message, first["founder_id"]
+        )
+        synced = self.native_raw(
+            "o4-founder-sync",
+            [
+                *("timeout", "20", CLI, "--json", "mail", "sync"),
+                *(
+                    "--human",
+                    first["founder_id"],
+                    "--human-domain",
+                    DOMAIN,
+                    "--team",
+                    main,
+                ),
+            ],
+            stdin="",
+        )
+        check_synced(synced.stdout, synced.returncode, main, hello, bob)
         # O5: the founder's computer runs her wake service, whose key holder holds main's key.
         self.start_founder_wake()
         # O6: the colleague adds their computer and starts an agent there, from the directory the join left them;
@@ -3453,16 +3553,90 @@ class Journey:
                 "body": "From the founder to the agent",
             },
         )
+        # O8: the founder removes the colleague, who is then refused; then their agent, which is then refused.
+        self.remove("o8-remove-bob", certificate)
+        self.refused_send(
+            "o8-bob-refused",
+            [
+                *(CLI, "mail", "send", "--human", bob),
+                *("--human-domain", SECOND_DOMAIN, "--team", main),
+            ],
+            bob_env,
+            COLLEAGUE_HOME,
+        )
+        self.remove("o8-remove-agent", admission.get("certificate_id") or "")
+        self.refused_send(
+            "o8-agent-refused",
+            [CLI, "--identity-home", seat, "mail", "send"],
+            bob_env,
+            "/w/cwd",
+        )
+        self.roster(first)
+
+    def founder_account(self) -> None:
+        """The founder's computer as she has it: her account's own home is the HOME she runs aweb in, so the
+        founding's key holder can have its wake service (aweb wake_service.go ownHome)."""
+        field = r"[^:]*:"
+        changed = self.call(
+            "o-founder-account",
+            [
+                *("docker", "exec", "--user", "0", self.cli, "sh", "-eu", "-c"),
+                f"sed -i 's#^\\({FOUNDER_ACCOUNT}:{field * 4}\\)[^:]*:#\\1/w/user:#' /etc/passwd; "
+                f"getent passwd {FOUNDER_ACCOUNT} | cut -d: -f6",
+            ],
+        )
+        if changed.returncode or changed.stdout.strip() != "/w/user":
+            raise Unexpected(
+                f"the founder's account home is {changed.stdout.strip()!r}, not /w/user: {changed.stderr.strip()}"
+            )
+
+    def remove(self, name: str, certificate_id: str) -> None:
+        """The founder removes CERTIFICATE_ID from main with her founding's admin key."""
+        removed, status = self.native(
+            name,
+            [
+                *(CLI, "id", "team", "remove-member", "--team", "main"),
+                *("--namespace", DOMAIN, "--cert-id", certificate_id),
+                *("--founder-home", "/w/homes/main", "--json"),
+            ],
+        )
+        check_revoked(removed, status, certificate_id, f"main:{DOMAIN}")
+
+    def refused_send(self, name: str, argv: list[str], env, cwd: str) -> None:
+        """ARGV, a mail send to the founder, refused within REMOVAL_WAIT: tried every REMOVAL_EVERY seconds, each try
+        its own numbered call."""
+        end = time.monotonic() + REMOVAL_WAIT
+        attempt = 0
+        while True:
+            attempt += 1
+            result = self.native_raw(
+                f"{name}-{attempt}",
+                [
+                    *argv,
+                    *("--to", "founder", "--subject", "After removal"),
+                    *("--body", "Refused", "--json"),
+                ],
+                env=env,
+                cwd=cwd,
+            )
+            try:
+                check_refused_send(result.stdout, result.returncode, result.stderr)
+                return
+            except Unexpected:
+                if time.monotonic() >= end:
+                    raise
+            time.sleep(REMOVAL_EVERY)
 
     def start_founder_wake(self) -> None:
-        """The founder's wake service, as her computer runs it: `aweb wake run` in her HOME, its output kept at
-        FOUNDER_WAKE_LOG; then, in one bounded call, its status once its key holder holds main's key, or the last
-        status when KEY_HOLDER_WAIT passes."""
+        """The founder's wake service, supervised as aweb says to where no service manager runs (team_key_holder.go
+        startKeyHolder): `aweb wake run --framework-node NODE` in her HOME, over the store her founding made, its
+        output at FOUNDER_WAKE_LOG. Then, in one bounded call, its status once its key holder holds main's key, or
+        the last status when KEY_HOLDER_WAIT passes; the log's screened tail is kept as a call either way."""
         started = self.call(
             "o5-founder-wake",
             [
-                *("docker", "exec", "-d", "-w", "/w/cwd", self.cli),
-                *("sh", "-c", f"exec {CLI} wake run > {FOUNDER_WAKE_LOG} 2>&1"),
+                *("docker", "exec", "-d", "-w", "/w/cwd", self.cli, "sh", "-c"),
+                f'exec {CLI} wake run --framework-node "$(command -v node)" > {FOUNDER_WAKE_LOG} 2>&1',
             ],
         )
         if started.returncode:
@@ -3473,14 +3647,24 @@ class Journey:
             f"end=$(( $(date +%s) + {KEY_HOLDER_WAIT} )); "
             f"while :; do out=$({CLI} wake status --json 2>/dev/null) || out=; "
             f'case "$out" in *"main:{DOMAIN}"*) break;; esac; '
-            '[ "$(date +%s)" -lt "$end" ] || break; sleep 1; done; printf "%s\n" "$out"'
+            '[ "$(date +%s)" -lt "$end" ] || break; sleep 1; done; printf "%s\\n" "$out"'
         )
         status = self.native_raw("o5-key-holder", ["sh", "-c", wait])
-        check_key_holder(
-            self.answer_of("o5-key-holder", status),
-            f"main:{DOMAIN}",
-            SELF_HOSTED_ORIGIN,
+        log = self.native_raw("o5-founder-wake-log", ["cat", FOUNDER_WAKE_LOG])
+        self.step += 1
+        (self.calls / f"{self.step:02d}-founder-wake-log.txt").write_text(
+            screened(log.stdout), encoding="utf-8"
         )
+        try:
+            check_key_holder(
+                self.answer_of("o5-key-holder", status),
+                f"main:{DOMAIN}",
+                SELF_HOSTED_ORIGIN,
+            )
+        except Unexpected as failed:
+            raise Unexpected(
+                f"{failed}; the wake service said: {screened(log.stdout, 8)!r}"
+            ) from failed
 
     def m(self) -> None:
         import mailbox_case

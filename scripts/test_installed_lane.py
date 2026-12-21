@@ -235,6 +235,10 @@ class Lane(Base):
             },
         )
         self.assertIsNone(world.shapes["w4"]["second"])
+        self.assertTrue(world.shapes["o"]["member_standing"])
+        for case in lane.REQUIRED_CASES:
+            if case != "o":
+                self.assertFalse(world.shapes[case]["member_standing"])
         self.assertEqual(
             journeys.environment["INSTALLED_PERSON_IMAGE"],
             BUILT["images"]["person"]["image_id"],

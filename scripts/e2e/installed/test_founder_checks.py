@@ -1397,6 +1397,116 @@ class OwnServers(unittest.TestCase):
                 fj.check_key_holder(status, "main:awebai.org", fj.SELF_HOSTED_ORIGIN)
 
 
+class OwnServersStanding(unittest.TestCase):
+    """Case o with standing: mail sync, a removal from main, a refused send, and the wake log's screen."""
+
+    READY = {"type": "ready", "v": 1, "team": "main:awebai.org"}
+    MAIL = {
+        "type": "mail",
+        "mail": {
+            "message_id": "m-1",
+            "from_stable_id": "did:aw:F",
+            "verification_status": "verified",
+        },
+    }
+    SYNCED = {"type": "synced", "cursor": "c"}
+
+    def lines(self, *lines):
+        return "".join(json.dumps(line) + "\n" for line in lines)
+
+    def test_a_sync_shows_ready_the_mail_verified_and_synced(self):
+        for code in (0, 124):
+            fj.check_synced(
+                self.lines(self.READY, self.MAIL, self.SYNCED),
+                code,
+                "main:awebai.org",
+                "m-1",
+                "did:aw:F",
+            )
+
+    def test_a_sync_refuses_every_neighbour(self):
+        unverified = {
+            "type": "mail",
+            "mail": {**self.MAIL["mail"], "verification_status": "failed"},
+        }
+        other = {
+            "type": "mail",
+            "mail": {**self.MAIL["mail"], "from_stable_id": "did:aw:X"},
+        }
+        for stdout, code in (
+            (self.lines(self.READY, self.MAIL, self.SYNCED), 1),
+            (self.lines(self.MAIL, self.READY, self.SYNCED), 0),
+            (
+                self.lines(
+                    {**self.READY, "team": "admin:awebai.org"}, self.MAIL, self.SYNCED
+                ),
+                0,
+            ),
+            (self.lines(self.READY, self.MAIL), 0),
+            (self.lines(self.READY, self.SYNCED), 0),
+            (self.lines(self.READY, self.MAIL, self.MAIL, self.SYNCED), 0),
+            (self.lines(self.READY, unverified, self.SYNCED), 0),
+            (self.lines(self.READY, other, self.SYNCED), 0),
+            (self.lines(self.READY, self.MAIL, {"type": "withheld"}, self.SYNCED), 0),
+            (self.lines(self.READY, self.MAIL, {"type": "error"}, self.SYNCED), 0),
+            ("", 124),
+            ("not json\n", 0),
+        ):
+            with (
+                self.subTest(stdout=stdout, code=code),
+                self.assertRaises(fj.Unexpected),
+            ):
+                fj.check_synced(stdout, code, "main:awebai.org", "m-1", "did:aw:F")
+
+    def test_a_removal_is_that_certificate_revoked_in_main(self):
+        answer = {
+            "status": "revoked",
+            "team_id": "main:awebai.org",
+            "certificate_id": "cert-b",
+        }
+        fj.check_revoked(answer, 0, "cert-b", "main:awebai.org")
+        for bad, code in (
+            ({**answer, "team_id": "admin:awebai.org"}, 0),
+            ({**answer, "certificate_id": "cert-x"}, 0),
+            ({**answer, "status": "active"}, 0),
+            (answer, 1),
+        ):
+            with self.subTest(bad=bad, code=code), self.assertRaises(fj.Unexpected):
+                fj.check_revoked(bad, code, "cert-b", "main:awebai.org")
+        with self.assertRaises(fj.Unexpected):
+            fj.check_revoked(answer, 0, "cert-b")
+
+    def test_a_removed_member_s_send_is_refused_and_delivers_nothing(self):
+        fj.check_refused_send('{"error": {"code": "standing_denied"}}\n', 2, "")
+        fj.check_refused_send("", 1, "aweb: http 403 standing_denied")
+        for stdout, code in (
+            ('{"message_id": "m-9", "status": "delivered"}', 0),
+            ('{"message_id": "m-9", "status": "delivered"}', 1),
+            ("", 0),
+        ):
+            with (
+                self.subTest(stdout=stdout, code=code),
+                self.assertRaises(fj.Unexpected),
+            ):
+                fj.check_refused_send(stdout, code, "")
+
+    def test_the_kept_wake_log_is_its_tail_with_no_token(self):
+        token = "A" * 40
+        text = "".join(f"line {i}\n" for i in range(50)) + f"invitation {token} kept\n"
+        kept = fj.screened(text)
+        self.assertEqual(len(kept.splitlines()), fj.WAKE_LOG_LINES)
+        self.assertNotIn(token, kept)
+        self.assertTrue(kept.endswith("invitation [screened] kept\n"))
+        self.assertNotIn("line 10\n", kept)
+        self.assertEqual(fj.screened("short words only"), "short words only\n")
+
+    def test_the_case_runs_member_standing(self):
+        self.assertTrue(fj.CASES["o"]["member_standing"])
+        self.assertFalse(
+            any(c.get("member_standing") for n, c in fj.CASES.items() if n != "o")
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
 

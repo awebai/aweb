@@ -87,6 +87,8 @@ def world_shape(case: str, built: dict) -> dict:
         "services": spec.get("services"),
         # o's second registry, where its colleague's ID is.
         "second": spec.get("second"),
+        # o's server runs member standing, as server/docker-compose.own.yml does.
+        "member_standing": spec.get("member_standing", False),
         # A founding at the default registry has its teams served. w3's is refused first, and m founds nothing.
         "server_image": built["images"]["server"]["image_id"]
         if case not in ("w3", "w4", "m")

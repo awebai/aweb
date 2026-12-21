@@ -11,6 +11,10 @@ A case may ask for a second registry, at its own origin and serving its own name
 same front, with its own database, cache and standing signer, as a person's issuer elsewhere is. The first registry
 then serves only the other namespaces.
 
+A case may ask for member standing on its server, as server/docker-compose.own.yml runs it
+(AWEB_MEMBER_STANDING=true): the world is ready only once the server has logged that its standing clock is trusted,
+the line docs/own-servers-install.md has its operator check.
+
 The run owns everything it makes:
 - WORK (fresh; on the gate's daemon-visible bind root) holds state.json, written with the Compose project's name
   before any service starts, so teardown always knows what to remove;
@@ -59,6 +63,10 @@ SIGNER_IN_REGISTRY = "/run/aweb-test/standing.pem"
 SERVER_HOST = "service.awebai.org"
 SERVER_NAMESPACE = "awebai.org"
 SERVER_SERVICES = ["server-db", "server-redis", "server"]
+# The line a server with member standing logs at its start when it can admit by standing
+# (aweb standing_admission.build_standing_feeds; awid standing_clock.kernel_clock_report).
+STANDING_CLOCK_LINE = "Member standing's clock is "
+STANDING_CLOCK_TRUSTED = STANDING_CLOCK_LINE + "trusted"
 # Case m's operator services in one served namespace D other than awebai.org: the key holder and the mailbox
 # verifier (started by the case on the world's network as holder and verifier) behind the front at holder.D and
 # verify.D, and the compose test world's smtp service, Mailpit at the verified case m's digest, at mail.D on the
@@ -317,6 +325,11 @@ def server_services(work: Path, state: dict) -> dict:
             "AWEB_DISCOVERY_ORIGIN": origin,
             "AWEB_REQUIRE_REGISTERED_CERTIFICATES": "true",
             "AWEB_ENFORCE_TEAM_KEY_PINS": "true",
+            **(
+                {"AWEB_MEMBER_STANDING": "true"}
+                if state["server"]["member_standing"] == "on"
+                else {}
+            ),
         },
     )
     write_env(
@@ -550,6 +563,7 @@ def claim(
     server_image: str | None = None,
     services: str | None = None,
     second: dict | None = None,
+    member_standing: bool = False,
 ) -> dict:
     """WORK, fresh, for this world alone, and its state naming the project: nothing else is touched, so work that
     already exists (another world's or not) is refused before any Docker call. SECOND, when given, is the second
@@ -557,6 +571,10 @@ def claim(
     served = zones(origin, namespaces, FRONT_IP)
     if second:
         second = second_registry(second, origin, namespaces, served)
+    if member_standing and not server_image:
+        raise Refused(
+            "member standing is the server's: a world without one cannot have it"
+        )
     if server_image:
         if SERVER_NAMESPACE not in served or served[SERVER_NAMESPACE]["registry"]:
             raise Refused(
@@ -590,7 +608,7 @@ def claim(
             "host": SERVER_HOST,
             "origin": f"https://{SERVER_HOST}",
             "image": server_image,
-            "member_standing": "off",
+            "member_standing": "on" if member_standing else "off",
             "live": None,
         }
         if server_image
@@ -839,6 +857,8 @@ def start(work: Path, state: dict, run=subprocess.run, clock=time) -> dict:
         if state["server"]:
             wait_ready(work, state, run, clock, state["server"]["origin"] + "/live")
             state["server"]["live"] = "200"
+            if state["server"]["member_standing"] == "on":
+                standing_clock(work, state, run)
     except WorldNotReady:
         # Kept beside the failure for its diagnosis; held's teardown still follows, and this failure stays first.
         try:
@@ -870,6 +890,7 @@ def up(
     server_image: str | None = None,
     services: str | None = None,
     second: dict | None = None,
+    member_standing: bool = False,
 ) -> dict:
     """claim then start, with no teardown of its own: `held` is the world's owner."""
     return start(
@@ -885,10 +906,29 @@ def up(
             server_image,
             services,
             second,
+            member_standing,
         ),
         run=run,
         clock=clock,
     )
+
+
+def standing_clock(work: Path, state: dict, run) -> None:
+    """The server with member standing logged, at its start, that its standing clock is trusted; otherwise the world
+    is not ready, and what it logged instead is the reason."""
+    logged = call(
+        run, compose(work, state, "logs", "--no-color", "server"), work, state
+    )
+    said = [
+        line[line.index(STANDING_CLOCK_LINE) :]
+        for line in (logged.stdout or "").splitlines()
+        if STANDING_CLOCK_LINE in line
+    ]
+    if logged.returncode or not any(x.startswith(STANDING_CLOCK_TRUSTED) for x in said):
+        raise WorldNotReady(
+            f"the server did not log that its standing clock is trusted (exit {logged.returncode}): "
+            f"{said or tail(logged.stderr)}"
+        )
 
 
 def wait_ready(work: Path, state: dict, run, clock, url: str) -> None:
@@ -1106,6 +1146,7 @@ def held(
     services: str | None = None,
     outcome: dict | None = None,
     second: dict | None = None,
+    member_standing: bool = False,
 ):
     """The world for one case. Teardown is armed only once this call has claimed WORK; the case's own failure
     stays the raised one, with teardown's errors attached as a note; a case that passed fails if its world could
@@ -1123,6 +1164,7 @@ def held(
             server_image,
             services,
             second,
+            member_standing,
         ),
         None,
     )
