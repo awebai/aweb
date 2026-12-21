@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// One message for one message ID (docs/mail-and-chat.md): a caller that
+// A send that never makes a second message (docs/mail-and-chat.md): a caller that
 // chooses a mail's message ID (SendMessageRequest.SettleByMessageID) can send
 // it again under that ID, from a new command, and never makes a second
 // message. Nothing is kept between two sends: a retry signs, or encrypts, a

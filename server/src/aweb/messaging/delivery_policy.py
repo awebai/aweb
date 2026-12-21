@@ -86,17 +86,36 @@ def is_global_recipient(recipient: Mapping) -> bool:
     )
 
 
-async def recipient_inbound_mode(db, recipient: Mapping) -> InboundMode:
-    """Read strictest nondeleted identity policy, regardless of membership status."""
+async def recipient_inbound_mode(
+    db,
+    recipient: Mapping,
+    inbound_modes: Mapping[str, str | Exception] | None = None,
+) -> InboundMode:
+    """Read strictest nondeleted identity policy, regardless of membership status.
+
+    inbound_modes, when given, holds this phase's set-based read
+    (effective_inbound_modes, under the same lock) for the identities it
+    names; any other identity is read here (aweb-aegq.4.23).
+    """
     policy_did = recipient.get("policy_did_aw", recipient.get("did_aw"))
     try:
-        mode = (
-            await effective_inbound_mode(
-                db.get_manager("aweb"), str(policy_did), for_share=True
+        if (
+            policy_did
+            and inbound_modes is not None
+            and str(policy_did) in inbound_modes
+        ):
+            known = inbound_modes[str(policy_did)]
+            if isinstance(known, Exception):
+                raise known
+            mode = known
+        else:
+            mode = (
+                await effective_inbound_mode(
+                    db.get_manager("aweb"), str(policy_did), for_share=True
+                )
+                if policy_did
+                else normalize_inbound_mode(recipient.get("inbound_mode"), default="")
             )
-            if policy_did
-            else normalize_inbound_mode(recipient.get("inbound_mode"), default="")
-        )
         return InboundMode(mode)
     except (ValueError, ForbiddenError) as exc:
         raise DeliveryPolicyRefused(
@@ -246,6 +265,7 @@ async def authorize_delivery(
     attempt: DeliveryAttempt,
     registry_client,
     domain_authority=None,
+    inbound_modes: Mapping[str, str | Exception] | None = None,
 ) -> DeliveryAdmitted:
     """Enforce Global And Local Identities (docs/identity-messaging-contract.md:81-109) on
     every transport.
@@ -262,7 +282,8 @@ async def authorize_delivery(
     while isinstance(step := decide_delivery(facts), NeedDeliveryFact):
         if step.fact is DeliveryFact.INBOUND_MODE:
             facts = replace(
-                facts, inbound_mode=await recipient_inbound_mode(db, recipient)
+                facts,
+                inbound_mode=await recipient_inbound_mode(db, recipient, inbound_modes),
             )
         elif step.fact is DeliveryFact.SHARED_TEAM:
             try:

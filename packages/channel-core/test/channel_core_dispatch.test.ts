@@ -1,6 +1,6 @@
 import { describe, expect, test, vi } from "vitest";
 import { readFileSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -102,6 +102,76 @@ describe("channel-core dispatchAgentEvent", () => {
     finishMail?.();
     await consuming;
     expect(client.post).toHaveBeenCalledWith("/v1/messages/mail-lane-1/ack");
+  });
+
+  test.each([true, false])(
+    "resumes from the applied prefix when the earlier snapshot delivery succeeds: %s",
+    async (applied) => {
+      const root = await mkdtemp(join(tmpdir(), "aweb-applied-cursor-"));
+      const abort = new AbortController();
+      const first = Promise.withResolvers<void>();
+      const frame = (event: string, payload: Record<string, unknown>) =>
+        `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
+      const firstCursor = "reset+with/=punctuation";
+      const lastCursor = "later+with/=punctuation";
+      const client = {
+        eventCursorScope: () => "fixture identity team service presentation",
+        openSSE: vi.fn(async (_path: string) => new Response(
+          frame("connected", {}) +
+          frame("app_event", { event_id: "before-reset" }) +
+          frame("cursor", { cursor: firstCursor, reset: true }) +
+          frame("message_draft", { cursor: "ignored-draft" }) +
+          frame("app_event", { event_id: "after-reset", recipient_key: "fixture", seq: 2, cursor: lastCursor }),
+        )),
+      };
+      const onAwakening = vi.fn((awakening: ChannelAwakening) =>
+        awakening.meta.event_id === "before-reset" ? first.promise : Promise.resolve());
+      const loop = startChannelLoop({
+        client: client as never, pinStore: new PinStore(), trust, self, onAwakening,
+        signal: abort.signal, teamID: "fixture", cursorPresentation: "direct",
+        deliveryStorePath: join(root, "delivered.json"),
+        log: () => {},
+      });
+      try {
+        await vi.waitFor(() => expect(onAwakening).toHaveBeenCalledTimes(2));
+        const firstURL = new URL(client.openSSE.mock.calls[0][0], "https://example.test");
+        expect(firstURL.searchParams.get("after")).toBe("");
+        expect(client.openSSE).toHaveBeenCalledTimes(1);
+        if (applied) first.resolve();
+        else first.reject(new Error("synthetic presentation failure"));
+        await vi.waitFor(() => expect(client.openSSE).toHaveBeenCalledTimes(2), { timeout: 3000 });
+        const resumedURL = new URL(client.openSSE.mock.calls[1][0], "https://example.test");
+        expect(resumedURL.searchParams.get("after")).toBe(applied ? lastCursor : "");
+        expect(onAwakening.mock.calls.every(([notice]) =>
+          !("cursor" in notice.meta) && !("recipient_key" in notice.meta))).toBe(true);
+      } finally {
+        abort.abort();
+        first.resolve();
+        await loop;
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  test("applies overlapping app replays once while their first presentation settles", async () => {
+    const first = Promise.withResolvers<void>();
+    const onAwakening = vi.fn(() => first.promise);
+    async function* events(): AsyncGenerator<AgentEvent> {
+      yield { type: "app_event", event_id: "same-event" };
+      yield { type: "app_event", event_id: "same-event" };
+    }
+    const consuming = consumeAgentEvents(
+      { client: {} as never, pinStore: new PinStore(), trust, self, onAwakening },
+      new Set(),
+      events(),
+    );
+    try {
+      await vi.waitFor(() => expect(onAwakening).toHaveBeenCalledTimes(1));
+    } finally {
+      first.resolve();
+      await consuming;
+    }
+    expect(onAwakening).toHaveBeenCalledTimes(1);
   });
 
   test("traces a blocked mail lane without leaking message content", async () => {
@@ -2162,6 +2232,30 @@ describe("channel-core dispatchAgentEvent", () => {
       expect(onAwakening).not.toHaveBeenCalled();
       expect(deliveryStore.has("mail:conv-again:mail-again")).toBe(false);
       expect(log.mock.calls.at(-1)?.[0]).toBe("aweb: could not process an incoming event: fetch failed; it remains pending");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("with fetchRetry false, a fetch that fails fails its delivery at once, for the caller's own replay", async () => {
+    vi.useFakeTimers();
+    try {
+      const { client, times } = failingFetch(1, () => new APIError(503, "database_unavailable"));
+      const onAwakening = vi.fn(async () => {});
+      const receipts: boolean[] = [];
+      const start = Date.now();
+      const consuming = consumeAgentEvents(
+        { client: client as never, pinStore: new PinStore(), trust, self, mailAcknowledgment: "manual", onAwakening, fetchRetry: false },
+        new Set(),
+        (async function* () { yield { type: "mail_message", message_id: "mail-again", conversation_id: "conv-again" } satisfies AgentEvent; })(),
+        () => {},
+        { track(delivery) { void delivery.then((applied) => receipts.push(applied)); } },
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      await consuming;
+      expect(times.map((time) => time - start)).toEqual([0]);
+      expect(receipts).toEqual([false]);
+      expect(onAwakening).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }

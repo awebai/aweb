@@ -21,6 +21,7 @@ from aweb.messaging.refusals import (
     RecipientIdentityBindingError,
     MailConversationExists,
     RecipientAddressNotFound,
+    SelfSendRefused,
 )
 from aweb.e2ee_messages import E2EERecipientKeyMismatch
 from aweb.federation.errors import (
@@ -113,6 +114,8 @@ def send_refusal(
         return json.dumps(
             {"error": unreachable_address_refusal(address), "reason": exc.code.value}
         )
+    if isinstance(exc, SelfSendRefused):
+        return json.dumps({"error": exc.detail, "reason": exc.code.value})
     if isinstance(exc, MailConversationExists):
         return json.dumps({"error": exc.recovery_action, "reason": exc.code.value})
     if (

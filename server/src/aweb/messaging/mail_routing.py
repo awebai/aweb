@@ -4,7 +4,7 @@ from aweb.human_kind import is_verified_human
 
 from dataclasses import dataclass, replace
 from typing import Iterable, Any
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from uuid import UUID
 
 from aweb.identity_binding import verified_key_sql
@@ -44,6 +44,49 @@ async def _require_live_mail_participant(
            ORDER BY team_id, agent_id""",
         did,
     )
+    _require_live_rows(rows, participant, conversation, human_only=human_only)
+
+
+async def require_live_mail_participants(
+    db,
+    participants: Sequence[Mapping[str, Any]],
+    conversation: dict,
+    *,
+    human_only: bool = False,
+) -> None:
+    """_require_live_mail_participant for several participants, one statement.
+
+    Every participant keeps exactly the rows its single read selects, in the
+    same order, and is decided in the given order, so the first refusal is
+    the same participant's (aweb-aegq.4.23).
+    """
+    dids = list(dict.fromkeys(str(p["did"]) for p in participants))
+    if not dids:
+        return
+    rows = await db.get_manager("aweb").fetch_all(
+        f"""SELECT agent_id, agent_type, human_verified_key, did_key, alias, team_id, deleted_at,
+                  COALESCE(CASE WHEN {verified_key_sql()} THEN NULLIF(did_aw,'') END, did_key) AS live_did
+           FROM {{{{tables.agents}}}}
+           WHERE COALESCE(CASE WHEN {verified_key_sql()} THEN NULLIF(did_aw,'') END, did_key) = ANY($1::text[])
+           ORDER BY team_id, agent_id""",
+        dids,
+    )
+    by_did: dict[str, list] = {}
+    for row in rows:
+        by_did.setdefault(row["live_did"], []).append(row)
+    for participant in participants:
+        _require_live_rows(
+            by_did.get(str(participant["did"]), []),
+            participant,
+            conversation,
+            human_only=human_only,
+        )
+
+
+def _require_live_rows(
+    rows, participant: Mapping[str, Any], conversation: dict, *, human_only: bool
+) -> None:
+    did = participant["did"]
     # Unknown/remote residence is not retirement. A deleted actor projection
     # cannot retire a DID that still has a live membership elsewhere.
     if rows and all(row["deleted_at"] is not None for row in rows):

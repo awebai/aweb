@@ -247,8 +247,13 @@ only the state named by a wake, and reconciles the Redis counters every 15
 seconds. On subscriber reconnect, that mode recomputes its state. Cursor
 mode replays from its last position. Both modes still reconcile waiting
 presence for their pending sessions because waiting can expire without a
-write. An expiry may change the session's actionable state without giving
-it a new sequence. Consumed control signals are never replayed.
+write. On a valid cursor resume, the server reads maintained wait candidates
+in bounded pages to correct waits that could have expired while disconnected.
+The candidate window starts at the cursor position's timestamp, bounded by
+the seven-day change retention window. It also overlaps one maximum stream
+lifetime because a cursor can advance before its next waiting reconcile.
+Those correction frames carry no new sequence and precede a newer journal checkpoint.
+Consumed control signals are never replayed.
 
 A failed recomputation after the initial snapshot is logged and retried on the
 same stream after 1, 2, 4, then at most 5 seconds between attempts. A complete
@@ -334,8 +339,15 @@ identity, issuer, team and service. It saves the position after writing the
 preceding events to stdout. Use the documented `after` query parameter for raw
 SSE. The endpoint uses JSON cursors instead of SSE `id` or `Last-Event-ID`.
 
-The released `aw` and the wake broker still open without `after`. On each
-such connection, the server recomputes actionable state:
+The direct Claude and Pi channels and the native wake broker save each
+checkpoint after the preceding deliveries complete, including a reset snapshot.
+The broker waits for versioned application receipts from its child and resumes
+after the last saved checkpoint if a queued event is lost or a child exits.
+Controls retain their consume-on-read delivery behavior.
+
+The released `aw`, standing `aweb channel stdio` relays, and a broker paired
+with a worker that does not advertise application receipts open without
+`after`. On each such connection, the server recomputes actionable state:
 
 - unread mail is emitted again while it remains in the snapshot window;
 - pending chat is emitted from current pending/read state;

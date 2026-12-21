@@ -713,6 +713,11 @@ func TestParentLineUnderAMessageID(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
 	w, agent, person, _ := personAndHelper(t, ctx)
+	// The person's read of a parent line checks the agent's ID at the
+	// registry of the agent's domain, which the test stack's DNS names.
+	previous := teamServiceResolver
+	teamServiceResolver = w.op.stack.TXTResolver()
+	defer func() { teamServiceResolver = previous }()
 	apart := &secondApart{}
 	agent, person = apart.runs(agent), apart.runs(person)
 	to := w.person.Person.StableID

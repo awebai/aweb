@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum, StrEnum, auto
@@ -452,7 +452,6 @@ async def read_participant_identity_projection(
     selectors or independently verify its address route instead.
     """
     from aweb.identity_binding import verified_key_sql
-    from aweb.service_errors import ConflictError
 
     manager = db.get_manager("aweb") if hasattr(db, "get_manager") else db
     rows = await manager.fetch_all(
@@ -466,7 +465,66 @@ async def read_participant_identity_projection(
         """,
         participant_did,
     )
-    projections = [MemberProjection.from_row(row) for row in rows]
+    return _participant_identity_projection(
+        [MemberProjection.from_row(row) for row in rows]
+    )
+
+
+async def read_participant_identity_projections(
+    db, *, participant_dids: Sequence[str]
+) -> dict[str, dict[str, Any] | None | Exception]:
+    """read_participant_identity_projection for several participants at once.
+
+    One statement reads every candidate row; each DID keeps exactly the rows
+    the single read selects for it (its did_key, or its did_aw under the
+    verified-key guard), in agent_id order. A DID whose single read would
+    refuse maps to that refusal, so a caller in participant order raises at
+    the same participant (aweb-aegq.4.23).
+    """
+    from aweb.identity_binding import verified_key_sql
+    from aweb.service_errors import ConflictError
+
+    wanted = [
+        did for did in dict.fromkeys(str(d or "") for d in participant_dids) if did
+    ]
+    if not wanted:
+        return {}
+    manager = db.get_manager("aweb") if hasattr(db, "get_manager") else db
+    rows = await manager.fetch_all(
+        "SELECT "
+        + member_projection_columns_sql("a")
+        + f"""
+        FROM {{{{tables.agents}}}} a
+        WHERE a.deleted_at IS NULL
+          AND (a.did_key = ANY($1::text[])
+               OR ({verified_key_sql("a")} AND a.did_aw = ANY($1::text[])))
+        ORDER BY a.agent_id
+        """,
+        wanted,
+    )
+    selected: dict[str, list[MemberProjection]] = {did: [] for did in wanted}
+    for row in rows:
+        projection = MemberProjection.from_row(row)
+        verified_did_aw = projection.verified_identity().get("did_aw")
+        for did in wanted:
+            if projection["did_key"] == did or (
+                verified_did_aw and verified_did_aw == did
+            ):
+                selected[did].append(projection)
+    results: dict[str, dict[str, Any] | None | Exception] = {}
+    for did, projections in selected.items():
+        try:
+            results[did] = _participant_identity_projection(projections)
+        except ConflictError as exc:
+            results[did] = exc
+    return results
+
+
+def _participant_identity_projection(
+    projections: list[MemberProjection],
+) -> dict[str, Any] | None:
+    from aweb.service_errors import ConflictError
+
     if not projections:
         return None
     identities = {

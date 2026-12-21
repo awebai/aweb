@@ -69,10 +69,13 @@ from aweb.messaging.chat import (
     PENDING_PAGE_MAX,
     get_message_history,
     get_pending_conversations,
+    parse_participant_filter,
+    participant_lookup_page_sql,
     resolve_session_actor_did,
     wake_chat_session_participants,
 )
 from aweb.messaging.chat_read import mark_chat_read
+from aweb.messaging.mail_summary import mail_unread_total_sql
 from aweb.messaging.contacts import (
     get_contact_addresses,
     is_address_in_contacts,
@@ -82,6 +85,7 @@ from aweb.messaging.verification import verified_signed_recipient_fields
 from aweb.messaging.waiting import (
     get_waiting_agents,
     get_waiting_agents_by_session,
+    register_session_waiting,
     register_waiting,
     unregister_waiting,
 )
@@ -402,12 +406,10 @@ async def pending(
     )
 
     aweb_db = db.get_manager("aweb")
+    # The inbox's own unread count: incoming mail only, maintained with each
+    # message write, so one keyed row instead of a count over the mailbox.
     mail_unread = await aweb_db.fetch_value(
-        """
-        SELECT COUNT(*)::int
-        FROM {{tables.messages}}
-        WHERE to_did = ANY($1::text[]) AND read_at IS NULL
-        """,
+        f"SELECT {mail_unread_total_sql('$1')}",
         actor_dids,
     )
 
@@ -745,7 +747,6 @@ async def _sse_events(
     aweb_db = db.get_manager("aweb")
     session_id_str = str(session_id)
 
-    await register_waiting(redis, session_id_str, viewer_did)
     last_refresh = time.monotonic()
     last_keepalive = last_refresh
     last_pubsub_ping = last_refresh
@@ -841,7 +842,9 @@ async def _sse_events(
 
             now_mono = time.monotonic()
             if now_mono - last_refresh >= 30:
-                await register_waiting(redis, session_id_str, viewer_did)
+                await register_waiting(
+                    redis, session_id_str, viewer_did, deadline=deadline
+                )
                 last_refresh = now_mono
 
             if redis is not None and pubsub is None and (backoff.due(now_mono)):
@@ -1173,7 +1176,13 @@ async def stream(
         raise HTTPException(status_code=404, detail=RESOURCE_NOT_FOUND_DETAIL)
     # A cursor past the session's counter would hide the numbers up to it.
     cursor = live_cursor if replay_cursor is None else min(replay_cursor, live_cursor)
-    await register_waiting(redis, str(session_uuid), actor_did)
+    await register_session_waiting(
+        aweb_db,
+        redis,
+        session_id=session_uuid,
+        participant_did=actor_did,
+        deadline=deadline_dt,
+    )
     await wake_chat_session_participants(
         aweb_db, agent_wake_publisher(request.app.state), session_id=session_uuid
     )
@@ -1256,6 +1265,8 @@ class SessionListItem(BaseModel):
     created_at: str
     last_activity: str
     sender_waiting: bool = False
+    # The caller's unread messages in the session (aweb-aegq.4.10.1).
+    unread_count: int = 0
 
 
 class SessionListResponse(BaseModel):
@@ -1270,12 +1281,24 @@ async def list_sessions(
     request: Request,
     limit: int = Query(200, ge=1, le=500),
     cursor: str | None = Query(default=None),
+    participant: str | None = Query(default=None),
     db=Depends(get_db),
     redis=Depends(get_redis),
     auth: MessagingAuth = Depends(get_messaging_auth),
 ) -> SessionListResponse:
-    """A keyset page of the caller's sessions, newest activity first (aweb-aegq.4.10)."""
+    """A keyset page of the caller's sessions, newest activity first (aweb-aegq.4.10).
+
+    `participant` (a did:aw, a did:key or an address) narrows the page to the
+    caller's sessions that have that participant, read by key
+    (aweb-aegq.4.10.1). It never reveals sessions the caller is not in.
+    """
     del request
+    lookup = None
+    if participant is not None:
+        try:
+            lookup = parse_participant_filter(participant)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
     before = _parse_page_cursor(cursor)
     before_at, before_id = before if before else (None, None)
     actor_dids = _actor_dids(auth)
@@ -1288,20 +1311,29 @@ async def list_sessions(
     aweb_db = db.get_manager("aweb")
     rows_by_session: dict[str, Any] = {}
     for participant_did in actor_dids:
-        rows = await aweb_db.fetch_all(
-            """
-            WITH page AS (
-                SELECT ps.session_id, ps.last_message_at
-                FROM {{tables.chat_participant_state}} ps
-                WHERE ps.did = $1
-                  AND ($3::timestamptz IS NULL
-                       OR (ps.last_message_at, ps.session_id) < ($3::timestamptz, $4::uuid))
-                ORDER BY ps.last_message_at DESC, ps.session_id DESC
-                LIMIT $2::int
+        page_sql = """
+            SELECT ps.session_id, ps.last_message_at, ps.unread_count
+            FROM {{tables.chat_participant_state}} ps
+            WHERE ps.did = $1
+              AND ($3::timestamptz IS NULL
+                   OR (ps.last_message_at, ps.session_id) < ($3::timestamptz, $4::uuid))
+            ORDER BY ps.last_message_at DESC, ps.session_id DESC
+            LIMIT $2::int
+        """
+        page_args: tuple[Any, ...] = ()
+        if lookup is not None:
+            page_sql = await participant_lookup_page_sql(
+                aweb_db, caller_did=participant_did, participant=lookup
             )
+            page_args = (lookup[1],)
+        rows = await aweb_db.fetch_all(  # nonliteral-call: the page is one of two literal page queries
+            "WITH page AS ("
+            + page_sql
+            + """)
             SELECT s.session_id, s.created_at,
                    s.team_id,
                    page.last_message_at AS last_activity,
+                   page.unread_count,
                    (SELECT array_agg(p2.did ORDER BY p2.did)
                     FROM {{tables.chat_participants}} p2
                     WHERE p2.session_id = s.session_id) AS participant_dids
@@ -1317,6 +1349,7 @@ async def list_sessions(
             limit + 1,
             before_at,
             before_id,
+            *page_args,
         )
         for row in rows:
             rows_by_session.setdefault(str(row["session_id"]), row)
@@ -1400,6 +1433,7 @@ async def list_sessions(
                 created_at=_utc_iso(row["created_at"]),
                 last_activity=_utc_iso(row["last_activity"]),
                 sender_waiting=len(waiting) > 0,
+                unread_count=int(row["unread_count"] or 0),
             )
         )
 

@@ -59,10 +59,10 @@ type SendMessageRequest struct {
 	NewConversation bool `json:"new_conversation,omitempty"`
 
 	// SettleByMessageID says that the caller chose MessageID so that a retry
-	// under it never makes a second message (docs/mail-and-chat.md, "One
-	// message for one message ID"). The answer's Result says what is true:
-	// this send made the message, or the service refused the ID as taken and
-	// the read of the message by its ID shows the same message. Another
+	// under it never makes a second message (docs/mail-and-chat.md, "A send
+	// that never makes a second message"). The answer's Result says what is
+	// true: this send made the message, or the service refused the ID as
+	// taken and the read of the message by its ID shows the same message. Another
 	// message under the ID is a *MessageIDConflictError; a send whose outcome
 	// cannot be told is a *SendOutcomeUnknownError. An encrypted mail may
 	// choose its ID only with it.

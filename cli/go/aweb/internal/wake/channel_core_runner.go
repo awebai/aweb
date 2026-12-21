@@ -147,6 +147,7 @@ type channelCoreChildConfig struct {
 	Generation        int
 	Log               func(string, ...any)
 	OnSnapshotRequest func(string, bool)
+	OnReceiptVersion  func(int)
 	OnInputAccepted   func(string)
 	OnInactive        func(string)
 	OnLiveness        func(time.Time, string, string)
@@ -175,12 +176,17 @@ type initLine struct {
 }
 
 type childLine struct {
+	delivery  wakeDelivery
+	Ticket    uint64         `json:"ticket,omitempty"`
 	Type      string         `json:"type"`
 	BindingID string         `json:"binding_id,omitempty"`
 	Event     map[string]any `json:"event,omitempty"`
 }
 
 type childStatusLine struct {
+	ReceiptVersion    int     `json:"receipt_version,omitempty"`
+	Ticket            uint64  `json:"ticket,omitempty"`
+	Result            string  `json:"result,omitempty"`
 	RequestSnapshot   bool    `json:"request_snapshot,omitempty"`
 	SnapshotImmediate bool    `json:"snapshot_immediate,omitempty"`
 	Type              string  `json:"type"`
@@ -245,7 +251,11 @@ func (c *ChannelCoreChild) Pause(paused bool) {
 }
 
 func (c *ChannelCoreChild) Offer(binding ReceiveIdentity, ev awid.AgentEvent) {
-	c.offer(childLine{Type: "event", BindingID: bindingID(binding), Event: agentEventForChannelCore(ev)})
+	c.offerWithReceipt(binding, ev, wakeDelivery{})
+}
+
+func (c *ChannelCoreChild) offerWithReceipt(binding ReceiveIdentity, ev awid.AgentEvent, delivery wakeDelivery) {
+	c.offer(childLine{Type: "event", BindingID: bindingID(binding), Event: agentEventForChannelCore(ev), delivery: delivery})
 }
 
 func (c *ChannelCoreChild) control(line childLine) {
@@ -276,12 +286,14 @@ func (c *ChannelCoreChild) offer(line childLine) {
 	c.st.Evicted++
 	c.mu.Unlock()
 	select {
-	case <-c.in:
+	case evicted := <-c.in:
+		evicted.delivery.complete(false)
 	default:
 	}
 	select {
 	case c.in <- line:
 	default:
+		line.delivery.complete(false)
 	}
 }
 
@@ -425,6 +437,7 @@ func (c *ChannelCoreChild) runOnce(ctx context.Context) (runErr error) {
 	c.ownedProcessGroups = append(retained, cmd.Process.Pid)
 	c.mu.Unlock()
 	c.setNode(node, bundle.Path, "", false)
+	receipts := workerReceipts{pending: make(map[uint64]workerReceipt)}
 	go func() {
 		defer close(writerDone)
 		enc := json.NewEncoder(pipes.stdinWriter)
@@ -443,6 +456,12 @@ func (c *ChannelCoreChild) runOnce(ctx context.Context) (runErr error) {
 				case line = <-c.in:
 				}
 			}
+			if !line.delivery.active() {
+				continue
+			}
+			if line.delivery.finish != nil {
+				line.Ticket = receipts.add(line)
+			}
 			err = enc.Encode(line)
 		}
 		if writerCtx.Err() != nil {
@@ -454,7 +473,7 @@ func (c *ChannelCoreChild) runOnce(ctx context.Context) (runErr error) {
 	}()
 	doneRead := make(chan struct{})
 	fatal := make(chan error, 1)
-	go c.readStatus(pipes.stdoutReader, doneRead, childStatusOptions{Fatal: fatal})
+	go c.readStatus(pipes.stdoutReader, doneRead, childStatusOptions{Fatal: fatal, Receipts: &receipts})
 	doneStderr := make(chan struct{})
 	go func() { defer close(doneStderr); c.readStderr(pipes.stderrReader) }()
 	waitCh := make(chan error, 1)
@@ -490,6 +509,10 @@ func (c *ChannelCoreChild) runOnce(ctx context.Context) (runErr error) {
 		pipes.closeParentEnds()
 		<-doneRead
 		<-doneStderr
+		receipts.failPending()
+		if c.cfg.OnReceiptVersion != nil {
+			c.cfg.OnReceiptVersion(0)
+		}
 		c.setRunning(false)
 		return err
 	}
@@ -527,7 +550,10 @@ func (c *ChannelCoreChild) initLine() initLine {
 	return initLine{Type: "init", Home: c.reg.Home, Node: c.cfg.Framework.Node, Launcher: c.cfg.Framework.Launcher, AWCommand: c.cfg.AWCommand, Paused: paused, Bindings: bindings}
 }
 
-type childStatusOptions struct{ Fatal chan<- error }
+type childStatusOptions struct {
+	Fatal    chan<- error
+	Receipts *workerReceipts
+}
 
 func (c *ChannelCoreChild) readStatus(r io.Reader, done chan<- struct{}, options childStatusOptions) {
 	defer close(done)
@@ -540,6 +566,15 @@ func (c *ChannelCoreChild) readStatus(r io.Reader, done chan<- struct{}, options
 			c.st.InvalidOutputLines++
 			c.mu.Unlock()
 			return
+		}
+		if line.Type == "receipt" {
+			if line.ReceiptVersion == wakeReceiptVersion && options.Receipts != nil {
+				options.Receipts.accept(line.BindingID, line.Ticket, line.Result)
+			}
+			return
+		}
+		if line.Ready && c.cfg.OnReceiptVersion != nil {
+			c.cfg.OnReceiptVersion(line.ReceiptVersion)
 		}
 		if line.Fatal && options.Fatal != nil {
 			detail := line.LastError

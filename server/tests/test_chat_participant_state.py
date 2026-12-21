@@ -8,6 +8,7 @@ they answer, not with thread length or the viewer's chat history.
 
 import json
 import random
+from datetime import datetime, timezone
 from uuid import UUID
 
 import pytest
@@ -18,8 +19,12 @@ from aweb.messaging.chat import (
     get_pending_conversations,
     mark_messages_read,
     mark_messages_read_up_to,
+    read_wait_resume_candidates,
 )
+from aweb.messaging.chat_models import SendMessageRequest
+from aweb.messaging.chat_send import _record_wait
 from aweb.messaging.chat_storage import store_chat
+from aweb.messaging.waiting import record_session_wait_horizon
 from messaging_actor_support import (
     admit_messaging_actor,
     messaging_actor_headers,
@@ -57,6 +62,7 @@ class ReadCost:
 
     async def measure(self, call):
         self.statements = []
+        self.plan_nodes = []
         self._recording = True
         try:
             result = await call()
@@ -73,9 +79,11 @@ class ReadCost:
             plan = (json.loads(explained) if isinstance(explained, str) else explained)[
                 0
             ]
+            nodes = list(_nodes(plan["Plan"]))
+            self.plan_nodes.extend(nodes)
             touched += sum(
                 node.get("Actual Rows", 0) * node.get("Actual Loops", 1)
-                for node in _nodes(plan["Plan"])
+                for node in nodes
             )
         return result, touched
 
@@ -358,3 +366,94 @@ async def test_exact_session_replay_reads_one_state_row_at_any_session_count(
             measured[sessions] = rows
         print("EXACT REPLAY COST", measured)
         assert measured[120] <= measured[5] + 10, measured
+
+
+@pytest.mark.asyncio
+async def test_wait_resume_reads_a_bounded_page_of_read_sessions(
+    shared_test_pool, monkeypatch
+):
+    async with privacy_stack(shared_test_pool, monkeypatch, aliases=()) as env:
+        await register_messaging_team(env, team_id=TEAM)
+        cost = ReadCost(env, monkeypatch)
+        measured = {}
+        for sessions, length in ((5, 2), (120, 18)):
+            viewer, session_ids = await _world(
+                env,
+                prefix=f"resume{sessions}",
+                sessions=sessions,
+                length=length,
+                unread=0,
+            )
+            after = datetime.now(timezone.utc)
+            for index, session_id in enumerate(session_ids):
+                now = datetime.now(timezone.utc)
+                if index % 2:
+                    await record_session_wait_horizon(
+                        env.db, session_id=session_id, deadline=now
+                    )
+                else:
+                    await _record_wait(
+                        env.infra,
+                        SendMessageRequest(body="please wait", wait_seconds=90),
+                        session_id=session_id,
+                        message={"created_at": now},
+                        actor_agent_id=str(viewer.agent_id),
+                    )
+            assert (
+                await get_pending_conversations(
+                    env.infra,
+                    participant_did=viewer.did_key,
+                    participant_agent_id=str(viewer.agent_id),
+                    limit=2,
+                )
+                == []
+            )
+            await env.db.execute(
+                "VACUUM ANALYZE {{tables.chat_participant_state}}, {{tables.chat_listener_horizons}}, "
+                "{{tables.chat_messages}}, {{tables.chat_participants}}, {{tables.chat_sessions}}"
+            )
+
+            async def read_page(before=None):
+                page = await read_wait_resume_candidates(
+                    env.db,
+                    participant_did=viewer.did_key,
+                    after=after,
+                    before=before,
+                    limit=2,
+                )
+                projection = await get_pending_conversations(
+                    env.infra,
+                    participant_did=viewer.did_key,
+                    resume_session_ids=[row["session_id"] for row in page],
+                )
+                assert {row["session_id"] for row in projection} == {
+                    str(row["session_id"]) for row in page
+                }
+                assert all(row["unread_count"] == 0 for row in projection)
+                return page
+
+            before = None
+            measured[sessions] = []
+            for end in (None, -2):
+                page, rows = await cost.measure(lambda: read_page(before))
+                expected = session_ids[-3:] if end is None else session_ids[-5:end]
+                assert [row["session_id"] for row in page] == list(reversed(expected))
+                if sessions == 120:
+                    for index_name in (
+                        "idx_chat_participant_state_wait_resume",
+                        "idx_chat_listener_horizons_resume",
+                    ):
+                        assert any(
+                            node.get("Index Name") == index_name
+                            and node["Actual Rows"] == 3
+                            and "ROW(" in node.get("Index Cond", "")
+                            for node in cost.plan_nodes
+                        ), cost.plan_nodes
+                last = page[1]
+                before = (last["expires_at"], last["session_id"])
+                measured[sessions].append(rows)
+        print("WAIT RESUME COST", measured)
+        assert all(
+            many <= few + 25
+            for few, many in zip(measured[5], measured[120], strict=True)
+        ), measured

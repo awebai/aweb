@@ -93,8 +93,9 @@ func (e AgentEvent) IsInterruptWake() bool {
 // AgentEventStream decodes typed events from GET /v1/events/stream.
 // It is intentionally low-level: EOF and reconnect/backoff strategy are left to callers.
 type AgentEventStream struct {
-	sse  *SSEStream
-	body *observedBody
+	sse        *SSEStream
+	body       *observedBody
+	cursorMode bool
 }
 
 func newAgentEventStream(body io.ReadCloser) *AgentEventStream {
@@ -166,6 +167,15 @@ func (s *AgentEventStream) Next(_ context.Context) (*AgentEvent, error) {
 			return nil, &AgentEventDecodeError{Event: ev.Event, Err: err}
 		}
 		if !ok {
+			if s.cursorMode {
+				var fields map[string]json.RawMessage
+				if err := json.Unmarshal([]byte(ev.Data), &fields); err != nil || fields == nil {
+					return nil, &AgentEventDecodeError{Event: ev.Event, Err: errors.New("invalid event stream frame")}
+				}
+				if fields["cursor"] != nil || fields["recipient_key"] != nil || fields["seq"] != nil {
+					return nil, &AgentEventDecodeError{Event: ev.Event, Err: errors.New("unsupported sequenced event")}
+				}
+			}
 			continue
 		}
 		if ev.Event != string(AgentEventMessageDraft) {
@@ -219,7 +229,9 @@ func (c *Client) openAgentEventStream(ctx context.Context, deadline time.Time, a
 	if err != nil {
 		return nil, err
 	}
-	return newAgentEventStream(resp.Body), nil
+	stream := newAgentEventStream(resp.Body)
+	stream.cursorMode = after != nil
+	return stream, nil
 }
 
 func parseAgentEvent(eventName, data string) (AgentEvent, bool, error) {

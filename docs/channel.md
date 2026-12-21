@@ -175,7 +175,9 @@ and the two sub-cases recover differently:
   outage makes no loop of requests: after the fifth read the message stays
   unread, and the next stream's snapshot of unread mail presents it (each
   stream is reopened within 4 minutes). Another 4xx is not read again. A chat
-  message's fetch is read again the same way.
+  message's fetch is read again the same way. The native `aweb wake` broker's
+  worker does not read it again: its failed receipt makes the broker replay
+  it from its cursor ([reconnect and crash windows](terminal-wake-broker.md#reconnect-and-crash-windows)).
 - **Transport send fails** (the notification never reaches the host): the ack is
   skipped, so the message stays unread and the next reconnect re-fetches it (the
   inbox pulls unread only). Auto-recovered.

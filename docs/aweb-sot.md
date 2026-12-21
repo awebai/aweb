@@ -782,6 +782,12 @@ authority remains the ordered SQL itself; this SOT does not duplicate that DDL.
 - `workspaces`
 - `team_admission_requests`
 - `contact_domains`
+- `mail_unread_totals`
+- `mail_summary_backfill`
+- `recipient_change_heads`
+- `recipient_changes`
+- `chat_participant_state`
+- `chat_listener_horizons`
 <!-- END SOURCE INVENTORY: aweb-tables -->
 
 `maintenance_leases` holds one row per periodic
@@ -807,6 +813,26 @@ Installation identity and management use these tables:
   standalone installations, including their revocation state.
 - `app_install_admin_audit` records local operator grant and revoke actions,
   including explicit forced removals.
+
+Mail and chat read state and recipient replay use these tables, maintained on
+write so that reads take a page of rows instead of counting history:
+
+- `mail_unread_totals` keeps each recipient's unread mail count.
+- `mail_summary_backfill` records the single bounded backfill of the mail
+  activity and unread state for rows that existed before migration 009;
+  readiness waits until its phase is `done`.
+- `recipient_change_heads` keeps each recipient's last change sequence number.
+- `recipient_changes` records each recipient's committed changes (mail, chat,
+  reads, sessions, control signals, app events and subscriptions, and passive
+  mail) in sequence order, for cursor replay on `GET /v1/events/stream`.
+- `chat_participant_state` keeps one row per chat session and participant: its
+  read watermark, its unread count, the session's latest message and, while a
+  wait runs in the session, when that wait expires.
+- `chat_listener_horizons` records, per participant and session, until when a
+  chat wait in that session may still be listening. The event stream reads it
+  with `chat_participant_state`'s wait expiry to resume chats after a wait. It
+  is a time-limited hint with no foreign key, so opening a wait never waits on
+  rows a send transaction holds.
 
 The server also applies the hooks kit's own migration module, `aweb_naapp_hooks`
 (`aweb_naapp/hooks/migrations/*.sql` in the aweb-naapp release that
@@ -1156,7 +1182,7 @@ transient `did:key`.
 | `POST /v1/messages/{id}/ack` | Recipient-only mark as read; sender and unrelated callers receive 404. |
 | `POST /v1/chat/sessions` | Create chat session by address first contact, stored-route continuation, or local alias; bare external `did:aw` first contact fails closed without stored route state |
 | `GET /v1/chat/pending` | Pending chats for the authenticated agent, newest activity first: sessions with unread incoming messages, or with a running wait on the caller's reply. A page of `limit` sessions (default 200, at most 500). `has_more` is true when more remain, and `next_cursor` passed as `cursor` continues without overlap. Each participant's unread count, read position and latest activity are kept as messages are sent and read, so the page's cost does not grow with thread length or history. |
-| `GET /v1/chat/sessions` | List sessions, newest activity first. A page of `limit` sessions (default 200, at most 500), with `has_more` and `next_cursor` as for pending. |
+| `GET /v1/chat/sessions` | List sessions, newest activity first. A page of `limit` sessions (default 200, at most 500), with `has_more` and `next_cursor` as for pending. `participant=<did:aw \| did:key \| address>` narrows the page to the caller's sessions that have that participant: a did:key also matches the current key of an identity with a did:aw, and an address compares without case. Any other value, an alias included, is refused with 422. It reads by key from the smaller side: its cost is bounded by that side up to 200 sessions, and when both the caller and the participant are in more than 200 sessions it grows with the caller's sessions. It never reveals sessions the caller is not in, and pages with the same cursor. |
 | `GET /v1/chat/sessions/{id}/messages` | Chat history, ordered by `created_at`. Each item carries its `seq`, usable as `after_seq` on the stream. |
 | `POST /v1/chat/sessions/{id}/messages` | Send chat message |
 | `GET /v1/chat/sessions/{id}/stream` | Chat SSE stream. Every `message` and `read_receipt` frame carries `seq`, the session's number for that message or receipt. A session gives out its numbers under its row lock, held until the writer commits, so within a session a greater number always commits later; numbers are unique per session and not consecutive (a changed read receipt takes another number, and deleted rows leave gaps). The stream delivers every message and read receipt numbered above its cursor, in number order, whatever their `created_at` or `last_read_at` and whatever the writers' clocks. Without `after_seq` or `after`, the cursor is the session's last number, read before the response status is sent: a message whose send began after the client received the 200 is delivered, within the fallback poll interval if its wake preceded the stream's subscription. With `after_seq=<n>` the stream first replays the messages and read receipts numbered above `n`, so a client that keeps the last `seq` it received resumes with nothing skipped or repeated; a value above the session's last number is read as that last number. With `after=<timestamp>` it first replays the messages numbered above the last message stamped at or before that timestamp, and read receipts start live. `after` and `after_seq` together are refused with 422. |
@@ -2085,6 +2111,47 @@ A host that mounts the app under a prefix serves the three routes under that
 prefix. The CLI's request-compression discovery reads `GET /health` and treats
 a non-2xx answer as no advertisement, so writes to a server that is not ready
 go uncompressed.
+
+### Database unavailable
+
+When a request cannot use the database, the server answers
+
+```
+503 {"detail": {"code": "database_unavailable", "retryable": true}}
+Retry-After: 1
+```
+
+in two cases:
+
+- **No connection.** The pool had no free connection within 10 seconds
+  (`ACQUIRE_TIMEOUT_SECONDS` in `aweb.connection_scope`). No statement of the
+  request ran.
+- **A lost connection.** The connection was lost while the request used it: a
+  killed or reset backend, a shutdown, a server in recovery and not yet
+  accepting connections, or one out of connection slots. These are the classes
+  in `DATABASE_CONNECTION_ERRORS`, plus a bare `asyncpg.InterfaceError`. The
+  server logs one warning naming the class.
+
+The server sends this answer only when no response has started. A connection
+lost while a stream or body is being sent ends that response, as any other
+failure would. A statement timeout, a data error and other database errors are
+not connection loss, so they answer as before.
+
+"Retryable" means the request can be sent again, but not always blindly. A
+lost connection can follow a commit whose acknowledgement was lost, or an
+earlier statement of the same request that already committed. So retry a
+write with the same idempotency key, such as the `message_id` of a send, so
+that a request that already took effect is recognised rather than repeated.
+The `aw` client already behaves this way. `database_unavailable` always
+carries `Retry-After`, so the client's request transport never retries it
+automatically: it always returns the answer to the caller. The transport's
+brief automatic retries cover only a bare 503 without `Retry-After`. Even
+then, they cover only safe methods and these idempotent sends: a POST with a
+`message_id` to `/v1/messages` (not one with `new_conversation`, where a
+lost response must not cause a second fresh send), to `/v1/chat/sessions`,
+or to `/v1/chat/sessions/{id}/messages`. The event stream waits out
+`Retry-After` before it reconnects
+([event-stream client policy](event-stream-client-policy.md)).
 
 ### Server lifecycle
 

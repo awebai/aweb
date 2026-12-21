@@ -50,6 +50,21 @@ jobs:
       - name: Check product table writes
         run: make check-product-table-writes
 
+  sot-source-inventories:
+    name: SOT source inventories
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      # A migration that adds or drops a table, or a router mount, must update
+      # the inventories in docs/aweb-sot.md and docs/awid-sot.md in the same
+      # change. Standard library only; no database.
+      - name: Check the SOT inventories against source
+        run: make test-sot-source-inventories
+
   extension-docs:
     name: Extension docs
     if: github.event_name != 'push' || github.ref != 'refs/heads/one-organisation'

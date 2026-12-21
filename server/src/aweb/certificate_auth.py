@@ -85,7 +85,7 @@ class VerifiedCertificateGeneration:
         return self.certificate.fingerprint
 
 
-def _certificate_team_scope(team_id: str) -> tuple[str, str]:
+def certificate_team_scope(team_id: str) -> tuple[str, str]:
     if not isinstance(team_id, str):
         raise TeamCertificateError("invalid_field", "team_id")
     try:
@@ -131,7 +131,7 @@ async def read_certificate_controller(
     """
     # This validates the certificate factory's exact scope before any I/O;
     # selection, cached/fresh acquisition and pin admission belong to R2.
-    _certificate_team_scope(team_id)
+    certificate_team_scope(team_id)
     try:
         key = await read_team_key(
             db=context.db,
@@ -152,7 +152,7 @@ async def read_certificate_controller(
 async def _refresh_rejected_controller(
     *, context: CertificateAuthorityContext, team_id: str, rejected_key: str
 ) -> str:
-    domain, name = _certificate_team_scope(team_id)
+    domain, name = certificate_team_scope(team_id)
     try:
         client = context.registry_client
         if isinstance(client, CachedRegistryClient):

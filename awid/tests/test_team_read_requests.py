@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import logging
 
+import httpx
 import pytest
 from awid.controller_request import (
     COVERING_CONTROLLER_AUTH_EVENT,
@@ -13,7 +14,9 @@ from awid.controller_request import (
     PATH_SIGNED_READ_EVENT,
     client_family,
 )
+from awid.registry import RegistryClient
 from awid.registry_auth import path_signature_headers
+from conftest import CONTROLLER_ORIGIN
 from conftest import (
     controller_keypair as keypair,
 )
@@ -437,3 +440,37 @@ async def test_distinct_aw_versions_tracked_are_bounded(controller_app, form):
     )
     assert response.status_code == 200, response.text
     assert len(env.app.state.controller_auth_counts) == size
+
+
+class _Recording(httpx.ASGITransport):
+    def __init__(self, app):
+        super().__init__(app=app)
+        self.sent: list[httpx.Request] = []
+
+    async def handle_async_request(self, request):
+        self.sent.append(request)
+        return await super().handle_async_request(request)
+
+
+@pytest.mark.asyncio
+async def test_client_certificate_list_proof_covers_its_query(controller_app):
+    """aweb-adsc: the SDK's signed certificate list must bind its query, so a
+    captured active-only read cannot be replayed to list revoked members."""
+    env = controller_app
+    members = await _private_team(env)
+    transport = _Recording(env.app)
+    client = RegistryClient(CONTROLLER_ORIGIN, transport=transport)
+    try:
+        listed = await client.list_team_certificates(
+            "local", "base", active_only=True, signing_key=members["member"][0][0]
+        )
+    finally:
+        await client.aclose()
+    assert members["gone"][1] not in {c.certificate_id for c in listed}
+    [sent] = transport.sent
+    assert sent.url.params["active_only"] == "true"
+
+    replayed = await env.client.get(
+        sent.url.copy_set_param("active_only", "false"), headers=dict(sent.headers)
+    )
+    assert replayed.status_code == 401, replayed.text

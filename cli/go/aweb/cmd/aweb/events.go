@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand"
 	"net/http"
 	"os"
 	"os/signal"
@@ -24,6 +25,7 @@ import (
 	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/awebai/aw/aweb/internal/wake"
+	streampolicy "github.com/awebai/aw/aweb/run"
 	"github.com/spf13/cobra"
 )
 
@@ -123,7 +125,11 @@ func followEvents(ctx context.Context, f eventsFollow) error {
 	// server/src/aweb/routes/events.py) and a proxy may cut one sooner. So
 	// the end of a stream is a reconnect, and only the context (--timeout or
 	// Ctrl-C) ends the subscription.
-	backoff := eventsReconnectInitialBackoff
+	// Reconnects are paced by docs/event-stream-client-policy.md §3, the
+	// transient delay every Go stream client keeps: an answer's Retry-After
+	// first, then a delay drawn between half of it and all of it, so clients
+	// that failed together do not come back together (aweb-aegq.4.25).
+	var delay streampolicy.StreamTransientDelay
 	for {
 		stream, closeStream, err := source.open(ctx)
 		if err != nil {
@@ -136,10 +142,9 @@ func followEvents(ctx context.Context, f eventsFollow) error {
 			if !source.retry(err) {
 				return err
 			}
-			if !sleepUntil(ctx, backoff) {
+			if !sleepUntil(ctx, delay.Next(err, time.Now(), rand.Float64())) {
 				return nil
 			}
-			backoff = nextEventsBackoff(backoff)
 			continue
 		}
 
@@ -175,15 +180,11 @@ func followEvents(ctx context.Context, f eventsFollow) error {
 		// stream delivers nothing substantive (the preamble does not count
 		// and keepalives are comments that never become events), so having
 		// lasted past the health threshold also counts as served.
-		healthy := delivered || streamLasted >= healthyStreamDuration()
-		if healthy {
-			backoff = eventsReconnectInitialBackoff
+		if delivered || streamLasted >= healthyStreamDuration() {
+			delay.Reset()
 		}
-		if !sleepUntil(ctx, backoff) {
+		if !sleepUntil(ctx, delay.Next(retryable, time.Now(), rand.Float64())) {
 			return nil
-		}
-		if !healthy {
-			backoff = nextEventsBackoff(backoff)
 		}
 	}
 }
@@ -370,15 +371,6 @@ func (s *personEvents) retry(err error) bool {
 	return fetchUnavailable(err)
 }
 
-// Reconnect pacing. The common case is one reconnect every few minutes at the
-// server's duration cap, where the delay is irrelevant; the backoff exists for a
-// stream that ends immediately and repeatedly, so the client does not spin
-// against a server that is refusing or failing.
-const (
-	eventsReconnectInitialBackoff = 250 * time.Millisecond
-	eventsReconnectMaxBackoff     = 30 * time.Second
-)
-
 // defaultHealthyStreamDuration is how long a stream must last to count as
 // served even though it carried nothing substantive: one server heartbeat
 // interval. It is deliberately not the server's duration cap, since a stream a
@@ -394,14 +386,6 @@ func healthyStreamDuration() time.Duration {
 		}
 	}
 	return defaultHealthyStreamDuration
-}
-
-func nextEventsBackoff(current time.Duration) time.Duration {
-	next := current * 2
-	if next > eventsReconnectMaxBackoff {
-		return eventsReconnectMaxBackoff
-	}
-	return next
 }
 
 // sleepUntil waits for d, reporting false when the context ended first so the

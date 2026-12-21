@@ -421,10 +421,8 @@ async def test_authentication_refuses_substituted_effect_fields_and_destination(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("active_only", [True, False], ids=["active", "all"])
-async def test_adcn_private_certificate_list_query_is_not_in_the_signed_proof(
-    active_only,
-):
-    """records the adcn defect; the adcn fix inverts this assertion"""
+async def test_private_certificate_list_query_is_in_the_signed_proof(active_only):
+    """aweb-adsc (was adcn): the covering read_team proof binds the query."""
     sent = await capture_call(
         "list_team_certificates",
         domain=DOMAIN,
@@ -433,19 +431,26 @@ async def test_adcn_private_certificate_list_query_is_not_in_the_signed_proof(
         signing_key=SEED,
     )
     path = f"{TEAM_PATH}/{TEAM}/certificates"
+    query = f"active_only={str(active_only).lower()}&limit=200"
     assert sent.method == "GET"
+    assert str(sent.url) == f"{ORIGIN}{path}?{query}"
+    claims = {"domain": DOMAIN, "name": TEAM, "operation": "read_team"}
+
+    def request(target):
+        return http_request(dict(sent.headers), body=b"", path=target, method="GET")
+
     assert (
-        str(sent.url)
-        == f"{ORIGIN}{path}?active_only={str(active_only).lower()}&limit=200"
-    )
-    scheme, did, signature = sent.headers["Authorization"].split()
-    assert (scheme, did) == ("DIDKey", DID)
-    raw = f"{sent.headers['X-AWEB-Timestamp']}\nGET\n{path}".encode()
-    verify_did_key_signature(did_key=DID, payload=raw, signature_b64=signature)
-    with pytest.raises(ValueError):
-        verify_did_key_signature(
-            did_key=DID, payload=raw + b"?" + sent.url.query, signature_b64=signature
+        await verify_controller_json_request(
+            request(f"{path}?{query}"), payload_dict=claims
         )
+        == DID
+    )
+    changed = f"active_only={str(not active_only).lower()}&limit=200"
+    with pytest.raises(HTTPException) as refused:
+        await verify_controller_json_request(
+            request(f"{path}?{changed}"), payload_dict=claims
+        )
+    assert refused.value.status_code == 401
 
 
 @pytest.mark.asyncio

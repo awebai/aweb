@@ -32,6 +32,7 @@ from aweb.messaging.refusals import (
     SignedRecipientMismatch,
     recipient_selector_mismatch,
     MailConversationExists,
+    SelfSendRefused,
 )
 from http import HTTPStatus
 from pgdbm.errors import QueryError
@@ -1701,12 +1702,37 @@ async def _resolve_new_mail_target(
             continue
         if isinstance(step, MailTargetRefusal):
             raise _mail_target_refusal(step)
+        if _is_self_send(auth, step):
+            raise SelfSendRefused()
         return MailTarget(
             recipient=step.recipient,
             recipient_did=step.recipient_did,
             to_agent_id=step.to_agent_id,
             to_alias=step.to_alias,
         )
+
+
+def _is_self_send(auth: MessagingAuth, step) -> bool:
+    """Whether the resolved recipient is the sender, by own_send's rule.
+
+    The same agent when both agent ids are known (mail_storage.py stores
+    own_send by it); otherwise one of the sender's verified DIDs is the
+    recipient's DID, current key or stable ID.
+    """
+    recipient = step.recipient or {}
+    sender_agent = str(auth.agent_id or "").strip()
+    recipient_agent = str(step.to_agent_id or recipient.get("agent_id") or "").strip()
+    if sender_agent and recipient_agent:
+        return sender_agent == recipient_agent
+    recipient_dids = {
+        str(value or "").strip()
+        for value in (
+            step.recipient_did,
+            recipient.get("did_key"),
+            recipient.get("did_aw"),
+        )
+    } - {""}
+    return bool(recipient_dids & set(auth_dids(auth)))
 
 
 async def _read_mail_target_fact(

@@ -1,0 +1,1 @@
+- Cursor event streams now correct chat waits that expire while the recipient is disconnected (aweb-aegq.4.12.5).

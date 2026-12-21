@@ -30,10 +30,12 @@ exhausted pool fails the request with a retryable 503 instead of hanging it.
 from __future__ import annotations
 
 import asyncio
+import logging
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from typing import Any, AsyncIterator, Callable, Optional
 
+import asyncpg
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 from pgdbm import AsyncDatabaseManager, DatabaseConfig, TransactionManager
@@ -52,6 +54,52 @@ class DatabaseUnavailable(HTTPException):
             detail={"code": "database_unavailable", "retryable": True},
             headers={"Retry-After": "1"},
         )
+
+
+logger = logging.getLogger(__name__)
+
+# What Postgres or the driver raises when a connection is lost: a killed or
+# reset backend, a shutdown, a server not yet accepting connections (recovery)
+# or out of connection slots (aweb-aegq.4.17). Exact classes: their siblings
+# QueryCanceledError (a statement timeout) and InterfaceError's subclasses
+# (DataError, configuration errors) are not connection loss.
+DATABASE_CONNECTION_ERRORS: tuple[type[BaseException], ...] = (
+    asyncpg.PostgresConnectionError,
+    asyncpg.AdminShutdownError,
+    asyncpg.CrashShutdownError,
+    asyncpg.CannotConnectNowError,
+    asyncpg.TooManyConnectionsError,
+    # asyncpg raises the builtin ConnectionError subclasses (refused, reset,
+    # broken pipe) for a socket that fails while connecting or in use. The
+    # builtin also matches them from other sources; redis-py's and httpx's
+    # errors are not its subclasses, and a mislabel fails safe as a
+    # retryable 503.
+    ConnectionError,
+)
+
+
+def database_connection_error(exc: BaseException) -> BaseException | None:
+    """The lost-connection error behind exc, or None.
+
+    pgdbm wraps driver errors (QueryError), so the cause chain is read. asyncpg
+    raises a bare InterfaceError for a closed connection or pool; only that
+    exact class counts, never its subclasses.
+    """
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, DATABASE_CONNECTION_ERRORS) or (
+            type(current) is asyncpg.InterfaceError
+        ):
+            return current
+        if current.__cause__ is not None:
+            current = current.__cause__
+        elif current.__suppress_context__:
+            current = None
+        else:
+            current = current.__context__
+    return None
 
 
 async def _acquire_from(pool: Any) -> Any:
@@ -268,9 +316,10 @@ class ConnectionScopeMiddleware:
     that runs after the response starts take pool connections, as without a
     scope. Installed inside another scope (a mounted app), it joins that one.
 
-    Installed outermost, it also answers an exhausted pool that surfaced
-    before any response started (in another middleware, say) with the
-    retryable 503 rather than letting it become a 500.
+    Installed outermost, it also answers an exhausted pool or a lost database
+    connection (DATABASE_CONNECTION_ERRORS) that surfaced before any response
+    started, in a route or in another middleware, with the retryable 503
+    rather than letting it become a 500.
     """
 
     def __init__(self, app: Any) -> None:
@@ -292,9 +341,18 @@ class ConnectionScopeMiddleware:
 
             try:
                 await self.app(scope, receive, send_closing_on_start)
-            except DatabaseUnavailable as exc:
+            except Exception as exc:
                 if response_started:
                     raise
+                if not isinstance(exc, DatabaseUnavailable):
+                    lost = database_connection_error(exc)
+                    if lost is None:
+                        raise
+                    logger.warning(
+                        "database_unavailable: the database connection was lost (%s)",
+                        type(lost).__name__,
+                    )
+                    exc = DatabaseUnavailable()
                 await JSONResponse(
                     {"detail": exc.detail},
                     status_code=exc.status_code,

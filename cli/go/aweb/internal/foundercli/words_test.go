@@ -32,6 +32,18 @@ func TestPeopleAreToldInWords(t *testing.T) {
 		"an organisation on your own domain": {func(cmd *cobra.Command) error {
 			return WriteAnswer(cmd, false, orgcreate.Result{Status: "created", Name: "bobco", Domain: "bobco.example", KeysDirectory: "/home/bob/keys", Service: "https://dashboard.aweb.ai/api"}, nil)
 		}, "bobco is ready, at bobco.example. Its settings are in aweb-org.yaml, in this directory.\nIts keys are in /home/bob/keys. Back them up, and keep them private: whoever has them controls it.\nIts teams are served at https://dashboard.aweb.ai/api.\n\nNext, so your agents can run on this computer:\n\n  aweb machine add\n", false},
+		"an organisation whose addresses have no delivery origin": {func(cmd *cobra.Command) error {
+			return WriteAnswer(cmd, false, orgcreate.Result{Status: "created", Name: "bobco", Domain: "bobco.example", KeysDirectory: "/home/bob/keys", Service: "https://dashboard.aweb.ai/api",
+				DeliveryOriginCommand: "aweb id namespace set-delivery-origin --domain bobco.example --origin https://dashboard.aweb.ai --founder-home /home/bob/keys"}, nil)
+		}, "bobco is ready, at bobco.example. Its settings are in aweb-org.yaml, in this directory.\nIts keys are in /home/bob/keys. Back them up, and keep them private: whoever has them controls it.\nIts teams are served at https://dashboard.aweb.ai/api.\n" +
+			"\nMail from other servers reaches its addresses only once bobco.example names where to deliver it. To name its service, run:\n\n  aweb id namespace set-delivery-origin --domain bobco.example --origin https://dashboard.aweb.ai --founder-home /home/bob/keys\n" +
+			"\nNext, so your agents can run on this computer:\n\n  aweb machine add\n", false},
+		"an organisation whose delivery origin could not be checked": {func(cmd *cobra.Command) error {
+			return WriteAnswer(cmd, false, orgcreate.Result{Status: "created", Name: "bobco", Domain: "bobco.example", KeysDirectory: "/home/bob/keys", Service: "https://dashboard.aweb.ai/api",
+				DeliveryOriginCommand: "aweb id namespace set-delivery-origin --domain bobco.example --origin https://dashboard.aweb.ai --founder-home /home/bob/keys", DeliveryOriginUnchecked: true}, nil)
+		}, "bobco is ready, at bobco.example. Its settings are in aweb-org.yaml, in this directory.\nIts keys are in /home/bob/keys. Back them up, and keep them private: whoever has them controls it.\nIts teams are served at https://dashboard.aweb.ai/api.\n" +
+			"\nMail from other servers reaches its addresses only once bobco.example names where to deliver it. Whether it does could not be read; if it does not, run this to name its service:\n\n  aweb id namespace set-delivery-origin --domain bobco.example --origin https://dashboard.aweb.ai --founder-home /home/bob/keys\n" +
+			"\nNext, so your agents can run on this computer:\n\n  aweb machine add\n", false},
 		"an organisation that changed": {func(cmd *cobra.Command) error {
 			return WriteAnswer(cmd, false, orgcreate.Result{Status: "created", Name: "bobco", Domain: "bobco.example", DefinitionMissing: true}, nil)
 		}, "bobco is ready, at bobco.example. Its settings have changed since you made it: put your copy of its aweb-org.yaml in this directory.\n\nNext, so your agents can run on this computer:\n\n  aweb machine add\n", false},

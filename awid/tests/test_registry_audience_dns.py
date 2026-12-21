@@ -108,7 +108,6 @@ async def registry_audience_dns(monkeypatch):
             1,
         ),
         (AuthorityAnswer.ABSENT, "https://api.awid.ai", "https://api.awid.ai", 1),
-        (AuthorityAnswer.UNAVAILABLE, "https://api.awid.ai", "https://api.awid.ai", 1),
         (
             AuthorityAnswer.OVERRIDE,
             "https://registry.example",
@@ -129,6 +128,23 @@ async def test_registry_audience_uses_dns_override_only_for_public_default(
     finally:
         await client.aclose()
     assert authority.queries == [("_awid.example.com.", dns.rdatatype.TXT)] * queries
+
+
+@pytest.mark.asyncio
+async def test_failed_dns_lookup_selects_no_registry(registry_audience_dns):
+    # aweb-adhc: a lookup error is not an answer naming the configured registry.
+    registry_audience_dns.answer = AuthorityAnswer.UNAVAILABLE
+    client = RegistryClient("https://api.awid.ai")
+    try:
+        with pytest.raises(RegistryError) as unavailable:
+            await client.registry_audience("example.com")
+    finally:
+        await client.aclose()
+    assert (unavailable.value.status_code, unavailable.value.code) == (
+        503,
+        "unavailable",
+    )
+    assert registry_audience_dns.queries == [("_awid.example.com.", dns.rdatatype.TXT)]
 
 
 @pytest.mark.asyncio
