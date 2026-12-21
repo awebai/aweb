@@ -415,16 +415,16 @@ func TestTheGateCaseDiagnosticsKeepOnlyTheMirror(t *testing.T) {
 	instances := "/tmp/org/agents/reviewer/instances"
 	var answer scheduleAnswer
 	shown := `{"ok":true,"result":{"schedule":{"runsHere":true,"lastRun":` +
-		`{"runId":"6830e3fc7111a7139569fc92","outcome":"launch-failed","scheduledFor":"2026-12-21T17:34:00.000Z","startedAt":"2026-12-21T17:34:00.263Z","error":"cannot read remote ` + secret + ` (not-found)"},` +
-		`"recentRuns":[{"runId":"` + secret + `","outcome":"` + secret + `","scheduledFor":"` + secret + `","startedAt":"2026-12-21T17:35:00Z","instance":"` + secret + `","home":"/tmp/` + secret + `"},` +
+		`{"runId":"6830e3fc7111a7139569fc92","outcome":"launch-failed","scheduledFor":"2026-12-21T17:34:00.000Z","startedAt":"2026-12-21T17:34:00.263Z","error":"cannot read remote ` + secret + ` (not-found)","errorCode":"E_REMOTE_UNREADABLE"},` +
+		`"recentRuns":[{"runId":"` + secret + `","outcome":"` + secret + `","scheduledFor":"` + secret + `","startedAt":"2026-12-21T17:35:00Z","instance":"` + secret + `","home":"/tmp/` + secret + `","errorCode":"` + secret + `"},` +
 		`{"runId":"0123456789abcdef01234567","outcome":"launched","scheduledFor":"2026-12-21T17:36:00Z","startedAt":"2026-12-21T17:36:01Z","instance":"reviewer-nightly-202612211736","home":"` + instances + `/reviewer-nightly-202612211736"}]}}}`
 	if err := json.Unmarshal([]byte(shown), &answer); err != nil {
 		t.Fatal(err)
 	}
 	screenedShown := screenShow(answer, instances)
 	if data, _ := json.Marshal(screenedShown); strings.Contains(string(data), secret) || screenedShown.State != "shown" ||
-		*screenedShown.LastRun != (screenedRun{RunID: "6830e3fc7111a7139569fc92", Outcome: "launch-failed", ScheduledFor: "2026-12-21T17:34:00Z", StartedAt: "2026-12-21T17:34:00.263Z", Error: "not-found", Form: "git-not-found"}) ||
-		*screenedShown.Newest != (screenedRun{RunID: "invalid", Outcome: "other", ScheduledFor: "invalid", StartedAt: "2026-12-21T17:35:00Z", Instance: "other", Home: "other"}) {
+		*screenedShown.LastRun != (screenedRun{RunID: "6830e3fc7111a7139569fc92", Outcome: "launch-failed", ScheduledFor: "2026-12-21T17:34:00Z", StartedAt: "2026-12-21T17:34:00.263Z", Error: "not-found", Form: "git-not-found", Code: "E_REMOTE_UNREADABLE"}) ||
+		*screenedShown.Newest != (screenedRun{RunID: "invalid", Outcome: "other", ScheduledFor: "invalid", StartedAt: "2026-12-21T17:35:00Z", Instance: "other", Home: "other", Code: "other"}) {
 		t.Fatalf("the screened answer: %s", data)
 	}
 	answer.Result.Schedule.RecentRuns = answer.Result.Schedule.RecentRuns[1:]
@@ -456,6 +456,7 @@ func TestTheGateCaseDiagnosticsKeepOnlyTheMirror(t *testing.T) {
 		"spawn: cannot read remote https://github.com/awebai/aweb.git (not-found)":                                           "git-not-found",
 		"cannot read remote https://" + secret + " (unknown): " + secret:                                                     "git-unknown",
 		"claude is not available to its pane: claude was not found on " + secret + ", and a pane looks its harness up there": "harness-not-on-pane-path",
+		"spawn failed: " + secret + "; rollback INCOMPLETE: " + secret:                                                       "retained-effects",
 		"claude is not installed on this machine (" + secret + "); the host default chose it":                                "harness-not-installed",
 		secret: "other",
 	} {
@@ -626,6 +627,9 @@ func errorForm(text string) string {
 		{"clone-fetch", `cannot fetch commit [0-9a-f]+ of \S+ into the clone `},
 		{"harness-not-on-pane-path", `^\S+ is not available to its pane: `},
 		{"harness-not-installed", `^\S+ is not installed on this machine \(`},
+		// A spawn whose rollback kept effects it could not undo
+		// (framework/lib/schedule.mjs reportsRetainedEffects).
+		{"retained-effects", `(?i)INCOMPLETE|quarantin|retain|could not (be )?(verif|confirm)`},
 	} {
 		if regexp.MustCompile(form.pattern).MatchString(text) {
 			return form.name
@@ -857,6 +861,7 @@ type scheduledRun struct {
 	Instance     string `json:"instance"`
 	Home         string `json:"home"`
 	Error        string `json:"error"`
+	ErrorCode    string `json:"errorCode"`
 }
 
 // scheduleAnswer is aweb schedule show --json's answer.
@@ -893,6 +898,8 @@ type screenedRun struct {
 	Home         string `json:"home,omitempty"`
 	Error        string `json:"error_class,omitempty"`
 	Form         string `json:"error_form,omitempty"`
+	// Code is the framework's error code, a fixed vocabulary (lib/errors.mjs).
+	Code string `json:"error_code,omitempty"`
 }
 
 var (
@@ -928,6 +935,12 @@ func screenRun(r *scheduledRun, instances string) *screenedRun {
 	}
 	if r.Error != "" {
 		screened.Error, screened.Form = failureClass(r.Error), errorForm(r.Error)
+	}
+	if r.ErrorCode != "" {
+		screened.Code = "other"
+		if errorCodeForm.MatchString(r.ErrorCode) {
+			screened.Code = r.ErrorCode
+		}
 	}
 	return screened
 }
