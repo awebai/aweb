@@ -301,7 +301,12 @@ func TestInstalledPairRunsTheOrganisationsSchedule(t *testing.T) {
 					if !schedule.RunsHere {
 						t.Fatalf("the schedule ran, though it does not run here: %s", screened(last))
 					}
-					receipt["run"] = map[string]any{"run": screenRun(observed, instances), "harness_marker": "in the run's home"}
+					// The run's screened values, flat under run as the gate's readers
+					// take them, with where its harness left its marker.
+					receipt["run"] = struct {
+						*screenedRun
+						HarnessMarker string `json:"harness_marker"`
+					}{screenRun(observed, instances), "in the run's home"}
 					break
 				}
 			}
