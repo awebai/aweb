@@ -1,0 +1,166 @@
+# The aweb client release. A pushed aweb-vX.Y.Z[-rc.N] tag builds the pair for
+# each supported platform once (scripts/build-aweb-release.sh), verifies it,
+# publishes those bytes as the tag's GitHub Release on this repository, and
+# reads them back. Pushing that tag is the publication decision. A pull request
+# that changes the release build runs its test, and publishes nothing.
+name: aweb release
+
+on:
+  push:
+    tags: ["aweb-v*"]
+  pull_request:
+    branches: [one-organisation]
+    paths:
+      - "scripts/build-aweb-release.sh"
+      - "scripts/test-build-aweb-release.mjs"
+      - "scripts/aweb-release-tag-commit.sh"
+      - "scripts/build-aweb-dev-pair.sh"
+      - "scripts/framework-bundle.mjs"
+      - "scripts/release_versions.py"
+      - "scripts/install-aweb.sh"
+      - "scripts/test-install-aweb.mjs"
+      - "scripts/test-aweb-install-pin.mjs"
+      - "scripts/aweb-release-verify.cjs"
+      - "scripts/aweb-release-manifest.mjs"
+      - "scripts/aweb-release-pins.json"
+      - "scripts/generate-aweb-install-verifier.mjs"
+      - "scripts/test-aweb-release-signing.mjs"
+      - "scripts/sign_aweb_release_statement.py"
+      - "scripts/test_sign_aweb_release_statement.py"
+      - "docs/native-aweb-install.md"
+      - ".github/workflows/aweb-release.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aweb-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build and verify every platform
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: cli/go/go.mod
+          cache-dependency-path: cli/go/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: The release build and its checks
+        if: github.event_name == 'pull_request'
+        run: node --test scripts/test-build-aweb-release.mjs
+      - name: The download installer, against a local HTTPS release
+        if: github.event_name == 'pull_request'
+        run: node --test scripts/test-install-aweb.mjs
+      - name: The install page runs the installer it pins
+        if: github.event_name == 'pull_request'
+        run: node --test scripts/test-aweb-install-pin.mjs
+      - uses: astral-sh/setup-uv@v7
+        if: github.event_name == 'pull_request'
+      - name: The YubiKey signing script, without a device
+        if: github.event_name == 'pull_request'
+        run: uv run --project server python -m unittest scripts/test_sign_aweb_release_statement.py
+      - name: The signed release manifest, and the installer carries its verifier and pins
+        if: github.event_name == 'pull_request'
+        run: |
+          node --test scripts/test-aweb-release-signing.mjs
+          node scripts/generate-aweb-install-verifier.mjs --check
+      - name: The tag names a release version at this commit
+        if: github.event_name == 'push'
+        run: python3 scripts/publish_release.py --check-tag "$GITHUB_REF_NAME"
+      - name: Build the release
+        if: github.event_name == 'push'
+        # The pairs install into their output once, which needs a parent chain
+        # no group or other can write: the runner's home, not its temp.
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#aweb-v}"
+          scripts/build-aweb-release.sh --version "$version" --out "$HOME/aweb-release"
+          scripts/build-aweb-release.sh --verify "$HOME/aweb-release" --version "$version" --commit "$GITHUB_SHA"
+          mkdir release
+          cp "$HOME"/aweb-release/* release/
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push'
+        with:
+          name: aweb-release
+          path: release/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish or draft the GitHub Release and read it back
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: aweb-release
+          path: release
+      # The commit the remote tag names now: the files go out only if it is
+      # the commit they were built from (docs/release.md: one exact tested
+      # commit), and are read back only while it still is.
+      # How they go out follows this commit's release pins, as the installer
+      # built from them does (scripts/aweb-release-verify.cjs pinned):
+      # - checksums: no release key is pinned yet. The verified files are
+      #   published, and checksums.txt is the installer's check, as for 0.1.0.
+      # - signed: the files are drafted without the signature; the operator
+      #   signs the statement, uploads release-manifest.sig and publishes the
+      #   draft (docs/release.md).
+      - name: Publish or draft the verified files
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#aweb-v}"
+          check="$(node scripts/aweb-release-verify.cjs --pins scripts/aweb-release-pins.json pinned)"
+          case "$check" in
+            checksums) draft=() ;;
+            signed) draft=(--draft) ;;
+            *) echo "the release pins answered $check" >&2; exit 1 ;;
+          esac
+          echo "check=$check" >> "$GITHUB_OUTPUT"
+          tagged="$(scripts/aweb-release-tag-commit.sh "$GITHUB_REF_NAME")"
+          [[ "$tagged" == "$GITHUB_SHA" ]] \
+            || { echo "$GITHUB_REF_NAME now names $tagged, not $GITHUB_SHA, which this run built" >&2; exit 1; }
+          scripts/build-aweb-release.sh --verify release --version "$version" --commit "$tagged"
+          prerelease=()
+          [[ "$version" == *-rc.* ]] && prerelease=(--prerelease)
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag "${draft[@]}" \
+            --title "aweb $version" "${prerelease[@]}" \
+            --notes "The aweb client $version for macOS (Apple silicon) and Linux (x86-64 and arm64). Install it as docs/native-aweb-install.md says." \
+            release/*
+      - name: Read the release back
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHECK: ${{ steps.release.outputs.check }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#aweb-v}"
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --dir readback
+          tagged="$(scripts/aweb-release-tag-commit.sh "$GITHUB_REF_NAME")"
+          [[ "$tagged" == "$GITHUB_SHA" ]] \
+            || { echo "$GITHUB_REF_NAME now names $tagged, not $GITHUB_SHA, which this run built and released" >&2; exit 1; }
+          scripts/build-aweb-release.sh --verify readback --version "$version" --commit "$tagged"
+          cmp release/checksums.txt readback/checksums.txt
+          cmp release/release-statement.txt readback/release-statement.txt
+          if [[ "$CHECK" == signed ]]; then
+            echo "Drafted $GITHUB_REF_NAME at $tagged. Sign its release-statement.txt and publish it with --commit $tagged, as docs/release.md says." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Published $GITHUB_REF_NAME at $tagged, unsigned: no release key is pinned, so checksums.txt is the installer's check." >> "$GITHUB_STEP_SUMMARY"
+          fi

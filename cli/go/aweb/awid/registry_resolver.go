@@ -96,8 +96,8 @@ type registryTeamMemberCacheValue struct {
 type RegistryResolver struct {
 	// trust holds the registry origins the operator named on the current
 	// command line or in the program's own configuration;
-	// pinnedHTTPClient reaches every origin that is neither those, the
-	// built-in default nor AWID_REGISTRY_URL. Tests in this package set pinnedHTTPClient.
+	// pinnedHTTPClient reaches every origin that is neither those nor
+	// AWID_REGISTRY_URL. Tests in this package set pinnedHTTPClient.
 	trust            registryTrust
 	pinnedMu         sync.Mutex
 	pinnedHTTPClient *http.Client
@@ -218,12 +218,21 @@ func (r *RegistryResolver) setRegistryPolicy(fallbackRegistryURL, identityDomain
 	clear(r.keyCache)
 }
 
+// canonicalFallbackRegistryURL is raw as a fallback: a selected registry
+// that stands in for a domain, so never the frozen one (aweb-cli.md §3).
 func canonicalFallbackRegistryURL(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return "", nil
 	}
-	return CanonicalRegistryServerOrigin(raw)
+	canonical, err := CanonicalRegistryServerOrigin(raw)
+	if err != nil {
+		return "", err
+	}
+	if FrozenRegistry(canonical) {
+		return "", &FrozenRegistryError{Origin: canonical}
+	}
+	return canonical, nil
 }
 
 func (r *RegistryResolver) Resolve(ctx context.Context, identifier string) (*ResolvedIdentity, error) {
@@ -777,11 +786,17 @@ func (r *RegistryResolver) discoverAuthority(ctx context.Context, domain string)
 		}
 		return DomainAuthority{}, err
 	}
-	if strings.TrimSpace(authority.ControllerDID) == "" && fallback != "" {
-		authority.RegistryURL = fallback
-	}
 	if strings.TrimSpace(authority.RegistryURL) == "" {
-		authority.RegistryURL = DefaultAWIDRegistryURL
+		// No record, or a record that names no registry: only a registry
+		// the person selected may stand in.
+		if fallback == "" {
+			return DomainAuthority{}, fmt.Errorf("%s: %w", domain, ErrNoRegistrySelected)
+		}
+		authority.RegistryURL = fallback
+	} else if FrozenRegistry(authority.RegistryURL) {
+		// The frozen registry is refused whoever named it, before it is
+		// cached or requested (aweb-cli.md §3).
+		return DomainAuthority{}, &FrozenRegistryError{Origin: authority.RegistryURL, DNSName: authority.DNSName}
 	}
 	r.storeRegistryCache(domain, authority, registryDiscoveryTTL)
 	return authority, nil

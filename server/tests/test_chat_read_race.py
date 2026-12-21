@@ -359,3 +359,97 @@ async def test_mark_read_batch_limit_accepts_1000_and_rejects_1001(aweb_cloud_db
             participant_agent_id=str(bob["agent_id"]),
             message_ids=[*message_ids, message_ids[0]],
         )
+
+
+async def _wait_until_blocked_on_a_lock(aweb_db, *, deadline_seconds: float = 10.0):
+    """Return once another backend of this database waits for a row lock."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + deadline_seconds
+    while True:
+        waiting = await aweb_db.fetch_value(
+            """
+            SELECT count(*) FROM pg_stat_activity
+            WHERE datname = current_database()
+              AND wait_event_type = 'Lock'
+              AND pid <> pg_backend_pid()
+            """
+        )
+        if waiting:
+            return
+        assert loop.time() < deadline, "mark-read never waited for the session row"
+        await asyncio.sleep(0.01)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mark", ["up_to", "presented"])
+async def test_mark_read_and_send_take_the_session_row_in_one_order(
+    aweb_cloud_db, mark
+):
+    """A send takes the session row for its seq, then the participant-state
+    rows; mark-read takes the same rows in the same order, so the two never
+    deadlock (aweb-aegm.12)."""
+    aweb_db = aweb_cloud_db.aweb_db
+    db = _DbShim(aweb_db)
+    alice, bob = await _setup_team_and_agents(aweb_db)
+    session_id = await ensure_session(
+        db,
+        team_id="backend:read-race.example",
+        participant_rows=[alice, bob],
+        created_by="alice",
+    )
+    first = await send_in_session(
+        db,
+        session_id=session_id,
+        sender_did=alice["did_aw"],
+        sender_agent_id=str(alice["agent_id"]),
+        body="read by bob",
+    )
+    assert first is not None
+
+    if mark == "up_to":
+        read = chat_service.mark_messages_read_up_to(
+            db,
+            session_id=session_id,
+            participant_did=bob["did_aw"],
+            participant_agent_id=str(bob["agent_id"]),
+            up_to_message_id=str(first["message_id"]),
+        )
+    else:
+        read = mark_messages_read(
+            db,
+            session_id=session_id,
+            participant_did=bob["did_aw"],
+            participant_agent_id=str(bob["agent_id"]),
+            message_ids=[str(first["message_id"])],
+        )
+
+    async with aweb_db.transaction() as writer_tx:
+        # Alice's send has taken the session row for its seq, as the seq
+        # trigger does, when Bob's mark-read starts.
+        await writer_tx.execute(
+            "SELECT 1 FROM {{tables.chat_sessions}} WHERE session_id = $1 FOR NO KEY UPDATE",
+            session_id,
+        )
+        reading = asyncio.create_task(read)
+        await _wait_until_blocked_on_a_lock(aweb_db)
+        # The send goes on to count the message unread for Bob.
+        second = await send_in_session(
+            _DbShim(writer_tx),
+            session_id=session_id,
+            sender_did=alice["did_aw"],
+            sender_agent_id=str(alice["agent_id"]),
+            body="sent while bob reads",
+        )
+        assert second is not None
+
+    result = await reading
+    assert result["messages_marked"] == 1
+    state = await aweb_db.fetch_one(
+        """
+        SELECT unread_count FROM {{tables.chat_participant_state}}
+        WHERE session_id = $1 AND did = $2
+        """,
+        session_id,
+        bob["did_aw"],
+    )
+    assert state["unread_count"] == 1

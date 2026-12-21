@@ -240,6 +240,28 @@ class TagContractTest(unittest.TestCase):
         self.assertEqual((prefix, version), ("server-v", "1.2.3"))
         self.assertNotEqual(source, command(root, "git", "rev-parse", "HEAD"))
 
+    def test_the_aweb_client_tag_names_its_version_and_commit(self):
+        # aweb-vX.Y.Z[-rc.N] publishes the aweb client release
+        # (.github/workflows/aweb-release.yml). Its version is the tag's: the
+        # builder stamps it, and no manifest carries it.
+        self.assertEqual(VERSIONS.tag_parts("aweb-v1.2.3"), ("aweb-v", "1.2.3"))
+        self.assertEqual(
+            VERSIONS.tag_parts("aweb-v1.2.3-rc.4"), ("aweb-v", "1.2.3-rc.4")
+        )
+        self.assertEqual(
+            VERSIONS.tag_parts("aw-v1.2.3"), ("aw-v", "1.2.3"), "aw-v stays aw's"
+        )
+        for tag in ("aweb-v1.2.3rc4", "aweb-v1.2.3-rc.0", "aweb-v1.2", "aweb-1.2.3"):
+            with self.subTest(tag=tag), self.assertRaises(VERSIONS.VersionRefusal):
+                VERSIONS.tag_parts(tag)
+        temporary, root = self.repository()
+        self.addCleanup(temporary.cleanup)
+        command(root, "git", "tag", "-a", "aweb-v1.2.3-rc.4", "-m", "tested")
+        self.assertEqual(
+            PUBLISH.tag_identity(root, "aweb-v1.2.3-rc.4"),
+            ("aweb-v", "1.2.3-rc.4", command(root, "git", "rev-parse", "HEAD")),
+        )
+
     def test_registry_image_rc_tag_is_bound_to_the_awid_manifest(self):
         # The registry image lane carries rc versions in awid's Python spelling;
         # the other image lanes keep final-only tags.

@@ -169,6 +169,17 @@ func TestStrictFederationAddressAndAuthorityStatementVectors(t *testing.T) {
 			}
 		})
 	}
+	// The vector governs the receiving service, which selects its canonical
+	// public registry where no record names one (awid-sot.md:604-606). For the
+	// clean client that registry is frozen, and a missing record or omitted
+	// registry= names no registry: without a selected one the sender's
+	// evidence is unavailable (aweb-cli.md §3). Exactly these cases expect it;
+	// a new one fails here until someone decides what the client does.
+	frozenCases := map[string]bool{}
+	wantFrozenCases := map[string]bool{
+		"no_awid_record_selects_public_default":                true,
+		"exact_dns_record_without_registry_uses_public_origin": true,
+	}
 	for _, test := range vector.DNSCases {
 		t.Run(test.Name, func(t *testing.T) {
 			resolver := vectorFederationDNS{}
@@ -178,6 +189,13 @@ func TestStrictFederationAddressAndAuthorityStatementVectors(t *testing.T) {
 			authority, err := DiscoverStrictFederationRegistry(
 				context.Background(), resolver, test.SenderDomain, test.RegisteredDomain, FederationOriginContext{},
 			)
+			if test.Expected.RegistryOrigin != nil && SameRegistryOrigin(*test.Expected.RegistryOrigin, frozenOriginForTest) {
+				frozenCases[test.Name] = true
+				if !IsFederationReason(err, "sender_registry_discovery_failed") {
+					t.Fatalf("the clean client selected %#v, err=%v; want sender_registry_discovery_failed", authority, err)
+				}
+				return
+			}
 			if test.Expected.Reason != nil {
 				if !IsFederationReason(err, *test.Expected.Reason) {
 					t.Fatalf("error=%v", err)
@@ -191,6 +209,14 @@ func TestStrictFederationAddressAndAuthorityStatementVectors(t *testing.T) {
 				t.Fatalf("authority=%#v error=%v expected=%#v", authority, err, test.Expected)
 			}
 		})
+	}
+	if len(frozenCases) != len(wantFrozenCases) {
+		t.Fatalf("frozen-origin cases = %v, want exactly %v", frozenCases, wantFrozenCases)
+	}
+	for name := range frozenCases {
+		if !wantFrozenCases[name] {
+			t.Fatalf("frozen-origin cases = %v, want exactly %v", frozenCases, wantFrozenCases)
+		}
 	}
 	for _, test := range vector.AuthorityStatementCases {
 		statement, err := NewFederationAuthorityStatement(test.Payload)
@@ -338,6 +364,12 @@ func TestStrictGoAuthorityLookupVectors(t *testing.T) {
 		} `json:"entries"`
 	}
 	loadFederationVector(t, "identity-log-v1.json", &identity)
+	frozenLookups := map[string]bool{}
+	t.Cleanup(func() {
+		if len(frozenLookups) != 1 || !frozenLookups["public_default_controller_comes_from_exact_namespace_row"] {
+			t.Errorf("frozen-origin lookup cases = %v, want exactly public_default_controller_comes_from_exact_namespace_row", frozenLookups)
+		}
+	})
 	entries := make([]map[string]interface{}, 0, len(identity.Entries))
 	for _, item := range identity.Entries {
 		entry := map[string]interface{}{}
@@ -443,6 +475,15 @@ func TestStrictGoAuthorityLookupVectors(t *testing.T) {
 				},
 			}
 			evidence, err := resolver.FetchEvidence(context.Background(), domain+"/"+name, 20, checkpoint)
+			if SameRegistryOrigin(test.RegistryOrigin, frozenOriginForTest) {
+				// As in the DNS cases: the service's public default is the
+				// clean client's frozen registry, which it never selects.
+				frozenLookups[test.Name] = true
+				if !IsFederationReason(err, "sender_registry_discovery_failed") || len(contacted) != 0 {
+					t.Fatalf("evidence=%#v error=%v contacted=%v; want sender_registry_discovery_failed and no contact", evidence, err, contacted)
+				}
+				return
+			}
 			if test.Expected.Accepted {
 				if err != nil || evidence == nil || evidence.RegistryOrigin != test.RegistryOrigin {
 					t.Fatalf("evidence=%#v error=%v", evidence, err)
