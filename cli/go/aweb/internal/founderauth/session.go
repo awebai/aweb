@@ -28,10 +28,19 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/pathpreflight"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/registryselection"
 )
 
 const DefaultOrigin = "https://dashboard.aweb.ai"
+
+// The selection's switch command names only what differs from what
+// OpenExisting and openProfile assume (personlocal.HostedDefaults).
+func init() {
+	personlocal.HostedDefaults.Origin = DefaultOrigin
+	personlocal.HostedDefaults.Registry = orgcreate.DefaultFounderRegistry
+	personlocal.HostedDefaults.Home = ProfileHome
+}
 
 const DefaultScope = "cli.org_create cli.person_bind cli.person_issue"
 
@@ -591,6 +600,11 @@ func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Contex
 		code, err := readCode(ctx)
 		if err != nil {
 			return err
+		}
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			// A code was read after the command stopped waiting; the attempt
+			// is kept, so a rerun asks for it again.
+			return refusal("sign_in_out_of_time", "The code was entered after this command stopped waiting, so it was not sent. Run this again: it asks for the code from the email again while that code is valid, or sends a new one.")
 		}
 		code = strings.TrimSpace(code)
 		if !signInCode.MatchString(code) {

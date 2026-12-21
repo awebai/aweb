@@ -614,8 +614,12 @@ scaling by call count.
 `aweb-org.yaml`. `parseOrgDefinition(bytes)` takes the file's content and
 returns either its definition, with every field present, or the problems that
 refuse it, each with its place in the file. It reads no disk, network or
-registry. The launcher's private `org-definition` command runs it for
-`aweb org check`.
+registry. The launcher's private `org-definition` command answers
+`aweb org check` with `lib/org-automations.mjs` `checkOrgDefinition`: that
+reading, and then each automation expanded by the scheduler's own kinds, as
+discovery expands it, so a declaration the scheduler would refuse (a name too
+long for its triggers' or agents' names) is refused at its place before it is
+applied.
 
 ## Tests and gates
 
@@ -688,7 +692,7 @@ nobody asserted is then one nobody expected. The root run holds the rule
 `node --test` would pick, `scripts/run-tests.mjs` gives the run a second
 reporter (`scripts/test-warnings-reporter.mjs`) that reads what each test file
 wrote to its stderr and stdout and records every line that holds
-`oats: warning:`. When there is one the run fails, even if every test passed,
+`oats: warning:`, or `aweb: warning:` from a kernel aweb's launcher started. When there is one the run fails, even if every test passed,
 and names each file, its count and the lines. A file's output is what its
 worker wrote and what a child wrote that has the worker's stderr or stdout as
 its own; a line a child wrote into a pipe the test reads is the test's, and

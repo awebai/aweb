@@ -14,12 +14,32 @@ import (
 // no home here, nobody signed in on this machine, and no agent runtime.
 const notSignedIn = "you are not signed in; sign in with: aweb auth login <email>"
 
-// noIdentity is a command's refusal of a home that holds no identity: the
-// sign-in message when nothing selected that home (noHome), nobody is signed
-// in here and no agent runtime runs the command; otherwise which home it is.
+// noAgentHere is what it says to a person signed in on this machine, in a
+// directory with no agent: the next steps after signing in
+// (docs/native-aweb-install.md, sections 4 to 6). An own-domain founder
+// has an organization already; an email sign-in may not, and org create
+// makes a hosted one.
+func noAgentHere(selection personlocal.Selection) string {
+	const agent = "in your organization's directory, add this machine once with: aweb machine add, and start an agent with: aweb spawn aweb-agent"
+	if selection.Kind == "founder" {
+		return "there is no agent in this directory; you are signed in, so next, " + agent
+	}
+	return "there is no agent in this directory; you are signed in, so next, if you have no organization yet, make one with: aweb org create <name>; then, " + agent
+}
+
+// noIdentity is a command's refusal of a home that holds no identity. When
+// nothing selected that home (noHome), it tells a person what to do next:
+// with a person signed in on this machine, that there is no agent here and
+// how to make one, from any runtime, an agent session included; with
+// nobody signed in and no agent runtime, how to sign in. Otherwise it says
+// which home it is: an agent runtime signs in with no email.
 func noIdentity(home standinghome.Home) error {
-	if noHome(home) && agentRuntimeMarker() == "" {
-		if _, err := personlocal.Selected(); errors.Is(err, personlocal.ErrNoSelection) {
+	if noHome(home) {
+		selection, err := personlocal.Selected()
+		switch {
+		case err == nil:
+			return errors.New(noAgentHere(selection))
+		case errors.Is(err, personlocal.ErrNoSelection) && agentRuntimeMarker() == "":
 			return errors.New(notSignedIn)
 		}
 	}

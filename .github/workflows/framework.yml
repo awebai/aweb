@@ -8,7 +8,10 @@
 name: Framework CI
 
 on:
+  # A branch is checked by its pull request; a push runs only on one-organisation, so one
+  # commit is not queued twice (push and pull_request).
   push:
+    branches: [one-organisation]
     paths:
       - "framework/**"
       - ".github/workflows/framework.yml"
@@ -37,8 +40,8 @@ defaults:
     working-directory: framework
 
 jobs:
-  # A push or PR into one-organisation runs the framework checks. On other
-  # branches, run those checks when the change touches their inputs.
+  # A push to one-organisation runs the framework checks. A PR into it, and other branches, run them when
+  # the change touches their inputs.
   changes:
     name: Does this branch change the framework?
     runs-on: ubuntu-latest
@@ -47,12 +50,27 @@ jobs:
       run:
         working-directory: .
     outputs:
-      run: ${{ steps.decide.outputs.run }}
+      run: ${{ steps.select.outputs.run || steps.decide.outputs.run }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           filter: blob:none
+
+      # A pull request into one-organisation runs the framework when its changes touch anything it reads
+      # (scripts/ci_select.py: the list below, cli/go and docs/vectors), and when it changes CI or a path no list names.
+      - id: select
+        if: github.event_name == 'pull_request' && github.base_ref == 'one-organisation'
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 scripts/test_ci_select.py
+          git diff --name-only --no-renames "$PR_BASE_SHA...$PR_HEAD_SHA" > "$RUNNER_TEMP/changed"
+          cat "$RUNNER_TEMP/changed"
+          if test "$(python3 scripts/ci_select.py framework < "$RUNNER_TEMP/changed")" = false; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - id: decide
         if: >-
