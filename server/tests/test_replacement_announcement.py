@@ -1,22 +1,25 @@
-"""A contact sees a replaced ID as a verified replacement, through the real CLI.
+"""A replaced ID's service carries its controller's replacement announcement.
 
 docs/id-certificates.md:627-637: a person who loses their key gets a
 replacement ID; the address controller reassigns the address and the
 replacement is announced. docs/trust-model.md, "Identity Key Loss": the
 namespace controller signs the announcement, and a recipient tells it from a
 rotation. The receiver's client already verifies a `replacement_announcement`
-on a message (cli/go/awid/client.go verifyReplacementAnnouncement); the server
-keeps the announcement for the address and returns it on messages from the
-new key.
+on a message (cli/go/awid/client.go verifyReplacementAnnouncement, tested in
+cli/go/aweb/awid/client_address_takeover_repro_test.go); the server keeps the
+announcement for the address and returns it on messages from the new key.
 
-Real aweb app, registry and Postgres; the real aw CLI sends and reads.
+Real aweb app, registry and Postgres; the real aw CLI signs and sends. The
+receiver reads over HTTP: the client takes the controller from the namespace's
+_awid TXT record, which this harness has no DNS for, so the client's own
+verdict is the gate's to show.
 """
 
 from __future__ import annotations
 
 import asyncio
 import base64
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -25,7 +28,7 @@ import pytest
 from nacl.signing import SigningKey
 
 from awid.did import did_from_public_key
-from awid.signing import canonical_json_bytes, sign_message
+from awid.signing import canonical_json_bytes, sign_message, verify_did_key_signature
 from aweb.application_state import application_registry_client
 from messaging_actor_support import (
     RegisteredMessagingActor,
@@ -135,17 +138,38 @@ async def _send(binary, root, child, body):
     return sent["message_id"]
 
 
-async def _status(binary, root, child, message_id):
-    shown = await _cli(
-        binary, root, child, "--json", "mail", "show", "--message-id", message_id
+async def _read(env, receiver, message_id):
+    """The message as the receiver's service returns it."""
+    shown = await env.client.get(
+        f"/v1/messages/{message_id}", headers=messaging_actor_headers(receiver)
     )
-    message = shown["messages"][0]
-    return message["verification_status"], json.dumps(message)
+    assert shown.status_code == 200, shown.text
+    return shown.json()
+
+
+async def _publish(env, actor, announcement):
+    body = json.dumps(announcement).encode()
+    return await env.client.post(
+        "/v1/contacts/replacement-announcements",
+        content=body,
+        headers=messaging_actor_headers(actor, body=body),
+    )
+
+
+def _announce(controller, claims):
+    return {
+        **claims,
+        "controller_signature": sign_message(controller, canonical_json_bytes(claims)),
+    }
+
+
+def _wire(moment):
+    return moment.replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
 @pytest.mark.usefixtures("source_cli_binary")
 @pytest.mark.asyncio
-async def test_a_contact_sees_a_replaced_id_as_a_verified_replacement(
+async def test_a_replacement_announcement_reaches_the_new_keys_messages(
     privacy_app, tmp_path
 ):
     env = privacy_app
@@ -166,19 +190,11 @@ async def test_a_contact_sees_a_replaced_id_as_a_verified_replacement(
     ).registered
 
     async with _registry_http(env.registry_app) as (registry_url, _server):
-        bob_root = tmp_path / "bob"
-        bob = _environment(
-            env, bob_root, _home(env, bob_root, receiver, now), registry_url
-        )
         old_root = tmp_path / "alice-old"
         old_env = _environment(
             env, old_root, _home(env, old_root, old, now), registry_url
         )
-
-        # The contact pins the address to the person's first ID.
         first = await _send(binary, old_root, old_env, "before the loss")
-        status, shown = await _status(binary, bob_root, bob, first)
-        assert status == "verified", shown
 
         # The key is lost. The person's replacement ID takes the address: a
         # new key and did:aw, the address reassigned by its controller.
@@ -220,47 +236,95 @@ async def test_a_contact_sees_a_replaced_id_as_a_verified_replacement(
             ),
         )
 
-        # The address controller announces the replacement; the replacement
-        # key gives it to its service, which keeps it for the address.
-        timestamp = (
-            datetime.now(timezone.utc)
-            .replace(microsecond=0)
-            .isoformat()
-            .replace("+00:00", "Z")
-        )
+        # The address controller announces the replacement.
         controller_did = (await registry.get_namespace(DOMAIN)).controller_did
         claims = {
             "address": SENDER,
             "controller_did": controller_did,
             "old_did": old.stable_id,
             "new_did": new_did_key,
-            "timestamp": timestamp,
+            "timestamp": _wire(datetime.now(timezone.utc)),
         }
-        announcement = {
-            **claims,
-            "controller_signature": sign_message(
-                controller, canonical_json_bytes(claims)
+        announcement = _announce(controller, claims)
+
+        # The service keeps only an announcement the address's current
+        # resolution supports, given by the replacement key itself.
+        stranger = SigningKey.generate()
+        refusals = {
+            "replacement_not_caller": (receiver, announcement),
+            "replacement_signature_invalid": (
+                replacement,
+                {
+                    **claims,
+                    "controller_signature": sign_message(
+                        bytes(stranger), canonical_json_bytes(claims)
+                    ),
+                },
+            ),
+            "replacement_controller_mismatch": (
+                replacement,
+                _announce(
+                    bytes(stranger),
+                    {
+                        **claims,
+                        "controller_did": did_from_public_key(
+                            bytes(stranger.verify_key)
+                        ),
+                    },
+                ),
+            ),
+            "replacement_timestamp_stale": (
+                replacement,
+                _announce(
+                    controller,
+                    {
+                        **claims,
+                        "timestamp": _wire(
+                            datetime.now(timezone.utc) - timedelta(days=8)
+                        ),
+                    },
+                ),
+            ),
+            "replacement_old_did_invalid": (
+                replacement,
+                _announce(controller, {**claims, "old_did": new_did_aw}),
             ),
         }
-        body = json.dumps(announcement).encode()
-        published = await env.client.post(
-            "/v1/contacts/replacement-announcements",
-            content=body,
-            headers=messaging_actor_headers(replacement, body=body),
-        )
+        for code, (caller, refused) in refusals.items():
+            response = await _publish(env, caller, refused)
+            assert response.status_code == 403, (code, response.text)
+            assert response.json()["detail"]["code"] == code, response.text
 
         new_root = tmp_path / "alice-new"
         new_env = _environment(
             env, new_root, _home(env, new_root, replacement, now), registry_url
         )
-        second = await _send(binary, new_root, new_env, "after the loss")
-        status, shown = await _status(binary, bob_root, bob, second)
-        assert status == "verified", (published.status_code, published.text, shown)
-        assert json.loads(shown)["replacement_announcement"] == announcement
+        unannounced = await _send(binary, new_root, new_env, "before the announcement")
+        assert (await _read(env, receiver, unannounced)).get(
+            "replacement_announcement"
+        ) is None
+
+        published = await _publish(env, replacement, announcement)
         assert published.status_code == 200, published.text
 
-        # The contact's pin moved to the replacement: its next mail verifies
-        # without the announcement being needed again.
-        third = await _send(binary, new_root, new_env, "later")
-        status, shown = await _status(binary, bob_root, bob, third)
-        assert status == "verified", shown
+        # Every message the new key signed at this address carries it, and it
+        # verifies as the client checks it: the controller's signature over
+        # the canonical claims, the message's signer as new_did, and the
+        # address's earlier stable ID as old_did.
+        before = await _read(env, receiver, first)
+        for message_id in (
+            unannounced,
+            await _send(binary, new_root, new_env, "after"),
+        ):
+            shown = await _read(env, receiver, message_id)
+            assert shown["replacement_announcement"] == announcement
+            signed = json.loads(shown["signed_payload"])
+            assert signed["from_did"] == announcement["new_did"]
+            assert before["from_stable_id"] == announcement["old_did"]
+            verify_did_key_signature(
+                did_key=announcement["controller_did"],
+                payload=canonical_json_bytes(claims),
+                signature_b64=announcement["controller_signature"],
+            )
+        # A message the lost key signed carries none.
+        assert before.get("replacement_announcement") is None
