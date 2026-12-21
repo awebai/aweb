@@ -249,6 +249,6 @@ func (p protectedAdmission) keeper() admissionKeeper {
 		},
 		signing:    func(_ seatBinding, _ teamMembershipIssuer, keep func() error) error { return keep() },
 		registered: func(record *admissionRecord) error { return markKeptRegistered(p.held.home, record) },
-		recovered:  func(record *admissionRecord) error { return markKeptRegistered(p.held.home, record) },
+		recovered:  func(_ context.Context, record *admissionRecord) error { return markKeptRegistered(p.held.home, record) },
 	}
 }
