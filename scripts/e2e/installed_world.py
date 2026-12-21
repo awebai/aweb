@@ -43,6 +43,7 @@ import string
 import subprocess
 import sys
 import time
+import urllib.parse
 from urllib.parse import urlsplit
 
 from cryptography import x509
@@ -296,7 +297,10 @@ def caddyfile(
     sites += [(second, "registry2:8010")] if second else []
     sites += [(f"https://{host}", route) for host, route in (services or {}).items()]
     return "".join(
-        f"{site} {{\n    tls /tls/server.pem /tls/server.key\n    reverse_proxy {to}\n}}\n"
+        f"{site} {{\n    tls /tls/server.pem /tls/server.key\n    reverse_proxy {to}\n"
+        # The front's access log names each request's caller, which the services behind it see only as the
+        # front; a failed case keeps its fixed fields alone (service_logs).
+        "    log {\n        output stdout\n        format json\n    }\n}\n"
         for site, to in sites
     )
 
@@ -915,7 +919,7 @@ def up(
 
 # What a failed case keeps of its world's services: each one's last LOG_LINES, read through fixed records.
 LOG_LINES = 200
-SERVICE_LINE = re.compile(r"^(registry2|registry|server)-\d+\s+\|\s?(.*)$")
+SERVICE_LINE = re.compile(r"^(registry2|registry|server|world-front)-\d+\s+\|\s?(.*)$")
 ACCESS_LINE = re.compile(
     r'^(?:INFO|WARNING|ERROR):\s+\S+ - "([A-Z]+) (\S+) HTTP/[0-9.]+" ([1-5]\d\d)\b'
 )
@@ -951,8 +955,28 @@ ROUTE_PATTERNS = [
 # registry's: the DNS lookup failure its status handler answers 503 for
 # (awid_service/routes/id_certificates.py), kept without its domain or exception.
 REFUSED = "ID-tree request refused: "
+# The server's identity-tree status refresh failure (awid/registry.py, _refresh_id_status), kept with its exception
+# class alone and only when that is one of the classes its handler names, or theirs in awid: anything else is
+# "(another class)". Its malformed-status and identity-binding failures keep their fixed text alone.
+REFRESH_FAILED = "AWID identity-tree status refresh failed for "
+REFRESH_CLASS = re.compile(r"^\S+: ([A-Za-z_][A-Za-z0-9_]*)\(")
+REFRESH_CLASSES = {
+    "DnsVerificationError",
+    "DnsLookupError",
+    "RegistryError",
+    "RegistryThrottled",
+    "DIDKeyNotFoundError",
+    "ValueError",
+    "OSError",
+    "TimeoutError",
+    "ConnectionError",
+    "ConnectionRefusedError",
+    "ConnectionResetError",
+}
+MALFORMED = ("AWID identity-tree status for ", " is malformed; no evidence is served")
+SERVER_FIXED = ("Identity binding registry dependency failed",)
 MESSAGES = {
-    "server": ("ID-tree cached evidence failed",),
+    "server": ("ID-tree cached evidence failed", *SERVER_FIXED),
     "registry": ("ID-tree DNS authority lookup unavailable for",),
     "registry2": ("ID-tree DNS authority lookup unavailable for",),
 }
@@ -970,17 +994,59 @@ def reason_codes(repo: Path = REPO) -> set:
     }
 
 
-def screened_line(service: str, payload: str, reasons: set) -> str | None:
-    """One service line as a fixed record, or None. A request: its method, template and status. An ID-tree line
-    its own service logs: its fixed text, and for the server's refusal its reason code."""
+def template_of(method: str, path: str) -> str | None:
+    """A known request's template, its query dropped and every slot replaced; None for any other."""
+    path = path.split("?", 1)[0].split("#", 1)[0]
+    for known, template, pattern in ROUTE_PATTERNS:
+        if method == known and pattern.match(path):
+            return template
+    return None
+
+
+def front_line(record: dict, callers: dict, hosts: dict) -> str | None:
+    """A front access record as `front CALLER METHOD TARGET TEMPLATE STATUS`: its caller named from the world's own
+    containers (other when none is at that address), its target from the world's own hosts; no header, address,
+    query or slot value. None for a host or request the world does not know."""
+    request = record.get("request")
+    status = record.get("status")
+    if (
+        not isinstance(request, dict)
+        or type(status) is not int
+        or not 100 <= status <= 599
+    ):
+        return None
+    method, host, uri = request.get("method"), request.get("host"), request.get("uri")
+    if not all(isinstance(v, str) for v in (method, host, uri)):
+        return None
+    target = hosts.get(host.split(":", 1)[0])
+    template = template_of(method, uri)
+    if target is None or template is None:
+        return None
+    caller = callers.get(request.get("remote_ip"), "other")
+    return f"front {caller} {method} {target} {template} {status}"
+
+
+def screened_line(
+    service: str, payload: str, reasons: set, callers=None, hosts=None
+) -> str | None:
+    """One service line as a fixed record, or None. A request: its method, template and status; at the front, its
+    caller and target too. An ID-tree line its own service logs: its fixed text, for the server's refusal its
+    reason code, and for its status refresh failure its exception class."""
+    if service == "world-front":
+        try:
+            record = json.loads(payload)
+        except ValueError:
+            return None
+        return (
+            front_line(record, callers or {}, hosts or {})
+            if isinstance(record, dict)
+            else None
+        )
     access = ACCESS_LINE.match(payload)
     if access:
         method, path, status = access.groups()
-        path = path.split("?", 1)[0].split("#", 1)[0]
-        for known, template, pattern in ROUTE_PATTERNS:
-            if method == known and pattern.match(path):
-                return f"{service} {method} {template} {status}"
-        return None
+        template = template_of(method, path)
+        return f"{service} {method} {template} {status}" if template else None
     try:
         record = json.loads(payload)
     except ValueError:
@@ -993,13 +1059,29 @@ def screened_line(service: str, payload: str, reasons: set) -> str | None:
         if REASON.fullmatch(reason) and reason in reasons:
             return f'{service} "{REFUSED.strip()}" {reason}'
         return f'{service} "{REFUSED.strip()}" (reason withheld)'
+    if service == "server" and message.startswith(REFRESH_FAILED):
+        named = REFRESH_CLASS.match(message[len(REFRESH_FAILED) :])
+        cls = (
+            named.group(1)
+            if named and named.group(1) in REFRESH_CLASSES
+            else "(another class)"
+        )
+        return f'{service} "{REFRESH_FAILED.strip()}" {cls}'
+    if (
+        service == "server"
+        and message.startswith(MALFORMED[0])
+        and message.endswith(MALFORMED[1])
+    ):
+        return f'{service} "AWID identity-tree status is malformed"'
     for fixed in MESSAGES.get(service, ()):
         if message.startswith(fixed):
             return f'{service} "{fixed}"'
     return None
 
 
-def screened_logs(stdout: str, stderr: str, reasons: set) -> str:
+def screened_logs(
+    stdout: str, stderr: str, reasons: set, callers=None, hosts=None
+) -> str:
     """Both streams as fixed records, in order, then how many lines each source withheld."""
     kept, withheld = [], {}
     for line in [*(stdout or "").splitlines(), *(stderr or "").splitlines()]:
@@ -1008,7 +1090,9 @@ def screened_logs(stdout: str, stderr: str, reasons: set) -> str:
         labelled = SERVICE_LINE.match(line)
         service = labelled.group(1) if labelled else "compose"
         screened = (
-            screened_line(service, labelled.group(2), reasons) if labelled else None
+            screened_line(service, labelled.group(2), reasons, callers, hosts)
+            if labelled
+            else None
         )
         if screened is None:
             withheld[service] = withheld.get(service, 0) + 1
@@ -1036,6 +1120,7 @@ def service_logs(
         "registry",
         *(["registry2"] if state.get("second") else []),
         *(["server"] if state.get("server") else []),
+        "world-front",
     ]
     try:
         logged = call(
@@ -1053,9 +1138,66 @@ def service_logs(
         return f"(the services' logs were not read: {type(error).__name__})\n"
     if logged.returncode:
         return f"(the services' logs were not read: exit {logged.returncode})\n"
-    return screened_logs(
-        logged.stdout, logged.stderr, reasons if reasons is not None else reason_codes()
+    callers, note = world_callers(work, state, run, timeout)
+    return note + screened_logs(
+        logged.stdout,
+        logged.stderr,
+        reasons if reasons is not None else reason_codes(),
+        callers,
+        world_hosts(state),
     )
+
+
+def world_hosts(state: dict) -> dict:
+    """The front's hosts by the fixed name of what they serve."""
+    hosts = {urllib.parse.urlsplit(state["origin"]).hostname: "registry"}
+    second = state.get("second")
+    if isinstance(second, dict) and second.get("origin"):
+        hosts[urllib.parse.urlsplit(second["origin"]).hostname] = "registry2"
+    if state.get("server"):
+        hosts[SERVER_HOST] = "server"
+    return hosts
+
+
+def world_callers(work: Path, state: dict, run, timeout: float) -> tuple[dict, str]:
+    """Each address on the world's network by the fixed name of its container: a service, the person's CLI
+    container (cli), or another container of this world (machine). A note when they could not be read."""
+    try:
+        inspected = call(
+            run,
+            [
+                "docker",
+                "network",
+                "inspect",
+                state["network"],
+                "--format",
+                '{{range .Containers}}{{.Name}} {{.IPv4Address}}{{"\\n"}}{{end}}',
+            ],
+            work,
+            state,
+            timeout=timeout,
+        )
+    except (subprocess.TimeoutExpired, OSError) as error:
+        return {}, f"(callers unknown: {type(error).__name__})\n"
+    if inspected.returncode:
+        return {}, f"(callers unknown: exit {inspected.returncode})\n"
+    project = state["project"]
+    services = {
+        f"{project}-{name}-1": name for name in ("server", "registry", "registry2")
+    }
+    callers = {}
+    for line in inspected.stdout.splitlines():
+        parts = line.split()
+        if len(parts) != 2:
+            continue
+        name, address = parts[0], parts[1].split("/", 1)[0]
+        if name in services:
+            callers[address] = services[name]
+        elif name == f"{project}-cli":
+            callers[address] = "cli"
+        elif name.startswith(f"{project}-"):
+            callers[address] = "machine"
+    return callers, ""
 
 
 def standing_clock(work: Path, state: dict, run) -> None:

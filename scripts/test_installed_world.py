@@ -53,6 +53,7 @@ class Docker:
         logs="",
         logs_stderr="",
         logs_error=None,
+        containers="",
     ):
         self.calls, self.timeouts, self.fail, self.left = [], [], fail or {}, left or {}
         self.probes, self.ready_after, self.clock = 0, ready_after, clock
@@ -64,6 +65,7 @@ class Docker:
         self.owned, self.roster, self.services = list(owned or []), roster, services
         self.snapshot_hangs, self.snapshot_error = snapshot_hangs, snapshot_error
         self.logs, self.logs_stderr, self.logs_error = logs, logs_stderr, logs_error
+        self.containers = containers
 
     def __call__(self, argv, timeout=None, **kwargs):
         self.calls.append(list(argv))
@@ -107,6 +109,8 @@ class Docker:
             return Result(
                 argv, 0, "".join(f"{line.split()[0]}\n" for line in self.networks), ""
             )
+        if argv[1:3] == ["network", "inspect"] and ".Containers" in text:
+            return Result(argv, 0, self.containers, "")
         if argv[1:3] == ["network", "inspect"]:
             return Result(argv, 0, "".join(f"{line}\n" for line in self.networks), "")
         readback = {"ps": "container", "volume": "volume", "network": "network"}.get(
@@ -1129,6 +1133,190 @@ class ServiceLogs(unittest.TestCase):
         ):
             self.assertNotIn(value, kept)
 
+    def front(self, ip, method, host, uri, status, **extra):
+        record = {
+            "level": "info",
+            "logger": "http.log.access.log0",
+            "msg": "handled request",
+            "request": {
+                "remote_ip": ip,
+                "remote_port": "41000",
+                "client_ip": ip,
+                "proto": "HTTP/2.0",
+                "method": method,
+                "host": host,
+                "uri": uri,
+                "headers": {
+                    "Authorization": [f"DIDKey {SHORT_PASSWORD}"],
+                    "X-Awid-Id-Chain": [SPLIT_CREDENTIAL],
+                },
+            },
+            "status": status,
+            **extra,
+        }
+        return "world-front-1  | " + json.dumps(record) + "\n"
+
+    def test_the_front_names_each_requests_caller_and_target_and_nothing_else(self):
+        docker = Docker(logs="", containers="")
+        work, state = self.world(docker, server_image=SERVER, second=SECOND)
+        project = state["project"]
+        docker.containers = (
+            f"{project}-server-1 10.243.17.40/24\n"
+            f"{project}-cli 10.243.17.41/24\n"
+            f"{project}-bob-machine 10.243.17.42/24\n"
+            f"{project}-registry2-1 10.243.17.43/24\n"
+            "someone-else 10.243.17.44/24\n"
+        )
+        did = "did:aw:" + "W" * 27
+        docker.logs = (
+            self.front(
+                "10.243.17.40",
+                "GET",
+                "registry.founder.test:443",
+                f"/v1/did/{did}/key",
+                404,
+            )
+            + self.front(
+                "10.243.17.40",
+                "POST",
+                "registry.colleague.test",
+                "/v1/id-certificates/status?x=1",
+                200,
+            )
+            + self.front(
+                "10.243.17.41", "POST", f"{world.SERVER_HOST}", "/v1/connect", 503
+            )
+            + self.front(
+                "10.243.17.42",
+                "GET",
+                "registry.colleague.test",
+                f"/v1/did/{did}/full",
+                200,
+            )
+            + self.front(
+                "10.243.17.44",
+                "GET",
+                "registry.founder.test",
+                "/v1/registry/signing-key",
+                200,
+            )
+            + self.front(
+                "10.243.17.99",
+                "GET",
+                "registry.founder.test",
+                f"/v1/namespaces/{SHORT_PASSWORD}",
+                200,
+            )
+            + self.front("10.243.17.40", "GET", "elsewhere.test", "/v1/connect", 200)
+            + self.front(
+                "10.243.17.40",
+                "GET",
+                "registry.founder.test",
+                f"/v1/{SHORT_PASSWORD}",
+                200,
+            )
+            + self.front(
+                "10.243.17.40", "GET", "registry.founder.test", "/v1/connect", "200"
+            )
+            + "world-front-1  | not json\n"
+        )
+        kept = world.service_logs(work, state, run=docker, timeout=17)
+        self.assertEqual(
+            kept.splitlines(),
+            [
+                "front server GET registry /v1/did/{}/key 404",
+                "front server POST registry2 /v1/id-certificates/status 200",
+                "front cli POST server /v1/connect 503",
+                "front machine GET registry2 /v1/did/{}/full 200",
+                "front other GET registry /v1/registry/signing-key 200",
+                "front other GET registry /v1/namespaces/{} 200",
+                "(world-front: 4 lines withheld)",
+            ],
+        )
+        for value in (
+            SHORT_PASSWORD,
+            SPLIT_CREDENTIAL,
+            did,
+            "10.243",
+            "41000",
+            "x=1",
+            "someone-else",
+            "elsewhere",
+        ):
+            self.assertNotIn(value, kept)
+
+    def test_callers_that_cannot_be_read_are_other_with_a_note(self):
+        for docker, note in (
+            (Docker(fail={".Containers": 1}), "(callers unknown: exit 1)"),
+        ):
+            work, state = self.world(docker)
+            docker.logs = self.front(
+                "10.243.17.40",
+                "GET",
+                "registry.founder.test",
+                "/v1/registry/signing-key",
+                200,
+            )
+            kept = world.service_logs(work, state, run=docker, timeout=17)
+            self.assertEqual(
+                kept.splitlines(),
+                [note, "front other GET registry /v1/registry/signing-key 200"],
+            )
+
+    def test_the_servers_status_refresh_failure_keeps_only_a_named_class(self):
+        def refresh(text):
+            return (
+                "server-1  | "
+                + json.dumps(
+                    {"level": "WARNING", "logger": "awid.registry", "message": text}
+                )
+                + "\n"
+            )
+
+        logs = (
+            refresh(
+                "AWID identity-tree status refresh failed for second-org.test: DnsVerificationError('_awid.second-org.test names x')"
+            )
+            + refresh(
+                f"AWID identity-tree status refresh failed for second-org.test: RegistryError(503, '{SHORT_PASSWORD}')"
+            )
+            + refresh(
+                f"AWID identity-tree status refresh failed for second-org.test: {SHORT_PASSWORD}Error('x')"
+            )
+            + refresh("AWID identity-tree status refresh failed for x")
+            + refresh(
+                "AWID identity-tree status for second-org.test is malformed; no evidence is served"
+            )
+            + refresh(
+                f"AWID identity-tree status for {SHORT_PASSWORD} is not what we said"
+            )
+            + refresh("Identity binding registry dependency failed")
+            + 'registry2-1  | {"message": "AWID identity-tree status refresh failed for d: RegistryError(1)"}\n'
+        )
+        _, kept = self.read(logs, server_image=SERVER, second=SECOND)
+        self.assertEqual(
+            [line for line in kept.splitlines() if not line.startswith("(")],
+            [
+                'server "AWID identity-tree status refresh failed for" DnsVerificationError',
+                'server "AWID identity-tree status refresh failed for" RegistryError',
+                'server "AWID identity-tree status refresh failed for" (another class)',
+                'server "AWID identity-tree status refresh failed for" (another class)',
+                'server "AWID identity-tree status is malformed"',
+                'server "Identity binding registry dependency failed"',
+            ],
+        )
+        for value in (SHORT_PASSWORD, "second-org.test", "_awid", "503"):
+            self.assertNotIn(value, kept)
+
+    def test_the_front_logs_each_site_as_json(self):
+        caddy = world.caddyfile(ORIGIN, server=True, second=COLLEAGUE)
+        self.assertEqual(
+            caddy.count(
+                "    log {\n        output stdout\n        format json\n    }\n"
+            ),
+            3,
+        )
+
     def test_stderr_goes_through_the_same_records(self):
         _, kept = self.read(
             stderr='registry-1  | INFO:     1.2.3.4:5 - "POST /v1/id-certificates/status HTTP/1.1" 503 x\n'
@@ -1142,13 +1330,20 @@ class ServiceLogs(unittest.TestCase):
         read = docker.compose("logs")[-1]
         self.assertEqual(
             read[read.index("--tail") + 1 :],
-            [str(world.LOG_LINES), "registry", "registry2", "server"],
+            [str(world.LOG_LINES), "registry", "registry2", "server", "world-front"],
         )
         self.assertEqual(docker.timeouts[docker.calls.index(read)], 17)
+        inspect = [
+            c
+            for c in docker.calls
+            if c[1:3] == ["network", "inspect"] and ".Containers" in " ".join(c)
+        ]
+        self.assertEqual(docker.timeouts[docker.calls.index(inspect[-1])], 17)
         docker, _ = self.read()
         read = docker.compose("logs")[-1]
         self.assertEqual(
-            read[read.index("--tail") + 1 :], [str(world.LOG_LINES), "registry"]
+            read[read.index("--tail") + 1 :],
+            [str(world.LOG_LINES), "registry", "world-front"],
         )
 
     def test_a_read_that_fails_times_out_or_cannot_spawn_says_so_and_no_world_reads_nothing(
