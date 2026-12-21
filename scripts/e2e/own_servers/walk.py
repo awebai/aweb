@@ -321,7 +321,7 @@ class Walk:
             },
         )
         self.guide("mailbox-verifier init")
-        made = self.guide("key-holder init --organisation")
+        made = self.guide("run --rm -T key-holder init --organisation")
         key = re.search(r'"did_key":"(did:key:z[1-9A-HJ-NP-Za-km-z]+)"', made)
         assert key, made
         [record] = re.findall(
@@ -429,6 +429,20 @@ class Walk:
         assert "From Bob" in self.founder(f"aweb mail inbox --team {team}")
         self.guide("tar key-holder -C /var/lib/aweb-key-holder -cf - state")
         assert (self.server / "key-holder.tar").stat().st_size > 0
+        # The guide's restore, then its replacement of a lost key: a new key
+        # in the domain's TXT record, made the domain's by recover.
+        self.guide("-xf - < key-holder.tar")
+        made = self.guide("--entrypoint mv key-holder")
+        new = re.search(r'"did_key":"(did:key:z[1-9A-HJ-NP-Za-km-z]+)"', made)
+        assert new and new[1] != key[1], made
+        self.names(
+            self.org_record,
+            f"--txt-record=_awid.{PEOPLE},{record.replace(key[1], new[1])}",
+        )
+        recovered = self.guide("recover --organisation")
+        assert '"operation":"namespace_reset"' in recovered and new[1] in recovered, (
+            recovered
+        )
 
     def walk(self):
         self.certificates()

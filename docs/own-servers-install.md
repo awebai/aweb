@@ -281,6 +281,44 @@ address under `people.acme.com` at an ID of theirs. Your teams and the
 contacts people have already made name each person's ID, not their address,
 so those still reach the right person.
 
+### If the key holder's key is lost or stolen
+
+A key you can restore is not lost. If the server or its storage fails, put
+the copy back, in `aweb/server`:
+
+```sh
+docker compose stop key-holder &&
+docker compose run --rm -T --no-deps --entrypoint tar key-holder -C /var/lib/aweb-key-holder -xf - < key-holder.tar &&
+docker compose start key-holder
+```
+
+Only a key that is gone, with no copy, or that someone else may have, needs
+replacing. Replacing the key ends every ID under `people.acme.com`, yours
+included. Each person needs a new ID: invite them again, and add the new ID
+to their teams. Your organization and its teams are not affected.
+
+To replace it, set the old key aside and make a new one, in `aweb/server`:
+
+```sh
+docker compose stop key-holder &&
+docker compose run --rm -T --no-deps --entrypoint mv key-holder /var/lib/aweb-key-holder/state /var/lib/aweb-key-holder/state.replaced &&
+docker compose run --rm -T --no-deps key-holder init --organisation people.acme.com
+```
+
+It prints the new `"did_key"`. Change the `TXT` record for
+`_awid.people.acme.com` so that its `controller=` names that key. When the
+record is there, make the new key the domain's, and start the key holder
+again:
+
+```sh
+docker compose run --rm -T key-holder --registry-origin https://registry.acme.com --origin https://holder.acme.com recover --organisation people.acme.com &&
+docker compose start key-holder
+```
+
+The old key can issue nothing from then on. Give yourself an ID there again
+and invite your people again, as above, then keep a new copy of the key
+holder.
+
 ## A colleague, today
 
 A colleague signed in at aweb.ai, rather than given an ID of yours, can be invited into your team
