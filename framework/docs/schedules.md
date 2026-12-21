@@ -859,6 +859,23 @@ one with neither `schedule:` nor `on:` (always on), and one with both: those
 do not run yet. Past runs are the machine's own, as for every schedule and
 trigger: `oats schedule show`, `oats trigger status`.
 
+**The timer runs the directories this machine was added in.** The host timer
+ticks only the directories in its registry. `aweb machine add`, run in an
+organisation's directory whose `aweb-local.yaml` names a machine, registers
+that directory and installs the timer, with the launcher's private
+`tick-install`. Run anywhere else, it registers nothing and installs no timer:
+a personal machine runs none of an organisation's automations. Under the
+native pair the unit runs the pair's launcher (`node <release>/framework/aweb-framework
+schedule tick --host --json`), not `bin/oats.mjs`.
+
+A directory whose `aweb-local.yaml` is gone, or has no `machine:`, leaves the
+registry at the next tick (`deregistered`, with the reason), once none of its
+jobs holds a slot. A file that cannot be read or parsed, or a malformed
+`machine:`, keeps the directory registered until it is fixed. `aweb wake
+service remove` also removes the timer, with the launcher's private
+`tick-remove`, when no directory is registered with it. While one is, the
+timer stays.
+
 ## Commands
 
 ```sh

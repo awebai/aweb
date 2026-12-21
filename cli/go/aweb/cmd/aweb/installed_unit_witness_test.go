@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/wake"
 	"github.com/awebai/aw/aweb/internal/wakeservice"
 )
@@ -54,60 +55,7 @@ func TestInstalledUnitManagerWitness(t *testing.T) {
 	companion := filepath.Join(pair, "framework", "aweb-resident-custody")
 	receipt["pair"] = map[string]string{"aweb": bin, "aweb_sha256": fileSHA(t, bin), "companion_sha256": fileSHA(t, companion)}
 
-	foundingHome = home
-	t.Cleanup(func() { foundingHome = "" })
-	w := newFoundedWorld(t, ctx)
-	selection, _ := selectedFounder(t, w)
-	sudo := func(args ...string) {
-		t.Helper()
-		if out, err := exec.CommandContext(ctx, "sudo", append([]string{"-n"}, args...)...).CombinedOutput(); err != nil {
-			t.Fatalf("sudo %v: %v %s", args, err, out)
-		}
-	}
-	// The unit gives the broker only PATH, so its TLS and DNS are the
-	// machine's own: the stack's CA in system trust, and .test routed to the
-	// stack's authoritative DNS.
-	const anchor = "/usr/local/share/ca-certificates/aegi1-unit-witness.crt"
-	sudo("install", "-m", "0644", w.stack.RegistryCAFile, anchor)
-	sudo("update-ca-certificates")
-	t.Cleanup(func() {
-		_ = exec.Command("sudo", "-n", "rm", "-f", anchor).Run()
-		_ = exec.Command("sudo", "-n", "update-ca-certificates", "--fresh").Run()
-	})
-	sudo("ip", "link", "add", "aegiw", "type", "dummy")
-	t.Cleanup(func() { _ = exec.Command("sudo", "-n", "ip", "link", "del", "aegiw").Run() })
-	sudo("ip", "address", "add", "192.0.2.53/32", "dev", "aegiw")
-	sudo("ip", "link", "set", "aegiw", "up")
-	sudo("resolvectl", "dns", "aegiw", w.stack.zoneAddress())
-	sudo("resolvectl", "domain", "aegiw", "~test")
-	// The stack's registry host, which the test process reaches through its
-	// loopback proxy, is the machine's own name here.
-	registryURL, err := url.Parse(selection.Registry)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// A gate operator may add the exact line as root beforehand and own its
-	// removal; the test then neither writes nor removes it.
-	if host := registryURL.Hostname(); host != "localhost" {
-		line := "127.0.0.1 " + host + " # aegi1-unit-witness"
-		hosts, err := os.ReadFile("/etc/hosts")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !slices.Contains(strings.Split(string(hosts), "\n"), line) {
-			sudo("sh", "-c", "echo '"+line+"' >> /etc/hosts")
-			t.Cleanup(func() { _ = exec.Command("sudo", "-n", "sed", "-i", "/aegi1-unit-witness/d", "/etc/hosts").Run() })
-		}
-	}
-	if records, err := net.DefaultResolver.LookupTXT(ctx, "_awid."+w.domain); err != nil || len(records) == 0 {
-		status, _ := exec.Command("resolvectl", "status", "aegiw").CombinedOutput()
-		query, _ := exec.Command("resolvectl", "query", "-t", "TXT", "_awid."+w.domain).CombinedOutput()
-		direct, directErr := zoneResolver(w.stack.zoneAddress()).LookupTXT(ctx, "_awid."+w.domain)
-		t.Fatalf("the system resolver does not answer the founded domain: %v\n%s\n%s\ndirect %v %v", err, status, query, direct, directErr)
-	}
-
-	env := []string{"HOME=" + home, "PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C", "AW_NO_UPDATE_CHECK=1",
-		"XDG_RUNTIME_DIR=" + os.Getenv("XDG_RUNTIME_DIR"), "DBUS_SESSION_BUS_ADDRESS=" + os.Getenv("DBUS_SESSION_BUS_ADDRESS")}
+	w, selection, env := installedPairStack(t, ctx, home)
 	installed := func(args ...string) string {
 		t.Helper()
 		cmd := exec.CommandContext(ctx, bin, args...)
@@ -249,6 +197,72 @@ func TestInstalledUnitManagerWitness(t *testing.T) {
 		t.Fatalf("a hand-started broker: answer %q, log %s", answer, stderr.String())
 	}
 	receipt["result"] = "pass"
+}
+
+// installedPairStack founds a world whose founder is the login whose home is
+// home, on a disposable Linux machine with passwordless sudo, and makes the
+// machine's own TLS and DNS reach its stack: the stack's CA in system trust,
+// .test routed to the stack's DNS, and its registry host the machine's own
+// name. The installed pair and the units it installs then reach the stack as a
+// person's would. It returns the world, the founder's selection and the
+// environment the installed pair runs with.
+func installedPairStack(t *testing.T, ctx context.Context, home string) (foundedWorld, personlocal.Selection, []string) {
+	t.Helper()
+	foundingHome = home
+	t.Cleanup(func() { foundingHome = "" })
+	w := newFoundedWorld(t, ctx)
+	selection, _ := selectedFounder(t, w)
+	sudo := func(args ...string) {
+		t.Helper()
+		if out, err := exec.CommandContext(ctx, "sudo", append([]string{"-n"}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("sudo %v: %v %s", args, err, out)
+		}
+	}
+	// The unit gives the broker only PATH, so its TLS and DNS are the
+	// machine's own: the stack's CA in system trust, and .test routed to the
+	// stack's authoritative DNS.
+	const anchor = "/usr/local/share/ca-certificates/aegi1-unit-witness.crt"
+	sudo("install", "-m", "0644", w.stack.RegistryCAFile, anchor)
+	sudo("update-ca-certificates")
+	t.Cleanup(func() {
+		_ = exec.Command("sudo", "-n", "rm", "-f", anchor).Run()
+		_ = exec.Command("sudo", "-n", "update-ca-certificates", "--fresh").Run()
+	})
+	sudo("ip", "link", "add", "aegiw", "type", "dummy")
+	t.Cleanup(func() { _ = exec.Command("sudo", "-n", "ip", "link", "del", "aegiw").Run() })
+	sudo("ip", "address", "add", "192.0.2.53/32", "dev", "aegiw")
+	sudo("ip", "link", "set", "aegiw", "up")
+	sudo("resolvectl", "dns", "aegiw", w.stack.zoneAddress())
+	sudo("resolvectl", "domain", "aegiw", "~test")
+	// The stack's registry host, which the test process reaches through its
+	// loopback proxy, is the machine's own name here.
+	registryURL, err := url.Parse(selection.Registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A gate operator may add the exact line as root beforehand and own its
+	// removal; the test then neither writes nor removes it.
+	if host := registryURL.Hostname(); host != "localhost" {
+		line := "127.0.0.1 " + host + " # aegi1-unit-witness"
+		hosts, err := os.ReadFile("/etc/hosts")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(strings.Split(string(hosts), "\n"), line) {
+			sudo("sh", "-c", "echo '"+line+"' >> /etc/hosts")
+			t.Cleanup(func() { _ = exec.Command("sudo", "-n", "sed", "-i", "/aegi1-unit-witness/d", "/etc/hosts").Run() })
+		}
+	}
+	if records, err := net.DefaultResolver.LookupTXT(ctx, "_awid."+w.domain); err != nil || len(records) == 0 {
+		status, _ := exec.Command("resolvectl", "status", "aegiw").CombinedOutput()
+		query, _ := exec.Command("resolvectl", "query", "-t", "TXT", "_awid."+w.domain).CombinedOutput()
+		direct, directErr := zoneResolver(w.stack.zoneAddress()).LookupTXT(ctx, "_awid."+w.domain)
+		t.Fatalf("the system resolver does not answer the founded domain: %v\n%s\n%s\ndirect %v %v", err, status, query, direct, directErr)
+	}
+
+	env := []string{"HOME=" + home, "PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C", "AW_NO_UPDATE_CHECK=1",
+		"XDG_RUNTIME_DIR=" + os.Getenv("XDG_RUNTIME_DIR"), "DBUS_SESSION_BUS_ADDRESS=" + os.Getenv("DBUS_SESSION_BUS_ADDRESS")}
+	return w, selection, env
 }
 
 // attachProbe asks the broker on socket to attach resident custody with an
