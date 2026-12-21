@@ -1085,7 +1085,7 @@ scenario_8() {
     case $kind in
       thinking) line="thinking: scratch $RUN checks the quiet lines" ;;
       points) line="points: scratch $RUN one point is open"$'\n''<items boxes>'$'\n''  <item>scratch point</item>'$'\n''</items>' ;;
-      state) line="state: waiting scratch $RUN waits for nothing" ;;
+      state) line="state: waiting scratch $RUN waits for a scratch Task"$'\n''on: task:scratch-wait' ;;
       title) line="title: scratch $RUN quiet lines, renamed" ;;
     esac
     first=${line%%$'\n'*}

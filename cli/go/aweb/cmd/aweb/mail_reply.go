@@ -36,6 +36,9 @@ func newMailReplyCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "reply <message-id>",
 		Short: "Reply to an existing mail conversation",
+		Long: "Reply to an existing mail conversation.\n\n" +
+			"An agent's body that is a waiting line (state: waiting) must name what the thread\n" +
+			"waits for, as aweb mail state waiting --on does, or it is refused and nothing is sent.",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if cmd.Flags().Changed("subject") {
 				return errors.New(mailTitleFixedText)
@@ -91,6 +94,13 @@ func newMailReplyCmd() *cobra.Command {
 				return mailReplySourceMissingError(ctx, c.Client, messageID)
 			}
 			source := inbox.Messages[0]
+			into := strings.TrimSpace(source.ConversationID)
+			if into == "" {
+				into = unknownConversation
+			}
+			if err := checkMailStateLine(ctx, c, text, into); err != nil {
+				return err
+			}
 			sourceEncryption := awid.ConversationEncryptionReading{State: awid.ConversationPlaintext}
 			if awid.StoredRowEncrypted(source.ContentMode, source.MessageVersion, source.Encrypted) {
 				sourceEncryption.State = awid.ConversationEncrypted

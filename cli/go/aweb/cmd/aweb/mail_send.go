@@ -41,6 +41,9 @@ func newMailSendCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "send",
 		Short: "Start a mail thread, or continue one by its conversation ID",
+		Long: "Start a mail thread, or continue one by its conversation ID.\n\n" +
+			"An agent's body that is a waiting line (state: waiting) must name what the thread\n" +
+			"waits for, as aweb mail state waiting --on does, or it is refused and nothing is sent.",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) != 0 {
 				return errors.New("mail send takes no arguments; name the recipient with --to, --to-did or --to-address")
@@ -118,6 +121,13 @@ func newMailSendCmd() *cobra.Command {
 			defer c.Close()
 			if parent != "" && c.person != nil {
 				return usage("--parent is only for an agent's identity")
+			}
+			into := strings.TrimSpace(f.conversationID)
+			if targetKind != "conversation" {
+				into = unknownConversation
+			}
+			if err := checkMailStateLine(ctx, c, text, into); err != nil {
+				return err
 			}
 			// The send is a write that comes after reads: the question whether
 			// the service takes gzip is asked beside them, not after them.

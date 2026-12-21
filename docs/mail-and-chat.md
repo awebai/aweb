@@ -785,7 +785,7 @@ Each refusal is exit 2, before any send:
 | --- | --- |
 | `waiting_names_nothing` | `waiting` with no `--on`, or with `--on task:none`: `none` is the word for "no Task" in a `task: ` line, so a wait on it names nothing. To wait for the person, ask a question instead (`aweb mail ask`). |
 | `waiting_on_invalid` | `--on` of any other form. |
-| `waiting_on_itself` | `thread:` names the thread's own conversation. |
+| `waiting_on_itself` | `thread:` names the thread's own conversation, or `agent:` names the agent that sends the line: its alias in its team, compared exactly. Such a wait never ends. |
 | `waiting_on_person` | `agent:` names the person: the ID that `aweb who --json` gives as `human_id`, or the name of the team's member that is that person. A thread never waits for the person: ask a question instead (`aweb mail ask`). |
 | `idle_names_nothing` | `idle` with `--on`. |
 | `person_check_unavailable` | `agent:`, when `aweb who` cannot tell the person now: its read fails, or it answers neither a person nor `no_human`. Exit 75: run the command again. |
@@ -798,6 +798,11 @@ sent: `working` and `read` are signs of a turn, which the
 [stream bridge](../framework/docs/aweb-messaging.md#the-stream-form) sends.
 `--json` answers `message_id` and `conversation_id`. The command has no
 `--human`: only an agent's mail is a state line.
+
+`mail send` and `mail reply` refuse a body that is a waiting line by the
+wire (`state: waiting`, its second line read as a reader reads it) when `mail
+state waiting` would refuse it, with the same codes, in any thread; nothing is
+sent. The person's mail is a message and is never refused.
 
 On read, `thread.state` is
 `{"word": "waiting"|"idle", "note": ..., "message_id": ..., "on": {"kind": ..., "id": ...} | null}`:
