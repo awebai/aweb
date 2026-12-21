@@ -448,13 +448,15 @@ func TestTheGateCaseDiagnosticsKeepOnlyTheMirror(t *testing.T) {
 	// A run's error keeps the form of the framework's message, never its words.
 	oid := strings.Repeat("ab", 20)
 	for text, form := range map[string]string{
-		"remote https://" + secret + "/aweb.git has no ref matching framework/v1.32.0":                           "no-ref",
-		"remote https://" + secret + "/aweb.git returned a non-OID for framework/v1.32.0":                        "non-oid",
-		oid + " in https://" + secret + "/aweb.git is missing, not a commit":                                     "not-a-commit",
-		"cannot read remote https://" + secret + " (not-found): blob " + oid + " at " + oid + " was not fetched": "blob-not-fetched",
-		"cannot fetch commit 5adadada98ef of oats.framework into the clone /tmp/" + secret + " from its remote":  "clone-fetch",
-		"spawn: cannot read remote https://github.com/awebai/aweb.git (not-found)":                               "git-not-found",
-		"cannot read remote https://" + secret + " (unknown): " + secret:                                         "git-unknown",
+		"remote https://" + secret + "/aweb.git has no ref matching framework/v1.32.0":                                       "no-ref",
+		"remote https://" + secret + "/aweb.git returned a non-OID for framework/v1.32.0":                                    "non-oid",
+		oid + " in https://" + secret + "/aweb.git is missing, not a commit":                                                 "not-a-commit",
+		"cannot read remote https://" + secret + " (not-found): blob " + oid + " at " + oid + " was not fetched":             "blob-not-fetched",
+		"cannot fetch commit 5adadada98ef of oats.framework into the clone /tmp/" + secret + " from its remote":              "clone-fetch",
+		"spawn: cannot read remote https://github.com/awebai/aweb.git (not-found)":                                           "git-not-found",
+		"cannot read remote https://" + secret + " (unknown): " + secret:                                                     "git-unknown",
+		"claude is not available to its pane: claude was not found on " + secret + ", and a pane looks its harness up there": "harness-not-on-pane-path",
+		"claude is not installed on this machine (" + secret + "); the host default chose it":                                "harness-not-installed",
 		secret: "other",
 	} {
 		if got := errorForm(text); got != form {
@@ -622,6 +624,8 @@ func errorForm(text string) string {
 		{"not-a-commit", `[0-9a-f]{40,64} in \S+ is (a [a-z]+|missing), not a commit`},
 		{"blob-not-fetched", `cannot read remote \S+ \(not-found\): blob [0-9a-f]{40,64} at [0-9a-f]{40,64} was not fetched`},
 		{"clone-fetch", `cannot fetch commit [0-9a-f]+ of \S+ into the clone `},
+		{"harness-not-on-pane-path", `^\S+ is not available to its pane: `},
+		{"harness-not-installed", `^\S+ is not installed on this machine \(`},
 	} {
 		if regexp.MustCompile(form.pattern).MatchString(text) {
 			return form.name

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -133,7 +134,37 @@ func TestInstalledPairRunsTheOrganisationsSchedule(t *testing.T) {
 	}
 	gitCalls := filepath.Join(canonicalDir(t), "git-calls")
 	writeFileMode(t, filepath.Join(harness, "git"), gitRecorder(realGit, gitCalls), 0o755)
-	writeFileMode(t, filepath.Join(harness, "claude"), "#!/bin/sh\nprintf '%s\\n%s\\n' \"$PWD\" \"${OATS_INSTANCE_HOME:-}\" > "+markers+"/started-$$\nprintf '> '\nsleep 20\n", 0o755)
+	// A pane runs its harness from the login shell's PATH, not the unit's
+	// (framework/lib/login-environment.mjs captureLoginEnvironment; core.mjs
+	// launchLookup), and the stand-in is where the native installer puts
+	// claude: ~/.local/bin, which a login shell's profile puts on PATH.
+	localBin := filepath.Join(home, ".local", "bin")
+	standIn := filepath.Join(localBin, "claude")
+	if _, err := os.Lstat(standIn); err == nil || !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("this case puts its stand-in harness at %s, which is there already: %v", standIn, err)
+	}
+	if err := os.MkdirAll(localBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFileMode(t, standIn, "#!/bin/sh\nprintf '%s\\n%s\\n' \"$PWD\" \"${OATS_INSTANCE_HOME:-}\" > "+markers+"/started-$$\nprintf '> '\nsleep 20\n", 0o755)
+	t.Cleanup(func() {
+		if err := os.Remove(standIn); err != nil {
+			t.Errorf("remove the stand-in harness: %v", err)
+		}
+	})
+	// The framework's own capture of the login's PATH reaches the stand-in.
+	loginPath := exec.CommandContext(ctx, "node", "--input-type=module", "-e",
+		"import {captureLoginEnvironment} from "+strconv.Quote(filepath.Join(filepath.Dir(bin), "framework", "lib", "login-environment.mjs"))+
+			"; import {accessSync, constants} from 'node:fs'; import {join} from 'node:path';"+
+			" const r = captureLoginEnvironment(); if (r.failure) { console.log('failure: ' + r.failure); process.exit(0) }"+
+			" const hit = r.env.PATH.split(':').find((d) => { try { accessSync(join(d, 'claude'), constants.X_OK); return true } catch { return false } });"+
+			" console.log(hit === undefined ? 'absent' : join(hit, 'claude') === process.argv[1] ? 'stand-in' : 'another')", standIn)
+	loginPath.Env, loginPath.Dir = env, home
+	reach, err := loginPath.Output()
+	receipt["harness_on_login_path"] = strings.TrimSpace(string(reach))
+	if err != nil || strings.TrimSpace(string(reach)) != "stand-in" {
+		t.Fatalf("the login shell's PATH does not reach the stand-in harness at %s: %q %v", standIn, reach, err)
+	}
 	for i, entry := range env {
 		if strings.HasPrefix(entry, "PATH=") {
 			env[i] = "PATH=" + harness + ":" + strings.TrimPrefix(entry, "PATH=")
