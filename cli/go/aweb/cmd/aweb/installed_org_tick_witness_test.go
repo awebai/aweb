@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -260,6 +261,16 @@ func TestInstalledPairRunsTheOrganisationsSchedule(t *testing.T) {
 	// tick logged since the registration, whether this user's systemd gives its
 	// units the mirror's settings, and what git answers in such a unit, as the
 	// tick does (mirrorProbe). No other value of either environment is kept.
+	failureClassOf := func(err error) string {
+		if err == nil {
+			return ""
+		}
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return fmt.Sprintf("exit %d", exit.ExitCode())
+		}
+		return failureClass(err.Error())
+	}
 	diagnose := func() {
 		bounded := func(limit time.Duration, name string, args ...string) (string, error) {
 			running, done := context.WithTimeout(context.Background(), limit)
@@ -272,17 +283,15 @@ func TestInstalledPairRunsTheOrganisationsSchedule(t *testing.T) {
 		}
 		journal, err := bounded(30*time.Second, "journalctl", "--user", "--no-pager", "-o", "cat", "-u", "oats-schedule-tick.service",
 			"--since", fmt.Sprintf("@%d", registered.Unix()))
-		if len(journal) > 64<<10 {
-			journal = journal[len(journal)-64<<10:]
-		}
-		receipt["tick_journal"] = map[string]string{"since": registered.Format(time.RFC3339), "log": journal, "error": fmt.Sprint(err)}
+		entries, other := screenJournal(journal)
+		receipt["tick_journal"] = map[string]any{"since": registered.Format(time.RFC3339), "considered": entries, "other_lines": other, "error": failureClassOf(err)}
 		manager, err := bounded(30*time.Second, "systemctl", "--user", "show-environment")
-		receipt["unit_environment"] = map[string]any{"mirror": mirrorPresence(manager, world.mirror), "error": fmt.Sprint(err)}
+		receipt["unit_environment"] = map[string]any{"mirror": mirrorPresence(manager, world.mirror), "error": failureClassOf(err)}
 		// systemd stops the probe's unit, with its git children, after a
 		// minute; the client's own bound comes after that.
 		probe, err := bounded(90*time.Second, "systemd-run", "--user", "--wait", "--pipe", "--collect", "--quiet",
 			"--property=RuntimeMaxSec=60s", "--property=TimeoutStopSec=10s", "--", "/bin/sh", "-c", mirrorProbe(world.remote, world.ref, world.mirror))
-		receipt["unit_git_probe"] = map[string]string{"output": probe, "error": fmt.Sprint(err)}
+		receipt["unit_git_probe"] = map[string]any{"screened": screenProbe(probe, world.ref), "error": failureClassOf(err)}
 	}
 	var last []byte
 	for until := time.Now().Add(4 * time.Minute); ; time.Sleep(10 * time.Second) {

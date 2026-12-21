@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -264,16 +265,24 @@ func TestTheGateCaseDiagnosticsKeepOnlyTheMirror(t *testing.T) {
 		t.Fatalf("an empty environment: %s", got)
 	}
 
-	probe := func(ref string, env []string) string {
+	rawProbe := func(ref string, env []string) string {
 		t.Helper()
 		cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", mirrorProbe(remote, ref, expected))
 		cmd.Env = append(append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + canonicalDir(t), "UNRELATED_TOKEN=" + secret, "GIT_SECRET_TOKEN=" + secret}, env...),
 			"GIT_CONFIG_PARAMETERS='credential.token="+secret+"'")
 		out, err := cmd.CombinedOutput()
-		if err != nil || strings.Contains(string(out), secret) {
+		if err != nil {
 			t.Fatalf("probe of %s: %v\n%s", ref, err, out)
 		}
 		return string(out)
+	}
+	probe := func(ref string, env []string) string {
+		t.Helper()
+		out := rawProbe(ref, env)
+		if strings.Contains(out, secret) {
+			t.Fatalf("probe of %s printed a value of its environment:\n%s", ref, out)
+		}
+		return out
 	}
 	if out := probe(ref, expected); strings.Count(out, " matches\n") != 5 || !strings.Contains(out, "ls-remote exit 0\n") ||
 		!strings.Contains(out, "tag "+ref+" ") || !strings.Contains(out, "fetch exit 0\n") {
@@ -289,4 +298,105 @@ func TestTheGateCaseDiagnosticsKeepOnlyTheMirror(t *testing.T) {
 		!strings.Contains(out, "fetch skipped") {
 		t.Fatalf("probe through a mirror that is not there:\n%s", out)
 	}
+
+	// What reaches a receipt is screened: a value git reflects in its error
+	// (a differing setting naming a path) is a failure class there.
+	reflected := slices.Clone(expected)
+	reflected[1] = "GIT_CONFIG_KEY_0=url.file:///nonexistent/" + secret + "/aweb.git.insteadOf"
+	raw := rawProbe(ref, reflected)
+	if !strings.Contains(raw, secret) {
+		t.Fatalf("git did not reflect the setting, so this control shows nothing:\n%s", raw)
+	}
+	screened := strings.Join(screenProbe(raw, ref), "\n")
+	if strings.Contains(screened, secret) || !strings.Contains(screened, "GIT_CONFIG_KEY_0 differs") ||
+		!strings.Contains(screened, "ls-remote stderr: not-a-repository") || !strings.Contains(screened, "fetch skipped") {
+		t.Fatalf("the screened probe:\n%s", screened)
+	}
+	if screened := strings.Join(screenProbe(probe(ref, expected), ref), "\n"); !strings.Contains(screened, "fetch exit 0") ||
+		!regexp.MustCompile(`tag `+regexp.QuoteMeta(ref)+` [0-9a-f]{40}`).MatchString(screened) {
+		t.Fatalf("the screened probe through the mirror:\n%s", screened)
+	}
+	// And so is the journal: a tick's error text, and any other line.
+	journal := `{"schemaVersion":1,"ok":true,"result":{"considered":[{"workspace":"/tmp/` + secret + `","id":"product~nightly","minute":"2026-12-21T17:34","action":"launch-failed","error":"cannot read remote /tmp/` + secret + ` (not-found)"}]}}` +
+		"\nnode: something " + secret + "\n"
+	entries, other := screenJournal(journal)
+	if data, _ := json.Marshal(entries); strings.Contains(string(data), secret) || other != 1 || len(entries) != 1 ||
+		entries[0] != (tickEntry{ID: "product~nightly", Minute: "2026-12-21T17:34", Action: "launch-failed", Error: "not-found"}) {
+		t.Fatalf("the screened journal: %s, %d other", data, other)
+	}
+}
+
+// failureClass is git's or the kernel's failure text (its reasons, such as
+// "(not-found)", included) as one of a fixed set of classes, so that no word
+// of it reaches a receipt.
+func failureClass(text string) string {
+	text = strings.ToLower(text)
+	for _, class := range []struct{ name, pattern string }{
+		{"not-a-repository", "does not appear to be a git repository|no such file or directory"},
+		{"transport-refused", "transport .* not allowed"},
+		{"auth", `\(auth\)|authentication|permission denied|could not read username|403|forbidden`},
+		{"network", `\((network|timeout)\)|could not resolve|unable to access|connection|timed out`},
+		{"not-found", `not[ -]found|not our ref|couldn't find remote ref|no ref matching|bad object|not a valid object`},
+	} {
+		if regexp.MustCompile(class.pattern).MatchString(text) {
+			return class.name
+		}
+	}
+	return "other"
+}
+
+// screenProbe keeps of mirrorProbe's output for ref only its fixed forms:
+// each setting's presence, the exits, the expected tag with a valid object id,
+// a skipped fetch, and git's error lines as their failure class.
+func screenProbe(out, ref string) []string {
+	kept := regexp.MustCompile(`^(GIT_CONFIG_[A-Z0-9_]+ (matches|differs|absent)|ls-remote exit [0-9]+|fetch exit [0-9]+|fetch skipped: no valid object id for refs/tags/` +
+		regexp.QuoteMeta(ref) + `|tag ` + regexp.QuoteMeta(ref) + ` ([0-9a-f]{40}|[0-9a-f]{64}))$`)
+	var screened []string
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		switch {
+		case kept.MatchString(line):
+			screened = append(screened, line)
+		case strings.HasPrefix(line, "ls-remote stderr: "), strings.HasPrefix(line, "fetch stderr: "):
+			step, text, _ := strings.Cut(line, " stderr: ")
+			screened = append(screened, step+" stderr: "+failureClass(text))
+		case line != "":
+			screened = append(screened, "other output")
+		}
+	}
+	return screened
+}
+
+// tickEntry is one job the timer's tick considered, as screenJournal keeps it.
+type tickEntry struct {
+	ID     string `json:"id"`
+	Minute string `json:"minute"`
+	Action string `json:"action"`
+	Error  string `json:"error_class,omitempty"`
+}
+
+// screenJournal keeps of the tick's journal only what each tick considered:
+// the job, the minute, its action and its error's class. Other lines are
+// counted.
+func screenJournal(journal string) (entries []tickEntry, other int) {
+	for _, line := range strings.Split(journal, "\n") {
+		var tick struct {
+			Result struct {
+				Considered []struct{ ID, Minute, Action, Error string } `json:"considered"`
+			} `json:"result"`
+		}
+		if json.Unmarshal([]byte(line), &tick) != nil {
+			if strings.TrimSpace(line) != "" {
+				other++
+			}
+			continue
+		}
+		for _, c := range tick.Result.Considered {
+			entry := tickEntry{ID: c.ID, Minute: c.Minute, Action: c.Action}
+			if c.Error != "" {
+				entry.Error = failureClass(c.Error)
+			}
+			entries = append(entries, entry)
+		}
+	}
+	return entries, other
 }
