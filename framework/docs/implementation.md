@@ -629,6 +629,20 @@ from this host's cache only, writing nothing there. A team that may take a
 soul from a repository or a package the cache does not hold is not known
 (`topLevelThreads: null`, with what was not read), never `false`. The
 launcher's private `org-souls` command prints its answer as one JSON line.
+It takes each team's souls from `lib/team-souls.mjs` (`teamSouls`), which a
+spawn and `oats instance upgrade --members` also read, from the discovery they
+already made, for the home's `teamTopLevelThreads` (`teamTopLevelThreadsOf`).
+
+`lib/thread-tie.mjs` (feature `thread-tie`) reads `oats spawn`'s
+`--for-thread`, `--thread-title`, `--doing` and `--for-task` into the home's
+`forThread` record (`forThreadOfFlags`, which the CLI calls before anything
+else), and checks a record for a status row (`readForThread`).
+`lib/live-state.mjs` decides a status row's `liveState` from the row's own
+facts once every provider has answered (`liveStateOf`, called last in
+`listInstances`), and owns the home's record of a failed start,
+`.oats-start-failed.json`, which `startClaimed` in `lib/core.mjs` writes when
+a start fails with one of `START_FAILURE_CODES` and removes when one
+succeeds. Both are dependency-free: status loads them.
 
 ## Tests and gates
 

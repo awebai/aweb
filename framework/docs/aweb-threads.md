@@ -227,8 +227,29 @@ one soul with `true`: its coordinator.
   `topLevelThreads` is `null` and `unread` names what was not read for a team
   that is not known, or `{"teams": null, "error": {"code", "message"}}` when
   the souls could not be read at all.
-- **Nothing enforces it.** The field only says the fact: an app uses it to
-  decide where a thread goes, and no client refuses a thread by it.
+- **What the client refuses.** A spawn in an organisation's directory also
+  records in the agent's home the souls of its team that say
+  `threads.topLevel: true` (`teamTopLevelThreads`, sorted, `[]` for none),
+  and `aweb refresh` writes it again when the file or a soul changed it
+  ([A spawn tied to a thread](desktop-cli-api.md#a-spawn-tied-to-a-thread)).
+  The aweb client reads both records from the agent's own home, and refuses
+  a new thread with the person that names no parent (`aweb mail send --to
+  <the person> --subject` or `aweb mail ask --subject`, with no `--parent`)
+  with `thread_needs_parent` for an agent whose soul says `false` while its
+  team has a soul that says `true`: that agent asks its coordinator for the
+  parent. It refuses nothing for an agent whose soul says `true` or has no
+  key, or whose team has no soul with `true`, nor where either record is
+  missing. The kernel enforces nothing by it.
+- **The thread an agent works for.** `aweb spawn --for-thread
+  <conversation_id>` with `--thread-title <title>` (the agent opens its own
+  thread under that one) or `--doing <what it does there>` (it opens none,
+  and `--for-task <slug>` may name its Task) records the tie in the agent's
+  home, for its whole life. An `aweb status --json` row says it as
+  `forThread`, and the agent's state at that read as `liveState`
+  (`working`, `idle`, `stopped`, `failed`, or `null` for not known), so an
+  app can draw the agent in that thread's panel
+  ([the rows](desktop-cli-api.md#row-for-thread)). The `starting:` and
+  `agent:` lines that go with it are the client's.
 
 ## The quiet lines: a thread's state, a thread that starts, a thread's title
 

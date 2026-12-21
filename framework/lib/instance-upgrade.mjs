@@ -79,6 +79,7 @@ import {
 import * as remote from "./remote.mjs";
 import { hookCommandLine } from "./stable-node.mjs";
 import { declaredTopLevelThreads, recordedTopLevelThreads, withTopLevelThreads } from "./top-level-threads.mjs";
+import { recordedTeamTopLevelThreads, sameTeamTopLevelThreads, teamTopLevelThreadsOf, withTeamTopLevelThreads } from "./team-souls.mjs";
 import { parseConfigData } from "./config-data.mjs";
 import { MESSAGING } from "./organisation.mjs";
 import { runningClient } from "./seat-settings.mjs";
@@ -695,7 +696,11 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
       clientTarget = null,
       // Feature top-level-threads: what the record must say after this upgrade (true, false, or null for no
       // record), or undefined when this upgrade does not decide it (no --members, and no undo).
-      threadsTarget;
+      threadsTarget,
+      // The same for the record of the team's souls that may hold top-level threads (teamTopLevelThreads):
+      // the list, null for no record, or undefined when this upgrade does not decide it (no --members and
+      // no undo, or a soul of the team that could not be read: the record stays as it is).
+      teamThreadsTarget;
     if (members && !opts.undo) {
       const local = loadLocal(deployment).local;
       // In an organisation directory on the framework pair, an agent's client is the running build's,
@@ -731,6 +736,15 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
         lock,
         remoteOptions: opts.remoteOptions,
       });
+      // The souls of the home's team that may hold top-level threads, as this read of the organisation's
+      // file says them now (lib/team-souls.mjs); no record outside an organisation's directory or for a
+      // team its file no longer lists. A team whose souls were not all read decides nothing.
+      {
+        const team = typeof meta.defaultTeam?.label === "string" ? meta.defaultTeam.label : null;
+        const souls = teamTopLevelThreadsOf(discovery, team);
+        const known = !discovery?.workspace?.organisation || team === null || !Object.hasOwn(discovery.workspace.teams || {}, team);
+        teamThreadsTarget = souls !== null ? souls : known ? null : undefined;
+      }
       const soulMeta = meta.workspace.soul;
       if (!soulMeta.package) {
         const member = memberRowByKey(discovery.members || [], soulMeta.repoKey);
@@ -1224,19 +1238,24 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
           moved: true,
         };
       }
-      // An undo restores the previous home's record of top-level threads, a missing one included.
+      // An undo restores the previous home's record of top-level threads, a missing one included, and its
+      // record of the team's souls that may hold them.
       threadsTarget = recordedTopLevelThreads(prevHome.meta);
+      teamThreadsTarget = recordedTeamTopLevelThreads(prevHome.meta);
     }
     // Feature top-level-threads: a record that is not what this upgrade decides is a change of its own,
     // so `aweb refresh` writes it also when nothing else moves.
     const threadsNow = recordedTopLevelThreads(meta);
     const threadsPlan = threadsTarget !== undefined && threadsTarget !== threadsNow ? { from: threadsNow, to: threadsTarget } : null;
+    const teamThreadsNow = recordedTeamTopLevelThreads(meta);
+    const teamThreadsPlan = teamThreadsTarget !== undefined && !sameTeamTopLevelThreads(teamThreadsTarget, teamThreadsNow) ? { from: teamThreadsNow, to: teamThreadsTarget } : null;
     const hasChanges =
       moving.length > 0 ||
       added.length > 0 ||
       removed.length > 0 ||
       soulPlan?.moved === true ||
-      threadsPlan !== null;
+      threadsPlan !== null ||
+      teamThreadsPlan !== null;
     if (opts.undo && !hasChanges)
       throw fail(
         "E_UPGRADE_UNDO",
@@ -1359,6 +1378,7 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
       moving,
       ...(includeMemberFields ? { added, removed, soul: soulPlan } : {}),
       ...(threadsPlan ? { topLevelThreads: threadsPlan } : {}),
+      ...(teamThreadsPlan ? { teamTopLevelThreads: teamThreadsPlan } : {}),
       kept,
       lock,
       ...(Object.keys(settingsAfter).length ? { settings: settingsAfter } : {}),
@@ -1374,6 +1394,7 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
       modules: moving,
       ...(includeMemberFields ? { added, removed, soul: soulPlan } : {}),
       ...(threadsPlan ? { topLevelThreads: threadsPlan } : {}),
+      ...(teamThreadsPlan ? { teamTopLevelThreads: teamThreadsPlan } : {}),
       kept,
       memberDrift,
       homeChangedSinceSpawn,
@@ -1390,6 +1411,7 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
       targetSoul: soulPlan?.moved ? soul : null,
       prevHomeSoul: opts.undo && soulPlan?.moved ? prevHome?.meta?.workspace?.soul ?? null : null,
       threadsPlan,
+      teamThreadsPlan,
       blocks,
       workBriefing,
       lock,
@@ -1654,8 +1676,8 @@ function derivedMetadata(p, tx, receipt) {
       }
     : meta.workspace;
   return {
-    // Feature top-level-threads: the record this upgrade decided, else the home's as it is.
-    ...(p.threadsPlan ? withTopLevelThreads(meta, p.threadsPlan.to) : meta),
+    // Feature top-level-threads: the records this upgrade decided, else the home's as they are.
+    ...((m) => (p.teamThreadsPlan ? withTeamTopLevelThreads(m, p.teamThreadsPlan.to) : m))(p.threadsPlan ? withTopLevelThreads(meta, p.threadsPlan.to) : meta),
     workspace,
     modules,
     providers: clone(resolution.payloads ?? meta.providers ?? {}),
@@ -2157,13 +2179,15 @@ export async function applyUpgrade(ctx, root, name, opts = {}) {
         (p.plan.added?.length > 0) ||
         (p.plan.removed?.length > 0) ||
         p.plan.soul?.moved === true ||
-        p.plan.topLevelThreads !== undefined;
+        p.plan.topLevelThreads !== undefined ||
+        p.plan.teamTopLevelThreads !== undefined;
       const memberFields = {
         ...(p.plan.members ? { members: true } : {}),
         ...(p.plan.added !== undefined ? { added: p.plan.added } : {}),
         ...(p.plan.removed !== undefined ? { removed: p.plan.removed } : {}),
         ...(p.plan.soul !== undefined ? { soul: p.plan.soul } : {}),
         ...(p.plan.topLevelThreads !== undefined ? { topLevelThreads: p.plan.topLevelThreads } : {}),
+        ...(p.plan.teamTopLevelThreads !== undefined ? { teamTopLevelThreads: p.plan.teamTopLevelThreads } : {}),
       };
       if (!hasChanges) {
         const complete = {

@@ -310,6 +310,10 @@ type helperWorld struct {
 	// newAgent joins one more agent of the person to the team, under the
 	// same machine, and gives its mail command, in JSON and in text.
 	newAgent func(name string) (mail, mailText func(...string) commandRun)
+	// newSeat is newAgent with the agent's seat as an agent's own:
+	// <instance home>/.aweb-standing-seat, so that its record can be written
+	// beside it (writeAgentRecord).
+	newSeat func(name string) (seat standinghome.Home, mail func(...string) commandRun)
 }
 
 func newHelperWorld(t *testing.T, ctx context.Context) helperWorld {
@@ -349,6 +353,12 @@ func newHelperWorld(t *testing.T, ctx context.Context) helperWorld {
 			other := w.person.seatUnderMachine(t, ctx, machine, machineID)
 			joined(t, ctx, w.op, other, name)
 			return mailOf(other), mailTextOf(other)
+		},
+		newSeat: func(name string) (standinghome.Home, func(...string) commandRun) {
+			t.Helper()
+			other := w.person.seatUnderMachineAt(t, ctx, machine, machineID, filepath.Join(canonicalDir(t), name, agentSeatDir))
+			joined(t, ctx, w.op, other, name)
+			return other, mailOf(other)
 		},
 		// The person's commands find the test stack's registry through its
 		// DNS too: the person's read of a parent line checks the agent's ID

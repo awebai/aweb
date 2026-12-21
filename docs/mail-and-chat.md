@@ -1076,6 +1076,64 @@ service's rows as they are, reads no thread, and its JSON says `"rows_only": tru
 unread counts and last lines then count and show an agent's lines. `--rows-only` and
 `--state` cannot be used together.
 
+### An agent tied to a thread
+
+`aweb spawn <soul> ... --for-thread <conversation_id>` ties the new agent to a thread of the
+person's, with exactly one of:
+
+- **`--thread-title "<title>"`:** the agent opens its own thread with the person under that
+  one. Its task gets a `## Parent thread` block first, with the title and the `--parent`
+  command, and once the spawn succeeded the client sends the starting line into the thread,
+  `starting: <name> | <title>`.
+- **`--doing "<what it does there>"` [`--for-task <slug>`]:** the agent works for the thread and
+  opens none (a developer, a reviewer, a helper). Its task is handed on as it was given, and
+  once the spawn succeeded the client sends the agent line into the thread, `agent: <name> |
+  <doing>`, with a second line `task: <slug>` for `--for-task`.
+
+The title and what the agent does are trimmed, made one line, and cut at 60 characters.
+`--for-task` is a Task's slug (lowercase letters, digits and dashes, at most 64; not `none`),
+and goes only with `--doing`. Each other mix, and any of the three without `--for-thread`, is
+a usage error (exit 2), before the framework runs. A spawn that fails sends nothing;
+`--preview` shows the line and sends nothing; a line that cannot be sent is a warning, and the
+agent stays spawned. `--json` answers `{spawn, for_thread, title, starting_line,
+starting_sent}`, or, with `--doing`, `{spawn, for_thread, doing, task, agent_line,
+agent_sent}` (`task` is `null` with no `--for-task`).
+
+The framework records the tie in the agent's own record, the `instance.json` of its home,
+as `forThread`: `{conversationId, opensThread, title, doing, task}`. Only the spawn writes it,
+and it is kept for the agent's whole life, across stop, start and refresh; an agent spawned
+with no `--for-thread` has none. `aweb status --json` gives each instance `forThread` (or
+`null`) and `liveState`, one of `working`, `idle`, `stopped` and `failed`, or `null` when
+it cannot be told (`framework/docs/desktop-cli-api.md`). The app reads them on its own machine: the service
+has no place for them. Code: `cli/go/aweb/cmd/aweb/spawn_for_thread.go`.
+
+### A new thread with the person
+
+A soul says whether its agents hold top-level threads with the person: `threads: { topLevel:
+true | false }` in its `soul.yaml` (`framework/docs/aweb-threads.md`). The spawn records it in
+the agent's own record, the `instance.json` of the home that holds the agent's seat
+(`<home>/.aweb-standing-seat`): `topLevelThreads`, only when the soul has the key, so that no
+key and `false` stay apart, and `teamTopLevelThreads`, the souls of the agent's team (by the
+organisation's file) whose `threads.topLevel` is `true`. A refresh keeps both current.
+
+An agent's new thread with the person that has no parent is refused before any mail goes out
+(exit 2, nothing sent, `thread_needs_parent`) when its record says `topLevelThreads: false` and
+`teamTopLevelThreads` names a soul: "Your thread with the person needs its parent: --parent
+<conversation_id>. Ask your coordinator (<the souls>) for it; nothing was sent". It holds for
+`aweb mail send --to <the person> --subject ...` and `aweb mail ask --subject ...`, with no
+`--parent` or with `--parent none`. No record, no key, `true`, or a team with no soul of `true`:
+nothing is refused. Never refused: a mail into a thread that exists (`--conversation-id`,
+`mail reply`), a new thread with another agent, a new thread with a parent, and the person's
+own mail (`--human`). A lead that is started with `aweb spawn --for-thread <id>
+--thread-title` finds the parent in its task.
+
+The person is the `human_id` of `aweb who`, and the client asks for it only when the
+agent's record needs a parent. In `mail send`, the recipient is the person by its stable ID, by
+a DID that is the person's ID or the person's current key in the team, or by a name (or an
+address of the team's domain) whose member is the person. When `who` cannot tell now, the
+send is refused `person_check_unavailable` (exit 75), and nothing is sent; it can be run
+again. A question always goes to the person. Code: `cli/go/aweb/cmd/aweb/thread_tie.go`.
+
 ### A resolve while its matter is open
 
 In a thread with the person, an agent's `aweb mail resolve <conversation_id>` is refused
@@ -1091,9 +1149,19 @@ while the thread's matter is open, before the resolve is sent (exit 2, nothing s
   its parent), and after 20 pages. Each thread of the walk is read whole, so a resolve of an
   old top thread with much activity under it can take a while; a thread that cannot be read
   is no child.
+- **`open_agents`:** an agent of this agent's organisation folder that works for this
+  thread now: its record ties it to the thread (`forThread.conversationId`, "An agent tied to
+  a thread"), and its `liveState` is `working` or `idle`. A stopped or failed agent does not
+  hold the thread, and the agent that resolves does not count. The message names each, `N
+  agents still work for this thread: <name> (<liveState>), ...`, and `--json` lists them
+  beside the error as `agents`, each with `name` and `liveState`. The client reads them with
+  the framework's `status --json --dir <folder>`, for the organisation folder that its own
+  record names (`workspace.deployment`); an identity with no record reads none. When that
+  read fails, or does not answer within 30 seconds, nothing is resolved:
+  `agents_check_unavailable`, exit 75, and the command can be run again.
 - **`open_points`:** only when the thread names no Task: its agent's newest `task: ` line is
   `none`, or it has none. A thread whose newest `task: ` line names a slug has its points in
-  the Task, which the client does not read, so only its children are checked. The thread's
+  the Task, which the client does not read, so only its children and its agents are checked. The thread's
   points are the list that the app's pin shows ("Which list holds the thread's points",
   below). The message names the points that are not done, `N open points: <name>, ...`, and
   `--json` lists their names beside the error as `points`. A point's name is its text, with
