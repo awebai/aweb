@@ -185,3 +185,36 @@ func TestASeatAcrossTwoRegistriesStandsOnItsMachinesKeptStatement(t *testing.T) 
 		t.Fatalf("the seat of a revoked person: exit %d; %s; want standing_invalid", run.exit, run.stdout)
 	}
 }
+
+// A seat started before its machine keeps an ID statement, as one started just
+// after aweb machine add is, waits at connect for the wake service to keep
+// one, and connects with it (aweb-adyx.43.3.1). Its ordinary requests are
+// then admitted without a second connect: neither standing_invalid nor
+// standing_denied reaches it.
+func TestASeatStartedBeforeItsMachineKeepsAStatementConnectsWithIt(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	w, cross := newSplitSeatWorld(t, ctx, "AWEB_MEMBER_STANDING=true")
+	previous := machineStatementHome
+	machineStatementHome = func() (string, error) { return w.machine.Root, nil }
+	t.Cleanup(func() { machineStatementHome = previous })
+	previousPin := identityPinResolver
+	identityPinResolver = cross.stack.TXTResolver()
+	t.Cleanup(func() { identityPinResolver = previousPin })
+
+	// The wake service keeps the machine's statement a few seconds after the
+	// seat's start began.
+	kept := make(chan error, 1)
+	go func() {
+		time.Sleep(3 * time.Second)
+		_, err := keepMachineStatement(ctx, w.machine.Root, cross.stack.TXTResolver())
+		kept <- err
+	}()
+	binding, _, _, _ := w.connectedByGuard(t, ctx, "3e4f5061-7283-494a-8b5c-6d7e8f900112")
+	if err := <-kept; err != nil {
+		t.Fatalf("the machine keeps its statement: %v", err)
+	}
+	if run := runCommandLine(t, cross.stack.TXTResolver(), binding["seat_home"].(string), "mail", "inbox", "--team", w.binding.Team.ID); run.exit != 0 {
+		t.Fatalf("the seat started before its machine kept a statement: exit %d; %s %s", run.exit, run.stdout, run.stderr)
+	}
+}
