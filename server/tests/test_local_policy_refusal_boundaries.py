@@ -120,12 +120,15 @@ async def test_http_local_agent_id_keeps_team_scoped_404_and_member_neighbor(
         "Check the name; if the agent exists, ask it to reconnect with a current team certificate."
     }
     assert await env.db.fetch_value("SELECT count(*) FROM {{tables.messages}}") == 0
+    # A member of bob's team reaches him by agent id. (bob mailing himself is
+    # a self-send, refused since aweb-aegn.16.)
+    carol = await admitted_local_recipient(env, team=bob.team, alias="carol")
     accepted = await env.client.post(
         "/v1/messages",
         content=body,
         headers={
-            **_signed_identity_headers(bob.sk, bob.did, "", body),
-            "X-Team-ID": bob.team,
+            **_signed_identity_headers(carol.sk, carol.did, "", body),
+            "X-Team-ID": carol.team,
             "Content-Type": "application/json",
         },
     )
