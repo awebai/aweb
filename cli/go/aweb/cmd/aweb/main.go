@@ -89,9 +89,8 @@ func runCLI(args []string, out, errOut io.Writer) int {
 		globals, _ := parseDispatchGlobals(args)
 		return reportCommandError(root, stdout, err, globals.json)
 	}
-	if err := unknownSubcommand(root, args); err != nil {
-		globals, _ := parseDispatchGlobals(args)
-		return reportCommandError(root, stdout, err, globals.json)
+	if err, jsonOutput := unknownSubcommand(root, args); err != nil {
+		return reportCommandError(root, stdout, err, jsonOutput)
 	}
 	if err := root.Execute(); err != nil {
 		jsonOutput, _ := root.PersistentFlags().GetBool("json")

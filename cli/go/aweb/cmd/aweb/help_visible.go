@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"slices"
 	"strings"
 
@@ -51,50 +52,71 @@ func hidePlumbing(root *cobra.Command) {
 
 // unknownSubcommand refuses a path that names a command group and then a
 // word that is none of its subcommands, whether it is run, asked for with
-// --help or after `aweb help`. cobra otherwise takes the group, prints its
-// help and exits 0, so a renamed command (`workspace connect`, now `team
-// connect`) would seem to succeed and do nothing. root's own unknown words
-// are cobra's to refuse, as before.
-func unknownSubcommand(root *cobra.Command, args []string) error {
-	path := args
-	if len(path) > 0 && path[0] == "help" {
-		path = path[1:]
-	}
-	cmd, rest, err := root.Find(path)
-	if err != nil || cmd == root || !cmd.HasSubCommands() || cmd.Runnable() {
-		return nil
-	}
-	if word := firstPositional(cmd, rest); word != "" {
-		return usage("unknown command %q for %q", word, cmd.CommandPath())
-	}
-	return nil
-}
-
-// firstPositional is the first of args that is neither a flag cmd knows nor
-// such a flag's value.
-func firstPositional(cmd *cobra.Command, args []string) string {
-	cmd.InheritedFlags() // merges the parents' persistent flags into Flags
-	flags := cmd.Flags()
-	takesValue := func(flag *pflag.Flag) bool { return flag != nil && flag.NoOptDefVal == "" }
+// --help or after `aweb help`, with global flags anywhere. cobra otherwise
+// takes the group, prints its help and exits 0, so a renamed command
+// (`workspace connect`, now `team connect`) would seem to succeed and do
+// nothing. root's own unknown words are cobra's to refuse, as before. It
+// also says whether --json is given as a flag, for the refusal's form.
+func unknownSubcommand(root *cobra.Command, args []string) (refused error, jsonOutput bool) {
+	cmd := root
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
+		cmd.InheritedFlags() // merges the parents' persistent flags into Flags
+		flags := cmd.Flags()
 		switch {
 		case arg == "--":
-			if i+1 < len(args) {
-				return args[i+1]
+			// What follows is no flag; a group takes no word.
+			if i+1 < len(args) && cmd != root && cmd.HasSubCommands() && !cmd.Runnable() && refused == nil {
+				refused = usage("unknown command %q for %q", args[i+1], cmd.CommandPath())
 			}
-			return ""
+			return refused, jsonOutput
 		case strings.HasPrefix(arg, "--"):
-			if name := arg[2:]; !strings.Contains(name, "=") && takesValue(flags.Lookup(name)) {
+			name, value, hasValue := strings.Cut(arg[2:], "=")
+			flag := flags.Lookup(name)
+			if name == "json" && flag != nil {
+				jsonOutput = !hasValue || value == "true" || value == "1"
+			}
+			if !hasValue && takesValue(flag) {
 				i++
 			}
 		case strings.HasPrefix(arg, "-") && len(arg) > 1:
 			if short := arg[1:]; len(short) == 1 && takesValue(flags.ShorthandLookup(short)) {
 				i++
 			}
+		case arg == "help":
+			// `aweb help PATH` asks for PATH's help, as PATH --help does.
+		case refused != nil:
 		default:
-			return arg
+			if next := subcommandNamed(cmd, arg); next != nil {
+				cmd = next
+			} else if cmd != root && cmd.HasSubCommands() && !cmd.Runnable() {
+				refused = usage("unknown command %q for %q", arg, cmd.CommandPath())
+			} else {
+				// root's unknown word, or a command's own argument.
+				refused, cmd = errNoRefusal, nil
+			}
+		}
+		if cmd == nil {
+			break
 		}
 	}
-	return ""
+	if errors.Is(refused, errNoRefusal) {
+		refused = nil
+	}
+	return refused, jsonOutput
+}
+
+// errNoRefusal ends unknownSubcommand's walk with nothing refused.
+var errNoRefusal = errors.New("no refusal")
+
+func takesValue(flag *pflag.Flag) bool { return flag != nil && flag.NoOptDefVal == "" }
+
+// subcommandNamed is cmd's subcommand called name, or by name as an alias.
+func subcommandNamed(cmd *cobra.Command, name string) *cobra.Command {
+	for _, sub := range cmd.Commands() {
+		if sub.Name() == name || sub.HasAlias(name) {
+			return sub
+		}
+	}
+	return nil
 }

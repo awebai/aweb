@@ -105,6 +105,8 @@ func TestTeamAndOrgCommandsAreWhereAPersonLooks(t *testing.T) {
 			append(slices.Clone(words), "--help"),
 			append([]string{"help"}, words...),
 			append([]string{"--identity-home", t.TempDir()}, append(slices.Clone(words), "--help")...),
+			append([]string{"--identity-home", t.TempDir(), "help"}, words...),
+			append([]string{"--json", "help"}, words...),
 		} {
 			var out bytes.Buffer
 			if exit := runCLI(args, &out, &out); exit != 2 || !strings.Contains(out.String(), "unknown command") {
@@ -114,10 +116,39 @@ func TestTeamAndOrgCommandsAreWhereAPersonLooks(t *testing.T) {
 	}
 	// A group with no subcommand named, or with a flag's value after it, is
 	// still its help.
-	for _, args := range [][]string{{"team"}, {"team", "--help"}, {"help", "team"}, {"--identity-home", t.TempDir(), "team", "--help"}} {
+	for _, args := range [][]string{{"team"}, {"team", "--help"}, {"help", "team"}, {"--identity-home", t.TempDir(), "team", "--help"}, {"--identity-home", t.TempDir(), "help", "team"}} {
 		var out bytes.Buffer
 		if exit := runCLI(args, &out, &out); exit != 0 || !strings.Contains(out.String(), "aweb team [command]") {
 			t.Errorf("aweb %s: exit %d: %s", strings.Join(args, " "), exit, out.String())
+		}
+	}
+}
+
+// The refusal of a word a group does not have is JSON exactly when --json is
+// given as a flag, wherever it is placed; a word "json", or anything after
+// --, is not the flag.
+func TestAnUnknownSubcommandIsJSONOnlyWithTheFlag(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		json bool
+	}{
+		{[]string{"team", "typo", "--json"}, true},
+		{[]string{"team", "--json", "typo"}, true},
+		{[]string{"--json", "team", "typo"}, true},
+		{[]string{"team", "typo"}, false},
+		{[]string{"org", "json"}, false},
+		{[]string{"team", "--", "json"}, false},
+	} {
+		var stdout, stderr bytes.Buffer
+		exit := runCLI(c.args, &stdout, &stderr)
+		if exit != 2 {
+			t.Errorf("aweb %s: exit %d: %s %s", strings.Join(c.args, " "), exit, stdout.String(), stderr.String())
+			continue
+		}
+		isJSON := strings.HasPrefix(strings.TrimSpace(stdout.String()), "{") && stderr.Len() == 0
+		isText := stdout.Len() == 0 && strings.Contains(stderr.String(), "unknown command")
+		if c.json && !isJSON || !c.json && !isText {
+			t.Errorf("aweb %s: want json %v: stdout %q stderr %q", strings.Join(c.args, " "), c.json, stdout.String(), stderr.String())
 		}
 	}
 }
