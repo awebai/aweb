@@ -43,6 +43,12 @@ func TestHelpShowsWhatAPersonUses(t *testing.T) {
 			t.Fatalf("a hidden command's help %v: exit %d: %s", args, exit, out.String())
 		}
 	}
+	// auth list is how a person finds their sign-ins (aweb-adyx.11.20): the
+	// auth help lists it.
+	var auth bytes.Buffer
+	if exit := runCLI([]string{"auth", "--help"}, &auth, &auth); exit != 0 || !strings.Contains(auth.String(), "\n  list ") {
+		t.Fatalf("auth --help does not list list: exit %d: %s", exit, auth.String())
+	}
 	// mail sync is a program's stream: a person's mail help does not list it.
 	var mail bytes.Buffer
 	if exit := runCLI([]string{"mail", "--help"}, &mail, &mail); exit != 0 || strings.Contains(mail.String(), "\n  sync ") {

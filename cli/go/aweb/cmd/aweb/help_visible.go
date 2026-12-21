@@ -17,7 +17,7 @@ import (
 // and run as before (aweb-adyx.11.11).
 var shownCommands = []string{
 	// Signing in.
-	"auth", "auth login", "auth logout", "auth select", "auth status",
+	"auth", "auth list", "auth login", "auth logout", "auth select", "auth status",
 	// An organization, its teams and this machine.
 	"org", "org create", "org prepare", "org plan", "org check", "org apply", "org set-delivery-origin",
 	"team", "team invite", "team join", "team connect",
