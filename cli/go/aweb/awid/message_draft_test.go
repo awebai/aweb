@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -132,6 +133,134 @@ func TestSendMessageDraftRefusesAMalformedDraftBeforeAnyRequest(t *testing.T) {
 		change(&draft)
 		if err := c.SendMessageDraft(context.Background(), draft); err == nil {
 			t.Errorf("%s: a malformed draft was sent", name)
+		}
+	}
+}
+
+// Each kind that the server takes is sent as it is: the kind and the text on
+// the wire are the draft's.
+func TestSendMessageDraftSendsEveryKindTheServerTakes(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	var bodies []map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveUnadvertisedHealth(w, r) {
+			return
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		mu.Lock()
+		bodies = append(bodies, body)
+		mu.Unlock()
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte(`{"status":"accepted"}`))
+	}))
+	t.Cleanup(server.Close)
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := NewWithIdentity(server.URL, priv, ComputeDIDKey(pub))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := []MessageDraft{
+		{Kind: "received"},
+		{Kind: "thinking_started"},
+		{Kind: "model_thinking", Text: "The question is about the plan."},
+		{Kind: "step", Text: "Read the plan"},
+		{Kind: "step"},
+		{Kind: "thinking", Text: "I read the plan."},
+		{Kind: "text", Text: "So far", Final: true},
+	}
+	for i, d := range sent {
+		d.ConversationID, d.MessageID, d.InReplyTo, d.Seq = draftConversation, draftMessage, draftAnswered, i+1
+		if err := c.SendMessageDraft(context.Background(), d); err != nil {
+			t.Fatalf("%s %q: %v", d.Kind, d.Text, err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(bodies) != len(sent) {
+		t.Fatalf("%d drafts reached the server, want %d", len(bodies), len(sent))
+	}
+	for i, d := range sent {
+		if b := bodies[i]; b["kind"] != d.Kind || b["text"] != d.Text || b["final"] != d.Final || b["seq"] != float64(i+1) {
+			t.Errorf("draft %d: sent %v, want kind %s, text %q, final %v", i+1, b, d.Kind, d.Text, d.Final)
+		}
+	}
+}
+
+// A reader knows what a draft is from its kind alone, so the kinds are a
+// closed list, and a mark carries nothing but its kind.
+func TestADraftsKindSaysWhatItIsAndAMarkHasNoText(t *testing.T) {
+	t.Parallel()
+	draft := func(kind, text string, final bool) MessageDraft {
+		return MessageDraft{ConversationID: draftConversation, MessageID: draftMessage, InReplyTo: draftAnswered, Seq: 1, Kind: kind, Text: text, Final: final}
+	}
+	for _, kind := range []string{"text", "thinking", "model_thinking"} {
+		for _, d := range []MessageDraft{draft(kind, "so far", false), draft(kind, "", true)} {
+			if err := d.Validate(); err != nil {
+				t.Errorf("%s (final %v): %v", kind, d.Final, err)
+			}
+		}
+		if IsMessageDraftMark(kind) {
+			t.Errorf("%s is not a mark", kind)
+		}
+	}
+	for _, kind := range []string{"received", "thinking_started"} {
+		if !IsMessageDraftMark(kind) {
+			t.Errorf("%s is a mark", kind)
+		}
+		mark := draft(kind, "", false)
+		if err := mark.Validate(); err != nil {
+			t.Errorf("%s: %v", kind, err)
+		}
+		for name, d := range map[string]MessageDraft{"with text": draft(kind, "x", false), "final": draft(kind, "", true)} {
+			if err := d.Validate(); err == nil || !strings.Contains(err.Error(), "is a mark") {
+				t.Errorf("a %s draft %s was accepted: %v", kind, name, err)
+			}
+		}
+	}
+	unset := draft("", "x", false)
+	if err := unset.Validate(); err != nil || unset.Kind != "text" {
+		t.Errorf("a draft with no kind is a text draft: %q, %v", unset.Kind, err)
+	}
+}
+
+// A step is a status that a reader shows as it is, beside the mail so far:
+// one short line of plain text, or nothing, and never the last draft.
+func TestAStepDraftIsOneShortLineOrEmptyAndNeverFinal(t *testing.T) {
+	t.Parallel()
+	draft := func(text string, final bool) MessageDraft {
+		return MessageDraft{ConversationID: draftConversation, MessageID: draftMessage, InReplyTo: draftAnswered, Seq: 2, Kind: "step", Text: text, Final: final}
+	}
+	if IsMessageDraftMark("step") {
+		t.Error("a step is not a mark: it may have text")
+	}
+	longest := strings.Repeat("é", MaxMessageDraftStepChars)
+	for name, text := range map[string]string{"a description": "List agents and their status", "no text": "", "the longest": longest} {
+		d := draft(text, false)
+		if err := d.Validate(); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for name, d := range map[string]MessageDraft{
+		"final":                 draft("List agents", true),
+		"final with no text":    draft("", true),
+		"too long":              draft(longest+"é", false),
+		"a line break":          draft("List agents\nand more", false),
+		"a carriage return":     draft("List agents\r", false),
+		"a tab":                 draft("List\tagents", false),
+		"an escape":             draft("List \x1b[31magents", false),
+		"a line separator":      draft("List\u2028agents", false),
+		"a paragraph separator": draft("List\u2029agents", false),
+		"a C1 control":          draft("List\u0085agents", false),
+	} {
+		if err := d.Validate(); err == nil || !strings.Contains(err.Error(), "step draft") {
+			t.Errorf("a step draft with %s was accepted: %v", name, err)
 		}
 	}
 }

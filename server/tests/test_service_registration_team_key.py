@@ -334,7 +334,14 @@ async def test_registration_names_aweb_connect_at_the_exact_service_base(registe
     assert response.status_code == 200, response.text
     steps = response.json()["next_steps"]
     assert [step["command"] for step in steps if step["required"]] == [
-        f"aweb workspace connect --service {SERVICE}/api --team {TEAM}"
+        f"aweb team connect --service {SERVICE}/api --team {TEAM}"
+    ]
+    # aweb 0.1.2, released, knows the command as workspace connect: the step
+    # says so in words, and no client carries an alias (aweb-adyx.11.11).
+    assert [step["description"] for step in steps if step["required"]] == [
+        "Run with each member's identity home, which already holds this "
+        "team's certificate. With aweb 0.1.2 or earlier, run `aweb workspace "
+        "connect` with the same flags."
     ]
     assert not any(step["command"].startswith("aw ") for step in steps), steps
 
@@ -344,4 +351,4 @@ async def test_registration_names_aweb_connect_at_the_exact_service_base(registe
     assert standalone.status_code == 200, standalone.text
     assert [
         step["command"] for step in standalone.json()["next_steps"] if step["required"]
-    ] == [f"aweb workspace connect --service {SERVICE} --team {TEAM}"]
+    ] == [f"aweb team connect --service {SERVICE} --team {TEAM}"]
