@@ -677,11 +677,13 @@ check-cli-release-vcs-stamps:
 
 # ── awid.ai static-site deployment ─────────────────────────────────
 
+# The wrapper's self-tests start their own gates, which must not take a
+# focused run's installed-case selector: it belongs to the gate run alone.
 test-candidate-ledger:
 	bash scripts/candidate-docker-gate.sh --check-disk
-	python3 scripts/test_candidate_make_environment.py
-	python3 scripts/test_candidate_server_image.py
-	python3 scripts/test_candidate_gate_ledger.py
+	env -u AWEB_GATE_INSTALLED_CASE python3 scripts/test_candidate_make_environment.py
+	env -u AWEB_GATE_INSTALLED_CASE python3 scripts/test_candidate_server_image.py
+	env -u AWEB_GATE_INSTALLED_CASE python3 scripts/test_candidate_gate_ledger.py
 
 # The one aw the unit suites use. Workers take it by path and never build.
 # It also prepares the run's module cache with every declared dependency, so
