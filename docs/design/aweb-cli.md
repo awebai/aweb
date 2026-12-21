@@ -1328,6 +1328,18 @@ Own-domain signer and result details:
   Default completion reports `creation_grade: unproved`; human-kind is the
   namespace issuer's domain-vouched claim.
 
+## Help shows what a person uses
+
+`aweb --help` and each command's help list only what a person uses: the
+commands the install guides ([native-aweb-install.md](../native-aweb-install.md),
+[own-domain-install.md](../own-domain-install.md),
+[own-servers-install.md](../own-servers-install.md)) and the product spec's
+Appendix H, what people use it for, name. Every other command is plumbing,
+for the framework, scripts and recovery: hidden from help, and run and
+documented as before; its own `--help` still works. The one list is
+`shownCommands` in `cli/go/aweb/cmd/aweb/help_visible.go`, and
+`TestHelpShowsWhatAPersonUses` holds help to it (aweb-adyx.11.11).
+
 ## 3. Identity commands for B10
 
 B9 owns the command surface. The B10 implementer builds it for the machine
