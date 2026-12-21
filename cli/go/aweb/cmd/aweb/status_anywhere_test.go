@@ -66,6 +66,7 @@ func TestStatusOutsideAnOrganizationSaysWhereYouAreAndWhatIsNext(t *testing.T) {
 			Name      string `json:"name"`
 			ID        string `json:"did_aw"`
 			SignedOut bool   `json:"signed_out"`
+			Damaged   bool   `json:"damaged"`
 		} `json:"person"`
 		Organizations []string `json:"organizations"`
 		Machine       struct {
@@ -111,12 +112,50 @@ func TestStatusOutsideAnOrganizationSaysWhereYouAreAndWhatIsNext(t *testing.T) {
 		Person *struct {
 			ID        string `json:"did_aw"`
 			SignedOut bool   `json:"signed_out"`
+			Damaged   bool   `json:"damaged"`
 		} `json:"person"`
 		Organizations []string `json:"organizations"`
 	}
 	if exit != 0 || json.Unmarshal([]byte(out), &signedOut) != nil || signedOut.Person == nil || signedOut.Person.ID != alice.ID ||
-		!signedOut.Person.SignedOut || signedOut.Organizations == nil {
+		!signedOut.Person.SignedOut || signedOut.Person.Damaged || signedOut.Organizations == nil {
 		t.Fatalf("aweb status --json signed out: exit %d, %s", exit, out)
+	}
+	// The printed step signs her in again.
+	login := strings.Fields(loginStep(t, run))
+	withStdin(t, "68195342\n", func() {
+		if exit, out, errOut := run(login[1:]...); exit != 0 {
+			t.Fatalf("%s: exit %d\n%s%s", strings.Join(login, " "), exit, out, errOut)
+		}
+	})
+	if exit, out, _ := run("status"); exit != 0 || !strings.HasPrefix(out, "Signed in as alice@example.test.\n") {
+		t.Fatalf("aweb status after signing in again: exit %d\n%s", exit, out)
+	}
+
+	// A session record that aweb auth login refuses to take up is damaged:
+	// status says where the sign-in is kept and offers the other sign-ins.
+	file := filepath.Join(alice.Home, "login.json")
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved map[string]any
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		t.Fatal(err)
+	}
+	saved["session"] = map[string]any{}
+	if raw, err = json.Marshal(saved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	status("alice@example.test is in use on this computer, and its saved sign-in is damaged, so signing in again cannot recover it.\n" +
+		"Organizations: none yet.\n" +
+		"This machine was added by another person, who is not signed in on this computer.\n" +
+		"The wake service is not installed.\n" +
+		"Restore " + file + " from a backup. To see the other sign-ins on this computer, run:\n\n  aweb auth list\n")
+	if exit, out, errOut := run("auth", "list"); exit != 0 || !strings.Contains(out, "alice@example.test") {
+		t.Fatalf("the printed step, aweb auth list: exit %d\n%s%s", exit, out, errOut)
 	}
 
 	// Nobody signed in, on a computer never set up.
@@ -156,4 +195,33 @@ func TestStatusOutsideAnOrganizationSaysWhereYouAreAndWhatIsNext(t *testing.T) {
 	if exit, out, errOut := run("status"); exit == 0 || !strings.Contains(out+errOut, "the framework was asked") {
 		t.Fatalf("aweb status in an organization's directory: exit %d\n%s%s", exit, out, errOut)
 	}
+}
+
+// loginStep is the command aweb status prints as the next step.
+func loginStep(t *testing.T, run func(...string) (int, string, string)) string {
+	t.Helper()
+	exit, out, errOut := run("status")
+	_, step, ok := strings.Cut(out, ":\n\n  ")
+	if exit != 0 || !ok || !strings.HasPrefix(step, "aweb auth login ") {
+		t.Fatalf("aweb status gives no login step: exit %d\n%s%s", exit, out, errOut)
+	}
+	return strings.TrimSuffix(step, "\n")
+}
+
+// withStdin runs f with the process's standard input reading text.
+func withStdin(t *testing.T, text string, f func()) {
+	t.Helper()
+	in := filepath.Join(t.TempDir(), "stdin")
+	if err := os.WriteFile(in, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Open(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	previous := os.Stdin
+	os.Stdin = file
+	defer func() { os.Stdin = previous }()
+	f()
 }
