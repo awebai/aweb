@@ -55,7 +55,7 @@ func TestRemovingAPersonStopsTheirAgents(t *testing.T) {
 		t.Fatalf("the removal answered %+v", out)
 	}
 	text := formatTeamRemoveMember(out)
-	for _, want := range []string{"Also revoked, as it answers to this person: laptop", "Not attributable from the registry; revoke by --cert-id if they are this person's:", "helper (", "Removal:     partial"} {
+	for _, want := range []string{"Also revoked, as it answers to this person: laptop", "Still in the team, as the registry does not tie them to this person; if they are theirs, remove each with aweb id team remove-member --cert-id:", "helper (", "Removal:     partial"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("the removal's text lacks %q:\n%s", want, text)
 		}
