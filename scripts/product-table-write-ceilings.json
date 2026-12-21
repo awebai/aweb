@@ -187,6 +187,7 @@
     "awid/tests/test_did_address_query_plan.py": 3,
     "awid/tests/test_revocation_page_plan.py": 2,
     "scripts/vm-gate/tests/test_servers_root.py": 2,
+    "server/tests/test_agents_identity_lookup_plans.py": 3,
     "server/tests/test_app_manifest_fetch.py": 1,
     "server/tests/test_chat_participant_state.py": 1,
     "server/tests/test_identity_metadata_agent_lookup_plan.py": 1,
