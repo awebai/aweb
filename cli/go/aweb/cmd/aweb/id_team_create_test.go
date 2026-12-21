@@ -270,6 +270,8 @@ func TestIDTeamCreateRemovesASetAsideKeyTheRegistryDoesNotPin(t *testing.T) {
 // competingWriter runs its write, under the home lock a competing command
 // takes, once: at the record check's second read, after the create has
 // verified the home's binding and before it writes anything.
+// competingWriter runs write, another command's change, at the command's
+// one _awid lookup: after the command read its home and before it writes.
 type competingWriter struct {
 	inner awid.TXTResolver
 	write func() error
@@ -278,7 +280,7 @@ type competingWriter struct {
 
 func (r competingWriter) LookupTXT(ctx context.Context, name string) ([]string, error) {
 	*r.calls++
-	if *r.calls == 2 {
+	if *r.calls == 1 {
 		if err := r.write(); err != nil {
 			return nil, err
 		}

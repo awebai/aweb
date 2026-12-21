@@ -3,7 +3,13 @@ import { readBoundedJSON } from "../api/response.js";
 import { canonicalJSONValue } from "./canonical.js";
 import { isRecord, keyResponseIdTree, type IdChain } from "./id_certificates.js";
 import { idStatusRequest, type IdStatusEvidence, type IdSubject } from "./id_verification.js";
-import { discoverAuthoritativeRegistry, type ResolveTxt } from "./registry.js";
+import { DEFAULT_AWID_REGISTRY_URL, discoverAuthoritativeRegistry, selectedRegistryAuthority, type DomainAuthority, type ResolveTxt } from "./registry.js";
+
+interface IdStatusClientOptions {
+  /** As RegistryResolver's: null is the clean client's rule (aweb-cli.md §3). */
+  defaultRegistryURL?: string | null;
+  fallbackRegistryURL?: string;
+}
 
 /** Production status reader: one coherent DNS/status observation, fresh through 60s. */
 export class IdStatusClient {
@@ -16,7 +22,14 @@ export class IdStatusClient {
     private readonly fetchImpl: typeof fetch = fetch,
     private readonly resolveTxt: ResolveTxt = dns.resolveTxt,
     private readonly now: () => number = Date.now,
+    private readonly options: IdStatusClientOptions = {},
   ) {}
+
+  private async authority(domain: string): Promise<DomainAuthority> {
+    const defaultRegistryURL = this.options.defaultRegistryURL === undefined ? DEFAULT_AWID_REGISTRY_URL : this.options.defaultRegistryURL;
+    const authority = await discoverAuthoritativeRegistry(domain, this.resolveTxt, defaultRegistryURL);
+    return defaultRegistryURL === null ? selectedRegistryAuthority(authority, this.options.fallbackRegistryURL || "") : authority;
+  }
 
   async enrollmentFor(id: string, address: string): Promise<{ state: string; domain: string | null }> {
     const domain = address.includes("/") ? address.split("/")[0] : "";
@@ -26,7 +39,7 @@ export class IdStatusClient {
     if (cached && this.fresh(cached.at)) return cached.value;
     try {
       const value = await this.bounded(async signal => {
-        const authority = await discoverAuthoritativeRegistry(domain, this.resolveTxt);
+        const authority = await this.authority(domain);
         const response = await this.fetchImpl(`${authority.registryURL}/v1/did/${encodeURIComponent(id)}/key`, { redirect: "error", signal });
         if (!response.ok && response.status !== 404) throw Error("identity enrollment unavailable");
         return keyResponseIdTree(await readBoundedJSON(response));
@@ -78,7 +91,7 @@ export class IdStatusClient {
     this.cache.delete(key);
     try {
       const evidence = await this.bounded(async signal => {
-        const authority = await discoverAuthoritativeRegistry(request.domain, this.resolveTxt);
+        const authority = await this.authority(request.domain);
         if (!authority.controllerDid) throw Error("identity namespace authority unavailable");
         const response = await this.fetchImpl(`${authority.registryURL}/v1/id-certificates/status`, {
           method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request), redirect: "error", signal,

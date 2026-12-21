@@ -70,7 +70,8 @@ test('install.sh installs the pair beside it for this user, and a rerun changes 
   mkdirSync(home, { mode: 0o700 });
   for (const name of [receipt.archive, receipt.installer, 'build-receipt.json']) copyFileSync(join(out, name), join(packet, name));
   copyFileSync(join(ROOT, 'scripts', 'install-aweb.sh'), join(packet, 'install.sh'));
-  const env = { HOME: home, PATH: process.env.PATH };
+  // A gate's staged pair, installed from where it was staged.
+  const env = { HOME: home, PATH: process.env.PATH, AWEB_INSTALL_FROM: packet };
   const install = () => spawnSync('sh', [join(packet, 'install.sh')], { encoding: 'utf8', cwd: '/', env });
 
   // A Node.js its group can write, as nvm makes it under umask 002: aweb would

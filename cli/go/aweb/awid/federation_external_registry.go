@@ -142,6 +142,11 @@ func (r *StrictFederationExternalResolver) fetchEvidenceWithOrigin(ctx context.C
 		}
 	}
 	registryOrigin := authority.RegistryOrigin
+	if FrozenRegistry(registryOrigin) {
+		// The frozen registry is refused whoever named it, before any
+		// request is prepared (aweb-cli.md §3).
+		return nil, "", &FrozenRegistryError{Origin: registryOrigin, DNSName: authority.AuthorityName}
+	}
 	var client *http.Client
 	var approved []string
 	if SameRegistryOrigin(configuredOrigin, registryOrigin) {

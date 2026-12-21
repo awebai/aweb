@@ -10,6 +10,7 @@ import (
 
 	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/spf13/cobra"
 )
@@ -494,6 +495,12 @@ func networkError(err error, target string) error {
 	}
 	var recipientErr *awid.RecipientResolutionError
 	if errors.As(err, &recipientErr) {
+		// An address whose registry is the frozen one is refused by name
+		// (aweb-cli.md §3).
+		var frozen *registrysel.FrozenRegistryError
+		if errors.As(err, &frozen) {
+			return refuse("registry_frozen", "%s cannot be sent to: %v, which the clean client never uses.", target, frozen)
+		}
 		return err
 	}
 	code, ok := awid.HTTPStatusCode(err)

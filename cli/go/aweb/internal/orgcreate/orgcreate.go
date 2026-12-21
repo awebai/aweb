@@ -28,7 +28,7 @@ import (
 
 // DefaultFounderRegistry is the hosted registry selected for own-domain
 // founding by the approved aweb-adyx.11.1.3 three-journey contract (d092ec9a).
-// It is separate from awid.DefaultAWIDRegistryURL, the frozen legacy registry.
+// It is separate from registrysel.FrozenOrigin, the frozen legacy registry.
 const DefaultFounderRegistry = "https://api.awdid.org"
 
 // Key inputs are paths to protected signer files, never private bytes in argv.
@@ -594,6 +594,11 @@ func create(ctx context.Context, o Options) (Result, error) {
 				return Result{}, fmt.Errorf("discover the direct creation registry: %w", e)
 			}
 			if authority.ControllerDID != "" {
+				// A direct create takes its registry from DNS or --registry
+				// (aweb-cli.md §3): a record that names none selects nothing.
+				if authority.RegistryURL == "" {
+					return Result{}, refuse("registry_required", "The _awid record for "+checked.Domain+" names no registry. Publish an explicit registry= origin, or supply --registry; keep DNS consistent with it.")
+				}
 				if err := requireModernRegistry(authority.RegistryURL); err != nil {
 					return Result{}, err
 				}

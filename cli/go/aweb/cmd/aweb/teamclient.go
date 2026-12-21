@@ -11,6 +11,7 @@ import (
 	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
@@ -94,8 +95,13 @@ var identityPinResolver awid.TXTResolver = &awid.NetTXTResolver{}
 // (cli/go/cmd/aw/helpers.go newSelectionRegistryResolver), trusting only the
 // home's pinned registry: no command-line or environment registry is trusted.
 // An addressed identity pins its own domain to the registry; an addressless
-// one keeps aw's hard pin.
+// one keeps aw's hard pin. The pin is the only registry that stands in for a
+// domain whose record names none, so the frozen registry is refused here as
+// wherever it is named.
 func pinnedRegistryResolver(c *aweb.Client, registryURL, address string) (*awid.RegistryResolver, error) {
+	if registrysel.Frozen(registryURL) {
+		return nil, &registrysel.FrozenRegistryError{Origin: registryURL}
+	}
 	resolver := awid.NewRegistryResolver(c.Client.HTTPClient(), nil)
 	if err := resolver.TrustRegistryOrigin(registryURL); err != nil {
 		return nil, err

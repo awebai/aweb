@@ -264,16 +264,14 @@ func discoverFederationRegistry(ctx context.Context, resolver FederationTXTOutco
 			RegistryOrigin:   registry,
 		}, nil
 	}
+	// No record names a registry. The receiving service selects its canonical
+	// public registry here (awid-sot.md:604-606); for the clean client that is
+	// the frozen registry, so only a registry the person selected stands in
+	// (aweb-cli.md §3), and without one the sender's evidence is unavailable.
 	if fallback != "" {
 		return StrictFederationRegistryAuthority{RegistryOrigin: fallback}, nil
 	}
-	return StrictFederationRegistryAuthority{
-		Selection:        "public_default",
-		AuthorityName:    "",
-		Inherited:        false,
-		RegistryExplicit: false,
-		RegistryOrigin:   DefaultAWIDRegistryURL,
-	}, nil
+	return StrictFederationRegistryAuthority{}, federationReason("sender_registry_discovery_failed")
 }
 
 func parseStrictFederationTXT(record string, originContext FederationOriginContext, configuredOrigin string) (string, string, bool, error) {
@@ -302,7 +300,11 @@ func parseStrictFederationTXT(record string, originContext FederationOriginConte
 	}
 	registry, explicit := fields["registry"]
 	if !explicit {
-		registry = DefaultAWIDRegistryURL
+		// A record that names no registry names none (aweb-cli.md §3).
+		if configuredOrigin == "" {
+			return "", "", false, federationReason("sender_registry_discovery_failed")
+		}
+		return controller, configuredOrigin, false, nil
 	}
 	if configuredOrigin != "" && SameRegistryOrigin(registry, configuredOrigin) {
 		return controller, configuredOrigin, explicit, nil

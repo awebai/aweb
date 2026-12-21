@@ -11,8 +11,8 @@ import (
 	"strings"
 
 	aweb "github.com/awebai/aw/aweb"
-	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/appmanifest"
+	"github.com/awebai/aw/aweb/internal/registrysel"
 )
 
 // The apps a newly minted grant may call, as aw selects them
@@ -59,7 +59,7 @@ type skippedGrantApp struct {
 // resident's signatures for: they accept team-auth envelopes as the
 // resident's own requests (aw: grant_app_tools.go:259-264).
 func grantAppDeniedOrigins(awebURL, registryURL string) []string {
-	return []string{awebURL, registryURL, awid.DefaultAWIDRegistryURL}
+	return []string{awebURL, registryURL, registrysel.FrozenOrigin}
 }
 
 func canonicalOriginSet(origins []string) map[string]bool {

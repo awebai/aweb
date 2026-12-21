@@ -92,7 +92,7 @@ async function main(): Promise<void> {
     process.exit(1);
   }, () => loadPinStore(init.pin_store_path));
   if (!pinStore) return;
-  const trust = new SenderTrustManager(client, createRegistryResolver(config), config.teamID, config.did, config.stableID);
+  const trust = new SenderTrustManager(client, createRegistryResolver({ ...config, defaultRegistryURL: null }), config.teamID, config.did, config.stableID);
   const self: SelfIdentity = { alias: config.alias, address: config.address, did: config.did, stableID: config.stableID };
 
   await startChannelLoop({

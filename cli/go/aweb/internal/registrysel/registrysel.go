@@ -6,21 +6,13 @@ package registrysel
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/awebai/aw/aweb/awid"
 )
 
 // FrozenRegistryError distinguishes a forbidden frozen origin from an outage.
-// Error text preserves the existing clean-client diagnostic.
-type FrozenRegistryError struct{ Origin, DNSName string }
-
-func (e *FrozenRegistryError) Error() string {
-	if e.DNSName != "" {
-		return fmt.Sprintf("%s names the frozen registry %s", e.DNSName, e.Origin)
-	}
-	return fmt.Sprintf("the pinned registry %s is the frozen registry", e.Origin)
-}
+// Its one home is awid, whose registry clients refuse the origin themselves.
+type FrozenRegistryError = awid.FrozenRegistryError
 
 type RegistryMismatchError struct{ DNSName, Found, Expected string }
 
@@ -28,18 +20,18 @@ func (e *RegistryMismatchError) Error() string {
 	return fmt.Sprintf("%s names the registry %s, not this home's pinned registry %s", e.DNSName, e.Found, e.Expected)
 }
 
-// Frozen reports whether origin is the frozen service's registry, which a
-// standing identity never uses (docs/design/aweb-cli.md §3).
-func Frozen(origin string) bool {
-	return awid.SameRegistryOrigin(origin, awid.DefaultAWIDRegistryURL)
-}
+// FrozenOrigin is the frozen service's registry (awid.FrozenRegistryOrigin),
+// which a standing identity never uses (docs/design/aweb-cli.md §3).
+const FrozenOrigin = awid.FrozenRegistryOrigin
+
+// Frozen reports whether origin is the frozen service's registry.
+func Frozen(origin string) bool { return awid.FrozenRegistry(origin) }
 
 // CheckPin refuses, before any registry request, a domain with no _awid
-// record, a record that explicitly names the frozen registry, and a record
-// that names a registry other than pin. A record that names no registry
-// leaves the pin standing: the clean client never reads an omitted field as
-// the frozen default. It returns the authority parsed from the one record it
-// checked, so the caller routes status by that same record.
+// record, a record that names the frozen registry, and a record that names a
+// registry other than pin. A record that names no registry leaves the pin
+// standing. It returns the authority parsed from the one record it checked,
+// so the caller routes status by that same record.
 func CheckPin(ctx context.Context, resolver awid.TXTResolver, domain, pin string) (awid.DomainAuthority, error) {
 	if Frozen(pin) {
 		return awid.DomainAuthority{}, &FrozenRegistryError{Origin: pin}
@@ -54,25 +46,16 @@ func CheckPin(ctx context.Context, resolver awid.TXTResolver, domain, pin string
 	if found.ControllerDID == "" {
 		return awid.DomainAuthority{}, fmt.Errorf("%s has no _awid record", domain)
 	}
-	record, err := awidRecord(ctx, resolver, found.DNSName)
-	if err != nil {
-		return awid.DomainAuthority{}, err
-	}
-	authority, err := awid.ParseAWIDTXTRecord(record, found.DNSName)
-	if err != nil {
-		return awid.DomainAuthority{}, err
-	}
-	authority.Inherited = found.Inherited
-	switch explicit := explicitRegistry(record); {
-	case explicit == "":
-	case Frozen(explicit):
-		return awid.DomainAuthority{}, &FrozenRegistryError{Origin: explicit, DNSName: found.DNSName}
-	case !awid.SameRegistryOrigin(explicit, pin):
-		return awid.DomainAuthority{}, &RegistryMismatchError{DNSName: found.DNSName, Found: explicit, Expected: pin}
+	switch named := found.RegistryURL; {
+	case named == "":
+	case Frozen(named):
+		return awid.DomainAuthority{}, &FrozenRegistryError{Origin: named, DNSName: found.DNSName}
+	case !awid.SameRegistryOrigin(named, pin):
+		return awid.DomainAuthority{}, &RegistryMismatchError{DNSName: found.DNSName, Found: named, Expected: pin}
 	}
 	// Status is read from the pin, which this record now allows.
-	authority.RegistryURL = pin
-	return authority, nil
+	found.RegistryURL = pin
+	return found, nil
 }
 
 // DomainRegistry is the registry domain's own _awid record names, chosen
@@ -88,14 +71,7 @@ func DomainRegistry(ctx context.Context, resolver awid.TXTResolver, domain, pin 
 	if found.ControllerDID == "" {
 		return "", fmt.Errorf("%s has no _awid record", domain)
 	}
-	record, err := awidRecord(ctx, resolver, found.DNSName)
-	if err != nil {
-		return "", err
-	}
-	if _, err := awid.ParseAWIDTXTRecord(record, found.DNSName); err != nil {
-		return "", err
-	}
-	registry := explicitRegistry(record)
+	registry := found.RegistryURL
 	if registry == "" {
 		registry = pin
 	}
@@ -103,41 +79,6 @@ func DomainRegistry(ctx context.Context, resolver awid.TXTResolver, domain, pin 
 		return "", fmt.Errorf("%s names the frozen registry %s", found.DNSName, registry)
 	}
 	return awid.CanonicalRegistryServerOrigin(registry)
-}
-
-// awidRecord is the one awid record at dnsName.
-func awidRecord(ctx context.Context, resolver awid.TXTResolver, dnsName string) (string, error) {
-	records, err := resolver.LookupTXT(ctx, dnsName)
-	if err != nil {
-		return "", fmt.Errorf("lookup %s: %w", dnsName, err)
-	}
-	var record string
-	for _, candidate := range records {
-		candidate = strings.TrimSpace(candidate)
-		if strings.HasPrefix(candidate, "awid=") {
-			if record != "" {
-				return "", fmt.Errorf("multiple awid TXT records found at %s", dnsName)
-			}
-			record = candidate
-		}
-	}
-	if record == "" {
-		return "", fmt.Errorf("%s has no awid record", dnsName)
-	}
-	return record, nil
-}
-
-// explicitRegistry is the registry field record states, or "" when it states
-// none. The shared parser fills an omitted field with the frozen default, so
-// the field is read here as written.
-func explicitRegistry(record string) string {
-	for _, part := range strings.Split(record, ";") {
-		key, value, ok := strings.Cut(strings.TrimSpace(part), "=")
-		if ok && strings.TrimSpace(key) == "registry" {
-			return strings.TrimSpace(value)
-		}
-	}
-	return ""
 }
 
 // Client is the registry client for a standing identity pinned to pin: it
