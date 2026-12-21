@@ -95,7 +95,7 @@ jobs:
           retention-days: 7
 
   publish:
-    name: Publish or draft the GitHub Release and read it back
+    name: Draft the GitHub Release, read it back, and publish it while no key is pinned
     if: github.event_name == 'push'
     needs: build
     runs-on: ubuntu-latest
@@ -111,17 +111,19 @@ jobs:
         with:
           name: aweb-release
           path: release
-      # The commit the remote tag names now: the files go out only if it is
-      # the commit they were built from (docs/release.md: one exact tested
-      # commit), and are read back only while it still is.
-      # How they go out follows this commit's release pins, as the installer
-      # built from them does (scripts/aweb-release-verify.cjs pinned):
-      # - checksums: no release key is pinned yet. The verified files are
-      #   published, and checksums.txt is the installer's check, as for 0.1.0.
-      # - signed: the files are drafted without the signature; the operator
-      #   signs the statement, uploads release-manifest.sig and publishes the
-      #   draft (docs/release.md).
-      - name: Publish or draft the verified files
+      # The commit the remote tag names now: the files are drafted only if it
+      # is the commit they were built from (docs/release.md: one exact tested
+      # commit), read back only while it still is, and published only while
+      # it still is. Every release starts as a draft and is read back before
+      # anyone can install it. What happens next follows this commit's
+      # release pins, as the installer built from them does
+      # (scripts/aweb-release-verify.cjs pinned):
+      # - checksums: no release key is pinned yet. The read-back draft is
+      #   published, and checksums.txt is the installer's check.
+      # - signed: the draft waits without the signature; the operator signs
+      #   the statement, uploads release-manifest.sig and publishes the draft
+      #   (docs/release.md).
+      - name: Draft the verified files
         id: release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -130,8 +132,7 @@ jobs:
           version="${GITHUB_REF_NAME#aweb-v}"
           check="$(node scripts/aweb-release-verify.cjs --pins scripts/aweb-release-pins.json pinned)"
           case "$check" in
-            checksums) draft=() ;;
-            signed) draft=(--draft) ;;
+            checksums|signed) ;;
             *) echo "the release pins answered $check" >&2; exit 1 ;;
           esac
           echo "check=$check" >> "$GITHUB_OUTPUT"
@@ -141,11 +142,11 @@ jobs:
           scripts/build-aweb-release.sh --verify release --version "$version" --commit "$tagged"
           prerelease=()
           [[ "$version" == *-rc.* ]] && prerelease=(--prerelease)
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag "${draft[@]}" \
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
             --title "aweb $version" "${prerelease[@]}" \
             --notes "The aweb client $version for macOS (Apple silicon) and Linux (x86-64 and arm64). Install it as docs/native-aweb-install.md says." \
             release/*
-      - name: Read the release back
+      - name: Read the draft back
         env:
           GH_TOKEN: ${{ github.token }}
           CHECK: ${{ steps.release.outputs.check }}
@@ -155,12 +156,21 @@ jobs:
           gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --dir readback
           tagged="$(scripts/aweb-release-tag-commit.sh "$GITHUB_REF_NAME")"
           [[ "$tagged" == "$GITHUB_SHA" ]] \
-            || { echo "$GITHUB_REF_NAME now names $tagged, not $GITHUB_SHA, which this run built and released" >&2; exit 1; }
+            || { echo "$GITHUB_REF_NAME now names $tagged, not $GITHUB_SHA, which this run built and drafted" >&2; exit 1; }
           scripts/build-aweb-release.sh --verify readback --version "$version" --commit "$tagged"
           cmp release/checksums.txt readback/checksums.txt
           cmp release/release-statement.txt readback/release-statement.txt
           if [[ "$CHECK" == signed ]]; then
             echo "Drafted $GITHUB_REF_NAME at $tagged. Sign its release-statement.txt and publish it with --commit $tagged, as docs/release.md says." >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "Published $GITHUB_REF_NAME at $tagged, unsigned: no release key is pinned, so checksums.txt is the installer's check." >> "$GITHUB_STEP_SUMMARY"
           fi
+      - name: Publish the read-back draft, while no release key is pinned
+        if: steps.release.outputs.check == 'checksums'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tagged="$(scripts/aweb-release-tag-commit.sh "$GITHUB_REF_NAME")"
+          [[ "$tagged" == "$GITHUB_SHA" ]] \
+            || { echo "$GITHUB_REF_NAME now names $tagged, not $GITHUB_SHA; the draft stays a draft" >&2; exit 1; }
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false
+          echo "Published $GITHUB_REF_NAME at $tagged, unsigned: no release key is pinned, so checksums.txt is the installer's check." >> "$GITHUB_STEP_SUMMARY"

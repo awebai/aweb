@@ -159,3 +159,51 @@ async def test_status_sharing_is_limited_to_the_waiting_batch():
         assert later_result[0] > first_result[0]
     finally:
         await budget.close()
+
+
+@pytest.mark.asyncio
+async def test_a_read_queued_behind_one_same_team_read_is_served():
+    # Two people's streams on one team ask at the same moment: the team pace
+    # holds the second read for a second, which must not refuse it.
+    budget = MailChangeReadBudget()
+    issuer, team = "https://issuer.test", "team:test"
+
+    async def read():
+        return "active"
+
+    try:
+        for _ in range(5):
+            first = asyncio.create_task(
+                budget.observe((issuer, team, "key", "alice", "fp-a"), read)
+            )
+            second = asyncio.create_task(
+                budget.observe((issuer, team, "key", "bob", "fp-b"), read)
+            )
+            (a_began, _), (b_began, _) = await asyncio.wait_for(
+                asyncio.gather(first, second), 5
+            )
+            assert b_began - a_began >= 1
+            await asyncio.sleep(1)
+    finally:
+        await budget.close()
+
+
+@pytest.mark.asyncio
+async def test_a_read_queued_behind_two_same_team_reads_is_refused():
+    budget = MailChangeReadBudget()
+    issuer, team = "https://issuer.test", "team:test"
+
+    async def read():
+        return "active"
+
+    try:
+        reads = [
+            asyncio.create_task(budget.observe((issuer, team, "key", who, who), read))
+            for who in ("alice", "bob", "carol")
+        ]
+        results = await asyncio.wait_for(
+            asyncio.gather(*reads, return_exceptions=True), 5
+        )
+        assert [isinstance(r, TimeoutError) for r in results] == [False, False, True]
+    finally:
+        await budget.close()

@@ -704,6 +704,28 @@ async def _cleanup_chat_participants(
     """Remove live session membership and retain canonical conversation history."""
     if not agent_ids:
         return (), 0, []
+    # The participant delete removes participant-state rows (its trigger)
+    # and the wait clear updates the session row. A send takes the session
+    # row first, for its seq, then the state rows: take every affected
+    # session row first too, in one order, so the two never deadlock.
+    await db.fetch_all(
+        """
+        SELECT s.session_id FROM {{tables.chat_sessions}} s
+        WHERE s.team_id = $2
+          AND (
+              s.wait_started_by = ANY($1::uuid[])
+              OR EXISTS (
+                  SELECT 1 FROM {{tables.chat_participants}} p
+                  WHERE p.session_id = s.session_id
+                    AND p.agent_id = ANY($1::uuid[])
+              )
+          )
+        ORDER BY s.session_id
+        FOR NO KEY UPDATE OF s
+        """,
+        agent_ids,
+        team_id,
+    )
     rows = await db.fetch_all(
         """
         DELETE FROM {{tables.chat_participants}} p
