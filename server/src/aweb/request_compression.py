@@ -63,40 +63,47 @@ class RequestDecompressionMiddleware:
                 scope, receive, advertised_send
             )
 
+        app_receive = receive
         try:
             codings = [
                 v.strip().lower()
                 for k, v in scope["headers"]
                 if k.lower() == b"content-encoding"
             ]
-            if not codings or codings == [b"identity"]:
-                await self.app(scope, receive, advertised_send)
-                return
-            if codings != [b"gzip"]:
-                raise _DecodeRefusal(415, "Unsupported Content-Encoding")
+            if codings and codings != [b"identity"]:
+                if codings != [b"gzip"]:
+                    raise _DecodeRefusal(415, "Unsupported Content-Encoding")
+                body = await self._decode(receive)
+                if body is None:  # Client disconnected before completing the upload.
+                    return
+                scope = dict(scope)
+                scope["headers"] = [
+                    (k, v)
+                    for k, v in scope["headers"]
+                    if k.lower()
+                    not in {
+                        b"content-encoding",
+                        b"content-length",
+                        b"transfer-encoding",
+                    }
+                ] + [(b"content-length", str(len(body)).encode("ascii"))]
+                replayed = False
 
-            body = await self._decode(receive)
-            if body is None:  # Client disconnected before completing the upload.
-                return
-            scope = dict(scope)
-            scope["headers"] = [
-                (k, v)
-                for k, v in scope["headers"]
-                if k.lower()
-                not in {b"content-encoding", b"content-length", b"transfer-encoding"}
-            ] + [(b"content-length", str(len(body)).encode("ascii"))]
-            replayed = False
+                async def decoded_receive() -> Message:
+                    nonlocal replayed
+                    if not replayed:
+                        replayed = True
+                        return {
+                            "type": "http.request",
+                            "body": body,
+                            "more_body": False,
+                        }
+                    return await receive()
 
-            async def decoded_receive() -> Message:
-                nonlocal replayed
-                if not replayed:
-                    replayed = True
-                    return {"type": "http.request", "body": body, "more_body": False}
-                return await receive()
-
-            await self.app(scope, decoded_receive, advertised_send)
+                app_receive = decoded_receive
         except _DecodeRefusal as exc:
             await refuse(exc.status, exc.detail)
+            return
         except Exception:
             # This wrapper sits outside framework error handling. Preserve a
             # bounded response even if the decoder itself has an internal bug.
@@ -104,8 +111,15 @@ class RequestDecompressionMiddleware:
             logger.exception("Request processing failed at decompression boundary")
             if not started:
                 await refuse(500, "Internal server error")
-            # Preserve the ASGI server's exception handling after responding,
-            # just as Starlette's ServerErrorMiddleware does.
+            raise
+        try:
+            await self.app(scope, app_receive, advertised_send)
+        except Exception:
+            # The application's error is not a decompression fault: the ASGI
+            # server logs it once. Keep the bounded, advertised response, then
+            # preserve the server's handling, as ServerErrorMiddleware does.
+            if not started:
+                await refuse(500, "Internal server error")
             raise
 
     async def _decode(self, receive: Receive) -> bytes | None:
