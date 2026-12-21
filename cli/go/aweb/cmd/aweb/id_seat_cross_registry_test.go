@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"strings"
@@ -132,11 +133,16 @@ func TestASeatAcrossTwoRegistriesStandsOnItsMachinesKeptStatement(t *testing.T) 
 	// its handle. Its next request is refused standing_denied, connects again
 	// once, now carrying its machine's statement, and is retried, without the
 	// agent being restarted (aweb-adyx.43.3.1, ask 2).
-	if run := inbox(); run.exit != 0 || !strings.Contains(string(run.stderr), "Connected again with this machine's ID statement") {
-		t.Fatalf("the running seat once its machine keeps a statement: exit %d; %s %s; want admitted after one reconnect", run.exit, run.stdout, run.stderr)
+	var notice bytes.Buffer
+	previousNotice := reconnectNotice
+	reconnectNotice = &notice
+	t.Cleanup(func() { reconnectNotice = previousNotice })
+	if run := inbox(); run.exit != 0 || !strings.Contains(notice.String(), "Connected again with this machine's ID statement") {
+		t.Fatalf("the running seat once its machine keeps a statement: exit %d; %s; notice %q; want admitted after one reconnect", run.exit, run.stdout, notice.String())
 	}
-	if run := inbox(); run.exit != 0 || strings.Contains(string(run.stderr), "Connected again") {
-		t.Fatalf("the seat after it reconnected: exit %d; %s %s; want admitted with no second reconnect", run.exit, run.stdout, run.stderr)
+	notice.Reset()
+	if run := inbox(); run.exit != 0 || notice.Len() != 0 {
+		t.Fatalf("the seat after it reconnected: exit %d; %s; notice %q; want admitted with no second reconnect", run.exit, run.stdout, notice.String())
 	}
 
 	// A kept statement for another certificate is not carried.
