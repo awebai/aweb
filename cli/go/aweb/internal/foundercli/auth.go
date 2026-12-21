@@ -32,7 +32,7 @@ var errSelectedFounder = errors.New("the selected own-domain person has no hoste
 
 // selectionConflict is a sign-in flag that names another sign-in than the
 // one in use. Its text is for commands that take ADDRESS.
-type selectionConflict struct{ flag, value, text string }
+type selectionConflict struct{ flag, text string }
 
 func (e *selectionConflict) Error() string { return e.text }
 
@@ -50,15 +50,15 @@ func authOptions(cmd *cobra.Command, address string) (founderauth.Options, error
 		return o, errSelectedFounder
 	}
 	if cmd.Flags().Changed("service") && !awid.SameRegistryOrigin(o.Origin, s.Origin) {
-		return o, &selectionConflict{flag: "service", value: o.Origin, text: "the selected sign-in belongs to another service; supply its ADDRESS explicitly"}
+		return o, &selectionConflict{flag: "service", text: "the selected sign-in belongs to another service; supply its ADDRESS explicitly"}
 	}
 	if cmd.Flags().Changed("registry") && !awid.SameRegistryOrigin(o.Registry, s.Registry) {
-		return o, &selectionConflict{flag: "registry", value: o.Registry, text: "the selected sign-in has another registry pin; supply its ADDRESS explicitly"}
+		return o, &selectionConflict{flag: "registry", text: "the selected sign-in has another registry pin; supply its ADDRESS explicitly"}
 	}
 	if cmd.Flags().Changed("auth-home") {
 		home, err := filepath.Abs(o.Home)
 		if err != nil || home != s.Home {
-			return o, &selectionConflict{flag: "auth-home", value: o.Home, text: "the selected sign-in has another protected home; supply its ADDRESS explicitly"}
+			return o, &selectionConflict{flag: "auth-home", text: "the selected sign-in has another protected home; supply its ADDRESS explicitly"}
 		}
 	}
 	o.Origin, o.Address, o.Home, o.Registry, o.IssuerDomain = s.Origin, s.Address, s.Home, s.Registry, s.Domain
