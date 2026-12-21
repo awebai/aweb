@@ -62,6 +62,15 @@ against the release's `checksums.txt` before it installs anything. If the
 checksums are missing, or a file doesn't match them, it stops and installs
 nothing.
 
+Releases after aweb 0.1.2 also carry a GitHub build attestation on every file,
+from aweb's release workflow; 0.1.2 and earlier have none. To check a file you
+downloaded, with the [GitHub CLI](https://cli.github.com), name its release in
+both places:
+
+```sh
+gh attestation verify aweb-1.2.3-darwin-arm64.tar.gz --repo awebai/aweb --signer-workflow awebai/aweb/.github/workflows/aweb-release.yml --source-ref refs/tags/aweb-v1.2.3
+```
+
 To install a particular release, name it in the last line. On macOS:
 
 ```sh
