@@ -79,7 +79,8 @@ func TestInstalledPairRunsTheOrganisationsSchedule(t *testing.T) {
 	}
 	useFramework(t, newOrgClient(t).framework)
 	w, selection, env := installedPairStack(t, ctx, home)
-	world := scheduleIn(t, ctx, w, source)
+	// The mirror serves the commit the installed pair's catalog fetches.
+	world := scheduleIn(t, ctx, w, source, filepath.Join(filepath.Dir(bin), "framework"))
 	receipt["applied"] = map[string]string{"organization": w.domain, "definition_commit": world.commit}
 	// The framework names its cache of a repository by its key
 	// (framework/lib/remote.mjs cacheDirOf); a failed git call's cache is

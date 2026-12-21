@@ -33,7 +33,10 @@ func TestAnOrganisationsScheduleStartsItsAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	pair := fixtureFrameworkPair(t)
-	world := scheduledOrganisation(t, t.Context(), source)
+	// The pair as scripts/build-aweb-dev-pair.sh builds it: its catalog's
+	// oats.framework is the build's own commit, which the framework fetches.
+	devPairCatalog(t, filepath.Join(pair, "framework"), source)
+	world := scheduledOrganisation(t, t.Context(), source, filepath.Join(pair, "framework"))
 	w := world.w
 
 	// The machine is the person's, as aweb machine add makes it.
@@ -101,16 +104,17 @@ type scheduledWorld struct {
 	souls, tagCommit string
 }
 
-func scheduledOrganisation(t *testing.T, ctx context.Context, source string) scheduledWorld {
+func scheduledOrganisation(t *testing.T, ctx context.Context, source, pairFramework string) scheduledWorld {
 	t.Helper()
 	useFramework(t, newOrgClient(t).framework)
 	w := newFoundedWorld(t, ctx)
-	return scheduleIn(t, ctx, w, source)
+	return scheduleIn(t, ctx, w, source, pairFramework)
 }
 
 // scheduleIn applies the organisation of scheduledWorld in w; its file is read
 // by the repository's framework in this process, as org apply's own tests do.
-func scheduleIn(t *testing.T, ctx context.Context, w foundedWorld, source string) scheduledWorld {
+// The mirror serves the package the pair at pairFramework asks for.
+func scheduleIn(t *testing.T, ctx context.Context, w foundedWorld, source, pairFramework string) scheduledWorld {
 	t.Helper()
 	o := foundedOrg{w}
 	t.Chdir(w.directory)
@@ -155,24 +159,30 @@ func scheduleIn(t *testing.T, ctx context.Context, w foundedWorld, source string
 		t.Fatalf("applied from %v, not the commit %s", got, commit)
 	}
 	writeFileMode(t, filepath.Join(w.directory, "aweb-local.yaml"), "organization: github.com/acme/org\nmachine: product/build-1\n", 0o644)
-	remote, ref, mirror := frameworkMirror(t, ctx, source)
-	return scheduledWorld{w: w, commit: commit, remote: remote, ref: ref, souls: souls, tagCommit: git(mirror, "rev-parse", "refs/tags/"+ref+"^{commit}"), mirror: []string{"GIT_CONFIG_COUNT=2",
+	remote, ref, mirror, tagCommit := frameworkMirror(t, ctx, source, pairFramework)
+	return scheduledWorld{w: w, commit: commit, remote: remote, ref: ref, souls: souls, tagCommit: tagCommit, mirror: []string{"GIT_CONFIG_COUNT=2",
 		"GIT_CONFIG_KEY_0=url.file://" + mirror + ".insteadOf", "GIT_CONFIG_VALUE_0=" + remote,
 		"GIT_CONFIG_KEY_1=protocol.file.allow", "GIT_CONFIG_VALUE_1=always"}}
 }
 
-// frameworkMirror is a repository on this machine holding the oats.framework
-// package of the framework at source, at the tag source's catalog pins: what
-// that tag holds when it is cut from this source. remote is the catalog's
-// repository, which git is to fetch from mirror instead, and ref its tag.
-func frameworkMirror(t *testing.T, ctx context.Context, source string) (remote, ref, mirror string) {
+// frameworkMirror is a repository on this machine holding the commit of
+// source's repository that the catalog at pairFramework fetches oats.framework
+// at: its pair's own commit (scripts/build-aweb-dev-pair.sh, which the
+// framework fetches as is; framework/lib/packages.mjs catalogRefFor), else
+// source's HEAD, which the catalog's tag names when it is cut there. The tag
+// names that commit in the mirror too. remote is the catalog's repository,
+// which git is to fetch from mirror instead.
+func frameworkMirror(t *testing.T, ctx context.Context, source, pairFramework string) (remote, ref, mirror, commit string) {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(source, "package-catalog.json"))
+	raw, err := os.ReadFile(filepath.Join(pairFramework, "package-catalog.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var catalog struct {
-		Packages map[string]struct{ URL, Ref, Path string } `json:"packages"`
+		Packages map[string]struct {
+			URL, Ref, Path string
+			Pair           *struct{ Commit string } `json:"pair"`
+		} `json:"packages"`
 	}
 	if err := json.Unmarshal(raw, &catalog); err != nil {
 		t.Fatal(err)
@@ -181,23 +191,61 @@ func frameworkMirror(t *testing.T, ctx context.Context, source string) (remote, 
 	if pkg.URL == "" || pkg.Ref == "" || pkg.Path != "framework/oats-package" {
 		t.Fatalf("the catalog's oats.framework: %+v", pkg)
 	}
-	work := canonicalDir(t)
-	if err := os.Mkdir(filepath.Join(work, "framework"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	// cp -a keeps the package's own links (a soul's CLAUDE.md to its AGENTS.md).
-	if out, err := exec.CommandContext(ctx, "cp", "-a", filepath.Join(source, "oats-package"), filepath.Join(work, pkg.Path)).CombinedOutput(); err != nil {
-		t.Fatalf("copy the package: %v %s", err, out)
-	}
-	mirror = filepath.Join(canonicalDir(t), "aweb.git")
-	for _, args := range [][]string{{"-C", work, "init", "-q"}, {"-C", work, "add", "-A"},
-		{"-C", work, "-c", "user.name=witness", "-c", "user.email=witness@example.test", "commit", "-q", "-m", "oats.framework"},
-		{"-C", work, "tag", pkg.Ref}, {"clone", "-q", "--bare", "--no-local", work, mirror}} {
-		if out, err := exec.CommandContext(ctx, "git", args...).CombinedOutput(); err != nil {
+	git := func(args ...string) string {
+		t.Helper()
+		out, err := exec.CommandContext(ctx, "git", args...).CombinedOutput()
+		if err != nil {
 			t.Fatalf("git %v: %v %s", args, err, out)
 		}
+		return strings.TrimSpace(string(out))
 	}
-	return pkg.URL, pkg.Ref, mirror
+	repository := git("-C", source, "rev-parse", "--show-toplevel")
+	commit = git("-C", source, "rev-parse", "HEAD")
+	if pkg.Pair != nil {
+		commit = pkg.Pair.Commit
+	}
+	mirror = filepath.Join(canonicalDir(t), "aweb.git")
+	git("init", "-q", "--bare", mirror)
+	git("-C", mirror, "fetch", "-q", "--depth", "1", "--no-tags", "file://"+repository, commit)
+	git("-C", mirror, "update-ref", "refs/tags/"+pkg.Ref, commit)
+	return pkg.URL, pkg.Ref, mirror, commit
+}
+
+// devPairCatalog gives the catalog at pairFramework's oats.framework the pair
+// entry scripts/build-aweb-dev-pair.sh writes into the pair it builds from
+// source's HEAD: "<component version>+<its first 12 digits>" and the commit.
+func devPairCatalog(t *testing.T, pairFramework, source string) {
+	t.Helper()
+	head, err := exec.CommandContext(t.Context(), "git", "-C", source, "rev-parse", "HEAD").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit := strings.TrimSpace(string(head))
+	var component struct{ Version string }
+	if raw, err := os.ReadFile(filepath.Join(source, "oats-package", "oats-package.json")); err != nil || json.Unmarshal(raw, &component) != nil || component.Version == "" {
+		t.Fatalf("the package's version: %v", err)
+	}
+	file := filepath.Join(pairFramework, "package-catalog.json")
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var catalog map[string]any
+	if err := json.Unmarshal(raw, &catalog); err != nil {
+		t.Fatal(err)
+	}
+	entry, _ := catalog["packages"].(map[string]any)["oats.framework"].(map[string]any)
+	if entry == nil {
+		t.Fatal("the catalog has no oats.framework")
+	}
+	entry["pair"] = map[string]string{"version": component.Version + "+" + commit[:12], "commit": commit}
+	out, err := json.MarshalIndent(catalog, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, append(out, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // mirrorPresence is, for each expected NAME=VALUE, whether environment (one
@@ -268,7 +316,7 @@ func TestTheGateCaseDiagnosticsKeepOnlyTheMirror(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	remote, ref, mirror := frameworkMirror(t, t.Context(), source)
+	remote, ref, mirror, _ := frameworkMirror(t, t.Context(), source, source)
 	expected := []string{"GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=url.file://" + mirror + ".insteadOf", "GIT_CONFIG_VALUE_0=" + remote,
 		"GIT_CONFIG_KEY_1=protocol.file.allow", "GIT_CONFIG_VALUE_1=always"}
 	const secret = "s3cret-not-for-a-receipt"
