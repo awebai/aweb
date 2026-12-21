@@ -1215,10 +1215,6 @@ class Journey:
             raise Unexpected(
                 f"the world forwards DNS: {bool(self.state.get('forward_dns'))}, not {bool(CASES[case].get('forward_dns'))}"
             )
-        if self.state.get("second") != CASES[case].get("second"):
-            raise Unexpected(
-                f"the world's second registry is {self.state.get('second')}, not {CASES[case].get('second')}"
-            )
         self.calls = work / "calls"
         self.calls.mkdir()
         self.fs = work / "fs"

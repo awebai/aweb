@@ -99,9 +99,8 @@ mailbox for a code is the operator's own step, outside the record.
      server reads the colleague's ID at the live registry. The CLI exits 0
      after installing the membership even when the connect fails
      (`team_invite.go`, `connectJoined`).
-   - On `false`, stop. Keep the screened refusal, and read the server's
-     records for this connect (`installed_world.service_logs`) before the
-     world goes down.
+   - On `false`, stop. Keep the screened refusal, and have the operator keep
+     the server's log for this connect, screened, before the world goes down.
 5. Mail both ways, then sync on each side. Each command takes `--json`; keep
    the message ID and the outcome.
    - The colleague runs

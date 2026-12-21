@@ -7,10 +7,6 @@ network to SUBNET (compose.test.yaml gives the resolver, the front and SMTP fixe
 registry its served namespaces and a standing signer. The registry signs standing with its configured signer, as a
 deployment's does: its origin is HTTPS, so AWID_STANDING_SIGNING_KEY_FILE loads, and no app code is replaced.
 
-A case may ask for a second registry, at its own origin and serving its own namespaces: the same image behind the
-same front, with its own database, cache and standing signer, as a person's issuer elsewhere is. The first registry
-then serves only the other namespaces.
-
 A case may ask for member standing on its server, as server/docker-compose.own.yml runs it
 (AWEB_MEMBER_STANDING=true): the world is ready only once the server has logged that its standing clock is trusted,
 the line docs/own-servers-install.md has its operator check.
@@ -43,7 +39,6 @@ import string
 import subprocess
 import sys
 import time
-import urllib.parse
 from urllib.parse import urlsplit
 
 from cryptography import x509
@@ -109,10 +104,6 @@ def service_hosts(domain: str, served: dict) -> dict:
 LOSS_PROXY = Path(__file__).resolve().parent / "installed" / "loss_proxy.py"
 LOSS_PATH = re.compile(r"^/v1(/[A-Za-z0-9._:-]+)+$")
 SERVICES = ["dns", "registry-db", "registry-redis", "registry", "world-front"]
-# The second registry's services, when a case asks for one: compose.test.yaml's registry, its database and its cache,
-# under these names in the overlay.
-SECOND_SERVICES = ["registry2-db", "registry2-redis", "registry2"]
-SIGNER2_IN_REGISTRY = "/run/aweb-test/standing2.pem"
 # The registry is ready once its origin answers through the resolver, the front and the run CA. Each attempt is
 # bounded; the whole wait is bounded by READY_DEADLINE on a monotonic clock.
 # Each probe also gets READY_ALLOWANCE beyond its request for its container's own start; the wait as a whole never
@@ -300,44 +291,18 @@ def add_txt(served: dict, name: str, value: str, replace: bool = False) -> dict:
     return zone
 
 
-# Caddy's error log writes a failed request whole (its query and its headers, a custom header's value too) through
-# the default logger, which no site's filter covers: the front writes none.
-FRONT_GLOBAL = "{\n    log default {\n        exclude http.log.error\n    }\n}\n"
-FRONT_LOG = (
-    "    log {\n"
-    "        output stdout\n"
-    "        format filter {\n"
-    "            wrap json\n"
-    "            request>headers delete\n"
-    '            request>uri regexp \\?.*$ ""\n'
-    "            request>remote_port delete\n"
-    "            request>tls delete\n"
-    "            resp_headers delete\n"
-    "            user_id delete\n"
-    "        }\n"
-    "    }\n"
-)
-
-
 def caddyfile(
     origin: str,
     upstream: str = "registry:8010",
     server: bool = False,
     services: dict | None = None,
-    second: str | None = None,
 ) -> str:
     sites = [(origin, upstream)] + (
         [(f"https://{SERVER_HOST}", "server:8000")] if server else []
     )
-    sites += [(second, "registry2:8010")] if second else []
     sites += [(f"https://{host}", route) for host, route in (services or {}).items()]
-    return FRONT_GLOBAL + "".join(
-        f"{site} {{\n    tls /tls/server.pem /tls/server.key\n    reverse_proxy {to}\n"
-        # The front's access log names each request's caller, which the services behind it see only as the
-        # front. Caddy filters it before writing: no request or response header (the service token and ID chain
-        # among them), no query, port, TLS or user field. A failed case keeps its fixed fields alone (service_logs).
-        + FRONT_LOG
-        + "}\n"
+    return "".join(
+        f"{site} {{\n    tls /tls/server.pem /tls/server.key\n    reverse_proxy {to}\n}}\n"
         for site, to in sites
     )
 
@@ -505,12 +470,12 @@ def certificates(tls: Path, hosts: list[str], now: datetime.datetime) -> None:
     )
 
 
-def standing_signer(private: Path, name: str = "standing.pem") -> Path:
+def standing_signer(private: Path) -> Path:
     """A disposable Ed25519 seed in the PEM the registry reads (awid signing.load_signing_key_pem). The registry
     runs as its own user (awid/Dockerfile.release, 1001), so the one mounted file is world-readable; it stays in the
     run's private directory."""
     body = base64.b64encode(secrets.token_bytes(32)).decode("ascii")
-    path = private / name
+    path = private / "standing.pem"
     write(
         path,
         f"-----BEGIN ED25519 PRIVATE KEY-----\n{body}\n-----END ED25519 PRIVATE KEY-----\n".encode(),
@@ -603,16 +568,12 @@ def claim(
     loss: tuple[str, str] | None = None,
     server_image: str | None = None,
     services: str | None = None,
-    second: dict | None = None,
     member_standing: bool = False,
     forward_dns: bool = False,
 ) -> dict:
     """WORK, fresh, for this world alone, and its state naming the project: nothing else is touched, so work that
-    already exists (another world's or not) is refused before any Docker call. SECOND, when given, is the second
-    registry: {"origin": ..., "namespaces": [...]}, its namespaces among NAMESPACES."""
+    already exists (another world's or not) is refused before any Docker call."""
     served = zones(origin, namespaces, FRONT_IP)
-    if second:
-        second = second_registry(second, origin, namespaces, served)
     if member_standing and not server_image:
         raise Refused(
             "member standing is the server's: a world without one cannot have it"
@@ -646,7 +607,6 @@ def claim(
         "dns_ip": DNS_IP,
         "ca_pem": str(work / "world" / "tls" / "ca.pem"),
         "image": awid_image,
-        "second": second,
         "forward_dns": forward_dns,
         "loss": dict(zip(("method", "path"), loss_target(*loss))) if loss else None,
         "server": {
@@ -672,95 +632,6 @@ def claim(
     }
     save(work, state)
     return state
-
-
-def second_registry(
-    second: dict, origin: str, namespaces: list[str], served: dict
-) -> dict:
-    """The second registry's origin and namespaces, checked, with its host's zone added to SERVED: an HTTPS origin
-    other than the first's, in a zone of its own, serving some of NAMESPACES and leaving the first at least one."""
-    other, theirs = second.get("origin", ""), list(second.get("namespaces") or [])
-    if not other.startswith("https://") or other == origin:
-        raise Refused(
-            f"the second registry's origin {other!r} is not an HTTPS origin of its own"
-        )
-    if (
-        not theirs
-        or not set(theirs) <= set(namespaces)
-        or set(theirs) == set(namespaces)
-    ):
-        raise Refused(
-            f"the second registry's namespaces {theirs} must be some, not all, of {namespaces}"
-        )
-    host = registry_host(other)
-    zone = host.split(".", 1)[1] if host.count(".") >= 1 else ""
-    if not zone:
-        raise Refused(f"{other} names no host inside a zone")
-    for name in served:
-        if zone == name or zone.endswith("." + name) or name.endswith("." + zone):
-            raise Refused(f"the second registry's zone {zone} overlaps the zone {name}")
-    served[zone] = {
-        "name": zone,
-        "serial": 1,
-        "registry": True,
-        "records": [[f"{host}.", "A", FRONT_IP]],
-    }
-    return {"origin": other, "namespaces": theirs}
-
-
-def second_services(work: Path, state: dict, signer: Path) -> dict:
-    """compose.test.yaml's registry, database and cache again, as registry2: its own origin, namespaces and standing
-    signer, on the same network, resolver and run CA."""
-    second = state["second"]
-    return {
-        "registry2-db": {
-            "image": "postgres:16-alpine",
-            "environment": {"POSTGRES_HOST_AUTH_METHOD": "trust"},
-            "tmpfs": ["/var/lib/postgresql/data"],
-            "networks": ["services"],
-            "healthcheck": {
-                "test": ["CMD-SHELL", "pg_isready -U postgres"],
-                "interval": "2s",
-                "timeout": "5s",
-                "retries": 30,
-            },
-        },
-        "registry2-redis": {
-            "image": "redis:7-alpine",
-            "tmpfs": ["/data"],
-            "networks": ["services"],
-            "healthcheck": {
-                "test": ["CMD", "redis-cli", "ping"],
-                "interval": "2s",
-                "timeout": "5s",
-                "retries": 30,
-            },
-        },
-        "registry2": {
-            "image": state["awid_image"],
-            "dns": [DNS_IP],
-            "environment": {
-                "AWID_DATABASE_URL": "postgresql://postgres@registry2-db:5432/postgres",
-                "AWID_REDIS_URL": "redis://registry2-redis:6379/0",
-                "AWID_DB_SCHEMA": "awid",
-                "AWID_HOST": "0.0.0.0",
-                "AWID_PORT": "8010",
-                "AWID_PUBLIC_ORIGINS": second["origin"],
-                "AWID_SERVED_NAMESPACES": ",".join(second["namespaces"]),
-                "AWID_STANDING_SIGNING_KEY_FILE": SIGNER2_IN_REGISTRY,
-                "SSL_CERT_FILE": "/etc/aweb-test/ca.pem",
-            },
-            "volumes": [
-                f"{work / 'world' / 'tls' / 'ca.pem'}:/etc/aweb-test/ca.pem:ro",
-                f"{signer}:{SIGNER2_IN_REGISTRY}:ro",
-            ],
-            "networks": ["services"],
-            "depends_on": {
-                "registry2-db": {"condition": "service_healthy"},
-                "registry2-redis": {"condition": "service_healthy"},
-            },
-        },
-    }
 
 
 def refuse_overlapping_network(work: Path, state: dict, run) -> None:
@@ -817,11 +688,6 @@ def start(work: Path, state: dict, run=subprocess.run, clock=time) -> dict:
         [
             registry_host(state["origin"]),
             *([SERVER_HOST] if state["server"] else []),
-            *(
-                [registry_host(state["second"]["origin"])]
-                if state.get("second")
-                else []
-            ),
             *(state["services"]["hosts"].values() if state["services"] else []),
         ],
         datetime.datetime.now(datetime.timezone.utc),
@@ -843,19 +709,10 @@ def start(work: Path, state: dict, run=subprocess.run, clock=time) -> dict:
             "loss:8010" if state["loss"] else "registry:8010",
             server=bool(state["server"]),
             services=state["services"]["routes"] if state["services"] else None,
-            second=state["second"]["origin"] if state.get("second") else None,
         ),
         encoding="utf-8",
     )
-    second = state.get("second")
-    first = [
-        n for n in state["namespaces"] if not second or n not in second["namespaces"]
-    ]
-    services = overlay(first, standing_signer(private))
-    if second:
-        services["services"].update(
-            second_services(work, state, standing_signer(private, "standing2.pem"))
-        )
+    services = overlay(state["namespaces"], standing_signer(private))
     if state["loss"]:
         (work / "loss").mkdir(mode=0o700)
         # Mounted from WORK, on the gate's bind root: a lane's checkout is a named volume the daemon cannot bind.
@@ -884,7 +741,6 @@ def start(work: Path, state: dict, run=subprocess.run, clock=time) -> dict:
             *(["smtp"] if state["smtp"] else []),
             *(["loss"] if state["loss"] else []),
             *(SERVER_SERVICES if state["server"] else []),
-            *(SECOND_SERVICES if state.get("second") else []),
         ),
         work,
         state,
@@ -895,8 +751,6 @@ def start(work: Path, state: dict, run=subprocess.run, clock=time) -> dict:
                 f"the world's services did not start (exit {started.returncode}): {tail(started.stderr)}"
             )
         wait_ready(work, state, run, clock, state["origin"] + "/health")
-        if state.get("second"):
-            wait_ready(work, state, run, clock, state["second"]["origin"] + "/health")
         if state["services"]:
             wait_ready(work, state, run, clock, state["services"]["mail"]["ready"])
         if state["server"]:
@@ -934,7 +788,6 @@ def up(
     loss: tuple[str, str] | None = None,
     server_image: str | None = None,
     services: str | None = None,
-    second: dict | None = None,
     member_standing: bool = False,
     forward_dns: bool = False,
 ) -> dict:
@@ -951,308 +804,12 @@ def up(
             loss,
             server_image,
             services,
-            second,
             member_standing,
             forward_dns,
         ),
         run=run,
         clock=clock,
     )
-
-
-# What a failed case keeps of its world's services: each one's last LOG_LINES, read through fixed records.
-LOG_LINES = 200
-SERVICE_LINE = re.compile(r"^(registry2|registry|server|world-front)-\d+\s+\|\s?(.*)$")
-ACCESS_LINE = re.compile(
-    r'^(?:INFO|WARNING|ERROR):\s+\S+ - "([A-Z]+) (\S+) HTTP/[0-9.]+" ([1-5]\d\d)\b'
-)
-# The requests a member's join, connect and ID-tree check make, each a full template: its {} slots are always
-# replaced, whatever they hold (the server's connect, and the registry reads behind its ID-tree check:
-# awid/registry.py). Any other request is withheld.
-ROUTES = (
-    ("POST", "/v1/connect"),
-    ("POST", "/v1/id-certificates/status"),
-    ("GET", "/v1/namespaces/{}"),
-    ("GET", "/v1/namespaces/{}/teams/{}"),
-    ("GET", "/v1/namespaces/{}/teams/{}/revocations"),
-    ("GET", "/v1/namespaces/{}/teams/{}/certificates/{}/status"),
-    ("POST", "/v1/namespaces/{}/teams/{}/certificates"),
-    ("GET", "/v1/namespaces/{}/addresses/{}"),
-    ("GET", "/v1/did/{}"),
-    ("GET", "/v1/did/{}/key"),
-    ("GET", "/v1/did/{}/full"),
-    ("GET", "/v1/registry/signing-key"),
-    ("GET", "/v1/revocation-feed"),
-)
-ROUTE_PATTERNS = [
-    (
-        method,
-        template,
-        re.compile("^" + re.escape(template).replace(r"\{\}", "[^/]+") + "$"),
-    )
-    for method, template in ROUTES
-]
-# The ID-tree log lines, by their fixed text and the service that logs them. The server's: its refusal
-# (server/src/aweb/id_chain_auth.py), which alone keeps what follows it, and only when that is one whole reason
-# code the public source spells (awid/src); and its cached-evidence failure (awid/identity_observation.py). Each
-# registry's: the DNS lookup failure its status handler answers 503 for
-# (awid_service/routes/id_certificates.py), kept without its domain or exception.
-REFUSED = "ID-tree request refused: "
-# The server's identity-tree status refresh failure (awid/registry.py, _refresh_id_status), kept with its exception
-# class alone and only when that is one of the classes its handler names, or theirs in awid: anything else is
-# "(another class)". Its malformed-status and identity-binding failures keep their fixed text alone.
-REFRESH_FAILED = "AWID identity-tree status refresh failed for "
-REFRESH_CLASS = re.compile(r"^\S+: ([A-Za-z_][A-Za-z0-9_]*)\(")
-REFRESH_CLASSES = {
-    "DnsVerificationError",
-    "DnsLookupError",
-    "RegistryError",
-    "RegistryThrottled",
-    "DIDKeyNotFoundError",
-    "ValueError",
-    "OSError",
-    "TimeoutError",
-    "ConnectionError",
-    "ConnectionRefusedError",
-    "ConnectionResetError",
-}
-MALFORMED = ("AWID identity-tree status for ", " is malformed; no evidence is served")
-SERVER_FIXED = ("Identity binding registry dependency failed",)
-MESSAGES = {
-    "server": ("ID-tree cached evidence failed", *SERVER_FIXED),
-    "registry": ("ID-tree DNS authority lookup unavailable for",),
-    "registry2": ("ID-tree DNS authority lookup unavailable for",),
-}
-REASON = re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)+")
-REASON_SOURCE = "awid/src"
-
-
-def reason_codes(repo: Path = REPO) -> set:
-    """The snake_case string literals of the registry library's public source: the words a refusal reason may be."""
-    literal = re.compile(r'"(' + REASON.pattern + r')"')
-    return {
-        code
-        for path in sorted((repo / REASON_SOURCE).rglob("*.py"))
-        for code in literal.findall(path.read_text(encoding="utf-8", errors="replace"))
-    }
-
-
-def template_of(method: str, path: str) -> str | None:
-    """A known request's template, its query dropped and every slot replaced; None for any other."""
-    path = path.split("?", 1)[0].split("#", 1)[0]
-    for known, template, pattern in ROUTE_PATTERNS:
-        if method == known and pattern.match(path):
-            return template
-    return None
-
-
-def front_line(record: dict, callers: dict, hosts: dict) -> str | None:
-    """A front access record as `front CALLER METHOD TARGET TEMPLATE STATUS`: its caller named from the world's own
-    containers (other when none is at that address), its target from the world's own hosts; no header, address,
-    query or slot value. None for a host or request the world does not know."""
-    request = record.get("request")
-    status = record.get("status")
-    if (
-        not isinstance(request, dict)
-        or type(status) is not int
-        or not 100 <= status <= 599
-    ):
-        return None
-    method, host, uri = request.get("method"), request.get("host"), request.get("uri")
-    if not all(isinstance(v, str) for v in (method, host, uri)):
-        return None
-    target = hosts.get(host.split(":", 1)[0])
-    template = template_of(method, uri)
-    if target is None or template is None:
-        return None
-    caller = callers.get(request.get("remote_ip"), "other")
-    return f"front {caller} {method} {target} {template} {status}"
-
-
-def screened_line(
-    service: str, payload: str, reasons: set, callers=None, hosts=None
-) -> str | None:
-    """One service line as a fixed record, or None. A request: its method, template and status; at the front, its
-    caller and target too. An ID-tree line its own service logs: its fixed text, for the server's refusal its
-    reason code, and for its status refresh failure its exception class."""
-    if service == "world-front":
-        try:
-            record = json.loads(payload)
-        except ValueError:
-            return None
-        return (
-            front_line(record, callers or {}, hosts or {})
-            if isinstance(record, dict)
-            else None
-        )
-    access = ACCESS_LINE.match(payload)
-    if access:
-        method, path, status = access.groups()
-        template = template_of(method, path)
-        return f"{service} {method} {template} {status}" if template else None
-    try:
-        record = json.loads(payload)
-    except ValueError:
-        return None
-    message = record.get("message") if isinstance(record, dict) else None
-    if not isinstance(message, str):
-        return None
-    if service == "server" and message.startswith(REFUSED):
-        reason = message[len(REFUSED) :]
-        if REASON.fullmatch(reason) and reason in reasons:
-            return f'{service} "{REFUSED.strip()}" {reason}'
-        return f'{service} "{REFUSED.strip()}" (reason withheld)'
-    if service == "server" and message.startswith(REFRESH_FAILED):
-        named = REFRESH_CLASS.match(message[len(REFRESH_FAILED) :])
-        cls = (
-            named.group(1)
-            if named and named.group(1) in REFRESH_CLASSES
-            else "(another class)"
-        )
-        return f'{service} "{REFRESH_FAILED.strip()}" {cls}'
-    if (
-        service == "server"
-        and message.startswith(MALFORMED[0])
-        and message.endswith(MALFORMED[1])
-    ):
-        return f'{service} "AWID identity-tree status is malformed"'
-    for fixed in MESSAGES.get(service, ()):
-        if message.startswith(fixed):
-            return f'{service} "{fixed}"'
-    return None
-
-
-def screened_logs(
-    stdout: str, stderr: str, reasons: set, callers=None, hosts=None
-) -> str:
-    """Both streams as fixed records, in order, then how many lines each source withheld."""
-    kept, withheld = [], {}
-    for line in [*(stdout or "").splitlines(), *(stderr or "").splitlines()]:
-        if not line.strip():
-            continue
-        labelled = SERVICE_LINE.match(line)
-        service = labelled.group(1) if labelled else "compose"
-        screened = (
-            screened_line(service, labelled.group(2), reasons, callers, hosts)
-            if labelled
-            else None
-        )
-        if screened is None:
-            withheld[service] = withheld.get(service, 0) + 1
-        else:
-            kept.append(screened)
-    kept += [
-        f"({source}: {count} lines withheld)"
-        for source, count in sorted(withheld.items())
-    ]
-    return "".join(line + "\n" for line in kept)
-
-
-def service_logs(
-    work: Path,
-    state,
-    run=subprocess.run,
-    timeout: float = COMMAND_TIMEOUT,
-    reasons=None,
-    clock=time,
-) -> str:
-    """The server's and each registry's last LOG_LINES as fixed records: what a failed case keeps to find its
-    cause. "" for a world that was not claimed; a fixed sentence when the logs could not be read. TIMEOUT bounds
-    the whole read on CLOCK: the logs and then the callers share it, and callers it leaves no time for are
-    unknown while the logs already read are kept."""
-    deadline = clock.monotonic() + timeout
-    if not isinstance(state, dict) or not state.get("project"):
-        return ""
-    services = [
-        "registry",
-        *(["registry2"] if state.get("second") else []),
-        *(["server"] if state.get("server") else []),
-        "world-front",
-    ]
-    try:
-        logged = call(
-            run,
-            compose(
-                work, state, "logs", "--no-color", "--tail", str(LOG_LINES), *services
-            ),
-            work,
-            state,
-            timeout=timeout,
-        )
-    except subprocess.TimeoutExpired:
-        return f"(the services' logs were not read within {timeout:.0f}s)\n"
-    except OSError as error:
-        return f"(the services' logs were not read: {type(error).__name__})\n"
-    if logged.returncode:
-        return f"(the services' logs were not read: exit {logged.returncode})\n"
-    left = deadline - clock.monotonic()
-    if left < CALLERS_MINIMUM:
-        callers, note = {}, "(callers unknown: the read's bound is spent)\n"
-    else:
-        callers, note = world_callers(work, state, run, left)
-    return note + screened_logs(
-        logged.stdout,
-        logged.stderr,
-        reasons if reasons is not None else reason_codes(),
-        callers,
-        world_hosts(state),
-    )
-
-
-# The least time a callers read is started with; less leaves them unknown.
-CALLERS_MINIMUM = 0.5
-
-
-def world_hosts(state: dict) -> dict:
-    """The front's hosts by the fixed name of what they serve."""
-    hosts = {urllib.parse.urlsplit(state["origin"]).hostname: "registry"}
-    second = state.get("second")
-    if isinstance(second, dict) and second.get("origin"):
-        hosts[urllib.parse.urlsplit(second["origin"]).hostname] = "registry2"
-    if state.get("server"):
-        hosts[SERVER_HOST] = "server"
-    return hosts
-
-
-def world_callers(work: Path, state: dict, run, timeout: float) -> tuple[dict, str]:
-    """Each address on the world's network by the fixed name of its container: a service, the person's CLI
-    container (cli), or another container of this world (machine). A note when they could not be read."""
-    try:
-        inspected = call(
-            run,
-            [
-                "docker",
-                "network",
-                "inspect",
-                state["network"],
-                "--format",
-                '{{range .Containers}}{{.Name}} {{.IPv4Address}}{{"\\n"}}{{end}}',
-            ],
-            work,
-            state,
-            timeout=timeout,
-        )
-    except (subprocess.TimeoutExpired, OSError) as error:
-        return {}, f"(callers unknown: {type(error).__name__})\n"
-    if inspected.returncode:
-        return {}, f"(callers unknown: exit {inspected.returncode})\n"
-    project = state["project"]
-    services = {
-        f"{project}-{name}-1": name for name in ("server", "registry", "registry2")
-    }
-    callers = {}
-    for line in inspected.stdout.splitlines():
-        parts = line.split()
-        if len(parts) != 2:
-            continue
-        name, address = parts[0], parts[1].split("/", 1)[0]
-        if name in services:
-            callers[address] = services[name]
-        elif name == f"{project}-cli":
-            callers[address] = "cli"
-        elif name.startswith(f"{project}-"):
-            callers[address] = "machine"
-    return callers, ""
 
 
 def standing_clock(work: Path, state: dict, run) -> None:
@@ -1487,7 +1044,6 @@ def held(
     server_image: str | None = None,
     services: str | None = None,
     outcome: dict | None = None,
-    second: dict | None = None,
     member_standing: bool = False,
     forward_dns: bool = False,
 ):
@@ -1506,7 +1062,6 @@ def held(
             loss,
             server_image,
             services,
-            second,
             member_standing,
             forward_dns,
         ),

@@ -14,7 +14,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "e2e"))
@@ -174,7 +173,7 @@ class Base(unittest.TestCase):
         self.out = Path(tempfile.mkdtemp()) / "lane"
         self.evidence = Path(tempfile.mkdtemp()) / "evidence"
 
-    def run_lane(self, world, journeys, clock=None, logs=None):
+    def run_lane(self, world, journeys, clock=None):
         printed = io.StringIO()
         with redirect_stdout(printed):
             code = lane.lane(
@@ -187,7 +186,6 @@ class Base(unittest.TestCase):
                 build=build,
                 clock=clock or Clock(),
                 environ=self.environ,
-                logs=logs or (lambda work, world, timeout: ""),
             )
         rows = json.loads((self.evidence / "rows.json").read_text())
         passed = sum(r["status"] == "PASSED" for r in rows)
@@ -229,12 +227,9 @@ class Lane(Base):
         )
         self.assertEqual(world.shapes["w4"]["origin"], "https://registry.founder.test")
         self.assertEqual(world.shapes["o"]["origin"], "https://registry.founder.test")
-        # The colleague's ID is at the same registry: a second registry is the manual case's.
-        self.assertIsNone(world.shapes["o"]["second"])
         self.assertEqual(
             world.shapes["o"]["namespaces"], ["awebai.org", "second-org.test"]
         )
-        self.assertIsNone(world.shapes["w4"]["second"])
         self.assertTrue(world.shapes["o"]["member_standing"])
         for case in lane.REQUIRED_CASES:
             if case != "o":
@@ -247,62 +242,6 @@ class Lane(Base):
             journeys.environment["INSTALLED_MACHINE_IMAGE"],
             BUILT["images"]["machine"]["image_id"],
         )
-
-    def test_a_failed_journey_keeps_its_services_screened_logs_and_a_passed_one_none(
-        self,
-    ):
-        asked = []
-
-        def logs(work, world, timeout):
-            asked.append((work.name, timeout))
-            return "registry2 POST /v1/id-certificates/status 503\n"
-
-        self.assertEqual(self.run_lane(World(), Journeys(fails={"l2"}), logs=logs), 1)
-        self.assertEqual(asked, [("l2", lane.LOG_READ_BOUND)])
-        self.assertEqual(
-            (self.evidence / "cases/l2/service-logs.txt").read_text(),
-            "registry2 POST /v1/id-certificates/status 503\n",
-        )
-        self.assertEqual(self.rows()["l2"]["reason"], "scripted")
-        self.assertFalse((self.evidence / "cases/l1/service-logs.txt").exists())
-
-    def test_a_timed_out_journey_whose_log_file_cannot_be_written_keeps_its_own_reason(
-        self,
-    ):
-        write = Path.write_text
-
-        def refusing(path, *args, **kwargs):
-            if path.name == "service-logs.txt":
-                raise PermissionError("read-only")
-            return write(path, *args, **kwargs)
-
-        with mock.patch.object(Path, "write_text", refusing):
-            code = self.run_lane(
-                World(),
-                Journeys(hangs={"l2"}),
-                logs=lambda work, world, timeout: "server POST /v1/connect 503\n",
-            )
-        self.assertEqual(code, 1)
-        row = self.rows()["l2"]
-        self.assertIn("did not finish", row["reason"])
-        self.assertEqual(row["cleanup"], [])
-        self.assertFalse((self.evidence / "cases/l2/service-logs.txt").exists())
-
-    def test_a_journey_that_times_out_keeps_its_services_logs_and_its_own_reason(self):
-        asked = []
-
-        def logs(work, world, timeout):
-            asked.append(work.name)
-            return "server POST /v1/connect 503\n"
-
-        self.assertEqual(self.run_lane(World(), Journeys(hangs={"l2"}), logs=logs), 1)
-        self.assertEqual(asked, ["l2"])
-        self.assertTrue((self.evidence / "cases/l2/service-logs.txt").exists())
-        self.assertIn("did not finish", self.rows()["l2"]["reason"])
-
-    def test_a_failed_journey_with_no_logs_keeps_no_file(self):
-        self.assertEqual(self.run_lane(World(), Journeys(fails={"l2"})), 1)
-        self.assertFalse((self.evidence / "cases/l2/service-logs.txt").exists())
 
     def test_a_failed_journey_fails_its_row_and_the_lane_but_the_next_cases_run(self):
         journeys = Journeys(fails={"l2"})
@@ -762,57 +701,6 @@ class CompletionBound(Base):
         code, timeouts, row = self.run_one(startup=110, journey_seconds=1, deadline=100)
         self.assertEqual(timeouts, [])
         self.assertEqual(row["status"], "FAILED")
-
-
-class FixedClock:
-    def __init__(self, now):
-        self.now = now
-
-    def monotonic(self):
-        return self.now
-
-
-class ServiceLogKeeping(unittest.TestCase):
-    """A failed case's service-log read: bounded by the lane's time left, optional, never the case's verdict."""
-
-    def setUp(self):
-        self.work = Path(tempfile.mkdtemp())
-        self.asked = []
-
-    def keep(self, left, logs=None):
-        def answer(work, world, timeout):
-            self.asked.append(timeout)
-            return "server POST /v1/connect 503\n"
-
-        lane.keep_service_logs(
-            self.work, {}, logs or answer, FixedClock(1000.0), 1000.0 + left
-        )
-        path = self.work / "service-logs.txt"
-        return path.read_text() if path.exists() else None
-
-    def test_the_read_gets_the_lanes_time_left_up_to_its_own_bound(self):
-        self.assertEqual(self.keep(30.0), "server POST /v1/connect 503\n")
-        self.keep(5000.0)
-        self.assertEqual(self.asked, [30.0, lane.LOG_READ_BOUND])
-
-    def test_with_the_bound_spent_nothing_is_read_and_a_sentence_says_so(self):
-        self.assertEqual(
-            self.keep(0.25),
-            "(the services' logs were not read: the lane's completion bound is spent)\n",
-        )
-        self.assertEqual(self.asked, [])
-
-    def test_a_read_that_raises_leaves_a_sentence_not_an_error(self):
-        def broken(work, world, timeout):
-            raise PermissionError("docker.sock")
-
-        self.assertEqual(
-            self.keep(30.0, broken),
-            "(the services' logs were not read: PermissionError)\n",
-        )
-
-    def test_nothing_read_keeps_no_file(self):
-        self.assertIsNone(self.keep(30.0, lambda work, world, timeout: ""))
 
 
 class TimedOutBuildEvidence(Base):

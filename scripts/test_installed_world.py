@@ -51,9 +51,6 @@ class Docker:
         snapshot_hangs=False,
         snapshot_error=None,
         logs="",
-        logs_stderr="",
-        logs_error=None,
-        containers="",
     ):
         self.calls, self.timeouts, self.fail, self.left = [], [], fail or {}, left or {}
         self.probes, self.ready_after, self.clock = 0, ready_after, clock
@@ -64,8 +61,7 @@ class Docker:
         )
         self.owned, self.roster, self.services = list(owned or []), roster, services
         self.snapshot_hangs, self.snapshot_error = snapshot_hangs, snapshot_error
-        self.logs, self.logs_stderr, self.logs_error = logs, logs_stderr, logs_error
-        self.containers = containers
+        self.logs = logs
 
     def __call__(self, argv, timeout=None, **kwargs):
         self.calls.append(list(argv))
@@ -83,9 +79,7 @@ class Docker:
                 return Result(argv, 1, "", self.snapshot_error)
             return Result(argv, 0, self.services, "")
         if argv[:2] == ["docker", "compose"] and "logs" in argv:
-            if self.logs_error is not None and "--tail" in argv:
-                raise self.logs_error
-            return Result(argv, 0, self.logs, self.logs_stderr)
+            return Result(argv, 0, self.logs, "")
         if "ready-probe" in text:
             self.probes += 1
             if self.hang:
@@ -109,8 +103,6 @@ class Docker:
             return Result(
                 argv, 0, "".join(f"{line.split()[0]}\n" for line in self.networks), ""
             )
-        if argv[1:3] == ["network", "inspect"] and ".Containers" in text:
-            return Result(argv, 0, self.containers, "")
         if argv[1:3] == ["network", "inspect"]:
             return Result(argv, 0, "".join(f"{line}\n" for line in self.networks), "")
         readback = {"ps": "container", "volume": "volume", "network": "network"}.get(
@@ -795,124 +787,35 @@ class Server(unittest.TestCase):
 
 
 SELF_HOSTED = "https://registry.founder.test"
-COLLEAGUE = "https://registry.colleague.test"
 OWN_NAMESPACES = ["awebai.org", "second-org.test"]
-SECOND = {"origin": COLLEAGUE, "namespaces": ["second-org.test"]}
 
 
-class SecondRegistry(unittest.TestCase):
-    """Case o's world: the organisation's own registry and server, and a second registry, where its colleague's ID
-    is, behind the same front and resolver."""
-
-    def setUp(self):
-        self.work = Path(tempfile.mkdtemp()) / "world"
-        self.docker = Docker()
-        self.state = world.up(
-            self.work,
-            AWID,
-            CLI,
-            SELF_HOSTED,
-            OWN_NAMESPACES,
-            run=self.docker,
-            clock=Clock(),
-            server_image=SERVER,
-            second=SECOND,
-        )
-
-    def test_the_second_registry_starts_with_its_own_store_and_is_ready_at_its_own_origin(
-        self,
-    ):
-        self.assertEqual(self.state["second"], SECOND)
-        self.assertEqual(self.docker.compose("up")[0][-3:], world.SECOND_SERVICES)
-        live = [" ".join(c) for c in self.docker.calls if "ready-probe" in " ".join(c)]
-        self.assertTrue(any(f"{COLLEAGUE}/health" in c for c in live))
-        self.assertTrue(any(f"{SELF_HOSTED}/health" in c for c in live))
-
-    def test_each_registry_serves_only_its_own_namespaces_and_signs_with_its_own_key(
-        self,
-    ):
-        overlay = json.loads((self.work / "compose-overlay.json").read_text())
-        first = overlay["services"]["registry"]["environment"]
-        second = overlay["services"]["registry2"]["environment"]
-        self.assertEqual(first["AWID_SERVED_NAMESPACES"], "awebai.org")
-        self.assertEqual(second["AWID_SERVED_NAMESPACES"], "second-org.test")
-        self.assertEqual(second["AWID_PUBLIC_ORIGINS"], COLLEAGUE)
-        self.assertEqual(
-            second["AWID_DATABASE_URL"],
-            "postgresql://postgres@registry2-db:5432/postgres",
-        )
-        self.assertEqual(second["AWID_REDIS_URL"], "redis://registry2-redis:6379/0")
-        signers = [
-            v.split(":")[0]
-            for name in ("registry", "registry2")
-            for v in overlay["services"][name]["volumes"]
-            if v.endswith(":ro") and "standing" in v
-        ]
-        self.assertEqual(len(set(signers)), 2)
-        self.assertNotEqual(
-            (self.work / "private/standing.pem").read_bytes(),
-            (self.work / "private/standing2.pem").read_bytes(),
-        )
-        self.assertEqual(overlay["services"]["registry2"]["dns"], [world.DNS_IP])
-
-    def test_the_front_resolver_and_certificate_name_both_registries_and_the_server(
-        self,
-    ):
-        caddy = (self.work / "world/front/Caddyfile").read_text()
-        self.assertIn(f"{COLLEAGUE} {{", caddy)
-        self.assertIn("reverse_proxy registry2:8010", caddy)
-        self.assertIn(
-            f"registry.colleague.test. IN A {world.FRONT_IP}",
-            (self.work / "world/dns/colleague.test.db").read_text(),
-        )
-        self.assertIn(
-            "colleague.test {", (self.work / "world/dns/Corefile").read_text()
-        )
-        leaf = x509.load_pem_x509_certificate(
-            (self.work / "world/tls/server.pem").read_bytes()
-        )
-        names = leaf.extensions.get_extension_for_class(
-            x509.SubjectAlternativeName
-        ).value
-        self.assertEqual(
-            names.get_values_for_type(x509.DNSName),
-            ["registry.founder.test", world.SERVER_HOST, "registry.colleague.test"],
-        )
+class OwnServersWorld(unittest.TestCase):
+    """Case o's world: the organisation's own registry and server, its two namespaces on that registry."""
 
     def test_the_server_reads_the_organisation_s_own_registry_with_member_standing_off(
         self,
     ):
+        work = Path(tempfile.mkdtemp()) / "world"
+        world.up(
+            work,
+            AWID,
+            CLI,
+            SELF_HOSTED,
+            OWN_NAMESPACES,
+            run=Docker(),
+            clock=Clock(),
+            server_image=SERVER,
+        )
         env = dict(
             line.split("=", 1)
-            for line in (self.work / "private/server.env").read_text().splitlines()
+            for line in (work / "private/server.env").read_text().splitlines()
         )
         self.assertEqual(env["AWID_REGISTRY_URL"], SELF_HOSTED)
         self.assertNotIn("AWEB_MEMBER_STANDING", env)
-
-    def test_a_txt_goes_to_the_namespace_zone_never_the_second_registry_s(self):
-        world.publish(self.work, "_awid.second-org.test", "awid=v1; x", run=self.docker)
-        self.assertIn(
-            '_awid.second-org.test. IN TXT "awid=v1; x"',
-            (self.work / "world/dns/second-org.test.db").read_text(),
-        )
-        with self.assertRaises(world.Refused):
-            world.publish(self.work, "registry.colleague.test", "x", run=self.docker)
-
-    def test_a_world_without_a_second_registry_starts_none(self):
-        docker = Docker()
-        state = world.up(
-            Path(tempfile.mkdtemp()) / "w",
-            AWID,
-            CLI,
-            ORIGIN,
-            NAMESPACES,
-            run=docker,
-            clock=Clock(),
-        )
-        self.assertIsNone(state["second"])
-        self.assertFalse(
-            any(name in docker.compose("up")[0] for name in world.SECOND_SERVICES)
-        )
+        corefile = (work / "world/dns/Corefile").read_text()
+        for namespace in OWN_NAMESPACES:
+            self.assertIn(f"{namespace} {{", corefile)
 
 
 TRUSTED_LOG = (
@@ -948,7 +851,7 @@ class MemberStanding(unittest.TestCase):
 
     def test_the_server_runs_standing_once_its_clock_is_trusted(self):
         docker = Docker(logs=TRUSTED_LOG)
-        work, state = self.up(docker, member_standing=True, second=SECOND)
+        work, state = self.up(docker, member_standing=True)
         self.assertEqual(self.env(work)["AWEB_MEMBER_STANDING"], "true")
         self.assertEqual(state["server"]["member_standing"], "on")
         self.assertTrue(state["ready"])
@@ -988,474 +891,6 @@ class MemberStanding(unittest.TestCase):
                 work, AWID, CLI, SELF_HOSTED, OWN_NAMESPACES, member_standing=True
             )
         self.assertFalse(work.exists())
-
-
-# Values a service could log that are not public: a short password, a numeric code, a split credential.
-SHORT_PASSWORD, NUMERIC_CODE, SPLIT_CREDENTIAL = (
-    "hunter2",
-    "48213907",
-    "ab12.cd34-ef56:gh78",
-)
-REFUSED_503 = (
-    'server-1  | {"timestamp": "2026-12-21T12:00:00+00:00", "level": "WARNING", "logger": "aweb.id_chain_auth", '
-    '"message": "ID-tree request refused: evidence_unavailable", "function": "f", "line": 179}\n'
-    'registry2-1  | INFO:     172.20.0.9:40112 - "POST /v1/id-certificates/status HTTP/1.1" 503 Service Unavailable\n'
-    'server-1  | INFO:     172.20.0.5:51000 - "POST /v1/connect HTTP/1.1" 503 Service Unavailable\n'
-)
-KEPT_503 = [
-    'server "ID-tree request refused:" evidence_unavailable',
-    "registry2 POST /v1/id-certificates/status 503",
-    "server POST /v1/connect 503",
-]
-
-
-class ServiceLogs(unittest.TestCase):
-    """What a failed case keeps of its world's services: fixed records only. A known request's method, full
-    template (every slot replaced) and status; the server's fixed ID-tree texts, the refusal with its reason only
-    when that is a whole code the registry library's source spells."""
-
-    def world(self, docker, **shape):
-        work = Path(tempfile.mkdtemp()) / "w"
-        return work, world.up(
-            work,
-            AWID,
-            CLI,
-            SELF_HOSTED,
-            OWN_NAMESPACES,
-            run=docker,
-            clock=Clock(),
-            **shape,
-        )
-
-    def read(self, logs="", stderr="", **shape):
-        docker = Docker(logs=TRUSTED_LOG + logs, logs_stderr=stderr)
-        work, state = self.world(docker, **shape)
-        return docker, world.service_logs(
-            work, state, run=docker, timeout=17, clock=Clock()
-        )
-
-    def test_a_503_keeps_the_refusal_and_which_registry_answered_it(self):
-        _, kept = self.read(
-            REFUSED_503, server_image=SERVER, member_standing=True, second=SECOND
-        )
-        lines = kept.splitlines()
-        for line in KEPT_503:
-            self.assertIn(line, lines)
-
-    def test_values_outside_the_fixed_records_are_withheld_from_every_field_and_stream(
-        self,
-    ):
-        did = "did:aw:" + "W" * 27
-        made_up = "zq_secret_value"  # identifier-shaped, absent from the source
-        lines_in = [
-            f'server-1  | {{"level": "INFO", "logger": "aweb.{made_up}", "message": "password {SHORT_PASSWORD} code {NUMERIC_CODE}"}}',
-            f'server-1  | {{"level": "ERROR", "logger": "x.{made_up}", "message": "ID-tree request refused: {SPLIT_CREDENTIAL}", '
-            f'"exception": "Traceback\\n{made_up}.HunterError: x"}}',
-            f'server-1  | {{"message": "ID-tree request refused: {made_up}"}}',
-            f'server-1  | {{"message": "something else evidence_unavailable"}}',
-            f'registry-1  | INFO:     1.2.3.4:5 - "GET /v1/did/{did}/key?token={SHORT_PASSWORD} HTTP/1.1" 200 OK',
-            'registry-1  | INFO:     1.2.3.4:5 - "GET /v1/namespaces/connect/teams/hunter2 HTTP/1.1" 200 OK',
-            f'registry-1  | INFO:     1.2.3.4:5 - "GET /v1/{made_up}/connect HTTP/1.1" 404 Not Found',
-            'registry-1  | INFO:     1.2.3.4:5 - "DELETE /v1/connect HTTP/1.1" 405 x',
-            f"registry-1  | free text {SPLIT_CREDENTIAL} {NUMERIC_CODE}",
-            f"registry2-1  | {made_up}.HunterError: {SHORT_PASSWORD}",
-            f'registry2-1  | {{"message": "ID-tree request refused: evidence_unavailable"}}',
-            f"elsewhere-1  | {SHORT_PASSWORD}",
-        ]
-        stderr = f"compose warning {SPLIT_CREDENTIAL}\nserver-1  | {made_up}.HunterError: y\n"
-        _, kept = self.read(
-            "\n".join(lines_in) + "\n",
-            stderr=stderr,
-            server_image=SERVER,
-            second=SECOND,
-        )
-        for value in (
-            SHORT_PASSWORD,
-            NUMERIC_CODE,
-            SPLIT_CREDENTIAL,
-            did,
-            made_up,
-            "HunterError",
-            "token",
-            "1.2.3.4",
-            "aweb.",
-            "hunter",
-        ):
-            self.assertNotIn(value, kept)
-        self.assertEqual(
-            kept.splitlines(),
-            [
-                'server "ID-tree request refused:" (reason withheld)',
-                'server "ID-tree request refused:" (reason withheld)',
-                "registry GET /v1/did/{}/key 200",
-                "registry GET /v1/namespaces/{}/teams/{} 200",
-                "(compose: 2 lines withheld)",
-                "(registry: 3 lines withheld)",
-                "(registry2: 2 lines withheld)",
-                "(server: 4 lines withheld)",
-            ],
-        )
-
-    def test_a_registry_dns_failure_keeps_its_fixed_text_beside_the_same_status_503(
-        self,
-    ):
-        did_domain = "second-org.test"
-        dns = (
-            '{"timestamp": "t", "level": "WARNING", "logger": "awid_service.routes.id_certificates", '
-            f'"message": "ID-tree DNS authority lookup unavailable for {did_domain}: DnsLookupError", '
-            '"function": "_dns_authority", "line": 165}'
-        )
-        status = '"POST /v1/id-certificates/status HTTP/1.1" 503 Service Unavailable'
-        logs = (
-            f"registry2-1  | {dns}\n"
-            f"registry2-1  | INFO:     172.20.0.9:40112 - {status}\n"
-            f"registry-1  | {dns}\n"
-            f"server-1  | {dns}\n"
-            'server-1  | {"message": "ID-tree cached evidence failed", "exception": "Traceback\\nValueError: x"}\n'
-            'registry2-1  | {"message": "ID-tree cached evidence failed"}\n'
-        )
-        _, kept = self.read(logs, server_image=SERVER, second=SECOND)
-        self.assertEqual(
-            kept.splitlines(),
-            [
-                'registry2 "ID-tree DNS authority lookup unavailable for"',
-                "registry2 POST /v1/id-certificates/status 503",
-                'registry "ID-tree DNS authority lookup unavailable for"',
-                'server "ID-tree cached evidence failed"',
-                "(registry2: 1 lines withheld)",
-                "(server: 2 lines withheld)",
-            ],
-        )
-        for value in (
-            did_domain,
-            "DnsLookupError",
-            "awid_service",
-            "ValueError",
-            "_dns_authority",
-        ):
-            self.assertNotIn(value, kept)
-
-    def front(self, ip, method, host, uri, status, **extra):
-        record = {
-            "level": "info",
-            "logger": "http.log.access.log0",
-            "msg": "handled request",
-            "request": {
-                "remote_ip": ip,
-                "remote_port": "41000",
-                "client_ip": ip,
-                "proto": "HTTP/2.0",
-                "method": method,
-                "host": host,
-                "uri": uri,
-                "headers": {
-                    "Authorization": [f"DIDKey {SHORT_PASSWORD}"],
-                    "X-Awid-Id-Chain": [SPLIT_CREDENTIAL],
-                },
-            },
-            "status": status,
-            **extra,
-        }
-        return "world-front-1  | " + json.dumps(record) + "\n"
-
-    def test_the_front_names_each_requests_caller_and_target_and_nothing_else(self):
-        docker = Docker(logs="", containers="")
-        work, state = self.world(docker, server_image=SERVER, second=SECOND)
-        project = state["project"]
-        docker.containers = (
-            f"{project}-server-1 10.243.17.40/24\n"
-            f"{project}-cli 10.243.17.41/24\n"
-            f"{project}-bob-machine 10.243.17.42/24\n"
-            f"{project}-registry2-1 10.243.17.43/24\n"
-            "someone-else 10.243.17.44/24\n"
-        )
-        did = "did:aw:" + "W" * 27
-        docker.logs = (
-            self.front(
-                "10.243.17.40",
-                "GET",
-                "registry.founder.test:443",
-                f"/v1/did/{did}/key",
-                404,
-            )
-            + self.front(
-                "10.243.17.40",
-                "POST",
-                "registry.colleague.test",
-                "/v1/id-certificates/status?x=1",
-                200,
-            )
-            + self.front(
-                "10.243.17.41", "POST", f"{world.SERVER_HOST}", "/v1/connect", 503
-            )
-            + self.front(
-                "10.243.17.42",
-                "GET",
-                "registry.colleague.test",
-                f"/v1/did/{did}/full",
-                200,
-            )
-            + self.front(
-                "10.243.17.44",
-                "GET",
-                "registry.founder.test",
-                "/v1/registry/signing-key",
-                200,
-            )
-            + self.front(
-                "10.243.17.99",
-                "GET",
-                "registry.founder.test",
-                f"/v1/namespaces/{SHORT_PASSWORD}",
-                200,
-            )
-            + self.front("10.243.17.40", "GET", "elsewhere.test", "/v1/connect", 200)
-            + self.front(
-                "10.243.17.40",
-                "GET",
-                "registry.founder.test",
-                f"/v1/{SHORT_PASSWORD}",
-                200,
-            )
-            + self.front(
-                "10.243.17.40", "GET", "registry.founder.test", "/v1/connect", "200"
-            )
-            + "world-front-1  | not json\n"
-        )
-        kept = world.service_logs(work, state, run=docker, timeout=17)
-        self.assertEqual(
-            kept.splitlines(),
-            [
-                "front server GET registry /v1/did/{}/key 404",
-                "front server POST registry2 /v1/id-certificates/status 200",
-                "front cli POST server /v1/connect 503",
-                "front machine GET registry2 /v1/did/{}/full 200",
-                "front other GET registry /v1/registry/signing-key 200",
-                "front other GET registry /v1/namespaces/{} 200",
-                "(world-front: 4 lines withheld)",
-            ],
-        )
-        for value in (
-            SHORT_PASSWORD,
-            SPLIT_CREDENTIAL,
-            did,
-            "10.243",
-            "41000",
-            "x=1",
-            "someone-else",
-            "elsewhere",
-        ):
-            self.assertNotIn(value, kept)
-
-    def test_callers_that_cannot_be_read_are_other_with_a_note(self):
-        for docker, note in (
-            (Docker(fail={".Containers": 1}), "(callers unknown: exit 1)"),
-        ):
-            work, state = self.world(docker)
-            docker.logs = self.front(
-                "10.243.17.40",
-                "GET",
-                "registry.founder.test",
-                "/v1/registry/signing-key",
-                200,
-            )
-            kept = world.service_logs(work, state, run=docker, timeout=17)
-            self.assertEqual(
-                kept.splitlines(),
-                [note, "front other GET registry /v1/registry/signing-key 200"],
-            )
-
-    def test_the_servers_status_refresh_failure_keeps_only_a_named_class(self):
-        def refresh(text):
-            return (
-                "server-1  | "
-                + json.dumps(
-                    {"level": "WARNING", "logger": "awid.registry", "message": text}
-                )
-                + "\n"
-            )
-
-        logs = (
-            refresh(
-                "AWID identity-tree status refresh failed for second-org.test: DnsVerificationError('_awid.second-org.test names x')"
-            )
-            + refresh(
-                f"AWID identity-tree status refresh failed for second-org.test: RegistryError(503, '{SHORT_PASSWORD}')"
-            )
-            + refresh(
-                f"AWID identity-tree status refresh failed for second-org.test: {SHORT_PASSWORD}Error('x')"
-            )
-            + refresh("AWID identity-tree status refresh failed for x")
-            + refresh(
-                "AWID identity-tree status for second-org.test is malformed; no evidence is served"
-            )
-            + refresh(
-                f"AWID identity-tree status for {SHORT_PASSWORD} is not what we said"
-            )
-            + refresh("Identity binding registry dependency failed")
-            + 'registry2-1  | {"message": "AWID identity-tree status refresh failed for d: RegistryError(1)"}\n'
-        )
-        _, kept = self.read(logs, server_image=SERVER, second=SECOND)
-        self.assertEqual(
-            [line for line in kept.splitlines() if not line.startswith("(")],
-            [
-                'server "AWID identity-tree status refresh failed for" DnsVerificationError',
-                'server "AWID identity-tree status refresh failed for" RegistryError',
-                'server "AWID identity-tree status refresh failed for" (another class)',
-                'server "AWID identity-tree status refresh failed for" (another class)',
-                'server "AWID identity-tree status is malformed"',
-                'server "Identity binding registry dependency failed"',
-            ],
-        )
-        for value in (SHORT_PASSWORD, "second-org.test", "_awid", "503"):
-            self.assertNotIn(value, kept)
-
-    def test_the_front_logs_each_site_filtered_and_writes_no_error_log(self):
-        caddy = world.caddyfile(ORIGIN, server=True, second=COLLEAGUE)
-        self.assertTrue(caddy.startswith(world.FRONT_GLOBAL))
-        self.assertIn("exclude http.log.error", world.FRONT_GLOBAL)
-        self.assertEqual(caddy.count(world.FRONT_LOG), 3)
-        for rule in (
-            "request>headers delete",
-            'request>uri regexp \\?.*$ ""',
-            "request>remote_port delete",
-            "request>tls delete",
-            "resp_headers delete",
-            "user_id delete",
-        ):
-            self.assertIn(f"            {rule}\n", world.FRONT_LOG)
-        self.assertNotIn("format json", caddy)
-
-    def timed(self, seconds, inspect_error=None):
-        """A docker whose logs read takes SECONDS of CLOCK and whose callers read raises INSPECT_ERROR."""
-        clock, docker = (
-            Clock(),
-            Docker(
-                logs=self.front(
-                    "10.0.0.1",
-                    "GET",
-                    "registry.founder.test",
-                    "/v1/registry/signing-key",
-                    200,
-                )
-            ),
-        )
-
-        def run(argv, timeout=None, **kwargs):
-            if "logs" in argv:
-                clock.now += seconds
-            if (
-                inspect_error is not None
-                and argv[1:3] == ["network", "inspect"]
-                and ".Containers" in " ".join(argv)
-            ):
-                docker.calls.append(list(argv))
-                docker.timeouts.append(timeout)
-                raise inspect_error
-            return docker(argv, timeout=timeout, **kwargs)
-
-        work, state = self.world(docker)
-        calls = len(docker.calls)
-        kept = world.service_logs(work, state, run=run, timeout=3, clock=clock)
-        return kept, docker.timeouts[calls:]
-
-    def test_the_logs_and_the_callers_share_one_bound(self):
-        kept, timeouts = self.timed(2.5)
-        self.assertEqual(timeouts, [3, 0.5])
-        self.assertEqual(
-            kept.splitlines(), ["front other GET registry /v1/registry/signing-key 200"]
-        )
-
-    def test_callers_the_bound_leaves_no_time_for_are_unknown_and_the_logs_are_kept(
-        self,
-    ):
-        kept, timeouts = self.timed(2.8)
-        self.assertEqual(timeouts, [3])
-        self.assertEqual(
-            kept.splitlines(),
-            [
-                "(callers unknown: the read's bound is spent)",
-                "front other GET registry /v1/registry/signing-key 200",
-            ],
-        )
-
-    def test_a_callers_read_that_times_out_keeps_the_logs(self):
-        kept, timeouts = self.timed(1.0, subprocess.TimeoutExpired(["docker"], 2))
-        self.assertEqual(timeouts, [3, 2.0])
-        self.assertEqual(
-            kept.splitlines(),
-            [
-                "(callers unknown: TimeoutExpired)",
-                "front other GET registry /v1/registry/signing-key 200",
-            ],
-        )
-
-    def test_stderr_goes_through_the_same_records(self):
-        _, kept = self.read(
-            stderr='registry-1  | INFO:     1.2.3.4:5 - "POST /v1/id-certificates/status HTTP/1.1" 503 x\n'
-            f"registry-1  | {SHORT_PASSWORD}\n"
-        )
-        self.assertIn("registry POST /v1/id-certificates/status 503", kept.splitlines())
-        self.assertNotIn(SHORT_PASSWORD, kept)
-
-    def test_each_world_shape_reads_its_own_services_within_the_given_bound(self):
-        docker, _ = self.read(server_image=SERVER, member_standing=True, second=SECOND)
-        read = docker.compose("logs")[-1]
-        self.assertEqual(
-            read[read.index("--tail") + 1 :],
-            [str(world.LOG_LINES), "registry", "registry2", "server", "world-front"],
-        )
-        self.assertEqual(docker.timeouts[docker.calls.index(read)], 17)
-        inspect = [
-            c
-            for c in docker.calls
-            if c[1:3] == ["network", "inspect"] and ".Containers" in " ".join(c)
-        ]
-        self.assertEqual(docker.timeouts[docker.calls.index(inspect[-1])], 17)
-        docker, _ = self.read()
-        read = docker.compose("logs")[-1]
-        self.assertEqual(
-            read[read.index("--tail") + 1 :],
-            [str(world.LOG_LINES), "registry", "world-front"],
-        )
-
-    def test_a_read_that_fails_times_out_or_cannot_spawn_says_so_and_no_world_reads_nothing(
-        self,
-    ):
-        for docker, said in (
-            (
-                Docker(fail={"--tail": 1}),
-                "(the services' logs were not read: exit 1)\n",
-            ),
-            (
-                Docker(logs_error=subprocess.TimeoutExpired(["docker"], 17)),
-                "(the services' logs were not read within 17s)\n",
-            ),
-            (
-                Docker(logs_error=FileNotFoundError("docker")),
-                "(the services' logs were not read: FileNotFoundError)\n",
-            ),
-        ):
-            work, state = self.world(docker)
-            self.assertEqual(
-                world.service_logs(work, state, run=docker, timeout=17), said
-            )
-        calls = len(docker.calls)
-        self.assertEqual(world.service_logs(work, {}, run=docker), "")
-        self.assertEqual(world.service_logs(work, None, run=docker), "")
-        self.assertEqual(len(docker.calls), calls)
-
-    def test_the_reasons_are_the_registry_librarys_codes(self):
-        reasons = world.reason_codes()
-        self.assertIn("evidence_unavailable", reasons)
-        self.assertIn("status_expired", reasons)
-        for value in (
-            SHORT_PASSWORD,
-            NUMERIC_CODE,
-            SPLIT_CREDENTIAL,
-            "zq_secret_value",
-        ):
-            self.assertNotIn(value, reasons)
 
 
 class ForwardingDNS(unittest.TestCase):
@@ -1508,36 +943,6 @@ class ForwardingDNS(unittest.TestCase):
             self.assertFalse(work.exists())
         # The same zones without forwarding are the world's own.
         world.claim(Path(tempfile.mkdtemp()) / "w", AWID, CLI, ORIGIN, ["awebai.org"])
-
-
-class SecondRegistryRefusals(unittest.TestCase):
-    def claim(self, second, origin=SELF_HOSTED, namespaces=OWN_NAMESPACES):
-        return world.claim(
-            Path(tempfile.mkdtemp()) / "w", AWID, CLI, origin, namespaces, second=second
-        )
-
-    def test_its_origin_must_be_https_and_not_the_first_s(self):
-        for origin in ("http://registry.colleague.test", SELF_HOSTED, ""):
-            with self.subTest(origin=origin), self.assertRaises(world.Refused):
-                self.claim({"origin": origin, "namespaces": ["second-org.test"]})
-
-    def test_it_serves_some_but_not_all_of_the_world_s_namespaces(self):
-        for namespaces in ([], ["other.test"], OWN_NAMESPACES):
-            with self.subTest(namespaces=namespaces), self.assertRaises(world.Refused):
-                self.claim({"origin": COLLEAGUE, "namespaces": namespaces})
-
-    def test_its_zone_overlaps_no_other(self):
-        for origin in ("https://registry.awebai.org", "https://api.founder.test"):
-            with self.subTest(origin=origin), self.assertRaises(world.Refused):
-                self.claim({"origin": origin, "namespaces": ["second-org.test"]})
-
-    def test_a_refused_second_registry_leaves_no_work(self):
-        work = Path(tempfile.mkdtemp()) / "w"
-        with self.assertRaises(world.Refused):
-            world.claim(
-                work, AWID, CLI, SELF_HOSTED, OWN_NAMESPACES, second={"origin": ""}
-            )
-        self.assertFalse(work.exists())
 
 
 class MailboxServices(unittest.TestCase):

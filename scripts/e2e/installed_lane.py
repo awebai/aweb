@@ -73,7 +73,6 @@ PUBLIC_CASE_FILES = (
     "state.json",
     "teardown.json",
     "services.json",
-    "service-logs.txt",
 )
 PUBLIC_CASE_DIRECTORIES = ("calls", "loss")
 EXCHANGE_ANSWERS = "*.out"
@@ -86,8 +85,6 @@ def world_shape(case: str, built: dict) -> dict:
         "namespaces": spec.get("namespaces", [founder_journey.DOMAIN]),
         "loss": spec["loss"],
         "services": spec.get("services"),
-        # A case's second registry (none of the required cases has one now; installed_world keeps the option).
-        "second": spec.get("second"),
         # o's server runs member standing, as server/docker-compose.own.yml does.
         "member_standing": spec.get("member_standing", False),
         # The manual ox's world forwards the names it does not serve, so its server reaches the live registry.
@@ -145,31 +142,6 @@ def remove_runtime(work: Path) -> list[str]:
     return [f"the case's runtime {work} still exists"] if work.exists() else []
 
 
-# The most a failed case's service-log read may take; never more than the lane's time left.
-LOG_READ_BOUND = 60
-
-
-def keep_service_logs(work: Path, world, logs, clock, finish: float) -> None:
-    """Before teardown, what the services said when the journey failed (installed_world.service_logs: an
-    fixed records), read within the lane's time left. Optional evidence: whatever happens to the read, the case's own
-    failure stands, and a read that did not happen leaves a sentence saying why."""
-    left = finish - clock.monotonic()
-    if left < 1:
-        kept = (
-            "(the services' logs were not read: the lane's completion bound is spent)\n"
-        )
-    else:
-        try:
-            kept = logs(work, world, timeout=min(LOG_READ_BOUND, left))
-        except Exception as error:
-            kept = f"(the services' logs were not read: {type(error).__name__})\n"
-    if kept:
-        try:
-            (work / "service-logs.txt").write_text(kept, encoding="utf-8")
-        except OSError:
-            pass  # optional evidence: an unwritten file leaves the case's own reason as it is
-
-
 def run_case(
     case: str,
     pair: dict,
@@ -180,7 +152,6 @@ def run_case(
     held=installed_world.held,
     clock=time,
     finish: float | None = None,
-    logs=installed_world.service_logs,
 ) -> tuple[dict, bool]:
     """One case's row, and whether its cleanup is established (its world's teardown reported no error and its
     runtime is gone). The case's own failure and its cleanup's are kept apart in the row. FINISH is the lane's
@@ -208,9 +179,7 @@ def run_case(
     }
     outcome = {}
     try:
-        with held(
-            work, awid, awid, outcome=outcome, **world_shape(case, built)
-        ) as world:
+        with held(work, awid, awid, outcome=outcome, **world_shape(case, built)):
             row["world_ready"] = True
             left = finish - clock.monotonic()
             if left <= 0:
@@ -218,24 +187,20 @@ def run_case(
                     "the world was up only after the lane's completion bound; no journey ran"
                 )
             timeout = min(JOURNEY_TIMEOUT, left)
-            try:
-                journey = run(
-                    [
-                        sys.executable,
-                        str(HERE / "installed" / "founder_journey.py"),
-                        str(work),
-                        case,
-                        str(pair["archive"]),
-                        str(pair["installer"]),
-                        str(pair["receipt"]),
-                        built["founder_read"]["path"],
-                    ],
-                    env=environment,
-                    timeout=timeout,
-                )
-            except subprocess.TimeoutExpired:
-                keep_service_logs(work, world, logs, clock, finish)
-                raise
+            journey = run(
+                [
+                    sys.executable,
+                    str(HERE / "installed" / "founder_journey.py"),
+                    str(work),
+                    case,
+                    str(pair["archive"]),
+                    str(pair["installer"]),
+                    str(pair["receipt"]),
+                    built["founder_read"]["path"],
+                ],
+                env=environment,
+                timeout=timeout,
+            )
             verdict = (
                 json.loads((work / "journey.json").read_text(encoding="utf-8"))
                 if (work / "journey.json").exists()
@@ -255,7 +220,6 @@ def run_case(
                 row["reason"] = (verdict or {}).get(
                     "reason"
                 ) or f"the journey exited {journey.returncode}"
-                keep_service_logs(work, world, logs, clock, finish)
     except subprocess.TimeoutExpired as expired:
         if timeout is None:
             command = " ".join(str(part) for part in expired.cmd[:4])
@@ -308,7 +272,6 @@ def lane(
     build=installed_images.build_all,
     clock=time,
     environ=os.environ,
-    logs=installed_world.service_logs,
 ) -> int:
     selected = selected_case(environ)
     deadline = clock.monotonic() + LANE_DEADLINE
@@ -373,7 +336,6 @@ def lane(
                 held=held,
                 clock=clock,
                 finish=finish,
-                logs=logs,
             )
             rows.append(row)
             if clock.monotonic() > deadline:
