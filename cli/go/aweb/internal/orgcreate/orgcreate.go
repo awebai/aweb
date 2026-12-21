@@ -72,9 +72,12 @@ type Result struct {
 	// DeliveryOriginCommand sets the namespace's delivery origin to the
 	// service's, given when the service serves it and the namespace names none.
 	DeliveryOriginCommand string `json:"delivery_origin_command,omitempty"`
-	Registry              string `json:"registry_url,omitempty"`
-	DNS                   DNS    `json:"dns"`
-	FinishCommand         string `json:"finish_command"`
+	// DeliveryOriginUnchecked is whether the namespace could not be read, so
+	// the command is given for the case that it names no origin.
+	DeliveryOriginUnchecked bool   `json:"delivery_origin_unchecked,omitempty"`
+	Registry                string `json:"registry_url,omitempty"`
+	DNS                     DNS    `json:"dns"`
+	FinishCommand           string `json:"finish_command"`
 	// DefinitionMissing is whether the directory has no aweb-org.yaml, and the
 	// organisation has changed since its founding, whose file would undo that.
 	DefinitionMissing bool `json:"definition_missing,omitempty"`

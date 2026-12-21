@@ -162,3 +162,41 @@ func TestAServedFoundingSaysHowToSetItsDeliveryOrigin(t *testing.T) {
 		t.Fatalf("with the origin set, it still says to run %q", again.DeliveryOriginCommand)
 	}
 }
+
+// The delivery origin is advice: a namespace that cannot be read leaves the
+// founding served and connected, and the answer gives the command with what
+// it could not check, rather than failing the founding's tail.
+func TestAFoundingWhoseNamespaceCannotBeReadIsStillServed(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newFoundedWorld(t, ctx)
+	founder, _ := selectedFounder(t, w)
+	resolver, base := w.stack.TXTResolver(), w.stack.ServerURL
+	_, origin, err := awid.CanonicalTeamServerURL(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := personAt
+	personAt = func(p *personSelection) {
+		p.Terminal = func() error { return errors.New("no terminal here") }
+		p.Prompt = func(string) ([]byte, error) { return nil, errors.New("no keychain") }
+	}
+	t.Cleanup(func() { personAt = previous })
+	// The teams are served through the founding's own pinned registry; only
+	// the namespace read, at the answer's registry, fails.
+	out := orgcreate.Result{
+		Status: "created", Name: "acme", Domain: w.domain, Registry: "https://localhost:1", FounderID: founder.ID, KeysDirectory: w.home,
+		MainTeamID: awid.BuildTeamID(w.domain, "main"), AdminTeamID: awid.BuildTeamID(w.domain, "admin"),
+	}
+	if err := serveFounding(ctx, &out, base, resolver); err != nil {
+		t.Fatalf("an unreadable namespace failed the founding: %v", err)
+	}
+	connectFounding(ctx, &out, resolver, &bytes.Buffer{})
+	if out.Service != base || !out.Connected {
+		t.Fatalf("served at %q, connected %t; want %s and connected", out.Service, out.Connected, base)
+	}
+	want := "aweb id namespace set-delivery-origin --domain " + w.domain + " --origin " + origin + " --founder-home " + shellQuoteIfNeeded(w.home)
+	if out.DeliveryOriginCommand != want || !out.DeliveryOriginUnchecked {
+		t.Fatalf("command %q, unchecked %t; want %q, unchecked", out.DeliveryOriginCommand, out.DeliveryOriginUnchecked, want)
+	}
+}

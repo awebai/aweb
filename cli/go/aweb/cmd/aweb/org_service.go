@@ -47,8 +47,8 @@ func serveFounding(ctx context.Context, out *orgcreate.Result, service string, r
 		return err
 	}
 	out.Service = serving
-	out.DeliveryOriginCommand, err = deliveryOriginCommand(ctx, out, resolver)
-	return err
+	out.DeliveryOriginCommand, out.DeliveryOriginUnchecked = deliveryOriginCommand(ctx, out, resolver)
+	return nil
 }
 
 // deliveryOriginCommand is the command that names the service's origin as
@@ -56,25 +56,27 @@ func serveFounding(ctx context.Context, out *orgcreate.Result, service string, r
 // already names one. Setting it is the controller's separate step
 // (docs/own-domain-install.md): mail from another server reaches the
 // namespace's addresses only through that origin, while mail on the same
-// service needs none.
-func deliveryOriginCommand(ctx context.Context, out *orgcreate.Result, resolver awid.TXTResolver) (string, error) {
+// service needs none. It is advice, so a namespace that cannot be read gives
+// the command unchecked rather than failing the founding.
+func deliveryOriginCommand(ctx context.Context, out *orgcreate.Result, resolver awid.TXTResolver) (string, bool) {
 	_, origin, err := awid.CanonicalTeamServerURL(out.Service)
 	if err != nil {
-		return "", err
+		return "", false
 	}
+	command := "aweb id namespace set-delivery-origin --domain " + out.Domain + " --origin " + origin +
+		" --founder-home " + shellQuoteIfNeeded(out.KeysDirectory)
 	registry, err := registrysel.Client(resolver, out.Registry)
 	if err != nil {
-		return "", err
+		return command, true
 	}
 	namespace, _, err := registry.GetNamespaceAt(ctx, out.Registry, out.Domain)
 	if err != nil {
-		return "", fmt.Errorf("%s is made, but its namespace could not be read at %s: %w", out.Name, out.Registry, err)
+		return command, true
 	}
 	if strings.TrimSpace(namespace.DefaultDeliveryOrigin) != "" {
-		return "", nil
+		return "", false
 	}
-	return "aweb id namespace set-delivery-origin --domain " + out.Domain + " --origin " + origin +
-		" --founder-home " + shellQuoteIfNeeded(out.KeysDirectory), nil
+	return command, false
 }
 
 func connectFounding(ctx context.Context, out *orgcreate.Result, resolver awid.TXTResolver, errOut io.Writer) {

@@ -64,7 +64,12 @@ func formatAnswer(out orgcreate.Result) string {
 		if out.Service != "" {
 			fmt.Fprintf(&b, "Its teams are served at %s.\n", out.Service)
 			if out.DeliveryOriginCommand != "" {
-				fmt.Fprintf(&b, "\nMail from other servers reaches its addresses only once %s names where to deliver it. To name its service, run:\n\n  %s\n", out.Domain, out.DeliveryOriginCommand)
+				fmt.Fprintf(&b, "\nMail from other servers reaches its addresses only once %s names where to deliver it. ", out.Domain)
+				if out.DeliveryOriginUnchecked {
+					fmt.Fprintf(&b, "Whether it does could not be read; if it does not, run this to name its service:\n\n  %s\n", out.DeliveryOriginCommand)
+				} else {
+					fmt.Fprintf(&b, "To name its service, run:\n\n  %s\n", out.DeliveryOriginCommand)
+				}
 			}
 		} else if out.KeysDirectory != "" {
 			fmt.Fprintf(&b, "\nNothing serves its teams yet, so no agent can start in them. To have a server of yours do it, run this with its address:\n\n  %s --service https://YOUR-SERVER\n", out.FinishCommand)
