@@ -13,6 +13,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { decodeUtf8, lineAt } from "./canonical-json.mjs";
 import { parseConfigData } from "./config-data.mjs";
 import { ORG_FILE } from "./deployment-path.mjs";
 import { gitRead } from "./instance-git.mjs";
@@ -138,6 +139,51 @@ export function orgAutomationEntries({ organization, commit, definition }, { ori
     }
   }
   return { byKind, problems };
+}
+
+/** A trigger's name, and the names of the agents it starts, do not depend on which repository it watches
+ *  (repositoryTriggerName): a team with no repositories watches the organisation's own, which the file does not
+ *  name, so its triggers are checked with this one. */
+const CHECKED_REPOSITORY = "github.com/organisation/repository";
+/** How long an automation on pull requests may be named: a trigger's name has at most 40 characters and its
+ *  agents' default purpose, `<trigger>-<number>`, at most 40 with a five-digit number (lib/triggers.mjs
+ *  validateTrigger); its name adds 9 (`-<8 hex>`) to the automation's and the purpose 6 more. */
+const TRIGGERED_NAME_MAX = 40 - 9 - 6;
+
+/**
+ * What `aweb org check` says of `bytes`, an aweb-org.yaml (the launcher's private `org-definition` command): the
+ * file's own reading (parseOrgDefinition), and then each automation it would run, expanded by the kind that runs
+ * it (`kinds`: lib/schedule.mjs scheduleKind, lib/triggers.mjs triggerKind) as discovery expands it, so a
+ * declaration the scheduler would refuse is refused at its place, before it is applied, and not left to fail on
+ * the machine. → parseOrgDefinition's answer.
+ */
+export async function checkOrgDefinition(bytes, { kinds }) {
+  const read = parseOrgDefinition(bytes);
+  if (!read.valid) return read;
+  const { definition } = read;
+  const found = orgAutomationEntries({ organization: definition.organization, commit: "0".repeat(40), definition },
+    { origin: { key: CHECKED_REPOSITORY, ref: `git:${CHECKED_REPOSITORY}` }, tz: "UTC", parseRepoRef: parseRef });
+  const origins = parseConfigData(bytes, { format: "yaml" }).origins, source = decodeUtf8(bytes);
+  const problems = [], refused = new Set();
+  for (const kind of kinds) {
+    for (const entry of found.byKind[kind.kind] || []) {
+      const { pointer, team } = entry.origin;
+      if (refused.has(pointer)) continue;
+      try { await kind.expand(entry); } catch (error) {
+        if (!error.code) throw error;
+        refused.add(pointer);
+        const id = pointer.slice(pointer.lastIndexOf("/") + 1), span = origins[pointer]?.span;
+        const named = kind.kind === "schedule" && error.field === "id" && /runs would be named (\S+) \((\d+) characters\); instance names are at most (\d+)/.exec(error.message);
+        const message = kind.kind === "trigger" && id.length > TRIGGERED_NAME_MAX
+          ? `automation ${id} of team ${team} has a name of ${id.length} characters; an automation on pull requests may have at most ${TRIGGERED_NAME_MAX}, because aweb adds 9 to name the trigger of each repository it watches, and 6 more to name the agents it starts. Use a shorter name.`
+          : named
+            ? `automation ${id} of team ${team} would name its agents ${named[1]}, ${named[2]} characters, and an agent's name has at most ${named[3]}. Use a shorter name.`
+            : `automation ${id} of team ${team} cannot run as declared: ${error.message}`;
+        problems.push({ pointer, line: span ? lineAt(source, span.start) : null, message });
+      }
+    }
+  }
+  return problems.length ? { valid: false, problems } : read;
 }
 
 /** This machine's time zone, as the scheduler takes it (an IANA name). */

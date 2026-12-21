@@ -845,7 +845,12 @@ triggers; two spellings of one repository are one.
 A member's automations are named `<member>/<id>`; an organisation's
 whose name a member's automation of the same kind already has is not listed
 (`E_AUTOMATION_DUPLICATE`), and the team's others are. `aweb org check` refuses
-a `schedule:` the scheduler cannot run, with the scheduler's own cron check.
+a `schedule:` the scheduler cannot run, with the scheduler's own cron check,
+and any automation the scheduler would refuse, at its place: it expands each as
+the refresh does. So an automation on pull requests is named in at most 25
+characters (its trigger's name adds 9, and its agents' purpose
+`<trigger>-<number>` 6 more, each within 40), and a schedule's name must leave
+its runs' agents, `<soul>-<name>-<YYYYMMDDHHMM>`, within 64.
 
 Its agent starts in the team that declared it (`--team <team>`), and its task
 names the automation and what started it; a pull request's title and body

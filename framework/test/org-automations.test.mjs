@@ -192,6 +192,29 @@ test("adding a repository keeps the trigger of the one it watched, its past runs
   assert.deepEqual(spelled.map((e) => [e.id, e.definition.on.repo]), [[alone.id, "github.com/acme/web"]]);
 });
 
+test("org check refuses, at its line, an automation name the scheduler could not run, and passes one that fits", async () => {
+  const file = (schedule, trigger) => Buffer.from(`organization: ${ORG}\nteams:\n  admin: {}\n  product:\n    souls: [reviewer]\n    machines: { build-1: {} }\n    automations:\n`
+    + `      ${schedule}: { soul: reviewer, owner: carla, runs: build-1, schedule: "0 6 * * *" }\n      ${trigger}: { soul: reviewer, owner: carla, runs: build-1, on: pull_request.opened }\n`);
+  const kinds = [S.scheduleKind(), T.triggerKind()];
+  const name = (n, c) => c + "a".repeat(n - 1);
+  // The longest that run: a trigger's 25 (+9 for its repository, +6 for a pull request's number, in 40), and a
+  // schedule's 42 (reviewer-<name>-<YYYYMMDDHHMM> in 64).
+  const fits = await O.checkOrgDefinition(file(name(42, "s"), name(25, "t")), { kinds });
+  assert.deepEqual(fits.problems, []);
+  assert.equal(fits.valid, true);
+  const over = await O.checkOrgDefinition(file(name(43, "s"), name(26, "t")), { kinds });
+  assert.equal(over.valid, false);
+  assert.deepEqual(over.problems, [
+    { pointer: `/teams/product/automations/${name(43, "s")}`, line: 8, message: `automation ${name(43, "s")} of team product would name its agents reviewer-${name(43, "s")}-<YYYYMMDDHHMM>, 65 characters, and an agent's name has at most 64. Use a shorter name.` },
+    { pointer: `/teams/product/automations/${name(26, "t")}`, line: 9, message: `automation ${name(26, "t")} of team product has a name of 26 characters; an automation on pull requests may have at most 25, because aweb adds 9 to name the trigger of each repository it watches, and 6 more to name the agents it starts. Use a shorter name.` },
+  ]);
+  // It is what aweb org check runs: the launcher's private org-definition command.
+  const launched = JSON.parse(execFileSync(process.execPath, [join(import.meta.dirname, "..", "aweb-framework"), "org-definition"], { input: file(name(43, "s"), name(26, "t")), encoding: "utf8" }));
+  assert.deepEqual(launched, over);
+  const fine = JSON.parse(execFileSync(process.execPath, [join(import.meta.dirname, "..", "aweb-framework"), "org-definition"], { input: file(name(42, "s"), name(25, "t")), encoding: "utf8" }));
+  assert.equal(fine.valid, true);
+});
+
 test("an automation whose id a member's automation already has is not listed, and the team's others are", async (t) => {
   const o = organisation(t);
   const found = await discover(o.dir, { applied: answered(o.head) }, { schedule: new Set(["product/nightly"]), trigger: new Set() });
