@@ -629,8 +629,12 @@ func TestTheSwitchCommandPastesAsPrinted(t *testing.T) {
 		},
 		"a hosted sign-in of its own": {
 			s: Selection{Kind: "hosted", Address: "pat@acme.example", Origin: "https://other.example.test", Home: "/Users/pat/sign in's", Registry: "https://reg.other.example.test"},
-			want: []string{"aweb", "auth", "select", "pat@acme.example", "--service", "https://other.example.test",
-				"--auth-home", "/Users/pat/sign in's", "--registry", "https://reg.other.example.test"},
+			want: []string{"aweb", "auth", "select", "--service", "https://other.example.test",
+				"--auth-home", "/Users/pat/sign in's", "--registry", "https://reg.other.example.test", "pat@acme.example"},
+		},
+		"an email that reads as a flag": {
+			s:    Selection{Kind: "hosted", Address: "-pat@acme.example", Origin: origin, Home: defaultHome, Registry: registry},
+			want: []string{"aweb", "auth", "select", "--", "-pat@acme.example"},
 		},
 	} {
 		printed := c.s.selectCommand()

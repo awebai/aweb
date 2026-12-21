@@ -223,7 +223,6 @@ func (s Selection) selectCommand() string {
 	case s.Kind == "founder":
 		args = append(args, "--founder-home", s.Home, "--root-domain", s.Domain)
 	case s.Address != "":
-		args = append(args, s.Address)
 		origin := HostedDefaults.Origin
 		if s.Origin != "" && !awid.SameRegistryOrigin(s.Origin, origin) {
 			args, origin = append(args, "--service", s.Origin), s.Origin
@@ -238,6 +237,12 @@ func (s Selection) selectCommand() string {
 		if HostedDefaults.Registry == "" || !awid.SameRegistryOrigin(s.Registry, HostedDefaults.Registry) {
 			args = append(args, "--registry", s.Registry)
 		}
+		// The email last, after the selectors, and after "--" when it would
+		// read as a flag.
+		if strings.HasPrefix(s.Address, "-") {
+			args = append(args, "--")
+		}
+		args = append(args, s.Address)
 	default:
 		return "aweb auth select ADDRESS"
 	}

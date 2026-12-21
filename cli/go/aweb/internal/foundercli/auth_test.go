@@ -11,6 +11,7 @@ import (
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/spf13/cobra"
 	"io"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -140,6 +141,55 @@ func TestAuthFlagsSayWhatTheyAre(t *testing.T) {
 	} {
 		if got := cmd.Flag(flag).Usage; got != want {
 			t.Errorf("--%s says %q, want %q", flag, got, want)
+		}
+	}
+}
+
+// The command a retained-selection advisory prints is one auth select
+// parses as the sign-in it names: its selectors as flags and its email as
+// the one argument, an email that starts with a hyphen included
+// (aweb-adyx.11.18, review 6300bd82).
+func TestTheAdvisoryCommandParsesAsAuthSelect(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", root)
+	founder := personlocal.Selection{Version: 1, Kind: "founder", ID: "did:aw:first", Home: filepath.Join(root, "founder"), Domain: "acme.example", Registry: "https://registry.example.test"}
+	if err := personlocal.Choose(founder); err != nil {
+		t.Fatal(err)
+	}
+	for _, address := range []string{"pat@acme.example", "-pat@acme.example"} {
+		hosted := personlocal.Selection{Version: 1, Kind: "hosted", ID: "did:aw:pat", Domain: "acme.example", Address: address,
+			Origin: "https://other.example.test", Home: filepath.Join(root, "my sign-in"), Registry: "https://reg.other.example.test"}
+		advisory, err := personlocal.SelectForCompletion(hosted)
+		if err != nil || advisory == nil {
+			t.Fatalf("%s: %+v, %v", address, advisory, err)
+		}
+		_, printed, ok := strings.Cut(advisory.Message, "run: ")
+		if !ok {
+			t.Fatalf("%s: no command in %q", address, advisory.Message)
+		}
+		out, err := exec.Command("/bin/sh", "-c", "set -- "+printed+"; for a; do printf '%s\\n' \"$a\"; done").Output()
+		if err != nil {
+			t.Fatalf("%s: %s: %v", address, printed, err)
+		}
+		argv := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+		if len(argv) < 3 || strings.Join(argv[:3], " ") != "aweb auth select" {
+			t.Fatalf("%s: %q", address, argv)
+		}
+		auth := NewAuthCommand(nil)
+		choose, _, err := auth.Find([]string{"select"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := choose.ParseFlags(argv[3:]); err != nil {
+			t.Fatalf("%s: auth select refuses %s: %v", address, printed, err)
+		}
+		get := func(flag string) string { v, _ := choose.Flags().GetString(flag); return v }
+		if args := choose.Flags().Args(); len(args) != 1 || args[0] != address ||
+			get("service") != hosted.Origin || get("auth-home") != hosted.Home || get("registry") != hosted.Registry {
+			t.Fatalf("%s: auth select parses %s as %q, service %q, home %q, registry %q", address, printed, args, get("service"), get("auth-home"), get("registry"))
 		}
 	}
 }

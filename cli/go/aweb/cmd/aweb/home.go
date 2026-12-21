@@ -16,8 +16,16 @@ const notSignedIn = "you are not signed in; sign in with: aweb auth login <email
 
 // noAgentHere is what it says to a person signed in on this machine, in a
 // directory with no agent: the next steps after signing in
-// (docs/native-aweb-install.md, sections 4 to 6).
-const noAgentHere = "there is no agent in this directory; you are signed in, so next make your organization with: aweb org create <name>; then, in your organization's directory, add this machine once with: aweb machine add, and start an agent with: aweb spawn aweb-agent"
+// (docs/native-aweb-install.md, sections 4 to 6). An own-domain founder
+// has an organization already; an email sign-in may not, and org create
+// makes a hosted one.
+func noAgentHere(selection personlocal.Selection) string {
+	const agent = "in your organization's directory, add this machine once with: aweb machine add, and start an agent with: aweb spawn aweb-agent"
+	if selection.Kind == "founder" {
+		return "there is no agent in this directory; you are signed in, so next, " + agent
+	}
+	return "there is no agent in this directory; you are signed in, so next, if you have no organization yet, make one with: aweb org create <name>; then, " + agent
+}
 
 // noIdentity is a command's refusal of a home that holds no identity. When
 // nothing selected that home (noHome) and no agent runtime runs the
@@ -26,12 +34,12 @@ const noAgentHere = "there is no agent in this directory; you are signed in, so 
 // home it is.
 func noIdentity(home standinghome.Home) error {
 	if noHome(home) && agentRuntimeMarker() == "" {
-		_, err := personlocal.Selected()
+		selection, err := personlocal.Selected()
 		switch {
 		case errors.Is(err, personlocal.ErrNoSelection):
 			return errors.New(notSignedIn)
 		case err == nil:
-			return errors.New(noAgentHere)
+			return errors.New(noAgentHere(selection))
 		}
 	}
 	return fmt.Errorf("no standing identity at %s", home.Root)
