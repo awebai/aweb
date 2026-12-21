@@ -12,15 +12,21 @@ import (
 )
 
 // What a thread act does. An agent asks its person a question and may
-// withdraw it; the person answers it; either marks the thread resolved, or
-// reopens it.
+// withdraw it; the person answers it; the agent may say that the person's
+// words answered it; either marks the thread resolved, or reopens it.
 const (
-	ThreadAsk      = "ask"
-	ThreadAnswer   = "answer"
-	ThreadWithdraw = "withdraw"
-	ThreadResolve  = "resolve"
-	ThreadReopen   = "reopen"
+	ThreadAsk        = "ask"
+	ThreadAnswer     = "answer"
+	ThreadAnsweredBy = "answered_by"
+	ThreadWithdraw   = "withdraw"
+	ThreadResolve    = "resolve"
+	ThreadReopen     = "reopen"
 )
+
+// ThreadAskV2 is the version of a question that the person's words never
+// close (docs/mail-and-chat.md, "Words and a question"). A question with no
+// version is of v1.
+const ThreadAskV2 = 2
 
 const (
 	maxThreadChoices     = 5
@@ -40,10 +46,19 @@ type ThreadAct struct {
 	// Choice is an answer's number, and Text that choice's own words.
 	Choice int
 	Text   string
+	// V is a question's version: 0 for v1, which is signed with no `v`, or
+	// ThreadAskV2.
+	V int
+	// By is the message of the person's words that an answered_by act says
+	// answered the question.
+	By string
 }
 
 // fields is the act's signed object, and whether it is one.
 func (a ThreadAct) fields() (map[string]any, bool) {
+	if a.V != 0 && a.Act != ThreadAsk {
+		return nil, false
+	}
 	switch a.Act {
 	case ThreadAsk:
 		for i, choice := range a.Choices {
@@ -51,10 +66,20 @@ func (a ThreadAct) fields() (map[string]any, bool) {
 				return nil, false
 			}
 		}
-		return map[string]any{"act": a.Act, "choices": a.Choices}, len(a.Choices) >= 1 && len(a.Choices) <= maxThreadChoices
+		fields := map[string]any{"act": a.Act, "choices": a.Choices}
+		switch a.V {
+		case 0:
+		case ThreadAskV2:
+			fields["v"] = a.V
+		default:
+			return nil, false
+		}
+		return fields, len(a.Choices) >= 1 && len(a.Choices) <= maxThreadChoices
 	case ThreadAnswer:
 		return map[string]any{"act": a.Act, "question": a.Question, "choice": a.Choice, "text": a.Text},
 			a.Question != "" && a.Choice >= 1 && a.Choice <= maxThreadChoices && threadChoice(a.Text)
+	case ThreadAnsweredBy:
+		return map[string]any{"act": a.Act, "question": a.Question, "by": a.By}, a.Question != "" && a.By != ""
 	case ThreadWithdraw:
 		return map[string]any{"act": a.Act, "question": a.Question}, a.Question != ""
 	case ThreadResolve, ThreadReopen:

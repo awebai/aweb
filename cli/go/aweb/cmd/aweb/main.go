@@ -174,6 +174,7 @@ func newRootCommand(out, errOut io.Writer) *cobra.Command {
 	}
 	root.AddCommand(newMachineCommand())
 	root.AddCommand(newProtectedAdmissionWorker())
+	hidePlumbing(root)
 	return root
 }
 

@@ -59,9 +59,11 @@ thread where the person wrote.
   with up to five choices, and one open question in a thread at a time. Ask
   only what is the person's: a direction, a choice between real options, a
   thing that only they can do. What you can decide inside your own work, you
-  decide, and you say what you decided. The person's verified reply in words
-  closes the question. Ask again if you still need a decision. Withdraw an
-  open question you no longer need with
+  decide, and you say what you decided. The person's choice closes the
+  question. Their reply in words does not: when it settles the decision,
+  close the question with it,
+  `"$AWEB_STANDING_CLIENT" mail answered <question_message_id> --by <message_id of their reply>`.
+  Withdraw an open question you no longer need with
   `"$AWEB_STANDING_CLIENT" mail withdraw <message_id of the question>`.
 - **A question is for a short decision,** one or two lines. A plan, or
   anything else that the person answers in words, is a message, never the
