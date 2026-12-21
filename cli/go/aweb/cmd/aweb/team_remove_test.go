@@ -70,8 +70,8 @@ func TestTheMemberNamedIsExactlyOne(t *testing.T) {
 	}
 	for _, c := range []struct{ who, cert, says string }{
 		{"dave", "", "no member named dave"},
-		{"twin", "", "2 members are named twin, with certificates c-twin1, c-twin2: name one with --cert-id"},
-		{"dan", "", "2 members are named dan, with certificates c-dan, c-dan-old: name one with --cert-id"},
+		{"twin", "", "2 members are named twin: c-twin1 (active), c-twin2 (active); name one with --cert-id"},
+		{"dan", "", "2 members are named dan: c-dan (active), c-dan-old (revoked 2026-12-01T00:00:00Z); name one with --cert-id"},
 		{"", "", "name the person"},
 		{"bob", "c-ann", "the certificate c-ann is not bob's"},
 		{"bob", "c-nobody", "the certificate c-nobody is not bob's"},

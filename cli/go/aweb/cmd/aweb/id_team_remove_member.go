@@ -192,9 +192,13 @@ func formatTeamRemoveMember(v any) string {
 		sb.WriteString(fmt.Sprintf("Also %s, as it answers to this person: %s (%s)\n", agent.Status, agent.Alias, agent.CertificateID))
 	}
 	if len(out.Unattributed) > 0 {
-		sb.WriteString("Not attributable from the registry; revoke by --cert-id if they are this person's:\n")
+		// Each comes with the whole exact-certificate command: the team
+		// is this removal's, and the authority the one used here.
+		sb.WriteString("Still in the team, as the registry does not tie them to this person. Only once you have confirmed one is theirs, remove it from the same home, with the --founder-home or --registry you gave here, if any:\n")
+		namespace, team, _ := awid.ParseTeamID(out.TeamID)
 		for _, member := range out.Unattributed {
 			sb.WriteString(fmt.Sprintf("  %s (%s): %s\n", member.Alias, member.CertificateID, member.Reason))
+			sb.WriteString(fmt.Sprintf("    aweb id team remove-member --team %s --namespace %s --cert-id %s\n", team, namespace, member.CertificateID))
 		}
 	}
 	if out.Removal != "" {

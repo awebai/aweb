@@ -1171,7 +1171,7 @@ Hosted sign-in inputs and custody:
   `aweb auth logout` revokes a hosted session and retains the person's original
   key and memberships. Either accepts ADDRESS to inspect or revoke a retained sign-in.
   The frozen `aw` device login and its status/logout remain unchanged.
-- `aweb auth list` names the people saved on this computer: every email
+- `aweb auth list` names the people saved on this machine: every email
   sign-in kept in the user state's `founder-auth` profiles whose own ID is
   registered, signed out or not (a sign-out keeps the person), and the
   selected person, marked in use. It ends with the
@@ -1179,6 +1179,54 @@ Hosted sign-in inputs and custody:
   there is nobody (exit 0). It reads only, and selects nothing. `--json`
   gives `sign_ins`: each `address`, `name`, `did_aw`, `domain`, `service`,
   `in_use`.
+- `aweb auth cancel-replacement` stops a replacement of your ID that you did
+  not ask for (aweb-aegm.25.3; name aweb-fable 5c9d315a). It runs as the
+  person in use here, a hosted sign-in whose key is the ID being replaced, at
+  an interactive terminal; a person who is not a hosted sign-in is refused
+  with `replacement_not_hosted`, before anything is signed. It looks the
+  pending replacement up, shows "Cancel the replacement of OLD by NEW (moves
+  at TIME)?", asks once, and
+  cancels it. It answers `cancelled`, `too_late`, `frozen`, `none_pending` or
+  `declined`.
+
+  The service interface (a deliberate public operator interface, baselined
+  in `scripts/check-private-boundary.py`):
+  - Both requests go to the sign-in's recorded service origin, the one
+    `aweb auth login --service` names, which is also the audience. Each is a
+    `POST` whose body is the two bytes `{}` with `Content-Type:
+    application/json`, and no redirect is followed.
+    - Lookup: `/api/v1/person-replacements/lookup`.
+    - Cancel: `/api/v1/person-replacements/{instruction}/cancel`.
+  - The signed payload is canonical JSON: keys sorted, no whitespace, UTF-8.
+    It has exactly these fields:
+    - `v`: 1;
+    - `type`: `aweb.person-replace-lookup` or `aweb.person-replace-cancel`;
+    - `aud`: the canonical service origin;
+    - `method`: `POST`;
+    - `path`: the request path;
+    - `body_sha256`: lowercase hex SHA-256 of the body;
+    - `timestamp`: RFC 3339 UTC, `2006-01-02T15:04:05Z`, equal to the header;
+    - the claims: `replaced`, the old did:aw; the cancel adds `instruction`
+      and `replacement`, as the lookup gave them.
+  - The headers:
+    - `X-AWEB-Timestamp`: the timestamp;
+    - `X-AWEB-Signed-Payload`: the payload bytes, base64url without padding;
+    - `Authorization: DIDKey <old did:key> <signature>`: the Ed25519
+      signature by the old key over the payload bytes, standard base64
+      without padding.
+  - The answers:
+    - Lookup: 200 `{"instruction", "replaced", "replacement", "moves_at"}`,
+      or 404 with `detail.code` `no_replacement_pending`. The client refuses
+      an answer unless `instruction` matches `[A-Za-z0-9_-]{1,64}`,
+      `replaced` is the ID asked about, and `replacement` is a different
+      canonical did:aw. `moves_at` is shown only as the RFC 3339 time it
+      parses to, in UTC; a value that does not parse is left out, and so is
+      the "(moves at TIME)" clause.
+    - Cancel: 200 `{"state":"cancelled"}`, or 409 `{"state":"too_late"}` or
+      `{"state":"frozen"}`.
+    - Any other refusal carries `{"detail":{"code":...}}`.
+  - Vectors: the service's `test_old_key_envelope_vectors.py`, pinned here by
+    `cli/go/aweb/awid/person_replace_test.go`.
 - On the invocation that starts the public writes for a new own-domain
   founding, successful completion selects the verified founder in place of
   the hosted login that was selected when the command started, provided that
