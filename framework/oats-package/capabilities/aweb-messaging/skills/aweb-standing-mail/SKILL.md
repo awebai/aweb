@@ -44,11 +44,14 @@ one to five choices. Their answer arrives as mail in the same thread:
 Say in the body what led to it. A thread has one open question at a time; ask
 the next in it with `--conversation-id <id>` in place of `--subject`.
 
-The person answers with a choice or in words. Their next mail in the thread
-closes your question, whatever it says. If their words did not answer it,
-answer what they wrote and ask again. If you no longer need the answer before
-they wrote, withdraw it: `mail withdraw <message-id>`. When the matter is
-finished: `mail resolve <conversation-id>`.
+The person answers with a choice or in words. A choice closes your question.
+Their words do not: when a mail of theirs answers it, close the question with
+that mail: `mail answered <question-id> --by <their message-id>`. If their
+words did not answer it, answer what they wrote; the question stays open for
+their choice. A question that the thread's state shows with `v` 1 (an older
+client asked it) is closed by their next mail, whatever it says. If you no
+longer need the answer, withdraw it: `mail withdraw <message-id>`. When the
+matter is finished: `mail resolve <conversation-id>`.
 
 The person may also resolve the thread while your question is open. Then the
 question is dropped: they gave no answer, and the thread's state says

@@ -16,7 +16,7 @@ import (
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
-// boundMember is a standing member home bound the way workspace connect
+// boundMember is a standing member home bound the way team connect
 // binds it, in aw's formats: its team membership and workspace.yaml both
 // name service as the team's service.
 func boundMember(t *testing.T, w *teamWorld, alias string, key ed25519.PrivateKey, cert *awid.TeamCertificate, service string) standinghome.Home {

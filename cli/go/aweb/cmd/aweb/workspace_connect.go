@@ -21,7 +21,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// workspace connect is aw's (cli/go/cmd/aw/service.go:47 runServiceInit and
+// team connect is aw's workspace connect (cli/go/cmd/aw/service.go:47 runServiceInit and
 // init_connect.go:79-242 initCertificateConnectWithOptions at 8a93651be7) on
 // the standing home: it sends the home's certificate-signed POST /v1/connect
 // and records the binding in aw's own files, workspace.yaml's aweb_url and the
@@ -55,12 +55,12 @@ type connectOutput struct {
 }
 
 func newWorkspaceCommand() *cobra.Command {
-	workspace := &cobra.Command{Use: "workspace", Short: "Connect to a team's service"}
-	workspace.AddCommand(newWorkspaceConnectCmd(), newWorkspaceStatusCmd(), newWorkspaceDeleteCmd())
+	workspace := &cobra.Command{Use: "workspace", Short: "Show and retire this home's membership"}
+	workspace.AddCommand(newWorkspaceStatusCmd(), newWorkspaceDeleteCmd())
 	return workspace
 }
 
-func newWorkspaceConnectCmd() *cobra.Command {
+func newTeamConnectCmd() *cobra.Command {
 	var service, team, human, humanDomain, connectBinding string
 	cmd := &cobra.Command{
 		Use:   "connect",
@@ -99,6 +99,8 @@ func newWorkspaceConnectCmd() *cobra.Command {
 	cmd.Flags().StringVar(&service, "service", "", "The service's exact API base; the one the team's verified server record names when not given")
 	cmd.Flags().StringVar(&team, "team", "", "Canonical AWID team id; defaults to the home's active team")
 	cmd.Flags().StringVar(&connectBinding, "expected-binding-file", "", "A seat binding's connect effect: connect the activated seat to its bound team's service")
+	// The framework's flag, not a person's: it works, unlisted.
+	_ = cmd.Flags().MarkHidden("expected-binding-file")
 	addPersonFlags(cmd, &human, &humanDomain, "Connect")
 	return cmd
 }

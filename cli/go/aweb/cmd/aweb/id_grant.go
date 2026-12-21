@@ -483,7 +483,7 @@ type grantMintRequest struct {
 
 // executeGrantMint is aw's runGrantMint (cli/go/cmd/aw/id_grant.go:341-493).
 // Every usage check runs before any request or write. Before
-// minting it verifies the resident's binding as workspace connect does: the
+// minting it verifies the resident's binding as team connect does: the
 // pinned registry against the domain's _awid record, and the team's server
 // record there under the team's current key naming exactly the resident's
 // service. The seat's aweb_url and team_did_key are that verified reading,
