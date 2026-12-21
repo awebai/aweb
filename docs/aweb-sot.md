@@ -788,6 +788,7 @@ authority remains the ordered SQL itself; this SOT does not duplicate that DDL.
 - `recipient_changes`
 - `chat_participant_state`
 - `chat_listener_horizons`
+- `replacement_announcements`
 <!-- END SOURCE INVENTORY: aweb-tables -->
 
 `maintenance_leases` holds one row per periodic
@@ -1206,6 +1207,7 @@ transient `did:key`.
 | `POST /v1/contacts` | Add an identity-bound contact after strict resolution |
 | `POST /v1/contacts/{contact_id}/bind` | Bind an inert contact or explicitly accept a controller-proved reassignment |
 | `DELETE /v1/contacts/{id}` | Remove contact; deletion does not transfer its trust binding |
+| `POST /v1/contacts/replacement-announcements` | The replacement key gives its service the namespace controller's replacement announcement; the service returns it as `replacement_announcement` on that key's messages at the address (docs/trust-model.md, "Identity Key Loss") |
 
 `POST /v1/agents/suggest-alias-prefix` uses the normal team-certificate
 auth for coordination routes. The request body is empty (`{}`). On
