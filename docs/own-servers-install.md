@@ -250,12 +250,27 @@ aweb id enroll
 ```
 
 He pastes the invitation, chooses a passphrase, and types the code the mail
-check sends to his address. He then has his ID, and runs `aweb who` and
-sends you the line it shows. Invite him into your team by that line, as
-[Your own domain](own-domain-install.md#invite-someone) says, and he joins
-with `aweb team join`. Always invite by the ID he sends, not by his address
-alone. Keep the `Certificate:` line the invitation command prints: it is how
-you remove him from the team later.
+check sends to his address. It ends with `Registered your ID did:aw:... under
+people.acme.com`. He sends you that ID in this form, his ID in place of
+`HIS-ID`:
+
+```
+HIS-ID --human-domain people.acme.com
+```
+
+Invite him into your team by that line, as
+[Your own domain](own-domain-install.md#invite-someone) says. Always invite by
+the ID he sends, not by his address alone. Keep the `Certificate:` line the
+invitation command prints: it is how you remove him from the team later. He
+joins, naming his ID, since he did not sign in at aweb.ai:
+
+```sh
+cd ~
+aweb team join --human HIS-ID --human-domain people.acme.com
+```
+
+He adds the same `--human HIS-ID --human-domain people.acme.com` to his
+`aweb mail` commands.
 
 The mail check sends at most 20 codes an hour for everyone together, and 5 an
 hour to one address.

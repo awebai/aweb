@@ -367,7 +367,7 @@ class Walk:
 
         say("\n== Bob, on his own computer")
         self.start_person(BOB)
-        self.bob(
+        enrolled = self.bob(
             block("aweb id enroll").strip(),
             quiet="aweb id enroll, with the invitation and the mailed code",
             rules=[
@@ -376,10 +376,19 @@ class Walk:
                      secret=True, redact=True),
             ],
         )  # fmt: skip
-        who = self.bob("aweb who")
-        line = re.search(rf"(did:aw:\S+) --human-domain {re.escape(PEOPLE)}", who)
-        assert line, who
-        bob = line[1]
+        # Enrolling selects nobody: Bob's ID is the one enroll registered, and
+        # he names it in every command after (the guide).
+        registered = re.search(
+            rf"^Registered your ID (did:aw:\S+) under {re.escape(PEOPLE)} with your own key",
+            enrolled, re.M,
+        )  # fmt: skip
+        assert registered, "aweb id enroll did not register Bob's ID"
+        bob = registered[1]
+        [form] = re.findall(
+            r"```\n(HIS-ID --human-domain [^\n]*)\n```",
+            GUIDES["own-servers-install.md"],
+        )
+        line = [form.replace("HIS-ID", bob)]
         joining = self.founder(
             block("aweb team invite BOBS-LINE", "own-domain-install.md").strip().replace("BOBS-LINE", line[0]),
             quiet="aweb team invite, which prints the invitation",
@@ -395,6 +404,10 @@ class Walk:
         team = invited_into[1]
         certificate = re.search(r"^Certificate: (\S+)\r?$", joining, re.M)
         assert certificate, "aweb team invite printed no certificate for Bob"
+        # The guide's join, with the invitation from a file and the answer to one.
+        assert block("aweb team join --human").split() == [
+            "cd", "~", "aweb", "team", "join", "--human", "HIS-ID", "--human-domain", PEOPLE,
+        ]  # fmt: skip
         # The invitation goes in on stdin from a file and the answer out to
         # another, so neither passes through the terminal's output.
         run("docker", "exec", "-i", "-w", "/home/person", BOB, "sh", "-c", "umask 077; cat > team.invitation",
