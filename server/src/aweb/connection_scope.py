@@ -69,6 +69,11 @@ DATABASE_CONNECTION_ERRORS: tuple[type[BaseException], ...] = (
     asyncpg.CrashShutdownError,
     asyncpg.CannotConnectNowError,
     asyncpg.TooManyConnectionsError,
+    # asyncpg raises the builtin ConnectionError subclasses (refused, reset,
+    # broken pipe) for a socket that fails while connecting or in use. The
+    # builtin also matches them from other sources; redis-py's and httpx's
+    # errors are not its subclasses, and a mislabel fails safe as a
+    # retryable 503.
     ConnectionError,
 )
 
