@@ -56,12 +56,13 @@ func TestHelpShowsWhatAPersonUses(t *testing.T) {
 // its "Words that go". Names keep theirs until they are renamed, which
 // changes behaviour: the command `workspace connect` becomes `team connect`
 // (V3), `id namespace` waits on its own decision, and the flag
-// --controller-key stays for now. Only the names themselves are left out.
+// --controller-key stays for now. Only the names themselves are left out: in
+// a usage line, a command list and cobra's "help for" label.
 func TestHelpSaysTheSpecsWords(t *testing.T) {
-	retired := regexp.MustCompile(`(?i)\b(namespaces?|controllers?|seats?|standing|fleet|instances?|operators?|deployments?|messaging provider|oats)\b`)
+	retired := regexp.MustCompile(`(?i)\b(namespaces?|controllers?|seats?|standing|fleet|instances?|operators?|deployments?|messaging provider|oats|workspaces?)\b`)
 	certificate := regexp.MustCompile(`(?i)\bcertificates?\b`)
 	spec := regexp.MustCompile(`(?i)\bteam(?:'s)? certificate\b`)
-	names := regexp.MustCompile(`\bid namespace\b|help for namespace|^\s*namespace\s{2,}|--controller-key\b`)
+	names := regexp.MustCompile(`\baweb (?:id namespace|workspace)\b|help for (?:namespace|workspace)|^\s*(?:namespace|workspace)\s{2,}|--controller-key\b`)
 	for _, path := range append([]string{""}, shownCommands...) {
 		// An agent verb's help is the framework's (aweb hands it over); its
 		// line on the root page is aweb's, and is read there.

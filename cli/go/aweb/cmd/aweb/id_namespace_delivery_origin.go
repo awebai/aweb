@@ -50,12 +50,13 @@ func newIDNamespaceSetDeliveryOriginCmd() *cobra.Command {
 		Short: "Set the aweb server an organization's addresses are delivered to",
 		Long: "Set --origin as the delivery origin of the organization --domain: the aweb\n" +
 			"server its addresses' mail is delivered to. The organization's key, which\n" +
-			"--identity-home or --founder-home holds, signs it at the organization's\n" +
-			"registry, once the domain's _awid record names that key. It is the default\n" +
-			"for every address of the organization that does not name its own. An origin\n" +
-			"already recorded is reported as unchanged; another is replaced. The\n" +
-			"organization must be registered first; the origin cannot be cleared here.\n" +
-			"It creates no ID, address or team and changes no team server.",
+			"--identity-home or --founder-home holds, signs the change on this machine,\n" +
+			"and the organization's registry records it, once the domain's _awid record\n" +
+			"names that key. It is the default for every address of the organization\n" +
+			"that does not name its own. An origin already recorded is reported as\n" +
+			"unchanged; another is replaced. The organization must be registered first;\n" +
+			"the origin cannot be cleared here. It creates no ID, address or team and\n" +
+			"changes no team server.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			founder, standing := cmd.Flags().Changed("founder-home"), cmd.Flags().Changed("identity-home")
@@ -92,7 +93,7 @@ func newIDNamespaceSetDeliveryOriginCmd() *cobra.Command {
 	cmd.Flags().StringVar(&request.Domain, "domain", "", "The organization's domain, whose key this home holds")
 	cmd.Flags().StringVar(&request.Origin, "origin", "", "Canonical aweb server origin (e.g. https://aweb.acme.com)")
 	cmd.Flags().StringVar(&request.FounderHome, "founder-home", "", "Use the organization's key from your own-domain founding, where it is kept")
-	cmd.Flags().StringVar(&request.Registry, "registry", "", "The registry that holds the organization's key, when you name it")
+	cmd.Flags().StringVar(&request.Registry, "registry", "", "The organization's registry URL, when you name it; it must match the saved choice")
 	// --namespace is the older spelling of --domain: it works, unlisted.
 	_ = cmd.Flags().MarkHidden("namespace")
 	return cmd
