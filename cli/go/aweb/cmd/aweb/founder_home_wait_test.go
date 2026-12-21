@@ -24,8 +24,8 @@ func founderHomeWaits(t *testing.T, wait, poll time.Duration) {
 }
 
 // heldFounderHome holds home's founder lock as a person's signer does while
-// it opens (orgcreate.OpenFounderPerson: shared), until release, or
-// the test's end.
+// it opens (orgcreate.OpenFounderPerson: shared), until release, or the
+// test's end.
 func heldFounderHome(t *testing.T, home string) (release func()) {
 	t.Helper()
 	lock, err := awconfig.TryLockShared(filepath.Join(home, "founder.lock"))

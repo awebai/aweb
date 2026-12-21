@@ -307,6 +307,19 @@ func TestOrgPermanentAgentAppliesExistingPrivateTeamMemberships(t *testing.T) {
 	}
 	assertUnchanged(t, readback.current)
 
+	// Removing the owner from the team is refused while they own the
+	// permanent agent, which answers to them (aweb-aegm.23; who owns it
+	// next is the spec's open point), and nothing is revoked.
+	removal, err := removeTeamMember(ctx, teamRemoveMemberRequest{Team: "crew", Namespace: org.domain, CertificateID: ownerCert.CertificateID},
+		founderTeamController(org.home, resolver), resolver)
+	var refused *refusal
+	if !errors.As(err, &refused) || refused.code != "permanent_agent_owned" || !strings.Contains(refused.message, "librarian") {
+		t.Fatalf("removing the permanent agent's owner: %+v, %v", removal, err)
+	}
+	if status, err := client.GetTeamCertificateStatus(ctx, org.pin, org.domain, "crew", ownerCert.CertificateID); err != nil || status.Status != "active" {
+		t.Fatalf("a refused removal revoked the owner: %+v, %v", status, err)
+	}
+
 	if err := client.RevokeCertificate(ctx, org.pin, org.domain, "crew", ownerCert.CertificateID, teamKey); err != nil {
 		t.Fatal(err)
 	}

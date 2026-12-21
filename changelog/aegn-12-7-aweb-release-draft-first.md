@@ -1,0 +1,1 @@
+- The aweb release workflow creates every release as a draft and reads it back before anyone can install it; while no release key is pinned it then publishes the draft (aweb-aegn.12.7).

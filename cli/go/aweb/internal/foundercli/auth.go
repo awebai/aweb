@@ -22,8 +22,8 @@ import (
 
 func AddAuthFlags(cmd *cobra.Command) {
 	cmd.Flags().String("service", founderauth.DefaultOrigin, "Hosted founder service origin for this sign-in")
-	cmd.Flags().String("auth-home", "", "Protected retained email sign-in home (default per service/address in user state)")
-	cmd.Flags().String("registry", "", "Explicit modern registry pin for the hosted identity")
+	cmd.Flags().String("auth-home", "", "Where this machine keeps your email sign-in (default: one for each service and email)")
+	cmd.Flags().String("registry", "", "The registry that holds your ID, when it is not the one the service names")
 }
 func authOptions(cmd *cobra.Command, address string) (founderauth.Options, error) {
 	get := func(flag string) string { s, _ := cmd.Flags().GetString(flag); return s }
@@ -129,7 +129,7 @@ func writeAuth(cmd *cobra.Command, address string, result founderauth.IdentityRe
 		}
 	} else if err == nil {
 		if address == "" {
-			fmt.Fprintf(cmd.OutOrStdout(), "Selected founder: %s in %s\n", result.ID, result.Domain)
+			fmt.Fprintf(cmd.OutOrStdout(), "Signed in as the founder of %s.\n", result.Domain)
 		} else {
 			fmt.Fprintf(cmd.OutOrStdout(), "Signed in as %s.\n", address)
 		}
@@ -249,6 +249,10 @@ func NewAuthCommand(resolver awid.TXTResolver) *cobra.Command {
 		AddAuthFlags(cmd)
 		auth.AddCommand(cmd)
 	}
+	list := &cobra.Command{Use: "list", Short: "List the people saved on this computer, and which one is in use", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		return runAuthList(cmd)
+	}}
+	auth.AddCommand(list)
 	choose := &cobra.Command{Use: "select [ADDRESS]", Short: "Choose which of the people signed in on this machine you are", Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		founderHome, _ := cmd.Flags().GetString("founder-home")
 		domain, _ := cmd.Flags().GetString("root-domain")
@@ -304,8 +308,83 @@ func NewAuthCommand(resolver awid.TXTResolver) *cobra.Command {
 		return err
 	}}
 	AddAuthFlags(choose)
-	choose.Flags().String("founder-home", "", "Existing completed own-domain founder home to select")
-	choose.Flags().String("root-domain", "", "Exact domain of that completed founder")
+	choose.Flags().String("founder-home", "", "The home of an organization you founded on this machine")
+	choose.Flags().String("root-domain", "", "That organization's domain")
 	auth.AddCommand(choose)
 	return auth
+}
+
+// signInListing is one person saved on this computer, as aweb auth list
+// --json gives it.
+type signInListing struct {
+	Address string `json:"address,omitempty"`
+	Name    string `json:"name"`
+	ID      string `json:"did_aw"`
+	Domain  string `json:"domain"`
+	Service string `json:"service,omitempty"`
+	InUse   bool   `json:"in_use"`
+}
+
+// runAuthList names the people saved on this computer: every email sign-in
+// kept here (founderauth.SignIns), signed out or not, since a sign-out keeps
+// the person (Profile.Logout), and the selected person, which is marked in
+// use. It ends with the command that switches to another one, or
+// how to sign in when there is nobody (aweb-adyx.11.20, W12).
+func runAuthList(cmd *cobra.Command) error {
+	signIns, err := founderauth.SignIns()
+	if err != nil {
+		return err
+	}
+	selected, err := personlocal.Selected()
+	if err != nil && !errors.Is(err, personlocal.ErrNoSelection) {
+		return err
+	}
+	inUse := err == nil
+	people := make([]personlocal.Selection, 0, len(signIns)+1)
+	listed := false
+	for _, s := range signIns {
+		listed = listed || (inUse && s == selected)
+		people = append(people, s)
+	}
+	if inUse && !listed {
+		people = append([]personlocal.Selection{selected}, people...)
+	}
+	out := make([]signInListing, 0, len(people))
+	for _, s := range people {
+		out = append(out, signInListing{Address: s.Address, Name: s.Name(), ID: s.ID, Domain: s.Domain, Service: s.Origin, InUse: inUse && s == selected})
+	}
+	if asJSON, _ := cmd.Root().PersistentFlags().GetBool("json"); asJSON {
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"sign_ins": out})
+	}
+	w := cmd.OutOrStdout()
+	if len(people) == 0 {
+		_, err := fmt.Fprint(w, "Nobody has signed in on this computer yet.\nTo sign in with your email (EMAIL), run:\n\n  aweb auth login EMAIL\n")
+		return err
+	}
+	fmt.Fprintln(w, "Saved on this computer:")
+	// Two sign-ins with one email are told apart by their service.
+	names := map[string]int{}
+	for _, s := range people {
+		names[s.Name()]++
+	}
+	var other *personlocal.Selection
+	for i, s := range people {
+		line := "  " + s.Name()
+		if names[s.Name()] > 1 && s.Origin != "" {
+			line += " at " + s.Origin
+		}
+		if out[i].InUse {
+			line += " (in use)"
+		} else if other == nil {
+			other = &people[i]
+		}
+		fmt.Fprintln(w, line)
+	}
+	switch {
+	case !inUse && other != nil:
+		_, err = fmt.Fprintf(w, "None of them is in use. To use %s, run:\n\n  %s\n", other.Name(), other.SelectCommand())
+	case other != nil:
+		_, err = fmt.Fprintf(w, "To switch to %s, run:\n\n  %s\n", other.Name(), other.SelectCommand())
+	}
+	return err
 }

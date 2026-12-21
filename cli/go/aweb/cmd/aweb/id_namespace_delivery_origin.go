@@ -14,7 +14,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// id namespace set-delivery-origin is aw's (cli/go/cmd/aw/
+// org set-delivery-origin is aw's id namespace set-delivery-origin (cli/go/cmd/aw/
 // id_namespace_delivery_origin.go at 8a93651be7): the namespace
 // controller signs the registry's update_namespace with the canonical
 // origin, unless the registry already records that origin. What the
@@ -43,31 +43,33 @@ type idNamespaceSetDeliveryOriginRequest struct {
 	Resolver    awid.TXTResolver
 }
 
-func newIDNamespaceSetDeliveryOriginCmd() *cobra.Command {
+func newOrgSetDeliveryOriginCmd() *cobra.Command {
 	var request idNamespaceSetDeliveryOriginRequest
 	cmd := &cobra.Command{
 		Use:   "set-delivery-origin",
-		Short: "Set the delivery origin a namespace this home controls routes its addresses to",
-		Long: "Set --origin as the delivery origin of --domain, a namespace registered to the\n" +
-			"controller --identity-home or --founder-home holds, at its pinned registry,\n" +
-			"once the domain's _awid record names that controller. This is a shared default\n" +
-			"for all addresses that inherit the namespace route. An origin already recorded is reported as\n" +
-			"unchanged; another is replaced. The namespace must be registered first (`aweb\n" +
-			"id namespace register`); the origin cannot be cleared here. It creates no\n" +
-			"identity, address or team and changes no team server.",
+		Short: "Set the aweb server an organization's addresses are delivered to",
+		Long: "Set --origin as the delivery origin of the organization --domain: the aweb\n" +
+			"server its addresses' mail is delivered to. The organization's key, which\n" +
+			"--identity-home or --founder-home holds, signs the change on this machine,\n" +
+			"and the organization's registry records it, once the domain's _awid record\n" +
+			"names that key. It is the default for every address of the organization\n" +
+			"that does not name its own. An origin already recorded is reported as\n" +
+			"unchanged; another is replaced. The organization must be registered first;\n" +
+			"the origin cannot be cleared here. It creates no ID, address or team and\n" +
+			"changes no team server.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			founder, standing := cmd.Flags().Changed("founder-home"), cmd.Flags().Changed("identity-home")
 			if !founder && !standing {
-				return usage("setting a namespace's delivery origin requires an explicit --identity-home or --founder-home")
+				return usage("setting an organization's delivery origin requires an explicit --identity-home or --founder-home")
 			}
 			if founder && standing {
-				return usage("setting a namespace's delivery origin requires exactly one explicit --identity-home or --founder-home")
+				return usage("setting an organization's delivery origin requires exactly one explicit --identity-home or --founder-home")
 			}
 			var home standinghome.Home
 			if founder {
 				if marker := agentRuntimeMarker(); marker != "" {
-					return usage("an agent runtime cannot act as the namespace controller (%s is set)", marker)
+					return usage("an agent runtime cannot use the organization's key (%s is set)", marker)
 				}
 				if strings.TrimSpace(request.FounderHome) == "" || cmd.Flags().Changed("registry") {
 					return usage("--founder-home uses the completed founding's own pinned registry and needs an explicit home")
@@ -87,11 +89,13 @@ func newIDNamespaceSetDeliveryOriginCmd() *cobra.Command {
 			return printOutput(cmd, out, formatIDNamespaceSetDeliveryOrigin)
 		},
 	}
-	cmd.Flags().StringVar(&request.Domain, "namespace", "", "Namespace domain whose controller this home holds")
-	cmd.Flags().StringVar(&request.Domain, "domain", "", "Namespace domain (alias for --namespace)")
+	cmd.Flags().StringVar(&request.Domain, "namespace", "", "The organization's domain (the same as --domain)")
+	cmd.Flags().StringVar(&request.Domain, "domain", "", "The organization's domain, whose key this home holds")
 	cmd.Flags().StringVar(&request.Origin, "origin", "", "Canonical aweb server origin (e.g. https://aweb.acme.com)")
-	cmd.Flags().StringVar(&request.FounderHome, "founder-home", "", "Use the existing own-domain founding's protected controller in place")
-	cmd.Flags().StringVar(&request.Registry, "registry", "", "The controller's pinned registry origin, when you name it")
+	cmd.Flags().StringVar(&request.FounderHome, "founder-home", "", "Use the organization's key from your own-domain founding, where it is kept")
+	cmd.Flags().StringVar(&request.Registry, "registry", "", "The organization's registry URL, when you name it; it must match the saved choice")
+	// --namespace is the older spelling of --domain: it works, unlisted.
+	_ = cmd.Flags().MarkHidden("namespace")
 	return cmd
 }
 

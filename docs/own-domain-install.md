@@ -99,7 +99,7 @@ If the namespace delivery default needs configuration, the controller
 operator runs the existing delivery command as a separate step:
 
 ```sh
-aweb id namespace set-delivery-origin --domain "$DOMAIN" \
+aweb org set-delivery-origin --domain "$DOMAIN" \
   --origin "$DELIVERY_ORIGIN" --founder-home "$FOUNDER_HOME"
 ```
 
@@ -109,7 +109,7 @@ delivery origin yet. Mail from another server reaches the namespace's
 addresses only through that origin.
 
 Use the canonical origin for delivery and the full mounted service URL for
-`aweb workspace connect`. Replacing an existing default affects every
+`aweb team connect`. Replacing an existing default affects every
 address that inherits it.
 
 For a same-machine setup from this checkout, run the helper from your
@@ -143,7 +143,8 @@ signed handbacks.
 ## Invite someone
 
 Bob follows [Install aweb](native-aweb-install.md) to the end of step 3. Then
-he signs in, and sends you what the second command shows:
+he signs in, and sends you the line the second command shows, his ID and the
+domain it is under:
 
 ```sh
 aweb auth login bob@example.com
@@ -151,11 +152,14 @@ aweb who
 ```
 
 In your organization's directory, on the computer you made it on, run this
-with what Bob sent:
+with the line Bob sent in place of `BOBS-LINE`:
 
 ```sh
-aweb team invite did:aw:BOBS-ID --human-domain aweb.ai --name bob
+aweb team invite BOBS-LINE --name bob
 ```
+
+The line has the form `did:aw:BOBS-ID --human-domain BOBS-DOMAIN`. Use the
+domain exactly as `aweb who` printed it.
 
 Send Bob the invitation it prints, privately. He joins with:
 

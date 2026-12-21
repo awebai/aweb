@@ -162,6 +162,12 @@ func readOrgRecord(ctx context.Context, resolver awid.TXTResolver, domain string
 	if err := client.TrustRegistryOrigin(registryURL); err != nil {
 		return nil, err
 	}
+	return orgRecordAt(ctx, client, authority, registryURL, domain)
+}
+
+// orgRecordAt is the organization record of domain at registryURL, verified
+// against authority, the domain's _awid record.
+func orgRecordAt(ctx context.Context, client *awid.RegistryClient, authority awid.DomainAuthority, registryURL, domain string) (*orgPlan, error) {
 	namespace, _, err := client.GetNamespaceAt(ctx, registryURL, domain)
 	if registryHasNo(err) || (err == nil && len(namespace.OrganisationRecord) == 0) {
 		return nil, refuse("organization_not_found", "The registry holds no organization at %s. Create it with aweb org create.", domain)

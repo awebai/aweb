@@ -133,8 +133,8 @@ function world(t, { hosted = false, handoff = false, founder = false, keyHolder 
   return { root, home, settings, env, calls, timeouts, frames, answers, printed, run, publish, client };
 }
 
-const subcommand = (argv) => { const at = argv.findIndex((a) => ["id", "team", "workspace", "wake"].includes(a)); return argv.slice(at, at + 3).join(" "); };
-const ORDER = ["id team show-server", "id seat-binding preflight", "id seat-binding preflight", "id create --local", "id child invite", "id parent request", "id child receive", "id child approve", "id parent import", "id team add-member", "id team fetch-cert", "workspace connect --team", "wake register --registration-json"];
+const subcommand = (argv) => { const at = argv.findIndex((a) => ["id", "team", "wake"].includes(a)); return argv.slice(at, at + 3).join(" "); };
+const ORDER = ["id team show-server", "id seat-binding preflight", "id seat-binding preflight", "id create --local", "id child invite", "id parent request", "id child receive", "id child approve", "id parent import", "id team add-member", "id team fetch-cert", "team connect --team", "wake register --registration-json"];
 // A start that ran every step: the answer has nothing to report.
 const completed = (answer, what = "the start completes") => assert.equal(answer.ok, true, `${what}: ${answer.message}`);
 
@@ -270,7 +270,7 @@ test("the reads pass, frame 1 binds the seat, each guarded effect runs in order 
   assert.deepEqual(effects.connect.json.call.arguments, { team_id: "crew:acme.com", api_base: "https://app.acme.com/api" });
   assert.deepEqual(effects.connect.json.prior, Admission);
   assert.equal(effects.connect.json.membership, null);
-  assert.deepEqual(w.calls[11], [w.client.path, "--identity-home", binding.seat_home, "workspace", "connect", "--team", "crew:acme.com", "--service", "https://app.acme.com/api", "--expected-binding-file", effects.connect.path, "--json"]);
+  assert.deepEqual(w.calls[11], [w.client.path, "--identity-home", binding.seat_home, "team", "connect", "--team", "crew:acme.com", "--service", "https://app.acme.com/api", "--expected-binding-file", effects.connect.path, "--json"]);
   assert.equal(JSON.parse(results.connect.bytes).status, "connected");
 
   // wake: the registration file names the instance home, the seat as the primary and receiving
@@ -378,7 +378,7 @@ test("a refused or unknown effect after create keeps its step intended, the step
       const last = w.frames.at(-1);
       assert.equal(last.steps[step].state, "intended", what);
       for (const before of EFFECT_STEPS.slice(0, i)) assert.equal(last.steps[before].state, "done", `${what}: ${before}`);
-      assert.equal(subcommand(w.calls.at(-1)), { invite: "id child invite", request: "id parent request", receive: "id child receive", approve: "id child approve", import: "id parent import", admit: "id team add-member", certificate: "id team fetch-cert", connect: "workspace connect --team", wake: "wake register --registration-json" }[step], `${what}: nothing runs after it`);
+      assert.equal(subcommand(w.calls.at(-1)), { invite: "id child invite", request: "id parent request", receive: "id child receive", approve: "id child approve", import: "id parent import", admit: "id team add-member", certificate: "id team fetch-cert", connect: "team connect --team", wake: "wake register --registration-json" }[step], `${what}: nothing runs after it`);
       assert.ok(!existsSync(join(w.home, ".aweb-seat-binding-v1", `${String(i + 1).padStart(2, "0")}-result.json`)), `${what}: no result`);
     }
   }

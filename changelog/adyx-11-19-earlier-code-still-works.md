@@ -1,0 +1,1 @@
+- Running `aweb auth login` or `aweb team join` again while the emailed code is still valid now says that the earlier code still works and that no new email was sent (aweb-adyx.11.19).

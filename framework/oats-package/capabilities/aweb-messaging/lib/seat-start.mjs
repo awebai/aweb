@@ -541,7 +541,7 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
     const connectArgs = { team_id: binding.team.id, api_base: binding.team.api_base };
     const connected = effect("connect", {
       ...finish, seat, args: connectArgs, prior: admission, read: doneWith(CONNECTED, { team_id: binding.team.id, aweb_url: binding.team.api_base }),
-      argv: (f) => ["--identity-home", seatHome, "workspace", "connect", "--team", connectArgs.team_id, "--service", connectArgs.api_base, "--expected-binding-file", f, "--json"],
+      argv: (f) => ["--identity-home", seatHome, "team", "connect", "--team", connectArgs.team_id, "--service", connectArgs.api_base, "--expected-binding-file", f, "--json"],
     });
     if (!connected.ok) return connected;
 

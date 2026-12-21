@@ -62,6 +62,15 @@ against the release's `checksums.txt` before it installs anything. If the
 checksums are missing, or a file doesn't match them, it stops and installs
 nothing.
 
+Releases after aweb 0.1.2 also carry a GitHub build attestation on every file,
+from aweb's release workflow; 0.1.2 and earlier have none. To check a file you
+downloaded, with the [GitHub CLI](https://cli.github.com), name its release in
+both places:
+
+```sh
+gh attestation verify aweb-1.2.3-darwin-arm64.tar.gz --repo awebai/aweb --signer-workflow awebai/aweb/.github/workflows/aweb-release.yml --source-ref refs/tags/aweb-v1.2.3
+```
+
 To install a particular release, name it in the last line. On macOS:
 
 ```sh
@@ -83,9 +92,21 @@ the Mac build is signed, macOS blocks a copy a browser downloaded.
 
 ## 2. If the installer stopped
 
-If it printed a `chmod` command, run that command, then run the same command
-from step 1 again.
-Node.js installed with nvm on Ubuntu needs this.
+aweb runs only a Node.js that nobody but you or root can change. If the
+installer stopped there, it named every file and directory in the way, with
+its owner.
+
+If it printed a `chmod` command for your own files, as Node.js installed with
+nvm on Ubuntu needs, run that command, then run the same command from step 1
+again.
+
+For files someone else owns, it prints no command: use a Node.js you installed
+yourself, such as the download from
+[nodejs.org](https://nodejs.org/en/download), or ask whoever administers them.
+For example, if you unpacked the nodejs.org download into `/usr/local` as root
+yourself, the files it names there keep the owner of whoever built the
+download, and `sudo chown root` on each of those paths fixes them.
+`aweb machine add` applies the same rule and says the same.
 
 If it refused a directory because its group can write to it, as some Linux
 systems set up `~/.local`, run `chmod g-w` on that directory and try again.

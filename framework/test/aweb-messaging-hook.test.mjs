@@ -96,7 +96,7 @@ test("the spawn hook publishes each frame on fd 3 after the ack of the last on f
   const steps = r.frames.at(-1).receipt.steps;
   for (const step of ["create", "invite", "request", "receive", "approve", "import", "admit", "certificate", "connect", "wake"]) assert.equal(steps[step].state, "done", step);
   const calls = readFileSync(w.env.CLIENT_LOG, "utf8").trim().split("\n").map((l) => JSON.parse(l));
-  assert.deepEqual(calls.map((a) => { const at = a.findIndex((x) => ["id", "workspace", "wake"].includes(x)); return a.slice(at, at + 3).join(" "); }), ["id team show-server", "id seat-binding preflight", "id seat-binding preflight", "id create --local", "id child invite", "id parent request", "id child receive", "id child approve", "id parent import", "id team add-member", "id team fetch-cert", "workspace connect --team", "wake register --registration-json"]);
+  assert.deepEqual(calls.map((a) => { const at = a.findIndex((x) => ["id", "team", "wake"].includes(x)); return a.slice(at, at + 3).join(" "); }), ["id team show-server", "id seat-binding preflight", "id seat-binding preflight", "id create --local", "id child invite", "id parent request", "id child receive", "id child approve", "id parent import", "id team add-member", "id team fetch-cert", "team connect --team", "wake register --registration-json"]);
 });
 
 test("on Claude the start ends at the connect: its launch loads the capability's channel plugin, and no wake is registered", async (t) => {

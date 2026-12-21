@@ -48,31 +48,59 @@ func hostNode() (string, error) {
 
 // frameworkVerbs are the framework's commands aweb runs as given.
 var frameworkVerbs = map[string]string{
-	"spawn":  "Spawn an agent instance through the framework",
+	"spawn":  "Start a new agent",
 	"status": "The agents here, and whether each runs",
 	"stop":   "Stop an agent",
 	"start":  "Start a stopped agent again",
 	"retire": "Retire an agent (its id ends and its home is removed), or end a permanent agent's run and its grant",
-	// Only the subcommands in frameworkSessionVerbs are handed over.
-	"session": "Type a line into an agent's session, or inspect the session",
+	// Only the subcommands in frameworkSubcommands are handed over.
+	"session":     "Type a line into an agent's session, or inspect the session",
+	"schedule":    "List the schedules here, or show or test one: when it runs next and its past runs",
+	"trigger":     "List the triggers here, or show, test or see the status of one: its past runs",
+	"automations": "Read the organisation's applied automations again",
 }
 
-// frameworkSessionVerbs are the subcommands of the framework's `session` that
-// aweb hands over: what a wake needs to reach an agent's one home, and to see
-// that its session is there. The others start, restart or attach a session,
-// which here are `aweb start`, `aweb stop` and the app.
-var frameworkSessionVerbs = map[string]bool{"input": true, "inspect": true}
+// frameworkSubcommands are the subcommands of the framework's verbs that aweb
+// hands over, and how each verb's refusal names them. For `session`, what a
+// wake needs to reach an agent's one home, and to see that its session is
+// there; the others start, restart or attach a session, which here are
+// `aweb start`, `aweb stop` and the app. For `schedule`, `trigger` and
+// `automations`, the reads of what runs unattended on this machine (product
+// spec section 12): what changes it is the organisation's file, applied.
+var frameworkSubcommands = map[string]struct {
+	allowed map[string]bool
+	says    string
+}{
+	"session":     {map[string]bool{"input": true, "inspect": true}, "aweb session takes input or inspect: aweb session input --home HOME --text-file FILE, aweb session inspect --home HOME"},
+	"schedule":    {map[string]bool{"list": true, "show": true, "test": true}, "aweb schedule takes list, show ID or test ID: an automation changes in aweb-org.yaml, applied"},
+	"trigger":     {map[string]bool{"list": true, "show": true, "status": true, "test": true}, "aweb trigger takes list, show ID, status [ID] or test ID: an automation changes in aweb-org.yaml, applied"},
+	"automations": {map[string]bool{"refresh": true}, "aweb automations takes refresh"},
+}
+
+// frameworkReadOnlyRefused are the framework flags that would make a handed
+// over read act: a trigger test that runs a capability's source, or a command
+// sent to another machine.
+var frameworkReadOnlyRefused = map[string]bool{"--run-source": true, "--server": true}
 
 // checkFrameworkArgs refuses, before the framework runs, a framework command
-// that aweb does not hand over: a `session` subcommand outside
-// frameworkSessionVerbs.
+// that aweb does not hand over: a subcommand outside frameworkSubcommands, or
+// a read given a flag that makes it act.
 func checkFrameworkArgs(verb string, args []string) error {
-	if verb != "session" {
+	sub, ok := frameworkSubcommands[verb]
+	if !ok {
 		return nil
 	}
 	// The framework reads the subcommand right after the verb, so aweb does too.
-	if len(args) == 0 || !frameworkSessionVerbs[args[0]] {
-		return usage("aweb session takes input or inspect: aweb session input --home HOME --text-file FILE, aweb session inspect --home HOME")
+	if len(args) == 0 || !sub.allowed[args[0]] {
+		return usage("%s", sub.says)
+	}
+	if verb != "session" {
+		for _, arg := range args[1:] {
+			name, _, _ := strings.Cut(arg, "=")
+			if frameworkReadOnlyRefused[name] {
+				return usage("aweb %s %s does not take %s: it reads this machine's automations and changes nothing", verb, args[0], name)
+			}
+		}
 	}
 	return nil
 }
@@ -145,7 +173,7 @@ func dispatchFrameworkCommand(root *cobra.Command, args []string) (int, bool, er
 		}
 	}
 	if globals.json {
-		frameworkArgs = withFrameworkJSON(frameworkArgs)
+		frameworkArgs = withFrameworkJSON(verb, frameworkArgs)
 	}
 	if err := handoffFrameworkCommand(verb, frameworkArgs, owner); err != nil {
 		return 1, true, err
@@ -157,8 +185,13 @@ func dispatchFrameworkCommand(root *cobra.Command, args []string) (int, bool, er
 // take it: after the soul or instance, which the framework reads first, so it
 // is never read as a flag's value or in that place. Before a first argument
 // that is a flag, the framework refuses the command whatever follows, and
-// --json right after the verb makes that refusal JSON.
-func withFrameworkJSON(args []string) []string {
+// --json right after the verb makes that refusal JSON. The schedule, trigger
+// and automations reads take their ID right after the subcommand, so there it
+// goes last.
+func withFrameworkJSON(verb string, args []string) []string {
+	if verb == "schedule" || verb == "trigger" || verb == "automations" {
+		return append(slices.Clone(args), "--json")
+	}
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
 		return append([]string{"--json"}, args...)
 	}

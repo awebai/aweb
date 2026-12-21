@@ -601,6 +601,21 @@ the forms of `done`, every item past 40, and a long-form message. The client's c
 `mail resolve` reads it, and the app's pin tests read the same file. See
 [a resolve while its matter is open](../mail-and-chat.md#which-list-holds-the-threads-points).
 
+### `thread-act-v2.json`
+
+A v2 question and the act `answered_by`, between an agent and its person,
+each with its own key (`other` is only a recipient): the signed mails, among
+them acts that are no act (a `v` other than 2, a `v` on another act,
+`answered_by` with a field missing or added), and threads of those mails.
+Each thread gives every mail the status its reader's checks gave it, and the
+state both participants derive from them: words leave a v2 question open and
+still close a v1 one; `answered_by` counts only from the asker to the person,
+on the open v2 question, when its `by` is the person's counted words after the
+question; it does not count to another recipient, on an unknown or closed
+question, after a withdraw, a second time, or when `by` names an act; and a
+`by` that cannot be checked stops the derivation. See
+[questions in a thread](../mail-and-chat.md#questions-in-a-thread), "Words and a question".
+
 ### `decision-display-v1.json`
 
 What a decision card shows (aweb-acgg.8): the host's evidence carries the
@@ -1091,6 +1106,7 @@ reference duplication are mutation-tested failures.
 | `stable-id-v1.json` | Python AWID and aweb conformance tests; Go shared `conformance_test.go` |
 | `thread-act-v1.json` | Go AWID in the aweb client, `thread_act_test.go`; TypeScript channel-core `thread_act.test.ts` |
 | `points-v1.json` | Go aweb client `mail_points_test.go`; the aweb app's pin tests |
+| `thread-act-v2.json` | Go AWID in the aweb client, `thread_act_test.go`; the aweb client's thread state, `mail_question_test.go`; TypeScript channel-core `thread_act.test.ts` |
 | `trust-web-cases-v1.json` | Python aweb `trust_web_cases.py`, run by `test_trust_web_cases.py` against a real AWID and aweb server |
 | `secrets-runner-protocol-v1.json` | awebai/naapp secrets `test_runner_protocol_vectors.py` and production-server `test_runner_server_protocol.py` |
 | `secrets-runner-http-v1.json` | awebai/naapp secrets `test_runner_protocol_vectors.py` |
