@@ -139,9 +139,9 @@ with `aweb team join`. Then:
   statement of its ID for them; `aweb machine add` starts the service that
   keeps it. An agent started in the first seconds after `aweb machine add`
   waits for it, up to 40 seconds. If that service is not running, the agent
-  says so, and your server refuses its messages until the service runs and
-  the agent is started again; `aweb wake service status` shows whether it
-  runs.
+  says so, and your server refuses its messages until the service runs; the
+  agent then connects again by itself. `aweb wake service status` shows
+  whether it runs.
 
 Your server reads your colleague's ID at the registry their domain names. That
 registry must be reachable from your server over the internet, with a public
