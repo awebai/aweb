@@ -1171,7 +1171,7 @@ Hosted sign-in inputs and custody:
   `aweb auth logout` revokes a hosted session and retains the person's original
   key and memberships. Either accepts ADDRESS to inspect or revoke a retained sign-in.
   The frozen `aw` device login and its status/logout remain unchanged.
-- `aweb auth list` names the people saved on this computer: every email
+- `aweb auth list` names the people saved on this machine: every email
   sign-in kept in the user state's `founder-auth` profiles whose own ID is
   registered, signed out or not (a sign-out keeps the person), and the
   selected person, marked in use. It ends with the
