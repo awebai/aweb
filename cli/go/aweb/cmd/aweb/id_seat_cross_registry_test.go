@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -87,8 +86,8 @@ func TestASeatAcrossTwoRegistriesIsRefusedWhereStandingIsCheckedWithoutItsMachin
 // key, and the seat reads the kept one and verifies it again. Its ordinary
 // requests are then admitted; a kept statement that does not bind the seat's
 // chain is not carried; a seat's home never reads its machine's statement;
-// and once the machine is revoked at its own registry and the service has
-// applied that registry's deny, the seat's next ordinary request refuses
+// and once the machine's person is revoked, the machine keeps no statement and
+// drops the kept one, so the seat's next ordinary request refuses
 // (docs/aweb-sot.md, "Local membership evidence for standing").
 func TestASeatAcrossTwoRegistriesStandsOnItsMachinesKeptStatement(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
@@ -159,34 +158,30 @@ func TestASeatAcrossTwoRegistriesStandsOnItsMachinesKeptStatement(t *testing.T) 
 		t.Fatalf("the seat with its machine's statement again: exit %d; %s %s", run.exit, run.stdout, run.stderr)
 	}
 
-	// The machine revokes its own ID at its registry (docs/id-certificates.md,
-	// "Revocation authority"). The kept statement still verifies locally,
-	// and the service refuses the seat once it applies that registry's deny.
-	installed, err := standinghome.LoadInstalledChain(w.machine.Root)
+	// The machine's person is revoked by its namespace root; the machine
+	// itself is not, and the registry would still sign its statement
+	// (did.py reads only the ID's own revocation until aweb-adyx.43.9). The
+	// machine's chain no longer verifies, so it keeps no statement and drops
+	// the one it kept, and the seat is refused at once.
+	dir, err := awconfig.HumanRecordDir(w.person.Domain, w.person.Person.StableID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	chain, err := awid.IDChainFromBundle(installed)
-	if err != nil {
-		t.Fatal(err)
+	personChain, err := awconfig.LoadInstalledIDChain(dir)
+	if err != nil || personChain == nil {
+		t.Fatalf("the person's chain: %v", err)
 	}
-	leaf := chain.Leaf()
-	head, err := leaf.CertificateID()
-	if err != nil {
-		t.Fatal(err)
+	head := leafIDOfChain(t, personChain.Bundle)
+	if _, err := cross.registryClient(t, cross.idRegistry).RevokeIDCertificateAt(ctx, cross.idRegistry, w.person.Domain, w.person.Person.StableID, awid.KeySigner(w.person.NamespaceKey), &head, nil); err != nil {
+		t.Fatalf("revoke the person: %v", err)
 	}
-	key, err := awid.LoadSigningKey(filepath.Join(w.machine.Root, "signing.key"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := cross.registryClient(t, cross.idRegistry).RevokeIDCertificateAt(ctx, cross.idRegistry, leaf.Domain(), leaf.ID(), awid.KeySigner(key), &head, nil); err != nil {
-		t.Fatalf("the machine revokes its ID: %v", err)
-	}
-	// The machine keeps no statement once it is revoked, so the one kept
-	// lapses within its 30 minutes. That the service refuses the seat at once,
-	// on the registry's deny, needs the registry to append a deny when an ID
-	// is revoked, which it does not yet.
 	if _, err := keepMachineStatement(ctx, w.machine.Root, cross.stack.TXTResolver()); err == nil {
-		t.Fatal("a revoked machine kept a new statement")
+		t.Fatal("the machine of a revoked person kept a statement")
+	}
+	if kept, err := standinghome.ReadMachineStatement(w.machine.Root); err != nil || kept != nil {
+		t.Fatalf("the machine of a revoked person still keeps %+v (%v)", kept, err)
+	}
+	if run := inbox(); run.exit == 0 || !strings.Contains(string(run.stdout), `"reason":"standing_invalid"`) {
+		t.Fatalf("the seat of a revoked person: exit %d; %s; want standing_invalid", run.exit, run.stdout)
 	}
 }

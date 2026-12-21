@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -81,4 +82,17 @@ func ReadMachineStatement(root string) (*MachineStatement, error) {
 		return nil, fmt.Errorf("%s is not a kept ID statement", MachineStatementFile)
 	}
 	return &kept, nil
+}
+
+// DropMachineStatement removes the home's kept statement, if any, so that its
+// seats carry none from now on.
+func DropMachineStatement(home Home) error {
+	if home.State != StateStanding {
+		return fmt.Errorf("%s is not a standing home", home.Root)
+	}
+	err := os.Remove(filepath.Join(home.Root, MachineStatementFile))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }

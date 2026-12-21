@@ -68,7 +68,15 @@ func keepMachineStatement(ctx context.Context, root string, resolver awid.TXTRes
 	if err != nil {
 		return time.Time{}, err
 	}
-	if who.Outcome != string(awid.IDChainOutcomeNearestHuman) || who.HumanID == nil {
+	if who.Outcome != string(awid.IDChainOutcomeNearestHuman) || who.HumanID == nil || who.IdentityValid == nil || !*who.IdentityValid {
+		// A chain that does not verify now drops the kept statement, so the
+		// seats are refused at once; one that could not be checked keeps it
+		// until it lapses.
+		if who.Outcome != string(awid.IDChainOutcomeUnavailable) {
+			if err := standinghome.DropMachineStatement(home); err != nil {
+				return time.Time{}, err
+			}
+		}
 		return time.Time{}, fmt.Errorf("%s's chain does not verify now (%s): no statement is kept", root, who.Reason)
 	}
 	source := newIDStatementSource(self.record, self.chain, self.key, self.record.RegistryURL, nil, resolver)

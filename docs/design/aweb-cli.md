@@ -2518,10 +2518,13 @@ registry, against that registry's key; and it must have more than a minute
 left. Otherwise the seat carries none, and a service that checks member
 standing refuses it. A seat that connected before its machine kept a
 statement connects again to record the handle. Once the machine, or its
-person, is revoked, the machine keeps no new statement. The seat is then
-refused when the kept one lapses, within its 30 minutes. That is a bound,
-and the registry's deny of the revoked ID's handle shortens it to the
-service's next feed read once the registry appends one (aweb-adyx.43.9).
+person, is revoked, the machine's next refresh finds that its chain does not
+verify, keeps no new statement and removes the kept one, so its seats are
+refused from then on; a chain that cannot be checked keeps the statement
+until it lapses. A copy of a kept statement lives out its 30 minutes. That
+is a bound, and the registry's deny of the revoked ID's handle shortens it
+to the service's next feed read once the registry appends one
+(aweb-adyx.43.9).
 
 `fetch-cert --human` reads a person's certificate at the team's registry: the
 one the team namespace's `_awid` record names, else the registry given with
