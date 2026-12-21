@@ -982,6 +982,69 @@ class MemberStanding(unittest.TestCase):
         self.assertFalse(work.exists())
 
 
+class ServiceLogs(unittest.TestCase):
+    """What a failed case keeps of its world's services: the server's and each registry's tail, screened."""
+
+    def world(self, docker, **shape):
+        work = Path(tempfile.mkdtemp()) / "w"
+        return work, world.up(
+            work,
+            AWID,
+            CLI,
+            SELF_HOSTED,
+            OWN_NAMESPACES,
+            run=docker,
+            clock=Clock(),
+            **shape,
+        )
+
+    def test_the_server_and_both_registries_are_read_and_every_long_token_screened(
+        self,
+    ):
+        did = "did:aw:" + "W" * 27
+        docker = Docker(
+            logs=TRUSTED_LOG
+            + f"server-1  | WARNING ID-tree request refused: evidence_unavailable for {did}\n"
+            + "registry2-1  | token "
+            + "k" * 44
+            + " kept\n"
+        )
+        work, state = self.world(
+            docker, server_image=SERVER, member_standing=True, second=SECOND
+        )
+        kept = world.service_logs(work, state, run=docker)
+        read = docker.compose("logs")[-1]
+        self.assertEqual(
+            read[read.index("--tail") + 1 :],
+            [str(world.LOG_LINES), "registry", "registry2", "server"],
+        )
+        # A did:aw is public and shorter than the screen's run: it stays, which is what finds a cause.
+        self.assertIn(f"ID-tree request refused: evidence_unavailable for {did}", kept)
+        self.assertIn("token [screened] kept", kept)
+        self.assertNotIn("k" * 44, kept)
+
+    def test_a_world_without_a_server_or_second_registry_reads_its_registry_alone(self):
+        docker = Docker()
+        work, state = self.world(docker)
+        world.service_logs(work, state, run=docker)
+        read = docker.compose("logs")[-1]
+        self.assertEqual(
+            read[read.index("--tail") + 1 :], [str(world.LOG_LINES), "registry"]
+        )
+
+    def test_unreadable_logs_say_so_and_no_world_reads_nothing(self):
+        docker = Docker(logs="x", fail={"--tail": 1})
+        work, state = self.world(docker)
+        self.assertEqual(
+            world.service_logs(work, state, run=docker),
+            "(the services' logs were not read: exit 1)\n",
+        )
+        calls = len(docker.calls)
+        self.assertEqual(world.service_logs(work, {}, run=docker), "")
+        self.assertEqual(world.service_logs(work, None, run=docker), "")
+        self.assertEqual(len(docker.calls), calls)
+
+
 class SecondRegistryRefusals(unittest.TestCase):
     def claim(self, second, origin=SELF_HOSTED, namespaces=OWN_NAMESPACES):
         return world.claim(

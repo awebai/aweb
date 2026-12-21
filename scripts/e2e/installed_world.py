@@ -913,6 +913,41 @@ def up(
     )
 
 
+# What a failed case keeps of its world's services: each one's last LOG_LINES, screened.
+LOG_LINES = 200
+# A long run of token characters (a key, a token, an invitation, an ID or a certificate id), never kept.
+SECRET_LIKE = re.compile(r"[A-Za-z0-9_+/=-]{32,}")
+
+
+def service_logs(work: Path, state, run=subprocess.run) -> str:
+    """The server's and each registry's last LOG_LINES, screened: what a failed case keeps to find its cause. ""
+    for a world with neither, or whose logs cannot be read (the reason, then)."""
+    if not isinstance(state, dict) or not state.get("project"):
+        return ""
+    services = [
+        "registry",
+        *(["registry2"] if state.get("second") else []),
+        *(["server"] if state.get("server") else []),
+    ]
+    try:
+        logged = call(
+            run,
+            compose(
+                work, state, "logs", "--no-color", "--tail", str(LOG_LINES), *services
+            ),
+            work,
+            state,
+        )
+    except subprocess.TimeoutExpired:
+        return "(the services' logs were not read within the bound)\n"
+    if logged.returncode:
+        return f"(the services' logs were not read: exit {logged.returncode})\n"
+    return "".join(
+        SECRET_LIKE.sub("[screened]", line) + "\n"
+        for line in logged.stdout.splitlines()
+    )
+
+
 def standing_clock(work: Path, state: dict, run) -> None:
     """The server with member standing logged, at its start, that its standing clock is trusted; otherwise the world
     is not ready, and what it logged instead is the reason."""

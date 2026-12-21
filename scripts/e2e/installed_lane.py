@@ -73,6 +73,7 @@ PUBLIC_CASE_FILES = (
     "state.json",
     "teardown.json",
     "services.json",
+    "service-logs.txt",
 )
 PUBLIC_CASE_DIRECTORIES = ("calls", "loss")
 EXCHANGE_ANSWERS = "*.out"
@@ -152,6 +153,7 @@ def run_case(
     held=installed_world.held,
     clock=time,
     finish: float | None = None,
+    logs=installed_world.service_logs,
 ) -> tuple[dict, bool]:
     """One case's row, and whether its cleanup is established (its world's teardown reported no error and its
     runtime is gone). The case's own failure and its cleanup's are kept apart in the row. FINISH is the lane's
@@ -179,7 +181,9 @@ def run_case(
     }
     outcome = {}
     try:
-        with held(work, awid, awid, outcome=outcome, **world_shape(case, built)):
+        with held(
+            work, awid, awid, outcome=outcome, **world_shape(case, built)
+        ) as world:
             row["world_ready"] = True
             left = finish - clock.monotonic()
             if left <= 0:
@@ -220,6 +224,10 @@ def run_case(
                 row["reason"] = (verdict or {}).get(
                     "reason"
                 ) or f"the journey exited {journey.returncode}"
+                # Kept before teardown, screened: what the services said when the journey failed.
+                kept = logs(work, world)
+                if kept:
+                    (work / "service-logs.txt").write_text(kept, encoding="utf-8")
     except subprocess.TimeoutExpired as expired:
         if timeout is None:
             command = " ".join(str(part) for part in expired.cmd[:4])
@@ -272,6 +280,7 @@ def lane(
     build=installed_images.build_all,
     clock=time,
     environ=os.environ,
+    logs=installed_world.service_logs,
 ) -> int:
     selected = selected_case(environ)
     deadline = clock.monotonic() + LANE_DEADLINE
@@ -336,6 +345,7 @@ def lane(
                 held=held,
                 clock=clock,
                 finish=finish,
+                logs=logs,
             )
             rows.append(row)
             if clock.monotonic() > deadline:

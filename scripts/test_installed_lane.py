@@ -173,7 +173,7 @@ class Base(unittest.TestCase):
         self.out = Path(tempfile.mkdtemp()) / "lane"
         self.evidence = Path(tempfile.mkdtemp()) / "evidence"
 
-    def run_lane(self, world, journeys, clock=None):
+    def run_lane(self, world, journeys, clock=None, logs=None):
         printed = io.StringIO()
         with redirect_stdout(printed):
             code = lane.lane(
@@ -186,6 +186,7 @@ class Base(unittest.TestCase):
                 build=build,
                 clock=clock or Clock(),
                 environ=self.environ,
+                logs=logs or (lambda work, world: ""),
             )
         rows = json.loads((self.evidence / "rows.json").read_text())
         passed = sum(r["status"] == "PASSED" for r in rows)
@@ -247,6 +248,27 @@ class Lane(Base):
             journeys.environment["INSTALLED_MACHINE_IMAGE"],
             BUILT["images"]["machine"]["image_id"],
         )
+
+    def test_a_failed_journey_keeps_its_services_screened_logs_and_a_passed_one_none(
+        self,
+    ):
+        asked = []
+
+        def logs(work, world):
+            asked.append(work.name)
+            return "server-1  | ID-tree request refused: [screened]\n"
+
+        self.assertEqual(self.run_lane(World(), Journeys(fails={"l2"}), logs=logs), 1)
+        self.assertEqual(asked, ["l2"])
+        self.assertEqual(
+            (self.evidence / "cases/l2/service-logs.txt").read_text(),
+            "server-1  | ID-tree request refused: [screened]\n",
+        )
+        self.assertFalse((self.evidence / "cases/l1/service-logs.txt").exists())
+
+    def test_a_failed_journey_with_no_logs_keeps_no_file(self):
+        self.assertEqual(self.run_lane(World(), Journeys(fails={"l2"})), 1)
+        self.assertFalse((self.evidence / "cases/l2/service-logs.txt").exists())
 
     def test_a_failed_journey_fails_its_row_and_the_lane_but_the_next_cases_run(self):
         journeys = Journeys(fails={"l2"})
