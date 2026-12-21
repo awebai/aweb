@@ -87,6 +87,9 @@ func TestActingPersonIsTheSignedInOneWhereNoHomeIs(t *testing.T) {
 func TestMailInAnAgentRuntimeHasNoPerson(t *testing.T) {
 	signedIn(t, "bob@example.com")
 	atTerminal(t, errors.New("inside an agent runtime"))
+	// The runtime's own marker, as an agent runtime sets it: without one, a
+	// person signed in here is told what to do next (first_error_test.go).
+	t.Setenv("CLAUDECODE", "1")
 	t.Chdir(t.TempDir())
 	for _, args := range [][]string{
 		{"mail", "inbox"},
