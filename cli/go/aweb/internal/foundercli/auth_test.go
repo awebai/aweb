@@ -166,7 +166,7 @@ func TestTheAdvisoryCommandParsesAsAuthSelect(t *testing.T) {
 		if err != nil || advisory == nil {
 			t.Fatalf("%s: %+v, %v", address, advisory, err)
 		}
-		_, printed, ok := strings.Cut(advisory.Message, "run: ")
+		_, printed, ok := strings.Cut(advisory.Message, "run:\n\n  ")
 		if !ok {
 			t.Fatalf("%s: no command in %q", address, advisory.Message)
 		}

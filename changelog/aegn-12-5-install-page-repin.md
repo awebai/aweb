@@ -1,0 +1,1 @@
+- Install: the install page pins the installer that tells an older Node.js the floor (Node.js 16 or later) before anything else, instead of one that failed with a JavaScript error on Node.js 14 (aegn.12.5).

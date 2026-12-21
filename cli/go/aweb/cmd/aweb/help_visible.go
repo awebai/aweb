@@ -21,7 +21,7 @@ var shownCommands = []string{
 	// An organization, its teams and this machine.
 	"org", "org create", "org prepare", "org plan", "org check", "org apply", "org set-delivery-origin",
 	"team", "team invite", "team join", "team connect",
-	"machine", "machine add",
+	"machine", "machine add", "machine remove",
 	// Agents.
 	"spawn", "start", "stop", "status", "retire", "who",
 	"wake", "wake service", "wake service install", "wake service remove", "wake service status",
