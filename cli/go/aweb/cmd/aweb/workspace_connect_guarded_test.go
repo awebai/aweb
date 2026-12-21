@@ -32,7 +32,7 @@ func (w seatBindingMembershipWorld) connectEffect(t *testing.T, binding map[stri
 
 func (w seatBindingMembershipWorld) guardedConnect(t *testing.T, home, service, file string) commandRun {
 	t.Helper()
-	return runCommandLine(t, w.op.stack.TXTResolver(), home, "workspace", "connect", "--team", w.binding.Team.ID, "--service", service, "--expected-binding-file", file)
+	return runCommandLine(t, w.op.stack.TXTResolver(), home, "team", "connect", "--team", w.binding.Team.ID, "--service", service, "--expected-binding-file", file)
 }
 
 // TestGuardedConnect is the activated seat connecting to its bound team's

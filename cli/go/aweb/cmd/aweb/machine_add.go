@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/awebai/aw/aweb/awconfig"
@@ -66,9 +67,9 @@ func runMachineAdd(cmd *cobra.Command, person *personSelection, registry string,
 	if err != nil {
 		return err
 	}
-	added := "This machine is yours: the agents it runs answer to you.\n"
+	added, yours := "This machine is yours: the agents it runs answer to you.\n", "This machine is yours"
 	if out.Status == "already_added" {
-		added = "This machine is already yours.\n"
+		added, yours = "This machine is already yours.\n", "This machine is already yours"
 	}
 	started, err := startWakeService(cmd.Context(), service)
 	var not *refusal
@@ -76,14 +77,35 @@ func runMachineAdd(cmd *cobra.Command, person *personSelection, registry string,
 		started, err = wakeServiceOutput{Warnings: []string{not.message + "."}}, nil
 	}
 	if err != nil {
-		if flag := cmd.Flag("json"); flag == nil || flag.Value.String() != "true" {
-			fmt.Fprint(cmd.OutOrStdout(), added)
-		}
-		return err
+		// The machine is added and its service is not running: one refusal
+		// says both, and the command fails, so a rerun starts the service.
+		return serviceNotStarted(yours, err)
 	}
 	out.WakeService = started
 	return printOutput(cmd, out, func(any) string { return added + started.lines() })
 }
+
+// serviceNotStarted is the refusal of a machine add whose machine is added,
+// as yours says, and whose wake service did not start, for cause. A refused
+// cause keeps its code and exit.
+func serviceNotStarted(yours string, cause error) error {
+	const format = "%s, but its wake service did not start: %w. Once that is fixed, run aweb machine add again to start it."
+	err := fmt.Errorf(format, yours, wrapped{cause})
+	var refused *refusal
+	if errors.As(cause, &refused) {
+		again := *refused
+		again.message = err.Error()
+		return &again
+	}
+	return err
+}
+
+// wrapped prints its error without a final full stop and keeps it for
+// errors.Is.
+type wrapped struct{ err error }
+
+func (w wrapped) Error() string { return strings.TrimSuffix(w.err.Error(), ".") }
+func (w wrapped) Unwrap() error { return w.err }
 
 // machineHomePath is the one home of this machine's identity, for this user.
 func machineHomePath() (string, error) {

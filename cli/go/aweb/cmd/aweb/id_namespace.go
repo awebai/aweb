@@ -47,7 +47,6 @@ func newIDNamespaceCommand() *cobra.Command {
 	namespace := &cobra.Command{Use: "namespace", Short: "Organizations whose key this home holds"}
 	namespace.AddCommand(newIDNamespacePrepareControllerCmd())
 	namespace.AddCommand(newIDNamespaceRegisterCmd())
-	namespace.AddCommand(newIDNamespaceSetDeliveryOriginCmd())
 	return namespace
 }
 
