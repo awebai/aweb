@@ -456,3 +456,50 @@ func TestResumedSignInKeepsItsOriginalIssuerDomain(t *testing.T) {
 		t.Fatalf("the sign-in's issuer domain became %q", again.Domain())
 	}
 }
+
+// A code entered after the command stopped waiting is said to be late, not
+// blamed on the connection (aweb-adyx.11.19, item 5, from the customer
+// walk), and nothing is sent with it: a rerun resumes the retained attempt,
+// which takes the emailed code while it is valid, or asks for a new one.
+func TestACodeEnteredAfterTheWaitSaysSo(t *testing.T) {
+	const attempt = "AbCdefghijklmnop_QRSTUVWXYZ0123-4"
+	completes := 0
+	var origin string
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		checkSigned(t, r, origin)
+		switch r.Method + " " + r.URL.Path {
+		case "POST /api/v1/cli/sign-in/start":
+			w.WriteHeader(202)
+			json.NewEncoder(w).Encode(map[string]any{"attempt_id": attempt, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": "aweb.ai"})
+		case "POST /api/v1/cli/sign-in/complete":
+			completes++
+			w.WriteHeader(500)
+		default:
+			t.Errorf("unexpected operation: %s %s", r.Method, r.URL)
+			w.WriteHeader(500)
+		}
+	}))
+	defer peer.Close()
+	origin = peer.URL
+	o := testOptions(t, origin)
+	o.Client = peer.Client()
+	p, err := Open(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	err = p.LoginSession(ctx, func(ctx context.Context) (string, error) {
+		<-ctx.Done() // the person types the code after the wait ran out
+		return "68195342", nil
+	})
+	var late *Error
+	if !errors.As(err, &late) || late.Code != "sign_in_out_of_time" || strings.Contains(err.Error(), "can't reach") ||
+		!strings.Contains(err.Error(), "Run this again") {
+		t.Fatalf("a late code: %v", err)
+	}
+	if completes != 0 {
+		t.Fatalf("a late code was sent %d times", completes)
+	}
+}
