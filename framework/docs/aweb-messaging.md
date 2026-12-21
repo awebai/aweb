@@ -449,11 +449,13 @@ What the bridge does with each thing that arrives:
     (`aweb mail show --conversation-id <id> --newest 1 --json`, its `thread`).
     It passes when the thread is resolved, a question is open in it, or its
     `state` is `waiting`. A `waiting` line in a thread that is not resolved is
-    sent again, because the turn's working lines came after it.
+    sent again, because the turn's working lines came after it. It is sent
+    with its second line, `on: <kind>:<id>`, when `state.on` names what it
+    waits for in the client's forms (`aweb mail state`).
   - **When none holds,** the agent gets one more turn, one time, whose text
     reaches nobody: a notice (`notice="thread_state_missing"`) that says the
     thread is open and says nothing about what is next, and names the three
-    commands (`aweb mail ask`, `aweb mail state waiting`, `aweb mail
+    commands (`aweb mail ask`, `aweb mail state waiting --on`, `aweb mail
     resolve`). That turn says `working` too. After it the bridge reads again,
     and when none holds still, it sends `state: idle`. It never asks a third
     time and never writes to the person in words. The extra turn waits behind

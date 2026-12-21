@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -17,20 +19,65 @@ import (
 // of a turn, which the stream bridge sends. waiting and idle say what is next
 // in the thread when no turn runs: `mail state` sends them, and the thread
 // state's field `state` gives the newest of them (foldThreadStateLine).
+//
+// A waiting line names what it waits for in its second line, `on: <kind>:<id>`
+// (waitOn): a thread, an agent or a Task. Readers that know only the first
+// line drop every later one, so the second line is additive.
 
 const (
 	stateLinePrefix = "state: "
+	// onLinePrefix starts the second line of a waiting line.
+	onLinePrefix = "on: "
 	// stateNoteMax is the longest note, in code points: an app cuts a longer
 	// one.
 	stateNoteMax = 120
 )
 
+// waitOnName is the form of an agent's name and of a Task's slug in a
+// waiting line's `on:` (the `task: ` line's form).
+var waitOnName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+
+// waitOnForms are the kinds of thing that a waiting line may wait for, and
+// the form of each one's ID.
+var waitOnForms = map[string]*regexp.Regexp{
+	"thread": conversationUUID,
+	"agent":  waitOnName,
+	"task":   waitOnName,
+}
+
+// waitOn is what a waiting line waits for: a thread (its conversation ID), an
+// agent (its name) or a Task (its slug).
+type waitOn struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
+}
+
+func (on waitOn) String() string { return on.Kind + ":" + on.ID }
+
+// noTask is the `on:` value that names no Task: `none` is the word for "no
+// Task" in a `task: ` line, so a wait on it names nothing.
+const noTask = "task:none"
+
+// parseWaitOn is the thing that value names, `<kind>:<id>`, when it has one of
+// the forms of waitOnForms and is not noTask.
+func parseWaitOn(value string) (waitOn, bool) {
+	kind, id, found := strings.Cut(value, ":")
+	form := waitOnForms[kind]
+	if !found || form == nil || !form.MatchString(id) || value == noTask {
+		return waitOn{}, false
+	}
+	return waitOn{Kind: kind, ID: id}, true
+}
+
 // threadStateLine is a thread's newest verified state line of the words
-// waiting and idle: its word, its note and the mail that says it.
+// waiting and idle: its word, its note, what a waiting line waits for (null
+// for idle, and for a waiting line that names nothing in the form), and the
+// mail that says it.
 type threadStateLine struct {
-	Word      string `json:"word"`
-	Note      string `json:"note,omitempty"`
-	MessageID string `json:"message_id"`
+	Word      string  `json:"word"`
+	Note      string  `json:"note,omitempty"`
+	MessageID string  `json:"message_id"`
+	On        *waitOn `json:"on"`
 }
 
 // threadStateCheck says that the thread's newest state line of the words
@@ -49,14 +96,17 @@ func (check *threadStateCheck) text() string {
 
 // stateLineOf is the word and the note of body when body is a state line by
 // the wire: after the key, one of the four words, and the rest of the first
-// line, with the white space at both ends taken off, cut at stateNoteMax.
-// Whether the mail counts also depends on its sender (foldThreadStateLine).
-func stateLineOf(body string) (word, note string, ok bool) {
+// line, with the white space at both ends taken off, cut at stateNoteMax. For
+// a waiting line, on is what its second line names: that line, with the white
+// space at both ends taken off, is `on: ` and a thing of the forms of
+// waitOnForms; else on is nil. Every later line is dropped. Whether the mail
+// counts also depends on its sender (foldThreadStateLine).
+func stateLineOf(body string) (word, note string, on *waitOn, ok bool) {
 	if threadLineKey(body) != "state" {
-		return "", "", false
+		return "", "", nil, false
 	}
 	rest := strings.TrimLeftFunc(body, unicode.IsSpace)[len(stateLinePrefix):]
-	first, _, _ := strings.Cut(strings.ReplaceAll(rest, "\r\n", "\n"), "\n")
+	first, more, _ := strings.Cut(strings.ReplaceAll(rest, "\r\n", "\n"), "\n")
 	first = strings.TrimSpace(first)
 	word = first
 	if i := strings.IndexFunc(first, unicode.IsSpace); i >= 0 {
@@ -65,12 +115,20 @@ func stateLineOf(body string) (word, note string, ok bool) {
 	switch word {
 	case "working", "waiting", "idle", "read":
 	default:
-		return "", "", false
+		return "", "", nil, false
 	}
 	if runes := []rune(note); len(runes) > stateNoteMax {
 		note = strings.TrimRightFunc(string(runes[:stateNoteMax]), unicode.IsSpace)
 	}
-	return word, note, true
+	if word == "waiting" {
+		second, _, _ := strings.Cut(more, "\n")
+		if value, named := strings.CutPrefix(strings.TrimSpace(second), onLinePrefix); named {
+			if thing, valid := parseWaitOn(value); valid {
+				on = &thing
+			}
+		}
+	}
+	return word, note, on, true
 }
 
 // foldThreadStateLine sets state.State to the newest verified state line of
@@ -94,7 +152,7 @@ func foldThreadStateLine(conversationID string, rows []awid.InboxMessage, person
 		if row.ConversationID != conversationID || row.MessageID == "" {
 			continue
 		}
-		word, note, ok := stateLineOf(row.Body)
+		word, note, on, ok := stateLineOf(row.Body)
 		if !ok || (word != "waiting" && word != "idle") {
 			continue
 		}
@@ -116,7 +174,7 @@ func foldThreadStateLine(conversationID string, rows []awid.InboxMessage, person
 		if !stateLineFromParty(row, sender, recipient, person, pair, reader) {
 			continue
 		}
-		state.State, state.StateCheck = &threadStateLine{Word: word, Note: note, MessageID: row.MessageID}, nil
+		state.State, state.StateCheck = &threadStateLine{Word: word, Note: note, MessageID: row.MessageID, On: on}, nil
 	}
 }
 
@@ -134,41 +192,172 @@ func stateLineFromParty(row awid.InboxMessage, sender, recipient, person string,
 	return false
 }
 
-// stateLineBody is the body that `mail state` sends for args: `waiting` and
-// one note, or `idle` alone. working and read are the bridge's.
-func stateLineBody(args []string) (string, error) {
+// The refusals of a waiting line that names nothing, or the wrong thing.
+const (
+	codeWaitingNamesNothing = "waiting_names_nothing"
+	codeWaitingOnInvalid    = "waiting_on_invalid"
+	codeWaitingOnItself     = "waiting_on_itself"
+	codeWaitingOnPerson     = "waiting_on_person"
+	codeIdleNamesNothing    = "idle_names_nothing"
+)
+
+// waitOnForm says the forms of --on, for a refusal.
+const waitOnForm = "thread:<conversation_id>, agent:<name> or task:<slug>"
+
+// stateLine is a line that `mail state` sends: its body, and for a waiting
+// line the thing it waits for. personCheck is set when the thing is an agent
+// whose name is not of the form but may be the person's ID: only the person's
+// ID tells (waitsOnPerson).
+type stateLine struct {
+	body        string
+	on          *waitOn
+	personCheck string
+}
+
+// stateLineBody is the line that `mail state` sends for args and --on (onSet:
+// whether --on was given) into conversationID: `waiting` with an optional
+// note and what it waits for, or `idle` alone. working and read are the
+// bridge's. It reads nothing; a thing that names the person is refused by
+// waitsOnPerson, which reads.
+func stateLineBody(args []string, onValue string, onSet bool, conversationID string) (stateLine, error) {
 	if len(args) == 0 {
-		return "", usage(`mail state takes waiting "<for what>" or idle`)
+		return stateLine{}, usage(`mail state takes waiting ["<note>"] --on <thing>, or idle`)
 	}
 	switch word := args[0]; word {
 	case "waiting":
-		if len(args) != 2 {
-			return "", usage(`mail state waiting takes one note, in quotes: what the thread waits for`)
+		if len(args) > 2 {
+			return stateLine{}, usage(`mail state waiting takes at most one note, in quotes`)
 		}
-		note, err := stateNote(args[1])
+		note := ""
+		if len(args) == 2 {
+			var err error
+			if note, err = stateNote(args[1]); err != nil {
+				return stateLine{}, err
+			}
+		}
+		value := strings.TrimSpace(onValue)
+		if value == "" {
+			return stateLine{}, refuse(codeWaitingNamesNothing, "mail state waiting needs --on: what the thread waits for, as %s. To wait for the person, ask a question instead: aweb mail ask --conversation-id %s", waitOnForm, conversationID)
+		}
+		if value == noTask {
+			return stateLine{}, refuse(codeWaitingNamesNothing, "--on %s names no Task: name the thread, the agent or the Task that the thread waits for, as %s", noTask, waitOnForm)
+		}
+		first := stateLinePrefix + "waiting"
+		if note != "" {
+			first += " " + note
+		}
+		on, valid := parseWaitOn(value)
+		if !valid {
+			// An agent is named by its name; a stable ID there may be the
+			// person's, which only a read tells.
+			if kind, id, _ := strings.Cut(value, ":"); kind == "agent" && strings.HasPrefix(id, "did:aw:") {
+				return stateLine{personCheck: id}, nil
+			}
+			return stateLine{}, refuse(codeWaitingOnInvalid, "--on %q is not %s: a lowercase conversation ID, or a name or slug of lowercase letters, digits and dashes, at most 64", value, waitOnForm)
+		}
+		if on.Kind == "thread" && strings.EqualFold(on.ID, conversationID) {
+			return stateLine{}, refuse(codeWaitingOnItself, "--on %s is this thread: name the other thread, the agent or the Task that it waits for", on)
+		}
+		return stateLine{body: first + "\n" + onLinePrefix + on.String(), on: &on}, nil
+	case "idle":
+		if len(args) != 1 {
+			return stateLine{}, usage("mail state idle takes no note")
+		}
+		if onSet {
+			return stateLine{}, refuse(codeIdleNamesNothing, "mail state idle takes no --on: nothing follows in the thread, so it waits for nothing")
+		}
+		return stateLine{body: stateLinePrefix + "idle"}, nil
+	case "working", "read":
+		return stateLine{}, usage("%s is a sign of a turn, which the bridge sends: mail state takes waiting or idle", word)
+	default:
+		return stateLine{}, usage("mail state takes waiting or idle, not %q", word)
+	}
+}
+
+// waitsOnPerson refuses a waiting line whose agent is the person: a thread
+// never waits for the person, it asks them a question. The person is
+// personID, the ID that `aweb who --json` gives as human_id ("" when it gives
+// none). An agent names the person when the name is that ID, or when the
+// team's member of that name (owner: its stable ID, or "" when no member has
+// the name) is the person. With no person known, nothing is refused.
+func waitsOnPerson(ctx context.Context, line stateLine, conversationID, personID string, owner func(context.Context, string) (string, error)) error {
+	refused := func(name string) error {
+		return refuse(codeWaitingOnPerson, "--on agent:%s names the person: a thread never waits for the person. Ask a question instead: aweb mail ask --conversation-id %s", name, conversationID)
+	}
+	if line.personCheck != "" {
+		if personID != "" && line.personCheck == personID {
+			return refused(line.personCheck)
+		}
+		return refuse(codeWaitingOnInvalid, "--on %q is not %s: an agent is named by its name", "agent:"+line.personCheck, waitOnForm)
+	}
+	if line.on == nil || line.on.Kind != "agent" || personID == "" {
+		return nil
+	}
+	stableID, err := owner(ctx, line.on.ID)
+	if err != nil {
+		return err
+	}
+	if stableID != "" && stableID == personID {
+		return refused(line.on.ID)
+	}
+	return nil
+}
+
+// codePersonCheckUnavailable refuses a waiting line on an agent when the
+// person whom the agent answers to cannot be told now: the check that --on
+// never names them cannot be made, so nothing is sent. It can be run again.
+const codePersonCheckUnavailable = "person_check_unavailable"
+
+// statePerson is the person whom a waiting line must not name: the human_id
+// of who, the answer of `aweb who` for this agent (err: its read failed). Only
+// an answer of no person (no_human) refuses nothing, with "". A read that
+// fails, and an answer that cannot tell, refuse with
+// person_check_unavailable, and nothing is sent.
+func statePerson(who whoAnswer, err error) (string, error) {
+	unavailable := func(why string) error {
+		return &refusal{code: codePersonCheckUnavailable, exit: exitParentCheckUnavailable,
+			message: "the person you answer to could not be found now (" + why + "), so --on cannot be checked against them; nothing was sent; run the command again"}
+	}
+	if err != nil {
+		return "", unavailable(err.Error())
+	}
+	switch who.Outcome {
+	case string(awid.IDChainOutcomeNearestHuman):
+		if who.HumanID != nil && strings.TrimSpace(*who.HumanID) != "" {
+			return strings.TrimSpace(*who.HumanID), nil
+		}
+	case string(awid.IDChainOutcomeNoHuman):
+		return "", nil
+	}
+	return "", unavailable(strings.TrimSpace(who.Outcome + " " + who.Reason))
+}
+
+// teamMemberStableID is the stable ID of the team's member called name, or ""
+// when no member has the name (confirmTeamAlias).
+func teamMemberStableID(c messaging) func(context.Context, string) (string, error) {
+	return func(ctx context.Context, name string) (string, error) {
+		confirmed, err := confirmTeamAlias(ctx, c, name, true)
 		if err != nil {
 			return "", err
 		}
-		return stateLinePrefix + "waiting " + note, nil
-	case "idle":
-		if len(args) != 1 {
-			return "", usage("mail state idle takes no note")
+		switch confirmed.source {
+		case teamAliasFromAgentList:
+			return strings.TrimSpace(confirmed.recipient.StableID), nil
+		case teamAliasFromLiveRoster:
+			return strings.TrimSpace(confirmed.live.DIDAW), nil
 		}
-		return stateLinePrefix + "idle", nil
-	case "working", "read":
-		return "", usage("%s is a sign of a turn, which the bridge sends: mail state takes waiting or idle", word)
-	default:
-		return "", usage("mail state takes waiting or idle, not %q", word)
+		return "", nil
 	}
 }
 
 // stateNote is a waiting line's note: one line of text, at most stateNoteMax
-// code points, with the white space at both ends taken off.
+// code points, with the white space at both ends taken off. An empty note is
+// no note.
 func stateNote(raw string) (string, error) {
 	note := strings.TrimSpace(raw)
 	switch {
 	case note == "":
-		return "", usage("mail state waiting needs a note: what the thread waits for")
+		return "", nil
 	case !utf8.ValidString(note):
 		return "", usage("the note is not UTF-8 text")
 	case strings.IndexFunc(note, func(r rune) bool { return unicode.IsControl(r) || r == '\u2028' || r == '\u2029' }) >= 0:
@@ -187,26 +376,31 @@ type mailStateAnswer struct {
 }
 
 // newMailStateCmd is `mail state`: it sends a thread's state line, `state:
-// waiting <for what>` or `state: idle`, into the conversation, as `mail send
-// --conversation-id` sends a mail (continueMailConversation). Only an
-// agent's mail is a state line, so the command has no person flags.
+// waiting [<note>]` and `on: <kind>:<id>`, or `state: idle`, into the
+// conversation, as `mail send --conversation-id` sends a mail
+// (continueMailConversation). Only an agent's mail is a state line, so the
+// command has no person flags.
 func newMailStateCmd() *cobra.Command {
-	var conversationID string
+	var conversationID, on string
 	cmd := &cobra.Command{
-		Use:   `state (waiting "<for what>" | idle) --conversation-id <id>`,
+		Use:   `state (waiting ["<note>"] --on <thing> | idle) --conversation-id <id>`,
 		Short: "Say what a thread waits for, or that nothing follows in it",
-		Long: "Send a thread's state line into its conversation: `state: waiting <for what>` when the\n" +
-			"thread's work goes on without you (a reviewer reads, a build runs), or `state: idle` when\n" +
-			"nothing follows from you. The note is one line of at most 120 characters. working and\n" +
-			"read are signs of a turn, which the stream bridge sends. The thread's state (mail show\n" +
-			"--json) gives the newest waiting or idle line as `state`.",
+		Long: "Send a thread's state line into its conversation: `state: waiting` when the thread's\n" +
+			"work goes on without you, with --on naming what it waits for, or `state: idle` when\n" +
+			"nothing follows from you.\n\n" +
+			"--on is thread:<conversation_id> (another thread), agent:<name> (an agent that has the\n" +
+			"work) or task:<slug> (a Task). It is never the person: to wait for the person, ask a\n" +
+			"question (aweb mail ask). The note is optional: one line of at most 120 characters.\n" +
+			"The line is `state: waiting <note>`, then a second line `on: <kind>:<id>`.\n\n" +
+			"working and read are signs of a turn, which the stream bridge sends. The thread's state\n" +
+			"(mail show --json) gives the newest waiting or idle line as `state`, with `on`.",
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			body, err := stateLineBody(args)
+			id := strings.TrimSpace(conversationID)
+			line, err := stateLineBody(args, on, cmd.Flags().Changed("on"), id)
 			if err != nil {
 				return err
 			}
-			id := strings.TrimSpace(conversationID)
 			if id == "" {
 				return usage("mail state needs --conversation-id: the thread whose state it says")
 			}
@@ -219,8 +413,17 @@ func newMailStateCmd() *cobra.Command {
 				return err
 			}
 			defer c.Close()
+			if line.personCheck != "" || (line.on != nil && line.on.Kind == "agent") {
+				person, err := statePerson(executeWho(ctx, c.Home, "", teamServiceResolver))
+				if err != nil {
+					return err
+				}
+				if err := waitsOnPerson(ctx, line, id, person, teamMemberStableID(c)); err != nil {
+					return err
+				}
+			}
 			c.WarmRequestCompression(ctx)
-			req := &awid.SendMessageRequest{Body: body, Priority: awid.PriorityNormal, ConversationID: id}
+			req := &awid.SendMessageRequest{Body: line.body, Priority: awid.PriorityNormal, ConversationID: id}
 			encrypt, inherited, err := continueMailConversation(ctx, cmd, c, req, awid.E2EEInherit)
 			if err != nil {
 				return err
@@ -237,10 +440,11 @@ func newMailStateCmd() *cobra.Command {
 			}
 			answer := mailStateAnswer{MessageID: resp.MessageID, ConversationID: firstNonEmpty(resp.ConversationID, id)}
 			return printOutput(cmd, answer, func(any) string {
-				return fmt.Sprintf("Sent %s in conversation %s (message_id=%s)\n", termtext.Line(body), termtext.Line(answer.ConversationID), termtext.Line(answer.MessageID))
+				return fmt.Sprintf("Sent %s in conversation %s (message_id=%s)\n", termtext.Line(strings.ReplaceAll(line.body, "\n", " / ")), termtext.Line(answer.ConversationID), termtext.Line(answer.MessageID))
 			})
 		},
 	}
 	cmd.Flags().StringVar(&conversationID, "conversation-id", "", "The conversation whose state this says (required)")
+	cmd.Flags().StringVar(&on, "on", "", "What a waiting thread waits for: thread:<conversation_id>, agent:<name> or task:<slug> (required with waiting; never the person)")
 	return cmd
 }

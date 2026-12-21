@@ -1271,7 +1271,8 @@ const RESOLVED = threadAnswer({ resolved: true, resolved_by: "55555555-0000-4000
 const ASKED = threadAnswer({ questions: [{ message_id: "55555555-0000-4000-8000-000000000002", to: PERSON, text: "Which one?", choices: ["A", "B"], state: "open" }] });
 const WAITING = threadAnswer({ state: { word: "waiting", note: "for the review", message_id: "55555555-0000-4000-8000-000000000003" } });
 const IDLE = threadAnswer({ state: { word: "idle", message_id: "55555555-0000-4000-8000-000000000004" } });
-const GATE_NOTICE = `<channel source="aweb" type="channel" notice="thread_state_missing">\nThis thread is open and says nothing about what is next. Do one: ask the person (aweb mail ask --conversation-id ${THREAD}), say what it waits for (aweb mail state waiting "<for what>" --conversation-id ${THREAD}), or resolve it (aweb mail resolve ${THREAD}).\n</channel>`;
+const WAITING_ON = threadAnswer({ state: { word: "waiting", note: "for the review", message_id: "55555555-0000-4000-8000-000000000005", on: { kind: "agent", id: "moody-review" } } });
+const GATE_NOTICE = `<channel source="aweb" type="channel" notice="thread_state_missing">\nThis thread is open and says nothing about what is next. Do one: ask the person (aweb mail ask --conversation-id ${THREAD}), say what it waits for (aweb mail state waiting ["<note>"] --on thread:<conversation_id>|agent:<name>|task:<slug> --conversation-id ${THREAD}; never the person), or resolve it (aweb mail resolve ${THREAD}).\n</channel>`;
 // The client's runs of a turn's thread, in order: `ack`, `reply <id>`, a line sent into a thread
 // as `send <conversation> <body>`, and the gate's read as `show <conversation>`.
 const runs = (r) => r.client.map((c) => {
@@ -1315,8 +1316,8 @@ test("an act of the person, an agent's mail, a chat and an encrypted mail of the
   assert.deepEqual(runs(r).filter((run) => run.startsWith("send ") || run.startsWith("show ")), [], runs(r).join("\n"));
 });
 
-test("the gate: a resolved thread, an open question, or a waiting state passes with no extra turn; a waiting state is said again", async (t) => {
-  for (const [answer, after] of [[RESOLVED, []], [ASKED, []], [WAITING, [`send ${THREAD} state: waiting for the review`]]]) {
+test("the gate: a resolved thread, an open question, or a waiting state passes with no extra turn; a waiting state is said again, with what it waits for", async (t) => {
+  for (const [answer, after] of [[RESOLVED, []], [ASKED, []], [WAITING, [`send ${THREAD} state: waiting for the review`]], [WAITING_ON, [`send ${THREAD} state: waiting for the review\non: agent:moody-review`]]]) {
     const r = await bridge(t, { awakenings: [mail(FROM_PERSON, "Can you fix the count?")], turns: [[START, text(0, "Fixed.")]], shows: [answer] });
     assert.equal(r.given.length, 1, r.shown);
     assert.deepEqual(runs(r), [`ack ${MAIL}`, WORKING, `reply ${MAIL}`, `show ${THREAD}`, ...after], r.shown);
@@ -1418,6 +1419,7 @@ test("the agent is told to end with the answer after its last tool call and not 
 
 test("the agent is told the gate in one short rule", () => {
   assert.match(BRIDGE_RULES, /open question, a waiting state, or be resolved/);
+  assert.ok(BRIDGE_RULES.includes('mail state waiting ["<note>"] --on thread:<conversation_id>|agent:<name>|task:<slug> --conversation-id <id> (it never waits for the person: ask instead)'));
 });
 
 // A system message of an app comes from the person's address, and its first line is one
@@ -1470,6 +1472,15 @@ test("the gate reads the thread's state: resolved, an open question or waiting p
   assert.deepEqual(of(threadAnswer({ state: { word: "waiting", message_id: "w" } })), { passes: true, waiting: "state: waiting", pending: null }, "a waiting line with no note");
   assert.deepEqual(of(threadAnswer({ resolved: true, state: WAITING.thread.state })), { passes: true, waiting: null, pending: null }, "a resolved thread's waiting line is from before: it is not said again");
   assert.deepEqual(of(threadAnswer({ questions: ASKED.thread.questions, state: WAITING.thread.state })), { passes: true, waiting: "state: waiting for the review", pending: null });
+  // What the line waits for is said again in its second line, only in the client's forms.
+  const waitingOn = (on, note = "for the review") => of(threadAnswer({ state: { word: "waiting", ...(note ? { note } : {}), message_id: "w", on } })).waiting;
+  assert.equal(waitingOn({ kind: "agent", id: "moody-review" }), "state: waiting for the review\non: agent:moody-review");
+  assert.equal(waitingOn({ kind: "task", id: "task-d13-28" }, ""), "state: waiting\non: task:task-d13-28", "no note");
+  assert.equal(waitingOn({ kind: "thread", id: THREAD }), `state: waiting for the review\non: thread:${THREAD}`);
+  for (const on of [null, undefined, "agent:moody", [], { kind: "person", id: "joan" }, { kind: "agent", id: "Moody" }, { kind: "agent", id: "moody\nmore" }, { kind: "agent" }, { kind: "agent", id: 7 }, { kind: "thread", id: "AAAAAAAA-0000-4000-8000-00000000000A" }, { kind: "__proto__", id: "x" }, { kind: "constructor", id: "x" }]) {
+    assert.equal(waitingOn(on), "state: waiting for the review", `on ${JSON.stringify(on)} is not said again`);
+  }
+  assert.deepEqual(of(threadAnswer({ resolved: true, state: WAITING_ON.thread.state })), { passes: true, waiting: null, pending: null }, "a resolved thread's waiting line is not said again, with or without what it waits for");
   for (const answer of ["not json", "null", "{}", JSON.stringify({ thread: [] }), JSON.stringify({ thread: { questions: [] } }), JSON.stringify({ thread: { resolved: false } }), JSON.stringify(threadAnswer({ unknown: "message m cannot be checked (unverified)" }))]) {
     assert.equal(gateOf(answer), null, answer);
   }

@@ -942,7 +942,11 @@ func formatThreadState(state threadState) string {
 		}
 	}
 	if line := state.State; line != nil {
-		fmt.Fprintf(&sb, "State: %s (message %s)\n", termtext.Line(strings.TrimSpace(line.Word+" "+line.Note)), termtext.Line(line.MessageID))
+		on := ""
+		if line.On != nil {
+			on = "on " + termtext.Line(line.On.String()) + ", "
+		}
+		fmt.Fprintf(&sb, "State: %s (%smessage %s)\n", termtext.Line(strings.TrimSpace(line.Word+" "+line.Note)), on, termtext.Line(line.MessageID))
 	}
 	if check := state.StateCheck; check != nil {
 		sb.WriteString(check.text())
