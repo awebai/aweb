@@ -137,9 +137,9 @@
       "a retained result printed with a nonzero exit, where listed"
     ],
     "agent_docs": {
-      "rule": "init and workspace connect write nothing to AGENTS.md or CLAUDE.md, and no other command does either; the --do-not-touch-agents-md flag is not carried, because there is nothing to turn off; writing agent instructions is the framework's job",
+      "rule": "init and team connect write nothing to AGENTS.md or CLAUDE.md, and no other command does either; the --do-not-touch-agents-md flag is not carried, because there is nothing to turn off; writing agent instructions is the framework's job",
       "controls": [
-        "init or workspace connect creates, changes or removes an AGENTS.md or a CLAUDE.md, in the working directory or any ancestor",
+        "init or team connect creates, changes or removes an AGENTS.md or a CLAUDE.md, in the working directory or any ancestor",
         "--do-not-touch-agents-md is accepted"
       ]
     }
@@ -806,7 +806,7 @@
       "codes": [
         "native_agent_signature_pending"
       ],
-      "recovery": "after any nonzero exit, read id status --team T for the exact recipient home; reconnect with workspace connect to the verified service for this join, without reusing the token, only when team_id is T, alias is the requested name, certificate_present and signing_key_present are true and workspace_bound is false; certificate_present false -> keep the home, the service side is unresolved; anything else, including an unrelated or ambiguous binding -> keep the home and stop; a native_agent_signature_pending retry keeps the same token, name, home and --parent",
+      "recovery": "after any nonzero exit, read id status --team T for the exact recipient home; reconnect with team connect to the verified service for this join, without reusing the token, only when team_id is T, alias is the requested name, certificate_present and signing_key_present are true and workspace_bound is false; certificate_present false -> keep the home, the service side is unresolved; anything else, including an unrelated or ambiguous binding -> keep the home and stop; a native_agent_signature_pending retry keeps the same token, name, home and --parent",
       "notes": "optional --parent PARENT, the selected standing parent home under the selector rule; a controller token needs this machine's invite record and controller authority"
     },
     {
@@ -873,7 +873,7 @@
         "alias_conflict",
         "native_agent_signature_pending"
       ],
-      "recovery": "after any nonzero exit, read id status --team T for the exact recipient home; reconnect with workspace connect to the verified service for this join, without reusing the token, only when team_id is T, alias is the requested name, certificate_present and signing_key_present are true and workspace_bound is false; certificate_present false -> keep the home, the service side is unresolved; anything else, including an unrelated or ambiguous binding -> keep the home and stop; after native_agent_signature_pending, rerun the exact original argv, keeping SOURCE, team, FRESH, name and scope; the CLI keeps the token, child key and source selection, and the framework never sees the token"
+      "recovery": "after any nonzero exit, read id status --team T for the exact recipient home; reconnect with team connect to the verified service for this join, without reusing the token, only when team_id is T, alias is the requested name, certificate_present and signing_key_present are true and workspace_bound is false; certificate_present false -> keep the home, the service side is unresolved; anything else, including an unrelated or ambiguous binding -> keep the home and stop; after native_agent_signature_pending, rerun the exact original argv, keeping SOURCE, team, FRESH, name and scope; the CLI keeps the token, child key and source selection, and the framework never sees the token"
     },
     {
       "id": "workspace_connect",
@@ -881,7 +881,7 @@
         "CLIENT",
         "--identity-home",
         "H",
-        "workspace",
+        "team",
         "connect",
         "--service",
         "URL",

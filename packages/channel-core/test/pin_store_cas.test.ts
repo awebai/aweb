@@ -111,11 +111,15 @@ describe("pin store compare-and-set delegation", () => {
         alice.storePin(aliceDID, aliceAddress, "", "");
         bob.storePin(bobDID, bobAddress, "", "");
         const commits = [alice.commit(aliceWriter, path), bob.commit(bobWriter, path)];
+        // Settled from the start: once released, a contender can be refused
+        // before this test reaches its await, and an unwatched refusal is an
+        // unhandled rejection that fails the whole run.
+        const settled = Promise.allSettled(commits);
 
         try {
           await waitForBarrier([aliceReady, bobReady]);
           await writeFile(releasePath, "release\n", "utf-8");
-          const results = await Promise.allSettled(commits);
+          const results = await settled;
           const persisted = PinStore.fromYAML(await readFile(path, "utf-8"));
           if (sameAddress) {
             // The same address pinned to two keys is a real conflict.
@@ -137,7 +141,7 @@ describe("pin store compare-and-set delegation", () => {
           }
         } finally {
           await writeFile(releasePath, "release\n", "utf-8").catch(() => {});
-          await Promise.allSettled(commits);
+          await settled;
           await rm(dir, { recursive: true, force: true });
         }
       }

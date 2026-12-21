@@ -102,8 +102,8 @@ type teamInvitation struct {
 }
 
 func newTeamCommand() *cobra.Command {
-	team := &cobra.Command{Use: "team", Short: "Invite a person into a team, and join one"}
-	team.AddCommand(newTeamInviteCmd(), newTeamInviteAgentCmd(), newTeamJoinCmd())
+	team := &cobra.Command{Use: "team", Short: "Invite a person into a team, join one, and connect to it"}
+	team.AddCommand(newTeamInviteCmd(), newTeamInviteAgentCmd(), newTeamJoinCmd(), newTeamConnectCmd())
 	return team
 }
 
