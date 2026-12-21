@@ -45,12 +45,6 @@ jobs:
     name: Build and verify every platform
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # id-token and attestations: the build attestation of the tag run's files
-    # (actions/attest). A pull request's run attests nothing.
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -95,11 +89,6 @@ jobs:
           scripts/build-aweb-release.sh --verify "$HOME/aweb-release" --version "$version" --commit "$GITHUB_SHA"
           mkdir release
           cp "$HOME"/aweb-release/* release/
-      - name: Attest every file of the release
-        if: github.event_name == 'push'
-        uses: actions/attest@v4
-        with:
-          subject-path: release/*
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'push'
         with:
@@ -108,10 +97,33 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # The build attestation of every file the tag run built: keyless, signed with
+  # this workflow's identity through Sigstore. Its own job, on the tag run only,
+  # so the token that can sign is never in a job that runs a pull request's
+  # code. Nothing is drafted until it has attested.
+  attest:
+    name: Attest every file of the release
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: aweb-release
+          path: release
+      - uses: actions/attest@v4
+        with:
+          subject-path: release/*
+
   publish:
     name: Draft the GitHub Release, read it back, and publish it while no key is pinned
     if: github.event_name == 'push'
-    needs: build
+    needs: [build, attest]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
