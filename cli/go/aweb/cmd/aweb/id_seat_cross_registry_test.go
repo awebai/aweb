@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -77,5 +79,114 @@ func TestASeatAcrossTwoRegistriesIsRefusedWhereStandingIsCheckedWithoutItsMachin
 	run := runCommandLine(t, cross.stack.TXTResolver(), binding["seat_home"].(string), "mail", "inbox", "--team", w.binding.Team.ID)
 	if run.exit == 0 || !strings.Contains(string(run.stdout), `"reason":"standing_invalid"`) {
 		t.Fatalf("the seat's ordinary request with member standing on and no ID statement: exit %d; %s; want standing_invalid", run.exit, run.stdout)
+	}
+}
+
+// With member standing on, the seat carries the ID statement its machine
+// keeps (aweb-adyx.43.3): the machine reads its own statement with its own
+// key, and the seat reads the kept one and verifies it again. Its ordinary
+// requests are then admitted; a kept statement that does not bind the seat's
+// chain is not carried; a seat's home never reads its machine's statement;
+// and once the machine is revoked at its own registry and the service has
+// applied that registry's deny, the seat's next ordinary request refuses
+// (docs/aweb-sot.md, "Local membership evidence for standing").
+func TestASeatAcrossTwoRegistriesStandsOnItsMachinesKeptStatement(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	w, cross := newSplitSeatWorld(t, ctx, "AWEB_MEMBER_STANDING=true")
+	previous := machineStatementHome
+	machineStatementHome = func() (string, error) { return w.machine.Root, nil }
+	t.Cleanup(func() { machineStatementHome = previous })
+	previousPin := identityPinResolver
+	identityPinResolver = cross.stack.TXTResolver()
+	t.Cleanup(func() { identityPinResolver = previousPin })
+	binding, _, _, _ := w.connectedByGuard(t, ctx, "2d3e4f50-6172-4839-8a4b-5c6d7e8f9001")
+	seat := binding["seat_home"].(string)
+	inbox := func() commandRun {
+		return runCommandLine(t, cross.stack.TXTResolver(), seat, "mail", "inbox", "--team", w.binding.Team.ID)
+	}
+
+	// Nothing kept: refused, as before.
+	if run := inbox(); run.exit == 0 || !strings.Contains(string(run.stdout), `"reason":"standing_invalid"`) {
+		t.Fatalf("the seat with no kept statement: exit %d; %s; want standing_invalid", run.exit, run.stdout)
+	}
+	// A seat's home reads no statement but its own, and it has none.
+	if _, err := keepMachineStatement(ctx, seat, cross.stack.TXTResolver()); !errors.Is(err, standinghome.ErrRegisteredByAnother) {
+		t.Fatalf("keep from the seat's home: %v, want ErrRegisteredByAnother", err)
+	}
+	if kept, err := standinghome.ReadMachineStatement(seat); err != nil || kept != nil {
+		t.Fatalf("the seat's home keeps %+v (%v), want nothing", kept, err)
+	}
+
+	expiry, err := keepMachineStatement(ctx, w.machine.Root, cross.stack.TXTResolver())
+	if err != nil || !expiry.After(time.Now().Add(10*time.Minute)) {
+		t.Fatalf("the machine keeps its statement: until %s, %v", expiry, err)
+	}
+	// The seat connected before its machine kept a statement, so no live
+	// connect recorded its handle: it connects again, carrying the
+	// statement, as the refusal says.
+	if run := inbox(); run.exit == 0 || !strings.Contains(string(run.stdout), `"reason":"standing_denied"`) {
+		t.Fatalf("the seat before it reconnects: exit %d; %s; want standing_denied", run.exit, run.stdout)
+	}
+	if _, err := executeWorkspaceConnect(ctx, resolvedHome(t, seat), w.binding.Team.APIBase, w.binding.Team.ID, cross.stack.TXTResolver()); err != nil {
+		t.Fatalf("the seat connects with its machine's kept statement: %v", err)
+	}
+	if run := inbox(); run.exit != 0 {
+		t.Fatalf("the seat with its machine's kept statement: exit %d; %s %s", run.exit, run.stdout, run.stderr)
+	}
+
+	// A kept statement for another certificate is not carried.
+	kept, err := standinghome.ReadMachineStatement(w.machine.Root)
+	if err != nil || kept == nil {
+		t.Fatalf("the kept statement: %+v, %v", kept, err)
+	}
+	good := *kept
+	kept.CertificateSHA256 = strings.Repeat("0", 64)
+	home, err := standinghome.Resolve(w.machine.Root, &w.machine.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := standinghome.KeepMachineStatement(home, *kept); err != nil {
+		t.Fatal(err)
+	}
+	if run := inbox(); run.exit == 0 || !strings.Contains(string(run.stdout), `"reason":"standing_invalid"`) {
+		t.Fatalf("the seat with a kept statement for another certificate: exit %d; %s; want standing_invalid", run.exit, run.stdout)
+	}
+	if err := standinghome.KeepMachineStatement(home, good); err != nil {
+		t.Fatal(err)
+	}
+	if run := inbox(); run.exit != 0 {
+		t.Fatalf("the seat with its machine's statement again: exit %d; %s %s", run.exit, run.stdout, run.stderr)
+	}
+
+	// The machine revokes its own ID at its registry (docs/id-certificates.md,
+	// "Revocation authority"). The kept statement still verifies locally,
+	// and the service refuses the seat once it applies that registry's deny.
+	installed, err := standinghome.LoadInstalledChain(w.machine.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chain, err := awid.IDChainFromBundle(installed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf := chain.Leaf()
+	head, err := leaf.CertificateID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := awid.LoadSigningKey(filepath.Join(w.machine.Root, "signing.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cross.registryClient(t, cross.idRegistry).RevokeIDCertificateAt(ctx, cross.idRegistry, leaf.Domain(), leaf.ID(), awid.KeySigner(key), &head, nil); err != nil {
+		t.Fatalf("the machine revokes its ID: %v", err)
+	}
+	// The machine keeps no statement once it is revoked, so the one kept
+	// lapses within its 30 minutes. That the service refuses the seat at once,
+	// on the registry's deny, needs the registry to append a deny when an ID
+	// is revoked, which it does not yet.
+	if _, err := keepMachineStatement(ctx, w.machine.Root, cross.stack.TXTResolver()); err == nil {
+		t.Fatal("a revoked machine kept a new statement")
 	}
 }
