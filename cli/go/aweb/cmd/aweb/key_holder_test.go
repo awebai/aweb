@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -33,13 +34,28 @@ type keyHolder struct {
 	port      *fixturePort
 }
 
-func keyHolderProject(t *testing.T) string {
+// Prepare the locked environment once, before any test runs the holder or SDK.
+// It may use previously cached packages, and never downloads dependencies here.
+var keyHolderProject = sync.OnceValues(func() (string, error) {
+	project := filepath.Join(processDirectory, "../../../../../key-holder")
+	command := exec.Command("uv", "sync", "--offline", "--frozen", "--project", project)
+	command.Env = processEnviron
+	if output, err := command.CombinedOutput(); err != nil {
+		return "", fmt.Errorf(
+			"cannot prepare the key-holder test dependencies offline: %w\n%s\nFrom the repository root, run: make prepare-native-cli-tests",
+			err, strings.TrimSpace(string(output)),
+		)
+	}
+	return project, nil
+})
+
+func keyHolderPython(t *testing.T, args ...string) *exec.Cmd {
 	t.Helper()
-	project, err := filepath.Abs("../../../../../key-holder")
+	project, err := keyHolderProject()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return project
+	return exec.Command("uv", append([]string{"run", "--offline", "--no-sync", "--project", project, "python"}, args...)...)
 }
 
 // command is one aweb-key-holder command on the holder's state, through
@@ -51,7 +67,7 @@ func (h *keyHolder) command(t *testing.T, args ...string) *exec.Cmd {
 	if err != nil {
 		t.Fatal(err)
 	}
-	command := exec.Command("uv", append([]string{"run", "--offline", "--frozen", "--project", keyHolderProject(t), "python", script, "--state", h.State}, args...)...)
+	command := keyHolderPython(t, append([]string{script, "--state", h.State}, args...)...)
 	command.Env = os.Environ()
 	if h.DNSPort != 0 {
 		command.Env = append(command.Env, "AW_COMMAND_DNS_PORT="+strconv.Itoa(h.DNSPort))
