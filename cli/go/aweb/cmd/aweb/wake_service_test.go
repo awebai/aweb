@@ -252,10 +252,23 @@ func TestAddingTheMachineStartsItsWakeService(t *testing.T) {
 		return out.String(), err
 	}
 
+	// The machine is added and the service is not started: the command says
+	// both in its one refusal, never a success line alone, and fails, so a
+	// rerun starts the service (aweb-adyx.11.19, item 2, from the customer
+	// walk).
 	cannot := errors.New("the service cannot start here")
 	out, err := add(func() (wakeservice.Service, error) { return wakeservice.Service{}, cannot })
-	if !errors.Is(err, cannot) || strings.Count(out, "\n") != 1 || !strings.Contains(out, "is yours") {
+	if !errors.Is(err, cannot) || out != "" ||
+		err.Error() != "This machine is yours, but its wake service did not start: the service cannot start here. Once that is fixed, run aweb machine add again to start it." {
 		t.Fatalf("a service that cannot start: %q, %v", out, err)
+	}
+	out, err = add(func() (wakeservice.Service, error) {
+		return wakeservice.Service{}, refuse("wake_service_proof", "the proof failed")
+	})
+	var refused *refusal
+	if !errors.As(err, &refused) || refused.code != "wake_service_proof" || refused.exit != 2 || out != "" ||
+		refused.message != "This machine is already yours, but its wake service did not start: the proof failed. Once that is fixed, run aweb machine add again to start it." {
+		t.Fatalf("a refused service: %q, %v", out, err)
 	}
 
 	// A machine that cannot have the service is added all the same.
