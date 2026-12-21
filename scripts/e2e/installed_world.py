@@ -945,13 +945,17 @@ ROUTE_PATTERNS = [
     )
     for method, template in ROUTES
 ]
-# The server's ID-tree log lines (server/src/aweb/id_chain_auth.py), by their fixed text. Only the refusal keeps
-# what follows it, and only when that is one whole reason code the public source spells (awid/src).
+# The ID-tree log lines, by their fixed text and the service that logs them. The server's: its refusal
+# (server/src/aweb/id_chain_auth.py), which alone keeps what follows it, and only when that is one whole reason
+# code the public source spells (awid/src); and its cached-evidence failure (awid/identity_observation.py). Each
+# registry's: the DNS lookup failure its status handler answers 503 for
+# (awid_service/routes/id_certificates.py), kept without its domain or exception.
 REFUSED = "ID-tree request refused: "
-MESSAGES = (
-    "ID-tree DNS authority lookup unavailable for",
-    "ID-tree cached evidence failed",
-)
+MESSAGES = {
+    "server": ("ID-tree cached evidence failed",),
+    "registry": ("ID-tree DNS authority lookup unavailable for",),
+    "registry2": ("ID-tree DNS authority lookup unavailable for",),
+}
 REASON = re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)+")
 REASON_SOURCE = "awid/src"
 
@@ -967,8 +971,8 @@ def reason_codes(repo: Path = REPO) -> set:
 
 
 def screened_line(service: str, payload: str, reasons: set) -> str | None:
-    """One service line as a fixed record, or None. A request: its method, template and status. A server ID-tree
-    line: its fixed text, and for a refusal its reason code."""
+    """One service line as a fixed record, or None. A request: its method, template and status. An ID-tree line
+    its own service logs: its fixed text, and for the server's refusal its reason code."""
     access = ACCESS_LINE.match(payload)
     if access:
         method, path, status = access.groups()
@@ -977,8 +981,6 @@ def screened_line(service: str, payload: str, reasons: set) -> str | None:
             if method == known and pattern.match(path):
                 return f"{service} {method} {template} {status}"
         return None
-    if service != "server":
-        return None
     try:
         record = json.loads(payload)
     except ValueError:
@@ -986,12 +988,12 @@ def screened_line(service: str, payload: str, reasons: set) -> str | None:
     message = record.get("message") if isinstance(record, dict) else None
     if not isinstance(message, str):
         return None
-    if message.startswith(REFUSED):
+    if service == "server" and message.startswith(REFUSED):
         reason = message[len(REFUSED) :]
         if REASON.fullmatch(reason) and reason in reasons:
             return f'{service} "{REFUSED.strip()}" {reason}'
         return f'{service} "{REFUSED.strip()}" (reason withheld)'
-    for fixed in MESSAGES:
+    for fixed in MESSAGES.get(service, ()):
         if message.startswith(fixed):
             return f'{service} "{fixed}"'
     return None

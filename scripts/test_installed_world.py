@@ -1090,6 +1090,45 @@ class ServiceLogs(unittest.TestCase):
             ],
         )
 
+    def test_a_registry_dns_failure_keeps_its_fixed_text_beside_the_same_status_503(
+        self,
+    ):
+        did_domain = "second-org.test"
+        dns = (
+            '{"timestamp": "t", "level": "WARNING", "logger": "awid_service.routes.id_certificates", '
+            f'"message": "ID-tree DNS authority lookup unavailable for {did_domain}: DnsLookupError", '
+            '"function": "_dns_authority", "line": 165}'
+        )
+        status = '"POST /v1/id-certificates/status HTTP/1.1" 503 Service Unavailable'
+        logs = (
+            f"registry2-1  | {dns}\n"
+            f"registry2-1  | INFO:     172.20.0.9:40112 - {status}\n"
+            f"registry-1  | {dns}\n"
+            f"server-1  | {dns}\n"
+            'server-1  | {"message": "ID-tree cached evidence failed", "exception": "Traceback\\nValueError: x"}\n'
+            'registry2-1  | {"message": "ID-tree cached evidence failed"}\n'
+        )
+        _, kept = self.read(logs, server_image=SERVER, second=SECOND)
+        self.assertEqual(
+            kept.splitlines(),
+            [
+                'registry2 "ID-tree DNS authority lookup unavailable for"',
+                "registry2 POST /v1/id-certificates/status 503",
+                'registry "ID-tree DNS authority lookup unavailable for"',
+                'server "ID-tree cached evidence failed"',
+                "(registry2: 1 lines withheld)",
+                "(server: 2 lines withheld)",
+            ],
+        )
+        for value in (
+            did_domain,
+            "DnsLookupError",
+            "awid_service",
+            "ValueError",
+            "_dns_authority",
+        ):
+            self.assertNotIn(value, kept)
+
     def test_stderr_goes_through_the_same_records(self):
         _, kept = self.read(
             stderr='registry-1  | INFO:     1.2.3.4:5 - "POST /v1/id-certificates/status HTTP/1.1" 503 x\n'
