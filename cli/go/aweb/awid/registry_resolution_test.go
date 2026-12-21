@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -188,16 +189,13 @@ func TestRegistryResolverIdentityRegistrySelection(t *testing.T) {
 	}
 }
 
-func TestRegistryResolverWithoutFallbackKeepsPublicDefaultAndDNSFailure(t *testing.T) {
-	t.Run("no record uses public default", func(t *testing.T) {
+func TestRegistryResolverWithoutFallbackRefusesNoRecordAndKeepsDNSFailure(t *testing.T) {
+	t.Run("no record names no registry", func(t *testing.T) {
 		dns := &registryTXTResolver{lookups: map[string]registryTXTLookup{}}
 		resolver := NewRegistryResolver(nil, dns)
 		authority, err := resolver.discoverAuthority(context.Background(), "foreign.example")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if authority.RegistryURL != DefaultAWIDRegistryURL {
-			t.Fatalf("RegistryURL=%q, want %q", authority.RegistryURL, DefaultAWIDRegistryURL)
+		if !errors.Is(err, ErrNoRegistrySelected) {
+			t.Fatalf("authority=%#v err=%v, want ErrNoRegistrySelected", authority, err)
 		}
 	})
 

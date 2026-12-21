@@ -777,11 +777,13 @@ func (r *RegistryResolver) discoverAuthority(ctx context.Context, domain string)
 		}
 		return DomainAuthority{}, err
 	}
-	if strings.TrimSpace(authority.ControllerDID) == "" && fallback != "" {
-		authority.RegistryURL = fallback
-	}
 	if strings.TrimSpace(authority.RegistryURL) == "" {
-		authority.RegistryURL = DefaultAWIDRegistryURL
+		// No record, or a record that names no registry: only a registry
+		// the person selected may stand in.
+		if fallback == "" {
+			return DomainAuthority{}, fmt.Errorf("%s: %w", domain, ErrNoRegistrySelected)
+		}
+		authority.RegistryURL = fallback
 	}
 	r.storeRegistryCache(domain, authority, registryDiscoveryTTL)
 	return authority, nil

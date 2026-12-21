@@ -12,6 +12,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"gopkg.in/yaml.v3"
 )
@@ -161,7 +162,7 @@ func TestIDNamespacePrepareControllerFixesThePinInAFreshHome(t *testing.T) {
 	if entries, _ := os.ReadDir(root); len(entries) != 0 {
 		t.Fatalf("a refused prepare wrote %v", entries)
 	}
-	if _, err := executeIDNamespacePrepareController(home, "example.com", awid.DefaultAWIDRegistryURL); err == nil || !strings.Contains(err.Error(), "frozen") {
+	if _, err := executeIDNamespacePrepareController(home, "example.com", registrysel.FrozenOrigin); err == nil || !strings.Contains(err.Error(), "frozen") {
 		t.Fatalf("the frozen registry: %v, want it refused", err)
 	}
 
@@ -247,7 +248,7 @@ func TestIDNamespacePrepareControllerRefusesAFrozenRecordedPin(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := standinghome.SaveControllerMeta(root, "example.com", &awconfig.ControllerMeta{
-		Domain: "example.com", ControllerDID: out.ControllerDID, RegistryURL: awid.DefaultAWIDRegistryURL, CreatedAt: "2026-11-30T00:00:00Z",
+		Domain: "example.com", ControllerDID: out.ControllerDID, RegistryURL: registrysel.FrozenOrigin, CreatedAt: "2026-11-30T00:00:00Z",
 	}); err != nil {
 		t.Fatal(err)
 	}

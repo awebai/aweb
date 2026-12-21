@@ -39,7 +39,7 @@ func TestDomainRegistry(t *testing.T) {
 	resolver := records{
 		"_awid.other.example":   {"awid=v1; controller=" + controller(t) + "; registry=https://registry-b.example;"},
 		"_awid.omitted.example": {"awid=v1; controller=" + controller(t) + ";"},
-		"_awid.frozen.example":  {"awid=v1; controller=" + controller(t) + "; registry=" + awid.DefaultAWIDRegistryURL + ";"},
+		"_awid.frozen.example":  {"awid=v1; controller=" + controller(t) + "; registry=" + FrozenOrigin + ";"},
 	}
 	for _, c := range []struct{ domain, want, refusal string }{
 		{"other.example", "https://registry-b.example", ""},
@@ -63,7 +63,7 @@ func TestDomainRegistry(t *testing.T) {
 // Client is the one registry client for a standing identity: it refuses the
 // frozen registry and trusts the pin it was given.
 func TestClientTrustsThePinAndRefusesTheFrozenRegistry(t *testing.T) {
-	if _, err := Client(&awid.NetTXTResolver{}, awid.DefaultAWIDRegistryURL); err == nil || !strings.Contains(err.Error(), "frozen") {
+	if _, err := Client(&awid.NetTXTResolver{}, FrozenOrigin); err == nil || !strings.Contains(err.Error(), "frozen") {
 		t.Fatalf("a frozen pin: want a frozen refusal, got %v", err)
 	}
 	pin := "https://registry.pinned.test"

@@ -16,7 +16,7 @@ import (
 )
 
 // Only the operator's explicit, live choices are reached with the caller's own
-// HTTP client: the built-in default registry, AWID_REGISTRY_URL, and an origin
+// HTTP client: AWID_REGISTRY_URL and an origin
 // the operator named on the command line or recorded in the running program's
 // own configuration (TrustRegistryOrigin). Every other registry
 // origin, whether unmarked in local files, carried by an
@@ -207,9 +207,6 @@ func (r *RegistryResolver) originTrusted(raw string) bool {
 	if key == "" {
 		return false
 	}
-	if key == registryOriginKey(DefaultAWIDRegistryURL) {
-		return true
-	}
 	if env := strings.TrimSpace(os.Getenv("AWID_REGISTRY_URL")); env != "" && key == registryOriginKey(env) {
 		return true
 	}
@@ -247,7 +244,8 @@ func (c *RegistryClient) TrustRegistryOrigin(raw string) error {
 
 // httpClientFor is the client a request to registryURL uses: the caller's
 // own for an origin the operator chose explicitly, the pinned client for any
-// other. An empty registryURL means the client's default, judged the same way.
+// other. An empty registryURL means the client's selected registry, judged the
+// same way.
 func (c *RegistryClient) httpClientFor(registryURL string) *http.Client {
 	if strings.TrimSpace(registryURL) == "" {
 		registryURL = c.defaultRegistryURL()
