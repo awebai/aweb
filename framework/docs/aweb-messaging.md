@@ -658,9 +658,27 @@ Its limits:
   and did not take is given again: Claude ends with the bridge, and only the
   bridge sends a reply, so that message has no answer anywhere. The one gap is
   a crash between Claude's echo and the bridge's record of it, the same moment
-  of one process: then the message is given a second time. A stop that cuts
-  the turn of a message that Claude took leaves that message with no reply:
-  the terminal says so at the stop, and the next start does not tell Claude.
+  of one process: then the message is given a second time.
+- **A turn that a stop cuts.** A stop, a refresh or a crash can end Claude
+  after it took a mail and before the turn's result. The mail is not given
+  again, so the bridge keeps the turn instead:
+  - the reply's text so far goes in
+    `.aweb-stream/unsent/<mail id>.<message id>.md`, under the drafts'
+    message ID, as a reply that was not sent;
+  - a record goes in `.aweb-stream/cut/` (folder 0700, file 0600).
+
+  The next start gives Claude one notice for each record (`reply_cut`), next
+  after the start's own prompt, the first cut first. The notice names the
+  mail, its conversation and the file. It tells the agent to read the mail
+  again (`mail show --message-id`), finish the reply, and send it under that
+  message ID. A turn cut before any text gets the same notice with no file:
+  it says that nothing was sent, and the agent answers the mail. A seat that
+  cannot choose a message ID is told to send it without one. The record goes
+  when the notice's own turn has its result: a stop during that turn, or a
+  result in an error, leaves it, and the next start gives the notice again.
+  Sent again under the same message ID, a reply is never sent twice. A turn
+  whose text so far is `[no reply]` keeps nothing. A record that names a
+  file other than its own is named on the terminal and left in place.
 - **Marking read is tried again.** When the client cannot mark a message read
   (the service answers 503), the bridge tries again after 5 s, 15 s, 1 min,
   and then every 5 min while it runs, and again at the next start. After 7

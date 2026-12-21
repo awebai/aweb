@@ -44,7 +44,7 @@
 // tool call arrives in one piece. (docs/aweb-messaging.md, "The stream form".)
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { closeSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
@@ -83,6 +83,19 @@ export const IDLE_LINE = "state: idle";
 export const WORKING_EVERY_MS = 120_000;
 /** The longest answer of the gate's read of a thread that the bridge takes. */
 const SHOW_MAX_BYTES = 4 * 1024 * 1024;
+/** The notice of a turn that a stop or a crash cut (`cut`, a record of `.aweb-stream/cut/`): the
+ *  mail, its conversation when it has one, the message ID to send the reply under, and the file
+ *  that holds the text written so far, or "" when the turn wrote none. */
+export const cutNotice = ({ mail, conversation, messageId, file }) => {
+  const client = `"$AWEB_STANDING_CLIENT" --identity-home "$AWEB_STANDING_IDENTITY_HOME"`;
+  const where = `the mail ${mail}${conversation ? ` (conversation ${conversation})` : ""}`;
+  const read = `Read the mail again (${client} mail show --message-id ${mail})`;
+  // A seat that cannot choose a message ID (ID_NOT_CHOSEN) sends it without one.
+  const unchosen = " If the client answers that a message ID is chosen only for a plain mail this identity signs, send it without --message-id.";
+  return file
+    ? `<channel source="aweb" type="channel" notice="reply_cut">\nA stop or a crash cut your turn on ${where} before your reply was sent. The text that you wrote so far is in ${file}. ${read}, finish the reply in that file, and send it yourself under its message ID: ${client} mail reply ${mail} --body-file ${file} --message-id ${messageId}${unchosen}\n</channel>`
+    : `<channel source="aweb" type="channel" notice="reply_cut">\nA stop or a crash cut your turn on ${where} before you wrote any reply: nothing was sent. ${read}, and answer it yourself under this message ID: ${client} mail reply ${mail} --body-file <a new file> --message-id ${messageId}${unchosen}\n</channel>`;
+};
 /** The extra turn of the gate (thread C): what the agent is asked, one time, and nothing else. */
 export const gateNotice = (conversationId) => `<channel source="aweb" type="channel" notice="thread_state_missing">\nThis thread is open and says nothing about what is next. Do one: ask the person (aweb mail ask --conversation-id ${conversationId}), say what it waits for (aweb mail state waiting "<for what>" --conversation-id ${conversationId}), or resolve it (aweb mail resolve ${conversationId}).\n</channel>`;
 /** The longest text a draft carries (the server's limit, docs/mail-and-chat.md). */
@@ -455,6 +468,9 @@ export function gateOf(answer) {
 export function nextTurn(turns, humanId) {
   const prompt = turns.findIndex((turn) => turn.prompt);
   if (prompt >= 0) return prompt;
+  // A turn that a stop cut ran before anything that waits now: its notice comes next.
+  const cut = turns.findIndex((turn) => turn.cut);
+  if (cut >= 0) return cut;
   const ofPerson = (turn) => Boolean(turn.awakening && fromPerson(turn.awakening, humanId));
   const person = turns.some(ofPerson);
   let next = -1;
@@ -570,6 +586,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
   const clientArgs = (args) => ["--identity-home", seat.identityHome, ...args];
   const scratch = mkdtempSync(join(tmpdir(), "aweb-stream-"));
   const unsent = join(cwd, ".aweb-stream", "unsent");
+  const cutTurns = join(cwd, ".aweb-stream", "cut");
   const store = new WaitingStore(join(cwd, ".aweb-stream", "waiting"), say);
   const ownSettings = launch.args.some((arg) => arg === "--settings" || arg.startsWith("--settings="));
   const settingsOptions = ownSettings ? thinkingOptions : claudeSettingsOptions(join(cwd, ".aweb-stream", "waiting"), { thinking: thinkingOptions.length > 0 });
@@ -916,6 +933,10 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       stopWorking(turn);
       io.stdout.write("\n");
       if (result.is_error) say(`the turn ended in an error: ${oneLine(result.result ?? result.subtype ?? "unknown")}`);
+      // A cut turn's notice is done when its own turn has a result. A stop before then, or a result
+      // in an error, leaves the record: the next start gives the notice again.
+      if (turn.cut && result.is_error) say(`the notice of the cut turn ${turn.cut} ended in an error: the next start gives it again`);
+      else if (turn.cut) { try { rmSync(turn.cut, { force: true }); } catch (error) { say(`the record ${turn.cut} could not be removed: ${oneLine(error.message)}`); } }
       // The gate reads the thread after the reply was sent, or kept: the reply never waits for it.
       let replied = Promise.resolve();
       if (turn.target) {
@@ -1190,6 +1211,61 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     });
     typedLines.on("error", () => {});
 
+    // ---- a turn that a stop or a crash cut: Claude took its mail and gave no result. The mail is
+    // marked read, so no start gives it again: the text so far is kept as a reply that was not sent
+    // (`.aweb-stream/unsent/<mail id>.<message id>.md`, the drafts' ID), with a record in
+    // `.aweb-stream/cut/`, and the next start gives Claude one notice for it (cutNotice), next after
+    // the start's own prompt. The record goes when the notice's own turn has a result that is not an
+    // error (finishTurn): a stop during that turn leaves it for the next start. A turn whose text so
+    // far is the no-reply mark answers nothing, and keeps nothing. ----
+    const keepCut = (turn) => {
+      const mail = turn.target.messageId, id = turn.draftId;
+      const read = turn.text.read(true);
+      if (read.noReply) return say(`the turn on the mail ${mail} was cut after it wrote ${NO_REPLY}: nothing is kept`);
+      const name = read.answer ? `${mail}.${id}.md` : "";
+      try {
+        if (name) {
+          mkdirSync(unsent, { recursive: true, mode: 0o700 });
+          writeFileSync(join(unsent, name), `${read.answer}\n`, { mode: 0o600 });
+        }
+        mkdirSync(cutTurns, { recursive: true, mode: 0o700 });
+        const record = join(cutTurns, `${String(now()).padStart(16, "0")}-${mail}.json`);
+        writeFileSync(`${record}.tmp`, `${JSON.stringify({ mail_id: mail, conversation_id: turn.awakening?.meta?.conversation_id || "", message_id: id, text: name })}\n`, { mode: 0o600 });
+        renameSync(`${record}.tmp`, record);
+        say(name ? `the reply to ${mail} so far is kept in ${join(unsent, name)}: the next start tells Claude to finish and send it` : `the turn on the mail ${mail} was cut before any reply: the next start tells Claude to answer it`);
+      } catch (error) {
+        say(`the cut turn on the mail ${mail} could not be kept (${oneLine(error.message)}): it has no reply`);
+      }
+    };
+    const loadCuts = () => {
+      let names;
+      try { names = readdirSync(cutTurns); } catch (error) {
+        if (error.code !== "ENOENT") say(`the cut turns could not be read: ${oneLine(error.message)}`);
+        return;
+      }
+      for (const name of names.sort()) {
+        const file = join(cutTurns, name);
+        if (name.endsWith(".tmp")) { rmSync(file, { force: true }); continue; }
+        if (!name.endsWith(".json")) continue;
+        let cut;
+        try {
+          const value = JSON.parse(readFileSync(file, "utf8"));
+          const conversation = value?.conversation_id ?? "";
+          if (!UUID.test(value?.mail_id ?? "") || !UUID.test(value?.message_id ?? "") || (conversation && !UUID.test(conversation))) throw new Error("it is not a record of the bridge");
+          // The text's file is named by the record's own IDs, in this home's unsent folder, or there is none.
+          if (value.text !== "" && value.text !== `${value.mail_id}.${value.message_id}.md`) throw new Error("its text is not a file of the bridge");
+          const text = value.text ? join(unsent, value.text) : "";
+          if (text && !existsSync(text)) throw new Error(`its text ${text} is gone`);
+          cut = { mail: value.mail_id, conversation, messageId: value.message_id, file: text };
+        } catch (error) {
+          say(`the cut turn ${name} could not be read, and is left in place: ${oneLine(error.message)}`);
+          continue;
+        }
+        say(`the turn on the mail ${cut.mail} was cut at the last stop: Claude is told`);
+        enqueue({ label: `the cut turn on the mail ${cut.mail}: Claude is told; its text reaches nobody`, target: null, read: null, cut: file, input: cutNotice(cut) });
+      }
+    };
+
     // ---- the end ----
     const stopChild = (child) => {
       if (!child || child.exitCode !== null || child.signalCode !== null) return;
@@ -1231,8 +1307,9 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     claude.stdin.on("error", () => {});
     claude.once("error", (error) => { io.stderr.write(`aweb stream bridge: could not start ${claudePath}: ${error.message}\n`); finish(1); });
     claude.once("close", (code, signal) => {
-      const left = !current?.target ? "" : current.taken ? `; the mail ${current.target.messageId} has no reply` : `; Claude did not take the mail ${current.target.messageId}: the next start gives it again`;
+      const left = current?.cut ? "; its turn on the notice of a cut turn was cut: the next start gives it again" : !current?.target ? "" : current.taken ? `; its turn on the mail ${current.target.messageId} was cut` : `; Claude did not take the mail ${current.target.messageId}: the next start gives it again`;
       say(`Claude ended (${signal ? `signal ${signal}` : `exit code ${code}`})${left}`);
+      if (current?.target && current.taken) keepCut(current);
       finish(code ?? 1);
     });
 
@@ -1257,6 +1334,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
         enqueue(turnOf(record.awakening, null, record, "waited across a stop: "));
       }
     }
+    loadCuts();
     startChannel();
   });
 }
