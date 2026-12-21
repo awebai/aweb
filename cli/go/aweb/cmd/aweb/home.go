@@ -28,18 +28,19 @@ func noAgentHere(selection personlocal.Selection) string {
 }
 
 // noIdentity is a command's refusal of a home that holds no identity. When
-// nothing selected that home (noHome) and no agent runtime runs the
-// command, it tells a person what to do next: sign in, when nobody is
-// signed in here, or else make or use an agent. Otherwise it says which
-// home it is.
+// nothing selected that home (noHome), it tells a person what to do next:
+// with a person signed in on this machine, that there is no agent here and
+// how to make one, from any runtime, an agent session included; with
+// nobody signed in and no agent runtime, how to sign in. Otherwise it says
+// which home it is: an agent runtime signs in with no email.
 func noIdentity(home standinghome.Home) error {
-	if noHome(home) && agentRuntimeMarker() == "" {
+	if noHome(home) {
 		selection, err := personlocal.Selected()
 		switch {
-		case errors.Is(err, personlocal.ErrNoSelection):
-			return errors.New(notSignedIn)
 		case err == nil:
 			return errors.New(noAgentHere(selection))
+		case errors.Is(err, personlocal.ErrNoSelection) && agentRuntimeMarker() == "":
+			return errors.New(notSignedIn)
 		}
 	}
 	return fmt.Errorf("no standing identity at %s", home.Root)
