@@ -71,12 +71,12 @@ func (h *hostedIssuer) serve(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal(raw, &body)
 		h.scopes = body.Scopes
 		reply(http.StatusAccepted, map[string]any{"attempt_id": hostedIssuerAttempt, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": h.world.Domain})
-	case "POST /api/v1/cli/sign-in/complete", "GET " + sessionPath:
-		reply(http.StatusOK, h.session())
 	case "GET /api/v1/cli/sign-in/attempts/" + hostedIssuerAttempt:
 		// A sign-in again after aweb auth logout asks after the first
 		// attempt, which its completion consumed.
 		reply(http.StatusGone, map[string]any{"code": "consumed", "message": "This sign-in was completed."})
+	case "POST /api/v1/cli/sign-in/complete", "GET " + sessionPath:
+		reply(http.StatusOK, h.session())
 	case "DELETE " + sessionPath:
 		// aweb auth logout ends the session and keeps the person.
 		reply(http.StatusOK, map[string]any{})

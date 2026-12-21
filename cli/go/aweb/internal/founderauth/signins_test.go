@@ -13,7 +13,9 @@ import (
 // aweb auth login takes up again (a valid ID and the saved account), so
 // signing in again recovers it. damaged: a session record that login
 // refuses to touch, an invalid ID or another account, which only restoring
-// the original state recovers (aweb-adyx.11.20, reviews 1790bea0, 9c0be952).
+// the original state recovers, as is a profile login cannot decode, such as
+// one with a member it does not know (aweb-adyx.11.20, reviews 1790bea0,
+// 9c0be952, b8873727).
 func TestSessionStateOfSaysWhatTheRetainedSessionAllows(t *testing.T) {
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -40,6 +42,7 @@ func TestSessionStateOfSaysWhatTheRetainedSessionAllows(t *testing.T) {
 		"an empty session":      {account, `{}`, "damaged"},
 		"no session ID":         {account, `{"account_id":"` + account + `","expires_at":"` + ahead + `","idle_expires_at":"` + ahead + `"}`, "damaged"},
 		"an invalid ID":         {account, `{"session_id":"x y","account_id":"` + account + `","expires_at":"` + ahead + `","idle_expires_at":"` + ahead + `"}`, "damaged"},
+		"an unknown member":     {account, `null,"unexpected":true`, "damaged"},
 		"another account":       {other, `{` + id + `,"expires_at":"` + ahead + `","idle_expires_at":"` + ahead + `"}`, "damaged"},
 	} {
 		home := filepath.Join(root, name)

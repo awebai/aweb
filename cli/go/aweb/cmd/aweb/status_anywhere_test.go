@@ -138,24 +138,29 @@ func TestStatusOutsideAnOrganizationSaysWhereYouAreAndWhatIsNext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var saved map[string]any
-	if err := json.Unmarshal(raw, &saved); err != nil {
-		t.Fatal(err)
-	}
-	saved["session"] = map[string]any{}
-	if raw, err = json.Marshal(saved); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(file, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	status("alice@example.test is in use on this computer, and its saved sign-in is damaged, so signing in again cannot recover it.\n" +
-		"Organizations: none yet.\n" +
-		"This machine was added by another person, who is not signed in on this computer.\n" +
-		"The wake service is not installed.\n" +
-		"Restore " + file + " from a backup. To see the other sign-ins on this computer, run:\n\n  aweb auth list\n")
-	if exit, out, errOut := run("auth", "list"); exit != 0 || !strings.Contains(out, "alice@example.test") {
-		t.Fatalf("the printed step, aweb auth list: exit %d\n%s%s", exit, out, errOut)
+	// Each damage: a member login does not know, in an otherwise intact
+	// profile, and an empty session record.
+	for member, value := range map[string]any{"unexpected": true, "session": map[string]any{}} {
+		var saved map[string]any
+		if err := json.Unmarshal(raw, &saved); err != nil {
+			t.Fatal(err)
+		}
+		saved[member] = value
+		damaged, err := json.Marshal(saved)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, damaged, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		status("alice@example.test is in use on this computer, and its saved sign-in is damaged, so signing in again cannot recover it.\n" +
+			"Organizations: none yet.\n" +
+			"This machine was added by another person, who is not signed in on this computer.\n" +
+			"The wake service is not installed.\n" +
+			"Restore " + file + " from a backup. To see the other sign-ins on this computer, run:\n\n  aweb auth list\n")
+		if exit, out, errOut := run("auth", "list"); exit != 0 || !strings.Contains(out, "alice@example.test") {
+			t.Fatalf("%s: the printed step, aweb auth list: exit %d\n%s%s", member, exit, out, errOut)
+		}
 	}
 
 	// Nobody signed in, on a computer never set up.
