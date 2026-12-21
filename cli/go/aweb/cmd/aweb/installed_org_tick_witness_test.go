@@ -107,6 +107,14 @@ func TestInstalledPairRunsTheOrganisationsSchedule(t *testing.T) {
 	// and the instance home it was given, so the run read back is one whose
 	// harness ran.
 	harness, markers := canonicalDir(t), canonicalDir(t)
+	// The timer's unit takes this PATH, so its git, and the framework's
+	// under it, is one that also records each call in fixed words.
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitCalls := filepath.Join(canonicalDir(t), "git-calls")
+	writeFileMode(t, filepath.Join(harness, "git"), gitRecorder(realGit, gitCalls), 0o755)
 	writeFileMode(t, filepath.Join(harness, "claude"), "#!/bin/sh\nprintf '%s\\n%s\\n' \"$PWD\" \"${OATS_INSTANCE_HOME:-}\" > "+markers+"/started-$$\nprintf '> '\nsleep 20\n", 0o755)
 	for i, entry := range env {
 		if strings.HasPrefix(entry, "PATH=") {
@@ -273,6 +281,8 @@ func TestInstalledPairRunsTheOrganisationsSchedule(t *testing.T) {
 		journal, err := bounded(30*time.Second, "journalctl", "--user", "--no-pager", "-o", "cat", "-u", "oats-schedule-tick.service",
 			"--since", fmt.Sprintf("@%d", registered.Unix()))
 		receipt["cache_at_failure"] = cacheInventory(remotes)
+		calls, _ := os.ReadFile(gitCalls)
+		receipt["git_calls"] = screenGitCalls(string(calls))
 		receipt["tick_journal"] = map[string]any{"since": registered.Format(time.RFC3339), "ticks": screenJournal(journal, "product~nightly"), "error": failureClassOf(err)}
 		manager, err := bounded(30*time.Second, "systemctl", "--user", "show-environment")
 		receipt["unit_environment"] = map[string]any{"mirror": mirrorPresence(manager, world.mirror), "error": failureClassOf(err)}
