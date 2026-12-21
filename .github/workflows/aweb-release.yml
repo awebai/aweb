@@ -17,6 +17,8 @@ on:
       - "scripts/build-aweb-dev-pair.sh"
       - "scripts/framework-bundle.mjs"
       - "scripts/release_versions.py"
+      - "scripts/install-aweb.sh"
+      - "scripts/test-install-aweb.mjs"
       - ".github/workflows/aweb-release.yml"
 
 permissions:
@@ -45,6 +47,9 @@ jobs:
       - name: The release build and its checks
         if: github.event_name == 'pull_request'
         run: node --test scripts/test-build-aweb-release.mjs
+      - name: The download installer, against a local HTTPS release
+        if: github.event_name == 'pull_request'
+        run: node --test scripts/test-install-aweb.mjs
       - name: The tag names a release version at this commit
         if: github.event_name == 'push'
         run: python3 scripts/publish_release.py --check-tag "$GITHUB_REF_NAME"
