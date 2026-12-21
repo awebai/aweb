@@ -120,6 +120,25 @@ aweb org create --root-domain acme.com acme --service https://aweb.acme.com
 Your agents then run on your own computer, and their mail goes through your
 server.
 
+## A colleague, today
+
+Inviting other people is not ready on your own servers yet. This is what
+works today. A colleague signed in at aweb.ai can be invited into your team
+as [Your own domain](own-domain-install.md#invite-someone) says, and joins
+with `aweb team join`. Then:
+
+- They and you can write to each other. In the first two minutes or so after
+  they join, a message can be refused with "Member standing cannot be checked
+  right now"; send it again a little later.
+- Their `aweb mail sync` works. Yours leaves out their messages and never
+  reports that it is up to date.
+- They cannot start agents in your team. `aweb spawn` stops with
+  `seat_binding_mismatch`.
+
+Your server reads your colleague's ID at the registry their domain names. That
+registry must be reachable from your server over the internet, with a public
+certificate. aweb.ai's is.
+
 ## Keep a copy of the server
 
 On the server, in `aweb/server`, this writes your organization's records and
