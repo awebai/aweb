@@ -758,34 +758,49 @@ func TestOpenQuestionOutlivesARestart(t *testing.T) {
 
 // The person renames a thread while a question of the agent is open in it.
 // The rename is a line in the text and the unread count, and an act: it does
-// not close the question, from either side. The person's next real mail does
-// (Task task-d13-21).
+// not close the question, from either side, and it is not words that the
+// agent can close the question by. Under question v2 the person's next real
+// mail does not close it either: the agent closes it by those words (Task
+// task-d13-21).
 func TestPersonRenameWhileAQuestionIsOpen(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
 	h := newHelperWorld(t, ctx)
 	asked := h.agent("ask", "--subject", "Colour", "--body", "Which one?", "--choice", "Red", "--choice", "Blue").thread(t)
 	_ = h.agent("inbox")
-	h.person("reply", asked.MessageID, "--body", "title: Colour of the page").thread(t)
+	rename := h.person("reply", asked.MessageID, "--body", "title: Colour of the page").thread(t)
 	if got := countOnly(t, h.agent("inbox", "--count-only")); got != 0 {
 		t.Fatalf("the agent's unread mail after the rename: %d; want 0", got)
 	}
 	if text := h.agentText("show", "--conversation-id", asked.ConversationID).ok(t); strings.Contains(text, "Colour of the page") {
 		t.Fatalf("the agent's show text shows the rename:\n%s", text)
 	}
-	// The rename is an act: the question stays open on both sides.
-	for who, run := range map[string]commandRun{"agent": h.agent("show", "--conversation-id", asked.ConversationID), "person": h.person("show", "--conversation-id", asked.ConversationID)} {
-		questions := run.thread(t).Thread.Questions
-		if len(questions) != 1 || questions[0].State != questionOpen || questions[0].MessageID != asked.MessageID {
-			t.Fatalf("the %s reads %+v after the rename; want the question %s open", who, questions, asked.MessageID)
+	stillOpen := func(after string) {
+		t.Helper()
+		for who, run := range map[string]commandRun{"agent": h.agent("show", "--conversation-id", asked.ConversationID), "person": h.person("show", "--conversation-id", asked.ConversationID)} {
+			questions := run.thread(t).Thread.Questions
+			if len(questions) != 1 || questions[0].State != questionOpen || questions[0].MessageID != asked.MessageID {
+				t.Fatalf("the %s reads %+v after %s; want the question %s open", who, questions, after, asked.MessageID)
+			}
 		}
 	}
-	// The person's next real mail closes it.
+	// The rename is an act: the question stays open on both sides, and the
+	// agent cannot close it by the rename.
+	stillOpen("the rename")
+	h.agent("answered", asked.MessageID, "--by", rename.MessageID).refused(t, "not_their_words")
+	stillOpen("the refused act")
+	// The person's next real mail is words: they leave the question open, and
+	// the agent closes it by them.
 	words := h.person("reply", asked.MessageID, "--body", "Blue, please.").thread(t)
+	stillOpen("the person's words")
+	act := h.agent("answered", asked.MessageID, "--by", words.MessageID).thread(t)
+	if act.MessageID == "" {
+		t.Fatalf("the act by the person's words: %+v; want a message", act)
+	}
 	for who, run := range map[string]commandRun{"agent": h.agent("show", "--conversation-id", asked.ConversationID), "person": h.person("show", "--conversation-id", asked.ConversationID)} {
 		questions := run.thread(t).Thread.Questions
-		if len(questions) != 1 || questions[0].State != questionAnswered || questions[0].ClosedBy != words.MessageID {
-			t.Fatalf("the %s reads %+v; want the question closed by the person's words %s", who, questions, words.MessageID)
+		if len(questions) != 1 || questions[0].State != questionAnswered || questions[0].ClosedBy != words.MessageID || questions[0].AnsweredByAct != act.MessageID {
+			t.Fatalf("the %s reads %+v; want the question answered, closed by the person's words %s, by the act %s", who, questions, words.MessageID, act.MessageID)
 		}
 	}
 }

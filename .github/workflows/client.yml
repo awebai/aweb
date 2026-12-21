@@ -8,7 +8,7 @@ on:
   # A branch is checked by its pull request; a push runs only on one-organisation, so one
   # commit is not queued twice (push and pull_request).
   push:
-    branches: [one-organisation]
+    branches: [one-organisation, agents/elderwand-aweb-defaults-stream]
     paths:
       - "cli/go/**"
       - "server/**"
@@ -24,7 +24,7 @@ on:
       - "deploy/team/**"
       - ".github/workflows/client.yml"
   pull_request:
-    branches: [one-organisation]
+    branches: [one-organisation, agents/elderwand-aweb-defaults-stream]
   workflow_dispatch:
 
 permissions:

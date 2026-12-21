@@ -6,7 +6,7 @@ name: Wake service
 on:
   # A branch is checked by its pull request; a push runs only on one-organisation.
   push:
-    branches: [one-organisation]
+    branches: [one-organisation, agents/elderwand-aweb-defaults-stream]
     paths:
       - "cli/go/aweb/internal/wakeservice/**"
       - "cli/go/aweb/cmd/aweb/wake_service*.go"
