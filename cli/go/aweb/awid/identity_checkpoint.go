@@ -72,6 +72,30 @@ func (c *Client) identityCheckpoint(registryURL, stableID string) (*VerifiedLogH
 	return head, nil
 }
 
+// identityCheckpointElsewhere reports whether a checkpoint for stableID is
+// held at any registry other than registryURL: the ID was verified there, and
+// its continuity belongs to that registry.
+func (c *Client) identityCheckpointElsewhere(registryURL, stableID string) (bool, error) {
+	if c.pinStore == nil {
+		return false, nil
+	}
+	c.pinStore.mu.Lock()
+	defer c.pinStore.mu.Unlock()
+	if c.pinStore.undurable.Load() {
+		return false, fmt.Errorf("trust store is not durable")
+	}
+	heads, err := c.identityCheckpoints()
+	if err != nil {
+		return false, err
+	}
+	for registry, byID := range heads {
+		if _, held := byID[stableID]; held && !SameRegistryOrigin(registry, registryURL) && registry != registryURL {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // identityCheckpointOrPinAnchor is the checkpoint for stableID at
 // registryURL; without one, the anchor an earlier client kept on the pin,
 // offered once as the seed it is carried from (fromPin). An unreadable
