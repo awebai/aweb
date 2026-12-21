@@ -806,6 +806,7 @@ def _chain_path(row) -> list[dict]:
             row["chain_kinds"] or (),
             row["chain_registered"] or (),
             row["chain_cutoffs"] or (),
+            strict=True,
         )
     ]
 

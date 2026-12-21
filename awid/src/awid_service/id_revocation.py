@@ -226,7 +226,7 @@ def revoked_through_chain(path: list[dict]) -> bool:
     is revoked. The ID's own revocation is not considered here.
     """
     invalid_from = None
-    for parent, child in zip(reversed(path[1:]), reversed(path[:-1])):
+    for parent, child in zip(reversed(path[1:]), reversed(path[:-1]), strict=True):
         cutoff = parent["effective_from"]
         if cutoff is not None:
             invalid_from = cutoff if invalid_from is None else min(invalid_from, cutoff)
