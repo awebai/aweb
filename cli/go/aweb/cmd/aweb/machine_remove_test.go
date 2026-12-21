@@ -10,7 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
@@ -93,5 +95,83 @@ func TestAMachineAnotherSignInAddedIsRemovedAndAddedAfresh(t *testing.T) {
 	}
 	if out, err := executeMachineRemove(ctx, remover(nil, true), resolver); err != nil || out.Status != "not_added" {
 		t.Fatalf("removing a machine that is not added: %+v, %v", out, err)
+	}
+}
+
+// An add that stopped once the machine's certificate was registered, before
+// its chain was installed, leaves a live machine in the person's tree. The
+// remove revokes that certificate with the machine's key before the key goes,
+// so nobody is left with an ID that only this computer could revoke
+// (Protocol's RETURN 0f2e13c7 of e32fabad).
+func TestARemoveRevokesAMachineWhoseAddStoppedOnceRegistered(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newFoundedWorld(t, ctx)
+	selection, _ := selectedFounder(t, w)
+	root, err := machineHomePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests := func() []*awconfig.IDOutgoingRequest {
+		made, err := awconfig.IDRequestFileStore{Dir: awconfig.IdentityRequestsDir(root)}.Requests()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return made
+	}
+	person := noKeychain(t, selection.ID, selection.Domain, &bytes.Buffer{})
+	person.Terminal = func() error { return nil }
+	person.Confirm = func(string) (bool, error) { return true, nil }
+	registered := func() bool { made := requests(); return len(made) == 1 && made[0].Response != "" }
+	_, err = executeMachineAdd(ctx, person, selection.Registry, &stoppingResolver{TXTResolver: w.stack.TXTResolver(), stop: registered})
+	if err == nil || !registered() {
+		t.Fatalf("the add stopped once registered: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, standinghome.InstalledChainFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the stopped add installed its chain: %v", err)
+	}
+	identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(root, "identity.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, err := registrysel.Client(w.stack.TXTResolver(), identity.RegistryURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revocation := func() any {
+		status := &awid.IDStatusClient{Registry: registry, Route: func(context.Context, string) (string, error) { return identity.RegistryURL, nil }}
+		answer, err := status.FetchIDCertificateStatus(ctx, selection.Domain, map[string]any{"v": 1, "domain": selection.Domain, "ids": []any{identity.StableID}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, _ := answer["identities"].([]any)
+		for _, row := range rows {
+			if row := row.(map[string]any); row["id"] == identity.StableID {
+				return row["revocation"]
+			}
+		}
+		t.Fatalf("the status names no machine: %v", answer)
+		return nil
+	}
+	if revocation() != nil {
+		t.Fatal("the machine was revoked before the remove")
+	}
+
+	var asked []string
+	out, err := executeMachineRemove(ctx, machineRemover{Terminal: func() error { return nil }, Confirm: func(q string) (bool, error) {
+		asked = append(asked, q)
+		return true, nil
+	}}, w.stack.TXTResolver())
+	if err != nil || out.Status != "removed" || out.ID != identity.StableID {
+		t.Fatalf("remove the stopped machine: %+v, %v", out, err)
+	}
+	if len(asked) != 1 || !strings.Contains(asked[0], "registered") || !strings.Contains(asked[0], "stops") {
+		t.Fatalf("the question does not say the machine is registered and what stops: %q", asked)
+	}
+	if revocation() == nil {
+		t.Fatal("the stopped machine's certificate is still live after the remove")
+	}
+	if _, err := os.Lstat(root); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the machine's home is still there: %v", err)
 	}
 }
