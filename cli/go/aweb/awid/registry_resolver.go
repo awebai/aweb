@@ -96,8 +96,8 @@ type registryTeamMemberCacheValue struct {
 type RegistryResolver struct {
 	// trust holds the registry origins the operator named on the current
 	// command line or in the program's own configuration;
-	// pinnedHTTPClient reaches every origin that is neither those, the
-	// built-in default nor AWID_REGISTRY_URL. Tests in this package set pinnedHTTPClient.
+	// pinnedHTTPClient reaches every origin that is neither those nor
+	// AWID_REGISTRY_URL. Tests in this package set pinnedHTTPClient.
 	trust            registryTrust
 	pinnedMu         sync.Mutex
 	pinnedHTTPClient *http.Client
@@ -110,14 +110,18 @@ type RegistryResolver struct {
 	Now                 func() time.Time
 	fallbackRegistryURL string
 	identityDomain      string
-	mu                  sync.Mutex
-	registryCache       map[string]cachedValue[DomainAuthority]
-	addressCache        map[string]cachedValue[*registryAddressCacheValue]
-	memberCache         map[string]cachedValue[*registryTeamMemberCacheValue]
-	keyCache            map[string]cachedValue[*DidKeyResolution]
-	headCache           map[string]*VerifiedLogHead
-	receivedRegistries  map[string]*RegistryResolver
-	forcedReads         map[string]forcedRegistryRead
+	// RefuseOrigin, when set, may refuse a registry origin a domain's record
+	// names before it is cached or any request is made; authorityName is
+	// the _awid name that named it.
+	RefuseOrigin       func(origin, authorityName string) error
+	mu                 sync.Mutex
+	registryCache      map[string]cachedValue[DomainAuthority]
+	addressCache       map[string]cachedValue[*registryAddressCacheValue]
+	memberCache        map[string]cachedValue[*registryTeamMemberCacheValue]
+	keyCache           map[string]cachedValue[*DidKeyResolution]
+	headCache          map[string]*VerifiedLogHead
+	receivedRegistries map[string]*RegistryResolver
+	forcedReads        map[string]forcedRegistryRead
 }
 
 // forcedRegistryRead is the last read a disagreeing cached answer forced for
@@ -784,6 +788,10 @@ func (r *RegistryResolver) discoverAuthority(ctx context.Context, domain string)
 			return DomainAuthority{}, fmt.Errorf("%s: %w", domain, ErrNoRegistrySelected)
 		}
 		authority.RegistryURL = fallback
+	} else if r.RefuseOrigin != nil {
+		if err := r.RefuseOrigin(authority.RegistryURL, authority.DNSName); err != nil {
+			return DomainAuthority{}, err
+		}
 	}
 	r.storeRegistryCache(domain, authority, registryDiscoveryTTL)
 	return authority, nil
