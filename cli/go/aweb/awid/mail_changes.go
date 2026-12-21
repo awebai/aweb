@@ -16,6 +16,7 @@ const (
 	mailHistoryPage    = 100
 	mailChangeBytes    = 1 << 20
 	mailRecentIDs      = 10_000
+	mailChangeBackoff  = time.Minute
 )
 
 // MailChange is a passive hint about an exact row. It carries no message
@@ -52,6 +53,14 @@ func (c *Client) OpenMailChanges(ctx context.Context, deadline time.Time, after 
 // The caller persists the cursor with its local copy and gives it back as
 // after when starting a new watch. An incomplete checkpoint cannot advance.
 // Replace the watch when the selected membership or credential changes.
+//
+// apply also receives each row that cannot be trusted for good: a row whose
+// VerificationStatus is not Verified or VerifiedCustodial, or that carries a
+// DecryptError. Record it as such, by message ID, and never present its
+// content as the sender's; the watch then goes on past it, so one such row
+// cannot stop the mail after it. A row whose verification is only stale for
+// now (VerificationStale: the evidence could not be read) is not applied, and
+// the watch retries it, waiting longer after each attempt that moved nothing.
 func (c *Client) WatchMailChanges(ctx context.Context, after string, apply func(context.Context, InboxMessage) error, checkpoint func(cursor string, incomplete bool) error) error {
 	// Keep an overlap cache for this selected scope even across renewals.
 	// The caller's idempotent commit remains authoritative after eviction
@@ -77,6 +86,7 @@ func (c *Client) WatchMailChanges(ctx context.Context, after string, apply func(
 		if err := checkpoint(after, true); err != nil {
 			return err
 		}
+		before := after
 		opened, err := c.watchMailChangesOnce(ctx, &after, applyRecent, checkpoint)
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -89,7 +99,9 @@ func (c *Client) WatchMailChanges(ctx context.Context, after string, apply func(
 			(errors.As(err, &api) && (api.StatusCode == http.StatusUnauthorized || api.StatusCode == http.StatusForbidden || api.StatusCode == http.StatusNotFound)) {
 			return err
 		}
-		if opened {
+		// A generation that moved the cursor, or that ended when its lifetime
+		// did, renews at once; one that keeps failing in place backs off.
+		if opened && (after != before || errors.Is(err, io.EOF)) {
 			delay = time.Second
 		}
 		timer := time.NewTimer(delay)
@@ -99,7 +111,7 @@ func (c *Client) WatchMailChanges(ctx context.Context, after string, apply func(
 			return ctx.Err()
 		case <-timer.C:
 		}
-		delay = min(delay*2, 5*time.Second)
+		delay = min(delay*2, mailChangeBackoff)
 	}
 	return ctx.Err()
 }
@@ -281,7 +293,7 @@ func applyVerifiedMail(ctx context.Context, conversationID string, row InboxMess
 	if !isCanonicalUUID(row.MessageID) || row.ConversationID != conversationID {
 		return true, errors.New("aweb: verified mail read has the wrong row identity")
 	}
-	if row.DecryptError != "" || (row.VerificationStatus != Verified && row.VerificationStatus != VerifiedCustodial) {
+	if row.DecryptError == "" && row.VerificationStatus == VerificationStale {
 		return true, nil
 	}
 	if err := ctx.Err(); err != nil {
