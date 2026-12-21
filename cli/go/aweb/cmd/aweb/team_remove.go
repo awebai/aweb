@@ -35,7 +35,17 @@ func newTeamRemoveCmd() *cobra.Command {
 			"certificate, and the removal binds to it.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			request.Member = args[0]
+			// The person is always named, and a binding asked for is never
+			// dropped: both are refused before a home or the registry is read.
+			request.Member = strings.TrimSpace(args[0])
+			if request.Member == "" {
+				return usage("name the person: their name in the team, or their address")
+			}
+			request.CertificateID = strings.TrimSpace(request.CertificateID)
+			if cmd.Flags().Changed("cert-id") && request.CertificateID == "" {
+				return usage("--cert-id is empty: give the person's certificate, or leave it out")
+			}
+			request.personOnly = true
 			if !cmd.Flags().Changed("founder-home") && request.Registry == "" {
 				home, founded, err := founderTeam(cmd, team)
 				if err != nil {
