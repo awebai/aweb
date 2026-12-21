@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -140,30 +139,51 @@ func TestInstalledPairRunsTheOrganisationsSchedule(t *testing.T) {
 	// claude: ~/.local/bin, which a login shell's profile puts on PATH.
 	localBin := filepath.Join(home, ".local", "bin")
 	standIn := filepath.Join(localBin, "claude")
-	if _, err := os.Lstat(standIn); err == nil || !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("this case puts its stand-in harness at %s, which is there already: %v", standIn, err)
-	}
 	if err := os.MkdirAll(localBin, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	writeFileMode(t, standIn, "#!/bin/sh\nprintf '%s\\n%s\\n' \"$PWD\" \"${OATS_INSTANCE_HOME:-}\" > "+markers+"/started-$$\nprintf '> '\nsleep 20\n", 0o755)
+	// Created only if nothing is there, and removed only while it is still
+	// the file this case created.
+	created, err := os.OpenFile(standIn, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o755)
+	if err != nil {
+		t.Fatalf("this case puts its stand-in harness at %s: %v", standIn, err)
+	}
+	ours, err := created.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() {
+		now, err := os.Lstat(standIn)
+		if err != nil || !os.SameFile(ours, now) {
+			t.Errorf("the stand-in harness at %s is no longer the file this case created; left as it is: %v", standIn, err)
+			return
+		}
 		if err := os.Remove(standIn); err != nil {
 			t.Errorf("remove the stand-in harness: %v", err)
 		}
 	})
-	// The framework's own capture of the login's PATH reaches the stand-in.
+	_, werr := created.WriteString("#!/bin/sh\nprintf '%s\\n%s\\n' \"$PWD\" \"${OATS_INSTANCE_HOME:-}\" > " + markers + "/started-$$\nprintf '> '\nsleep 20\n")
+	if cerr := created.Close(); werr != nil || cerr != nil {
+		t.Fatalf("write the stand-in harness: %v %v", werr, cerr)
+	}
+	// The framework's own capture of the login's PATH, and its own lookup on
+	// it, reach the stand-in. A capture that fails is kept as that fact only.
+	framework := filepath.Join(filepath.Dir(bin), "framework", "lib")
 	loginPath := exec.CommandContext(ctx, "node", "--input-type=module", "-e",
-		"import {captureLoginEnvironment} from "+strconv.Quote(filepath.Join(filepath.Dir(bin), "framework", "lib", "login-environment.mjs"))+
-			"; import {accessSync, constants} from 'node:fs'; import {join} from 'node:path';"+
-			" const r = captureLoginEnvironment(); if (r.failure) { console.log('failure: ' + r.failure); process.exit(0) }"+
-			" const hit = r.env.PATH.split(':').find((d) => { try { accessSync(join(d, 'claude'), constants.X_OK); return true } catch { return false } });"+
-			" console.log(hit === undefined ? 'absent' : join(hit, 'claude') === process.argv[1] ? 'stand-in' : 'another')", standIn)
+		"import {captureLoginEnvironment} from "+strconv.Quote(filepath.Join(framework, "login-environment.mjs"))+
+			"; import {lookupOnPath} from "+strconv.Quote(filepath.Join(framework, "instance-listing.mjs"))+
+			"; const r = captureLoginEnvironment(); if (r.failure) { console.log('capture-failed'); process.exit(0) }"+
+			" const hit = lookupOnPath('claude', r.env.PATH, r.env.HOME);"+
+			" console.log(hit === null ? 'absent' : hit === process.argv[1] ? 'stand-in' : 'another')", standIn)
 	loginPath.Env, loginPath.Dir = env, home
 	reach, err := loginPath.Output()
-	receipt["harness_on_login_path"] = strings.TrimSpace(string(reach))
-	if err != nil || strings.TrimSpace(string(reach)) != "stand-in" {
-		t.Fatalf("the login shell's PATH does not reach the stand-in harness at %s: %q %v", standIn, reach, err)
+	answer := strings.TrimSpace(string(reach))
+	if !slices.Contains([]string{"stand-in", "another", "absent", "capture-failed"}, answer) {
+		answer = "unreadable"
+	}
+	receipt["harness_on_login_path"] = answer
+	if err != nil || answer != "stand-in" {
+		t.Fatalf("the login shell's PATH does not reach the stand-in harness at %s: %s (%v)", standIn, answer, err)
 	}
 	for i, entry := range env {
 		if strings.HasPrefix(entry, "PATH=") {
