@@ -999,16 +999,16 @@ REFUSED_503 = (
     'server-1  | INFO:     172.20.0.5:51000 - "POST /v1/connect HTTP/1.1" 503 Service Unavailable\n'
 )
 KEPT_503 = [
-    'server WARNING aweb.id_chain_auth "ID-tree request refused:" codes=evidence_unavailable',
+    'server "ID-tree request refused:" evidence_unavailable',
     "registry2 POST /v1/id-certificates/status 503",
     "server POST /v1/connect 503",
 ]
 
 
 class ServiceLogs(unittest.TestCase):
-    """What a failed case keeps of its world's services: an allowlist over the server's and each registry's
-    tail. Kept: an access line's method, route and status; an application line's level, logger, the fixed text its
-    log call opens with, its reason codes and its exception's class; each word one the public source spells."""
+    """What a failed case keeps of its world's services: fixed records only. A known request's method, full
+    template (every slot replaced) and status; the server's fixed ID-tree texts, the refusal with its reason only
+    when that is a whole code the registry library's source spells."""
 
     def world(self, docker, **shape):
         work = Path(tempfile.mkdtemp()) / "w"
@@ -1036,20 +1036,30 @@ class ServiceLogs(unittest.TestCase):
         for line in KEPT_503:
             self.assertIn(line, lines)
 
-    def test_short_split_and_numeric_values_and_unrecognized_lines_are_withheld(self):
+    def test_values_outside_the_fixed_records_are_withheld_from_every_field_and_stream(
+        self,
+    ):
         did = "did:aw:" + "W" * 27
-        noisy = (
-            f'server-1  | {{"level": "INFO", "logger": "aweb.auth", "message": "password {SHORT_PASSWORD} code {NUMERIC_CODE}"}}\n'
-            f'server-1  | {{"level": "ERROR", "logger": "aweb.x", "message": "ID-tree request refused: {SPLIT_CREDENTIAL}", '
-            f'"exception": "Traceback\\nValueError: {SHORT_PASSWORD}"}}\n'
-            f'registry-1  | INFO:     1.2.3.4:5 - "GET /v1/did/{did}/key?token={SHORT_PASSWORD} HTTP/1.1" 200 OK\n'
-            f"registry-1  | free text {SPLIT_CREDENTIAL} {NUMERIC_CODE}\n"
-            f"registry2-1  | KeyError: {SHORT_PASSWORD}\n"
-            f"elsewhere-1  | {SHORT_PASSWORD}\n"
-        )
+        made_up = "zq_secret_value"  # identifier-shaped, absent from the source
+        lines_in = [
+            f'server-1  | {{"level": "INFO", "logger": "aweb.{made_up}", "message": "password {SHORT_PASSWORD} code {NUMERIC_CODE}"}}',
+            f'server-1  | {{"level": "ERROR", "logger": "x.{made_up}", "message": "ID-tree request refused: {SPLIT_CREDENTIAL}", '
+            f'"exception": "Traceback\\n{made_up}.HunterError: x"}}',
+            f'server-1  | {{"message": "ID-tree request refused: {made_up}"}}',
+            f'server-1  | {{"message": "something else evidence_unavailable"}}',
+            f'registry-1  | INFO:     1.2.3.4:5 - "GET /v1/did/{did}/key?token={SHORT_PASSWORD} HTTP/1.1" 200 OK',
+            'registry-1  | INFO:     1.2.3.4:5 - "GET /v1/namespaces/connect/teams/hunter2 HTTP/1.1" 200 OK',
+            f'registry-1  | INFO:     1.2.3.4:5 - "GET /v1/{made_up}/connect HTTP/1.1" 404 Not Found',
+            'registry-1  | INFO:     1.2.3.4:5 - "DELETE /v1/connect HTTP/1.1" 405 x',
+            f"registry-1  | free text {SPLIT_CREDENTIAL} {NUMERIC_CODE}",
+            f"registry2-1  | {made_up}.HunterError: {SHORT_PASSWORD}",
+            f'registry2-1  | {{"message": "ID-tree request refused: evidence_unavailable"}}',
+            f"elsewhere-1  | {SHORT_PASSWORD}",
+        ]
+        stderr = f"compose warning {SPLIT_CREDENTIAL}\nserver-1  | {made_up}.HunterError: y\n"
         _, kept = self.read(
-            noisy,
-            stderr=f"compose warning {SPLIT_CREDENTIAL}\n",
+            "\n".join(lines_in) + "\n",
+            stderr=stderr,
             server_image=SERVER,
             second=SECOND,
         )
@@ -1058,22 +1068,29 @@ class ServiceLogs(unittest.TestCase):
             NUMERIC_CODE,
             SPLIT_CREDENTIAL,
             did,
+            made_up,
+            "HunterError",
             "token",
             "1.2.3.4",
+            "aweb.",
+            "hunter",
         ):
             self.assertNotIn(value, kept)
-        lines = kept.splitlines()
-        self.assertIn(
-            'server ERROR aweb.x "ID-tree request refused:" exception=ValueError', lines
+        self.assertEqual(
+            kept.splitlines(),
+            [
+                'server "ID-tree request refused:" (reason withheld)',
+                'server "ID-tree request refused:" (reason withheld)',
+                "registry GET /v1/did/{}/key 200",
+                "registry GET /v1/namespaces/{}/teams/{} 200",
+                "(compose: 2 lines withheld)",
+                "(registry: 3 lines withheld)",
+                "(registry2: 2 lines withheld)",
+                "(server: 4 lines withheld)",
+            ],
         )
-        self.assertIn("registry GET /v1/did/{}/key 200", lines)
-        self.assertIn("registry2 exception KeyError", lines)
-        self.assertIn(
-            "(compose: 2 lines withheld)", lines
-        )  # the stray service and compose's own stderr
-        self.assertIn("(registry: 1 lines withheld)", lines)
 
-    def test_stderr_goes_through_the_same_allowlist(self):
+    def test_stderr_goes_through_the_same_records(self):
         _, kept = self.read(
             stderr='registry-1  | INFO:     1.2.3.4:5 - "POST /v1/id-certificates/status HTTP/1.1" 503 x\n'
             f"registry-1  | {SHORT_PASSWORD}\n"
@@ -1121,16 +1138,17 @@ class ServiceLogs(unittest.TestCase):
         self.assertEqual(world.service_logs(work, None, run=docker), "")
         self.assertEqual(len(docker.calls), calls)
 
-    def test_the_vocabulary_is_the_public_sources_words(self):
-        self.vocabulary = world.source_vocabulary()
-        self.assertIn("connect", self.vocabulary["routes"])
-        self.assertIn("id-certificates", self.vocabulary["routes"])
-        self.assertIn("evidence_unavailable", self.vocabulary["codes"])
-        self.assertIn("ID-tree request refused:", self.vocabulary["prefixes"])
-        for value in (SHORT_PASSWORD, NUMERIC_CODE, SPLIT_CREDENTIAL):
-            self.assertNotIn(
-                value, self.vocabulary["routes"] | self.vocabulary["codes"]
-            )
+    def test_the_reasons_are_the_registry_librarys_codes(self):
+        reasons = world.reason_codes()
+        self.assertIn("evidence_unavailable", reasons)
+        self.assertIn("status_expired", reasons)
+        for value in (
+            SHORT_PASSWORD,
+            NUMERIC_CODE,
+            SPLIT_CREDENTIAL,
+            "zq_secret_value",
+        ):
+            self.assertNotIn(value, reasons)
 
 
 class SecondRegistryRefusals(unittest.TestCase):

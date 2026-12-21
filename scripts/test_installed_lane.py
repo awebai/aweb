@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "e2e"))
@@ -266,6 +267,28 @@ class Lane(Base):
         )
         self.assertEqual(self.rows()["l2"]["reason"], "scripted")
         self.assertFalse((self.evidence / "cases/l1/service-logs.txt").exists())
+
+    def test_a_timed_out_journey_whose_log_file_cannot_be_written_keeps_its_own_reason(
+        self,
+    ):
+        write = Path.write_text
+
+        def refusing(path, *args, **kwargs):
+            if path.name == "service-logs.txt":
+                raise PermissionError("read-only")
+            return write(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "write_text", refusing):
+            code = self.run_lane(
+                World(),
+                Journeys(hangs={"l2"}),
+                logs=lambda work, world, timeout: "server POST /v1/connect 503\n",
+            )
+        self.assertEqual(code, 1)
+        row = self.rows()["l2"]
+        self.assertIn("did not finish", row["reason"])
+        self.assertEqual(row["cleanup"], [])
+        self.assertFalse((self.evidence / "cases/l2/service-logs.txt").exists())
 
     def test_a_journey_that_times_out_keeps_its_services_logs_and_its_own_reason(self):
         asked = []

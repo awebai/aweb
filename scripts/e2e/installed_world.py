@@ -913,100 +913,92 @@ def up(
     )
 
 
-# What a failed case keeps of its world's services: each one's last LOG_LINES, read through an allowlist.
+# What a failed case keeps of its world's services: each one's last LOG_LINES, read through fixed records.
 LOG_LINES = 200
-# The services read, each with the label its log lines carry.
-LOGGED_SERVICES = ("registry", "registry2", "server")
-# Where the allowlist's words come from: the public source of the server and the registry. A word kept from a
-# log line is one these files spell literally, so it is public; everything else in a line is withheld.
-SOURCE_ROOTS = ("server/src", "awid/src")
 SERVICE_LINE = re.compile(r"^(registry2|registry|server)-\d+\s+\|\s?(.*)$")
 ACCESS_LINE = re.compile(
-    r'^(?:INFO|WARNING|ERROR):\s+\S+ - "(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) (\S+) HTTP/[0-9.]+" ([1-5]\d\d)\b'
+    r'^(?:INFO|WARNING|ERROR):\s+\S+ - "([A-Z]+) (\S+) HTTP/[0-9.]+" ([1-5]\d\d)\b'
 )
-ROUTE_LITERAL = re.compile(
-    r'(?:prefix\s*=\s*|@\w+\.(?:get|post|put|patch|delete|head|options|api_route)\(\s*)"(/[^"]*)"'
+# The requests a member's join, connect and ID-tree check make, each a full template: its {} slots are always
+# replaced, whatever they hold (the server's connect, and the registry reads behind its ID-tree check:
+# awid/registry.py). Any other request is withheld.
+ROUTES = (
+    ("POST", "/v1/connect"),
+    ("POST", "/v1/id-certificates/status"),
+    ("GET", "/v1/namespaces/{}"),
+    ("GET", "/v1/namespaces/{}/teams/{}"),
+    ("GET", "/v1/namespaces/{}/teams/{}/revocations"),
+    ("GET", "/v1/namespaces/{}/teams/{}/certificates/{}/status"),
+    ("POST", "/v1/namespaces/{}/teams/{}/certificates"),
+    ("GET", "/v1/namespaces/{}/addresses/{}"),
+    ("GET", "/v1/did/{}"),
+    ("GET", "/v1/did/{}/key"),
+    ("GET", "/v1/did/{}/full"),
+    ("GET", "/v1/registry/signing-key"),
+    ("GET", "/v1/revocation-feed"),
 )
-CODE_LITERAL = re.compile(r'"([a-z][a-z0-9]*(?:_[a-z0-9]+)+)"')
-LOG_PREFIX_LITERAL = re.compile(
-    r'logger\.(?:debug|info|warning|error|exception|critical)\(\s*f?"([^"%{\\]{8,})'
+ROUTE_PATTERNS = [
+    (
+        method,
+        template,
+        re.compile("^" + re.escape(template).replace(r"\{\}", "[^/]+") + "$"),
+    )
+    for method, template in ROUTES
+]
+# The server's ID-tree log lines (server/src/aweb/id_chain_auth.py), by their fixed text. Only the refusal keeps
+# what follows it, and only when that is one whole reason code the public source spells (awid/src).
+REFUSED = "ID-tree request refused: "
+MESSAGES = (
+    "ID-tree DNS authority lookup unavailable for",
+    "ID-tree cached evidence failed",
 )
-CODE_WORD = re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b")
-LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
-LOGGER_NAME = re.compile(r"^[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)*$")
-EXCEPTION_CLASS = re.compile(
-    r"^([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*(?:Error|Exception|Refusal|Timeout|Expired|Unavailable))(?::|$)"
-)
+REASON = re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)+")
+REASON_SOURCE = "awid/src"
 
 
-def source_vocabulary(repo: Path = REPO) -> dict:
-    """The words a kept log line may carry, read from the public source: route segments, snake_case string
-    literals (reason codes among them) and the fixed text that opens a log call."""
-    routes, codes, prefixes = set(), set(), set()
-    for root in SOURCE_ROOTS:
-        for path in sorted((repo / root).rglob("*.py")):
-            text = path.read_text(encoding="utf-8", errors="replace")
-            for literal in ROUTE_LITERAL.findall(text):
-                routes.update(s for s in literal.split("/") if s and "{" not in s)
-            codes.update(CODE_LITERAL.findall(text))
-            prefixes.update(p.rstrip() for p in LOG_PREFIX_LITERAL.findall(text))
+def reason_codes(repo: Path = REPO) -> set:
+    """The snake_case string literals of the registry library's public source: the words a refusal reason may be."""
+    literal = re.compile(r'"(' + REASON.pattern + r')"')
     return {
-        "routes": routes,
-        "codes": codes,
-        "prefixes": sorted(prefixes, key=len, reverse=True),
+        code
+        for path in sorted((repo / REASON_SOURCE).rglob("*.py"))
+        for code in literal.findall(path.read_text(encoding="utf-8", errors="replace"))
     }
 
 
-def route_of(path: str, words: set) -> str:
-    """A request path with its query dropped and every segment the source does not spell replaced by {}."""
-    segments = path.split("?", 1)[0].split("#", 1)[0].split("/")
-    return "/".join(s if (not s or s in words) else "{}" for s in segments) or "/"
-
-
-def screened_line(service: str, payload: str, vocabulary: dict) -> str | None:
-    """What one service line keeps: an access line's method, route and status; an application line's level,
-    logger, the fixed text its log call opens with, the reason codes it names and its exception's class. None
-    when nothing in it is recognized."""
+def screened_line(service: str, payload: str, reasons: set) -> str | None:
+    """One service line as a fixed record, or None. A request: its method, template and status. A server ID-tree
+    line: its fixed text, and for a refusal its reason code."""
     access = ACCESS_LINE.match(payload)
     if access:
         method, path, status = access.groups()
-        return f"{service} {method} {route_of(path, vocabulary['routes'])} {status}"
-    exception = EXCEPTION_CLASS.match(payload)
-    if exception:
-        return f"{service} exception {exception.group(1)}"
+        path = path.split("?", 1)[0].split("#", 1)[0]
+        for known, template, pattern in ROUTE_PATTERNS:
+            if method == known and pattern.match(path):
+                return f"{service} {method} {template} {status}"
+        return None
+    if service != "server":
+        return None
     try:
         record = json.loads(payload)
     except ValueError:
         return None
-    if not isinstance(record, dict) or not isinstance(record.get("message"), str):
+    message = record.get("message") if isinstance(record, dict) else None
+    if not isinstance(message, str):
         return None
-    message = record["message"]
-    parts = [service]
-    if record.get("level") in LEVELS:
-        parts.append(record["level"])
-    if isinstance(record.get("logger"), str) and LOGGER_NAME.match(record["logger"]):
-        parts.append(record["logger"])
-    known = False
-    prefix = next((p for p in vocabulary["prefixes"] if message.startswith(p)), None)
-    if prefix:
-        parts.append(json.dumps(prefix))
-        message = message[len(prefix) :]
-        known = True
-    codes = [c for c in CODE_WORD.findall(message) if c in vocabulary["codes"]]
-    if codes:
-        parts.append("codes=" + ",".join(dict.fromkeys(codes)))
-        known = True
-    trace = record.get("exception")
-    if isinstance(trace, str) and trace.strip():
-        cls = EXCEPTION_CLASS.match(trace.strip().splitlines()[-1])
-        if cls:
-            parts.append("exception=" + cls.group(1))
-            known = True
-    return " ".join(parts) if known else None
+    if message.startswith(REFUSED):
+        reason = message[len(REFUSED) :]
+        if REASON.fullmatch(reason) and reason in reasons:
+            return f'{service} "{REFUSED.strip()}" {reason}'
+        return f'{service} "{REFUSED.strip()}" (reason withheld)'
+    for fixed in MESSAGES:
+        if message.startswith(fixed):
+            return f'{service} "{fixed}"'
+    return None
 
 
-def screened_logs(stdout: str, stderr: str, vocabulary: dict) -> str:
-    """Both streams through the allowlist: the kept lines in order, then how many lines each source withheld."""
+def screened_logs(stdout: str, stderr: str, reasons: set) -> str:
+    """Both streams as fixed records, in order, then how many lines each source withheld."""
     kept, withheld = [], {}
     for line in [*(stdout or "").splitlines(), *(stderr or "").splitlines()]:
         if not line.strip():
@@ -1014,7 +1006,7 @@ def screened_logs(stdout: str, stderr: str, vocabulary: dict) -> str:
         labelled = SERVICE_LINE.match(line)
         service = labelled.group(1) if labelled else "compose"
         screened = (
-            screened_line(service, labelled.group(2), vocabulary) if labelled else None
+            screened_line(service, labelled.group(2), reasons) if labelled else None
         )
         if screened is None:
             withheld[service] = withheld.get(service, 0) + 1
@@ -1032,10 +1024,10 @@ def service_logs(
     state,
     run=subprocess.run,
     timeout: float = COMMAND_TIMEOUT,
-    vocabulary=None,
+    reasons=None,
 ) -> str:
-    """The server's and each registry's last LOG_LINES through the allowlist: what a failed case keeps to find
-    its cause. "" for a world that was not claimed; a fixed sentence when the logs could not be read."""
+    """The server's and each registry's last LOG_LINES as fixed records: what a failed case keeps to find its
+    cause. "" for a world that was not claimed; a fixed sentence when the logs could not be read."""
     if not isinstance(state, dict) or not state.get("project"):
         return ""
     services = [
@@ -1060,9 +1052,7 @@ def service_logs(
     if logged.returncode:
         return f"(the services' logs were not read: exit {logged.returncode})\n"
     return screened_logs(
-        logged.stdout,
-        logged.stderr,
-        vocabulary if vocabulary is not None else source_vocabulary(),
+        logged.stdout, logged.stderr, reasons if reasons is not None else reason_codes()
     )
 
 

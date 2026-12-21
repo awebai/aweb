@@ -149,7 +149,7 @@ LOG_READ_BOUND = 60
 
 def keep_service_logs(work: Path, world, logs, clock, finish: float) -> None:
     """Before teardown, what the services said when the journey failed (installed_world.service_logs: an
-    allowlist), read within the lane's time left. Optional evidence: whatever happens to the read, the case's own
+    fixed records), read within the lane's time left. Optional evidence: whatever happens to the read, the case's own
     failure stands, and a read that did not happen leaves a sentence saying why."""
     left = finish - clock.monotonic()
     if left < 1:
@@ -162,7 +162,10 @@ def keep_service_logs(work: Path, world, logs, clock, finish: float) -> None:
         except Exception as error:
             kept = f"(the services' logs were not read: {type(error).__name__})\n"
     if kept:
-        (work / "service-logs.txt").write_text(kept, encoding="utf-8")
+        try:
+            (work / "service-logs.txt").write_text(kept, encoding="utf-8")
+        except OSError:
+            pass  # optional evidence: an unwritten file leaves the case's own reason as it is
 
 
 def run_case(
