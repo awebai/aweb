@@ -80,9 +80,13 @@ def _team_service_register_next_steps(
         TeamServiceRegisterNextStep(
             label="Connect each member's home",
             command=f"aweb team connect --service {service_base} --team {canonical_team_id}",
+            # aweb 0.1.2, released, knows the command as workspace connect;
+            # no client carries an alias (aweb-adyx.11.11). This sentence
+            # goes once the oldest aweb in use is newer than 0.1.2.
             description=(
                 "Run with each member's identity home, which already holds this "
-                "team's certificate."
+                "team's certificate. With aweb 0.1.2 or earlier, run `aweb workspace "
+                "connect` with the same flags."
             ),
             required=True,
         ),
