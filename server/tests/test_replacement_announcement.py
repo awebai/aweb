@@ -378,6 +378,8 @@ async def test_a_replacement_announcement_reaches_the_new_keys_messages(
 
         # Chat carries it the same way: history and the stream both attach it
         # to the new key's message, and not to the lost key's.
+        # The two keys' chats are separate sessions, so no page mixes them; the
+        # per-message rule is pinned by the mail checks above (aweb-aegm.25.4).
         replaced = await _chat(binary, new_root, new_env, "chat after")
         for session_id, expected in ((session, None), (replaced, announcement)):
             history = await _chat_history(env, receiver, session_id)
