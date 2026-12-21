@@ -184,20 +184,7 @@ func runHostedJoin(cmd *cobra.Command, input *hostedJoinInput, raw string, perso
 		// A new ID is not selected while another person is, and only a
 		// selected one's custody can sign for the install.
 		if signed, err := personlocal.Selected(); err == nil && signed.ID != out.Identity.ID {
-			// The first-run analysis, J33: the sign-in this join made, by its
-			// exact select command.
-			var selectors []string
-			if !awid.SameRegistryOrigin(origin, personlocal.HostedDefaults.Origin) {
-				selectors = append(selectors, "--service", origin)
-			}
-			if flags.AuthHome != "" {
-				home, _ := filepath.Abs(flags.AuthHome)
-				selectors = append(selectors, "--auth-home", home)
-			}
-			if flags.Registry != "" {
-				selectors = append(selectors, "--registry", flags.Registry)
-			}
-			return hostedJoinRefused(cmd, out, refuse("selected_person_conflict", "This computer is set up for another person. To join as %s, switch to them with this, then run the same join again:\n\n  %s", address, personlocal.AuthCommand("select", address, selectors...)))
+			return hostedJoinRefused(cmd, out, anotherPersonSelected(address, origin, flags))
 		} else if err != nil && !errors.Is(err, personlocal.ErrNoSelection) {
 			return hostedJoinRefused(cmd, out, err)
 		}
@@ -416,6 +403,24 @@ func admitHosted(ctx context.Context, cmd *cobra.Command, person *personSelectio
 		case <-time.After(wait):
 		}
 	}
+}
+
+// anotherPersonSelected refuses to install a join's new ID while another
+// person is selected, with the exact command that selects the sign-in this
+// join made, at origin with the join's flags (the first-run analysis, J33).
+func anotherPersonSelected(address, origin string, flags hostedJoinFlags) error {
+	var selectors []string
+	if !awid.SameRegistryOrigin(origin, personlocal.HostedDefaults.Origin) {
+		selectors = append(selectors, "--service", origin)
+	}
+	if flags.AuthHome != "" {
+		home, _ := filepath.Abs(flags.AuthHome)
+		selectors = append(selectors, "--auth-home", home)
+	}
+	if flags.Registry != "" {
+		selectors = append(selectors, "--registry", flags.Registry)
+	}
+	return refuse("selected_person_conflict", "This computer is set up for another person. To join as %s, switch to them with this, then run the same join again:\n\n  %s", address, personlocal.AuthCommand("select", address, selectors...))
 }
 
 // nameTaken is the service's refusal of an acceptance under a name another
