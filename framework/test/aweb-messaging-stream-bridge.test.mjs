@@ -793,6 +793,102 @@ test("a bridge that stops while a reply waits for its next try keeps the reply i
   assert.match(r.shown, new RegExp(`the reply to ${MAIL} is kept in .*--message-id ${id}`));
 });
 
+// Task task-d15-06, case 2: a stop or a refresh during a turn, after Claude took its mail and before
+// its result, lost the text so far: the mail was marked read, so no start gave it again. Now the
+// text is kept as a reply that was not sent, and the next start tells Claude to finish it.
+const cutDir = (r) => join(r.home, ".aweb-stream", "cut");
+const unsentDir = (r) => join(r.home, ".aweb-stream", "unsent");
+const CLIENT_CMD = `"$AWEB_STANDING_CLIENT" --identity-home "$AWEB_STANDING_IDENTITY_HOME"`;
+const UNCHOSEN = " If the client answers that a message ID is chosen only for a plain mail this identity signs, send it without --message-id.";
+
+test("a stop during a turn keeps the reply so far, and the next start tells Claude to finish it and send it under the drafts' ID", async (t) => {
+  const stopped = await bridge(t, { awakenings: [mail()], turns: [[START, text(0, "Half of the answer."), { wait: 5000 }, text(0, " Never written.")]], stopAfterMs: 800 });
+  assert.deepEqual(replyRuns(stopped), [], "nothing was sent");
+  const id = stopped.drafts.at(-1).message_id;
+  assert.match(id, UUID_RE);
+  const file = join(unsentDir(stopped), `${MAIL}.${id}.md`);
+  assert.deepEqual(readdirSync(unsentDir(stopped)), [`${MAIL}.${id}.md`], "kept under the mail's ID and the drafts' ID");
+  assert.equal(readFileSync(file, "utf8"), "Half of the answer.\n");
+  assert.equal(readdirSync(cutDir(stopped)).length, 1);
+  assert.match(stopped.shown, new RegExp(`its turn on the mail ${MAIL} was cut`));
+  assert.match(stopped.shown, new RegExp(`the reply to ${MAIL} so far is kept in ${file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+
+  const again = await bridge(t, { dir: stopped.dir, prompt: "Go on.", turns: [[START, text(0, "Resumed.")], [START, text(0, "I finish it.")]], stopAfterMs: 3000 });
+  assert.equal(again.given[0], "Go on.");
+  assert.equal(again.given[1], `<channel source="aweb" type="channel" notice="reply_cut">\nA stop or a crash cut your turn on the mail ${MAIL} (conversation ${THREAD}) before your reply was sent. The text that you wrote so far is in ${file}. Read the mail again (${CLIENT_CMD} mail show --message-id ${MAIL}), finish the reply in that file, and send it yourself under its message ID: ${CLIENT_CMD} mail reply ${MAIL} --body-file ${file} --message-id ${id}${UNCHOSEN}\n</channel>`);
+  assert.equal(again.given.length, 2, "the mail is not given again");
+  assert.deepEqual(readdirSync(cutDir(again)), [], "the record went when the notice's turn had its result");
+  assert.deepEqual(replyRuns(again), [], "the notice's text reaches nobody");
+
+  const third = await bridge(t, { dir: stopped.dir, prompt: "Go on.", turns: [[START, text(0, "Fine.")]], stopAfterMs: 3000 });
+  assert.deepEqual(third.given, ["Go on."], "the notice is given once");
+});
+
+// The review of #45: the record went when Claude took the notice, so a stop during the notice's
+// own turn lost the cut turn for good. It goes only when that turn has a result that is not an error.
+test("a stop during the notice's own turn, or a notice turn that ends in an error, keeps the record, and the next start gives the notice again", async (t) => {
+  const stopped = await bridge(t, { awakenings: [mail()], turns: [[START, text(0, "Half of the answer."), { wait: 5000 }]], stopAfterMs: 800 });
+  const notice = new RegExp(`^<channel source="aweb" type="channel" notice="reply_cut">\\nA stop or a crash cut your turn on the mail ${MAIL} `);
+  const cutDuringNotice = await bridge(t, { dir: stopped.dir, prompt: "Go on.", turns: [[START, text(0, "Resumed.")], [START, { wait: 5000 }]], stopAfterMs: 1500 });
+  assert.match(cutDuringNotice.given[1], notice);
+  assert.equal(readdirSync(cutDir(cutDuringNotice)).length, 1, "a stop during the notice's turn leaves the record");
+  assert.match(cutDuringNotice.shown, /its turn on the notice of a cut turn was cut: the next start gives it again/);
+  const failed = await bridge(t, { dir: stopped.dir, prompt: "Go on.", turns: [[START, text(0, "Resumed.")], [START, { fails: true }]], stopAfterMs: 3000 });
+  assert.match(failed.given[1], notice, "given again");
+  assert.equal(readdirSync(cutDir(failed)).length, 1, "a notice turn that ends in an error leaves the record");
+  assert.match(failed.shown, /the notice of the cut turn .* ended in an error: the next start gives it again/);
+  const done = await bridge(t, { dir: stopped.dir, prompt: "Go on.", turns: [[START, text(0, "Resumed.")], [START, text(0, "I finish it.")]], stopAfterMs: 3000 });
+  assert.match(done.given[1], notice, "given again");
+  assert.deepEqual(readdirSync(cutDir(done)), [], "the record goes with the notice turn's result");
+  assert.equal(readdirSync(unsentDir(done)).length, 1, "the text stays for the agent");
+});
+
+test("a refresh during a turn that wrote nothing yet: the next start says so and names the mail to read again", async (t) => {
+  const stopped = await bridge(t, { awakenings: [mail()], turns: [[START, { wait: 5000 }]], stopAfterMs: 800 });
+  assert.ok(!existsSync(unsentDir(stopped)), "no text, no file");
+  assert.match(stopped.shown, new RegExp(`the turn on the mail ${MAIL} was cut before any reply`));
+  const [name] = readdirSync(cutDir(stopped));
+  const id = JSON.parse(readFileSync(join(cutDir(stopped), name), "utf8")).message_id;
+  assert.match(id, UUID_RE);
+  // A refresh starts the agent again in its home, and Claude continues its session.
+  const again = await bridge(t, { dir: stopped.dir, prompt: "OATS continued this session.", turns: [[START, text(0, "Resumed.")], [START, text(0, "I answer it.")]], stopAfterMs: 3000 });
+  assert.equal(again.given[1], `<channel source="aweb" type="channel" notice="reply_cut">\nA stop or a crash cut your turn on the mail ${MAIL} (conversation ${THREAD}) before you wrote any reply: nothing was sent. Read the mail again (${CLIENT_CMD} mail show --message-id ${MAIL}), and answer it yourself under this message ID: ${CLIENT_CMD} mail reply ${MAIL} --body-file <a new file> --message-id ${id}${UNCHOSEN}\n</channel>`);
+  assert.deepEqual(readdirSync(cutDir(again)), []);
+});
+
+test("a start that finds two cut turns gives two notices, the first cut first, before a new mail of the person", async (t) => {
+  const first = await bridge(t, { awakenings: [mail({ message_id: FIRST })], turns: [[START, text(0, "First, half."), { wait: 5000 }]], stopAfterMs: 800 });
+  const second = await bridge(t, { awakenings: [mail({ message_id: SECOND })], turns: [[START, { wait: 5000 }]], stopAfterMs: 800 });
+  // The second home's cut, moved into the first home: one home with two records.
+  for (const name of readdirSync(cutDir(second))) copyFileSync(join(cutDir(second), name), join(cutDir(first), name));
+  assert.equal(readdirSync(cutDir(first)).length, 2);
+  // The start's own turn lasts until the person's new mail waits too.
+  const again = await bridge(t, { dir: first.dir, prompt: "Go on.", awakenings: [mail({ message_id: THIRD, ...FROM_PERSON }, "Are you there?")], turns: [[START, { wait: 600 }, text(0, "Resumed.")], [START, text(0, "One.")], [START, text(0, "Two.")], [START, text(0, "Yes.")]], stopAfterMs: 5000 });
+  assert.equal(again.given[0], "Go on.");
+  assert.match(again.given[1], new RegExp(`^<channel source="aweb" type="channel" notice="reply_cut">\\nA stop or a crash cut your turn on the mail ${FIRST} .* The text that you wrote so far is in `));
+  assert.match(again.given[2], new RegExp(`^<channel source="aweb" type="channel" notice="reply_cut">\\nA stop or a crash cut your turn on the mail ${SECOND} .* before you wrote any reply`));
+  assert.match(again.given[3], /Are you there\?/);
+  assert.deepEqual(readdirSync(cutDir(again)), []);
+});
+
+test("a cut turn whose text so far is the no-reply mark keeps nothing", async (t) => {
+  const stopped = await bridge(t, { awakenings: [mail()], turns: [[START, text(0, "[no reply]"), { wait: 5000 }]], stopAfterMs: 800 });
+  assert.ok(!existsSync(cutDir(stopped)));
+  assert.ok(!existsSync(unsentDir(stopped)));
+  assert.match(stopped.shown, new RegExp(`the turn on the mail ${MAIL} was cut after it wrote \\[no reply\\]: nothing is kept`));
+});
+
+test("a record of a cut turn that names a file outside the bridge's own is left in place, and gives no notice", async (t) => {
+  const stopped = await bridge(t, { awakenings: [mail()], turns: [[START, text(0, "Half."), { wait: 5000 }]], stopAfterMs: 800 });
+  const [name] = readdirSync(cutDir(stopped));
+  const record = join(cutDir(stopped), name);
+  writeFileSync(record, JSON.stringify({ ...JSON.parse(readFileSync(record, "utf8")), text: "../../TASK.md" }));
+  const again = await bridge(t, { dir: stopped.dir, prompt: "Go on.", turns: [[START, text(0, "Resumed.")]], stopAfterMs: 2000 });
+  assert.deepEqual(again.given, ["Go on."]);
+  assert.match(again.shown, new RegExp(`the cut turn ${name} could not be read, and is left in place: its text is not a file of the bridge`));
+  assert.ok(existsSync(record));
+});
+
 // The review of the change: a later turn's reply went out while an earlier reply in its conversation
 // waited for its next try, and the service kept the second answer first.
 const OTHER_THREAD = "55555555-5555-4555-8555-555555555555";
@@ -965,7 +1061,7 @@ const SENT = [
   mail({ message_id: nth(5), from: "acme.com/joan", verified: "true", responsibility: said(PERSON, "human"), sent_at: at(27) }, "The person's first."),
 ];
 
-test("the next turn: the prompt, then the person's, then the earliest sent; with no send time, the time it came; at one time, the first that came", () => {
+test("the next turn: the prompt, then a cut turn's notice, then the person's, then the earliest sent; with no send time, the time it came; at one time, the first that came", () => {
   const turn = (sent_at, at, extra = {}) => ({ at, awakening: mail(sent_at === undefined ? {} : { sent_at }), ...extra });
   assert.equal(nextTurn([turn(at(9), 1), turn(at(3), 2), turn(at(5), 3)], PERSON), 1);
   assert.equal(nextTurn([turn(at(3), 1), turn(at(3), 2)], PERSON), 0, "the same send time: the first that came");
@@ -974,6 +1070,8 @@ test("the next turn: the prompt, then the person's, then the earliest sent; with
   assert.equal(nextTurn([turn(at(1), 1), turn(at(9), 2, { awakening: mail({ sent_at: at(9), ...FROM_PERSON_META }) })], PERSON), 1);
   assert.equal(nextTurn([turn(at(1), 1), { at: 9, prompt: true }], PERSON), 1);
   assert.equal(nextTurn([{ at: 5 }, { at: 2 }], PERSON), 1, "a typed line has the time it came");
+  assert.equal(nextTurn([turn(at(1), 1, { awakening: mail({ sent_at: at(1), ...FROM_PERSON_META }) }), { at: 9, cut: "a" }, { at: 10, cut: "b" }], PERSON), 1, "a cut turn's notice before the person's mail, the first cut first");
+  assert.equal(nextTurn([{ at: 9, cut: "a" }, { at: 10, prompt: true }], PERSON), 1, "the start's own prompt before a cut turn's notice");
 });
 
 test("the mails that wait are given in the order they were sent, the person's first", async (t) => {
@@ -1310,9 +1408,12 @@ test("the agent is told in one rule that mail comes only between turns", () => {
 
 // Task task-d15-06 (21 December 2026): an agent wrote its whole answer to the person only in its
 // thinking, then a tool call, then one last sentence, and the reader got only that sentence. The
-// bridge kept every text that Claude streamed: the answer was never text.
-test("the agent is told to write the whole answer as text after its last tool call, beside the rule that its thinking reaches nobody", () => {
-  assert.match(BRIDGE_RULES, /^- Your thinking reaches nobody\. What the reader must read, write as text, also before a tool call\.\n- Write the whole answer as text after your last tool call: the reader gets only your text, and an answer that is only in your thinking is lost\.$/m);
+// bridge kept every text that Claude streamed: the answer was never text. The reply holds every
+// text of the turn, so the rule also says that what came before the last tool call is not written
+// again: "the whole answer" there made a part of it reach the reader two times.
+test("the agent is told to end with the answer after its last tool call and not to write again what came before it, beside the rule that its thinking reaches nobody", () => {
+  assert.match(BRIDGE_RULES, /^- Your thinking reaches nobody\. What the reader must read, write as text, also before a tool call\.\n- End with the answer as text after your last tool call\. What you wrote before it is already in the reply, so do not write it again\. An answer that is only in your thinking is lost\.$/m);
+  assert.doesNotMatch(BRIDGE_RULES, /whole answer/);
 });
 
 test("the agent is told the gate in one short rule", () => {
