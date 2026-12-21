@@ -229,12 +229,25 @@ async def test_expired_statement_is_standing_invalid(feeds, registry, clock):
     assert (refusal.status_code, refusal.detail["code"]) == (401, "standing_invalid")
 
 
+class _UnreachableRegistry:
+    """A registry whose feed cannot be read: the network is down."""
+
+    async def read_range(self, after: int) -> dict:
+        from awid.registry_types import RegistryError
+
+        raise RegistryError("registry unreachable", status_code=503)
+
+
 @pytest.mark.asyncio
 async def test_cold_view_anchors_on_the_statement_and_is_unavailable(registry, clock):
+    # The cold request reads the suffix at once; while it cannot, it refuses.
     member = Member(registry)
     feeds = StandingFeeds(clock=clock)
     follower = FeedFollower(
-        issuer=registry.issuer, reader=None, clock=clock, pinned_key=registry.verify_key
+        issuer=registry.issuer,
+        reader=_UnreachableRegistry(),
+        clock=clock,
+        pinned_key=registry.verify_key,
     )
     feeds.add(follower)
     refusal = await _refusal(_admit(feeds, member))
