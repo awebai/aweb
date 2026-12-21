@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -80,20 +81,22 @@ func CheckNode(path string) (Interpreter, error) {
 // checkNodeOwnership applies the ownership and permission rule to the
 // interpreter and every directory above it: owned by the operator or root,
 // and writable by neither group nor others, save for a directory's group
-// write on macOS (checkNodeDirectory).
+// write on macOS (checkNodeDirectory). It names every path that breaks the
+// rule in one refusal, with what fixes them, so fixing the first is not
+// followed by a refusal for the next.
 func checkNodeOwnership(path string, euid uint32) error {
 	var stat syscall.Stat_t
 	if err := syscall.Lstat(path, &stat); err != nil {
 		return refuse(StepInterpreter, "the interpreter %s cannot be read: %v", path, err)
 	}
-	if stat.Uid != euid && stat.Uid != 0 {
-		return refuse(StepInterpreter, "the interpreter %s is owned by uid %d, neither the operator (uid %d) nor root", path, stat.Uid, euid)
-	}
-	if fileMode(stat).Perm()&0o022 != 0 {
-		return refuse(StepInterpreter, "the interpreter %s is writable by another user (mode %s)", path, fileMode(stat))
-	}
+	var found nodeProblems
+	found.add(path, stat, uint32(stat.Mode), euid)
 	err := eachControllingDirectory(path, func(dir string, stat syscall.Stat_t) error {
-		return checkNodeDirectory(runtime.GOOS, dir, stat, euid)
+		if stat.Mode&syscall.S_IFMT != syscall.S_IFDIR {
+			return refuse(StepOwnership, "the controlling directory %s is not a directory", dir)
+		}
+		found.add(dir, stat, nodeDirectoryMode(runtime.GOOS, stat), euid)
+		return nil
 	})
 	if err != nil {
 		var refusal *Refusal
@@ -102,7 +105,107 @@ func checkNodeOwnership(path string, euid uint32) error {
 		}
 		return err
 	}
-	return nil
+	if len(found.said) == 0 {
+		return nil
+	}
+	return refuse(StepInterpreter, "%s", found.refusal(path, euid))
+}
+
+// nodeProblems are the paths of an interpreter that break the ownership
+// rule, as said, and how far a command can fix them. Only the operator's
+// own paths are given a command, a chmod that clears just the write bits
+// the rule refuses: whose any other path should be, and who may change it,
+// is not this command's to guess.
+type nodeProblems struct {
+	said []string
+	// clear is, for each chmod argument (go-w, g-w, o-w), the operator's
+	// own paths whose refused bits it clears.
+	clear map[string][]string
+	// others are the paths only someone else may fix.
+	others []string
+}
+
+// add records what is wrong with path, whose mode is the one the rule reads.
+func (n *nodeProblems) add(path string, stat syscall.Stat_t, mode uint32, euid uint32) {
+	ownedBad := stat.Uid != euid && stat.Uid != 0
+	refused := mode & 0o022
+	switch {
+	case ownedBad && refused != 0:
+		n.said = append(n.said, fmt.Sprintf("%s is owned by uid %d and writable by another user (mode %s)", path, stat.Uid, fileMode(stat)))
+	case ownedBad:
+		n.said = append(n.said, fmt.Sprintf("%s is owned by uid %d", path, stat.Uid))
+	case refused != 0:
+		n.said = append(n.said, fmt.Sprintf("%s is writable by another user (mode %s)", path, fileMode(stat)))
+	default:
+		return
+	}
+	// A sticky directory is shared by design, as a scratch directory every
+	// user writes in is: never a command's target, whoever owns it, root
+	// included.
+	if stat.Uid != euid || uint32(stat.Mode)&syscall.S_ISVTX != 0 {
+		n.others = append(n.others, path)
+		return
+	}
+	arg := map[uint32]string{0o022: "go-w", 0o020: "g-w", 0o002: "o-w"}[refused]
+	if n.clear == nil {
+		n.clear = map[string][]string{}
+	}
+	n.clear[arg] = append(n.clear[arg], path)
+}
+
+// commands are the chmods that fix the operator's own paths, one a line.
+func (n *nodeProblems) commands() []string {
+	var commands []string
+	for _, arg := range []string{"o-w", "g-w", "go-w"} {
+		if paths := n.clear[arg]; len(paths) > 0 {
+			commands = append(commands, "chmod "+arg+" "+shellWords(paths))
+		}
+	}
+	return commands
+}
+
+// refusal is the interpreter's refusal: every offending path on a line of
+// its own, then each command alone on its line, and prose last, so nothing
+// is pasted with a command.
+func (n *nodeProblems) refusal(path string, euid uint32) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "the interpreter %s is in files another user could change:\n", path)
+	for _, line := range n.said {
+		fmt.Fprintf(&b, "  %s\n", line)
+	}
+	fmt.Fprintf(&b, "Each must be owned by you (uid %d) or root, and writable only by its owner.", euid)
+	if commands := n.commands(); len(commands) > 0 {
+		b.WriteString(" Yours are fixed by:\n")
+		for _, command := range commands {
+			fmt.Fprintf(&b, "  %s\n", command)
+		}
+		if len(n.others) == 0 {
+			b.WriteString("Then run this again.")
+		}
+	}
+	if len(n.others) > 0 {
+		if len(n.clear) > 0 {
+			b.WriteString("For the others, use")
+		} else {
+			b.WriteString(" Use")
+		}
+		b.WriteString(" a Node.js you installed yourself in a place only you or root can change, such as the download from https://nodejs.org/en/download, or ask whoever administers them to restore their owner and permissions.")
+	}
+	return b.String()
+}
+
+// shellWords is paths as one shell command's arguments, each quoted only
+// when it needs to be.
+func shellWords(paths []string) string {
+	words := make([]string, len(paths))
+	for i, path := range paths {
+		if path != "" && strings.Trim(path, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-+@:,") == "" {
+			words[i] = path
+		} else {
+			words[i] = "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
+		}
+	}
+	return strings.Join(words, " ")
 }
 
 // macOSAdminGroup is macOS's admin group, which Homebrew gives write to the
@@ -117,6 +220,16 @@ func checkNodeDirectory(goos, dir string, stat syscall.Stat_t, euid uint32) erro
 		stat.Mode &^= syscall.S_IWGRP
 	}
 	return checkControllingDirectory(dir, stat, euid)
+}
+
+// nodeDirectoryMode is the mode the rule reads for a directory above the
+// interpreter: on macOS without the admin group's write.
+func nodeDirectoryMode(goos string, stat syscall.Stat_t) uint32 {
+	mode := uint32(stat.Mode)
+	if goos == "darwin" && stat.Gid == macOSAdminGroup {
+		mode &^= syscall.S_IWGRP
+	}
+	return mode
 }
 
 // probeNodeVersion runs path --version with no environment, no input, the

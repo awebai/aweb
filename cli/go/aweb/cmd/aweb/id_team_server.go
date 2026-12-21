@@ -256,6 +256,62 @@ func homeTeamAuthority(home standinghome.Home, resolver awid.TXTResolver) teamAu
 	}
 }
 
+// founderHomeWait is how long a command that needs a founder home alone waits
+// for the runs that hold it, and founderHomePoll is how often it asks again.
+// A person's signer holds the home only while it opens, shared
+// (orgcreate.OpenFounderPerson), and another team command holds it for its
+// few registry requests; one try would refuse a command that met either. The
+// wait is half of what a guarded admission's live read may decide for
+// (seatEvidenceLive), so an admission that waited can still sign. The poll is
+// short, so that a gap between two of a person's reads is not missed.
+var (
+	founderHomeWait = 15 * time.Second
+	founderHomePoll = 20 * time.Millisecond
+	// whenFounderHomeHeld is called at each try that finds the home, or a
+	// person's custody (openPersonCustody), held; set by tests.
+	whenFounderHomeHeld func()
+)
+
+// aloneInFounderHome is open's answer once the founder home is free: while
+// another run holds it (orgcreate's founding_in_progress), open is asked
+// again, until founderHomeWait has passed or ctx ends. The refusal is then
+// open's own. Nothing is kept between two tries: open takes the home's lock
+// with one try and holds nothing when that fails.
+func aloneInFounderHome[T any](ctx context.Context, open func() (T, error)) (T, error) {
+	return whileHeld(ctx, foundingInProgress, open)
+}
+
+// foundingInProgress reports whether err is a founder home that another run
+// holds (orgcreate's founding_in_progress).
+func foundingInProgress(err error) bool {
+	var refused *orgcreate.Error
+	return errors.As(err, &refused) && refused.Code == "founding_in_progress"
+}
+
+// whileHeld is open's answer once what it opens is free: while held says that
+// another run holds it, open is asked again every founderHomePoll, until
+// founderHomeWait has passed or ctx ends. The refusal is then open's own.
+func whileHeld[T any](ctx context.Context, held func(error) bool, open func() (T, error)) (T, error) {
+	deadline := time.Now().Add(founderHomeWait)
+	for {
+		opened, err := open()
+		if err == nil || !held(err) {
+			return opened, err
+		}
+		if whenFounderHomeHeld != nil {
+			whenFounderHomeHeld()
+		}
+		if !time.Now().Before(deadline) {
+			return opened, err
+		}
+		select {
+		case <-ctx.Done():
+			return opened, err
+		case <-time.After(founderHomePoll):
+		}
+	}
+}
+
 // founderTeamAuthority is an own-domain founding's authority over its admin
 // team and the teams its home created (orgcreate.OpenFounderTeamAuthority):
 // the team key its founder home keeps, never the controller or the founder's
@@ -263,10 +319,13 @@ func homeTeamAuthority(home standinghome.Home, resolver awid.TXTResolver) teamAu
 // _awid record must allow and which must pin that key, as a team read the
 // key signs shows, before any certificate, registration or server record is
 // signed for the team. Nothing is copied into a standing home; close wipes
-// the key and releases the founder lock.
+// the key and releases the founder lock. A home another run holds is waited
+// for (aloneInFounderHome).
 func founderTeamAuthority(home string, resolver awid.TXTResolver) teamAuthoritySource {
 	return func(ctx context.Context, domain, name string) (teamAuthority, error) {
-		opened, err := orgcreate.OpenFounderTeamAuthority(home, awid.BuildTeamID(domain, name))
+		opened, err := aloneInFounderHome(ctx, func() (orgcreate.FounderTeamAuthority, error) {
+			return orgcreate.OpenFounderTeamAuthority(home, awid.BuildTeamID(domain, name))
+		})
 		if err != nil {
 			return teamAuthority{}, err
 		}
