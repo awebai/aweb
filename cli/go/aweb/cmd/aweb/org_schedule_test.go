@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -416,13 +417,13 @@ func TestTheGateCaseDiagnosticsKeepOnlyTheMirror(t *testing.T) {
 	var answer scheduleAnswer
 	shown := `{"ok":true,"result":{"schedule":{"runsHere":true,"lastRun":` +
 		`{"runId":"6830e3fc7111a7139569fc92","outcome":"launch-failed","scheduledFor":"2026-12-21T17:34:00.000Z","startedAt":"2026-12-21T17:34:00.263Z","error":"cannot read remote ` + secret + ` (not-found)","errorCode":"E_REMOTE_UNREADABLE"},` +
-		`"recentRuns":[{"runId":"` + secret + `","outcome":"` + secret + `","scheduledFor":"` + secret + `","startedAt":"2026-12-21T17:35:00Z","instance":"` + secret + `","home":"/tmp/` + secret + `","errorCode":"` + secret + `"},` +
+		`"recentRuns":[{"runId":"` + secret + `","outcome":"` + secret + `","scheduledFor":"` + secret + `","startedAt":"2026-12-21T17:35:00Z","instance":"` + secret + `","home":"/tmp/` + secret + `","errorCode":"E_SCREENING_SENTINEL"},` +
 		`{"runId":"0123456789abcdef01234567","outcome":"launched","scheduledFor":"2026-12-21T17:36:00Z","startedAt":"2026-12-21T17:36:01Z","instance":"reviewer-nightly-202612211736","home":"` + instances + `/reviewer-nightly-202612211736"}]}}}`
 	if err := json.Unmarshal([]byte(shown), &answer); err != nil {
 		t.Fatal(err)
 	}
 	screenedShown := screenShow(answer, instances)
-	if data, _ := json.Marshal(screenedShown); strings.Contains(string(data), secret) || screenedShown.State != "shown" ||
+	if data, _ := json.Marshal(screenedShown); strings.Contains(string(data), secret) || strings.Contains(string(data), "SENTINEL") || screenedShown.State != "shown" ||
 		*screenedShown.LastRun != (screenedRun{RunID: "6830e3fc7111a7139569fc92", Outcome: "launch-failed", ScheduledFor: "2026-12-21T17:34:00Z", StartedAt: "2026-12-21T17:34:00.263Z", Error: "not-found", Form: "git-not-found", Code: "E_REMOTE_UNREADABLE"}) ||
 		*screenedShown.Newest != (screenedRun{RunID: "invalid", Outcome: "other", ScheduledFor: "invalid", StartedAt: "2026-12-21T17:35:00Z", Instance: "other", Home: "other", Code: "other"}) {
 		t.Fatalf("the screened answer: %s", data)
@@ -435,12 +436,13 @@ func TestTheGateCaseDiagnosticsKeepOnlyTheMirror(t *testing.T) {
 	for raw, state := range map[string]string{
 		`{"ok":false,"error":{"code":"E_SCHEDULE_UNKNOWN","message":"no schedule (no automations snapshot yet: run oats sync) ` + secret + `"}}`: "no-snapshot-yet",
 		`{"ok":false,"error":{"code":"` + secret + `","message":"` + secret + `"}}`:                                                              "refused",
+		`{"ok":false,"error":{"code":"E_SCREENING_SENTINEL","message":"` + secret + `"}}`:                                                        "refused",
 	} {
 		var refused scheduleAnswer
 		if err := json.Unmarshal([]byte(raw), &refused); err != nil {
 			t.Fatal(err)
 		}
-		if data, _ := json.Marshal(screenShow(refused, instances)); strings.Contains(string(data), secret) || screenShow(refused, instances).State != state {
+		if data, _ := json.Marshal(screenShow(refused, instances)); strings.Contains(string(data), secret) || strings.Contains(string(data), "SENTINEL") || screenShow(refused, instances).State != state {
 			t.Fatalf("the screened refusal: %s", data)
 		}
 	}
@@ -938,7 +940,7 @@ func screenRun(r *scheduledRun, instances string) *screenedRun {
 	}
 	if r.ErrorCode != "" {
 		screened.Code = "other"
-		if errorCodeForm.MatchString(r.ErrorCode) {
+		if frameworkErrorCodes()[r.ErrorCode] {
 			screened.Code = r.ErrorCode
 		}
 	}
@@ -954,7 +956,26 @@ type screenedShow struct {
 	Newest   *screenedRun `json:"newest_run,omitempty"`
 }
 
-var errorCodeForm = regexp.MustCompile(`^E_[A-Z_]{1,40}$`)
+// frameworkErrorCodes is the framework's error codes, every E_ literal of
+// its source: a receipt keeps a code only when it is exactly one of them. The
+// installed pair is built from this same source.
+var frameworkErrorCodes = sync.OnceValue(func() map[string]bool {
+	known := map[string]bool{}
+	literal := regexp.MustCompile("[\"'`](E_[A-Z0-9_]+)[\"'`]")
+	for _, dir := range []string{"lib", "bin"} {
+		files, _ := filepath.Glob(filepath.Join("../../../../../framework", dir, "*.mjs"))
+		for _, file := range files {
+			raw, err := os.ReadFile(file)
+			if err != nil {
+				continue
+			}
+			for _, m := range literal.FindAllStringSubmatch(string(raw), -1) {
+				known[m[1]] = true
+			}
+		}
+	}
+	return known
+})
 
 func screenShow(a scheduleAnswer, instances string) screenedShow {
 	switch {
@@ -962,7 +983,7 @@ func screenShow(a scheduleAnswer, instances string) screenedShow {
 		return screenedShow{State: "no-snapshot-yet"}
 	case !a.OK:
 		code := "other"
-		if errorCodeForm.MatchString(a.Error.Code) {
+		if frameworkErrorCodes()[a.Error.Code] {
 			code = a.Error.Code
 		}
 		return screenedShow{State: "refused", Code: code}
