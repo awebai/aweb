@@ -259,7 +259,7 @@ func beginUnder(o Options, prepare, signing bool) (*operation, func(), error) {
 		return nil, nil, refuse("founding_in_progress", "Another call owns this founder setup; retry the same command when it finishes.")
 	}
 	if err != nil {
-		return nil, nil, fmt.Errorf("founder lock %s: %w", filepath.ToSlash(lockPath), err)
+		return nil, nil, fmt.Errorf("founder lock %s: %w", lockPath, err)
 	}
 	finish := func() { _ = lock.Close() }
 	op := &operation{options: o, home: o.Home, store: awconfig.RecoveryFile{Home: awconfig.IdentityHome{Root: o.Home, Source: awconfig.IdentityHomeFlag}, Name: "founder.json"}}
