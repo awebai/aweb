@@ -9,11 +9,12 @@ import (
 	"time"
 )
 
-// aweb auth list names the people signed in on this computer by email,
-// says which one is in use, and gives the command that switches to the
-// other (aweb-adyx.11.20, W12): "switch back to the one you used then" has
-// something to work from. With nobody signed in it says so, and how to
-// sign in, and is no error.
+// aweb auth list names the people saved on this computer by email, says
+// which one is in use, and gives the command that switches to the other
+// (aweb-adyx.11.20, W12): "switch back to the one you used then" has
+// something to work from. A sign-out keeps the person saved, so the list
+// says saved, not signed in. With nobody saved it says so, and how to sign
+// in, and is no error.
 func TestAuthListNamesTheSignInsOnThisComputer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
@@ -26,7 +27,7 @@ func TestAuthListNamesTheSignInsOnThisComputer(t *testing.T) {
 
 	t.Setenv("HOME", canonicalDir(t))
 	exit, out, errOut := run("auth", "list")
-	if exit != 0 || !strings.HasPrefix(out, "Nobody is signed in on this computer.\n") || !strings.Contains(out, "\n  aweb auth login EMAIL\n") {
+	if exit != 0 || !strings.HasPrefix(out, "Nobody has signed in on this computer yet.\n") || !strings.Contains(out, "\n  aweb auth login EMAIL\n") {
 		t.Fatalf("auth list with nobody signed in: exit %d\n%s%s", exit, out, errOut)
 	}
 
@@ -36,9 +37,21 @@ func TestAuthListNamesTheSignInsOnThisComputer(t *testing.T) {
 	if exit != 0 || errOut != "" {
 		t.Fatalf("auth list: exit %d\n%s%s", exit, out, errOut)
 	}
-	want := "Signed in on this computer:\n  alice@example.test\n  bob@example.test (in use)\nTo switch to alice@example.test, run:\n\n  " + alice.SelectCommand() + "\n"
+	want := "Saved on this computer:\n  alice@example.test\n  bob@example.test (in use)\nTo switch to alice@example.test, run:\n\n  " + alice.SelectCommand() + "\n"
 	if out != want || strings.Contains(out, "did:") {
 		t.Fatalf("auth list printed\n%s\nwant\n%s", out, want)
+	}
+
+	// Signed out, bob is still saved here, and still in use.
+	previous := teamServiceResolver
+	teamServiceResolver = w.stack.TXTResolver()
+	t.Cleanup(func() { teamServiceResolver = previous })
+	logout := strings.Fields(bob.SelectCommand())[3:]
+	if exit, out, errOut := run(append([]string{"auth", "logout"}, logout...)...); exit != 0 {
+		t.Fatalf("auth logout %v: exit %d\n%s%s", logout, exit, out, errOut)
+	}
+	if exit, out, errOut = run("auth", "list"); exit != 0 || out != want {
+		t.Fatalf("auth list after bob signs out: exit %d\n%s%s\nwant\n%s", exit, out, errOut, want)
 	}
 
 	exit, out, _ = run("auth", "list", "--json")
