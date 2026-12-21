@@ -21,7 +21,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// workspace connect is aw's (cli/go/cmd/aw/service.go:47 runServiceInit and
+// team connect is aw's workspace connect (cli/go/cmd/aw/service.go:47 runServiceInit and
 // init_connect.go:79-242 initCertificateConnectWithOptions at 8a93651be7) on
 // the standing home: it sends the home's certificate-signed POST /v1/connect
 // and records the binding in aw's own files, workspace.yaml's aweb_url and the
@@ -55,12 +55,12 @@ type connectOutput struct {
 }
 
 func newWorkspaceCommand() *cobra.Command {
-	workspace := &cobra.Command{Use: "workspace", Short: "Connect to a team's service"}
-	workspace.AddCommand(newWorkspaceConnectCmd(), newWorkspaceStatusCmd(), newWorkspaceDeleteCmd())
+	workspace := &cobra.Command{Use: "workspace", Short: "Show and retire this home's membership"}
+	workspace.AddCommand(newWorkspaceStatusCmd(), newWorkspaceDeleteCmd())
 	return workspace
 }
 
-func newWorkspaceConnectCmd() *cobra.Command {
+func newTeamConnectCmd() *cobra.Command {
 	var service, team, human, humanDomain, connectBinding string
 	cmd := &cobra.Command{
 		Use:   "connect",
