@@ -1179,6 +1179,20 @@ Hosted sign-in inputs and custody:
   there is nobody (exit 0). It reads only, and selects nothing. `--json`
   gives `sign_ins`: each `address`, `name`, `did_aw`, `domain`, `service`,
   `in_use`.
+- `aweb auth cancel-replacement` stops a replacement of your ID that you did
+  not ask for (aweb-aegm.25.3; name aweb-fable 5c9d315a). It runs as the
+  person in use here, a hosted sign-in whose key is the ID being replaced, at
+  an interactive terminal. It signs the service's lookup with that key
+  (`POST /api/v1/person-replacements/lookup`), shows "Cancel the replacement of
+  OLD by NEW (moves at TIME)?", asks once, and signs the cancel
+  (`POST /api/v1/person-replacements/{instruction}/cancel`). Both use the
+  service's old-key envelope: the registry controller envelope's shape
+  (`docs/awid-controller-requests.md`) with `v` 1, type
+  `aweb.person-replace-lookup` or `aweb.person-replace-cancel`, the sign-in's
+  service origin as `aud`, and the claims `replaced`, plus `instruction` and
+  `replacement` for the cancel. It answers `cancelled`, `too_late`, `frozen`,
+  `none_pending` or `declined`; a person who is not a hosted sign-in is refused
+  with `replacement_not_hosted`, before anything is signed.
 - On the invocation that starts the public writes for a new own-domain
   founding, successful completion selects the verified founder in place of
   the hosted login that was selected when the command started, provided that
