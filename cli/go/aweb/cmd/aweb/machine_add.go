@@ -55,6 +55,7 @@ func newMachineCommand() *cobra.Command {
 			return runMachineAdd(cmd, person, selection.Registry, &awid.NetTXTResolver{}, hostWakeService)
 		},
 	})
+	machine.AddCommand(newMachineRemoveCommand())
 	return machine
 }
 
