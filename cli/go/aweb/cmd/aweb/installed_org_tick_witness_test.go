@@ -149,8 +149,6 @@ func TestInstalledPairRunsTheOrganisationsSchedule(t *testing.T) {
 	t.Cleanup(func() {
 		removing, stop := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer stop()
-		reading, done := context.WithTimeout(context.Background(), 30*time.Second)
-		defer done()
 		cmd := exec.CommandContext(removing, bin, "wake", "service", "remove", "--json")
 		cmd.Env, cmd.Dir = env, home
 		out, err := cmd.CombinedOutput()
@@ -160,6 +158,9 @@ func TestInstalledPairRunsTheOrganisationsSchedule(t *testing.T) {
 		}
 		// The organisation's directory is still registered, so the timer stays
 		// (docs/design/aweb-cli.md section 2.8.2) until the guest is discarded.
+		// Its own bound, from now: the removal may have taken its full two minutes.
+		reading, done := context.WithTimeout(context.Background(), 30*time.Second)
+		defer done()
 		after, err := exec.CommandContext(reading, "systemctl", "--user", "show", "--no-pager", "-p", "ActiveState", "oats-schedule-tick.timer").CombinedOutput()
 		observed := map[string]string{"expected": "ActiveState=active: a directory is still registered", "observed": strings.TrimSpace(string(after))}
 		if err != nil {
