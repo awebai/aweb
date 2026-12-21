@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"maps"
 	"os"
 	"os/exec"
@@ -30,6 +31,63 @@ func (o foundedOrg) applyAsking(t *testing.T, home string, confirm awid.ConfirmP
 	var out bytes.Buffer
 	err := runOrgApply(t.Context(), &out, o.stack.TXTResolver(), orgApply{home: home, confirm: confirm}, false)
 	return out.String(), err
+}
+
+// applied is what aweb org applied answers, with or without the domain.
+func (o foundedOrg) applied(t *testing.T, domain string) (orgAppliedOutput, error) {
+	t.Helper()
+	var out bytes.Buffer
+	if err := runOrgApplied(t.Context(), &out, o.stack.TXTResolver(), domain, true); err != nil {
+		return orgAppliedOutput{}, err
+	}
+	var answer orgAppliedOutput
+	if err := json.Unmarshal(out.Bytes(), &answer); err != nil {
+		t.Fatalf("aweb org applied answered %q: %v", out.String(), err)
+	}
+	return answer, nil
+}
+
+// appliedAutomationsScript is the framework's discovery of an organisation's
+// automations (framework/lib/org-automations.mjs), in the working directory,
+// with the pair's own client: one line, the commit and each schedule.
+const appliedAutomationsScript = `
+const [pair] = process.argv.slice(1);
+const O = await import("file://" + pair + "/lib/org-automations.mjs");
+const T = await import("file://" + pair + "/lib/triggers.mjs");
+const S = await import("file://" + pair + "/lib/schedule.mjs");
+const dir = process.cwd();
+const found = await O.discoverOrgAutomations(dir, { kinds: [T.triggerKind(), S.scheduleKind({ dep: dir })], memberLabels: new Set(), io: { tz: "UTC" } });
+if (found.problems.length) { console.log(JSON.stringify(found.problems)); process.exit(0); }
+console.log("commit " + found.organisation.commit + ": " + found.byKind.schedule.map((a) => [a.id, a.definition.cron, a.definition.agent].join(" ")).join(", "));
+`
+
+// orgApplyPackageDir is this package's directory, before any test leaves it.
+var orgApplyPackageDir, _ = os.Getwd()
+
+func (o foundedOrg) appliedAutomations(t *testing.T) string {
+	t.Helper()
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The pair is made from this package's directory, as its paths say.
+	if err := os.Chdir(orgApplyPackageDir); err != nil {
+		t.Fatal(err)
+	}
+	framework := filepath.Join(fixtureFrameworkPair(t), "framework")
+	if err := os.Chdir(wd); err != nil {
+		t.Fatal(err)
+	}
+	node := exec.CommandContext(t.Context(), "node", "--input-type=module", "-e", appliedAutomationsScript, framework)
+	node.Dir = wd
+	node.Env = append(os.Environ(), clientZoneEnv+"="+o.stack.zoneAddress(), "OATS_HOME_DIR="+t.TempDir())
+	var stderr bytes.Buffer
+	node.Stderr = &stderr
+	out, err := node.Output()
+	if err != nil {
+		t.Fatalf("the framework's discovery: %v\n%s\n%s", err, out, stderr.String())
+	}
+	return strings.TrimSpace(string(out))
 }
 
 func (o foundedOrg) client(t *testing.T) *awid.RegistryClient {
@@ -66,7 +124,7 @@ func checkOrgApply(t *testing.T, o foundedOrg) {
 		t.Fatalf("nothing to apply: %q, %v", out, err)
 	}
 
-	o.define(t, "  admin: {}\n  main: {}\n  product: { machines: { build-1: {} }, operations: [teams.rotate] }\n")
+	o.define(t, "  admin: {}\n  main: {}\n  product: { souls: [reviewer], machines: { build-1: {} }, operations: [teams.rotate], automations: { nightly: { soul: reviewer, owner: ana, runs: build-1, schedule: \"0 6 * * *\" } } }\n")
 	if _, err := o.apply(t, canonicalDir(t)); err == nil {
 		t.Fatal("a home that founded nothing applied the file")
 	}
@@ -76,7 +134,7 @@ func checkOrgApply(t *testing.T, o foundedOrg) {
 	if err := runOrgApply(t.Context(), &bytes.Buffer{}, o.stack.TXTResolver(), orgApply{named: true}, false); err == nil || !strings.Contains(err.Error(), "--human") {
 		t.Fatalf("a person named for a domain whose key is held here: %v", err)
 	}
-	want := "add team product\nadd machine build-1 to team product\ngive operation teams.rotate to team product\nApplied.\n"
+	want := "add team product\nadd machine build-1 to team product\ngive operation teams.rotate to team product\nApplied.\nNot compared: souls, automations. The registry's record does not hold them.\n"
 	if out, err := o.apply(t, ""); err != nil || out != want {
 		t.Fatalf("apply: %q, %v", out, err)
 	}
@@ -87,6 +145,9 @@ func checkOrgApply(t *testing.T, o foundedOrg) {
 	}
 	if out, err := o.plan(t); err != nil || !strings.HasPrefix(out, "aweb-org.yaml changes nothing") {
 		t.Fatalf("plan after apply: %q, %v", out, err)
+	}
+	if _, err := o.applied(t, ""); !refusedAs(t, err, "definition_commit_unavailable") {
+		t.Fatalf("a record applied from no commit: %v", err)
 	}
 
 	git := func(args ...string) string {
@@ -103,6 +164,32 @@ func checkOrgApply(t *testing.T, o foundedOrg) {
 	if out, err := o.apply(t, ""); err != nil || o.published(t)["definition_commit"] != git("rev-parse", "HEAD") {
 		t.Fatalf("a committed file: %q, %v, %v", out, err, o.published(t)["definition_commit"])
 	}
+	head := git("rev-parse", "HEAD")
+	appliedFrom := orgAppliedOutput{Organization: o.domain, RegistryURL: o.pin, DefinitionCommit: head}
+	if answer, err := o.applied(t, ""); err != nil || answer != appliedFrom {
+		t.Fatalf("the applied commit, from the working file's organization: %+v, %v", answer, err)
+	}
+	// The rest of the working file is not read: one mid-edit names the same record.
+	if err := os.WriteFile("aweb-org.yaml", []byte("organization: "+o.domain+"\nteams: [this, is not a definition]\nmachines: 3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if answer, err := o.applied(t, ""); err != nil || answer != appliedFrom {
+		t.Fatalf("the applied commit, beside a file mid-edit: %+v, %v", answer, err)
+	}
+	git("checkout", "--", "aweb-org.yaml")
+	if answer, err := o.applied(t, o.domain); err != nil || answer != appliedFrom {
+		t.Fatalf("the applied commit, for a named domain: %+v, %v", answer, err)
+	}
+	// The framework, with this client and this registry, runs what the record
+	// was applied from, and nothing that is only in the working file.
+	committed := mustRead(t, "aweb-org.yaml")
+	if err := os.WriteFile("aweb-org.yaml", []byte(strings.Replace(string(committed), "automations: {", `automations: { extra: { soul: reviewer, owner: ana, runs: build-1, schedule: "* * * * *" }, `, 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if found := o.appliedAutomations(t); found != "commit "+head+": product/nightly 0 6 * * * reviewer" {
+		t.Fatalf("the framework's automations of the applied record: %q", found)
+	}
+	git("checkout", "--", "aweb-org.yaml")
 	if err := os.WriteFile("aweb-org.yaml", []byte("organization: "+o.domain+"\nteams: { admin: {}, main: {} }\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -142,6 +229,9 @@ func checkOrgApply(t *testing.T, o foundedOrg) {
 	yes := func(string) (bool, error) { return true, nil }
 	if out, err := o.applyAsking(t, "", yes); err != nil || !strings.HasSuffix(out, removed+"Applied.\n") || recordTeams(o.published(t))["product:"+o.domain] != nil || o.published(t)["definition_commit"] != nil {
 		t.Fatalf("a file that differs from its commit: %q, %v, %v", out, err, o.published(t))
+	}
+	if _, err := o.applied(t, o.domain); !refusedAs(t, err, "definition_commit_unavailable") {
+		t.Fatalf("a record applied from a file that differs from its commit: %v", err)
 	}
 }
 

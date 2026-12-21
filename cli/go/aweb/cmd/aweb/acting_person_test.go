@@ -83,12 +83,12 @@ func TestActingPersonIsTheSignedInOneWhereNoHomeIs(t *testing.T) {
 	})
 }
 
-// In an agent runtime with no home, mail says what it always said.
+// In an agent runtime with no home, mail never becomes the person's: it is
+// refused, and the person signed in here is told there is no agent in this
+// directory (first_error_test.go), as at a terminal.
 func TestMailInAnAgentRuntimeHasNoPerson(t *testing.T) {
 	signedIn(t, "bob@example.com")
 	atTerminal(t, errors.New("inside an agent runtime"))
-	// The runtime's own marker, as an agent runtime sets it: without one, a
-	// person signed in here is told what to do next (first_error_test.go).
 	t.Setenv("CLAUDECODE", "1")
 	t.Chdir(t.TempDir())
 	for _, args := range [][]string{
@@ -97,7 +97,7 @@ func TestMailInAnAgentRuntimeHasNoPerson(t *testing.T) {
 		{"workspace", "connect", "--service", "https://service.example.test", "--team", "work:example.test"},
 	} {
 		var out, errOut bytes.Buffer
-		if exit := runCLI(args, &out, &errOut); exit == 0 || !strings.Contains(out.String()+errOut.String(), "no standing identity at ") {
+		if exit := runCLI(args, &out, &errOut); exit == 0 || !strings.Contains(out.String()+errOut.String(), "there is no agent in this directory") {
 			t.Fatalf("%v: exit %d: %s%s", args, exit, out.String(), errOut.String())
 		}
 	}

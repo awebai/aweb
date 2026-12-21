@@ -601,6 +601,11 @@ func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Contex
 		if err != nil {
 			return err
 		}
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			// A code was read after the command stopped waiting; the attempt
+			// is kept, so a rerun asks for it again.
+			return refusal("sign_in_out_of_time", "The code was entered after this command stopped waiting, so it was not sent. Run this again: it asks for the code from the email again while that code is valid, or sends a new one.")
+		}
 		code = strings.TrimSpace(code)
 		if !signInCode.MatchString(code) {
 			return fmt.Errorf("that isn't the 8-digit code from the email; run this again and enter it")

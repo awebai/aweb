@@ -5,6 +5,7 @@ package frameworkbundle
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -239,6 +240,114 @@ func TestCheckNodeRefusesUnsafeOwnershipOrPermissions(t *testing.T) {
 		err := checkNodeOwnership(node, uint32(os.Geteuid())+1)
 		wantRefusal(t, err, StepInterpreter, "is owned by uid")
 	})
+	// Every offending path is named at once, with its owner, so a person who
+	// fixes the first one is not then refused for the next (aweb-adyx.11.19,
+	// item 1, from the customer walk's nodejs.org tarball). Whose another
+	// user's path should be is not the proof's to guess: it proposes no
+	// command for it, and points to a Node.js of the operator's own.
+	t.Run("every offending path, at once, and no command for another's", func(t *testing.T) {
+		bin := filepath.Join(canonicalTempDir(t), "local", "bin")
+		if err := os.MkdirAll(bin, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		node := fakeNode(t, bin, "v22.13.0")
+		local := filepath.Dir(bin)
+		chmod(t, local, 0o775)
+		t.Cleanup(func() { _ = os.Chmod(local, 0o755) })
+		if runtime.GOOS == "darwin" && os.Getegid() == macOSAdminGroup {
+			t.Skip("the operator's group is the admin group")
+		}
+		// As another operator, every path the test owns is someone else's.
+		uid, other := uint32(os.Geteuid()), uint32(os.Geteuid())+1
+		detail := nodeRefusal(t, checkNodeOwnership(node, other))
+		for _, want := range []string{
+			fmt.Sprintf("\n  %s is owned by uid %d\n", node, uid),
+			fmt.Sprintf("\n  %s is owned by uid %d\n", bin, uid),
+			fmt.Sprintf("\n  %s is owned by uid %d and writable by another user", local, uid),
+			fmt.Sprintf("owned by you (uid %d) or root", other),
+			"https://nodejs.org/en/download",
+			"ask whoever administers them",
+		} {
+			if !strings.Contains(detail, want) {
+				t.Errorf("the refusal does not say %q:\n%s", want, detail)
+			}
+		}
+		if strings.Contains(detail, "chown") || strings.Contains(detail, "chmod") {
+			t.Errorf("the refusal proposes changing another user's path:\n%s", detail)
+		}
+	})
+	// The operator's own paths are fixed by a chmod that clears only the
+	// refused bits, alone on its line, with nothing pasted after it. A
+	// shared ancestor, such as a sticky scratch directory root owns, is
+	// named, never a command's target.
+	t.Run("the operator's own paths get a chmod on a line of its own", func(t *testing.T) {
+		dir := filepath.Join(canonicalTempDir(t), "nvm")
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		node := fakeNode(t, dir, "v22.13.0")
+		chmod(t, dir, 0o775)
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+		if runtime.GOOS == "darwin" && os.Getegid() == macOSAdminGroup {
+			t.Skip("the operator's group is the admin group")
+		}
+		detail := nodeRefusal(t, checkNodeOwnership(node, uint32(os.Geteuid())))
+		if !strings.Contains(detail, "\n  chmod g-w "+dir+"\n") || strings.Contains(detail, "go-w") || strings.Contains(detail, "sudo") {
+			t.Fatalf("an operator's group-writable directory:\n%s", detail)
+		}
+	})
+	// A sticky directory is shared by design, such as a scratch directory
+	// everyone writes in: it is named, and never a command's target, whoever
+	// owns it and whoever the operator is, root included.
+	t.Run("a shared ancestor is named, never changed", func(t *testing.T) {
+		for _, c := range []struct{ owner, operator uint32 }{{0, 1001}, {0, 0}, {1001, 1001}} {
+			var found nodeProblems
+			scratch := syscall.Stat_t{Uid: c.owner}
+			scratch.Mode = typedMode(scratch.Mode, syscall.S_IFDIR|syscall.S_ISVTX|0o777)
+			found.add("/tmp", scratch, uint32(scratch.Mode), c.operator)
+			detail := found.refusal("/tmp/node", c.operator)
+			if !strings.Contains(detail, "\n  /tmp is writable by another user") || strings.Contains(detail, "chmod") || !strings.Contains(detail, "ask whoever administers them") {
+				t.Fatalf("a sticky scratch directory owned by uid %d, operator uid %d:\n%s", c.owner, c.operator, detail)
+			}
+		}
+		// The positive control: the operator's own plain 0775 directory.
+		var found nodeProblems
+		own := syscall.Stat_t{Uid: 1001}
+		own.Mode = typedMode(own.Mode, syscall.S_IFDIR|0o775)
+		found.add("/home/sam/nvm", own, uint32(own.Mode), 1001)
+		if detail := found.refusal("/home/sam/nvm/node", 1001); !strings.Contains(detail, "\n  chmod g-w /home/sam/nvm\n") {
+			t.Fatalf("the operator's own directory:\n%s", detail)
+		}
+	})
+}
+
+// nodeRefusal is the detail of an interpreter refusal.
+func nodeRefusal(t *testing.T, err error) string {
+	t.Helper()
+	var refused *Refusal
+	if !errors.As(err, &refused) || refused.Step != StepInterpreter {
+		t.Fatalf("refusal: %v", err)
+	}
+	return refused.Detail
+}
+
+// On macOS the admin group may write a directory above the interpreter, so
+// a fix for its other-write leaves the group's alone.
+func TestTheNodeFixClearsOnlyTheRefusedBits(t *testing.T) {
+	operator := uint32(os.Geteuid())
+	var found nodeProblems
+	admin := syscall.Stat_t{Uid: operator, Gid: macOSAdminGroup}
+	admin.Mode = typedMode(admin.Mode, syscall.S_IFDIR|0o777)
+	found.add("/opt/homebrew", admin, nodeDirectoryMode("darwin", admin), operator)
+	plain := syscall.Stat_t{Uid: operator}
+	plain.Mode = typedMode(plain.Mode, syscall.S_IFDIR|0o777)
+	found.add("/opt/other", plain, nodeDirectoryMode("darwin", plain), operator)
+	if commands := found.commands(); strings.Join(commands, "|") != "chmod o-w /opt/homebrew|chmod go-w /opt/other" {
+		t.Fatalf("commands: %q", commands)
+	}
+	if detail := found.refusal("/opt/other/node", operator); !strings.HasSuffix(detail, "\n  chmod go-w /opt/other\nThen run this again.") {
+		t.Fatalf("refusal:\n%s", detail)
+	}
 }
 
 // Homebrew's layout on macOS: a directory above the interpreter the admin
