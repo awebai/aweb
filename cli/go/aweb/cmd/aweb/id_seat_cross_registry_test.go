@@ -19,8 +19,9 @@ import (
 // membership evidence for standing"). Its chain stays pinned at its issuer's
 // registry, R, and its team membership is at TR. Member standing is off here
 // (the fixture sets no AWEB_MEMBER_STANDING):
-// with it on, the seat also presents its machine's ID statement, which is
-// aweb-adyx.43.3's second step. The same-registry seat is TestGuardedAdmit's.
+// with it on, the seat also presents its machine's ID statement
+// (TestASeatAcrossTwoRegistriesStandsOnItsMachinesKeptStatement). The
+// same-registry seat is TestGuardedAdmit's.
 func TestASeatWhoseMachineIsAtAnotherRegistryJoinsTheTeam(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
@@ -65,12 +66,11 @@ func TestASeatWhoseMachineIsAtAnotherRegistryJoinsTheTeam(t *testing.T) {
 
 // With member standing on, the same seat connects, as connect makes its own
 // live check and uses an ID statement only for the handle it records, but its
-// ordinary requests are refused: it presents no ID statement, because only
-// its machine's key can read the machine's, and the service requires the
+// ordinary requests are refused while its machine keeps no ID statement:
+// only its machine's key can read the machine's, and the service requires the
 // statement of the member's nearest registered identity from that identity's
 // registry (docs/team-auth-envelope-v2.md, "Ordinary member standing"). It
-// fails closed until the machine supplies its statement (aweb-adyx.43.3's
-// second step).
+// fails closed until its machine keeps its statement.
 func TestASeatAcrossTwoRegistriesIsRefusedWhereStandingIsCheckedWithoutItsMachinesStatement(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
