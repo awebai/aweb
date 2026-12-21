@@ -218,12 +218,21 @@ func (r *RegistryResolver) setRegistryPolicy(fallbackRegistryURL, identityDomain
 	clear(r.keyCache)
 }
 
+// canonicalFallbackRegistryURL is raw as a fallback: a selected registry
+// that stands in for a domain, so never the frozen one (aweb-cli.md §3).
 func canonicalFallbackRegistryURL(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return "", nil
 	}
-	return CanonicalRegistryServerOrigin(raw)
+	canonical, err := CanonicalRegistryServerOrigin(raw)
+	if err != nil {
+		return "", err
+	}
+	if FrozenRegistry(canonical) {
+		return "", &FrozenRegistryError{Origin: canonical}
+	}
+	return canonical, nil
 }
 
 func (r *RegistryResolver) Resolve(ctx context.Context, identifier string) (*ResolvedIdentity, error) {
