@@ -7,15 +7,22 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSyn
 import { homedir, platform, userInfo } from "node:os";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isFrameworkPair } from "./framework-pair.mjs";
 import { hostScheduleDir, scheduleError } from "./schedule.mjs";
+import { PKG_ROOT } from "./version.mjs";
 import { stableNode as stableNodeRule, unitPathEntries } from "./stable-node.mjs";
 
 export const LAUNCHD_LABEL = "ai.oats.schedule-tick";
 export const SYSTEMD_UNIT = "oats-schedule-tick";
 const OATS_BIN = join(dirname(fileURLToPath(import.meta.url)), "..", "bin", "oats.mjs");
+/** What the unit runs with node: under the native pair its launcher (docs/design/aweb-cli.md section
+ *  2.8.1), so the tick is the pair's kernel as every other aweb command is; otherwise bin/oats.mjs. */
+const unitBin = () => (isFrameworkPair() ? join(PKG_ROOT, "aweb-framework") : OATS_BIN);
 /** The usual prefixes every unit PATH ends with, whether or not this host has them. */
 const FALLBACK_PATH = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"];
-const REINSTALL = "run `oats schedule host install` again from the operator's shell (not from an instance home)";
+const reinstall = () => (isFrameworkPair()
+  ? "run `aweb machine add` again in the organisation's directory, from your own terminal"
+  : "run `oats schedule host install` again from the operator's shell (not from an instance home)");
 
 function escapeXml(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
 function unescapeXml(s) { return String(s).replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&"); }
@@ -25,7 +32,7 @@ function realpathOrNull(p) { try { return realpathSync(p); } catch { return null
 /** The node a unit runs: the rule of lib/stable-node.mjs, its warning worded
  *  for the timer. */
 export function stableNode(o = {}) {
-  return stableNodeRule({ ...o, consequence: "the timer stops when it goes away", remedy: "run `oats schedule host install` again" });
+  return stableNodeRule({ ...o, consequence: "the timer stops when it goes away", remedy: isFrameworkPair() ? "run `aweb machine add` again in the organisation's directory" : "run `oats schedule host install` again" });
 }
 
 /** launchd and systemd start units with a short PATH that has no Homebrew
@@ -51,7 +58,7 @@ export function hostUnitPlan({ execPath = process.execPath, envPath = process.en
 /** An empty StartCalendarInterval dict fires at second 0 of every minute.
  *  ProcessType Standard: a Background job's start is throttled, and under
  *  load its node started long after the fire, past its minute. */
-export function renderLaunchdPlist({ node, oatsBin = OATS_BIN, logDir = join(hostScheduleDir(), "log"), oatsHomeDir = process.env.OATS_HOME_DIR, path } = {}) {
+export function renderLaunchdPlist({ node, oatsBin = unitBin(), logDir = join(hostScheduleDir(), "log"), oatsHomeDir = process.env.OATS_HOME_DIR, path } = {}) {
   if (node === undefined) node = hostUnitPlan().node;
   if (path === undefined) path = hostPath({ node });
   const env = `\n  <key>EnvironmentVariables</key>\n  <dict>\n    <key>PATH</key><string>${escapeXml(path)}</string>${oatsHomeDir ? `\n    <key>OATS_HOME_DIR</key><string>${escapeXml(oatsHomeDir)}</string>` : ""}\n  </dict>`;
@@ -85,7 +92,7 @@ export function systemdQuote(value) {
 }
 /** A calendar timer at second 0 of every minute; a minute missed while the
  *  machine was off or asleep is not run at wake (Persistent=false). */
-export function renderSystemdUnits({ node, oatsBin = OATS_BIN, oatsHomeDir = process.env.OATS_HOME_DIR, path } = {}) {
+export function renderSystemdUnits({ node, oatsBin = unitBin(), oatsHomeDir = process.env.OATS_HOME_DIR, path } = {}) {
   if (node === undefined) node = hostUnitPlan().node;
   if (path === undefined) path = hostPath({ node });
   const env = `Environment=${systemdQuote(`PATH=${path}`)}\n${oatsHomeDir ? `Environment=${systemdQuote(`OATS_HOME_DIR=${oatsHomeDir}`)}\n` : ""}`;
@@ -129,22 +136,22 @@ function recordedUnit(p) {
  *  not what this kernel renders from those same recorded values. */
 function unitProblems(p) {
   let read;
-  try { read = recordedUnit(p); } catch (e) { return [{ code: "unit-outdated", message: `the unit cannot be read: ${e.message}`, fix: REINSTALL }]; }
+  try { read = recordedUnit(p); } catch (e) { return [{ code: "unit-outdated", message: `the unit cannot be read: ${e.message}`, fix: reinstall() }]; }
   const problems = [];
   const { unit } = read;
   if (unit) {
     const nodeMissing = !existsSync(unit.node);
-    if (nodeMissing) problems.push({ code: "node-missing", message: `the unit runs node at ${unit.node}, which does not exist`, fix: REINSTALL });
-    if (!existsSync(unit.oatsBin)) problems.push({ code: "oats-bin-missing", message: `the unit runs oats at ${unit.oatsBin}, which does not exist`, fix: REINSTALL });
+    if (nodeMissing) problems.push({ code: "node-missing", message: `the unit runs node at ${unit.node}, which does not exist`, fix: reinstall() });
+    if (!existsSync(unit.oatsBin)) problems.push({ code: "oats-bin-missing", message: `the unit runs oats at ${unit.oatsBin}, which does not exist`, fix: reinstall() });
     for (const entry of unit.path.split(":")) {
       // A gone node's own directory is node-missing's cause, not a PATH entry to remove.
       if (nodeMissing && entry === dirname(unit.node)) continue;
-      if (entry && !FALLBACK_PATH.includes(entry) && !existsSync(entry)) problems.push({ code: "path-entry-missing", message: `the unit's PATH entry ${entry} does not exist`, fix: `restore ${entry}, or remove it from the operator's PATH and ${REINSTALL}` });
+      if (entry && !FALLBACK_PATH.includes(entry) && !existsSync(entry)) problems.push({ code: "path-entry-missing", message: `the unit's PATH entry ${entry} does not exist`, fix: `restore ${entry}, or remove it from the operator's PATH and ${reinstall()}` });
     }
   }
-  if (read.legacy) problems.push({ code: "unit-outdated", message: "the unit runs the tick on an interval, not at second 0 of every minute", fix: REINSTALL });
-  else if (!unit) problems.push({ code: "unit-outdated", message: "the unit is not in the shape oats renders", fix: REINSTALL });
-  else if (!read.same) problems.push({ code: "unit-outdated", message: "the unit differs from what this oats renders for it", fix: REINSTALL });
+  if (read.legacy) problems.push({ code: "unit-outdated", message: "the unit runs the tick on an interval, not at second 0 of every minute", fix: reinstall() });
+  else if (!unit) problems.push({ code: "unit-outdated", message: "the unit is not in the shape oats renders", fix: reinstall() });
+  else if (!read.same) problems.push({ code: "unit-outdated", message: "the unit differs from what this oats renders for it", fix: reinstall() });
   return problems;
 }
 
@@ -180,7 +187,7 @@ export function hostUnitStatus({ exec, os = platform(), unitDir } = {}) {
 /** The unit files install writes for `os`, rendered from the installer's
  *  environment (hostUnitPlan): { kind, files: { <path>: <content> }, warnings }.
  *  Renders only: nothing is written and the OS is not asked. */
-export function hostUnitFiles({ os = platform(), unitDir, execPath = process.execPath, envPath = process.env.PATH || "", instanceHome = process.env.OATS_INSTANCE_HOME, oatsBin = OATS_BIN } = {}) {
+export function hostUnitFiles({ os = platform(), unitDir, execPath = process.execPath, envPath = process.env.PATH || "", instanceHome = process.env.OATS_INSTANCE_HOME, oatsBin = unitBin() } = {}) {
   const p = hostUnitPaths(os, { unitDir });
   const { node, path, warnings } = hostUnitPlan({ execPath, envPath, instanceHome });
   // The unit runs the oats that ran install: one inside an instance home goes away when that instance retires.
@@ -188,7 +195,7 @@ export function hostUnitFiles({ os = platform(), unitDir, execPath = process.exe
   if (instanceHome && isAbsolute(instanceHome)) {
     const bin = realpathOrNull(oatsBin) ?? resolve(oatsBin);
     const homes = [realpathOrNull(instanceHome) ?? resolve(instanceHome), realpathOrNull(join(instanceHome, "work"))].filter(Boolean);
-    if (homes.some((home) => bin === home || bin.startsWith(home + sep))) warnings.push(`the unit would run ${oatsBin}, inside the instance home ${instanceHome}: the timer stops when that instance retires; run \`oats schedule host install\` with the operator's installed oats, from the operator's own shell`);
+    if (homes.some((home) => bin === home || bin.startsWith(home + sep))) warnings.push(`the unit would run ${oatsBin}, inside the instance home ${instanceHome}: the timer stops when that instance retires; ${isFrameworkPair() ? "run `aweb machine add` with your installed aweb, from your own terminal" : "run `oats schedule host install` with the operator's installed oats, from the operator's own shell"}`);
   }
   if (p.kind === "launchd") return { kind: p.kind, files: { [p.plist]: renderLaunchdPlist({ node, path, oatsBin }) }, warnings };
   if (p.kind === "systemd") { const units = renderSystemdUnits({ node, path, oatsBin }); return { kind: p.kind, files: { [p.service]: units.service, [p.timer]: units.timer }, warnings }; }

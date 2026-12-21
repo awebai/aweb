@@ -86,11 +86,24 @@ func newWakeServiceCommand() *cobra.Command {
 				if err != nil {
 					return serviceRefusal(err)
 				}
-				return printOutput(cmd, map[string]bool{"removed": removed}, func(any) string {
-					if removed {
-						return "The wake service is removed.\n"
+				said := "There is no wake service to remove.\n"
+				if removed {
+					said = "The wake service is removed.\n"
+				}
+				// The timer that runs the organisations' automations goes with it once it
+				// runs none (docs/design/aweb-cli.md section 2.8.2).
+				tickRemoved, err := removeHostMachineTick(cmd.Context())
+				if err != nil {
+					if flag := cmd.Flag("json"); flag == nil || flag.Value.String() != "true" {
+						fmt.Fprint(cmd.OutOrStdout(), said)
 					}
-					return "There is no wake service to remove.\n"
+					return err
+				}
+				return printOutput(cmd, map[string]bool{"removed": removed, "tick_removed": tickRemoved}, func(any) string {
+					if tickRemoved {
+						return said + "The timer that ran the organisation's automations is removed: no organisation's directory was registered with it.\n"
+					}
+					return said
 				})
 			},
 		},
@@ -304,4 +317,14 @@ func keyHolderLines(holder *wake.KeyHolderStatus) string {
 		fmt.Fprintf(&lines, "Its key holder's last error, at %s: %s\n", holder.LastErrorAt.Format(time.RFC3339), holder.LastError)
 	}
 	return lines.String()
+}
+
+// removeHostMachineTick removes this user's timer of organisation automations
+// when no organisation's directory is registered with it.
+var removeHostMachineTick = func(ctx context.Context) (bool, error) {
+	framework, err := releaseFramework()
+	if err != nil {
+		return false, refuse(codeFrameworkRefused, "%v", err)
+	}
+	return removeIdleMachineTick(ctx, framework)
 }

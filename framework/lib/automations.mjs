@@ -407,7 +407,7 @@ export function originLinks(origin, clonePathOf) {
   return { url, localPath: clone ? join(clone, origin.path) : null };
 }
 /** Which declared machine the organisation's directory `dir` runs on (lib/org-machine.mjs machineOf). */
-function machineHere(dir) {
+export function machineHere(dir) {
   const origin = originOf(dir, { parseRepoRef });
   return machineOf(dir, { origin, parseRepoRef });
 }

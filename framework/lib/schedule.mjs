@@ -44,6 +44,8 @@ import { readStartExited } from "./session-end.mjs";
 import { providerHomeStoppedByOats } from "./session-inspect.mjs";
 import { appendEvent, waitingHold } from "./instance-events.mjs";
 import { childEnv, scopeAutomations } from "./automation-scope.mjs";
+import { ORG_FILE } from "./deployment-path.mjs";
+import { MACHINE_FILE, namesNoMachine } from "./org-machine.mjs";
 import { madeByAutomationFlag, parseMadeByAutomation, readAutomation } from "./made-by-automation.mjs";
 export { SCHEDULE_API } from "./automation-api.mjs";
 export { childEnv, scopeAutomations } from "./automation-scope.mjs";
@@ -1227,13 +1229,17 @@ function minuteTime(key) {
  *  minute it was fired for (`firedAt`, see tickWorkspace). */
 export function tickHost({ now = new Date(), firedAt = now, io, dryRun = false } = {}) {
   const minute = minuteStart(firedAt);
-  const reg = readRegistry();
-  const wsList = reg.workspaces.filter((w) => existsSync(w));
   // When this tick started: no trigger source's poll may end later than 50 s after it; `sourced`
   // collects every scope's due capability-source triggers, polled host-wide below (lib/triggers.mjs).
   const tick = { start: (io?.clock ?? Date.now)(), sourced: [] };
   const body = () => {
-    const considered = [];
+    let reg = readRegistry();
+    // An organisation's directory that says it is no declared machine any more (lib/org-machine.mjs
+    // namesNoMachine) leaves the registry, once none of its jobs holds a slot (docs/schedules.md).
+    const unplaced = reg.workspaces.filter((w) => existsSync(join(w, ORG_FILE)) && namesNoMachine(w) && liveLocks([w]) === 0);
+    if (unplaced.length && !dryRun) { for (const w of unplaced) unregisterWorkspace(w); reg = readRegistry(); }
+    const wsList = reg.workspaces.filter((w) => existsSync(w));
+    const considered = unplaced.map((w) => ({ workspace: w, action: dryRun ? "would-deregister" : "deregistered", reason: `its ${MACHINE_FILE} names no machine` }));
     // Observe every registered scope first, then admit in one host-wide
     // order (least recently launched first, then scope, then id), so an
     // every-minute job in the first registered scope cannot monopolize the

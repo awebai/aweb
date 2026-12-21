@@ -243,19 +243,24 @@ func TestAddingTheMachineStartsItsWakeService(t *testing.T) {
 	person := noKeychain(t, selection.ID, selection.Domain, &bytes.Buffer{})
 	person.Terminal = func() error { return nil }
 	person.Confirm = func(string) (bool, error) { return true, nil }
+	ticks := 0
+	tick := func(context.Context) (machineTickOutput, error) {
+		ticks++
+		return machineTickOutput{Reason: "run aweb machine add in your organisation's directory to run its automations here"}, nil
+	}
 	add := func(service func() (wakeservice.Service, error)) (string, error) {
 		var out bytes.Buffer
 		cmd := newMachineCommand()
 		cmd.SetContext(ctx)
 		cmd.SetOut(&out)
-		err := runMachineAdd(cmd, person, selection.Registry, w.stack.TXTResolver(), service)
+		err := runMachineAdd(cmd, person, selection.Registry, w.stack.TXTResolver(), service, tick)
 		return out.String(), err
 	}
 
 	cannot := errors.New("the service cannot start here")
 	out, err := add(func() (wakeservice.Service, error) { return wakeservice.Service{}, cannot })
-	if !errors.Is(err, cannot) || strings.Count(out, "\n") != 1 || !strings.Contains(out, "is yours") {
-		t.Fatalf("a service that cannot start: %q, %v", out, err)
+	if !errors.Is(err, cannot) || strings.Count(out, "\n") != 1 || !strings.Contains(out, "is yours") || ticks != 0 {
+		t.Fatalf("a service that cannot start: %q, %v, %d timers", out, err, ticks)
 	}
 
 	// A machine that cannot have the service is added all the same.
@@ -268,21 +273,31 @@ func TestAddingTheMachineStartsItsWakeService(t *testing.T) {
 	noSystemd.Systemd = filepath.Join(t.TempDir(), "none")
 	notRunning := func() (wakeservice.Service, error) { return noSystemd, nil }
 	for _, service := range []func() (wakeservice.Service, error){hostWakeService, nowhere, notRunning} {
-		if out, err := add(service); err != nil || strings.Count(out, "\nWarning: ") != 1 || strings.Contains(out, "The wake service now runs") {
-			t.Fatalf("a machine without the service: %q, %v", out, err)
+		if out, err := add(service); err != nil || strings.Count(out, "\nWarning: ") != 1 || strings.Contains(out, "The wake service now runs") ||
+			!strings.HasSuffix(out, "The timer that runs the organisation's automations is not installed either.\n") || ticks != 0 {
+			t.Fatalf("a machine without the service: %q, %v, %d timers", out, err, ticks)
 		}
 	}
 
 	service := take("darwin")
 	selected := func() (wakeservice.Service, error) { return service, nil }
 	out, err = add(selected)
-	if err != nil || !strings.Contains(out, "already yours") || strings.Count(out, "The wake service now runs") != 1 || strings.Count(out, "\n") != 2 {
-		t.Fatalf("add: %q, %v", out, err)
+	if err != nil || !strings.Contains(out, "already yours") || strings.Count(out, "The wake service now runs") != 1 || strings.Count(out, "\n") != 3 ||
+		!strings.HasSuffix(out, "Run aweb machine add in your organisation's directory to run its automations here.\n") || ticks != 1 {
+		t.Fatalf("add: %q, %v, %d timers", out, err, ticks)
 	}
 	managerCalls(t)
 	out, err = add(selected)
-	if calls := managerCalls(t); err != nil || strings.Count(out, "\n") != 1 || len(calls) != 0 {
+	if calls := managerCalls(t); err != nil || strings.Count(out, "\n") != 2 || len(calls) != 0 || ticks != 2 {
 		t.Fatalf("add again: %q, %v, calls %q", out, err, calls)
+	}
+
+	// A timer that cannot be installed leaves the machine added and its service running, and says all three.
+	failed := &refusal{code: "machine_tick", message: "the timer that runs the organisation's automations: launchctl bootstrap failed", exit: 1}
+	tick = func(context.Context) (machineTickOutput, error) { return machineTickOutput{}, failed }
+	out, err = add(selected)
+	if !errors.Is(err, failed) || !strings.Contains(out, "already yours") || strings.Count(out, "\n") != 1 {
+		t.Fatalf("a timer that cannot be installed: %q, %v", out, err)
 	}
 }
 

@@ -621,6 +621,14 @@ discovery expands it, so a declaration the scheduler would refuse (a name too
 long for its triggers' or agents' names) is refused at its place before it is
 applied.
 
+`lib/org-tick.mjs` decides which organisation directories the host timer
+ticks, for the launcher's private `tick-install` (run by `aweb machine add`)
+and `tick-remove` (run by `aweb wake service remove`). It registers a
+directory only when its `aweb-local.yaml` names a machine, using
+`lib/schedule.mjs` for the registry and `lib/schedule-host.mjs` for the unit.
+The tick (`tickHost`) drops a directory that names no machine any more
+(`lib/org-machine.mjs` `namesNoMachine`).
+
 ## Tests and gates
 
 Native `aw` test titles start with `real aw` (or `real-aw`). Put that prefix

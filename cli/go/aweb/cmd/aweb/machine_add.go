@@ -18,14 +18,16 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// machineAddOutput is a machine's own id, the person it answers to, and what
-// starting its wake service did.
+// machineAddOutput is a machine's own id, the person it answers to, what
+// starting its wake service did, and what it did to the timer that runs the
+// organisation's automations.
 type machineAddOutput struct {
 	Status  string `json:"status"`
 	ID      string `json:"did_aw"`
 	HumanID string `json:"human_id"`
 
 	WakeService wakeServiceOutput `json:"wake_service"`
+	Tick        machineTickOutput `json:"tick"`
 }
 
 // machineInvitationExpiry is how long the machine's invitation stays open:
@@ -50,17 +52,18 @@ func newMachineCommand() *cobra.Command {
 			}
 			person := &personSelection{ID: selection.ID, Domain: selection.Domain, Address: selection.Address, Confirm: awid.TerminalConfirmPrompt(), Show: cmd.ErrOrStderr()}
 			personAt(person)
-			return runMachineAdd(cmd, person, selection.Registry, &awid.NetTXTResolver{}, hostWakeService)
+			return runMachineAdd(cmd, person, selection.Registry, &awid.NetTXTResolver{}, hostWakeService, hostMachineTick)
 		},
 	})
 	return machine
 }
 
 // runMachineAdd adds this machine, then installs and starts the wake service
-// given names. A machine that cannot have the service is added with a
-// warning. One whose service fails to start says both, and the next add
-// tries the service again.
-func runMachineAdd(cmd *cobra.Command, person *personSelection, registry string, resolver awid.TXTResolver, service func() (wakeservice.Service, error)) error {
+// given names, then tick: the timer that runs the automations of the
+// organisation whose directory the add runs in. A machine that cannot have the
+// service is added with a warning, and installs no timer either. One whose
+// service or timer fails says both, and the next add tries again.
+func runMachineAdd(cmd *cobra.Command, person *personSelection, registry string, resolver awid.TXTResolver, service func() (wakeservice.Service, error), tick func(context.Context) (machineTickOutput, error)) error {
 	out, err := executeMachineAdd(cmd.Context(), person, registry, resolver)
 	if err != nil {
 		return err
@@ -71,8 +74,14 @@ func runMachineAdd(cmd *cobra.Command, person *personSelection, registry string,
 	}
 	started, err := startWakeService(cmd.Context(), service)
 	var not *refusal
+	ticked := machineTickOutput{Reason: "the timer that runs the organisation's automations is not installed either"}
 	if errors.As(err, &not) && (not.code == wakeservice.CodeUnsupported || not.code == codeWakeServiceHome) {
 		started, err = wakeServiceOutput{Warnings: []string{not.message + "."}}, nil
+	} else if err == nil {
+		ticked, err = tick(cmd.Context())
+		if err != nil {
+			added += started.lines()
+		}
 	}
 	if err != nil {
 		if flag := cmd.Flag("json"); flag == nil || flag.Value.String() != "true" {
@@ -80,8 +89,22 @@ func runMachineAdd(cmd *cobra.Command, person *personSelection, registry string,
 		}
 		return err
 	}
-	out.WakeService = started
-	return printOutput(cmd, out, func(any) string { return added + started.lines() })
+	out.WakeService, out.Tick = started, ticked
+	return printOutput(cmd, out, func(any) string { return added + started.lines() + ticked.lines() })
+}
+
+// hostMachineTick installs the timer of this release for the organisation's
+// directory the add runs in (installMachineTick).
+func hostMachineTick(ctx context.Context) (machineTickOutput, error) {
+	framework, err := releaseFramework()
+	if err != nil {
+		return machineTickOutput{}, refuse(codeFrameworkRefused, "%v", err)
+	}
+	dir, err := os.Getwd()
+	if err != nil {
+		return machineTickOutput{}, err
+	}
+	return installMachineTick(ctx, framework, dir)
 }
 
 // machineHomePath is the one home of this machine's identity, for this user.
