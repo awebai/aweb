@@ -50,6 +50,9 @@ func (c *hostedCloud) serve(w http.ResponseWriter, r *http.Request) {
 	switch r.Method + " " + r.URL.Path {
 	case "POST /api/v1/cli/sign-in/start":
 		reply(202, map[string]any{"attempt_id": "AbCdefghijklmnop_QRSTUVWXYZ0123-4", "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": "aweb.ai"})
+	case "GET /api/v1/cli/sign-in/attempts/AbCdefghijklmnop_QRSTUVWXYZ0123-4":
+		// A join rerun before its code was taken asks after its attempt.
+		reply(200, map[string]any{"state": "pending", "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339)})
 	case "POST /api/v1/cli/sign-in/complete":
 		var asked struct {
 			Code string `json:"code"`
@@ -127,10 +130,24 @@ func TestHostedJoinInstallsThroughTheSelectedCustodyItSignedWith(t *testing.T) {
 	t.Cleanup(func() { teamServiceResolver = previous })
 	noHomeSelected(t)
 
-	// A name somebody else has is refused, and leaves the invitation open to
-	// another.
+	// A code that is not 8 digits: the join's sign-in is resumed by the same
+	// join, which keeps the invitation's service, person and home, not by
+	// aweb auth login (aweb-expert-reviewer's return of PR 564, item 2).
 	var out, errOut bytes.Buffer
 	root := newRootCommand(&out, &errOut)
+	root.SetIn(strings.NewReader(token + "\n1234\n"))
+	root.SetArgs([]string{"team", "join", "--address", cert.Alias + "@example.test", "--name", "taken"})
+	atTerminal(t, nil)
+	if err := root.Execute(); err == nil ||
+		err.Error() != "That is not an 8-digit code. Check the email, then run the same aweb team join command again, with the same invitation and flags." {
+		t.Fatalf("a malformed code in a join: %v\n%s%s", err, out.String(), errOut.String())
+	}
+
+	// A name somebody else has is refused, and leaves the invitation open to
+	// another.
+	out.Reset()
+	errOut.Reset()
+	root = newRootCommand(&out, &errOut)
 	root.SetIn(strings.NewReader(token + "\n12345678\n"))
 	root.SetArgs([]string{"team", "join", "--address", cert.Alias + "@example.test", "--name", "taken"})
 	atTerminal(t, nil)

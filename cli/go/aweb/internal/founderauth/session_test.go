@@ -50,10 +50,10 @@ func TestServiceRefusalsSayWhatToDo(t *testing.T) {
 		"consumed":                  ended,
 		"session_gone":              ended,
 		"no_bound_person":           ended,
-		"scope_missing":             ended,
+		"scope_missing":             "This sign-in does not allow this step. It allows only what was asked for when it was started, and signing in again keeps that, so this cannot be done with it from here yet.",
 		"wrong_key":                 otherKey,
 		"subject_mismatch":          otherKey,
-		"throttled":                 "There have been too many sign-in attempts for this address. Wait a minute, then run:\n\n  aweb auth login alice@example.test",
+		"throttled":                 "There have been too many sign-in attempts for this address. Wait a minute, then run this:\n\n  aweb auth login alice@example.test",
 		"already_bound":             elsewhere,
 		"slot_taken":                elsewhere,
 		"request_conflict":          elsewhere,
@@ -62,12 +62,24 @@ func TestServiceRefusalsSayWhatToDo(t *testing.T) {
 		"id_bound_other":            "This ID belongs to another account. Sign in with that account's email address, in place of EMAIL:\n\n  aweb auth login EMAIL",
 		"something_new":             "aweb's service refused this request (HTTP 409, something_new). This is not something you caused or can fix here. Run the same command again in a minute; if it is refused again, report that line.",
 	} {
-		if got := (&Error{Status: 409, Code: code, Address: "alice@example.test"}).Error(); got != want {
+		if got := (&Error{Status: 409, Code: code, Login: "aweb auth login alice@example.test"}).Error(); got != want {
 			t.Errorf("%s says %q, want %q", code, got, want)
 		}
 	}
 	if got := (&Error{Status: 409, Code: "code_wrong"}).Error(); !strings.HasSuffix(got, "\n\n  aweb auth login EMAIL") {
 		t.Errorf("with no address known: %q", got)
+	}
+	// Inside a command that signs in on its way (a join), the way on is that
+	// command again, not aweb auth login, which cannot resume it.
+	const again = "the same aweb join command again, with the same invitation and flags"
+	for code, want := range map[string]string{
+		"code_wrong": "That code was not accepted. A code expires after a few minutes, and a newer email replaces it. Run " + again + ", and enter the code from the newest email.",
+		"expired":    "This sign-in has ended. Run " + again + " to start a new one.",
+		"throttled":  "There have been too many sign-in attempts for this address. Wait a minute, then run " + again + ".",
+	} {
+		if got := (&Error{Status: 409, Code: code, Login: "aweb auth login alice@example.test", Again: again}).Error(); got != want {
+			t.Errorf("in a join, %s says %q, want %q", code, got, want)
+		}
 	}
 	if got := (&Error{Status: 202, Code: "sign_in_pending", Message: "said"}).Error(); got != "said" {
 		t.Errorf("a pending refusal says its code: %q", got)
@@ -102,6 +114,10 @@ func TestSignInRefusalsInWords(t *testing.T) {
 	origin = peer.URL
 	o := testOptions(t, origin)
 	o.Client = peer.Client()
+	// The sign-in's own service and home are not what aweb auth login
+	// assumes, so its command names both, quoted (aweb-expert-reviewer's
+	// return of PR 564, item 1).
+	command := "aweb auth login --service " + origin + " --auth-home " + o.Home + " alice@example.test"
 	login := func(ctx context.Context, read func(context.Context) (string, error)) error {
 		t.Helper()
 		p, err := Open(o)
@@ -119,9 +135,11 @@ func TestSignInRefusalsInWords(t *testing.T) {
 		code string
 		want string
 	}{
-		"J7, not 8 digits": {typed("1234"), "sign_in_code_malformed", "That is not an 8-digit code. Check the email, then run:\n\n  aweb auth login alice@example.test"},
-		"J8, not accepted": {typed("68195342"), "code_wrong", "That code was not accepted. A code expires after a few minutes, and a newer email replaces it. Run this, and enter the code from the newest email:\n\n  aweb auth login alice@example.test"},
-		"J6, no terminal":  {nil, "sign_in_pending", "aweb needs you to type the emailed code at a terminal. Open a terminal and run:\n\n  aweb auth login alice@example.test"},
+		"J7, not 8 digits": {typed("1234"), "sign_in_code_malformed", "That is not an 8-digit code. Check the email, then run this:\n\n  " + command},
+		"J8, not accepted": {typed("68195342"), "code_wrong", "That code was not accepted. A code expires after a few minutes, and a newer email replaces it. Run this, and enter the code from the newest email:\n\n  " + command},
+		"J6, no terminal":  {nil, "sign_in_pending", "aweb needs you to type the emailed code at a terminal. Open a terminal and run this:\n\n  " + command},
+		"J6, no terminal to read from": {func(context.Context) (string, error) { return "", ErrNoTerminal }, "sign_in_pending",
+			"aweb needs you to type the emailed code at a terminal. Open a terminal and run this:\n\n  " + command},
 	} {
 		err := login(t.Context(), c.read)
 		var refused *Error
@@ -133,7 +151,7 @@ func TestSignInRefusalsInWords(t *testing.T) {
 	// The late code (PR 535) names the command too.
 	ctx := &expiring{Context: t.Context(), done: make(chan struct{})}
 	err := login(ctx, func(context.Context) (string, error) { close(ctx.done); return "68195342", nil })
-	if want := "The code was entered after this command stopped waiting, so it was not sent. Run this again; it asks for the code from the email again while that code is valid, or sends a new one:\n\n  aweb auth login alice@example.test"; err == nil || err.Error() != want {
+	if want := "The code was entered after this command stopped waiting, so it was not sent. Signing in again asks for the code from the email again while that code is valid, or sends a new one. Run this:\n\n  " + command; err == nil || err.Error() != want {
 		t.Errorf("a late code: %v", err)
 	}
 
@@ -659,7 +677,7 @@ func TestACodeEnteredAfterTheWaitSaysSo(t *testing.T) {
 		if !errors.As(err, &refused) || refused.Code != c.want || strings.Contains(err.Error(), "can't reach") {
 			t.Fatalf("%s: %v", c.name, err)
 		}
-		if c.want == "sign_in_out_of_time" && !strings.Contains(err.Error(), "Run this again") {
+		if c.want == "sign_in_out_of_time" && !strings.Contains(err.Error(), "Run this:\n\n  aweb auth login ") {
 			t.Fatalf("%s says no rerun: %v", c.name, err)
 		}
 	}

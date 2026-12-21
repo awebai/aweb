@@ -93,7 +93,7 @@ func codeReader(cmd *cobra.Command, address string) func(context.Context) (strin
 		}
 		line, err := reader.ReadString('\n')
 		if err != nil && !(err == io.EOF && line != "") {
-			return "", &founderauth.Error{Status: 202, Code: "sign_in_pending", Message: founderauth.NeedsATerminal(address)}
+			return "", founderauth.ErrNoTerminal
 		}
 		return strings.TrimSpace(line), nil
 	}

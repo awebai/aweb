@@ -64,6 +64,12 @@ type Options struct {
 	// Show is where a sign-in tells the person the domain their ID is under;
 	// nil is stderr.
 	Show io.Writer
+	// Again, set by a command that signs in on its way to something else,
+	// is what the person reruns in place of aweb auth login, which cannot
+	// resume it ("the same aweb join command again, with the same
+	// invitation and flags"); empty, a refusal prints this sign-in's exact
+	// login command (aweb-expert-reviewer's return of PR 564).
+	Again string
 }
 type Session struct {
 	ID            string   `json:"session_id"`
@@ -164,9 +170,31 @@ type Error struct {
 	Status  int
 	Code    string
 	Message string
-	// Address is the email the refused request signed in with, when the
-	// refusal's next step is a command that names it.
-	Address string
+	// Login is the exact command that signs in again as the refused
+	// request did: its email and each selector it was opened with, quoted.
+	// Empty, the refusal prints aweb auth login EMAIL.
+	Login string
+	// Again replaces the command where the sign-in runs inside another
+	// command (Options.Again).
+	Again string
+}
+
+// ErrNoTerminal is what a code reader answers when there is no terminal to
+// type the emailed code at; the sign-in turns it into its sign_in_pending
+// refusal, with its own exact command (the first-run analysis, J6).
+var ErrNoTerminal = errors.New("no terminal to type the emailed code at")
+
+// rerun is the end of a refusal whose way on is to sign in again: LEAD
+// AFTER and the exact login command, or, inside another command, LEAD and
+// what to rerun (Again).
+func rerun(login, again, lead, after string) string {
+	if again != "" {
+		return lead + " " + again + after + "."
+	}
+	if login == "" {
+		login = personlocal.AuthCommand("login", "")
+	}
+	return lead + " this" + after + ":\n\n  " + login
 }
 
 // Error says the refusal to a person: what happened and the command to type,
@@ -177,22 +205,21 @@ func (e *Error) Error() string {
 	if e.Status == 0 || e.Status == 202 {
 		return e.Message
 	}
-	login := "aweb auth login EMAIL"
-	if e.Address != "" {
-		login = "aweb auth login " + e.Address
-	}
-	ended := "This sign-in has ended. Run this to start a new one:\n\n  " + login
+	ended := "This sign-in has ended. " + rerun(e.Login, e.Again, "Run", " to start a new one")
 	elsewhere := "This email address already has an ID whose key is kept somewhere else: on another machine, or by the sign-in in your browser. Use it there; signing in here cannot make a second ID for the same address, and this cannot be changed from here yet."
 	advice := map[string]string{
-		"code_wrong":                "That code was not accepted. A code expires after a few minutes, and a newer email replaces it. Run this, and enter the code from the newest email:\n\n  " + login,
-		"expired":                   ended,
-		"consumed":                  ended,
-		"session_gone":              ended,
-		"no_bound_person":           ended,
-		"scope_missing":             ended,
+		"code_wrong":      "That code was not accepted. A code expires after a few minutes, and a newer email replaces it. " + rerun(e.Login, e.Again, "Run", ", and enter the code from the newest email"),
+		"expired":         ended,
+		"consumed":        ended,
+		"session_gone":    ended,
+		"no_bound_person": ended,
+		// The scopes a sign-in asks for are kept with it, through a sign-out
+		// and the next sign-in (retainedScopes), so signing in again does
+		// not add the one this step needs.
+		"scope_missing":             "This sign-in does not allow this step. It allows only what was asked for when it was started, and signing in again keeps that, so this cannot be done with it from here yet.",
 		"wrong_key":                 "This sign-in was started with another key on this machine, and only that key can finish it, so this aweb cannot. Finish it where you started it.",
 		"subject_mismatch":          "This sign-in was started with another key on this machine, and only that key can finish it, so this aweb cannot. Finish it where you started it.",
-		"throttled":                 "There have been too many sign-in attempts for this address. Wait a minute, then run:\n\n  " + login,
+		"throttled":                 "There have been too many sign-in attempts for this address. " + rerun(e.Login, e.Again, "Wait a minute, then run", ""),
 		"not_a_person":              "A currently registered human identity is required. Restore current registration before retrying.",
 		"not_registered":            "The original human identity is not registered. Resume its original enrollment.",
 		"already_bound":             elsewhere,
@@ -521,7 +548,7 @@ func (p *Profile) do(ctx context.Context, method, path string, body any, withID 
 		if !serviceCode.MatchString(problem.Code) {
 			problem.Code = "request_refused"
 		}
-		return &Error{Status: response.StatusCode, Code: awid.SanitizeErrorText(problem.Code), Address: p.state.Address}
+		return &Error{Status: response.StatusCode, Code: awid.SanitizeErrorText(problem.Code), Login: p.login(), Again: p.options.Again}
 	}
 	if out == nil {
 		return nil
@@ -554,11 +581,23 @@ func (p *Profile) accept(answer sessionAnswer) error {
 	return p.save()
 }
 
-// NeedsATerminal is what a sign-in says when the emailed code cannot be
+// login is this sign-in's exact aweb auth login command: its email, and its
+// service, home and registry where they are not what the command assumes,
+// each quoted, so a refusal's command reopens this sign-in and no other.
+func (p *Profile) login() string {
+	return personlocal.Selection{Kind: "hosted", Address: p.state.Address, Origin: p.state.Origin, Home: p.options.Home, Registry: p.state.Registry}.Command("login")
+}
+
+// rerun ends a refusal of this sign-in with how to sign in again.
+func (p *Profile) rerun(lead, after string) string {
+	return rerun(p.login(), p.options.Again, lead, after)
+}
+
+// needsATerminal is what a sign-in says when the emailed code cannot be
 // typed where it runs (the first-run analysis, J6): one text for every way
 // there is no terminal to type it at.
-func NeedsATerminal(address string) string {
-	return "aweb needs you to type the emailed code at a terminal. Open a terminal and run:\n\n  aweb auth login " + address
+func (p *Profile) needsATerminal() error {
+	return &Error{Status: 202, Code: "sign_in_pending", Message: "aweb needs you to type the emailed code at a terminal. " + p.rerun("Open a terminal and run", "")}
 }
 
 // LoginSession proves the email account only. The caller must finish original
@@ -637,7 +676,7 @@ func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Contex
 		}
 	}
 	if readCode == nil {
-		return refusal("sign_in_pending", NeedsATerminal(p.state.Address))
+		return p.needsATerminal()
 	}
 	if p.state.Subject == nil {
 		if err := p.showIssuerDomain(); err != nil {
@@ -653,17 +692,20 @@ func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Contex
 	}
 	{
 		code, err := readCode(ctx)
+		if errors.Is(err, ErrNoTerminal) {
+			return p.needsATerminal()
+		}
 		if err != nil {
 			return err
 		}
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			// A code was read after the command stopped waiting; the attempt
 			// is kept, so a rerun asks for it again.
-			return refusal("sign_in_out_of_time", "The code was entered after this command stopped waiting, so it was not sent. Run this again; it asks for the code from the email again while that code is valid, or sends a new one:\n\n  aweb auth login "+p.state.Address)
+			return refusal("sign_in_out_of_time", "The code was entered after this command stopped waiting, so it was not sent. Signing in again asks for the code from the email again while that code is valid, or sends a new one. "+p.rerun("Run", ""))
 		}
 		code = strings.TrimSpace(code)
 		if !signInCode.MatchString(code) {
-			return refusal("sign_in_code_malformed", "That is not an 8-digit code. Check the email, then run:\n\n  aweb auth login "+p.state.Address)
+			return refusal("sign_in_code_malformed", "That is not an 8-digit code. "+p.rerun("Check the email, then run", ""))
 		}
 		var answer sessionAnswer
 		err = p.do(ctx, http.MethodPost, "/api/v1/cli/sign-in/complete", map[string]any{"attempt_id": p.state.AttemptID, "code": code}, false, &answer)
