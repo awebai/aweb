@@ -244,6 +244,15 @@ func mirrorProbe(remote, ref string, expected []string) string {
 	return script.String()
 }
 
+// probeUnitCommand runs the probe script at path in a transient unit of this
+// user's systemd, as the tick's unit runs: bounded by systemd, and with the
+// script in a file, since systemd expands ${...} in a command line it is
+// given, the shell's own included.
+func probeUnitCommand(path string) []string {
+	return []string{"systemd-run", "--user", "--wait", "--pipe", "--collect", "--quiet",
+		"--property=RuntimeMaxSec=60s", "--property=TimeoutStopSec=10s", "--", "/bin/sh", path}
+}
+
 // The gate case's diagnostics keep whether the mirror's settings are there
 // and what git answers through them, never another value of the environment:
 // not an unrelated setting, and not a git configuration value.
@@ -299,6 +308,14 @@ func TestTheGateCaseDiagnosticsKeepOnlyTheMirror(t *testing.T) {
 	if out := probe(ref, missing); !strings.Contains(out, "ls-remote exit 128\n") || !strings.Contains(out, "does not appear to be a git repository") ||
 		!strings.Contains(out, "fetch skipped") {
 		t.Fatalf("probe through a mirror that is not there:\n%s", out)
+	}
+
+	// The probe reaches the unit as a file: systemd's command line carries no
+	// expansion of its own (a ${NAME+set} there is an unset name to systemd).
+	for _, arg := range probeUnitCommand(filepath.Join(t.TempDir(), "mirror-probe.sh")) {
+		if strings.Contains(arg, "$") {
+			t.Fatalf("systemd would expand the probe's command line: %q", arg)
+		}
 	}
 
 	// What reaches a receipt is screened: a value git reflects in its error
