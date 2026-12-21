@@ -27,6 +27,7 @@ from awid.log import (
     sha256_hex as awid_sha256_hex,
 )
 from awid.e2ee_keys import encryption_key_id, validate_encryption_key_assertion
+from awid.id_certificates import ID_CHAIN_MAX_DEPTH
 from awid.signing import verify_did_key_signature
 from awid.pagination import encode_cursor, validate_pagination_params
 from awid_service.routes.dns_addresses import (
@@ -719,12 +720,31 @@ async def get_full(
     signer: StandingSigner | None = request.app.state.standing_signer
     observed = clock() if signer is not None else None
     # The mapping, the identity's current registered ID certificate with its
-    # handle and revocation, and the feed head share one snapshot.
+    # handle and revocation, its current chain's revocations and the feed head
+    # share one snapshot. A statement under a revoked ancestor is not signed
+    # (docs/awid-sot.md, the commit rule).
     row = await db.fetch_one(
         """
+        WITH RECURSIVE ancestors(id, depth) AS (
+            SELECT c.parent_id, 1
+            FROM {{tables.id_certificates}} c
+            WHERE c.id = $1 AND c.superseded_at IS NULL
+              AND c.parent_kind = 'identity'
+            UNION ALL
+            SELECT c.parent_id, a.depth + 1
+            FROM {{tables.id_certificates}} c
+            JOIN ancestors a ON c.id = a.id
+            WHERE c.superseded_at IS NULL AND c.parent_kind = 'identity'
+              AND a.depth < $2
+        )
         SELECT m.did_aw, m.current_did_key, m.created_at, m.updated_at,
                c.signed_json, c.standing_handle, c.standing_handle_ended,
-               i.revoked_at, feed.position AS standing_cut
+               i.revoked_at, feed.position AS standing_cut,
+               EXISTS (
+                   SELECT 1 FROM ancestors a
+                   JOIN {{tables.id_identities}} r ON r.id = a.id
+                   WHERE r.revoked_at IS NOT NULL
+               ) AS ancestor_revoked
         FROM {{tables.did_aw_mappings}} m
         LEFT JOIN {{tables.id_certificates}} c
             ON c.id = m.did_aw AND c.superseded_at IS NULL
@@ -733,6 +753,7 @@ async def get_full(
         WHERE m.did_aw = $1
         """,
         did_aw,
+        ID_CHAIN_MAX_DEPTH,
     )
     if row is None:
         raise HTTPException(status_code=404, detail="not found")
@@ -745,6 +766,7 @@ async def get_full(
         and observed is not None
         and row["signed_json"] is not None
         and row["revoked_at"] is None
+        and not row["ancestor_revoked"]
         and not row["standing_handle_ended"]
         and row["standing_cut"] is not None
     ):

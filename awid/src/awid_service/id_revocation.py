@@ -23,6 +23,10 @@ from awid_service.id_tree_gate import (
 )
 from awid_service.id_status import verify_parent_chain
 from awid_service.namespace_epochs import latest_domain_event
+from awid_service.standing_feed import (
+    StandingFeedUnavailableError,
+    append_invalidations,
+)
 
 SELF = "self"
 PARENT = "parent"
@@ -146,6 +150,33 @@ async def revoke_identity(
             cutoff,
             signer,
         )
+        # The ID's credentials and every current descendant's end with it
+        # (docs/awid-sot.md, the commit rule): end their handles, found from
+        # the subject through the current parent index, and append them
+        # after the locks above, in this transaction.
+        ended = await tx.fetch_all(
+            """
+            WITH RECURSIVE affected(id) AS (
+                SELECT $1::text
+                UNION
+                SELECT c.id
+                FROM {{tables.id_certificates}} c
+                JOIN affected a ON c.parent_id = a.id
+                WHERE c.superseded_at IS NULL AND c.parent_kind = 'identity'
+            )
+            UPDATE {{tables.id_certificates}} c
+            SET standing_handle_ended = TRUE
+            FROM affected a
+            WHERE c.id = a.id AND c.superseded_at IS NULL
+              AND NOT c.standing_handle_ended
+            RETURNING c.standing_handle
+            """,
+            subject_id,
+        )
+        try:
+            await append_invalidations(tx, [row["standing_handle"] for row in ended])
+        except StandingFeedUnavailableError as exc:
+            raise IdentityTreeRefusal("evidence_unavailable", 503) from exc
     return _revocation(now, cutoff)
 
 

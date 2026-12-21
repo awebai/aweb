@@ -119,7 +119,7 @@ async def _full_standing(stack, member):
         path, headers=_path_signed(member.seed, member.did_key, path)
     )
     assert response.status_code == 200, response.text
-    return response.json()["standing"]
+    return response.json().get("standing")
 
 
 def _code(response):
