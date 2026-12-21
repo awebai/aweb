@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os/exec"
 	"path/filepath"
@@ -25,10 +26,12 @@ type machineTickOutput struct {
 }
 
 func (o machineTickOutput) lines() string {
-	if !o.Installed {
-		return upperFirst(o.Reason) + ".\n"
+	text := ""
+	if o.Installed {
+		text = fmt.Sprintf("The automations of the organisation in %s now run here, as %s.\n", o.Directory, o.Machine)
+	} else if o.Reason != "" {
+		text = upperFirst(o.Reason) + ".\n"
 	}
-	text := fmt.Sprintf("The automations of the organisation in %s now run here, as %s.\n", o.Directory, o.Machine)
 	for _, warning := range o.Warnings {
 		text += "Warning: " + warning + ".\n"
 	}
@@ -42,18 +45,27 @@ func upperFirst(s string) string {
 	return strings.ToUpper(s[:1]) + s[1:]
 }
 
-// releaseFramework is the framework of this release: the launcher beside
-// this executable and the node on PATH, the pair the wake service runs.
+// releaseFramework is the framework of this release: the node on PATH and
+// the launcher beside this executable, the pair the wake service runs.
 func releaseFramework() (frameworkbundle.Framework, error) {
-	launcher, err := releaseLauncher()
-	if err != nil {
-		return frameworkbundle.Framework{}, err
-	}
 	node, err := hostNode()
 	if err != nil {
 		return frameworkbundle.Framework{}, err
 	}
+	launcher, err := releaseLauncher()
+	if err != nil {
+		return frameworkbundle.Framework{}, err
+	}
 	return frameworkbundle.Framework{Binding: frameworkBinding(), Launcher: launcher, Node: node}, nil
+}
+
+// frameworkUnavailable reports whether err is this host's framework that
+// cannot run at all (no node on PATH, no release layout, a failed proof): a
+// machine that cannot have the timer, as one without launchd or systemd
+// cannot have the wake service. What the framework ran and failed is not.
+func frameworkUnavailable(err error) bool {
+	var not *refusal
+	return errors.As(err, &not) && not.code == codeFrameworkRefused
 }
 
 // frameworkTick runs the proved framework's private `tick-install` or
@@ -108,7 +120,8 @@ func installMachineTick(ctx context.Context, framework frameworkbundle.Framework
 }
 
 // removeIdleMachineTick removes the host timer when no organisation's
-// directory is registered with it; it reports whether it removed it.
+// directory is registered with it; it reports whether it removed it. It runs
+// from "/": what it reads is the host's registry, never a directory.
 func removeIdleMachineTick(ctx context.Context, framework frameworkbundle.Framework) (bool, error) {
 	var answer struct {
 		Removed     bool     `json:"removed"`

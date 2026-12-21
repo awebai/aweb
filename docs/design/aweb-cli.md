@@ -1090,19 +1090,23 @@ and removed.
   registered and no timer is installed. A personal machine runs none of an
   organisation's automations, and the add says to run it in the organisation's
   directory. A machine whose wake service was not installed (a warning)
-  installs no timer either. A timer that cannot be installed leaves the
-  machine added and its service running: the add says so and fails, and the
-  next add tries again.
+  installs no timer either. A machine whose framework cannot run (no node on
+  `PATH`, no release layout, a failed proof) is added with a warning that the
+  organisation's automations cannot run there. A timer the framework fails to
+  install leaves the machine added and its service running: the add says so
+  and fails, and the next add tries again.
 - Under the native pair the unit runs the release's launcher with its node,
   the pair the wake service runs (section 2.8.1), never `bin/oats.mjs`.
 - A directory whose `aweb-local.yaml` is gone, or has no `machine:`, leaves the
   registry at the next tick, once none of its jobs holds a slot.
 - `aweb wake service remove`, after the service, runs `tick-remove`. That
   removes the timer when no directory is registered, and leaves it otherwise.
+  Where the framework cannot run, the service is removed and a warning says
+  the timer was not checked.
 
 The JSON of `machine add` carries `tick`: `{installed, directory, machine,
 warnings}`, or `{installed: false, reason}`. The JSON of `wake service remove`
-carries `tick_removed`.
+is `{removed, tick_removed, warnings}`.
 
 ## Founding an organisation
 

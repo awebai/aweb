@@ -62,7 +62,8 @@ func newMachineCommand() *cobra.Command {
 // given names, then tick: the timer that runs the automations of the
 // organisation whose directory the add runs in. A machine that cannot have the
 // service is added with a warning, and installs no timer either. One whose
-// service or timer fails says both, and the next add tries again.
+// service or timer fails says both, and the next add tries again. A machine
+// whose framework cannot run (no node on PATH) is added with a warning.
 func runMachineAdd(cmd *cobra.Command, person *personSelection, registry string, resolver awid.TXTResolver, service func() (wakeservice.Service, error), tick func(context.Context) (machineTickOutput, error)) error {
 	out, err := executeMachineAdd(cmd.Context(), person, registry, resolver)
 	if err != nil {
@@ -79,6 +80,9 @@ func runMachineAdd(cmd *cobra.Command, person *personSelection, registry string,
 		started, err = wakeServiceOutput{Warnings: []string{not.message + "."}}, nil
 	} else if err == nil {
 		ticked, err = tick(cmd.Context())
+		if frameworkUnavailable(err) {
+			ticked, err = machineTickOutput{Warnings: []string{"the organisation's automations cannot run here: " + err.(*refusal).message}}, nil
+		}
 		if err != nil {
 			added += started.lines()
 		}
