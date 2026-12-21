@@ -843,7 +843,7 @@ restoring the identity's encryption keys can fix, or `decrypt_failed`), or the
 message's verification status (`failed`, `identity_mismatch`, `unverified`,
 `verified_legacy`). The sync goes on past it. A fresh history read (a sync
 without `--since`) evaluates it again, so a restored key recovers it. A
-message whose verification evidence cannot be read for now is not reported;
+message whose verification evidence is temporarily unreadable is not reported;
 the sync retries it, waiting longer after each attempt, up to a minute.
 Ignore any line type you do not know: later versions may add some within
 `v: 1`. A `synced` line carries a cursor after the
