@@ -27,16 +27,26 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "installed"))
+sys.path.insert(0, str(HERE.parent))
 from dialogue import Rule, terminal  # noqa: E402
+from installed_world import MAILPIT_IMAGE, mailpit_api  # noqa: E402
 
 NAME, DOMAIN = "own-servers-walk", "own.test"
 SUBNET, DNS = "10.87.53.0/24", "10.87.53.53"
 PERSON, RESOLVER, IMAGE = f"{NAME}-person", f"{NAME}-dns", f"{NAME}-person"
 BUS = "unix:path=/tmp/bus"
 GUIDES = {
-    name: (ROOT / "docs" / name).read_text().replace("acme.com", DOMAIN)
+    name: (ROOT / "docs" / name)
+    .read_text()
+    .replace("acme.com", DOMAIN)
+    .replace("smtp.example.net", f"mail.{DOMAIN}")
     for name in ("own-servers-install.md", "own-domain-install.md")
 }
+# The people's IDs (the guide's "Give your people IDs"): their domain, Bob's own
+# computer, and the company's mail relay, Mailpit with the walk's certificate.
+PEOPLE, BOB, MAIL = f"people.{DOMAIN}", f"{NAME}-bob", f"{NAME}-mail"
+BOB_ADDRESS = "bob@example.com"
+MAILPIT = mailpit_api(DOMAIN)
 
 
 def say(text):
@@ -82,9 +92,22 @@ class Walk:
             "WALK_DNS": DNS,
         }
 
-    def guide(self, containing):
-        """Run one of the guide's blocks on the server, as it is written."""
-        return run("bash", "-euc", block(containing), cwd=self.server, env=self.env)
+    def guide(self, containing, **values):
+        """Run one of the guide's blocks on the server, as it is written, with
+        its placeholders (YOUR-ID, THE-KEY and the like) given VALUES."""
+        text = block(containing)
+        for placeholder, value in values.items():
+            assert placeholder in text, (placeholder, containing)
+            text = text.replace(placeholder, value)
+        return run("bash", "-euc", text, cwd=self.server, env=self.env)
+
+    def with_people(self):
+        """The guide's settings now name docker-compose.people.yml; the walk's
+        environment, which replaces the .env file's COMPOSE_FILE, follows."""
+        self.env["COMPOSE_FILE"] = (
+            "docker-compose.yml:docker-compose.own.yml:docker-compose.people.yml:"
+            f"{HERE}/docker-compose.walk.yml:{HERE}/docker-compose.walk-people.yml"
+        )
 
     def compose(self, *argv, check=True):
         return run(
@@ -107,7 +130,7 @@ class Walk:
                 RESOLVER,
                 "nslookup",
                 "-type=txt",
-                f"_awid.{DOMAIN}",
+                r.split("=", 1)[1].split(",", 1)[0],
                 "127.0.0.1",
                 check=False,
             )
@@ -118,7 +141,11 @@ class Walk:
             time.sleep(1)
 
     def certificates(self):
-        o, names = self.out, f"DNS:aweb.{DOMAIN},DNS:registry.{DOMAIN}"
+        o = self.out
+        names = ",".join(
+            f"DNS:{n}.{DOMAIN}"
+            for n in ("aweb", "registry", "holder", "verify", "mail")
+        )
         run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=walk CA",
             "-addext", "basicConstraints=critical,CA:TRUE", "-keyout", o / "ca.key", "-out", o / "ca.pem")  # fmt: skip
         run("openssl", "req", "-newkey", "rsa:2048", "-nodes", "-subj", f"/CN=aweb.{DOMAIN}",
@@ -128,19 +155,21 @@ class Walk:
             "-CAcreateserial", "-extfile", o / "san", "-out", o / "tls.pem")  # fmt: skip
         for path in o.iterdir():
             path.chmod(0o644)
-        sites = (self.server / "Caddyfile.own").read_text()
-        (o / "Caddyfile").write_text(
-            sites.replace("} {\n", "} {\n\ttls /walk/tls.pem /walk/tls.key\n")
-        )
+        for name in ("Caddyfile.own", "Caddyfile.people"):
+            sites = (self.server / name).read_text()
+            (o / name.replace(".own", "")).write_text(
+                sites.replace("} {\n", "} {\n\ttls /walk/tls.pem /walk/tls.key\n")
+            )
 
-    def person(self, *argv, at="/home/person", check=True):
-        return run("docker", "exec", "-w", at, PERSON, *argv, check=check)
+    def person(self, *argv, at="/home/person", check=True, who=PERSON, **kw):
+        return run("docker", "exec", "-w", at, who, *argv, check=check, **kw)
 
-    def at_terminal(self, command, at):
+    def at_terminal(self, command, at, who=PERSON, rules=()):
         say(f"$ {command}")
         answer = terminal(
-            ["docker", "exec", "-it", "-w", at, PERSON, "bash", "-lc", command],
+            ["docker", "exec", "-it", "-w", at, who, "bash", "-lc", command],
             [
+                *rules,
                 Rule(
                     "passphrase",
                     r"(?i)passphrase[^\n]*: ",
@@ -157,12 +186,12 @@ class Walk:
             raise SystemExit(f"{command}: exit {answer['exit']}, {answer['error']}")
         return answer["stdout"]
 
-    def start_person(self):
+    def start_person(self, who=PERSON):
         run(
             "docker", "build", "-q", "-t", IMAGE, "-f", HERE / "person.Dockerfile", HERE
         )
         run(
-            "docker", "run", "-d", "--init", "--name", PERSON, "--network", NAME, "--dns", DNS,
+            "docker", "run", "-d", "--init", "--name", who, "--network", NAME, "--dns", DNS,
             "-v", f"{self.pair}:/pair:ro", "-v", f"{self.out}/ca.pem:/walk/ca.pem:ro",
             "-e", "SSL_CERT_FILE=/walk/ca.pem", "-e", "NODE_EXTRA_CA_CERTS=/walk/ca.pem",
             "-e", f"DBUS_SESSION_BUS_ADDRESS={BUS}", "-e", "XDG_RUNTIME_DIR=/tmp/run",
@@ -170,17 +199,27 @@ class Walk:
             IMAGE, "sleep", "infinity",
         )  # fmt: skip
         self.person(
-            "sh", "-c", "mkdir -m 700 /tmp/run && cd && umask 022 && mkdir acme"
+            "sh",
+            "-c",
+            "mkdir -m 700 /tmp/run && cd && umask 022 && mkdir acme",
+            who=who,
         )
         self.person(
-            "dbus-daemon", "--session", "--fork", "--nopidfile", f"--address={BUS}"
+            "dbus-daemon",
+            "--session",
+            "--fork",
+            "--nopidfile",
+            f"--address={BUS}",
+            who=who,
         )
-        run("docker", "exec", "-i", PERSON, "gnome-keyring-daemon", "--unlock", "--components=secrets",
+        run("docker", "exec", "-i", who, "gnome-keyring-daemon", "--unlock", "--components=secrets",
             input=secrets.token_hex(16))  # fmt: skip
         receipt = json.loads((self.pair / "build-receipt.json").read_text())
         self.person("/pair/aweb-release-pair", "install", f"/pair/{receipt['archive']}", "/home/person/aweb",
-                    receipt["framework"]["bundle_sha256"])  # fmt: skip
-        self.at_terminal("export PATH=$HOME/aweb:$PATH; aweb version", "/home/person")
+                    receipt["framework"]["bundle_sha256"], who=who)  # fmt: skip
+        self.at_terminal(
+            "export PATH=$HOME/aweb:$PATH; aweb version", "/home/person", who=who
+        )
 
     def healthy(self, minutes=5):
         """The guide's step 3, until both services answer."""
@@ -201,6 +240,150 @@ class Walk:
             f"export PATH=$HOME/aweb:$PATH; {command}", "/home/person/acme"
         )
 
+    def mailed_code(self, _match, seconds):
+        """The newest code the mail check sent Bob, read from Mailpit's API
+        through Bob's computer, within the terminal's SECONDS."""
+        deadline = time.monotonic() + min(seconds, 90)
+        while time.monotonic() < deadline:
+            listing = json.loads(
+                self.person(
+                    "curl", "-sS", "-m", "5", MAILPIT["messages"], who=BOB, check=False
+                )
+                or "{}"
+            )
+            mine = [
+                m
+                for m in listing.get("messages", [])
+                if BOB_ADDRESS
+                in [a.get("Address", "").lower() for a in m.get("To") or []]
+            ]
+            if mine:
+                read = json.loads(self.person(
+                    "curl", "-sS", "-m", "5", MAILPIT["message"].replace("{message_id}", mine[0]["ID"]),
+                    who=BOB,
+                ))  # fmt: skip
+                found = re.findall(
+                    r"^Your code for \S+ is (\d{12})\r?$", read["Text"], re.M
+                )
+                assert len(found) == 1, "the mail check's mail names no single code"
+                return found[0]
+            time.sleep(2)
+        raise SystemExit("the mail check sent Bob no code")
+
+    def people(self):
+        """The guide's "Give your people IDs": the two services, the people
+        domain registered, the founder's own ID there, and Bob invited, given
+        his ID by the code mailed to him, joined to the team, mailing."""
+        run(
+            "docker", "run", "-d", "--name", MAIL, "--network", NAME, "--network-alias", f"mail.{DOMAIN}",
+            "-v", f"{self.out}:/walk:ro", MAILPIT_IMAGE, "--smtp", "0.0.0.0:587",
+            "--smtp-tls-cert", "/walk/tls.pem", "--smtp-tls-key", "/walk/tls.key",
+            "--smtp-require-starttls", "--smtp-auth-accept-any",
+        )  # fmt: skip
+        self.guide("cat >> .env")
+        guided = re.findall(
+            r"^COMPOSE_FILE=(.*)$", (self.server / ".env").read_text(), re.M
+        )
+        assert guided == [
+            "docker-compose.yml:docker-compose.own.yml:docker-compose.people.yml"
+        ], guided
+        self.with_people()
+        self.guide(
+            "printf '%s' 'YOUR-MAIL-USERNAME'",
+            **{
+                "YOUR-MAIL-USERNAME": "ids",
+                "YOUR-MAIL-PASSWORD": secrets.token_hex(12),
+            },
+        )
+        self.guide("mailbox-verifier init")
+        made = self.guide("key-holder init --organisation")
+        key = re.search(r'"did_key":"(did:key:z[1-9A-HJ-NP-Za-km-z]+)"', made)
+        assert key, made
+        [record] = re.findall(
+            r"```\n(awid=v1; controller=THE-KEY;[^\n]*)\n```",
+            GUIDES["own-servers-install.md"],
+        )
+        record = record.replace("THE-KEY", key[1])
+        assert f"registry=https://registry.{DOMAIN}" in record, record
+        self.names(self.org_record, f"--txt-record=_awid.{PEOPLE},{record}")
+        self.guide('"operation":"namespace_register"', **{"THE-KEY": key[1]})
+        self.guide("docker compose ps key-holder")
+        states = self.compose(
+            "ps",
+            "--format",
+            "{{.Service}} {{.State}}",
+            "key-holder",
+            "mailbox-verifier",
+        )
+        assert (
+            "key-holder running" in states and "mailbox-verifier running" in states
+        ), states
+
+        prepared = self.founder(block("aweb id human init --domain").strip())
+        me, my_key = (
+            re.search(r"Human:\s+(did:aw:\S+)", prepared),
+            re.search(r"Key:\s+(did:key:\S+)", prepared),
+        )
+        assert me and my_key, prepared
+        self.guide("issue-person", **{"YOUR-ID": me[1], "YOUR-KEY": my_key[1]})
+        run("docker", "exec", "-i", "-w", "/home/person", PERSON, "sh", "-c", "cat > acme/issued.json",
+            input=(self.server / "issued.json").read_text())  # fmt: skip
+        self.founder(
+            block("aweb id human register issued.json")
+            .strip()
+            .replace("YOUR-ID", me[1])
+        )
+        invited = self.founder(
+            block("aweb id invite").strip().replace("YOUR-ID", me[1])
+        )
+        invitation = re.search(r"aw_id_invite_v1_[A-Za-z0-9_-]+", invited)
+        assert invitation, invited
+
+        say("\n== Bob, on his own computer")
+        self.start_person(BOB)
+        self.at_terminal(
+            "export PATH=$HOME/aweb:$PATH; " + block("aweb id enroll").strip(), "/home/person", who=BOB,
+            rules=[
+                Rule("paste", r"Paste the invitation you were sent: ", invitation[0]),
+                Rule("code", r"Enter the 12-digit code \S+ mailed to \S+; [^\n]*: ", self.mailed_code,
+                     secret=True, redact=True),
+            ],
+        )  # fmt: skip
+        who = self.at_terminal(
+            "export PATH=$HOME/aweb:$PATH; aweb who", "/home/person", who=BOB
+        )
+        line = re.search(rf"(did:aw:\S+) --human-domain {re.escape(PEOPLE)}", who)
+        assert line, who
+        joining = self.founder(block("aweb team invite BOBS-LINE", "own-domain-install.md").strip()
+                               .replace("BOBS-LINE", line[0]))  # fmt: skip
+        team_invitation = re.search(r"aweb_team_invitation_v1_[A-Za-z0-9_-]+", joining)
+        assert team_invitation, joining
+        joined = self.at_terminal(
+            f"export PATH=$HOME/aweb:$PATH; cd ~ && aweb team join --human {line[1]} --human-domain {PEOPLE} --json",
+            "/home/person", who=BOB,
+            rules=[Rule("paste", r"Paste the team invitation you were sent: ", team_invitation[0])],
+        )  # fmt: skip
+        team = re.search(r'"team_id":\s*"([^"]+)"', joined)
+        assert team, joined
+        self.founder(
+            f"aweb mail send --team {team[1]} --to bob --subject Welcome --body 'From the founder'"
+        )
+        inbox = self.at_terminal(
+            f"export PATH=$HOME/aweb:$PATH; aweb mail inbox --human {line[1]} --human-domain {PEOPLE} "
+            f"--team {team[1]} --json",
+            "/home/person", who=BOB,
+        )  # fmt: skip
+        sender = re.search(r'"from_alias":\s*"([^"]+)"', inbox)
+        assert sender and "From the founder" in inbox, inbox
+        self.at_terminal(
+            f"export PATH=$HOME/aweb:$PATH; aweb mail send --human {line[1]} --human-domain {PEOPLE} "
+            f"--team {team[1]} --to {sender[1]} --subject Thanks --body 'From Bob'",
+            "/home/person", who=BOB,
+        )  # fmt: skip
+        assert "From Bob" in self.founder(f"aweb mail inbox --team {team[1]}")
+        self.guide("tar key-holder -C /var/lib/aweb-key-holder -cf - state")
+        assert (self.server / "key-holder.tar").stat().st_size > 0
+
     def walk(self):
         self.certificates()
         run("docker", "network", "create", "--subnet", SUBNET, NAME)
@@ -215,7 +398,8 @@ class Walk:
         prepared = self.founder(block("org prepare").strip())
         value = re.search(r"awid=v1;[^\n\"]*", prepared)
         assert value and f"registry=https://registry.{DOMAIN}" in value[0], prepared
-        self.names(f"--txt-record=_awid.{DOMAIN},{value[0].strip()}")
+        self.org_record = f"--txt-record=_awid.{DOMAIN},{value[0].strip()}"
+        self.names(self.org_record)
         self.founder(block("--service").strip())
         self.founder(block("machine add", "own-domain-install.md").strip())
         self.founder("aweb who")
@@ -251,6 +435,8 @@ class Walk:
         assert restored == key, "the registry's key is not the one restored"
         self.founder("aweb who")
         self.founder("aweb mail inbox")
+        say("\n== Give your people IDs")
+        self.people()
         say("\nWALKED")
 
     def remove(self):
@@ -258,9 +444,10 @@ class Walk:
             self.compose("logs", "--no-color", check=False)
         )
         self.compose("down", "-v", check=False)
-        run("docker", "rm", "-f", PERSON, RESOLVER, check=False)
+        run("docker", "rm", "-f", PERSON, BOB, MAIL, RESOLVER, check=False)
         run("docker", "network", "rm", NAME, check=False)
-        for name in (".env", "aweb.sql", "standing.pem"):
+        for name in (".env", "aweb.sql", "standing.pem", "smtp-username", "smtp-password",
+                     "issued.json", "key-holder.tar"):  # fmt: skip
             (self.server / name).unlink(missing_ok=True)
 
 

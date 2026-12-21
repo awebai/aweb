@@ -70,6 +70,8 @@ services:
       - /run/smtp/password
     volumes:
       - mailbox_verifier:/var/lib/aweb-mailbox-verifier
+      # Your mail account, owned by the verifier's user (1001) and read once
+      # at start.
       - ./smtp-username:/run/smtp/username:ro
       - ./smtp-password:/run/smtp/password:ro
 
