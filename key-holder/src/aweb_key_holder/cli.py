@@ -6,6 +6,7 @@ import json
 import os
 import sys
 from dataclasses import asdict
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -115,6 +116,16 @@ async def operate(args, parser):
         if args.command == "bootstrap":
             holder.require_approval()
             return await holder.bootstrap(args.person, args.identity_key)
+        if args.command == "recover":
+            return await recover(store, registry, args.organisation)
+        if args.command == "revoke-person":
+            return await revoke_person(
+                store,
+                registry,
+                args.person,
+                args.effective_from,
+                registry_origin=args.registry_origin,
+            )
         request = parse_controller_request(body())
         if request.domain != store.descriptor().domain:
             raise Refused("organisation_mismatch")
@@ -125,6 +136,84 @@ async def operate(args, parser):
         )
     finally:
         await registry.aclose()
+
+
+def wire_time(value):
+    """An ISO 8601 time with its zone, as the registry's wire form (UTC, to
+    the microsecond); None stays None, meaning the registry's own time."""
+    if value is None:
+        return None
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        raise Refused("cutoff_invalid") from None
+    if moment.tzinfo is None:
+        raise Refused("cutoff_invalid")
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def shown(act):
+    """What the operator is about to sign, on the terminal before it is."""
+    print(json.dumps({"signing": act}, separators=(",", ":")), file=sys.stderr)
+
+
+async def recover(store, registry, organisation):
+    """New-key recovery of the holder's own organisation: its current key
+    becomes the domain's controller, which the registry accepts only with exact
+    DNS naming that key (docs/id-certificates.md:402-414)."""
+    from awid.controller_signing import parse_controller_request
+
+    root = store.descriptor()
+    if organisation != root.domain:
+        raise Refused("organisation_mismatch")
+    act = {
+        "operation": "namespace_reset",
+        "domain": root.domain,
+        "new_controller_did": root.did_key,
+    }
+    shown(act)
+    answer = await registry.controller_request(
+        parse_controller_request(act),
+        controllers={"controller": root},
+        signer=store.sign_operator,
+    )
+    return {"signed": act, "registry": answer}
+
+
+async def revoke_person(store, registry, person, effective_from, *, registry_origin):
+    """Revoke one ID under the holder's own organisation as its root, at its
+    current head read from the registry; an earlier cutoff only when given
+    (docs/id-certificates.md:639-648). An ID the registry does not hold under
+    this organisation is refused before anything is signed."""
+    from awid.controller_signing import parse_controller_request
+
+    root = store.descriptor()
+    effective_from = wire_time(effective_from)
+    status = await registry.fetch_id_certificate_status(
+        root.domain,
+        {"v": 1, "domain": root.domain, "ids": [person]},
+        registry_origin=registry_origin,
+    )
+    rows = [row for row in status.get("identities", []) if row.get("id") == person]
+    if person in status.get("missing", []) or len(rows) != 1:
+        raise Refused("person_not_in_organisation")
+    head = rows[0].get("current_certificate_id")
+    if not isinstance(head, str) or not head:
+        raise Refused("status_unavailable")
+    act = {
+        "operation": "id_revoke",
+        "domain": root.domain,
+        "id": person,
+        "expected_head": head,
+        "effective_from": effective_from,
+    }
+    shown(act)
+    answer = await registry.controller_request(
+        parse_controller_request(act),
+        controllers={"controller": root},
+        signer=store.sign_operator,
+    )
+    return {"signed": act, "registry": answer}
 
 
 def main():
@@ -184,6 +273,19 @@ def main():
     bootstrap = commands.add_parser("bootstrap")
     bootstrap.add_argument("--person", required=True)
     bootstrap.add_argument("--identity-key", required=True)
+    recovery = commands.add_parser(
+        "recover",
+        help="Make this holder's key the organisation's again, once DNS names it",
+    )
+    recovery.add_argument("--organisation", required=True)
+    revocation = commands.add_parser(
+        "revoke-person", help="Revoke one person's ID under this organisation"
+    )
+    revocation.add_argument("--person", required=True)
+    revocation.add_argument(
+        "--effective-from",
+        help="An earlier cutoff, for a stolen key: IDs registered at or after it fail",
+    )
     registry = commands.add_parser("registry")
     registry.add_argument("--team")
     args = parser.parse_args()

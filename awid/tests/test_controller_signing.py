@@ -533,3 +533,28 @@ async def test_real_http_failure_and_budget_answers_keep_honest_write_outcomes(
         await client.aclose()
         server.close()
         await server.wait_closed()
+
+
+@pytest.mark.parametrize(
+    "cutoff, accepted",
+    [
+        ("2026-11-16T00:00:00.000000Z", True),  # the registry's wire time
+        ("2026-11-16T00:00:00Z", True),  # accepted here before, still
+        ("2026-11-16T00:00:00.000Z", False),
+        ("2026-11-16T00:00:00.000000+00:00", False),
+        ("2026-02-30T00:00:00.000000Z", False),
+    ],
+)
+def test_id_revoke_takes_the_registrys_cutoff_wire_time(cutoff, accepted):
+    act = {
+        "operation": "id_revoke",
+        "domain": "example.com",
+        "id": "did:aw:3XFUz4AGN27gawXT7cf8r2K6fiHK",
+        "expected_head": "sha256:" + "0" * 64,
+        "effective_from": cutoff,
+    }
+    if accepted:
+        assert parse_controller_request(act).parameters["effective_from"] == cutoff
+    else:
+        with pytest.raises(ControllerSigningError, match="request_invalid"):
+            parse_controller_request(act)
