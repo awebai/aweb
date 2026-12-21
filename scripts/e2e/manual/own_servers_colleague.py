@@ -89,13 +89,23 @@ def addresses(cli: str, host: str, run) -> list[str]:
     return found
 
 
-def tls_verified(cli: str, host: str, run) -> None:
-    """A TLS handshake with HOST from the CLI container, verified against the roots its environment names
-    (SSL_CERT_FILE and SSL_CERT_DIR, the two Go's roots read on Linux)."""
+# The world's CA as the CLI container holds it (founder_journey Journey.network).
+WORLD_CA = "/b7/ca.pem"
+
+
+def tls_verified(
+    cli: str, host: str, address: str, run, world_ca: bool = False
+) -> None:
+    """A TLS handshake from the CLI container with ADDRESS, one HOST was just checked to resolve to, naming HOST
+    for SNI and verified for HOST's name. The chain is verified against the roots the container's environment
+    names (SSL_CERT_FILE and SSL_CERT_DIR, the two Go's roots read on Linux), or with WORLD_CA against the world's
+    CA alone."""
+    roots = f" -CAfile {WORLD_CA} -no-CApath -no-CAstore" if world_ca else ""
     result = run(
         [
             *("docker", "exec", cli, "sh", "-c"),
-            f"openssl s_client -connect {host}:443 -servername {host} -verify_return_error -brief </dev/null",
+            f"openssl s_client -connect {address}:443 -servername {host} -verify_hostname {host}{roots} "
+            "-verify_return_error -brief </dev/null",
         ],
         capture_output=True,
         text=True,
@@ -111,8 +121,9 @@ def tls_verified(cli: str, host: str, run) -> None:
 
 
 def forwarding_checks(state: dict, run) -> dict:
-    """The live names resolve publicly through the world's DNS and verify with the container's trust; the world's
-    own server resolves to its private front and verifies with the world's CA. Only addresses and outcomes are kept."""
+    """The live names resolve publicly through the world's DNS and verify, for their names, with the container's
+    trust; the world's own server resolves to exactly the world's front and verifies, for its name, with the world's
+    CA alone. Each handshake dials an address just resolved. Only addresses and outcomes are kept."""
     cli = f"{state['project']}-cli"
     record = {}
     for host in LIVE_HOSTS:
@@ -122,15 +133,55 @@ def forwarding_checks(state: dict, run) -> dict:
             raise CheckFailed(
                 f"{host} resolves to non-public addresses in the world: {private}"
             )
-        tls_verified(cli, host, run)
-        record[host] = {"addresses": found, "public": True, "tls": "verified"}
+        tls_verified(cli, host, found[0], run)
+        record[host] = {
+            "addresses": found,
+            "dialled": found[0],
+            "public": True,
+            "tls": "verified",
+        }
     own = state["server"]["host"]
     found = addresses(cli, own, run)
-    if any(ipaddress.ip_address(a).is_global for a in found):
-        raise CheckFailed(f"the world's own {own} resolves publicly: {found}")
-    tls_verified(cli, own, run)
-    record[own] = {"addresses": found, "public": False, "tls": "verified"}
+    if found != [installed_world.FRONT_IP]:
+        raise CheckFailed(
+            f"the world's own {own} resolves to {found}, not its front {installed_world.FRONT_IP}"
+        )
+    tls_verified(cli, own, found[0], run, world_ca=True)
+    record[own] = {
+        "addresses": found,
+        "dialled": found[0],
+        "public": False,
+        "tls": "verified by the world CA",
+    }
     return record
+
+
+def handoff_text(work: Path) -> str:
+    """WORK/manual.json, the founder half's hand-off, read and checked: the ox case's, naming both terminals and
+    what removal needs."""
+    try:
+        text = (work / "manual.json").read_text(encoding="utf-8")
+        handoff = json.loads(text)
+    except (OSError, ValueError) as error:
+        raise CheckFailed(f"no readable hand-off: {type(error).__name__}: {error}")
+    needed = (
+        "team",
+        "team_name",
+        "namespace",
+        "founder_id",
+        "founder_home",
+        "founder_terminal",
+        "colleague_terminal",
+    )
+    if (
+        not isinstance(handoff, dict)
+        or handoff.get("case") != CASE
+        or any(not handoff.get(k) for k in needed)
+    ):
+        raise CheckFailed(
+            f"the hand-off is not the ox case's: it must name {', '.join(needed)}"
+        )
+    return text
 
 
 def founder_half(work: Path, pair: dict, built: dict, environ, run) -> None:
@@ -192,6 +243,7 @@ def up(
         (work / "forwarding-check.json").write_text(
             json.dumps(checks, indent=2) + "\n", encoding="utf-8"
         )
+        handoff = handoff_text(work)
     except BaseException as error:
         print(
             f"ox did not reach the hand-off: {type(error).__name__}: {error}\n"
@@ -201,7 +253,7 @@ def up(
         if isinstance(error, Exception):
             return 1
         raise
-    print((work / "manual.json").read_text(encoding="utf-8"), end="")
+    print(handoff, end="")
     return 0
 
 

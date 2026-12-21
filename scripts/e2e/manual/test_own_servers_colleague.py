@@ -21,35 +21,63 @@ BUILT = {
     "founder_read": {"path": "/r"},
 }
 PAIR = {"archive": "/a", "installer": "/i", "receipt": "/c"}
-LIVE = "104.18.0.1"
-FRONT = "10.243.17.3"
+DASHBOARD, REGISTRY = "104.18.0.1", "104.18.0.2"
+FRONT = ox.installed_world.FRONT_IP
+HANDOFF = {
+    "case": "ox",
+    "team": "main:awebai.org",
+    "team_name": "main",
+    "namespace": "awebai.org",
+    "founder_id": "did:aw:F",
+    "founder_home": "/w/homes/main",
+    "founder_terminal": ["bash"],
+    "colleague_terminal": ["bash"],
+}
 
 
 def done(argv, code=0, out="", err=""):
     return subprocess.CompletedProcess(argv, code, out, err)
 
 
+def option(command, name):
+    words = command.split()
+    return words[words.index(name) + 1] if name in words else None
+
+
 class Docker:
-    """getent and openssl inside the CLI container, and the founder's journey, scripted."""
+    """getent and openssl inside the CLI container, and the founder's journey, scripted. CERTS maps an address to
+    the certificate it serves: (the name it is for, "public" or "world" for who issued it). A handshake verifies
+    only when the dialled address serves a certificate for the -verify_hostname name (also the SNI name), issued
+    by a root the command trusts: the public roots, unless it pins the world CA alone."""
 
     def __init__(
-        self, addresses=None, unverified=(), journey="passed", journey_raises=None
+        self,
+        addresses=None,
+        certs=None,
+        journey="passed",
+        journey_raises=None,
+        handoff=HANDOFF,
     ):
         self.addresses = {
-            "dashboard.aweb.ai": [LIVE],
-            "api.awdid.org": [LIVE],
+            "dashboard.aweb.ai": [DASHBOARD],
+            "api.awdid.org": [REGISTRY],
             "service.awebai.org": [FRONT],
         }
         self.addresses.update(addresses or {})
-        self.unverified, self.journey, self.journey_raises = (
-            set(unverified),
+        self.certs = {
+            DASHBOARD: ("dashboard.aweb.ai", "public"),
+            REGISTRY: ("api.awdid.org", "public"),
+            FRONT: ("service.awebai.org", "world"),
+        }
+        self.certs.update(certs or {})
+        self.journey, self.journey_raises, self.handoff = (
             journey,
             journey_raises,
+            handoff,
         )
-        self.calls = []
+        self.dialled = []
 
     def __call__(self, argv, **kwargs):
-        self.calls.append(argv)
         if argv[:1] == [ox.sys.executable]:
             if self.journey_raises:
                 raise self.journey_raises
@@ -57,7 +85,8 @@ class Docker:
             (work / "journey.json").write_text(
                 json.dumps({"result": self.journey, "step": 3, "reason": "r"})
             )
-            (work / "manual.json").write_text('{"case": "ox"}\n')
+            if self.handoff is not None:
+                (work / "manual.json").write_text(json.dumps(self.handoff) + "\n")
             return done(argv, 0 if self.journey == "passed" else 1)
         if "getent" in argv:
             found = self.addresses.get(argv[-1], [])
@@ -66,33 +95,43 @@ class Docker:
                 0 if found else 2,
                 "".join(f"{a} STREAM {argv[-1]}\n" for a in found),
             )
-        host = argv[-1].split(" -connect ")[1].split(":")[0]
-        if host in self.unverified:
-            return done(
-                argv,
-                1,
-                "",
-                "verify error:num=20:unable to get local issuer certificate\n",
-            )
-        return done(argv, 0, "", "CONNECTION ESTABLISHED\nVerification: OK\n")
+        command = argv[-1]
+        address = option(command, "-connect").rsplit(":", 1)[0]
+        self.dialled.append(address)
+        name, issuer = self.certs.get(address, (None, None))
+        world_only = (
+            option(command, "-CAfile") == ox.WORLD_CA
+            and "-no-CApath" in command.split()
+            and "-no-CAstore" in command.split()
+        )
+        trusted = issuer == ("world" if world_only else "public")
+        named = (
+            option(command, "-verify_hostname")
+            == name
+            == option(command, "-servername")
+        )
+        if name and trusted and named:
+            return done(argv, 0, "", "CONNECTION ESTABLISHED\nVerification: OK\n")
+        return done(argv, 1, "", "verify error\n")
 
 
 class World:
-    def __init__(self, start_raises=None, forward=True):
-        self.start_raises, self.forward, self.downs = start_raises, forward, []
+    def __init__(self, start_raises=None):
+        self.start_raises, self.downs, self.started = start_raises, [], False
 
     def claim(self, work, awid, cli, **shape):
         work.mkdir(parents=True)
         self.shape = shape
         state = {
             "project": PROJECT,
-            "forward_dns": shape["forward_dns"] and self.forward,
+            "forward_dns": shape["forward_dns"],
             "server": {"host": "service.awebai.org"},
         }
         (work / "state.json").write_text(json.dumps(state))
         return state
 
     def start(self, work, state, run):
+        self.started = True
         if self.start_raises:
             raise self.start_raises
         return state
@@ -127,56 +166,123 @@ class Driver(unittest.TestCase):
         return code, stdout.getvalue(), stderr.getvalue()
 
     def test_a_passing_founder_half_and_checks_hand_off_and_leave_the_world_up(self):
-        world = World()
-        code, stdout, _ = self.up(Docker(), world)
+        world, docker = World(), Docker()
+        code, stdout, _ = self.up(docker, world)
         self.assertEqual(code, 0)
-        self.assertEqual(stdout, '{"case": "ox"}\n')
+        self.assertEqual(json.loads(stdout), HANDOFF)
         self.assertEqual(world.downs, [])
         self.assertTrue(world.shape["forward_dns"])
+        # Each handshake dials an address its name was just checked to resolve to.
+        self.assertEqual(docker.dialled, [DASHBOARD, REGISTRY, FRONT])
         checks = json.loads(
             (self.out / "cases" / "ox" / "forwarding-check.json").read_text()
         )
         self.assertEqual(
             checks["api.awdid.org"],
-            {"addresses": [LIVE], "public": True, "tls": "verified"},
+            {
+                "addresses": [REGISTRY],
+                "dialled": REGISTRY,
+                "public": True,
+                "tls": "verified",
+            },
         )
-        self.assertEqual(checks["service.awebai.org"]["public"], False)
+        self.assertEqual(checks["service.awebai.org"]["addresses"], [FRONT])
+        self.assertEqual(
+            checks["service.awebai.org"]["tls"], "verified by the world CA"
+        )
         owner = json.loads((self.out / ox.OWNER).read_text())
         self.assertEqual(owner["project"], PROJECT)
 
     def test_every_failure_before_the_hand_off_names_the_down_command_and_hands_nothing_off(
         self,
     ):
-        for docker, world in (
-            (Docker(journey_raises=subprocess.TimeoutExpired("j", 1800)), World()),
-            (Docker(journey="failed"), World()),
-            (Docker(), World(start_raises=ox.installed_world.WorldNotReady("dns"))),
-            (
+        cases = {
+            "founder timeout": (
+                "TimeoutExpired",
+                Docker(journey_raises=subprocess.TimeoutExpired("j", 1800)),
+                World(),
+            ),
+            "founder failed": (
+                "the founder half failed at step 3",
+                Docker(journey="failed"),
+                World(),
+            ),
+            "world not ready": (
+                "WorldNotReady",
+                Docker(),
+                World(start_raises=ox.installed_world.WorldNotReady("dns")),
+            ),
+            "a live name answered by the world": (
+                "api.awdid.org resolves to non-public addresses",
                 Docker(addresses={"api.awdid.org": [FRONT]}),
                 World(),
-            ),  # the world answered for a live name
-            (Docker(addresses={"dashboard.aweb.ai": []}), World()),  # not forwarded
-            (
-                Docker(unverified={"dashboard.aweb.ai"}),
+            ),
+            "a live name not forwarded": (
+                "dashboard.aweb.ai does not resolve",
+                Docker(addresses={"dashboard.aweb.ai": []}),
                 World(),
-            ),  # the public roots are missing
-            (
-                Docker(unverified={"service.awebai.org"}),
+            ),
+            "public roots missing": (
+                "dashboard.aweb.ai: TLS did not verify",
+                Docker(certs={DASHBOARD: ("dashboard.aweb.ai", "world")}),
                 World(),
-            ),  # the world's CA is missing
-            (
-                Docker(addresses={"service.awebai.org": [LIVE]}),
+            ),
+            "trusted, for another name": (
+                "dashboard.aweb.ai: TLS did not verify",
+                Docker(certs={DASHBOARD: ("other.example", "public")}),
                 World(),
-            ),  # the world's own name is not its own
-        ):
+            ),
+            "the front not by the world CA": (
+                "service.awebai.org: TLS did not verify",
+                Docker(certs={FRONT: ("service.awebai.org", "public")}),
+                World(),
+            ),
+            "the world's CA, another name": (
+                "service.awebai.org: TLS did not verify",
+                Docker(certs={FRONT: ("registry.founder.test", "world")}),
+                World(),
+            ),
+            "the own name public": (
+                "not its front",
+                Docker(addresses={"service.awebai.org": [DASHBOARD]}),
+                World(),
+            ),
+            "private, but not the front": (
+                "not its front",
+                Docker(addresses={"service.awebai.org": ["10.9.9.9"]}),
+                World(),
+            ),
+            "no hand-off": ("no readable hand-off", Docker(handoff=None), World()),
+            "a hand-off removal cannot use": (
+                "the hand-off is not the ox case's",
+                Docker(handoff={**HANDOFF, "founder_home": ""}),
+                World(),
+            ),
+            "another case's hand-off": (
+                "the hand-off is not the ox case's",
+                Docker(handoff={**HANDOFF, "case": "o"}),
+                World(),
+            ),
+        }
+        for name, (said, docker, world) in cases.items():
             self.out = Path(tempfile.mkdtemp()) / "out"
             code, stdout, stderr = self.up(docker, world)
-            self.assertEqual(code, 1, stderr)
-            self.assertEqual(stdout, "")
-            self.assertIn(ox.down_command(self.out), stderr)
-            self.assertIn(PROJECT, stderr)
-            self.assertEqual(world.downs, [])
-            self.assertTrue((self.out / ox.OWNER).is_file())
+            self.assertEqual(code, 1, name)
+            self.assertEqual(stdout, "", name)
+            self.assertIn(ox.down_command(self.out), stderr, name)
+            self.assertIn(PROJECT, stderr, name)
+            self.assertIn(said, stderr, name)
+            self.assertEqual(world.downs, [], name)
+            self.assertTrue((self.out / ox.OWNER).is_file(), name)
+
+    def test_a_failed_owner_record_starts_no_world(self):
+        world = World()
+        with mock.patch.object(
+            ox, "owner_path", lambda out: out / "missing" / ox.OWNER
+        ):
+            with self.assertRaises(OSError):
+                self.up(Docker(), world)
+        self.assertFalse(world.started)
 
     def test_up_refuses_an_out_that_exists(self):
         self.out.mkdir(parents=True)
