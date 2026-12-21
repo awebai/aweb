@@ -1,0 +1,70 @@
+# packages/channel-core is released code: the Claude Code channel plugin and
+# the pi extension build it in, and aweb embeds two builds of it
+# (cli/go/aweb/internal/channelstdio and internal/wake), as the frozen aw does
+# one (cli/go/internal/wake). This runs its tests and checks that every
+# committed build still matches its source, so a channel-core change cannot
+# land with a stale embedded bundle.
+name: Channel core
+
+on:
+  push:
+    branches: [one-organisation]
+    paths:
+      - "packages/**"
+      - "cli/go/aweb/internal/channelstdio/**"
+      - "cli/go/aweb/internal/wake/**"
+      - "cli/go/internal/wake/**"
+      - "scripts/check-aweb-channel-stdio-bundle.sh"
+      - "scripts/check-wake-channel-core-bundle.sh"
+      - ".github/workflows/channel-core.yml"
+  pull_request:
+    branches: [one-organisation]
+    paths:
+      - "packages/**"
+      - "cli/go/aweb/internal/channelstdio/**"
+      - "cli/go/aweb/internal/wake/**"
+      - "cli/go/internal/wake/**"
+      - "scripts/check-aweb-channel-stdio-bundle.sh"
+      - "scripts/check-wake-channel-core-bundle.sh"
+      - ".github/workflows/channel-core.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: channel-core-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/one-organisation' }}
+
+jobs:
+  channel-core:
+    name: channel-core tests and embedded bundles
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The frozen aw bundle is compared with origin/main's.
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install channel-core and the pinned bundler
+        run: |
+          npm ci --no-audit --no-fund --prefix packages/channel-core
+          npm ci --no-audit --no-fund --prefix packages/channel
+      - name: channel-core tests
+        working-directory: packages/channel-core
+        run: npx vitest run
+      - name: aweb's channel stdio bundle matches its source
+        run: |
+          scripts/check-aweb-channel-stdio-bundle.sh
+          scripts/check-aweb-channel-stdio-bundle.sh --self-test
+      - name: aweb's wake runner bundle matches its source
+        run: |
+          scripts/check-aweb-channel-stdio-bundle.sh --artifact wake-runner
+          scripts/check-aweb-channel-stdio-bundle.sh --artifact wake-runner --self-test
+      - name: The frozen aw wake bundle is main's
+        run: |
+          scripts/check-wake-channel-core-bundle.sh
+          scripts/check-wake-channel-core-bundle.sh --self-test
