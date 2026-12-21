@@ -25,7 +25,7 @@ from aweb.messaging.mail_attribution import (
     readable_mail_sql,
 )
 from aweb.messaging.mail_summary import mail_unread_total_sql
-from aweb.messaging.replacement_announcements import replacement_announcements_for
+from aweb.messaging.replacement_announcements import announcements_by_message
 from aweb.messaging.thread_notices import ACTIONABLE_MAIL_SQL, UNREAD_MAIL_SQL
 
 from aweb.identity_auth_deps import auth_dids, participant_dids
@@ -131,16 +131,6 @@ class AckResponse(BaseModel):
     acknowledged_at: str
 
 
-def _signer_did_key(row) -> str | None:
-    """The did:key named by the message's signed payload, if any."""
-    try:
-        signed = json.loads(row.get("signed_payload") or "")
-    except ValueError:
-        return None
-    signer = signed.get("from_did") if isinstance(signed, dict) else None
-    return signer if isinstance(signer, str) and signer.startswith("did:key:") else None
-
-
 async def _inbox_response_from_rows(
     request,
     db,
@@ -180,17 +170,16 @@ async def _inbox_response_from_rows(
         or None
         for r in rows
     }
-    # An announcement names the replacement's did:key, which signed the
-    # message; the row's from_did is the stable did:aw.
-    signer_keys = {str(r["message_id"]): _signer_did_key(r) for r in rows}
-    replacements = await replacement_announcements_for(
+    replacements = await announcements_by_message(
         db,
-        {
-            (address, signer)
+        (
+            (
+                str(r["message_id"]),
+                sender_addresses[str(r["message_id"])],
+                r.get("signed_payload"),
+            )
             for r in rows
-            if (address := sender_addresses[str(r["message_id"])])
-            and (signer := signer_keys[str(r["message_id"])])
-        },
+        ),
     )
     messages = []
     for r in rows:
@@ -233,12 +222,7 @@ async def _inbox_response_from_rows(
                 to_stable_id=(identity_map.get(to_did, {}).get("stable_id") or None),
                 from_address=sender_addresses[str(r["message_id"])],
                 to_address=(identity_map.get(to_did, {}).get("address") or None),
-                replacement_announcement=replacements.get(
-                    (
-                        sender_addresses[str(r["message_id"])],
-                        signer_keys[str(r["message_id"])],
-                    )
-                ),
+                replacement_announcement=replacements.get(str(r["message_id"])),
                 signature=r.get("signature"),
                 signed_payload=r.get("signed_payload"),
                 id_chain=stored_id_chain(r.get("id_chain")),
