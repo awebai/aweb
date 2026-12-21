@@ -13,7 +13,7 @@ import (
 // one constant that exists to refuse it.
 func TestNoSourceNamesTheOldRegistryButTheRefusal(t *testing.T) {
 	root := filepath.Join("..", "..")
-	allowed := filepath.Join("internal", "registrysel", "registrysel.go") + `:const FrozenOrigin = "https://api.awid.ai"`
+	allowed := filepath.Join("awid", "registry_frozen.go") + `:const FrozenRegistryOrigin = "https://api.awid.ai"`
 	var found []string
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {

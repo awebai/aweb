@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 )
@@ -26,8 +25,8 @@ func (r frozenRecordTXT) LookupFederationTXT(_ context.Context, name string) (aw
 // with registry_frozen before any registry request: who named the origin
 // does not change it (aweb-cli.md §3).
 func TestAnAddressWhoseRecordNamesTheFrozenRegistryIsRefusedBeforeAnyRequest(t *testing.T) {
-	external := clientExternalResolver()
-	external.TXTResolver = frozenRecordTXT{registry: registrysel.FrozenOrigin}
+	// A plain resolver: the refusal is the client's own, set nowhere.
+	external := &awid.StrictFederationExternalResolver{TXTResolver: frozenRecordTXT{registry: registrysel.FrozenOrigin}}
 	external.HTTPFactory = func(origin string, _ []string, _ int64) (*http.Client, error) {
 		t.Errorf("a registry request was prepared for %s", origin)
 		return nil, errors.New("no request may be sent")
@@ -48,28 +47,5 @@ func TestASendRefusedForAFrozenRegistryIsRegistryFrozen(t *testing.T) {
 	var refused *refusal
 	if !errors.As(err, &refused) || refused.code != "registry_frozen" {
 		t.Fatalf("err = %#v, want the registry_frozen refusal", err)
-	}
-}
-
-// The home's registry resolver refuses the frozen registry wherever a
-// domain's record names it (the mechanism is tested in awid).
-func TestTheHomeRegistryResolverRefusesTheFrozenRegistry(t *testing.T) {
-	client, err := aweb.New("http://127.0.0.1:1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	resolver, err := pinnedRegistryResolver(client, "https://home-registry.example", "home.example/alice")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if resolver.RefuseOrigin == nil {
-		t.Fatal("the home's registry resolver has no origin refusal")
-	}
-	var frozen *registrysel.FrozenRegistryError
-	if err := resolver.RefuseOrigin(registrysel.FrozenOrigin, "_awid.frozen.example"); !errors.As(err, &frozen) || frozen.DNSName != "_awid.frozen.example" {
-		t.Fatalf("err = %v, want a registry_frozen refusal", err)
-	}
-	if err := resolver.RefuseOrigin("https://registry.modern.example", "_awid.modern.example"); err != nil {
-		t.Fatalf("a modern registry was refused: %v", err)
 	}
 }

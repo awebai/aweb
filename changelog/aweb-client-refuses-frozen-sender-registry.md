@@ -1,1 +1,1 @@
-- `aweb` refuses an address whose own `_awid` record names the old product's registry before any registry request; `mail send` and `chat send` report it as `registry_frozen`.
+- `aweb` refuses a domain whose own `_awid` record names the old product's registry in every registry read, before any request; `mail send` and `chat send` report it as `registry_frozen`.

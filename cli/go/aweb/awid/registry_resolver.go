@@ -110,18 +110,14 @@ type RegistryResolver struct {
 	Now                 func() time.Time
 	fallbackRegistryURL string
 	identityDomain      string
-	// RefuseOrigin, when set, may refuse a registry origin a domain's record
-	// names before it is cached or any request is made; authorityName is
-	// the _awid name that named it.
-	RefuseOrigin       func(origin, authorityName string) error
-	mu                 sync.Mutex
-	registryCache      map[string]cachedValue[DomainAuthority]
-	addressCache       map[string]cachedValue[*registryAddressCacheValue]
-	memberCache        map[string]cachedValue[*registryTeamMemberCacheValue]
-	keyCache           map[string]cachedValue[*DidKeyResolution]
-	headCache          map[string]*VerifiedLogHead
-	receivedRegistries map[string]*RegistryResolver
-	forcedReads        map[string]forcedRegistryRead
+	mu                  sync.Mutex
+	registryCache       map[string]cachedValue[DomainAuthority]
+	addressCache        map[string]cachedValue[*registryAddressCacheValue]
+	memberCache         map[string]cachedValue[*registryTeamMemberCacheValue]
+	keyCache            map[string]cachedValue[*DidKeyResolution]
+	headCache           map[string]*VerifiedLogHead
+	receivedRegistries  map[string]*RegistryResolver
+	forcedReads         map[string]forcedRegistryRead
 }
 
 // forcedRegistryRead is the last read a disagreeing cached answer forced for
@@ -788,10 +784,10 @@ func (r *RegistryResolver) discoverAuthority(ctx context.Context, domain string)
 			return DomainAuthority{}, fmt.Errorf("%s: %w", domain, ErrNoRegistrySelected)
 		}
 		authority.RegistryURL = fallback
-	} else if r.RefuseOrigin != nil {
-		if err := r.RefuseOrigin(authority.RegistryURL, authority.DNSName); err != nil {
-			return DomainAuthority{}, err
-		}
+	} else if FrozenRegistry(authority.RegistryURL) {
+		// The frozen registry is refused whoever named it, before it is
+		// cached or requested (aweb-cli.md §3).
+		return DomainAuthority{}, &FrozenRegistryError{Origin: authority.RegistryURL, DNSName: authority.DNSName}
 	}
 	r.storeRegistryCache(domain, authority, registryDiscoveryTTL)
 	return authority, nil

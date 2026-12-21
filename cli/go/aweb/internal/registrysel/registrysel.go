@@ -11,15 +11,8 @@ import (
 )
 
 // FrozenRegistryError distinguishes a forbidden frozen origin from an outage.
-// Error text preserves the existing clean-client diagnostic.
-type FrozenRegistryError struct{ Origin, DNSName string }
-
-func (e *FrozenRegistryError) Error() string {
-	if e.DNSName != "" {
-		return fmt.Sprintf("%s names the frozen registry %s", e.DNSName, e.Origin)
-	}
-	return fmt.Sprintf("the pinned registry %s is the frozen registry", e.Origin)
-}
+// Its one home is awid, whose registry clients refuse the origin themselves.
+type FrozenRegistryError = awid.FrozenRegistryError
 
 type RegistryMismatchError struct{ DNSName, Found, Expected string }
 
@@ -27,17 +20,12 @@ func (e *RegistryMismatchError) Error() string {
 	return fmt.Sprintf("%s names the registry %s, not this home's pinned registry %s", e.DNSName, e.Found, e.Expected)
 }
 
-// FrozenOrigin is the frozen service's registry. The clean client never
-// selects it: it is named here only so that it can be refused wherever it is
-// named, pinned or discovered (docs/design/aweb-cli.md §3), and kept from
-// grants. It is not a default.
-const FrozenOrigin = "https://api.awid.ai"
+// FrozenOrigin is the frozen service's registry (awid.FrozenRegistryOrigin),
+// which a standing identity never uses (docs/design/aweb-cli.md §3).
+const FrozenOrigin = awid.FrozenRegistryOrigin
 
-// Frozen reports whether origin is the frozen service's registry, which a
-// standing identity never uses (docs/design/aweb-cli.md §3).
-func Frozen(origin string) bool {
-	return awid.SameRegistryOrigin(origin, FrozenOrigin)
-}
+// Frozen reports whether origin is the frozen service's registry.
+func Frozen(origin string) bool { return awid.FrozenRegistry(origin) }
 
 // CheckPin refuses, before any registry request, a domain with no _awid
 // record, a record that names the frozen registry, and a record that names a

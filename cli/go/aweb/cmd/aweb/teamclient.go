@@ -103,7 +103,6 @@ func pinnedRegistryResolver(c *aweb.Client, registryURL, address string) (*awid.
 		return nil, &registrysel.FrozenRegistryError{Origin: registryURL}
 	}
 	resolver := awid.NewRegistryResolver(c.Client.HTTPClient(), nil)
-	resolver.RefuseOrigin = refuseFrozenRegistry
 	if err := resolver.TrustRegistryOrigin(registryURL); err != nil {
 		return nil, err
 	}
@@ -212,7 +211,7 @@ func configureSenderResolution(c *aweb.Client, pins *awid.PinStore, pinPath stri
 		DeliveryTeamRegistry: teamRegistry,
 		DIDKey:               &awid.DIDKeyResolver{},
 		Registry:             registry,
-		External:             clientExternalResolver(),
+		External:             &awid.StrictFederationExternalResolver{},
 		Pin:                  &awid.PinResolver{Store: pins},
 		Team:                 &awid.TeamRosterResolver{Client: c.Client, TeamID: service.Team},
 	})
@@ -269,21 +268,4 @@ func continuationTeamClient(ctx context.Context, home standinghome.Home, team st
 		return nil, standinghome.Service{}, recovery
 	}
 	return c, signed.Service, nil
-}
-
-// clientExternalResolver is the clean client's resolver for an address held
-// at another registry. It refuses the frozen registry before any request,
-// whoever named it: the address's own _awid record or a configured pin
-// (aweb-cli.md §3).
-func clientExternalResolver() *awid.StrictFederationExternalResolver {
-	return &awid.StrictFederationExternalResolver{RefuseOrigin: refuseFrozenRegistry}
-}
-
-// refuseFrozenRegistry refuses the frozen registry, whoever named it, before
-// any request to it (aweb-cli.md §3).
-func refuseFrozenRegistry(origin, authorityName string) error {
-	if registrysel.Frozen(origin) {
-		return &registrysel.FrozenRegistryError{Origin: origin, DNSName: authorityName}
-	}
-	return nil
 }

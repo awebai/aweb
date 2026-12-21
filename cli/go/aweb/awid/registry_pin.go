@@ -284,5 +284,4 @@ func (r *RegistryResolver) inheritRegistryPolicy(from *RegistryResolver) {
 	r.pinnedMu.Lock()
 	r.pinnedHTTPClient = pinned
 	r.pinnedMu.Unlock()
-	r.RefuseOrigin = from.RefuseOrigin
 }

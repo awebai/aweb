@@ -25,11 +25,6 @@ type StrictFederationExternalResolver struct {
 	HTTPFactory   StrictFederationHTTPFactory
 	OriginContext FederationOriginContext
 	TLSConfig     *tls.Config
-	// RefuseOrigin, when set, may refuse the selected registry origin before
-	// any request is prepared; authorityName is the _awid name that selected
-	// it, or "" for a configured origin. The clean client refuses the frozen
-	// registry here (aweb-cli.md §3).
-	RefuseOrigin func(origin, authorityName string) error
 }
 
 type StrictFederationExternalEvidence struct {
@@ -147,10 +142,10 @@ func (r *StrictFederationExternalResolver) fetchEvidenceWithOrigin(ctx context.C
 		}
 	}
 	registryOrigin := authority.RegistryOrigin
-	if r.RefuseOrigin != nil {
-		if err := r.RefuseOrigin(registryOrigin, authority.AuthorityName); err != nil {
-			return nil, "", err
-		}
+	if FrozenRegistry(registryOrigin) {
+		// The frozen registry is refused whoever named it, before any
+		// request is prepared (aweb-cli.md §3).
+		return nil, "", &FrozenRegistryError{Origin: registryOrigin, DNSName: authority.AuthorityName}
 	}
 	var client *http.Client
 	var approved []string
