@@ -192,7 +192,7 @@ func formatTeamRemoveMember(v any) string {
 		sb.WriteString(fmt.Sprintf("Also %s, as it answers to this person: %s (%s)\n", agent.Status, agent.Alias, agent.CertificateID))
 	}
 	if len(out.Unattributed) > 0 {
-		sb.WriteString("Not attributable from the registry; revoke by --cert-id if they are this person's:\n")
+		sb.WriteString("Still in the team, as the registry does not tie them to this person; if they are theirs, remove each with aweb id team remove-member --cert-id:\n")
 		for _, member := range out.Unattributed {
 			sb.WriteString(fmt.Sprintf("  %s (%s): %s\n", member.Alias, member.CertificateID, member.Reason))
 		}
