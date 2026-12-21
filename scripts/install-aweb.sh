@@ -8,14 +8,20 @@
 # the release's checksums.txt. It refuses, and installs nothing, when
 # checksums.txt cannot be downloaded, has no single well-formed entry for a
 # file, or does not match it. There is no skip.
-#   AWEB_VERSION            the release to install; without it, the newest
-#                           aweb release that is not a release candidate
+# Until the signed release manifest (aweb-aegn.12.4), checksums.txt comes from
+# the same release as the files: it shows they downloaded whole and are the
+# release's, and authenticity rests on HTTPS to the release host.
+#   AWEB_VERSION            the release to install; without it, the highest
+#                           aweb-vX.Y.Z release that is not a release candidate
 #   AWEB_RELEASE_BASE_URL   an HTTPS mirror holding aweb-vVERSION/ releases,
-#                           which needs AWEB_VERSION
+#                           which needs AWEB_VERSION or AWEB_RELEASES_API_URL
+#   AWEB_RELEASES_API_URL   an HTTPS list of releases in GitHub's API form,
+#                           in place of github.com's (tests use it)
 #
-# Beside a release pair, as a gate stages one: the archive, its
-# aweb-release-pair and build-receipt.json in this file's directory. It
-# installs that pair, checking only what the receipt says.
+# From a release pair in a directory, only when asked, as a gate stages one:
+#   AWEB_INSTALL_FROM=DIR   install the archive, aweb-release-pair and
+#                           build-receipt.json in DIR, checking only what the
+#                           receipt says. Nothing is downloaded or verified.
 set -eu
 umask 077
 
@@ -64,27 +70,40 @@ platform() {
   esac
 }
 
-# fetch URL FILE: HTTPS only, failing on any HTTP error (cli/go/install.sh).
+# fetch URL FILE: HTTPS only, redirects included, failing on any HTTP error.
+# curl only: wget's --https-only does not hold on a single fetch's redirects.
 fetch() {
-  if command -v curl >/dev/null 2>&1; then
-    curl -fsSL --proto '=https' --tlsv1.2 -o "$2" "$1"
-  elif command -v wget >/dev/null 2>&1; then
-    wget -q --https-only -O "$2" "$1"
-  else
-    stop "install curl or wget first"
-  fi
+  curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 -o "$2" "$1"
 }
 
-# The newest aweb release that is not a release candidate.
+# The highest aweb-vX.Y.Z release that is neither a draft nor a release
+# candidate. Releases are listed newest first and include other products'
+# releases, so every page is read, up to ten.
 newest() {
-  fetch "https://api.github.com/repos/$REPOSITORY/releases?per_page=100" "$1/releases.json" \
-    || stop "could not list the aweb releases at github.com/$REPOSITORY; set AWEB_VERSION to the release to install"
+  api="${AWEB_RELEASES_API_URL:-https://api.github.com/repos/$REPOSITORY/releases}"
+  page=1
+  while :; do
+    fetch "$api?per_page=100&page=$page" "$1/releases-$page.json" \
+      || stop "could not list the aweb releases at $api; set AWEB_VERSION to the release to install"
+    count=$(node -p 'const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); Array.isArray(r) ? r.length : -1' "$1/releases-$page.json")
+    [ "$count" -ge 0 ] || stop "$api did not list releases; set AWEB_VERSION to the release to install"
+    [ "$count" -eq 100 ] && [ "$page" -lt 10 ] || break
+    page=$((page + 1))
+  done
   node -e '
-const releases = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
-const tag = releases.map((r) => !r.draft && !r.prerelease && r.tag_name).find((t) => /^aweb-v\d+\.\d+\.\d+$/.test(t || ""));
-if (!tag) process.exit(1);
-console.log(tag.slice("aweb-v".length));
-' "$1/releases.json" || stop "github.com/$REPOSITORY has no aweb release yet; set AWEB_VERSION to the release to install"
+const fs = require("fs"), path = require("path");
+const [dir, pages] = [process.argv[1], Number(process.argv[2])];
+const versions = [];
+for (let page = 1; page <= pages; page++) {
+  for (const r of JSON.parse(fs.readFileSync(path.join(dir, `releases-${page}.json`), "utf8"))) {
+    const m = !r.draft && !r.prerelease && /^aweb-v(\d+)\.(\d+)\.(\d+)$/.exec(r.tag_name || "");
+    if (m) versions.push(m.slice(1).map(Number));
+  }
+}
+if (!versions.length) process.exit(1);
+versions.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]);
+console.log(versions.pop().join("."));
+' "$1" "$page" || stop "found no aweb release in the newest $((page * 100)) releases at $api; set AWEB_VERSION to the release to install"
 }
 
 # verify DIR NAME...: each NAME has exactly one well-formed entry in
@@ -112,13 +131,21 @@ for (const name of names) {
 download() {
   version="${AWEB_VERSION:-}"
   base="${AWEB_RELEASE_BASE_URL:-}"
+  if [ -n "${AWEB_RELEASES_API_URL:-}" ]; then
+    case "$AWEB_RELEASES_API_URL" in
+      https://*) ;;
+      *) stop "AWEB_RELEASES_API_URL must be an https:// URL" ;;
+    esac
+  fi
   if [ -n "$base" ]; then
     case "$base" in
       https://*) ;;
       *) stop "AWEB_RELEASE_BASE_URL must be an https:// URL" ;;
     esac
-    [ -n "$version" ] || stop "AWEB_RELEASE_BASE_URL needs AWEB_VERSION, the release to install"
+    [ -n "$version" ] || [ -n "${AWEB_RELEASES_API_URL:-}" ] \
+      || stop "AWEB_RELEASE_BASE_URL needs AWEB_VERSION, the release to install"
   fi
+  command -v curl >/dev/null 2>&1 || stop "install curl first"
   if [ -n "$version" ]; then
     printf '%s\n' "$version" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$' \
       || stop "AWEB_VERSION must be X.Y.Z or X.Y.Z-rc.N, such as 1.2.3"
@@ -134,11 +161,12 @@ download() {
   echo "Downloading aweb $version for $target..."
   fetch "$url/checksums.txt" "$dir/checksums.txt" \
     || stop "could not download checksums.txt from $url, so the release cannot be verified; nothing was installed"
+  # The signed release manifest authenticates checksums.txt here, before
+  # anything else is downloaded (aweb-aegn.12.4).
   for file in "$receipt" "$installer" "$archive"; do
     fetch "$url/$file" "$dir/$file" || stop "could not download $file from $url; nothing was installed"
   done
   verify "$dir" "$receipt" "$installer" "$archive"
-  # The signed release manifest is checked here (aweb-aegn.12.4).
 
   node -e '
 const [file, version, target, archive, installer] = process.argv.slice(1);
@@ -150,9 +178,9 @@ if (receipt.archive !== archive || receipt.installer !== installer) refuse(`name
 ' "$dir/$receipt" "$version" "$target" "$archive" "$installer"
 }
 
-here=$(dirname "$0")
-if [ -f "$0" ] && [ -f "$here/build-receipt.json" ]; then
-  dir=$(cd "$here" && pwd) receipt=build-receipt.json
+if [ -n "${AWEB_INSTALL_FROM:-}" ]; then
+  [ -f "$AWEB_INSTALL_FROM/build-receipt.json" ] || stop "$AWEB_INSTALL_FROM has no build-receipt.json"
+  dir=$(cd "$AWEB_INSTALL_FROM" && pwd) receipt=build-receipt.json
 else
   download
 fi

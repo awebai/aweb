@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const INSTALLER = readFileSync(join(ROOT, 'scripts', 'install-aweb.sh'), 'utf8');
-const VERSION = '0.0.0-rc.1';
+const VERSION = '0.0.1';
 const PLATFORM = { 'darwin-arm64': 'darwin-arm64', 'linux-x64': 'linux-amd64' }[`${process.platform}-${process.arch}`];
 
 // The release and pair builders install into their output once, whose parent
@@ -46,7 +46,8 @@ before(async () => {
 const https = require('https'), fs = require('fs'), path = require('path');
 const [root, key, cert] = process.argv.slice(1);
 https.createServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, (req, res) => {
-  const file = path.join(root, decodeURIComponent(new URL(req.url, 'https://x').pathname));
+  const url = new URL(req.url, 'https://x'), page = url.searchParams.get('page');
+  const file = path.join(root, decodeURIComponent(url.pathname) + (page ? '.page' + page : ''));
   if (!file.startsWith(root + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) { res.writeHead(404); return res.end(); }
   res.writeHead(200); res.end(fs.readFileSync(file));
 }).listen(0, '127.0.0.1', function () { console.log(this.address().port); });
@@ -80,9 +81,10 @@ function rewrite(dir, name, edit) {
 }
 
 let homes = 0;
-function install({ url, version = VERSION, env = {}, path = process.env.PATH } = {}) {
+function install({ url, version = VERSION, env = {}, path = process.env.PATH, files = {} } = {}) {
   const home = join(root, `home-${++homes}`);
   mkdirSync(home, { mode: 0o700 });
+  for (const [name, content] of Object.entries(files)) writeFileSync(join(home, name), content);
   const variables = { HOME: home, PATH: path, CURL_CA_BUNDLE: ca, ...env };
   if (url !== undefined) variables.AWEB_RELEASE_BASE_URL = url;
   // null: no AWEB_VERSION at all.
@@ -166,4 +168,45 @@ test('a platform without a release is refused, naming the platforms that have on
     const rosetta = install({ url: release('rosetta'), path: fake('Darwin', 'x86_64', 1) });
     assert.equal(rosetta.status, 0, rosetta.stderr);
   }
+});
+
+// A release list in GitHub's API form, served as pages of at most 100.
+function list(name, releases) {
+  const dir = join(served, name);
+  mkdirSync(dir, { recursive: true });
+  for (let page = 1; page === 1 || (page - 1) * 100 < releases.length; page++) {
+    writeFileSync(join(dir, `releases.page${page}`), JSON.stringify(releases.slice((page - 1) * 100, page * 100)));
+  }
+  return `${base}/${name}/releases`;
+}
+const tagged = (tag, extra = {}) => ({ tag_name: tag, draft: false, prerelease: false, ...extra });
+
+test('without AWEB_VERSION it installs the highest aweb release, read from every page of the list', () => {
+  const url = release('newest');
+  // Newest first, as GitHub lists them: another product's hundred releases,
+  // an older aweb line patched after this one, a release candidate and a draft.
+  const releases = [
+    ...Array.from({ length: 100 }, (_, i) => tagged(`server-v1.${i}.0`)),
+    tagged('aweb-v0.0.0'), tagged('aweb-v0.0.2-rc.1', { prerelease: true }), tagged('aweb-v0.0.3', { draft: true }),
+    tagged(`aweb-v${VERSION}`), tagged('aweb-v0.0.1-rc.1', { prerelease: true }),
+  ];
+  const run = install({ url, version: null, env: { AWEB_RELEASES_API_URL: list('listed', releases) } });
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, new RegExp(`Downloading aweb ${VERSION.replaceAll('.', '\\.')} for`));
+  assert.equal(realpathSync(run.link), join(run.home, '.local', 'share', 'aweb', VERSION, 'aweb'));
+
+  refused(install({ url, version: null, env: { AWEB_RELEASES_API_URL: list('none', [tagged('server-v1.0.0'), tagged('aweb-v9.0.0-rc.1', { prerelease: true })]) } }),
+    /found no aweb release in the newest 100 releases/);
+  refused(install({ url, version: null, env: { AWEB_RELEASES_API_URL: `${base}/absent/releases` } }),
+    /could not list the aweb releases/);
+  refused(install({ url, version: null, env: { AWEB_RELEASES_API_URL: 'http://127.0.0.1:1/releases' } }),
+    /AWEB_RELEASES_API_URL must be an https:\/\/ URL/);
+});
+
+test('piped to sh, the directory it runs from never selects a local install', () => {
+  // What a pair beside an install.sh looked like: under curl | sh, $0 is "sh".
+  const run = install({ url: release('ambient'), files: { sh: '', 'build-receipt.json': '{"version":"9.9.9"}' } });
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /Downloading aweb/);
+  assert.equal(realpathSync(run.link), join(run.release, 'aweb'));
 });
