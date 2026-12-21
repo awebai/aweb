@@ -14,9 +14,10 @@ commit.
 | `pi-vX.Y.Z` | npm Pi extension |
 | `skills-vX.Y.Z` | npm skills package, unpinned marketplace source, and resumable hosted ZIP assets |
 | `a2a-gw-vX.Y.Z` | `ghcr.io/awebai/a2a-gateway` image |
+| `aweb-vX.Y.Z` | the `aweb` client: a GitHub Release on this repository (see [The aweb client](#the-aweb-client)) |
 
-Manifest-backed tags must equal the version in their package manifest. CLI and
-A2A gateway versions are explicit in their tags.
+Manifest-backed tags must equal the version in their package manifest. CLI,
+`aweb` and A2A gateway versions are explicit in their tags.
 
 The naapp applications and their packages (`aweb-naapp`, the Secrets and Logs
 images, the Secrets runner) release from `github.com/awebai/naapp`, not from
@@ -354,6 +355,33 @@ command.
 
 GitHub omits tag-push events when more than three tags are pushed together, so
 never batch this step.
+
+## The aweb client
+
+`aweb-vX.Y.Z` or `aweb-vX.Y.Z-rc.N` publishes the `aweb` client.
+`.github/workflows/aweb-release.yml` checks the tag, then runs
+`scripts/build-aweb-release.sh` once. That builds the release pair for each
+supported platform, darwin/arm64 and linux/amd64, from the tagged commit:
+- the archive;
+- that platform's `aweb-release-pair` installer;
+- the pair's build receipt.
+It writes `checksums.txt` over every file. The workflow publishes those bytes as
+the tag's GitHub Release on `awebai/aweb`, marked as a prerelease for an `-rc`.
+It publishes only while the tag on `origin` still names the commit the files
+were built from. It then downloads them again and verifies them, while the tag
+still names that commit. `--verify` refuses unless the directory holds exactly
+the six files of that version and `checksums.txt`, each matching, with every
+receipt naming that version, its platform and the commit.
+
+Build and check the same release locally, without publishing:
+
+```sh
+scripts/build-aweb-release.sh --version 1.2.3 --out "$HOME/aweb-release"
+scripts/build-aweb-release.sh --verify "$HOME/aweb-release" --version 1.2.3 --commit "$(git rev-parse HEAD)"
+```
+
+The output's parent directories must be writable only by you, because each pair
+is installed there once. A shared `/tmp` is refused.
 
 ## PyPI publication
 
