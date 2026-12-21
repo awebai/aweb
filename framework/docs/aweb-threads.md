@@ -168,6 +168,15 @@ one soul with `true`: its coordinator.
   the souls could not be read at all.
 - **Nothing enforces it.** The field only says the fact: an app uses it to
   decide where a thread goes, and no client refuses a thread by it.
+- **The thread an agent works for.** `oats spawn --for-thread
+  <conversation_id>` with `--thread-title <title>` (the agent opens its own
+  thread under that one) or `--doing <what it does there>` (it opens none,
+  and `--for-task <slug>` may name its Task) records the tie in the agent's
+  home, for its whole life. An `aweb status --json` row says it as
+  `forThread`, and the agent's state at that read as `liveState`
+  (`working`, `idle`, `stopped`, `failed`, or `null` for not known), so an
+  app can draw the agent in that thread's panel
+  ([the rows](desktop-cli-api.md#row-for-thread)).
 
 ## The quiet lines: a thread's state, a thread that starts, a thread's title
 
