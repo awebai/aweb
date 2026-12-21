@@ -9,12 +9,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/awebai/aw/aweb/internal/testhome"
 )
 
 // keyHolder is the repository's real key holder (key-holder/), run as its
@@ -39,7 +42,8 @@ type keyHolder struct {
 var keyHolderProject = sync.OnceValues(func() (string, error) {
 	project := filepath.Join(processDirectory, "../../../../../key-holder")
 	command := exec.Command("uv", "sync", "--offline", "--frozen", "--project", project)
-	command.Env = processEnviron
+	// uv needs the developer's home to discover managed Python.
+	command.Env = append(slices.Clone(processEnviron), "HOME="+testhome.Real)
 	if output, err := command.CombinedOutput(); err != nil {
 		return "", fmt.Errorf(
 			"cannot prepare the key-holder test dependencies offline: %w\n%s\nFrom the repository root, run: make prepare-native-cli-tests",
