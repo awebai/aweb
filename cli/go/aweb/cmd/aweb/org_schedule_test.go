@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -452,10 +454,47 @@ func TestTheGateCaseDiagnosticsKeepOnlyTheMirror(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	recorded := screenGitCalls(string(calls) + secret + "\n")
-	if strings.Contains(string(calls), secret) || recorded.Calls != 3 || recorded.Other != 1 ||
+	recorded := screenGitCalls(string(calls) + secret + "\nfetchx 1 not-found\nfetch 1 s3cret-reason\n")
+	if strings.Contains(string(calls), secret) || recorded.Calls != 3 || recorded.Other != 3 ||
 		!reflect.DeepEqual(recorded.Failed, []string{"ls-remote 128 not-a-repository"}) {
 		t.Fatalf("the recorded calls: %q, %+v", calls, recorded)
+	}
+
+	// The recorder passes git's stderr through as it is written, and a kill of
+	// its group leaves no scratch behind.
+	slowDir := t.TempDir()
+	slowGit := filepath.Join(slowDir, "slow-git")
+	writeFileMode(t, slowGit, "#!/bin/sh\nprintf 'live-marker\\n' >&2\nexec sleep 30\n", 0o755)
+	slowLog := filepath.Join(slowDir, "calls")
+	writeFileMode(t, filepath.Join(slowDir, "git"), gitRecorder(slowGit, slowLog), 0o755)
+	slow := exec.Command(filepath.Join(slowDir, "git"), "fetch", "origin")
+	slow.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	stderrPipe, err := slow.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := slow.Start(); err != nil {
+		t.Fatal(err)
+	}
+	seen := make(chan string, 1)
+	go func() {
+		line, _ := bufio.NewReader(stderrPipe).ReadString('\n')
+		seen <- line
+	}()
+	select {
+	case line := <-seen:
+		if line != "live-marker\n" {
+			t.Fatalf("the recorder's live stderr: %q", line)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the recorder held git's stderr back")
+	}
+	if err := syscall.Kill(-slow.Process.Pid, syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	_ = slow.Wait()
+	if left, _ := filepath.Glob(filepath.Join(slowDir, "git-stderr.*")); len(left) != 0 {
+		t.Fatalf("a killed recorder left its scratch: %v", left)
 	}
 }
 
@@ -559,22 +598,46 @@ func cacheInventory(dir string) cacheEntry {
 	return inventory
 }
 
+// The subcommands gitRecorder names, and the framework's not-found texts
+// (framework/lib/remote.mjs classifyText) it names a failed call's error by,
+// most particular first; anything else is "other" and "-".
+var (
+	gitRecorderVerbs = []string{"fetch", "ls-remote", "cat-file", "init", "config", "rev-parse", "ls-tree", "rev-list", "remote",
+		"show-ref", "update-ref", "for-each-ref", "clone", "worktree", "checkout", "archive", "hash-object", "merge-base", "log",
+		"show", "diff", "status", "branch", "tag", "commit", "add", "symbolic-ref", "other"}
+	gitRecorderReasons = []struct{ name, pattern string }{
+		{"repository-not-found", "repository not found"}, {"not-a-repository", "does not appear to be a git repository"},
+		{"no-such-file", "no such file or directory"}, {"not-our-ref", "not our ref"}, {"unadvertised-object", "unadvertised object"},
+		{"no-remote-ref", "couldn.t find remote ref"}, {"no-remote-ref", "remote ref .* not found"},
+		{"not-a-valid-object", "not a valid object name"}, {"not-a-tree", "not a tree object"}, {"bad-object", "bad object"},
+		{"not-a-valid-revision", "is not a valid revision"}, {"no-such-ref", "no such ref"}, {"not-found", "not found"},
+	}
+)
+
 // gitRecorder is a git that runs real and appends, for each call, a line to
-// log in fixed words only: the subcommand (from a fixed set), git's exit and
-// which of the framework's not-found texts (framework/lib/remote.mjs
-// classifyText) its error matched, or "-". Its standard streams pass through.
+// log in fixed words only: the subcommand (gitRecorderVerbs), git's exit and
+// which of gitRecorderReasons its error matched, or "-". Its streams pass
+// through as git writes them: stderr through tee into a scratch file in
+// log's directory, which a trap removes, as the case's own directory does if
+// the recorder is killed outright.
 func gitRecorder(real, log string) string {
 	q := func(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+	var reasons []string
+	for _, r := range gitRecorderReasons {
+		reasons = append(reasons, q(r.name+":"+r.pattern))
+	}
+	scratch := q(filepath.Join(filepath.Dir(log), "git-stderr.XXXXXX"))
 	return "#!/bin/sh\n" +
+		"err=; rcf=\ntrap 'rm -f \"$err\" \"$rcf\"' EXIT\ntrap 'exit 143' TERM INT HUP\n" +
 		"verb=other\nfor a in \"$@\"; do case \"$skip\" in 1) skip=; continue ;; esac\n" +
 		"  case \"$a\" in -C|-c) skip=1 ;; -*) ;; *) verb=\"$a\"; break ;; esac\ndone\n" +
-		"case \"$verb\" in fetch|ls-remote|cat-file|init|config|rev-parse|ls-tree|rev-list|remote|show-ref|update-ref|for-each-ref|clone|worktree|checkout|archive|hash-object|merge-base|log|show|diff|status|branch|tag|commit|add|symbolic-ref) ;; *) verb=other ;; esac\n" +
-		"err=$(mktemp) || exit 1\n" + q(real) + " \"$@\" 2>\"$err\"; rc=$?\ncat \"$err\" >&2\nwhy=-\n" +
-		"if [ \"$rc\" -ne 0 ]; then t=$(tr 'A-Z' 'a-z' <\"$err\")\n  for p in 'repository-not-found:repository not found' 'not-a-repository:does not appear to be a git repository' 'no-such-file:no such file or directory' " +
-		"'not-our-ref:not our ref' 'unadvertised-object:unadvertised object' 'no-remote-ref:couldn.t find remote ref' 'no-remote-ref:remote ref .* not found' 'not-a-valid-object:not a valid object name' " +
-		"'not-a-tree:not a tree object' 'bad-object:bad object' 'not-a-valid-revision:is not a valid revision' 'no-such-ref:no such ref' 'not-found:not found'; do\n" +
+		"case \"$verb\" in " + strings.Join(gitRecorderVerbs, "|") + ") ;; *) verb=other ;; esac\n" +
+		"err=$(mktemp " + scratch + ") && rcf=$(mktemp " + scratch + ") || exit 1\n" +
+		"{ { " + q(real) + " \"$@\"; echo $? >\"$rcf\"; } 2>&1 1>&3 3>&- | tee \"$err\" >&2 3>&-; } 3>&1\n" +
+		"rc=$(cat \"$rcf\"); [ -n \"$rc\" ] || rc=1\nwhy=-\n" +
+		"if [ \"$rc\" -ne 0 ]; then t=$(tr 'A-Z' 'a-z' <\"$err\")\n  for p in " + strings.Join(reasons, " ") + "; do\n" +
 		"    if printf '%s' \"$t\" | grep -Eq \"${p#*:}\"; then why=${p%%:*}; break; fi\n  done\nfi\n" +
-		"rm -f \"$err\"\nprintf '%s %s %s\\n' \"$verb\" \"$rc\" \"$why\" >>" + q(log) + "\nexit \"$rc\"\n"
+		"printf '%s %s %s\\n' \"$verb\" \"$rc\" \"$why\" >>" + q(log) + "\nexit \"$rc\"\n"
 }
 
 // gitCallRecord is the git calls gitRecorder logged: how many, and the
@@ -585,21 +648,27 @@ type gitCallRecord struct {
 	Other  int      `json:"other_lines"`
 }
 
-var gitCallForm = regexp.MustCompile(`^([a-z-]+) ([0-9]{1,3}) ([a-z-]+|-)$`)
-
+// screenGitCalls keeps of gitRecorder's log only lines in its form whose
+// subcommand and reason are its own; any other line is counted.
 func screenGitCalls(log string) gitCallRecord {
+	reasons := []string{"-"}
+	for _, r := range gitRecorderReasons {
+		reasons = append(reasons, r.name)
+	}
 	record := gitCallRecord{Failed: []string{}}
 	for _, line := range strings.Split(strings.TrimSpace(log), "\n") {
-		m := gitCallForm.FindStringSubmatch(line)
-		switch {
-		case line == "":
-		case m == nil:
+		if line == "" {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) != 3 || strings.Join(fields, " ") != line || !slices.Contains(gitRecorderVerbs, fields[0]) ||
+			!regexp.MustCompile(`^[0-9]{1,3}$`).MatchString(fields[1]) || !slices.Contains(reasons, fields[2]) {
 			record.Other++
-		default:
-			record.Calls++
-			if m[2] != "0" {
-				record.Failed = append(record.Failed, line)
-			}
+			continue
+		}
+		record.Calls++
+		if fields[1] != "0" {
+			record.Failed = append(record.Failed, line)
 		}
 	}
 	return record
