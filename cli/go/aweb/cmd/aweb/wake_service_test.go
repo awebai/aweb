@@ -259,10 +259,23 @@ func TestAddingTheMachineStartsItsWakeService(t *testing.T) {
 		return out.String(), err
 	}
 
+	// The machine is added and the service is not started: the command says
+	// both in its one refusal, never a success line alone, and fails, so a
+	// rerun starts the service (aweb-adyx.11.19, item 2, from the customer
+	// walk).
 	cannot := errors.New("the service cannot start here")
 	out, err := add(func() (wakeservice.Service, error) { return wakeservice.Service{}, cannot })
-	if !errors.Is(err, cannot) || strings.Count(out, "\n") != 1 || !strings.Contains(out, "is yours") || ticks != 0 {
+	if !errors.Is(err, cannot) || out != "" || ticks != 0 ||
+		err.Error() != "This machine is yours, but its wake service did not start: the service cannot start here. Once that is fixed, run aweb machine add again to start it." {
 		t.Fatalf("a service that cannot start: %q, %v, %d timers", out, err, ticks)
+	}
+	out, err = add(func() (wakeservice.Service, error) {
+		return wakeservice.Service{}, refuse("wake_service_proof", "the proof failed")
+	})
+	var refused *refusal
+	if !errors.As(err, &refused) || refused.code != "wake_service_proof" || refused.exit != 2 || out != "" ||
+		refused.message != "This machine is already yours, but its wake service did not start: the proof failed. Once that is fixed, run aweb machine add again to start it." {
+		t.Fatalf("a refused service: %q, %v", out, err)
 	}
 
 	// A machine that cannot have the service is added all the same.
@@ -308,13 +321,15 @@ func TestAddingTheMachineStartsItsWakeService(t *testing.T) {
 	}
 
 	// A timer that the framework fails to install leaves the machine added and
-	// its service running, and the add fails after saying both. (The PATH
-	// restored, the service is installed again with it.)
+	// its service running, and the add fails in one refusal that says so, with
+	// the cause's code. (The PATH restored, the service is installed again
+	// with it.)
 	t.Setenv("PATH", fullPath)
-	failed := &refusal{code: "machine_tick", message: "the timer that runs the organisation's automations: launchctl bootstrap failed", exit: 1}
+	failed := &refusal{code: "machine_tick", message: "launchctl bootstrap failed", exit: 1}
 	tick = func(context.Context) (machineTickOutput, error) { return machineTickOutput{}, failed }
 	out, err = add(selected)
-	if !errors.Is(err, failed) || out != "This machine is already yours.\nThe wake service now runs on this machine, so mail reaches your agents.\n" {
+	if !errors.As(err, &refused) || refused.code != "machine_tick" || refused.exit != 1 || out != "" ||
+		refused.message != "This machine is already yours and its wake service runs, but the timer of the organisation's automations was not installed: launchctl bootstrap failed. Once that is fixed, run aweb machine add again to install it." {
 		t.Fatalf("a timer that cannot be installed: %q, %v", out, err)
 	}
 }

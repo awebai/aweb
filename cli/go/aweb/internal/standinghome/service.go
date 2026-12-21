@@ -112,7 +112,7 @@ func (s SignedService) RecheckCredentials(home Home) error {
 // LoadSignedService is LoadService for a request signed under the checked
 // team's certificate. Besides what LoadService refuses, it refuses a
 // certificate for another team, or issued to another key than the home's, as
-// workspace connect's selection does, an identity record for another key, and
+// team connect's selection does, an identity record for another key, and
 // an installed chain the record reader refuses. A certificate issued to
 // another key is refused as a CertificateKeyMismatchError, returned with the
 // complete reading, for aw's continuation by a rotated global identity.
@@ -332,7 +332,7 @@ var afterServiceRead func()
 // canonical registry origin, the two must agree when both are set, and the
 // result is neither the frozen registry nor none. Refusals name the field,
 // never a value that may carry credentials. The service binding's reader
-// (LoadService) and the command that writes it (workspace connect) both use
+// (LoadService) and the command that writes it (team connect) both use
 // this one rule.
 //
 // The two pins may differ only for a home whose own installed chain (its
