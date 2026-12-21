@@ -4,6 +4,11 @@ aweb 9f12d80b (internal/orgcreate Result, finish_command from CommandName: the i
 import copy
 import json
 import unittest
+from unittest import mock
+from pathlib import Path
+import types
+import tempfile
+import subprocess
 
 import founder_journey as fj
 
@@ -1415,7 +1420,7 @@ class OwnServersStanding(unittest.TestCase):
         return "".join(json.dumps(line) + "\n" for line in lines)
 
     def test_a_sync_shows_ready_the_mail_verified_and_synced(self):
-        for code in (0, 124):
+        for code in (0, 143):
             fj.check_synced(
                 self.lines(self.READY, self.MAIL, self.SYNCED),
                 code,
@@ -1435,6 +1440,8 @@ class OwnServersStanding(unittest.TestCase):
         }
         for stdout, code in (
             (self.lines(self.READY, self.MAIL, self.SYNCED), 1),
+            (self.lines(self.READY, self.MAIL, self.SYNCED), 124),
+            (self.lines(self.READY, self.SYNCED, self.MAIL), 0),
             (self.lines(self.MAIL, self.READY, self.SYNCED), 0),
             (
                 self.lines(
@@ -1449,7 +1456,7 @@ class OwnServersStanding(unittest.TestCase):
             (self.lines(self.READY, other, self.SYNCED), 0),
             (self.lines(self.READY, self.MAIL, {"type": "withheld"}, self.SYNCED), 0),
             (self.lines(self.READY, self.MAIL, {"type": "error"}, self.SYNCED), 0),
-            ("", 124),
+            ("", 143),
             ("not json\n", 0),
         ):
             with (
@@ -1476,13 +1483,32 @@ class OwnServersStanding(unittest.TestCase):
         with self.assertRaises(fj.Unexpected):
             fj.check_revoked(answer, 0, "cert-b")
 
-    def test_a_removed_member_s_send_is_refused_and_delivers_nothing(self):
-        fj.check_refused_send('{"error": {"code": "standing_denied"}}\n', 2, "")
-        fj.check_refused_send("", 1, "aweb: http 403 standing_denied")
+    def test_a_removed_member_s_send_is_refused_by_its_revocation(self):
+        for code in sorted(fj.REVOCATION_REFUSALS):
+            self.assertEqual(
+                fj.check_refused_send(
+                    json.dumps({"error": {"code": code, "http_status": 403}}), 2, ""
+                ),
+                code,
+            )
+        fj.check_refused_send(
+            json.dumps(
+                {"error": {"code": "team_certificate_invalid", "reason": "revoked"}}
+            ),
+            2,
+            "",
+        )
         for stdout, code in (
             ('{"message_id": "m-9", "status": "delivered"}', 0),
             ('{"message_id": "m-9", "status": "delivered"}', 1),
             ("", 0),
+            ("", 125),
+            ("", 1),
+            ('{"error": {"code": "standing_denied"}}', 0),
+            ('{"error": {"code": "rate_limited"}}', 2),
+            ('{"error": {"code": "standing_unavailable"}}', 2),
+            ('{"error": {"code": "standing_denied"}, "message_id": "m-9"}', 2),
+            ("Error response from daemon: No such container", 125),
         ):
             with (
                 self.subTest(stdout=stdout, code=code),
@@ -1505,6 +1531,84 @@ class OwnServersStanding(unittest.TestCase):
         self.assertFalse(
             any(c.get("member_standing") for n, c in fj.CASES.items() if n != "o")
         )
+
+
+class OwnServersSteps(unittest.TestCase):
+    """Case o's steps against scripted calls: the refusal loop's bound, and the wake log kept only screened."""
+
+    class Result:
+        def __init__(self, code, stdout="", stderr=""):
+            self.returncode, self.stdout, self.stderr = code, stdout, stderr
+
+    def journey(self, answers):
+        journey = types.SimpleNamespace(calls_made=[], timeouts=[])
+
+        def native_raw(name, argv, env=(), stdin=None, cwd="/w/cwd", timeout=None):
+            journey.calls_made.append(name)
+            journey.timeouts.append(timeout)
+            return answers.pop(0)
+
+        journey.native_raw = native_raw
+        return journey
+
+    def test_a_refusal_is_awaited_past_an_unrelated_failure_each_try_given_the_time_left(
+        self,
+    ):
+        refused = json.dumps({"error": {"code": "standing_denied"}})
+        journey = self.journey(
+            [self.Result(125, "", "no such container"), self.Result(2, refused)]
+        )
+        with mock.patch.object(fj.time, "sleep"):
+            fj.Journey.refused_send(
+                journey, "o8", ["aweb", "mail", "send"], (), "/w/cwd"
+            )
+        self.assertEqual(journey.calls_made, ["o8-1", "o8-2"])
+        self.assertTrue(all(0 < t <= fj.REMOVAL_WAIT for t in journey.timeouts))
+
+    def test_no_refusal_within_the_bound_fails_with_the_last_answer(self):
+        now = [0.0]
+        delivered = json.dumps({"message_id": "m", "status": "delivered"})
+        journey = self.journey([self.Result(0, delivered) for _ in range(100)])
+
+        def sleep(seconds):
+            now[0] += seconds
+
+        with (
+            mock.patch.object(fj.time, "monotonic", lambda: now[0]),
+            mock.patch.object(fj.time, "sleep", sleep),
+        ):
+            with self.assertRaises(fj.Unexpected) as raised:
+                fj.Journey.refused_send(journey, "o8", ["aweb"], (), "/w/cwd")
+        self.assertIn("not refused within", str(raised.exception))
+        self.assertLessEqual(
+            len(journey.calls_made), fj.REMOVAL_WAIT // fj.REMOVAL_EVERY + 1
+        )
+
+    def test_the_wake_log_is_kept_only_screened(self):
+        token = "B" * 48
+        calls = Path(tempfile.mkdtemp())
+        names = []
+
+        def native_raw(name, argv, env=(), stdin=None, cwd="/w/cwd", timeout=None):
+            names.append(name)
+            return self.Result(0, json.dumps({"key_holder": {"teams": []}}))
+
+        journey = types.SimpleNamespace(
+            cli="c",
+            calls=calls,
+            step=0,
+            call=lambda name, argv, **k: (names.append(name), self.Result(0))[1],
+            native_raw=native_raw,
+            answer_of=lambda name, result: json.loads(result.stdout),
+        )
+        logged = subprocess.CompletedProcess([], 0, f"started\nsecret {token}\n", "")
+        with mock.patch.object(fj.subprocess, "run", return_value=logged):
+            with self.assertRaises(fj.Unexpected) as raised:
+                fj.Journey.start_founder_wake(journey)
+        self.assertEqual(names, ["o5-founder-wake", "o5-key-holder"])
+        kept = (calls / "01-founder-wake-log.txt").read_text()
+        self.assertEqual(kept, "started\nsecret [screened]\n")
+        self.assertNotIn(token, str(raised.exception))
 
 
 if __name__ == "__main__":

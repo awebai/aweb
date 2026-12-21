@@ -83,10 +83,13 @@ COLLEAGUE_START = f"{COLLEAGUE_HOME}/awebai"
 # what it holds.
 FOUNDER_WAKE_LOG = "/w/founder-wake.log"
 KEY_HOLDER_WAIT = 60
-# Case o: the founder's account, whose own home is HOME, as on her computer, and how much of her wake service's log
-# is kept as evidence, screened.
-FOUNDER_ACCOUNT = "machine"
+# Case o: how much of the founder's wake service's log is kept as evidence, screened.
 WAKE_LOG_LINES = 40
+# Case o: how long a mail sync has to show the message it is checked for and the receipt after it.
+SYNC_WAIT = 30
+# Case o: a removed member's send is refused with one of these codes in its --json error envelope (aweb
+# errors.go errorEnvelope): the server's standing refusals (aweb standing_admission) or the revoked certificate.
+REVOCATION_REFUSALS = {"standing_denied", "standing_invalid", "certificate_revoked"}
 # Case o: how long a removal has to reach the server (its standing feed is read every 5 s: awid member_standing
 # FeedFollower), tried every REMOVAL_EVERY seconds.
 REMOVAL_WAIT = 60
@@ -436,8 +439,9 @@ def check_message(answer: dict, exit_code: int, message_id: str, want: dict) -> 
 def check_synced(
     stdout: str, exit_code: int, team: str, message_id: str, sender: str
 ) -> None:
-    """`aweb mail sync --json`, stopped after its bound (exit 124) or ended (0): a ready line for TEAM first, then
-    MESSAGE_ID from SENDER, verified, and a synced line (mail_sync.go mailSyncLine); no error or withheld line."""
+    """`aweb mail sync --json`, its stdin closed once it had shown what was looked for (exit 0), or stopped after its
+    bound (143): a ready line for TEAM first, then MESSAGE_ID from SENDER, verified, and a synced line after it
+    (mail_sync.go mailSyncLine); no error or withheld line."""
     try:
         lines = [json.loads(line) for line in stdout.splitlines() if line.strip()]
     except ValueError as error:
@@ -445,40 +449,51 @@ def check_synced(
             f"the sync printed a line that is not JSON: {error}"
         ) from error
     kinds = [line.get("type") for line in lines]
-    mails = [
-        line.get("mail") or {}
-        for line in lines
+    found = [
+        index
+        for index, line in enumerate(lines)
         if line.get("type") == "mail"
         and (line.get("mail") or {}).get("message_id") == message_id
     ]
+    mail = lines[found[0]].get("mail") or {} if len(found) == 1 else {}
     ok = (
-        exit_code in (0, 124)
+        exit_code in (0, 143)
         and bool(lines)
         and lines[0] == {"type": "ready", "v": 1, "team": team}
-        and "synced" in kinds
+        and len(found) == 1
+        and "synced" in kinds[found[0] + 1 :]
         and not {"error", "withheld"} & set(kinds)
-        and len(mails) == 1
-        and mails[0].get("from_stable_id") == sender
-        and mails[0].get("verification_status") == "verified"
+        and mail.get("from_stable_id") == sender
+        and mail.get("verification_status") == "verified"
     )
     if not ok:
         raise Unexpected(
-            f"the sync exited {exit_code} with the lines {kinds} and {mails}; expected ready for {team}, "
-            f"{message_id} from {sender} verified, and synced"
+            f"the sync exited {exit_code} with the lines {kinds} and {mail}; expected ready for {team}, "
+            f"{message_id} from {sender} verified, then synced"
         )
 
 
-def check_refused_send(stdout: str, exit_code: int, stderr: str) -> None:
-    """A `mail send` after its sender's certificate was revoked: nonzero, and nothing delivered."""
+def check_refused_send(stdout: str, exit_code: int, stderr: str) -> str:
+    """A `mail send --json` after its sender's certificate was revoked: nonzero, and stdout exactly one error
+    envelope whose code is a revocation refusal, or whose reason is revoked; that code."""
     try:
-        answer = json.loads(stdout) if stdout.strip() else {}
+        answer = json.loads(stdout)
     except ValueError:
-        answer = {}
-    if exit_code == 0 or (isinstance(answer, dict) and answer.get("message_id")):
+        answer = None
+    error = answer.get("error") if isinstance(answer, dict) else None
+    code = error.get("code") if isinstance(error, dict) else None
+    refused = (
+        exit_code != 0
+        and isinstance(answer, dict)
+        and set(answer) == {"error"}
+        and (code in REVOCATION_REFUSALS or error.get("reason") == "revoked")
+    )
+    if not refused:
         raise Unexpected(
-            f"the removed member's send exited {exit_code} with {stdout.strip()[:400]} {stderr.strip()[:400]}; "
-            "expected a refusal"
+            f"the removed member's send exited {exit_code} with {stdout.strip()[:400]!r} "
+            f"{stderr.strip()[:400]!r}; expected a revocation refusal ({sorted(REVOCATION_REFUSALS)})"
         )
+    return code
 
 
 def screened(text: str, lines: int = WAKE_LOG_LINES) -> str:
@@ -1798,6 +1813,7 @@ class Journey:
         env=(),
         stdin: str | None = None,
         cwd: str = "/w/cwd",
+        timeout: float | None = None,
     ) -> subprocess.CompletedProcess:
         """A native call in the CLI container with no terminal, judged by the caller from its raw result."""
         return self.call(
@@ -1813,6 +1829,7 @@ class Journey:
                 *argv,
             ],
             stdin,
+            timeout=timeout,
         )
 
     def native_ok(self, name: str, argv: list[str], env=()) -> dict:
@@ -3417,35 +3434,20 @@ class Journey:
             {**founder_says, "subject": "Welcome", "body": "From the founder"},
         )
         # O4: each of them syncs their mail to a program, the colleague through their own registry's standing.
-        synced = self.native_raw(
+        self.synced(
             "o4-bob-sync",
-            [
-                *("timeout", "20", CLI, "--json", "mail", "sync"),
-                *("--human", bob, "--human-domain", SECOND_DOMAIN, "--team", main),
-            ],
+            ["--human", bob, "--human-domain", SECOND_DOMAIN, "--team", main],
+            message,
+            first["founder_id"],
             env=bob_env,
-            stdin="",
             cwd=COLLEAGUE_HOME,
         )
-        check_synced(
-            synced.stdout, synced.returncode, main, message, first["founder_id"]
-        )
-        synced = self.native_raw(
+        self.synced(
             "o4-founder-sync",
-            [
-                *("timeout", "20", CLI, "--json", "mail", "sync"),
-                *(
-                    "--human",
-                    first["founder_id"],
-                    "--human-domain",
-                    DOMAIN,
-                    "--team",
-                    main,
-                ),
-            ],
-            stdin="",
+            ["--human", first["founder_id"], "--human-domain", DOMAIN, "--team", main],
+            hello,
+            bob,
         )
-        check_synced(synced.stdout, synced.returncode, main, hello, bob)
         # O5: the founder's computer runs her wake service, whose key holder holds main's key.
         self.start_founder_wake()
         # O6: the colleague adds their computer and starts an agent there, from the directory the join left them;
@@ -3574,21 +3576,62 @@ class Journey:
         self.roster(first)
 
     def founder_account(self) -> None:
-        """The founder's computer as she has it: her account's own home is the HOME she runs aweb in, so the
-        founding's key holder can have its wake service (aweb wake_service.go ownHome)."""
-        field = r"[^:]*:"
+        """The founder's computer as she has it: the account she runs aweb as, the CLI container's user, has the HOME
+        she runs it in as its own home, so her founding's key holder can have its wake service (aweb wake_service.go
+        ownHome). Checked as that same user."""
+        uid, gid = self.user.split(":")
         changed = self.call(
             "o-founder-account",
             [
                 *("docker", "exec", "--user", "0", self.cli, "sh", "-eu", "-c"),
-                f"sed -i 's#^\\({FOUNDER_ACCOUNT}:{field * 4}\\)[^:]*:#\\1/w/user:#' /etc/passwd; "
-                f"getent passwd {FOUNDER_ACCOUNT} | cut -d: -f6",
+                f'name=$(getent passwd {uid} | cut -d: -f1); if [ -z "$name" ]; then '
+                f"echo 'founder:x:{uid}:{gid}::/w/user:/bin/sh' >> /etc/passwd; else "
+                'sed -i "s#^\\($name:[^:]*:[^:]*:[^:]*:[^:]*:\\)[^:]*:#\\1/w/user:#" /etc/passwd; fi',
             ],
         )
-        if changed.returncode or changed.stdout.strip() != "/w/user":
+        if changed.returncode:
             raise Unexpected(
-                f"the founder's account home is {changed.stdout.strip()!r}, not /w/user: {changed.stderr.strip()}"
+                f"the founder's account was not set up: {changed.stderr.strip()}"
             )
+        home = self.native_raw(
+            "o-founder-account-home",
+            ["sh", "-c", 'getent passwd "$(id -u)" | cut -d: -f6'],
+        )
+        if home.returncode or home.stdout.strip() != "/w/user":
+            raise Unexpected(
+                f"the founder's account home is {home.stdout.strip()!r}, not /w/user: {home.stderr.strip()}"
+            )
+
+    def synced(
+        self,
+        name: str,
+        select: list[str],
+        message_id: str,
+        sender: str,
+        env=(),
+        cwd: str = "/w/cwd",
+    ) -> None:
+        """`aweb --json mail sync SELECT`, its stdin held open until it has shown MESSAGE_ID and a synced line after
+        it, or SYNC_WAIT passes; then its stdin closes, which ends it, and it is stopped if it has not ended within
+        5 s. Judged by check_synced."""
+        sync = shlex.join([CLI, "--json", "mail", "sync", *select])
+        mark = shlex.quote(f'"message_id":"{message_id}"')
+        script = (
+            'f=$(mktemp -u); out=$(mktemp); mkfifo "$f"; '
+            f'sleep {SYNC_WAIT} > "$f" & holder=$!; '
+            f'{sync} < "$f" > "$out" 2>/dev/null & pid=$!; '
+            f"end=$(( $(date +%s) + {SYNC_WAIT} )); "
+            'while kill -0 "$pid" 2>/dev/null && [ "$(date +%s)" -lt "$end" ]; do '
+            f'awk -v m={mark} \'index($0, m) {{ seen = 1; next }} seen && index($0, "\\"type\\":\\"synced\\"") {{ found = 1 }} '
+            'END { exit !found }\' "$out" && break; sleep 1; done; '
+            'kill "$holder" 2>/dev/null; i=0; '
+            'while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 5 ]; do sleep 1; i=$((i + 1)); done; '
+            'kill "$pid" 2>/dev/null; wait "$pid"; code=$?; cat "$out"; rm -f "$f" "$out"; exit "$code"'
+        )
+        result = self.native_raw(
+            name, ["sh", "-c", script], env=env, cwd=cwd, timeout=SYNC_WAIT + 30
+        )
+        check_synced(result.stdout, result.returncode, select[-1], message_id, sender)
 
     def remove(self, name: str, certificate_id: str) -> None:
         """The founder removes CERTIFICATE_ID from main with her founding's admin key."""
@@ -3604,10 +3647,10 @@ class Journey:
 
     def refused_send(self, name: str, argv: list[str], env, cwd: str) -> None:
         """ARGV, a mail send to the founder, refused within REMOVAL_WAIT: tried every REMOVAL_EVERY seconds, each try
-        its own numbered call."""
+        its own numbered call given only the time left."""
         end = time.monotonic() + REMOVAL_WAIT
-        attempt = 0
-        while True:
+        attempt, last = 0, "no try"
+        while (left := end - time.monotonic()) > 0:
             attempt += 1
             result = self.native_raw(
                 f"{name}-{attempt}",
@@ -3618,14 +3661,15 @@ class Journey:
                 ],
                 env=env,
                 cwd=cwd,
+                timeout=left,
             )
             try:
                 check_refused_send(result.stdout, result.returncode, result.stderr)
                 return
-            except Unexpected:
-                if time.monotonic() >= end:
-                    raise
-            time.sleep(REMOVAL_EVERY)
+            except Unexpected as refused:
+                last = str(refused)
+            time.sleep(max(0.0, min(REMOVAL_EVERY, end - time.monotonic())))
+        raise Unexpected(f"{name}: not refused within {REMOVAL_WAIT}s: {last}")
 
     def start_founder_wake(self) -> None:
         """The founder's wake service, supervised as aweb says to where no service manager runs (team_key_holder.go
@@ -3650,10 +3694,24 @@ class Journey:
             '[ "$(date +%s)" -lt "$end" ] || break; sleep 1; done; printf "%s\\n" "$out"'
         )
         status = self.native_raw("o5-key-holder", ["sh", "-c", wait])
-        log = self.native_raw("o5-founder-wake-log", ["cat", FOUNDER_WAKE_LOG])
+        # Read outside the numbered calls, which keep their whole output: only the screened tail is kept.
+        try:
+            read = subprocess.run(
+                ["docker", "exec", self.cli, "cat", FOUNDER_WAKE_LOG],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            logged = (
+                read.stdout
+                if read.returncode == 0
+                else f"(not read: exit {read.returncode})"
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            logged = f"(not read: {type(error).__name__})"
         self.step += 1
         (self.calls / f"{self.step:02d}-founder-wake-log.txt").write_text(
-            screened(log.stdout), encoding="utf-8"
+            screened(logged), encoding="utf-8"
         )
         try:
             check_key_holder(
@@ -3663,7 +3721,7 @@ class Journey:
             )
         except Unexpected as failed:
             raise Unexpected(
-                f"{failed}; the wake service said: {screened(log.stdout, 8)!r}"
+                f"{failed}; the wake service said: {screened(logged, 8)!r}"
             ) from failed
 
     def m(self) -> None:

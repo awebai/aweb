@@ -161,3 +161,6 @@ On the server, in `aweb/server`:
 git pull
 docker compose up --build -d
 ```
+
+Then check that the server's log says `Member standing's clock is trusted`, as
+in step 3.
