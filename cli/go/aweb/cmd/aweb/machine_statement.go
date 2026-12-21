@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/awebai/aw/aweb/awconfig"
@@ -29,11 +31,17 @@ import (
 // statement a seat carries: the one machine identity aweb machine add makes.
 var machineStatementHome = machineHomePath
 
-// machineStatementInterval is how often the wake service reads the machine's
-// statement again. A statement lives 30 minutes (docs/awid-sot.md, "Acquiring
-// the statement"), so a kept one has at least 20 left when it is replaced.
-// A read that fails is tried again after machineStatementRetry.
-var machineStatementInterval, machineStatementRetry = 10 * time.Minute, time.Minute
+// The wake service reads the machine's statement again once the kept one has
+// less than machineStatementRefresh left. A statement lives 30 minutes
+// (docs/awid-sot.md, "Acquiring the statement"), so that is every 10. It
+// looks every machineStatementTick, comparing wall-clock times, so a computer
+// that slept past the refresh renews within a tick of waking (aweb-adyx.43.3.1);
+// a read that fails is tried again at the next tick. With no machine added
+// it looks again after machineStatementIdle.
+var machineStatementRefresh, machineStatementTick, machineStatementIdle = 20 * time.Minute, time.Minute, 10 * time.Minute
+
+// keepMachineStatementNow is the keep the wake service runs.
+var keepMachineStatementNow = keepMachineStatement
 
 // keepMachineStatement reads the ID statement of the machine in root from its
 // registry, signed with the machine's own key, verifies it for the machine's
@@ -103,26 +111,94 @@ func keepMachineStatement(ctx context.Context, root string, resolver awid.TXTRes
 // ctx lives, from the wake service, which aweb machine add starts. A machine
 // not added, or not finished, has none to keep.
 func runMachineStatementKeeper(ctx context.Context, resolver awid.TXTResolver, logf func(string, ...any)) {
+	var renewAt time.Time
 	for {
-		wait := machineStatementInterval
-		if root, err := machineStatementHome(); err != nil {
-			logf("machine ID statement: %v", err)
-		} else if _, err := os.Lstat(filepath.Join(root, standinghome.InstalledChainFile)); err == nil {
-			if expiry, err := keepMachineStatement(ctx, root, resolver); err != nil {
-				logf("machine ID statement not kept: %v", err)
-				wait = machineStatementRetry
-			} else {
-				logf("machine ID statement kept until %s", expiry.UTC().Format(time.RFC3339))
+		// Round(0) drops the monotonic reading, which may not advance while
+		// the computer sleeps: the comparison is on the wall clock.
+		if now := time.Now().Round(0); !now.Before(renewAt) {
+			renewAt = now.Add(machineStatementIdle)
+			if root, err := machineStatementHome(); err != nil {
+				logf("machine ID statement: %v", err)
+			} else if _, err := os.Lstat(filepath.Join(root, standinghome.InstalledChainFile)); err == nil {
+				if expiry, err := keepMachineStatementNow(ctx, root, resolver); err != nil {
+					logf("machine ID statement not kept: %v", err)
+					renewAt = now
+				} else {
+					logf("machine ID statement kept until %s", expiry.UTC().Format(time.RFC3339))
+					renewAt = expiry.Round(0).Add(-machineStatementRefresh)
+				}
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				logf("machine ID statement: %v", err)
 			}
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			logf("machine ID statement: %v", err)
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(wait):
+		case <-time.After(machineStatementTick):
 		}
 	}
+}
+
+// machineStatementWait bounds how long a connect waits for the statement its
+// machine keeps, polling every machineStatementPoll: a seat started just after
+// its machine was added, or while a read is being retried, connects once the
+// wake service has kept one (aweb-adyx.43.3.1).
+var machineStatementWait, machineStatementPoll = 75 * time.Second, time.Second
+
+// awaitMachineStatement is for a connect whose seat's nearest registered
+// identity is this computer's machine, at another registry than teamRegistry,
+// and whose machine keeps no usable statement yet. Connect records the handle
+// of the ID statement it carries, and a service that checks member standing
+// refuses every later request of a connection that recorded none. So it waits
+// for the wake service to keep one, saying so on show, and reports whether
+// one is kept now. With none, the seat connects without, as before, since a
+// service that does not check member standing admits it, and show says what
+// to do. Any other seat returns false at once.
+func (s *idStatementSource) awaitMachineStatement(ctx context.Context, teamRegistry string, show io.Writer) bool {
+	if s.identity == nil || strings.TrimSpace(s.registry) == "" || awid.SameRegistryOrigin(s.registry, teamRegistry) {
+		return false
+	}
+	if _, _, err := s.registeredCertificate(); !errors.Is(err, standinghome.ErrRegisteredByAnother) || !s.underThisMachine() {
+		return false
+	}
+	fmt.Fprintln(show, "Waiting for this machine's ID statement, which its wake service keeps.")
+	for deadline := time.Now().Add(machineStatementWait); ; {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(machineStatementPoll):
+		}
+		s.mu.Lock()
+		_, kept, _ := s.machineStatement(ctx)
+		s.mu.Unlock()
+		if kept {
+			return true
+		}
+		if !time.Now().Before(deadline) {
+			fmt.Fprintln(show, "This machine keeps no ID statement, so the agent connects without one: where the team's service checks member standing, it refuses the agent's requests until the agent connects again. Check that the wake service is running (aweb wake service status), then start the agent again.")
+			return false
+		}
+	}
+}
+
+// underThisMachine reports whether the seat's nearest registered identity is
+// the machine this computer added, the one whose statement its wake service
+// keeps.
+func (s *idStatementSource) underThisMachine() bool {
+	chain, err := awid.IDChainFromBundle(s.chain)
+	if err != nil {
+		return false
+	}
+	nearest, ok := chain.NearestRegistered()
+	if !ok {
+		return false
+	}
+	root, err := machineStatementHome()
+	if err != nil {
+		return false
+	}
+	machine, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(root, standinghome.IdentityFile))
+	return err == nil && machine.StableID == nearest.ID()
 }
 
 // machineStatement is the statement a seat carries for its machine: the one

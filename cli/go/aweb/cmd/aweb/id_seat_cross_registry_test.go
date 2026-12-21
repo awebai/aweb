@@ -99,15 +99,22 @@ func TestASeatAcrossTwoRegistriesStandsOnItsMachinesKeptStatement(t *testing.T) 
 	previousPin := identityPinResolver
 	identityPinResolver = cross.stack.TXTResolver()
 	t.Cleanup(func() { identityPinResolver = previousPin })
+	// No wake service keeps a statement here: connect waits for one only
+	// briefly, then connects without (TestASeatStartedBeforeItsMachineKeepsAStatementConnectsWithIt).
+	wait, poll := machineStatementWait, machineStatementPoll
+	machineStatementWait, machineStatementPoll = time.Second, 100*time.Millisecond
+	t.Cleanup(func() { machineStatementWait, machineStatementPoll = wait, poll })
 	binding, _, _, _ := w.connectedByGuard(t, ctx, "2d3e4f50-6172-4839-8a4b-5c6d7e8f9001")
 	seat := binding["seat_home"].(string)
 	inbox := func() commandRun {
 		return runCommandLine(t, cross.stack.TXTResolver(), seat, "mail", "inbox", "--team", w.binding.Team.ID)
 	}
 
-	// Nothing kept: refused, as before.
-	if run := inbox(); run.exit == 0 || !strings.Contains(string(run.stdout), `"reason":"standing_invalid"`) {
-		t.Fatalf("the seat with no kept statement: exit %d; %s; want standing_invalid", run.exit, run.stdout)
+	// Nothing kept: refused, in words that name the wake service, which keeps
+	// the statement, and no act the seat cannot do (aweb-adyx.43.3.1).
+	if run := inbox(); run.exit == 0 || !strings.Contains(string(run.stdout), `"reason":"standing_invalid"`) ||
+		!strings.Contains(string(run.stdout), "aweb wake service status") || strings.Contains(string(run.stdout), "aw connect") {
+		t.Fatalf("the seat with no kept statement: exit %d; %s; want standing_invalid naming the wake service", run.exit, run.stdout)
 	}
 	// A seat's home reads no statement but its own, and it has none.
 	if _, err := keepMachineStatement(ctx, seat, cross.stack.TXTResolver()); !errors.Is(err, standinghome.ErrRegisteredByAnother) {
@@ -121,11 +128,12 @@ func TestASeatAcrossTwoRegistriesStandsOnItsMachinesKeptStatement(t *testing.T) 
 	if err != nil || !expiry.After(time.Now().Add(10*time.Minute)) {
 		t.Fatalf("the machine keeps its statement: until %s, %v", expiry, err)
 	}
-	// The seat connected before its machine kept a statement, so no live
-	// connect recorded its handle: it connects again, carrying the
-	// statement, as the refusal says.
-	if run := inbox(); run.exit == 0 || !strings.Contains(string(run.stdout), `"reason":"standing_denied"`) {
-		t.Fatalf("the seat before it reconnects: exit %d; %s; want standing_denied", run.exit, run.stdout)
+	// The seat connected without a statement, so no live connect recorded
+	// its handle: it connects again, carrying the statement, as the refusal
+	// says.
+	if run := inbox(); run.exit == 0 || !strings.Contains(string(run.stdout), `"reason":"standing_denied"`) ||
+		!strings.Contains(string(run.stdout), "restarting the agent does this") || strings.Contains(string(run.stdout), "aw connect") {
+		t.Fatalf("the seat before it reconnects: exit %d; %s; want standing_denied saying to connect again", run.exit, run.stdout)
 	}
 	if _, err := executeWorkspaceConnect(ctx, resolvedHome(t, seat), w.binding.Team.APIBase, w.binding.Team.ID, cross.stack.TXTResolver()); err != nil {
 		t.Fatalf("the seat connects with its machine's kept statement: %v", err)
