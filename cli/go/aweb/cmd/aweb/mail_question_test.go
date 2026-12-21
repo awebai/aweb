@@ -557,6 +557,39 @@ func TestThreadState(t *testing.T) {
 
 // What a v2 question comes to: the person's words leave it open, and the
 // asker's answered_by act closes it with them when it counts.
+// mail answered is the asker's act: an agent that did not ask the question,
+// and the person, are refused not_yours, before the version is looked at.
+func TestAnsweredIsTheAskersAct(t *testing.T) {
+	agent, person, other := threadIdentity{"did:key:agent", ""}, threadIdentity{"did:key:person", "did:aw:person"}, threadIdentity{"did:key:other", "did:aw:other"}
+	for name, c := range map[string]struct {
+		v    int
+		self threadIdentity
+		want string
+	}{
+		"the asker":             {awid.ThreadAskV2, agent, ""},
+		"another agent":         {awid.ThreadAskV2, other, "not_yours"},
+		"the person":            {awid.ThreadAskV2, person, "not_yours"},
+		"the asker of v1":       {0, agent, "question_v1"},
+		"another agent, of v1":  {0, other, "not_yours"},
+		"the asker's other key": {awid.ThreadAskV2, threadIdentity{"did:key:agent2", ""}, "not_yours"},
+	} {
+		ask := threadMailOf("q", agent, person, awid.ThreadAct{Act: awid.ThreadAsk, Choices: []string{"A", "B"}, V: c.v})
+		state := threadStateOf("thread", []awid.InboxMessage{ask}, [2]string{})
+		question := state.question("q")
+		if question == nil {
+			t.Fatalf("%s: no question in %+v", name, state)
+		}
+		err := answeredCheck(question, c.self)
+		var r *refusal
+		switch {
+		case c.want == "" && err != nil:
+			t.Errorf("%s: %v", name, err)
+		case c.want != "" && (!errors.As(err, &r) || r.code != c.want || r.exit != 2):
+			t.Errorf("%s: %v; want %s", name, err, c.want)
+		}
+	}
+}
+
 func TestThreadStateV2(t *testing.T) {
 	agent, person, other := threadIdentity{"did:key:agent", ""}, threadIdentity{"did:key:person", "did:aw:person"}, threadIdentity{"did:key:other", "did:aw:other"}
 	ask := threadMailOf("q", agent, person, awid.ThreadAct{Act: awid.ThreadAsk, Choices: []string{"A", "B"}, V: awid.ThreadAskV2})

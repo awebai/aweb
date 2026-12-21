@@ -896,11 +896,8 @@ func newMailAnsweredCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if !question.asker.is(c.identity()) {
-				return refuse("not_yours", "you did not ask this question")
-			}
-			if question.V != awid.ThreadAskV2 {
-				return refuse("question_v1", "this question was asked with no version (v1): the person's next mail in the thread closes it")
+			if err := answeredCheck(question, c.identity()); err != nil {
+				return err
 			}
 			// A retry finds the question closed by its own act: the send under
 			// its ID tells what is true, and sends nothing again.
@@ -937,6 +934,19 @@ func newMailAnsweredCmd() *cobra.Command {
 	cmd.Flags().StringVar(&bodyFile, "body-file", "", "Read what to say from this file")
 	addMessageIDFlag(cmd, &chosenID)
 	return cmd
+}
+
+// answeredCheck refuses mail answered of question by self: only the agent
+// that asked it closes it with the person's words, and only a question of
+// v2 is closed so (a v1 question is closed by the person's next mail).
+func answeredCheck(question *threadQuestion, self threadIdentity) error {
+	if !question.asker.is(self) {
+		return refuse("not_yours", "you did not ask this question")
+	}
+	if question.V != awid.ThreadAskV2 {
+		return refuse("question_v1", "this question was asked with no version (v1): the person's next mail in the thread closes it")
+	}
+	return nil
 }
 
 // theirWords is the mail by of the thread conversationID when it can close
