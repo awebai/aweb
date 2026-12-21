@@ -1,0 +1,110 @@
+package main
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Removing a person stops their agents (product spec section 7, "Removal is
+// real", aweb-aegm.23). The person's registered machine is a member, and
+// so is the local seat under it; a teammate's agent answers to nobody
+// removed. After the person's certificate is removed, the machine's next
+// ordinary request is refused, though nobody removed it by hand, and the
+// teammate's still succeeds. The local seat's certificate names no ID, so
+// the registry cannot attribute it: the removal lists it, with the
+// teammate's, and says it is partial.
+//
+// The seat is still admitted after the removal: that is the gap
+// aweb-aegm.24 closes on the server. When it lands this test fails at the
+// seat, and its last check is inverted to require the seat refused.
+func TestRemovingAPersonStopsTheirAgents(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+	w := newPersonTeamWorld(t, ctx)
+	resolver := w.op.stack.TXTResolver()
+	machine, machineID, _ := w.person.machineUnderPerson(t, ctx)
+	seat := w.person.seatUnderMachine(t, ctx, machine, machineID)
+	joined(t, ctx, w.op, seat, "helper")
+	added, err := executeTeamAddMember(ctx, resolvedHome(t, w.op.home), teamAddMemberRequest{
+		Team: "crew", Namespace: w.op.domain, DID: didKeyOfHome(t, machine), DIDAW: machineID, Name: "laptop", Global: true, Registry: w.op.pin(t),
+	}, resolver)
+	if err != nil {
+		t.Fatalf("add the person's machine to the team: %v", err)
+	}
+	if _, err := executeTeamFetchCert(ctx, machine, w.op.domain, "crew", added.CertificateID, false, resolver); err != nil {
+		t.Fatalf("install the machine's certificate: %v", err)
+	}
+	if _, err := executeWorkspaceConnect(ctx, machine, w.op.base, w.op.teamID, resolver); err != nil {
+		t.Fatalf("connect the machine: %v", err)
+	}
+	ordinary := func(home string) commandRun {
+		t.Helper()
+		return runCommandLine(t, resolver, home, "mail", "inbox", "--show-all")
+	}
+	for name, home := range map[string]string{"the machine": machine.Root, "the seat": seat.Root, "the teammate": w.agent} {
+		if run := ordinary(home); run.exit != 0 {
+			t.Fatalf("%s before the removal: exit %d %s %s", name, run.exit, run.stdout, run.stderr)
+		}
+	}
+
+	out, err := executeTeamRemoveMember(ctx, resolvedHome(t, w.op.home), teamRemoveMemberRequest{
+		Team: "crew", Namespace: w.op.domain, CertificateID: w.certificateID, Registry: w.op.pin(t),
+	}, resolver)
+	if err != nil {
+		t.Fatalf("remove the person: %v", err)
+	}
+	unattributed := map[string]bool{}
+	for _, member := range out.Unattributed {
+		unattributed[member.Alias] = member.Reason != ""
+	}
+	if out.Status != "revoked" || len(out.Agents) != 1 || out.Agents[0] != (teamRemovedMember{Alias: "laptop", CertificateID: added.CertificateID, Status: "revoked"}) ||
+		!unattributed["helper"] || !unattributed["seat"] || len(out.Unattributed) != 2 || out.Removal != removalPartial {
+		t.Fatalf("the removal answered %+v", out)
+	}
+	text := formatTeamRemoveMember(out)
+	for _, want := range []string{"Also revoked, as it answers to this person: laptop", "Not attributable from the registry; revoke by --cert-id if they are this person's:", "helper (", "Removal:     partial"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("the removal's text lacks %q:\n%s", want, text)
+		}
+	}
+
+	team := w.op.teamWorld(t)
+	team.wantStatuses(t, ctx, map[string]string{w.certificateID: "revoked", added.CertificateID: "revoked"})
+	// The service applies the registry's revocation feed as it follows it:
+	// the machine is refused once the feed reaches its certificate.
+	refused := awaitRefused(t, ctx, func() commandRun { return ordinary(machine.Root) })
+	if !strings.Contains(refused, "revoked") {
+		t.Fatalf("the removed person's machine is refused, but not as revoked: %s", refused)
+	}
+	if run := ordinary(w.agent); run.exit != 0 {
+		t.Fatalf("the teammate after the removal: exit %d %s %s", run.exit, run.stdout, run.stderr)
+	}
+	// aweb-aegm.24: until the server records the seat's nearest human, the
+	// seat of a removed person is still admitted.
+	if run := ordinary(seat.Root); run.exit != 0 {
+		t.Fatalf("the seat is refused: aweb-aegm.24 has landed, so require it here: exit %d %s %s", run.exit, run.stdout, run.stderr)
+	}
+}
+
+// awaitRefused runs request until it fails, within a bound, and returns what
+// it said.
+func awaitRefused(t *testing.T, ctx context.Context, request func() commandRun) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		run := request()
+		if run.exit != 0 {
+			return string(run.stdout) + string(run.stderr)
+		}
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			t.Fatalf("still admitted after the removal: %s %s", run.stdout, run.stderr)
+		}
+	}
+}
