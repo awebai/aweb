@@ -72,7 +72,8 @@ func TestStandingParticipantMailChanges(t *testing.T) {
 	agent := func(args ...string) commandRun {
 		return run(append([]string{"--identity-home", seat.Root, "mail"}, args...)...)
 	}
-	open := func(p *personSelection, lifetime time.Duration) *awid.SSEStream {
+	var openAfter func(p *personSelection, lifetime time.Duration, after string) *participantStream
+	openAfter = func(p *personSelection, lifetime time.Duration, after string) *participantStream {
 		t.Helper()
 		m, err := personMessaging(ctx, p, team, "standing participant mail changes")
 		if err != nil {
@@ -80,14 +81,16 @@ func TestStandingParticipantMailChanges(t *testing.T) {
 		}
 		defer m.Close()
 		for attempt := 0; attempt < 3; attempt++ {
-			stream, err := m.Client.Client.OpenMailChanges(ctx, time.Now().Add(lifetime), "")
+			stream, err := m.Client.Client.OpenMailChanges(ctx, time.Now().Add(lifetime), after)
 			if err != nil {
 				t.Fatal(err)
 			}
 			event, err := nextParticipantChange(t, stream)
 			if err == nil && event.Event == "ready" && event.Data == "{}" {
 				t.Cleanup(func() { _ = stream.Close() })
-				return stream
+				return &participantStream{SSEStream: stream, cursor: after, reopen: func(cursor string) *participantStream {
+					return openAfter(p, lifetime, cursor)
+				}}
 			}
 			_ = stream.Close()
 			if err != nil || event.Event != "verification_unavailable" {
@@ -103,6 +106,10 @@ func TestStandingParticipantMailChanges(t *testing.T) {
 		}
 		t.Fatal("standing participant stream never became ready")
 		return nil
+	}
+	open := func(p *personSelection, lifetime time.Duration) *participantStream {
+		t.Helper()
+		return openAfter(p, lifetime, "")
 	}
 
 	changes := open(alice, time.Minute)
@@ -134,9 +141,9 @@ func TestStandingParticipantMailChanges(t *testing.T) {
 		t.Helper()
 		return human("show", "--conversation-id", conversation).thread(t).Messages
 	}
-	applyHint := func(stream *awid.SSEStream, want threadRun) {
+	applyHint := func(stream *participantStream, want threadRun) {
 		t.Helper()
-		expectParticipantHint(t, stream, want)
+		stream.expectHint(t, want)
 		entry := message(t, awid.InboxResponse{Messages: history(want.ConversationID)}, want.MessageID)
 		if entry.VerificationStatus != awid.Verified {
 			t.Fatalf("unverified signed history for %s", want.MessageID)
@@ -201,7 +208,7 @@ func TestStandingParticipantMailChanges(t *testing.T) {
 		t.Fatalf("private writes affected outsider unread: %v", got.Messages)
 	}
 	visible := bob("send", "--to", "founder", "--subject", "Participant outsider's own mail", "--body", "Bob's control").thread(t)
-	expectParticipantHint(t, outsider, visible)
+	outsider.expectHint(t, visible)
 	if got := bob("show", "--conversation-id", asked.ConversationID); got.exit == 0 {
 		t.Fatalf("same-team outsider can read private history: %s", got.stdout)
 	}
@@ -239,7 +246,7 @@ func TestStandingParticipantMailChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	addressed := threadRun{MessageID: stored.MessageID, ConversationID: stored.ConversationID}
-	expectParticipantHint(t, outsider, addressed)
+	outsider.expectHint(t, addressed)
 	changes = open(alice, time.Minute)
 
 	questionToWithdraw := agent("ask", "--conversation-id", newThread.ConversationID, "--body", "Keep this?", "--choice", "Yes").thread(t)
@@ -262,7 +269,7 @@ func TestStandingParticipantMailChanges(t *testing.T) {
 	if err != nil || reset.Event != "reset" || json.Unmarshal([]byte(reset.Data), &position) != nil || position.Cursor == "" {
 		t.Fatalf("snapshot checkpoint: %+v, %v", reset, err)
 	}
-	if event, err := nextParticipantChange(t, renewing); event != nil || err != io.EOF {
+	if event, err := nextParticipantChange(t, renewing.SSEStream); event != nil || err != io.EOF {
 		t.Fatalf("planned expiration: %+v %v, wanted clean EOF", event, err)
 	}
 	_ = renewing.Close()
@@ -366,12 +373,59 @@ func expectParticipantHint(t *testing.T, stream *awid.SSEStream, expected thread
 	if err != nil || event.Event != "mail_change" {
 		t.Fatalf("mail_change for %s: %+v %v", expected.MessageID, event, err)
 	}
+	checkParticipantHint(t, event, expected)
+}
+
+// A person's passive change stream kept as the mail watch keeps one: it
+// remembers the last cursor the stream gave. The service bounds fresh status
+// reads per team (aweb.messaging.mail_changes.MailChangeReadBudget), so when
+// other people's hints have spent the team's reads it ends a stream with
+// verification_unavailable instead of waiting. The client then reopens after
+// its last cursor (docs/mail-and-chat.md) and the hint arrives there.
+type participantStream struct {
+	*awid.SSEStream
+	cursor string
+	reopen func(after string) *participantStream
+}
+
+func (s *participantStream) expectHint(t *testing.T, expected threadRun) {
+	t.Helper()
+	for attempt := 0; ; attempt++ {
+		timer := time.AfterFunc(8*time.Second, func() { _ = s.Close() })
+		event, err := s.Next()
+		for err == nil && (event.Event == "reset" || event.Event == "cursor") {
+			var position awid.MailChange
+			if json.Unmarshal([]byte(event.Data), &position) != nil || position.Cursor == "" {
+				timer.Stop()
+				t.Fatalf("%s without a cursor: %+v", event.Event, event)
+			}
+			s.cursor = position.Cursor
+			event, err = s.Next()
+		}
+		timer.Stop()
+		if err == nil && event.Event == "verification_unavailable" && attempt < 3 && s.cursor != "" {
+			t.Logf("the team's status reads were spent; reopening after the last cursor for %s", expected.MessageID)
+			_ = s.Close()
+			*s = *s.reopen(s.cursor)
+			continue
+		}
+		if err != nil || event.Event != "mail_change" {
+			t.Fatalf("mail_change for %s: %+v %v", expected.MessageID, event, err)
+		}
+		s.cursor = checkParticipantHint(t, event, expected)
+		return
+	}
+}
+
+func checkParticipantHint(t *testing.T, event *awid.SSEEvent, expected threadRun) string {
+	t.Helper()
 	var hint awid.MailChange
 	dec := json.NewDecoder(strings.NewReader(event.Data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&hint); err != nil || hint.MessageID != expected.MessageID || hint.ConversationID != expected.ConversationID || hint.Seq < 1 || hint.Cursor == "" {
 		t.Fatalf("hint %+v %v, want exact IDs for %s", hint, err, expected.MessageID)
 	}
+	return hint.Cursor
 }
 
 func assertAgentWake(t *testing.T, ctx context.Context, stream *awid.AgentEventStream, id string) {

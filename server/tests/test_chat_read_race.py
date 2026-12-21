@@ -13,6 +13,9 @@ from aweb.messaging.chat import (
     mark_messages_read,
     send_in_session,
 )
+from aweb.lifecycle import _cleanup_chat_participants
+from aweb.messaging.chat_models import SendMessageRequest
+from aweb.messaging.chat_send import _record_wait
 from aweb.service_errors import ValidationError
 from member_rows import member_name_prefix
 
@@ -453,3 +456,64 @@ async def test_mark_read_and_send_take_the_session_row_in_one_order(
         bob["did_aw"],
     )
     assert state["unread_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_participant_cleanup_and_send_take_the_session_row_in_one_order(
+    aweb_cloud_db,
+):
+    """Lifecycle cleanup removes a departing participant, whose trigger
+    deletes their participant-state row, and clears the session wait they
+    started. It takes the session row first, as a send does, so the two
+    never deadlock (aweb-aegm.17)."""
+    aweb_db = aweb_cloud_db.aweb_db
+    db = _DbShim(aweb_db)
+    alice, bob = await _setup_team_and_agents(aweb_db)
+    session_id = await ensure_session(
+        db,
+        team_id="backend:read-race.example",
+        participant_rows=[alice, bob],
+        created_by="alice",
+    )
+    # Bob's last message started a wait, as a send with wait_seconds records it.
+    await _record_wait(
+        db,
+        SendMessageRequest(body="wait for me", wait_seconds=60),
+        session_id=session_id,
+        message={"created_at": datetime.now(timezone.utc)},
+        actor_agent_id=str(bob["agent_id"]),
+    )
+
+    async def cleanup():
+        async with aweb_db.transaction() as tx:
+            return await _cleanup_chat_participants(
+                tx, [bob["agent_id"]], "backend:read-race.example"
+            )
+
+    async with aweb_db.transaction() as writer_tx:
+        # Alice's send has taken the session row for its seq, as the seq
+        # trigger does, when Bob's departure is cleaned up.
+        await writer_tx.execute(
+            "SELECT 1 FROM {{tables.chat_sessions}} WHERE session_id = $1 FOR NO KEY UPDATE",
+            session_id,
+        )
+        cleaning = asyncio.create_task(cleanup())
+        await _wait_until_blocked_on_a_lock(aweb_db)
+        # The send goes on to update every participant's state, Bob's too.
+        sent = await send_in_session(
+            _DbShim(writer_tx),
+            session_id=session_id,
+            sender_did=alice["did_aw"],
+            sender_agent_id=str(alice["agent_id"]),
+            body="sent while bob leaves",
+        )
+        assert sent is not None
+
+    participants, waits_cleared, _ = await cleaning
+    assert participants == ((str(session_id), bob["did_aw"]),)
+    assert waits_cleared == 1
+    remaining = await aweb_db.fetch_all(
+        "SELECT did FROM {{tables.chat_participant_state}} WHERE session_id = $1",
+        session_id,
+    )
+    assert [row["did"] for row in remaining] == [alice["did_aw"]]
