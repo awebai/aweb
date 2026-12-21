@@ -62,10 +62,11 @@ func TestStatusOutsideAnOrganizationSaysWhereYouAreAndWhatIsNext(t *testing.T) {
 
 	exit, out, _ := run("status", "--json")
 	var answer struct {
-		SignedIn *struct {
-			Name string `json:"name"`
-			ID   string `json:"did_aw"`
-		} `json:"signed_in"`
+		Person *struct {
+			Name      string `json:"name"`
+			ID        string `json:"did_aw"`
+			SignedOut bool   `json:"signed_out"`
+		} `json:"person"`
 		Organizations []string `json:"organizations"`
 		Machine       struct {
 			State   string `json:"state"`
@@ -77,7 +78,7 @@ func TestStatusOutsideAnOrganizationSaysWhereYouAreAndWhatIsNext(t *testing.T) {
 		} `json:"wake_service"`
 		Next string `json:"next"`
 	}
-	if exit != 0 || json.Unmarshal([]byte(out), &answer) != nil || answer.SignedIn == nil || answer.SignedIn.ID != selection.ID ||
+	if exit != 0 || json.Unmarshal([]byte(out), &answer) != nil || answer.Person == nil || answer.Person.ID != selection.ID || answer.Person.SignedOut ||
 		len(answer.Organizations) != 1 || answer.Organizations[0] != w.domain || answer.Machine.State != "added" ||
 		answer.Machine.ID != added.ID || answer.Machine.AddedBy != selection.ID || answer.WakeService.State != "not_installed" ||
 		answer.Next != "aweb wake service install" {
@@ -85,12 +86,38 @@ func TestStatusOutsideAnOrganizationSaysWhereYouAreAndWhatIsNext(t *testing.T) {
 	}
 
 	// Another person signed in here sees whose machine it is.
-	signInHostedAs(t, ctx, w, "alice@example.test")
+	alice := signInHostedAs(t, ctx, w, "alice@example.test")
 	status("Signed in as alice@example.test.\n" +
 		"Organizations: none yet.\n" +
 		"This machine was added by another person, who is not signed in on this computer.\n" +
 		"The wake service is not installed.\n" +
 		"To make your organization, run:\n\n  aweb org create NAME\n")
+
+	// Signed out, alice is still the person in use here: she signs in again
+	// before anything else, since making an organization needs her session.
+	previous := teamServiceResolver
+	teamServiceResolver = w.stack.TXTResolver()
+	t.Cleanup(func() { teamServiceResolver = previous })
+	if exit, out, errOut := run(append([]string{"auth", "logout"}, strings.Fields(alice.SelectCommand())[3:]...)...); exit != 0 {
+		t.Fatalf("auth logout: exit %d\n%s%s", exit, out, errOut)
+	}
+	status("alice@example.test is in use on this computer, and is signed out.\n" +
+		"Organizations: none yet.\n" +
+		"This machine was added by another person, who is not signed in on this computer.\n" +
+		"The wake service is not installed.\n" +
+		"To sign in again as alice@example.test, run:\n\n  aweb auth login " + strings.Join(strings.Fields(alice.SelectCommand())[3:], " ") + "\n")
+	exit, out, _ = run("status", "--json")
+	var signedOut struct {
+		Person *struct {
+			ID        string `json:"did_aw"`
+			SignedOut bool   `json:"signed_out"`
+		} `json:"person"`
+		Organizations []string `json:"organizations"`
+	}
+	if exit != 0 || json.Unmarshal([]byte(out), &signedOut) != nil || signedOut.Person == nil || signedOut.Person.ID != alice.ID ||
+		!signedOut.Person.SignedOut || signedOut.Organizations == nil {
+		t.Fatalf("aweb status --json signed out: exit %d, %s", exit, out)
+	}
 
 	// Nobody signed in, on a computer never set up.
 	t.Setenv("HOME", canonicalDir(t))
@@ -99,6 +126,17 @@ func TestStatusOutsideAnOrganizationSaysWhereYouAreAndWhatIsNext(t *testing.T) {
 		"This machine is not added yet.\n" +
 		"The wake service is not installed.\n" +
 		"To sign in with your email (EMAIL), run:\n\n  aweb auth login EMAIL\n")
+
+	// A link named aweb-org.yaml that leads nowhere makes no organization's
+	// directory, as the framework's existsSync reads it.
+	dangling := canonicalDir(t)
+	if err := os.Symlink(filepath.Join(dangling, "gone"), filepath.Join(dangling, "aweb-org.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dangling)
+	if exit, out, errOut := run("status"); exit != 0 || !strings.HasPrefix(out, "Nobody is signed in on this computer.\n") {
+		t.Fatalf("aweb status beside a dangling aweb-org.yaml: exit %d\n%s%s", exit, out, errOut)
+	}
 
 	// In an organization's directory, the framework's own status answers.
 	org := canonicalDir(t)
@@ -110,11 +148,11 @@ func TestStatusOutsideAnOrganizationSaysWhereYouAreAndWhatIsNext(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Chdir(inside)
-	previous := foregroundFramework
+	previousFramework := foregroundFramework
 	foregroundFramework = func() (frameworkbundle.Framework, error) {
 		return frameworkbundle.Framework{}, errors.New("the framework was asked")
 	}
-	t.Cleanup(func() { foregroundFramework = previous })
+	t.Cleanup(func() { foregroundFramework = previousFramework })
 	if exit, out, errOut := run("status"); exit == 0 || !strings.Contains(out+errOut, "the framework was asked") {
 		t.Fatalf("aweb status in an organization's directory: exit %d\n%s%s", exit, out, errOut)
 	}
