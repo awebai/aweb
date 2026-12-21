@@ -25,6 +25,17 @@ func AddAuthFlags(cmd *cobra.Command) {
 	cmd.Flags().String("auth-home", "", "Where this machine keeps your email sign-in (default: one for each service and email)")
 	cmd.Flags().String("registry", "", "The registry that holds your ID, when it is not the one the service names")
 }
+
+// errSelectedFounder is a hosted command's refusal of an own-domain founder
+// in use: it needs a sign-in with an email address.
+var errSelectedFounder = errors.New("the selected own-domain person has no hosted login session; its key and membership are unchanged")
+
+// selectionConflict is a sign-in flag that names another sign-in than the
+// one in use. Its text is for commands that take ADDRESS.
+type selectionConflict struct{ flag, value, text string }
+
+func (e *selectionConflict) Error() string { return e.text }
+
 func authOptions(cmd *cobra.Command, address string) (founderauth.Options, error) {
 	get := func(flag string) string { s, _ := cmd.Flags().GetString(flag); return s }
 	o := founderauth.Options{Origin: get("service"), Address: address, Home: get("auth-home"), Registry: get("registry"), Show: cmd.ErrOrStderr()}
@@ -36,18 +47,18 @@ func authOptions(cmd *cobra.Command, address string) (founderauth.Options, error
 		return o, err
 	}
 	if s.Kind != "hosted" {
-		return o, fmt.Errorf("the selected own-domain person has no hosted login session; its key and membership are unchanged")
+		return o, errSelectedFounder
 	}
 	if cmd.Flags().Changed("service") && !awid.SameRegistryOrigin(o.Origin, s.Origin) {
-		return o, fmt.Errorf("the selected sign-in belongs to another service; supply its ADDRESS explicitly")
+		return o, &selectionConflict{flag: "service", value: o.Origin, text: "the selected sign-in belongs to another service; supply its ADDRESS explicitly"}
 	}
 	if cmd.Flags().Changed("registry") && !awid.SameRegistryOrigin(o.Registry, s.Registry) {
-		return o, fmt.Errorf("the selected sign-in has another registry pin; supply its ADDRESS explicitly")
+		return o, &selectionConflict{flag: "registry", value: o.Registry, text: "the selected sign-in has another registry pin; supply its ADDRESS explicitly"}
 	}
 	if cmd.Flags().Changed("auth-home") {
 		home, err := filepath.Abs(o.Home)
 		if err != nil || home != s.Home {
-			return o, fmt.Errorf("the selected sign-in has another protected home; supply its ADDRESS explicitly")
+			return o, &selectionConflict{flag: "auth-home", value: o.Home, text: "the selected sign-in has another protected home; supply its ADDRESS explicitly"}
 		}
 	}
 	o.Origin, o.Address, o.Home, o.Registry, o.IssuerDomain = s.Origin, s.Address, s.Home, s.Registry, s.Domain

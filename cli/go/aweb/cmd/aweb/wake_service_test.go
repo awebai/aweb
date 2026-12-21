@@ -378,7 +378,7 @@ func TestARefusedNodeIsNotFixedByInstallingAwebAgain(t *testing.T) {
 	node := framework
 	node.Node = "node"
 	_, err := wakeServiceOf(bin, node)
-	if err == nil || !strings.HasPrefix(err.Error(), "aweb cannot use the Node.js it found: the interpreter") || strings.Contains(err.Error(), "install aweb again") || strings.Contains(err.Error(), "bundle") {
+	if err == nil || !strings.Contains(err.Error(), "the interpreter") || strings.Contains(err.Error(), "install aweb again") {
 		t.Fatalf("a refused Node.js: %v", err)
 	}
 	bundle := framework

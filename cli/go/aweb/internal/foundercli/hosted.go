@@ -48,7 +48,7 @@ func RunHostedCreate(cmd *cobra.Command, slug string, connect func(ctx context.C
 		if errors.Is(err, personlocal.ErrNoSelection) {
 			return write(err)
 		}
-		return write(&founderauth.Error{Code: "sign_in_required", Message: err.Error()})
+		return write(&signInRequired{text: hostedSignInNeeded(err)})
 	}
 	p, err := founderauth.OpenExisting(o)
 	if err != nil {
@@ -66,4 +66,27 @@ func RunHostedCreate(cmd *cobra.Command, slug string, connect func(ctx context.C
 		result.Connected = connect(ctx, result.FounderID, domain, result.MainTeamID)
 	}
 	return write(err)
+}
+
+// signInRequired is a refusal of the person in use, said without its code;
+// --json names sign_in_required.
+type signInRequired struct{ text string }
+
+func (e *signInRequired) Error() string { return e.text }
+
+// hostedSignInNeeded is what org create says when the person in use cannot
+// make an organization here, with the command that switches to one who can
+// (aweb-expert-reviewer's return of PR 560, item 3; the first-run analysis,
+// J2). org create takes no email address, so the command is auth select,
+// or auth login when that sign-in is not on this machine.
+func hostedSignInNeeded(err error) string {
+	const login = "If you have not signed in with it on this machine, run:\n\n  aweb auth login EMAIL"
+	var conflict *selectionConflict
+	switch {
+	case errors.Is(err, errSelectedFounder):
+		return "You are acting as the founder of your own domain, and making an organization here needs the sign-in with your email address. To use it, run this, with your email address in place of EMAIL:\n\n  aweb auth select EMAIL\n\n" + login
+	case errors.As(err, &conflict):
+		return fmt.Sprintf("--%s names another sign-in than the one in use. Run the same command without --%s, or switch to that sign-in with this, with its email address in place of EMAIL:\n\n  aweb auth select EMAIL --%s %s\n\n", conflict.flag, conflict.flag, conflict.flag, conflict.value) + login + " --" + conflict.flag + " " + conflict.value
+	}
+	return err.Error()
 }
