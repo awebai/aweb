@@ -837,12 +837,16 @@ Stdout is JSON lines. A `ready` line names the team and format version `v: 1`.
 A `mail` line carries a verified conversation message under `mail`, without
 signed payload, signature, or encrypted envelope. Apply each row by
 `message_id` so replay is safe. A `withheld` line names a message that cannot
-be verified or read, by `message_id` and `conversation_id`, with no content;
-`code` says why: `undecryptable`, or its verification status (`failed`,
-`identity_mismatch`, `unverified`, `verified_legacy`). The sync goes on past
-it. A message whose verification evidence cannot be read for now is not
-reported; the sync retries it, waiting longer after each attempt, up to a
-minute. A `synced` line carries a cursor after the
+be verified or read, by `message_id` and `conversation_id`, with no content.
+Its `code` says why: a decryption error (`encryption_key_missing`, which
+restoring the identity's encryption keys can fix, or `decrypt_failed`), or the
+message's verification status (`failed`, `identity_mismatch`, `unverified`,
+`verified_legacy`). The sync goes on past it. A fresh history read (a sync
+without `--since`) evaluates it again, so a restored key recovers it. A
+message whose verification evidence cannot be read for now is not reported;
+the sync retries it, waiting longer after each attempt, up to a minute.
+Ignore any line type you do not know: later versions may add some within
+`v: 1`. A `synced` line carries a cursor after the
 preceding mail rows have been written to the program. Store it with those
 rows, then pass it as `--since` to resume for the same person, issuer, team
 and service. A reset starts one authorized history read and can safely

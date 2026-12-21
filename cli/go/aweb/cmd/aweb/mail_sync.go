@@ -263,12 +263,12 @@ loop:
 	return watchErr
 }
 
-// mailSyncWithheldReason is why a row is withheld: "undecryptable", or the
-// verification status of a row that is not verified. It is empty for a
-// verified, readable row.
+// mailSyncWithheldReason is why a row is withheld: its decryption error code
+// (encryption_key_missing, decrypt_failed), or the verification status of a
+// row that is not verified. It is empty for a verified, readable row.
 func mailSyncWithheldReason(row awid.InboxMessage) string {
 	if row.DecryptError != "" {
-		return "undecryptable"
+		return row.DecryptError
 	}
 	if row.VerificationStatus == awid.Verified || row.VerificationStatus == awid.VerifiedCustodial {
 		return ""

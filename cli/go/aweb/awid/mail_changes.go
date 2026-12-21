@@ -11,12 +11,15 @@ import (
 	"time"
 )
 
+// mailChangeLifetime is how long one generation of the stream lives before it
+// is renewed. A variable only so that tests can shorten it.
+var mailChangeLifetime = 300 * time.Second
+
 const (
-	mailChangeLifetime = 300 * time.Second
-	mailHistoryPage    = 100
-	mailChangeBytes    = 1 << 20
-	mailRecentIDs      = 10_000
-	mailChangeBackoff  = time.Minute
+	mailHistoryPage   = 100
+	mailChangeBytes   = 1 << 20
+	mailRecentIDs     = 10_000
+	mailChangeBackoff = time.Minute
 )
 
 // MailChange is a passive hint about an exact row. It carries no message
@@ -87,7 +90,7 @@ func (c *Client) WatchMailChanges(ctx context.Context, after string, apply func(
 			return err
 		}
 		before := after
-		opened, err := c.watchMailChangesOnce(ctx, &after, applyRecent, checkpoint)
+		opened, planned, err := c.watchMailChangesOnce(ctx, &after, applyRecent, checkpoint)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -100,8 +103,9 @@ func (c *Client) WatchMailChanges(ctx context.Context, after string, apply func(
 			return err
 		}
 		// A generation that moved the cursor, or that ended when its lifetime
-		// did, renews at once; one that keeps failing in place backs off.
-		if opened && (after != before || errors.Is(err, io.EOF)) {
+		// did, renews after a second; one that keeps failing in place backs
+		// off.
+		if opened && (after != before || planned) {
 			delay = time.Second
 		}
 		timer := time.NewTimer(delay)
@@ -120,15 +124,33 @@ type mailChangeApplyError struct{ error }
 
 func (e *mailChangeApplyError) Unwrap() error { return e.error }
 
+// watchMailChangesOnce runs one generation of the stream. planned reports
+// that it ended as generations do: the server closed the stream, or this
+// generation reached its own deadline, which is when the server closes it
+// too, while ctx goes on.
 func (c *Client) watchMailChangesOnce(
 	ctx context.Context,
 	after *string,
 	apply func(context.Context, InboxMessage) error,
 	checkpoint func(string, bool) error,
-) (bool, error) {
+) (opened, planned bool, err error) {
 	deadline := time.Now().Add(mailChangeLifetime)
 	generation, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
+	defer func() {
+		planned = ctx.Err() == nil && (errors.Is(err, io.EOF) || errors.Is(generation.Err(), context.DeadlineExceeded))
+	}()
+	opened, err = c.watchMailGeneration(generation, after, apply, checkpoint)
+	return opened, false, err
+}
+
+func (c *Client) watchMailGeneration(
+	generation context.Context,
+	after *string,
+	apply func(context.Context, InboxMessage) error,
+	checkpoint func(string, bool) error,
+) (bool, error) {
+	deadline, _ := generation.Deadline()
 	stream, err := c.OpenMailChanges(generation, deadline, *after)
 	if err != nil {
 		return false, err
