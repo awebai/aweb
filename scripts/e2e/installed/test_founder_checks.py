@@ -1244,6 +1244,159 @@ class Spawn(unittest.TestCase):
         )
 
 
+class OwnServers(unittest.TestCase):
+    """Case o's judges: a creation at the organisation's own registry served by its own server, delivery and the
+    inbox of each direction, the colleague's main row, and the founder's key holder."""
+
+    def test_the_case_is_the_organisation_s_registry_and_a_second_for_the_colleague(
+        self,
+    ):
+        self.assertEqual(fj.CASES["o"]["origin"], fj.SELF_HOSTED_ORIGIN)
+        self.assertEqual(
+            fj.CASES["o"]["second"],
+            {"origin": fj.COLLEAGUE_ORIGIN, "namespaces": [fj.SECOND_DOMAIN]},
+        )
+        self.assertIsNone(fj.CASES["o"]["loss"])
+
+    def test_a_creation_at_its_own_registry_names_the_server_only_when_expected(self):
+        own = copy.deepcopy(CREATED)
+        own["registry_url"] = fj.SELF_HOSTED_ORIGIN
+        own["dns"]["value"] = own["dns"]["value"].replace(
+            REGISTRY, fj.SELF_HOSTED_ORIGIN
+        )
+        expect = fj.Expect(0, "created", "organisation_ready", served=True)
+        fj.check_answer(own, 0, expect, fj.SELF_HOSTED_ORIGIN)
+        with self.assertRaises(fj.Unexpected):
+            fj.check_answer(
+                own,
+                0,
+                fj.Expect(0, "created", "organisation_ready"),
+                fj.SELF_HOSTED_ORIGIN,
+            )
+        unserved = {k: v for k, v in own.items() if k != "service_url"}
+        fj.check_answer(
+            unserved,
+            0,
+            fj.Expect(0, "created", "organisation_ready"),
+            fj.SELF_HOSTED_ORIGIN,
+        )
+        with self.assertRaises(fj.Unexpected):
+            fj.check_answer(unserved, 0, expect, fj.SELF_HOSTED_ORIGIN)
+
+    SENT = {
+        "conversation_id": "c",
+        "delivered_at": "t",
+        "message_id": "m-1",
+        "recipient_did": "did:key:zF",
+        "recipient_stable_id": "did:aw:F",
+        "status": "delivered",
+    }
+
+    def test_a_send_is_delivered_to_the_named_recipient(self):
+        self.assertEqual(
+            fj.check_delivered(self.SENT, 0, "did:aw:F", "did:key:zF"), "m-1"
+        )
+        agent = {
+            **self.SENT,
+            "recipient_stable_id": None,
+            "recipient_did": "did:key:zG",
+        }
+        self.assertEqual(fj.check_delivered(agent, 0, "", "did:key:zG"), "m-1")
+        for bad, code in (
+            ({**self.SENT, "recipient_stable_id": "did:aw:B"}, 0),
+            ({**self.SENT, "recipient_did": "did:key:zB"}, 0),
+            ({**self.SENT, "status": "queued"}, 0),
+            ({**self.SENT, "extra": 1}, 0),
+            (self.SENT, 1),
+        ):
+            with self.subTest(bad=bad, code=code), self.assertRaises(fj.Unexpected):
+                fj.check_delivered(bad, code, "did:aw:F", "did:key:zF")
+
+    MESSAGE = {
+        "message_id": "m-1",
+        "from_alias": "bob",
+        "from_stable_id": "did:aw:B",
+        "subject": "Hello",
+        "body": "From Bob",
+        "verification_status": "verified",
+    }
+    WANT = {
+        "from_alias": "bob",
+        "from_stable_id": "did:aw:B",
+        "subject": "Hello",
+        "body": "From Bob",
+    }
+
+    def test_the_inbox_holds_the_message_once_verified_from_its_sender(self):
+        fj.check_message({"messages": [self.MESSAGE]}, 0, "m-1", self.WANT)
+        for messages, code in (
+            ([], 0),
+            ([self.MESSAGE, self.MESSAGE], 0),
+            ([{**self.MESSAGE, "verification_status": "unverified"}], 0),
+            ([{**self.MESSAGE, "from_stable_id": "did:aw:X"}], 0),
+            ([{**self.MESSAGE, "message_id": "m-2"}], 0),
+            ([self.MESSAGE], 1),
+        ):
+            with (
+                self.subTest(messages=messages, code=code),
+                self.assertRaises(fj.Unexpected),
+            ):
+                fj.check_message({"messages": messages}, code, "m-1", self.WANT)
+
+    def test_the_colleague_s_main_row_is_global_in_the_organisation_s_main_team(self):
+        created = {"domain": DOMAIN, "main_certificate": MAIN_CERT}
+        row = fj.main_person_row(
+            created, "cert-b", "did:aw:B", "did:key:zB", fj.SECOND_DOMAIN
+        )
+        self.assertEqual(
+            row,
+            {
+                "domain": DOMAIN,
+                "name": "main",
+                "team_did_key": "did:key:zM",
+                "certificate_id": "cert-b",
+                "member_did_key": "did:key:zB",
+                "member_did_aw": "did:aw:B",
+                "alias": "bob",
+                "identity_scope": "global",
+            },
+        )
+
+    def test_the_key_holder_holds_main_at_the_organisation_s_registry_with_no_error(
+        self,
+    ):
+        held = {
+            "teams": [{"team_id": "main:awebai.org", "registry": fj.SELF_HOSTED_ORIGIN}]
+        }
+        fj.check_key_holder(
+            {"key_holder": held}, "main:awebai.org", fj.SELF_HOSTED_ORIGIN
+        )
+        for status in (
+            {},
+            {"key_holder": {"none": True}},
+            {"key_holder": {**held, "last_error": "poll failed"}},
+            {
+                "key_holder": {
+                    "teams": [
+                        {"team_id": "main:awebai.org", "registry": fj.DEFAULT_ORIGIN}
+                    ]
+                }
+            },
+            {
+                "key_holder": {
+                    "teams": [
+                        {
+                            "team_id": "admin:awebai.org",
+                            "registry": fj.SELF_HOSTED_ORIGIN,
+                        }
+                    ]
+                }
+            },
+        ):
+            with self.subTest(status=status), self.assertRaises(fj.Unexpected):
+                fj.check_key_holder(status, "main:awebai.org", fj.SELF_HOSTED_ORIGIN)
+
+
 if __name__ == "__main__":
     unittest.main()
 

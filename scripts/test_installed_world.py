@@ -782,6 +782,157 @@ class Server(unittest.TestCase):
             )
 
 
+SELF_HOSTED = "https://registry.founder.test"
+COLLEAGUE = "https://registry.colleague.test"
+OWN_NAMESPACES = ["awebai.org", "second-org.test"]
+SECOND = {"origin": COLLEAGUE, "namespaces": ["second-org.test"]}
+
+
+class SecondRegistry(unittest.TestCase):
+    """Case o's world: the organisation's own registry and server, and a second registry, where its colleague's ID
+    is, behind the same front and resolver."""
+
+    def setUp(self):
+        self.work = Path(tempfile.mkdtemp()) / "world"
+        self.docker = Docker()
+        self.state = world.up(
+            self.work,
+            AWID,
+            CLI,
+            SELF_HOSTED,
+            OWN_NAMESPACES,
+            run=self.docker,
+            clock=Clock(),
+            server_image=SERVER,
+            second=SECOND,
+        )
+
+    def test_the_second_registry_starts_with_its_own_store_and_is_ready_at_its_own_origin(
+        self,
+    ):
+        self.assertEqual(self.state["second"], SECOND)
+        self.assertEqual(self.docker.compose("up")[0][-3:], world.SECOND_SERVICES)
+        live = [" ".join(c) for c in self.docker.calls if "ready-probe" in " ".join(c)]
+        self.assertTrue(any(f"{COLLEAGUE}/health" in c for c in live))
+        self.assertTrue(any(f"{SELF_HOSTED}/health" in c for c in live))
+
+    def test_each_registry_serves_only_its_own_namespaces_and_signs_with_its_own_key(
+        self,
+    ):
+        overlay = json.loads((self.work / "compose-overlay.json").read_text())
+        first = overlay["services"]["registry"]["environment"]
+        second = overlay["services"]["registry2"]["environment"]
+        self.assertEqual(first["AWID_SERVED_NAMESPACES"], "awebai.org")
+        self.assertEqual(second["AWID_SERVED_NAMESPACES"], "second-org.test")
+        self.assertEqual(second["AWID_PUBLIC_ORIGINS"], COLLEAGUE)
+        self.assertEqual(
+            second["AWID_DATABASE_URL"],
+            "postgresql://postgres@registry2-db:5432/postgres",
+        )
+        self.assertEqual(second["AWID_REDIS_URL"], "redis://registry2-redis:6379/0")
+        signers = [
+            v.split(":")[0]
+            for name in ("registry", "registry2")
+            for v in overlay["services"][name]["volumes"]
+            if v.endswith(":ro") and "standing" in v
+        ]
+        self.assertEqual(len(set(signers)), 2)
+        self.assertNotEqual(
+            (self.work / "private/standing.pem").read_bytes(),
+            (self.work / "private/standing2.pem").read_bytes(),
+        )
+        self.assertEqual(overlay["services"]["registry2"]["dns"], [world.DNS_IP])
+
+    def test_the_front_resolver_and_certificate_name_both_registries_and_the_server(
+        self,
+    ):
+        caddy = (self.work / "world/front/Caddyfile").read_text()
+        self.assertIn(f"{COLLEAGUE} {{", caddy)
+        self.assertIn("reverse_proxy registry2:8010", caddy)
+        self.assertIn(
+            f"registry.colleague.test. IN A {world.FRONT_IP}",
+            (self.work / "world/dns/colleague.test.db").read_text(),
+        )
+        self.assertIn(
+            "colleague.test {", (self.work / "world/dns/Corefile").read_text()
+        )
+        leaf = x509.load_pem_x509_certificate(
+            (self.work / "world/tls/server.pem").read_bytes()
+        )
+        names = leaf.extensions.get_extension_for_class(
+            x509.SubjectAlternativeName
+        ).value
+        self.assertEqual(
+            names.get_values_for_type(x509.DNSName),
+            ["registry.founder.test", world.SERVER_HOST, "registry.colleague.test"],
+        )
+
+    def test_the_server_reads_the_organisation_s_own_registry_with_member_standing_off(
+        self,
+    ):
+        env = dict(
+            line.split("=", 1)
+            for line in (self.work / "private/server.env").read_text().splitlines()
+        )
+        self.assertEqual(env["AWID_REGISTRY_URL"], SELF_HOSTED)
+        self.assertNotIn("AWEB_MEMBER_STANDING", env)
+
+    def test_a_txt_goes_to_the_namespace_zone_never_the_second_registry_s(self):
+        world.publish(self.work, "_awid.second-org.test", "awid=v1; x", run=self.docker)
+        self.assertIn(
+            '_awid.second-org.test. IN TXT "awid=v1; x"',
+            (self.work / "world/dns/second-org.test.db").read_text(),
+        )
+        with self.assertRaises(world.Refused):
+            world.publish(self.work, "registry.colleague.test", "x", run=self.docker)
+
+    def test_a_world_without_a_second_registry_starts_none(self):
+        docker = Docker()
+        state = world.up(
+            Path(tempfile.mkdtemp()) / "w",
+            AWID,
+            CLI,
+            ORIGIN,
+            NAMESPACES,
+            run=docker,
+            clock=Clock(),
+        )
+        self.assertIsNone(state["second"])
+        self.assertFalse(
+            any(name in docker.compose("up")[0] for name in world.SECOND_SERVICES)
+        )
+
+
+class SecondRegistryRefusals(unittest.TestCase):
+    def claim(self, second, origin=SELF_HOSTED, namespaces=OWN_NAMESPACES):
+        return world.claim(
+            Path(tempfile.mkdtemp()) / "w", AWID, CLI, origin, namespaces, second=second
+        )
+
+    def test_its_origin_must_be_https_and_not_the_first_s(self):
+        for origin in ("http://registry.colleague.test", SELF_HOSTED, ""):
+            with self.subTest(origin=origin), self.assertRaises(world.Refused):
+                self.claim({"origin": origin, "namespaces": ["second-org.test"]})
+
+    def test_it_serves_some_but_not_all_of_the_world_s_namespaces(self):
+        for namespaces in ([], ["other.test"], OWN_NAMESPACES):
+            with self.subTest(namespaces=namespaces), self.assertRaises(world.Refused):
+                self.claim({"origin": COLLEAGUE, "namespaces": namespaces})
+
+    def test_its_zone_overlaps_no_other(self):
+        for origin in ("https://registry.awebai.org", "https://api.founder.test"):
+            with self.subTest(origin=origin), self.assertRaises(world.Refused):
+                self.claim({"origin": origin, "namespaces": ["second-org.test"]})
+
+    def test_a_refused_second_registry_leaves_no_work(self):
+        work = Path(tempfile.mkdtemp()) / "w"
+        with self.assertRaises(world.Refused):
+            world.claim(
+                work, AWID, CLI, SELF_HOSTED, OWN_NAMESPACES, second={"origin": ""}
+            )
+        self.assertFalse(work.exists())
+
+
 class MailboxServices(unittest.TestCase):
     D = "alice-org.test"
 

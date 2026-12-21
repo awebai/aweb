@@ -7,6 +7,10 @@ network to SUBNET (compose.test.yaml gives the resolver, the front and SMTP fixe
 registry its served namespaces and a standing signer. The registry signs standing with its configured signer, as a
 deployment's does: its origin is HTTPS, so AWID_STANDING_SIGNING_KEY_FILE loads, and no app code is replaced.
 
+A case may ask for a second registry, at its own origin and serving its own namespaces: the same image behind the
+same front, with its own database, cache and standing signer, as a person's issuer elsewhere is. The first registry
+then serves only the other namespaces.
+
 The run owns everything it makes:
 - WORK (fresh; on the gate's daemon-visible bind root) holds state.json, written with the Compose project's name
   before any service starts, so teardown always knows what to remove;
@@ -96,6 +100,10 @@ def service_hosts(domain: str, served: dict) -> dict:
 LOSS_PROXY = Path(__file__).resolve().parent / "installed" / "loss_proxy.py"
 LOSS_PATH = re.compile(r"^/v1(/[A-Za-z0-9._:-]+)+$")
 SERVICES = ["dns", "registry-db", "registry-redis", "registry", "world-front"]
+# The second registry's services, when a case asks for one: compose.test.yaml's registry, its database and its cache,
+# under these names in the overlay.
+SECOND_SERVICES = ["registry2-db", "registry2-redis", "registry2"]
+SIGNER2_IN_REGISTRY = "/run/aweb-test/standing2.pem"
 # The registry is ready once its origin answers through the resolver, the front and the run CA. Each attempt is
 # bounded; the whole wait is bounded by READY_DEADLINE on a monotonic clock.
 # Each probe also gets READY_ALLOWANCE beyond its request for its container's own start; the wait as a whole never
@@ -272,10 +280,12 @@ def caddyfile(
     upstream: str = "registry:8010",
     server: bool = False,
     services: dict | None = None,
+    second: str | None = None,
 ) -> str:
     sites = [(origin, upstream)] + (
         [(f"https://{SERVER_HOST}", "server:8000")] if server else []
     )
+    sites += [(second, "registry2:8010")] if second else []
     sites += [(f"https://{host}", route) for host, route in (services or {}).items()]
     return "".join(
         f"{site} {{\n    tls /tls/server.pem /tls/server.key\n    reverse_proxy {to}\n}}\n"
@@ -441,12 +451,12 @@ def certificates(tls: Path, hosts: list[str], now: datetime.datetime) -> None:
     )
 
 
-def standing_signer(private: Path) -> Path:
+def standing_signer(private: Path, name: str = "standing.pem") -> Path:
     """A disposable Ed25519 seed in the PEM the registry reads (awid signing.load_signing_key_pem). The registry
     runs as its own user (awid/Dockerfile.release, 1001), so the one mounted file is world-readable; it stays in the
     run's private directory."""
     body = base64.b64encode(secrets.token_bytes(32)).decode("ascii")
-    path = private / "standing.pem"
+    path = private / name
     write(
         path,
         f"-----BEGIN ED25519 PRIVATE KEY-----\n{body}\n-----END ED25519 PRIVATE KEY-----\n".encode(),
@@ -539,10 +549,14 @@ def claim(
     loss: tuple[str, str] | None = None,
     server_image: str | None = None,
     services: str | None = None,
+    second: dict | None = None,
 ) -> dict:
     """WORK, fresh, for this world alone, and its state naming the project: nothing else is touched, so work that
-    already exists (another world's or not) is refused before any Docker call."""
+    already exists (another world's or not) is refused before any Docker call. SECOND, when given, is the second
+    registry: {"origin": ..., "namespaces": [...]}, its namespaces among NAMESPACES."""
     served = zones(origin, namespaces, FRONT_IP)
+    if second:
+        second = second_registry(second, origin, namespaces, served)
     if server_image:
         if SERVER_NAMESPACE not in served or served[SERVER_NAMESPACE]["registry"]:
             raise Refused(
@@ -570,6 +584,7 @@ def claim(
         "dns_ip": DNS_IP,
         "ca_pem": str(work / "world" / "tls" / "ca.pem"),
         "image": awid_image,
+        "second": second,
         "loss": dict(zip(("method", "path"), loss_target(*loss))) if loss else None,
         "server": {
             "host": SERVER_HOST,
@@ -594,6 +609,95 @@ def claim(
     }
     save(work, state)
     return state
+
+
+def second_registry(
+    second: dict, origin: str, namespaces: list[str], served: dict
+) -> dict:
+    """The second registry's origin and namespaces, checked, with its host's zone added to SERVED: an HTTPS origin
+    other than the first's, in a zone of its own, serving some of NAMESPACES and leaving the first at least one."""
+    other, theirs = second.get("origin", ""), list(second.get("namespaces") or [])
+    if not other.startswith("https://") or other == origin:
+        raise Refused(
+            f"the second registry's origin {other!r} is not an HTTPS origin of its own"
+        )
+    if (
+        not theirs
+        or not set(theirs) <= set(namespaces)
+        or set(theirs) == set(namespaces)
+    ):
+        raise Refused(
+            f"the second registry's namespaces {theirs} must be some, not all, of {namespaces}"
+        )
+    host = registry_host(other)
+    zone = host.split(".", 1)[1] if host.count(".") >= 1 else ""
+    if not zone:
+        raise Refused(f"{other} names no host inside a zone")
+    for name in served:
+        if zone == name or zone.endswith("." + name) or name.endswith("." + zone):
+            raise Refused(f"the second registry's zone {zone} overlaps the zone {name}")
+    served[zone] = {
+        "name": zone,
+        "serial": 1,
+        "registry": True,
+        "records": [[f"{host}.", "A", FRONT_IP]],
+    }
+    return {"origin": other, "namespaces": theirs}
+
+
+def second_services(work: Path, state: dict, signer: Path) -> dict:
+    """compose.test.yaml's registry, database and cache again, as registry2: its own origin, namespaces and standing
+    signer, on the same network, resolver and run CA."""
+    second = state["second"]
+    return {
+        "registry2-db": {
+            "image": "postgres:16-alpine",
+            "environment": {"POSTGRES_HOST_AUTH_METHOD": "trust"},
+            "tmpfs": ["/var/lib/postgresql/data"],
+            "networks": ["services"],
+            "healthcheck": {
+                "test": ["CMD-SHELL", "pg_isready -U postgres"],
+                "interval": "2s",
+                "timeout": "5s",
+                "retries": 30,
+            },
+        },
+        "registry2-redis": {
+            "image": "redis:7-alpine",
+            "tmpfs": ["/data"],
+            "networks": ["services"],
+            "healthcheck": {
+                "test": ["CMD", "redis-cli", "ping"],
+                "interval": "2s",
+                "timeout": "5s",
+                "retries": 30,
+            },
+        },
+        "registry2": {
+            "image": state["awid_image"],
+            "dns": [DNS_IP],
+            "environment": {
+                "AWID_DATABASE_URL": "postgresql://postgres@registry2-db:5432/postgres",
+                "AWID_REDIS_URL": "redis://registry2-redis:6379/0",
+                "AWID_DB_SCHEMA": "awid",
+                "AWID_HOST": "0.0.0.0",
+                "AWID_PORT": "8010",
+                "AWID_PUBLIC_ORIGINS": second["origin"],
+                "AWID_SERVED_NAMESPACES": ",".join(second["namespaces"]),
+                "AWID_STANDING_SIGNING_KEY_FILE": SIGNER2_IN_REGISTRY,
+                "SSL_CERT_FILE": "/etc/aweb-test/ca.pem",
+            },
+            "volumes": [
+                f"{work / 'world' / 'tls' / 'ca.pem'}:/etc/aweb-test/ca.pem:ro",
+                f"{signer}:{SIGNER2_IN_REGISTRY}:ro",
+            ],
+            "networks": ["services"],
+            "depends_on": {
+                "registry2-db": {"condition": "service_healthy"},
+                "registry2-redis": {"condition": "service_healthy"},
+            },
+        },
+    }
 
 
 def refuse_overlapping_network(work: Path, state: dict, run) -> None:
@@ -650,6 +754,11 @@ def start(work: Path, state: dict, run=subprocess.run, clock=time) -> dict:
         [
             registry_host(state["origin"]),
             *([SERVER_HOST] if state["server"] else []),
+            *(
+                [registry_host(state["second"]["origin"])]
+                if state.get("second")
+                else []
+            ),
             *(state["services"]["hosts"].values() if state["services"] else []),
         ],
         datetime.datetime.now(datetime.timezone.utc),
@@ -671,10 +780,19 @@ def start(work: Path, state: dict, run=subprocess.run, clock=time) -> dict:
             "loss:8010" if state["loss"] else "registry:8010",
             server=bool(state["server"]),
             services=state["services"]["routes"] if state["services"] else None,
+            second=state["second"]["origin"] if state.get("second") else None,
         ),
         encoding="utf-8",
     )
-    services = overlay(state["namespaces"], standing_signer(private))
+    second = state.get("second")
+    first = [
+        n for n in state["namespaces"] if not second or n not in second["namespaces"]
+    ]
+    services = overlay(first, standing_signer(private))
+    if second:
+        services["services"].update(
+            second_services(work, state, standing_signer(private, "standing2.pem"))
+        )
     if state["loss"]:
         (work / "loss").mkdir(mode=0o700)
         # Mounted from WORK, on the gate's bind root: a lane's checkout is a named volume the daemon cannot bind.
@@ -703,6 +821,7 @@ def start(work: Path, state: dict, run=subprocess.run, clock=time) -> dict:
             *(["smtp"] if state["smtp"] else []),
             *(["loss"] if state["loss"] else []),
             *(SERVER_SERVICES if state["server"] else []),
+            *(SECOND_SERVICES if state.get("second") else []),
         ),
         work,
         state,
@@ -713,6 +832,8 @@ def start(work: Path, state: dict, run=subprocess.run, clock=time) -> dict:
                 f"the world's services did not start (exit {started.returncode}): {tail(started.stderr)}"
             )
         wait_ready(work, state, run, clock, state["origin"] + "/health")
+        if state.get("second"):
+            wait_ready(work, state, run, clock, state["second"]["origin"] + "/health")
         if state["services"]:
             wait_ready(work, state, run, clock, state["services"]["mail"]["ready"])
         if state["server"]:
@@ -748,6 +869,7 @@ def up(
     loss: tuple[str, str] | None = None,
     server_image: str | None = None,
     services: str | None = None,
+    second: dict | None = None,
 ) -> dict:
     """claim then start, with no teardown of its own: `held` is the world's owner."""
     return start(
@@ -762,6 +884,7 @@ def up(
             loss,
             server_image,
             services,
+            second,
         ),
         run=run,
         clock=clock,
@@ -982,6 +1105,7 @@ def held(
     server_image: str | None = None,
     services: str | None = None,
     outcome: dict | None = None,
+    second: dict | None = None,
 ):
     """The world for one case. Teardown is armed only once this call has claimed WORK; the case's own failure
     stays the raised one, with teardown's errors attached as a note; a case that passed fails if its world could
@@ -998,6 +1122,7 @@ def held(
             loss,
             server_image,
             services,
+            second,
         ),
         None,
     )

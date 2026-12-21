@@ -33,6 +33,13 @@ thread b40444a1):
   w4  prepare --registry https://registry.founder.test; publish; create (that world serves only that origin)
   l1-l6  prepare; publish; create with the designated write's answer lost after it committed (any nonzero exit,
       kept); exactly that loss recorded; the same create once more completes with every original
+  o   your own servers, a colleague in (docs/own-servers-install.md; aweb-adyx.43): the organisation founded at its
+      own registry, its teams served by its own server, member standing at that server's default, off, as
+      server/docker-compose.own.yml leaves it; a colleague whose ID is at a second registry (their own founding
+      there, the selected person a colleague signed in elsewhere also is) invited into main by ID as the guide
+      says, joined from their home, mail both ways; the founder's key holder running in her wake service; the
+      colleague adds their computer and starts an agent there, which the key holder lets into main; mail both
+      ways between that agent and the founder
 """
 
 import base64
@@ -64,6 +71,17 @@ DEFAULT_ORIGIN = "https://api.awdid.org"
 # The world's aweb server (installed_world.SERVER_HOST), which a founding at DEFAULT_ORIGIN names to serve its teams.
 SERVICE = "https://service.awebai.org"
 SELF_HOSTED_ORIGIN = "https://registry.founder.test"
+# Case o's second registry: where the colleague's ID is, as a person signed in at aweb.ai has theirs at aweb.ai's.
+COLLEAGUE_ORIGIN = "https://registry.colleague.test"
+# Case o: the colleague's HOME, their organisation's directory, and the directory `team join` leaves them in their
+# home for the organisation they joined (aweb join_start.go startDirectory: the domain's first label).
+COLLEAGUE_HOME = "/w/bob"
+COLLEAGUE_ORG = "/w/bob-org"
+COLLEAGUE_START = f"{COLLEAGUE_HOME}/awebai"
+# Case o: the founder's wake service, its output kept beside the case, and how long its key holder has to say
+# what it holds.
+FOUNDER_WAKE_LOG = "/w/founder-wake.log"
+KEY_HOLDER_WAIT = 60
 # The fields a founding original keeps from its preparation to every completion of it.
 ORIGINAL = (
     "founder_id",
@@ -139,6 +157,8 @@ class Expect:
     status: str
     code: str
     proof: bool = False
+    # Whether the answer names the world's server; by default a creation at DEFAULT_ORIGIN does.
+    served: bool | None = None
 
 
 def check_answer(
@@ -158,7 +178,11 @@ def check_answer(
     }
     dns = answer.get("dns") or {}
     want_value = dns.get("value", "")
-    served = expect.status == "created" and registry == DEFAULT_ORIGIN
+    served = (
+        expect.served
+        if expect.served is not None
+        else expect.status == "created" and registry == DEFAULT_ORIGIN
+    )
     if not (
         exit_ok
         and answer.get("service_url") == (SERVICE if served else None)
@@ -342,6 +366,71 @@ def founder_invitation(created: dict) -> str:
         json.dumps(dto, separators=(",", ":")).encode("utf-8")
     ).rstrip(b"=")
     return INVITATION_PREFIX + body.decode("ascii") + "\n"
+
+
+def main_person_row(
+    created: dict, certificate_id: str, person: str, key: str, domain: str
+) -> dict:
+    """Case o: the main team's unrevoked certificate row for the colleague PERSON of DOMAIN, invited by ID: global."""
+    return {
+        "domain": created["domain"],
+        "name": "main",
+        "team_did_key": created["main_certificate"]["team_did_key"],
+        "certificate_id": certificate_id,
+        "member_did_key": key,
+        "member_did_aw": person,
+        "alias": "bob",
+        "identity_scope": "global",
+    }
+
+
+def check_delivered(
+    answer: dict, exit_code: int, recipient: str, recipient_key: str
+) -> str:
+    """A `mail send` with no unlock: delivered to RECIPIENT, its did:aw or, for an agent with none, empty, and its
+    did:key, with exactly the specified keys (mail_send.py:1334); the message id."""
+    if (
+        exit_code != 0
+        or set(answer) != SENT_KEYS
+        or answer.get("status") != "delivered"
+        or (answer.get("recipient_stable_id") or "") != recipient
+        or answer.get("recipient_did") != recipient_key
+        or not answer.get("message_id")
+    ):
+        raise Unexpected(
+            f"the send exited {exit_code} with {answer}; expected delivered to {recipient or recipient_key}"
+        )
+    return answer["message_id"]
+
+
+def check_message(answer: dict, exit_code: int, message_id: str, want: dict) -> None:
+    """An inbox holding MESSAGE_ID once, under `messages`, with every field of WANT, verified
+    (awid/mail.go:674-718; signing.go:39)."""
+    found = [
+        m
+        for m in answer.get("messages") or []
+        if isinstance(m, dict) and m.get("message_id") == message_id
+    ]
+    want = {**want, "verification_status": "verified"}
+    if (
+        exit_code != 0
+        or len(found) != 1
+        or any((found[0].get(k) or "") != v for k, v in want.items())
+    ):
+        raise Unexpected(
+            f"the inbox exited {exit_code} with {found or answer}; expected {message_id} {want}"
+        )
+
+
+def check_key_holder(status: dict, team: str, registry: str) -> None:
+    """`aweb wake status --json` of the founder's running wake service: its key holder holds TEAM's key, read at
+    REGISTRY (aweb wake/status.go KeyHolderStatus), and has logged no failure."""
+    holder = status.get("key_holder") or {}
+    teams = [(t.get("team_id"), t.get("registry")) for t in holder.get("teams") or []]
+    if (team, registry) not in teams or holder.get("last_error"):
+        raise Unexpected(
+            f"the founder's key holder reports {holder}; expected it to hold {team} at {registry}, with no error"
+        )
 
 
 def check_founder_joined(
@@ -947,6 +1036,14 @@ CASES = {
         "namespaces": ["awebai.org", "alice-org.test"],
         "services": "alice-org.test",
     },
+    # Your own servers, with a colleague (aweb-adyx.43): the world's registry is the organisation's own, and its
+    # server the organisation's; the colleague's ID is at the second registry, in their own namespace.
+    "o": {
+        "origin": SELF_HOSTED_ORIGIN,
+        "loss": None,
+        "namespaces": [DOMAIN, SECOND_DOMAIN],
+        "second": {"origin": COLLEAGUE_ORIGIN, "namespaces": [SECOND_DOMAIN]},
+    },
 }
 
 
@@ -986,6 +1083,10 @@ class Journey:
         if self.state.get("namespaces", [DOMAIN]) != namespaces:
             raise Unexpected(
                 f"the world serves the namespaces {self.state.get('namespaces')}, not {namespaces}"
+            )
+        if self.state.get("second") != CASES[case].get("second"):
+            raise Unexpected(
+                f"the world's second registry is {self.state.get('second')}, not {CASES[case].get('second')}"
             )
         self.calls = work / "calls"
         self.calls.mkdir()
@@ -1139,7 +1240,7 @@ class Journey:
             "/w/cwd",
             "--entrypoint",
             "sleep",
-            self.machine_image if self.case == "s" else self.state["image"],
+            self.machine_image if self.case in ("s", "o") else self.state["image"],
             "infinity",
         ]
         result = self.call("cli-start", argv)
@@ -1321,6 +1422,7 @@ class Journey:
         name: str = "prepare",
         domain: str = DOMAIN,
         cwd: str = "/w/cwd",
+        env=(),
     ) -> dict:
         argv = [
             CLI,
@@ -1341,6 +1443,7 @@ class Journey:
             argv,
             Expect(0, "pending", "dns_pending"),
             registry,
+            env=env,
             domain=domain,
             cwd=cwd,
         )
@@ -2957,20 +3060,28 @@ class Journey:
         if after != before:
             raise Unexpected(f"the refused start left the agent homes {after}")
 
-    def add_own_machine(self, founder: str) -> None:
-        """The founder adds the computer she is on, answering one question at her terminal."""
+    def add_own_machine(
+        self,
+        founder: str,
+        name: str = "machine-add",
+        home: str = "/w/user",
+        cwd: str = "/w/cwd",
+    ) -> None:
+        """The person signed in as HOME (the founder unless named) adds the computer they are on, answering one
+        question at their terminal."""
         question = (
             f"Add this machine to your id {founder}? The agents it runs will be yours, and Claude will trust their "
             "folders. [y/N] "
         )
         added = self.at_terminal(
-            "machine-add",
+            name,
             [
                 "docker",
                 "exec",
                 "-it",
                 "-w",
-                "/w/cwd",
+                cwd,
+                *(("-e", f"HOME={home}") if home != "/w/user" else ()),
                 self.cli,
                 CLI,
                 "machine",
@@ -2979,7 +3090,7 @@ class Journey:
             ],
             [("add", re.escape(question), "y")],
         )
-        check_machine_added(self.terminal_answer("machine-add", added), founder)
+        check_machine_added(self.terminal_answer(name, added), founder)
 
     def join_second(self, first: dict) -> None:
         """The second organisation invites the first's founder into its main team, who joins with no terminal."""
@@ -3038,6 +3149,337 @@ class Journey:
             team,
             "guest",
             selected=True,
+        )
+
+    def o(self) -> None:
+        """Your own servers, with a colleague (aweb-adyx.43). O1 the organisation at its own registry, served by its
+        own server; O2 the colleague's ID at the second registry; O3 invited by ID and joined; O4 mail both ways;
+        O5 the founder's key holder; O6 the colleague's computer and agent, let into main; O7 the agent's mail both
+        ways."""
+        self.prepare_spawner()
+        main = f"main:{DOMAIN}"
+        bob_env = (f"HOME={COLLEAGUE_HOME}",)
+        for directory in (COLLEAGUE_HOME, COLLEAGUE_ORG):
+            (self.fs / directory.removeprefix("/w/")).mkdir(mode=0o700)
+        # O1: the founder's organisation at its own registry, its teams served by its own server, as
+        # own-servers-install.md step 4 makes it.
+        prepared = self.prepare("main", registry=SELF_HOSTED_ORIGIN, name="o1-prepare")
+        self.publish(prepared)
+        first = self.aw_call(
+            "o1-create",
+            [*finish_argv(prepared, NAME), "--service", SERVICE],
+            Expect(0, "created", "organisation_ready", served=True),
+            SELF_HOSTED_ORIGIN,
+        )
+        check_originals(prepared, first, ORIGINAL)
+        self.roster(first)
+        self.founder_join("o1-founder-join", first)
+        # O2: the colleague's ID, at the second registry: their own founding there, so that they are the person
+        # signed in on their computer, as one signed in at aweb.ai is.
+        theirs = self.prepare(
+            "bob",
+            registry=COLLEAGUE_ORIGIN,
+            name="o2-prepare",
+            domain=SECOND_DOMAIN,
+            cwd=COLLEAGUE_ORG,
+            env=bob_env,
+        )
+        self.publish(theirs)
+        bob_org = self.aw_call(
+            "o2-create",
+            finish_argv(theirs, "bob", SECOND_DOMAIN),
+            Expect(0, "created", "organisation_ready"),
+            COLLEAGUE_ORIGIN,
+            env=bob_env,
+            domain=SECOND_DOMAIN,
+            cwd=COLLEAGUE_ORG,
+        )
+        check_originals(theirs, bob_org, ORIGINAL)
+        bob, bob_key = bob_org["founder_id"], bob_org["founder_key"]
+        # O3: invited into main by the ID they sent, at the founder's terminal in the organisation's directory, as
+        # the guide says; they join at theirs, from their home, which leaves them the directory to start their
+        # agents in. Neither names a person: each is the one signed in (signedInPerson, at a terminal).
+        invited = self.at_terminal(
+            "o3-invite",
+            [
+                *("docker", "exec", "-it", "-w", "/w/cwd", self.cli),
+                *(CLI, "team", "invite", bob, "--human-domain", SECOND_DOMAIN),
+                *("--name", "bob", "--json"),
+            ],
+        )
+        invite = self.terminal_answer("o3-invite", invited)
+        certificate = check_invited(
+            invite, invited["exit"], bob, bob_key, SECOND_DOMAIN, main
+        )
+        joined = self.at_terminal(
+            "o3-join",
+            [
+                *("docker", "exec", "-it", "-w", COLLEAGUE_HOME, "-e", bob_env[0]),
+                *(self.cli, CLI, "team", "join", "--json"),
+            ],
+            [
+                (
+                    "invitation",
+                    re.escape("Paste the team invitation you were sent: "),
+                    invite["invitation"],
+                )
+            ],
+        )
+        check_person_joined(
+            self.terminal_answer("o3-join", joined),
+            joined["exit"],
+            joined["stdout"],
+            "joined",
+            bob,
+            bob_key,
+            SECOND_DOMAIN,
+            certificate,
+            main,
+            selected=True,
+        )
+        if not (
+            self.fs / COLLEAGUE_START.removeprefix("/w/") / "aweb-org.yaml"
+        ).is_file():
+            raise Unexpected(
+                f"the join left no {COLLEAGUE_START}/aweb-org.yaml to start agents in"
+            )
+        bob_row = main_person_row(first, certificate, bob, bob_key, SECOND_DOMAIN)
+        self.roster(first, agents=[bob_row])
+        # O4: mail both ways between the colleague and the founder.
+        sent = self.native_raw(
+            "o4-bob-send",
+            [
+                *(CLI, "mail", "send", "--human", bob, "--human-domain", SECOND_DOMAIN),
+                *(
+                    "--team",
+                    main,
+                    "--to",
+                    "founder",
+                    "--subject",
+                    "Hello",
+                    "--body",
+                    "From Bob",
+                    "--json",
+                ),
+            ],
+            env=bob_env,
+            cwd=COLLEAGUE_HOME,
+        )
+        message = check_delivered(
+            self.answer_of("o4-bob-send", sent),
+            sent.returncode,
+            first["founder_id"],
+            first["founder_key"],
+        )
+        inbox = self.native_raw(
+            "o4-founder-inbox",
+            [
+                *(CLI, "mail", "inbox", "--human", first["founder_id"]),
+                *("--human-domain", DOMAIN, "--team", main, "--json"),
+            ],
+        )
+        check_message(
+            self.answer_of("o4-founder-inbox", inbox),
+            inbox.returncode,
+            message,
+            {
+                "from_alias": "bob",
+                "from_stable_id": bob,
+                "from_did": bob_key,
+                "subject": "Hello",
+                "body": "From Bob",
+            },
+        )
+        sent = self.native_raw(
+            "o4-founder-send",
+            [
+                *(
+                    CLI,
+                    "mail",
+                    "send",
+                    "--human",
+                    first["founder_id"],
+                    "--human-domain",
+                    DOMAIN,
+                ),
+                *(
+                    "--team",
+                    main,
+                    "--to",
+                    "bob",
+                    "--subject",
+                    "Welcome",
+                    "--body",
+                    "From the founder",
+                    "--json",
+                ),
+            ],
+        )
+        message = check_delivered(
+            self.answer_of("o4-founder-send", sent), sent.returncode, bob, bob_key
+        )
+        inbox = self.native_raw(
+            "o4-bob-inbox",
+            [
+                *(
+                    CLI,
+                    "mail",
+                    "inbox",
+                    "--human",
+                    bob,
+                    "--human-domain",
+                    SECOND_DOMAIN,
+                ),
+                *("--team", main, "--json"),
+            ],
+            env=bob_env,
+            cwd=COLLEAGUE_HOME,
+        )
+        founder_says = {
+            "from_alias": "founder",
+            "from_stable_id": first["founder_id"],
+            "from_did": first["founder_key"],
+        }
+        check_message(
+            self.answer_of("o4-bob-inbox", inbox),
+            inbox.returncode,
+            message,
+            {**founder_says, "subject": "Welcome", "body": "From the founder"},
+        )
+        # O5: the founder's computer runs her wake service, whose key holder holds main's key.
+        self.start_founder_wake()
+        # O6: the colleague adds their computer and starts an agent there, from the directory the join left them;
+        # the founder's key holder lets it into main.
+        self.add_own_machine(bob, "o6-machine-add", COLLEAGUE_HOME, COLLEAGUE_START)
+        start = self.fs / COLLEAGUE_START.removeprefix("/w/")
+        before = self.agent_homes(start)
+        result = self.spawn(
+            "o6-spawn", home=COLLEAGUE_HOME, cwd=COLLEAGUE_START.removeprefix("/w/")
+        )
+        if result.returncode:
+            raise Unexpected(
+                f"the colleague's start exited {result.returncode}: {result.stdout.strip()[-800:]} "
+                f"{result.stderr.strip()[-800:]}"
+            )
+        self.answer_of("o6-spawn", result)
+        new = [home for home in self.agent_homes(start) if home not in before]
+        if len(new) != 1:
+            raise Unexpected(
+                f"the colleague's start left the new agent homes {new}, not one"
+            )
+        files = {
+            path.name: json.loads(path.read_text(encoding="utf-8"))
+            for path in (new[0] / seat_case.ARTIFACTS).glob("*-result.json")
+        }
+        admitted = files.get("07-result.json", {})
+        admission = admitted.get("admission") or {}
+        seat_case.check_started(
+            files, admission, admitted.get("binding_id"), main, channel=True
+        )
+        agent = seat_row(first, admission, new[0].name)
+        self.roster(first, agents=[bob_row, agent])
+        seat = f"{COLLEAGUE_START}/agents/{FIRST_SOUL}/instances/{new[0].name}/{seat_case.SEAT_HOME}"
+        asked = self.native_raw(
+            "o6-who", [CLI, "--identity-home", seat, "who", "--json"], env=bob_env
+        )
+        check_answers_to(self.answer_of("o6-who", asked), asked.returncode, bob)
+        # O7: mail both ways between the colleague's agent and the founder.
+        sent = self.native_raw(
+            "o7-agent-send",
+            [
+                *(CLI, "--identity-home", seat, "mail", "send", "--to", "founder"),
+                *("--subject", "Agent hello", "--body", "From Bob's agent", "--json"),
+            ],
+            env=bob_env,
+        )
+        message = check_delivered(
+            self.answer_of("o7-agent-send", sent),
+            sent.returncode,
+            first["founder_id"],
+            first["founder_key"],
+        )
+        inbox = self.native_raw(
+            "o7-founder-inbox",
+            [
+                *(CLI, "mail", "inbox", "--human", first["founder_id"]),
+                *("--human-domain", DOMAIN, "--team", main, "--json"),
+            ],
+        )
+        check_message(
+            self.answer_of("o7-founder-inbox", inbox),
+            inbox.returncode,
+            message,
+            {
+                "from_alias": new[0].name,
+                "from_did": admission.get("member_did_key"),
+                "subject": "Agent hello",
+                "body": "From Bob's agent",
+            },
+        )
+        sent = self.native_raw(
+            "o7-founder-send",
+            [
+                *(
+                    CLI,
+                    "mail",
+                    "send",
+                    "--human",
+                    first["founder_id"],
+                    "--human-domain",
+                    DOMAIN,
+                ),
+                *("--team", main, "--to", new[0].name, "--subject", "Agent welcome"),
+                *("--body", "From the founder to the agent", "--json"),
+            ],
+        )
+        message = check_delivered(
+            self.answer_of("o7-founder-send", sent),
+            sent.returncode,
+            "",
+            admission.get("member_did_key"),
+        )
+        inbox = self.native_raw(
+            "o7-agent-inbox",
+            [CLI, "--identity-home", seat, "mail", "inbox", "--json"],
+            env=bob_env,
+        )
+        check_message(
+            self.answer_of("o7-agent-inbox", inbox),
+            inbox.returncode,
+            message,
+            {
+                **founder_says,
+                "subject": "Agent welcome",
+                "body": "From the founder to the agent",
+            },
+        )
+
+    def start_founder_wake(self) -> None:
+        """The founder's wake service, as her computer runs it: `aweb wake run` in her HOME, its output kept at
+        FOUNDER_WAKE_LOG; then, in one bounded call, its status once its key holder holds main's key, or the last
+        status when KEY_HOLDER_WAIT passes."""
+        started = self.call(
+            "o5-founder-wake",
+            [
+                *("docker", "exec", "-d", "-w", "/w/cwd", self.cli),
+                *("sh", "-c", f"exec {CLI} wake run > {FOUNDER_WAKE_LOG} 2>&1"),
+            ],
+        )
+        if started.returncode:
+            raise Unexpected(
+                f"the founder's wake service did not start: {started.stderr.strip()}"
+            )
+        wait = (
+            f"end=$(( $(date +%s) + {KEY_HOLDER_WAIT} )); "
+            f"while :; do out=$({CLI} wake status --json 2>/dev/null) || out=; "
+            f'case "$out" in *"main:{DOMAIN}"*) break;; esac; '
+            '[ "$(date +%s)" -lt "$end" ] || break; sleep 1; done; printf "%s\n" "$out"'
+        )
+        status = self.native_raw("o5-key-holder", ["sh", "-c", wait])
+        check_key_holder(
+            self.answer_of("o5-key-holder", status),
+            f"main:{DOMAIN}",
+            SELF_HOSTED_ORIGIN,
         )
 
     def m(self) -> None:
@@ -3173,7 +3615,7 @@ class Journey:
             raise Unexpected(str(failed)) from failed
 
     def run(self) -> None:
-        if self.case in ("j", "m", "k", "a", "c", "s"):
+        if self.case in ("j", "m", "k", "a", "c", "s", "o"):
             self.e5 = self.adapter()
             self.person = f"{self.state['project']}-person"
             self.exchange = self.fs / "exchange"
@@ -3183,7 +3625,7 @@ class Journey:
             for directory in ("cwd-second", "issuer"):
                 (self.fs / directory).mkdir(mode=0o700)
             self.passphrases, self.homes = {}, {}
-        if self.case in ("k", "s"):
+        if self.case in ("k", "s", "o"):
             self.machine = f"{self.state['project']}-machine"
             self.machine_image = os.environ.get(MACHINE_IMAGE_ENV, "")
             if not re.fullmatch(r"sha256:[0-9a-f]{64}", self.machine_image):
