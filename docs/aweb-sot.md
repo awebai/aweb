@@ -782,6 +782,12 @@ authority remains the ordered SQL itself; this SOT does not duplicate that DDL.
 - `workspaces`
 - `team_admission_requests`
 - `contact_domains`
+- `mail_unread_totals`
+- `mail_summary_backfill`
+- `recipient_change_heads`
+- `recipient_changes`
+- `chat_participant_state`
+- `chat_listener_horizons`
 <!-- END SOURCE INVENTORY: aweb-tables -->
 
 `maintenance_leases` holds one row per periodic
@@ -807,6 +813,26 @@ Installation identity and management use these tables:
   standalone installations, including their revocation state.
 - `app_install_admin_audit` records local operator grant and revoke actions,
   including explicit forced removals.
+
+Mail and chat read state and recipient replay use these tables, maintained on
+write so that reads take a page of rows instead of counting history:
+
+- `mail_unread_totals` keeps each recipient's unread mail count.
+- `mail_summary_backfill` records the single bounded backfill of the mail
+  activity and unread state for rows that existed before migration 009;
+  readiness waits until its phase is `done`.
+- `recipient_change_heads` keeps each recipient's last change sequence number.
+- `recipient_changes` records each recipient's committed changes (mail, chat,
+  reads, sessions, control signals, app events and subscriptions) in sequence
+  order, for cursor replay on `GET /v1/events/stream`.
+- `chat_participant_state` keeps one row per chat session and participant: its
+  read watermark, its unread count, the session's latest message and, while a
+  wait runs in the session, when that wait expires.
+- `chat_listener_horizons` records, per participant and session, until when a
+  chat wait in that session may still be listening. The event stream reads it
+  with `chat_participant_state`'s wait expiry to resume chats after a wait. It
+  is a time-limited hint with no foreign key, so opening a wait never waits on
+  rows a send transaction holds.
 
 The server also applies the hooks kit's own migration module, `aweb_naapp_hooks`
 (`aweb_naapp/hooks/migrations/*.sql` in the aweb-naapp release that
