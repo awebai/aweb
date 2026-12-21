@@ -27,8 +27,9 @@ import (
 type teamRemoveMemberRequest struct {
 	Team, Namespace, CertificateID string
 	Registry                       string
-	// Member is team remove's person, by name or address, when no
-	// CertificateID is given: found in the team's roster (memberNamed).
+	// Member is team remove's person, by name or address, found in the
+	// team's roster (memberNamed); a CertificateID with it binds the choice.
+	// Only a person is removed this way.
 	Member string
 	// agentLeaving is an agent's own leave: its one certificate, which no
 	// other member answers to.
@@ -117,7 +118,7 @@ func removeTeamMember(ctx context.Context, request teamRemoveMemberRequest, sour
 	// The whole roster, revoked certificates included: a rerun after a
 	// failed revocation finds the removed person and finishes.
 	roster, err := controller.registry.ListCertificates(ctx, controller.pin, domain, team, false, controller.key)
-	if status, ok := awid.HTTPStatusCode(err); ok && status == http.StatusForbidden && certificateID == "" {
+	if status, ok := awid.HTTPStatusCode(err); ok && status == http.StatusForbidden && strings.TrimSpace(request.Member) != "" {
 		return teamRemoveMemberOutput{}, fmt.Errorf("the team's members could not be listed, so %s cannot be found: only the team's key lists them: %w", strings.TrimSpace(request.Member), err)
 	}
 	if status, ok := awid.HTTPStatusCode(err); ok && status == http.StatusForbidden {
@@ -131,8 +132,8 @@ func removeTeamMember(ctx context.Context, request teamRemoveMemberRequest, sour
 	if err != nil {
 		return teamRemoveMemberOutput{}, fmt.Errorf("list the team's members: %w", err)
 	}
-	if certificateID == "" {
-		member, err := memberNamed(roster, request.Member)
+	if strings.TrimSpace(request.Member) != "" {
+		member, err := memberNamed(roster, request.Member, certificateID)
 		if err != nil {
 			return teamRemoveMemberOutput{}, err
 		}
@@ -147,6 +148,16 @@ func removeTeamMember(ctx context.Context, request teamRemoveMemberRequest, sour
 			}
 		}
 	}
+	again := "run the same command again to finish the removal"
+	if who := strings.TrimSpace(request.Member); who != "" {
+		// team remove takes out a person, never an agent or machine alone;
+		// and its continuation names the certificate, as the name could
+		// come to mean someone else.
+		if !person {
+			return teamRemoveMemberOutput{}, usage("%s is not a person in the team: certificate %s is an agent, a machine or a local member; to remove it alone, run aweb id team remove-member --cert-id %s", who, certificateID, certificateID)
+		}
+		again = fmt.Sprintf("run the same command again with --cert-id %s to finish the removal", certificateID)
+	}
 	status, err := revokeTeamCertificate(ctx, controller.registry, controller.pin, domain, team, certificateID, controller.key)
 	if err != nil {
 		return teamRemoveMemberOutput{}, err
@@ -155,7 +166,7 @@ func removeTeamMember(ctx context.Context, request teamRemoveMemberRequest, sour
 	for _, agent := range plan.agents {
 		agentStatus, err := revokeTeamCertificate(ctx, controller.registry, controller.pin, domain, team, agent.CertificateID, controller.key)
 		if err != nil {
-			return out, fmt.Errorf("the person's certificate is %s, but their member %s (%s) is still in the team: %w; run the same command again to finish the removal", status, agent.Alias, agent.CertificateID, err)
+			return out, fmt.Errorf("the person's certificate is %s, but their member %s (%s) is still in the team: %w; %s", status, agent.Alias, agent.CertificateID, err, again)
 		}
 		out.Agents = append(out.Agents, teamRemovedMember{Alias: agent.Alias, CertificateID: agent.CertificateID, Status: agentStatus})
 	}

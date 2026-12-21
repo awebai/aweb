@@ -28,7 +28,11 @@ func newTeamRemoveCmd() *cobra.Command {
 			"On your own domain, on the machine you made your organization on, you remove\n" +
 			"as its founder, from the main team unless --team names another. In the home\n" +
 			"that holds the team's key, --team names the team. A team on aweb.ai is\n" +
-			"refused: its members are removed through its service.",
+			"refused: its members are removed through its service.\n\n" +
+			"An agent or a machine is not removed here: remove it alone with\n" +
+			"aweb id team remove-member --cert-id. When a name has had more than one\n" +
+			"holder, or a removal stopped part way, --cert-id names the person's\n" +
+			"certificate, and the removal binds to it.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			request.Member = args[0]
@@ -69,51 +73,59 @@ func newTeamRemoveCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&team, "team", "", "The team, as name:domain (on the machine you made your organization on, its main team by default)")
+	cmd.Flags().StringVar(&request.CertificateID, "cert-id", "", "The person's certificate, when their name has had more than one holder or a removal stopped part way")
 	cmd.Flags().StringVar(&request.Registry, "registry", "", "The team's registry, when this home records none for it")
 	cmd.Flags().StringVar(&founderHome, "founder-home", "", "Remove from an own-domain founding's team with the key its founder home keeps")
 	return cmd
 }
 
 // memberNamed is the one member of roster whose name in the team, or whose
-// address, is who. An active member is meant; a name that only a revoked
-// member has finds it, so a removal that stopped part way can be run again
-// and finish. None, or more than one, is refused, naming who is there.
-func memberNamed(roster []awid.RegistryCertificate, who string) (awid.RegistryCertificate, error) {
+// address, is who, compared without case. An active member is meant; when
+// only one revoked member has the name, it is found, so a removal that
+// stopped part way can be run again and finish. None is refused, naming who
+// is there. More than one, an active holder beside a revoked one included,
+// is refused naming their certificates: the name could be either, as the
+// registry gives a revoked member's name to someone new. A certificateID
+// binds the choice: it is that member, and it must have the name.
+func memberNamed(roster []awid.RegistryCertificate, who, certificateID string) (awid.RegistryCertificate, error) {
 	who = strings.TrimSpace(who)
 	if who == "" {
 		return awid.RegistryCertificate{}, usage("name the person: their name in the team, or their address")
 	}
-	var active, revoked []awid.RegistryCertificate
+	named := func(member awid.RegistryCertificate) bool {
+		return strings.EqualFold(strings.TrimSpace(member.Alias), who) || strings.EqualFold(strings.TrimSpace(member.MemberAddress), who)
+	}
+	if certificateID = strings.TrimSpace(certificateID); certificateID != "" {
+		for _, member := range roster {
+			if member.CertificateID == certificateID && named(member) {
+				return member, nil
+			}
+		}
+		return awid.RegistryCertificate{}, usage("the certificate %s is not %s's in the team", certificateID, who)
+	}
+	var matched []awid.RegistryCertificate
 	var names []string
 	for _, member := range roster {
 		if strings.TrimSpace(member.RevokedAt) == "" {
 			names = append(names, member.Alias)
 		}
-		if !strings.EqualFold(strings.TrimSpace(member.Alias), who) && !strings.EqualFold(strings.TrimSpace(member.MemberAddress), who) {
-			continue
+		if named(member) {
+			matched = append(matched, member)
 		}
-		if strings.TrimSpace(member.RevokedAt) == "" {
-			active = append(active, member)
-		} else {
-			revoked = append(revoked, member)
-		}
-	}
-	matched := active
-	if len(matched) == 0 {
-		matched = revoked
 	}
 	switch len(matched) {
 	case 1:
 		return matched[0], nil
 	case 0:
-		slices.Sort(names)
+		slices.SortStableFunc(names, func(a, b string) int { return strings.Compare(strings.ToLower(a), strings.ToLower(b)) })
 		return awid.RegistryCertificate{}, usage("no member named %s is in the team; its members are %s", who, strings.Join(names, ", "))
 	}
 	var ids []string
 	for _, member := range matched {
 		ids = append(ids, member.CertificateID)
 	}
-	return awid.RegistryCertificate{}, usage("%d members are named %s, with certificates %s: remove one with `aweb id team remove-member --cert-id`", len(matched), who, strings.Join(ids, ", "))
+	slices.Sort(ids)
+	return awid.RegistryCertificate{}, usage("%d members are named %s, with certificates %s: name one with --cert-id", len(matched), who, strings.Join(ids, ", "))
 }
 
 // founderTeam is the founder's home and the team it removes from or invites

@@ -96,7 +96,8 @@ func TestTeamRemoveTakesOnlyAPerson(t *testing.T) {
 	team := w.op.teamWorld(t)
 
 	run := runCommandLine(t, w.op.stack.TXTResolver(), w.op.home, "team", "remove", "laptop", "--team", w.op.teamID, "--registry", w.op.pin(t))
-	if run.exit == 0 || !strings.Contains(string(run.stderr), "laptop is not a person") || !strings.Contains(string(run.stderr), "aweb id team remove-member --cert-id "+added.CertificateID) {
+	said := string(run.stdout) + string(run.stderr)
+	if run.exit == 0 || !strings.Contains(said, "laptop is not a person") || !strings.Contains(said, "aweb id team remove-member --cert-id "+added.CertificateID) {
 		t.Fatalf("removing a machine by its name: exit %d %s %s", run.exit, run.stdout, run.stderr)
 	}
 	team.wantStatuses(t, ctx, map[string]string{w.certificateID: "active", added.CertificateID: "active"})
@@ -119,7 +120,7 @@ func TestAReissuedNameDoesNotRedirectARemoval(t *testing.T) {
 	replacement := team.admit(t, ctx, "person", newKey(t))
 
 	run := runCommandLine(t, resolver, w.op.home, "team", "remove", "person", "--team", w.op.teamID, "--registry", w.op.pin(t))
-	if run.exit == 0 || !strings.Contains(string(run.stderr), "--cert-id") || !strings.Contains(string(run.stderr), w.certificateID) {
+	if said := string(run.stdout) + string(run.stderr); run.exit == 0 || !strings.Contains(said, "name one with --cert-id") || !strings.Contains(said, w.certificateID) || !strings.Contains(said, replacement.CertificateID) {
 		t.Fatalf("removing a reissued name: exit %d %s %s", run.exit, run.stdout, run.stderr)
 	}
 	team.wantStatuses(t, ctx, map[string]string{replacement.CertificateID: "active", added.CertificateID: "active"})
