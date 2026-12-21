@@ -82,16 +82,7 @@ func newWakeServiceCommand() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				removed, err := service.Remove(cmd.Context())
-				if err != nil {
-					return serviceRefusal(err)
-				}
-				return printOutput(cmd, map[string]bool{"removed": removed}, func(any) string {
-					if removed {
-						return "The wake service is removed.\n"
-					}
-					return "There is no wake service to remove.\n"
-				})
+				return runWakeServiceRemove(cmd, service, removeHostMachineTick)
 			},
 		},
 	)
@@ -310,4 +301,57 @@ func keyHolderLines(holder *wake.KeyHolderStatus) string {
 		fmt.Fprintf(&lines, "Its key holder's last error, at %s: %s\n", holder.LastErrorAt.Format(time.RFC3339), holder.LastError)
 	}
 	return lines.String()
+}
+
+// removeHostMachineTick removes this user's timer of organisation automations
+// when no organisation's directory is registered with it.
+func removeHostMachineTick(ctx context.Context) (bool, error) {
+	framework, err := releaseFramework()
+	if err != nil {
+		return false, refuse(codeFrameworkRefused, "%v", err)
+	}
+	return removeIdleMachineTick(ctx, framework)
+}
+
+// wakeServiceRemoveOutput is what removing the wake service did, and the
+// timer of the organisations' automations with it.
+type wakeServiceRemoveOutput struct {
+	Removed     bool     `json:"removed"`
+	TickRemoved bool     `json:"tick_removed"`
+	Warnings    []string `json:"warnings,omitempty"`
+}
+
+// runWakeServiceRemove removes service, then, with tickRemove, the timer of
+// the organisations' automations once it runs none (docs/design/aweb-cli.md
+// section 2.8.2). A host whose framework cannot run has no timer to ask about:
+// the service is removed and a warning says the timer was not checked.
+func runWakeServiceRemove(cmd *cobra.Command, service wakeservice.Service, tickRemove func(context.Context) (bool, error)) error {
+	removed, err := service.Remove(cmd.Context())
+	if err != nil {
+		return serviceRefusal(err)
+	}
+	out := wakeServiceRemoveOutput{Removed: removed}
+	said := "There is no wake service to remove.\n"
+	if removed {
+		said = "The wake service is removed.\n"
+	}
+	out.TickRemoved, err = tickRemove(cmd.Context())
+	if frameworkUnavailable(err) {
+		out.Warnings, err = []string{"the timer of the organisation's automations was not checked: " + err.(*refusal).message}, nil
+	}
+	if err != nil {
+		if flag := cmd.Flag("json"); flag == nil || flag.Value.String() != "true" {
+			fmt.Fprint(cmd.OutOrStdout(), said)
+		}
+		return err
+	}
+	return printOutput(cmd, out, func(any) string {
+		if out.TickRemoved {
+			said += "The timer that ran the organisation's automations is removed: no organisation's directory was registered with it.\n"
+		}
+		for _, warning := range out.Warnings {
+			said += "Warning: " + warning + ".\n"
+		}
+		return said
+	})
 }
