@@ -8260,17 +8260,24 @@ function idRequestDisposition(result, subject, originalAuthPassed) {
 
 // packages/channel-core/src/identity/id_status.ts
 var IdStatusClient = class {
-  constructor(fetchImpl = fetch, resolveTxt3 = dns.resolveTxt, now = Date.now) {
+  constructor(fetchImpl = fetch, resolveTxt3 = dns.resolveTxt, now = Date.now, options = {}) {
     this.fetchImpl = fetchImpl;
     this.resolveTxt = resolveTxt3;
     this.now = now;
+    this.options = options;
   }
   fetchImpl;
   resolveTxt;
   now;
+  options;
   cache = /* @__PURE__ */ new Map();
   inflight = /* @__PURE__ */ new Map();
   enrollment = /* @__PURE__ */ new Map();
+  async authority(domain) {
+    const defaultRegistryURL = this.options.defaultRegistryURL === void 0 ? DEFAULT_AWID_REGISTRY_URL : this.options.defaultRegistryURL;
+    const authority = await discoverAuthoritativeRegistry(domain, this.resolveTxt, defaultRegistryURL);
+    return defaultRegistryURL === null ? selectedRegistryAuthority(authority, this.options.fallbackRegistryURL || "") : authority;
+  }
   async enrollmentFor(id, address) {
     const domain = address.includes("/") ? address.split("/")[0] : "";
     if (!domain) return { state: "unknown", domain: null };
@@ -8279,7 +8286,7 @@ var IdStatusClient = class {
     if (cached && this.fresh(cached.at)) return cached.value;
     try {
       const value = await this.bounded(async (signal) => {
-        const authority = await discoverAuthoritativeRegistry(domain, this.resolveTxt);
+        const authority = await this.authority(domain);
         const response = await this.fetchImpl(`${authority.registryURL}/v1/did/${encodeURIComponent(id)}/key`, { redirect: "error", signal });
         if (!response.ok && response.status !== 404) throw Error("identity enrollment unavailable");
         return keyResponseIdTree(await readBoundedJSON(response));
@@ -8318,7 +8325,7 @@ var IdStatusClient = class {
     this.cache.delete(key);
     try {
       const evidence = await this.bounded(async (signal) => {
-        const authority = await discoverAuthoritativeRegistry(request.domain, this.resolveTxt);
+        const authority = await this.authority(request.domain);
         if (!authority.controllerDid) throw Error("identity namespace authority unavailable");
         const response = await this.fetchImpl(`${authority.registryURL}/v1/id-certificates/status`, {
           method: "POST",
@@ -8374,13 +8381,36 @@ function pathSafeSegment(value) {
 function isValidDidLogSequence(seq2) {
   return Number.isSafeInteger(seq2) && seq2 >= 1;
 }
+function selectedRegistryAuthority(authority, fallbackRegistryURL) {
+  const named = authority.registryURL;
+  if (named) {
+    if (isFrozenRegistry(named)) {
+      throw new Error(`${authority.dnsName} names the frozen registry ${named}`);
+    }
+    return authority;
+  }
+  if (!fallbackRegistryURL) {
+    throw new Error(`${authority.dnsName}: no registry is selected: the record names none, and none was chosen`);
+  }
+  return { ...authority, registryURL: fallbackRegistryURL };
+}
+function isFrozenRegistry(origin) {
+  return canonicalServerOrigin(origin) === canonicalServerOrigin(DEFAULT_AWID_REGISTRY_URL);
+}
 var RegistryResolver = class _RegistryResolver {
   constructor(fetchImpl = fetch, resolveTxtImpl = dns2.resolveTxt, now = () => Date.now(), options) {
     this.fetchImpl = fetchImpl;
     this.resolveTxtImpl = resolveTxtImpl;
     this.now = now;
-    this.idStatus = new IdStatusClient(fetchImpl, resolveTxtImpl, now);
+    this.defaultRegistryURL = options?.defaultRegistryURL === void 0 ? DEFAULT_AWID_REGISTRY_URL : options.defaultRegistryURL;
     this.fallbackRegistryURL = options?.fallbackRegistryURL ? canonicalServerOrigin(options.fallbackRegistryURL) : "";
+    if (this.defaultRegistryURL === null && this.fallbackRegistryURL && isFrozenRegistry(this.fallbackRegistryURL)) {
+      throw new Error(`the selected registry ${this.fallbackRegistryURL} is the frozen registry`);
+    }
+    this.idStatus = new IdStatusClient(fetchImpl, resolveTxtImpl, now, {
+      defaultRegistryURL: this.defaultRegistryURL,
+      fallbackRegistryURL: this.fallbackRegistryURL
+    });
     const identityAddress = (options?.identityAddress || "").trim();
     const splitIdentityAddress = identityAddress ? splitRegistryAddress(identityAddress) : null;
     if (identityAddress && !splitIdentityAddress) {
@@ -8401,6 +8431,7 @@ var RegistryResolver = class _RegistryResolver {
   forcedReads = /* @__PURE__ */ new Map();
   fallbackRegistryURL;
   identityDomain;
+  defaultRegistryURL;
   async verifyStableIdentity(address, stableID, expectedCurrentDidKey = "", checkpointFor) {
     const split2 = splitRegistryAddress(address);
     if (!split2 || !stableID.trim()) {
@@ -8464,7 +8495,7 @@ var RegistryResolver = class _RegistryResolver {
       const registryURL = (await this.discoverRegistry(teamID.slice(separator + 1))).replace(/\/+$/, "");
       let scoped = this.receivedRegistries.get(registryURL);
       if (!scoped) {
-        scoped = new _RegistryResolver(this.fetchImpl, this.resolveTxtImpl, this.now);
+        scoped = new _RegistryResolver(this.fetchImpl, this.resolveTxtImpl, this.now, { defaultRegistryURL: this.defaultRegistryURL });
         this.receivedRegistries.set(registryURL, scoped);
       }
       const checkpoint = checkpointFor?.(registryURL);
@@ -8661,7 +8692,7 @@ var RegistryResolver = class _RegistryResolver {
     }
     let authority;
     try {
-      authority = await discoverAuthoritativeRegistry(domain, this.resolveTxtImpl);
+      authority = await discoverAuthoritativeRegistry(domain, this.resolveTxtImpl, this.defaultRegistryURL);
     } catch (error) {
       if (!this.fallbackRegistryURL || !isDnsTransportFailure(error)) throw error;
       return {
@@ -8671,7 +8702,7 @@ var RegistryResolver = class _RegistryResolver {
         inherited: false
       };
     }
-    const resolvedAuthority = !authority.controllerDid && this.fallbackRegistryURL ? { ...authority, registryURL: this.fallbackRegistryURL } : authority;
+    const resolvedAuthority = this.defaultRegistryURL === null ? selectedRegistryAuthority(authority, this.fallbackRegistryURL) : !authority.controllerDid && this.fallbackRegistryURL ? { ...authority, registryURL: this.fallbackRegistryURL } : authority;
     this.registryCache.set(domain, {
       value: resolvedAuthority,
       expiresAt: this.now() + REGISTRY_DISCOVERY_TTL_MS
@@ -8729,7 +8760,7 @@ var RegistryResolver = class _RegistryResolver {
     return readBoundedJSON(response);
   }
 };
-async function discoverAuthoritativeRegistry(domain, resolveTxtImpl = dns2.resolveTxt) {
+async function discoverAuthoritativeRegistry(domain, resolveTxtImpl = dns2.resolveTxt, defaultRegistryURL = DEFAULT_AWID_REGISTRY_URL) {
   const canonical = canonicalizeDomain(domain);
   const candidates = candidateDomainsForLookup(canonical);
   for (const candidate of candidates) {
@@ -8750,7 +8781,7 @@ async function discoverAuthoritativeRegistry(domain, resolveTxtImpl = dns2.resol
     if (awidRecords.length > 1) {
       throw new Error(`multiple awid TXT records found at ${qname}`);
     }
-    const authority = parseAwidTXTRecord(awidRecords[0], qname);
+    const authority = parseAwidTXTRecord(awidRecords[0], qname, defaultRegistryURL);
     return {
       ...authority,
       inherited: candidate !== canonical
@@ -8758,12 +8789,12 @@ async function discoverAuthoritativeRegistry(domain, resolveTxtImpl = dns2.resol
   }
   return {
     controllerDid: "",
-    registryURL: DEFAULT_AWID_REGISTRY_URL,
+    registryURL: defaultRegistryURL ?? "",
     dnsName: awidTXTName(domain),
     inherited: false
   };
 }
-function parseAwidTXTRecord(record, dnsName) {
+function parseAwidTXTRecord(record, dnsName, defaultRegistryURL = DEFAULT_AWID_REGISTRY_URL) {
   const fields = /* @__PURE__ */ new Map();
   for (const rawPart of record.split(";")) {
     const part = rawPart.trim();
@@ -8785,7 +8816,7 @@ function parseAwidTXTRecord(record, dnsName) {
   }
   extractPublicKey(controller);
   const registryValue = (fields.get("registry") || "").trim();
-  const registryURL = registryValue ? validateRegistryOrigin(registryValue) : DEFAULT_AWID_REGISTRY_URL;
+  const registryURL = registryValue ? validateRegistryOrigin(registryValue) : defaultRegistryURL ?? "";
   return {
     controllerDid: controller,
     registryURL,
@@ -10950,7 +10981,8 @@ function resolveRegistryFallbackURL(identityRegistryURL = "") {
 function createRegistryResolver(config, resolveTxt3) {
   return new RegistryResolver(fetch, resolveTxt3, void 0, {
     fallbackRegistryURL: resolveRegistryFallbackURL(config.registryURL),
-    identityAddress: config.address
+    identityAddress: config.address,
+    defaultRegistryURL: config.defaultRegistryURL
   });
 }
 function createChannelClient(config, standing) {
@@ -12012,7 +12044,7 @@ async function start(init) {
     bindingCapabilities.set(binding.binding_id, { grant: config.authMode === "grant", scopes: grantScopes });
     const client = createChannelClient(config, createLocalAWStandingSource({ workdir: init.home, awCommand, identityHome: binding.identity_home, teamID: config.teamID }));
     const pinStore = await loadPinStore(binding.pin_store_path);
-    const trust = new SenderTrustManager(client, createRegistryResolver(config), config.teamID, config.did, config.stableID);
+    const trust = new SenderTrustManager(client, createRegistryResolver({ ...config, defaultRegistryURL: null }), config.teamID, config.did, config.stableID);
     const deliveryStore = await DeliveryStore.load(binding.delivery_store_path);
     consumers.push(consumeAgentEvents({
       client,

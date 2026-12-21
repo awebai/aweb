@@ -367,6 +367,8 @@ export function resolveRegistryFallbackURL(identityRegistryURL: string = ""): st
 export interface RegistryIdentityConfig {
   registryURL: string;
   address: string;
+  /** RegistryResolver's defaultRegistryURL: null for the clean client. */
+  defaultRegistryURL?: string | null;
 }
 
 export function createRegistryResolver(
@@ -376,6 +378,7 @@ export function createRegistryResolver(
   return new RegistryResolver(fetch, resolveTxt, undefined, {
     fallbackRegistryURL: resolveRegistryFallbackURL(config.registryURL),
     identityAddress: config.address,
+    defaultRegistryURL: config.defaultRegistryURL,
   });
 }
 
