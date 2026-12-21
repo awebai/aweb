@@ -187,37 +187,22 @@ func TestInstalledPairRunsTheOrganisationsSchedule(t *testing.T) {
 	receipt["timer"], receipt["unit"] = string(timer), string(service)
 
 	// The timer's tick runs the schedule after the registration, its harness
-	// starts, and aweb schedule show reads that run back.
-	type run struct {
-		RunID        string `json:"runId"`
-		Outcome      string `json:"outcome"`
-		ScheduledFor string `json:"scheduledFor"`
-		StartedAt    string `json:"startedAt"`
-		Instance     string `json:"instance"`
-		Home         string `json:"home"`
-	}
-	var shown struct {
-		Result struct {
-			Schedule struct {
-				RunsHere   bool  `json:"runsHere"`
-				LastRun    *run  `json:"lastRun"`
-				RecentRuns []run `json:"recentRuns"`
-			} `json:"schedule"`
-		} `json:"result"`
-	}
+	// starts, and aweb schedule show reads that run back. What the receipt
+	// and the log keep of each answer is its screened form (screenShow).
+	instances := filepath.Join(w.directory, "agents", "reviewer", "instances")
 	failed := []string{"launch-failed", "failed", "unknown", "refused", "invalid", "blocked", "skipped"}
 	// A run is fresh by when it started; a launch that failed may have no home.
-	fresh := func(r *run) bool {
+	fresh := func(r *scheduledRun) bool {
 		if r == nil {
 			return false
 		}
 		started, err := time.Parse(time.RFC3339Nano, r.StartedAt)
 		return err == nil && !started.Before(registered)
 	}
-	// started is the marker of a harness that ran in home, or "".
-	started := func(home string) string {
+	// started is whether a harness that ran in home left its marker.
+	started := func(home string) bool {
 		if home == "" {
-			return ""
+			return false
 		}
 		entries, _ := os.ReadDir(markers)
 		for _, entry := range entries {
@@ -225,42 +210,14 @@ func TestInstalledPairRunsTheOrganisationsSchedule(t *testing.T) {
 			if err != nil {
 				continue
 			}
-			lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
-			for _, dir := range lines {
+			for _, dir := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
 				if dir != "" && (dir == home || strings.HasPrefix(dir, home+"/")) {
-					return string(raw)
+					return true
 				}
 			}
 		}
-		return ""
+		return false
 	}
-	// show is the installed schedule show, and false while the organisation's
-	// automations have no snapshot yet: the timer's first tick takes it.
-	show := func() ([]byte, bool) {
-		t.Helper()
-		cmd := exec.CommandContext(ctx, bin, "schedule", "show", "product/nightly", "--json")
-		cmd.Env, cmd.Dir = env, w.directory
-		raw, err := cmd.Output()
-		if err == nil {
-			return raw, true
-		}
-		var answer struct {
-			Error struct{ Code, Message string } `json:"error"`
-		}
-		if json.Unmarshal(raw, &answer) != nil || answer.Error.Code != "E_SCHEDULE_UNKNOWN" || !strings.Contains(answer.Error.Message, "no automations snapshot yet") {
-			var stderr []byte
-			if exit, ok := err.(*exec.ExitError); ok {
-				stderr = exit.Stderr
-			}
-			t.Fatalf("installed aweb schedule show: %v %s %s", err, raw, stderr)
-		}
-		receipt["schedule_show"] = json.RawMessage(raw)
-		return raw, false
-	}
-	// diagnose records, for a run that failed or never came, what the timer's
-	// tick logged since the registration, whether this user's systemd gives its
-	// units the mirror's settings, and what git answers in such a unit, as the
-	// tick does (mirrorProbe). No other value of either environment is kept.
 	failureClassOf := func(err error) string {
 		if err == nil {
 			return ""
@@ -271,6 +228,32 @@ func TestInstalledPairRunsTheOrganisationsSchedule(t *testing.T) {
 		}
 		return failureClass(err.Error())
 	}
+	screened := func(a scheduleAnswer) string {
+		data, _ := json.Marshal(screenShow(a, instances))
+		return string(data)
+	}
+	// show is the installed schedule show; one that has no snapshot yet is
+	// an answer to wait on, and any other failure ends the case.
+	show := func() scheduleAnswer {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, bin, "schedule", "show", "product/nightly", "--json")
+		cmd.Env, cmd.Dir = env, w.directory
+		raw, err := cmd.Output()
+		var answer scheduleAnswer
+		if json.Unmarshal(raw, &answer) != nil {
+			t.Fatalf("installed aweb schedule show: %s, and an answer that is not JSON", failureClassOf(err))
+		}
+		receipt["schedule_show"] = screenShow(answer, instances)
+		if err != nil && !answer.pending() {
+			t.Fatalf("installed aweb schedule show: %s, %s", failureClassOf(err), screened(answer))
+		}
+		return answer
+	}
+	// diagnose records, for a run that failed or never came, what the timer's
+	// tick did for this job since the registration, whether this user's
+	// systemd gives its units the mirror's settings, and what git answers in
+	// such a unit, as the tick does (mirrorProbe); each screened, so that no
+	// other value of either environment or log is kept.
 	diagnose := func() {
 		bounded := func(limit time.Duration, name string, args ...string) (string, error) {
 			running, done := context.WithTimeout(context.Background(), limit)
@@ -283,31 +266,25 @@ func TestInstalledPairRunsTheOrganisationsSchedule(t *testing.T) {
 		}
 		journal, err := bounded(30*time.Second, "journalctl", "--user", "--no-pager", "-o", "cat", "-u", "oats-schedule-tick.service",
 			"--since", fmt.Sprintf("@%d", registered.Unix()))
-		entries, other := screenJournal(journal)
-		receipt["tick_journal"] = map[string]any{"since": registered.Format(time.RFC3339), "considered": entries, "other_lines": other, "error": failureClassOf(err)}
+		receipt["tick_journal"] = map[string]any{"since": registered.Format(time.RFC3339), "ticks": screenJournal(journal, "product~nightly"), "error": failureClassOf(err)}
 		manager, err := bounded(30*time.Second, "systemctl", "--user", "show-environment")
 		receipt["unit_environment"] = map[string]any{"mirror": mirrorPresence(manager, world.mirror), "error": failureClassOf(err)}
 		// systemd stops the probe's unit, with its git children, after a
 		// minute; the client's own bound comes after that.
 		probe, err := bounded(90*time.Second, "systemd-run", "--user", "--wait", "--pipe", "--collect", "--quiet",
 			"--property=RuntimeMaxSec=60s", "--property=TimeoutStopSec=10s", "--", "/bin/sh", "-c", mirrorProbe(world.remote, world.ref, world.mirror))
-		receipt["unit_git_probe"] = map[string]any{"screened": screenProbe(probe, world.ref), "error": failureClassOf(err)}
+		receipt["unit_git_probe"] = map[string]any{"screened": screenProbe(probe, world.ref, world.mirror), "error": failureClassOf(err)}
 	}
-	var last []byte
+	var last scheduleAnswer
 	for until := time.Now().Add(4 * time.Minute); ; time.Sleep(10 * time.Second) {
-		raw, ok := show()
-		last = raw
-		if ok {
-			if err := json.Unmarshal(raw, &shown); err != nil {
-				t.Fatalf("schedule show: %s, %v", raw, err)
-			}
-			receipt["schedule_show"] = json.RawMessage(raw)
-			schedule := shown.Result.Schedule
-			candidates := []*run{schedule.LastRun}
+		last = show()
+		if last.OK {
+			schedule := last.Result.Schedule
+			candidates := []*scheduledRun{schedule.LastRun}
 			if len(schedule.RecentRuns) > 0 {
 				candidates = append(candidates, &schedule.RecentRuns[0]) // newest first
 			}
-			var observed *run
+			var observed *scheduledRun
 			for _, candidate := range candidates {
 				if candidate != nil && fresh(candidate) {
 					observed = candidate
@@ -317,14 +294,14 @@ func TestInstalledPairRunsTheOrganisationsSchedule(t *testing.T) {
 			if observed != nil {
 				if slices.Contains(failed, observed.Outcome) {
 					diagnose()
-					t.Fatalf("the run after the registration did not launch: %+v", *observed)
+					data, _ := json.Marshal(screenRun(observed, instances))
+					t.Fatalf("the run after the registration did not launch: %s", data)
 				}
-				if marker := started(observed.Home); marker != "" && observed.RunID != "" {
+				if observed.RunID != "" && started(observed.Home) {
 					if !schedule.RunsHere {
-						t.Fatalf("the schedule ran, though it does not run here: %s", raw)
+						t.Fatalf("the schedule ran, though it does not run here: %s", screened(last))
 					}
-					receipt["run"] = map[string]string{"run_id": observed.RunID, "scheduled_for": observed.ScheduledFor, "started_at": observed.StartedAt,
-						"instance": observed.Instance, "home": observed.Home, "outcome": observed.Outcome, "harness_marker": marker}
+					receipt["run"] = map[string]any{"run": screenRun(observed, instances), "harness_marker": "in the run's home"}
 					break
 				}
 			}
@@ -333,7 +310,7 @@ func TestInstalledPairRunsTheOrganisationsSchedule(t *testing.T) {
 			diagnose()
 			entries, _ := os.ReadDir(markers)
 			receipt["markers"] = len(entries)
-			t.Fatalf("no run of product/nightly after %s whose harness started, in four minutes: %s", registered.Format(time.RFC3339), last)
+			t.Fatalf("no run of product/nightly after %s whose harness started, in four minutes: %s", registered.Format(time.RFC3339), screened(last))
 		}
 	}
 	witnessed = true

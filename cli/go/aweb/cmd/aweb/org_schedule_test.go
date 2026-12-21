@@ -9,10 +9,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/frameworkbundle"
@@ -307,22 +309,68 @@ func TestTheGateCaseDiagnosticsKeepOnlyTheMirror(t *testing.T) {
 	if !strings.Contains(raw, secret) {
 		t.Fatalf("git did not reflect the setting, so this control shows nothing:\n%s", raw)
 	}
-	screened := strings.Join(screenProbe(raw, ref), "\n")
+	screened := strings.Join(screenProbe(raw, ref, expected), "\n")
 	if strings.Contains(screened, secret) || !strings.Contains(screened, "GIT_CONFIG_KEY_0 differs") ||
 		!strings.Contains(screened, "ls-remote stderr: not-a-repository") || !strings.Contains(screened, "fetch skipped") {
 		t.Fatalf("the screened probe:\n%s", screened)
 	}
-	if screened := strings.Join(screenProbe(probe(ref, expected), ref), "\n"); !strings.Contains(screened, "fetch exit 0") ||
+	if screened := strings.Join(screenProbe(probe(ref, expected)+"GIT_CONFIG_KEY_9 matches\n", ref, expected), "\n"); !strings.Contains(screened, "fetch exit 0") ||
+		strings.Contains(screened, "GIT_CONFIG_KEY_9") || !strings.HasSuffix(screened, "other output") ||
 		!regexp.MustCompile(`tag `+regexp.QuoteMeta(ref)+` [0-9a-f]{40}`).MatchString(screened) {
 		t.Fatalf("the screened probe through the mirror:\n%s", screened)
 	}
-	// And so is the journal: a tick's error text, and any other line.
-	journal := `{"schemaVersion":1,"ok":true,"result":{"considered":[{"workspace":"/tmp/` + secret + `","id":"product~nightly","minute":"2026-12-21T17:34","action":"launch-failed","error":"cannot read remote /tmp/` + secret + ` (not-found)"}]}}` +
+	// And so is the journal: of the expected job, a tick's error as its class,
+	// a minute that parses and an action a tick takes; a tick's error that
+	// names no job as the host's class; other jobs and lines as counts.
+	journal := `{"schemaVersion":1,"ok":true,"result":{"considered":[` +
+		`{"workspace":"/tmp/` + secret + `","id":"product~nightly","minute":"2026-12-21T17:34","action":"launch-failed","error":"cannot read remote /tmp/` + secret + ` (not-found)"},` +
+		`{"id":"product~nightly","minute":"` + secret + `","action":"` + secret + `"},` +
+		`{"id":"` + secret + `","minute":"` + secret + `","action":"` + secret + `"},` +
+		`{"workspace":"/tmp/` + secret + `","action":"error","error":"automations refresh: ` + secret + ` exited 1"}]}}` +
 		"\nnode: something " + secret + "\n"
-	entries, other := screenJournal(journal)
-	if data, _ := json.Marshal(entries); strings.Contains(string(data), secret) || other != 1 || len(entries) != 1 ||
-		entries[0] != (tickEntry{ID: "product~nightly", Minute: "2026-12-21T17:34", Action: "launch-failed", Error: "not-found"}) {
-		t.Fatalf("the screened journal: %s, %d other", data, other)
+	record := screenJournal(journal, "product~nightly")
+	want := tickRecord{Considered: []tickEntry{
+		{ID: "product~nightly", Minute: "2026-12-21T17:34", Action: "launch-failed", Error: "not-found"},
+		{ID: "product~nightly", Minute: "invalid", Action: "other"},
+		{ID: "host", Action: "error", Error: "other"},
+	}, OtherJobs: 1, OtherLines: 1}
+	if data, _ := json.Marshal(record); strings.Contains(string(data), secret) || !reflect.DeepEqual(record, want) {
+		t.Fatalf("the screened journal: %s", data)
+	}
+
+	// And so is what schedule show answers: a run's values in their fixed
+	// forms, its home only as the instance's own or not, its error as a class.
+	instances := "/tmp/org/agents/reviewer/instances"
+	var answer scheduleAnswer
+	shown := `{"ok":true,"result":{"schedule":{"runsHere":true,"lastRun":` +
+		`{"runId":"6830e3fc7111a7139569fc92","outcome":"launch-failed","scheduledFor":"2026-12-21T17:34:00.000Z","startedAt":"2026-12-21T17:34:00.263Z","error":"cannot read remote ` + secret + ` (not-found)"},` +
+		`"recentRuns":[{"runId":"` + secret + `","outcome":"` + secret + `","scheduledFor":"` + secret + `","startedAt":"2026-12-21T17:35:00Z","instance":"` + secret + `","home":"/tmp/` + secret + `"},` +
+		`{"runId":"0123456789abcdef01234567","outcome":"launched","scheduledFor":"2026-12-21T17:36:00Z","startedAt":"2026-12-21T17:36:01Z","instance":"reviewer-nightly-202612211736","home":"` + instances + `/reviewer-nightly-202612211736"}]}}}`
+	if err := json.Unmarshal([]byte(shown), &answer); err != nil {
+		t.Fatal(err)
+	}
+	screenedShown := screenShow(answer, instances)
+	if data, _ := json.Marshal(screenedShown); strings.Contains(string(data), secret) || screenedShown.State != "shown" ||
+		*screenedShown.LastRun != (screenedRun{RunID: "6830e3fc7111a7139569fc92", Outcome: "launch-failed", ScheduledFor: "2026-12-21T17:34:00Z", StartedAt: "2026-12-21T17:34:00.263Z", Error: "not-found"}) ||
+		*screenedShown.Newest != (screenedRun{RunID: "invalid", Outcome: "other", ScheduledFor: "invalid", StartedAt: "2026-12-21T17:35:00Z", Instance: "other", Home: "other"}) {
+		t.Fatalf("the screened answer: %s", data)
+	}
+	answer.Result.Schedule.RecentRuns = answer.Result.Schedule.RecentRuns[1:]
+	if newest := screenShow(answer, instances).Newest; *newest != (screenedRun{RunID: "0123456789abcdef01234567", Outcome: "launched",
+		ScheduledFor: "2026-12-21T17:36:00Z", StartedAt: "2026-12-21T17:36:01Z", Instance: "reviewer-nightly-202612211736", Home: "expected"}) {
+		t.Fatalf("the screened run that launched: %+v", *newest)
+	}
+	for raw, state := range map[string]string{
+		`{"ok":false,"error":{"code":"E_SCHEDULE_UNKNOWN","message":"no schedule (no automations snapshot yet: run oats sync) ` + secret + `"}}`: "no-snapshot-yet",
+		`{"ok":false,"error":{"code":"` + secret + `","message":"` + secret + `"}}`:                                                              "refused",
+	} {
+		var refused scheduleAnswer
+		if err := json.Unmarshal([]byte(raw), &refused); err != nil {
+			t.Fatal(err)
+		}
+		if data, _ := json.Marshal(screenShow(refused, instances)); strings.Contains(string(data), secret) || screenShow(refused, instances).State != state {
+			t.Fatalf("the screened refusal: %s", data)
+		}
 	}
 }
 
@@ -346,10 +394,16 @@ func failureClass(text string) string {
 }
 
 // screenProbe keeps of mirrorProbe's output for ref only its fixed forms:
-// each setting's presence, the exits, the expected tag with a valid object id,
-// a skipped fetch, and git's error lines as their failure class.
-func screenProbe(out, ref string) []string {
-	kept := regexp.MustCompile(`^(GIT_CONFIG_[A-Z0-9_]+ (matches|differs|absent)|ls-remote exit [0-9]+|fetch exit [0-9]+|fetch skipped: no valid object id for refs/tags/` +
+// each expected setting's presence, the exits, the expected tag with a valid
+// object id, a skipped fetch, and git's error lines as their failure class.
+// Anything else is "other output".
+func screenProbe(out, ref string, expected []string) []string {
+	names := make([]string, 0, len(expected))
+	for _, entry := range expected {
+		name, _, _ := strings.Cut(entry, "=")
+		names = append(names, regexp.QuoteMeta(name))
+	}
+	kept := regexp.MustCompile(`^((` + strings.Join(names, "|") + `) (matches|differs|absent)|ls-remote exit [0-9]{1,3}|fetch exit [0-9]{1,3}|fetch skipped: no valid object id for refs/tags/` +
 		regexp.QuoteMeta(ref) + `|tag ` + regexp.QuoteMeta(ref) + ` ([0-9a-f]{40}|[0-9a-f]{64}))$`)
 	var screened []string
 	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
@@ -366,18 +420,43 @@ func screenProbe(out, ref string) []string {
 	return screened
 }
 
+// allowed is value when allow has it, else "other".
+func allowed(allow []string, value string) string {
+	if slices.Contains(allow, value) {
+		return value
+	}
+	return "other"
+}
+
+// The actions a tick says it took for a job, and the outcomes a run records
+// (framework/lib/schedule.mjs).
+var (
+	tickActions = []string{"launched", "launch-failed", "skipped", "error", "deregistered", "would-deregister", "due", "started", "delivered"}
+	runOutcomes = []string{"launched", "launch-failed", "starting", "active", "ended", "stopped", "invalid", "unknown",
+		"delivered", "skipped", "blocked", "failed", "refused", "completed"}
+)
+
 // tickEntry is one job the timer's tick considered, as screenJournal keeps it.
 type tickEntry struct {
 	ID     string `json:"id"`
-	Minute string `json:"minute"`
+	Minute string `json:"minute,omitempty"`
 	Action string `json:"action"`
 	Error  string `json:"error_class,omitempty"`
 }
 
-// screenJournal keeps of the tick's journal only what each tick considered:
-// the job, the minute, its action and its error's class. Other lines are
-// counted.
-func screenJournal(journal string) (entries []tickEntry, other int) {
+// tickRecord is the tick's journal as a receipt keeps it.
+type tickRecord struct {
+	Considered []tickEntry `json:"considered"`
+	OtherJobs  int         `json:"other_jobs"`
+	OtherLines int         `json:"other_lines"`
+}
+
+// screenJournal keeps of the tick's journal what each tick considered for
+// the job id (its minute, if it parses, its action, if a tick takes it, and
+// its error's class) and the class of a tick's error that names no job, as
+// the job "host". Other jobs and other lines are counted.
+func screenJournal(journal, id string) tickRecord {
+	record := tickRecord{Considered: []tickEntry{}}
 	for _, line := range strings.Split(journal, "\n") {
 		var tick struct {
 			Result struct {
@@ -386,17 +465,142 @@ func screenJournal(journal string) (entries []tickEntry, other int) {
 		}
 		if json.Unmarshal([]byte(line), &tick) != nil {
 			if strings.TrimSpace(line) != "" {
-				other++
+				record.OtherLines++
 			}
 			continue
 		}
 		for _, c := range tick.Result.Considered {
-			entry := tickEntry{ID: c.ID, Minute: c.Minute, Action: c.Action}
+			var entry tickEntry
+			switch c.ID {
+			case id:
+				entry = tickEntry{ID: id, Minute: "invalid", Action: allowed(tickActions, c.Action)}
+				if _, err := time.Parse("2006-01-02T15:04", c.Minute); err == nil {
+					entry.Minute = c.Minute
+				}
+			case "":
+				entry = tickEntry{ID: "host", Action: allowed(tickActions, c.Action)}
+			default:
+				record.OtherJobs++
+				continue
+			}
 			if c.Error != "" {
 				entry.Error = failureClass(c.Error)
 			}
-			entries = append(entries, entry)
+			record.Considered = append(record.Considered, entry)
 		}
 	}
-	return entries, other
+	return record
+}
+
+// scheduledRun is a run as aweb schedule show answers it.
+type scheduledRun struct {
+	RunID        string `json:"runId"`
+	Outcome      string `json:"outcome"`
+	ScheduledFor string `json:"scheduledFor"`
+	StartedAt    string `json:"startedAt"`
+	Instance     string `json:"instance"`
+	Home         string `json:"home"`
+	Error        string `json:"error"`
+}
+
+// scheduleAnswer is aweb schedule show --json's answer.
+type scheduleAnswer struct {
+	OK    bool `json:"ok"`
+	Error struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
+	Result struct {
+		Schedule struct {
+			RunsHere   bool           `json:"runsHere"`
+			LastRun    *scheduledRun  `json:"lastRun"`
+			RecentRuns []scheduledRun `json:"recentRuns"`
+		} `json:"schedule"`
+	} `json:"result"`
+}
+
+// pending is whether the answer says the organisation's automations have no
+// snapshot yet, which the timer's first tick takes.
+func (a scheduleAnswer) pending() bool {
+	return !a.OK && a.Error.Code == "E_SCHEDULE_UNKNOWN" && strings.Contains(a.Error.Message, "no automations snapshot yet")
+}
+
+// screenedRun is a run as a receipt keeps it: each value in its fixed form,
+// or the word for a value that has none; the home only as whether it is the
+// instance's own under instances.
+type screenedRun struct {
+	RunID        string `json:"run_id"`
+	Outcome      string `json:"outcome"`
+	ScheduledFor string `json:"scheduled_for"`
+	StartedAt    string `json:"started_at"`
+	Instance     string `json:"instance,omitempty"`
+	Home         string `json:"home,omitempty"`
+	Error        string `json:"error_class,omitempty"`
+}
+
+var (
+	runIDForm    = regexp.MustCompile(`^[0-9a-f]{24}$`)
+	instanceForm = regexp.MustCompile(`^reviewer-nightly-[0-9]{12}(-[0-9]{1,3})?$`)
+)
+
+func screenRun(r *scheduledRun, instances string) *screenedRun {
+	if r == nil {
+		return nil
+	}
+	when := func(value string) string {
+		if at, err := time.Parse(time.RFC3339Nano, value); err == nil {
+			return at.UTC().Format(time.RFC3339Nano)
+		}
+		return "invalid"
+	}
+	screened := &screenedRun{RunID: "invalid", Outcome: allowed(runOutcomes, r.Outcome), ScheduledFor: when(r.ScheduledFor), StartedAt: when(r.StartedAt)}
+	if runIDForm.MatchString(r.RunID) {
+		screened.RunID = r.RunID
+	}
+	if r.Instance != "" {
+		screened.Instance = "other"
+		if instanceForm.MatchString(r.Instance) {
+			screened.Instance = r.Instance
+		}
+	}
+	if r.Home != "" {
+		screened.Home = "other"
+		if screened.Instance != "other" && r.Home == filepath.Join(instances, r.Instance) {
+			screened.Home = "expected"
+		}
+	}
+	if r.Error != "" {
+		screened.Error = failureClass(r.Error)
+	}
+	return screened
+}
+
+// screenedShow is a schedule show answer as a receipt keeps it.
+type screenedShow struct {
+	State    string       `json:"state"`
+	Code     string       `json:"code,omitempty"`
+	RunsHere bool         `json:"runs_here,omitempty"`
+	LastRun  *screenedRun `json:"last_run,omitempty"`
+	Newest   *screenedRun `json:"newest_run,omitempty"`
+}
+
+var errorCodeForm = regexp.MustCompile(`^E_[A-Z_]{1,40}$`)
+
+func screenShow(a scheduleAnswer, instances string) screenedShow {
+	switch {
+	case a.pending():
+		return screenedShow{State: "no-snapshot-yet"}
+	case !a.OK:
+		code := "other"
+		if errorCodeForm.MatchString(a.Error.Code) {
+			code = a.Error.Code
+		}
+		return screenedShow{State: "refused", Code: code}
+	}
+	schedule := a.Result.Schedule
+	show := screenedShow{State: "shown", RunsHere: schedule.RunsHere, LastRun: screenRun(schedule.LastRun, instances)}
+	if len(schedule.RecentRuns) > 0 {
+		show.Newest = screenRun(&schedule.RecentRuns[0], instances)
+	}
+	return show
 }
