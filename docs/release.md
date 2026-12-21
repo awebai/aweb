@@ -371,16 +371,20 @@ It writes `checksums.txt` over every file. It then writes
 their sha256 and size, and `release-statement.txt`, the statement the release
 key signs (`scripts/aweb-release-manifest.mjs create`).
 
-The workflow creates the tag's GitHub Release on `awebai/aweb` with those
-bytes, marked as a prerelease for an `-rc`. While
-`scripts/aweb-release-pins.json` pins no release key, it publishes the
-release, and `checksums.txt` is the installer's check. Once a key is pinned,
-it creates the release as a draft for the operator to sign and publish
-(below). Both follow `scripts/aweb-release-verify.cjs pinned`, which the
-installer built from the same pins also asks. It releases only while the tag
-on `origin` still names the commit the files were built from. It then
-downloads them again and verifies them, while the tag still names that commit.
-`--verify` refuses unless:
+The workflow creates the tag's GitHub Release on `awebai/aweb` as a draft
+with those bytes, marked as a prerelease for an `-rc`. It drafts only while
+the tag on `origin` still names the commit the files were built from. It then
+downloads the draft again and verifies it, while the tag still names that
+commit. What follows depends on `scripts/aweb-release-verify.cjs pinned`,
+which the installer built from the same pins also asks:
+- While `scripts/aweb-release-pins.json` pins no release key, the workflow
+  checks the tag once more and publishes the read-back draft, and
+  `checksums.txt` is the installer's check.
+- Once a key is pinned, the draft waits for the operator to sign and publish
+  it (below).
+
+A release is never public before its read-back passes. `--verify` refuses
+unless:
 - the directory holds exactly the nine files of that version, `checksums.txt`,
   the manifest and the statement;
 - each file matches;
