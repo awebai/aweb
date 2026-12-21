@@ -186,6 +186,8 @@ interface ResolveTrustContext {
   senderTeamID?: string;
   projectedSenderDID?: string;
   presentationRoster?: PresentationRoster;
+  /** The ID chain the read presents for its sender, unverified: a lookup hint. */
+  senderIdChain?: unknown;
 }
 
 interface AgentMetaCacheEntry {
@@ -704,7 +706,7 @@ export class SenderTrustManager {
       const head = context.pinStore.receivedIdentityCheckpoint(registryURL, stableID);
       check.checkpoint = head;
       return head;
-    });
+    }, context.senderIdChain, registryURL => context.pinStore.receivedIdentityCheckpoint(registryURL, stableID) !== undefined);
     if (verified.result.error) console.error("aweb: received sender identity verification:", verified.result.error);
     if (verified.result.outcome === "HARD_ERROR") check.status = "identity_mismatch";
     if (verified.result.outcome === "OK_VERIFIED" && verified.result.currentDidKey === context.fromDID
