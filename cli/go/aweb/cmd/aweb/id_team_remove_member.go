@@ -129,8 +129,7 @@ func removeTeamMember(ctx context.Context, request teamRemoveMemberRequest, sour
 	person := false
 	for _, member := range roster {
 		if member.CertificateID == certificateID && strings.TrimSpace(member.MemberDIDAW) != "" && !request.agentLeaving {
-			person = true
-			if plan, err = planPersonRemoval(ctx, controller, domain, team, member, roster, resolver); err != nil {
+			if plan, person, err = planPersonRemoval(ctx, controller, domain, team, member, roster, resolver); err != nil {
 				return teamRemoveMemberOutput{}, err
 			}
 		}

@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
 // Removing a person stops their agents (product spec section 7, "Removal is
@@ -24,21 +27,9 @@ func TestRemovingAPersonStopsTheirAgents(t *testing.T) {
 	defer cancel()
 	w := newPersonTeamWorld(t, ctx)
 	resolver := w.op.stack.TXTResolver()
-	machine, machineID, _ := w.person.machineUnderPerson(t, ctx)
+	machine, machineID, added := admittedMachine(t, ctx, w)
 	seat := w.person.seatUnderMachine(t, ctx, machine, machineID)
 	joined(t, ctx, w.op, seat, "helper")
-	added, err := executeTeamAddMember(ctx, resolvedHome(t, w.op.home), teamAddMemberRequest{
-		Team: "crew", Namespace: w.op.domain, DID: didKeyOfHome(t, machine), DIDAW: machineID, Name: "laptop", Global: true, Registry: w.op.pin(t),
-	}, resolver)
-	if err != nil {
-		t.Fatalf("add the person's machine to the team: %v", err)
-	}
-	if _, err := executeTeamFetchCert(ctx, machine, w.op.domain, "crew", added.CertificateID, false, resolver); err != nil {
-		t.Fatalf("install the machine's certificate: %v", err)
-	}
-	if _, err := executeWorkspaceConnect(ctx, machine, w.op.base, w.op.teamID, resolver); err != nil {
-		t.Fatalf("connect the machine: %v", err)
-	}
 	ordinary := func(home string) commandRun {
 		t.Helper()
 		return runCommandLine(t, resolver, home, "mail", "inbox", "--show-all")
@@ -107,4 +98,46 @@ func awaitRefused(t *testing.T, ctx context.Context, request func() commandRun) 
 			t.Fatalf("still admitted after the removal: %s %s", run.stdout, run.stderr)
 		}
 	}
+}
+
+// admittedMachine is the person's registered machine, admitted to w's team
+// as "laptop" with its ID, and connected.
+func admittedMachine(t *testing.T, ctx context.Context, w personTeamWorld) (standinghome.Home, string, teamAddMemberOutput) {
+	t.Helper()
+	resolver := w.op.stack.TXTResolver()
+	machine, machineID, _ := w.person.machineUnderPerson(t, ctx)
+	added, err := executeTeamAddMember(ctx, resolvedHome(t, w.op.home), teamAddMemberRequest{
+		Team: "crew", Namespace: w.op.domain, DID: didKeyOfHome(t, machine), DIDAW: machineID, Name: "laptop", Global: true, Registry: w.op.pin(t),
+	}, resolver)
+	if err != nil {
+		t.Fatalf("add the person's machine to the team: %v", err)
+	}
+	if _, err := executeTeamFetchCert(ctx, machine, w.op.domain, "crew", added.CertificateID, false, resolver); err != nil {
+		t.Fatalf("install the machine's certificate: %v", err)
+	}
+	if _, err := executeWorkspaceConnect(ctx, machine, w.op.base, w.op.teamID, resolver); err != nil {
+		t.Fatalf("connect the machine: %v", err)
+	}
+	return machine, machineID, added
+}
+
+// Removing an agent, here the person's machine, is no person's removal: its
+// own verified chain answers to the person. Its one certificate is revoked,
+// nothing is listed as unattributable and the removal is not called
+// partial, and the person stays in the team.
+func TestRemovingAnAgentRevokesItsOneCertificate(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+	w := newPersonTeamWorld(t, ctx)
+	_, _, added := admittedMachine(t, ctx, w)
+	out, err := executeTeamRemoveMember(ctx, resolvedHome(t, w.op.home), teamRemoveMemberRequest{
+		Team: "crew", Namespace: w.op.domain, CertificateID: added.CertificateID, Registry: w.op.pin(t),
+	}, w.op.stack.TXTResolver())
+	if err != nil {
+		t.Fatalf("remove the machine: %v", err)
+	}
+	if !reflect.DeepEqual(out, teamRemoveMemberOutput{Status: "revoked", TeamID: w.op.teamID, CertificateID: added.CertificateID}) {
+		t.Fatalf("removing an agent answered %+v", out)
+	}
+	w.op.teamWorld(t).wantStatuses(t, ctx, map[string]string{added.CertificateID: "revoked", w.certificateID: "active"})
 }

@@ -48,13 +48,20 @@ type personRemoval struct {
 
 // planPersonRemoval reads the team's roster and the organization record
 // and decides, before any revocation, what removing removed also revokes.
-func planPersonRemoval(ctx context.Context, controller teamController, domain, team string, removed awid.RegistryCertificate, roster []awid.RegistryCertificate, resolver awid.TXTResolver) (personRemoval, error) {
+// It is no person's removal (ok false) when removed's own verified chain
+// says it answers to someone else, or to nobody: an agent's certificate is
+// revoked alone. A member whose own chain cannot be evaluated may be a
+// person, so its removal is planned as one, and says what it cannot see.
+func planPersonRemoval(ctx context.Context, controller teamController, domain, team string, removed awid.RegistryCertificate, roster []awid.RegistryCertificate, resolver awid.TXTResolver) (personRemoval, bool, error) {
 	person := strings.TrimSpace(removed.MemberDIDAW)
+	statuses := map[string]*awid.IDStatusClient{}
+	if human, reason := nearestHumanOf(ctx, controller, removed, statuses, resolver); reason == "" && human != person {
+		return personRemoval{}, false, nil
+	}
 	if err := refuseOwnedPermanentAgents(ctx, controller, domain, awid.BuildTeamID(domain, team), person, roster, resolver); err != nil {
-		return personRemoval{}, err
+		return personRemoval{}, false, err
 	}
 	var plan personRemoval
-	statuses := map[string]*awid.IDStatusClient{}
 	for _, member := range roster {
 		if member.CertificateID == removed.CertificateID || strings.TrimSpace(member.RevokedAt) != "" {
 			continue
@@ -71,7 +78,7 @@ func planPersonRemoval(ctx context.Context, controller teamController, domain, t
 			plan.agents = append(plan.agents, member)
 		}
 	}
-	return plan, nil
+	return plan, true, nil
 }
 
 // nearestHumanOf is member's nearest human by the ID-tree evaluation at the
@@ -86,14 +93,10 @@ func nearestHumanOf(ctx context.Context, controller teamController, member awid.
 	if err != nil || resolution == nil || resolution.DIDAW != id {
 		return "", fmt.Sprintf("its ID could not be read: %v", err)
 	}
-	tree := resolution.IDTreeEnrollment(time.Now())
-	switch {
-	case tree.State == "not_enrolled":
-		return "", ""
-	case tree.State != "enrolled" || tree.Domain == nil:
-		return "", "its ID tree could not be read"
+	domain, reason := treeDomain(resolution.IDTreeEnrollment(time.Now()))
+	if reason != "" {
+		return "", reason
 	}
-	domain := *tree.Domain
 	status := statuses[domain]
 	if status == nil {
 		if status, err = pinnedStatus(ctx, resolver, domain, controller.pin); err != nil {
@@ -106,7 +109,25 @@ func nearestHumanOf(ctx context.Context, controller teamController, member awid.
 	if err != nil {
 		return "", fmt.Sprintf("its ID tree's status could not be read: %v", err)
 	}
-	verdict := awid.VerifyIDChain(nil, subject, evidence, domain)
+	return answersTo(awid.VerifyIDChain(nil, subject, evidence, domain))
+}
+
+// treeDomain is the domain of the ID tree a registered member's key fetch
+// places it in, or why the registry cannot say whom it answers to.
+func treeDomain(tree awid.IDTreeEnrollmentResult) (string, string) {
+	switch {
+	case tree.State == "not_enrolled":
+		return "", "its ID is in no ID tree"
+	case tree.State != "enrolled" || tree.Domain == nil:
+		return "", "its ID tree could not be read"
+	}
+	return *tree.Domain, ""
+}
+
+// answersTo is the nearest human a verified chain names, "" for a verified
+// chain with no human (an organization whose agents need not answer to a
+// person), or why the chain did not verify.
+func answersTo(verdict awid.IDChainResult) (string, string) {
 	switch verdict.Outcome {
 	case string(awid.IDChainOutcomeNearestHuman):
 		if verdict.HumanID != nil {
@@ -125,7 +146,7 @@ func nearestHumanOf(ctx context.Context, controller teamController, member awid.
 func refuseOwnedPermanentAgents(ctx context.Context, controller teamController, domain, teamID, person string, roster []awid.RegistryCertificate, resolver awid.TXTResolver) error {
 	authority, err := registrysel.CheckPin(ctx, resolver, domain, controller.pin)
 	if err != nil {
-		return fmt.Errorf("read the organization record for its permanent agents: %w", err)
+		return fmt.Errorf("nothing was removed: the organization record, which says whether this person owns a permanent agent of the team, could not be read: %w", err)
 	}
 	plan, err := orgRecordAt(ctx, controller.registry, authority, controller.pin, domain)
 	var refused *refusal
@@ -133,7 +154,7 @@ func refuseOwnedPermanentAgents(ctx context.Context, controller teamController, 
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("read the organization record for its permanent agents: %w", err)
+		return fmt.Errorf("nothing was removed: the organization record, which says whether this person owns a permanent agent of the team, could not be read: %w", err)
 	}
 	teams, _ := plan.current["teams"].([]any)
 	for _, entry := range teams {
