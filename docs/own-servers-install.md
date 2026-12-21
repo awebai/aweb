@@ -325,8 +325,10 @@ own computer, with the `Certificate:` line you kept in place of `CERT`:
 aweb id team remove-member --team main --namespace acme.com --cert-id CERT --founder-home ~/.config/aw/founder/acme.com
 ```
 
-Until you do, their old ID keeps their name in the team, and inviting the new
-one by that name is refused. Then invite each person again, as above, and
+For any other team they are in, run it again with that team's name after
+`--team` and the `Certificate:` line from that invitation. Until you do,
+their old ID keeps their name in the team, and inviting the new one by that
+name is refused. Then invite each person again, as above, and
 keep a new copy of the key holder.
 
 ## A colleague, today
