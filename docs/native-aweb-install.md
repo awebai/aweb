@@ -1,7 +1,7 @@
 # Install aweb
 
 This installs `aweb`, the new client, on macOS (Apple silicon) or Linux
-(x86-64). It changes nothing in an `aw` you already have.
+(x86-64 or arm64). It changes nothing in an `aw` you already have.
 
 To use a domain you own, such as `acme.com`, read
 [Your own domain](own-domain-install.md), which sends you here to install.
@@ -39,16 +39,16 @@ In a terminal, run this one command. It downloads the installer, checks it,
 and runs it only if the check passes. On macOS:
 
 ```sh
-curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/8b56dbe2418164c733cc2d52e4223bc3e3319234/scripts/install-aweb.sh &&
-  echo "1fc3fc4b5a1460ef0afc04ed011a7d79712cf32552dcba348e9c7113f45d85d7  install-aweb.sh" | shasum -a 256 -c &&
+curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/94f70f4f25b339bd4e83482c3e19d6dfb5791862/scripts/install-aweb.sh &&
+  echo "ff281100d1c608a71db45419a9f16252608587bcb39d48024aee05d485dd59ce  install-aweb.sh" | shasum -a 256 -c &&
   sh install-aweb.sh
 ```
 
 On Linux:
 
 ```sh
-curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/8b56dbe2418164c733cc2d52e4223bc3e3319234/scripts/install-aweb.sh &&
-  echo "1fc3fc4b5a1460ef0afc04ed011a7d79712cf32552dcba348e9c7113f45d85d7  install-aweb.sh" | sha256sum -c &&
+curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/94f70f4f25b339bd4e83482c3e19d6dfb5791862/scripts/install-aweb.sh &&
+  echo "ff281100d1c608a71db45419a9f16252608587bcb39d48024aee05d485dd59ce  install-aweb.sh" | sha256sum -c &&
   sh install-aweb.sh
 ```
 
@@ -65,16 +65,16 @@ nothing.
 To install a particular release, name it in the last line. On macOS:
 
 ```sh
-curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/8b56dbe2418164c733cc2d52e4223bc3e3319234/scripts/install-aweb.sh &&
-  echo "1fc3fc4b5a1460ef0afc04ed011a7d79712cf32552dcba348e9c7113f45d85d7  install-aweb.sh" | shasum -a 256 -c &&
+curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/94f70f4f25b339bd4e83482c3e19d6dfb5791862/scripts/install-aweb.sh &&
+  echo "ff281100d1c608a71db45419a9f16252608587bcb39d48024aee05d485dd59ce  install-aweb.sh" | shasum -a 256 -c &&
   AWEB_VERSION=1.2.3 sh install-aweb.sh
 ```
 
 On Linux:
 
 ```sh
-curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/8b56dbe2418164c733cc2d52e4223bc3e3319234/scripts/install-aweb.sh &&
-  echo "1fc3fc4b5a1460ef0afc04ed011a7d79712cf32552dcba348e9c7113f45d85d7  install-aweb.sh" | sha256sum -c &&
+curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/94f70f4f25b339bd4e83482c3e19d6dfb5791862/scripts/install-aweb.sh &&
+  echo "ff281100d1c608a71db45419a9f16252608587bcb39d48024aee05d485dd59ce  install-aweb.sh" | sha256sum -c &&
   AWEB_VERSION=1.2.3 sh install-aweb.sh
 ```
 
@@ -91,7 +91,7 @@ If it refused a directory because its group can write to it, as some Linux
 systems set up `~/.local`, run `chmod g-w` on that directory and try again.
 
 If it says aweb has no release for your machine, aweb runs on macOS with Apple
-silicon and on Linux (x86-64) only.
+silicon and on Linux (x86-64 or arm64) only.
 
 ## 3. Put it on your PATH
 
