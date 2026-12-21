@@ -13,7 +13,9 @@ import (
 	"golang.org/x/net/publicsuffix"
 )
 
-const DefaultAWIDRegistryURL = "https://api.awid.ai"
+// ErrNoRegistrySelected refuses a registry request when nothing chose the
+// registry: no _awid record names one, and the person selected none.
+var ErrNoRegistrySelected = errors.New("no registry is selected: the domain's _awid record names none, and none was chosen; pass --registry, or use the registry of the organisation or service you signed in to")
 
 type TXTResolver interface {
 	LookupTXT(ctx context.Context, name string) ([]string, error)
@@ -82,7 +84,7 @@ func DiscoverAuthoritativeRegistry(ctx context.Context, resolver TXTResolver, do
 		}
 		return authority, nil
 	}
-	return DomainAuthority{RegistryURL: DefaultAWIDRegistryURL}, nil
+	return DomainAuthority{}, nil
 }
 
 func ParseAWIDTXTRecord(record, dnsName string) (DomainAuthority, error) {
@@ -114,10 +116,10 @@ func ParseAWIDTXTRecord(record, dnsName string) (DomainAuthority, error) {
 		return DomainAuthority{}, fmt.Errorf("invalid controller DID: %s", controller)
 	}
 
+	// A record that names no registry names none: the registry then comes
+	// from what the person selected, never from a default.
 	registry := strings.TrimSpace(fields["registry"])
-	if registry == "" {
-		registry = DefaultAWIDRegistryURL
-	} else {
+	if registry != "" {
 		canonical, err := validateRegistryOrigin(registry)
 		if err != nil {
 			return DomainAuthority{}, fmt.Errorf("invalid registry origin in awid TXT record: %s", registry)

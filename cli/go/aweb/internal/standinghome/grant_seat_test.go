@@ -10,6 +10,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/registrysel"
 )
 
 const (
@@ -78,7 +79,7 @@ func TestLoadGrantSeatRefusesWhatAMemberWouldBeRefused(t *testing.T) {
 	}{
 		{"another team", "https://service.seat.example/api", seatRegistry, "ops:seat.example", "bound to team crew:seat.example"},
 		{"base not canonical", "https://service.seat.example/api/", seatRegistry, "", "not a canonical base"},
-		{"frozen registry", "https://service.seat.example/api", awid.DefaultAWIDRegistryURL, "", "frozen registry"},
+		{"frozen registry", "https://service.seat.example/api", registrysel.FrozenOrigin, "", "frozen registry"},
 		{"registry not an origin", "https://service.seat.example/api", "https://registry.seat.example/v1", "", "not a registry origin"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

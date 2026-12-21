@@ -11,6 +11,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/registrysel"
 )
 
 const (
@@ -111,8 +112,8 @@ func TestLoadServiceRefusesAnUnverifiedBinding(t *testing.T) {
 		"frozen /api alias":    {pilotBase, "https://api.awid.ai/api", pilotBase, "", "frozen"},
 		"no registry":          {pilotBase, "", pilotBase, "", "registry"},
 		"crossed registry":     {pilotBase, pilotRegistry, pilotBase, "https://other-registry.example", "registry"},
-		"frozen registry":      {pilotBase, awid.DefaultAWIDRegistryURL, pilotBase, awid.DefaultAWIDRegistryURL, "frozen"},
-		"frozen team registry": {pilotBase, "", pilotBase, awid.DefaultAWIDRegistryURL, "frozen"},
+		"frozen registry":      {pilotBase, registrysel.FrozenOrigin, pilotBase, registrysel.FrozenOrigin, "frozen"},
+		"frozen team registry": {pilotBase, "", pilotBase, registrysel.FrozenOrigin, "frozen"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -540,7 +541,7 @@ func TestAdmissionRegistryOfAFreshSeatIsItsIdentityPin(t *testing.T) {
 	if _, err := AdmissionRegistry(freshHome(t, ""), pilotTeam); err == nil || !strings.Contains(err.Error(), "records no registry") {
 		t.Fatalf("an unpinned home: %v, want it refused", err)
 	}
-	if _, err := AdmissionRegistry(freshHome(t, awid.DefaultAWIDRegistryURL), pilotTeam); err == nil || !strings.Contains(err.Error(), "frozen") {
+	if _, err := AdmissionRegistry(freshHome(t, registrysel.FrozenOrigin), pilotTeam); err == nil || !strings.Contains(err.Error(), "frozen") {
 		t.Fatalf("a home pinned to the frozen registry: %v, want it refused", err)
 	}
 }
@@ -642,8 +643,8 @@ func TestLoadServiceRefusesTwoPinsWithoutTheirAuthority(t *testing.T) {
 	}{
 		"no installed chain":          {boundHome(t, pilotBase, pilotRegistry, pilotBase, teamRegistryElsewhere), "crossed"},
 		"another registered identity": {registeredHome(t, pilotRegistry, teamRegistryElsewhere, another), "crossed"},
-		"frozen identity pin":         {registeredHome(t, awid.DefaultAWIDRegistryURL, teamRegistryElsewhere, itself), "frozen"},
-		"frozen team pin":             {registeredHome(t, pilotRegistry, awid.DefaultAWIDRegistryURL, itself), "frozen"},
+		"frozen identity pin":         {registeredHome(t, registrysel.FrozenOrigin, teamRegistryElsewhere, itself), "frozen"},
+		"frozen team pin":             {registeredHome(t, pilotRegistry, registrysel.FrozenOrigin, itself), "frozen"},
 		"malformed team pin":          {registeredHome(t, pilotRegistry, "https://user@team-registry.example", itself), "registry"},
 	}
 	for name, c := range cases {

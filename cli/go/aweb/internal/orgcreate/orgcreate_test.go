@@ -17,6 +17,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/registrysel"
 )
 
 type dns struct {
@@ -371,7 +372,7 @@ func TestFounderRefusesFrozenRegistryBeforeEffects(t *testing.T) {
 		t.Fatal(err)
 	}
 	retained := setup(t, original)
-	for _, selection := range []string{"derived", "explicit", "retained"} {
+	for _, selection := range []string{"derived", "derived_unnamed", "explicit", "retained"} {
 		t.Run(selection, func(t *testing.T) {
 			o := options(t)
 			o.Name = "acme"
@@ -383,9 +384,18 @@ func TestFounderRefusesFrozenRegistryBeforeEffects(t *testing.T) {
 				return nil, fmt.Errorf("HTTP forbidden in frozen-registry refusal")
 			})}, nil)
 			o.Resolver.(*dns).records = map[string][]string{awid.AWIDTXTName(o.Domain): {"awid=v1; controller=" + retained.ControllerDID + ";"}}
+			want := "registry_frozen"
+			switch selection {
+			case "derived":
+				// DNS names the frozen registry itself.
+				o.Resolver.(*dns).records = map[string][]string{awid.AWIDTXTName(o.Domain): {"awid=v1; controller=" + retained.ControllerDID + "; registry=" + registrysel.FrozenOrigin + ";"}}
+			case "derived_unnamed":
+				// DNS names no registry: that selects nothing, not a default.
+				want = "registry_required"
+			}
 			var before []byte
 			if selection == "explicit" {
-				o.Registry = awid.DefaultAWIDRegistryURL
+				o.Registry = registrysel.FrozenOrigin
 			}
 			if selection == "retained" {
 				// Historical state is an input; the refused call must never rewrite it.
@@ -393,14 +403,14 @@ func TestFounderRefusesFrozenRegistryBeforeEffects(t *testing.T) {
 					t.Fatal(err)
 				}
 				s := setup(t, o)
-				s.Registry = awid.DefaultAWIDRegistryURL
+				s.Registry = registrysel.FrozenOrigin
 				before, _ = json.Marshal(s)
 				if err := os.WriteFile(filepath.Join(o.Home, "founder.json"), before, 0600); err != nil {
 					t.Fatal(err)
 				}
 			}
 			_, err := Create(t.Context(), o)
-			code(t, err, "registry_frozen")
+			code(t, err, want)
 			if calls != 0 {
 				t.Fatalf("frozen selection made %d HTTP requests", calls)
 			}
@@ -419,7 +429,7 @@ func TestFounderRefusesFrozenRegistryBeforeEffects(t *testing.T) {
 	}
 	t.Run("prepare_explicit", func(t *testing.T) {
 		o := options(t)
-		o.Registry = awid.DefaultAWIDRegistryURL
+		o.Registry = registrysel.FrozenOrigin
 		_, err := Prepare(o)
 		code(t, err, "registry_frozen")
 		if _, err := os.Stat(o.Home); !os.IsNotExist(err) {

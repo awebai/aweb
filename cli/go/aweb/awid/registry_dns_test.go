@@ -23,7 +23,7 @@ func TestParseAWIDTXTRecordExplicitRegistry(t *testing.T) {
 	}
 }
 
-func TestParseAWIDTXTRecordDefaultsRegistry(t *testing.T) {
+func TestParseAWIDTXTRecordWithoutRegistryNamesNone(t *testing.T) {
 	t.Parallel()
 
 	did := "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
@@ -31,7 +31,7 @@ func TestParseAWIDTXTRecordDefaultsRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if authority.RegistryURL != DefaultAWIDRegistryURL {
+	if authority.RegistryURL != "" {
 		t.Fatalf("RegistryURL=%q", authority.RegistryURL)
 	}
 }
@@ -55,14 +55,14 @@ func TestDiscoverAuthoritativeRegistryWalksAncestorsWithinBoundary(t *testing.T)
 	}
 }
 
-func TestDiscoverAuthoritativeRegistryDefaultsWhenNoRecord(t *testing.T) {
+func TestDiscoverAuthoritativeRegistryNamesNoneWhenNoRecord(t *testing.T) {
 	t.Parallel()
 
 	authority, err := DiscoverAuthoritativeRegistry(context.Background(), staticTXTResolver{}, "missing.example.com")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if authority.RegistryURL != DefaultAWIDRegistryURL {
+	if authority.RegistryURL != "" {
 		t.Fatalf("RegistryURL=%q", authority.RegistryURL)
 	}
 }

@@ -165,8 +165,8 @@ func TestIDStatusRouteToAnUntrustedOriginIsPinned(t *testing.T) {
 	if got := registry.httpClientFor("https://registry.example.com"); got != registry.Resolver.pinnedHTTPClient {
 		t.Fatal("an untrusted origin must select the pinned client")
 	}
-	if got := registry.httpClientFor(DefaultAWIDRegistryURL); got == registry.Resolver.pinnedHTTPClient {
-		t.Fatal("the built-in default must keep the caller's client")
+	if got := registry.httpClientFor(frozenOriginForTest); got != registry.Resolver.pinnedHTTPClient {
+		t.Fatal("the old registry, unselected, must select the pinned client")
 	}
 }
 
