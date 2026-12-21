@@ -43,6 +43,7 @@ from awid.standing_clock import (
 )
 from awid.member_standing import (
     STATEMENT_LIFETIME,
+    SYNC_ERRORS,
     FeedFollower,
     RegistryFeedReader,
     FeedView,
@@ -51,7 +52,7 @@ from awid.member_standing import (
     StandingRefusalReason,
     verify_statement,
 )
-from aweb.config import member_standing_key_pins
+from aweb.config import member_standing_key_pins, require_member_standing
 from aweb.id_chain_auth import stored_id_chain
 from aweb.team_auth import certificate_refusal
 
@@ -59,6 +60,9 @@ from aweb.team_auth import certificate_refusal
 logger = logging.getLogger(__name__)
 
 RETRY_AFTER_SECONDS = "5"
+# A request that finds its registry's view cold waits this long, at most, for
+# one immediate sync: no longer than the retry it would otherwise be told.
+COLD_SYNC_SECONDS = float(RETRY_AFTER_SECONDS)
 MAX_NAMED_REGISTRY_DENIES = 20_000
 MAX_NAMED_REGISTRIES_FOLLOWED = 32
 NAMED_REGISTRY_IDLE_SECONDS = STATEMENT_LIFETIME.total_seconds()
@@ -149,6 +153,12 @@ class StandingFeeds:
 
     def add(self, follower: FeedFollower) -> None:
         self._followers[follower.issuer] = follower
+
+    def start(self) -> None:
+        """Start following the home registry and every pinned one now."""
+        for issuer in (self._home, *self._pins):
+            if issuer is not None:
+                self.follower(issuer)
 
     def follower(self, issuer: str) -> FeedFollower | None:
         """Find or start the issuer's follower within the named-registry limit."""
@@ -307,7 +317,23 @@ def cross_issuer_identity_registry(
     return identity_issuer
 
 
-def _admit_statement(
+async def _cold_sync(follower: FeedFollower, deadline: float) -> None:
+    """One immediate sync for a cold view, bounded; a failure leaves the refusal."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return
+    try:
+        async with asyncio.timeout(remaining):
+            await follower.catch_up()
+    except TimeoutError:
+        logger.info(
+            "Standing feed %s: cold sync did not finish in time", follower.issuer
+        )
+    except SYNC_ERRORS as exc:
+        logger.info("Standing feed %s: cold sync failed: %r", follower.issuer, exc)
+
+
+async def _admit_statement(
     feeds: StandingFeeds,
     raw: object,
     *,
@@ -316,11 +342,21 @@ def _admit_statement(
     certificate_fingerprint: str,
     member_did_key: str,
 ) -> AdmittedStatement:
-    """Admit one registry's statement against that registry's applied feed."""
+    """Admit one registry's statement against that registry's applied feed.
+
+    A cold view (docs/aweb-sot.md, "Local membership evidence for standing")
+    learns its key, takes this statement's cut as its floor and reads the
+    suffix through a fresh head now, within COLD_SYNC_SECONDS, rather than on
+    a later poll; what is still unverified then refuses.
+    """
     follower = feeds.follower(issuer)
     if follower is None:
         raise _unavailable(f"{role} statement: the registry feed is not available yet")
+    deadline = time.monotonic() + COLD_SYNC_SECONDS
+    if follower.registry_key is None:
+        await _cold_sync(follower, deadline)
     if follower.registry_key is None or follower.view is None:
+        logger.debug("Standing admission at %s: registry key not known", issuer)
         raise _unavailable(f"{role} statement: the registry key is not known yet")
     view = follower.view
     registry_key, generation = view.key_generation()
@@ -339,8 +375,12 @@ def _admit_statement(
             and now.latest < statement.expires_at
         ):
             follower.anchor(statement)
+        if follower.cold():
+            await _cold_sync(follower, deadline)
+            now = feeds.clock()
         view.admit(statement, now=now, generation=generation)
     except StandingRefusal as refusal:
+        logger.debug("Standing admission at %s refused: %s", issuer, refusal.detail)
         if (
             refusal.reason is StandingRefusalReason.BAD_SIGNATURE
             and not follower.pinned
@@ -352,6 +392,7 @@ def _admit_statement(
                 f"{role} statement: the registry key is being re-read"
             ) from None
         raise _statement_refusal(refusal, role) from None
+    logger.debug("Standing admission at %s admitted", issuer)
     return AdmittedStatement(statement, view, generation, role)
 
 
@@ -385,7 +426,7 @@ async def admit_member_standing(
             raise _invalid("standing must be an array of one team statement")
     elif not isinstance(standing, list) or len(standing) != 2:
         raise _invalid("standing must be an array of the team and ID statements")
-    team = _admit_statement(
+    team = await _admit_statement(
         feeds,
         standing[0],
         role="team",
@@ -397,7 +438,7 @@ async def admit_member_standing(
     if identity_issuer is not None:
         if not row.get("standing_id_handle"):
             raise _denied("no live connect recorded this identity's standing handle")
-        identity = _admit_statement(
+        identity = await _admit_statement(
             feeds,
             standing[1],
             role="ID",
@@ -410,7 +451,7 @@ async def admit_member_standing(
     return AdmittedStanding(checked, team, identity)
 
 
-def admit_connect_id_statement(
+async def admit_connect_id_statement(
     feeds: StandingFeeds,
     standing: object,
     *,
@@ -429,7 +470,7 @@ def admit_connect_id_statement(
     """
     if not isinstance(standing, list) or len(standing) != 1:
         raise _invalid("a cross-issuer connect carries an array of one ID statement")
-    return _admit_statement(
+    return await _admit_statement(
         feeds,
         standing[0],
         role="ID",
@@ -443,7 +484,7 @@ def build_standing_feeds(registry_client) -> StandingFeeds:
     """One process's followers, reading each issuer through the registry client."""
     # Whether member standing can be turned on here, before it is.
     logger.warning("Member standing's clock is %s", kernel_clock_report())
-    return StandingFeeds(
+    feeds = StandingFeeds(
         clock=QualifiedClock(
             evidence=kernel_clock_evidence, ceiling=KERNEL_CLOCK_CEILING
         ),
@@ -451,3 +492,6 @@ def build_standing_feeds(registry_client) -> StandingFeeds:
         pins=member_standing_key_pins(),
         home=canonical_server_origin(registry_client.registry_url),
     )
+    if require_member_standing():
+        feeds.start()
+    return feeds
