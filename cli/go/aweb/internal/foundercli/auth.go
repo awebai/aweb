@@ -249,7 +249,7 @@ func NewAuthCommand(resolver awid.TXTResolver) *cobra.Command {
 		AddAuthFlags(cmd)
 		auth.AddCommand(cmd)
 	}
-	list := &cobra.Command{Use: "list", Short: "List the people saved on this computer, and which one is in use", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+	list := &cobra.Command{Use: "list", Short: "List the people saved on this machine, and which one is in use", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		return runAuthList(cmd)
 	}}
 	auth.AddCommand(list)
@@ -314,7 +314,7 @@ func NewAuthCommand(resolver awid.TXTResolver) *cobra.Command {
 	return auth
 }
 
-// signInListing is one person saved on this computer, as aweb auth list
+// signInListing is one person saved on this machine, as aweb auth list
 // --json gives it.
 type signInListing struct {
 	Address string `json:"address,omitempty"`
@@ -325,7 +325,7 @@ type signInListing struct {
 	InUse   bool   `json:"in_use"`
 }
 
-// runAuthList names the people saved on this computer: every email sign-in
+// runAuthList names the people saved on this machine: every email sign-in
 // kept here (founderauth.SignIns), signed out or not, since a sign-out keeps
 // the person (Profile.Logout), and the selected person, which is marked in
 // use. It ends with the command that switches to another one, or
@@ -358,10 +358,10 @@ func runAuthList(cmd *cobra.Command) error {
 	}
 	w := cmd.OutOrStdout()
 	if len(people) == 0 {
-		_, err := fmt.Fprint(w, "Nobody has signed in on this computer yet.\nTo sign in with your email (EMAIL), run:\n\n  aweb auth login EMAIL\n")
+		_, err := fmt.Fprint(w, "Nobody has signed in on this machine yet.\nTo sign in with your email (EMAIL), run:\n\n  aweb auth login EMAIL\n")
 		return err
 	}
-	fmt.Fprintln(w, "Saved on this computer:")
+	fmt.Fprintln(w, "Saved on this machine:")
 	// Two sign-ins with one email are told apart by their service.
 	names := map[string]int{}
 	for _, s := range people {
