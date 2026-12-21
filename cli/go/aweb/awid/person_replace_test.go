@@ -102,3 +102,29 @@ func TestALookupAnswerOutOfFormIsRefused(t *testing.T) {
 		}
 	}
 }
+
+// moves_at is printed in the question the old key answers, so only the time
+// it parses to is kept: a hostile answer can put no terminal control
+// characters in front of the person.
+func TestALookupAnswerKeepsOnlyTheTimeItMovesAt(t *testing.T) {
+	id := func(seed byte) string {
+		key := make([]byte, ed25519.SeedSize)
+		key[0] = seed
+		return ComputeStableID(ed25519.NewKeyFromSeed(key).Public().(ed25519.PublicKey))
+	}
+	replaced, replacement := id(1), id(2)
+	for movesAt, want := range map[string]string{
+		"2026-12-22T11:00:00+01:00":         "2026-12-22T10:00:00Z",
+		"2026-12-22T10:00:00Z":              "2026-12-22T10:00:00Z",
+		"\\u001b[2J\\u001b[Hcancel nothing": "",
+		"2026-12-22T10:00:00Z\\u001b[2K":    "",
+		"tomorrow":                          "",
+		"":                                  "",
+	} {
+		body := []byte(`{"instruction":"ok","replaced":"` + replaced + `","replacement":"` + replacement + `","moves_at":"` + movesAt + `"}`)
+		r, err := decodePersonReplacement(body, replaced)
+		if err != nil || r.MovesAt != want {
+			t.Fatalf("moves_at %q: %+v, %v; want %q", movesAt, r, err, want)
+		}
+	}
+}

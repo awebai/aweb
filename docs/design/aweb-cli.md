@@ -1185,7 +1185,7 @@ Hosted sign-in inputs and custody:
   an interactive terminal; a person who is not a hosted sign-in is refused
   with `replacement_not_hosted`, before anything is signed. It looks the
   pending replacement up, shows "Cancel the replacement of OLD by NEW (moves
-  at TIME)?" (without the time when the service gives none), asks once, and
+  at TIME)?", asks once, and
   cancels it. It answers `cancelled`, `too_late`, `frozen`, `none_pending` or
   `declined`.
 
@@ -1219,7 +1219,9 @@ Hosted sign-in inputs and custody:
       or 404 with `detail.code` `no_replacement_pending`. The client refuses
       an answer unless `instruction` matches `[A-Za-z0-9_-]{1,64}`,
       `replaced` is the ID asked about, and `replacement` is a different
-      canonical did:aw.
+      canonical did:aw. `moves_at` is shown only as the RFC 3339 time it
+      parses to, in UTC; a value that does not parse is left out, and so is
+      the "(moves at TIME)" clause.
     - Cancel: 200 `{"state":"cancelled"}`, or 409 `{"state":"too_late"}` or
       `{"state":"frozen"}`.
     - Any other refusal carries `{"detail":{"code":...}}`.
