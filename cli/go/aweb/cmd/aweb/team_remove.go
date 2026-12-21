@@ -33,7 +33,7 @@ func newTeamRemoveCmd() *cobra.Command {
 			"An agent or a machine is not removed here: remove it alone with\n" +
 			"aweb id team remove-member --cert-id. When a name has had more than one\n" +
 			"holder, or a removal stopped part way, --cert-id names the person's\n" +
-			"certificate, and the removal binds to it.",
+			"team certificate, and the removal binds to it.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// The person is always named, and a binding asked for is never
@@ -84,7 +84,7 @@ func newTeamRemoveCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&team, "team", "", "The team, as name:domain (on the machine you made your organization on, its main team by default)")
-	cmd.Flags().StringVar(&request.CertificateID, "cert-id", "", "The person's certificate, when their name has had more than one holder or a removal stopped part way")
+	cmd.Flags().StringVar(&request.CertificateID, "cert-id", "", "The person's team certificate, when their name has had more than one holder or a removal stopped part way")
 	cmd.Flags().StringVar(&request.Registry, "registry", "", "The team's registry, when this home records none for it")
 	cmd.Flags().StringVar(&founderHome, "founder-home", "", "Remove from an own-domain founding's team with the key its founder home keeps")
 	return cmd
