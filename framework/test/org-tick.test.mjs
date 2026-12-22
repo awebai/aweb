@@ -78,7 +78,7 @@ test("machine add registers only an organisation's directory that names this mac
   const unnamed = organisation("organization: github.com/acme/org\n");
   const said = T.tickOrganisation(unnamed, { exec: m.exec });
   assert.equal(said.machine, null);
-  assert.match(said.reason, /machine: names this machine as <team>\/<machine>.*; run aweb machine add in your organisation's directory/);
+  assert.match(said.reason, /machine: names this machine as <team>\/<machine>.*; run aweb machine add in your organization's directory/);
   assert.deepEqual(m.calls, [], "nothing asked the OS");
   assert.equal(existsSync(unitFile()), false);
   assert.deepEqual(readRegistry().workspaces, []);
