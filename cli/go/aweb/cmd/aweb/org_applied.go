@@ -72,15 +72,28 @@ func runOrgApplied(ctx context.Context, out io.Writer, resolver awid.TXTResolver
 // workingOrganization is the organization key of the working directory's
 // aweb-org.yaml, read alone: the rest of the file may be mid-edit.
 func workingOrganization() (string, error) {
-	data, err := os.ReadFile(orgDefinitionFile)
+	organization, err := definedOrganization(orgDefinitionFile)
 	if err != nil {
 		return "", usage("aweb org applied needs a domain, or %s in the working directory: %v", orgDefinitionFile, err)
+	}
+	if organization == "" {
+		return "", usage("%s names no organization; pass the domain", orgDefinitionFile)
+	}
+	return organization, nil
+}
+
+// definedOrganization is the organization key of the aweb-org.yaml at path,
+// read alone, or empty when the file names none.
+func definedOrganization(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
 	}
 	var file struct {
 		Organization string `yaml:"organization"`
 	}
-	if err := yaml.Unmarshal(data, &file); err != nil || file.Organization == "" {
-		return "", usage("%s names no organization; pass the domain", orgDefinitionFile)
+	if err := yaml.Unmarshal(data, &file); err != nil {
+		return "", nil
 	}
 	return file.Organization, nil
 }

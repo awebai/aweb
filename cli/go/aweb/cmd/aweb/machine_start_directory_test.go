@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/awebai/aw/aweb/internal/orgcreate"
@@ -68,5 +69,28 @@ func TestAMachineMakesTheDirectoryItsOwnersAgentsStartIn(t *testing.T) {
 	}
 	if left, err := os.ReadFile(file); err != nil || !bytes.Equal(left, theirs) {
 		t.Fatalf("the person's definition was changed: %s, %v", left, err)
+	}
+}
+
+// aweb org applied reads the working directory's organization key alone,
+// and says which of the two is missing: the file, or the key.
+func TestTheWorkingOrganizationIsTheDefinitionsKey(t *testing.T) {
+	t.Chdir(canonicalDir(t))
+	if _, err := workingOrganization(); err == nil || !strings.Contains(err.Error(), "needs a domain, or "+orgDefinitionFile) {
+		t.Fatalf("with no file: %v", err)
+	}
+	for _, content := range []string{"teams: {admin: {}}\n", "organization: [\n"} {
+		if err := os.WriteFile(orgDefinitionFile, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := workingOrganization(); err == nil || !strings.Contains(err.Error(), "names no organization") {
+			t.Fatalf("%q: %v", content, err)
+		}
+	}
+	if err := os.WriteFile(orgDefinitionFile, orgcreate.TeamDefinition("acme", "acme.example", "work"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if organization, err := workingOrganization(); err != nil || organization != "acme.example" {
+		t.Fatalf("%q, %v", organization, err)
 	}
 }
