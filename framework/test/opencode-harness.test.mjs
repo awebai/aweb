@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LAUNCH_HARNESSES, launchShellCommand, machineLaunchConfigsFile, parseLaunchCommand, planLaunch, renderLaunchCommand, renderLaunchRecipe, resolveModelPreference, resumeConversation } from "../lib/core.mjs";
+import { LAUNCH_HARNESSES, launchShellCommand, machineLaunchConfigsFile, parseLaunchCommand, planLaunch, renderLaunchCommand, renderLaunchRecipe, resolveLaunchSelection, resolveModelPreference, resumeConversation } from "../lib/core.mjs";
 import { tmuxActivity } from "../lib/turn-activity.mjs";
 import { opencodeInspectState, opencodeModelRow, opencodeReady, opencodeShown, opencodeShowsPaste, opencodeTakesInput } from "../lib/opencode-screen.mjs";
 import { createLaunchPromptController, neverSettled, opencodeReadyScreens } from "../lib/launch-prompts.mjs";
@@ -62,6 +62,28 @@ test("the command a pane runs gives opencode its model in its configuration, con
   // A command with no model is never run: the same refusal as the launch's own check.
   assert.throws(() => launchShellCommand(renderLaunchRecipe(recipe({ model: null }), { home: base, instance: "n" }), base, "opencode"), (e) => e.code === "E_OPENCODE_MODEL_REQUIRED");
   for (const env of [{ OPENCODE_CONFIG_CONTENT: "{}" }]) assert.equal(refused(recipe({ env: { ...env, OPENCODE_ANTHROPIC_API_KEY: "fixture-key" } }))?.code, "E_LAUNCH_ENV_CONFLICT");
+});
+
+test("choosing a model of a provider opencode cannot use here says so, from the flag, a launch configuration, a launch preference and the soul; a usable entry beside it is taken", () => {
+  const agent = { harness: "opencode" };
+  const chosen = (o) => { try { return resolveLaunchSelection({ agent, ...o }); } catch (e) { return e; } };
+  const shutOut = (e, provider, what) => {
+    assert.equal(e?.code, "E_MODEL_UNKNOWN", what);
+    assert.equal(e.message.startsWith(`the provider ${provider} (model `), true, e.message);
+    assert.match(e.message, /cannot be used with opencode here yet; nothing was started\. .*lower-case letters, digits and single dashes/, what);
+  };
+  shutOut(chosen({ selection: { harness: "opencode", model: "wafer.ai/model-c" } }), "wafer.ai", "--model");
+  shutOut(chosen({ selection: { harness: "opencode", model: "sonnet, vendor_eu/model-b:high" } }), "vendor_eu", "--model, a list");
+  shutOut(chosen({ launchConfigs: { oc: { harness: "opencode", model: "wafer.ai/model-c" } }, selection: { launchConfig: "oc" } }), "wafer.ai", "a named launch configuration");
+  shutOut(chosen({ launchConfigs: { oc: { harness: "opencode", default: true, model: "wafer.ai/model-c" } }, selection: { harness: "opencode" } }), "wafer.ai", "the harness default configuration");
+  shutOut(chosen({ selection: {}, preference: { harness: "opencode", model: "Anthropic/claude", from: "machine" } }), "Anthropic", "a launch preference");
+  shutOut(chosen({ agent: { harness: "opencode", model: "wafer.ai/model-c" }, selection: {} }), "wafer.ai", "the soul");
+  // A usable entry beside a shut-out one is taken, and a preference of bare ids keeps its own words.
+  assert.equal(chosen({ selection: { harness: "opencode", model: "wafer.ai/model-c, anthropic/claude-haiku-4-5" } }).model, "anthropic/claude-haiku-4-5");
+  const bare = chosen({ selection: { harness: "opencode", model: "sonnet" } });
+  assert.equal(bare?.code, "E_MODEL_UNKNOWN"); assert.match(bare.message, /has no entry usable by harness opencode/);
+  // Another harness's preference with such an entry is not opencode's to explain.
+  assert.match(chosen({ agent: { harness: "claude" }, selection: { harness: "claude", model: "wafer.ai/model-c" } })?.model ?? "wafer.ai/model-c", /wafer\.ai\/model-c/);
 });
 
 test("an opencode launch that gives opencode a prompt at start is refused, from a launch configuration or a capability", () => {

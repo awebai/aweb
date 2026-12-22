@@ -3012,6 +3012,18 @@ const opencodeProviderIdRefused = (model) => {
   const provider = model.slice(0, model.indexOf("/"));
   return `the provider ${provider} (model ${model}) cannot be used with opencode here yet; nothing was started. An opencode agent's API key is kept under a name made from its provider's id, and that name is one provider's alone only for ids of lower-case letters, digits and single dashes (anthropic, google-vertex): ${provider}'s would be shared with another id's, and with it the key. Use a model of a provider whose id is written so (\`opencode models\` lists them)`;
 };
+/** For a model preference no entry of which opencode can run: the refusal for its first entry
+ *  that names a provider opencode cannot use here (opencodeProviderIdRefused), or null when it
+ *  has none (bare ids, then: the caller's own words). An entry that is usable is never refused
+ *  for another one's provider: this is asked only when none is. */
+function opencodeShutOut(preference, harness) {
+  if (harness !== "opencode") return null;
+  for (const entry of String(preference ?? "").split(",")) {
+    const bare = entry.trim().replace(/:[a-z]+$/i, "");
+    if (/^[^/]+\/.+$/.test(bare) && !OPENCODE_MODEL.test(bare)) return opencodeProviderIdRefused(bare);
+  }
+  return null;
+}
 /** opencode's option that gives it a prompt at start, if `words` has one: `--prompt`, `-p`, with
  *  `=value` or in a cluster of short options (`-cp`). Returned without its value. */
 function opencodePromptArg(words) {
@@ -3101,14 +3113,14 @@ export function resolveLaunchSelection({ launchConfigs = {}, agent, frozen, sele
     model = ""; modelSource = "native default (explicit)";
   } else if (explicit) {
     model = resolveModelPreference(String(selection.model), harness); modelSource = "explicit";
-    if (!model) bad("E_MODEL_UNKNOWN", `model preference ${JSON.stringify(selection.model)} has no entry usable by harness ${harness}; give a ${harness} model id`);
+    if (!model) bad("E_MODEL_UNKNOWN", opencodeShutOut(selection.model, harness) || `model preference ${JSON.stringify(selection.model)} has no entry usable by harness ${harness}; give a ${harness} model id`);
   } else if (config?.model) {
     model = config.frozen ? config.model : resolveModelPreference(config.model, harness); modelSource = config.frozen ? "recorded" : `launch-config ${config.name}`;
-    if (!model) bad("E_MODEL_UNKNOWN", `launch configuration ${config.name} names model ${JSON.stringify(config.model)}, which has no entry usable by harness ${harness}`);
+    if (!model) bad("E_MODEL_UNKNOWN", opencodeShutOut(config.model, harness) || `launch configuration ${config.name} names model ${JSON.stringify(config.model)}, which has no entry usable by harness ${harness}`);
   } else if (preference && preference.harness === harness) {
     // A preference is a unit: its model, or the harness's own — never a lower layer's.
     model = preference.model ? resolveModelPreference(preference.model, harness) : ""; modelSource = model ? `${preference.from} preference` : "native default";
-    if (preference.model && !model) bad("E_MODEL_UNKNOWN", `the ${preference.from} launch preference names model ${JSON.stringify(preference.model)}, which has no entry usable by harness ${harness}`);
+    if (preference.model && !model) bad("E_MODEL_UNKNOWN", opencodeShutOut(preference.model, harness) || `the ${preference.from} launch preference names model ${JSON.stringify(preference.model)}, which has no entry usable by harness ${harness}`);
   } else if (frozen) {
     if (frozen.harness === harness) { model = frozen.model || ""; modelSource = model ? "recorded" : "native default"; }
     else { model = ""; modelSource = "native default (harness changed)"; }
@@ -3116,11 +3128,14 @@ export function resolveLaunchSelection({ launchConfigs = {}, agent, frozen, sele
     // A soul's model preference belongs to the soul's harness; a bare alias
     // is no proof it fits another one. Nothing is passed across.
     model = ""; modelSource = "native default (harness differs from the soul's)";
-  } else { model = resolveModelPreference(agent?.model || "", harness); modelSource = model ? "soul default" : "native default"; }
+  } else {
+    model = resolveModelPreference(agent?.model || "", harness); modelSource = model ? "soul default" : "native default";
+    if (!model && opencodeShutOut(agent?.model, harness)) bad("E_MODEL_UNKNOWN", opencodeShutOut(agent.model, harness));
+  }
   // The harness default's model is the last fallback: below every layer that names one, above the harness's own.
   if (harnessDefault?.model && !model && !nativeDefault) {
     model = resolveModelPreference(harnessDefault.model, harness); modelSource = `launch-config ${harnessDefault.name}`;
-    if (!model) bad("E_MODEL_UNKNOWN", `launch configuration ${harnessDefault.name} (the ${harness} default) names model ${JSON.stringify(harnessDefault.model)}, which has no entry usable by harness ${harness}`);
+    if (!model) bad("E_MODEL_UNKNOWN", opencodeShutOut(harnessDefault.model, harness) || `launch configuration ${harnessDefault.name} (the ${harness} default) names model ${JSON.stringify(harnessDefault.model)}, which has no entry usable by harness ${harness}`);
   }
   if (harnessDefault) config = harnessDefault;
   return { config, harness, model, modelSource, configuredYolo: config?.yolo };
