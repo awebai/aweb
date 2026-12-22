@@ -93,8 +93,10 @@ export const DEFAULT_TMUX_SESSION = process.env.OATS_TMUX_SESSION || process.env
 function defaultTmuxWindows(session) {
   const run = (args) => execFileSync("tmux", args, { encoding: "utf8", timeout: 10000, maxBuffer: 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
   try {
-    run(["has-session", "-t", session]);
-    return { windows: run(["list-windows", "-t", session, "-F", "#{window_name}"]).split("\n").filter(Boolean) };
+    // Exact (`=`): tmux resolves a bare name by unique prefix, and an ended `aweb-agents` would read
+    // another directory's `aweb-agents-<hex>` (aweb-aehu).
+    run(["has-session", "-t", `=${session}`]);
+    return { windows: run(["list-windows", "-t", `=${session}`, "-F", "#{window_name}"]).split("\n").filter(Boolean) };
   } catch (e) {
     // Either read: the socket file can go between the two.
     return tmuxServerAbsence(e) === "missing-socket" ? { windows: [], missingSocket: tmuxFailure(e, "tmux failed") } : { windows: [] };
