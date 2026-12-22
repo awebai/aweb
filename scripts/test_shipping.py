@@ -262,6 +262,29 @@ class TagContractTest(unittest.TestCase):
             ("aweb-v", "1.2.3-rc.4", command(root, "git", "rev-parse", "HEAD")),
         )
 
+    def test_the_aweb_release_notes_link_the_install_page_at_the_tag(self):
+        # A person reading the release must reach the install page from it:
+        # docs/native-aweb-install.md is not on the default branch, so the
+        # notes link it at the tag (walk 0.1.4, card aweb-aehm).
+        source = (ROOT / ".github/workflows/aweb-release.yml").read_text()
+        notes = re.findall(r'--notes ("[^"\n]*")', source)
+        self.assertEqual(len(notes), 1, "one --notes in the aweb release workflow")
+        shown = subprocess.run(
+            ["bash", "-c", f"printf %s {notes[0]}"],
+            env={
+                "PATH": os.environ["PATH"],
+                "version": "0.1.4",
+                "GITHUB_REF_NAME": "aweb-v0.1.4",
+                "GITHUB_REPOSITORY": "awebai/aweb",
+            },
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        page = "https://github.com/awebai/aweb/blob/aweb-v0.1.4/docs/native-aweb-install.md"
+        self.assertIn(page, shown)
+        self.assertTrue((ROOT / "docs/native-aweb-install.md").is_file())
+
     def test_registry_image_rc_tag_is_bound_to_the_awid_manifest(self):
         # The registry image lane carries rc versions in awid's Python spelling;
         # the other image lanes keep final-only tags.

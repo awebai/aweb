@@ -412,6 +412,26 @@ OS package comparison. Each Merak receipt carries both file digests, the
 observed Python binary hash and the package comparison itself. Build the launcher from `scripts/vm-gate/merak`
 with a digest-pinned Debian base supplied as the `BASE` build argument.
 
+The separate Ubuntu guest-base recipe takes its OS package input from
+[`merak/guest-os-packages.txt`](merak/guest-os-packages.txt). Copy the list
+from the reviewed source revision beside the guest recipe's `bootstrap.sh`.
+Use the list for the initial Ubuntu package installation in that Bash script
+and retain the separate pinned Docker package installation.
+
+```bash
+mapfile -t guest_os_packages < "$(dirname -- "${BASH_SOURCE[0]}")/guest-os-packages.txt"
+apt-get update -qq
+apt-get install -y -qq "${guest_os_packages[@]}"
+```
+
+The list includes `g++` for Framework CI's native dependencies and `unzip`
+for the scripts suite's npm publisher. During base preparation, verify both
+commands on `PATH` and record their versions. Capture the new disk's actual
+`dpkg` inventory and observed tool records in its manifest. Compare the
+inventory, including resolved dependencies, to the reference manifest and
+record the comparison digest in `package_delta_sha256`. Activate the reviewed
+raw disk digest, manifest and package comparison together.
+
 The guest's size is measured, not configured. When it admits a run, the host
 script reads its own CPU count and memory: the guest gets every CPU, and the
 host keeps an eighth of its memory (at least 2 GiB) plus QEMU's own 4 GiB. The

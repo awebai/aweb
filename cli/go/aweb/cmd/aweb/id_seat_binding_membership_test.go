@@ -31,8 +31,15 @@ type seatBindingMembershipWorld struct {
 
 func newSeatBindingMembershipWorld(t *testing.T, ctx context.Context) seatBindingMembershipWorld {
 	t.Helper()
+	return newSeatBindingMembershipWorldWith(t, ctx)
+}
+
+// newSeatBindingMembershipWorldWith is newSeatBindingMembershipWorld with the
+// stack's further settings env.
+func newSeatBindingMembershipWorldWith(t *testing.T, ctx context.Context, env ...string) seatBindingMembershipWorld {
+	t.Helper()
 	t.Setenv("HOME", canonicalDir(t))
-	op := newServiceOperator(t, ctx)
+	op := newServiceOperatorWith(t, ctx, "/api", env...)
 	op.setServer(t, op.base).answer(t, serverKeys...)
 	person := registeredPerson(t, ctx, op.stack, op.stack.RegistryURL, op.domain, op.controller)
 	machine, machineID, _ := person.machineUnderPerson(t, ctx)
