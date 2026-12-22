@@ -43,7 +43,7 @@ func init() {
 	personlocal.HostedDefaults.Home = ProfileHome
 }
 
-const DefaultScope = "cli.org_create cli.person_bind cli.person_issue"
+const DefaultScope = "cli.machine_add cli.org_create cli.person_bind cli.person_issue"
 
 var uuid = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
@@ -77,7 +77,15 @@ type Session struct {
 type Person struct {
 	ID  string `json:"did_aw"`
 	Key string `json:"did_key"`
+	// Custody is who holds the person's key: "service" for a person who
+	// signed up in the browser, whose key the service holds; "self", or
+	// empty from a service before aweb-aeie, for the key this sign-in bound.
+	Custody string `json:"custody,omitempty"`
 }
+
+// CustodyService marks a person whose key the service holds.
+const CustodyService = "service"
+
 type sessionAnswer struct {
 	Session Session `json:"session"`
 	Person  *Person `json:"person"`
@@ -370,10 +378,11 @@ func Open(o Options) (*Profile, error) {
 }
 
 // checkScopes sorts scopes in place and refuses an unsupported or repeated
-// one. cli.team_accept is requested only by team join.
+// one. cli.team_accept is requested only by team join. cli.machine_add lets
+// a person whose key the service holds add a machine (aweb-aeie).
 func checkScopes(scopes []string) error {
 	sort.Strings(scopes)
-	allowed := map[string]bool{"cli.org_create": true, "cli.person_bind": true, "cli.person_issue": true, "cli.team_accept": true}
+	allowed := map[string]bool{"cli.machine_add": true, "cli.org_create": true, "cli.person_bind": true, "cli.person_issue": true, "cli.team_accept": true}
 	for i, scope := range scopes {
 		if !allowed[scope] || (i > 0 && scope == scopes[i-1]) {
 			return fmt.Errorf("unsupported or repeated hosted CLI scope %q", scope)
@@ -532,7 +541,17 @@ func (p *Profile) accept(answer sessionAnswer) error {
 	if anchor != "" && anchor != s.AccountID {
 		return refusal("account_binding_conflict", "The retained account changed; no identity was replaced. Resume the original account.")
 	}
-	if answer.Person != nil && (answer.Person.ID != p.state.ID || answer.Person.Key != p.state.Key) {
+	if answer.Person != nil && answer.Person.Custody == CustodyService {
+		// The account's person is one whose key the service holds: this
+		// sign-in's own key binds nothing, and the person is read at their
+		// registry before it is selected (Finish).
+		if !strings.HasPrefix(answer.Person.ID, "did:aw:") || !strings.HasPrefix(answer.Person.Key, "did:key:") {
+			return refusal("person_binding_conflict", "The service named a person it holds with no valid identity; nothing was selected.")
+		}
+		if p.state.Person != nil && (p.state.Person.ID != answer.Person.ID || p.state.Person.Custody != CustodyService) {
+			return refusal("person_binding_conflict", "This session now names another person than the one who signed in; nothing was replaced.")
+		}
+	} else if answer.Person != nil && (answer.Person.ID != p.state.ID || answer.Person.Key != p.state.Key) {
 		return refusal("person_binding_conflict", "This session names another identity; email access cannot recover its missing signing key. Restore the original custody.")
 	}
 	p.state.Session = &s
