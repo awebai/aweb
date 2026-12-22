@@ -217,6 +217,10 @@ async def _attributed_conversation(db, identity, actor_id, message_id):
           AND (
               (m.from_agent_id = a.agent_id AND m.from_did = $4)
               OR (m.to_agent_id = a.agent_id AND m.to_did = $4)
+              -- An alias or ID route stores no recipient actor; the row is
+              -- still signed to this person's stable ID, in a team where a
+              -- is their actor (messaging/mail_storage.py, _person_actor).
+              OR (m.to_agent_id IS NULL AND m.to_did = $4)
           )
           AND EXISTS (
               SELECT 1 FROM {{{{tables.conversation_participants}}}} p
