@@ -85,3 +85,16 @@ test.each(vector.cases)("message presentation: $name", (row) => {
   expect(rendered).not.toContain("private sample");
   expect(rendered).not.toContain("aw mail reply");
 });
+
+test("a decrypted message withheld for trust still says it came encrypted", () => {
+  for (const kind of ["mail", "chat"] as const) {
+    const meta = { from: "acme.com/alice", subject: "private sample subject", trust_status: "failed", message_id: "m-1" };
+    const sealed = presentMessageAwakening({ kind, content: "private sample body", deliveryIntent: "wake", meta: { ...meta, encrypted: "true", decrypted: "true" } });
+    expect(sealed.meta).toMatchObject({ content_withheld: "true", trust_status: "failed", verified: "false", encrypted: "true", decrypted: "true" });
+    expect(JSON.stringify(sealed)).not.toContain("private sample");
+    const plain = presentMessageAwakening({ kind, content: "private sample body", deliveryIntent: "wake", meta });
+    expect(plain.meta.content_withheld).toBe("true");
+    expect(plain.meta).not.toHaveProperty("encrypted");
+    expect(plain.meta).not.toHaveProperty("decrypted");
+  }
+});
