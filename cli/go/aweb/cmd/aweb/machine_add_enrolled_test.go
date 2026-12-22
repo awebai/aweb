@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -52,6 +53,9 @@ type machineEnrolmentService struct {
 	recipient string
 	// expired makes a pending answer one whose time has run out.
 	expired bool
+	// stall makes a call refuse takes wait, unanswered, until its caller
+	// gives it up.
+	stall bool
 	// never makes every answer pending, each with a later time than the
 	// last.
 	never bool
@@ -89,6 +93,11 @@ func (s *machineEnrolmentService) serve(w http.ResponseWriter, r *http.Request) 
 		_ = json.NewEncoder(w).Encode(body)
 	}
 	if s.refuse != nil && s.refuse(r.URL.Path, raw, reply) {
+		if s.stall {
+			s.mu.Unlock()
+			<-r.Context().Done()
+			s.mu.Lock()
+		}
 		return
 	}
 	h := s.held
@@ -400,6 +409,13 @@ func TestAFailedEnrolmentNeverShowsOrKeepsTheSecret(t *testing.T) {
 			return true
 		}
 	}
+	// A call the service takes and never answers, until the machine gives
+	// it up.
+	stalled := func(path string) func(string, []byte, func(int, any)) bool {
+		return func(asked string, raw []byte, reply func(int, any)) bool {
+			return asked == path
+		}
+	}
 	// A refusal whose code is the secret.
 	coded := func(path string) func(string, []byte, func(int, any)) bool {
 		return func(asked string, raw []byte, reply func(int, any)) bool {
@@ -439,6 +455,36 @@ func TestAFailedEnrolmentNeverShowsOrKeepsTheSecret(t *testing.T) {
 			s.refuse = coded("/api/v1/machine-enrolments/issue")
 			return document
 		}},
+		{"the service takes the presentation and does not answer", "enrolment_timed_out", func(s *machineEnrolmentService, document string) string {
+			s.refuse, s.stall = stalled("/api/v1/machine-enrolments/prepare"), true
+			return document
+		}},
+		{"the service takes the request and does not answer", "enrolment_timed_out", func(s *machineEnrolmentService, document string) string {
+			s.refuse, s.stall = stalled("/api/v1/machine-enrolments/issue"), true
+			return document
+		}},
+		{"what answers is not HTTP, and holds the secret", "enrolment_unanswered", func(s *machineEnrolmentService, document string) string {
+			// A peer that is not a web server: whatever it is sent, it
+			// writes the secret back.
+			peer, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { peer.Close() })
+			go func() {
+				for {
+					conn, err := peer.Accept()
+					if err != nil {
+						return
+					}
+					_, _ = conn.Write([]byte(enrolmentSecret + " " + enrolmentSecret + "\r\n\r\n"))
+					conn.Close()
+				}
+			}()
+			was := s.held.origin
+			s.held.origin = "http://" + peer.Addr().String()
+			return strings.Replace(document, was, s.held.origin, 1)
+		}},
 		{"the service names another key", "invitation_binding_invalid", func(s *machineEnrolmentService, document string) string {
 			s.recipient = otherKey
 			return document
@@ -471,14 +517,25 @@ func TestAFailedEnrolmentNeverShowsOrKeepsTheSecret(t *testing.T) {
 			s, document := newMachineEnrolmentService(t, w)
 			// The machine's own bound on the wait: long, except where the
 			// service never signs.
+			fed := c.arrange(s, document)
 			life := time.Minute
 			if c.code == "enrolment_timed_out" {
 				life = 100 * time.Millisecond
 			}
-			out, err := executeEnrolledMachineAdd(ctx, strings.NewReader(c.arrange(s, document)), w.stack.TXTResolver(), 10*time.Millisecond, life)
+			if s.never {
+				// Long enough to ask many times, however slow the machine.
+				life = 2 * time.Second
+			}
+			began := time.Now()
+			out, err := executeEnrolledMachineAdd(ctx, strings.NewReader(fed), w.stack.TXTResolver(), 10*time.Millisecond, life)
 			var not *refusal
 			if !errors.As(err, &not) || not.code != c.code {
 				t.Fatalf("got %+v, %v; want the refusal %s", out, err, c.code)
+			}
+			// The machine's own bound holds for a call the service holds
+			// open, not only between calls.
+			if took := time.Since(began); c.code == "enrolment_timed_out" && took > 5*time.Second {
+				t.Fatalf("the add ended %s after it began, with a bound of %s", took, life)
 			}
 			var plain, asJSON, errOut bytes.Buffer
 			if err := reportRefusal(&plain, &plain, not, false); err != nil {
