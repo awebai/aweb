@@ -25,6 +25,7 @@ from aweb.messaging.mail_attribution import (
     readable_mail_sql,
 )
 from aweb.messaging.mail_summary import mail_unread_total_sql
+from aweb.messaging.replacement_announcements import announcements_by_message
 from aweb.messaging.thread_notices import ACTIONABLE_MAIL_SQL, UNREAD_MAIL_SQL
 
 from aweb.identity_auth_deps import auth_dids, participant_dids
@@ -104,6 +105,7 @@ class InboxMessage(BaseModel):
     signature: Optional[str] = None
     signed_payload: Optional[str] = None
     verification_status: Optional[str] = None
+    replacement_announcement: dict | None = None
 
     @model_serializer(mode="wrap")
     def _serialize(self, handler):
@@ -160,6 +162,25 @@ async def _inbox_response_from_rows(
             if str(r.get("content_mode") or "") == ContentMode.ENCRYPTED
         ],
     )
+    sender_addresses = {
+        str(r["message_id"]): stored_sender_address(
+            r.get("from_address"),
+            identity_map.get((r.get("from_did") or "").strip(), {}).get("address"),
+        )
+        or None
+        for r in rows
+    }
+    replacements = await announcements_by_message(
+        db,
+        (
+            (
+                str(r["message_id"]),
+                sender_addresses[str(r["message_id"])],
+                r.get("signed_payload"),
+            )
+            for r in rows
+        ),
+    )
     messages = []
     for r in rows:
         from_did = (r.get("from_did") or "").strip()
@@ -199,12 +220,9 @@ async def _inbox_response_from_rows(
                     identity_map.get(from_did, {}).get("stable_id") or None
                 ),
                 to_stable_id=(identity_map.get(to_did, {}).get("stable_id") or None),
-                from_address=stored_sender_address(
-                    r.get("from_address"),
-                    identity_map.get(from_did, {}).get("address"),
-                )
-                or None,
+                from_address=sender_addresses[str(r["message_id"])],
                 to_address=(identity_map.get(to_did, {}).get("address") or None),
+                replacement_announcement=replacements.get(str(r["message_id"])),
                 signature=r.get("signature"),
                 signed_payload=r.get("signed_payload"),
                 id_chain=stored_id_chain(r.get("id_chain")),

@@ -258,6 +258,39 @@ async def _runtime(name, root, binary, env):
             terminal_state.cleanup()
 
 
+async def _wait_for_mail_acks(db, runtime, message_ids, log_path):
+    expected = [UUID(message_id) for message_id in message_ids]
+    wait_started = datetime.now(timezone.utc)
+    last_checked = None
+    read_marks = {}
+    try:
+        async with asyncio.timeout(10):
+            while True:
+                rows = await db.fetch_all(
+                    "SELECT message_id, read_at FROM {{tables.messages}} "
+                    "WHERE message_id = ANY($1::uuid[])",
+                    expected,
+                )
+                last_checked = datetime.now(timezone.utc)
+                read_marks = {row["message_id"]: row["read_at"] for row in rows}
+                if all(
+                    read_marks.get(message_id) is not None for message_id in expected
+                ):
+                    return
+                await asyncio.sleep(0.025)
+    except TimeoutError:
+        ack_trace = "\n".join(
+            line
+            for line in log_path.read_text().splitlines()
+            if line.startswith(("mail ack timing ", "aweb mail ack "))
+        )
+        pytest.fail(
+            f"{runtime} acknowledgments exceeded the deadline "
+            f"{(wait_started + timedelta(seconds=10)).isoformat()}; "
+            f"last read check {last_checked}, read_at {read_marks}\n{ack_trace}"
+        )
+
+
 @pytest.mark.usefixtures("source_cli_binary", "source_aweb_binary")
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
@@ -327,6 +360,12 @@ async def test_listener_restart_is_operator_only_and_catches_pending_mail(
                     )
                 if interrupt_first_ack:
                     await _until(first_ack_committed.is_set, "first Pi ack committed")
+                elif runtime == "pi-standing":
+                    # Pi presents the message before starting its separate ack CLI.
+                    # Disconnect only after that CLI's read has committed.
+                    await _wait_for_mail_acks(
+                        privacy_app.db, runtime, [first_id], log_path
+                    )
                 before = inputs()
                 before_messages = len(messages)
                 await listener.stop()
@@ -383,38 +422,9 @@ async def test_listener_restart_is_operator_only_and_catches_pending_mail(
                     assert len(delivered) == 2, messages
                 # A listener can stop after the read commits and before its
                 # best-effort hook runs. Wait for the two durable read marks.
-                expected_acks = [UUID(first_id), UUID(second_id)]
-                wait_started = datetime.now(timezone.utc)
-                last_checked = None
-                read_marks = {}
-                try:
-                    async with asyncio.timeout(10):
-                        while True:
-                            rows = await privacy_app.db.fetch_all(
-                                "SELECT message_id, read_at FROM {{tables.messages}} "
-                                "WHERE message_id = ANY($1::uuid[])",
-                                expected_acks,
-                            )
-                            last_checked = datetime.now(timezone.utc)
-                            read_marks = {
-                                row["message_id"]: row["read_at"] for row in rows
-                            }
-                            if all(
-                                read_marks.get(mid) is not None for mid in expected_acks
-                            ):
-                                break
-                            await asyncio.sleep(0.025)
-                except TimeoutError:
-                    ack_trace = "\n".join(
-                        line
-                        for line in log_path.read_text().splitlines()
-                        if line.startswith("mail ack timing ")
-                    )
-                    pytest.fail(
-                        f"{runtime} acknowledgments exceeded the deadline "
-                        f"{(wait_started + timedelta(seconds=10)).isoformat()}; "
-                        f"last read check {last_checked}, read_at {read_marks}\n{ack_trace}"
-                    )
+                await _wait_for_mail_acks(
+                    privacy_app.db, runtime, [first_id, second_id], log_path
+                )
                 assert process.returncode is None
         finally:
             await listener.stop()

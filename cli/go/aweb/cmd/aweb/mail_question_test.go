@@ -270,14 +270,19 @@ func TestPersonAnswersInWords(t *testing.T) {
 
 	m := newMessageID(t)
 	closing := []string{"answered", asked.MessageID, "--by", words.MessageID, "--message-id", m}
-	result(t, agent(closing...), resultSent, m)
+	// The act again must sign in a later second than the act: a repeat in
+	// the same second is the same signed bytes, which the service answers as
+	// it answered the act (sent), as docs/mail-and-chat.md says.
+	apart := &secondApart{}
+	closingRun := apart.runs(agent)
+	result(t, closingRun(closing...), resultSent, m)
 	inWords := open
 	inWords.State, inWords.ClosedBy, inWords.AnsweredByAct = questionAnswered, words.MessageID, m
 	both(conversation, "", inWords)
 	if got := message(t, person("inbox").inbox(t), m); !strings.HasPrefix(got.Body, "Your message of ") || got.ThreadAct() == nil {
 		t.Fatalf("the person received %+v", got)
 	}
-	if again := result(t, agent(closing...), resultSentBefore, m); again["conversation_id"] != conversation {
+	if again := result(t, closingRun(closing...), resultSentBefore, m); again["conversation_id"] != conversation {
 		t.Fatalf("the act, again: %v", again)
 	}
 	more := person("send", "--conversation-id", conversation, "--body", "Square, I mean.").thread(t)

@@ -70,12 +70,27 @@ func (e *RecipientResolutionError) Error() string {
 	}
 	var crossErr *CrossRegistryNotFoundError
 	if errors.As(e.Err, &crossErr) {
+		if crossErr.NotFound {
+			return NoOneHasAddressText(crossErr)
+		}
 		return fmt.Sprintf("resolve recipient %q for signed %s: %s. Nothing was sent", e.Target, msgType, crossErr.Error())
 	}
 	if code, ok := HTTPStatusCode(e.Err); ok && code == http.StatusNotFound && isRoutableAddressTarget(e.Target) {
 		return fmt.Sprintf("resolve recipient %q for signed %s: %s (%v)", e.Target, msgType, UnreachableAddressText(e.Target), e.Err)
 	}
 	return fmt.Sprintf("resolve recipient %q for signed %s: %v. Nothing was sent: a %s is signed with its recipient's key, which could not be looked up; send it again when the registry answers", e.Target, msgType, e.Err, msgType)
+}
+
+// NoOneHasAddressText is the refusal of a send to an address no registry
+// holds, with the registries asked. A person has no address outside the
+// teams that admit them (spec Appendix F), so it says how to write to one
+// instead (Protocol 8ac4283a).
+func NoOneHasAddressText(e *CrossRegistryNotFoundError) string {
+	asked := "none"
+	if len(e.Registries) > 0 {
+		asked = strings.Join(e.Registries, ", ")
+	}
+	return fmt.Sprintf("No one has the address %q (asked: %s). A person has no address outside the teams that admit them: to write to them, be in a team with them (aweb team invite). Nothing was sent", e.Address, asked)
 }
 
 // UnreachableAddressText says that an address has no registered identity and
@@ -1716,6 +1731,9 @@ func (e *APIError) responseText() string {
 	suffix := ""
 	if len(metadata) > 0 {
 		suffix = " (" + strings.Join(metadata, ", ") + ")"
+	}
+	if sentence := refusalSentence(e.StatusCode, e.Body); sentence != "" {
+		return sentence + " (" + strings.Join(append([]string{fmt.Sprintf("http %d", e.StatusCode)}, metadata...), ", ") + ")"
 	}
 	if e.responseSummary != "" {
 		return fmt.Sprintf("aweb: http %d%s: %s", e.StatusCode, suffix, e.responseSummary)
