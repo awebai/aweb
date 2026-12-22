@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/awebai/aw/aweb/internal/orgcreate"
+	"gopkg.in/yaml.v3"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -74,6 +77,9 @@ type machineActs struct {
 	now       func() time.Time
 	logf      func(string, ...any)
 	keys      map[string]machineActOwnerKey
+	// record writes the directory the machine made for its owner's agents
+	// into its act service record.
+	record func(directory string) error
 	// described is what the framework last said the machine runs and
 	// offers, by owner.
 	described map[string]machineDescribed
@@ -482,16 +488,83 @@ func (m *machineActs) startAgent(ctx context.Context, act *awid.MachineAct, give
 	if _, check := m.ownerMembership(ctx, act, given.Membership); check != "" {
 		return awid.MachineActAnswer{Outcome: awid.MachineActRefused, Code: awid.MachineActTeamNotAllowed, Check: check}
 	}
+	// Where: the organisation's directory, which a machine nobody has sat at
+	// makes for itself.
+	if code := m.startDirectory(act); code != "" {
+		return ran(awid.MachineActRefused, code)
+	}
 	return ran(m.startMembersAgent(ctx, act))
+}
+
+// startDirectory settles the directory a proved member's start runs in, and
+// returns the code of why there is none. A machine whose record names no
+// directory, or the one it made itself, has machineStartDirectory make it or
+// add the act's team to it (aweb-aein.27), and records it. A directory a
+// person recorded elsewhere is used as it is.
+func (m *machineActs) startDirectory(act *awid.MachineAct) string {
+	teamID := act.String("team_id")
+	if m.directory != "" {
+		domain, _, err := awid.ParseTeamID(teamID)
+		home, homeErr := os.UserHomeDir()
+		if err != nil || homeErr != nil {
+			return ""
+		}
+		label, _, _ := strings.Cut(domain, ".")
+		made, err := os.Stat(filepath.Join(home, label))
+		recorded, recordedErr := os.Stat(m.directory)
+		if err != nil || recordedErr != nil || !os.SameFile(made, recorded) {
+			return ""
+		}
+	}
+	directory, _, err := machineStartDirectory(teamID)
+	var refused *refusal
+	if errors.As(err, &refused) {
+		m.logf("machine act %s: %v", act.RequestID, err)
+		return refused.code
+	}
+	if err != nil {
+		m.logf("machine act %s: no directory to start %s in: %v", act.RequestID, teamID, err)
+		return codeMachineStartDirectory
+	}
+	if directory, err = filepath.EvalSymlinks(directory); err != nil {
+		m.logf("machine act %s: %v", act.RequestID, err)
+		return codeMachineStartDirectory
+	}
+	if directory != m.directory {
+		if m.record != nil {
+			if err := m.record(directory); err != nil {
+				m.logf("machine act %s: %s could not be recorded as this machine's directory: %v", act.RequestID, directory, err)
+				return codeMachineStartDirectory
+			}
+		}
+		m.directory = directory
+	}
+	return ""
+}
+
+// machineMadeDefinition reports whether the definition in directory is one
+// this machine wrote for itself: exactly the bytes machineStartDirectory
+// writes for the teams it lists.
+func machineMadeDefinition(directory string) bool {
+	held, err := os.ReadFile(filepath.Join(directory, orgDefinitionFile))
+	if err != nil {
+		return false
+	}
+	var file struct {
+		Organization string `yaml:"organization"`
+	}
+	teams := machineDefinitionTeams(held)
+	if yaml.Unmarshal(held, &file) != nil || teams == nil {
+		return false
+	}
+	label, _, _ := strings.Cut(file.Organization, ".")
+	return bytes.Equal(held, orgcreate.TeamsDefinition(label, file.Organization, teams...))
 }
 
 // startMembersAgent starts the agent of an act whose owner is proved a
 // member of its team.
 func (m *machineActs) startMembersAgent(ctx context.Context, act *awid.MachineAct) (string, string) {
 	name, soul, harness, teamID := act.String("name"), act.String("soul"), act.String("harness"), act.String("team_id")
-	if m.directory == "" {
-		return awid.MachineActRefused, awid.MachineActNoOrganizationDirectory
-	}
 	label, ok := m.teamLabel(ctx, teamID)
 	if !ok {
 		return awid.MachineActRefused, awid.MachineActTeamNotAllowed
@@ -710,6 +783,10 @@ func (m *machineActs) souls(ctx context.Context) ([]any, bool) {
 		harnesses := []any{}
 		if slices.Contains(kernel.Harnesses, soul.Launch.Effective.Harness) {
 			harnesses = append(harnesses, soul.Launch.Effective.Harness)
+		}
+		// A soul no team offers cannot be started: it is not listed.
+		if len(soul.Teams) == 0 {
+			continue
 		}
 		teams := []any{}
 		for _, team := range soul.Teams {
