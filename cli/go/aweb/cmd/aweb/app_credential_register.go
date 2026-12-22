@@ -57,7 +57,7 @@ func newAppCredentialRegisterCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			export, err := registerHolderCredential(cmd, p, appHome, args[0], role)
+			export, noticeContact, err := registerHolderCredential(cmd, p, appHome, args[0], role)
 			if err != nil {
 				var refusal *handoff.Error
 				if errors.As(err, &refusal) {
@@ -85,8 +85,11 @@ func newAppCredentialRegisterCmd() *cobra.Command {
 			if file == "FILE" {
 				fmt.Fprintln(cmd.ErrOrStderr(), "Save the export above to a file, FILE below.")
 			}
-			fmt.Fprintf(cmd.ErrOrStderr(), "Next, the team owner runs, in the home that installed the app:\n  aweb app role designate %s --role %s --principal %s --credential %s --notice-contact CONTACT\n",
-				args[0], export.Role, export.Principal, file)
+			next := fmt.Sprintf("aweb app role designate %s --role %s --principal %s --credential %s", args[0], export.Role, export.Principal, file)
+			if noticeContact {
+				next += " --notice-contact CONTACT"
+			}
+			fmt.Fprintf(cmd.ErrOrStderr(), "Next, the team owner runs, in the home that installed the app:\n  %s\n", next)
 			return nil
 		},
 	}
@@ -172,37 +175,42 @@ func personHolder(cmd *cobra.Command, p *personSelection, appHome, appName strin
 }
 
 // registerHolderCredential runs a credential handoff as the person p for the
-// role roleName of the app installed in appHome, and returns its export.
-func registerHolderCredential(cmd *cobra.Command, p *personSelection, appHome, appName, roleName string) (*holderCredentialExport, error) {
+// role roleName of the app installed in appHome, and returns its export and
+// whether the role's designation names a notice contact.
+func registerHolderCredential(cmd *cobra.Command, p *personSelection, appHome, appName, roleName string) (*holderCredentialExport, bool, error) {
 	holder, err := personHolder(cmd, p, appHome, appName)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer holder.close()
+	role, err := holder.app.role(roleName)
+	if err != nil {
+		return nil, false, err
+	}
 	signed := holder.signed
 	if signed.Chain == nil {
-		return nil, withErrorCode("id_chain_required", fmt.Errorf("%s has no installed ID chain on this machine, so it cannot show that it is a human", holder.principal))
+		return nil, false, withErrorCode("id_chain_required", fmt.Errorf("%s has no installed ID chain on this machine, so it cannot show that it is a human", holder.principal))
 	}
 	certificate, err := awid.EncodeTeamCertificateHeader(signed.Certificate)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	opts, err := holder.options(cmd, roleName)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	ctx, cancel := context.WithTimeout(commandContext(cmd), handoffLifetime)
 	defer cancel()
 	credential, err := handoff.RegisterCredential(ctx, opts)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	return &holderCredentialExport{
 		V: 1, Type: holderExportType, AppID: holder.app.AppID, OwnerActsOrigin: holder.app.HumanOrigin,
 		InstallationID: opts.Scope.InstallationID, TeamID: signed.Service.Team, Role: opts.Scope.Role, Principal: holder.principal,
 		Credential:  awid.HumanCredential{CredentialID: credential.CredentialID, PublicKey: credential.PublicKey, RPID: credential.RPID},
 		Certificate: certificate, IDChain: signed.Chain,
-	}, nil
+	}, humanRoleActRequest{Role: role}.declaresNoticeContact(), nil
 }
 
 // appOriginSigner sends a request to an app origin with the team-auth v2

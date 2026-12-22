@@ -40,6 +40,7 @@ func holderManifest(t *testing.T, origin, humanOrigin string) []byte {
 				"acts": []any{"human-credential.replace", "human-role.designate", "human-role.revoke"},
 			},
 			map[string]any{"name": "fixture.leaver", "label": "Leaver", "notice_contact": false, "acts": []any{"human-role.revoke"}},
+			map[string]any{"name": "fixture.member", "label": "Member", "notice_contact": false, "acts": []any{"human-role.designate", "human-role.revoke"}},
 		},
 	}
 	data, err := json.MarshalIndent(doc, "", "  ")

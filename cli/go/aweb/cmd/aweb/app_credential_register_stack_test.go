@@ -325,6 +325,22 @@ func TestAPersonRegistersAPasskeyAndTheOwnerDesignatesThem(t *testing.T) {
 		t.Fatalf("the act shown:\n%s", designated.stderr)
 	}
 
+	// For a role whose designation names no notice contact, the owner's
+	// next command has none, and it is exactly the command that designates.
+	app.mu.Lock()
+	app.scope = map[string]any{"installation_id": installationID, "role": "fixture.member", "principal": principal}
+	app.mu.Unlock()
+	memberPath := filepath.Join(t.TempDir(), "member.json")
+	out, _ = register("fixture", "--role", "fixture.member", "--app-home", w.owner.Root, "--out", memberPath)
+	memberNext := "aweb app role designate fixture --role fixture.member --principal " + principal + " --credential " + memberPath
+	if out.exit != 0 || !strings.HasSuffix(string(out.stderr), "\n  "+memberNext+"\n") {
+		t.Fatalf("register for a role without a notice contact: exit %d\n%s", out.exit, out.stderr)
+	}
+	receiver.expect(map[string]any{
+		"app_id": "fixture", "installation_id": installationID, "role": "fixture.member", "principal": principal, "credential_sha256": digest,
+	})
+	w.run(t, w.owner, append(strings.Fields(memberNext)[1:], "--yes")...).must(t)
+
 	// The app's refusal of a start is the command's, with its code.
 	app.mu.Lock()
 	app.scope = map[string]any{"installation_id": installationID, "role": "fixture.owner", "principal": "did:aw:2Zf4Lq8m3VYb9nKc5RjTs7Hd"}
