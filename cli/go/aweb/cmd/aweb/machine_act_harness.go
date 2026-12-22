@@ -20,8 +20,8 @@ import (
 
 // harnessAct is a run of the closed list for a harness act: the answer of
 // one that was carried out, or the refusal or failure of one that was not.
-func harnessAct(run func(*machineActs, context.Context, *awid.MachineAct) (awid.MachineActAnswer, error)) func(*machineActs, context.Context, *awid.MachineAct) awid.MachineActAnswer {
-	return func(m *machineActs, ctx context.Context, act *awid.MachineAct) awid.MachineActAnswer {
+func harnessAct(run func(*machineActs, context.Context, *awid.MachineAct) (awid.MachineActAnswer, error)) func(*machineActs, context.Context, *awid.MachineAct, signedMachineAct) awid.MachineActAnswer {
+	return func(m *machineActs, ctx context.Context, act *awid.MachineAct, _ signedMachineAct) awid.MachineActAnswer {
 		answer, err := run(m, ctx, act)
 		var failed harnessFailure
 		switch {

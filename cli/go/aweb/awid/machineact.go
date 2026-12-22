@@ -292,6 +292,10 @@ type MachineActAnswer struct {
 	Outcome    string
 	Code       string
 	AnsweredAt string
+	// Check names, beside a refusal's code, the check that failed, when the
+	// code alone does not say: which proof of the owner's membership a
+	// team_not_allowed found wanting.
+	Check string
 	// Sealed is the body of an answered act, sealed to the act's reply_key
 	// (SealMachineAct): the signature covers the ciphertext.
 	Sealed string
@@ -323,6 +327,9 @@ func (a MachineActAnswer) fields() (map[string]any, error) {
 	if !coded && a.Outcome != MachineActStarted && a.Outcome != MachineActStopped && a.Outcome != MachineActAnswered {
 		return nil, strictjson.Refuse("invalid_value", "outcome")
 	}
+	if a.Check != "" && (a.Outcome != MachineActRefused || !machineActCode.MatchString(a.Check)) {
+		return nil, strictjson.Refuse("invalid_value", "check")
+	}
 	if a.Sealed != "" && (a.Outcome != MachineActAnswered || !validMachineActSealed(a.Sealed)) {
 		return nil, strictjson.Refuse("invalid_value", "sealed")
 	}
@@ -339,6 +346,9 @@ func (a MachineActAnswer) fields() (map[string]any, error) {
 	}
 	if coded {
 		f["code"] = a.Code
+	}
+	if a.Check != "" {
+		f["check"] = a.Check
 	}
 	if a.Sealed != "" {
 		f["sealed"] = a.Sealed
@@ -373,13 +383,13 @@ func VerifyMachineActAnswer(text, signature, machineDIDKey string) (*MachineActA
 	if err != nil {
 		return nil, err
 	}
-	if err := ownerKeys(f, "", []string{"v", "act_sha256", "machine", "outcome", "answered_at"}, append([]string{"request_id", "code", "sealed"}, harnessAnswerKeys...)); err != nil {
+	if err := ownerKeys(f, "", []string{"v", "act_sha256", "machine", "outcome", "answered_at"}, append([]string{"request_id", "code", "check", "sealed"}, harnessAnswerKeys...)); err != nil {
 		return nil, err
 	}
 	text1 := func(name string) string { s, _ := f[name].(string); return s }
 	answer := MachineActAnswer{
 		RequestID: text1("request_id"), ActSHA256: text1("act_sha256"), Machine: text1("machine"),
-		Outcome: text1("outcome"), Code: text1("code"), AnsweredAt: text1("answered_at"), Sealed: text1("sealed"),
+		Outcome: text1("outcome"), Code: text1("code"), AnsweredAt: text1("answered_at"), Check: text1("check"), Sealed: text1("sealed"),
 	}
 	answer.readHarnessFields(f)
 	again, err := answer.fields()

@@ -180,7 +180,7 @@ func (r *actRelay) calls() (int, []awid.MachineActAnswer) {
 func (w *actWorld) loop(home string) (*machineActLoop, *wake.MachineActsStatus) {
 	state := &wake.MachineActsStatus{}
 	return &machineActLoop{
-		home: func() (string, error) { return home, nil }, seen: w.acts.seen, resolver: w.person.Resolver, framework: w.acts.framework,
+		home: func() (string, error) { return home, nil }, seen: w.acts.seen, resolver: w.acts.resolver, framework: w.acts.framework,
 		now: time.Now, logf: w.acts.logf, report: func(s wake.MachineActsStatus) { *state = s },
 	}, state
 }
@@ -273,7 +273,7 @@ func TestAMachineAsksItsServiceForItsActs(t *testing.T) {
 	if wait := loop.round(ctx); wait != 0 {
 		t.Fatalf("with an answer to give, asks again after %s", wait)
 	}
-	spawned := w.acts.directory + ": spawn developer --name dev-1 --harness codex --team product --idempotency-key " + act["request_id"].(string) + " --json"
+	spawned := w.acts.directory + ": spawn developer --name dev-1 --harness codex --team crew --idempotency-key " + act["request_id"].(string) + " --json"
 	if ran := w.runs(); len(ran) != 1 || ran[0] != spawned {
 		t.Fatalf("ran %q", ran)
 	}
