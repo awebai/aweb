@@ -498,6 +498,11 @@ What the bridge does with each thing that arrives:
   wakes the receiver for a turn (an expert with three developers got about 15
   wakes in 15 minutes). It is never part of the reply. The agent is told in
   one line of the bridge's rules that only its person sees its thinking lines.
+- **A longer text before a tool call can be lost, and the bridge acts on it.**
+  The agent is told to write its whole reply after its last tool call, and
+  before a call nothing but a short thinking line. The next section says why,
+  and what the bridge does when the agent writes more there
+  ([A text before a tool call](#a-text-before-a-tool-call)).
 - **Before the first word, two marks,** each a draft with no text, sent the
   moment the thing happens. `received`: the seat's client has the mail's
   event, before it fetches the mail (the bridge asks the client for that line
@@ -509,6 +514,8 @@ What the bridge does with each thing that arrives:
 - **The model's thinking text,** only with `AWEB_STREAM_MODEL_THINKING: on`
   (below): a draft of the kind `model_thinking` while the stream gives it, in
   every step of the turn. It is never part of the reply and never a mail.
+  Without it, the one text of that kind is the summary of a text that was lost
+  before a tool call, while the answer has no text yet.
 - **Each tool call is a step.** When a call of the agent's own is whole, the
   bridge sends a draft of the kind `step`. Its text is the description that
   Claude gives the call, for a command (`Bash`) and for a subagent's task
@@ -545,18 +552,13 @@ Its limits:
   the bridge makes them one line. Nothing checks what the words say.
 - The model's thinking is never the reply: with
   `AWEB_STREAM_MODEL_THINKING: on` it is a draft, and without it the reader
-  gets none of it. The agent is told that its thinking reaches nobody, and to
-  write what the reader must read as text, also before a tool call; and to
-  end with the answer as text after its last tool call, without writing
-  again what it wrote before it, which is already in the reply. Nothing
-  checks it.
+  gets none of it. The agent is told that its thinking reaches nobody, and
+  that an answer that is only there is lost. Nothing checks that.
   On 19 December 2026 a coordinator and an expert each wrote lines meant for
   the reader only in their thinking (1 of the coordinator's 403 thinking
   blocks of the day, 6 of the expert's 642), and the reader never got them.
-  On 21 December 2026 a lead wrote its whole answer to the person only in its
-  thinking, then made a tool call, then wrote one last sentence: the reader
-  got only that sentence. The bridge kept every text of the turn; the answer
-  was never text.
+  Some of those blocks were probably no thinking, but the summaries of the
+  next section, which was not known then.
 - Drafts that come faster than the client sends them are not queued: a step
   that ends at once can give way to the `thinking_started` after it.
 - The gate's read reads the whole thread, and the client checks each mail's
@@ -580,8 +582,8 @@ Its limits:
   at Claude's `result`. A mail waits until the turns before it ended, and a
   turn can last a long time (hours, for a developer that waits in its turn for
   a long test). So the agent is told in its turn that a message waits:
-  - After each tool call, a `PostToolUse` hook of the capability
-    (`bin/mail-waits.mjs`) adds one line to Claude's context for each record
+  - After each tool call, also one that fails, a hook of the capability
+    (`bin/mail-waits.mjs`, on `PostToolUse` and `PostToolUseFailure`) adds one line to Claude's context for each record
     in `.aweb-stream/waiting/` that waits (not one that Claude took) and was
     not told yet: `Mail waits behind this turn: from <sender>, message <id>,
     sent <time>.` (`A chat message waits …` for a chat message), then `It
@@ -615,7 +617,8 @@ Its limits:
   - The bridge gives Claude the hook in its `--settings` (the plugin's own
     hooks are not loaded behind the bridge: it starts Claude with no
     `--plugin-dir`). A launch with a `--settings` of its own gets no hook,
-    and the terminal says so at the start.
+    and the terminal says so at the start. The same hook tells of a text that
+    was lost before the call ([below](#a-text-before-a-tool-call)).
   - The bridge's rules also say: `Mail comes only between turns: when you
     wait for an answer, end your turn.`
   - And that in a thread with the person, `mail resolve <id>` is refused
@@ -708,6 +711,105 @@ Its limits:
 - The service must know live drafts. Where it does not, each draft is
   refused, and the reply still arrives as one mail.
 
+#### A text before a tool call
+
+Claude's service does not give back, as text, a longer text that the model
+writes between two tool calls. On the models of today (Fable 5.x, Opus 5.5
+and 5.6, Sonnet 5.5 and 5.6) it comes as a
+[progress update](https://platform.claude.com/docs/en/build-with-claude/thinking/progress-updates):
+a `thinking` block right before the `tool_use`, which holds a short summary.
+The model keeps its whole text in its context, so it believes that the reader
+has it. No option of Claude Code gives the text back. A sentence or two still
+come as text (about 180 characters came, about 230 did not), and so does a
+text before the first tool call of a turn, where no compaction came before
+it. So the one place that is always safe is after the last tool call.
+
+Two cases of 22 December 2026: an agent's answer to the person came as a
+summary of 405 characters, and the reader got only the 47 characters after the
+last command; a coordinator's came as 235, and the reader got 33. A case of the
+day before was first read as an answer that the model had written only in its
+thinking. It was not: the model wrote it as text, and the service gave it back
+as a summary.
+
+The bridge cannot get the text back, so it does three things:
+
+1. **The rule.** The agent writes its whole reply after its last tool call,
+   one time. Before a call it writes nothing but a thinking line: one line,
+   alone, at most 120 characters, and nothing else in that message. This holds
+   in every launch. A short
+   thinking line with a longer text under it is lost with the text.
+2. **The note, in the same turn.** The bridge sees the lost text in the
+   stream: a `thinking` block that has text, with a `tool_use` as the next
+   block of the same message, and with no number in the `estimated_tokens` of
+   its pieces. The model's own reasoning carries a number there, so a real
+   reasoning block is not a lost text. In a turn on a mail, the bridge then
+   writes an empty file in `.aweb-stream/lost/`, and the hook after a tool
+   call (`bin/mail-waits.mjs`, on `PostToolUse` and, for a call that fails, on
+   `PostToolUseFailure`) removes it after the call and adds one fixed text to
+   Claude's context: if it wrote words for the reader right before this call,
+   they did not reach the reader, and it writes only those again, one time, in
+   its final answer. The text says "if", because the bridge sees no words of
+   what was lost: a false note does no harm.
+   One note for each lost text (two that came before one call are one note).
+   None in a turn that answers no mail, and none at a subagent's call.
+   Claude runs no hook for a call that it rejects before the call runs (a bad
+   input, a permission), or that is stopped. Then the note comes after the
+   turn's next call, and its text names such an earlier call too.
+3. **The guard, at the turn's end.** When the turn's text after the last lost
+   text is shorter than the longest summary of the turn's lost texts, the
+   answer is most likely in a lost one. The bridge holds the reply and gives
+   the agent one extra turn, before everything that waits: a notice
+   (`notice="reply_short"`) that shows the reply and asks for the whole
+   answer. What then goes to the reader is one mail, under the same message
+   ID:
+   - **The whole answer,** in place of the held reply: a text that is at least
+     as long as the summary, is not cut short again, and whose turn ended with
+     no error.
+   - **The held reply as it is,** when the agent writes `[no reply]` (alone, or
+     as the first or last line of a remark), or nothing.
+   - **Both, the held reply first,** for every other text. A shorter text can
+     be a remark or the answer in fewer words, and the bridge cannot tell. So
+     no text for the reader is dropped.
+   - **Not the held reply,** when the agent sent the answer by command in the
+     extra turn: what it wrote there goes as in the mail's own turn.
+
+   And:
+   - It comes at most one time for a mail. It never comes after a turn whose
+     text is `[no reply]`, that ended in an error or that answers no mail, nor
+     after a reply by command in that turn: an `aweb mail reply` to the mail,
+     or an `aweb mail send` with its conversation as `--conversation-id`, with
+     a body, that did not fail. A points update, a title line and a thinking
+     line are no reply; a moved line is one. An ID that the command holds in a
+     variable is not seen: then the extra turn comes.
+   - A turn that lost a text and wrote none for the reader gets it too. There
+     `[no reply]` sends nothing, and when the extra turn writes nothing and
+     ends in an error, the next start tells the agent to answer the mail.
+   - While a reply is held, it is also in the home as the reply of a turn that
+     a stop cut (`.aweb-stream/unsent/`, `.aweb-stream/cut/`, below). So a
+     stop or a crash in the extra turn loses nothing: the held reply stays in
+     the file, what the extra turn wrote so far goes after it, and the next
+     start tells the agent to make one answer of them and send it.
+     A bridge that is told to stop holds nothing: it sends the reply.
+   - The gate of the thread runs one time, after the reply.
+
+What it does not cover:
+
+- A text that comes back as a block with no text at all leaves no trace in the
+  stream: no note and no guard. We never saw one (114 of 114 such blocks in
+  our logs had a summary), and it is not impossible.
+- With `AWEB_STREAM_MODEL_THINKING: on`, the bridge looks for no lost text: no
+  note and no guard. The stream then carries the summaries of the model's
+  reasoning too, and only `estimated_tokens` tells the two apart. The rule
+  holds there: a longer text before a call is lost in the same way.
+- A launch with a `--settings` of its own has no hook, so no note. The rule
+  and the guard hold there. When that `--settings` asks for the summaries of
+  the model's reasoning (`showThinkingSummaries`), the bridge does not know it
+  and looks for lost texts all the same, with only `estimated_tokens` to tell
+  the two apart. A wrong find costs one extra turn, and no text.
+- The guard compares lengths and knows no words. A last text that is longer
+  than the summary, and is not the lost answer, passes. An agent whose short
+  last text is all of its answer is asked one time, and writes `[no reply]`.
+
 **A service with no live drafts: the local path.** With
 `AWEB_STREAM_DRAFTS: local` in the launch configuration's `env`, the bridge
 hands its drafts to the event streams that the same user runs on the same
@@ -736,7 +838,9 @@ carries a summary of the thinking, which the bridge shows as
 first words until that summary is written, about one second in our
 measurements, and the summary arrives close to the words. It gives the reader
 something early only where the model thinks for seconds, and in the steps
-after a tool call. `off` or unset: no thinking text. Any other value, or `on`
+after a tool call. It also turns off the note and the guard for a text that was
+lost before a tool call ([above](#a-text-before-a-tool-call)). `off` or unset:
+no text of the model's reasoning. Any other value, or `on`
 with a `--settings` of the launch's own, is refused before Claude starts
 (set `showThinkingSummaries` in that `--settings` instead).
 

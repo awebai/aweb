@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Claude's `PostToolUse` hook behind the stream bridge (lib/mail-waits.mjs says what it does):
+// Claude's hook after a tool call behind the stream bridge (lib/mail-waits.mjs says what it does):
 //   node mail-waits.mjs <home>/.aweb-stream/waiting
 // It always ends with exit 0. main() keeps its own time limit (WORK_LIMIT_MS); the timer below is a
 // backstop that ends the process at TIME_LIMIT_MS. It can fire only while main() waits for Claude's
