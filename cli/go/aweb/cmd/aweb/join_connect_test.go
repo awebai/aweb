@@ -45,11 +45,30 @@ func TestJoiningConnects(t *testing.T) {
 	w.op.register(t, w.op.base).answer(t, registerKeys...)
 	w.op.setServer(t, w.op.base).answer(t, serverKeys...)
 	// The first-run analysis, J15: what could not happen, the cause on its
-	// own Detail line, then the command.
+	// own Detail line, then the command. Nobody is selected here, so the
+	// command names the person who joined (aweb-expert-reviewer's return of
+	// PR 594, item 2).
+	noHomeSelected(t)
+	retry := "aweb team connect --team " + w.op.teamID + " --human " + w.person.Person.StableID + " --human-domain " + w.person.Domain
 	if connectJoined(ctx, person, "https://other.example/api", w.op.teamID, resolver, &errOut) ||
 		!strings.HasPrefix(errOut.String(), "You are in "+w.op.teamID+", but this computer could not connect to its service.\nDetail: ") ||
-		!strings.HasSuffix(errOut.String(), "\nTo try again, run:\n\n  aweb team connect --team "+w.op.teamID+"\n") {
-		t.Fatalf("another service than the team's: %s", errOut.String())
+		!strings.HasSuffix(errOut.String(), "\nTo try again, run:\n\n  "+retry+"\n") {
+		t.Fatalf("another service than the team's: %s\nwant the command %q", errOut.String(), retry)
+	}
+	// Run as printed, through the command line, it connects that person.
+	previousPerson, previousResolver := personAt, teamServiceResolver
+	personAt = func(p *personSelection) {
+		p.Keychain, p.Prompt, p.Terminal = w.person.Keychain, func(string) ([]byte, error) { return []byte(personPassphrase), nil }, func() error { return nil }
+	}
+	teamServiceResolver = resolver
+	t.Cleanup(func() { personAt, teamServiceResolver = previousPerson, previousResolver })
+	words, err := shellWords(strings.TrimPrefix(retry, "aweb "))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if exit := runCLI(words, &stdout, &stderr); exit != 0 {
+		t.Fatalf("%s: exit %d\n%s%s", retry, exit, stdout.String(), stderr.String())
 	}
 	errOut.Reset()
 	for range 2 {

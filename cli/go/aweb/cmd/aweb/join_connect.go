@@ -9,6 +9,8 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/founderauth"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 )
 
 // connectJoined connects p, who is now in teamID, to its service, so that
@@ -33,9 +35,29 @@ func connectJoined(ctx context.Context, p *personSelection, service, teamID stri
 	var none *teamServerRecordMissing
 	if !errors.As(err, &none) {
 		// The first-run analysis, J15: what could not happen, then the cause.
-		fmt.Fprintf(errOut, "You are in %s, but this computer could not connect to its service.\nDetail: %v\nTo try again, run:\n\n  aweb team connect --team %s\n", teamID, err, teamID)
+		fmt.Fprintf(errOut, "You are in %s, but this computer could not connect to its service.\nDetail: %v\n%s", teamID, err, connectAgain(p, teamID))
 	}
 	return false
+}
+
+// connectAgain is how p connects to teamID again: the bare connect when p is
+// the person in use here, which is whom it connects; else the connect after
+// the command that switches to p's saved sign-in; else, for a person who
+// holds their own key here, the connect naming them (aweb-expert-reviewer's
+// return of PR 594, item 2).
+func connectAgain(p *personSelection, teamID string) string {
+	connect := "aweb team connect --team " + shellQuoteIfNeeded(teamID)
+	if selected, err := personlocal.Selected(); err == nil && selected.ID == strings.TrimSpace(p.ID) {
+		return "To try again, run:\n\n  " + connect + "\n"
+	}
+	if saved, err := founderauth.SignIns(); err == nil {
+		for _, s := range saved {
+			if s.ID == strings.TrimSpace(p.ID) {
+				return "To try again, switch to " + s.Name() + " and connect, with:\n\n  " + s.SelectCommand() + "\n  " + connect + "\n"
+			}
+		}
+	}
+	return "To try again, run:\n\n  " + connect + " --human " + shellQuoteIfNeeded(p.ID) + " --human-domain " + shellQuoteIfNeeded(awconfig.NormalizeDomain(p.Domain)) + "\n"
 }
 
 // askPassphraseOnce makes p's passphrase, once given, serve every signature

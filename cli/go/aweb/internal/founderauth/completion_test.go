@@ -709,7 +709,7 @@ func TestHostedOrganisationStartsWithAFirstTeam(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(f.options.Directory, "aweb-org.yaml"), other, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := create(""); !isCode(err, "definition_conflict") || err.Error() != "This directory already holds aweb-org.yaml for another organization, which is kept as it is. Make an empty directory, go to it, and run the same command there." {
+	if _, err := create(""); !isCode(err, "definition_conflict") || err.Error() != "This directory already holds an aweb-org.yaml that is not the one this command writes, and it is kept as it is. Make an empty directory, go to it, and run the same command there." {
 		t.Fatalf("another organization's file: %v", err)
 	}
 	if kept, _ := os.ReadFile(filepath.Join(f.options.Directory, "aweb-org.yaml")); string(kept) != string(other) {

@@ -101,9 +101,12 @@ type Error struct {
 }
 
 // DefinitionConflict is what an organization create says in a directory
-// whose aweb-org.yaml is another organization's, here and at a hosted
-// service (founderauth): the file is kept (the first-run analysis, J14).
-const DefinitionConflict = "This directory already holds aweb-org.yaml for another organization, which is kept as it is. Make an empty directory, go to it, and run the same command there."
+// whose aweb-org.yaml is not the one it writes, here and at a hosted service
+// (founderauth): the file is kept (the first-run analysis, J14). The bytes
+// differ; that does not show the organization is another, as a comment
+// added to the same one would differ too (aweb-expert-reviewer's return of
+// PR 594, item 1).
+const DefinitionConflict = "This directory already holds an aweb-org.yaml that is not the one this command writes, and it is kept as it is. Make an empty directory, go to it, and run the same command there."
 
 func (e *Error) Unwrap() error          { return e.Cause }
 func (e *Error) Error() string          { return e.Code + ": " + e.Message }
