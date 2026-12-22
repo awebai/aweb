@@ -895,7 +895,8 @@ Stdout is JSON lines. A `ready` line names the team and format version `v: 1`.
 A `mail` line carries a verified conversation message under `mail`, without
 signed payload, signature, or encrypted envelope. Apply each row by
 `message_id` so replay is safe. A `withheld` line names a message that cannot
-be verified or read, by `message_id` and `conversation_id`, with no content.
+be verified or read, by `message_id`, `conversation_id` and the service's
+`created_at`, with no content.
 Its `code` says why: a decryption error (`encryption_key_missing`, which
 restoring the identity's encryption keys can fix, or `decrypt_failed`), or the
 message's verification status (`failed`, `identity_mismatch`, `unverified`,

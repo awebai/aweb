@@ -38,6 +38,7 @@ type mailSyncLine struct {
 	MessageID      string             `json:"message_id,omitempty"`
 	ConversationID string             `json:"conversation_id,omitempty"`
 	DeliveredAt    string             `json:"delivered_at,omitempty"`
+	CreatedAt      string             `json:"created_at,omitempty"`
 	Code           string             `json:"code,omitempty"`
 	Message        string             `json:"message,omitempty"`
 }
@@ -210,8 +211,9 @@ func (s *mailSync) run(ctx context.Context, input io.Reader, since string) error
 			}
 			if reason := mailSyncWithheldReason(row); reason != "" {
 				// A mail that cannot be verified or read is reported without its
-				// content, and the sync goes on past it (aweb-aegm.13).
-				return s.emit(mailSyncLine{Type: "withheld", MessageID: row.MessageID, ConversationID: row.ConversationID, Code: reason})
+				// content, and the sync goes on past it (aweb-aegm.13). Its time
+				// is the service's, so a program can place the row in its thread.
+				return s.emit(mailSyncLine{Type: "withheld", MessageID: row.MessageID, ConversationID: row.ConversationID, CreatedAt: row.CreatedAt, Code: reason})
 			}
 			row.Signature, row.SignedPayload, row.Encrypted = "", "", nil
 			return s.emit(mailSyncLine{Type: "mail", Mail: &row})
