@@ -8,12 +8,12 @@
   that takes `aweb.memory` then gets a start card in its `TASK.md` (the
   sessions to start from, with the agent's Task and thread when its spawn is
   tied to one) and a command in its home,
-  `.oats/modules/aweb.memory/bin/memory`: `sql "<SELECT …>"
-  [--match "<words>"] [--json]`, `card` and `help`. The reader runs with no
-  shell and a time limit, and one that fails, is missing or hangs never stops
-  a start: the briefing says so in one line. With no reader named there is no
-  card, and the command says so and exits 0. The contract, so that any
-  organisation can write a reader:
+  `.oats/modules/aweb.memory/bin/memory`:
+  `sql [--any-soul] "<SELECT …>" [--match "<words>"] [--json]`, `card` and
+  `help`. The reader runs with no shell and a time limit, and one that fails,
+  is missing or hangs never stops a start: the briefing says so in one line.
+  With no reader named there is no card, and the command says so and exits 0.
+  The contract, so that any organisation can write a reader:
   [The session reader](../session-reader.md).
 - **`aweb-org.yaml` takes `memory:`.** `aweb org check` refuses a wrong shape,
   `aweb org plan` names the session reader among what is not compared, and

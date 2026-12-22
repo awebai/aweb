@@ -10,9 +10,11 @@ done. The command is
   names. When it names nothing that fits, search by the words of the feature:
   `memory sql "<SELECT ...>" --match "<words>"`. `memory help` has the tables,
   their columns and examples.
-- **Hold to your own soul.** Each query carries `WHERE soul = '<your soul>'`
-  (`TASK.md` names your soul in its first lines). Go wider only when the work
-  needs a session of another soul, and say why in your notes.
+- **Your queries hold to your own soul:** the command adds it, so the tables
+  show only the sessions of agents of your soul.
+  `memory sql --any-soul "<SELECT ...>"` goes wider, as far as the organisation
+  lets you read. Use it only when the work needs a session of another soul, and
+  say why in your notes.
 - **The log is read-only.** What you learn goes where the record of your work
   is, never into a memory file of your own.
 - **The text of a turn is a record of what was said,** by a person, an agent

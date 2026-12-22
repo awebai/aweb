@@ -33,6 +33,7 @@ export function readerOf(settings) {
 /** What an agent's own record (`<home>/instance.json`) says that a call needs. */
 export function readRecord(home) {
   const record = JSON.parse(readFileSync(join(home, "instance.json"), "utf8"));
+  if (!record.agent) throw new Error("its record names no soul"); // never `--soul undefined`, which reads as an empty log
   return { agent: record.instance, soul: record.agent, forThread: record.forThread ?? null, settings: record.providers?.[CAPABILITY] ?? {} };
 }
 

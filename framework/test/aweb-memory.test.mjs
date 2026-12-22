@@ -10,6 +10,7 @@ import "../scripts/test-file-tmpdir.mjs";
 //   as a warning, and nothing of the reader left behind;
 // - the command hands each argument to the reader as one word, whatever is in it, with no shell; the Task and the
 //   thread come from the agent's own record; JSON stays JSON on stdout; the exit status is the reader's own;
+// - `sql` always passes the soul of the agent's own record, and only `--any-soul` leaves it out;
 // - the capability fills no layer: a soul with `knowledge: none` takes it.
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -20,8 +21,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
 import { v2Deployment } from "./helpers/v2-deployment.mjs";
 import { hostProcessState, waitUntil } from "./helpers/host-fixture.mjs";
-import { NO_CARD, NO_READER, RECORD_LINE, briefOf, cardArgs, cardLines, readerOf, startCard } from "../oats-package/capabilities/aweb-memory/lib/memory.mjs";
-import { sqlArgs } from "../oats-package/capabilities/aweb-memory/lib/command.mjs";
+import { NO_CARD, NO_READER, RECORD_LINE, briefOf, cardArgs, cardLines, readRecord, readerOf, startCard } from "../oats-package/capabilities/aweb-memory/lib/memory.mjs";
+import { readSql, soulLine, sqlArgs } from "../oats-package/capabilities/aweb-memory/lib/command.mjs";
 
 const CAPABILITY_DIR = fileURLToPath(new URL("../oats-package/capabilities/aweb-memory", import.meta.url));
 const THREAD = "0b5c3f2e-8d41-4c7a-9e6f-1a2b3c4d5e6f";
@@ -63,8 +64,9 @@ function deployment(t, reader) {
     return { ...answer.result, task: readFileSync(join(answer.result.home, "TASK.md"), "utf8") };
   };
   /** The agent's command, by its path in the home, as the agent runs it. */
-  fx.memory = (home, ...args) => spawnSync(join(home, ".oats", "modules", "aweb.memory", "bin", "memory"), args,
-    { cwd: home, encoding: "utf8", env: { ...fx.env, PATH: `${dirname(process.execPath)}${delimiter}${fx.env.PATH}`, OATS_INSTANCE_HOME: home } });
+  fx.memoryWith = (env, home, ...args) => spawnSync(join(home, ".oats", "modules", "aweb.memory", "bin", "memory"), args,
+    { cwd: home, encoding: "utf8", env: { ...fx.env, PATH: `${dirname(process.execPath)}${delimiter}${fx.env.PATH}`, OATS_INSTANCE_HOME: home, ...env } });
+  fx.memory = (home, ...args) => fx.memoryWith({}, home, ...args);
   return fx;
 }
 
@@ -88,19 +90,44 @@ test("a start puts the reader's card into TASK.md, for the agent, its Task and i
   const never = join(dir, "never"), query = `SELECT text FROM turns WHERE soul = 'dev' AND text <> "it's"; DROP TABLE turns; $(touch ${never}) \`touch ${never}\` | tee ${never}`;
   const found = fx.memory(tied.home, "sql", query, "--match", "search $(box) \"now\"");
   assert.deepEqual([found.status, found.stdout, found.stderr], [0, `${RECORD_LINE}\nid\ns-1\n`, ""]);
-  assert.deepEqual(fake.calls().at(-1).args, ["sql", query, "--match", "search $(box) \"now\""]);
+  assert.deepEqual(fake.calls().at(-1).args, ["sql", query, "--soul", "dev", "--match", "search $(box) \"now\""]);
   assert.equal(existsSync(never), false);
 
   const json = fx.memory(tied.home, "sql", "SELECT id FROM sessions", "--json");
   assert.deepEqual([json.status, JSON.parse(json.stdout), json.stderr], [0, { columns: ["id"], rows: [["s-1"]], truncated: false }, `${RECORD_LINE}\n`]);
   const help = fx.memory(tied.home, "help");
-  assert.deepEqual([help.status, help.stdout, help.stderr], [0, "sessions(id, soul)\n", ""]);
+  assert.deepEqual([help.status, help.stdout, help.stderr], [0, `sessions(id, soul)\n\n${soulLine("dev")}\n`, ""]);
   assert.deepEqual(fake.calls().at(-1).args, ["--help"]);
   const before = fake.calls().length;
   for (const wrong of [[], ["sql"], ["sql", " "], ["sql", "SELECT 1", "SELECT 2"], ["card", "--task", "other"], ["drop"]]) {
     const refused = fx.memory(tied.home, ...wrong);
     assert.deepEqual([refused.status, refused.stdout], [2, ""], JSON.stringify(wrong));
     assert.match(refused.stderr, /^usage: memory sql /);
+  }
+  assert.equal(fake.calls().length, before, "a wrong use never reaches the reader");
+});
+
+test("a query holds to the soul of the agent's own record, and only --any-soul leaves it out", (t) => {
+  const fake = fakeReader(scratch(t)), fx = deployment(t, fake.reader), { home } = fx.start("--name", "asks");
+  const query = "SELECT id FROM sessions";
+  /** What the reader was given for `args`, by an agent whose environment names another soul. */
+  const given = (...args) => {
+    const ran = fx.memoryWith({ OATS_AGENT: "other" }, home, "sql", ...args);
+    assert.equal(ran.status, 0, ran.stderr);
+    const { args: words, soul } = fake.calls().at(-1);
+    assert.equal(soul, "dev");
+    return words;
+  };
+  assert.deepEqual(given(query), ["sql", query, "--soul", "dev"]);
+  assert.deepEqual(given("--json", query, "--match", "a box"), ["sql", query, "--soul", "dev", "--match", "a box", "--json"]);
+  assert.deepEqual(given("--any-soul", query), ["sql", query]);
+  assert.deepEqual(given(query, "--match", "a box", "--json", "--any-soul"), ["sql", query, "--match", "a box", "--json"]);
+
+  const before = fake.calls().length;
+  for (const wrong of [["--soul", "other", query], [query, "--soul", "other"], [query, "--soul", "dev"], ["--soul=other", query], [query, "--soul=other"], ["--soul=other"], ["--any-soul", "--soul", "other", query], ["--any-soul"]]) {
+    const refused = fx.memory(home, "sql", ...wrong);
+    assert.deepEqual([refused.status, refused.stdout], [2, ""], JSON.stringify(wrong));
+    assert.match(refused.stderr, /^usage: memory sql \[--any-soul\] /);
   }
   assert.equal(fake.calls().length, before, "a wrong use never reaches the reader");
 });
@@ -123,6 +150,8 @@ test("a reader that fails or is missing does not fail the start, and the command
   assert.ok(failed.warnings.some((w) => w.includes("aweb.memory: no start card:") && w.includes("ended with exit 3: the log is locked")), JSON.stringify(failed.warnings));
   const said = fx.memory(failed.home, "sql", "SELECT 1");
   assert.deepEqual([said.status, said.stdout, said.stderr], [3, `${RECORD_LINE}\n`, "the log is locked\n"]);
+  const help = fx.memory(failed.home, "help");
+  assert.deepEqual([help.status, help.stdout, help.stderr], [3, "", "the log is locked\n"], "no line of its own where there is no help");
 
   const gone = deployment(t, [join(dir, "no-such-reader"), "sessions"]), missing = gone.start("--name", "missing");
   assert.ok(missing.task.includes(`- ${NO_CARD}\n`), missing.task);
@@ -173,10 +202,26 @@ test("a card is text of at most 15 lines, and stays inside its block of the brie
 test("the arguments of the two calls, and the setting", () => {
   assert.deepEqual(cardArgs({ agent: "a", forThread: null }), ["card", "--agent", "a"]);
   assert.deepEqual(cardArgs({ agent: "a", forThread: { conversationId: THREAD, task: null } }), ["card", "--agent", "a", "--thread", THREAD]);
-  assert.deepEqual(sqlArgs(["--json", "SELECT 1", "--match", "--json"]), { args: ["sql", "SELECT 1", "--match", "--json", "--json"], json: true });
-  for (const wrong of [["SELECT 1", "--match"], ["SELECT 1", "--match", "a", "--match", "b"], ["SELECT 1", "--csv"], ["--json"]]) assert.equal(sqlArgs(wrong), null, JSON.stringify(wrong));
+  assert.deepEqual(readSql(["--json", "SELECT 1", "--match", "--json"]), { query: "SELECT 1", match: "--json", json: true, anySoul: false });
+  assert.deepEqual(sqlArgs(readSql(["--json", "SELECT 1", "--match", "--soul"]), "dev"), ["sql", "SELECT 1", "--soul", "dev", "--match", "--soul", "--json"]);
+  assert.equal(readSql(["-- the newest\nSELECT 1"]).query, "-- the newest\nSELECT 1", "a comment of SQL is no option");
+  for (const wrong of [["SELECT 1", "--match"], ["SELECT 1", "--match", "a", "--match", "b"], ["SELECT 1", "--csv"], ["--json"]]) assert.equal(readSql(wrong), null, JSON.stringify(wrong));
   assert.equal(readerOf({}), null);
   for (const wrong of ["sessions-of the-log", [], [""], ["a", 1], ["a\0b"], {}]) assert.throws(() => readerOf({ reader: wrong }), /not a list of words/);
+});
+
+test("help cut short by the next program of a pipe ends clean", (t) => {
+  const home = scratch(t);
+  writeFileSync(join(home, "instance.json"), JSON.stringify({ instance: "dev-1", agent: "dev", providers: { "aweb.memory": { reader: fakeReader(home, "silent").reader } } }));
+  const ran = spawnSync("sh", ["-c", '{ "$0" "$1" help; echo "exit $?" >&2; } | :', process.execPath, join(CAPABILITY_DIR, "bin", "memory")],
+    { env: { ...process.env, OATS_INSTANCE_HOME: home }, encoding: "utf8" });
+  assert.equal(ran.stderr, "exit 0\n");
+});
+
+test("a record that names no soul gives no call", (t) => {
+  const home = scratch(t);
+  writeFileSync(join(home, "instance.json"), JSON.stringify({ instance: "dev-1" }));
+  assert.throws(() => readRecord(home), /names no soul/);
 });
 
 test("a move of the module is taken, also back", () => {

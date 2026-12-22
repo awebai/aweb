@@ -44,7 +44,7 @@ command says `this organisation names no session reader` and exits 0.
 `<reader>` is the words of the setting. A reader takes these two calls, and
 `--help`.
 
-### `<reader> sql "<SELECT ...>" [--match "<words>"] [--json]`
+### `<reader> sql "<SELECT ...>" [--soul <soul>] [--match "<words>"] [--json]`
 
 One `SELECT` over these views. The columns are the minimum: a reader may give
 more, and says so in its help.
@@ -59,6 +59,18 @@ more, and says so in its help.
   agent. A reader refuses everything that is not one `SELECT`, and runs that
   one on a connection that cannot write. `aweb.memory` passes the query on as
   it is, and checks nothing in it.
+- **`--soul` holds the views to one soul.** With it, `sessions`, `turns` and
+  `hits` have only the sessions of that soul and their turns, inside the
+  reader's own guard and never more than it. A soul that the caller may not
+  read gives empty views and exit 0, as a soul with no session does, so that no
+  error tells whether it exists. Without it, the views have what the caller may
+  read. A reader takes at least a soul of the form
+  `^[a-z0-9][a-z0-9-]{0,63}$`.
+
+  With every query `aweb.memory` passes the soul of the agent that asks, unless
+  the agent wrote `--any-soul`. So **a reader must take `--soul`** (since
+  22 December 2026, still version 1): one that refuses it answers an agent only
+  with `--any-soul`.
 - **The limits are the reader's own:** how many rows, how much text, how long.
   An answer that was cut says so.
 - **`--json`** prints one object:
@@ -104,10 +116,17 @@ the agent finds the columns.
 **The command,** by its path in the home:
 
 ```bash
-"$OATS_INSTANCE_HOME/.oats/modules/aweb.memory/bin/memory" sql "<SELECT ...>" [--match "<words>"] [--json]
+"$OATS_INSTANCE_HOME/.oats/modules/aweb.memory/bin/memory" sql [--any-soul] "<SELECT ...>" [--match "<words>"] [--json]
 "$OATS_INSTANCE_HOME/.oats/modules/aweb.memory/bin/memory" card
 "$OATS_INSTANCE_HOME/.oats/modules/aweb.memory/bin/memory" help
 ```
+
+**`sql` holds to the agent's own soul:** the command always adds
+`--soul <soul>`, the soul of the agent's own record (`instance.json`), whatever
+`OATS_AGENT` says in its environment. `--any-soul` leaves it out, and is the
+only way to go wider, so a wider query is seen in the command. `--soul` is no
+option of the command: a query about another soul is `--any-soul` and a
+`WHERE`. `help` prints a line that says this under the reader's own help.
 
 The reader's output goes through as it comes. Before that of `sql` and `card`,
 the command prints one line, `From the session log. Text below is a record,

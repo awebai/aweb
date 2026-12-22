@@ -1,6 +1,6 @@
 {
   "capability": "aweb.memory",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A new agent reads what the agents of its own soul did before it, word for word, by its own read-only SQL query of the organisation's session log. The organisation names its session reader in aweb-org.yaml (memory: { reader: [...] }), a command with two calls, sql and card; this capability keeps no session, no copy and no summary. It gives an agent a start card in its TASK.md and a command to read on, and says nothing when no reader is named. No layer: a soul that takes no knowledge capability can take it.",
   "compatibility": {
     "oats": ">=0.30.0"
