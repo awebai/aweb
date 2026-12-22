@@ -191,6 +191,7 @@ func newMailSendCmd() *cobra.Command {
 			if err := newThreadAnswered(req, resp); err != nil {
 				return err
 			}
+			warnBodyNotCompared(cmd, resp)
 			return printOutput(cmd, resp, func(any) string {
 				if line := sentBeforeLine(resp); line != "" {
 					return line
