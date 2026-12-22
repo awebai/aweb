@@ -91,6 +91,16 @@ func newMailReplyCmd() *cobra.Command {
 				return mailReplySourceMissingError(ctx, c.Client, messageID)
 			}
 			source := inbox.Messages[0]
+			into := strings.TrimSpace(source.ConversationID)
+			if into == "" {
+				into = unknownConversation
+			}
+			if err := checkHandLine(ctx, c, text, into); err != nil {
+				return err
+			}
+			if err := checkMailStateLine(ctx, c, text, into); err != nil {
+				return err
+			}
 			sourceEncryption := awid.ConversationEncryptionReading{State: awid.ConversationPlaintext}
 			if awid.StoredRowEncrypted(source.ContentMode, source.MessageVersion, source.Encrypted) {
 				sourceEncryption.State = awid.ConversationEncrypted

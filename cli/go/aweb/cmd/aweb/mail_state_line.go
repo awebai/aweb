@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -356,6 +358,77 @@ func checkWaitingOn(ctx context.Context, line stateLine, conversationID, alias s
 // mail's checks run before: it is no conversation ID, so no waiting line
 // waits on it.
 const unknownConversation = "<conversation_id>"
+
+// checkMailStateLine refuses body, the text of a mail that `mail send` or
+// `mail reply` sends into conversationID (unknownConversation for a new
+// thread), when it is a waiting line by the wire that `mail state waiting`
+// would refuse (mailStateLineRefusal). Nothing is sent when it refuses. A
+// person's session sends the person's mail, which is a message, never a
+// line: it is never refused.
+func checkMailStateLine(ctx context.Context, c messaging, body, conversationID string) error {
+	if c.person != nil {
+		return nil
+	}
+	return mailStateLineRefusal(ctx, body, conversationID, c.identity().id(), strings.TrimSpace(c.Service.Alias), func() (whoAnswer, error) {
+		if c.Home.Root == "" {
+			return whoAnswer{}, errors.New("this identity has no home")
+		}
+		return executeWho(ctx, c.Home, "", teamServiceResolver)
+	}, teamMemberStableID(c))
+}
+
+// mailStateLineRefusal is the refusal of body, a mail of self into
+// conversationID, when it is a waiting line by the wire (stateLineOf) that
+// `mail state waiting` would refuse: it names nothing, or the wrong thing. The
+// checks are mail state's own (stateLineBody, checkWaitingOn), with their
+// codes and exits, and the refusal names the command that sends a waiting
+// line. A value of the second line that is the thing only once trimmed is
+// read as naming nothing, so it is refused as waiting_on_invalid. Any other
+// word, and a body whose first line is not a state line, is not checked. who
+// is `aweb who` for self, read only when the line is refused or waits on an
+// agent: when self is its own person (human_id), its mail is a message, never
+// refused. alias is self's name in its team (checkWaitingOn), and owner is
+// the team's member of a name (waitsOnPerson).
+func mailStateLineRefusal(ctx context.Context, body, conversationID, self, alias string, who func() (whoAnswer, error), owner func(context.Context, string) (string, error)) error {
+	word, note, readOn, ok := stateLineOf(body)
+	if !ok || word != "waiting" {
+		return nil
+	}
+	_, more, _ := stateLineText(body)
+	value, named := waitingOnValue(more)
+	if !named {
+		value = ""
+	}
+	line, err := stateLineBody([]string{"waiting"}, value, true, conversationID)
+	// A value that a reader reads as a thing is the thing that the line names:
+	// it has no white space to trim.
+	read := err != nil || line.personCheck != "" || readOn != nil
+	if err == nil && read && line.personCheck == "" && line.on.Kind != "agent" {
+		return nil
+	}
+	answer, whoErr := who()
+	if whoErr == nil && answer.Outcome == string(awid.IDChainOutcomeNearestHuman) && answer.HumanID != nil &&
+		self != "" && strings.TrimSpace(*answer.HumanID) == self {
+		return nil
+	}
+	if err == nil && !read {
+		err = refuse(codeWaitingOnInvalid, "the second line %q is not %q and %s", onLinePrefix+value, onLinePrefix, waitOnForm)
+	}
+	if err == nil {
+		err = checkWaitingOn(ctx, line, conversationID, alias, func() (whoAnswer, error) { return answer, whoErr }, owner)
+	}
+	var refused *refusal
+	if !errors.As(err, &refused) {
+		return err
+	}
+	shown := `["<note>"]`
+	if note != "" {
+		shown = strconv.Quote(note)
+	}
+	return &refusal{code: refused.code, exit: refused.exit, message: fmt.Sprintf(
+		"this mail is a waiting line (state: waiting): %s. Send a waiting line with: aweb mail state waiting %s --on thread:<id>|agent:<name>|task:<slug> --conversation-id %s; nothing was sent",
+		refused.message, shown, conversationID)}
+}
 
 // codePersonCheckUnavailable refuses a waiting line on an agent when the
 // person whom the agent answers to cannot be told now: the check that --on
