@@ -1778,10 +1778,13 @@ test("when the agent sends the reply by command in the extra turn, the held one 
   const short = words(47, "short ");
   const byCommand = (id, more = {}) => command(0, id, { input: { command: `aweb mail reply ${MAIL} --body-file /tmp/a`, description: "Send the answer", ...more } });
   const failed = byCommand("toolu_b"); failed.at(-1).line.message.content[0].is_error = true;
+  // The reply went out and the resolve was refused: the bridge sees one command that failed.
+  const joined = byCommand("toolu_b", { command: `aweb mail reply ${MAIL} --body-file /tmp/a && aweb mail resolve ${THREAD}` }); joined.at(-1).line.message.content[0].is_error = true;
   const cases = [
     [[...byCommand("toolu_b"), START, text(0, "[no reply]")], []],
     [[...byCommand("toolu_b"), START, text(0, "Sent.")], ["Sent.\n"]],
     [[...failed, START, text(0, "[no reply]")], [`${short}\n`]],
+    [[...joined, START, text(0, "[no reply]")], [`${short}\n`]],
     [[...byCommand("toolu_b", { run_in_background: true }), START, text(0, "[no reply]")], [`${short}\n`]],
   ];
   await Promise.all(cases.map(async ([steps, sent], i) => {
@@ -1887,7 +1890,7 @@ test("a stop in the extra turn keeps the held text always, and what the extra tu
 test("a stop in the extra turn after the agent sent the reply by command, or said that nothing is owed, keeps nothing", async (t) => {
   const silent = [START, ...summary(0, 405), ...command(1, "toolu_a"), START];
   const sent = command(0, "toolu_b", { input: { command: `aweb mail reply ${MAIL} --body-file /tmp/a`, description: "Send the answer" } });
-  await Promise.all([[FABLE_CASE, [START, ...sent, START, { wait: 5000 }]], [silent, [START, text(0, "[no reply]"), closes(0), { wait: 5000 }]]].map(async (turns, i) => {
+  await Promise.all([[FABLE_CASE, [START, ...sent, START, { wait: 5000 }]], [FABLE_CASE, [START, ...sent, START, text(0, "Sent."), { wait: 5000 }]], [silent, [START, text(0, "[no reply]"), closes(0), { wait: 5000 }]]].map(async (turns, i) => {
     const r = await bridge(t, { awakenings: [mail()], turns, stopAfterMs: 1500 });
     assert.deepEqual(mailed(r), [], `case ${i}`);
     assert.deepEqual(readdirSync(cutDir(r)), [], `case ${i}: ${r.shown}`);

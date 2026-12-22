@@ -385,6 +385,22 @@ func matterRefusal(matter threadMatter, children func() ([]openChild, error), ag
 	return nil
 }
 
+// droppedByPerson is the refusal of a reason that a person gives.
+func droppedByPerson() *refusal {
+	return usage("--dropped is a line of the thread's agent; the person resolves with no reason")
+}
+
+// checkDroppedSender refuses --dropped when c acts as a person, before the
+// thread is read: a mail of theirs that starts with `dropped: ` is a message.
+// The flags do not tell it: with none, the person signed in on this machine
+// acts where no home is selected (actingPerson).
+func checkDroppedSender(c messaging) error {
+	if c.person != nil {
+		return droppedByPerson()
+	}
+	return nil
+}
+
 // beforeResolve is what a resolve does before its act. With a reason
 // (--dropped), it sends the dropped line, and a line that was not sent stops
 // the resolve: a resolve with no line would close a matter that no line says

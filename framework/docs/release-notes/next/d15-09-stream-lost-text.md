@@ -18,7 +18,8 @@
     (`notice="reply_short"`). It is still one mail. When the agent has nothing
     to add, the short reply is sent as it is. When the bridge cannot tell
     whether the new text is the whole answer, both go in the one mail. A stop
-    meanwhile loses nothing.
+    meanwhile loses nothing, and asks for nothing when the agent already sent
+    the reply by command.
 
   With `AWEB_STREAM_MODEL_THINKING: on` only the rules hold, and a launch with
   a `--settings` of its own gets no note from the hook

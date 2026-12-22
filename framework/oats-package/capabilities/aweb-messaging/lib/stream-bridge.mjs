@@ -1445,8 +1445,9 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       // cut never says that its text is whole, so that text goes after the held one, in the same file.
       if (turn.short) {
         const { text: held, files: [record] } = turn.short, { none, said } = saidInstead(turn);
-        const done = !said && (turn.byCommand || (none && !held));
-        const files = said ? writeCut(turn, [held, said].filter(Boolean).join("\n\n"), Boolean(held)) : null;
+        // The reply went by command: a word that the agent wrote after it ("Sent.") owes nothing.
+        const done = turn.byCommand || (none && !held);
+        const files = said && !done ? writeCut(turn, [held, said].filter(Boolean).join("\n\n"), Boolean(held)) : null;
         if (done || (files && files[0] !== record)) try { rmSync(record, { force: true }); } catch (error) { say(`${record} could not be removed: ${oneLine(error.message)}`); }
         return say(done ? `the extra turn on the mail ${mail} was cut after its end was known: the next start asks nothing` : `the reply to ${mail} is kept: the next start tells Claude to finish and send it`);
       }

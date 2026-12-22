@@ -129,7 +129,8 @@ var refuseHandLines = true
 // handLineCheck is checkHandLine's decision. who is `aweb who` for self, read
 // only when body would be refused: when self is its own person (human_id), its
 // mail is a message, never refused, as mailStateLineRefusal reads it. A read
-// that fails refuses.
+// that fails, and an answer that cannot tell now, refuse with the line's own
+// code and exit, and the message says first that this check could not be made.
 func handLineCheck(body, conversationID, self string, bridge bool, who func() (whoAnswer, error)) error {
 	refused := handLineRefusal(body, conversationID, bridge)
 	if refused == nil || !refuseHandLines {
@@ -139,6 +140,15 @@ func handLineCheck(body, conversationID, self string, bridge bool, who func() (w
 	if err == nil && answer.Outcome == string(awid.IDChainOutcomeNearestHuman) && answer.HumanID != nil &&
 		self != "" && strings.TrimSpace(*answer.HumanID) == self {
 		return nil
+	}
+	why := ""
+	if err != nil {
+		why = err.Error()
+	} else if answer.Outcome == string(awid.IDChainOutcomeUnavailable) {
+		why = strings.TrimSpace(answer.Outcome + " " + answer.Reason)
+	}
+	if why != "" {
+		refused.message = "could not establish whether you are your own person: " + why + "; " + refused.message
 	}
 	return refused
 }
