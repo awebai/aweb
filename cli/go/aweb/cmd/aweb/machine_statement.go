@@ -172,7 +172,7 @@ func (s *idStatementSource) awaitMachineStatement(ctx context.Context, teamRegis
 			return true
 		}
 		if !time.Now().Before(deadline) {
-			fmt.Fprintln(show, "This machine keeps no ID statement, so the agent connects without one: where the team's service checks member standing, it refuses the agent's requests until the agent connects again. Check that the wake service is running (aweb wake service status), then start the agent again.")
+			fmt.Fprintln(show, "This machine keeps no ID statement, so the agent connects without one: where the team's service checks member standing, it refuses the agent's requests until the machine keeps one, and the agent then connects again by itself. Check that the wake service is running (aweb wake service status).")
 			return false
 		}
 	}

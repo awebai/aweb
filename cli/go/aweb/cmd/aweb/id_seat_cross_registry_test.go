@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"strings"
@@ -129,17 +130,19 @@ func TestASeatAcrossTwoRegistriesStandsOnItsMachinesKeptStatement(t *testing.T) 
 		t.Fatalf("the machine keeps its statement: until %s, %v", expiry, err)
 	}
 	// The seat connected without a statement, so no live connect recorded
-	// its handle: it connects again, carrying the statement, as the refusal
-	// says.
-	if run := inbox(); run.exit == 0 || !strings.Contains(string(run.stdout), `"reason":"standing_denied"`) ||
-		!strings.Contains(string(run.stdout), "restarting the agent does this") || strings.Contains(string(run.stdout), "aw connect") {
-		t.Fatalf("the seat before it reconnects: exit %d; %s; want standing_denied saying to connect again", run.exit, run.stdout)
+	// its handle. Its next request is refused standing_denied, connects again
+	// once, now carrying its machine's statement, and is retried, without the
+	// agent being restarted (aweb-adyx.43.3.1, ask 2).
+	var notice bytes.Buffer
+	previousNotice := reconnectNotice
+	reconnectNotice = &notice
+	t.Cleanup(func() { reconnectNotice = previousNotice })
+	if run := inbox(); run.exit != 0 || !strings.Contains(notice.String(), "Connected again with this machine's ID statement") {
+		t.Fatalf("the running seat once its machine keeps a statement: exit %d; %s; notice %q; want admitted after one reconnect", run.exit, run.stdout, notice.String())
 	}
-	if _, err := executeWorkspaceConnect(ctx, resolvedHome(t, seat), w.binding.Team.APIBase, w.binding.Team.ID, cross.stack.TXTResolver()); err != nil {
-		t.Fatalf("the seat connects with its machine's kept statement: %v", err)
-	}
-	if run := inbox(); run.exit != 0 {
-		t.Fatalf("the seat with its machine's kept statement: exit %d; %s %s", run.exit, run.stdout, run.stderr)
+	notice.Reset()
+	if run := inbox(); run.exit != 0 || notice.Len() != 0 {
+		t.Fatalf("the seat after it reconnected: exit %d; %s; notice %q; want admitted with no second reconnect", run.exit, run.stdout, notice.String())
 	}
 
 	// A kept statement for another certificate is not carried.
