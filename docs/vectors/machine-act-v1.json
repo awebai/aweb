@@ -6,6 +6,12 @@
     "signature_b64": "sa68BP8MkMQ5gSLejSc4IbstNcPGuvliIvQ6cxdyPN63a9kXh7TEJgGqwg5AGKWuTyRi88fw9urQwNXkrlunAg"
   },
   "answer_prefix": "aweb.machine-act-answer/1\n",
+  "list": {
+    "machine_key_did": "did:key:z6Mkij11FdkRD1VWPeH2QZiJUibpZ7jurn6We4284XHBkxPk",
+    "signature_b64": "ADVQrMFrD4cPCSI3qFcDjmKOlEVs2GWl4MKKIDmn0cAHPl2QtKm31fuQc7Vvj9tYLrc30SEZaABmPTvYtWfKDg",
+    "statement": "{\"machine\":\"did:aw:2CiBHQTQi9JtNDjrBDWWzjkSfzsL\",\"made_at\":\"2026-12-22T12:01:00Z\",\"nonce\":\"6f9619ff-8b86-4011-b42d-00c04fc964ff\",\"service_url\":\"https://app.example.com\",\"v\":1}"
+  },
+  "list_prefix": "aweb.machine-act-list/1\n",
   "name": "machine-act-v1",
   "negative_cases": [
     {

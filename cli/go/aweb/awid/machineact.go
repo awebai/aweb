@@ -42,6 +42,7 @@ const (
 	MachineActHarnessUnsupported  = "harness_unsupported"
 	MachineActSoulUnknown         = "soul_unknown"
 	MachineActAlreadyRunning      = "already_running"
+	MachineActNameTaken           = "name_taken"
 	MachineActNotRunning          = "not_running"
 )
 
@@ -59,7 +60,8 @@ var (
 	machineActSoul    = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}(/[a-z0-9][a-z0-9._-]{0,63})?$`)
 	machineActHarness = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 	machineActName    = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$`)
-	machineActCode    = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+	// A refusal carries one of the codes above; a failure may carry the framework's own code, as it gives it.
+	machineActCode = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,63}$`)
 )
 
 // machineActEnvelope are the fields every act carries.
@@ -310,4 +312,69 @@ func VerifyMachineActAnswer(text, signature, machineDIDKey string) (*MachineActA
 		return nil, strictjson.Refuse("invalid_value", "answer")
 	}
 	return &answer, nil
+}
+
+// MachineActListPrefix domain-separates what a machine signs to ask its
+// service for the acts that wait for it.
+const MachineActListPrefix = "aweb.machine-act-list/1\n"
+
+// MachineActList is a machine's request for its acts: for one service, made
+// at one time, with a value the service takes once. ServiceURL is the
+// service's origin, in CanonicalTeamServerURL's form.
+type MachineActList struct {
+	Machine    string
+	ServiceURL string
+	MadeAt     string
+	Nonce      string
+}
+
+func (l MachineActList) fields() (map[string]any, error) {
+	if _, origin, err := CanonicalTeamServerURL(l.ServiceURL); err != nil || origin != l.ServiceURL {
+		return nil, strictjson.Refuse("invalid_value", "service_url")
+	}
+	if !ownerDIDAW.MatchString(l.Machine) || !ownerTime.MatchString(l.MadeAt) || !ownerUUID.MatchString(l.Nonce) {
+		return nil, strictjson.Refuse("invalid_value", "list")
+	}
+	return map[string]any{"v": int64(1), "machine": l.Machine, "service_url": l.ServiceURL, "made_at": l.MadeAt, "nonce": l.Nonce}, nil
+}
+
+// SignMachineActList signs list with the machine's key, and returns its
+// canonical JSON and the signature.
+func SignMachineActList(machineKey ed25519.PrivateKey, list MachineActList) (string, string, error) {
+	f, err := list.fields()
+	if err != nil {
+		return "", "", err
+	}
+	canonical, err := strictjson.Canonical(f)
+	if err != nil {
+		return "", "", err
+	}
+	return string(canonical), signaturewire.SignStd(machineKey, append([]byte(MachineActListPrefix), canonical...)), nil
+}
+
+// VerifyMachineActList reads a list statement signed by machineDIDKey, which
+// the caller read as the machine's current key at the registry. That it names
+// the caller's own origin, a time near now and a value not yet taken is the
+// caller's to check.
+func VerifyMachineActList(statement, signature, machineDIDKey string) (*MachineActList, error) {
+	if !signedForMachineAct(machineDIDKey, []byte(MachineActListPrefix+statement), signature) {
+		return nil, strictjson.Refuse(MachineActSignatureInvalid, "the list is not signed by the machine's key")
+	}
+	f, err := strictjson.ParseCanonicalObject([]byte(statement))
+	if err != nil {
+		return nil, err
+	}
+	if err := ownerKeys(f, "", []string{"v", "machine", "service_url", "made_at", "nonce"}, nil); err != nil {
+		return nil, err
+	}
+	field := func(name string) string { s, _ := f[name].(string); return s }
+	list := MachineActList{Machine: field("machine"), ServiceURL: field("service_url"), MadeAt: field("made_at"), Nonce: field("nonce")}
+	again, err := list.fields()
+	if err != nil {
+		return nil, err
+	}
+	if same, err := strictjson.Canonical(again); err != nil || string(same) != statement {
+		return nil, strictjson.Refuse("invalid_value", "list")
+	}
+	return &list, nil
 }

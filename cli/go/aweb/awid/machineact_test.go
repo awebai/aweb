@@ -151,8 +151,16 @@ func buildMachineActVector(t *testing.T) map[string]any {
 	if err != nil {
 		t.Fatal(err)
 	}
+	list, listSignature, err := SignMachineActList(ownerKey(machineActMachineSeed), MachineActList{
+		Machine: machineActMachine, ServiceURL: "https://app.example.com", MadeAt: machineActNow, Nonce: machineActRequest,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	return map[string]any{
-		"name": "machine-act-v1", "status": "experimental",
+		"list_prefix": MachineActListPrefix,
+		"list":        map[string]any{"statement": list, "signature_b64": listSignature, "machine_key_did": ownerDID(machineActMachineSeed)},
+		"name":        "machine-act-v1", "status": "experimental",
 		"scheme":         "Ed25519 over the prefix followed by the canonical JSON; signatures are unpadded standard base64",
 		"act_prefix":     MachineActPrefix,
 		"answer_prefix":  MachineActAnswerPrefix,
@@ -231,6 +239,11 @@ func TestMachineActVectorCases(t *testing.T) {
 			Signature  string `json:"signature_b64"`
 			MachineKey string `json:"machine_key_did"`
 		} `json:"answer"`
+		List struct {
+			Statement  string `json:"statement"`
+			Signature  string `json:"signature_b64"`
+			MachineKey string `json:"machine_key_did"`
+		} `json:"list"`
 	}
 	data, err := os.ReadFile(machineActVectorPath)
 	if err != nil {
@@ -274,6 +287,51 @@ func TestMachineActVectorCases(t *testing.T) {
 	}
 	if answer.RequestID != machineActRequest || answer.Machine != machineActMachine || answer.Outcome != MachineActRefused || answer.Code != MachineActReplayed {
 		t.Fatalf("the answer read as %+v", answer)
+	}
+	list, err := VerifyMachineActList(vector.List.Statement, vector.List.Signature, vector.List.MachineKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (MachineActList{Machine: machineActMachine, ServiceURL: "https://app.example.com", MadeAt: machineActNow, Nonce: machineActRequest}); *list != want {
+		t.Fatalf("the list statement read as %+v", list)
+	}
+}
+
+// A list statement is the machine's own, for one service, at one time, once:
+// another key's, a changed one, or an answer's signature is not it, and one
+// that names no service, time or single-use value is not signed.
+func TestMachineActListIsReadOnlyUnderTheMachinesKey(t *testing.T) {
+	key := ownerKey(machineActMachineSeed)
+	did := ComputeDIDKey(key.Public().(ed25519.PublicKey))
+	given := MachineActList{Machine: machineActMachine, ServiceURL: "http://127.0.0.1:8080", MadeAt: machineActNow, Nonce: machineActRequest}
+	statement, signature, err := SignMachineActList(key, given)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if read, err := VerifyMachineActList(statement, signature, did); err != nil || *read != given {
+		t.Fatalf("read %+v, %v", read, err)
+	}
+	if _, err := VerifyMachineActList(statement, signature, ownerDID(machineActOtherSeed)); strictjson.Code(err) != MachineActSignatureInvalid {
+		t.Fatalf("another key's statement: %v", err)
+	}
+	moved := bytes.Replace([]byte(statement), []byte("127.0.0.1:8080"), []byte("127.0.0.1:8081"), 1)
+	if _, err := VerifyMachineActList(string(moved), signature, did); strictjson.Code(err) != MachineActSignatureInvalid {
+		t.Fatalf("a statement moved to another service: %v", err)
+	}
+	if _, err := VerifyMachineActList(statement, signaturewire.SignStd(key, []byte(MachineActAnswerPrefix+statement)), did); strictjson.Code(err) != MachineActSignatureInvalid {
+		t.Fatalf("a statement signed as an answer: %v", err)
+	}
+	for name, bad := range map[string]MachineActList{
+		"no service":            {Machine: machineActMachine, MadeAt: machineActNow, Nonce: machineActRequest},
+		"a service with a path": {Machine: machineActMachine, ServiceURL: "https://app.example.com/api", MadeAt: machineActNow, Nonce: machineActRequest},
+		"plain http elsewhere":  {Machine: machineActMachine, ServiceURL: "http://app.example.com", MadeAt: machineActNow, Nonce: machineActRequest},
+		"no single-use value":   {Machine: machineActMachine, ServiceURL: "https://app.example.com", MadeAt: machineActNow},
+		"no time":               {Machine: machineActMachine, ServiceURL: "https://app.example.com", Nonce: machineActRequest},
+		"no machine":            {ServiceURL: "https://app.example.com", MadeAt: machineActNow, Nonce: machineActRequest},
+	} {
+		if _, _, err := SignMachineActList(key, bad); err == nil {
+			t.Fatalf("signed a statement with %s", name)
+		}
 	}
 }
 
