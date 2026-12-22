@@ -22,6 +22,7 @@ import secrets
 import subprocess
 import sys
 import time
+import traceback
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -49,7 +50,14 @@ BOB_ADDRESS = "bob@example.com"
 MAILPIT = mailpit_api(DOMAIN)
 
 
+# Where the walk is, in words that carry no secret and no output: the last
+# section heading, and the last command as a quiet label or its first words.
+WHERE = {"section": "", "step": ""}
+
+
 def say(text):
+    if text.startswith("\n== "):
+        WHERE["section"] = text[4:]
     print(text, flush=True)
 
 
@@ -58,6 +66,7 @@ def run(*argv, check=True, quiet=None, **kw):
     command nor its output is printed, even on failure: only the label and
     the exit status, for a call that carries or answers a secret (a code, an
     invitation, a password)."""
+    WHERE["step"] = f"({quiet})" if quiet else " ".join(map(str, argv[:3]))
     say(f"+ ({quiet})" if quiet else "+ " + " ".join(map(str, argv))[:300])
     done = subprocess.run(
         list(map(str, argv)),
@@ -524,7 +533,7 @@ class Walk:
             self.compose("logs", "--no-color", check=False)
         )
         self.compose("down", "-v", check=False)
-        run("docker", "rm", "-f", PERSON, BOB, MAIL, RESOLVER, check=False)
+        run("docker", "rm", "-f", "-v", PERSON, BOB, MAIL, RESOLVER, check=False)
         run("docker", "network", "rm", NAME, check=False)
         for name in (".env", "aweb.sql", "standing.pem", "smtp-username", "smtp-password",
                      "issued.json", "key-holder.tar"):  # fmt: skip
@@ -539,6 +548,16 @@ def main():
     walk = Walk(pair, out)
     try:
         walk.walk()
+    except BaseException as failed:
+        # A screened account of the failure, safe to collect where the log is
+        # not: walk.py's line numbers, the exception's type, and WHERE.
+        lines = [f.lineno for f in traceback.extract_tb(failed.__traceback__)
+                 if f.filename == __file__]  # fmt: skip
+        (out / "screened-failure.json").write_text(
+            json.dumps({"type": type(failed).__name__, "walk_lines": lines, **WHERE})
+            + "\n"
+        )
+        raise
     finally:
         walk.remove()
 
