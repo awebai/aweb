@@ -87,9 +87,10 @@ func (l *fixtureTLS) serve(t *testing.T, handler http.Handler) *http.Server {
 	return server
 }
 
-// hookOrigin is an app origin serving one v2 manifest through its catalog,
+// hookOrigin is an app origin serving one manifest of version through its catalog,
 // and recording the paths asked of it.
 type hookOrigin struct {
+	version  int
 	mu       sync.Mutex
 	manifest []byte
 	seen     []string
@@ -112,14 +113,14 @@ func (o *hookOrigin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	manifest := o.manifest
 	o.seen = append(o.seen, r.URL.Path)
 	o.mu.Unlock()
-	const variant = "/.well-known/aweb-app-v2.json"
+	variant := fmt.Sprintf("/.well-known/aweb-app-v%d.json", o.version)
 	w.Header().Set("Content-Type", "application/json")
 	switch r.URL.Path {
 	case "/.well-known/aweb-app-versions.json":
 		sum := sha256.Sum256(manifest)
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"catalog_version": 1, "app_id": "fixture",
-			"variants": []any{map[string]any{"manifest_version": 2, "url": variant, "digest": "sha256:" + hex.EncodeToString(sum[:])}},
+			"variants": []any{map[string]any{"manifest_version": o.version, "url": variant, "digest": "sha256:" + hex.EncodeToString(sum[:])}},
 		})
 	case variant:
 		_, _ = w.Write(manifest)
@@ -203,13 +204,26 @@ type hookRun struct {
 	code string
 }
 
-// The team owner activates and revokes an installed app's hook bindings with
-// the built aweb against the real registry and server, served over TLS: the
-// server verifies each act for its https origin under the team's registered
-// key. The cases are aw's (server/tests/test_hook_owner_act_cli.py).
-func TestTheOwnerActivatesAndRevokesHookBindingsOnTheRealServer(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
-	defer cancel()
+// ownerActWorld is a team on the real registry and server, served over TLS at
+// front, with an app origin on this host's own address that the server may
+// fetch from, an owner whose home holds the team's controller key and who is
+// the team's install admin, and another member.
+type ownerActWorld struct {
+	*teamWorld
+	ctx          context.Context
+	front        *fixtureTLS
+	app          *hookOrigin
+	appOrigin    string
+	appServer    *http.Server
+	owner, other standinghome.Home
+	client       string
+	env          []string
+}
+
+// newOwnerActWorld serves manifest(app origin), a manifest of version, at the
+// app origin.
+func newOwnerActWorld(t *testing.T, ctx context.Context, version int, manifest func(origin string) []byte) *ownerActWorld {
+	t.Helper()
 	// The client is this test binary, whose DNS is the stack's: the owner's
 	// command checks the team key's registry against the domain's _awid record.
 	client, err := os.Executable()
@@ -235,9 +249,8 @@ func TestTheOwnerActivatesAndRevokesHookBindingsOnTheRealServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	front.serve(t, httputil.NewSingleHostReverseProxy(backend))
-	origin := &hookOrigin{}
-	manifest := hookedManifest(t, appListener.origin, "")
-	origin.publish(manifest)
+	origin := &hookOrigin{version: version}
+	origin.publish(manifest(appListener.origin))
 	appServer := appListener.serve(t, origin)
 
 	owner, ownerKey, _ := member(t, ctx, world, "owner")
@@ -246,35 +259,57 @@ func TestTheOwnerActivatesAndRevokesHookBindingsOnTheRealServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	grantInstallAdmin(t, world.stack.Database, world.teamID, didOf(ownerKey))
+	return &ownerActWorld{
+		teamWorld: world, ctx: ctx, front: front, app: origin, appOrigin: appListener.origin, appServer: appServer,
+		owner: owner, other: other, client: client,
+		env: []string{"SSL_CERT_FILE=" + ca, clientZoneEnv + "=" + world.stack.zoneAddress()},
+	}
+}
 
-	env := []string{"SSL_CERT_FILE=" + ca, clientZoneEnv + "=" + world.stack.zoneAddress()}
-	run := func(home standinghome.Home, args ...string) hookRun {
-		t.Helper()
-		out := runAweb(t, ctx, client, canonicalDir(t), "http://127.0.0.1:1", env,
-			append([]string{"--json", "--identity-home", home.Root, "--team", world.teamID}, args...)...)
-		var refused struct {
-			Error struct {
-				Code string `json:"code"`
-			} `json:"error"`
-		}
-		_ = json.Unmarshal(out.stdout, &refused)
-		return hookRun{awebRun: out, code: refused.Error.Code}
+// run runs the client in home for the world's team, with --json.
+func (w *ownerActWorld) run(t *testing.T, home standinghome.Home, args ...string) hookRun {
+	t.Helper()
+	out := runAweb(t, w.ctx, w.client, canonicalDir(t), "http://127.0.0.1:1", w.env,
+		append([]string{"--json", "--identity-home", home.Root, "--team", w.teamID}, args...)...)
+	var refused struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
 	}
-	must := func(out hookRun) hookRun {
-		t.Helper()
-		if out.exit != 0 {
-			t.Fatalf("exit %d\nstdout: %s\nstderr: %s", out.exit, out.stdout, out.stderr)
-		}
-		return out
-	}
-	refused := func(out hookRun, code string) {
-		t.Helper()
-		if out.exit == 0 || out.code != code {
-			t.Fatalf("exit %d code %q, want %s\nstdout: %s\nstderr: %s", out.exit, out.code, code, out.stdout, out.stderr)
-		}
-	}
+	_ = json.Unmarshal(out.stdout, &refused)
+	return hookRun{awebRun: out, code: refused.Error.Code}
+}
 
-	must(run(owner, "plugin", "install", appListener.origin))
+func (out hookRun) must(t *testing.T) hookRun {
+	t.Helper()
+	if out.exit != 0 {
+		t.Fatalf("exit %d\nstdout: %s\nstderr: %s", out.exit, out.stdout, out.stderr)
+	}
+	return out
+}
+
+func (out hookRun) refused(t *testing.T, code string) {
+	t.Helper()
+	if out.exit == 0 || out.code != code {
+		t.Fatalf("exit %d code %q, want %s\nstdout: %s\nstderr: %s", out.exit, out.code, code, out.stdout, out.stderr)
+	}
+}
+
+// The team owner activates and revokes an installed app's hook bindings with
+// the built aweb against the real registry and server, served over TLS: the
+// server verifies each act for its https origin under the team's registered
+// key. The cases are aw's (server/tests/test_hook_owner_act_cli.py).
+func TestTheOwnerActivatesAndRevokesHookBindingsOnTheRealServer(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newOwnerActWorld(t, ctx, 2, func(origin string) []byte { return hookedManifest(t, origin, "") })
+	world, front, origin, appServer, owner, other := w.teamWorld, w.front, w.app, w.appServer, w.owner, w.other
+	manifest := hookedManifest(t, w.appOrigin, "")
+	run := func(home standinghome.Home, args ...string) hookRun { t.Helper(); return w.run(t, home, args...) }
+	must := func(out hookRun) hookRun { t.Helper(); return out.must(t) }
+	refused := func(out hookRun, code string) { t.Helper(); out.refused(t, code) }
+
+	must(run(owner, "plugin", "install", w.appOrigin))
 
 	// Any member reads the bindings; scopes and reads come back sorted.
 	bindings := func() map[string]hookBinding {
@@ -350,7 +385,7 @@ func TestTheOwnerActivatesAndRevokesHookBindingsOnTheRealServer(t *testing.T) {
 
 	// Activation grants only what the origin still declares at the pinned
 	// digest: once it serves other bytes, the owner signs nothing.
-	origin.publish(hookedManifest(t, appListener.origin, "9.9.9"))
+	origin.publish(hookedManifest(t, w.appOrigin, "9.9.9"))
 	refused(run(owner, "hooks", "activate", "fixture", production.BindingID, "--yes"), "binding_manifest_mismatch")
 	if state("production") != "pending" {
 		t.Fatal("a mismatched manifest activated the binding")
@@ -368,7 +403,7 @@ func TestTheOwnerActivatesAndRevokesHookBindingsOnTheRealServer(t *testing.T) {
 
 	// Revocation names the stored binding and never needs the origin: it
 	// succeeds while the origin serves other bytes, and while it is down.
-	origin.publish(hookedManifest(t, appListener.origin, "9.9.9"))
+	origin.publish(hookedManifest(t, w.appOrigin, "9.9.9"))
 	seen = len(origin.requests())
 	out = must(run(owner, "hooks", "revoke", "fixture", registration.BindingID, "--yes"))
 	if len(origin.requests()) != seen {
