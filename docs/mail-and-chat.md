@@ -885,7 +885,7 @@ an agent.
 
 ### A program's copy of a person's mail
 
-`aweb mail sync --json --team T --human DID --human-domain D [--since CURSOR]`
+`aweb mail sync --json --team T --human DID --human-domain D [--since CURSOR] [--keepalive]`
 runs one program stream for the retained signed-in person and their connected
 team. It uses the passive participant mail-change watch above and its verified
 reads. Custody reopens for signatures, and the process refuses a change of
@@ -895,7 +895,8 @@ Stdout is JSON lines. A `ready` line names the team and format version `v: 1`.
 A `mail` line carries a verified conversation message under `mail`, without
 signed payload, signature, or encrypted envelope. Apply each row by
 `message_id` so replay is safe. A `withheld` line names a message that cannot
-be verified or read, by `message_id` and `conversation_id`, with no content.
+be verified or read, by `message_id`, `conversation_id` and the service's
+`created_at`, with no content.
 Its `code` says why: a decryption error (`encryption_key_missing`, which
 restoring the identity's encryption keys can fix, or `decrypt_failed`), or the
 message's verification status (`failed`, `identity_mismatch`, `unverified`,
@@ -904,18 +905,49 @@ without `--since`) evaluates it again, so a restored key recovers it. A
 message whose verification evidence is temporarily unreadable is not reported;
 the sync retries it, waiting longer after each attempt, up to a minute.
 Ignore any line type you do not know: later versions may add some within
-`v: 1`. A `synced` line carries a cursor after the
+`v: 1`.
+
+A `thread` line carries a thread's row under `thread`, as `aweb mail threads
+--json` lists it, for a program's list of threads: its `conversation_id`,
+`status`, participants, `first_message_id`, `last_message_at` and
+`unread_count`. It leaves out what the service says of the thread's mails and
+nobody checked: the preview, the last sender and the subject. It has a `title`
+only when this process holds the thread's first mail verified; with none, keep
+the title you have. The process prints the person's threads after `ready`, and
+a thread's line before the first `mail` or `withheld` line of a thread it has
+not printed. Each list after the first reads the threads newest mail first,
+down to the newest mail of the list before, and prints those whose row
+changed; a row that changed with no new mail is printed when it is next read. Apply each by `conversation_id`: a later line replaces an earlier
+one. A list of threads that cannot be read is an `error` line with code
+`read_failed` and no `id`; the mail lines go on.
+
+A `synced` line carries a cursor after the
 preceding mail rows have been written to the program. Store it with those
 rows, then pass it as `--since` to resume for the same person, issuer, team
 and service. A reset starts one authorized history read and can safely
 repeat if interrupted.
 
-Stdin accepts a JSON line for each send.
+With `--keepalive`, the process prints `{"type":"keepalive"}` when it hears
+the server (a change, or the stream's heartbeat) and has printed no line for
+25 seconds, as `aweb events stream --json --keepalive` does. A program that
+reads no line for much longer knows that the process or its connection is
+stuck, and can start it again from its last cursor.
+
+Stdin accepts a JSON line for each send, and `{"op":"sync"}` to ask for a
+catch-up now.
 
 ```json
 {"op":"send","id":"1","to":"NAME","subject":"TITLE","body":"TEXT"}
 {"op":"send","id":"2","conversation_id":"C","body":"TEXT"}
+{"op":"sync"}
 ```
+
+The change watch already brings every mail, so a catch-up reads only the
+list of threads again, with the same checks of the selected person,
+membership and service as a send. It prints a `thread` line for each thread
+whose row changed, then repeats the last `synced` line. Before the first
+`synced` line it repeats none; a list that cannot be read is an `error` line
+with code `read_failed` and no `synced` line. A `sync` op has no other field.
 
 The process replies with `sent` and the exact `id`, `message_id`, and
 `conversation_id`, or with `error`, `id` when available, and `code`.
@@ -923,6 +955,15 @@ The process replies with `sent` and the exact `id`, `message_id`, and
 `refused` reports a service refusal, and `unknown_outcome` means the service
 did not confirm delivery. Read the current conversation before retrying an
 uncertain send. A line is limited to 256 KiB and an ID to 64 bytes.
+
+A send may choose the mail's message ID with `"message_id":"UUID"`, a
+lowercase UUID. Given again under that ID it never makes a second mail (see
+"A send that never makes a second message"): its `sent` line has a `result` of
+`sent`, `sent_before` or `sent_before_body_not_compared`, with the
+conversation the mail is in. Another mail under the ID is an `error` with code
+`message_id_conflict` and `result: conflict`; an outcome that cannot be told is
+`unknown_outcome` with `result: unknown`. Both carry the `message_id`, and the
+`conversation_id` when it is known.
 Stable-ID recipients use the verified sending-team binding from direct mail
 send. The process sends plaintext and refuses continuations where plaintext
 mode cannot be established. Stdin EOF and SIGTERM end the process.
