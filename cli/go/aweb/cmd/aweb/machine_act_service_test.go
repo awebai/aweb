@@ -273,7 +273,7 @@ func TestAMachineAsksItsServiceForItsActs(t *testing.T) {
 	if wait := loop.round(ctx); wait != 0 {
 		t.Fatalf("with an answer to give, asks again after %s", wait)
 	}
-	spawned := w.acts.directory + ": spawn developer --name dev-1 --harness codex --team crew --idempotency-key " + act["request_id"].(string) + " --json"
+	spawned := w.acts.directory + ": spawn developer --name dev-1 --harness codex --team crew --idempotency-key " + act["request_id"].(string) + " --owner-act HANDED --json"
 	if ran := w.runs(); len(ran) != 1 || ran[0] != spawned {
 		t.Fatalf("ran %q", ran)
 	}

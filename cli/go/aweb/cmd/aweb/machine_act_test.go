@@ -62,7 +62,13 @@ func actFramework(t *testing.T, answers, ran string) string {
 		"souls) echo souls >> '"+answers+"/reads'; /bin/cat '"+answers+"/souls.json' ;;\n"+
 		"--version) /bin/cat '"+answers+"/version.json' ;;\n"+
 		"spawn|start|stop)\n"+
-		"  echo \"$(pwd -P): $*\" >> '"+ran+"'\n"+
+		"  line=\"$(pwd -P):\"; handed=\n"+
+		"  for arg in \"$@\"; do\n"+
+		"    if [ -n \"$handed\" ]; then /bin/cp \"$arg\" '"+answers+"/handed.json'; /bin/ls -l \"$arg\" | /usr/bin/cut -c1-10 > '"+answers+"/handed.mode'; arg=HANDED; handed=; fi\n"+
+		"    [ \"$arg\" = --owner-act ] && handed=1\n"+
+		"    line=\"$line $arg\"\n"+
+		"  done\n"+
+		"  echo \"$line\" >> '"+ran+"'\n"+
 		"  /bin/cat \""+answers+"/$1.json\"\n"+
 		"  [ -f \""+answers+"/$1.exit\" ] && exit \"$(/bin/cat \""+answers+"/$1.exit\")\"\n"+
 		"  exit 0 ;;\n"+
@@ -293,7 +299,7 @@ func TestAMachineRunsItsOwnersActs(t *testing.T) {
 	t.Run("a start runs spawn in the organisation's directory", func(t *testing.T) {
 		act := w.start(nil)
 		w.did(w.asks(ctx, w.signed(w.ownerKey, act)), awid.MachineActStarted,
-			"spawn developer --name dev-1 --harness codex --team crew --idempotency-key "+act["request_id"].(string)+" --json")
+			"spawn developer --name dev-1 --harness codex --team crew --idempotency-key "+act["request_id"].(string)+" --owner-act HANDED --json")
 	})
 	t.Run("a stop runs the framework's stop", func(t *testing.T) {
 		w.status(w.here("dev-1", "developer", "codex", w.team(), true))
@@ -436,7 +442,7 @@ func TestAMachineRunsAnActOnce(t *testing.T) {
 	act := w.start(nil)
 	first := w.signed(w.ownerKey, act)
 	started := w.asks(ctx, first)
-	w.did(started, awid.MachineActStarted, "spawn developer --name dev-1 --harness codex --team crew --idempotency-key "+act["request_id"].(string)+" --json")
+	w.did(started, awid.MachineActStarted, "spawn developer --name dev-1 --harness codex --team crew --idempotency-key "+act["request_id"].(string)+" --owner-act HANDED --json")
 
 	again := w.asks(ctx, first)
 	if again != started || w.runs() != nil {
@@ -472,7 +478,7 @@ func TestAMachineRunsAnActOnce(t *testing.T) {
 	next := w.start(nil)
 	w.refused(w.asks(ctx, w.signed(forger, next)), awid.MachineActSignatureInvalid)
 	w.did(w.asks(ctx, w.signed(w.ownerKey, next)), awid.MachineActStarted,
-		"spawn developer --name dev-1 --harness codex --team crew --idempotency-key "+next["request_id"].(string)+" --json")
+		"spawn developer --name dev-1 --harness codex --team crew --idempotency-key "+next["request_id"].(string)+" --owner-act HANDED --json")
 
 	// Both answers wait for the service, and one it confirms waits no more.
 	waiting, err := w.acts.unconfirmed()
@@ -741,7 +747,7 @@ func TestAMachineStartsOnlyForAMemberOfTheTeam(t *testing.T) {
 	// The owner's own certificate starts the agent.
 	started := w.start(nil)
 	w.did(w.asks(ctx, w.signed(w.ownerKey, started)), awid.MachineActStarted,
-		"spawn developer --name dev-1 --harness codex --team crew --idempotency-key "+started["request_id"].(string)+" --json")
+		"spawn developer --name dev-1 --harness codex --team crew --idempotency-key "+started["request_id"].(string)+" --owner-act HANDED --json")
 
 	// Once the team removes the owner, the same certificate starts nothing.
 	if _, err := executeTeamRemoveMember(ctx, resolvedHome(t, w.world.op.home), teamRemoveMemberRequest{
@@ -842,7 +848,7 @@ func TestAMachineMakesTheDirectoryItsOwnersFirstStartRunsIn(t *testing.T) {
 
 		act := w.start(nil)
 		w.did(w.asks(ctx, w.signed(w.ownerKey, act)), awid.MachineActStarted,
-			"spawn developer --name dev-1 --harness codex --team crew --idempotency-key "+act["request_id"].(string)+" --json")
+			"spawn developer --name dev-1 --harness codex --team crew --idempotency-key "+act["request_id"].(string)+" --owner-act HANDED --json")
 		if w.acts.directory != made || len(recorded) != 1 || recorded[0] != made {
 			t.Fatalf("it runs in %s and recorded %q, want %s", w.acts.directory, recorded, made)
 		}

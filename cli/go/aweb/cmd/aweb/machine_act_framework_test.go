@@ -7,7 +7,10 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"github.com/awebai/aw/aweb/awconfig"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"os"
 	"os/exec"
@@ -149,8 +152,26 @@ func TestAnOwnersActsRunTheRealFramework(t *testing.T) {
 		t.Fatalf("the founder holds no certificate of product among %+v", members)
 	}
 	a.person.Person, a.person.Domain = &founder, w.domain
-	a.acts = &machineActs{home: resolvedHome(t, root), directory: w.directory, seen: filepath.Join(canonicalDir(t), "seen"),
+	// The machine's wake service keeps the acts it has seen in its store,
+	// where the client a start runs looks for the act it was handed.
+	store, err := wakeStore("", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.acts = &machineActs{home: resolvedHome(t, root), directory: w.directory, seen: filepath.Join(store.Dir(), "machine-acts"),
 		resolver: resolver, framework: framework, now: time.Now, logf: t.Logf}
+	// Nobody is signed in on the machine from here on: its owner's acts are
+	// all it has of them (aweb-aein.27).
+	selected, err := awconfig.PathInUserState("selected-person")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(selected, "selected.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := personlocal.Selected(); !errors.Is(err, personlocal.ErrNoSelection) {
+		t.Fatalf("somebody is still signed in: %v", err)
+	}
 	start := func(name, soul, harness string) awid.MachineActAnswer {
 		t.Helper()
 		return a.asks(ctx, a.signed(ownerKey, a.act("agent.start", map[string]any{"team_id": a.team(), "soul": soul, "harness": harness, "name": name}, nil)))
@@ -205,9 +226,46 @@ func TestAnOwnersActsRunTheRealFramework(t *testing.T) {
 			t.Fatalf("a start that failed at its session left %v", agents())
 		}
 		// A stopped agent this machine started, as the framework makes one.
-		out, errOut, exit, err := captureFramework(ctx, framework, w.directory, nil, "spawn", "reviewer", "--name", "rev-2", "--harness", "claude", "--team", "product", "--no-launch", "--json")
+		// With nobody signed in the framework's spawn has no person, and
+		// starts nothing.
+		spawn := []string{"spawn", "reviewer", "--name", "rev-2", "--harness", "claude", "--team", "product", "--no-launch", "--json"}
+		out, _, exit, err := captureFramework(ctx, framework, w.directory, nil, spawn...)
+		if err != nil || exit == 0 || !strings.Contains(string(out), `"E_TEAM_MEMBERSHIP"`) || len(agents()) != 0 {
+			t.Fatalf("a spawn with nobody signed in: %d %v %s, leaving %v", exit, err, out, agents())
+		}
+		// With an act its machine is running, handed over as a start hands
+		// it, the person is the act's owner: the seat is made and admitted
+		// by the team's key holder, to the session.
+		signed := a.signed(ownerKey, a.act("agent.start", map[string]any{"team_id": a.team(), "soul": "reviewer", "harness": "claude", "name": "rev-2"}, nil))
+		running, err := awid.ReadMachineAct([]byte(awid.MachineActPrefix + signed.Act))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, fresh, err := a.acts.see(running); err != nil || !fresh {
+			t.Fatalf("see the act: %v %v", fresh, err)
+		}
+		handed, err := a.acts.hand(running, signed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The same file, when the machine is not running its act, is nothing.
+		elsewhere := filepath.Join(canonicalDir(t), filepath.Base(handed))
+		data, err := os.ReadFile(handed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFileMode(t, elsewhere, string(data), 0o600)
+		out, _, exit, err = captureFramework(ctx, framework, w.directory, nil, append(spawn, "--owner-act", elsewhere)...)
+		if err != nil || exit == 0 || !strings.Contains(string(out), "is not an act this machine handed to a start") || len(agents()) != 0 {
+			t.Fatalf("a spawn with a copy of the act: %d %v %s, leaving %v", exit, err, out, agents())
+		}
+		out, errOut, exit, err := captureFramework(ctx, framework, w.directory, nil, append(spawn, "--owner-act", handed)...)
 		if err != nil || exit != 0 {
 			t.Fatalf("make a stopped agent: %d %v %s %s", exit, err, out, errOut)
+		}
+		// The seat is a member of the team: admitted, with nobody signed in.
+		if _, err := os.Stat(filepath.Join(w.directory, "agents", "reviewer", "instances", "rev-2", ".aweb-standing-seat", "team-certs", "product__"+w.domain+".pem")); err != nil {
+			t.Fatalf("the seat holds no certificate of its team: %v", err)
 		}
 		if running, there := agents()["rev-2"]; !there || running {
 			t.Fatalf("the stopped agent: %v", agents())
