@@ -361,7 +361,7 @@ func TestTeamFetchCertExportSelectorGuards(t *testing.T) {
 		"empty person selectors":             {[]string{"--human", "", "--human-domain", ""}, "--human and --human-domain are both required"},
 		"an empty --human":                   {[]string{"--human", ""}, "--human and --human-domain are both required"},
 		"an empty --human-domain":            {[]string{"--human-domain", ""}, "--human and --human-domain are both required"},
-		"--export with no person selected":   {[]string{"--export", path}, "no person is selected"},
+		"--export with no person selected":   {[]string{"--export", path}, "You are not signed in"},
 		"--export with --human alone":        {[]string{"--export", path, "--human", person}, "needs both --human and --human-domain"},
 		"--export with --human-domain alone": {[]string{"--export", path, "--human-domain", "person.example"}, "needs both --human and --human-domain"},
 		"--export with --identity-home":      {[]string{"--export", path, "--human", person, "--human-domain", "person.example", "--identity-home", decoy}, "takes no --identity-home"},

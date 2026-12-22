@@ -28,7 +28,9 @@ type PersonSigner struct {
 
 // ErrNoSelection identifies a missing selected-person directory or reference.
 // Malformed references, custody and I/O failures never carry this sentinel.
-var ErrNoSelection = errors.New("no person is selected; run aweb auth login ADDRESS or finish your own-domain founding first")
+// Its text is the one every command shows a person who has not signed in
+// (the first-run analysis, J1): what is true, then the command to type.
+var ErrNoSelection = errors.New("You are not signed in on this machine. Run this, with your email address in place of EMAIL:\n\n  aweb auth login EMAIL")
 
 type Selection struct {
 	Version  int    `json:"v"`
@@ -268,17 +270,32 @@ func (s Selection) selectCommand() string {
 		if HostedDefaults.Registry == "" || !awid.SameRegistryOrigin(s.Registry, HostedDefaults.Registry) {
 			args = append(args, "--registry", s.Registry)
 		}
-		// The email last, after the selectors, and after "--" when it would
-		// read as a flag.
-		if strings.HasPrefix(s.Address, "-") {
-			args = append(args, "--")
-		}
-		args = append(args, s.Address)
+		return AuthCommand("select", s.Address, args[3:]...)
 	default:
 		return "aweb auth select ADDRESS"
 	}
 	for i, arg := range args {
 		args[i] = shellQuoteIfNeeded(arg)
+	}
+	return strings.Join(args, " ")
+}
+
+// AuthCommand is the exact "aweb auth VERB" command for an email, with the
+// selectors given as flag and value pairs, so it can be pasted as printed:
+// each value shell-quoted, the email last, after "--" when it would read as
+// a flag, and EMAIL, for the person to replace, when it is not known.
+func AuthCommand(verb, address string, selectors ...string) string {
+	args := []string{"aweb", "auth", verb}
+	for _, selector := range selectors {
+		args = append(args, shellQuoteIfNeeded(selector))
+	}
+	switch {
+	case address == "":
+		args = append(args, "EMAIL")
+	case strings.HasPrefix(address, "-"):
+		args = append(args, "--", shellQuoteIfNeeded(address))
+	default:
+		args = append(args, shellQuoteIfNeeded(address))
 	}
 	return strings.Join(args, " ")
 }
