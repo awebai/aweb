@@ -515,6 +515,7 @@ async def test_mcp_lists_threads_from_the_participant_http_index_without_ack(
     assert [item.pop("state_evidence") for item in over_http["conversations"]] == [
         [] if plaintext else None
     ]
+    assert [item.pop("thread_lines") for item in over_http["conversations"]] == [[]]
     assert listed == over_http
     assert before == await server.db.fetch_all(
         "SELECT message_id,read_at FROM {{tables.messages}} ORDER BY message_id"
