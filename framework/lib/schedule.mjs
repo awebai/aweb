@@ -23,11 +23,11 @@
  *  its host slot too, unless it is a command whose process exit was observed. */
 import { hostRunAdmissionOpen, hostRunChildArgs } from "./host-run-admission.mjs";
 import { runScheduleCommand } from "./schedule-command.mjs";
+import { kernelCommand } from "./kernel-command.mjs";
 import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
 import { Cron } from "croner";
 import { validateCron } from "./schedule-cron.mjs";
 export { validateCron } from "./schedule-cron.mjs";
@@ -44,6 +44,8 @@ import { readStartExited } from "./session-end.mjs";
 import { providerHomeStoppedByOats } from "./session-inspect.mjs";
 import { appendEvent, waitingHold } from "./instance-events.mjs";
 import { childEnv, scopeAutomations } from "./automation-scope.mjs";
+import { ORG_FILE } from "./deployment-path.mjs";
+import { MACHINE_FILE, namesNoMachine } from "./org-machine.mjs";
 import { madeByAutomationFlag, parseMadeByAutomation, readAutomation } from "./made-by-automation.mjs";
 export { SCHEDULE_API } from "./automation-api.mjs";
 export { childEnv, scopeAutomations } from "./automation-scope.mjs";
@@ -51,7 +53,6 @@ export { childEnv, scopeAutomations } from "./automation-scope.mjs";
 export const SCHEDULE_FILE = "oats-schedules.json";
 const ID_RE = SCHEDULE_NAME_RE;
 const MESSAGE_MAX = 256 * 1024;
-const OATS_BIN = join(dirname(fileURLToPath(import.meta.url)), "..", "bin", "oats.mjs");
 const COMMAND_TIMEOUT_MS = 5 * 60 * 1000;
 
 export function scheduleError(code, message, extra) { return Object.assign(new Error(message), { code, ...(extra || {}) }); }
@@ -733,7 +734,7 @@ function spawnPreview(ws, def, { root, discover }, io) {
   if (context.error) throw scheduleError(context.error.code, context.error.message);
   if (String(def.agent).startsWith("-")) throw scheduleError("E_SCHEDULE_INVALID", `agent: ${JSON.stringify(def.agent)} is not a soul name`, { field: "agent" });
   const argv = ["spawn", def.agent, `--dir=${context.dir}`, ...(discover ? [] : [`--agents-root=${root}`]), "--preview", "--json", ...spawnSelectorArgs(def)];
-  const r = runScheduleCommand(process.execPath, hostRunChildArgs(io?.oatsBin || OATS_BIN, argv, true), { cwd: context.dir, timeout: io?.commandTimeoutMs || COMMAND_TIMEOUT_MS, graceMs: io?.commandGraceMs, maxBuffer: 16 * 1024 * 1024, env: childEnv() });
+  const r = runScheduleCommand(process.execPath, hostRunChildArgs(io?.oatsBin || kernelCommand(), argv, true), { cwd: context.dir, timeout: io?.commandTimeoutMs || COMMAND_TIMEOUT_MS, graceMs: io?.commandGraceMs, maxBuffer: 16 * 1024 * 1024, env: childEnv() });
   const unconfirmed = (message) => scheduleError("E_SPAWN_FAILED", message, { unconfirmed: true });
   if (r.interrupted === true) throw unconfirmed("the spawn preview was interrupted; its result is unconfirmed");
   if (r.error?.code === "ETIMEDOUT" || (r.status === null && ["SIGTERM", "SIGKILL"].includes(r.signal))) throw unconfirmed("the spawn preview timed out; its result is unconfirmed");
@@ -768,7 +769,7 @@ function spawnViaCli(ws, root, agent, opts, context, io) {
   writeFileSync(taskFile, opts.task, { mode: 0o600 });
   argv.push(`--task-file=${taskFile}`);
   let r;
-  try { r = runScheduleCommand(process.execPath, hostRunChildArgs(io?.oatsBin || OATS_BIN, argv, true), { cwd: context.dir, timeout: io?.commandTimeoutMs || COMMAND_TIMEOUT_MS, graceMs: io?.commandGraceMs, maxBuffer: 16 * 1024 * 1024, env: childEnv() }); }
+  try { r = runScheduleCommand(process.execPath, hostRunChildArgs(io?.oatsBin || kernelCommand(), argv, true), { cwd: context.dir, timeout: io?.commandTimeoutMs || COMMAND_TIMEOUT_MS, graceMs: io?.commandGraceMs, maxBuffer: 16 * 1024 * 1024, env: childEnv() }); }
   finally { try { rmSync(taskFile, { force: true }); } catch { /* best effort */ } }
   const interrupted = r.interrupted === true;
   const timedOut = r.error?.code === "ETIMEDOUT" || (!interrupted && r.status === null && ["SIGTERM", "SIGKILL"].includes(r.signal));
@@ -853,7 +854,7 @@ function launchCommand(ws, def, io) {
   let envelope, timedOut = false, interrupted = false, raw = "", exit;
   if (io?.command) { envelope = io.command({ cwd: def.cwd, argv }); exit = { status: null, signal: null }; }
   else {
-    const r = runScheduleCommand(process.execPath, hostRunChildArgs(io?.oatsBin || OATS_BIN, argv, true), { cwd: def.cwd, timeout: io?.commandTimeoutMs || COMMAND_TIMEOUT_MS, graceMs: io?.commandGraceMs, maxBuffer: 16 * 1024 * 1024, env: childEnv() });
+    const r = runScheduleCommand(process.execPath, hostRunChildArgs(io?.oatsBin || kernelCommand(), argv, true), { cwd: def.cwd, timeout: io?.commandTimeoutMs || COMMAND_TIMEOUT_MS, graceMs: io?.commandGraceMs, maxBuffer: 16 * 1024 * 1024, env: childEnv() });
     interrupted = r.interrupted === true;
     timedOut = r.error?.code === "ETIMEDOUT" || (!interrupted && r.status === null && ["SIGTERM", "SIGKILL"].includes(r.signal));
     if (r.status !== null || r.signal !== null) exit = { status: r.status, signal: r.signal };
@@ -1006,7 +1007,7 @@ function performWake(def, io, { startIfStopped = true, canStart = true, reserve,
  *  `io.oatsBin` and `io.commandTimeoutMs` are the test seams. */
 function startProviderHomeViaCli(home, io) {
   const deployment = dirname(dirname(dirname(dirname(home))));
-  const r = runScheduleCommand(process.execPath, hostRunChildArgs(io?.oatsBin || OATS_BIN, ["session", "start", `--home=${home}`, "--json"], true), { cwd: deployment, timeout: io?.commandTimeoutMs || COMMAND_TIMEOUT_MS, graceMs: io?.commandGraceMs, maxBuffer: 16 * 1024 * 1024, env: childEnv() });
+  const r = runScheduleCommand(process.execPath, hostRunChildArgs(io?.oatsBin || kernelCommand(), ["session", "start", `--home=${home}`, "--json"], true), { cwd: deployment, timeout: io?.commandTimeoutMs || COMMAND_TIMEOUT_MS, graceMs: io?.commandGraceMs, maxBuffer: 16 * 1024 * 1024, env: childEnv() });
   // (As for a spawn's child: a child that was interrupted or timed out leaves its effects
   // unconfirmed even where it printed an envelope.)
   const interrupted = r.interrupted === true;
@@ -1227,13 +1228,17 @@ function minuteTime(key) {
  *  minute it was fired for (`firedAt`, see tickWorkspace). */
 export function tickHost({ now = new Date(), firedAt = now, io, dryRun = false } = {}) {
   const minute = minuteStart(firedAt);
-  const reg = readRegistry();
-  const wsList = reg.workspaces.filter((w) => existsSync(w));
   // When this tick started: no trigger source's poll may end later than 50 s after it; `sourced`
   // collects every scope's due capability-source triggers, polled host-wide below (lib/triggers.mjs).
   const tick = { start: (io?.clock ?? Date.now)(), sourced: [] };
   const body = () => {
-    const considered = [];
+    let reg = readRegistry();
+    // An organisation's directory that says it is no declared machine any more (lib/org-machine.mjs
+    // namesNoMachine) leaves the registry, once none of its jobs holds a slot (docs/schedules.md).
+    const unplaced = reg.workspaces.filter((w) => existsSync(join(w, ORG_FILE)) && namesNoMachine(w) && liveLocks([w]) === 0);
+    if (unplaced.length && !dryRun) { for (const w of unplaced) unregisterWorkspace(w); reg = readRegistry(); }
+    const wsList = reg.workspaces.filter((w) => existsSync(w));
+    const considered = unplaced.map((w) => ({ workspace: w, action: dryRun ? "would-deregister" : "deregistered", reason: `its ${MACHINE_FILE} names no machine` }));
     // Observe every registered scope first, then admit in one host-wide
     // order (least recently launched first, then scope, then id), so an
     // every-minute job in the first registered scope cannot monopolize the

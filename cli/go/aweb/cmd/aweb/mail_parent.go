@@ -521,6 +521,9 @@ func checkParentAgent(ctx context.Context, c messaging) error {
 		return &refusal{code: "parent_check_unavailable", exit: exitParentCheckUnavailable,
 			message: "the selected agent could not be checked now; nothing was sent; run the command again"}
 	}
+	if hint := movedMachineHint(who); hint != "" {
+		return refuse("parent_requires_agent", "the selected agent could not be verified; nothing was sent. %s", hint)
+	}
 	return refuse("parent_requires_agent", "the selected agent could not be verified; nothing was sent")
 }
 

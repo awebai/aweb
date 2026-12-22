@@ -347,7 +347,38 @@ type stackRun struct {
 	output  *bufio.Scanner
 	redis   func()
 	// leased is set while a test holds this stack as its own.
-	leased bool
+	leased   bool
+	lastUsed time.Time
+}
+
+// A fixture can open four two-connection pools (registry, team registry,
+// server and peer server) and at most one administrative connection. Three
+// live stacks per test process budget at most 27 connections, or 81 for
+// three processes on a 100-connection host. Most stacks have two pools.
+// Count both leased and private stacks, and reclaim idle stacks first.
+const maxLiveStackRuns = 3
+
+var liveStackRuns atomic.Int32
+
+func reserveStackRun() error {
+	if liveStackRuns.Load() >= maxLiveStackRuns {
+		var idleKey string
+		var oldest *stackRun
+		for key, run := range sharedStacks {
+			if !run.leased && (oldest == nil || run.lastUsed.Before(oldest.lastUsed)) {
+				oldest, idleKey = run, key
+			}
+		}
+		if oldest == nil {
+			return fmt.Errorf("real-stack fixture limit (%d) reached: all stacks are in use", maxLiveStackRuns)
+		}
+		delete(sharedStacks, idleKey)
+		if err := oldest.stop(); err != nil {
+			return fmt.Errorf("stop idle real-stack fixture: %w", err)
+		}
+	}
+	liveStackRuns.Add(1)
+	return nil
 }
 
 // runStack starts the fixture on environ with settings and waits until it is
@@ -357,8 +388,12 @@ func runStack(environ []string, settings map[string]string) (_ *stackRun, err er
 	if os.Getenv("PGHOST") == "" {
 		return nil, errors.New("PGHOST must name the host PostgreSQL for the real AWID stack")
 	}
+	if err := reserveStackRun(); err != nil {
+		return nil, err
+	}
 	redisURL, stopRedis, err := startRedis()
 	if err != nil {
+		liveStackRuns.Add(-1)
 		return nil, err
 	}
 	run := &stackRun{command: fixtureCommand(), redis: stopRedis}
@@ -367,10 +402,13 @@ func runStack(environ []string, settings map[string]string) (_ *stackRun, err er
 			err = errors.Join(err, run.stop())
 		}
 	}()
-	run.command.Env = append(slices.Clone(environ), "REDIS_URL="+redisURL)
+	run.command.Env = slices.Clone(environ)
 	for name, value := range settings {
 		run.command.Env = append(run.command.Env, name+"="+value)
 	}
+	// A fixture always uses the Redis process it owns, even when a caller
+	// has a different REDIS_URL in its environment or settings.
+	run.command.Env = append(run.command.Env, "REDIS_URL="+redisURL)
 	run.command.Stderr = os.Stderr
 	if run.input, err = run.command.StdinPipe(); err != nil {
 		return nil, err
@@ -397,6 +435,7 @@ func runStack(environ []string, settings map[string]string) (_ *stackRun, err er
 
 // stop closes the fixture's input, at which it drops its database and exits.
 func (r *stackRun) stop() error {
+	defer liveStackRuns.Add(-1)
 	defer r.redis()
 	if r.command.Process == nil {
 		return nil
@@ -547,6 +586,7 @@ func startRealStack(t *testing.T, ctx context.Context, domain, controller, dnsRe
 	run.leased = true
 	t.Cleanup(func() {
 		run.leased = false
+		run.lastUsed = time.Now()
 		if err := run.lease(map[string]string{}); err != nil {
 			t.Error(err)
 		}
@@ -574,6 +614,21 @@ func freshDomain(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return fmt.Sprintf("who-%s.test", hex.EncodeToString(suffix))
+}
+
+func TestRealStackReclaimsIdleTopologies(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	// Each mount has its own stack configuration. Finished tests return
+	// their leases, so creating another topology can reclaim an idle one.
+	for _, mount := range []string{"/budget-one", "/budget-two", "/budget-three", "/budget-four"} {
+		t.Run(mount, func(t *testing.T) {
+			startRealStack(t, ctx, freshDomain(t), didOf(newKey(t)), "", "AW_COMMAND_SERVER_MOUNT="+mount)
+			if n := len(sharedStacks); n > 3 {
+				t.Fatalf("%d cached stacks, want at most three", n)
+			}
+		})
+	}
 }
 
 // With AW_COMMAND_DNS_ZONE_DIR the fixture also writes each of its domains'

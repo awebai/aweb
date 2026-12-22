@@ -156,8 +156,14 @@ func TestTheEverydayVerbsReachTheFramework(t *testing.T) {
 		{"automations", "refresh"},
 	} {
 		oats, record := recordingOats(t)
+		// In an organization's directory: outside one, aweb answers plain
+		// status itself (status_anywhere.go).
+		org := t.TempDir()
+		if err := os.WriteFile(filepath.Join(org, "aweb-org.yaml"), []byte("organization: example.test\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 
-		handedOff(t, oats, t.TempDir(), "", nil, args...)
+		handedOff(t, oats, org, "", nil, args...)
 
 		if got := recordedArgs(t, record); !reflect.DeepEqual(got, args) {
 			t.Fatalf("framework argv = %q, want %q", got, args)

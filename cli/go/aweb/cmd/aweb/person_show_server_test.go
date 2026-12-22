@@ -16,6 +16,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/frameworkbundle"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
@@ -169,7 +170,8 @@ console.log(JSON.stringify(namesIn(process.argv[2], { did_aw: process.argv[3], d
 	return names
 }
 
-// The framework runs the aweb beside it: here, this test binary.
+// The framework runs the aweb beside it: here, this test binary. Its
+// launcher, CLI and catalog are there too, so that it runs as the pair does.
 func fixtureFrameworkPair(t *testing.T) string {
 	t.Helper()
 	binary, err := os.Executable()
@@ -178,15 +180,31 @@ func fixtureFrameworkPair(t *testing.T) string {
 	}
 	pair := canonicalDir(t)
 	framework := filepath.Join(pair, "framework")
-	if err := os.CopyFS(filepath.Join(framework, "lib"), os.DirFS("../../../../../framework/lib")); err != nil {
-		t.Fatal(err)
+	for _, dir := range []string{"lib", "bin"} {
+		if err := os.CopyFS(filepath.Join(framework, dir), os.DirFS("../../../../../framework/"+dir)); err != nil {
+			t.Fatal(err)
+		}
 	}
-	manifest, err := os.ReadFile("../../../../../framework/package.json")
+	// The kernel reads the schemas of docs/, and nothing else there.
+	schemas, err := filepath.Glob("../../../../../framework/docs/*.schema.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(framework, "package.json"), manifest, 0o600); err != nil {
+	if err := os.Mkdir(filepath.Join(framework, "docs"), 0o755); err != nil {
 		t.Fatal(err)
+	}
+	for _, name := range append(schemas, "../../../../../framework/package.json", "../../../../../framework/package-catalog.json", "../../../../../framework/"+frameworkbundle.LauncherName) {
+		data, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(framework, filepath.Base(name))
+		if strings.HasSuffix(name, ".schema.json") {
+			target = filepath.Join(framework, "docs", filepath.Base(name))
+		}
+		if err := os.WriteFile(target, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	source, err := filepath.Abs("../../../../../framework")
 	if err != nil {

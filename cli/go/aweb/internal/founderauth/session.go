@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -402,14 +403,28 @@ func (p *Profile) loadState(raw []byte) error {
 	if err := orgcreate.CheckProtectedPath(filepath.Join(p.options.Home, "login.json"), false); err != nil {
 		return err
 	}
+	decoded, err := decodeState(raw)
+	if err != nil {
+		return err
+	}
+	p.state = decoded
+	return nil
+}
+
+// decodeState decodes a retained login.json as loadState accepts it: one
+// JSON object, with no member it does not know.
+func decodeState(raw []byte) (*state, error) {
 	if _, err := awid.DecodeJSONObject(raw); err != nil {
-		return fmt.Errorf("retained founder sign-in is malformed: %w", err)
+		return nil, fmt.Errorf("retained founder sign-in is malformed: %w", err)
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 	decoder.DisallowUnknownFields()
-	p.state = &state{}
-	return decoder.Decode(p.state)
+	s := &state{}
+	if err := decoder.Decode(s); err != nil {
+		return nil, err
+	}
+	return s, nil
 }
 func sameScopes(a, b []string) bool {
 	x := append([]string(nil), a...)
@@ -732,7 +747,8 @@ func OpenExisting(o Options) (*Profile, error) {
 	if err != nil {
 		return nil, err
 	}
-	if o.Home == "" {
+	derived := o.Home == ""
+	if derived {
 		o.Home, err = ProfileHome(origin, o.Address)
 		if err != nil {
 			return nil, err
@@ -743,10 +759,24 @@ func OpenExisting(o Options) (*Profile, error) {
 		return nil, err
 	}
 	if err := orgcreate.CheckProtectedPath(o.Home, true); err != nil {
+		// The home made from the address is absent: nobody signed in with
+		// it here (aweb-aehv). A home named by --auth-home keeps its error.
+		if derived && errors.Is(err, fs.ErrNotExist) {
+			return nil, NotSignedInHere{Address: strings.TrimSpace(o.Address)}
+		}
 		return nil, err
 	}
 	if err := orgcreate.CheckProtectedPath(filepath.Join(o.Home, "login.json"), false); err != nil {
 		return nil, err
 	}
 	return Open(o)
+}
+
+// NotSignedInHere is OpenExisting's refusal of an address with no sign-in
+// kept on this machine: it says so, and names the command that lists the
+// people who have signed in here (aweb-aehv).
+type NotSignedInHere struct{ Address string }
+
+func (e NotSignedInHere) Error() string {
+	return "Nobody has signed in on this machine as " + e.Address + ". To see who has, run:\n\n  aweb auth list"
 }

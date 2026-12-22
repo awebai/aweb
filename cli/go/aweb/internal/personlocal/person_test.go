@@ -388,10 +388,12 @@ func TestCompletionRetainsAnotherSelectionAsAnAdvisory(t *testing.T) {
 	if err != nil || advisory == nil || advisory.Status != "retained_other" || advisory.ID != first.ID || advisory.Domain != first.Domain {
 		t.Fatalf("completed outcome advisory: %+v %v", advisory, err)
 	}
-	// The person is told, in words they recognise, that the sign-in worked,
-	// who this machine still acts as, and the exact command to switch
-	// (aweb-adyx.11.18): no did, no "selected person".
-	want := "Your sign-in worked, but this machine was already set up as the founder of example.com, and it still acts as them. To act as pat@other.example here, run: aweb auth select pat@other.example"
+	// The person is told, in words they recognise, who this machine is still
+	// set up for, that their commands and agents here belong to them, and the
+	// exact command to switch on its own line (aweb-adyx.11.18, 11.20 W7): no
+	// did, no "selected person". aweb auth login has already said the sign-in
+	// worked.
+	want := "This machine is still set up for the founder of example.com, so your commands and agents here belong to the founder of example.com.\nTo switch to pat@other.example, run:\n\n  aweb auth select pat@other.example"
 	if advisory.Message != want {
 		t.Fatalf("the advisory says %q, want %q", advisory.Message, want)
 	}
@@ -403,9 +405,24 @@ func TestCompletionRetainsAnotherSelectionAsAnAdvisory(t *testing.T) {
 		t.Fatal(err)
 	}
 	advisory, err = SelectForCompletion(first)
-	want = "Your sign-in worked, but this machine was already set up as pat@other.example, and it still acts as them. To act as the founder of example.com here, run: aweb auth select --founder-home " + first.Home + " --root-domain example.com"
+	want = "This machine is still set up for pat@other.example, so your commands and agents here belong to pat@other.example.\nTo switch to the founder of example.com, run:\n\n  aweb auth select --founder-home " + first.Home + " --root-domain example.com"
 	if err != nil || advisory == nil || advisory.Message != want {
 		t.Fatalf("the founder's advisory: %+v, %v; want %q", advisory, err, want)
+	}
+	// Two sign-ins with one email, at two services: the person is not told
+	// they are the same person, only which sign-in is in use and how to use
+	// the new one, told apart by service (aweb-adyx.11.20, W7, D1).
+	elsewhere := hostedFirst
+	elsewhere.ID, elsewhere.Origin, elsewhere.Home = "did:aw:fourth", "https://other-service.example.test", filepath.Join(root, "elsewhere")
+	if err := Choose(elsewhere); err != nil {
+		t.Fatal(err)
+	}
+	here := hostedFirst
+	here.Origin = "https://app.example.test"
+	advisory, err = SelectForCompletion(here)
+	want = "This machine is still set up for an earlier sign-in of pat@other.example at https://other-service.example.test, so your commands and agents here belong to that sign-in.\nTo use the one you just made at https://app.example.test, run:\n\n  aweb auth select pat@other.example"
+	if err != nil || advisory == nil || advisory.Message != want {
+		t.Fatalf("the same email at two services: %+v, %v; want %q", advisory, err, want)
 	}
 	if err := Choose(first); err != nil {
 		t.Fatal(err)
