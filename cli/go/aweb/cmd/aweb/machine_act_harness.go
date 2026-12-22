@@ -108,37 +108,43 @@ func (m *machineActs) harnessLoginInput(_ context.Context, act *awid.MachineAct)
 }
 
 // harnessTypedLine opens the line an input act carries, sealed to this
-// machine's active encryption key for this act and this sign-in. A line
-// sealed to a key the machine has since replaced is refused as that, so
-// that its page reads the machine's key again; it is written nowhere.
+// machine's active encryption key for this act and this sign-in. Until that
+// key is published at the machine's registry no line is taken. A line
+// sealed to a key the machine has since replaced is refused as that, so that
+// its page reads the machine's key again. The line is written nowhere.
 func (m *machineActs) harnessTypedLine(act *awid.MachineAct) ([]byte, error) {
 	root := m.home.Root
 	binding := awid.MachineActSeal{Machine: act.Machine, Owner: act.Owner, Act: act.Act, RequestID: act.RequestID, LoginID: act.String("login_id")}
-	invalid := strictjson.Refuse(awid.MachineActSealInvalid, "the sealed line does not open for this act")
-	activeID := ""
-	if active, err := standinghome.LoadActiveEncryptionKey(root); err == nil {
-		line, err := awid.OpenMachineAct(active.Private, binding, act.String("sealed"))
-		if err == nil || strictjson.Code(err) != awid.MachineActSealInvalid {
-			return line, err
-		}
-		activeID = active.Assertion.EncryptionKeyID
-	}
+	unavailable := strictjson.Refuse(awid.MachineActSealKeyUnavailable, "this machine's encryption key is not published yet")
 	keys, err := awconfig.LoadEncryptionKeyStateFrom(filepath.Join(root, standinghome.KeyringFile))
-	if err != nil {
-		return nil, invalid
+	if err != nil || keys.ActiveRecord() == nil {
+		return nil, unavailable
 	}
+	published := keys.ActiveRecord().PublishedAt != ""
 	for _, record := range keys.Keys {
-		if record.KeyID == activeID {
+		key, err := standinghome.LoadEncryptionKey(root, record.KeyID)
+		if err != nil {
 			continue
 		}
-		if replaced, err := standinghome.LoadEncryptionKey(root, record.KeyID); err == nil {
-			if line, err := awid.OpenMachineAct(replaced.Private, binding, act.String("sealed")); err == nil {
-				clear(line)
-				return nil, strictjson.Refuse(awid.MachineActSealKeyStale, "the line is sealed to a key this machine has replaced")
-			}
+		line, err := awid.OpenMachineAct(key.Private, binding, act.String("sealed"))
+		switch {
+		case err != nil && strictjson.Code(err) != awid.MachineActSealInvalid:
+			return nil, err
+		case err != nil:
+			continue
+		case record.KeyID != keys.ActiveKeyID:
+			clear(line)
+			return nil, strictjson.Refuse(awid.MachineActSealKeyStale, "the line is sealed to a key this machine has replaced")
+		case !published:
+			clear(line)
+			return nil, unavailable
 		}
+		return line, nil
 	}
-	return nil, invalid
+	if !published {
+		return nil, unavailable
+	}
+	return nil, strictjson.Refuse(awid.MachineActSealInvalid, "the sealed line does not open for this act")
 }
 
 func (m *machineActs) harnessLoginStatus(ctx context.Context, act *awid.MachineAct) (awid.MachineActAnswer, error) {

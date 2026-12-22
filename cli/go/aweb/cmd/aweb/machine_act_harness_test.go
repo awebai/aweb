@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/awebai/aw/aweb/internal/strictjson"
 )
@@ -45,10 +46,6 @@ func newLoginWorld(t *testing.T) *loginWorld {
 	t.Cleanup(cancel)
 	w := &loginWorld{actWorld: newActWorld(t, ctx), ctx: ctx, logins: standInLogins(t)}
 	w.acts.logins = w.logins
-	// A machine is made with no encryption key (aweb-aein.12, open with
-	// Protocol: who makes it). This one is given its key here, as an
-	// identity's key is made, so that a typed line has a key to be sealed to.
-	w.rotateMachineKey(time.Now)
 	w.acts.logf = func(format string, args ...any) { w.carry(fmt.Sprintf(format, args...)) }
 	page, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
@@ -93,6 +90,22 @@ func (w *loginWorld) rotateMachineKey(clock func() time.Time) {
 		w.t.Fatal(err)
 	}
 	if _, err := standinghome.AddEncryptionKey(w.ctx, w.machine.Root, self.key, standinghome.Bound{DIDKey: self.record.DID, DIDAW: self.id}, clock); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+// publishMachineKey publishes the machine's active key, as its act loop does.
+func (w *loginWorld) publishMachineKey() {
+	w.t.Helper()
+	self, err := loadStandingIdentity(w.machine, w.person.Resolver)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	registry, err := registrysel.Client(w.person.Resolver, self.record.RegistryURL)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	if _, err := prepareRegistryEncryptionKey(w.ctx, w.machine, self.key, self.record.DID, self.record.StableID, registry, self.record.RegistryURL); err != nil {
 		w.t.Fatal(err)
 	}
 }
@@ -413,7 +426,7 @@ func TestAMachineRefusesAHarnessAct(t *testing.T) {
 
 	// The machine replaces its encryption key: a line sealed to the key
 	// before is refused as that, and is not written.
-	w.rotateMachineKey(func() time.Time { return time.Now().Add(2 * time.Second) })
+	w.rotateMachineKey(time.Now)
 	_, answer = w.typed(typing.LoginID, "right#code", func(act map[string]any) {
 		act["sealed"], err = awid.SealMachineAct(machine.Private.PublicKey().Bytes(), w.binding(act, false, typing.LoginID), []byte("right#code"))
 		if err != nil {
@@ -421,11 +434,17 @@ func TestAMachineRefusesAHarnessAct(t *testing.T) {
 		}
 	})
 	w.refusedWith(answer, awid.MachineActSealKeyStale, "a line sealed to the key the machine has replaced")
+	// The new key is not yet published, so no page can have read it: a
+	// line sealed to it is not taken until it is. Every other act is
+	// answered meanwhile.
+	_, answer = w.typed(typing.LoginID, "right#code", nil)
+	w.refusedWith(answer, awid.MachineActSealKeyUnavailable, "a line sealed to a key the machine has not published")
 	// None of those lines was written: the command still waits for its line.
 	act, answer := w.status(typing.LoginID, 0)
 	if waiting, _ := w.answered(act, answer); waiting.State != awid.HarnessLoginRunning {
 		t.Fatalf("a refused line reached the command: %+v", waiting)
 	}
+	w.publishMachineKey()
 
 	// Ended: no more lines, and no cancel.
 	_, answer = w.typed(typing.LoginID, "wrong#code", nil)

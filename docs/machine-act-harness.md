@@ -120,7 +120,8 @@ The machine's signed answer to an act it carried out has the outcome
 
 Refusals beside those of every act, each with nothing run:
 `method_unsupported`, `login_in_progress`, `login_unknown`, `login_ended`,
-`already_signed_in`, `seal_key_stale`, `seal_invalid`. A failure is
+`already_signed_in`, `seal_key_unavailable`, `seal_key_stale`,
+`seal_invalid`. A failure is
 `not_launched` (the sign-in command could not be started) or
 `harness_unanswered` (the status or sign-out command could not be run, or
 did not end in a minute).
@@ -157,6 +158,13 @@ the text at another offset.
   ([e2e-messaging-contract.md](e2e-messaging-contract.md)). A page checks
   that assertion, read at the registry for this act, before it seals. The
   plaintext is the typed line alone, with no newline.
+- A machine has that key from its creation, and one made before machines
+  had one is given it by its act loop
+  ([identity.md](identity.md)). Until the key's assertion is published the
+  registry gives none, and an input is refused `seal_key_unavailable`,
+  whatever it holds: the page shows no line to type in, and says that this
+  machine cannot take a typed code yet. `aweb wake status` says why. Every
+  other harness act is answered meanwhile.
 - A line that does not open under the machine's active key, but does under
   one it has replaced, is refused `seal_key_stale`: the page reads the
   assertion again and seals again. Any other body that does not open is
