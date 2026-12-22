@@ -185,8 +185,10 @@ func TestHandLinesOnTheService(t *testing.T) {
 		t.Fatalf("a refused line opened a thread: %d threads, had %d", after, nThreads)
 	}
 
-	// Only the first line counts, and the other lines are not this check's.
-	agent("send", "--conversation-id", thread, "--body", "agent: weasley-fix | The fix of the count\ntask: task-d13-28").thread(t)
+	// An agent line goes only from spawn, also with its task line
+	// (TestAgentAndStartingLinesOnTheService). Only the first line counts,
+	// and the other lines are not this check's.
+	agent("send", "--conversation-id", thread, "--body", "agent: weasley-fix | The fix of the count\ntask: task-d13-28").refused(t, codeAgentLineByHand)
 	agent("reply", words, "--body", "The fix is in.\ntask: task-d13-28").thread(t)
 	// The person's words are a message: never refused.
 	person("send", "--conversation-id", thread, "--body", "task: anything").thread(t)

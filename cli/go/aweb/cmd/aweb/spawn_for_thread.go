@@ -49,9 +49,13 @@ var spawnArityFlags = map[string]int{
 // When nil, defaultSendStartingLine is used; tests may set this hook.
 var sendStartingLine func(ctx context.Context, conversationID, body string) error
 
+// defaultSendStartingLine sends body with `mail send` in this process. Its
+// context carries body (withSpawnThreadLine), so the hand check lets this one
+// line through (checkHandLine): the same line from an agent's own mail send is
+// refused (agent_line_by_hand, starting_line_by_hand).
 func defaultSendStartingLine(_ context.Context, conversationID, body string) error {
 	var out, errOut bytes.Buffer
-	code := runCLI([]string{"mail", "send", "--conversation-id", conversationID, "--body", body}, &out, &errOut)
+	code := runCLIContext(withSpawnThreadLine(context.Background(), body), []string{"mail", "send", "--conversation-id", conversationID, "--body", body}, &out, &errOut)
 	if code != 0 {
 		msg := strings.TrimSpace(errOut.String())
 		if msg == "" {

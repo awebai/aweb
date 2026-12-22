@@ -27,8 +27,7 @@
   (`parent_line_by_hand`: use `--parent`), `state: working`
   (`working_line_by_hand`: use `aweb mail state working`) or `state: read`
   (`read_line_by_hand`: the stream bridge's alone). Only the first line
-  counts, so an `agent: ` line with its `task: ` line goes; the person's
-  mail is never refused. The stream bridge's own working and read lines go
+  counts; the person's mail is never refused. The stream bridge's own working and read lines go
   (`aweb.messaging`): a bridge that runs with an older client is not
   changed, and an agent that runs gets the new bridge with a refresh. See
   [The stream form](../aweb-messaging.md#the-stream-form).

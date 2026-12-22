@@ -1116,10 +1116,16 @@ refused before any send, exit 2, and nothing is sent:
 | `parent: ` | `parent_line_by_hand` | `--parent` |
 | `state: working` | `working_line_by_hand` | `aweb mail state working --conversation-id <id>`, and the stream bridge for a turn on the person's mail |
 | `state: read` | `read_line_by_hand` | the stream bridge, and nobody else |
+| `agent: ` | `agent_line_by_hand` | `aweb spawn --for-thread <id> --doing "<what it does>"`, when it starts the agent; a thread's own agent is never an agent line of it |
+| `starting: ` | `starting_line_by_hand` | `aweb spawn --for-thread <id> --thread-title "<title>"`, when it starts the agent |
 
-Only the first line counts: an `agent: ` or `starting: ` line with a second line `task:
-<slug>` is sent. The other lines (`thinking: `, `points: `, `title: `, `moved: `, `dropped: `,
-a waiting or an idle line) are not this check's. The person's mail is a message and is never
+Only the first line counts. An agent line is refused also with its second line `task:
+<slug>`, and also with the stream bridge's mark. Spawn sends its own agent or starting line
+with `mail send` inside the same process, with that exact line in the command's context: no
+flag and no environment of a command can give that, so an agent's own `mail send` of the
+same line is refused ([An agent tied to a thread](#an-agent-tied-to-a-thread)). The other
+lines (`thinking: `, `points: `, `title: `, `moved: `, `dropped: `, a waiting or an idle
+line) are not this check's. The person's mail is a message and is never
 refused, nor is the mail of an agent that `aweb who` names as its own person. The stream
 bridge's own sends of `state: working` and `state: read` go: it marks them in the
 environment of those two runs of the client alone.
@@ -1214,7 +1220,9 @@ With `--thread-title` it goes into the agent's task, not into the framework's re
 client hands the framework the title tie without it. Each other mix, and any of the three
 without `--for-thread`, is a usage error (exit 2), before the framework runs. A spawn that fails sends nothing;
 `--preview` shows the line and sends nothing; a line that cannot be sent is a warning, and the
-agent stays spawned. `--json` answers `{spawn, for_thread, title, starting_line,
+agent stays spawned. Only spawn sends these two lines: the same body from an agent's `mail
+send`, `reply` or `ask` is refused (`agent_line_by_hand`, `starting_line_by_hand`, in
+"Lines that a command writes"). `--json` answers `{spawn, for_thread, title, starting_line,
 starting_sent}`, or, with `--doing`, `{spawn, for_thread, doing, task, agent_line,
 agent_sent}` (`task` is `null` with no `--for-task`).
 

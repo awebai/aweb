@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -12,7 +13,8 @@ import (
 
 // An agent's mail whose first line is a line that a command writes is
 // refused with the command to use; only the first line counts, the other
-// lines are not this check's, and the bridge's own state lines go.
+// lines are not this check's, and the bridge's own state lines go (its mark
+// lets no task, parent, agent or starting line through).
 func TestHandLineRefusal(t *testing.T) {
 	const thread = "1a1a1a1a-2222-4333-8444-555555555555"
 	refused := []struct{ body, code, way string }{
@@ -29,6 +31,14 @@ func TestHandLineRefusal(t *testing.T) {
 		{"  state: working\r\n", codeWorkingLineByHand, "aweb mail state working"},
 		{"state: read", codeReadLineByHand, "the stream bridge sends"},
 		{"state: read\nmore", codeReadLineByHand, "the stream bridge sends"},
+		{"agent: weasley-fix | The fix of the count", codeAgentLineByHand, `aweb spawn --for-thread <conversation_id> --doing "<what it does>"`},
+		{"agent: weasley-fix | The fix of the count\ntask: task-d13-28", codeAgentLineByHand, "a thread's own agent is never an agent line of it"},
+		{"  \n\tagent: weasley-fix | The fix", codeAgentLineByHand, "--doing"},
+		{"\r\nagent: weasley-fix | The fix\r\n", codeAgentLineByHand, "--doing"},
+		{"starting: luna-threads | Threads in aweb", codeStartingLineByHand, `aweb spawn --for-thread <conversation_id> --thread-title "<title>"`},
+		{"starting: luna-threads | Threads in aweb\ntask: task-d13-28", codeStartingLineByHand, "--thread-title"},
+		{" \t\nstarting: luna-threads | Threads", codeStartingLineByHand, "--thread-title"},
+		{"\r\n starting: luna-threads | Threads\r\n", codeStartingLineByHand, "--thread-title"},
 	}
 	for _, tc := range refused {
 		err := handLineRefusal(tc.body, thread, false)
@@ -43,18 +53,26 @@ func TestHandLineRefusal(t *testing.T) {
 			t.Errorf("%q: the refusal names the bridge's mark: %s", tc.body, err.message)
 		}
 	}
+	// The words of the two refusals, whole.
+	if err := handLineRefusal("agent: a | b", thread, false); err == nil || err.message != `this mail is an agent line (agent: ), which only aweb spawn --for-thread <conversation_id> --doing "<what it does>" sends, when it starts the agent; a thread's own agent is never an agent line of it; nothing was sent` {
+		t.Errorf("the agent line's refusal: %v", err)
+	}
+	if err := handLineRefusal("starting: a | b", thread, false); err == nil || err.message != `this mail is a starting line (starting: ), which only aweb spawn --for-thread <conversation_id> --thread-title "<title>" sends, when it starts the agent; nothing was sent` {
+		t.Errorf("the starting line's refusal: %v", err)
+	}
 	// A new thread has no ID yet: the way says where it goes.
 	if err := handLineRefusal("task: x", unknownConversation, false); err == nil || !strings.Contains(err.message, "--conversation-id <conversation_id> --task") {
 		t.Errorf("a new thread's task line: %v", err)
 	}
 	passes := []string{
-		"agent: weasley-fix | The fix of the count\ntask: task-d13-28",
-		"starting: luna-threads | Threads in aweb\ntask: task-d13-28",
 		"thinking: I look at the branch", "points: Two to go\n<items boxes><item>One</item></items>",
 		"title: Threads in aweb", "moved: " + thread, "dropped: " + thread,
 		"state: waiting for the review\non: task:fix-the-count", "state: idle", "state: workingly", "state:working",
 		"Task: the fix", "The task: the fix", "tasks: two", "Parent: the thread", "State: working", "State: read",
 		"My answer.\ntask: x", "My answer.\nstate: working", "",
+		"My answer.\nagent: weasley-fix | The fix", "The fix is in.\nstarting: luna-threads | Threads",
+		"Agent: weasley-fix | The fix", "agents: two", "agent:weasley-fix", "The agent: weasley-fix",
+		"Starting: luna-threads | Threads", "starting:luna-threads", "Starting tomorrow: the fix",
 	}
 	for _, body := range passes {
 		if err := handLineRefusal(body, thread, false); err != nil {
@@ -68,7 +86,7 @@ func TestHandLineRefusal(t *testing.T) {
 			t.Errorf("the bridge's %q: %v", body, err)
 		}
 	}
-	for _, body := range []string{"task: x", "parent: none"} {
+	for _, body := range []string{"task: x", "parent: none", "agent: weasley-fix | The fix", "starting: luna-threads | Threads"} {
 		if err := handLineRefusal(body, thread, true); err == nil {
 			t.Errorf("the bridge's mark let %q through", body)
 		}
@@ -102,6 +120,51 @@ func TestHandLineCheck(t *testing.T) {
 	}
 	if err := handLineCheck("state: read", thread, "did:aw:agent", true, who(nil)); err != nil {
 		t.Fatalf("the bridge's read line: %v", err)
+	}
+	// An agent's agent or starting line is refused, also with the bridge's
+	// mark; the person's own is a message.
+	for _, body := range []string{"agent: weasley-fix | The fix", "starting: luna-threads | Threads"} {
+		if err := handLineCheck(body, thread, "did:aw:agent", true, who(nil)); !errors.As(err, &r) || (r.code != codeAgentLineByHand && r.code != codeStartingLineByHand) {
+			t.Fatalf("an agent's %q: %v", body, err)
+		}
+		if err := handLineCheck(body, thread, person, false, who(nil)); err != nil {
+			t.Fatalf("the person's own %q: %v", body, err)
+		}
+	}
+}
+
+// Spawn's own send carries its line in its context: the hand check lets that
+// one line through, word for word, and only an agent or a starting line. No
+// other body, and no context without it, gets through.
+func TestSpawnThreadLine(t *testing.T) {
+	agentLine := formatAgentLine("weasley-fix", "The fix of the count", "task-d13-28")
+	startingLine := formatStartingLine("luna-threads", "Threads in aweb")
+	for _, line := range []string{agentLine, startingLine} {
+		ctx := withSpawnThreadLine(context.Background(), line)
+		if !spawnThreadLine(ctx, line) {
+			t.Errorf("spawn's own %q is refused", line)
+		}
+		// A permit is checked before the messaging client is read.
+		if err := checkHandLine(ctx, messaging{}, line, unknownConversation); err != nil {
+			t.Errorf("spawn's own %q: %v", line, err)
+		}
+		for _, other := range []string{line + " again", " " + line, "agent: someone-else | The fix", "starting: someone-else | Threads", "task: task-d13-28", "state: read"} {
+			if spawnThreadLine(ctx, other) {
+				t.Errorf("the permit of %q lets %q through", line, other)
+			}
+		}
+		if spawnThreadLine(context.Background(), line) {
+			t.Errorf("%q goes with no permit", line)
+		}
+	}
+	// A permit for a line that is not spawn's lets nothing through.
+	for _, line := range []string{"task: task-d13-28", "parent: none", "state: working", "state: read", "Hello."} {
+		if spawnThreadLine(withSpawnThreadLine(context.Background(), line), line) {
+			t.Errorf("a permit lets %q through", line)
+		}
+	}
+	if spawnThreadLine(withSpawnThreadLine(context.Background(), ""), "") {
+		t.Error("an empty permit lets an empty body through")
 	}
 }
 

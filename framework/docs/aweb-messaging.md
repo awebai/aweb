@@ -424,7 +424,10 @@ What the bridge does with each thing that arrives:
   `state: read` and a `state: working` that an agent writes in a mail
   (`read_line_by_hand`, `working_line_by_hand`), and lets the bridge's own two
   sends of them through by a mark in the environment of those runs alone,
-  which Claude and its commands never get. Nothing for a mail
+  which Claude and its commands never get. The mark lets no other line
+  through: a `task: `, `parent: `, `agent: ` or `starting: ` line is refused
+  with it too (`task_line_by_hand`, `parent_line_by_hand`,
+  `agent_line_by_hand`, `starting_line_by_hand`). Nothing for a mail
   of an agent, for a turn that sent a reply, or for a turn that ended in an
   error. A send that fails is tried again as the read mark is, while the
   bridge runs, under one message ID of its own in every try; a stop of the
