@@ -70,6 +70,12 @@ def docker_read(*argv):
     return None if read.returncode else read.stdout.split()
 
 
+# The CLI's and servers' JSON refusal words ("reason": "standing_denied"):
+# protocol vocabulary, never a value, so a failure record may keep them.
+REASON = re.compile(r'"(?:reason|code|error)"\s*:\s*"([a-z][a-z0-9_]{0,39})"')
+HTTP = re.compile(r"\bhttp ([1-5]\d\d)\b")  # the CLI's "aweb: http 403 ..."
+
+
 def terminal_outcome(answer):
     """A failed terminal call in fixed words: its exit status, the names of
     the walk's rules whose prompts came, in order, and its error's kind. An
@@ -89,7 +95,10 @@ def terminal_outcome(answer):
         kinds.append("raised")  # the child's failure, or a rule's answer raised
     if echoed:
         kinds.append("secret echoed")
-    return {"exit": answer["exit"], "prompts": list(answer["prompts"]), "error": kinds}
+    out = answer.get("stdout") or ""
+    return {"exit": answer["exit"], "prompts": list(answer["prompts"]), "error": kinds,
+            "http": sorted({int(n) for n in HTTP.findall(out)}),
+            "reasons": sorted(set(REASON.findall(out)))}  # fmt: skip
 
 
 def label(argv):
@@ -274,6 +283,7 @@ class Walk:
             return answer["stdout"]
         say(json.dumps(answer, indent=1).replace("\\n", "\n"))
         if answer["exit"] != 0 or answer["error"]:
+            WHERE["terminal"] = terminal_outcome(answer)
             raise SystemExit(f"{command}: exit {answer['exit']}, {answer['error']}")
         return answer["stdout"]
 
