@@ -475,9 +475,9 @@ process.stdin.on('data', keys => {
   const model = "anthropic/fixture-model";
   const { error: bare } = run(...spawnArgs, "--name", "bare", "--model", model);
   assert.equal(bare?.code, "E_OPENCODE_CREDENTIAL_MISSING", JSON.stringify(bare));
-  assert.match(bare.message, /no credential for anthropic/);
+  assert.match(bare.message, /no API key for anthropic, the provider of the model anthropic\/fixture-model, so nothing was started/);
+  assert.ok(bare.message.includes(` add this line to ${join(env.OATS_HOME_DIR, "config", "launch-configs.yaml")} `), bare.message);
   assert.match(bare.message, /OPENCODE_PROVIDER_API_KEY: \{ fromFile: /);
-  assert.match(bare.message, /nothing was started/);
   const { error: unlaunched } = run(...spawnArgs, "--name", "bare", "--model", model, "--no-launch");
   assert.equal(unlaunched?.code, "E_OPENCODE_CREDENTIAL_MISSING");
   assert.deepEqual(made(), []);
@@ -498,8 +498,8 @@ process.stdin.on('data', keys => {
   await waitFor("the first opencode start", () => starts().length === 1);
   const [first] = starts();
   assert.equal(first.cwd, realpathSync(home));
-  assert.deepEqual(first.argv, ["--model", model, "--prompt", "Read TASK.md in this directory first: it is your briefing and your task."]);
-  assert.deepEqual(JSON.parse(first.config), { enabled_providers: ["anthropic"], provider: { anthropic: { options: { apiKey: "{env:OPENCODE_PROVIDER_API_KEY}" } } } });
+  assert.deepEqual(first.argv, ["--standalone", "--prompt", "Read TASK.md in this directory first: it is your briefing and your task."]);
+  assert.deepEqual(JSON.parse(first.config), { model, enabled_providers: ["anthropic"], provider: { anthropic: { options: { apiKey: "{env:OPENCODE_PROVIDER_API_KEY}" } } } });
   assert.equal(first.credential, createHash("sha256").update("fixture-provider-key").digest("hex"));
   const recorded = readFileSync(join(home, "instance.json"), "utf8");
   assert.equal(recorded.includes("fixture-provider-key"), false, "the home records the reference, never the key");
@@ -520,13 +520,16 @@ process.stdin.on('data', keys => {
   succeeded("start", "worker", "--model", "openrouter/fixture-model", "--yolo");
   await waitFor("the second opencode start", () => starts().length === 2);
   const second = starts()[1];
-  assert.deepEqual(second.argv, ["--model", "openrouter/fixture-model", "--auto", "--prompt", "Read TASK.md in this directory first: it is your briefing and your task."]);
+  assert.deepEqual(second.argv, ["--standalone", "--auto", "--prompt", "Read TASK.md in this directory first: it is your briefing and your task."]);
+  assert.equal(JSON.parse(second.config).model, "openrouter/fixture-model");
   assert.deepEqual(JSON.parse(second.config).enabled_providers, ["openrouter"]);
   succeeded("stop", "worker");
 
   // The key gone from the machine: the next start is refused, and nothing runs.
   writeFileSync(key, "\n");
-  assert.equal(run("start", "worker").error?.code, "E_OPENCODE_CREDENTIAL_MISSING");
+  const { error: emptied } = run("start", "worker");
+  assert.equal(emptied?.code, "E_OPENCODE_CREDENTIAL_MISSING");
+  assert.ok(emptied.message.includes(`The key file ${key} is empty`), emptied.message);
   assert.equal(starts().length, 2);
 });
 

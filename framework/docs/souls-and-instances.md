@@ -290,24 +290,29 @@ The launch and input rules come from the [upstream OATS Antigravity adapter](htt
 
 ### opencode
 
-Select it with `aweb spawn <soul> --team <team> --harness opencode`, or set
-`launch.harness: opencode` in the soul. The launcher looks up `opencode` on
-the pane's `PATH` or uses the configured `executable`, and starts its
-terminal interface in the agent's home: `opencode run` answers once and
-exits, so it could not be woken.
+Select it with `aweb spawn <soul> --team <team> --harness opencode --model
+<provider>/<model>`, or set `launch.harness: opencode` in the soul. This is
+opencode 2 (checked against 2.6.7, the GitHub release); opencode 1, the
+`opencode-ai` package on npm, is not supported. The launcher looks up
+`opencode` on the pane's `PATH` or uses the configured `executable`, and
+starts its terminal interface in the agent's home with a server of its own
+(`--standalone`): `opencode run` answers once and exits, so it could not be
+woken, and the OS user's shared background service has another environment.
 
 opencode with no credential does not stop: it works on a free hosted model
-of its own (opencode 1.19.6). So an opencode start has two requirements,
+of its own (seen on 2.6.7). So an opencode start has two requirements,
 checked before anything is made or started:
 
 - **A model that names its provider:** `--model <provider>/<model>`, such as
-  `anthropic/claude-sonnet-4-5`, on the command, in the launch configuration
-  or in the soul. A bare model id names no provider. Without a model the
-  start is refused with `E_OPENCODE_MODEL_REQUIRED`.
+  `anthropic/claude-haiku-4-5`, on the command, in the launch configuration
+  or in the soul (`opencode models` lists them). A bare model id names no
+  provider. Without a model the start is refused with
+  `E_OPENCODE_MODEL_REQUIRED`.
 - **That provider's API key,** in the launch's environment as
   `OPENCODE_PROVIDER_API_KEY`. Without it, or with an empty one, the start
-  is refused with `E_OPENCODE_CREDENTIAL_MISSING`. A provider's own
-  variable, such as `ANTHROPIC_API_KEY`, does not count.
+  is refused with `E_OPENCODE_CREDENTIAL_MISSING`, which names the file and
+  the line to add. A provider's own variable, such as `ANTHROPIC_API_KEY`,
+  does not count.
 
 Give the key through the
 [machine launch configurations](configuration.md#this-machines-launch-configurations),
@@ -317,7 +322,7 @@ by reference, so that no file of the organisation or of the agent holds it:
 launch-configs:
   opencode:
     harness: opencode
-    model: anthropic/claude-sonnet-4-5
+    model: anthropic/claude-haiku-4-5
     default: true
     env:
       OPENCODE_PROVIDER_API_KEY: { fromFile: /srv/oats-team/team/login/opencode-token }
@@ -328,12 +333,17 @@ that file ([harness credentials](servers.md#harness-credentials)). Starting
 with another model, `aweb start <agent> --model <provider>/<model>`, needs
 that provider's key in the same variable.
 
-Every opencode start sets `OPENCODE_CONFIG_CONTENT` for its pane: it enables
-only the provider the model names, with `OPENCODE_PROVIDER_API_KEY` as its
-key. A launch configuration or a capability that sets
-`OPENCODE_CONFIG_CONTENT` itself is refused (`E_LAUNCH_ENV_CONFLICT`); other
-opencode settings belong in opencode's own configuration file. A model the
-provider does not have is opencode's to report, in the agent's terminal.
+Every opencode start sets `OPENCODE_CONFIG_CONTENT` for its pane: the model,
+only that model's provider enabled, and `OPENCODE_PROVIDER_API_KEY` as its
+key. opencode's terminal interface takes no model on its command line, so
+the `--model` the recorded command shows is not in what runs. A launch
+configuration or a capability that sets `OPENCODE_CONFIG_CONTENT` itself is
+refused (`E_LAUNCH_ENV_CONFLICT`). With a wrong key opencode fails on that
+provider and answers from no other. An opencode configuration file of the
+OS user (`~/.config/opencode/`) or in the agent's home can enable other
+providers again: that file is the person's own to set, and a new machine
+has none. A model id the provider does not list is opencode's to resolve,
+within that provider.
 
 opencode reads the agent's `AGENTS.md` and `.agents/skills` from its home,
 and the initial prompt tells it to read `TASK.md`. `yolo` is opencode's

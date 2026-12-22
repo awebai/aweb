@@ -2946,7 +2946,8 @@ function claudeLoginCredential({ harness, launch, configEnv = {}, hooksEnv = {} 
 /** What an opencode launch must have before anything starts, since opencode itself refuses
  *  nothing (opencodeProviderEnv): a model that names its provider, and that provider's credential
  *  in the launch's environment under OPENCODE_CREDENTIAL_ENV, with a value. `configEnv` values
- *  are literals or references, read from `env` as the launch reads them; never printed. */
+ *  are literals or references, read from `env` as the launch reads them; never printed. Each
+ *  refusal says the one thing to do next, to a person who has not met launch configurations. */
 function opencodeLaunchRefusal({ harness, model, configEnv = {}, hooksEnv = {}, env = process.env }) {
   if (harness !== "opencode") return null;
   if (Object.hasOwn(configEnv, OPENCODE_CONFIG_ENV) || Object.hasOwn(hooksEnv, OPENCODE_CONFIG_ENV)) return { code: "E_LAUNCH_ENV_CONFLICT", message: `${OPENCODE_CONFIG_ENV} is set by every opencode launch, which confines opencode to its model's provider, and cannot be set by a launch configuration or a capability; put opencode's settings in its own configuration file; nothing was started` };
@@ -2955,7 +2956,11 @@ function opencodeLaunchRefusal({ harness, model, configEnv = {}, hooksEnv = {}, 
   const value = typeof set === "string" ? set : isLaunchEnvReference(set) ? referenceValue(set, env) : undefined;
   if (typeof value === "string" && value.trim()) return null;
   const provider = model.slice(0, model.indexOf("/"));
-  return { code: "E_OPENCODE_CREDENTIAL_MISSING", message: `opencode has no credential for ${provider}, the provider of its model ${model}: this launch sets no ${OPENCODE_CREDENTIAL_ENV}, or an empty one. Install that provider's API key with oats harness token set opencode --server <id>, and name its file in the launch configuration: env: { ${OPENCODE_CREDENTIAL_ENV}: { fromFile: <the delivered opencode-token> } }. opencode is never started on another provider; nothing was started` };
+  const why = `opencode has no API key for ${provider}, the provider of the model ${model}, so nothing was started: it is never started on another provider.`;
+  // A key that is named and empty: the one thing to do is to fill what is named.
+  if (set?.fromFile !== undefined) return { code: "E_OPENCODE_CREDENTIAL_MISSING", message: `${why} The key file ${set.fromFile} is empty: put ${provider}'s API key in it, on one line, and run this again` };
+  if (set !== undefined) return { code: "E_OPENCODE_CREDENTIAL_MISSING", message: `${why} ${OPENCODE_CREDENTIAL_ENV} is set, and empty${set?.fromEnv !== undefined ? ` (it is read from ${set.fromEnv})` : ""}: give it ${provider}'s API key and run this again` };
+  return { code: "E_OPENCODE_CREDENTIAL_MISSING", message: `${why} Put ${provider}'s API key, on one line, in a file only you can read, add this line to ${machineLaunchConfigsFile()} with that file's path in it, and run this again: launch-configs: { opencode: { harness: opencode, default: true, env: { ${OPENCODE_CREDENTIAL_ENV}: { fromFile: /absolute/path/to/the/key } } } }` };
 }
 /** The selection a start makes: which configuration (explicit name, "none",
  *  a frozen recipe's, or the soul's default), and from it the harness and
@@ -3177,28 +3182,33 @@ const CODEX_TOOL_PATH = `-c "shell_environment_policy.set.PATH=\\"$PATH\\""`;
 const OPENCODE_CREDENTIAL_ENV = "OPENCODE_PROVIDER_API_KEY";
 /** opencode's inline configuration, which every opencode launch sets (opencodeProviderEnv). */
 const OPENCODE_CONFIG_ENV = "OPENCODE_CONFIG_CONTENT";
-const opencodeModelRequired = () => "an opencode agent needs its model named, as --model <provider>/<model> (anthropic/claude-sonnet-4-5, say) or in its launch configuration or soul: with none, opencode chooses a provider itself, and with no key that is a free hosted one nobody chose; nothing was started";
+const opencodeModelRequired = () => "opencode must be told which model to use, so nothing was started: left to itself it chooses a provider, and with no key that is a free hosted one nobody chose. Add --model <provider>/<model> to this command (--model anthropic/claude-haiku-4-5, say; opencode models lists them)";
 /** opencode with no credential runs on its own free hosted models, and with
- *  `enabled_providers` naming one provider offers no other's (both seen on opencode 1.19.6:
- *  `opencode models`). So the pane confines it to the one provider its model names
- *  (`enabled_providers`), whose key is the launch's credential, read by opencode from its
- *  environment (`{env:…}`: the value is in no argument and no file). Derived from the `--model` the
- *  command runs, so a start with another model is confined to that model's provider: execution
- *  only, like the shim's PATH; the persisted bytes never carry it. It goes last in the prefix. */
+ *  `enabled_providers` naming one provider offers no other's (both seen on opencode 2.6.7:
+ *  `opencode models --standalone`, and a wrong key fails on that provider). So the pane confines
+ *  it to the one provider its model names, whose key is the launch's credential, read by opencode
+ *  from its environment (`{env:…}`: the value is in no argument and no file). The model goes the
+ *  same way, as opencode's terminal interface takes none on its command line. Derived from the
+ *  `--model` the command carries, so a start with another model is confined to that model's
+ *  provider: execution only, like the shim's PATH; the persisted bytes never carry it. It goes
+ *  last in the prefix. An opencode configuration file of the OS user or in the agent's home can
+ *  widen it again (seen on 2.6.7): that file is the person's own to set. */
 function opencodeProviderEnv(tokens, modelIndex, harness) {
   if (harness !== "opencode") return [];
   return [`${OPENCODE_CONFIG_ENV}=${shq(opencodeProviderConfig(modelIndex >= 0 ? tokens[modelIndex].value : ""))}`];
 }
-/** The inline configuration that confines opencode to `model`'s provider (opencodeProviderEnv). A
- *  model that names no provider is never run. */
+/** The inline configuration of an opencode launch on `model` (opencodeProviderEnv). A model that
+ *  names no provider is never run. */
 function opencodeProviderConfig(model) {
   if (!model || !resolveModelPreference(model, "opencode")) throw oatsError("E_OPENCODE_MODEL_REQUIRED", opencodeModelRequired());
   const provider = model.slice(0, model.indexOf("/"));
-  return JSON.stringify({ enabled_providers: [provider], provider: { [provider]: { options: { apiKey: `{env:${OPENCODE_CREDENTIAL_ENV}}` } } } });
+  return JSON.stringify({ model, enabled_providers: [provider], provider: { [provider]: { options: { apiKey: `{env:${OPENCODE_CREDENTIAL_ENV}}` } } } });
 }
-/** The binary and its arguments as the execution runs them. */
-function executionArgv(tokens, binary, harness) {
-  const texts = tokens.slice(binary).map((t) => t.text);
+/** The binary and its arguments as the execution runs them. opencode's `--model` pair is left
+ *  out: its model is in its inline configuration (opencodeProviderEnv). */
+function executionArgv(tokens, binary, harness, modelIndex) {
+  const run = harness === "opencode" && modelIndex >= 0 ? tokens.filter((_, k) => k !== modelIndex && k !== modelIndex - 1) : tokens;
+  const texts = run.slice(binary).map((t) => t.text);
   if (harness === "codex") texts.splice(1, 0, CODEX_TOOL_PATH);
   return texts;
 }
@@ -3206,7 +3216,7 @@ function executionArgv(tokens, binary, harness) {
  *  first on PATH. The persisted bytes never carry it (they stay a shape parseLaunchCommand reads). */
 export function launchShellCommand(command, home, harness) {
   const { tokens, binary, modelIndex } = parseLaunchCommand(command);
-  return [...shimPathPrefix(tokens, binary, home), ...opencodeProviderEnv(tokens, modelIndex, harness), ...executionArgv(tokens, binary, harness)].join(" ");
+  return [...shimPathPrefix(tokens, binary, home), ...opencodeProviderEnv(tokens, modelIndex, harness), ...executionArgv(tokens, binary, harness, modelIndex)].join(" ");
 }
 
 /** The deployment directory a home belongs to: the one its spawn recorded, else the nearest
@@ -3292,12 +3302,14 @@ function trustAgentHome({ harness, home, launch, launchConfig }) {
  *  answered by the launch-prompt controller (lib/antigravity-screen.mjs), never by a flag or a
  *  write to agy's settings.
  *
- *  opencode starts as its terminal interface in the home, which is what a wake types into
- *  (`opencode run` answers once and exits). It reads the home's AGENTS.md and .agents/skills
- *  itself, takes its model as `--model <provider>/<model>`, yolo as `--auto` (approve what its
- *  configuration does not deny) and the task pointer as `--prompt`, which it submits at start. An
- *  opencode launch always names a model and has that provider's credential (opencodeLaunchRefusal),
- *  and its pane confines it to that provider (opencodeProviderEnv).
+ *  opencode (2.x) starts as its terminal interface in the home, which is what a wake types into
+ *  (`opencode run` answers once and exits), with a server of its own (`--standalone`): by default
+ *  it would use the OS user's shared background service, which has another environment. It reads
+ *  the home's AGENTS.md and .agents/skills itself, takes yolo as `--auto` (approve what its
+ *  configuration does not deny) and the task pointer as `--prompt`, which it submits at start.
+ *  The command carries `--model <provider>/<model>` as every harness's does; what runs carries it
+ *  in opencode's inline configuration instead (executionArgv, opencodeProviderEnv). An opencode
+ *  launch always names a model and has that provider's credential (opencodeLaunchRefusal).
  *
  *  `resume` ({ sessionId, prompt }, feature session-resume): the same launch continuing the harness's
  *  own conversation. Claude takes `--resume <id>` among its own options, before contributed ones, and
@@ -3340,7 +3352,7 @@ export function renderLaunchRecipe(recipe, { home, instance, redact = false, tru
   } else if (harness === "opencode") {
     // A lost opencode session starts fresh (resume-unproven): no resume selector is ever asked for.
     if (resume) throw new Error("renderLaunchRecipe: opencode has no resume rendering");
-    cmdline = `${shq(executable)}${model ? ` --model ${shq(model)}` : ""}${yolo ? " --auto" : ""} --prompt ${shq(TASK_PROMPT.opencode)}${tail}`;
+    cmdline = `${shq(executable)} --standalone${model ? ` --model ${shq(model)}` : ""}${yolo ? " --auto" : ""} --prompt ${shq(TASK_PROMPT.opencode)}${tail}`;
   } else {
     // Decision 13: pi starts NORMALLY — its own skill discovery (~/.pi/agent/skills,
     // .agents/skills up the tree, so the instance's copied capability skills are
@@ -3376,7 +3388,7 @@ function nativeRecordCommand(command, home, harness, { start, scope } = {}) {
   // A harness whose transcripts the recorder doesn't know (agy keeps its own under the user's
   // ~/.gemini) runs with no native start: nothing of it is captured, and nothing is refused.
   const id = nativeRecorded(harness) ? start ?? prepareNativeStart(home, harness) : null;
-  const inner = `${id ? `${shq(process.execPath)} ${shq(recorder)} ${shq(home)} ${shq(id)} ${shq(harness)} ${shq(JSON.stringify(args))} && ` : ""}exec ${executionArgv(tokens, binary, harness).join(" ")}`;
+  const inner = `${id ? `${shq(process.execPath)} ${shq(recorder)} ${shq(home)} ${shq(id)} ${shq(harness)} ${shq(JSON.stringify(args))} && ` : ""}exec ${executionArgv(tokens, binary, harness, modelIndex).join(" ")}`;
   const wrapper = scope ? agentScopeArgv(scope, agentScopeUnit({ home })).map(shq) : [];
   return `${[...shimPathPrefix(tokens, binary, home), ...opencodeProviderEnv(tokens, modelIndex, harness), ...wrapper].join(" ")} /bin/sh -c ${shq(inner)}`;
 }
@@ -5845,8 +5857,8 @@ ${task.trim() ? `\n## Task\n\n${task.trim()}\n` : "\nNo task was provided at spa
               ambient: ["user-global skills (~/.agents/skills, ~/.gemini/config/skills) and agy's built-ins", "the user's agy settings, trusted workspaces, conversations and sign-in (~/.gemini/antigravity-cli)"],
               why: yolo ? "agy keeps the user's native configuration, with its permission prompts skipped by the OATS yolo setting." : "agy keeps the user's native configuration and agent mode, including its permission dialogs.",
             } : harness === "opencode" ? {
-              oatsComposed: "skills via .agents/skills; instructions via AGENTS.md; task via initial prompt (--prompt)",
-              curtailed: ["every provider but the model's own (OPENCODE_CONFIG_CONTENT enabled_providers)"],
+              oatsComposed: "skills via .agents/skills; instructions via AGENTS.md; task via initial prompt (--prompt); model and its provider's key via OPENCODE_CONFIG_CONTENT",
+              curtailed: ["every provider but the model's own (enabled_providers), unless the user's or the home's own opencode configuration enables one", "the user's shared opencode background service (--standalone)"],
               ambient: ["user and ancestor instructions (AGENTS.md, CLAUDE.md)", "user, project and ancestor skills", "the user's and the project's opencode configuration, agents, plugins and MCP servers"],
               why: yolo ? "opencode keeps the user's native configuration, with what it does not deny approved by the OATS yolo setting (--auto)." : "opencode keeps the user's native configuration and permission rules; only its providers are confined, to the one the launch's model names.",
             } : {

@@ -17,7 +17,7 @@ For a team container reached over the same SSH route, see
 | pi | `pi` (the default) | `pi --append-system-prompt <home>/AGENTS.md --approve --name <instance> [--model m] @TASK.md` |
 | Claude Code | `claude` | `claude [--model m] -- '@TASK.md'` |
 | Codex | `codex` | `codex --cd <home> [--model m] -- 'Read TASK.md in this directory first: it is your briefing and your task.'` |
-| opencode | `opencode` | `opencode --model <provider>/<model> --prompt 'Read TASK.md in this directory first: it is your briefing and your task.'` ([opencode](souls-and-instances.md#opencode)) |
+| opencode | `opencode` | `opencode --standalone --prompt 'Read TASK.md in this directory first: it is your briefing and your task.'`, with the model in `OPENCODE_CONFIG_CONTENT` ([opencode](souls-and-instances.md#opencode)) |
 
 Each harness starts in the instance home with its own native settings,
 authentication and skill discovery. The command line also carries the
