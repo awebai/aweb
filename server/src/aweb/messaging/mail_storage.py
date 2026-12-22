@@ -19,6 +19,8 @@ from pgdbm import TransactionManager
 from aweb.agent_wake import did_wake_key, record_did_wakes
 from aweb.attachment_service import attachment_transaction
 from aweb.db import TransactionInfra
+from aweb.human_kind import human_predicate_sql
+from aweb.identity_binding import IdentityProjectionField, verified_identity_field_sql
 from aweb.messaging.kinds import ContentMode, MessagePriorityValue, MessageKind
 from aweb.messaging.message_replay import (
     StoredMessageClaim,
@@ -154,6 +156,31 @@ def _optional_uuid(value: str | UUID | None, *, field: str) -> UUID | None:
         raise ValidationError(f"Invalid {field} format") from exc
 
 
+async def _person_actor(db, *, team_id: str, did: str) -> str | None:
+    """The one current human actor whose verified stable ID is did, in team_id.
+
+    It is the actor that the participant stream's recheck admits for a mail
+    signed to that ID (routes/mail_changes.py, _attributed_conversation).
+    The plain did_aw match lets idx_agents_did_aw serve the read; the
+    verified projection decides.
+    """
+    if not did.startswith("did:aw:"):
+        return None
+    rows = await db.fetch_all(
+        f"""
+        SELECT a.agent_id FROM {{{{tables.agents}}}} a
+        WHERE a.team_id = $1 AND a.deleted_at IS NULL
+          AND a.did_aw = $2
+          AND {human_predicate_sql("a")}
+          AND {verified_identity_field_sql(IdentityProjectionField.STABLE_DID, agent="a")} = $2
+        LIMIT 2
+        """,
+        team_id,
+        did,
+    )
+    return str(rows[0]["agent_id"]) if len(rows) == 1 else None
+
+
 @attachment_transaction("mail")
 async def store_mail(db, *, message: MailStorageInput) -> StoredMail:
     """Write one already admitted mail and retain its exact attestation.
@@ -284,10 +311,17 @@ async def store_mail(db, *, message: MailStorageInput) -> StoredMail:
 
     changes: list[ChangeTarget] = []
     if conversation_id is not None and message.local_team_id:
+        # Alias and ID routes to a person store no recipient actor. The
+        # person's passive change still names their one current actor in
+        # this team, so their participant stream hears an agent's mail and
+        # an agent's resolve or reopen (routes/mail_changes.py).
+        recipient_actor = message.recipient.agent_id or await _person_actor(
+            aweb_db, team_id=message.local_team_id, did=to_did
+        )
         for actor_id, did in dict.fromkeys(
             (
                 (message.sender.agent_id, message.sender.did),
-                (message.recipient.agent_id, to_did),
+                (recipient_actor, to_did),
             )
         ):
             if actor_id:
