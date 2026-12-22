@@ -3,7 +3,7 @@
 // records what the launcher saw. Run by hand or by the gate on a disposable user; no test runs it.
 //
 //   node opencode-launch-walk.mjs --root <empty dir> --out <dir> --label <word> [--count 15]
-//        [--model anthropic/claude-haiku-4-5] [--checkout <framework dir>] [--] <the aweb command and its leading words>
+//        [--model anthropic/claude-haiku-4-5] [--start-limit 120] [--checkout <framework dir>] [--] <the aweb command and its leading words>
 //
 // e.g. `... -- aweb` for the installed pair. From a checkout, which has no released pair to fetch:
 // `... --checkout framework -- node framework/aweb-framework` (it then serves that checkout's own
@@ -91,6 +91,7 @@ function run(...args) {
   try { return JSON.parse(r.stdout); } catch {}
   try { return JSON.parse(last); } catch { return { ok: false, error: { code: "E_WALK", message: `no JSON answer (exit ${r.status}): ${(r.stderr || r.stdout).trim().slice(-600)}` } }; }
 }
+const START_LIMIT_MS = Number(flag("start-limit", "120")) * 1000;
 /** One spawn, with `watch` called every 40 ms while it runs. */
 function start(name, watch) {
   if (!watch) return Promise.resolve(run("spawn", "helper", "--team", "product", "--harness", "opencode", "--name", name));
@@ -99,11 +100,27 @@ function start(name, watch) {
     let stdout = "", stderr = "";
     child.stdout.on("data", (d) => { stdout += d; }); child.stderr.on("data", (d) => { stderr += d; });
     const timer = setInterval(watch, 40);
-    const limit = setTimeout(() => child.kill("SIGKILL"), 120_000);
-    const done = (answer) => { clearInterval(timer); clearTimeout(limit); resolve(answer); };
+    let settled = false;
+    const done = (answer) => { if (settled) return; settled = true; clearInterval(timer); clearTimeout(limit); resolve(answer); };
+    // At the limit the child is stopped and its pipes are let go: a descendant holding them open
+    // must not delay the answer, and the caller retires whatever the start left.
+    const limit = setTimeout(() => {
+      child.kill("SIGKILL"); child.stdout.destroy(); child.stderr.destroy();
+      done({ ok: false, error: { code: "E_WALK_TIMEOUT", message: `the start did not return within ${START_LIMIT_MS / 1000} s and was stopped` } });
+    }, START_LIMIT_MS);
     child.on("error", (e) => done({ ok: false, error: { code: "E_WALK", message: e.message } }));
-    child.on("close", (status) => { try { done(JSON.parse(stdout.trim().split("\n").at(-1) ?? "")); } catch { done({ ok: false, error: { code: "E_WALK", message: `no JSON answer (exit ${status ?? "none: stopped after 120 s"}): ${(stderr || stdout).trim().slice(-600)}` } }); } });
+    child.on("close", (status) => { try { done(JSON.parse(stdout.trim().split("\n").at(-1) ?? "")); } catch { done({ ok: false, error: { code: "E_WALK", message: `no JSON answer (exit ${status}): ${(stderr || stdout).trim().slice(-600)}` } }); } });
   });
+}
+/** Whether tmux says the server on `pane`'s socket is gone: "gone", "there", or the words of a call
+ *  that answered neither, which proves nothing. */
+function serverState(pane, ...args) {
+  const r = spawnSync("tmux", ["-u", "-S", pane.socket, ...args], { encoding: "utf8", env, timeout: 10_000 });
+  if (r.status === 0) return { state: "there", out: r.stdout };
+  const said = (r.error?.message ?? r.stderr ?? "").trim();
+  if (!r.error && /no server running|error connecting to .*\((No such file or directory|Connection refused)\)/.test(said)) return { state: "gone" };
+  if (!r.error && /can't find session/.test(said)) return { state: "there", out: "" };
+  return { state: "unknown", said: said || `exit ${r.status}` };
 }
 const paneOf = (home) => { try { return JSON.parse(readFileSync(join(home, "instance.json"), "utf8")).tmux ?? null; } catch { return null; } };
 const tmux = (pane, ...args) => execFileSync("tmux", ["-u", "-S", pane.socket, ...args], { encoding: "utf8", env, timeout: 10_000, stdio: ["ignore", "pipe", "pipe"] });
@@ -165,12 +182,21 @@ for (let n = 1; n <= count; n++) {
     server = pane ?? server;
     const retired = run("retire", name, "--force");
     let left = existsSync(home) ? `its home is still there (${home})` : "";
-    // A tmux server that is gone, or a session without the window, both say the pane ended.
-    if (!left && pane) { try { if (tmux(pane, "list-windows", "-t", `=${pane.session}`, "-F", "#{window_name}").split("\n").includes(pane.window)) left = `its tmux window is still there (${pane.window} in ${pane.session} on ${pane.socket})`; } catch {} }
-    if (left) { unclean++; say(`${n}: NOT CLEANED UP: ${left}; retire answered ${retired.ok ? "ok" : `${retired.error?.code ?? "?"}: ${retired.error?.message ?? ""}`}`); }
+    // A server that tmux says is gone, or a session it lists without the window, says the pane ended.
+    // A call that answered neither proves nothing, and counts as left behind.
+    if (!left && pane) {
+      const seen = serverState(pane, "list-windows", "-t", `=${pane.session}`, "-F", "#{window_name}");
+      if (seen.state === "unknown") left = `its tmux window could not be looked for (${seen.said})`;
+      else if (seen.state === "there" && seen.out.split("\n").includes(pane.window)) left = `its tmux window is still there (${pane.window} in ${pane.session} on ${pane.socket})`;
+    }
+    if (left) { unclean++; say(`${n}: NOT CLEANED UP: ${left}; retire answered ${retired.error ? `${retired.error.code}: ${retired.error.message}` : "without an error"}`); }
   }
 }
 // The launch's tmux server is the walk's own: it ends with the walk.
-if (server) { try { tmux(server, "kill-server"); } catch {} }
-say(`${typed} of ${count} starts typed the task (${label}); ${unclean ? `${unclean} left something behind` : "every start was retired and left nothing"}`);
+if (server) {
+  if (serverState(server, "kill-server").state === "unknown") say("the walk's tmux server did not take kill-server");
+  const after = serverState(server, "list-sessions");
+  if (after.state !== "gone") { unclean++; say(`NOT CLEANED UP: the walk's tmux server on ${server.socket} ${after.state === "there" ? "is still running" : `could not be shown to have ended (${after.said})`}`); }
+}
+say(`${typed} of ${count} starts typed the task (${label}); ${unclean ? `${unclean} thing(s) left behind or not shown gone` : "every start was retired and left nothing"}`);
 process.exit(typed === count && !unclean ? 0 : 1);
