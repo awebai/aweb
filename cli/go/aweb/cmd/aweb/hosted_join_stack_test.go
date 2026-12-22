@@ -159,7 +159,7 @@ func TestHostedJoinInstallsThroughTheSelectedCustodyItSignedWith(t *testing.T) {
 	atTerminal(t, nil)
 	// The first-run analysis, J31 and J32: said once, with the command, and
 	// no code in the words.
-	if err := root.Execute(); err == nil || out.String() != "You were not let in to "+teamID+".\n"+teamID+" already has a member named taken. Run the same join again with another name, in place of NAME:\n\n  aweb team join --name NAME\n" || strings.Contains(errOut.String(), "already has") {
+	if err := root.Execute(); err == nil || out.String() != "You were not let in to "+teamID+".\n"+teamID+" already has a member named taken. Run the same join again with --name and another name in place of that one, and paste the same invitation.\n" || strings.Contains(errOut.String(), "already has") {
 		t.Fatalf("joining under a taken name: %v\nOUT %q\nERR %q", err, out.String(), errOut.String())
 	}
 	// Where the invitation gives the name, another cannot be given.
@@ -177,7 +177,9 @@ func TestHostedJoinInstallsThroughTheSelectedCustodyItSignedWith(t *testing.T) {
 	errOut.Reset()
 	root = newRootCommand(&out, &errOut)
 	root.SetIn(strings.NewReader(token + "\n12345678\n"))
-	root.SetArgs([]string{"team", "join", "--address", cert.Alias + "@example.test", "--json"})
+	// The same join as the refused one, with only the name changed, as J32
+	// says, goes through.
+	root.SetArgs([]string{"team", "join", "--address", cert.Alias + "@example.test", "--name", cert.Alias, "--json"})
 	atTerminal(t, nil)
 	if err := root.Execute(); err != nil {
 		t.Fatalf("the hosted join: %v\n%s%s", err, out.String(), errOut.String())

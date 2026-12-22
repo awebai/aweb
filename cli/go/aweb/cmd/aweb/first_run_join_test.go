@@ -21,7 +21,7 @@ func TestTheInvitationRefusalsInWords(t *testing.T) {
 		"J25, nothing given":                {"", nil, none},
 		"J25, nothing given, an email join": {"", []string{"--hosted", "--address", "bob@example.com"}, none},
 		"J28, no address": {hostedToken(t, "https://app.example.test/api") + "\n", []string{"--hosted"},
-			"This invitation is for an email address, and aweb needs to know which. Run this with the address it was sent to in place of EMAIL, and paste the invitation again:\n\n  aweb team join --address EMAIL"},
+			"This invitation is for an email address, and aweb needs to know which. Run the same command again with --address and the address it was sent to added, and paste the invitation again."},
 	} {
 		_, err := runJoin(t, c.stdin, c.args...)
 		var not *refusal

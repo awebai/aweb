@@ -137,7 +137,9 @@ func runHostedJoin(cmd *cobra.Command, input *hostedJoinInput, raw string, perso
 	}
 	if address == "" {
 		// The first-run analysis, J28.
-		return usage("This invitation is for an email address, and aweb needs to know which. Run this with the address it was sent to in place of EMAIL, and paste the invitation again:\n\n  aweb team join --address EMAIL")
+		// The first-run analysis, J28. The person reruns their own command, so
+		// the flags they gave stay (aweb-expert-reviewer's return of PR 586).
+		return usage("This invitation is for an email address, and aweb needs to know which. Run the same command again with --address and the address it was sent to added, and paste the invitation again.")
 	}
 	readCode := func(ctx context.Context) (string, error) {
 		if err := ctx.Err(); err != nil {
@@ -390,8 +392,10 @@ func admitHosted(ctx context.Context, cmd *cobra.Command, person *personSelectio
 			if claim.AliasHint != nil {
 				return none, refuse(nameTaken, "%s already has a member named %s, the name this invitation gives you. Ask the person who invited you for an invitation with another name.", target.TeamID, target.Name)
 			}
-			// The first-run analysis, J32.
-			return none, refuse(nameTaken, "%s already has a member named %s. Run the same join again with another name, in place of NAME:\n\n  aweb team join --name NAME", target.TeamID, target.Name)
+			// The first-run analysis, J32: the person's own join, with only the
+			// name changed, keeps every other flag they gave (aweb-expert-
+			// reviewer's return of PR 586).
+			return none, refuse(nameTaken, "%s already has a member named %s. Run the same join again with --name and another name in place of that one, and paste the same invitation.", target.TeamID, target.Name)
 		}
 		if err != nil || admission.Status == "admitted" {
 			return admission, err
