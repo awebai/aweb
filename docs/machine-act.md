@@ -1,0 +1,232 @@
+# Machine act: `aweb.machine-act/1`
+
+Status: **experimental public contract**, on `one-organisation` (aweb-aein.5,
+aweb-aein.27). Owner: the aweb OSS servers lane. This document is the source of
+truth for the request a machine's owner signs so that the machine starts or
+stops an agent, or says what it runs, with nobody at its terminal; and for the
+machine's signed answer. Its vector is
+[`docs/vectors/machine-act-v1.json`](vectors/machine-act-v1.json), and its Go
+authority is `cli/go/aweb/awid/machineact.go`, which regenerates the vector
+byte for byte. The machine's half is `cli/go/aweb/cmd/aweb/machine_act.go`
+(the checks and what each act runs) and `machine_act_service.go` (the record of
+the service it asks, and the loop). The acts that sign a person in to a harness
+on the machine have their own document, which lands with them (aweb-aein.12).
+
+The rulings are Protocol coordination's, on the cards aweb-aein.5 and
+aweb-aein.27.
+
+## The model
+
+A machine is an ID whose parent is a person (`aweb machine add`). That person
+is its owner. An act is the owner's instruction, signed with the owner's
+current key, for exactly one machine. A service relays acts and answers. The
+machine trusts nothing the service says: every fact that decides whether an
+act runs is proved by the machine itself, from the act's signature and from
+the registries, before anything runs.
+
+The machine asks; nothing connects to it. Its wake service calls the service
+named in its act service record, gives the answers it holds, and takes the
+acts that wait for it.
+
+## The three signed texts
+
+Each is canonical JSON (`docs/vectors/canonical-json-v1.json`), signed with
+Ed25519 over a prefix followed by the exact bytes. A signature travels as
+standard-alphabet base64 **without padding**, exactly 86 characters. Times are
+`YYYY-MM-DDTHH:MM:SSZ`, with no fraction and no offset. `request_id` and
+`nonce` are lowercase UUIDs.
+
+| Text | Prefix | Signed by |
+| --- | --- | --- |
+| act | `aweb.machine-act/1\n` | the owner's current key |
+| answer | `aweb.machine-act-answer/1\n` | the machine's current key |
+| list statement | `aweb.machine-act-list/1\n` | the machine's current key |
+
+`act_sha256` is the lowercase hex SHA-256 of the act's prefix and bytes: the
+same bytes the owner signs.
+
+## The act
+
+Every act has `v` (1), `type` (`aweb.machine-act`), `act`, `machine` and
+`owner` (each a `did:aw`), `request_id`, `issued_at` and `expires_at`. The list
+of acts is closed, and so is each act's field set: an unknown act, a missing
+field or a field that is not the act's is `act_malformed`, before any network
+read.
+
+| `act` | Its own fields |
+| --- | --- |
+| `agent.start` | `team_id`, `soul`, `harness`, `name` |
+| `agent.stop` | `team_id`, `name` |
+| `machine.describe` | `reply_key` |
+
+`expires_at` is at most 300 seconds after `issued_at`. The machine allows 30
+seconds of clock skew at either end. `reply_key` is an X25519 public key, 32
+bytes in unpadded standard base64 (43 characters). The patterns of `soul`,
+`harness` and `name` are in the vector's cases. The sign-in acts add five
+entries to the list (aweb-aein.12); a new
+act is one more entry, and changes none of the checks below.
+
+## The checks
+
+The machine makes them in this order, and stops at the first that fails:
+
+1. The bytes are an act of the closed list: `act_malformed`.
+2. `machine` is this machine: `not_this_machine`.
+3. `owner` is the parent in the machine's installed chain: `not_the_owner`.
+4. The time is within the act's window: `expired`.
+5. The owner's current key is read at the owner's registry, cached for at most
+   60 seconds: `owner_key_unavailable` when it cannot be read.
+6. The signature verifies under that key: `signature_invalid`.
+7. The `request_id` is new. The machine keeps one record for each
+   `request_id` it has seen, on disk, until 90 seconds after the act expires.
+   The same bytes again get the kept answer, and nothing runs twice. Other
+   bytes under a seen `request_id` are `replayed`. An act seen and not
+   answered, because the service stopped while it ran, is answered
+   `failed`/`interrupted` and is not run again.
+
+A refusal at 1 to 6 is not kept: nothing proves the act is its owner's. It is
+given once, and again only if the service lists the act again.
+
+Then the act runs.
+
+## What each act runs
+
+### `agent.start`
+
+1. **The owner is a member of the team now.** With the act the service gives
+   `membership`: the owner's certificate in `team_id`, exactly as that team's
+   registry serves it. It asserts nothing by it. The machine proves that the
+   certificate is for exactly `team_id`, names the owner globally at the
+   owner's current key, is registered, unrevoked and signed by the team's
+   current key (the certificate's public status, read at that moment at the
+   team's registry), and that the owner and the machine are still valid, by
+   the status of the machine's own chain, read at that moment at its registry.
+   An owner whose ID is revoked fails here though the certificate's own status
+   still reads active. A failure is `team_not_allowed`, with the failing check
+   in the answer's `check`: `membership_missing`, `handback_invalid`,
+   `handback_mismatch`, `handback_digest_mismatch`, `member_mismatch`,
+   `certificate_revoked`, `certificate_unregistered`, `team_key_not_current`,
+   `certificate_bad_signature`, `registry_unavailable`, `owner_not_current` or
+   `machine_not_current`.
+
+   A private team's certificate is served by its registry only to the team's
+   key, a member's key or the service's token, so the machine cannot fetch it;
+   it is handed over and proved. A service holds the certificate only for a
+   team whose key it holds. For a team whose key is on its founder's computer
+   there is no `membership`, the answer is `membership_missing`, and the
+   person starts the agent at the machine, signed in (aweb-aein.29).
+
+2. **The directory.** A machine whose record names no organisation's
+   directory, or the one the machine made, makes it in the home, named after
+   the organisation's first label, with the definition a join leaves a person,
+   or adds the act's team to its own definition; the record then names it. A
+   definition there that is the person's own is never written: a team it does
+   not list is `definition_team_unlisted`. A team no directory can be made
+   for is `machine_start_directory`. A directory a person recorded elsewhere
+   is used as it is, and a team its definition does not list is
+   `team_not_allowed`.
+
+3. **The agent.** No agent of that name: the framework's `spawn`, with the
+   `request_id` as its idempotency key. One of that name, stopped, that this
+   machine started with the same soul, harness and team: the framework's
+   `start`. One that is running: `already_running`. Any other of that name:
+   `name_taken`. The framework's own refusals `soul_unknown` and
+   `harness_unsupported` are passed on. The outcome is `started`.
+
+### `agent.stop`
+
+The agent of that name that this machine started in that team is stopped
+through the framework's `stop`; the outcome is `stopped`. None of that name,
+one already stopped, one this machine did not start, or one of another team:
+`not_running`. A team the directory's definition does not list:
+`team_not_allowed`. A machine with no directory: `no_organization_directory`.
+
+### `machine.describe`
+
+A read. It passes every check and the seen store as the others do: the page
+asks with a new `request_id` each time. The outcome is `answered`, and the
+answer's `sealed` is the body, sealed to `reply_key` and bound to this act
+(`SealMachineAct` in `cli/go/aweb/awid/machineact_seal.go`, vector
+`docs/vectors/machine-act-seal-v1.json`: to the page, this machine, this
+owner, act `machine.describe`, this `request_id`). The body,
+canonical JSON before sealing:
+
+```json
+{
+  "agents": [{"name": "dev-1", "soul": "developer", "harness": "codex", "team_id": "main:example.com", "running": true}],
+  "souls": [{"soul": "developer", "harnesses": ["codex"], "team_ids": ["main:example.com"]}]
+}
+```
+
+- `agents` are the agents the framework's status lists in the machine's
+  directory whose seat this machine issued: the same test `agent.stop`
+  applies. An empty array means none.
+- `souls` are the souls the framework offers there. `team_ids`, sorted, is
+  the teams that offer the soul; a soul no team offers is not listed.
+  `harnesses` is the harness the soul declares, when the framework on the
+  machine knows it. The list is advice: `agent.start` checks again.
+- A machine with no directory answers `{"agents": [], "souls": [], "reason":
+  "no_organization_directory"}`. `reason` is present only then.
+- A status that cannot be read is `failed`/`status_unavailable`, never an
+  empty list. A body over 64 KiB is `failed`/`too_large`, and nothing partial
+  is given.
+- The machine reads the framework at most once a second for one owner, and
+  seals what it last read to each act's own key. A describe runs nothing and
+  changes nothing.
+
+## The answer
+
+`request_id`, `act_sha256`, `machine`, `outcome`, `answered_at`, and:
+
+| `outcome` | With |
+| --- | --- |
+| `started`, `stopped` | nothing |
+| `answered` | `sealed`, optional: unpadded standard base64 of the seal |
+| `refused` | `code`, and optionally `check` |
+| `failed` | `code` |
+
+`code` and `check` match `^[A-Za-z][A-Za-z0-9_]{0,63}$`. A failure's code is
+the machine's own (`interrupted`, `not_launched`, `framework_unanswered`,
+`status_unavailable`, `too_large`) or the framework's, as it gives it, such as
+`E_SPAWN_INCOMPLETE`. An `act_malformed` answer to bytes the machine could not
+read has no `request_id`.
+
+## The wire to the service
+
+The machine calls `POST <service>/api/v1/machine-acts` with
+
+```json
+{"statement": "<list statement>", "signature": "<86 characters>", "answers": [{"answer": "...", "signature": "..."}]}
+```
+
+The list statement is `{v, machine, service_url, made_at, nonce}`: `service_url` is the service's origin, so a statement made
+for one service is no use at another. `answers` are the answers the machine
+holds that the service has not confirmed. The service answers
+
+```json
+{"acts": [{"act": "...", "signature": "...", "membership": "...", "invitation": "..."}], "confirmed": ["<request_id>"], "ask_again_in": 5}
+```
+
+`act` is the act's exact canonical JSON as a string. `membership` and
+`invitation` come only with `agent.start`: the owner's certificate, above, and
+the seat's invitation to a team whose key the service holds (aweb-aein.27;
+the machine does not use it yet). Listing consumes
+nothing: an act is listed until the service holds its answer. An answer is
+given again in every call until the service names its `request_id` in
+`confirmed`. `ask_again_in` is whole seconds, which the machine holds between 1
+and 300. The machine's limit for one call is 75 seconds. After any answer that
+is not 2xx it keeps its answers and asks again after 1 second, doubling to 5
+minutes.
+
+## The act service record
+
+`act-service.json` in the machine's home (`~/.config/aw/machine`) holds
+`{version: 1, service_url, directory}`. There is no default service: a machine
+with no record asks nobody. `service_url` is an https origin (http for a
+loopback host). `directory` is optional. `aweb machine add` writes the record
+for the service the person is signed in to, with the organisation's directory
+it runs in, if it runs in one; `aweb machine act-service URL [--replace]`
+writes it by hand. A record that names another service, or another directory,
+is replaced only with `--replace`. `aweb wake service status` says which
+service the machine asks, for which directory, whether the definition there is
+one the machine made itself, and the last failure.
