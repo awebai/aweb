@@ -460,3 +460,22 @@ case ":$PATH:" in
   *) echo "Run this now, and add it to your shell's startup file:"
      echo "  export PATH=\"$bin:\$PATH\"" ;;
 esac
+
+# An upgrade reruns the owned wake service from this release, so the service
+# runs this release and today's Node.js (docs/design/aweb-cli.md section
+# 2.8.1, Upgrades: the bound pair). Only a unit aweb wrote is the owned one
+# (internal/wakeservice Host.UnitPath and its marker); without one there is
+# nothing to rerun.
+case "$(uname -s)" in
+  Darwin) unit="$HOME/Library/LaunchAgents/ai.aweb.standing-wake.plist" ;;
+  *) config="${XDG_CONFIG_HOME:-}"
+     case "$config" in /*) ;; *) config="$HOME/.config" ;; esac
+     unit="$config/systemd/user/ai.aweb.standing-wake.service" ;;
+esac
+if [ -f "$unit" ] && grep -q "Written by aweb wake service install" "$unit"; then
+  echo "Updating the wake service to aweb $version..."
+  if ! "$release/aweb" wake service install; then
+    printf 'install-aweb.sh: the wake service still runs the previous version of aweb. Run this in your own terminal:\n  %s wake service install\n' "$bin/aweb" >&2
+    exit 1
+  fi
+fi
