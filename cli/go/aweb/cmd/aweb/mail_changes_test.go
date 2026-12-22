@@ -179,8 +179,11 @@ func TestStandingParticipantMailChanges(t *testing.T) {
 	if got := message(t, awid.InboxResponse{Messages: history(asked.ConversationID)}, asked.MessageID); got.VerificationStatus != awid.Verified {
 		t.Fatalf("the unattributed recipient's authorized history lost the question: %+v", got)
 	}
-	// The first ID-addressed question has no exact recipient actor on this copy.
-	// The next hint must be for the person's own answer, not that incoming row.
+	// The ID-addressed question stores no recipient actor on this copy, but the
+	// person's passive change names their one actor in the team
+	// (aweb.messaging.mail_storage._person_actor): the agent's incoming row is
+	// hinted, and then the person's own answer.
+	applyHint(changes, asked)
 	answer := human("answer", asked.MessageID, "1").thread(t)
 	applyHint(changes, answer)
 	assertAgentWake(t, ctx, wake, answer.MessageID)
@@ -219,7 +222,9 @@ func TestStandingParticipantMailChanges(t *testing.T) {
 
 	_ = changes.Close()
 	// Select the exact local actor through the existing SDK on this control.
-	// Alias and ID-only routes can deliver without persisting an actor.
+	// Alias and ID routes store no recipient actor; the person's passive change
+	// now names their actor all the same (the question above). This control
+	// sends by the actor's ID, which the row stores.
 	sender, err := personMessaging(ctx, alice, team, "attributed participant receipt")
 	if err != nil {
 		t.Fatal(err)
@@ -256,8 +261,10 @@ func TestStandingParticipantMailChanges(t *testing.T) {
 		t.Fatalf("missing signed question withdrawal: %+v", entry)
 	}
 
-	// A sender-side positive control also distinguishes a missing attribution
-	// from a dead listener after the ID-addressed question and withdrawal.
+	// The agent's ID-addressed question and its signed withdrawal reach the
+	// person's stream, in order; the person's own send comes after them.
+	applyHint(changes, questionToWithdraw)
+	applyHint(changes, withdrawn)
 	afterWithdrawal := human("send", "--conversation-id", newThread.ConversationID, "--body", "After withdrawal.").thread(t)
 	applyHint(changes, afterWithdrawal)
 	assertAgentWake(t, ctx, wake, afterWithdrawal.MessageID)
@@ -353,6 +360,83 @@ func TestStandingParticipantMailChanges(t *testing.T) {
 		t.Fatalf("replay made %d team certificate status reads, want 1 for readiness and 1 per hint", statusReads)
 	}
 	t.Logf("two replayed hints used %d fresh certificate status reads including readiness", statusReads)
+}
+
+// An agent writes to its person by stable ID: `aweb mail send --to-did`, and
+// every agent's `mail resolve` and `mail reopen`, which address the person's
+// ID. That route stores no recipient actor, and the person's passive change
+// still names their one actor in the team, so each one is a hint on the
+// person's change stream, once and in order (aweb.messaging.mail_storage).
+func TestAgentMailByIDReachesThePersonsChangeStream(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	w := newFoundedWorld(t, ctx)
+	founder, team, run := w.mailing(t, ctx)
+	resolver := w.stack.TXTResolver()
+	asFounder := []string{"--team", team, "--human", founder.ID, "--human-domain", founder.Domain}
+	human := func(args ...string) commandRun {
+		return run(append(append([]string{"mail"}, args...), asFounder...)...)
+	}
+	stack := w.stack
+	stack.RegistryURL = w.pin
+	record, err := awconfig.LoadHumanRecord(founder.Domain, founder.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	person := personWorld{Stack: stack, Domain: founder.Domain, Resolver: resolver, Person: record}
+	machine, machineID, _ := person.machineUnderPerson(t, ctx)
+	seat := person.seatUnderMachine(t, ctx, machine, machineID)
+	agentCert, err := addTeamMember(ctx, teamAddMemberRequest{
+		Team: "admin", Namespace: w.domain, DID: didKeyOfHome(t, seat), Name: "helper", Local: true, Registry: w.pin,
+	}, resolver, founderTeamController(w.home, resolver))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executeTeamFetchCert(ctx, seat, w.domain, "admin", agentCert.CertificateID, false, resolver); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executeWorkspaceConnect(ctx, seat, w.stack.ServerURL, team, resolver); err != nil {
+		t.Fatal(err)
+	}
+	agent := func(args ...string) commandRun {
+		return run(append([]string{"--identity-home", seat.Root, "mail"}, args...)...)
+	}
+
+	alice := noKeychain(t, founder.ID, founder.Domain, &bytes.Buffer{})
+	var open func(after string) *participantStream
+	open = func(after string) *participantStream {
+		t.Helper()
+		m, err := personMessaging(ctx, alice, team, "agent mail by ID")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer m.Close()
+		stream, err := m.Client.Client.OpenMailChanges(ctx, time.Now().Add(time.Minute), after)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = stream.Close() })
+		if event, err := nextParticipantChange(t, stream); err != nil || event.Event != "ready" || event.Data != "{}" {
+			t.Fatalf("ready: %+v, %v", event, err)
+		}
+		return &participantStream{SSEStream: stream, cursor: after, reopen: open}
+	}
+	changes := open("")
+
+	byID := agent("send", "--to-did", founder.ID, "--subject", "Agent mail by ID", "--body", "For the person.").thread(t)
+	changes.expectHint(t, byID)
+	for _, act := range []string{"resolve", "reopen"} {
+		changed := agent(act, byID.ConversationID).thread(t)
+		changes.expectHint(t, changed)
+		entry := message(t, awid.InboxResponse{Messages: human("show", "--conversation-id", byID.ConversationID).thread(t).Messages}, changed.MessageID)
+		if got := entry.ThreadAct(); entry.VerificationStatus != awid.Verified || got == nil || string(got.Act) != act {
+			t.Fatalf("the agent's %s is not a verified signed thread act: %+v", act, entry)
+		}
+	}
+	// The person's own mail is the next hint: no row above was hinted twice.
+	own := human("send", "--conversation-id", byID.ConversationID, "--body", "Seen.").thread(t)
+	changes.expectHint(t, own)
+	t.Log("the agent's mail by ID, its resolve and its reopen each gave the person's stream one hint")
 }
 
 func nextParticipantChange(t *testing.T, stream *awid.SSEStream) (*awid.SSEEvent, error) {

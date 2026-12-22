@@ -9,7 +9,7 @@ import { readRegistry, registerWorkspace } from "./schedule.mjs";
 import { hostUnitStatus, installHostUnit, uninstallHostUnit } from "./schedule-host.mjs";
 
 /** The line a machine added outside an organisation's directory is told. */
-export const ELSEWHERE = "run aweb machine add in your organisation's directory to run its automations here";
+export const ELSEWHERE = "run aweb machine add in your organization's directory to run its automations here";
 
 /** Registers the organisation's directory `cwd` is in with the host timer and installs the timer, when its
  *  aweb-local.yaml names this machine; anywhere else nothing is registered or installed.

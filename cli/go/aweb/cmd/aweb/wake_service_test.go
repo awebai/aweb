@@ -280,7 +280,7 @@ func TestAddingTheMachineStartsItsWakeService(t *testing.T) {
 	cannot := errors.New("the service cannot start here")
 	out, err := add(func() (wakeservice.Service, error) { return wakeservice.Service{}, cannot })
 	notDone(t, err, "wake_service_failed", "This machine is added, but aweb could not set up its background service on it.\n"+
-		"the service cannot start here\nWhen that is fixed, run:\n\n  aweb wake service install")
+		"the service cannot start here\nWhen that is fixed, run this in your organization's directory to finish adding the machine:\n\n  aweb machine add")
 	if out != "" || ticks != 0 {
 		t.Fatalf("a service that cannot start printed %q, %d timers", out, ticks)
 	}
@@ -290,7 +290,7 @@ func TestAddingTheMachineStartsItsWakeService(t *testing.T) {
 	// A refused service keeps its code (aweb-adyx.11.19, item 2); the step
 	// ran and failed, so the exit is 1.
 	notDone(t, err, "wake_service_proof", "This machine is already added, but aweb could not set up its background service on it.\n"+
-		"the proof failed\nWhen that is fixed, run:\n\n  aweb wake service install")
+		"the proof failed\nWhen that is fixed, run this in your organization's directory to finish adding the machine:\n\n  aweb machine add")
 	if out != "" {
 		t.Fatalf("a refused service printed %q", out)
 	}
@@ -316,8 +316,22 @@ func TestAddingTheMachineStartsItsWakeService(t *testing.T) {
 	}
 	var not *refusal
 	if _, err := add(hostWakeService); !errors.As(err, &not) || not.exit != 1 || not.code != codeWakeServiceHome ||
-		!strings.HasPrefix(not.message, "This machine is already added, but aweb could not set up its background service on it") || !strings.HasSuffix(not.message, "\n  aweb wake service install") {
+		!strings.HasPrefix(not.message, "This machine is already added, but aweb could not set up its background service on it") || !strings.HasSuffix(not.message, "\n  aweb machine add") {
 		t.Fatalf("under another HOME: %v", err)
+	}
+
+	// A service that is installed and does not start says why, and its own
+	// step, aweb wake service install, would start it without the timer:
+	// the step machine add prints is machine add again, which the next add
+	// below follows, and that add installs the timer (aweb-expert-reviewer's
+	// return of PR 562, round 3).
+	_, err = add(func() (wakeservice.Service, error) {
+		return wakeservice.Service{}, refuse(wakeservice.CodeNotRunning, "aweb's background service is installed but did not start. To see why, read its log. When that is fixed, run:\n\n  aweb wake service install")
+	})
+	notDone(t, err, wakeservice.CodeNotRunning, "This machine is already added, but aweb could not set up its background service on it.\n"+
+		"aweb's background service is installed but did not start. To see why, read its log. When that is fixed, run this in your organization's directory to finish adding the machine:\n\n  aweb machine add")
+	if ticks != 0 {
+		t.Fatalf("a service that did not start installed %d timers", ticks)
 	}
 
 	const added = "This machine is already added: the agents it runs answer to you. aweb runs in the background on it, so mail reaches your agents.\n" +
