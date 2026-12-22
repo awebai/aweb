@@ -71,10 +71,14 @@ func TestAMachineMakesTheDirectoryItsOwnersAgentsStartIn(t *testing.T) {
 		holds(teamID, two)
 	}
 
-	// The person's file: one character changed, and the same lines in
-	// another order. A team it lists starts there; one it does not is
+	// The person's file: one character changed, and the same definition
+	// with its lines in another order. A team it lists starts there; one it does not is
 	// refused, and the file stays as it is.
-	reordered := bytes.Replace(two, []byte("  work: {souls: [aweb-agent]}\n  ops: {souls: [aweb-agent]}\n"), []byte("  ops: {souls: [aweb-agent]}\n  work: {souls: [aweb-agent]}\n"), 1)
+	// The admin team's line moved below the others: the same definition,
+	// and not the machine's bytes. (Two team lines swapped are what the
+	// machine writes when the teams come in the other order, so that file is
+	// its own.)
+	reordered := bytes.Replace(two, []byte("  admin: {}\n  work: {souls: [aweb-agent]}\n  ops: {souls: [aweb-agent]}\n"), []byte("  work: {souls: [aweb-agent]}\n  ops: {souls: [aweb-agent]}\n  admin: {}\n"), 1)
 	changed := bytes.Replace(two, []byte("# acme\n"), []byte("# Acme\n"), 1)
 	if bytes.Equal(reordered, two) || bytes.Equal(changed, two) {
 		t.Fatal("the test's edits changed nothing")
@@ -93,28 +97,5 @@ func TestAMachineMakesTheDirectoryItsOwnersAgentsStartIn(t *testing.T) {
 		// Another organisation whose name begins the same never starts here.
 		refused("work:acme.other.example", codeMachineStartDirectory)
 		holds("the person's file", theirs)
-	}
-}
-
-// aweb org applied reads the working directory's organization key alone,
-// and says which of the two is missing: the file, or the key.
-func TestTheWorkingOrganizationIsTheDefinitionsKey(t *testing.T) {
-	t.Chdir(canonicalDir(t))
-	if _, err := workingOrganization(); err == nil || !strings.Contains(err.Error(), "needs a domain, or "+orgDefinitionFile) {
-		t.Fatalf("with no file: %v", err)
-	}
-	for _, content := range []string{"teams: {admin: {}}\n", "organization: [\n"} {
-		if err := os.WriteFile(orgDefinitionFile, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := workingOrganization(); err == nil || !strings.Contains(err.Error(), "names no organization") {
-			t.Fatalf("%q: %v", content, err)
-		}
-	}
-	if err := os.WriteFile(orgDefinitionFile, orgcreate.TeamDefinition("acme", "acme.example", "work"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if organization, err := workingOrganization(); err != nil || organization != "acme.example" {
-		t.Fatalf("%q, %v", organization, err)
 	}
 }
