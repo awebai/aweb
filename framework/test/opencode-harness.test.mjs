@@ -125,7 +125,8 @@ test("an opencode launch whose model's provider has no credential of its own is 
   for (const alias of ["vendor_eu/model-b", "wafer.ai/model-c", "Anthropic/claude"]) {
     const e = refused(recipe({ model: alias, env: { OPENCODE_VENDOR_EU_API_KEY: "fixture-key", OPENCODE_WAFER_AI_API_KEY: "fixture-key", OPENCODE_ANTHROPIC_API_KEY: "fixture-key" } }));
     assert.equal(e?.code, "E_MODEL_UNKNOWN", alias);
-    assert.match(e.message, /provider id .* lower-case letters, digits and single dashes.*nothing was started/, e.message);
+    // It says that this provider cannot be used yet, and why: not a typo to correct.
+    assert.match(e.message, new RegExp(`^the provider ${alias.split("/")[0].replace(".", "\\.")} \\(model .*\\) cannot be used with opencode here yet; nothing was started\\. .*lower-case letters, digits and single dashes`), e.message);
     assert.throws(() => launchShellCommand(renderLaunchRecipe(recipe({ model: alias }), { home: base, instance: "n" }), base, "opencode"), (x) => x.code === "E_MODEL_UNKNOWN");
   }
   assert.equal(refused(recipe({ model: "vendor-eu/model-a", env: { OPENCODE_VENDOR_EU_API_KEY: "fixture-key" } })), null);

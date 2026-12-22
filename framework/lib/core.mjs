@@ -3008,7 +3008,10 @@ function claudeLoginCredential({ harness, launch, configEnv = {}, hooksEnv = {} 
  *  (opencodeCredentialEnv): `vendor_eu`, `vendor.eu` and `Vendor-EU` would share `vendor-eu`'s, and
  *  with it its key. */
 const OPENCODE_MODEL = /^[a-z0-9]+(?:-[a-z0-9]+)*\/.+$/;
-const opencodeProviderIdRefused = (model) => `opencode cannot be started on the model ${model}: the provider id before the slash must be lower-case letters, digits and single dashes (anthropic, google-vertex), so that its API key is that provider's alone; nothing was started. Give a model whose provider is written so (\`opencode models\` lists them)`;
+const opencodeProviderIdRefused = (model) => {
+  const provider = model.slice(0, model.indexOf("/"));
+  return `the provider ${provider} (model ${model}) cannot be used with opencode here yet; nothing was started. An opencode agent's API key is kept under a name made from its provider's id, and that name is one provider's alone only for ids of lower-case letters, digits and single dashes (anthropic, google-vertex): ${provider}'s would be shared with another id's, and with it the key. Use a model of a provider whose id is written so (\`opencode models\` lists them)`;
+};
 /** opencode's option that gives it a prompt at start, if `words` has one: `--prompt`, `-p`, with
  *  `=value` or in a cluster of short options (`-cp`). Returned without its value. */
 function opencodePromptArg(words) {

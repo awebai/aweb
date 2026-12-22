@@ -389,6 +389,10 @@ another opencode version needs the captured screens retaken on it
 (`test/helpers/opencode-screens/`) and the opencode tests run against them;
 on a layout the launcher does not recognise it types nothing and refuses.
 
+Limits: a provider whose id is not lower-case letters, digits and single
+dashes cannot be used yet (of opencode's catalogue, `wafer.ai`); opencode
+runs in tmux only; and what is read of its screen is 2.6.7's.
+
 opencode reads the agent's `AGENTS.md` and `.agents/skills` from its home.
 `yolo` is opencode's `--auto`, which approves what its configuration does
 not deny. Start after a lost session opens a fresh conversation. Its turns
