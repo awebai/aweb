@@ -19,7 +19,6 @@ LABEL = "aweb.merak.run"
 # QEMU's own memory beyond the guest's.
 QEMU_OVERHEAD_MIB = 4096
 DOCKER_TIMEOUT_SECONDS = 120
-BOUNDED_SLOTS = (1, 2)
 
 
 class SlotRefused(ValueError):
@@ -249,7 +248,7 @@ def slot_limits(slot):
         not isinstance(slot, dict)
         or set(slot) != {"number", "cpus", "memory_mib"}
         or any(type(value) is not int for value in slot.values())
-        or slot["number"] not in BOUNDED_SLOTS
+        or slot["number"] < 1
         or slot["cpus"] < 1
         or slot["memory_mib"] < 1024
     ):
@@ -280,20 +279,24 @@ def claim_path(number):
 def claims():
     """Read the slot allocations with the admission lock held."""
     found = {}
-    for number in BOUNDED_SLOTS:
-        path = claim_path(number)
+    # A live or interrupted allocation still counts if its slot was removed
+    # from the operator's profile. Read only published allocation records.
+    for path in sorted(ROOT.iterdir()):
+        if not (path.name.startswith("slot-") and path.name.endswith(".claim.json")):
+            continue
         try:
             claim = json.loads(path.read_bytes())
-        except FileNotFoundError:
-            continue
+        except json.JSONDecodeError as exc:
+            raise SlotRefused("invalid recorded Merak slot allocation") from exc
         if not isinstance(claim, dict):
             raise SlotRefused("invalid recorded Merak slot allocation")
         run = claim.get("run")
         limits = {key: value for key, value in claim.items() if key != "run"}
+        number, _, _ = slot_limits(limits)
         if (
             not isinstance(run, str)
             or not RUN.fullmatch(run)
-            or slot_limits(limits)[0] != number
+            or path != claim_path(number)
         ):
             raise SlotRefused("invalid recorded Merak slot allocation")
         found[number] = claim
