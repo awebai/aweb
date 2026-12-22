@@ -213,9 +213,11 @@
           "identityAddress": null,
           "attributedHuman": null,
           "color": null,
+          "forThread": null,
           "running": false,
           "waitingOnYou": null,
           "board": null,
+          "liveState": "stopped",
           "soul": {
             "repoKey": "local/<base>/remotes/ws.git",
             "commit": "<sha>",

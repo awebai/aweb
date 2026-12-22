@@ -632,6 +632,26 @@ The tick (`tickHost`) drops a directory that names no machine any more
 `lib/kernel-command.mjs`'s `kernelCommand`, so under the pair an
 organisation's start keeps the pair's path.
 
+`lib/org-souls.mjs` is what `aweb org check` reads of the souls once the
+file is valid: for each team that lists souls, whether one of them may hold
+top-level threads (`orgSouls(dir)`). It discovers the directory as a start
+does, but with an offline, read-only session (`lib/remote.mjs`, READ-ONLY):
+from this host's cache only, writing nothing there. A team that may take a
+soul from a repository or a package the cache does not hold is not known
+(`topLevelThreads: null`, with what was not read), never `false`. The
+launcher's private `org-souls` command prints its answer as one JSON line.
+
+`lib/thread-tie.mjs` (feature `thread-tie`) reads `oats spawn`'s
+`--for-thread`, `--thread-title`, `--doing` and `--for-task` into the home's
+`forThread` record (`forThreadOfFlags`, which the CLI calls before anything
+else), and checks a record for a status row (`readForThread`).
+`lib/live-state.mjs` decides a status row's `liveState` from the row's own
+facts once every provider has answered (`liveStateOf`, called last in
+`listInstances`), and owns the home's record of a failed start,
+`.oats-start-failed.json`, which `startClaimed` in `lib/core.mjs` writes when
+a start fails with one of `START_FAILURE_CODES` and removes when one
+succeeds. Both are dependency-free: status loads them.
+
 ## Tests and gates
 
 Native `aw` test titles start with `real aw` (or `real-aw`). Put that prefix
