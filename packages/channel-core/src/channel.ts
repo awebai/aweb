@@ -833,6 +833,8 @@ async function dispatchMailEvent(
 
     const transport: Record<string, string> = { message_id: msg.message_id };
     if (conversationID) transport.conversation_id = conversationID;
+    // Whether the mail came end-to-end encrypted, read before decryption replaces its body.
+    const encrypted = isEncryptedMessage(msg);
     emitTrace(options, "decrypt_started", messageEvent, "mail");
     const decrypt = await resolveMailForDelivery(options, msg);
     emitTrace(options, "decrypt_completed", messageEvent, "mail");
@@ -873,6 +875,10 @@ async function dispatchMailEvent(
     };
     if (msg.subject) meta.subject = msg.subject;
     if (msg.priority && msg.priority !== "normal") meta.priority = msg.priority;
+    // An end-to-end encrypted mail that was decrypted says so: `encrypted="true" decrypted="true"`, apart
+    // from one that could not be (`decrypted="false"`). A reader that answers it, such as a stream bridge,
+    // sends no plaintext of its own into the thread.
+    if (encrypted) Object.assign(meta, { encrypted: "true", decrypted: "true" });
     Object.assign(meta, senderMembershipMetadata(msg.sender_membership));
 
     emitTrace(options, "notification_started", messageEvent, "mail");
@@ -952,6 +958,7 @@ async function dispatchChatEvent(
 
     const transport: Record<string, string> = { session_id: event.session_id, message_id: msg.message_id };
     if (conversationID) transport.conversation_id = conversationID;
+    const encrypted = isEncryptedMessage(msg);
     emitTrace(options, "decrypt_started", messageEvent, lane);
     const decrypt = await resolveChatForDelivery(options, event.session_id, msg);
     emitTrace(options, "decrypt_completed", messageEvent, lane);
@@ -992,6 +999,7 @@ async function dispatchChatEvent(
     };
     if (event.sender_waiting) meta.sender_waiting = "true";
     if (msg.sender_leaving) meta.sender_leaving = "true";
+    if (encrypted) Object.assign(meta, { encrypted: "true", decrypted: "true" });
     Object.assign(meta, senderMembershipMetadata(msg.sender_membership));
 
     emitTrace(options, "notification_started", messageEvent, lane);

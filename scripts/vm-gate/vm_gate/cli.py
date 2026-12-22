@@ -36,6 +36,7 @@ def parser():
     run.add_argument("--intent", choices=["branch", "train"], default="branch")
     run.add_argument("--type", choices=["ccx33", "ccx43"])
     run.add_argument("--target", choices=["merak", "hetzner"])
+    run.add_argument("--merak-slot", type=int, choices=[1, 2])
     run.add_argument("--timeout", type=int, default=7200)
     # A project receipt: one project's full gate for its release command.
     run.add_argument("--project", choices=["aweb", "ac", "aweb-cloud", "servers"])
@@ -78,6 +79,10 @@ def main(argv=None, *, factory=None, out=None):
     pair = None
     try:
         args = parser().parse_args(argv)
+        if args.action == "run" and args.merak_slot and (args.project or args.receipt):
+            raise Refused(
+                "--merak-slot selects a bounded branch run, not a project gate"
+            )
         if args.action == "run" and args.project and args.installed_case is not None:
             raise Refused("--installed-case is not for --project")
         if args.action == "run" and (args.project or args.receipt):
@@ -141,6 +146,8 @@ def main(argv=None, *, factory=None, out=None):
             directory.mkdir(parents=True, mode=0o700)
             if args.action == "run":
                 select_target(args, config)
+                if args.merak_slot and args.target != "merak":
+                    raise Refused("--merak-slot requires the Merak target")
                 select_manifest(config, args.target)
                 if args.timeout <= 0:
                     raise Refused("timeout must be positive")

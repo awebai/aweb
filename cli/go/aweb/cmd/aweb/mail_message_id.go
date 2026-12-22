@@ -99,6 +99,16 @@ func sentBeforeLine(resp *awid.SendMessageResponse) string {
 	return ""
 }
 
+// warnBodyNotCompared says on stderr, in one line, that the body of a mail
+// sent before was not compared with this one, and why: the result alone, on
+// stdout, exits 0.
+func warnBodyNotCompared(cmd *cobra.Command, resp *awid.SendMessageResponse) {
+	if resp != nil && resp.Result == resultSentBeforeBodyNotCompared {
+		fmt.Fprintf(cmd.ErrOrStderr(), "The body of encrypted message %s was not compared with this one: this home cannot open its own copy of it (%s).\n",
+			termtext.Line(resp.MessageID), termtext.Line(resp.BodyNotCompared))
+	}
+}
+
 // sendOutcome is the result of a send that is not a mail: another message
 // under its ID, or an outcome that cannot be told. --json prints it beside
 // its error.
