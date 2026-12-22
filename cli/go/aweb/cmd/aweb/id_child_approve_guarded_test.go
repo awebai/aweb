@@ -247,3 +247,24 @@ func contains(names []string, name string) bool {
 	}
 	return false
 }
+
+// The approval decides the person's membership live, as the act that creates
+// the seat's authority: a membership revoked since the seat was created, as a
+// helper's reused proof may be, is refused and the machine signs nothing
+// (Protocol's ruling on adyx.25.7).
+func TestGuardedApproveDecidesTheMembershipLive(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newSeatBindingMembershipWorld(t, ctx)
+	resolver := w.op.stack.TXTResolver()
+	binding, key, invitation, q, requestID := w.receivedFromSeat(t, "5c6d7e8f-9012-4526-b739-b32536475869")
+	file := w.approveEffect(t, binding, key, approveAttempt, requestID, q, true)
+	if err := w.op.registry(t).RevokeCertificate(ctx, w.op.stack.RegistryURL, w.op.domain, "crew", w.handback.CertificateID, w.op.teamKey(t)); err != nil {
+		t.Fatal(err)
+	}
+	logBefore := issuanceEntries(t, w.machine.Root)
+	requireGuardRefusal(t, w.guardedApprove(t, resolver, w.machine.Root, requestID, file), codeSeatBindingMismatch, 2)
+	if inv := w.machineInvitation(t, invitation); inv.Request.State != awid.IDRequestPending || !reflect.DeepEqual(issuanceEntries(t, w.machine.Root), logBefore) {
+		t.Fatal("an approval for a revoked membership signed")
+	}
+}

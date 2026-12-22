@@ -101,11 +101,24 @@ func executeSeatBindingPreflight(ctx context.Context, input seatBindingInput, re
 		if err != nil {
 			return nil, err
 		}
+		b.Issuer.DIDKey = machine.self.record.DID
+		starter, err := checkSeatStarter(ctx, b, resolver)
+		if err != nil {
+			return nil, err
+		}
 		binding := maps.Clone(input.expected)
 		issuer := maps.Clone(input.expected["issuer"].(map[string]any))
 		issuer["did_key"] = machine.self.record.DID
 		binding["issuer"] = issuer
+		if b.RequestedBy != nil {
+			requested := maps.Clone(input.expected["requested_by"].(map[string]any))
+			requested["did_key"] = starter
+			binding["requested_by"] = requested
+		}
 		return seatBindingResolveOK{Surface: surface, Mode: "resolve", Binding: binding}, nil
+	}
+	if _, err := checkSeatStarter(ctx, b, resolver); err != nil {
+		return nil, err
 	}
 	if err := checkSeatHomeFresh(b.SeatHome); err != nil {
 		return nil, err

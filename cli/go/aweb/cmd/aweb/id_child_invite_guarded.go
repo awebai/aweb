@@ -73,6 +73,10 @@ func executeGuardedInvite(ctx context.Context, home standinghome.Home, effect se
 	if err != nil || bound.Root != home.Root {
 		return guardedInviteOutput{}, seatBindingMismatch("the invite is the bound machine's, in %s, not %s's", b.Issuer.IdentityHome, home.Root)
 	}
+	// The machine signs only for a helper whose starting agent is still its person's seat here.
+	if _, err := checkSeatStarter(ctx, b, resolver); err != nil {
+		return guardedInviteOutput{}, err
+	}
 	if _, err := bindingSeat(b, effect.seat); err != nil {
 		return guardedInviteOutput{}, err
 	}

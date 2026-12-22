@@ -115,6 +115,8 @@ type seatBinding struct {
 	Enrollment   seatBindingRef
 	Team         seatBindingTeam
 	Soul         seatBindingSoul
+	// RequestedBy is a helper's starting agent, or nil (checkSeatStarter).
+	RequestedBy *seatBindingRequester
 }
 
 // seatBindingInput is one parsed expected-binding file: a resolve's
@@ -516,7 +518,13 @@ func seatBindingRefFrom(value any, where string) (seatBindingRef, error) {
 // seatBindingFrom reads a Binding, or a resolve's Candidate when candidate
 // is set: the same form, with the machine's did:key allowed to be null.
 func seatBindingFrom(value any, where string, candidate bool) (seatBinding, error) {
-	f := newSeatBindingFields(value, where, "binding_id", "client", "instance_home", "seat_home", "issuer", "person", "enrollment", "team", "soul")
+	members := []string{"binding_id", "client", "instance_home", "seat_home", "issuer", "person", "enrollment", "team", "soul"}
+	if object, _ := value.(map[string]any); object != nil {
+		if _, requested := object["requested_by"]; requested {
+			members = append(members, "requested_by")
+		}
+	}
+	f := newSeatBindingFields(value, where, members...)
 	var b seatBinding
 	b.BindingID = f.text("binding_id", 36)
 	if b.BindingID != "" && !seatBindingUUIDPattern.MatchString(b.BindingID) {
@@ -624,5 +632,19 @@ func seatBindingFrom(value any, where string, candidate bool) (seatBinding, erro
 
 	soul := newSeatBindingFields(f.object["soul"], where+".soul", "id", "resolution_revision")
 	b.Soul = seatBindingSoul{ID: soul.text("id", seatBindingMaxIDBytes), ResolutionRevision: soul.text("resolution_revision", seatBindingMaxRevision)}
-	return b, soul.err
+	if soul.err != nil {
+		return b, soul.err
+	}
+
+	if _, requested := f.object["requested_by"]; requested {
+		r := newSeatBindingFields(f.object["requested_by"], where+".requested_by", "identity_home", "did_key")
+		b.RequestedBy = &seatBindingRequester{IdentityHome: r.path("identity_home"), DIDKey: r.didKey("did_key", candidate)}
+		if r.err == nil && b.Team.ReaderHome != b.RequestedBy.IdentityHome {
+			r.refuse("identity_home", "must be team.reader_home: the starting agent's seat reads its team")
+		}
+		if r.err != nil {
+			return b, r.err
+		}
+	}
+	return b, nil
 }

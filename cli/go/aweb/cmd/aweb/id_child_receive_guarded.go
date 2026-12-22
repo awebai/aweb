@@ -70,6 +70,10 @@ func executeGuardedReceive(ctx context.Context, home standinghome.Home, effect s
 	if err != nil || bound.Root != home.Root {
 		return guardedReceiveOutput{}, seatBindingMismatch("the receipt is the bound machine's, in %s, not %s's", b.Issuer.IdentityHome, home.Root)
 	}
+	// The machine signs only for a helper whose starting agent is still its person's seat here.
+	if _, err := checkSeatStarter(ctx, b, resolver); err != nil {
+		return guardedReceiveOutput{}, err
+	}
 	if _, err := bindingSeat(b, effect.seat); err != nil {
 		return guardedReceiveOutput{}, err
 	}

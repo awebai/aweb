@@ -30,6 +30,7 @@ checks again that each value's origin (`OATS_SETTINGS_ORIGINS`) is `host`.
 | `team_founder_home` | For a team whose key this operator's own founder home holds: that home, with which the start admits the seat. Set it in place of `team_admission_home` |
 | `team_key_holder` | `true`, for a team whose key is on its founder's computer: the start asks the key holder there, through the team's service, to admit the seat. Set it in place of `team_admission_home` |
 | `membership_handback`, `membership_handback_sha256` | The person's public membership artifact (G5) and its digest |
+| `requested_by` | Optional, for a helper an agent starts from its session: that agent's seat home, which must also be `team_reader_home`. The binding records it as the agent that asked ([A helper an agent starts](#a-helper-an-agent-starts)) |
 
 The team is the soul's default team: `OATS_DEFAULT_TEAM_ID`, as
 `<name>:<namespace>`. A soul whose default team has no id is refused
@@ -50,8 +51,9 @@ order:
 3. It writes the expected binding under
    `<home>/.aweb-seat-binding-v1/` (mode 0700, every file synced and renamed
    into place) and runs `id seat-binding preflight` in mode `resolve`. The
-   answer may differ from the expected binding only in the machine's key.
-   It reads the machine's home and no registry.
+   answer may differ from the expected binding only in the machine's key
+   and, for a helper, its starter's key. It reads the machine's home and no
+   registry, except to check a helper's starter.
 4. It publishes receipt frame 1, `{v: 1, binding, steps}`, with all ten
    steps `unstarted`. The fully finished receipt is measured first, so it
    always fits one frame.
@@ -311,6 +313,30 @@ codes are:
 - `seat_admission_unanswered`,
   `seat_admission_pending`, `seat_admission_not_current`;
 - `seat_start_out_of_time`.
+
+## A helper an agent starts
+
+An agent can start a helper from its session: `aweb spawn` run there, in a
+session whose `AWEB_STANDING_IDENTITY_HOME` names the agent's seat (product
+spec, sections 13 and 14). It needs nothing of the person's, and nobody at a
+terminal:
+
+- **The starter first.** It must be a current, verified seat of this machine
+  whose nearest human is the machine's person. Any other is refused
+  (`E_TEAM_MEMBERSHIP`) before anything is read for it.
+- **The machine signs** the helper's seat, as it signs every seat it holds.
+  The starting agent does not sign. The binding records it as
+  `requested_by` (`{identity_home, did_key}`): its attribution, not its
+  authority. Revoking the starter does not revoke its helpers.
+- **The same team, the same machine.** The helper joins its starter's team.
+  A start that names another team is refused.
+- **Existing reads only.** The person's membership proof is the one the
+  starter's start kept, and the client decides its standing live again at
+  `before_create` and at the approval: a revoked membership or a rotated
+  person key refuses with nothing signed. The team's server record and its
+  names are read as the starter's seat (`team_reader_home`).
+- The client checks the starter again at `resolve`, `before_create`,
+  `invite`, `receive` and `approve`.
 
 ## How mail reaches the agent
 

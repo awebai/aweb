@@ -9,7 +9,8 @@
 // hands its admit request to that key's holder (`team_admission_handoff`); or, for a founder's team on
 // their own computer, the founder home that holds its key (`team_founder_home`); or, for a colleague's, the
 // key holder on that founder's computer, asked through the team's service (`team_key_holder`). The team is read from
-// `team_reader_home` when it is set; without it, the bound person reads it as a member.
+// `team_reader_home` when it is set; without it, the bound person reads it as a member. A helper that an agent
+// starts from its session names that agent's seat in `requested_by`, which also reads its team.
 
 const PATHS = [
   "enrollment_identity_home",
@@ -17,7 +18,7 @@ const PATHS = [
   "client_path",
   "membership_handback",
 ];
-const OPTIONAL_PATHS = ["team_reader_home"];
+const OPTIONAL_PATHS = ["team_reader_home", "requested_by"];
 const ROUTES = ["team_admission_home", "hosted_invitation_file", "team_admission_handoff", "team_founder_home", "team_key_holder"];
 const DIGESTS = ["enrollment_result_sha256", "client_sha256", "membership_handback_sha256"];
 const TEXTS = ["enrollment_id", "enrollment_domain", "enrollment_registry_url", "enrollment_person"];
@@ -48,6 +49,7 @@ export function readHostSettings(settings, origins) {
   }
   const optional = OPTIONAL_PATHS.filter((k) => given[k] !== undefined);
   for (const k of [...PATHS, ...optional, ...routes.filter((r) => r !== "team_key_holder")]) if (!cleanAbsolute(given[k])) return refuse("seat_settings_invalid", `${k} must be an absolute, clean path`);
+  if (given.requested_by !== undefined && given.team_reader_home !== given.requested_by) return refuse("seat_settings_invalid", "requested_by, the seat of the agent that starts this one, must also be team_reader_home: it reads its team");
   if (given.team_key_holder !== undefined && given.team_key_holder !== true) return refuse("seat_settings_invalid", "team_key_holder must be true");
   for (const k of DIGESTS) if (typeof given[k] !== "string" || !/^[0-9a-f]{64}$/.test(given[k])) return refuse("seat_settings_invalid", `${k} must be a SHA-256 digest in 64 lowercase hex digits`);
   for (const k of TEXTS) if (typeof given[k] !== "string" || !given[k].trim()) return refuse("seat_settings_invalid", `${k} must be non-empty text`);
