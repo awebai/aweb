@@ -345,3 +345,49 @@ func TestOrgPermanentAgentAppliesExistingPrivateTeamMemberships(t *testing.T) {
 	}
 	assertUnchanged(t, readback.current)
 }
+
+// A declared permanent agent that does not exist yet, or that its owner has
+// not signed for yet, is refused by plan and by apply with the command that
+// comes next (product spec section 7, "Permanent agents ... created and
+// admitted by command"; aweb-aegi.13).
+func TestOrgPlanNamesWhatAPermanentAgentNeedsNext(t *testing.T) {
+	org := foundOrg(t)
+	ctx, resolver := t.Context(), org.stack.TXTResolver()
+	owner, _ := selectedFounder(t, org.foundedWorld)
+	org.define(t, fmt.Sprintf("  admin: {}\n  main: {souls: [s], permanent-agents: {librarian: {soul: s, owner: %s}}}\n", owner.ID))
+	refusedWith := func(t *testing.T, code, next string) {
+		t.Helper()
+		var out bytes.Buffer
+		for name, err := range map[string]error{
+			"plan":  runOrgPlan(ctx, &out, resolver, false),
+			"apply": runOrgApply(ctx, &out, resolver, orgApply{home: org.home}, false),
+		} {
+			var refused *refusal
+			if !errors.As(err, &refused) || refused.code != code || !strings.Contains(refused.message, next) {
+				t.Errorf("%s should refuse %s naming %q: %v", name, code, next, err)
+			}
+		}
+	}
+	before := org.published(t)
+	refusedWith(t, "agent_unresolved", fmt.Sprintf(
+		"aweb --identity-home DIR id create --name librarian --domain %s --founder-home '%s'", org.domain, org.home))
+
+	created, err := executeIDCreate(ctx, freshHome(t), idCreateRequest{Name: "librarian", Domain: org.domain, FounderHome: org.home, Resolver: resolver})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refusedWith(t, "agent_identity_unverified", fmt.Sprintf(
+		"aweb id child invite --human %s --human-domain %s --kind agent --subject-id %s --recipient librarian", owner.ID, owner.Domain, created.DIDAW))
+	if got := org.published(t); !reflect.DeepEqual(got, before) {
+		t.Fatalf("a refused declaration changed the signed record: %v", got)
+	}
+
+	// The same invitation asked without naming the person who signs is
+	// refused with that form, not with how to start an agent.
+	var stdout, stderr bytes.Buffer
+	exit := runCLI([]string{"id", "child", "invite", "--kind", "agent", "--subject-id", created.DIDAW, "--recipient", "librarian"}, &stdout, &stderr)
+	want := fmt.Sprintf("--human %s --human-domain %s", owner.ID, owner.Domain)
+	if exit == 0 || !strings.Contains(stderr.String(), want) || strings.Contains(stderr.String(), "aweb spawn") {
+		t.Fatalf("invite without the person: exit %d, %s", exit, stderr.String())
+	}
+}

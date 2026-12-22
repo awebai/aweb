@@ -11,6 +11,8 @@ import (
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/idexchange"
+	"github.com/awebai/aw/aweb/internal/orgcreate"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 )
 
@@ -29,7 +31,7 @@ type orgPermanentCheck struct {
 func (p *orgPlan) resolvePermanentAgent(ctx context.Context, resolver awid.TXTResolver, domain string, agent orgPermanentAgent) (orgPermanentIdentity, error) {
 	address, _, err := p.client.GetNamespaceAddressAt(ctx, p.registryURL, domain, agent.Name)
 	if registryHasNo(err) {
-		return orgPermanentIdentity{}, refuse("agent_unresolved", "No registered address for %s at %s.", agent.Address, p.registryURL)
+		return orgPermanentIdentity{}, p.agentUnresolved(domain, agent)
 	}
 	if err != nil {
 		return orgPermanentIdentity{}, fmt.Errorf("resolve %s: %w", agent.Address, err)
@@ -46,7 +48,7 @@ func (p *orgPlan) resolvePermanentAgent(ctx context.Context, resolver awid.TXTRe
 	}
 	enrollment := key.IDTreeEnrollmentOf(address.DIDAW, address.CurrentDIDKey, time.Now())
 	if enrollment.Domain == nil {
-		return orgPermanentIdentity{}, refuse("agent_identity_unverified", "The address registry supplied no identity issuer candidate for %s.", agent.Address)
+		return orgPermanentIdentity{}, agentUnsigned(agent, address.DIDAW)
 	}
 	issuer := *enrollment.Domain
 	authority, err := awid.DiscoverAuthoritativeRegistry(ctx, resolver, issuer)
@@ -94,6 +96,38 @@ func (p *orgPlan) resolvePermanentAgent(ctx context.Context, resolver awid.TXTRe
 	}
 	resolved.owner = awid.IDChainSubject{ID: person.id, DIDKey: person.didKey}
 	return resolved, nil
+}
+
+// agentUnresolved refuses a declared permanent agent that has no address yet.
+// On a domain whose key is held here it names the command that creates the
+// agent, as plan names the one that creates a missing team.
+func (p *orgPlan) agentUnresolved(domain string, agent orgPermanentAgent) error {
+	const said = "No registered address for %s at %s."
+	if p.hosted {
+		return refuse("agent_unresolved", said, agent.Address, p.registryURL)
+	}
+	home, err := orgcreate.FounderHome(".", domain)
+	if err != nil {
+		return err
+	}
+	return refuse("agent_unresolved", said+" Create the agent in a new directory DIR of its own with aweb --identity-home DIR id create --name %s --domain %s --founder-home '%s', or take it out of aweb-org.yaml.",
+		agent.Address, p.registryURL, agent.Name, domain, home)
+}
+
+// agentUnsigned refuses a declared permanent agent that is in no identity
+// tree: nobody has signed for it. It names the command its declared owner
+// starts with, filled in for the person in use here when they are that owner.
+func agentUnsigned(agent orgPermanentAgent, id string) error {
+	const said = "The address registry supplied no identity issuer candidate for %s."
+	if agent.Owner == nil {
+		return refuse("agent_identity_unverified", said, agent.Address)
+	}
+	domain, which := "OWNER-DOMAIN", ", where OWNER-DOMAIN is the domain of the owner's ID"
+	if selected, err := personlocal.Selected(); err == nil && selected.ID == *agent.Owner {
+		domain, which = selected.Domain, ""
+	}
+	return refuse("agent_identity_unverified", said+" Its owner has not signed for it yet. The owner starts with aweb id child invite --human %s --human-domain %s --kind agent --subject-id %s --recipient %s%s.",
+		agent.Address, *agent.Owner, domain, id, agent.Name, which)
 }
 
 type ownerIdentityStatusError struct {
