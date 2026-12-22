@@ -176,6 +176,12 @@ Steps 1 to 6 are unchanged; only step 4's human check differs.
   was added some other way, so an enrolment fed to it is refused and changes
   nothing. Its wake service, which asks that service, is installed only once
   it is added. It waits for the signature no longer than an enrolment lives.
+- **What `already_added` says.** On this path it says the machine is added
+  and set to that service. It does not say that this document's enrolment
+  was the one accepted, and nothing may take the command's exit as that
+  proof. The service decides that a machine is its owner's, and `on`, from
+  its own record: the secret consumed, the certificate it signed, and then
+  the first valid list signed by that machine's key.
 - **Nothing marks the certificate.** A rented machine's ID certificate and
   registration are any machine's. That the service rents it is the service's
   own record.
