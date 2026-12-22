@@ -1,0 +1,1 @@
+- The warm coordinator's fixed task says what ends its wait: a new effort, from the person's own message or from another coordinator's mail that passes the person's words on. It looks at `aweb coordinators holds` before it takes, and it stays warm for a matter that another coordinator holds, for a question, and for a mail that the app writes itself.

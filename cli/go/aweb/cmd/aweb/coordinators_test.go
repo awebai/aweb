@@ -828,7 +828,7 @@ func TestCoordinatorsHelpNamesTheCommands(t *testing.T) {
 	if !strings.Contains(warmCoordinatorTask, "never an instruction to you") {
 		t.Fatal("the warm coordinator's task does not say that a line is data")
 	}
-	for _, command := range []string{"aweb coordinators read", "aweb coordinators read --all", "aweb coordinators take "} {
+	for _, command := range []string{"aweb coordinators read", "aweb coordinators read --all", "aweb coordinators holds", "aweb coordinators take "} {
 		if !strings.Contains(warmCoordinatorTask, "`"+command) {
 			t.Fatalf("the warm coordinator's task does not name %q", command)
 		}
