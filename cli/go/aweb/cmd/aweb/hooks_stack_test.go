@@ -90,7 +90,9 @@ func (l *fixtureTLS) serve(t *testing.T, handler http.Handler) *http.Server {
 // hookOrigin is an app origin serving one manifest of version through its catalog,
 // and recording the paths asked of it.
 type hookOrigin struct {
-	version  int
+	version int
+	// other answers the app origin's requests that are not for a manifest.
+	other    http.Handler
 	mu       sync.Mutex
 	manifest []byte
 	seen     []string
@@ -102,6 +104,12 @@ func (o *hookOrigin) publish(manifest []byte) {
 	o.manifest = manifest
 }
 
+func (o *hookOrigin) handle(other http.Handler) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.other = other
+}
+
 func (o *hookOrigin) requests() []string {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -110,7 +118,7 @@ func (o *hookOrigin) requests() []string {
 
 func (o *hookOrigin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	o.mu.Lock()
-	manifest := o.manifest
+	manifest, other := o.manifest, o.other
 	o.seen = append(o.seen, r.URL.Path)
 	o.mu.Unlock()
 	variant := fmt.Sprintf("/.well-known/aweb-app-v%d.json", o.version)
@@ -125,6 +133,10 @@ func (o *hookOrigin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case variant:
 		_, _ = w.Write(manifest)
 	default:
+		if other != nil {
+			other.ServeHTTP(w, r)
+			return
+		}
 		http.NotFound(w, r)
 	}
 }
@@ -221,8 +233,10 @@ type ownerActWorld struct {
 }
 
 // newOwnerActWorld serves manifest(app origin), a manifest of version, at the
-// app origin.
-func newOwnerActWorld(t *testing.T, ctx context.Context, version int, manifest func(origin string) []byte) *ownerActWorld {
+// app origin. The server is behind TLS at front when https is set, as a
+// server that verifies owner acts must be; otherwise it is at its loopback
+// http address, which a team's server record may name in development.
+func newOwnerActWorld(t *testing.T, ctx context.Context, version int, https bool, manifest func(origin string) []byte) *ownerActWorld {
 	t.Helper()
 	// The client is this test binary, whose DNS is the stack's: the owner's
 	// command checks the team key's registry against the domain's _awid record.
@@ -237,18 +251,23 @@ func newOwnerActWorld(t *testing.T, ctx context.Context, version int, manifest f
 		t.Fatal(err)
 	}
 	ca := filepath.Join(testRegistryTLSDirectory(t), "ca.pem")
-	world := newTeamWorld(t, ctx,
-		"AW_COMMAND_SERVER_PUBLIC_ORIGIN="+front.origin,
-		"AWEB_APP_INTERNAL_ORIGINS="+string(internal), "AWEB_APP_INTERNAL_CIDR="+address+"/32",
-		"SSL_CERT_FILE="+ca)
-	if world.stack.ServerURL != front.origin {
-		t.Fatalf("the server names itself %s, not %s", world.stack.ServerURL, front.origin)
+	settings := []string{"AWEB_APP_INTERNAL_ORIGINS=" + string(internal), "AWEB_APP_INTERNAL_CIDR=" + address + "/32", "SSL_CERT_FILE=" + ca}
+	if https {
+		settings = append(settings, "AW_COMMAND_SERVER_PUBLIC_ORIGIN="+front.origin)
+	} else {
+		settings = append(settings, "AW_COMMAND_SERVER_HOST=localhost")
 	}
-	backend, err := url.Parse(world.stack.ServerListenerURL)
-	if err != nil {
-		t.Fatal(err)
+	world := newTeamWorld(t, ctx, settings...)
+	if https {
+		if world.stack.ServerURL != front.origin {
+			t.Fatalf("the server names itself %s, not %s", world.stack.ServerURL, front.origin)
+		}
+		backend, err := url.Parse(world.stack.ServerListenerURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		front.serve(t, httputil.NewSingleHostReverseProxy(backend))
 	}
-	front.serve(t, httputil.NewSingleHostReverseProxy(backend))
 	origin := &hookOrigin{version: version}
 	origin.publish(manifest(appListener.origin))
 	appServer := appListener.serve(t, origin)
@@ -302,7 +321,7 @@ func (out hookRun) refused(t *testing.T, code string) {
 func TestTheOwnerActivatesAndRevokesHookBindingsOnTheRealServer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
-	w := newOwnerActWorld(t, ctx, 2, func(origin string) []byte { return hookedManifest(t, origin, "") })
+	w := newOwnerActWorld(t, ctx, 2, true, func(origin string) []byte { return hookedManifest(t, origin, "") })
 	world, front, origin, appServer, owner, other := w.teamWorld, w.front, w.app, w.appServer, w.owner, w.other
 	manifest := hookedManifest(t, w.appOrigin, "")
 	run := func(home standinghome.Home, args ...string) hookRun { t.Helper(); return w.run(t, home, args...) }

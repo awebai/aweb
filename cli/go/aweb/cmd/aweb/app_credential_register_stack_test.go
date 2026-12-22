@@ -1,0 +1,305 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"net/http"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/standinghome"
+)
+
+// handoffApp stands at an app's two origins for the handoff wire
+// (docs/handoff-wire.md): it admits a start at the app origin only when its
+// team-auth v2 signature verifies for the holder's key over exactly that
+// request, with the holder's certificate and standing, and hands the result
+// at the human origin to the key the start named, for the code and verifier
+// of that handoff. The wire's server is the app library's; this proves what
+// the client sends.
+type handoffApp struct {
+	appOrigin, humanOrigin, teamID string
+	holder                         *awid.TeamCertificate
+	scope                          map[string]any
+	credential                     map[string]any
+
+	mu       sync.Mutex
+	starts   []map[string]any
+	refusal  string
+	redirect string
+	key      string
+	verifier string
+}
+
+// handoffTestCode is a handoff code: 32 bytes in unpadded base64url.
+var handoffTestCode = base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
+
+func (a *handoffApp) refuse(w http.ResponseWriter, status int, code string) {
+	a.refusal = code
+	w.WriteHeader(status)
+	_, _ = w.Write([]byte(`{"detail":"` + code + `"}`))
+}
+
+// ServeHTTP is the app origin's POST /handoffs.
+func (a *handoffApp) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	body, _ := io.ReadAll(r.Body)
+	if r.Method != http.MethodPost || r.URL.Path != "/handoffs" {
+		http.NotFound(w, r)
+		return
+	}
+	authorization := strings.Fields(r.Header.Get("Authorization"))
+	payload, err := base64.RawURLEncoding.DecodeString(r.Header.Get("X-AWEB-Signed-Payload"))
+	if err != nil || len(authorization) != 3 || authorization[0] != "DIDKey" || authorization[1] != a.holder.MemberDIDKey {
+		a.refuse(w, http.StatusUnauthorized, "team_auth_invalid")
+		return
+	}
+	public, err := awid.ExtractPublicKey(authorization[1])
+	signature, sigErr := base64.RawStdEncoding.DecodeString(authorization[2])
+	if err != nil || sigErr != nil || !ed25519.Verify(public, payload, signature) {
+		a.refuse(w, http.StatusUnauthorized, "team_auth_invalid")
+		return
+	}
+	var signed map[string]any
+	digest := sha256.Sum256(body)
+	standing, _ := func() ([]any, bool) {
+		_ = json.Unmarshal(payload, &signed)
+		list, ok := signed["standing"].([]any)
+		return list, ok
+	}()
+	certificate, err := awid.DecodeTeamCertificateHeader(r.Header.Get("X-AWID-Team-Certificate"))
+	if signed["aud"] != a.appOrigin || signed["method"] != "POST" || signed["path"] != "/handoffs" || signed["team_id"] != a.teamID ||
+		signed["body_sha256"] != hex.EncodeToString(digest[:]) || len(standing) == 0 ||
+		err != nil || certificate.CertificateID != a.holder.CertificateID || r.Header.Get("X-AWEB-DID-AW") != a.holder.MemberDIDAW {
+		a.refuse(w, http.StatusForbidden, "team_auth_invalid")
+		return
+	}
+	var start map[string]any
+	if json.Unmarshal(body, &start) != nil || start["purpose"] != "credential" || start["return"] != "loopback" || !reflect.DeepEqual(start["scope"], a.scope) {
+		a.refuse(w, http.StatusUnprocessableEntity, "handoff_scope_invalid")
+		return
+	}
+	a.starts = append(a.starts, start)
+	a.redirect, _ = start["redirect_uri"].(string)
+	a.key, _ = start["client_key"].(string)
+	a.verifier, _ = start["verifier_sha256"].(string)
+	w.WriteHeader(http.StatusCreated)
+	_ = json.NewEncoder(w).Encode(map[string]any{"handoff_id": "h1", "expires_at": time.Now().Add(30 * time.Second).UTC().Format(time.RFC3339)})
+}
+
+// result is the human origin's POST /handoffs/h1/result.
+func (a *handoffApp) result(w http.ResponseWriter, r *http.Request) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	body, _ := io.ReadAll(r.Body)
+	var sent struct{ Code, Verifier string }
+	_ = json.Unmarshal(body, &sent)
+	verifier := sha256.Sum256([]byte(sent.Verifier))
+	payload, _ := base64.RawURLEncoding.DecodeString(r.Header.Get("X-Console-Signed-Payload"))
+	signature, _ := base64.RawStdEncoding.DecodeString(r.Header.Get("X-Console-Signature"))
+	public, err := awid.ExtractPublicKey(a.key)
+	if r.Method != http.MethodPost || err != nil || r.Header.Get("X-Console-Key") != a.key || !ed25519.Verify(public, payload, signature) ||
+		sent.Code != handoffTestCode || hex.EncodeToString(verifier[:]) != a.verifier || r.Header.Get("Authorization") != "" {
+		a.refuse(w, http.StatusForbidden, "handoff_result_refused")
+		return
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"purpose": "credential", "credential": a.credential})
+}
+
+// browserReturns is the browser's return to the client's loopback listener,
+// once the page of the handoff the client opened has registered the passkey.
+func (a *handoffApp) browserReturns(t *testing.T, page string) error {
+	a.mu.Lock()
+	redirect := a.redirect
+	a.mu.Unlock()
+	if page != a.humanOrigin+"/handoff/h1" {
+		t.Errorf("the client opened %s", page)
+	}
+	go func() {
+		resp, err := http.Get(redirect + "?handoff_id=h1&code=" + handoffTestCode)
+		if err != nil {
+			t.Errorf("the browser's return: %v", err)
+			return
+		}
+		_ = resp.Body.Close()
+	}()
+	return nil
+}
+
+// A person registers a passkey for an app role with aweb alone and the team
+// owner designates them with the export, on the real registry and server:
+// the person's membership, standing and the installation are the stack's,
+// and the app's two origins receive what the handoff wire and the owner-act
+// delivery route verify.
+func TestAPersonRegistersAPasskeyAndTheOwnerDesignatesThem(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	t.Setenv("HOME", canonicalDir(t))
+	humanListener := bindFixtureTLS(t, "127.0.0.1", "localhost")
+	w := newOwnerActWorld(t, ctx, 3, false, func(origin string) []byte { return holderManifest(t, origin, humanListener.origin) })
+	resolver := w.stack.TXTResolver()
+	previousTeam, previousIdentity := teamServiceResolver, identityPinResolver
+	teamServiceResolver, identityPinResolver = resolver, resolver
+	t.Cleanup(func() { teamServiceResolver, identityPinResolver = previousTeam, previousIdentity })
+
+	var installed pluginInstallOutput
+	if err := json.Unmarshal(w.run(t, w.owner, "plugin", "install", w.appOrigin).must(t).stdout, &installed); err != nil || installed.Provenance == nil {
+		t.Fatalf("install answered %v", err)
+	}
+	installationID := installed.Provenance.RegisteredInstallationID
+
+	// The person is a member of the team on this machine, connected to its
+	// service, as `aweb team` leaves them.
+	record := awid.NewTeamServerRecord(w.teamID, didOf(w.teamKey), w.stack.ServerURL, time.Now().UTC())
+	recordSignature, err := awid.SignTeamServerRecord(w.teamKey, record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.registry.PublishTeamServerRecord(ctx, w.stack.RegistryURL, w.domain, w.team, record, recordSignature); err != nil {
+		t.Fatalf("publish the team's server record: %v", err)
+	}
+	person := registeredPerson(t, ctx, w.stack, w.stack.RegistryURL, w.domain, w.namespaceKey)
+	principal := person.Person.StableID
+	cert, err := awid.SignTeamCertificate(w.teamKey, awid.TeamCertificateFields{
+		Team: w.teamID, MemberDIDKey: person.Person.DIDKey, MemberDIDAW: principal, Alias: "person", IdentityScope: awid.IdentityModeGlobal,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.registry.RegisterCertificate(ctx, w.stack.RegistryURL, w.domain, w.team, cert, w.teamKey); err != nil {
+		t.Fatalf("register the person's certificate: %v", err)
+	}
+	at := func() *personSelection {
+		return &personSelection{
+			ID: principal, Domain: person.Domain, Keychain: person.Keychain, Show: &bytes.Buffer{},
+			Prompt:   func(string) ([]byte, error) { return []byte(personPassphrase), nil },
+			Terminal: func() error { return nil },
+		}
+	}
+	if _, err := executePersonInstallCert(ctx, at(), w.domain, w.team, cert.CertificateID, w.stack.RegistryURL, false, resolver); err != nil {
+		t.Fatalf("install the person's certificate: %v", err)
+	}
+	if _, err := executePersonConnect(ctx, at(), w.stack.ServerURL, w.teamID, resolver); err != nil {
+		t.Fatalf("connect the person: %v", err)
+	}
+	previousPerson := personAt
+	personAt = func(p *personSelection) {
+		p.Keychain, p.Terminal = person.Keychain, func() error { return nil }
+		p.Prompt = func(string) ([]byte, error) { return []byte(personPassphrase), nil }
+	}
+	t.Cleanup(func() { personAt = previousPerson })
+	t.Setenv(standinghome.EnvVar, "")
+	t.Setenv("AWEB_IDENTITY_HOME", "")
+
+	credential := testHolderExport().Credential
+	credential.RPID = "localhost"
+	app := &handoffApp{
+		appOrigin: w.appOrigin, humanOrigin: humanListener.origin, teamID: w.teamID, holder: cert,
+		scope:      map[string]any{"installation_id": installationID, "role": "fixture.owner", "principal": principal},
+		credential: map[string]any{"credential_id": credential.CredentialID, "public_key": credential.PublicKey, "rp_id": "localhost"},
+	}
+	w.app.handle(app)
+	receiver := &ownerActReceiver{
+		teamID: w.teamID, teamKeyDID: didOf(w.teamKey), audience: humanListener.origin,
+		nonces: map[string]bool{}, applied: map[string]bool{},
+	}
+	human := http.NewServeMux()
+	human.Handle(ownerActDeliveryPath, receiver)
+	human.HandleFunc("/handoffs/h1/result", app.result)
+	humanListener.serve(t, human)
+	previousBrowser := openBrowser
+	openBrowser = func(page string) error { return app.browserReturns(t, page) }
+	t.Cleanup(func() { openBrowser = previousBrowser })
+
+	register := func(args ...string) (commandRun, string) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		exit := runCLI(append(append([]string{"app", "credential", "register"}, args...),
+			"--team", w.teamID, "--human", principal, "--human-domain", person.Domain, "--json"), &stdout, &stderr)
+		var refused struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		_ = json.Unmarshal(stdout.Bytes(), &refused)
+		return commandRun{stdout: stdout.Bytes(), stderr: stderr.Bytes(), exit: exit}, refused.Error.Code
+	}
+
+	// Nothing is started for a request the client refuses itself.
+	for _, refusal := range []struct {
+		code string
+		args []string
+	}{
+		{"--app-home is required: the standing home that installed the app, whose manifest names the app's origins", []string{"fixture", "--role", "fixture.owner"}},
+		{"is not a standing home; name the home the app was installed in with aweb plugin install", []string{"fixture", "--role", "fixture.owner", "--app-home", w.other.Root + "-absent"}},
+		{"app_not_installed", []string{"fixture", "--role", "fixture.owner", "--app-home", w.other.Root}},
+		{"role_not_declared", []string{"fixture", "--role", "fixture.none", "--app-home", w.owner.Root}},
+	} {
+		if out, code := register(refusal.args...); out.exit == 0 || (code != refusal.code && !strings.Contains(string(out.stdout), refusal.code)) {
+			t.Fatalf("register %v: exit %d code %q, want %s\nstdout: %s\nstderr: %s", refusal.args, out.exit, code, refusal.code, out.stdout, out.stderr)
+		}
+	}
+	if len(app.starts) != 0 {
+		t.Fatalf("%d handoffs were started for requests the client refuses", len(app.starts))
+	}
+
+	// The person registers: the export names the holding, the credential the
+	// browser registered, and the person's certificate and chain.
+	path := filepath.Join(t.TempDir(), "export.json")
+	out, _ := register("fixture", "--role", "fixture.owner", "--app-home", w.owner.Root, "--out", path)
+	if out.exit != 0 {
+		t.Fatalf("register: exit %d (the app refused %q)\nstdout: %s\nstderr: %s", out.exit, app.refusal, out.stdout, out.stderr)
+	}
+	digest, err := credential.SHA256()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, shown := range []string{humanListener.origin + "/handoff/h1", "Passkey registered for fixture.owner at " + humanListener.origin, awid.CredentialFingerprint(digest)} {
+		if !strings.Contains(string(out.stderr), shown) {
+			t.Fatalf("register's words lack %q:\n%s", shown, out.stderr)
+		}
+	}
+	export, err := readHolderExport(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	header, err := awid.EncodeTeamCertificateHeader(cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := export.bindsTo(holderBinding{"fixture", humanListener.origin, installationID, w.teamID, "fixture.owner", principal}); err != nil || export.Credential != credential || export.Certificate != header {
+		t.Fatalf("the export %+v (%v)", export, err)
+	}
+
+	// The owner designates the person with that export and nothing else.
+	contact := sha256.Sum256([]byte("owner@example.test"))
+	receiver.expect(map[string]any{
+		"app_id": "fixture", "installation_id": installationID, "role": "fixture.owner", "principal": principal,
+		"credential_sha256": digest, "notice_contact_sha256": hex.EncodeToString(contact[:]),
+	})
+	designated := w.run(t, w.owner, "app", "role", "designate", "fixture", "--role", "fixture.owner", "--principal", principal,
+		"--credential", path, "--notice-contact", "owner@example.test", "--yes").must(t)
+	if !strings.Contains(string(designated.stderr), "kind human") || !strings.Contains(string(designated.stderr), awid.CredentialFingerprint(digest)) {
+		t.Fatalf("the act shown:\n%s", designated.stderr)
+	}
+
+	// The app's refusal of a start is the command's, with its code.
+	app.mu.Lock()
+	app.scope = map[string]any{"installation_id": installationID, "role": "fixture.owner", "principal": "did:aw:2Zf4Lq8m3VYb9nKc5RjTs7Hd"}
+	app.mu.Unlock()
+	if out, code := register("fixture", "--role", "fixture.owner", "--app-home", w.owner.Root); out.exit == 0 || code != "handoff_scope_invalid" {
+		t.Fatalf("a refused start: exit %d code %q\nstdout: %s\nstderr: %s", out.exit, code, out.stdout, out.stderr)
+	}
+}

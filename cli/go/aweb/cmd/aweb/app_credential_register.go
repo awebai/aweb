@@ -1,0 +1,229 @@
+package main
+
+// app credential register is aw's holder handoff
+// (cli/go/cmd/aw/app_role_cmd.go:113-206 and app_holder.go:103-196 at
+// 4ee549559b): the holder creates a passkey at the app's human origin, in a
+// browser this command opens, and exports the public credential with their
+// team certificate and ID chain for the team owner to designate. What the
+// new client changes:
+//   - the holder is a person, selected as every person is (--human and
+//     --human-domain, or the one signed in on this machine), at a terminal;
+//     a home signs as itself and is never a human, so no home registers;
+//   - a person selects no home, so --app-home names the standing home that
+//     installed the app, whose pinned manifest is read and nothing written;
+//   - the team, the certificate and the chain are the person's membership on
+//     this machine, and the installation is read at that membership's
+//     service;
+//   - a handoff's refusal keeps its code under --json.
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/handoff"
+	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/spf13/cobra"
+)
+
+// handoffLifetime bounds a command that waits on a browser handoff: the app
+// expires a handoff after at most ten minutes.
+const handoffLifetime = 11 * time.Minute
+
+func newAppCredentialRegisterCmd() *cobra.Command {
+	var role, out, appHome, human, humanDomain string
+	cmd := &cobra.Command{
+		Use:   "register <app>",
+		Short: "Register a passkey for an app role, as the holder, and export it for the team owner",
+		Long: "Opens the app's human origin in a browser, where you create a passkey, and writes the public\n" +
+			"credential with your team certificate to --out (or stdout). Read its fingerprint to the team\n" +
+			"owner over a channel your custodian does not control, such as in person or a call.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			p, err := selectedOrNamedPerson(cmd, human, humanDomain)
+			if err != nil {
+				return err
+			}
+			export, err := registerHolderCredential(cmd, p, appHome, args[0], role)
+			if err != nil {
+				var refusal *handoff.Error
+				if errors.As(err, &refusal) {
+					return withErrorCode(refusal.Code, err)
+				}
+				return err
+			}
+			digest, _ := export.Credential.SHA256()
+			fmt.Fprintf(cmd.ErrOrStderr(), "Passkey registered for %s at %s.\nFingerprint: %s\n", export.Role, export.OwnerActsOrigin, awid.CredentialFingerprint(digest))
+			data, err := json.MarshalIndent(export, "", "  ")
+			if err != nil {
+				return err
+			}
+			data = append(data, '\n')
+			if strings.TrimSpace(out) == "" {
+				_, err = cmd.OutOrStdout().Write(data)
+				return err
+			}
+			return os.WriteFile(out, data, 0o644)
+		},
+	}
+	cmd.Flags().StringVar(&role, "role", "", "The app role, as its manifest names it")
+	cmd.Flags().StringVar(&out, "out", "", "Write the export to this file instead of stdout")
+	cmd.Flags().StringVar(&appHome, "app-home", "", "The standing home that installed the app")
+	addPersonFlags(cmd, &human, &humanDomain, "Register")
+	return cmd
+}
+
+// holderAppHome is the standing home --app-home names, read for its
+// installed app only.
+func holderAppHome(named string) (standinghome.Home, error) {
+	if strings.TrimSpace(named) == "" {
+		return standinghome.Home{}, usage("--app-home is required: the standing home that installed the app, whose manifest names the app's origins")
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return standinghome.Home{}, err
+	}
+	home, err := standinghome.Resolve(wd, &named)
+	if err != nil {
+		return standinghome.Home{}, err
+	}
+	if home.State != standinghome.StateStanding {
+		return standinghome.Home{}, usage("--app-home %s is not a standing home; name the home the app was installed in with aweb plugin install", named)
+	}
+	return home, nil
+}
+
+// registerHolderCredential runs a credential handoff as the person p for the
+// role roleName of the app installed in appHome, and returns its export.
+func registerHolderCredential(cmd *cobra.Command, p *personSelection, appHome, appName, roleName string) (*holderCredentialExport, error) {
+	home, err := holderAppHome(appHome)
+	if err != nil {
+		return nil, err
+	}
+	app, err := installedHolderApp(home, appName, reservedRootCommandNames(cmd.Root()))
+	if err != nil {
+		return nil, err
+	}
+	role, err := app.role(roleName)
+	if err != nil {
+		return nil, err
+	}
+	m, err := personMessaging(commandContext(cmd), p, selectedTeam(cmd), cmd.CommandPath())
+	if err != nil {
+		return nil, err
+	}
+	defer m.Close()
+	signed := m.standing.signed
+	if signed.Chain == nil {
+		return nil, withErrorCode("id_chain_required", fmt.Errorf("%s has no installed ID chain on this machine, so it cannot show that it is a human", signed.Identity.StableID))
+	}
+	certificate, err := awid.EncodeTeamCertificateHeader(signed.Certificate)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(commandContext(cmd), awid.APITimeout())
+	installationID, err := app.installation(ctx, m.Client, signed.Service.Team)
+	cancel()
+	if err != nil {
+		return nil, err
+	}
+	scope := handoff.Scope{InstallationID: installationID, Role: role.Name, Principal: signed.Identity.StableID}
+	ctx, cancel = context.WithTimeout(commandContext(cmd), handoffLifetime)
+	defer cancel()
+	credential, err := handoff.RegisterCredential(ctx, handoff.Options{
+		Origins: handoff.Origins{App: app.Resolved.Manifest.App.Origin, Human: app.HumanOrigin},
+		Scope:   scope,
+		Sign:    personAppSigner(m),
+		Open:    openBrowser,
+		Notify:  cmd.ErrOrStderr(),
+		HTTP:    &http.Client{Timeout: awid.APITimeout(), Transport: awid.NewAPITransport()},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &holderCredentialExport{
+		V: 1, Type: holderExportType, AppID: app.AppID, OwnerActsOrigin: app.HumanOrigin,
+		InstallationID: installationID, TeamID: signed.Service.Team, Role: role.Name, Principal: scope.Principal,
+		Credential:  awid.HumanCredential{CredentialID: credential.CredentialID, PublicKey: credential.PublicKey, RPID: credential.RPID},
+		Certificate: certificate, IDChain: signed.Chain,
+	}, nil
+}
+
+// personAppSigner sends a request to an app origin signed with team-auth v2
+// as the person of m, with their standing as their team requests carry it,
+// following no redirect (signResidentRequestHeaders, for a person's signing
+// session in place of a home's key).
+func personAppSigner(m messaging) handoff.Signer {
+	signed := m.standing.signed
+	return func(ctx context.Context, method string, target *url.URL, body []byte) (*http.Response, error) {
+		certificate, err := awid.EncodeTeamCertificateHeader(signed.Certificate)
+		if err != nil {
+			return nil, err
+		}
+		standing, err := awid.StandingClaims(ctx, m.standing)
+		if err != nil {
+			return nil, err
+		}
+		timestamp := time.Now().UTC().Format(time.RFC3339)
+		signature, canonical, err := awid.SignRequestCredentialWithSigner(signed.Identity.DID, m.standing.sign, method, target,
+			"team_id", signed.Service.Team, timestamp, body, standing, "start a passkey handoff at "+target.Host)
+		if err != nil {
+			return nil, err
+		}
+		req, err := http.NewRequestWithContext(ctx, method, target.String(), bytes.NewReader(body))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-AWID-Team-Certificate", certificate)
+		req.Header.Set("Authorization", fmt.Sprintf("DIDKey %s %s", signed.Identity.DID, signature))
+		req.Header.Set("X-AWEB-Timestamp", timestamp)
+		req.Header.Set("X-AWEB-Signed-Payload", base64.RawURLEncoding.EncodeToString([]byte(canonical)))
+		req.Header.Set("X-AWEB-DID-AW", signed.Identity.StableID)
+		client := &http.Client{
+			Timeout: awid.APITimeout(), Transport: awid.NewAPITransport(),
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+		reply, err := readAllBounded(resp.Body, maxResponseBytes)
+		if err != nil {
+			return nil, err
+		}
+		return &http.Response{StatusCode: resp.StatusCode, Header: resp.Header, Body: io.NopCloser(bytes.NewReader(reply))}, nil
+	}
+}
+
+// openBrowser opens target in the platform's browser
+// (cli/go/cmd/aw/app_holder.go:171-188).
+var openBrowser = func(target string) error {
+	var command *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		command = exec.Command("open", target)
+	case "windows":
+		command = exec.Command("rundll32", "url.dll,FileProtocolHandler", target)
+	default:
+		command = exec.Command("xdg-open", target)
+	}
+	if err := command.Start(); err != nil {
+		return err
+	}
+	go command.Wait() //nolint:errcheck // the opener's exit says nothing about the page
+	return nil
+}

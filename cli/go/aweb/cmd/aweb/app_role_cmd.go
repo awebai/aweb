@@ -17,8 +17,9 @@ package main
 //     remove-member` evaluates a member; aw reads its configured default
 //     registry and follows the holder's address to a discovered one. A holder
 //     whose ID is not at the team's registry is refused;
-//   - the holder's export is required: registering the owner's own passkey
-//     arrives with `app credential register`.
+//   - the holder's export is required: a holder is a person and the owner
+//     signs from a home, so an owner who is the holder runs `app credential
+//     register` as themself first; aw registers and signs in one command.
 
 import (
 	"bytes"
@@ -31,6 +32,7 @@ import (
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/handoff"
 	"github.com/awebai/aw/aweb/internal/idexchange"
 	"github.com/spf13/cobra"
 )
@@ -42,7 +44,8 @@ func newAppCommand() *cobra.Command {
 		Use:   "app",
 		Short: "Act on an installed app's roles held by a team's humans",
 		Long: "Roles that an app's manifest declares under owner_acts are held by human members of the team.\n" +
-			"The team owner binds and unbinds holders with signed acts.",
+			"The team owner binds and unbinds holders with signed acts; a holder registers a passkey\n" +
+			"at the app's human origin in a browser that aweb opens.",
 	}
 	role := &cobra.Command{Use: "role", Short: "Designate or revoke a holder of an app role, as the team owner"}
 	role.AddCommand(
@@ -50,8 +53,8 @@ func newAppCommand() *cobra.Command {
 			"Signs human-role.designate with the team's controller key. Pass the holder's export with\n"+
 				"--credential and sign only after both clients show the same fingerprint."),
 		humanRoleActCmd("revoke", "human-role.revoke", "End a holder's holding of an app role", ""))
-	credential := &cobra.Command{Use: "credential", Short: "Replace a holder's passkey for an app role"}
-	credential.AddCommand(
+	credential := &cobra.Command{Use: "credential", Short: "Register or replace a holder's passkey for an app role"}
+	credential.AddCommand(newAppCredentialRegisterCmd(),
 		humanRoleActCmd("replace", "human-credential.replace", "Replace a holder's passkey, as the team owner",
 			"Signs human-credential.replace with the team's controller key. The current passkey is retired\n"+
 				"at once and the replacement takes effect after the app's cooling-off period."))
@@ -129,7 +132,7 @@ func runHumanRoleAct(cmd *cobra.Command, act, appName string, flags humanRoleAct
 	if request.bindsCredential() {
 		path := strings.TrimSpace(flags.credential)
 		if path == "" {
-			return withErrorCode("credential_required", fmt.Errorf("--credential is required: the holder's export from app credential register"))
+			return withErrorCode("credential_required", fmt.Errorf("--credential is required: the holder's export. The holder writes it with `aweb app credential register %s --role %s --app-home %s --out FILE`", appName, role.Name, home.Root))
 		}
 		export, err := readHolderExport(path)
 		if err != nil {
@@ -335,7 +338,7 @@ func deliverOwnerAct(ctx context.Context, humanOrigin string, body map[string]an
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		code := ownerActRefusalCode(reply)
+		code := handoff.RefusalCode(reply)
 		if code == "" {
 			code = fmt.Sprintf("owner_act_http_%d", resp.StatusCode)
 		}
@@ -349,20 +352,4 @@ func deliverOwnerAct(ctx context.Context, humanOrigin string, body map[string]an
 		return nil, fmt.Errorf("read the app's answer: %w", err)
 	}
 	return result, nil
-}
-
-// ownerActRefusalCode is the `detail` code of an app's refusal body, or ""
-// (aw's handoff.RefusalCode, cli/go/internal/handoff/client.go:333-346).
-func ownerActRefusalCode(body []byte) string {
-	var reply struct {
-		Detail any `json:"detail"`
-	}
-	if json.Unmarshal(body, &reply) != nil {
-		return ""
-	}
-	code, _ := reply.Detail.(string)
-	if strings.ContainsAny(code, " \n") || len(code) > 64 {
-		return ""
-	}
-	return code
 }

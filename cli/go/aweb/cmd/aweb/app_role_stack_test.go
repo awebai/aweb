@@ -150,7 +150,7 @@ func TestTheOwnerDesignatesReplacesAndRevokesAHolderOnTheRealStack(t *testing.T)
 	defer cancel()
 	t.Setenv("HOME", canonicalDir(t))
 	humanListener := bindFixtureTLS(t, "127.0.0.1", "localhost")
-	w := newOwnerActWorld(t, ctx, 3, func(origin string) []byte { return holderManifest(t, origin, humanListener.origin) })
+	w := newOwnerActWorld(t, ctx, 3, false, func(origin string) []byte { return holderManifest(t, origin, humanListener.origin) })
 	receiver := &ownerActReceiver{
 		teamID: w.teamID, teamKeyDID: didOf(w.teamKey), audience: humanListener.origin,
 		nonces: map[string]bool{}, applied: map[string]bool{},
