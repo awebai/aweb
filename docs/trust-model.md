@@ -717,7 +717,9 @@ ahead leaves up to 300 seconds after their rotation in which the retired key
 still verifies, for someone who already held it. A margin was not taken: it
 would turn the honest mail of the last minutes before every rotation into a
 mismatch. The limit closes when the registry serves its own witness time for
-each log entry.
+each log entry. A log entry's timestamp also has whole seconds, and a client
+signs a rotation with the second it began in: mail the service received
+earlier in that same second reads as a mismatch.
 
 ### Replacement (controller-authorized continuity)
 

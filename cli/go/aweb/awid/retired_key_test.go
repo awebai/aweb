@@ -1,6 +1,9 @@
 package awid
 
 import (
+	"context"
+	"net"
+	"net/http"
 	"reflect"
 	"testing"
 	"time"
@@ -89,5 +92,30 @@ func TestRetiredKeyMailNeverMovesAPin(t *testing.T) {
 				t.Fatalf("the pin store changed: %+v, was %+v", after, before)
 			}
 		})
+	}
+}
+
+// A log that cannot be read leaves the row verification_stale, never
+// verified and never a mismatch: nothing answers at the registry's address.
+func TestRetiredKeyMailIsStaleWhenTheLogCannotBeRead(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	registryURL := "http://" + listener.Addr().String()
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	resolver := NewRegistryResolver(&http.Client{Timeout: 5 * time.Second}, nil)
+	if err := resolver.TrustRegistryOrigin(registryURL); err != nil {
+		t.Fatal(err)
+	}
+	const stableID, current, retired = "did:aw:pat", "did:key:z6MkCurrent", "did:key:z6MkRetired"
+	if got := resolver.retiredKeyStatus(context.Background(), registryURL, stableID, current, retired, "2026-03-09T10:00:00+00:00"); got != VerificationStale {
+		t.Fatalf("status %s, want %s", got, VerificationStale)
+	}
+	// With no receipt time the log is not asked, and the row is a mismatch.
+	if got := resolver.retiredKeyStatus(context.Background(), registryURL, stableID, current, retired, ""); got != IdentityMismatch {
+		t.Fatalf("status %s with no receipt time, want %s", got, IdentityMismatch)
 	}
 }
