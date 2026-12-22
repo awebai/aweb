@@ -639,7 +639,12 @@ func runRefresh(ctx context.Context, out, errOut io.Writer, agent string, opts r
 }
 
 func runFrameworkJSON(ctx context.Context, nodePath, launcher string, args []string) (json.RawMessage, error) {
-	cmd := exec.CommandContext(ctx, nodePath, append([]string{launcher}, args...)...)
+	return frameworkJSON(exec.CommandContext(ctx, nodePath, append([]string{launcher}, args...)...), args)
+}
+
+// frameworkJSON runs cmd, the framework with args, and gives its answer's
+// result.
+func frameworkJSON(cmd *exec.Cmd, args []string) (json.RawMessage, error) {
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

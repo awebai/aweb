@@ -36,16 +36,24 @@ const (
 	agentSeatDir                    = ".aweb-standing-seat"
 	maxAgentLineDoingRunes          = maxStartingTitleRunes
 	liveStateWorking, liveStateIdle = "working", "idle"
+	liveStateStopped                = "stopped"
+	liveStateFailed                 = "failed"
 )
 
 // agentRecord is what the client reads of an agent's own record: the
 // instance.json of the home that its seat is in.
 type agentRecord struct {
-	Instance  string `json:"instance"`
+	Instance string `json:"instance"`
+	// Agent is the name of the agent's soul.
+	Agent     string `json:"agent"`
 	Home      string `json:"home"`
 	Workspace struct {
 		Deployment string `json:"deployment"`
 	} `json:"workspace"`
+	// DefaultTeam is the agent's team, by its name in the organisation's file.
+	DefaultTeam struct {
+		Label string `json:"label"`
+	} `json:"defaultTeam"`
 	// TopLevelThreads is the soul's `threads.topLevel`, recorded only when
 	// the soul has the key: nil is not known, never false.
 	TopLevelThreads *bool `json:"topLevelThreads"`
@@ -234,6 +242,20 @@ type statusRow struct {
 	ForThread *struct {
 		ConversationID string `json:"conversationId"`
 	} `json:"forThread"`
+	// Retire and RetirePending are there while a retire of the agent runs, or
+	// is owed.
+	Retire        json.RawMessage `json:"retire"`
+	RetirePending json.RawMessage `json:"retirePending"`
+	// SpawnInProgress is true while the agent's spawn is seen to run: its
+	// live state is then "stopped", since it has no session yet.
+	SpawnInProgress bool `json:"spawnInProgress"`
+}
+
+// retiring tells whether a retire of the row's agent runs or is owed: it
+// works no more.
+func (r statusRow) retiring() bool {
+	there := func(raw json.RawMessage) bool { return len(raw) > 0 && string(raw) != "null" }
+	return there(r.Retire) || there(r.RetirePending)
 }
 
 // tiedAgentsIn is the agents of rows that work for conversationID now (live
@@ -336,22 +358,31 @@ func tiedAgentsOf(ctx context.Context, home standinghome.Home, conversationID st
 	if err != nil || record == nil || strings.TrimSpace(record.Workspace.Deployment) == "" {
 		return nil, err
 	}
+	rows, err := agentsNow(ctx, record.Workspace.Deployment)
+	if err != nil {
+		return nil, &refusal{code: codeAgentsCheckUnavailable, exit: exitParentCheckUnavailable,
+			message: "the agents that work for this thread could not be read now (" + err.Error() + "), so nothing was resolved; run the command again"}
+	}
+	return tiedAgentsIn(rows, conversationID, record.Instance), nil
+}
+
+// agentsNow is the rows of the agents of the organisation folder deployment,
+// as `aweb status` reads them. Its error says on one line why there are none.
+func agentsNow(ctx context.Context, deployment string) ([]statusRow, error) {
 	read := readStatusRows
 	if read == nil {
 		read = frameworkStatusRows
 	}
 	readCtx, cancel := context.WithTimeout(ctx, agentsCheckTimeout)
 	defer cancel()
-	rows, err := read(readCtx, record.Workspace.Deployment)
+	rows, err := read(readCtx, deployment)
 	if err != nil {
-		why := oneLineError(err)
 		if errors.Is(readCtx.Err(), context.DeadlineExceeded) {
-			why = fmt.Sprintf("the framework's status did not answer within %s", agentsCheckTimeout)
+			return nil, fmt.Errorf("the framework's status did not answer within %s", agentsCheckTimeout)
 		}
-		return nil, &refusal{code: codeAgentsCheckUnavailable, exit: exitParentCheckUnavailable,
-			message: "the agents that work for this thread could not be read now (" + why + "), so nothing was resolved; run the command again"}
+		return nil, errors.New(oneLineError(err))
 	}
-	return tiedAgentsIn(rows, conversationID, record.Instance), nil
+	return rows, nil
 }
 
 // openAgentsRefusal refuses a resolve while agents work for the thread, and

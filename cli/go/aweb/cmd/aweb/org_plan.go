@@ -90,6 +90,8 @@ func (p *orgPlan) write(out io.Writer, asJSON bool, status, conclusion string) e
 }
 
 // uncompared is what d declares that an organisation's record does not hold.
+// The warm coordinators are named: they are this machine's own, and org apply
+// sends them nowhere.
 func (d *orgDefinition) uncompared() []string {
 	souls, automations, repositories := false, false, len(d.Repositories) > 0
 	for _, team := range d.Teams {
@@ -109,6 +111,11 @@ func (d *orgDefinition) uncompared() []string {
 			found = append(found, kind.name)
 		}
 	}
+	for _, team := range d.Teams {
+		if team.WarmCoordinator != nil {
+			found = append(found, fmt.Sprintf("the warm coordinator of team %s (%s)", team.Name, *team.WarmCoordinator))
+		}
+	}
 	return found
 }
 
@@ -122,7 +129,12 @@ func validOrgDefinition(ctx context.Context, out io.Writer, asJSON bool) (*orgDe
 	if err := writeOrgProblems(out, problems, asJSON); err != nil {
 		return nil, err
 	}
-	return nil, &retainedResult{exit: 2, message: orgDefinitionFile + " is not valid"}
+	return nil, orgDefinitionNotValid()
+}
+
+// orgDefinitionNotValid ends a command that printed the file's problems.
+func orgDefinitionNotValid() error {
+	return &retainedResult{exit: 2, message: orgDefinitionFile + " is not valid"}
 }
 
 // orgPlan is a definition beside the organisation's signed record.

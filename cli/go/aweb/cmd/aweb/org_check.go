@@ -42,6 +42,10 @@ type orgTeam struct {
 	PermanentAgents []orgPermanentAgent `json:"permanentAgents"`
 	Automations     []json.RawMessage   `json:"automations"`
 	Operations      []string            `json:"operations"`
+	// WarmCoordinator is the soul of the coordinator that `aweb coordinators`
+	// keeps warm for the team; nil: none, and nothing is started. It is
+	// this machine's: no record of the organisation holds it.
+	WarmCoordinator *string `json:"warmCoordinator"`
 }
 
 type orgMachine struct {
@@ -56,7 +60,8 @@ type orgPermanentAgent struct {
 }
 
 // orgProblem is one thing wrong with the file: where, and what with what to
-// change. Line is nil when the file could not be decoded.
+// change. Line is nil when the file could not be decoded, or when the problem
+// is in what the file names (warmCoordinatorsSaid).
 type orgProblem struct {
 	Pointer string `json:"pointer"`
 	Line    *int   `json:"line"`
@@ -77,7 +82,15 @@ func newOrgCheckCommand() *cobra.Command {
 			}
 			unchecked := definition.unchecked()
 			threads := definition.topLevelThreads(cmd.Context())
+			problems, warmUnchecked := definition.warmCoordinatorsSaid(threads)
+			if len(problems) > 0 {
+				if err := writeOrgProblems(out, problems, asJSON); err != nil {
+					return err
+				}
+				return orgDefinitionNotValid()
+			}
 			warnings, threadsUnchecked := threads.said()
+			threadsUnchecked = append(threadsUnchecked, warmUnchecked...)
 			if asJSON {
 				return json.NewEncoder(out).Encode(map[string]any{"status": "valid", "organization": definition.Organization, "teams": definition.Teams, "not_checked": unchecked, "warnings": warnings, "top_level_threads": threads})
 			}
@@ -122,6 +135,15 @@ type orgTeamThreads struct {
 	Team            string   `json:"team"`
 	TopLevelThreads *bool    `json:"topLevelThreads"`
 	Unread          []string `json:"unread,omitempty"`
+	// WarmCoordinator is the same answer for the one soul that the team's
+	// warm-coordinator names; nil when it names none.
+	WarmCoordinator *orgWarmSoul `json:"warmCoordinator,omitempty"`
+}
+
+type orgWarmSoul struct {
+	Soul            string   `json:"soul"`
+	TopLevelThreads *bool    `json:"topLevelThreads"`
+	Unread          []string `json:"unread,omitempty"`
 }
 
 type orgReadError struct {
@@ -155,7 +177,9 @@ func (d *orgDefinition) topLevelThreads(ctx context.Context) orgTopLevelThreads 
 		return unread("the framework's answer about the souls is malformed")
 	}
 	for _, team := range answer.Teams {
-		if team.Team == "" || (team.TopLevelThreads == nil) != (len(team.Unread) > 0) {
+		warm := team.WarmCoordinator
+		if team.Team == "" || (team.TopLevelThreads == nil) != (len(team.Unread) > 0) ||
+			(warm != nil && (warm.TopLevelThreads == nil) != (len(warm.Unread) > 0)) {
 			return unread("the framework's answer about the souls is malformed")
 		}
 	}
@@ -178,6 +202,33 @@ func (t orgTopLevelThreads) said() (warnings, unchecked []string) {
 		}
 	}
 	return warnings, unchecked
+}
+
+// warmCoordinatorsSaid is what the read t of the souls says of the warm
+// coordinators that d names: a problem for each whose soul may not hold
+// top-level threads, since only an agent that may can take what the person
+// writes, and what could not be checked.
+func (d *orgDefinition) warmCoordinatorsSaid(t orgTopLevelThreads) (problems []orgProblem, unchecked []string) {
+	read := map[string]*orgWarmSoul{}
+	for _, team := range t.Teams {
+		read[team.Team] = team.WarmCoordinator
+	}
+	for _, team := range d.Teams {
+		if team.WarmCoordinator == nil {
+			continue
+		}
+		soul, warm := *team.WarmCoordinator, read[team.Name]
+		switch {
+		case warm == nil:
+			unchecked = append(unchecked, fmt.Sprintf("whether %s, the warm coordinator of team %s, may hold top-level threads", soul, team.Name))
+		case warm.TopLevelThreads == nil:
+			unchecked = append(unchecked, fmt.Sprintf("whether %s, the warm coordinator of team %s, may hold top-level threads: this host has not read %s", soul, team.Name, strings.Join(warm.Unread, ", ")))
+		case !*warm.TopLevelThreads:
+			problems = append(problems, orgProblem{Pointer: "/teams/" + team.Name + "/warm-coordinator",
+				Message: fmt.Sprintf("the warm coordinator of team %s is %s, and no soul.yaml of it says threads: { topLevel: true }. Name a soul of the team that says it, or remove warm-coordinator:.", team.Name, soul)})
+		}
+	}
+	return problems, unchecked
 }
 
 // unchecked is what d names that its file alone cannot show to exist.
@@ -233,6 +284,12 @@ func readOrgDefinition(ctx context.Context) (*orgDefinition, []orgProblem, error
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil, refuse("definition_missing", "There is no aweb-org.yaml here. Run this in the organization's directory.")
 	}
+	return readOrgDefinitionOf(ctx, source, err)
+}
+
+// readOrgDefinitionOf is readOrgDefinition of source, the content of an
+// aweb-org.yaml as it was read (err: its read failed).
+func readOrgDefinitionOf(ctx context.Context, source []byte, err error) (*orgDefinition, []orgProblem, error) {
 	if err != nil {
 		return nil, nil, refuse("definition_unreadable", "%v", err)
 	}

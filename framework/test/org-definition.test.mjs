@@ -21,7 +21,7 @@ teams:
     valid: true, problems: [],
     definition: {
       organization: "acme.com", everyAgentAnswersToAPerson: true, repositories: [], packages: [], defaultCapabilities: [],
-      teams: [{ name: "admin", teamId: "admin:acme.com", repositories: [], souls: [], machines: [], permanentAgents: [], automations: [], operations: [] }],
+      teams: [{ name: "admin", teamId: "admin:acme.com", repositories: [], souls: [], machines: [], permanentAgents: [], automations: [], operations: [], warmCoordinator: null }],
     },
   });
 });
@@ -47,6 +47,7 @@ teams:
     operations: [teams.rotate]
   product:
     souls: [oats-product-expert, oats.okf/knowledge-maintainer]
+    warm-coordinator: oats-product-expert
     machines: { build-1: {} }
     automations:
       proposal-review: { soul: oats.okf/knowledge-maintainer, owner: carla, runs: build-1, on: pull_request.opened }
@@ -67,8 +68,9 @@ teams:
     name: "release", teamId: "release:oats.example", repositories: [], souls: ["oats-maintainer"], machines: [{ id: "release-1" }],
     permanentAgents: [{ name: "release-maintainer", address: "oats.example/release-maintainer", soul: "oats-maintainer", owner: ownerDID }],
     automations: [{ id: "release", permanentAgent: null, soul: "oats-maintainer", owner: "ana", runs: "release-1", schedule: "30 2 * * 1", on: null }],
-    operations: ["teams.rotate"],
+    operations: ["teams.rotate"], warmCoordinator: null,
   });
+  assert.equal(product.warmCoordinator, "oats-product-expert");
   assert.deepEqual(product.automations.map((a) => [a.soul, a.schedule, a.on]), [["oats.okf/knowledge-maintainer", null, "pull_request.opened"], ["oats-product-expert", "0 6 * * *", null]]);
   assert.deepEqual(design.repositories, ["git:github.com/oats/design"]);
 });
@@ -114,6 +116,9 @@ for (const [name, text, pointer] of [
   ["an automation on a schedule the scheduler cannot run", team('souls: [s], machines: { m: {} }, automations: { n: { soul: s, owner: ana, runs: m, schedule: "not-a-cron" } }'), "/teams/product/automations/n/schedule"],
   ["an automation on a schedule with a field out of range", team('souls: [s], machines: { m: {} }, automations: { n: { soul: s, owner: ana, runs: m, schedule: "0 25 * * *" } }'), "/teams/product/automations/n/schedule"],
   ["an automation on an event aweb does not watch", team("souls: [s], machines: { m: {} }, automations: { n: { soul: s, owner: ana, runs: m, on: push } }"), "/teams/product/automations/n/on"],
+  ["a warm coordinator of a soul not offered", team("souls: [s], warm-coordinator: other"), "/teams/product/warm-coordinator"],
+  ["a warm coordinator left empty", team("souls: [s], warm-coordinator: "), "/teams/product/warm-coordinator"],
+  ["a warm coordinator that is a list", team("souls: [s], warm-coordinator: [s]"), "/teams/product/warm-coordinator"],
   ["a name no operation has", "organization: acme.com\nteams:\n  admin: { operations: [teams.rotate, nonsense] }\n", "/teams/admin/operations/1"],
   ["an operation in two teams", "organization: acme.com\nteams:\n  admin: { operations: [teams.rotate] }\n  b: { operations: [teams.create, teams.rotate] }\n", "/teams/b/operations/1"],
 ]) test(`${name} is refused at its place`, () => assert.deepEqual(at(text), [pointer]));

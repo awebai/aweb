@@ -627,7 +627,9 @@ top-level threads (`orgSouls(dir)`). It discovers the directory as a start
 does, but with an offline, read-only session (`lib/remote.mjs`, READ-ONLY):
 from this host's cache only, writing nothing there. A team that may take a
 soul from a repository or a package the cache does not hold is not known
-(`topLevelThreads: null`, with what was not read), never `false`. The
+(`topLevelThreads: null`, with what was not read), never `false`. A team whose
+file names a warm coordinator has the same answer for that one soul
+(`warmCoordinator`). The
 launcher's private `org-souls` command prints its answer as one JSON line.
 It takes each team's souls from `lib/team-souls.mjs` (`teamSouls`), which a
 spawn and `oats instance upgrade --members` also read, from the discovery they

@@ -4,6 +4,7 @@ package awconfig
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 
 	"golang.org/x/sys/windows"
@@ -63,6 +64,10 @@ func lockFile(lockPath string, nonBlocking, create, exclusive bool) (*fileLock, 
 	}
 	return &fileLock{f: f}, nil
 }
+
+// HeldBy does nothing on Windows, where a process is handed no file and the
+// lock ends with this one.
+func (l *fileLock) HeldBy(*exec.Cmd) {}
 
 func (l *fileLock) Close() error {
 	if l == nil || l.f == nil {

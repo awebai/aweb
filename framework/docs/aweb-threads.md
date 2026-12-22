@@ -229,6 +229,11 @@ one soul with `true`: its coordinator.
   `topLevelThreads` is `null` and `unread` names what was not read for a team
   that is not known, or `{"teams": null, "error": {"code", "message"}}` when
   the souls could not be read at all.
+  A team's `warm-coordinator` must be a soul that says `threads.topLevel: true`:
+  the check fails when it says otherwise, and says `Not checked: whether
+  <soul>, the warm coordinator of team <team>, may hold top-level threads: this
+  host has not read <what>.` when that is not known. The team's row then also has
+  `warmCoordinator: {"soul", "topLevelThreads", "unread"}`, for that one soul.
 - **What the client refuses.** A spawn in an organisation's directory also
   records in the agent's home the souls of its team that say
   `threads.topLevel: true` (`teamTopLevelThreads`, sorted, `[]` for none),

@@ -110,6 +110,12 @@ below it, reads the organisation from it:
   starts in it, whatever its `souls:` says (`E_TEAM_ADMIN`);
 - the soul `aweb-agent` comes with aweb: a team that lists it offers it, with no
   repository or package. Its agents add a soul or a team to the file;
+- `warm-coordinator: <soul>` in a team names one of the team's `souls:`, the
+  soul of the coordinator that `aweb coordinators` keeps running for the
+  person's next message (`docs/coordinators.md` in the aweb repository). The
+  soul holds top-level threads, which `aweb org check` checks. The kernel starts
+  nothing by it, and `aweb org apply` sends it nowhere. An aweb that does not
+  know the key refuses the file;
 - a default capability comes from the first of the organisation's repositories
   that has it, else from a package;
 - every soul takes the `aweb.messaging` that comes with aweb, at aweb's own

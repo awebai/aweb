@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -221,8 +222,9 @@ func TestOrgCheckWarnsForATeamNoSoulOfWhichMayHoldTopLevelThreads(t *testing.T) 
 	gitIn(seed, "add", "-A")
 	gitIn(seed, "commit", "-qm", "souls")
 	gitIn(seed, "push", "-q", bare, "HEAD:main")
-	c.write(t, "aweb-org.yaml", "organization: acme.com\nrepositories: [file://"+bare+"]\nteams:\n  admin: {}\n"+
-		"  product: { souls: [souls/helper] }\n  coordination: { souls: [souls/helper, souls/coord] }\n  quiet: {}\n")
+	definition := "organization: acme.com\nrepositories: [file://" + bare + "]\nteams:\n  admin: {}\n" +
+		"  product: { souls: [souls/helper] }\n  coordination: { souls: [souls/helper, souls/coord] }\n  quiet: {}\n"
+	c.write(t, "aweb-org.yaml", definition)
 	env := []string{"PATH=" + c.path + string(os.PathListSeparator) + filepath.Dir(gitPath), "HOME=" + filepath.Join(base, "home"),
 		"OATS_REMOTE_CACHE=" + filepath.Join(base, "cache"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
 
@@ -233,6 +235,15 @@ func TestOrgCheckWarnsForATeamNoSoulOfWhichMayHoldTopLevelThreads(t *testing.T) 
 		!strings.Contains(out, "\nNot checked: whether team coordination has a soul that may hold top-level threads: ") {
 		t.Fatalf("not read yet: exit %d, %q, %q", code, out, errOut)
 	}
+
+	// The same for the warm coordinator that a team names.
+	teams := "organization: acme.com\nrepositories: [file://" + bare + "]\nteams:\n  admin: {}\n  coordination: { souls: [souls/helper, souls/coord], warm-coordinator: %s }\n"
+	c.write(t, "aweb-org.yaml", fmt.Sprintf(teams, "souls/coord"))
+	code, out, errOut = c.runIn(t, env, "org", "check")
+	if code != 0 || errOut != "" || !strings.Contains(out, "\nNot checked: whether souls/coord, the warm coordinator of team coordination, may hold top-level threads: this host has not read local/"+bare+" (cannot-read") {
+		t.Fatalf("a warm coordinator not read yet: exit %d, %q, %q", code, out, errOut)
+	}
+	c.write(t, "aweb-org.yaml", definition)
 
 	// A read of the souls by the framework, online, as a start makes.
 	reader := exec.CommandContext(t.Context(), c.framework.Node, c.framework.Launcher, "souls", "--json")
@@ -250,5 +261,37 @@ func TestOrgCheckWarnsForATeamNoSoulOfWhichMayHoldTopLevelThreads(t *testing.T) 
 	if code != 0 || errOut != "" || !strings.Contains(out, `"warnings":["team product: no soul may hold top-level threads"]`) ||
 		!strings.Contains(out, `"top_level_threads":{"teams":[{"team":"product","topLevelThreads":false},{"team":"coordination","topLevelThreads":true}]}`) {
 		t.Fatalf("read --json: exit %d, %q, %q", code, out, errOut)
+	}
+
+	// A warm coordinator is a soul of the team, and one that may hold
+	// top-level threads.
+	c.write(t, "aweb-org.yaml", fmt.Sprintf(teams, "souls/coord"))
+	code, out, errOut = c.runIn(t, env, "org", "check")
+	if code != 0 || out != "aweb-org.yaml is valid: acme.com, 2 teams (admin, coordination).\nNot checked: whether the souls it names exist.\n" || errOut != "" {
+		t.Fatalf("a warm coordinator: exit %d, %q, %q", code, out, errOut)
+	}
+	code, out, _ = c.runIn(t, env, "org", "check", "--json")
+	if code != 0 || !strings.Contains(out, `"warmCoordinator":"souls/coord"`) || !strings.Contains(out, `"warmCoordinator":{"soul":"souls/coord","topLevelThreads":true}`) {
+		t.Fatalf("a warm coordinator --json: exit %d, %q", code, out)
+	}
+	c.write(t, "aweb-org.yaml", fmt.Sprintf(teams, "souls/helper"))
+	code, out, _ = c.runIn(t, env, "org", "check")
+	if code != 2 || out != "aweb-org.yaml  the warm coordinator of team coordination is souls/helper, and no soul.yaml of it says threads: { topLevel: true }. "+
+		"Name a soul of the team that says it, or remove warm-coordinator:.\n1 problem. Nothing was changed.\n" {
+		t.Fatalf("a warm coordinator that may not: exit %d, %q", code, out)
+	}
+	code, out, _ = c.runIn(t, env, "org", "check", "--json")
+	if code != 2 || !strings.Contains(out, `"status":"invalid"`) || !strings.Contains(out, `"pointer":"/teams/coordination/warm-coordinator"`) {
+		t.Fatalf("a warm coordinator that may not --json: exit %d, %q", code, out)
+	}
+	// Also by its plain name, which a package that is not read here could have.
+	c.write(t, "aweb-org.yaml", "organization: acme.com\nrepositories: [file://"+bare+"]\nteams:\n  admin: {}\n  coordination: { souls: [helper, coord], warm-coordinator: helper }\n")
+	if code, out, _ = c.runIn(t, env, "org", "check"); code != 2 || !strings.HasPrefix(out, "aweb-org.yaml  the warm coordinator of team coordination is helper, and no soul.yaml of it says") {
+		t.Fatalf("a warm coordinator that may not, by its plain name: exit %d, %q", code, out)
+	}
+	c.write(t, "aweb-org.yaml", fmt.Sprintf(teams, "souls/nobody"))
+	code, out, _ = c.runIn(t, env, "org", "check")
+	if code != 2 || !strings.HasPrefix(out, "aweb-org.yaml:5  ") || !strings.Contains(out, "souls/nobody") {
+		t.Fatalf("a warm coordinator that is no soul of the team: exit %d, %q", code, out)
 	}
 }

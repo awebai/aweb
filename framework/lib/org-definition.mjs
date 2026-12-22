@@ -118,7 +118,7 @@ function readDefinition(root, refuse) {
   else if (isMap(root.teams) && Object.keys(root.teams).length === 0) refuse("/teams", "teams names no team. Add admin: {} under it.");
   const operationTeam = new Map(), teams = [];
   for (const [name, value, at] of entries(root.teams, "/teams", (key) => NAME_RE.test(key), "a team's name: lowercase letters, digits and dashes")) {
-    if (!map(value, at, ["repositories", "souls", "machines", "permanent-agents", "automations", "operations"])) continue;
+    if (!map(value, at, ["repositories", "souls", "machines", "permanent-agents", "automations", "operations", "warm-coordinator"])) continue;
     const souls = list(value.souls, `${at}/souls`, "a soul's name");
     const machines = entries(value.machines, `${at}/machines`, (key) => MACHINE_RE.test(key), "a machine's name: lowercase letters, digits, dashes and underscores")
       .map(([id, machine, where]) => { map(machine, where, []); return { id }; });
@@ -175,7 +175,11 @@ function readDefinition(root, refuse) {
       if (operation !== null && operationTeam.has(operation)) refuse(`${at}/operations/${i}`, `operation ${operation} is already listed by team ${operationTeam.get(operation)}. List it in one team only.`);
       operationTeam.set(operation, name);
     });
-    teams.push({ name, teamId: `${name}:${organization}`, repositories: repositories(value.repositories, `${at}/repositories`), souls, machines, permanentAgents, automations, operations });
+    // The soul of the coordinator that `aweb coordinators` keeps warm for the team; without the key, none. It is
+    // local: `aweb org apply` sends it nowhere. Whether the soul holds top-level threads is read with the souls
+    // (lib/org-souls.mjs), not here.
+    const warmCoordinator = offered(value["warm-coordinator"], `${at}/warm-coordinator`, "warm-coordinator");
+    teams.push({ name, teamId: `${name}:${organization}`, repositories: repositories(value.repositories, `${at}/repositories`), souls, machines, permanentAgents, automations, operations, warmCoordinator });
   }
   return { organization, everyAgentAnswersToAPerson, repositories: repositories(root.repositories, "/repositories"), packages, defaultCapabilities, teams };
 }

@@ -972,6 +972,13 @@ test("org-souls says from this host's cache whether each team has a soul that ma
   const synced = listing();
   assert.deepEqual(read(), { teams: [{ team: "main", topLevelThreads: true }, { team: "product", topLevelThreads: false }, { team: "coordination", topLevelThreads: true }] });
   assert.equal(listing(), synced, "the read changes nothing under the cache root");
+  // The soul of a team's warm coordinator is answered for alone: it holds top-level threads, or it does not.
+  const file = (body) => org.write(`organization: acme.example\nrepositories: [${souls.ref}]\n${body}`);
+  file(teams.replace("souls: [helper, coord]", "souls: [helper, coord], warm-coordinator: coord").replace("souls: [aweb-agent]", "souls: [aweb-agent], warm-coordinator: aweb-agent"));
+  assert.deepEqual(read(), { teams: [{ team: "main", topLevelThreads: true, warmCoordinator: { soul: "aweb-agent", topLevelThreads: true } }, { team: "product", topLevelThreads: false },
+    { team: "coordination", topLevelThreads: true, warmCoordinator: { soul: "coord", topLevelThreads: true } }] });
+  file(teams.replace("souls: [helper, coord]", "souls: [helper, coord], warm-coordinator: helper"));
+  assert.deepEqual(read().teams[2], { team: "coordination", topLevelThreads: true, warmCoordinator: { soul: "helper", topLevelThreads: false } });
   // A team's own repository this host has not read: that team is not known; the others still are.
   const later = repository(org.base, "later", { souls: ["other"] });
   org.write(`organization: acme.example\nrepositories: [${souls.ref}]\n${teams.replace("product: { souls: [helper] }", `product: { repositories: [${later.ref}], souls: [helper] }`)}`);
@@ -979,6 +986,17 @@ test("org-souls says from this host's cache whether each team has a soul that ma
   assert.deepEqual(after.teams.map((row) => [row.team, row.topLevelThreads]), [["main", true], ["product", null], ["coordination", true]]);
   assert.equal(after.teams[1].unread.length, 1);
   assert.ok(after.teams[1].unread[0].startsWith(`${later.key} (`), after.teams[1].unread[0]);
+  // Nor is a warm coordinator known whose soul may come from there and was read nowhere else.
+  const warmOf = (soul, listed) => {
+    file(teams.replace("product: { souls: [helper] }", `product: { repositories: [${later.ref}], souls: [${listed}], warm-coordinator: ${soul} }`));
+    return read().teams[1].warmCoordinator;
+  };
+  const { unread, ...unknownWarm } = warmOf("newcomer", "newcomer");
+  assert.deepEqual(unknownWarm, { soul: "newcomer", topLevelThreads: null });
+  assert.deepEqual(unread, after.teams[1].unread);
+  assert.deepEqual(warmOf("souls/coord", "souls/coord"), { soul: "souls/coord", topLevelThreads: true });
+  assert.deepEqual(warmOf("souls/helper", "souls/helper"), { soul: "souls/helper", topLevelThreads: false });
+  assert.deepEqual(warmOf("helper", "helper"), { soul: "helper", topLevelThreads: false });
   // A directory that cannot be discovered says why, and no team.
   writeFileSync(join(org.dir, "oats-local.yaml"), "schemaVersion: 2\n");
   const refused = read();
