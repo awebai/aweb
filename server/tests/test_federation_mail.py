@@ -432,6 +432,9 @@ async def test_federation_delivery_does_not_relay_an_untyped_error_answer(
         (404, "recipient_identity_not_found", 404),
         (421, "target_route_mismatch", 421),
         (503, "sender_registry_unavailable", 502),
+        # The new client settles a send under a chosen message ID by these
+        # exact words (cli/go/aweb/awid/mail_chosen_id.go isMessageIDTaken).
+        (409, "federation_message_replay_conflict", 409),
     ],
 )
 async def test_federation_delivery_relays_only_the_typed_refusal_reason(

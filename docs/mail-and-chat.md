@@ -130,7 +130,7 @@ settled by the read of the message by its ID (`GET /v1/messages/{id}`).
 |---|---|---|
 | `sent` | The service stored the mail now, or answered an exact retry with its stored result. | 0 |
 | `sent_before` | The ID is taken, or the service refused the send, and the read by ID shows this mail: the same sender, conversation and body, and for a thread act the same act (for a question, the same choices and version). For a new thread: the same sender, recipient, subject and body. Nothing was sent again. | 0 |
-| `sent_before_body_not_compared` | As `sent_before`, but the stored mail is encrypted and this client cannot open its own copy of it (its encryption key is no longer in this home): its sender and its conversation (or recipient) are compared, its body is not. | 0 |
+| `sent_before_body_not_compared` | As `sent_before`, but the stored mail is encrypted and this client cannot open its own copy of it (its encryption key is no longer in this home): its sender and its conversation (or recipient) are compared, its body is not. One line on stderr says so, and why. | 0 |
 | `conflict` | Another message has the ID: another sender, conversation, recipient, subject, body or act. Nothing was sent. Code `message_id_conflict`. Send this mail under a new ID. | 2 |
 | `unknown` | The outcome cannot be told: no answer, a 5xx, or a 409 for the ID whose read fails, is missing (404) or does not verify. Code `unknown_outcome`. Run the same command again under the same ID. | 75 |
 

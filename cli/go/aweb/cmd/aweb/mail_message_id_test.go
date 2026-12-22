@@ -8,12 +8,15 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
@@ -795,4 +798,44 @@ func TestFederatedMailSendUnderAMessageID(t *testing.T) {
 	if got := answer(again); again.exit != 0 || got["result"] != resultSentBefore {
 		t.Fatalf("the same mail again: exit %d %s; stderr %s", again.exit, again.stdout, again.stderr)
 	}
+}
+
+// A home that no longer holds the encryption key its mail was sealed to
+// cannot open its own stored copy: the retry is still a mail sent before,
+// exit 0, with the result that says the body was not compared, and one line
+// on stderr that says why (aweb-aegn.18).
+func TestMailSendUnderAMessageIDWhenTheStoredCopyCannotBeOpened(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newIDWorld(t, ctx)
+	early := func() time.Time { return time.Now().Add(-10 * time.Minute) }
+	alice, aliceKey, aliceClient := member(t, ctx, w.teamWorld, "alice")
+	publishKey(t, ctx, alice, aliceKey, aliceClient, early)
+	bobHome, bobKey, bob := member(t, ctx, w.teamWorld, "bob")
+	publishKey(t, ctx, bobHome, bobKey, bob, early)
+	id := newMessageID(t)
+	sealed := []string{"send", "--to", "bob", "--subject", "Sealed", "--body", "A secret", "--e2ee", "--message-id", id}
+	first := result(t, w.mail(t, alice, sealed...), resultSent, id)
+
+	// alice's home gets a new key and loses the one the mail was sealed to.
+	state, err := awconfig.LoadEncryptionKeyStateFrom(filepath.Join(alice.Root, standinghome.KeyringFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealedTo := filepath.Join(alice.Root, state.ActiveRecord().PrivateKeyPath)
+	publishKey(t, ctx, alice, aliceKey, aliceClient, time.Now)
+	if err := os.Remove(sealedTo); err != nil {
+		t.Fatal(err)
+	}
+
+	again := w.mail(t, alice, sealed...)
+	if got := result(t, again, resultSentBeforeBodyNotCompared, id); got["conversation_id"] != first["conversation_id"] {
+		t.Fatalf("sent before in %v; want %v", got["conversation_id"], first["conversation_id"])
+	}
+	said := strings.TrimSpace(string(again.stderr))
+	if strings.Count(said, "\n") != 0 || !strings.HasPrefix(said, "The body of encrypted message "+id+" was not compared with this one: this home cannot open its own copy of it (") {
+		t.Fatalf("stderr %q; want one line that says the body was not compared, and why", said)
+	}
+	conversation, _ := first["conversation_id"].(string)
+	holdsOnce(t, ctx, bob, conversation, id, 1)
 }

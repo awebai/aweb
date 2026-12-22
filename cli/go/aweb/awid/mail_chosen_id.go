@@ -80,8 +80,9 @@ type chosenMail struct {
 	act                   string // the signed thread_act, as signed; "" for none
 	encrypted             bool
 	// opened: an encrypted stored mail whose subject and body this client
-	// read from its own copy of it.
+	// read from its own copy of it; unopened says why it could not.
 	opened                        bool
+	unopened                      string
 	createdAt                     string
 	recipientDID, recipientStable string
 }
@@ -292,8 +293,13 @@ func (c *Client) readChosenMail(ctx context.Context, id string) (chosenMail, err
 	// The sender's envelope wraps its key for the sender too: this client
 	// reads what it stored, and a retry is compared with it (aweb-aegn.18).
 	if stored.encrypted {
-		if plain, err := c.DecryptE2EEEnvelopeWithContext(ctx, row.Encrypted); err == nil &&
-			plain.MessageID == id && plain.ConversationID == stored.conversationID {
+		plain, err := c.DecryptE2EEEnvelopeWithContext(ctx, row.Encrypted)
+		switch {
+		case err != nil:
+			stored.unopened = err.Error()
+		case plain.MessageID != id || plain.ConversationID != stored.conversationID:
+			stored.unopened = "its content names another message"
+		default:
 			stored.subject, stored.body, stored.opened = plain.Subject, plain.Body, true
 		}
 	}
@@ -316,6 +322,7 @@ func sentBefore(id string, stored chosenMail) *SendMessageResponse {
 		RecipientDID:      stored.recipientDID,
 		RecipientStableID: stored.recipientStable,
 		Result:            result,
+		BodyNotCompared:   stored.unopened,
 	}
 }
 

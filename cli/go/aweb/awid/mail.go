@@ -93,6 +93,9 @@ type SendMessageResponse struct {
 	// Result is set for a send with SettleByMessageID: SendResultSent,
 	// SendResultSentBefore or SendResultSentBeforeBodyNotCompared.
 	Result string `json:"result,omitempty"`
+	// BodyNotCompared says why, for SendResultSentBeforeBodyNotCompared: why
+	// this client could not open its own copy of the stored mail.
+	BodyNotCompared string `json:"-"`
 }
 
 func (c *Client) SendMessage(ctx context.Context, req *SendMessageRequest) (*SendMessageResponse, error) {

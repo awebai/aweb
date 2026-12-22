@@ -138,6 +138,7 @@ func newMailReplyCmd() *cobra.Command {
 			}
 			// As in aw, a failed acknowledgement does not fail a sent reply.
 			_, _ = c.AckMessage(ctx, messageID)
+			warnBodyNotCompared(cmd, resp)
 			return printOutput(cmd, resp, func(any) string {
 				if line := sentBeforeLine(resp); line != "" {
 					return line
