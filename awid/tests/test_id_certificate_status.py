@@ -460,35 +460,19 @@ async def test_an_id_registered_in_another_domain_is_missing_here(tree):
 @pytest.mark.asyncio
 async def test_the_snapshot_is_coherent_while_a_revocation_commits(tree, monkeypatch):
     # The status transaction's snapshot is taken by its first statement. The
-    # snapshot is paused at its first read after that, before it reads any
-    # identity, while a revocation commits; it must still answer as of its
-    # snapshot. (A table lock cannot pause it: the revocation reads the tables
-    # the snapshot reads, did_aw_log included, aweb-adyx.51.)
+    # read is paused after that, before read_snapshot reads any identity,
+    # while a revocation commits; it must still answer as of its snapshot.
+    # A table lock cannot pause it: the revocation reads the tables the
+    # snapshot reads, did_aw_log included (aweb-adyx.51).
     reached, release = asyncio.Event(), asyncio.Event()
     original = id_status.read_snapshot
 
-    class _PausedAtFirstRead:
-        def __init__(self, tx):
-            self._tx = tx
-
-        def __getattr__(self, name):
-            return getattr(self._tx, name)
-
-        async def _pause(self):
-            if not reached.is_set():
-                reached.set()
-                await release.wait()
-
-        async def fetch_all(self, query, *args):
-            await self._pause()
-            return await self._tx.fetch_all(query, *args)
-
-        async def fetch_one(self, query, *args):
-            await self._pause()
-            return await self._tx.fetch_one(query, *args)
-
     async def paused(tx, **kwargs):
-        return await original(_PausedAtFirstRead(tx), **kwargs)
+        # id_status.status_snapshot has already read the namespace, so the snapshot is
+        # taken; read_snapshot has read nothing yet.
+        reached.set()
+        await release.wait()
+        return await original(tx, **kwargs)
 
     monkeypatch.setattr(id_status, "read_snapshot", paused)
     status = asyncio.create_task(_status(tree, VECTORS["batch_example"]["request"]))
