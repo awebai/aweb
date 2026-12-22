@@ -136,6 +136,41 @@ Then the act runs.
    `name_taken`. The framework's own refusals `soul_unknown` and
    `harness_unsupported` are passed on. The outcome is `started`.
 
+#### A start with nobody signed in
+
+The framework's start asks the client who the person is, and reads their
+membership of the team: `aweb id team fetch-cert --export`, as the person
+signed in on the machine. A rented machine has nobody signed in. So the
+machine hands the act to the start it runs: `spawn … --owner-act FILE`, and
+the framework passes the file to that one question, `fetch-cert --owner-act
+FILE --export OUT`. The framework believes nothing in the file and reads
+nothing from it. The client answers from it only after proving all of this
+again:
+
+- the file is the one this machine wrote for that act, in the directory
+  beside the acts it has seen in its wake service's store, of mode 0700,
+  the file 0600: a copy elsewhere, or any other file, is
+  `owner_act_not_handed`;
+- checks 2 to 6 of [the checks](#the-checks), on the act in it;
+- the machine has seen that act and has not answered it, which is to say it
+  is running it now: otherwise `owner_act_not_running`. An act the machine
+  was never given is in no seen store, and one it has answered is finished;
+- the team asked about is the act's: otherwise `team_not_allowed`;
+- the owner's membership, as in step 1, from the certificate in the file.
+
+It then writes the same membership artifact a person's own read writes, and
+names the act's owner as the person. The file holds the act, its signature,
+the certificate and whether the service gave an invitation; none of it is
+secret, and the invitation itself is not in it. The machine removes the file
+when the framework's run returns. The start reads the team's server record
+from the machine's home (`team_reader_home`), since no person is there to
+read it. A `spawn` without `--owner-act` is as it was.
+
+Proved end to end for a team whose key holder admits the seat. For a team
+whose key a service holds, the seat's invitation is still minted by the
+person signed in, so such a start with nobody signed in fails at the
+framework with its refusal.
+
 ### `agent.stop`
 
 The agent of that name that this machine started in that team is stopped
