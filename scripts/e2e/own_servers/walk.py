@@ -574,15 +574,39 @@ class Walk:
         say("\nWALKED")
 
     def remove(self):
-        (self.out / "services.log").write_text(
-            self.compose("logs", "--no-color", check=False)
-        )
-        self.compose("down", "-v", check=False)
-        run("docker", "rm", "-f", "-v", PERSON, BOB, MAIL, RESOLVER, check=False)
-        run("docker", "network", "rm", NAME, check=False)
+        """Tear the walk down: every step is tried whatever the one before it
+        did, and no step depends on the log or OUT being writable. The first
+        step that failed is raised once all have been tried."""
+        failures = []
+
+        def attempt(step):
+            try:
+                step()
+            except Exception as failed:
+                failures.append(failed)
+                note(f"teardown step failed: {type(failed).__name__}")
+
+        def docker(*argv):
+            note("+ docker " + " ".join(argv))
+            subprocess.run(["docker", *argv], cwd=self.server, env=self.env,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # fmt: skip
+
+        def services_log():
+            logs = subprocess.run(
+                ["docker", "compose", "logs", "--no-color"], cwd=self.server, env=self.env,
+                text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            )  # fmt: skip
+            (self.out / "services.log").write_text(logs.stdout)
+
+        attempt(services_log)
+        attempt(lambda: docker("compose", "down", "-v"))
+        attempt(lambda: docker("rm", "-f", "-v", PERSON, BOB, MAIL, RESOLVER))
+        attempt(lambda: docker("network", "rm", NAME))
         for name in (".env", "aweb.sql", "standing.pem", "smtp-username", "smtp-password",
                      "issued.json", "key-holder.tar"):  # fmt: skip
-            (self.server / name).unlink(missing_ok=True)
+            attempt(lambda name=name: (self.server / name).unlink(missing_ok=True))
+        if failures:
+            raise failures[0]
 
 
 def main():
