@@ -866,8 +866,9 @@ person, and the agent's signed resolve and reopen, reach the person's
 stream. With no current actor, or more than one, no change is written for
 that side, and the stream withholds the hint. A withheld row advances the
 position without exposing its IDs. Mail reads keep their existing
-participant and signature checks. These passive changes include a person's own sends and thread-state
-notices, which do not become ordinary agent wakes.
+participant and signature checks. These passive changes include a person's
+own sends and thread-state notices, which do not become ordinary agent
+wakes.
 
 The transaction that stores mail also stores its changes. The Redis wake
 is content-free and is sent after commit. A missed wake is recovered from

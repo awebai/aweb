@@ -10,7 +10,16 @@ from redis.exceptions import ConnectionError
 from aweb.agent_wake import did_wake_key
 from aweb.live_authority import elapsed
 from aweb.resource_startup import start_agent_wakes, stop_agent_wakes
+from aweb.identity_binding import IdentityProjectionField, verified_identity_field_sql
 from aweb.messaging.mail_changes import MailChangeReadBudget
+from aweb.messaging.mail_storage import (
+    MailAttestation,
+    MailRecipient,
+    MailSender,
+    MailStorageInput,
+    PlaintextMailContent,
+    store_mail,
+)
 from aweb.recipient_changes import read_change_heads, read_recipient_changes
 from aweb.routes.mail_changes import _MailChangeResponse, _attributed_conversation
 from awid.identity_observation import IdentityKind
@@ -273,3 +282,96 @@ async def test_mail_signed_to_a_persons_id_reaches_their_participant_stream(
             )
             is None
         )
+
+
+async def _thread_with_person(env, person):
+    sent = await request_as(
+        env,
+        alias="alice",
+        method="POST",
+        path="/v1/messages",
+        payload={"to_stable_id": person.stable_id, "subject": "Schedule", "body": "Hi"},
+    )
+    assert sent.status_code == 200, sent.text
+    return sent.json()["conversation_id"]
+
+
+async def _store_with_no_recipient_actor(env, conversation, did):
+    """One mail from alice that names no recipient actor, as alias and ID routes store it."""
+    alice = env.actors["alice"]
+    stored = await store_mail(
+        env.infra,
+        message=MailStorageInput(
+            local_team_id=TEAM,
+            sender=MailSender(did=alice.did, alias="alice", agent_id=str(alice.id)),
+            recipient=MailRecipient(did=did),
+            content=PlaintextMailContent(subject="Re: Schedule", body="By ID."),
+            attestation=MailAttestation(),
+            priority="normal",
+            conversation_id=conversation,
+        ),
+    )
+    return stored.message_id
+
+
+async def _passive_changes(env, positions, message_id):
+    page = await read_recipient_changes(env.db, positions)
+    return [
+        change.actor_id
+        for change in page.changes
+        if change.kind == "passive_mail" and change.item_id == message_id
+    ]
+
+
+@pytest.mark.asyncio
+async def test_no_change_when_the_person_has_two_current_actors_in_the_team(
+    privacy_app,
+):
+    env = privacy_app
+    person = await admit_privacy_actor(env, "bob", kind=IdentityKind.HUMAN)
+    conversation = await _thread_with_person(env, person)
+    positions = await read_change_heads(env.db, [did_wake_key(person.stable_id)])
+    # A second current human row in the team carries the person's verified ID:
+    # which actor is meant cannot be told, so no change names either.
+    carol = env.actors["carol"].id
+    await env.db.execute(
+        """
+        UPDATE {{tables.agents}}
+        SET agent_type = 'human', human_verified_key = did_key,
+            did_aw = $2, did_aw_verified_key = did_key
+        WHERE agent_id = $1
+        """,
+        carol,
+        person.stable_id,
+    )
+    ambiguous = await _store_with_no_recipient_actor(
+        env, conversation, person.stable_id
+    )
+    assert await _passive_changes(env, positions, ambiguous) == []
+    # Control: with the second row retired, the same mail names the person.
+    await env.db.execute(
+        "UPDATE {{tables.agents}} SET deleted_at = now() WHERE agent_id = $1", carol
+    )
+    single = await _store_with_no_recipient_actor(env, conversation, person.stable_id)
+    assert await _passive_changes(env, positions, single) == [person.id]
+
+
+@pytest.mark.asyncio
+async def test_no_change_for_an_agent_addressed_by_its_stable_id(privacy_app):
+    env = privacy_app
+    person = await admit_privacy_actor(env, "bob", kind=IdentityKind.HUMAN)
+    conversation = await _thread_with_person(env, person)
+    agent = await admit_privacy_actor(env, "carol")
+    # The agent's row carries its verified stable ID: only the human predicate
+    # keeps it out. Its own stream is the event stream, not this one.
+    verified = await env.db.fetch_value(
+        f"""
+        SELECT {verified_identity_field_sql(IdentityProjectionField.STABLE_DID)}
+        FROM {{{{tables.agents}}}} WHERE agent_id = $1
+        """,
+        agent.id,
+    )
+    assert verified == agent.stable_id
+    positions = await read_change_heads(env.db, [did_wake_key(agent.stable_id)])
+    message = await _store_with_no_recipient_actor(env, conversation, agent.stable_id)
+    assert await _passive_changes(env, positions, message) == []
