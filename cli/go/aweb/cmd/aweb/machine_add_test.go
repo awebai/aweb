@@ -344,3 +344,49 @@ func TestAMachineAtAnotherRegistryNamesTheSavedSignInThere(t *testing.T) {
 		t.Fatalf("after %s the selection is %+v (%v), want alice", alice.SelectCommand(), selected, err)
 	}
 }
+
+// With several saved sign-ins at the machine's registry, the registry does
+// not say whose the machine should be: each is offered with its own select
+// command, and the one chosen is the one in use after it (the first-run
+// analysis, J17; aweb-expert-reviewer's second return of PR 562).
+func TestAMachineAtAnotherRegistryOffersEverySavedSignInThere(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newFoundedWorld(t, ctx)
+	alice := signInHostedAs(t, ctx, w, "alice@example.test")
+	bob := signInHostedAs(t, ctx, w, "bob@example.test")
+	other := personlocal.Selection{Version: 1, Kind: "hosted", ID: "did:aw:other", Domain: "other.example", Registry: "https://registry-b.example.test",
+		Origin: "https://cloud-b.example.test", Address: "other@example.test", Home: filepath.Join(t.TempDir(), "other")}
+	if err := personlocal.Choose(other); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	if err := awconfig.SaveWorktreeIdentityTo(root+"/identity.yaml", &awconfig.WorktreeIdentity{SchemaVersion: 1, DID: "did:key:zMachine", StableID: "did:aw:machine", IdentityScope: "global",
+		RegistryURL: alice.Registry}); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := machineIdentity(ctx, root, other.Registry, nil)
+	var not *refusal
+	want := "This machine's ID is registered at " + alice.Registry + ", and the ID of the person in use here at " + other.Registry + ", so it cannot be added for them. " +
+		"It can be added for any of these, whose IDs are registered there: alice@example.test, bob@example.test. Choose who should own it, and switch to them with their line:\n\n  " +
+		alice.SelectCommand() + "\n  " + bob.SelectCommand() + "\n\nThen add it:\n\n  aweb machine add"
+	if !errors.As(err, &not) || not.code != "machine_registry" || not.message != want {
+		t.Fatalf("said %v, want %q", err, want)
+	}
+	keepsTheStandard(t, not.message)
+	// The second is not the alphabetically first: choosing it selects bob.
+	words, err := shellWords(strings.TrimPrefix(bob.SelectCommand(), "aweb "))
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := teamServiceResolver
+	teamServiceResolver = w.stack.TXTResolver()
+	t.Cleanup(func() { teamServiceResolver = previous })
+	var stdout, stderr bytes.Buffer
+	if exit := runCLI(words, &stdout, &stderr); exit != 0 {
+		t.Fatalf("%s: exit %d\n%s%s", bob.SelectCommand(), exit, stdout.String(), stderr.String())
+	}
+	if selected, err := personlocal.Selected(); err != nil || selected.ID != bob.ID {
+		t.Fatalf("after %s the selection is %+v (%v), want bob", bob.SelectCommand(), selected, err)
+	}
+}

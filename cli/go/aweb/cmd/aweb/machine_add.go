@@ -113,15 +113,29 @@ func serviceNotRunning(added string, err error) error {
 // sign-in alone does not change who is in use, so the way on is to switch:
 // to the saved sign-in whose ID is at the machine's registry, by its exact
 // select command, or else to sign in with one, then add the machine
-// (aweb-expert-reviewer's return of PR 562, item 2).
+// (aweb-expert-reviewer's return of PR 562, item 2). The registry says
+// where the machine is registered, not who should own it, so with several
+// such sign-ins each is offered and the person chooses (the second return).
 func machineAtAnotherRegistry(machineRegistry, personRegistry string) error {
 	text := fmt.Sprintf("This machine's ID is registered at %s, and the ID of the person in use here at %s, so it cannot be added for them.", machineRegistry, personRegistry)
+	var there []personlocal.Selection
 	if saved, err := founderauth.SignIns(); err == nil {
 		for _, s := range saved {
 			if awid.SameRegistryOrigin(s.Registry, machineRegistry) {
-				return refuse("machine_registry", "%s It can be added for %s, whose ID is registered there. To switch to them and add it, run:\n\n  %s\n  aweb machine add", text, s.Name(), s.SelectCommand())
+				there = append(there, s)
 			}
 		}
+	}
+	switch len(there) {
+	case 0:
+	case 1:
+		return refuse("machine_registry", "%s It can be added for %s, whose ID is registered there. To switch to them and add it, run:\n\n  %s\n  aweb machine add", text, there[0].Name(), there[0].SelectCommand())
+	default:
+		names, commands := make([]string, len(there)), make([]string, len(there))
+		for i, s := range there {
+			names[i], commands[i] = s.Name(), "  "+s.SelectCommand()
+		}
+		return refuse("machine_registry", "%s It can be added for any of these, whose IDs are registered there: %s. Choose who should own it, and switch to them with their line:\n\n%s\n\nThen add it:\n\n  aweb machine add", text, strings.Join(names, ", "), strings.Join(commands, "\n"))
 	}
 	return refuse("machine_registry", "%s To add it, sign in with the email address whose ID is registered there, in place of EMAIL, switch to it, and add the machine:\n\n  %s\n  %s\n  aweb machine add", text,
 		personlocal.AuthCommand("login", "", "--registry", machineRegistry), personlocal.AuthCommand("select", "", "--registry", machineRegistry))
