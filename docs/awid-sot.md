@@ -457,6 +457,31 @@ members, so an admin team with no declared permanent agents is well formed.
 `aw org check`, `plan` and `apply` enforce the configured person rule from the
 definition, and the service's creation lanes enforce the applied rule.
 
+The record names the commit, never the repository. A Git object ID is a
+digest of its content, so `definition_commit` authenticates the definition
+wherever it is fetched from. A reader that needs the definition takes the
+repository location from where it already gets its other pointers:
+
+| Reader | Who supplies the location |
+|---|---|
+| A member who joins a team | The directory `aweb team join` writes |
+| A rented machine | Its enrolment record, from the service that enrolled it |
+| An admin's second computer | The clone the command runs in, or the command's own argument |
+| A self-hosted organisation | Its own tooling |
+
+The location needs no signature. Whatever supplies it, the reader checks out
+exactly `definition_commit`, never a branch's latest state. When that commit
+is absent from the repository it was given, the reader refuses: it neither
+falls back to another commit nor runs without a definition. A wrong location
+therefore fails closed. When `definition_commit` is `null`, there is no
+definition to fetch: the registry's record is the effective organisation, for
+what the record holds. A hosted organisation created in a browser starts this
+way, and gets a repository when its definition is first changed.
+
+`definition_commit` pins the definition file only. What that file names keeps
+its own rule in framework/docs/workspaces.md: a member repository runs at its
+latest default-branch state, and a package at the commit its lock records.
+
 `operations` contains the operation names assigned to that team in the
 applied definition. The array is empty when the team has no explicit
 assignments. Names have lowercase ASCII segments separated by dots, each
