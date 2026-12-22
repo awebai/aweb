@@ -40,7 +40,8 @@ const machineInvitationExpiry = time.Hour
 // machine adds it (product spec section 10).
 func newMachineCommand() *cobra.Command {
 	machine := &cobra.Command{Use: "machine", Short: "The machine your agents run on"}
-	machine.AddCommand(&cobra.Command{
+	var enrolment bool
+	add := &cobra.Command{
 		Use:   "add",
 		Short: "Add this machine: you sign for it once, and the agents it runs are yours",
 		Args:  cobra.NoArgs,
@@ -48,11 +49,22 @@ func newMachineCommand() *cobra.Command {
 			if flag := cmd.Flag("identity-home"); flag != nil && flag.Changed {
 				return usage("machine add takes no --identity-home: a machine has one identity")
 			}
+			resolver := &awid.NetTXTResolver{}
+			// A machine the service rents to a person is added at its first
+			// boot, with nobody signed in on it (aweb-aein.4).
+			if enrolment {
+				in := cmd.InOrStdin()
+				if readerIsTerminal(in) {
+					return usage("--enrolment-stdin is for a rented machine's first boot: it reads the machine's enrolment from standard input, which is a terminal here. To add a machine of your own, run aweb machine add.")
+				}
+				return runMachineAddWith(cmd, func(ctx context.Context) (machineAddOutput, error) {
+					return executeEnrolledMachineAdd(ctx, in, resolver, heldMachinePoll)
+				}, hostWakeService, hostMachineTick)
+			}
 			selection, err := personlocal.Selected()
 			if err != nil {
 				return err
 			}
-			resolver := &awid.NetTXTResolver{}
 			// A person whose key the service holds approves this machine in
 			// the browser, and the service signs (aweb-aeie); one whose key is
 			// here signs for it here.
@@ -68,7 +80,9 @@ func newMachineCommand() *cobra.Command {
 			personAt(person)
 			return runMachineAdd(cmd, person, selection.Registry, resolver, hostWakeService, hostMachineTick)
 		},
-	})
+	}
+	add.Flags().BoolVar(&enrolment, "enrolment-stdin", false, "At a rented machine's first boot: read its enrolment from standard input, and add it with nobody at its terminal")
+	machine.AddCommand(add)
 	machine.AddCommand(newMachineRemoveCommand())
 	machine.AddCommand(newMachineReparentCommand())
 	return machine
@@ -379,6 +393,19 @@ func machineIdentity(ctx context.Context, root, registry string, resolver awid.T
 
 // addedMachine is the machine in root when its nearest person is personID.
 func addedMachine(ctx context.Context, root, personID string, resolver awid.TXTResolver) (machineAddOutput, error) {
+	out, err := verifiedMachine(ctx, root, resolver)
+	if err != nil {
+		return machineAddOutput{}, err
+	}
+	if out.HumanID != personID {
+		return machineAddOutput{}, machineNotYours(out.HumanID, personID)
+	}
+	return out, nil
+}
+
+// verifiedMachine is the added machine in root and the person it answers to,
+// read back now: its installed chain verified at its registry.
+func verifiedMachine(ctx context.Context, root string, resolver awid.TXTResolver) (machineAddOutput, error) {
 	home, err := standinghome.Resolve(root, &root)
 	if err != nil {
 		return machineAddOutput{}, err
@@ -389,9 +416,6 @@ func addedMachine(ctx context.Context, root, personID string, resolver awid.TXTR
 	}
 	if who.Outcome != string(awid.IDChainOutcomeNearestHuman) || who.HumanID == nil {
 		return machineAddOutput{}, refuse("machine_unverified", "this machine's id could not be verified now: %s", who.Reason)
-	}
-	if *who.HumanID != personID {
-		return machineAddOutput{}, machineNotYours(*who.HumanID, personID)
 	}
 	return machineAddOutput{Status: "already_added", ID: who.ID, HumanID: *who.HumanID}, nil
 }

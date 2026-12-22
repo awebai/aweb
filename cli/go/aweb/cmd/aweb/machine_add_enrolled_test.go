@@ -19,6 +19,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/creack/pty"
 )
 
 // enrolmentSecret is the one-time secret the service placed on the rented
@@ -290,5 +291,42 @@ func TestAFailedEnrolmentNeverShowsOrKeepsTheSecret(t *testing.T) {
 				t.Fatalf("a failed enrolment left the machine a chain: %v", err)
 			}
 		})
+	}
+}
+
+// aweb machine add --enrolment-stdin is for a machine's first boot: it reads
+// the enrolment from standard input, never from a terminal, where a person
+// would be typing a secret; and an enrolment that is not the three values is
+// refused before anything is made on the machine or sent.
+func TestMachineAddTakesAnEnrolmentFromStandardInputThatIsNotATerminal(t *testing.T) {
+	t.Setenv("HOME", canonicalDir(t))
+	run := func(in io.Reader) (string, error) {
+		var out, errOut bytes.Buffer
+		root := newRootCommand(&out, &errOut)
+		root.SetIn(in)
+		root.SetArgs([]string{"machine", "add", "--enrolment-stdin"})
+		err := root.Execute()
+		return out.String() + errOut.String(), err
+	}
+	ptmx, tty, err := pty.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ptmx.Close()
+	defer tty.Close()
+	if said, err := run(tty); err == nil || !strings.Contains(err.Error(), "which is a terminal here") {
+		t.Fatalf("at a terminal: %q, %v", said, err)
+	}
+	said, err := run(strings.NewReader(`{"secret":"` + enrolmentSecret + `"}`))
+	var not *refusal
+	if !errors.As(err, &not) || not.code != "enrolment_malformed" || strings.Contains(said+err.Error(), enrolmentSecret) {
+		t.Fatalf("an enrolment of one value: %q, %v", said, err)
+	}
+	root, err := machineHomePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(root); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a refused enrolment made the machine's home: %v", err)
 	}
 }

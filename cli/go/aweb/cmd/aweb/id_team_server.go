@@ -442,14 +442,22 @@ func registerTeamWithService(ctx context.Context, teamID, service string, resolv
 // postToService posts body to path of the service at base, for what: a
 // refusal is the service's answer, its open code kept as the error's code.
 func postToService(ctx context.Context, what, base, path string, body []byte, out any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+path, bytes.NewReader(body))
+	return postJSON(ctx, what, base+path, body, out, func(client *http.Client, req *http.Request) (*http.Response, error) {
+		return awid.DoServerRequest(client, req, base)
+	})
+}
+
+// postJSON posts body to url by send, for what: a refusal is the answer's,
+// its open code kept as the error's code.
+func postJSON(ctx context.Context, what, url string, body []byte, out any, send func(*http.Client, *http.Request) (*http.Response, error)) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	client := &http.Client{Timeout: awid.APITimeout(), Transport: awid.NewAPITransport()}
-	resp, err := awid.DoServerRequest(client, req, base)
+	resp, err := send(client, req)
 	if err != nil {
 		return err
 	}
