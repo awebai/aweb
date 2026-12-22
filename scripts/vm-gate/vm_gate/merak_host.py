@@ -124,7 +124,26 @@ def observe_guest(job, duration):
 def remove_guest(job):
     if job.is_symlink() or not RUN.fullmatch(job.name) or job.parent != ROOT / "runs":
         raise ValueError("invalid guest directory")
-    if job.exists() and (job / "owner").read_text().strip() != job.name:
+    path = ROOT / (job.name + ".closure.json")
+    state = json.loads(path.read_bytes()) if path.exists() else None
+    if state is not None:
+        if (
+            not isinstance(state, dict)
+            or set(state)
+            != {"teardown_pending", "run_id", "container_ids", "network_ids"}
+            or state["teardown_pending"] is not True
+            or state["run_id"] != job.name
+            or any(
+                not isinstance(state[key], list)
+                or any(
+                    not isinstance(identifier, str) or not identifier
+                    for identifier in state[key]
+                )
+                for key in ("container_ids", "network_ids")
+            )
+        ):
+            raise ValueError("invalid Merak teardown state")
+    elif job.exists() and (job / "owner").read_text().strip() != job.name:
         raise ValueError("missing run directory ownership")
     # An unpublished directory can only contain the marker being written.
     # No launcher or firewall setup can use it before the rename.
@@ -136,33 +155,52 @@ def remove_guest(job):
         preparation.rmdir()
     selector = f"label={LABEL}={job.name}"
     ids = docker("ps", "-aq", "--no-trunc", "--filter", selector).splitlines()
+    networks = docker(
+        "network", "ls", "--no-trunc", "-q", "--filter", selector
+    ).splitlines()
+    # Preserve ownership and exact IDs before any destructive operation. A
+    # retry removes only resources still labelled for this run and checks all
+    # earlier IDs, including when a partial rmtree has removed the owner file.
+    saved = state or {"container_ids": [], "network_ids": []}
+    container_ids = list(dict.fromkeys([*saved["container_ids"], *ids]))
+    network_ids = list(dict.fromkeys([*saved["network_ids"], *networks]))
+    write_receipt(
+        path,
+        {
+            "teardown_pending": True,
+            "run_id": job.name,
+            "container_ids": container_ids,
+            "network_ids": network_ids,
+        },
+    )
     for identifier in ids:
         docker("rm", "-fv", identifier)
     remaining = docker("ps", "-aq", "--filter", selector)
     existing = set(docker("ps", "-aq", "--no-trunc").splitlines())
-    if remaining or existing.intersection(ids):
+    if remaining or existing.intersection(container_ids):
         raise RuntimeError("guest container still present")
     volumes = docker("volume", "ls", "-q", "--filter", selector)
-    networks = docker(
-        "network", "ls", "--no-trunc", "-q", "--filter", selector
-    ).splitlines()
     for network in networks:
         docker("network", "rm", network)
-    if volumes or docker("network", "ls", "-q", "--filter", selector):
+    existing_networks = set(docker("network", "ls", "--no-trunc", "-q").splitlines())
+    if (
+        volumes
+        or docker("network", "ls", "-q", "--filter", selector)
+        or existing_networks.intersection(network_ids)
+    ):
         raise RuntimeError("run-labelled launcher volumes or networks remain")
-    # The host helper independently refuses to remove the rules while the
-    # corresponding bridge still exists. Keep the ownership file on failure.
+    # The host helper independently checks the bridge before removing rules.
     egress = firewall("remove", job.name)
     if job.exists():
         shutil.rmtree(job)
     return {
         "run_id": job.name,
-        "container_ids": ids,
-        "exact_ids_absent": not existing.intersection(ids) and not job.exists(),
+        "container_ids": container_ids,
+        "exact_ids_absent": not job.exists(),
         "labels_absent": not remaining,
         "host_volumes_remaining": [],
         "host_networks_remaining": [],
-        "removed_network_ids": networks,
+        "removed_network_ids": network_ids,
         "egress": egress,
         "guest_disk_and_checkout_absent": not job.exists(),
         "disk_free_after": shutil.disk_usage(ROOT).free,
@@ -295,19 +333,20 @@ def guest_directory_present(run):
 
 
 def read_closure(run, path):
-    if guest_directory_present(run):
+    closure = json.loads(path.read_bytes()) if path.exists() else {}
+    if closure and not closure.get("teardown_pending") and guest_directory_present(run):
         raise ValueError("closed Merak run still has a guest directory")
-    return json.loads(path.read_bytes())
+    return closure
 
 
 def close_run(run, store):
     path = ROOT / (run + ".closure.json")
     job = ROOT / "runs" / run
-    if not path.exists():
+    closure = read_closure(run, path)
+    if not closure or closure.get("teardown_pending"):
         closure = remove_guest(job)
         write_receipt(path, closure)
         return closure
-    closure = read_closure(run, path)
     if closure.pop("finalization_pending", False):
         settle_dataset(store, closure)
         # Preserve the receipt without inventing a slot release time.
@@ -380,8 +419,10 @@ def guest_slot(spec, store):
             # A failed close can lose the directory before recording its receipt.
             # Keep the allocation so reconciliation can still find its slot.
             if (
-                ROOT / (run + ".closure.json")
-            ).exists() and not guest_directory_present(run):
+                not guest_directory_present(run)
+                and (closure := read_closure(run, ROOT / (run + ".closure.json")))
+                and not closure.get("teardown_pending")
+            ):
                 clear_slot(number, run)
 
 
@@ -392,8 +433,10 @@ def reconcile(run, store):
         number = next((n for n, c in claims().items() if c["run"] == run), None)
     if number is None:
         path = ROOT / (run + ".closure.json")
-        closure = read_closure(run, path) if path.exists() else {}
-        if closure and not closure.get("finalization_pending"):
+        closure = read_closure(run, path)
+        if closure and not (
+            closure.get("teardown_pending") or closure.get("finalization_pending")
+        ):
             return with_slot_receipt(run, closure)
         with lock_file("slot.lock", fcntl.LOCK_EX):
             return close_run(run, store)

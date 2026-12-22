@@ -453,6 +453,77 @@ class MerakSlots(unittest.TestCase):
             with merak_host.guest_slot(self.spec("c", 1), None) as allocation:
                 self.assertEqual(allocation[1:], (6, 22 * 1024))
 
+    def test_interrupted_disk_removal_keeps_ownership_and_ids_beside_a_live_slot(self):
+        run = self.first["run"]
+        old_label = f"{merak_host.LABEL}={run}"
+        live_label = f"{merak_host.LABEL}={self.second['run']}"
+        docker = FakeDocker({"finished": old_label}, networks={"old-net": old_label})
+
+        def stop_after_unlinking_owner(job):
+            self.assertEqual(job, self.runs / run)
+            (job / "owner").unlink()
+            os._exit(97)
+
+        def stop_during_cleanup():
+            with (
+                merak_host.guest_slot(self.first, None),
+                patch.object(merak_host, "docker", docker),
+                patch.object(merak_host, "firewall", return_value={"present": False}),
+                patch.object(merak_host.shutil, "rmtree", stop_after_unlinking_owner),
+            ):
+                job = self.owned_job(self.first)
+                (job / "disk.qcow2").touch()
+                merak_host.close_run(run, None)
+
+        self.interrupt(stop_during_cleanup)
+        self.assertTrue((self.runs / run / "disk.qcow2").exists())
+        neighbor_docker = FakeDocker(
+            {"live": live_label}, networks={"live-net": live_label}
+        )
+        with (
+            merak_host.guest_slot(self.second, None),
+            patch.object(merak_host, "docker", neighbor_docker),
+            patch.object(merak_host, "firewall", return_value={"present": False}),
+        ):
+            neighbor = self.owned_job(self.second)
+            neighbor_docker.containers["finished"] = ""
+            with self.assertRaisesRegex(RuntimeError, "guest container still present"):
+                merak_host.reconcile(run, None)
+            self.assertTrue(merak_host.claim_path(1).exists())
+            self.assertTrue((self.runs / run / "disk.qcow2").exists())
+            self.assertEqual(neighbor_docker.containers.pop("finished"), "")
+            receipt = merak_host.reconcile(run, None)
+            self.assertTrue(receipt["exact_ids_absent"])
+            self.assertEqual(receipt["container_ids"], ["finished"])
+            self.assertEqual(receipt["removed_network_ids"], ["old-net"])
+            self.assertEqual(list(self.runs.iterdir()), [neighbor])
+            self.assertEqual(set(neighbor_docker.containers), {"live"})
+            self.assertEqual(set(neighbor_docker.networks), {"live-net"})
+            self.assertFalse(merak_host.claim_path(1).exists())
+
+    def test_a_published_directory_without_ownership_cannot_be_reconciled(self):
+        run = self.first["run"]
+        with merak_host.guest_slot(self.first, None):
+            job = self.owned_job(self.first)
+            (job / "owner").unlink()
+        with patch.object(merak_host, "docker") as docker:
+            with self.assertRaises(FileNotFoundError):
+                merak_host.reconcile(run, None)
+            merak_host.write_receipt(
+                self.root / (run + ".closure.json"),
+                {
+                    "teardown_pending": True,
+                    "run_id": self.second["run"],
+                    "container_ids": [],
+                    "network_ids": [],
+                },
+            )
+            with self.assertRaisesRegex(ValueError, "invalid Merak teardown state"):
+                merak_host.reconcile(run, None)
+        docker.assert_not_called()
+        self.assertTrue(job.exists())
+        self.assertTrue(merak_host.claim_path(1).exists())
+
     def test_a_receipt_with_a_remaining_guest_does_not_release_its_slot(self):
         run = self.first["run"]
         with merak_host.guest_slot(self.first, None):
