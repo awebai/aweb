@@ -115,7 +115,11 @@ func executeEnrolledMachineAdd(ctx context.Context, in io.Reader, resolver awid.
 		return machineAddOutput{}, err
 	}
 	if _, err := os.Lstat(filepath.Join(root, standinghome.InstalledChainFile)); err == nil {
-		return verifiedMachine(ctx, root, resolver)
+		added, err := verifiedMachine(ctx, root, resolver)
+		if err != nil {
+			return machineAddOutput{}, err
+		}
+		return rentedBy(added, root, enrolment.service)
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return machineAddOutput{}, err
 	}
@@ -192,5 +196,20 @@ func executeEnrolledMachineAdd(ctx context.Context, in io.Reader, resolver awid.
 		return machineAddOutput{}, err
 	}
 	added.Status = "added"
+	return rentedBy(added, root, enrolment.service)
+}
+
+// rentedBy records service, which rents the machine in root, as the one it
+// takes its owner's requests from (docs/machine-act.md), once the machine is
+// its owner's: before its wake service, which asks, is installed. Nobody has
+// been at the machine, so the record names no organisation's directory; one
+// already there stays. A machine set to another service is left so, and
+// refused: nobody is at it to read a note.
+func rentedBy(added machineAddOutput, root, service string) (machineAddOutput, error) {
+	record, err := writeActService(root, service, "", false)
+	if err != nil {
+		return machineAddOutput{}, err
+	}
+	added.ActService = record.ServiceURL
 	return added, nil
 }

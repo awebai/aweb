@@ -170,7 +170,9 @@ Steps 1 to 6 are unchanged; only step 4's human check differs.
   boot, before the user its agents run as has run anything else: `aweb
   machine add --enrolment-stdin`. It keeps the secret nowhere, and reads its
   installed chain back to the person the invitation named before it says it
-  is added.
+  is added. Then it records the renting service as the one it takes its
+  owner's requests from, and only after that is its wake service, which
+  asks, installed.
 - **Nothing marks the certificate.** A rented machine's ID certificate and
   registration are any machine's. That the service rents it is the service's
   own record.
