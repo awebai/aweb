@@ -29,6 +29,7 @@ import { readRetireState } from "./retire-state.mjs";
 import { SESSION_END } from "./session-resume-contract.mjs";
 import { paletteColor } from "./instance-color.mjs";
 import { relatedWorkBinding } from "./instance-related-work.mjs";
+import { THREAD_TIE_FEATURE, THREAD_TIE_FLAGS } from "./thread-tie.mjs";
 import { readSpawnedBy } from "./spawned-by.mjs";
 import { withDirLock } from "./dir-lock.mjs";
 import { shellWord } from "./shell-word.mjs";
@@ -773,6 +774,9 @@ export function routeCommand(serverId, cmd, oatsArgs, io = {}) {
     // Feature spawn-team: an older host would refuse --team as unknown, or start the instance in the soul's
     // default team; refused here, before anything is sent; never dropped.
     if (oatsArgs.includes("--team")) requireRemoteFeature(remote, target, "spawn-team");
+    // Feature thread-tie: an older host would refuse the flags as unknown; refused here, before anything is
+    // sent; never dropped.
+    if (oatsArgs.some((a) => THREAD_TIE_FLAGS.some((f) => a === f || a.startsWith(`${f}=`)))) requireRemoteFeature(remote, target, THREAD_TIE_FEATURE);
     // Feature launch-choices: refused here for a host without it, before anything is sent; never dropped.
     if (oatsArgs.includes("--launch-choice")) requireRemoteFeature(remote, target, LAUNCH_CHOICES_FEATURE);
     // Feature instance-related-work: the flag as this host takes it (relatedWorkSpawnArgs), or refused here,

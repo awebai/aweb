@@ -984,3 +984,47 @@ test("aweb's commands give a person aweb's own usage", async (t) => {
     assert.match(refused.stderr, new RegExp(`^aweb: usage: aweb ${verb} `));
   }
 });
+
+// aweb org check's read of the souls (lib/org-souls.mjs, feature top-level-threads): from this host's cache only,
+// and a team that may take a soul from a place not read there is not known, never false.
+test("org-souls says from this host's cache whether each team has a soul that may hold top-level threads", (t) => {
+  const org = organisation(t);
+  const souls = repository(org.base, "souls", {
+    souls: ["helper"],
+    files: { "souls/coord/soul.yaml": "schemaVersion: 2\nname: coord\ndescription: Coordinates.\nwork: directory\nmessaging: none\nthreads: { topLevel: true }\n", "souls/coord/AGENTS.md": "# coord\n" },
+  });
+  const teams = `teams:\n  admin: {}\n  main: { souls: [aweb-agent] }\n  product: { souls: [helper] }\n  coordination: { souls: [helper, coord] }\n  quiet: {}\n`;
+  org.write(`organization: acme.example\nrepositories: [${souls.ref}]\n${teams}`);
+  const read = () => {
+    const r = spawnSync(process.execPath, [LAUNCHER, "org-souls"], { cwd: org.dir, env: org.env, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stderr, "");
+    return JSON.parse(r.stdout);
+  };
+  const cache = org.env.OATS_REMOTE_CACHE;
+  // Nothing of the organisation read on this host yet: no team is known, and the read leaves the cache as it was.
+  const before = read();
+  assert.deepEqual(before.teams.map((row) => [row.team, row.topLevelThreads]), [["main", null], ["product", null], ["coordination", null]]);
+  for (const row of before.teams) assert.ok(row.unread.includes("package oats.framework (not locked here)"), JSON.stringify(row));
+  assert.ok(before.teams[1].unread.some((place) => place.startsWith(`${souls.key} (`)), JSON.stringify(before.teams[1]));
+  assert.equal(existsSync(cache) && spawnSync("find", [cache, "-mindepth", "1"], { encoding: "utf8" }).stdout !== "", false);
+  // A sync reads every repository and locks the packages: each team is known. aweb-agent, which comes with aweb, holds it.
+  assert.equal(spawnSync(process.execPath, [CLI, "sync"], { cwd: org.dir, env: org.env }).status, 0);
+  assert.equal(spawnSync(process.execPath, [CLI, "souls", "--json"], { cwd: org.dir, env: org.env }).status, 0);
+  const listing = () => spawnSync("find", [cache, "-printf", "%p %s %T@\\n"], { encoding: "utf8" }).stdout;
+  const synced = listing();
+  assert.deepEqual(read(), { teams: [{ team: "main", topLevelThreads: true }, { team: "product", topLevelThreads: false }, { team: "coordination", topLevelThreads: true }] });
+  assert.equal(listing(), synced, "the read changes nothing under the cache root");
+  // A team's own repository this host has not read: that team is not known; the others still are.
+  const later = repository(org.base, "later", { souls: ["other"] });
+  org.write(`organization: acme.example\nrepositories: [${souls.ref}]\n${teams.replace("product: { souls: [helper] }", `product: { repositories: [${later.ref}], souls: [helper] }`)}`);
+  const after = read();
+  assert.deepEqual(after.teams.map((row) => [row.team, row.topLevelThreads]), [["main", true], ["product", null], ["coordination", true]]);
+  assert.equal(after.teams[1].unread.length, 1);
+  assert.ok(after.teams[1].unread[0].startsWith(`${later.key} (`), after.teams[1].unread[0]);
+  // A directory that cannot be discovered says why, and no team.
+  writeFileSync(join(org.dir, "oats-local.yaml"), "schemaVersion: 2\n");
+  const refused = read();
+  assert.equal(refused.teams, null);
+  assert.equal(refused.error.code, "E_ORG_INVALID");
+});

@@ -56,6 +56,10 @@ type ReceivedSender struct {
 	// IDChain is the ID chain the message presents for its sender, unverified;
 	// nil when it carries none. Its domain is only a lookup hint.
 	IDChain map[string]any
+	// ReceivedAt is a mail row's own created_at: the time this reader's
+	// service received it, which the signer does not control. It decides mail
+	// signed by a key its owner has since rotated; empty for anything else.
+	ReceivedAt string
 }
 
 // NormalizeReceivedSenderTrust is the released form of
@@ -114,7 +118,7 @@ func (c *Client) normalizeReceivedSender(ctx context.Context, status Verificatio
 		if reference == "" {
 			reference = alias
 		}
-		return c.normalizeSenderTrust(ctx, status, reference, did, stableID, sender.Rotation, sender.Replacement, sender.IsContact)
+		return c.normalizeSenderTrust(ctx, status, reference, did, stableID, sender.ReceivedAt, sender.Rotation, sender.Replacement, sender.IsContact)
 	}
 	if !status.Trusted() {
 		return status, nil
@@ -165,8 +169,12 @@ func (c *Client) normalizeReceivedSender(ctx context.Context, status Verificatio
 	case StableIdentityHardError:
 		return IdentityMismatch, nil
 	case StableIdentityVerified:
+		// A key the owner has rotated away keeps the mail the service
+		// received while it was theirs (aweb-aeif).
 		if result.CurrentDIDKey != did {
-			return IdentityMismatch, nil
+			if kept := registry.retiredKeyStatus(ctx, registryURL, stableID, result.CurrentDIDKey, did, sender.ReceivedAt); kept != Verified {
+				return kept, nil
+			}
 		}
 		if result.VerifiedHead == nil {
 			return VerificationStale, nil

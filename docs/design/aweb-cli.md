@@ -845,10 +845,32 @@ broker refuses to start a worker from a launcher that fails the proof.
 It is outside the private bundle and outside `framework.bundle_sha256`.
 
 - `install`, right after the operator-shell refusal, selects Node once: the
-  `node` on the operator's `PATH`, resolved to its real path. It verifies that
-  this is a regular executable file that passes the ownership and permission
-  rule below. It then checks its version against the framework's range
-  `^22.13.0 || >=23.4.0`.
+  `node` on the operator's `PATH`, resolved to its real path. It then pins the
+  path to that Node that survives an upgrade of Node, by the framework's one
+  rule for a node path written into something that outlives the process
+  (`framework/lib/stable-node.mjs`, `stableNode`, ported): Homebrew's
+  `<prefix>/opt/<formula>/bin/node` when it resolves to that real path, else
+  the first `node` on the operator's `PATH`, outside a versioned Homebrew keg
+  and an agent's `.oats/bin`, that resolves to it, else the real path itself
+  (aweb-aeih). It verifies the pinned path as every start does (below), and
+  checks the version against the framework's range `^22.13.0 || >=23.4.0`.
+- `install` refuses, with `wake_service_path` and a sentence saying to put a
+  Node.js that stays first on `PATH` and rerun, a pinned path that goes away
+  before the service does: one with a `fnm_multishells` directory (the link
+  fnm makes for one shell, which goes away when that shell ends), or one in
+  a temporary directory (the system's temporary directory, `/tmp`,
+  `/var/tmp`, `/var/folders`, their `/private` forms and
+  `$XDG_RUNTIME_DIR`).
+- What the version managers get. Homebrew: the `opt` link, which each
+  upgrade moves, so the service keeps running across upgrades. fnm: its
+  per-shell link is refused at install; its default alias
+  (`$FNM_DIR/aliases/default/bin/node`, a linked directory) passes the same
+  checks and is followed. nvm: it puts each version's own directory on
+  `PATH`, so the pinned path is that version's real path, which lasts until
+  that version is removed; a start then refuses and names the repair (below).
+  asdf: its shim is a shell script, which the interpreter rule does not
+  admit as a stable choice; with asdf the pinned path is the real path of the
+  version found, as with nvm.
 - An unsupported version is refused with `wake_service_path`, carrying the
   framework's `E_NODE_UNSUPPORTED` reason with the version found and the
   range. A missing or unusable interpreter is also `wake_service_path`.
@@ -872,21 +894,36 @@ It is outside the private bundle and outside `framework.bundle_sha256`.
   shell reports as 128 plus the signal; a SIGKILL sent to the pid ends the
   command. A selection or proof refusal (`framework_refused`), or a handoff
   that fails to start, is reported by aweb before anything runs.
-- The selected absolute path is pinned in the program as `--framework-node
+- The pinned absolute path is in the program as `--framework-node
   ABS_NODE`, beside `--framework-bin ABS_FRAMEWORK`. The argument binds the
   managed `wake run`. `install` takes no override for it, and no environment
   variable feeds it.
-- The pinned identity of the interpreter is its canonical absolute path, as
-  a trusted host dependency. The managed broker rechecks that path before
-  each managed start and each worker start (real path, regular executable,
-  ownership and permissions, version in the range). A retargeted path, or a
-  missing, unsafe or unsupported interpreter, is refused before it is used
-  for the launcher. An admissible replacement at the same canonical path by
-  its trusted host owner, a supported operating-system upgrade included, is
-  accepted. No content pin binds host Node; the private
-  bundle's byte binding and its replacement refusals are unchanged. It runs its JavaScript
-  worker and the framework launcher by executing `ABS_NODE` explicitly, never
-  through a shebang or a `PATH` lookup.
+- The pinned path is resolved again before each managed start and each
+  worker start, one name at a time, following every link on the way (at most
+  32; more, or a loop, is refused). Each link is admitted only when the
+  directory that holds it, and every directory above, passes the ownership
+  and permission rule below, with its macOS admin-group exception: that
+  directory is what could retarget the link, and a link's own mode means
+  nothing. The resolved interpreter is then rechecked as before (regular
+  executable, ownership and permissions, version in the range), and it is
+  what runs: the broker executes the resolved path explicitly, never through
+  a shebang or a `PATH` lookup, for its JavaScript worker and for the
+  framework launcher.
+- A retarget of a link by its trusted owner, as an upgrade of Node moves
+  Homebrew's `opt` link, is accepted, and the next start runs the new Node.
+  The protection is the same as pinning the real path: whoever can retarget
+  such a link already owns the directories that hold the Node it named, and
+  could replace that Node in place, which the rule has always accepted. An
+  admissible replacement at the same path by its trusted host owner is also
+  accepted. A missing, dangling, unsafe or unsupported interpreter, and an
+  unsafe link, are refused before anything is used for the launcher. No
+  content pin binds host Node; the private bundle's byte binding and its
+  replacement refusals are unchanged.
+- A start refused for its interpreter names the one repair: run `aweb wake
+  service install` in your own terminal with the Node.js you want first on
+  `PATH`. Reinstalling aweb does not repair it, and that refusal does not say
+  to. A start refused for the bundle still says to reinstall the owned
+  wake service from the matching release.
 - The unit's environment is `PATH` only, and the operator-shell refusal comes
   first.
 
@@ -1002,7 +1039,12 @@ No worker runs after a failed proof.
   launcher nor the unit, and the unit never carries it;
 - the host interpreter:
   - the `node` on the operator's `PATH` is selected once, by real path, and
-    pinned as `--framework-node`;
+    pinned as `--framework-node` by the stable-node rule: Homebrew's `opt`
+    link, a link on `PATH` that resolves to it, or the real path (nvm's
+    shape);
+  - a pinned path with a `fnm_multishells` directory, or in a temporary
+    directory, is refused at install with words saying what to put first on
+    `PATH`;
   - the pinned supported interpreter is the one used, even when the
     manager's `PATH` finds another `node` first;
   - refused with `wake_service_path`: an interpreter outside
@@ -1010,14 +1052,20 @@ No worker runs after a failed proof.
     or unusable one, and one with unsafe ownership or permissions;
   - at a managed start or a worker start, a bound interpreter that fails
     its recheck refuses before it is used for the launcher;
-  - a `--framework-node` that is relative, and one whose canonical path at
-    broker start no longer resolves to the pinned path (retargeted), are
-    refused before use;
-  - the accepted neighbour: an admissible replacement at the same canonical
-    path by its trusted host owner (a supported operating-system upgrade of
-    Node) passes the recheck and is used;
-  - the worker and the launcher run by executing `ABS_NODE`, with no
-    shebang or `PATH` lookup;
+  - a `--framework-node` that is relative is refused before use; so are a
+    link to nothing (naming both), a link in a directory another user could
+    change (naming the link and the directory), a loop of links, and an
+    unsupported version after a retarget;
+  - the accepted neighbours: a retarget of a link by its trusted owner, as a
+    Homebrew upgrade of Node moves the `opt` link and removes the old
+    version, passes the recheck, and a worker started after it runs the new
+    Node; a linked directory on the way (fnm's default alias) is followed;
+    an admissible replacement at the same path by its trusted host owner
+    passes the recheck and is used;
+  - a start refused for its interpreter names `aweb wake service install`
+    with the wanted Node.js first on `PATH`, and not reinstalling aweb;
+  - the worker and the launcher run by executing the resolved interpreter,
+    with no shebang or `PATH` lookup;
 - the bundle's shape: a symbolic link leaving the tree, and one resolving
   inside it, are both refused before use, and so are a special entry, `.git`
   below the root and an empty directory;
@@ -1141,6 +1189,13 @@ Hosted sign-in inputs and custody:
   ORIGIN` explicitly pins the modern identity registry, and `--auth-home DIR`
   selects an existing protected sign-in home or the home to prepare. The default
   is a per-service/address directory under the user's `.config/aw/founder-auth`.
+  A person who signed up in the browser has an ID whose key the service holds:
+  the session answers `person` with `custody: "service"`, and the sign-in binds
+  no key of this machine. Their current key is read at their registry, they
+  are selected, and `aweb auth list` names them. A command that would sign as
+  them here is refused (`service_custody`); `aweb machine add` asks the service
+  instead (aweb-aeie). The sign-in requests `cli.machine_add` with the other
+  scopes.
 - The issuer domain, the namespace under which the hosted service issues
   people's IDs and creates organisations (`<name>.<issuer domain>`), is the
   service's, not the client's: a new sign-in takes it from the `issuer_domain`
@@ -1472,7 +1527,7 @@ rather than treating it as naming no registry.
 | `aweb id enroll [--human DID] [--registry R] --json` | The recipient pastes the invitation at the terminal. Their own person key for its domain is prepared, or reused with `--human`. One request is signed for the invitation and reused on every retry. Under verified email, the client obtains the verifier's statement for that exact request from the issuer's verifier, through the public mailbox-verifier interface, and keeps it beside the request. Both calls are signed by the request's key. The recipient types the code mailed to the invited address; only a code of exactly the advertised number of digits is sent, and it stays text. A wrong code asks again. A verifier that cannot complete is retried with the same code a bounded number of times; then the client refuses `mailbox_verifier_unavailable` and keeps the request and the challenge id, never the code, so the next run asks for the code of that challenge. A challenge the verifier no longer accepts (`challenge_unknown`, `challenge_expired`, `attempts_exhausted`) is replaced once per run by a new one for the same request. A statement the issuer refuses is discarded. The answer is `status: pending` with `waiting_for` set to `issuer` (the holder could not be reached), `inviter_comparison` or `registration`; or `status: registered` once the issued certificate is imported and registered with the recipient's own key, never before, and on every later run only while the recipient's pinned registry finds that exact ID, key and issued certificate current. Output has `id`, `did_key`, `fingerprint`, `domain`, `issuer`, `invitation_id` and `request_id`. |
 | `aweb id seat-binding preflight --expected-binding-file F --json` | The read-only per-seat binding check proposed in B9's seat-binding proposal (r4 §3). It takes no lock and writes nothing, and it never selects a home from the environment or `--identity-home`. The only key it reads is the machine's signing key, to check that it is the key the machine's record names. F must be an absolute, clean path to a regular file the operator owns. A special file is refused before any open, and the open cannot block. F is opened without following a link, not group- or other-writable, at most 16384 bytes. It holds one strict JSON object: no duplicate members, depth at most 16, closed shapes. This client answers `resolve` and the `before_create` check; any other stage is refused. The machine's home must hold the bound machine: its actual key, record and installed leaf agree, and the leaf's immediate parent is the bound person. `resolve` reads no more than that, and answers the expected binding with the machine's actual key. `before_create` is the seat start's one batch of registry reads. It reads the identity status once, at the machine's pin, checked against its domain's `_awid` record: the machine must be a valid registered agent, its installed leaf the registry's current one, whose nearest human is the bound person. It does not read the team's signed server record: the binding's registry and API base come from `id team show-server`, which the seat start runs first, and each admission reads the team again. `before_create` also requires a fresh seat home and the G5 membership proof. The team may be at another registry than the machine's: the seat's chain is issued and pinned at its issuer's registry, and its team facts are read and its certificate admitted at the team's, as for any local seat whose nearest registered identity is its machine at the other registry ([Local membership evidence for standing](../aweb-sot.md#local-membership-evidence-for-standing); aweb-adyx.43.3). That proof is a five-member artifact (`registry_url`, `team_id`, `certificate_id`, `certificate_sha256`, `certificate`, in that order, then one LF), read by its `membership` reference under F's file policy and digest. Its certificate must name the bound person globally, at the key the person's ID status holds current, and must be current at the team's checked pin. The later commands check the seat themselves, before any network read. **The created seat** (invite and approve): the bound seat home is standing and holds what the seat's guarded create made for this binding: a `done` retained record (`seat-create.json`) naming the binding, the home and `seat.did_key`; the local identity at that key with no stable ID or registry; that key as `signing.key`; and no installed chain, so nothing has been issued to it. **The issued seat** (admit, fetch, connect and wake): the same created seat, pinned at the issuer's registry, with an installed chain whose leaf is `seat.did_key` in the issuer's domain and whose immediate parent is the bound machine. Anything else is a `seat_binding_mismatch`: no seat, a seat not yet issued, another seat's chain, another machine's leaf or another pin. The preflight issues no certificate, admits or grants nothing and changes no credential. Its local reads (the machine home, the seat home, the `membership` path) are the seat's machine's, where the seat start runs them: an admitter on another computer runs none of them, and a hand-off's admitter reads its request's evidence instead (the `--founder-home` admission). Results are bounded at 32768 bytes. Refusals use the existing error envelope: `seat_binding_input` and `seat_binding_mismatch` exit 2, and `seat_binding_unavailable` exits 1, with the message cut to 2048 bytes. The native read does not check `client` or the enrollment's contents. |
 | `aweb id team fetch-cert [--human DID --human-domain D] --team N --namespace DT [--cert-id C] --export FILE [--json]` | The self-held person's export of their own membership, without `--human` the selected person's, whose JSON then names them as `person` (`did_aw`, `domain`, `registry_url`, for a team whose key their founding's home holds, that `founder_home`, and, for a team of an organisation made at the hosted service they signed in at, `hosted_team: true`); without both, `--cert-id` is the certificate they hold on this machine for the team, the artifact the preflight's `membership` reference names. A file, and both person selectors or neither, are required. Either person selector given, even empty, selects the export. These are refused as usage before anything is read: `--export` with an explicit `--identity-home` or `--force`, and `--export -` or an empty path. No ambient or default home is consulted. The file is checked by the strict checked-output policy, as attachment output is, before anything is read and again just before the write: its path may have no `..` segment, no existing component of its path may be a link, with no exception for system or temporary-directory links, and the file must be absent or a regular file; otherwise `export_path`. On macOS, name the physical path (`/private/tmp`, not `/tmp`). As for the issuer commands, the person must be at a terminal; their record and installed chain, a human's, are read without the person's lock, and the record's pin must be the registry their own domain's `_awid` record allows. The team namespace's `_awid` record must allow that same pin. The member read is signed through the person's signing session as the record's key, and the record and chain are read again after the passphrase prompt, before the signature is used. The certificate must name the person, at that key, globally, in the team, and be current. Nothing is installed. The artifact must be one the preflight reads. The certificate field is kept as the registry returned it, and must be at most 8192 bytes. The whole artifact must be at most 16384 bytes, with its LF. Either bound exceeded is `export_too_large`, and an artifact the preflight's reader otherwise refuses is `export_invalid`; neither writes a file. The file is created exclusively with mode 0644 and its exact form. Output is `status: exported`, with `team_id`, `certificate_id`, `certificate_sha256` and `export_path`, the absolute path that was checked and written. An existing file is refused `export_exists`. If the write fails after the file was linked into place, that is `export_unconfirmed` with exit 1, and the file is kept. Without `--export` and the person selectors, fetch-cert installs into the selected home as before. |
-| `aweb machine add [--json]` | The person signed in on this machine adds it, once (product spec section 10). It runs the machine's `id create --no-address`, the person's `id child invite`, `receive` and `approve`, and the machine's `id parent request` and `import`, in `~/.config/aw/machine`, which is this user's one machine identity. The person must be at a terminal and answers one question, in place of the fingerprint: the request was made by the same command. A no signs nothing, and the next add goes on with the same identity. An add stopped after a yes finishes on the next one, without asking again. It then installs and starts the wake service, unless it already runs (section 2.8), and, run in an organisation's directory whose `aweb-local.yaml` names a machine, registers that directory with the timer of the organisation's automations and installs the timer (section 2.8.2). The JSON is `{status, did_aw, human_id, wake_service, tick}`, `status` `added` or, for a machine already theirs, `already_added`; `wake_service` is `{started, warnings}`; `tick` is `{installed, directory, machine, warnings}` or `{installed: false, reason}`. A machine that answers to somebody else is refused (`machine_not_yours`): when a sign-in here holds the person who added it, the refusal gives the command that switches to them and also `aweb machine remove`, which stops their agents so that the person signed in can add it (aweb-aehn); otherwise it gives `aweb machine re-parent` and `aweb machine remove`. Also refused is one whose id cannot be verified now (`machine_unverified`) or is at another registry (`machine_registry`). A machine added whose wake service then cannot run or start is refused with the service's own code and exit 1, in one message that says the machine is added, why its background service could not be set up, and the command to run once that is fixed; it installs no timer then. One whose service runs and whose timer then fails to install is refused the same way, with the timer's code, saying that running `aweb machine add` again installs it. A machine at another registry than the person in use names each saved sign-in whose ID is there, with its `aweb auth select` command, or else how to sign in with one. |
+| `aweb machine add [--json]` | The person signed in on this machine adds it, once (product spec section 10). It runs the machine's `id create --no-address`, the person's `id child invite`, `receive` and `approve`, and the machine's `id parent request` and `import`, in `~/.config/aw/machine`, which is this user's one machine identity. The person must be at a terminal and answers one question, in place of the fingerprint: the request was made by the same command. A no signs nothing, and the next add goes on with the same identity. An add stopped after a yes finishes on the next one, without asking again. It then installs and starts the wake service, unless it already runs (section 2.8), and, run in an organisation's directory whose `aweb-local.yaml` names a machine, registers that directory with the timer of the organisation's automations and installs the timer (section 2.8.2). The JSON is `{status, did_aw, human_id, wake_service, tick}`, `status` `added` or, for a machine already theirs, `already_added`; `wake_service` is `{started, warnings}`; `tick` is `{installed, directory, machine, warnings}` or `{installed: false, reason}`. A machine that answers to somebody else is refused (`machine_not_yours`): when a sign-in here holds the person who added it, the refusal gives the command that switches to them and also `aweb machine remove`, which stops their agents so that the person signed in can add it (aweb-aehn); otherwise it gives `aweb machine re-parent` and `aweb machine remove`. Also refused is one whose id cannot be verified now (`machine_unverified`) or is at another registry (`machine_registry`). A machine added whose wake service then cannot run or start is refused with the service's own code and exit 1, in one message that says the machine is added, why its background service could not be set up, and the command to run once that is fixed; it installs no timer then. One whose service runs and whose timer then fails to install is refused the same way, with the timer's code, saying that running `aweb machine add` again installs it. A machine at another registry than the person in use names each saved sign-in whose ID is there, with its `aweb auth select` command, or else how to sign in with one. For a selected person whose key the service holds (aweb-aeie; docs/design/oats-machine-identity.md §3.2), the machine makes its key and genesis the same way. The service's custody signs instead of the person's keychain, on the wire agreed with it: `POST /api/v1/cli/sessions/{session_id}/machine/prepare` `{subject_did_aw, subject_did_key}` answers the invitation, checked to be for exactly this machine, to the person as parent (`kind: identity`), kind `agent`, live. The machine's request goes to `POST …/machine/issue` `{request_b64url}`, and the same bytes again present the same request. The pending answer `202 {state, approve_url, key_fingerprint, expires_at}` must name this machine's own key's fingerprint, or nothing is shown and the add is refused (`machine_fingerprint_mismatch`). The add prints the page to approve it on and the fingerprint, from the key on disk, for the person to compare in the browser. It reads `GET …/machine/issue` every 3 seconds until `200 {state: issued, response_b64url}`, then imports and registers the certificate as for any person. Past `expires_at` it is refused (`request_expired`); stopped before the approval (`approval_pending`), a rerun goes on with the same request. Nothing on the machine holds or asks for the person's key, and the rest of the add is the same. |
 | `aweb machine remove [--json]` | Whoever is at this machine removes it, so that it can be added again, whoever added it (aweb-adyx.11.20; Fable 657ab676). It needs a terminal and asks first, naming who added the machine and that every agent started on it stops, theirs included. A no, or nobody at the terminal, changes nothing. A yes revokes the machine's ID at its registry with the machine's own key (docs/id-certificates.md, "Revocation authority": proof from the ID itself), then removes all of `~/.config/aw/machine`, so the next `aweb machine add` makes a fresh identity; a revocation the registry refuses removes nothing. Once the machine is revoked, it stops each running agent that `aweb status` lists in the directory it runs in, through the framework's stop as `aweb stop` does, and names them; for the agents started on it in other directories it says they are refused by their team's service within a minute, and that `aweb stop NAME` in their organisation's directory stops one now (aweb-aeho; measured with member standing off, Gate VMs 62a81a12). An agent it could not stop is named with why; the machine stays removed. A machine whose add stopped before it installed its chain is looked up at its registry first: a live certificate is revoked the same way before the machine's key goes, and a registry that cannot answer removes nothing. While the resident custody unit has a drain recorded it is refused (`machine_custody`), with `aweb wake service remove` as the person who added the machine. What else knows the machine: the organization record's `machine_ids` holds names from `aweb-org.yaml`, never this ID, so nothing there is left; neither the service nor the registry keeps a machine table. The agents started here lose their authority when their chain is next checked. With member standing off, every ordinary request checks the seat's chain at the registry on a status cached for 60 seconds, so its agents are refused as `revoked` within that bound. With it on, the registry ends the standing of the machine's ID, and of every ID whose chain that breaks, and appends their handles to its feed (docs/awid-sot.md, member standing). A server holds the machine's ID-statement handle for each seat whose team is at another registry, so it refuses those seats once it applies that range. Removing `~/.config/aw/machine` also removes the kept `id-standing.json`, so those seats carry no statement from then on. For a seat whose team is at the machine's own registry, the registry also ends the team certificate of each ID whose chain the revocation breaks (bound by `member_did_aw`), so a seat with its own registered ID under the machine is refused once that range applies. A seat with no registered ID of its own is not bound to the machine in that feed: its team statement attests only its team certificate, so the server does not reuse its connect-time chain on that statement, and checks the chain on every request as with standing off, refusing it within the same 60 seconds (aweb-aehq; Gate VMs 62a81a12 measured each of the four cases: standing off at 60 seconds, same and other registry; standing on, other registry, at once; standing on, same registry, unbounded before this fix). Their team memberships stay until they are removed. The JSON is `{status, did_aw, human_id}`, `status` `removed` or `not_added`. |
 | `aweb machine re-parent [--json]` | Move this machine to the person signed in here. Agents you start on it from now on answer to you; agents running now do once restarted. Its ID, key and team memberships stay (aweb-aegm.25.2; product spec: "A registered re-parent moves it to another person, and keeps its id, key and certificates"). For a person who added the machine under an ID they have replaced, such as after a lost key; whoever is at this machine and signed in can move it to themselves, as `machine remove` is whoever is at it. The person invites the machine's own ID and key, the machine requests its certificate recording the head it replaces, the person is asked once, naming from whom to whom, and signs; the machine's import registers at that expected head (`docs/id-certificates.md`, explicit registered re-parent), so a head that moved since is refused with `head_conflict` and the machine keeps its chain. A machine not yet added is refused with `machine_not_added`; one already the person's answers `already_yours`. A machine whose chain is revoked or cut off by a replaced organisation key can no longer be moved (re-parenting comes before revocation, `docs/id-certificates.md`): `machine_unverified` says to remove it and add it again. A seat running through the move still carries the machine's old certificate (descendants keep their ancestry until refreshed, `docs/id-certificates.md`); when the certificate superseded is its machine's, read against this computer's machine, `aweb who` on it, and its `mail --parent` refusal, add: "Its machine was moved to another person after it started; restart this agent to answer to them." The `machine_not_yours` refusal for an adder not signed in here names this command beside `aweb machine remove`: the same person with a new ID moves; another person removes. |
 | `aweb org applied [DOMAIN] --json` | Hidden from help: the framework's read of which commit an organisation's record was applied from, so that its automations run only as applied (product spec section 12; aweb-adyk.24). It reads the record with the verification `aweb org plan` and the permanent run use (`readOrgRecord`) and answers `organization`, `registry_url` and `definition_commit`. Without DOMAIN it reads only the `organization` key of the working directory's `aweb-org.yaml`, to find the record; the rest of the file may be mid-edit, and it never authorises anything. A record that names no commit is refused (`definition_commit_unavailable`). The framework then reads `aweb-org.yaml` from the Git blob at that commit, never from the working file. |

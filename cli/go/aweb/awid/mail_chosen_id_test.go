@@ -85,7 +85,8 @@ func TestIsMessageIDTaken(t *testing.T) {
 		taken bool
 	}{
 		"taken":                   {idTaken(), true},
-		"federated replay":        {&APIError{StatusCode: 409, Body: `{"detail":"refused","reason":"federation_message_replay_conflict"}`}, true},
+		"federated replay":        {&APIError{StatusCode: 409, Body: `{"detail":"Federated mail delivery to https://target.example failed: federation_message_replay_conflict"}`}, true},
+		"another federated 409":   {&APIError{StatusCode: 409, Body: `{"detail":"Federated mail delivery to https://target.example failed: HTTP 409"}`}, false},
 		"conversation exists":     {&APIError{StatusCode: 409, Body: `{"detail":"conversation_exists"}`}, false},
 		"chat participants":       {&APIError{StatusCode: 409, Body: `{"detail":"The stored chat participants differ from the resolved recipients. Retry the original conversation and recipient identities unchanged."}`}, false},
 		"another status":          {&APIError{StatusCode: 422, Body: `{"detail":"message_id already exists for a different signed message."}`}, false},

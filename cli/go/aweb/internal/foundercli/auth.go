@@ -190,7 +190,7 @@ func runEmailLogin(cmd *cobra.Command, address string, resolver awid.TXTResolver
 	if err := p.LoginSession(ctx, codeReader(cmd, options.Address)); err != nil {
 		return writeAuth(cmd, options.Address, result, err)
 	}
-	result, err = p.WaitEnrollment(ctx, func() {
+	result, err = p.Finish(ctx, func() {
 		fmt.Fprintln(cmd.ErrOrStderr(), "Setting up your ID…")
 	})
 	if err := writeAuth(cmd, options.Address, result, err); err != nil {

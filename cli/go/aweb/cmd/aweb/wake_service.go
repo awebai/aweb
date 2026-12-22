@@ -121,7 +121,8 @@ func startWakeService(ctx context.Context, selected func() (wakeservice.Service,
 }
 
 // hostWakeService is the service of this release: this executable, the
-// framework beside it and the node on PATH.
+// framework beside it and the node on PATH, pinned by the path that survives
+// an upgrade of Node (pinnedHostNode).
 func hostWakeService() (wakeservice.Service, error) {
 	if err := outsideInstance(); err != nil {
 		return wakeservice.Service{}, err
@@ -136,7 +137,11 @@ func hostWakeService() (wakeservice.Service, error) {
 	if err != nil {
 		return wakeservice.Service{}, refuse(wake.CodeServicePath, "%v", err)
 	}
-	node, err := hostNode()
+	node, err := pinnedHostNode()
+	var not *refusal
+	if errors.As(err, &not) {
+		return wakeservice.Service{}, err
+	}
 	if err != nil {
 		return wakeservice.Service{}, refuse(wake.CodeServicePath, "%v", err)
 	}
@@ -147,7 +152,7 @@ func hostWakeService() (wakeservice.Service, error) {
 // wakeServiceOf is the service that runs executable's broker with
 // framework, proved, over the default store, which it makes.
 func wakeServiceOf(executable string, framework frameworkbundle.Framework) (wakeservice.Service, error) {
-	proof, node, err := framework.Prove()
+	proof, _, err := framework.Prove()
 	if err != nil {
 		// The Node.js is the machine's, not aweb's: installing aweb again
 		// cannot fix it, and the interpreter's refusal says what does.
@@ -168,7 +173,9 @@ func wakeServiceOf(executable string, framework frameworkbundle.Framework) (wake
 	if _, err := wakeStore("", true); err != nil {
 		return wakeservice.Service{}, err
 	}
-	service.Program = []string{executable, "wake", "run", "--framework-bin", proof.Launcher, "--framework-node", node.Path}
+	// The unit carries the pinned node, not the path it resolves to today, so
+	// an upgrade that moves the link keeps the service running (aweb-aeih).
+	service.Program = []string{executable, "wake", "run", "--framework-bin", proof.Launcher, "--framework-node", framework.Node}
 	companion := filepath.Join(proof.Root, "aweb-resident-custody")
 	helper, err := os.Lstat(companion)
 	if err == nil {
