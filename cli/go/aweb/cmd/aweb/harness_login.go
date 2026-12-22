@@ -152,10 +152,12 @@ type harnessLogin struct {
 	// printed is closed once all the command printed there has been read.
 	terminal *os.File
 	printed  chan struct{}
-	// end asks the command to end; done is closed once it has ended and the
-	// harness's status was asked.
-	end  context.CancelFunc
-	done chan struct{}
+	// end asks the command to end, and running has ended once it was asked;
+	// done is closed once the command has ended and the harness's status
+	// was asked.
+	running context.Context
+	end     context.CancelFunc
+	done    chan struct{}
 
 	mu        sync.Mutex
 	state     string
@@ -286,8 +288,8 @@ func (l *harnessLogins) command(ctx context.Context, argv []string) *exec.Cmd {
 	if current, err := user.Current(); err == nil {
 		command.Env = append(command.Env, "USER="+current.Username)
 	}
-	// The command is asked to end by its own PID, and what it leaves
-	// holding its output is not waited for beyond the grace.
+	// The command is asked to end by the PID that was started, and what it
+	// leaves holding its output is not waited for beyond the grace.
 	command.Cancel = func() error { return command.Process.Signal(syscall.SIGTERM) }
 	command.WaitDelay = harnessStopGrace
 	return command
@@ -400,9 +402,14 @@ func (l *harnessLogins) start(ctx context.Context, owner, harness, method string
 	running, end := context.WithCancel(context.Background())
 	login := &harnessLogin{
 		id: base64.RawURLEncoding.EncodeToString(id), owner: owner, harness: harness,
-		end: end, done: make(chan struct{}), state: awid.HarnessLoginRunning,
+		running: running, end: end, done: make(chan struct{}), state: awid.HarnessLoginRunning,
 	}
+	// An installed command may be a wrapper whose child is what signs in.
+	// The sign-in's command leads a process group of its own, and is ended
+	// as that group: what this machine started, and nothing else.
 	command := l.command(running, way.command)
+	ownProcessGroup(command, way.terminal)
+	command.Cancel = func() error { return signalStarted(command, syscall.SIGTERM) }
 	if err := login.launch(command, way); err != nil {
 		end()
 		if notInstalled(err) {
@@ -442,11 +449,16 @@ func (l *harnessLogins) stopAtLimit(login *harnessLogin) {
 func (l *harnessLogins) wait(login *harnessLogin, command *exec.Cmd, started time.Time) {
 	defer close(login.done)
 	err := command.Wait()
-	login.end()
-	login.ended()
 	login.mu.Lock()
 	stopped, cancelled := login.stopped, login.cancelled
 	login.mu.Unlock()
+	if login.running.Err() != nil {
+		// The machine ended it: whatever of its group outlived the grace is
+		// ended now, as the wake service ends a runner's.
+		_ = signalStarted(command, syscall.SIGKILL)
+	}
+	login.end()
+	login.ended()
 	if stopped {
 		login.output.wipe()
 	}

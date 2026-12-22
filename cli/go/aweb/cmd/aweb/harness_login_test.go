@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -58,6 +59,7 @@ func standInLogins(t *testing.T) *harnessLogins {
 	logins := newHarnessLogins(map[string]harnessCommands{
 		"standin": commands("signin", true), "device": commands("waits", false), "environment": commands("environment", false),
 		"terminal": terminal, "noterminal": commands("terminal", false), "held": held, "absent": absent, "broken": broken,
+		"forks": commands("forks", false),
 	}, canonicalDir(t), time.Now)
 	t.Cleanup(logins.stop)
 	return logins
@@ -471,4 +473,52 @@ func TestAHarnessThatIsNotInstalledIsSaidToBe(t *testing.T) {
 	// A command that is there and cannot be run is another failure.
 	_, err = logins.start(t.Context(), loginOwner, "broken", "account", true)
 	failed(err, machineActNotLaunched, "a sign-in whose command cannot be run")
+}
+
+// TestAHarnessSignInIsEndedWithWhatItStarted: an installed command may be a
+// wrapper whose child is what signs in. A cancel ends the process group the
+// machine started, so the child does not go on to sign in after its owner
+// cancelled. Only that group is signalled: no process the machine did not
+// start.
+func TestAHarnessSignInIsEndedWithWhatItStarted(t *testing.T) {
+	logins := standInLogins(t)
+	said := filepath.Join(logins.home, ".standin-child")
+	if err := syscall.Mkfifo(said, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	login := loginStarted(t, logins, "forks", false)
+	// The wrapper says its child's PID once it has started it.
+	read := make(chan int, 1)
+	go func() {
+		data, _ := os.ReadFile(said)
+		child, _ := strconv.Atoi(strings.TrimSpace(string(data)))
+		read <- child
+	}()
+	var child int
+	select {
+	case child = <-read:
+	case <-time.After(loginTestLimit):
+		t.Fatal("the wrapper did not say its child")
+	}
+	if child <= 0 || child == login.pid || processGone(child) {
+		t.Fatalf("the wrapper's child is PID %d, beside the command's %d", child, login.pid)
+	}
+	if _, err := logins.cancel(loginOwner, login.id); err != nil {
+		t.Fatal(err)
+	}
+	if !processGone(login.pid) {
+		t.Fatalf("the command started as PID %d still runs after its cancel", login.pid)
+	}
+	// The child was signalled with it; it is gone once its new parent has
+	// collected it.
+	gone := time.NewTicker(5 * time.Millisecond)
+	defer gone.Stop()
+	for limit := time.After(10 * time.Second); !processGone(child); {
+		select {
+		case <-gone.C:
+		case <-limit:
+			_ = syscall.Kill(child, syscall.SIGKILL)
+			t.Fatalf("the command's child, PID %d, still runs after the cancel", child)
+		}
+	}
 }

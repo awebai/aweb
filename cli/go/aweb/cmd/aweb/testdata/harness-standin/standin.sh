@@ -37,6 +37,14 @@ status)
 	if [ -f "$signed" ]; then echo "STANDIN-STATUS logged in"; exit 0; fi
 	echo "STANDIN-STATUS not logged in"
 	exit 1 ;;
+forks)
+	# A wrapper that does not exec, as an installed command may be: what
+	# signs in is its child, whose PID it writes to a named pipe in its HOME.
+	/bin/sleep 3600 &
+	echo "$!" > "$HOME/.standin-child"
+	echo "STANDIN-DEVICE open https://vendor.example/device and enter ABC9-99A99"
+	wait
+	exit 0 ;;
 held)
 	# A status command that does not answer until a line is written to the
 	# gate, a named pipe in its HOME.

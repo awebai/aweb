@@ -82,8 +82,8 @@ An input for a method whose standard input is closed is refused
 
 - One sign-in for each harness at a time. A start, or a sign-out, while one
   runs is refused `login_in_progress`.
-- A command still running 15 minutes after its start is stopped, by the
-  process id that was started, and its text is gone at once. The sign-in
+- A command still running 15 minutes after its start is stopped, and its
+  text is gone at once. The sign-in
   is then `stopped`: it ran out of time, and can be started again.
 - No text outlives those 15 minutes: that of a sign-in that ended sooner is
   gone then too.
@@ -94,6 +94,10 @@ An input for a method whose standard input is closed is refused
   not answer holds no other harness's sign-in; a status or sign-out command
   that has not answered in a minute is ended, and the act fails
   `harness_unanswered`.
+- A sign-in's command leads a process group of its own. A cancel, the
+  limit and a wake service that stops end that group, by the process id
+  that was started: the command and what it started, since an installed
+  command may be a wrapper, and nothing the machine did not start.
 - An input or a cancel for a sign-in whose command has ended is refused
   `login_ended`.
 - The machine keeps the last 64 KiB of a command's text.
@@ -173,6 +177,9 @@ the text at another offset.
   ([e2e-messaging-contract.md](e2e-messaging-contract.md)). A page checks
   that assertion, read at the registry for this act, before it seals. The
   plaintext is the typed line alone, with no newline.
+- The seal binds the act's `request_id`, so whoever seals a typed line
+  makes that act's `request_id` first: a service that signs an input for a
+  person whose key it holds takes the `request_id` from the page.
 - A machine has that key from its creation, and one made before machines
   had one is given it by its act loop
   ([identity.md](identity.md)). Until the key's assertion is published the
