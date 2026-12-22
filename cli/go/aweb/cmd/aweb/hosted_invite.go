@@ -11,6 +11,7 @@ import (
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/agentinvitation"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 )
 
@@ -224,9 +225,14 @@ func formatHostedInvite(v any) string {
 		b.WriteString("The invitation they had before no longer works.\n")
 	}
 	fmt.Fprintf(&b, "Send them this, privately; the invitation works only for %s:\n\n", out.Address)
+	// Each command is shell-safe for the address (an address that starts
+	// with a hyphen follows --), and they switch to the invited person, as
+	// signing in alone can leave another in use and a bare join joins as
+	// whoever is in use (aweb-expert-reviewer's return of PR 565, item 1).
 	b.WriteString("  1. Install aweb.\n")
-	fmt.Fprintf(&b, "  2. Run: aweb auth login %s\n", out.Address)
-	b.WriteString("  3. Run: aweb team join\n     and paste this invitation when it asks:\n\n")
+	fmt.Fprintf(&b, "  2. Run: %s\n", personlocal.AuthCommand("login", out.Address))
+	fmt.Fprintf(&b, "  3. Run: %s\n", personlocal.AuthCommand("select", out.Address))
+	b.WriteString("  4. Run: aweb team join\n     and paste this invitation when it asks:\n\n")
 	fmt.Fprintf(&b, "%s\n", out.Invitation)
 	return b.String()
 }

@@ -8,6 +8,7 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/chat"
 	"github.com/awebai/aw/aweb/internal/termtext"
+	"github.com/spf13/cobra"
 )
 
 // The mail text formatters are aw's (cli/go/cmd/aw/format.go:17-88,
@@ -85,7 +86,9 @@ func senderLabel(alias, address, stableID, did string) string {
 // writeMailReplyHint says once how to reply when any listed message has an
 // id (the first-run analysis, J37): the command to paste, with the id in it
 // when one message is listed, and capital placeholders glossed otherwise.
-func writeMailReplyHint(sb *strings.Builder, messages []awid.InboxMessage) {
+// The command carries the mailbox selection the listing was read with
+// (aweb-expert-reviewer's return of PR 565, item 2).
+func writeMailReplyHint(sb *strings.Builder, messages []awid.InboxMessage, selection mailSelection) {
 	var ids []string
 	for _, msg := range messages {
 		if id := strings.TrimSpace(msg.MessageID); id != "" {
@@ -95,18 +98,53 @@ func writeMailReplyHint(sb *strings.Builder, messages []awid.InboxMessage) {
 	switch len(ids) {
 	case 0:
 	case 1:
-		sb.WriteString("\nTo reply, write your answer in a file and run this, with the file's name in place of FILE:\n\n  aweb mail reply " + termtext.Line(ids[0]) + " --body-file FILE\n")
+		sb.WriteString("\nTo reply, write your answer in a file and run this, with the file's name in place of FILE:\n\n  aweb mail reply" + selection.flags() + " " + shellQuoteIfNeeded(termtext.Line(ids[0])) + " --body-file FILE\n")
 	default:
-		sb.WriteString("\nTo reply, write your answer in a file and run this, with the Message ID of the mail you answer in place of MESSAGE_ID and the file's name in place of FILE:\n\n  aweb mail reply MESSAGE_ID --body-file FILE\n")
+		sb.WriteString("\nTo reply, write your answer in a file and run this, with the Message ID of the mail you answer in place of MESSAGE_ID and the file's name in place of FILE:\n\n  aweb mail reply" + selection.flags() + " MESSAGE_ID --body-file FILE\n")
 	}
+}
+
+// mailSelection is the mailbox a mail command read, as its flags gave it:
+// the commands a listing prints repeat them, so they act on the same mailbox.
+type mailSelection struct {
+	team, identityHome, human, humanDomain string
+}
+
+// mailSelectionOf is cmd's mailbox selection flags, as given.
+func mailSelectionOf(cmd *cobra.Command) mailSelection {
+	var s mailSelection
+	if flag := cmd.Flag("team"); flag != nil {
+		s.team = flag.Value.String()
+	}
+	if flag := cmd.Flag("identity-home"); flag != nil {
+		s.identityHome = flag.Value.String()
+	}
+	if personRequested(cmd) {
+		s.human, s.humanDomain = cmd.Flag("human").Value.String(), cmd.Flag("human-domain").Value.String()
+	}
+	return s
+}
+
+// flags is the selection as command-line flags, each shell-quoted, with a
+// leading space, or "" when nothing was selected.
+func (s mailSelection) flags() string {
+	var b strings.Builder
+	for _, selection := range []struct{ name, value string }{
+		{"team", s.team}, {"identity-home", s.identityHome}, {"human", s.human}, {"human-domain", s.humanDomain},
+	} {
+		if value := strings.TrimSpace(selection.value); value != "" {
+			b.WriteString(" --" + selection.name + " " + shellQuoteIfNeeded(value))
+		}
+	}
+	return b.String()
 }
 
 // inboxContinuation is what aw's inbox continuation line repeats: the
 // selection flags as given, --show-all, and a non-default --limit.
 type inboxContinuation struct {
-	team, identityHome, human, humanDomain string
-	showAll                                bool
-	limit                                  int
+	mailSelection
+	showAll bool
+	limit   int
 }
 
 // formatMailInbox is aw's (cli/go/cmd/aw/format.go:193-248), naming this
@@ -118,7 +156,7 @@ func formatMailInbox(resp *awid.InboxResponse, continuation inboxContinuation) s
 		}
 		// The unread inbox marks mail read as it shows it: say where read
 		// mail is (the first-run analysis, J36).
-		return "No new messages. Mail you have already read is listed with:\n\n  aweb mail inbox --show-all\n"
+		return "No new messages. Mail you have already read is listed with:\n\n  aweb mail inbox" + continuation.flags() + " --show-all\n"
 	}
 	var sb strings.Builder
 	// The first-run analysis, J37: how many, in words.
@@ -151,24 +189,11 @@ func formatMailInbox(resp *awid.InboxResponse, continuation inboxContinuation) s
 		}
 		writeMailMessageID(&sb, msg.MessageID)
 	}
-	writeMailReplyHint(&sb, resp.Messages)
+	writeMailReplyHint(&sb, resp.Messages, continuation.mailSelection)
 	if resp.HasMore {
 		sb.WriteString("\nMore messages are not shown on this page.\n")
 		if cursor := strings.TrimSpace(resp.NextCursor); cursor != "" {
-			sb.WriteString("Continue with: aweb mail inbox")
-			for _, selection := range []struct {
-				name  string
-				value string
-			}{
-				{name: "team", value: continuation.team},
-				{name: "identity-home", value: continuation.identityHome},
-				{name: "human", value: continuation.human},
-				{name: "human-domain", value: continuation.humanDomain},
-			} {
-				if value := strings.TrimSpace(selection.value); value != "" {
-					sb.WriteString(" --" + selection.name + " " + shellQuoteIfNeeded(value))
-				}
-			}
+			sb.WriteString("Continue with: aweb mail inbox" + continuation.flags())
 			if continuation.showAll {
 				sb.WriteString(" --show-all")
 			}
@@ -203,11 +228,7 @@ func writeMailMessageID(sb *strings.Builder, messageID string) {
 	}
 }
 
-func formatMailExactMessage(v any) string {
-	return formatMailShowResponse(v.(*awid.InboxResponse), "")
-}
-
-func formatMailShowResponse(resp *awid.InboxResponse, notice string) string {
+func formatMailShowResponse(resp *awid.InboxResponse, notice string, selection mailSelection) string {
 	if len(resp.Messages) == 0 {
 		return "No messages.\n"
 	}
@@ -237,7 +258,7 @@ func formatMailShowResponse(resp *awid.InboxResponse, notice string) string {
 		}
 		writeMailMessageID(&sb, msg.MessageID)
 	}
-	writeMailReplyHint(&sb, resp.Messages)
+	writeMailReplyHint(&sb, resp.Messages, selection)
 	return sb.String()
 }
 
