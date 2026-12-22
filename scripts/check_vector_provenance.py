@@ -95,10 +95,6 @@ ROOT_CONSUMERS = {
         "dns-txt-v1.json",
         'filepath.Join("..", "..", "..", "..", "docs", "vectors", "dns-txt-v1.json")',
     ),
-    PurePosixPath("cli/go/aweb/cmd/aweb/mail_parent_registry_test.go"): _consumer(
-        "id-certificates-v1.json",
-        '"../../../../../docs/vectors/id-certificates-v1.json"',
-    ),
     PurePosixPath(
         "packages/channel-core/test/received_sender_registry.test.ts"
     ): _consumer(
