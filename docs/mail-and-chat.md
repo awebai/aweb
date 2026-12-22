@@ -1490,8 +1490,12 @@ A `mail_change` frame carries the message and conversation IDs, its
 recipient key and sequence, and a cursor. The cursor authorizes no read.
 
 A hint requires the current person and team to match the original local
-actor on that stored message. Without an exact actor the stream withholds
-the hint for that side. A withheld row advances the position without
+actor on that stored message. A mail sent to a person by alias or stable ID
+stores no recipient actor. The person's change then names their one current
+actor in the sending team, and the stream admits it for that actor when the
+row is signed to the person's stable ID. So an agent's mail to its person,
+and the agent's signed resolve and reopen, reach the person's stream.
+Without an actor the stream withholds the hint for that side. A withheld row advances the position without
 exposing its IDs. Mail reads keep their existing participant and signature
 checks. These passive changes include a person's own sends and thread-state
 notices, which do not become ordinary agent wakes.
