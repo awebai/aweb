@@ -926,7 +926,9 @@ line stale: the matter is open again.
 at most 120 characters: else `dropped_reason_invalid`, before anything is read. When the
 line's send fails, no resolve is sent. The app checks the person's resolve, and the client
 does not: a resolve with `--human` is not checked here, and takes no `--dropped` (a person's
-mail that starts with `dropped: ` is a message). A thread between two agents is not checked.
+mail that starts with `dropped: ` is a message). A thread between two agents is not checked,
+and neither is a thread whose person the client cannot tell (`aweb who` names none and the
+thread holds no verified question): the check lets the resolve through there.
 
 **The dropped line.** A mail of an agent whose body, after any white space at its start,
 begins with `dropped: `. The reason is the rest of the first line, with the white space at
