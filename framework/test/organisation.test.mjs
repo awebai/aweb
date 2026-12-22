@@ -686,7 +686,10 @@ test("status --watch says what status says, and again at each change, until who 
   const lines = createInterface({ input: app.stdout })[Symbol.asyncIterator]();
   const next = async () => JSON.parse((await lines.next()).value);
   await next(); // the pid the shell prints
-  assert.equal((await next()).error?.code, "E_NO_DEPLOYMENT");
+  // An organization with no agents yet is an answer, not a refusal.
+  const empty = await next();
+  assert.equal(empty.error, undefined, JSON.stringify(empty.error));
+  assert.deepEqual(empty.agents, []);
   assert.equal(spawnHelper(w).error, undefined);
   const names = (answer) => answer.agents?.flatMap((agent) => agent.instances.map((row) => row.instance));
   // The spawn makes its home in steps, each of which it may see.
