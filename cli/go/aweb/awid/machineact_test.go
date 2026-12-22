@@ -1,0 +1,353 @@
+package awid
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/json"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/awebai/aw/aweb/internal/signaturewire"
+	"github.com/awebai/aw/aweb/internal/strictjson"
+)
+
+const machineActVectorPath = "../../../../docs/vectors/machine-act-v1.json"
+
+var (
+	machineActOwnerSeed   = ownerSeed(0x10)
+	machineActOtherSeed   = ownerSeed(0x30)
+	machineActMachineSeed = ownerSeed(0x50)
+)
+
+const (
+	machineActMachine = "did:aw:2CiBHQTQi9JtNDjrBDWWzjkSfzsL"
+	machineActOwner   = "did:aw:3TdbRhVjYBzgRNz6DbH9Dd2JrNYp"
+	machineActRequest = "6f9619ff-8b86-4011-b42d-00c04fc964ff"
+	machineActIssued  = "2026-12-22T12:00:00Z"
+	machineActExpires = "2026-12-22T12:05:00Z"
+	machineActNow     = "2026-12-22T12:01:00Z"
+)
+
+func machineActStart() map[string]any {
+	return map[string]any{
+		"v": int64(1), "type": "aweb.machine-act", "act": "agent.start",
+		"machine": machineActMachine, "owner": machineActOwner,
+		"team_id": "product:example.com", "soul": "developer", "harness": "codex", "name": "dev-1",
+		"request_id": machineActRequest, "issued_at": machineActIssued, "expires_at": machineActExpires,
+	}
+}
+
+func machineActStop() map[string]any {
+	return map[string]any{
+		"v": int64(1), "type": "aweb.machine-act", "act": "agent.stop",
+		"machine": machineActMachine, "owner": machineActOwner,
+		"team_id": "product:example.com", "name": "dev-1",
+		"request_id": machineActRequest, "issued_at": machineActIssued, "expires_at": machineActExpires,
+	}
+}
+
+// machineActWith is act with key set to value, or without key when value is
+// nil.
+func machineActWith(act map[string]any, key string, value any) map[string]any {
+	if value == nil {
+		delete(act, key)
+	} else {
+		act[key] = value
+	}
+	return act
+}
+
+// machineActMalformed are acts a machine refuses act_malformed before it
+// reads anything else: each is the act's canonical JSON, signed by the owner.
+func machineActMalformed() map[string]map[string]any {
+	return map[string]map[string]any{
+		"unknown_act":              machineActWith(machineActStart(), "act", "agent.restart"),
+		"a_sign_in_act_not_built":  machineActWith(machineActStop(), "act", "harness.logout"),
+		"wrong_version":            machineActWith(machineActStart(), "v", int64(2)),
+		"wrong_type":               machineActWith(machineActStart(), "type", "aweb.owner-act"),
+		"start_without_soul":       machineActWith(machineActStart(), "soul", nil),
+		"start_without_harness":    machineActWith(machineActStart(), "harness", nil),
+		"start_without_name":       machineActWith(machineActStart(), "name", nil),
+		"start_without_team":       machineActWith(machineActStart(), "team_id", nil),
+		"stop_without_name":        machineActWith(machineActStop(), "name", nil),
+		"stop_with_a_soul":         machineActWith(machineActStop(), "soul", "developer"),
+		"stop_with_a_harness":      machineActWith(machineActStop(), "harness", "codex"),
+		"start_with_another_field": machineActWith(machineActStart(), "task", "do this"),
+		"without_request_id":       machineActWith(machineActStart(), "request_id", nil),
+		"request_id_not_a_uuid":    machineActWith(machineActStart(), "request_id", "1"),
+		"without_owner":            machineActWith(machineActStart(), "owner", nil),
+		"machine_not_a_did_aw":     machineActWith(machineActStart(), "machine", "did:key:z6MkuPRZNRtUkrhBZ1L119iGW2rmWNhPiqovUGDfhSzBDC1D"),
+		"soul_is_a_url":            machineActWith(machineActStart(), "soul", "https://example.com/soul"),
+		"soul_is_a_path":           machineActWith(machineActStart(), "soul", "../developer"),
+		"harness_not_a_name":       machineActWith(machineActStart(), "harness", "codex --yolo"),
+		"name_not_an_alias":        machineActWith(machineActStart(), "name", "Dev 1"),
+		"team_not_a_team_id":       machineActWith(machineActStart(), "team_id", "product"),
+		"time_with_a_zone":         machineActWith(machineActStart(), "issued_at", "2026-12-22T12:00:00+00:00"),
+		"expires_before_issued":    machineActWith(machineActStart(), "expires_at", "2026-12-22T11:59:00Z"),
+		"lives_over_300_seconds":   machineActWith(machineActStart(), "expires_at", "2026-12-22T12:05:01Z"),
+	}
+}
+
+func machineActSigned(t *testing.T, seed []byte, act map[string]any) ([]byte, string) {
+	t.Helper()
+	canonical, err := strictjson.Canonical(act)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signing := append([]byte(MachineActPrefix), canonical...)
+	return signing, signaturewire.SignStd(ownerKey(seed), signing)
+}
+
+func buildMachineActVector(t *testing.T) map[string]any {
+	t.Helper()
+	b64 := base64.RawURLEncoding.EncodeToString
+	var positive, negative []any
+	for _, c := range []struct {
+		name string
+		act  map[string]any
+	}{{"agent_start", machineActStart()}, {"agent_stop", machineActStop()}} {
+		signing, signature, err := SignMachineAct(ownerKey(machineActOwnerSeed), c.act)
+		if err != nil {
+			t.Fatal(err)
+		}
+		positive = append(positive, map[string]any{
+			"name": c.name, "act": c.act, "signing_bytes_b64url": b64(signing), "signature_b64": signature,
+			"act_sha256": MachineActSHA256(signing), "owner_key_did": ownerDID(machineActOwnerSeed), "now": machineActNow,
+		})
+	}
+	names := make([]string, 0)
+	malformed := machineActMalformed()
+	for name := range malformed {
+		names = append(names, name)
+	}
+	sortStrings(names)
+	for _, name := range names {
+		signing, signature := machineActSigned(t, machineActOwnerSeed, malformed[name])
+		negative = append(negative, map[string]any{
+			"name": name, "error": MachineActMalformed, "signing_bytes_b64url": b64(signing), "signature_b64": signature,
+			"owner_key_did": ownerDID(machineActOwnerSeed), "now": machineActNow,
+		})
+	}
+	signing, signature := machineActSigned(t, machineActOwnerSeed, machineActStart())
+	other := func(name, code string, signing []byte, signature, now string) {
+		negative = append(negative, map[string]any{
+			"name": name, "error": code, "signing_bytes_b64url": b64(signing), "signature_b64": signature,
+			"owner_key_did": ownerDID(machineActOwnerSeed), "now": now,
+		})
+	}
+	_, forged := machineActSigned(t, machineActOtherSeed, machineActStart())
+	other("signed_by_another_key", MachineActSignatureInvalid, signing, forged, machineActNow)
+	other("not_canonical", MachineActMalformed, append(append([]byte{}, signing...), ' '), signature, machineActNow)
+	other("wrong_prefix", MachineActMalformed, append([]byte("aweb.owner-act/1\n"), signing[len(MachineActPrefix):]...), signature, machineActNow)
+	other("expired_past_the_skew", MachineActExpired, signing, signature, "2026-12-22T12:05:30Z")
+	other("issued_ahead_of_the_skew", MachineActExpired, signing, signature, "2026-12-22T11:59:29Z")
+
+	text, answerSignature, err := SignMachineActAnswer(ownerKey(machineActMachineSeed), MachineActAnswer{
+		RequestID: machineActRequest, ActSHA256: MachineActSHA256(signing), Machine: machineActMachine,
+		Outcome: MachineActRefused, Code: MachineActReplayed, AnsweredAt: machineActNow,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return map[string]any{
+		"name": "machine-act-v1", "status": "experimental",
+		"scheme":         "Ed25519 over the prefix followed by the canonical JSON; signatures are unpadded standard base64",
+		"act_prefix":     MachineActPrefix,
+		"answer_prefix":  MachineActAnswerPrefix,
+		"positive_cases": positive, "negative_cases": negative,
+		"answer": map[string]any{"answer": text, "signature_b64": answerSignature, "machine_key_did": ownerDID(machineActMachineSeed)},
+	}
+}
+
+func sortStrings(names []string) {
+	for i := range names {
+		for j := i + 1; j < len(names); j++ {
+			if names[j] < names[i] {
+				names[i], names[j] = names[j], names[i]
+			}
+		}
+	}
+}
+
+// MACHINEACT_WRITE_VECTOR=1 rewrites the vector from the definitions above.
+func TestWriteMachineActVector(t *testing.T) {
+	if os.Getenv("MACHINEACT_WRITE_VECTOR") != "1" {
+		t.Skip("set MACHINEACT_WRITE_VECTOR=1 to rewrite the machine-act vector")
+	}
+	data, err := json.MarshalIndent(buildMachineActVector(t), "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(machineActVectorPath, append(data, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMachineActVectorRegeneratesByteForByte(t *testing.T) {
+	committed, err := os.ReadFile(machineActVectorPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rebuilt, err := json.MarshalIndent(buildMachineActVector(t), "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(committed, append(rebuilt, '\n')) {
+		t.Fatal("committed machine-act vector differs from the regenerated one; rewrite only for a reviewed change")
+	}
+}
+
+// machineActCheck is a machine's reading of an act, without its own facts:
+// its shape, its window at now, and its signature under the owner's key.
+func machineActCheck(signing []byte, signature, ownerKeyDID string, now time.Time) (*MachineAct, error) {
+	act, err := ReadMachineAct(signing)
+	if err != nil {
+		return nil, err
+	}
+	if err := act.CheckWindow(now); err != nil {
+		return nil, err
+	}
+	return act, act.VerifySignature(ownerKeyDID, signature)
+}
+
+func TestMachineActVectorCases(t *testing.T) {
+	type vectorCase struct {
+		Name      string         `json:"name"`
+		Error     string         `json:"error"`
+		Act       map[string]any `json:"act"`
+		Signing   string         `json:"signing_bytes_b64url"`
+		Signature string         `json:"signature_b64"`
+		SHA256    string         `json:"act_sha256"`
+		OwnerKey  string         `json:"owner_key_did"`
+		Now       string         `json:"now"`
+	}
+	var vector struct {
+		Positive []vectorCase `json:"positive_cases"`
+		Negative []vectorCase `json:"negative_cases"`
+		Answer   struct {
+			Answer     string `json:"answer"`
+			Signature  string `json:"signature_b64"`
+			MachineKey string `json:"machine_key_did"`
+		} `json:"answer"`
+	}
+	data, err := os.ReadFile(machineActVectorPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &vector); err != nil {
+		t.Fatal(err)
+	}
+	if len(vector.Positive) != 2 || len(vector.Negative) < len(machineActMalformed())+5 {
+		t.Fatalf("the vector has %d positive and %d negative cases", len(vector.Positive), len(vector.Negative))
+	}
+	read := func(c vectorCase) (*MachineAct, error) {
+		signing, err := base64.RawURLEncoding.DecodeString(c.Signing)
+		if err != nil {
+			t.Fatal(err)
+		}
+		now, err := time.Parse(time.RFC3339, c.Now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return machineActCheck(signing, c.Signature, c.OwnerKey, now)
+	}
+	for _, c := range vector.Positive {
+		act, err := read(c)
+		if err != nil {
+			t.Fatalf("%s: %v", c.Name, err)
+		}
+		if act.SHA256 != c.SHA256 || act.Act != c.Act["act"] || act.Machine != machineActMachine || act.Owner != machineActOwner ||
+			act.RequestID != machineActRequest || act.String("name") != "dev-1" || act.String("team_id") != "product:example.com" {
+			t.Fatalf("%s read as %+v", c.Name, act)
+		}
+	}
+	for _, c := range vector.Negative {
+		if act, err := read(c); strictjson.Code(err) != c.Error {
+			t.Fatalf("%s: read %+v with %v, want %s", c.Name, act, err, c.Error)
+		}
+	}
+	answer, err := VerifyMachineActAnswer(vector.Answer.Answer, vector.Answer.Signature, vector.Answer.MachineKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer.RequestID != machineActRequest || answer.Machine != machineActMachine || answer.Outcome != MachineActRefused || answer.Code != MachineActReplayed {
+		t.Fatalf("the answer read as %+v", answer)
+	}
+}
+
+// A signer never produces bytes a machine refuses for their shape.
+func TestSignMachineActRefusesWhatAMachineWould(t *testing.T) {
+	for name, act := range machineActMalformed() {
+		if _, _, err := SignMachineAct(ownerKey(machineActOwnerSeed), act); strictjson.Code(err) != MachineActMalformed {
+			t.Fatalf("%s was signed: %v", name, err)
+		}
+	}
+}
+
+// The window allows 30 seconds of clock skew on each side, and no more.
+func TestMachineActWindowAllowsThirtySecondsOfSkew(t *testing.T) {
+	signing, _ := machineActSigned(t, machineActOwnerSeed, machineActStart())
+	act, err := ReadMachineAct(signing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for at, want := range map[string]string{
+		"2026-12-22T11:59:29Z": MachineActExpired, "2026-12-22T11:59:30Z": "", "2026-12-22T12:00:00Z": "",
+		"2026-12-22T12:05:29Z": "", "2026-12-22T12:05:30Z": MachineActExpired,
+	} {
+		now, err := time.Parse(time.RFC3339, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := act.CheckWindow(now); strictjson.Code(err) != want {
+			t.Fatalf("at %s: %v, want %q", at, err, want)
+		}
+	}
+}
+
+// An answer is the machine's own word: one changed byte, another key or
+// another type's signature is not it.
+func TestMachineActAnswerIsReadOnlyUnderTheMachinesKey(t *testing.T) {
+	key := ownerKey(machineActMachineSeed)
+	did := ComputeDIDKey(key.Public().(ed25519.PublicKey))
+	given := MachineActAnswer{RequestID: machineActRequest, ActSHA256: MachineActSHA256([]byte("act")), Machine: machineActMachine, Outcome: MachineActStarted, AnsweredAt: machineActNow}
+	text, signature, err := SignMachineActAnswer(key, given)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := VerifyMachineActAnswer(text, signature, did)
+	if err != nil || *read != given {
+		t.Fatalf("read %+v, %v", read, err)
+	}
+	if _, err := VerifyMachineActAnswer(text, signature, ownerDID(machineActOtherSeed)); strictjson.Code(err) != MachineActSignatureInvalid {
+		t.Fatalf("another key's answer: %v", err)
+	}
+	changed := bytes.Replace([]byte(text), []byte(`"started"`), []byte(`"stopped"`), 1)
+	if _, err := VerifyMachineActAnswer(string(changed), signature, did); strictjson.Code(err) != MachineActSignatureInvalid {
+		t.Fatalf("a changed answer: %v", err)
+	}
+	if _, err := VerifyMachineActAnswer(text, signaturewire.SignStd(key, []byte(MachineActPrefix+text)), did); strictjson.Code(err) != MachineActSignatureInvalid {
+		t.Fatalf("an answer signed as an act: %v", err)
+	}
+	// An act that could not be read has no request_id to answer by; its
+	// digest names it.
+	unread := MachineActAnswer{ActSHA256: given.ActSHA256, Machine: machineActMachine, Outcome: MachineActRefused, Code: MachineActMalformed, AnsweredAt: machineActNow}
+	if text, signature, err = SignMachineActAnswer(key, unread); err != nil {
+		t.Fatal(err)
+	}
+	if read, err = VerifyMachineActAnswer(text, signature, did); err != nil || *read != unread {
+		t.Fatalf("read %+v, %v", read, err)
+	}
+	for name, bad := range map[string]MachineActAnswer{
+		"a refusal without its code": {RequestID: machineActRequest, ActSHA256: given.ActSHA256, Machine: machineActMachine, Outcome: MachineActRefused, AnsweredAt: machineActNow},
+		"a start with a code":        {RequestID: machineActRequest, ActSHA256: given.ActSHA256, Machine: machineActMachine, Outcome: MachineActStarted, Code: MachineActReplayed, AnsweredAt: machineActNow},
+		"an outcome of its own":      {RequestID: machineActRequest, ActSHA256: given.ActSHA256, Machine: machineActMachine, Outcome: "done", AnsweredAt: machineActNow},
+		"no digest":                  {RequestID: machineActRequest, Machine: machineActMachine, Outcome: MachineActStarted, AnsweredAt: machineActNow},
+	} {
+		if _, _, err := SignMachineActAnswer(key, bad); err == nil {
+			t.Fatalf("signed %s", name)
+		}
+	}
+}
