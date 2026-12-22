@@ -148,3 +148,21 @@ jobs:
           go-version-file: cli/go/go.mod
       - name: Commit unformatted files through the pre-commit hook
         run: make test-commit-hook
+
+  machine-guide:
+    name: Machine guide
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # The whole history: the guide pins the script at a commit of this branch.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # docs/machine-install.md downloads scripts/aweb-machine.sh at one commit
+      # and checks one digest before it runs it as root; the script pins the
+      # aweb installer the same way, and every other download by digest.
+      - name: The machine guide runs the script it pins
+        run: node --test scripts/test-aweb-machine-pin.mjs
