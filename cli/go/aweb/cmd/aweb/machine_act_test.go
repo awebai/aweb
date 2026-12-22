@@ -1,0 +1,680 @@
+//go:build unix
+
+package main
+
+import (
+	"context"
+	"crypto/ecdh"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"github.com/awebai/aw/aweb/internal/strictjson"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/frameworkbundle/frameworktest"
+	"github.com/awebai/aw/aweb/internal/standinghome"
+)
+
+// actWorld is a person's machine, really added at a real registry, in an
+// organisation's directory, with a framework stand-in that records every
+// start and stop it is asked for.
+type actWorld struct {
+	t         *testing.T
+	person    personWorld
+	ownerKey  ed25519.PrivateKey
+	machine   standinghome.Home
+	machineID string
+	// machineKeyDID is the machine's key, as its registry gives it.
+	machineKeyDID string
+	// answers holds what the stand-in answers; ran is each start or stop it
+	// was asked for, one line of arguments each.
+	answers, ran string
+	acts         *machineActs
+}
+
+// actFramework is a framework stand-in for the commands an act runs. It
+// answers org-definition and status from files, and for spawn, start and
+// stop it records its arguments and working directory, prints that verb's
+// file and exits with the status in its .exit file, if any.
+func actFramework(t *testing.T, answers, ran string) string {
+	t.Helper()
+	oats := filepath.Join(t.TempDir(), "oats")
+	writeFileMode(t, oats, "#!/bin/sh\n"+
+		"case \"$1\" in\n"+
+		"org-definition) /bin/cat > /dev/null; /bin/cat '"+answers+"/org.json' ;;\n"+
+		"status) echo status >> '"+answers+"/reads'; /bin/cat '"+answers+"/status.json' ;;\n"+
+		"souls) echo souls >> '"+answers+"/reads'; /bin/cat '"+answers+"/souls.json' ;;\n"+
+		"--version) /bin/cat '"+answers+"/version.json' ;;\n"+
+		"spawn|start|stop)\n"+
+		"  echo \"$(pwd -P): $*\" >> '"+ran+"'\n"+
+		"  /bin/cat \""+answers+"/$1.json\"\n"+
+		"  [ -f \""+answers+"/$1.exit\" ] && exit \"$(/bin/cat \""+answers+"/$1.exit\")\"\n"+
+		"  exit 0 ;;\n"+
+		"*) exit 9 ;;\n"+
+		"esac\n", 0o755)
+	return oats
+}
+
+func newActWorld(t *testing.T, ctx context.Context) *actWorld {
+	t.Helper()
+	person := newPersonWorld(t, ctx)
+	machine, machineID, _ := person.machineUnderPerson(t, ctx)
+	blob, err := person.Keychain.LoadHumanKey(person.Person.StableID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerKey, err := awid.ImportHumanKeyBackup(blob, []byte(personPassphrase))
+	if err != nil {
+		t.Fatal(err)
+	}
+	self, err := loadStandingIdentity(machine, person.Resolver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &actWorld{t: t, person: person, ownerKey: ownerKey, machine: machine, machineID: machineID, machineKeyDID: self.record.DID,
+		answers: canonicalDir(t), ran: filepath.Join(canonicalDir(t), "ran")}
+	directory := canonicalDir(t)
+	writeFileMode(t, filepath.Join(directory, orgDefinitionFile), "organization: "+person.Domain+"\n", 0o644)
+	w.answer("org.json", map[string]any{"valid": true, "problems": []any{}, "definition": map[string]any{
+		"organization": person.Domain,
+		"teams":        []any{map[string]any{"name": "product", "teamId": "product:" + person.Domain}},
+	}})
+	w.status()
+	w.answer("souls.json", map[string]any{"schemaVersion": 1, "ok": true, "result": map[string]any{"souls": []any{
+		map[string]any{"name": "developer", "launch": map[string]any{"effective": map[string]any{"harness": "codex"}},
+			"teams": []any{map[string]any{"label": "product", "team": "product:" + person.Domain}, map[string]any{"label": "main", "team": "main:" + person.Domain}}},
+		map[string]any{"name": "reviewer", "launch": map[string]any{"effective": map[string]any{"harness": "claude"}}, "teams": []any{}},
+		map[string]any{"name": "oddity", "launch": map[string]any{"effective": map[string]any{"harness": "abacus"}}},
+	}}})
+	w.answer("version.json", map[string]any{"schemaVersion": 1, "harnesses": []any{"pi", "claude", "codex"}})
+	w.answer("spawn.json", map[string]any{"schemaVersion": 1, "ok": true, "result": map[string]any{"instance": "dev-1", "launched": true}})
+	w.answer("start.json", map[string]any{"schemaVersion": 1, "ok": true, "result": map[string]any{"instance": "dev-1", "launched": true}})
+	w.stopped("dev-1", true)
+	w.acts = &machineActs{
+		home: machine, directory: directory, seen: filepath.Join(canonicalDir(t), "machine-acts"), resolver: person.Resolver,
+		framework: frameworktest.Write(t, actFramework(t, w.answers, w.ran)), now: time.Now,
+		logf: func(format string, args ...any) { t.Logf(format, args...) },
+	}
+	return w
+}
+
+func (w *actWorld) answer(name string, value any) {
+	w.t.Helper()
+	data, err := json.Marshal(value)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	writeFileMode(w.t, filepath.Join(w.answers, name), string(data)+"\n", 0o644)
+}
+
+// refuses makes the stand-in's verb answer the framework's refusal code.
+func (w *actWorld) refuses(verb, code string) {
+	w.t.Helper()
+	w.answer(verb+".json", map[string]any{"schemaVersion": 1, "ok": false, "error": map[string]any{"code": code, "message": code}})
+	writeFileMode(w.t, filepath.Join(w.answers, verb+".exit"), "1\n", 0o644)
+	w.t.Cleanup(func() { _ = os.Remove(filepath.Join(w.answers, verb+".exit")) })
+}
+
+// status makes the framework's status list instances.
+func (w *actWorld) status(instances ...map[string]any) {
+	w.t.Helper()
+	w.answer("status.json", map[string]any{"agents": []any{map[string]any{"name": "developer", "instances": instances}}})
+}
+
+// stopped is the framework's stop receipt for name.
+func (w *actWorld) stopped(name string, stopped bool) {
+	w.t.Helper()
+	w.answer("stop.json", map[string]any{"schemaVersion": 1, "ok": true, "result": map[string]any{"ok": true,
+		"results": []any{map[string]any{"instance": name, "ok": true, "stopped": stopped, "alreadyIdle": !stopped}}}})
+}
+
+// here is the status row of an agent this machine started in team.
+func (w *actWorld) here(name, soul, harness, team string, running any) map[string]any {
+	return w.heldBy(w.machineID, name, soul, harness, team, running)
+}
+
+func (w *actWorld) heldBy(machine, name, soul, harness, team string, running any) map[string]any {
+	return map[string]any{"instance": name, "agent": soul, "harness": harness, "running": running,
+		"capabilityMeta": map[string]any{"aweb.messaging": map[string]any{"v": 1, "binding": map[string]any{
+			"issuer": map[string]any{"id": machine}, "team": map[string]any{"id": team}}}}}
+}
+
+func (w *actWorld) team() string { return "product:" + w.person.Domain }
+
+// start and stop are acts of the machine's owner, made now.
+func (w *actWorld) start(change func(map[string]any)) map[string]any {
+	return w.act("agent.start", map[string]any{"team_id": w.team(), "soul": "developer", "harness": "codex", "name": "dev-1"}, change)
+}
+
+func (w *actWorld) stop(change func(map[string]any)) map[string]any {
+	return w.act("agent.stop", map[string]any{"team_id": w.team(), "name": "dev-1"}, change)
+}
+
+func (w *actWorld) act(name string, own map[string]any, change func(map[string]any)) map[string]any {
+	now := w.acts.now().UTC()
+	act := map[string]any{"v": int64(1), "type": "aweb.machine-act", "act": name, "machine": w.machineID, "owner": w.person.Person.StableID,
+		"request_id": newActID(w.t), "issued_at": now.Format("2006-01-02T15:04:05Z"), "expires_at": now.Add(2 * time.Minute).Format("2006-01-02T15:04:05Z")}
+	for key, value := range own {
+		act[key] = value
+	}
+	if change != nil {
+		change(act)
+	}
+	return act
+}
+
+func newActID(t *testing.T) string {
+	t.Helper()
+	id, err := awid.GenerateUUID4()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// signed is act as the service carries it, signed by key.
+func (w *actWorld) signed(key ed25519.PrivateKey, act map[string]any) signedMachineAct {
+	w.t.Helper()
+	signing, signature, err := awid.SignMachineAct(key, act)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return signedMachineAct{Act: strings.TrimPrefix(string(signing), awid.MachineActPrefix), Signature: signature}
+}
+
+// asks gives the machine an act, and reads its answer under the machine's
+// key, which must name the act by its request_id and by its digest.
+func (w *actWorld) asks(ctx context.Context, signed signedMachineAct) awid.MachineActAnswer {
+	w.t.Helper()
+	given, _, err := w.acts.answer(ctx, signed)
+	if err != nil {
+		w.t.Fatalf("the machine could not answer: %v", err)
+	}
+	answer, err := awid.VerifyMachineActAnswer(given.Answer, given.Signature, w.machineKeyDID)
+	if err != nil {
+		w.t.Fatalf("the answer is not the machine's: %v", err)
+	}
+	if answer.Machine != w.machineID || answer.ActSHA256 != awid.MachineActSHA256([]byte(awid.MachineActPrefix+signed.Act)) {
+		w.t.Fatalf("the answer names %+v", answer)
+	}
+	var act struct {
+		RequestID string `json:"request_id"`
+	}
+	if json.Unmarshal([]byte(signed.Act), &act) == nil && answer.Code != awid.MachineActMalformed && answer.RequestID != act.RequestID {
+		w.t.Fatalf("the answer to %s names %s", act.RequestID, answer.RequestID)
+	}
+	return *answer
+}
+
+// runs is what the framework was asked to start or stop since the last
+// call, and where.
+func (w *actWorld) runs() []string {
+	w.t.Helper()
+	data, err := os.ReadFile(w.ran)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	if err := os.Remove(w.ran); err != nil {
+		w.t.Fatal(err)
+	}
+	return strings.Split(strings.TrimSpace(string(data)), "\n")
+}
+
+// refused requires the answer refused with code, and nothing run.
+func (w *actWorld) refused(answer awid.MachineActAnswer, code string) {
+	w.t.Helper()
+	if answer.Outcome != awid.MachineActRefused || answer.Code != code {
+		w.t.Fatalf("answered %s %s, want refused %s", answer.Outcome, answer.Code, code)
+	}
+	if ran := w.runs(); ran != nil {
+		w.t.Fatalf("refused %s, and yet ran %q", code, ran)
+	}
+}
+
+func (w *actWorld) did(answer awid.MachineActAnswer, outcome string, ran ...string) {
+	w.t.Helper()
+	if answer.Outcome != outcome || answer.Code != "" {
+		w.t.Fatalf("answered %s %s, want %s", answer.Outcome, answer.Code, outcome)
+	}
+	got := w.runs()
+	if len(got) != len(ran) {
+		w.t.Fatalf("ran %q, want %q", got, ran)
+	}
+	for i, line := range ran {
+		if got[i] != w.acts.directory+": "+line {
+			w.t.Fatalf("ran %q, want %q in %s", got[i], line, w.acts.directory)
+		}
+	}
+}
+
+// TestAMachineRunsItsOwnersActs: the owner of a machine starts and stops an
+// agent on it with a signed act, and the machine answers with its own
+// signature; an act that fails any check is refused with its code and the
+// framework is never run.
+func TestAMachineRunsItsOwnersActs(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newActWorld(t, ctx)
+	other, _, err := awid.GenerateKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, otherKey, err := awid.GenerateKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	another := awid.ComputeStableID(other)
+
+	t.Run("a start runs spawn in the organisation's directory", func(t *testing.T) {
+		act := w.start(nil)
+		w.did(w.asks(ctx, w.signed(w.ownerKey, act)), awid.MachineActStarted,
+			"spawn developer --name dev-1 --harness codex --team product --idempotency-key "+act["request_id"].(string)+" --json")
+	})
+	t.Run("a stop runs the framework's stop", func(t *testing.T) {
+		w.status(w.here("dev-1", "developer", "codex", w.team(), true))
+		defer w.status()
+		w.did(w.asks(ctx, w.signed(w.ownerKey, w.stop(nil))), awid.MachineActStopped, "stop dev-1 --json")
+	})
+	t.Run("a stopped agent is started again, not spawned", func(t *testing.T) {
+		w.status(w.here("dev-1", "developer", "codex", w.team(), false))
+		defer w.status()
+		w.did(w.asks(ctx, w.signed(w.ownerKey, w.start(nil))), awid.MachineActStarted, "start dev-1 --json")
+	})
+
+	t.Run("act_malformed", func(t *testing.T) {
+		w.refused(w.asks(ctx, signedMachineAct{Act: `{"act":"agent.start"}`, Signature: "x"}), awid.MachineActMalformed)
+		// An act outside the closed list, though its owner signed it.
+		unknown := w.signed(w.ownerKey, w.start(nil))
+		unknown.Act = strings.Replace(unknown.Act, `"agent.start"`, `"agent.restart"`, 1)
+		w.refused(w.asks(ctx, unknown), awid.MachineActMalformed)
+		// A field that is not this act's.
+		extra := w.signed(w.ownerKey, w.stop(nil))
+		extra.Act = strings.Replace(extra.Act, `"name":"dev-1"`, `"name":"dev-1","soul":"developer"`, 1)
+		w.refused(w.asks(ctx, extra), awid.MachineActMalformed)
+	})
+	t.Run("not_this_machine", func(t *testing.T) {
+		w.refused(w.asks(ctx, w.signed(w.ownerKey, w.start(func(act map[string]any) { act["machine"] = another }))), awid.MachineActNotThisMachine)
+	})
+	t.Run("not_the_owner", func(t *testing.T) {
+		w.refused(w.asks(ctx, w.signed(otherKey, w.start(func(act map[string]any) { act["owner"] = another }))), awid.MachineActNotTheOwner)
+		// The machine itself is not its owner.
+		w.refused(w.asks(ctx, w.signed(otherKey, w.start(func(act map[string]any) { act["owner"] = w.machineID }))), awid.MachineActNotTheOwner)
+	})
+	t.Run("signature_invalid", func(t *testing.T) {
+		w.refused(w.asks(ctx, w.signed(otherKey, w.start(nil))), awid.MachineActSignatureInvalid)
+		// The owner's signature of other bytes.
+		changed := w.signed(w.ownerKey, w.start(nil))
+		changed.Act = strings.Replace(changed.Act, `"dev-1"`, `"dev-2"`, 1)
+		w.refused(w.asks(ctx, changed), awid.MachineActSignatureInvalid)
+	})
+	t.Run("owner_key_unavailable", func(t *testing.T) {
+		// The registry cannot be read: the request for the owner's key is
+		// cancelled before it is made.
+		gone, cancel := context.WithCancel(ctx)
+		cancel()
+		fresh := *w.acts
+		fresh.keys = nil
+		given, _, err := fresh.answer(gone, w.signed(w.ownerKey, w.start(nil)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		answer, err := awid.VerifyMachineActAnswer(given.Answer, given.Signature, w.machineKeyDID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.refused(*answer, awid.MachineActOwnerKeyUnavailable)
+	})
+	t.Run("expired", func(t *testing.T) {
+		signed := w.signed(w.ownerKey, w.start(nil))
+		defer func() { w.acts.now = time.Now }()
+		w.acts.now = func() time.Time { return time.Now().Add(2*time.Minute + awid.MachineActClockSkew) }
+		w.refused(w.asks(ctx, signed), awid.MachineActExpired)
+		// Made by a clock further ahead than the skew allows.
+		w.acts.now = func() time.Time { return time.Now().Add(-awid.MachineActClockSkew - 2*time.Second) }
+		w.refused(w.asks(ctx, signed), awid.MachineActExpired)
+	})
+	t.Run("team_not_allowed", func(t *testing.T) {
+		w.refused(w.asks(ctx, w.signed(w.ownerKey, w.start(func(act map[string]any) { act["team_id"] = "sales:" + w.person.Domain }))), awid.MachineActTeamNotAllowed)
+		w.refused(w.asks(ctx, w.signed(w.ownerKey, w.start(func(act map[string]any) { act["team_id"] = "product:elsewhere.example" }))), awid.MachineActTeamNotAllowed)
+		w.refused(w.asks(ctx, w.signed(w.ownerKey, w.stop(func(act map[string]any) { act["team_id"] = "sales:" + w.person.Domain }))), awid.MachineActTeamNotAllowed)
+	})
+	t.Run("already_running", func(t *testing.T) {
+		w.status(w.here("dev-1", "developer", "codex", w.team(), true))
+		defer w.status()
+		w.refused(w.asks(ctx, w.signed(w.ownerKey, w.start(nil))), awid.MachineActAlreadyRunning)
+	})
+	t.Run("name_taken", func(t *testing.T) {
+		defer w.status()
+		for name, row := range map[string]map[string]any{
+			"another soul":           w.here("dev-1", "reviewer", "codex", w.team(), false),
+			"another harness":        w.here("dev-1", "developer", "claude", w.team(), false),
+			"another team":           w.here("dev-1", "developer", "codex", "sales:"+w.person.Domain, false),
+			"another machine's home": w.heldBy(another, "dev-1", "developer", "codex", w.team(), false),
+			"another machine's run":  w.heldBy(another, "dev-1", "developer", "codex", w.team(), true),
+		} {
+			w.status(row)
+			if answer := w.asks(ctx, w.signed(w.ownerKey, w.start(nil))); answer.Outcome != awid.MachineActRefused || answer.Code != awid.MachineActNameTaken || w.runs() != nil {
+				t.Fatalf("%s: answered %+v", name, answer)
+			}
+		}
+	})
+	t.Run("not_running", func(t *testing.T) {
+		defer w.status()
+		w.refused(w.asks(ctx, w.signed(w.ownerKey, w.stop(nil))), awid.MachineActNotRunning)
+		w.status(w.here("dev-1", "developer", "codex", w.team(), false))
+		w.refused(w.asks(ctx, w.signed(w.ownerKey, w.stop(nil))), awid.MachineActNotRunning)
+		// Another machine's agent of that name is not this machine's to stop.
+		w.status(w.heldBy(another, "dev-1", "developer", "codex", w.team(), true))
+		w.refused(w.asks(ctx, w.signed(w.ownerKey, w.stop(nil))), awid.MachineActNotRunning)
+	})
+
+	// What the framework itself refuses before it creates anything is the
+	// act's refusal, by the framework's own code.
+	for code, refusal := range map[string]string{
+		"E_SOUL_UNKNOWN": awid.MachineActSoulUnknown, "E_UNKNOWN_AGENT": awid.MachineActSoulUnknown, "E_SOUL_AMBIGUOUS": awid.MachineActSoulUnknown,
+		"E_UNSUPPORTED_HARNESS": awid.MachineActHarnessUnsupported, "E_HARNESS_UNAVAILABLE": awid.MachineActHarnessUnsupported,
+		"E_TEAM_UNKNOWN": awid.MachineActTeamNotAllowed, "E_TEAM_NOT_ELIGIBLE": awid.MachineActTeamNotAllowed, "E_TEAM_MEMBERSHIP": awid.MachineActTeamNotAllowed,
+		"E_INSTANCE_NAME_TAKEN": awid.MachineActNameTaken,
+	} {
+		t.Run(code, func(t *testing.T) {
+			w.refuses("spawn", code)
+			answer := w.asks(ctx, w.signed(w.ownerKey, w.start(nil)))
+			if answer.Outcome != awid.MachineActRefused || answer.Code != refusal || len(w.runs()) != 1 {
+				t.Fatalf("answered %+v", answer)
+			}
+		})
+	}
+	t.Run("a start the framework fails is failed, by its code", func(t *testing.T) {
+		w.refuses("spawn", "E_SPAWN_INCOMPLETE")
+		if answer := w.asks(ctx, w.signed(w.ownerKey, w.start(nil))); answer.Outcome != awid.MachineActFailed || answer.Code != "E_SPAWN_INCOMPLETE" || len(w.runs()) != 1 {
+			t.Fatalf("answered %+v", answer)
+		}
+		w.answer("spawn.json", map[string]any{"schemaVersion": 1, "ok": true, "result": map[string]any{"instance": "dev-1", "launched": false}})
+		if answer := w.asks(ctx, w.signed(w.ownerKey, w.start(nil))); answer.Outcome != awid.MachineActFailed || answer.Code != machineActNotLaunched {
+			t.Fatalf("a spawn that launched nothing answered %+v", answer)
+		}
+		w.runs()
+		w.answer("spawn.json", map[string]any{"schemaVersion": 1, "ok": true, "result": map[string]any{"instance": "dev-1", "launched": true}})
+	})
+}
+
+// TestAMachineRunsAnActOnce: the same act again is given the answer the
+// machine kept, and nothing runs; other bytes under a request_id it has seen
+// are refused replayed, by their own digest, and the first answer stays. What
+// it has seen is on disk until the act has ended, so a restart changes none
+// of it, and an answer is given again until the service has it.
+func TestAMachineRunsAnActOnce(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newActWorld(t, ctx)
+
+	act := w.start(nil)
+	first := w.signed(w.ownerKey, act)
+	started := w.asks(ctx, first)
+	w.did(started, awid.MachineActStarted, "spawn developer --name dev-1 --harness codex --team product --idempotency-key "+act["request_id"].(string)+" --json")
+
+	again := w.asks(ctx, first)
+	if again != started || w.runs() != nil {
+		t.Fatalf("the same act again answered %+v, first %+v", again, started)
+	}
+	// After a restart: another service, the same disk.
+	restarted := *w.acts
+	restarted.keys = nil
+	kept, _, err := restarted.answer(ctx, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer, err := awid.VerifyMachineActAnswer(kept.Answer, kept.Signature, w.machineKeyDID); err != nil || *answer != started || w.runs() != nil {
+		t.Fatalf("after a restart the same act answered %+v, %v", answer, err)
+	}
+
+	// The owner's own signature of other bytes under that request_id.
+	other := w.start(func(a map[string]any) { a["request_id"] = act["request_id"]; a["name"] = "dev-2" })
+	replayed := w.asks(ctx, w.signed(w.ownerKey, other))
+	w.refused(replayed, awid.MachineActReplayed)
+	if replayed.ActSHA256 == started.ActSHA256 {
+		t.Fatal("the replay's answer names the first act's bytes")
+	}
+	if still := w.asks(ctx, first); still != started {
+		t.Fatalf("the first answer became %+v", still)
+	}
+
+	// A forged act under a request_id nobody has used does not use it up.
+	_, forger, err := awid.GenerateKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := w.start(nil)
+	w.refused(w.asks(ctx, w.signed(forger, next)), awid.MachineActSignatureInvalid)
+	w.did(w.asks(ctx, w.signed(w.ownerKey, next)), awid.MachineActStarted,
+		"spawn developer --name dev-1 --harness codex --team product --idempotency-key "+next["request_id"].(string)+" --json")
+
+	// Both answers wait for the service, and one it confirms waits no more.
+	waiting, err := w.acts.unconfirmed()
+	if err != nil || len(waiting) != 2 {
+		t.Fatalf("%d answers wait, %v", len(waiting), err)
+	}
+	if err := w.acts.confirm([]string{act["request_id"].(string), newActID(w.t), "../escape"}); err != nil {
+		t.Fatal(err)
+	}
+	if waiting, err = w.acts.unconfirmed(); err != nil || len(waiting) != 1 {
+		t.Fatalf("after one was confirmed %d answers wait, %v", len(waiting), err)
+	}
+	if only, err := awid.VerifyMachineActAnswer(waiting[0].Answer, waiting[0].Signature, w.machineKeyDID); err != nil || only.RequestID != next["request_id"] {
+		t.Fatalf("the answer that waits is %+v, %v", only, err)
+	}
+	// A confirmed act is still one the machine has seen.
+	if still := w.asks(ctx, first); still != started || w.runs() != nil {
+		t.Fatalf("a confirmed act again answered %+v", still)
+	}
+
+	// Once an act has ended, with its skew and the minute the service may
+	// still ask for its answer, the machine forgets it.
+	files := func() int {
+		entries, err := os.ReadDir(w.acts.seen)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(entries)
+	}
+	if err := w.acts.forget(); err != nil || files() != 2 {
+		t.Fatalf("forgot acts that have not ended: %d kept, %v", files(), err)
+	}
+	w.acts.now = func() time.Time {
+		return time.Now().Add(2*time.Minute + awid.MachineActClockSkew + machineActAnswerKept + time.Second)
+	}
+	if err := w.acts.forget(); err != nil || files() != 0 {
+		t.Fatalf("kept %d acts that have ended, %v", files(), err)
+	}
+	if waiting, err = w.acts.unconfirmed(); err != nil || len(waiting) != 0 {
+		t.Fatalf("%d answers of ended acts wait, %v", len(waiting), err)
+	}
+}
+
+// An act interrupted between the machine's record of it and its answer is
+// not run again: the machine answers that it was interrupted.
+func TestAMachineDoesNotRunAnInterruptedActAgain(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newActWorld(t, ctx)
+	act := w.start(nil)
+	signed := w.signed(w.ownerKey, act)
+	read, err := awid.ReadMachineAct([]byte(awid.MachineActPrefix + signed.Act))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, fresh, err := w.acts.see(read); err != nil || !fresh {
+		t.Fatalf("see: %v, %v", fresh, err)
+	}
+	answer := w.asks(ctx, signed)
+	if answer.Outcome != awid.MachineActFailed || answer.Code != machineActInterrupted || w.runs() != nil {
+		t.Fatalf("answered %+v", answer)
+	}
+	if again := w.asks(ctx, signed); again != answer {
+		t.Fatalf("answered %+v, then %+v", answer, again)
+	}
+}
+
+// reads is how many times the framework's status was read since the last
+// call.
+func (w *actWorld) reads() int {
+	w.t.Helper()
+	data, err := os.ReadFile(filepath.Join(w.answers, "reads"))
+	if os.IsNotExist(err) {
+		return 0
+	}
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(w.answers, "reads")); err != nil {
+		w.t.Fatal(err)
+	}
+	return strings.Count(string(data), "status")
+}
+
+// describes asks the machine what it runs and offers, with a key of the
+// page's own, and opens the answer's sealed body with it.
+func (w *actWorld) describes(ctx context.Context) (awid.MachineActAnswer, map[string]any) {
+	w.t.Helper()
+	page, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	act := w.act("machine.describe", map[string]any{"reply_key": base64.RawStdEncoding.EncodeToString(page.PublicKey().Bytes())}, nil)
+	answer := w.asks(ctx, w.signed(w.ownerKey, act))
+	if answer.Sealed == "" {
+		return answer, nil
+	}
+	binding := awid.MachineActSeal{ToPage: true, Machine: w.machineID, Owner: w.person.Person.StableID, Act: "machine.describe", RequestID: act["request_id"].(string)}
+	body, err := awid.OpenMachineAct(page, binding, answer.Sealed)
+	if err != nil {
+		w.t.Fatalf("the sealed body does not open for its act: %v", err)
+	}
+	// Sealed to this act alone: not to another request_id.
+	binding.RequestID = newActID(w.t)
+	if _, err := awid.OpenMachineAct(page, binding, answer.Sealed); err == nil {
+		w.t.Fatal("the sealed body opens for another act")
+	}
+	described, err := strictjson.ParseCanonicalObject(body)
+	if err != nil {
+		w.t.Fatalf("the body is not canonical JSON: %v\n%s", err, body)
+	}
+	return answer, described
+}
+
+// TestAMachineDescribesWhatItRunsAndOffers: its owner's page asks, and the
+// machine answers, sealed to the page's key, with the agents it started and
+// the souls it can start; it reads, and never runs, the framework, at most
+// once a second for one owner.
+func TestAMachineDescribesWhatItRunsAndOffers(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newActWorld(t, ctx)
+	other, _, err := awid.GenerateKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := time.Now()
+	w.acts.now = func() time.Time { return clock }
+	w.reads()
+
+	w.status(w.here("dev-1", "developer", "codex", w.team(), true), w.here("dev-2", "developer", "codex", w.team(), false),
+		w.heldBy(awid.ComputeStableID(other), "theirs", "developer", "codex", w.team(), true))
+	answer, described := w.describes(ctx)
+	if answer.Outcome != awid.MachineActAnswered || answer.Code != "" {
+		t.Fatalf("answered %+v", answer)
+	}
+	want := map[string]any{
+		"agents": []any{
+			map[string]any{"name": "dev-1", "soul": "developer", "harness": "codex", "team_id": w.team(), "running": true},
+			map[string]any{"name": "dev-2", "soul": "developer", "harness": "codex", "team_id": w.team(), "running": false},
+		},
+		// A soul's harness the framework here does not know is not offered.
+		"souls": []any{
+			map[string]any{"soul": "developer", "harnesses": []any{"codex"}, "team_ids": []any{"main:" + w.person.Domain, w.team()}},
+			map[string]any{"soul": "oddity", "harnesses": []any{}, "team_ids": []any{}},
+			map[string]any{"soul": "reviewer", "harnesses": []any{"claude"}, "team_ids": []any{}},
+		},
+	}
+	if !reflect.DeepEqual(described, want) {
+		t.Fatalf("described %v, want %v", described, want)
+	}
+	if ran := w.runs(); ran != nil || w.reads() != 1 {
+		t.Fatalf("a describe ran %q", ran)
+	}
+
+	// Within the second the framework is not read again, and each act gets
+	// what was last read, sealed to its own key.
+	w.status()
+	if _, again := w.describes(ctx); !reflect.DeepEqual(again, want) || w.reads() != 0 {
+		t.Fatalf("within the second described %v", again)
+	}
+	clock = clock.Add(time.Second + time.Millisecond)
+	if _, later := w.describes(ctx); len(later["agents"].([]any)) != 0 || w.reads() != 1 {
+		t.Fatalf("after the second described %v", later)
+	}
+
+	// A status that cannot be read is not "no agents".
+	clock = clock.Add(2 * time.Second)
+	writeFileMode(t, filepath.Join(w.answers, "status.json"), "not JSON\n", 0o644)
+	if answer, _ := w.describes(ctx); answer.Outcome != awid.MachineActFailed || answer.Code != awid.MachineActStatusUnavailable || answer.Sealed != "" {
+		t.Fatalf("with no readable status answered %+v", answer)
+	}
+	// More than a body holds is not given in part.
+	clock = clock.Add(2 * time.Second)
+	many := make([]map[string]any, 0, 700)
+	for i := 0; i < 700; i++ {
+		many = append(many, w.here(fmt.Sprintf("dev-%03d-%s", i, strings.Repeat("x", 40)), "developer", "codex", w.team(), true))
+	}
+	w.status(many...)
+	if answer, _ := w.describes(ctx); answer.Outcome != awid.MachineActFailed || answer.Code != awid.MachineActTooLarge || answer.Sealed != "" {
+		t.Fatalf("with more than a body holds answered %+v", answer)
+	}
+	if ran := w.runs(); ran != nil {
+		t.Fatalf("describes ran %q", ran)
+	}
+}
+
+// A machine whose record names no organisation's directory yet runs no
+// agent: a start and a stop are refused once every other check has passed,
+// and kept as any act is, and a describe says why it lists nothing.
+func TestAMachineWithNoOrganisationDirectoryRunsNoAgent(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newActWorld(t, ctx)
+	w.acts.directory = ""
+	w.reads()
+
+	start := w.signed(w.ownerKey, w.start(nil))
+	refused := w.asks(ctx, start)
+	w.refused(refused, awid.MachineActNoOrganizationDirectory)
+	if again := w.asks(ctx, start); again != refused {
+		t.Fatalf("the same act again answered %+v, first %+v", again, refused)
+	}
+	w.refused(w.asks(ctx, w.signed(w.ownerKey, w.stop(nil))), awid.MachineActNoOrganizationDirectory)
+	// Every other check comes first.
+	_, forger, err := awid.GenerateKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.refused(w.asks(ctx, w.signed(forger, w.start(nil))), awid.MachineActSignatureInvalid)
+
+	answer, described := w.describes(ctx)
+	if answer.Outcome != awid.MachineActAnswered || !reflect.DeepEqual(described, map[string]any{"agents": []any{}, "souls": []any{}, "reason": awid.MachineActNoOrganizationDirectory}) {
+		t.Fatalf("described %+v %v", answer, described)
+	}
+	if w.reads() != 0 || w.runs() != nil {
+		t.Fatal("a machine with no directory ran its framework")
+	}
+}

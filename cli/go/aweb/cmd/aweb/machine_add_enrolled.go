@@ -80,7 +80,7 @@ func readMachineEnrolment(in io.Reader) (machineEnrolment, error) {
 // postEnrolment posts body to the renting service at url. The service is
 // not an aweb server, so nothing is asked of it first.
 func postEnrolment(ctx context.Context, url string, body []byte, out any) error {
-	return postJSON(ctx, "machine enrolment", url, body, out, awid.DoNoRedirect)
+	return postJSON(ctx, awid.APITimeout(), "machine enrolment", url, body, out, awid.DoNoRedirect)
 }
 
 // enrolmentRefused is the refusal of a call the service did not accept. It

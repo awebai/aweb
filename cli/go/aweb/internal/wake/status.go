@@ -34,6 +34,24 @@ type Status struct {
 	// none, and its last error: the one read-only answer to what a running
 	// holder does. Absent until the holder has started.
 	KeyHolder *KeyHolderStatus `json:"key_holder,omitempty"`
+	// MachineActs is which service this service asks for the acts of the
+	// machine's owner, or why it asks none. Absent until its loop has
+	// started.
+	MachineActs *MachineActsStatus `json:"machine_acts,omitempty"`
+}
+
+// MachineActsStatus is the state of the loop that takes the acts of this
+// machine's owner, as it reports it.
+type MachineActsStatus struct {
+	// Service is the service it asks, and Directory the organisation's
+	// directory it runs the acts in.
+	Service   string `json:"service,omitempty"`
+	Directory string `json:"directory,omitempty"`
+	// None says why it asks no service, when it asks none.
+	None string `json:"none,omitempty"`
+	// LastError is the last failure it logged, and LastErrorAt when.
+	LastError   string    `json:"last_error,omitempty"`
+	LastErrorAt time.Time `json:"last_error_at,omitzero"`
 }
 
 // KeyHolderStatus is the key holder's state, as it reports it. It names teams
