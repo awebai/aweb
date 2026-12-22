@@ -82,6 +82,9 @@ export function presentMessageAwakening(awakening: ChannelAwakening): ChannelAwa
   } else {
     meta.trust_status = raw.trust_status;
     meta.verified = "false";
+    // A decrypted message withheld for trust still came encrypted: no reader
+    // may take its thread as plaintext.
+    if (raw.encrypted === "true") Object.assign(meta, { encrypted: "true", decrypted: "true" });
   }
   const sender = claimedSenderIdentifier(raw.from);
   if (sender) meta.from = sender;
