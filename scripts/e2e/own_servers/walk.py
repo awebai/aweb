@@ -70,6 +70,15 @@ def label(argv):
     return " ".join(words)
 
 
+def note(text):
+    """SAY for the failure path: a log that cannot be written never stops
+    the teardown or replaces the failure being kept."""
+    try:
+        say(text)
+    except Exception:
+        pass
+
+
 def section(heading):
     WHERE["section"] = heading
     say(f"\n== {heading}")
@@ -88,7 +97,7 @@ def screened(out, failed, phase):
             json.dumps({**record, **WHERE}) + "\n"
         )
     except Exception as unwritten:
-        say(f"screened failure record not written: {type(unwritten).__name__}")
+        note(f"screened failure record not written: {type(unwritten).__name__}")
 
 
 def run(*argv, check=True, quiet=None, step=None, **kw):
@@ -589,7 +598,7 @@ def main():
         try:
             walk.remove()
         except BaseException as cleanup:  # the walk's failure is the one kept
-            say(f"cleanup also failed: {type(cleanup).__name__}")
+            note(f"cleanup also failed: {type(cleanup).__name__}")
         raise
     try:
         walk.remove()
