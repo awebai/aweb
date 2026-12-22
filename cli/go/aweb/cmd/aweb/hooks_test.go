@@ -4,6 +4,7 @@ package main
 // 4ee549559b), unchanged but for the import paths.
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
@@ -11,11 +12,13 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/appmanifest"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
 const hookTestOrigin = "https://hooks.example.test"
@@ -239,6 +242,22 @@ func TestOwnerActAudienceIsTheConfiguredServersHTTPSOrigin(t *testing.T) {
 	for _, raw := range []string{"http://localhost:8000", "http://127.0.0.1:18000/api"} {
 		if _, err := ownerActAudience(raw); errorCodeOf(err) != "owner_act_requires_https" {
 			t.Fatalf("ownerActAudience(%q) err = %v (code %q)", raw, err, errorCodeOf(err))
+		}
+	}
+}
+
+// A hosted team's controller key is the hosted service's: the client refuses
+// to sign an owner act for one even when the home holds a key under the
+// team's name, before it reads that key or any record.
+func TestOwnerActsRefuseAHostedTeam(t *testing.T) {
+	home := standinghome.Home{Root: t.TempDir()}
+	for _, domain := range []string{"aweb.ai", "acme.aweb.ai"} {
+		if err := standinghome.CreateTeamKey(home.Root, domain, "crew", newKey(t)); err != nil {
+			t.Fatal(err)
+		}
+		_, _, err := loadOwnerTeamKey(context.Background(), home, awid.BuildTeamID(domain, "crew"), "", "hooks activate")
+		if errorCodeOf(err) != "owner_key_required" || !strings.Contains(err.Error(), "is hosted") {
+			t.Fatalf("hosted team at %s: %v (code %q)", domain, err, errorCodeOf(err))
 		}
 	}
 }

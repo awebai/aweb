@@ -230,10 +230,6 @@ func declaredBindingSubject(ctx context.Context, binding hookBinding) (map[strin
 	return hookBindingSubject(binding, resolved)
 }
 
-// ownerKeyResolver reads the team namespace's _awid record that the team
-// key's registry is checked against; a test sets it to its own DNS.
-var ownerKeyResolver awid.TXTResolver = &awid.NetTXTResolver{}
-
 // addFounderKeyFlag gives an owner-act command the second source of the
 // team's controller key.
 func addFounderKeyFlag(cmd *cobra.Command, founderHome *string) {
@@ -254,9 +250,9 @@ func loadOwnerTeamKey(ctx context.Context, home standinghome.Home, teamID, found
 	if isAwebHostedNamespace(domain) {
 		return teamController{}, nil, withErrorCode("owner_key_required", fmt.Errorf("team %s is hosted: the hosted service holds its controller key, and this client does not sign owner acts through it", teamID))
 	}
-	source := homeTeamController(home, "", operation, ownerKeyResolver)
+	source := homeTeamController(home, "", operation, teamServiceResolver)
 	if strings.TrimSpace(founderHome) != "" {
-		source = founderTeamController(founderHome, ownerKeyResolver)
+		source = founderTeamController(founderHome, teamServiceResolver)
 	}
 	controller, _, release, err := source(ctx, domain, name)
 	if errors.Is(err, os.ErrNotExist) {
