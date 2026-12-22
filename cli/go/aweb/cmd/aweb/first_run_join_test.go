@@ -75,7 +75,7 @@ func TestARefusedJoinIsSaidOnce(t *testing.T) {
 // first-run analysis, J33).
 func TestAJoinAsAnotherPersonSaysHowToSwitch(t *testing.T) {
 	err := anotherPersonSelected("-bob@example.test", "https://cloud.example.test", hostedJoinFlags{AuthHome: "/tmp/a home", Registry: "https://registry.example.test"})
-	const want = "This computer is set up for another person. To join as -bob@example.test, switch to them with this, then run the same join again:\n\n" +
+	const want = "This machine is set up for another person. To join as -bob@example.test, switch to them with this, then run the same join again:\n\n" +
 		"  aweb auth select --service https://cloud.example.test --auth-home '/tmp/a home' --registry https://registry.example.test -- -bob@example.test"
 	var not *refusal
 	if !errors.As(err, &not) || not.code != "selected_person_conflict" || not.message != want {

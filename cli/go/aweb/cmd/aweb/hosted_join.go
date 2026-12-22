@@ -423,7 +423,7 @@ func anotherPersonSelected(address, origin string, flags hostedJoinFlags) error 
 	if flags.Registry != "" {
 		selectors = append(selectors, "--registry", flags.Registry)
 	}
-	return refuse("selected_person_conflict", "This computer is set up for another person. To join as %s, switch to them with this, then run the same join again:\n\n  %s", address, personlocal.AuthCommand("select", address, selectors...))
+	return refuse("selected_person_conflict", "This machine is set up for another person. To join as %s, switch to them with this, then run the same join again:\n\n  %s", address, personlocal.AuthCommand("select", address, selectors...))
 }
 
 // nameTaken is the service's refusal of an acceptance under a name another
