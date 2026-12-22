@@ -141,15 +141,27 @@ class MerakTests(unittest.TestCase):
                 "slots": {"1": {"cpus": 4, "memory_mib": 14336}},
             }
         }
-        for stages, command in (
-            (None, "make candidate-gate"),
-            ("integration", "make candidate-gate"),
-            ("installed-journeys", "make candidate-gate"),
+        for stages, command, reason in (
+            (None, "make candidate-gate", "full candidate gate"),
+            ("unit", "make candidate-gate", "full candidate gate"),
+            (
+                "integration",
+                "AWEB_CANDIDATE_STAGES=integration make candidate-gate",
+                "candidate journey stages",
+            ),
+            (
+                "installed-journeys",
+                "AWEB_CANDIDATE_STAGES=installed-journeys make candidate-gate",
+                "candidate journey stages",
+            ),
         ):
             runtime = SimpleNamespace(
                 config=config,
                 args=SimpleNamespace(
-                    merak_slot=1, merak_memory_class="package", stages=stages
+                    merak_slot=1,
+                    merak_memory_class="package",
+                    stages=stages,
+                    command="make test-one-package",
                 ),
                 command=command,
                 run_id="vm-" + "a" * 32,
@@ -158,7 +170,7 @@ class MerakTests(unittest.TestCase):
             with (
                 self.subTest(stages=stages),
                 patch("vm_gate.merak.subprocess.Popen") as create,
-                self.assertRaisesRegex(Refused, "the whole host"),
+                self.assertRaisesRegex(Refused, reason),
             ):
                 run_guest(runtime, Mock())
             create.assert_not_called()

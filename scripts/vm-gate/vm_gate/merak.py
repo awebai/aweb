@@ -414,9 +414,11 @@ def admit_slot(config, args, command=None):
         if getattr(args, "project", None) or getattr(args, "receipt", None):
             raise Refused("a Merak project gate requires the whole host")
         stages = getattr(args, "stages", None)
-        focused = getattr(args, "command", None) or command
-        if getattr(args, "intent", None) == "train" or (
-            not stages and focused in (None, "", "make candidate-gate")
+        invocation = command if command is not None else getattr(args, "command", None)
+        if (
+            getattr(args, "intent", None) == "train"
+            or invocation == "make candidate-gate"
+            or (not stages and not invocation)
         ):
             raise Refused("the full candidate gate requires the whole host")
         if {INSTALLED, "integration"}.intersection((stages or "").split()):
