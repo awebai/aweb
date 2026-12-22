@@ -121,6 +121,21 @@ HTTP = re.compile(
 )
 
 
+# The server's member-standing refusals, as the CLI prints them: its coded
+# refusal in the server's own sentence, with no status or JSON left
+# (codedRefusalText; server/src/aweb/standing_admission.py). Each sentence's
+# fixed start names its code; what follows it is detail and stays out.
+STANDING = tuple(
+    (re.compile(r"^(?:[A-Za-z][\w -]*: )*" + re.escape(start), re.MULTILINE), code)
+    for start, code in (
+        ("This request needs a member standing statement.", "standing_required"),
+        ("The member standing statement was not accepted (", "standing_invalid"),
+        ("Member standing is not established here (", "standing_denied"),
+        ("Member standing cannot be checked right now (", "standing_unavailable"),
+    )
+)
+
+
 def terminal_outcome(answer):
     """A failed terminal call in fixed words: its exit status, the names of
     the walk's rules whose prompts came, in order, and its error's kind. An
@@ -143,7 +158,8 @@ def terminal_outcome(answer):
     out = answer.get("stdout") or ""
     return {"exit": answer["exit"], "prompts": list(answer["prompts"]), "error": kinds,
             "http": sorted({int(n) for n in HTTP.findall(out)}),
-            "reasons": sorted(set(REASON.findall(out)) & REASONS)}  # fmt: skip
+            "reasons": sorted(set(REASON.findall(out)) & REASONS
+                              | {code for start, code in STANDING if start.search(out)})}  # fmt: skip
 
 
 def label(argv):
