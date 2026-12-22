@@ -128,6 +128,56 @@ What an app does with it:
 
 The organisation chooses which threads are on top.
 
+## Who may hold a top-level thread
+
+Which agents may hold a top-level thread with the person (a thread with no
+parent) is a fact of their soul, in its `soul.yaml`:
+
+```yaml
+threads: { topLevel: true }
+```
+
+It is a boolean: `true`, the soul's agents may hold one; `false`, they may
+not. A soul without the key says nothing: not known, never `false`. Any other
+value, and any other key under `threads:`, is refused as every bad soul key
+is ([souls-and-instances.md](souls-and-instances.md)). Each team has at least
+one soul with `true`: its coordinator.
+
+- **What a client reads.** An agent's row of `aweb status --json` has
+  `topLevelThreads`, `true` or `false`, when the agent's soul has the key:
+  the value of the soul as it was spawned
+  ([the row](desktop-cli-api.md#row-top-level-threads)). The row has no
+  `topLevelThreads` when the soul has no key, and for an agent spawned before
+  aweb knew the key: not known, never `false`, and the client decides by its
+  own rule. The text of `aweb status` does not show
+  it.
+- **What `aweb org check` says.** After the file is valid, it reads the souls
+  each team offers, from this host's cache only: it reaches no remote, changes
+  nothing in the cache, and reads each repository at the head this host last
+  read. It warns, and does not fail, for each team of `aweb-org.yaml` that
+  lists souls and none of them with `threads.topLevel: true`:
+  `Warning: team <team>: no soul may hold top-level threads.` A team that
+  lists no soul gets no warning. When a team may take a soul from a repository
+  or a package this host has not read (a start of an agent here reads it), the
+  check says `Not checked: whether team <team> has a soul that may hold
+  top-level threads: this host has not read <what>.`, and exits 0. Under
+  `--json`, `warnings` holds each warning, and `top_level_threads` the read:
+  `{"teams": [{"team", "topLevelThreads", "unread"}]}`, where
+  `topLevelThreads` is `null` and `unread` names what was not read for a team
+  that is not known, or `{"teams": null, "error": {"code", "message"}}` when
+  the souls could not be read at all.
+- **Nothing enforces it.** The field only says the fact: an app uses it to
+  decide where a thread goes, and no client refuses a thread by it.
+- **The thread an agent works for.** `oats spawn --for-thread
+  <conversation_id>` with `--thread-title <title>` (the agent opens its own
+  thread under that one) or `--doing <what it does there>` (it opens none,
+  and `--for-task <slug>` may name its Task) records the tie in the agent's
+  home, for its whole life. An `aweb status --json` row says it as
+  `forThread`, and the agent's state at that read as `liveState`
+  (`working`, `idle`, `stopped`, `failed`, or `null` for not known), so an
+  app can draw the agent in that thread's panel
+  ([the rows](desktop-cli-api.md#row-for-thread)).
+
 ## The quiet lines: a thread's state, a thread that starts, a thread's title
 
 Three more mails with a marked first line, like the parent line. Each is a

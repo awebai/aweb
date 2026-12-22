@@ -204,6 +204,8 @@ see the [official catalog](official-catalog.md) for current pins.
 | `settings-set` | `oats settings set <capability> <key> <value>` and `oats settings unset <capability> <key>`: one host setting recorded in the deployment's `oats-local.yaml` by the kernel's own writer and the resolver's own checks, answering `{capability, key, previous, value, effective, changed, file}` ([`oats settings`](#oats-settings)). An operator's command: `E_SETTINGS_OPERATOR_ONLY` inside an instance. Absent: no such command (`E_UNKNOWN_COMMAND`), and a host setting is a hand edit | |
 | `hook-receipt` | a capability's spawn hook may publish its receipt while it runs (`"spawnReceipt": true` in its manifest): frames on fd 3, each acknowledged on fd 4 once it is durably in the home's marker; see [capabilities.md](capabilities.md#commands-and-hooks). A capability that needs it sets its `compatibility.oats` floor to the first kernel that lists it |
 | `spawn-team` | `oats spawn <soul> --team <label>`: one of the soul's teams chosen for the start, its default and only team, bound by the confirmed decision (`effective.team`) and by an idempotency key ([A start's chosen team](workspaces.md#a-souls-default-team-and-its-teams)); `teamChoiceLost` on `oats inspect --home` and the readiness item `team-choice-lost` when the chosen team is no longer offered. Gate on the probe: an older kernel refuses `--team`. A routed spawn with `--team` needs the host's feature (`E_REMOTE_INCOMPATIBLE`, nothing sent) | |
+| `top-level-threads` | a soul's `threads: { topLevel: true \| false }` ([souls-and-instances.md](souls-and-instances.md)): whether an agent of it may hold top-level threads with the person; a soul without the key says nothing (not known). Recorded in the home at spawn only when the soul has the key; `topLevelThreads`, the record, on an `oats status --json` instance row, absent for a home without a record ([the row](#row-top-level-threads)); `topLevelThreads`, the soul's value, on an `oats souls --json` soul row whose soul has the key. Gate on the probe: an older kernel refuses the key and its rows have no `topLevelThreads` | |
+| `thread-tie` | an agent tied to the thread it works for, and its live state on a status row. `oats spawn --for-thread <conversation_id>` with `--thread-title <title>` (the agent opens its own thread under that one) or `--doing <what it does there>` (it works for that thread and opens none), and with `--doing` only `--for-task <slug>`, records the tie in the home, kept for the agent's life ([A spawn tied to a thread](#a-spawn-tied-to-a-thread)); `forThread`, the checked record or `null`, and `liveState` (`working`, `idle`, `stopped`, `failed`, or `null` for not known) on every `oats status --json` instance row ([the rows](#row-for-thread)). Gate on the probe: an older kernel refuses the four flags (`E_BAD_ARGS`) and its rows have neither key. A routed spawn with one of them needs the host's feature (`E_REMOTE_INCOMPATIBLE`, nothing sent) | |
 
 Payload-only integers, never in the probe: `onboardApi: 2`, `syncApi: 1`,
 `workspaceStatusApi: 1`, `capabilitiesApi: 1`, the `oats souls` document's
@@ -342,7 +344,7 @@ for `--no-recursive`) is never ignored.
 | Command | Arguments | Flags that take a value | Switches | Refused in their own words | Its own answers |
 |---|---|---|---|---|---|
 | `oats retire` | `<instance>` | `--plan-revision`, `--idempotency-key`, `--home`, `--dir`, `--server` | `--plan`, `--self`, `--discard-worktree`, `--keep-dir`, `--force`, `--json` | `--delete-branch` | none |
-| `oats spawn` | `<soul>`, `[<task>]` | `--agents-root`, `--backend`, `--base`, `--branch`, `--dir`, `--expect-decision`, `--harness`, `--herdr-socket`, `--idempotency-key`, `--instance`, `--launch-choice`, `--launch-config`, `--made-by-automation`, `--max-age`, `--model`, `--name`, `--parent`, `--permanent`, `--provider` (2 words), `--purpose`, `--relation`, `--relative-root`, `--relative-to`, `--repo`, `--runtime`, `--server`, `--task`, `--task-file`, `--team`, `--trigger-event`, `--wake-cron`, `--wake-every`, `--wake-file`, `--wake-json`, `--wake-message`, `--wake-message-file`, `--wake-tz`, `--work`, `--work-dir` | `--allow-child-spawns`, `--background`, `--json`, `--no-background`, `--no-child-spawns`, `--no-launch`, `--no-yolo`, `--preview`, `--related-work`, `--same-work`, `--suggest-name`, `--yolo` | `--instructions-file`, `--def-file`, `--ephemeral` | an unknown flag, an argument after the last |
+| `oats spawn` | `<soul>`, `[<task>]` | `--agents-root`, `--backend`, `--base`, `--branch`, `--dir`, `--doing`, `--expect-decision`, `--for-task`, `--for-thread`, `--harness`, `--herdr-socket`, `--idempotency-key`, `--instance`, `--launch-choice`, `--launch-config`, `--made-by-automation`, `--max-age`, `--model`, `--name`, `--parent`, `--permanent`, `--provider` (2 words), `--purpose`, `--relation`, `--relative-root`, `--relative-to`, `--repo`, `--runtime`, `--server`, `--task`, `--task-file`, `--team`, `--thread-title`, `--trigger-event`, `--wake-cron`, `--wake-every`, `--wake-file`, `--wake-json`, `--wake-message`, `--wake-message-file`, `--wake-tz`, `--work`, `--work-dir` | `--allow-child-spawns`, `--background`, `--json`, `--no-background`, `--no-child-spawns`, `--no-launch`, `--no-yolo`, `--preview`, `--related-work`, `--same-work`, `--suggest-name`, `--yolo` | `--instructions-file`, `--def-file`, `--ephemeral` | an unknown flag, an argument after the last |
 | `oats sync` | none | `--dir` | `--plan`, `--json` | `--approve` | none |
 | `oats instance stop` | `<instance>` | `--plan-revision`, `--idempotency-key`, `--grace-ms`, `--home`, `--dir`, `--server` | `--plan`, `--apply`, `--no-recursive`, `--json` | none | none |
 | `oats instance upgrade` | `<instance>` | `--plan-revision`, `--idempotency-key`, `--home`, `--dir` | `--undo`, `--plan`, `--json` | `--server` | none |
@@ -1635,7 +1637,9 @@ plus the Desktop facts `harness, model, harnessFrom, file, spawnable,
 problem`, (feature `souls-capabilities`) `capabilities`, (feature
 `launch-preference`) `key` and `launch`, and (feature `instance-background`)
 `background: true` on a soul whose `soul.yaml` says `background: true`,
-absent otherwise: the launch dialog's default for Run in background.
+absent otherwise: the launch dialog's default for Run in background, and
+(feature `top-level-threads`) `topLevelThreads`, `true` or `false`, on a
+soul whose `soul.yaml` has `threads.topLevel`, absent otherwise (not known).
 - `key` is the soul key that `souls.launch` uses, and that
   `oats soul teams <key>` takes: `qualifiedName` for a package
   soul, the bare `name` for a member or external soul. Two member souls that
@@ -3772,6 +3776,72 @@ environment, and no kernel decision reads it (no permission, lifecycle act,
 retire, wake or schedule decision). A client shows it as a label ("started
 by schedule X").
 
+<a id="a-spawn-tied-to-a-thread"></a>
+### A spawn tied to a thread
+
+From feature `thread-tie`, a spawn may tie the new agent to a thread of the
+person's: the thread it works for. Any mail line that goes with a tie is the
+aweb client's, never the kernel's ([aweb-threads.md](aweb-threads.md)).
+
+- `--for-thread <conversation_id>`: the thread, a lowercase UUID as aweb
+  prints it (8-4-4-4-12 hexadecimal digits).
+- With it, exactly one of `--thread-title <title>` (the agent opens its own
+  thread under that one, with this title) and `--doing <what it does there>`
+  (it works for that thread and opens none).
+- `--for-task <slug>`, with `--doing` only: the Task the agent does, a slug
+  of `^[a-z0-9][a-z0-9-]{0,63}$`, never `none`. An agent that opens its own
+  thread names its Task there.
+
+The title and the doing are trimmed, each run of white space made one space,
+cut at 60 Unicode code points, and trimmed again. The home records the tie in
+`instance.json`:
+
+```json
+"forThread": {"conversationId": "<uuid>", "opensThread": true, "title": "<title>", "doing": null, "task": null}
+"forThread": {"conversationId": "<uuid>", "opensThread": false, "title": null, "doing": "<what>", "task": "<slug>" | null}
+```
+
+A home spawned without `--for-thread` has no key. Only the spawn writes it:
+a stop, a start and `oats instance upgrade` (`--members` and `--undo`
+included) keep it as it is. `--preview` checks the flags and records
+nothing; its answer does not show the tie.
+
+Each of these is refused `E_BAD_ARGS` before anything is read or written,
+in these words:
+
+| What was given | The message |
+|---|---|
+| `--thread-title`, `--doing` or `--for-task` without `--for-thread` (the first of them given) | `<flag> goes with --for-thread <conversation_id>` |
+| `--for-thread` with no value, or an empty one | `--for-thread needs a conversation id (a lowercase UUID)` |
+| `--for-thread` that is no lowercase UUID | `--for-thread "<value>" is not a conversation id: a lowercase UUID, 8-4-4-4-12 hexadecimal digits` |
+| both `--thread-title` and `--doing` | `--thread-title and --doing exclude each other: --thread-title when the agent opens its own thread under the thread, --doing when it works for the thread and opens none` |
+| neither | `--for-thread needs --thread-title <title> (the agent opens its own thread under it) or --doing <what it does there> (it opens none)` |
+| `--for-task` with `--thread-title` | `--for-task goes only with --doing: an agent that opens its own thread names its Task there` |
+| a title with nothing in it | `--thread-title needs a title` |
+| a doing with nothing in it | `--doing needs what the agent does there` |
+| `--for-task` with no value | `--for-task needs a Task's slug: lowercase letters, digits and dashes, at most 64, not starting with a dash, and never "none"` |
+| `--for-task` that is no slug, or `none` | `--for-task "<value>" is not a Task's slug: lowercase letters, digits and dashes, at most 64, not starting with a dash, and never "none"` |
+
+An `oats status --json` row says the record as `forThread`
+([the row](#row-for-thread)). A routed spawn (`--server`) with any of the
+four flags needs the host's feature (`E_REMOTE_INCOMPATIBLE`, nothing sent).
+
+**The team's souls that may hold top-level threads.** A spawn in an
+organisation's directory also records `teamTopLevelThreads` in
+`instance.json`: the names of the souls that the agent's team offers whose
+`soul.yaml` says `threads: { topLevel: true }`, sorted, `[]` when none of
+them does. The agent's team is its start's team (`defaultTeam`). There is no
+key outside an organisation's directory, for a team that `aweb-org.yaml`
+does not list, and when a soul the team offers could not be read on this
+host (a list read in part would be a guess). `oats instance upgrade
+--members` (`aweb refresh`) writes the list again whenever it is not what
+the file and the souls say now, also when nothing else moved, and takes it
+away when the team is no longer listed; when a soul of the team cannot be
+read, it keeps the record as it is ([upgrading.md](upgrading.md)). The aweb
+client reads it beside `topLevelThreads`
+([Who may hold a top-level thread](aweb-threads.md#who-may-hold-a-top-level-thread)).
+No status row carries it.
+
 <a id="spawn-errors"></a>
 ### Spawn errors
 
@@ -4376,6 +4446,62 @@ its absence.
   holds a valid background record ([Background instances](#background-instances-oats-instance-background)),
   absent otherwise; never `false`. A `background` in `instance.json` never
   stands in for it. The text rows mark it: `• <instance> [background]`.
+- <a id="row-top-level-threads"></a>**`topLevelThreads`** (feature
+  `top-level-threads`): whether the instance's soul says that its agents may
+  hold top-level threads with the person (`threads: { topLevel: true }`) or
+  may not (`false`): the home's record in `instance.json`, `true` or `false`.
+  The kernel writes it at spawn, from the soul spawned, only when that soul's
+  file has `threads.topLevel`. A home without the record (a soul with no
+  `threads.topLevel`, or a home spawned before the feature), or whose record
+  is not a boolean, has no `topLevelThreads` key on its row: not known, which
+  a client must not read as `false`. A fact for the apps, never a permission: no client enforces
+  it. The text rows do not show it.
+- <a id="row-for-thread"></a>**`forThread`** (feature `thread-tie`): the
+  thread the agent works for, as its spawn's `--for-thread` recorded it
+  ([A spawn tied to a thread](#a-spawn-tied-to-a-thread)):
+  `{conversationId, opensThread, title, doing, task}`, or `null`. Every row
+  of this kernel has the key. It is the record only when the record is of
+  that shape: a lowercase UUID; `opensThread: true` with a `title` and
+  `doing` and `task` `null`, or `opensThread: false` with `title` `null`, a
+  `doing` and a `task` that is a slug or `null`; a title and a doing that
+  are trimmed text of 1 to 60 code points with no run of white space; and no
+  other key. A home with no record, or with any other record, reads `null`.
+  A `forThread` in `instance.json` reaches the row only through that check.
+  The text rows do not show it.
+- <a id="row-live-state"></a>**`liveState`** (feature `thread-tie`): the
+  agent's state at this read, for the apps, one of:
+  - `"working"`: its session is there and its turn fact says it works
+    ([`activity`](#row-activity) `"working"`);
+  - `"idle"`: its session is there, and its turn fact says it does not work,
+    or cannot tell;
+  - `"failed"`: its session is not there, or it cannot be told, and its last
+    start did not reach a running session: the start failed (below), a
+    launch sent to a session provider has no recorded outcome while no
+    command is launching it, or the home holds `rollbackIncomplete` (a
+    spawn or a retire that did not finish, which no start brings back);
+  - `"stopped"`: its session is not there and nothing failed: stopped,
+    ended, never launched, at its fallback shell, or a spawn or a start
+    still on its way;
+  - `null`: not known. The row cannot tell whether its session is there
+    (`running: null`: a tmux server or a provider that cannot be read, an
+    unreadable record, a Herdr-era home) and no failure is known. A client
+    never reads it as `"stopped"`.
+
+  "Its session is there" is `running: true`, or an `activity` key on the
+  row (a provider row carries it for a session that is present, whatever its
+  `running`). A start that fails after it tried to launch (`E_SESSION_START_FAILED`,
+  `E_SPAWN_LAUNCH_FAILED`, `E_LAUNCH_PREPARATION`, `E_LAUNCH_EXECUTABLE`,
+  `E_HARNESS_UNAVAILABLE`, `E_LAUNCH_ENV_MISSING`, `E_LAUNCH_ENV_CHANGED`,
+  `E_CLAUDE_LOGIN_CREDENTIAL`, `E_CLAUDE_CONFIG_REMOVED`, or a session
+  provider's own refusal of the launch, `E_BACKEND_*`) records it in the home's kernel file
+  `.oats-start-failed.json` (`{at, code}`), never in `instance.json`, and
+  the next start that succeeds removes it. A start refused for what was
+  asked, or beside another command, leaves it as it is. Every row of this
+  kernel has the key. Display only: no act reads it. The text rows do not
+  show it.
+
+  Only a row of this machine carries `forThread` and `liveState`: a row
+  relayed from another host (`oats server roster`, `--server`) has neither.
 - <a id="row-pinned"></a>**`pinned`** (feature `instance-pin`): `true` while
   the home holds a valid pin ([Pinned instances](#pinned-instances-oats-instance-pin)),
   absent otherwise; never `false`. A `pinned` in `instance.json` never

@@ -112,6 +112,8 @@ const { CLIENT_VIA, addDeployment, deploymentAtOrAbove, importDesktopDeployments
 const { observeResolvedDeployment } = await kernelImport("resolved-deployment", () => import("../lib/resolved-deployment.mjs"));
 const { SESSION_RESUME_FEATURE } = await kernelImport("session-resume-contract", () => import("../lib/session-resume-contract.mjs"));
 const { BOARD_API, BUILTIN_SESSION_BACKENDS, KERNEL_FEATURES, LAUNCH_HARNESSES, READER_API, SESSION_PROVIDER_NAME_RE } = await kernelImport("kernel-features", () => import("../lib/kernel-features.mjs"));
+const { declaredTopLevelThreads } = await kernelImport("top-level-threads", () => import("../lib/top-level-threads.mjs"));
+const { forThreadOfFlags } = await kernelImport("thread-tie", () => import("../lib/thread-tie.mjs"));
 const { inheritedContextRefusal } = await kernelImport("captured-context", () => import("../lib/captured-context.mjs"));
 const { callSession, parseMaxAge, readBudget } = await kernelImport("read-call", () => import("../lib/read-call.mjs"));
 const { cachedWorkspace, legacyLayoutProblems, statusAnswer, statusView } = await kernelImport("roster-read", () => import("../lib/roster-read.mjs"));
@@ -2065,8 +2067,9 @@ function workspaceItems(discovery, lock, local, deploymentDir) {
   try { launchConfigs = deploymentDir ? launchConfigsAt(deploymentDir) : {}; } catch { launchConfigs = {}; }
   // One description of this read for every soul's launch: which keys of souls.launch name no soul.
   const offered = soulsOffered(discovery);
-  // Feature instance-background: `background: true` on a soul that declares it, absent otherwise.
-  const soulDefaults = (entry) => ({ ...soulLaunchFacts(entry, local, { launchConfigs, contextDir: deploymentDir, offered }), ...(entry.definition?.background === true ? { background: true } : {}) });
+  // Feature instance-background: `background: true` on a soul that declares it, absent otherwise; feature
+  // top-level-threads: `topLevelThreads`, true or false, on a soul whose file has `threads.topLevel`, absent otherwise.
+  const soulDefaults = (entry) => ({ ...soulLaunchFacts(entry, local, { launchConfigs, contextDir: deploymentDir, offered }), ...(entry.definition?.background === true ? { background: true } : {}), ...(declaredTopLevelThreads(entry.definition) !== null ? { topLevelThreads: declaredTopLevelThreads(entry.definition) } : {}) });
   const capabilities = [];
   const model = teamModel(discovery.standalone === true ? null : discovery.workspace, local, { workspaceKey: discovery.key ?? null });
   const teamsHere = (entry) => {
@@ -3046,6 +3049,10 @@ async function spawnCmd() {
   // --team <label>: the one team this start joins (aweb product spec §14), checked against the soul's teams here.
   const teamFlag = flag("team");
   if (teamFlag === true || (teamFlag !== undefined && !String(teamFlag).trim())) bail("E_BAD_ARGS", "--team needs a team label");
+  // Feature thread-tie: the thread the agent works for, refused here before any side effect; a preview
+  // checks it and shows nothing of it, and only an apply records it (lib/thread-tie.mjs).
+  const forThreadTie = forThreadOfFlags({ forThread: flag("for-thread"), threadTitle: flag("thread-title"), doing: flag("doing"), forTask: flag("for-task") });
+  if (forThreadTie.problem) bail("E_BAD_ARGS", forThreadTie.problem);
   const { permanentForegroundFD } = await import("../lib/permanent-run-foreground.mjs");
   if (permanentForegroundFD() !== null && flag("permanent") === undefined) {
     bail("E_BAD_ARGS", "--identity-home before spawn requires an explicit permanent declaration");
@@ -3331,6 +3338,7 @@ async function spawnCmd() {
       launch: !args.includes("--no-launch"),
       ...(triggerEvent ? { triggerEvent } : {}),
       ...(automation ? { automation } : {}),
+      ...(forThreadTie.record && !isPreview ? { forThread: forThreadTie.record } : {}),
       // K6: --preview decides everything and touches nothing; --base <ref>
       // selects a worktree's start point; --model @native-default is the
       // explicit "harness's own default" (distinct from omitting --model).
@@ -5656,6 +5664,10 @@ Usage:
       [--work-dir <owner-work>]             attached: the owner's work tree (always a child)
       [--permanent <name>]                  a run of a declared permanent agent of this team
                                             (aweb spawn from an organization; requires --team)
+      [--for-thread <conversation_id>]      the thread the agent works for, kept in its home:
+      [--thread-title <title>]              with --thread-title it opens its own thread under
+      [--doing <text>] [--for-task <slug>]  that one; with --doing it opens none (--for-task:
+                                            the Task it does, with --doing only)
       [--branch <b>] [--base <ref>]          worktree branch and starting ref;
                                             --base: worktree only; defaults to the soul
                                             commit observed by spawn (#445)

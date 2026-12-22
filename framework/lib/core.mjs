@@ -145,6 +145,9 @@ import { SCOPE_ENV_NAMES, agentScope, agentScopeArgv, agentScopeUnit, creatorPla
 import { syncDirectory, writeThroughPrivateFile } from "./write-through-private-file.mjs";
 import { bearsSpawnReceipt, spawnReceiptMember } from "./spawn-receipt-rows.mjs";
 import { readInstanceBackground, writeInstanceBackground } from "./instance-background.mjs";
+import { declaredTopLevelThreads } from "./top-level-threads.mjs";
+import { readForThread } from "./thread-tie.mjs";
+import { START_FAILED_FILE, isStartFailure, startFailedRecord } from "./live-state.mjs";
 import { PIN_FILE } from "./instance-pin.mjs";
 import { SESSION_PROVIDER_ANY, STOP_REASON_HOST, harnessAlive, launchSentOf, unsettledLaunchSaid, sessionProviderTimeout, recordsSessionProvider, launchReadiness, relayedCheckWarnings, homeSessionProvider, inputProviderSession, inputWasRefused, sameEndpoint, inspectProviderSession, launchProviderSession, providerRuntimeRecord, selectSessionBackend, stopProviderSession, wireRefusal } from "./session-providers.mjs";
 import { dieAt } from "./provider-test-seams.mjs";
@@ -4286,6 +4289,9 @@ function* spawnBody(root, agent, o = {}) {
   if (work === "attached" && !o.workDir) throw new Error(`attached mode needs workDir — the owning instance's work tree (its <home>/work)`);
   if (o.task !== undefined && typeof o.task !== "string") throw new Error(`task must be a string (got ${typeof o.task}) — a flag parser handing --task's next flag through shows up here`);
   if (o.launchConfig !== undefined && (typeof o.launchConfig !== "string" || !o.launchConfig.trim())) throw oatsError("E_BAD_ARGS", "launchConfig must be a configuration name or none");
+  // Feature thread-tie: the tie this spawn records is one lib/thread-tie.mjs reads back, or none.
+  const forThread = o.forThread === undefined || o.forThread === null ? null : readForThread(o.forThread);
+  if (o.forThread !== undefined && o.forThread !== null && forThread === null) throw oatsError("E_BAD_ARGS", "forThread must be a tie as the spawn's --for-thread records it: {conversationId, opensThread, title, doing, task}");
   const { tmuxSession: session } = sessionDefaults(root, { tmuxSession: o.tmuxSession });
   const backend = o.backend || "tmux";
   if (backend === "herdr") throw herdrSettingRemoved("backend herdr was given");
@@ -5874,6 +5880,13 @@ ${task.trim() ? `\n## Task\n\n${task.trim()}\n` : "\nNo task was provided at spa
       spawnedBy,
       automation,
       policy: { childSpawns: ownChildPolicy },
+      // Feature top-level-threads: the spawned soul's `threads.topLevel`, true or false, only when its file
+      // has the key (lib/top-level-threads.mjs): with none, no record, which reads as not known. Status rows
+      // say it.
+      ...(declaredTopLevelThreads(o.prepared?.soulEntry?.definition) !== null ? { topLevelThreads: declaredTopLevelThreads(o.prepared.soulEntry.definition) } : {}),
+      // Feature thread-tie: the thread this agent works for (lib/thread-tie.mjs), only when the spawn was
+      // given one; kept as it is for the home's life.
+      ...(forThread ? { forThread } : {}),
       ...(triggerEventFile ? { trigger: { id: o.triggerEvent.trigger, key: o.triggerEvent.key ?? null, source: o.triggerEvent.source, repo: o.triggerEvent.repo ?? null, number: o.triggerEvent.number ?? null, subject: o.triggerEvent.subject ?? null, url: o.triggerEvent.url ?? null, event: o.triggerEvent.event, headSha: o.triggerEvent.headSha ?? null, observedAt: o.triggerEvent.observedAt ?? null, eventFile: triggerEventFile,
         // A capability source's event carries its declared fields (a pull request's never does).
         ...(o.triggerEvent.fields && typeof o.triggerEvent.fields === "object" ? { fields: o.triggerEvent.fields } : {}) } } : {}),
@@ -6584,7 +6597,9 @@ function retireGitProbe(repo, args, { encoding } = {}) {
 // `.oats-start-env.json` and its key (lib/start-env.mjs) are written at every start that renders a
 // recipe, after the spawn's baseline: every launched home holds them.
 // `.oats-rollback-incomplete.json` (buildQuarantineMarker) is what a retire that did not finish leaves for the next.
-const KERNEL_HOME_RECEIPTS = new Set([".oats-events.jsonl", ".oats-rollback-incomplete.json", ".oats-stop.json", ".oats-stop-receipt.json", ".oats-restart.json", ".oats-color.json", ".oats-background.json", PIN_FILE, BOARD_FILE, BOARD_LOCK, RELATED_WORK_FILE, SAME_WORK_FILE, START_EXITED_FILE, START_ENV_FILE, START_ENV_KEY_FILE]);
+// `.oats-start-failed.json` (lib/live-state.mjs) is a start's record that it failed, which the next start that
+// succeeds removes: a receipt of the start, never work.
+const KERNEL_HOME_RECEIPTS = new Set([".oats-events.jsonl", ".oats-rollback-incomplete.json", ".oats-stop.json", ".oats-stop-receipt.json", ".oats-restart.json", ".oats-color.json", ".oats-background.json", PIN_FILE, BOARD_FILE, BOARD_LOCK, RELATED_WORK_FILE, SAME_WORK_FILE, START_EXITED_FILE, START_ENV_FILE, START_ENV_KEY_FILE, START_FAILED_FILE]);
 // `instance.json.tmp-<pid>` is what a process killed between the two steps of writeJsonAtomic leaves
 // of the record: not a hidden name, so a capability cannot declare it (disposableHomeRootProblem).
 const KERNEL_HOME_RECEIPT_PATTERNS = [/^\.oats-stop-receipt\..+\.json$/, /^\.oats-agents-md\..+\.previous$/, /^instance\.json\.tmp-\d+$/, START_ENV_TMP, LAUNCH_ENV_HANDOFF];
@@ -8523,7 +8538,28 @@ function startClaimed(verb, home, o) {
     requested = requestedHomeGuard(home, real);
   }
   const held = claimHomeFor(verb, basename(real), real);
-  try { return startSession(real, requested ? { ...o, [REQUESTED_HOME_GUARD]: requested } : o); } finally { releaseHomeClaim(held); }
+  try {
+    let started;
+    try { started = startSession(real, requested ? { ...o, [REQUESTED_HOME_GUARD]: requested } : o); }
+    catch (e) { noteStartFailed(real, e); throw e; }
+    noteStartFailed(real, null);
+    return started;
+  } finally { releaseHomeClaim(held); }
+}
+/** Feature thread-tie (lib/live-state.mjs): the home's record of a failed start, under the start's claim.
+ *  A start that failed to launch (`error`, isStartFailure) writes it; one that succeeded (`error`
+ *  null) removes it; any other refusal leaves it as it is. Never through a home exchanged since its
+ *  spawn (sessionDirectoryGuard), and never a failure of the start's own: a record that cannot be
+ *  written or removed is left as it is, and a status row reads it as it finds it. */
+function noteStartFailed(home, error) {
+  if (error !== null && !isStartFailure(error?.code)) return;
+  const path = join(home, START_FAILED_FILE);
+  if (error === null && !existsSync(path)) return;
+  try {
+    sessionDirectoryGuard(home);
+    if (error === null) rmSync(path, { force: true });
+    else writeJsonAtomic(path, startFailedRecord(error.code), 0o600);
+  } catch { /* the record is the row's only: see above */ }
 }
 /** The check of the home as it was given (`home`), when its path on disk (`real`, where the start
  *  runs and claims) is another spelling. Its own independent authority, on the path as given
