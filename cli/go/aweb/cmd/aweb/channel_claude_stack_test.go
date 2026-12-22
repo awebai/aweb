@@ -3,10 +3,8 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -70,57 +68,20 @@ func TestMailToAClaudeSeatReachesItsRunningChannelVerified(t *testing.T) {
 	channel := exec.CommandContext(ctx, server.Command, args...)
 	channel.Dir = canonicalDir(t)
 	channel.Env = claudePluginEnv(t, w, plugin)
-	stdin, err := channel.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	stdout, err := channel.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var stderr strings.Builder
-	channel.Stderr = &stderr
-	if err := channel.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { stdin.Close(); channel.Process.Signal(os.Interrupt); channel.Wait() })
-
-	lines := make(chan map[string]any, 64)
-	go func() {
-		defer close(lines)
-		scanner := bufio.NewScanner(stdout)
-		scanner.Buffer(make([]byte, 1<<20), 1<<20)
-		for scanner.Scan() {
-			var message map[string]any
-			if json.Unmarshal(scanner.Bytes(), &message) != nil {
-				t.Errorf("the plugin's stdout carried a line that is not MCP: %q", scanner.Text())
-				continue
-			}
-			lines <- message
-		}
-	}()
+	mcp := startMCPChild(t, channel)
 	send := func(message map[string]any) {
-		raw, _ := json.Marshal(message)
-		if _, err := io.WriteString(stdin, string(raw)+"\n"); err != nil {
+		t.Helper()
+		if err := mcp.send(message); err != nil {
 			t.Fatal(err)
 		}
 	}
 	next := func(what string, match func(map[string]any) bool) map[string]any {
 		t.Helper()
-		deadline := time.After(90 * time.Second)
-		for {
-			select {
-			case message, open := <-lines:
-				if !open {
-					t.Fatalf("the plugin stopped before %s\n%s", what, stderr.String())
-				}
-				if match(message) {
-					return message
-				}
-			case <-deadline:
-				t.Fatalf("no %s within 90 s\n%s", what, stderr.String())
-			}
+		message, err := mcp.next(what, 90*time.Second, match)
+		if err != nil {
+			t.Fatal(err)
 		}
+		return message
 	}
 
 	send(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{
