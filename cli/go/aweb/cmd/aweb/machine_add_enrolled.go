@@ -97,9 +97,10 @@ func postEnrolment(ctx context.Context, url string, body []byte, out any) error 
 }
 
 // enrolmentRefused is the refusal of a call the service did not accept.
-// Nothing of the service's answer is repeated, its code included: a code
-// and a secret are written in the same letters, and the service was sent
-// the secret. The service's own record says why it refused.
+// Nothing that came from the other end is repeated: not the service's text,
+// not its code, which is written in the same letters as a secret, and not
+// the transport's error, which can quote what a peer wrote in place of
+// HTTP. The service's own record, and the machine's network, say why.
 func enrolmentRefused(err error) error {
 	var answered *awid.APIError
 	if errors.As(err, &answered) {
@@ -107,7 +108,7 @@ func enrolmentRefused(err error) error {
 	}
 	var unreached *url.Error
 	if errors.As(err, &unreached) {
-		return refuse("enrolment_unanswered", "The service that rents this machine did not answer its enrolment, so the machine was not added.\nDetail: %v", unreached)
+		return refuse("enrolment_unanswered", "The service that rents this machine could not be reached, or what answered there was not a web service, so the machine was not added.")
 	}
 	return refuse("enrolment_answer_invalid", "The service that rents this machine answered its enrolment with what is not the agreed answer, so the machine was not added.")
 }
@@ -171,9 +172,19 @@ func executeEnrolledMachineAdd(ctx context.Context, in io.Reader, resolver awid.
 	if err != nil {
 		return machineAddOutput{}, err
 	}
-	// The machine's own bound: a service that never signs does not hold
-	// root's first boot for ever.
+	// The machine's own bound on the whole exchange with the service, a call
+	// it holds open included: a service that never signs does not hold
+	// root's first boot for ever, and an answer that comes after is not used.
 	latest := time.Now().Add(life)
+	asking, done := context.WithDeadline(ctx, latest)
+	defer done()
+	timedOut := refuse("enrolment_timed_out", "The service did not sign for this machine within %s of being asked, which is as long as an enrolment lives, so the machine was not added.", life)
+	unaccepted := func(err error) error {
+		if !time.Now().Before(latest) {
+			return timedOut
+		}
+		return enrolmentRefused(err)
+	}
 	presented, err := json.Marshal(map[string]any{"secret": enrolment.secret, "subject_did_aw": machineID, "subject_did_key": machineKey})
 	if err != nil {
 		return machineAddOutput{}, err
@@ -182,8 +193,8 @@ func executeEnrolledMachineAdd(ctx context.Context, in io.Reader, resolver awid.
 		Invitation founderauth.MachineInvitation `json:"invitation"`
 		Registry   string                        `json:"registry_origin"`
 	}
-	if err := postEnrolment(ctx, enrolment.service+machineEnrolmentPreparePath, presented, &prepared); err != nil {
-		return machineAddOutput{}, enrolmentRefused(err)
+	if err := postEnrolment(asking, enrolment.service+machineEnrolmentPreparePath, presented, &prepared); err != nil {
+		return machineAddOutput{}, unaccepted(err)
 	}
 	invitation := prepared.Invitation
 	if !invitation.For(machineID, machineKey) || !awid.SameRegistryOrigin(prepared.Registry, enrolment.registry) {
@@ -204,8 +215,11 @@ func executeEnrolledMachineAdd(ctx context.Context, in io.Reader, resolver awid.
 			ExpiresAt string `json:"expires_at"`
 			Response  string `json:"response_b64url"`
 		}
-		if err := postEnrolment(ctx, enrolment.service+machineEnrolmentIssuePath, asked, &issue); err != nil {
-			return machineAddOutput{}, enrolmentRefused(err)
+		if err := postEnrolment(asking, enrolment.service+machineEnrolmentIssuePath, asked, &issue); err != nil {
+			return machineAddOutput{}, unaccepted(err)
+		}
+		if !time.Now().Before(latest) {
+			return machineAddOutput{}, timedOut
 		}
 		switch issue.State {
 		case "issued":
@@ -221,7 +235,7 @@ func executeEnrolledMachineAdd(ctx context.Context, in io.Reader, resolver awid.
 				return machineAddOutput{}, refuse("request_expired", "The service did not sign for this machine in time, so the machine was not added.")
 			}
 			if !time.Now().Add(poll).Before(latest) {
-				return machineAddOutput{}, refuse("enrolment_timed_out", "The service did not sign for this machine within %s of being asked, which is as long as an enrolment lives, so the machine was not added.", life)
+				return machineAddOutput{}, timedOut
 			}
 			timer := time.NewTimer(poll)
 			select {
