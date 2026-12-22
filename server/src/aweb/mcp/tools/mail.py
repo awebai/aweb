@@ -87,7 +87,10 @@ async def list_threads(
         )
     except HTTPException as exc:
         return json.dumps({"error": exc.detail})
-    return response.model_dump_json()
+    # The evidence is for a reader that verifies signatures; this one does not.
+    return response.model_dump_json(
+        exclude={"conversations": {"__all__": {"state_evidence"}}}
+    )
 
 
 VALID_PRIORITIES: set[str] = {priority.value for priority in MessagePriority}
