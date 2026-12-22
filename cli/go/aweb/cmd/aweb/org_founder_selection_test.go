@@ -153,6 +153,22 @@ func checkFounderSelection(t *testing.T, serviceFails bool) {
 	selected(login)
 	checkStatus(login, identity.Key)
 
+	// The sign-in in words ends at the next step (the first-run analysis,
+	// J5): the retained session signs in again, and says to make an
+	// organization or join one.
+	var words, wordsErr bytes.Buffer
+	text := newRootCommand(&words, &wordsErr)
+	text.SetIn(strings.NewReader(""))
+	text.SetArgs(append([]string{"auth", "login"}, loginFlags...))
+	if err := text.ExecuteContext(ctx); err != nil {
+		t.Fatalf("sign-in in words: %v %s", err, wordsErr.String())
+	}
+	if want := "Signed in as " + loginOptions.Address + ".\nNext, make your organization. In a new, empty directory, run this with a short name such as acme in place of NAME:\n\n  aweb org create NAME\n\nIf you were invited to one instead, run:\n\n  aweb team join\n"; words.String() != want {
+		t.Fatalf("sign-in in words says %q, want %q", words.String(), want)
+	}
+	keepsTheStandard(t, words.String())
+	selected(login)
+
 	pending, output := create()
 	if output.exit != 0 || pending.Status != "pending" || pending.Code != "dns_pending" {
 		t.Fatalf("create before DNS: %d %+v %s", output.exit, pending, output.stderr)

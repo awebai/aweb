@@ -193,6 +193,15 @@ the organization, and prints the commands that start an agent of Bob's there.
 
 ## Later: a new version
 
-Do steps 1 to 3 again, which installs the newest release, then run
+Do steps 1 to 3 again, which installs the newest release. When this machine
+runs the wake service, the install updates it to the new release too. If it
+cannot (for example, when it runs in an agent's shell rather than yours), it
+says so and prints the one command to run in your own terminal:
 `aweb wake service install`. Keep the old version's directory while any agent
 you started with it is still there.
+
+Upgrading Node.js does not stop the wake service when Node comes from
+Homebrew, or from fnm's default alias. With nvm or asdf, the wake service
+uses the version that was first on `PATH` when you installed it. After you
+remove that version, run `aweb wake service install` again with the version
+you want first on `PATH`.

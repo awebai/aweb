@@ -69,7 +69,7 @@ function lock(fx, version) {
 }
 /** A Claude home spawned on oats.core from `tag`, its lock then moved to this checkout's oats.core. */
 async function releasedHome(t, tag) {
-  const fx = v2Deployment({ t, souls: { dev: { soul: { capabilities: { "oats.core": { from: "package" } } } } } });
+  const fx = v2Deployment({ t, runtimeDir: true, souls: { dev: { soul: { capabilities: { "oats.core": { from: "package" } } } } } });
   const old = releasedCore(fx.base, tag);
   fx.commit({ ...packageFiles("1.0.0", old), "oats-workspace.yaml": { yaml: { schemaVersion: 2, name: "fixture", members: [fx.ref], defaults: { knowledge: "none", messaging: "none", tasks: "none" }, packages: { [PKG]: `git:${fx.key}@main` } } } });
   lock(fx, "1.0.0");

@@ -1,0 +1,246 @@
+{
+  "description": "What a conversation summary carries as state_evidence for each thread of the source vector, and whether its reader can tell the thread's state from that alone. See docs/mail-and-chat.md, \"A thread's state in the list\".",
+  "source": "thread-act-v2.json",
+  "rules": {
+    "evidence": "The source thread's mails are stored in its order, a repeated mail once. Every signature in the source verifies, so the service points by the signed typed fields alone. evidence names the mails its summary then carries, in the thread's order; null says it carries none and the reader reads the thread.",
+    "unknown": "The reader gives each carried mail the status the source thread gives it and works the state out by the rules of a whole read. true: the carried mails do not settle the state, and the reader reads the thread. false: the state is the source thread's resolved and resolved_by, with its last question only."
+  },
+  "threads": [
+    {
+      "thread": "words leave a v2 question open",
+      "evidence": [
+        "a v2 question"
+      ],
+      "unknown": false
+    },
+    {
+      "thread": "words close a v1 question",
+      "evidence": [
+        "a v1 question",
+        "the person's words"
+      ],
+      "unknown": false
+    },
+    {
+      "thread": "answered_by names the person's words",
+      "evidence": [
+        "a v2 question",
+        "the person's words",
+        "answered_by"
+      ],
+      "unknown": false
+    },
+    {
+      "thread": "the person's words signed by a hosted key",
+      "evidence": [
+        "a v2 question",
+        "the person's words",
+        "answered_by"
+      ],
+      "unknown": false
+    },
+    {
+      "thread": "answered_by signed by a hosted key",
+      "evidence": [
+        "a v2 question",
+        "the person's words",
+        "answered_by"
+      ],
+      "unknown": false
+    },
+    {
+      "thread": "a choice after words",
+      "evidence": [
+        "a v2 question",
+        "the person's choice"
+      ],
+      "unknown": false
+    },
+    {
+      "thread": "answered_by after a choice",
+      "evidence": [
+        "a v2 question",
+        "the person's choice"
+      ],
+      "unknown": false
+    },
+    {
+      "thread": "a choice after answered_by",
+      "evidence": [
+        "a v2 question",
+        "the person's words",
+        "answered_by"
+      ],
+      "unknown": false
+    },
+    {
+      "thread": "by that failed its check",
+      "evidence": [
+        "a v2 question",
+        "the person's words",
+        "answered_by"
+      ],
+      "unknown": true
+    },
+    {
+      "thread": "by that names no conversation",
+      "evidence": [
+        "a v2 question",
+        "the person's words",
+        "answered_by"
+      ],
+      "unknown": true
+    },
+    {
+      "thread": "by not from the person",
+      "evidence": [
+        "a v2 question"
+      ],
+      "unknown": false
+    },
+    {
+      "thread": "by before the question",
+      "evidence": [
+        "a v2 question"
+      ],
+      "unknown": false
+    },
+    {
+      "thread": "by after the act",
+      "evidence": [
+        "a v2 question"
+      ],
+      "unknown": false
+    },
+    {
+      "thread": "by not in the thread",
+      "evidence": [
+        "a v2 question"
+      ],
+      "unknown": false
+    },
+    {
+      "thread": "an act from someone other than the asker",
+      "evidence": [
+        "a v2 question"
+      ],
+      "unknown": false
+    },
+    {
+      "thread": "an act on a v1 question",
+      "evidence": [
+        "a v1 question",
+        "the person's words"
+      ],
+      "unknown": false
+    },
+    {
+      "thread": "by that cannot be checked yet",
+      "evidence": [
+        "a v2 question",
+        "the person's words",
+        "answered_by"
+      ],
+      "unknown": true
+    },
+    {
+      "thread": "by signed by a key the person no longer has",
+      "evidence": [
+        "a v2 question",
+        "the person's words",
+        "answered_by"
+      ],
+      "unknown": true
+    },
+    {
+      "thread": "words that cannot be checked leave a v2 question open",
+      "evidence": [
+        "a v2 question",
+        "the person's choice"
+      ],
+      "unknown": false
+    },
+    {
+      "thread": "words that cannot be checked stop a v1 thread",
+      "evidence": [
+        "a v1 question",
+        "the person's words"
+      ],
+      "unknown": true
+    },
+    {
+      "thread": "words, then the person resolves",
+      "evidence": [
+        "a v2 question",
+        "the person resolves"
+      ],
+      "unknown": false
+    },
+    {
+      "thread": "answered_by to someone else",
+      "evidence": [
+        "a v2 question"
+      ],
+      "unknown": false
+    },
+    {
+      "thread": "answered_by of an unknown question",
+      "evidence": [
+        "a v2 question"
+      ],
+      "unknown": false
+    },
+    {
+      "thread": "answered_by of an earlier, closed question",
+      "evidence": [
+        "a second v2 question"
+      ],
+      "unknown": false
+    },
+    {
+      "thread": "by names the question",
+      "evidence": [
+        "a v2 question"
+      ],
+      "unknown": false
+    },
+    {
+      "thread": "by names an act of the person",
+      "evidence": [
+        "a v2 question"
+      ],
+      "unknown": false
+    },
+    {
+      "thread": "answered_by after a withdraw",
+      "evidence": [
+        "a v2 question",
+        "the asker withdraws"
+      ],
+      "unknown": false
+    },
+    {
+      "thread": "a second answered_by after one counted",
+      "evidence": [
+        "a v2 question",
+        "the person's words",
+        "answered_by"
+      ],
+      "unknown": false
+    },
+    {
+      "thread": "answered_by that the server repeats",
+      "evidence": [
+        "a v2 question",
+        "the person's words",
+        "answered_by"
+      ],
+      "unknown": false
+    },
+    {
+      "thread": "answered_by, then the person resolves",
+      "evidence": null,
+      "unknown": true
+    }
+  ]
+}

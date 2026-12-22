@@ -99,7 +99,7 @@ test("spawn and start deliver both reference types without values in any tmux ar
   mkdirSync(bin);
   const quote = (s) => "'" + s.replace(/'/g, "'\\''") + "'";
   writeFileSync(join(bin, "tmux"), `#!/bin/sh\nprintf '%s\\n' "$@" >> ${quote(calls)}\nexec ${quote(realTmux)} "$@"\n`);
-  writeFileSync(join(bin, "claude"), `#!${process.execPath}\nimport {writeFileSync} from 'node:fs';\nwriteFileSync(process.env.OATS_INSTANCE_HOME+'/fixture.pid',String(process.pid));\nwriteFileSync(process.env.OATS_INSTANCE_HOME+'/received.json',JSON.stringify([process.env.KEY,process.env.OTHER]));\nsetInterval(()=>{},1000);\n`);
+  writeFileSync(join(bin, "claude"), `#!${process.execPath}\nimport {renameSync,writeFileSync} from 'node:fs';\nwriteFileSync(process.env.OATS_INSTANCE_HOME+'/fixture.pid',String(process.pid));\nwriteFileSync(process.env.OATS_INSTANCE_HOME+'/received.part',JSON.stringify([process.env.KEY,process.env.OTHER]));\nrenameSync(process.env.OATS_INSTANCE_HOME+'/received.part',process.env.OATS_INSTANCE_HOME+'/received.json');\nsetInterval(()=>{},1000);\n`);
   for (const name of ["tmux", "claude"]) chmodSync(join(bin, name), 0o755);
   const oldPath = process.env.PATH; process.env.PATH = `${bin}:${oldPath}`;
   t.after(() => { process.env.PATH = oldPath; });
@@ -118,6 +118,7 @@ test("spawn and start deliver both reference types without values in any tmux ar
   const preview = cli(["launch-config", "preview", "--home", home]);
   assert.equal(preview.status, 0, preview.stdout + preview.stderr);
   assert.deepEqual(JSON.parse(preview.stdout).result.environment.find((entry) => entry.name === "KEY"), { name: "KEY", fromFile: file });
+  // The fixture renames what it received into place: the file appears whole, so its being there is its being written.
   const received = join(home, "received.json");
   await waitUntil(() => existsSync(received), { message: "fixture harness received references" });
   assert.deepEqual(JSON.parse(readFileSync(received)), ["file-fixture-secret", "env-fixture-secret"]);
