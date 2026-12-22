@@ -8,6 +8,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"fmt"
+	"github.com/awebai/aw/aweb/internal/registrysel"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -123,7 +124,30 @@ func TestAnOwnersActsRunTheRealFramework(t *testing.T) {
 	}
 	founder := *w.person.Person
 	founder.StableID = selection.ID
-	a := &actWorld{t: t, ownerKey: ownerKey, machineID: added.ID, machineKeyDID: self.record.DID}
+	a := &actWorld{t: t, ownerKey: ownerKey, machineID: added.ID, machineKeyDID: self.record.DID, teamID: "product:" + w.domain}
+	// The founder's certificate in the team, as its registry serves it to
+	// them: what a service gives with a start.
+	registry, err := registrysel.Client(resolver, selection.Registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	members, err := registry.ListCertificates(ctx, selection.Registry, w.domain, "product", true, ownerKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, member := range members {
+		if member.MemberDIDAW != selection.ID {
+			continue
+		}
+		_, a.membership, err = registry.FetchTeamCertificateHeaderWithSigner(ctx, selection.Registry, w.domain, "product", member.CertificateID, member.MemberDIDKey,
+			func(payload []byte, _ string) (string, []byte, error) { return awid.KeySigner(ownerKey)(payload) })
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if a.membership == "" {
+		t.Fatalf("the founder holds no certificate of product among %+v", members)
+	}
 	a.person.Person, a.person.Domain = &founder, w.domain
 	a.acts = &machineActs{home: resolvedHome(t, root), directory: w.directory, seen: filepath.Join(canonicalDir(t), "seen"),
 		resolver: resolver, framework: framework, now: time.Now, logf: t.Logf}

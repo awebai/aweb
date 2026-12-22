@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -46,9 +48,17 @@ const (
 
 // signedMachineAct is an act as the service carries it: the canonical JSON
 // its owner signed, and the signature.
+// Beside an agent.start the service gives what the start needs and the
+// owner did not sign: Membership, the owner's certificate in the act's team
+// as that team's registry serves it, and Invitation, the seat's invitation
+// to a team whose key the service holds. Neither is believed: the machine
+// proves the first at the registries, and the second is worth nothing
+// without the machine's key.
 type signedMachineAct struct {
-	Act       string `json:"act"`
-	Signature string `json:"signature"`
+	Act        string `json:"act"`
+	Signature  string `json:"signature"`
+	Membership string `json:"membership,omitempty"`
+	Invitation string `json:"invitation,omitempty"`
 }
 
 // machineActs answers the acts of the owner of the machine in home, running
@@ -86,16 +96,17 @@ type seenMachineAct struct {
 }
 
 // machineActRuns is what each act of the closed list runs, once every check
-// has passed. It returns the answer's outcome and what goes with it; the
-// machine fills in which act it answers, and signs.
-var machineActRuns = map[string]func(*machineActs, context.Context, *awid.MachineAct) awid.MachineActAnswer{
-	"agent.start": func(m *machineActs, ctx context.Context, act *awid.MachineAct) awid.MachineActAnswer {
-		return ran(m.startAgent(ctx, act))
-	},
-	"agent.stop": func(m *machineActs, ctx context.Context, act *awid.MachineAct) awid.MachineActAnswer {
+// has passed. It is given the act as the service carried it, and returns the
+// answer's outcome and what goes with it; the machine fills in which act it
+// answers, and signs.
+var machineActRuns = map[string]func(*machineActs, context.Context, *awid.MachineAct, signedMachineAct) awid.MachineActAnswer{
+	"agent.start": (*machineActs).startAgent,
+	"agent.stop": func(m *machineActs, ctx context.Context, act *awid.MachineAct, _ signedMachineAct) awid.MachineActAnswer {
 		return ran(m.stopAgent(ctx, act))
 	},
-	"machine.describe": (*machineActs).describe,
+	"machine.describe": func(m *machineActs, ctx context.Context, act *awid.MachineAct, _ signedMachineAct) awid.MachineActAnswer {
+		return m.describe(ctx, act)
+	},
 }
 
 // ran is the answer of an act with an outcome and, for a refusal or a
@@ -170,8 +181,8 @@ func (m *machineActs) answer(ctx context.Context, signed signedMachineAct) (_ si
 		kept, err := m.keep(act, record, sign, ran(awid.MachineActFailed, machineActInterrupted))
 		return kept, false, err
 	}
-	result := machineActRuns[act.Act](m, ctx, act)
-	m.logf("machine act %s: %s %s %s", act.RequestID, act.Act, result.Outcome, result.Code)
+	result := machineActRuns[act.Act](m, ctx, act, signed)
+	m.logf("machine act %s: %s %s %s %s", act.RequestID, act.Act, result.Outcome, result.Code, result.Check)
 	kept, err := m.keep(act, record, sign, result)
 	return kept, false, err
 }
@@ -466,7 +477,17 @@ var machineActStartRefusals = map[string]string{
 // spawn, or, when this machine already started it in that team with that
 // soul and harness and it is stopped, with the framework's start. It never
 // takes over a home another machine, team, soul or harness holds.
-func (m *machineActs) startAgent(ctx context.Context, act *awid.MachineAct) (string, string) {
+func (m *machineActs) startAgent(ctx context.Context, act *awid.MachineAct, given signedMachineAct) awid.MachineActAnswer {
+	// Who: the act's owner, a member of the act's team now.
+	if _, check := m.ownerMembership(ctx, act, given.Membership); check != "" {
+		return awid.MachineActAnswer{Outcome: awid.MachineActRefused, Code: awid.MachineActTeamNotAllowed, Check: check}
+	}
+	return ran(m.startMembersAgent(ctx, act))
+}
+
+// startMembersAgent starts the agent of an act whose owner is proved a
+// member of its team.
+func (m *machineActs) startMembersAgent(ctx context.Context, act *awid.MachineAct) (string, string) {
 	name, soul, harness, teamID := act.String("name"), act.String("soul"), act.String("harness"), act.String("team_id")
 	if m.directory == "" {
 		return awid.MachineActRefused, awid.MachineActNoOrganizationDirectory
@@ -698,4 +719,97 @@ func (m *machineActs) souls(ctx context.Context) ([]any, bool) {
 		souls = append(souls, map[string]any{"soul": soul.Name, "harnesses": harnesses, "team_ids": teams})
 	}
 	return souls, true
+}
+
+// The checks of an owner's membership that are the machine's own to name;
+// the others are the codes of the certificate's and the handback's checks
+// (awid.MembershipHandbackCode, awid.CurrentTeamCertificateCode).
+const (
+	machineActMembershipMissing = "membership_missing"
+	machineActOwnerNotCurrent   = "owner_not_current"
+	machineActMachineNotCurrent = "machine_not_current"
+)
+
+// ownerMembership proves the act's owner a member of the act's team now,
+// from membership, the certificate the service gave with the act, and
+// returns it as the artifact a seat's start pins. Nothing the service says
+// is believed (aweb-aein.27): the certificate is for exactly this team and
+// names the owner globally; its member key is the owner's current key, by
+// the status of the machine's own chain, read now at its registry, which an
+// owner whose ID is revoked fails though the certificate still reads active;
+// the certificate is registered, unrevoked and under the team's current key,
+// by its public status, read now at the team's registry; and the machine
+// still answers to that owner. check names the first that fails.
+func (m *machineActs) ownerMembership(ctx context.Context, act *awid.MachineAct, membership string) (artifact []byte, check string) {
+	teamID := act.String("team_id")
+	failed := func(check string, err error) ([]byte, string) {
+		m.logf("machine act %s: %s is not proved a member of %s (%s): %v", act.RequestID, act.Owner, teamID, check, err)
+		return nil, check
+	}
+	if membership == "" {
+		return failed(machineActMembershipMissing, errors.New("the service gave no certificate with the act"))
+	}
+	domain, name, err := awid.ParseTeamID(teamID)
+	if err != nil {
+		return failed(string(awid.MembershipHandbackMismatch), err)
+	}
+	claimed, err := awid.DecodeTeamCertificateHeader(strings.TrimSpace(membership))
+	if err != nil {
+		return failed(string(awid.MembershipHandbackInvalid), err)
+	}
+	self, err := loadStandingIdentity(m.home, m.resolver)
+	if err != nil {
+		return failed(machineActMachineNotCurrent, err)
+	}
+	// The team's registry is the one its domain names, or, when it names
+	// none, the machine's own.
+	pin, err := registrysel.DomainRegistry(ctx, m.resolver, domain, self.record.RegistryURL)
+	if err != nil {
+		return failed(string(awid.CurrentCertificateUnavailable), err)
+	}
+	chain, err := awid.IDChainFromBundle(self.chain)
+	if err != nil {
+		return failed(machineActMachineNotCurrent, err)
+	}
+	b := seatBinding{
+		Issuer: seatBindingIssuer{IdentityHome: m.home.Root, ID: self.id, Domain: chain.Leaf().Domain(), RegistryURL: self.record.RegistryURL, DIDKey: self.record.DID},
+		Person: act.Owner,
+		Team:   seatBindingTeam{ID: teamID, Namespace: domain, Name: name, RegistryURL: pin},
+	}
+	sum := sha256.Sum256([]byte(membership))
+	handback := awid.MembershipHandback{RegistryURL: pin, TeamID: teamID, CertificateID: claimed.CertificateID, CertificateSHA256: hex.EncodeToString(sum[:]), Certificate: membership}
+	// The member key is read only to be checked as the owner's current key.
+	cert, err := handback.Check(awid.ExpectedMembership{RegistryURL: pin, TeamID: teamID, PersonDIDAW: act.Owner, PersonDIDKey: claimed.MemberDIDKey})
+	var refused *awid.MembershipHandbackError
+	if errors.As(err, &refused) {
+		return failed(string(refused.Code), err)
+	} else if err != nil {
+		return failed(string(awid.MembershipHandbackInvalid), err)
+	}
+	machine, err := readBoundMachine(b.Issuer, act.Owner)
+	if err != nil {
+		return failed(machineActMachineNotCurrent, err)
+	}
+	read, err := readSeatEvidence(ctx, b, machine.self.chain, machine.subject(), boundMembership{handback: handback, cert: cert}, m.resolver)
+	if err != nil {
+		return failed(string(awid.CurrentCertificateUnavailable), err)
+	}
+	if _, err := checkSeatBindingPerson(b.Issuer.Domain, act.Owner, cert.MemberDIDKey, read.status); err != nil {
+		return failed(machineActOwnerNotCurrent, err)
+	}
+	if err := awid.CheckTeamCertificateStatus(awid.CurrentTeamCertificateCheck{RegistryURL: pin, Certificate: cert}, read.membership, read.membershipErr); err != nil {
+		var current *awid.CurrentTeamCertificateError
+		if errors.As(err, &current) {
+			return failed(string(current.Code), err)
+		}
+		return failed(string(awid.CurrentCertificateUnavailable), err)
+	}
+	if _, err := machine.check(b.Issuer, act.Owner, read.status); err != nil {
+		return failed(machineActMachineNotCurrent, err)
+	}
+	artifact, err = exportArtifact(handback)
+	if err != nil {
+		return failed(string(awid.MembershipHandbackInvalid), err)
+	}
+	return artifact, ""
 }
