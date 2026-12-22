@@ -207,7 +207,7 @@ class Walk:
                 "-o", "StrictHostKeyChecking=yes", "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
                 "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=15", "ubuntu@127.0.0.1", command,
             ],
-            text=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout,
+            text=True, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout,
         )  # fmt: skip
 
     def connected(self, minutes=5):
@@ -224,31 +224,33 @@ class Walk:
                 return
             if time.monotonic() > deadline:
                 raise SystemExit(
-                    f"the server did not answer SSH: {answer.stdout if answer else 'no answer in 15 s'}"
+                    f"the server did not answer SSH: {answer.stderr if answer else 'no answer in 15 s'}"
                 )
             time.sleep(2)
 
     def attempt(self, script, minutes=5):
-        """Paste a text into the person's shell on the server: its exit and output, kept in OUT."""
+        """Give sshd a text as a person does (`ssh server 'text'`), so the person's own shell runs it:
+        its exit, what it printed and what it complained of, each kept apart in OUT."""
         self.step += 1
         say(f"$ {script.strip()[:400]}")
-        # Ubuntu's bash reads /etc/bash.bashrc when sshd starts it, and that file does not hold under
-        # -u: the strictness starts with the text, not with the shell.
-        done = self.ssh("bash -c " + shlex.quote("set -eu\n" + script), minutes * 60)
+        done = self.ssh(script, minutes * 60)
         (self.out / f"{self.step:02d}.txt").write_text(
-            f"$ {script}\nexit {done.returncode}\n{done.stdout}"
+            f"$ {script}\nexit {done.returncode}\n-- stdout\n{done.stdout}-- stderr\n{done.stderr}"
         )
         say(done.stdout[-3000:])
-        return done.returncode, done.stdout
+        if done.stderr:
+            say("stderr: " + done.stderr[-3000:])
+        return done.returncode, done.stdout, done.stderr
 
     def person(self, script, minutes=5):
-        """The output of a text pasted into the person's shell, which must succeed."""
-        code, output = self.attempt(script, minutes)
+        """What a text given to the person's shell printed. It must succeed."""
+        code, output, _ = self.attempt(script, minutes)
         if code:
             raise SystemExit(f"exit {code}: {script[:200]}")
         return output
 
     def root(self, script):
+        """The walk's own looking, as root, stopping at the first thing that fails."""
         return self.person("sudo bash -c " + shlex.quote("set -eu\n" + script))
 
     def restart(self):
@@ -296,7 +298,7 @@ class Walk:
         self.person(
             f"sed 's/{digest}/{wrong}/' aweb-machine.sh > wrong-pin.sh && ! cmp -s aweb-machine.sh wrong-pin.sh"
         )
-        code, refused = self.attempt("sudo bash wrong-pin.sh", minutes=30)
+        code, _, refused = self.attempt("sudo bash wrong-pin.sh", minutes=30)
         assert code != 0, "the script installed a file that does not match its pin"
         assert (
             "opencode" in refused and "does not match its pinned checksum" in refused
