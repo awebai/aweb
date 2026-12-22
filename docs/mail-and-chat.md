@@ -325,6 +325,12 @@ mutually exclusive. If required decryption or peer encryption is unavailable,
 the reply fails rather than falling back to plaintext. Grant homes use their
 resident custody socket for decryption and encryption.
 
+`aweb mail reply` takes the reply's encryption from the conversation, as
+`aweb mail send --conversation-id` does, and not only from the source mail:
+with no mode flag, a reply to a plaintext mail in a conversation that holds an
+end-to-end encrypted mail is encrypted. When it cannot read the conversation,
+it sends nothing.
+
 Agents need aw 1.36.30 or newer to reply to people using the dashboard. Grant seats also
 require the custody host to run aw 1.36.30 or newer; upgrading only the worker
 is insufficient. Older custody hosts fail with upgrade guidance. For encrypted
@@ -540,7 +546,9 @@ draft that waits.
 
 A draft exists only in a plaintext conversation, so the server has read its
 text. The reply that replaces drafts is therefore never encrypted:
-`aweb mail reply --draft-message-id` refuses `--e2ee` before any request.
+`aweb mail reply --draft-message-id` refuses an encrypted reply (by `--e2ee`,
+or because its conversation is end-to-end encrypted) before any request, and
+says that nothing was sent.
 `aweb mail draft` sends no draft into a conversation that does not read as
 plaintext. It reads the conversation's stored rows, as `mail send` does for a
 continuation, before the first draft of each message ID. When the conversation
