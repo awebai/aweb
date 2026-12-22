@@ -2,8 +2,8 @@
  *  may hold top-level threads with the person (`threads.topLevel: true`), from one discovery of the
  *  organisation's directory (its aweb-org.yaml as the workspace value, lib/organisation.mjs), and what of it
  *  was not read. `aweb org check` reads it from this host's cache (lib/org-souls.mjs); a spawn records the
- *  agent's team's (`teamTopLevelThreads` in instance.json), and `oats instance upgrade --members`
- *  (`aweb refresh`) writes it again whenever it changed (lib/instance-upgrade.mjs).
+ *  agent's team's (`teamTopLevelThreads` in instance.json). Only the spawn writes it: `oats instance
+ *  upgrade --members` (`aweb refresh`) leaves it as it is.
  *
  *  The aweb client reads `teamTopLevelThreads` beside `topLevelThreads` from the agent's own instance.json:
  *  it refuses a new thread with the person that names no parent only for an agent whose soul says `false`
