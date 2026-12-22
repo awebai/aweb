@@ -304,7 +304,7 @@ func TestAMachineAddedByAnotherSignInSaysHowToMakeItYours(t *testing.T) {
 	if !errors.As(err, &not) || not.code != "machine_not_yours" {
 		t.Fatalf("bob adds alice's machine: %v", err)
 	}
-	want := "To use it as bob@example.test instead, remove it from this computer first: every agent started on it stops, alice@example.test's included.\n\n  aweb machine remove\n"
+	want := "To use it as bob@example.test instead, remove it from this computer first: every agent started on it stops working, alice@example.test's included.\n\n  aweb machine remove\n"
 	if !strings.Contains(not.message, want) {
 		t.Fatalf("the refusal does not say how bob makes the machine his:\n%s", not.message)
 	}
