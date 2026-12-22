@@ -29,6 +29,8 @@ type orgDefinition struct {
 	Teams                      []orgTeam         `json:"teams"`
 	// source is the file's content.
 	source []byte
+	// node and launcher are the framework that read the file, proved.
+	node, launcher string
 }
 
 type orgTeam struct {
@@ -74,8 +76,10 @@ func newOrgCheckCommand() *cobra.Command {
 				return err
 			}
 			unchecked := definition.unchecked()
+			threads := definition.topLevelThreads(cmd.Context())
+			warnings, threadsUnchecked := threads.said()
 			if asJSON {
-				return json.NewEncoder(out).Encode(map[string]any{"status": "valid", "organization": definition.Organization, "teams": definition.Teams, "not_checked": unchecked})
+				return json.NewEncoder(out).Encode(map[string]any{"status": "valid", "organization": definition.Organization, "teams": definition.Teams, "not_checked": unchecked, "warnings": warnings, "top_level_threads": threads})
 			}
 			names := make([]string, len(definition.Teams))
 			for i, team := range definition.Teams {
@@ -85,11 +89,95 @@ func newOrgCheckCommand() *cobra.Command {
 				return err
 			}
 			if len(unchecked) > 0 {
-				_, err = fmt.Fprintf(out, "Not checked: whether the %s it names exist. This reads only the file.\n", strings.Join(unchecked, ", "))
+				if _, err := fmt.Fprintf(out, "Not checked: whether the %s it names exist.\n", strings.Join(unchecked, ", ")); err != nil {
+					return err
+				}
 			}
-			return err
+			for _, warning := range warnings {
+				if _, err := fmt.Fprintf(out, "Warning: %s.\n", strings.TrimRight(termtext.Line(warning), ".")); err != nil {
+					return err
+				}
+			}
+			for _, line := range threadsUnchecked {
+				if _, err := fmt.Fprintf(out, "Not checked: %s.\n", strings.TrimRight(termtext.Line(line), ".")); err != nil {
+					return err
+				}
+			}
+			return nil
 		},
 	}
+}
+
+// orgTopLevelThreads is the framework's read of the souls (its private
+// org-souls command, lib/org-souls.mjs): for each team but admin that lists
+// souls, whether one of them may hold top-level threads with a person (true),
+// none may (false), or it is not known (null), with what this host has not
+// read. Teams is null, and Error says why, when the souls were not read.
+type orgTopLevelThreads struct {
+	Teams []orgTeamThreads `json:"teams"`
+	Error *orgReadError    `json:"error,omitempty"`
+}
+
+type orgTeamThreads struct {
+	Team            string   `json:"team"`
+	TopLevelThreads *bool    `json:"topLevelThreads"`
+	Unread          []string `json:"unread,omitempty"`
+}
+
+type orgReadError struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// topLevelThreads reads, from this host's cache only, whether each team of d
+// has a soul that may hold top-level threads. It never fails the check: what
+// it could not read, it says it did not check.
+func (d *orgDefinition) topLevelThreads(ctx context.Context) orgTopLevelThreads {
+	lists := false
+	for _, team := range d.Teams {
+		lists = lists || (team.Name != "admin" && len(team.Souls) > 0)
+	}
+	if !lists {
+		return orgTopLevelThreads{Teams: []orgTeamThreads{}}
+	}
+	unread := func(format string, args ...any) orgTopLevelThreads {
+		return orgTopLevelThreads{Error: &orgReadError{Code: "souls_reader_failed", Message: fmt.Sprintf(format, args...)}}
+	}
+	var stdout, stderr bytes.Buffer
+	reader := exec.CommandContext(ctx, d.node, d.launcher, "org-souls")
+	reader.Stdout = &stdout
+	reader.Stderr = &stderr
+	if err := reader.Run(); err != nil {
+		return unread("the framework could not read the souls: %v %s", err, strings.TrimSpace(stderr.String()))
+	}
+	var answer orgTopLevelThreads
+	if err := json.Unmarshal(stdout.Bytes(), &answer); err != nil || (answer.Teams == nil) == (answer.Error == nil) {
+		return unread("the framework's answer about the souls is malformed")
+	}
+	for _, team := range answer.Teams {
+		if team.Team == "" || (team.TopLevelThreads == nil) != (len(team.Unread) > 0) {
+			return unread("the framework's answer about the souls is malformed")
+		}
+	}
+	return answer
+}
+
+// said is what the check says of t: a warning for each team none of whose
+// souls may hold top-level threads, and what it could not check.
+func (t orgTopLevelThreads) said() (warnings, unchecked []string) {
+	warnings = []string{}
+	if t.Error != nil {
+		return warnings, []string{"whether each team has a soul that may hold top-level threads: " + t.Error.Message}
+	}
+	for _, team := range t.Teams {
+		switch {
+		case team.TopLevelThreads == nil:
+			unchecked = append(unchecked, fmt.Sprintf("whether team %s has a soul that may hold top-level threads: this host has not read %s", team.Team, strings.Join(team.Unread, ", ")))
+		case !*team.TopLevelThreads:
+			warnings = append(warnings, fmt.Sprintf("team %s: no soul may hold top-level threads", team.Team))
+		}
+	}
+	return warnings, unchecked
 }
 
 // unchecked is what d names that its file alone cannot show to exist.
@@ -174,6 +262,7 @@ func readOrgDefinition(ctx context.Context) (*orgDefinition, []orgProblem, error
 	}
 	if answer.Definition != nil {
 		answer.Definition.source = source
+		answer.Definition.node, answer.Definition.launcher = interpreter.Path, proof.Launcher
 	}
 	return answer.Definition, answer.Problems, nil
 }
