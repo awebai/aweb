@@ -162,7 +162,9 @@ It then writes the same membership artifact a person's own read writes, and
 names the act's owner as the person. The file holds the act, its signature,
 the certificate and whether the service gave an invitation; none of it is
 secret, and the invitation itself is not in it. The machine removes the file
-when the framework's run returns. The start reads the team's server record
+when the framework's run returns. The boundary is the machine's operating
+system user: while an act runs, any process of that user can ask for this
+answer. That user already holds the machine's key, so it gains nothing. The start reads the team's server record
 from the machine's home (`team_reader_home`), since no person is there to
 read it. A `spawn` without `--owner-act` is as it was.
 
