@@ -126,14 +126,17 @@ func mailSelectionOf(cmd *cobra.Command) mailSelection {
 }
 
 // flags is the selection as command-line flags, each shell-quoted, with a
-// leading space, or "" when nothing was selected.
+// leading space, or "" when nothing was selected. A value is repeated byte
+// for byte, as the resolvers read it: a home whose path ends in a space is
+// another directory than the one without it (aweb-expert-reviewer's second
+// return of PR 565, item 1).
 func (s mailSelection) flags() string {
 	var b strings.Builder
 	for _, selection := range []struct{ name, value string }{
 		{"team", s.team}, {"identity-home", s.identityHome}, {"human", s.human}, {"human-domain", s.humanDomain},
 	} {
-		if value := strings.TrimSpace(selection.value); value != "" {
-			b.WriteString(" --" + selection.name + " " + shellQuoteIfNeeded(value))
+		if selection.value != "" {
+			b.WriteString(" --" + selection.name + " " + shellQuoteIfNeeded(selection.value))
 		}
 	}
 	return b.String()
