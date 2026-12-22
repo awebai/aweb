@@ -736,15 +736,8 @@ of `ask`, `answer`, `withdraw`, `resolve` and `reopen`). The text says each in
 one line: `State: waiting <note> (message <id>)`, and `State line <id> could
 not be verified now (unavailable), so the state may be out of date.`
 
-`thread.dropped` is `{"reason": ..., "message_id": ...}`, or `null`: the
-newest `dropped: ` line that counts, by the same two conditions; the thread
-rules define the line, with which an agent says why the thread's matter was
-dropped. The reason is
-the rest of the line's first line after `dropped: `, with the white space at
-both ends taken off, cut at 120 characters; later lines are dropped, CRLF
-counts as LF, and a line with no reason is no line. The person's mail that
-starts with `dropped: ` is a message. The field is in the same outputs, and
-the text says it in one line: `Dropped: <reason> (message <id>)`.
+`thread.dropped`, the newest dropped line of the thread's agent, is in the
+same outputs ("A resolve while its matter is open", "The dropped line").
 
 ### Questions in a thread
 
@@ -892,6 +885,80 @@ first. When it is set, keep the mail visible and withhold actions that depend
 on the thread's state. `aweb mail threads --state --json` answers the same
 state for each thread. Thread actions in encrypted conversations are
 currently refused before sending.
+
+### A resolve while its matter is open
+
+In a thread with the person, an agent's `aweb mail resolve <conversation_id>` is refused
+while the thread's matter is open, before the resolve is sent (exit 2, nothing sent;
+`cli/go/aweb/cmd/aweb/mail_resolve_open.go`). It checks, in this order:
+
+- **`open_children`:** a thread that this client sees, that is not resolved, and whose
+  `parent_conversation_id` is this thread ("Parent threads"). The message names each, `N open
+  threads under this one: <title> (<conversation_id>), ...`, and `--json` lists them beside
+  the error as `children`, each with `conversation_id` and `title`. The client walks its
+  threads newest activity first (`mail threads --state`), in pages of 100, and stops at the
+  first thread whose last mail is older than this thread's first mail (a child starts after
+  its parent), and after 20 pages. Each thread of the walk is read whole, so a resolve of an
+  old top thread with much activity under it can take a while; a thread that cannot be read
+  is no child.
+- **`open_points`:** only when the thread names no Task: its agent's newest `task: ` line is
+  `none`, or it has none. A thread whose newest `task: ` line names a slug has its points in
+  the Task, which the client does not read, so only its children are checked. The thread's
+  points are the list that the app's pin shows ("Which list holds the thread's points",
+  below). The message names the points that are not done, `N open points: <name>, ...`, and
+  `--json` lists their names beside the error as `points`. A point's name is its text, with
+  each run of white space made one space.
+
+A thread whose matter was dropped or moved says so, and then resolves. The resolve passes
+when the newest `dropped: ` or `moved: ` line of the thread's agent is newer than the
+person's newest message (an act of the person, as a resolve, a reopen or a rename, is no
+message; a mail of the person that this reader cannot decrypt is one). A `moved: ` line
+counts only when it names another conversation. A message of the person after it makes the
+line stale: the matter is open again.
+
+`aweb mail resolve <conversation_id> --dropped "<why>"` sends the dropped line, `dropped:
+<why>`, and then the resolve. The reason is trimmed, one line with no control character, and
+at most 120 characters: else `dropped_reason_invalid`, before anything is read. When the
+line's send fails, no resolve is sent. The app checks the person's resolve, and the client
+does not: a resolve with `--human` is not checked here, and takes no `--dropped` (a person's
+mail that starts with `dropped: ` is a message). A thread between two agents is not checked.
+
+**The dropped line.** A mail of an agent whose body, after any white space at its start,
+begins with `dropped: `. The reason is the rest of the first line, with the white space at
+both ends taken off, cut at 120 characters; later lines are dropped, and CRLF counts as LF.
+A line with no reason is no line. Only an agent's mail is a dropped line. The thread state (`mail show
+--json`, `mail threads --state --json`, and the answers of `ask`, `answer`, `withdraw`,
+`resolve` and `reopen`) gives the newest counted one as `dropped`, `{"reason": ...,
+"message_id": ...}`, or `null`. The text says it in one line.
+
+#### Which list holds the thread's points
+
+The client reads the points as the aweb app's pin reads them, so that the check of a resolve
+and the pin never disagree on which points are open (`cli/go/aweb/cmd/aweb/mail_points.go`,
+a port of the app's reading). The cases are
+[`docs/vectors/points-v1.json`](vectors/points-v1.json), which the client's tests and the
+app's tests both read.
+
+- **Which mail.** Of the thread's agent, in verified mail whose signature binds its body: the
+  newest message with a list, or the newest `points: ` update with a list. The message holds
+  only when it is newer than the update by at least one millisecond; else the update holds.
+  A mail with no list leaves the list of the mail before it.
+- **Which part of a mail.** Of a message, only its kit part: the whole body when it starts
+  with a tag, after white space; else the body from the first line, outside a code fence,
+  that starts with up to three spaces and a block tag (`<items`, `<card`, `<row`,
+  `<timeline`, `<callout`, `<chart`, `<diagram` or `<table`). So a Markdown message that
+  names `<items boxes>` in a sentence or in inline code holds no list. A long-form message
+  (the app's long-form wire v1) holds none. Of a `points: ` update, every line after the
+  first.
+- **Which list.** The kit is parsed as the app parses it. The list is the LAST `<items>` with
+  a `boxes` attribute (of any value) at the top level of the kit; a list inside another tag
+  (a `<card>`) is not read. A list with no `<item>` is no list: an earlier top-level list of
+  the same mail counts then, and else the mail before.
+- **Its points.** Every `<item>` under the list, also past 40, also inside another tag of the
+  list, but not inside a nested `<items>`: a nested `</items>` does not end the list.
+- **Done.** An item is open when it has no `done`, or when the value of `done`, with the
+  white space at both ends taken off, is `false` in any letter case (`false`, `False`,
+  `" false "`). Any other value, also `done` with no value, is done.
 
 ### Inbox and read state
 
