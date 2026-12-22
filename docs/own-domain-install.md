@@ -190,8 +190,8 @@ put it in this directory. Then do steps 4 and 5.
 Without a copy, aweb cannot give you the keys back. And the keys on the lost
 computer still work: whoever has it controls your organization.
 
-The lost computer's own ID still works too, and so do its agents'. End it
-from the new computer, with the ID `aweb machine add` printed there; its
+The lost machine's own ID still works too, and so do its agents'. End it
+from the new machine, with the ID `aweb machine add` printed there; its
 agents stop with it:
 
 ```sh
