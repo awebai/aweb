@@ -87,9 +87,9 @@ func startMCPChild(t *testing.T, cmd *exec.Cmd) *mcpChild {
 	t.Cleanup(func() {
 		close(c.stop)
 		c.stdin.Close()
-		if cmd.ProcessState == nil {
-			cmd.Process.Kill()
-		}
+		// Killing a child that has exited only says so (os.ErrProcessDone); wait is
+		// the one Wait, which next may already be making.
+		cmd.Process.Kill()
 		c.wait()
 		<-c.read
 	})
@@ -112,8 +112,9 @@ func (c *mcpChild) send(message map[string]any) error {
 }
 
 // next is the first message match takes within timeout, or why there was
-// none: its stdout could not be read (with its stderr so far), it ended
-// (with the child's exit and all its stderr), or the time ran out.
+// none, always within timeout: its stdout could not be read (with its
+// stderr so far), it ended (with the child's exit and all its stderr, or,
+// with the child still running, its stderr so far), or the time ran out.
 func (c *mcpChild) next(what string, timeout time.Duration, match func(map[string]any) bool) (map[string]any, error) {
 	deadline := time.After(timeout)
 	for {
@@ -123,9 +124,16 @@ func (c *mcpChild) next(what string, timeout time.Duration, match func(map[strin
 				return nil, fmt.Errorf("the MCP child's stdout could not be read before %s: %v\n%s", what, c.readErr, c.stderr.String())
 			}
 			if !open {
-				// Its stdout ended: it is ending, and its exit says how, once all its stderr is in.
-				exit := c.wait()
-				return nil, fmt.Errorf("the MCP child's stdout ended before %s (exit: %v)\n%s", what, exit, c.stderr.String())
+				// Its stdout ended. Its exit, within the same deadline, says how, once all its
+				// stderr is in; a child still running is left to the cleanup to end.
+				exited := make(chan error, 1)
+				go func() { exited <- c.wait() }()
+				select {
+				case exit := <-exited:
+					return nil, fmt.Errorf("the MCP child's stdout ended before %s (exit: %v)\n%s", what, exit, c.stderr.String())
+				case <-deadline:
+					return nil, fmt.Errorf("the MCP child's stdout ended before %s, and it had not exited within %s\n%s", what, timeout, c.stderr.String())
+				}
 			}
 			if match(message) {
 				return message, nil
@@ -137,14 +145,26 @@ func (c *mcpChild) next(what string, timeout time.Duration, match func(map[strin
 }
 
 // A child that ends early is reported with its exit and all it wrote to
-// stderr; one whose stdout is not JSON-RPC is reported as that; and the
-// reader is joined when the test stops reading.
+// stderr; one that closes its stdout and keeps running, within next's
+// deadline; one whose stdout is not JSON-RPC, as that; and the reader is
+// joined when the test stops reading.
 func TestMCPChildReportsHowItEnded(t *testing.T) {
 	t.Run("an early end", func(t *testing.T) {
 		c := startMCPChild(t, exec.Command("sh", "-c", `echo "the plugin broke" >&2; exit 3`))
 		_, err := c.next("an answer", 10*time.Second, func(map[string]any) bool { return true })
 		if err == nil || !strings.Contains(err.Error(), "the plugin broke") || !strings.Contains(err.Error(), "exit status 3") {
 			t.Fatalf("an early end: %v", err)
+		}
+	})
+	t.Run("a live child that closes its stdout", func(t *testing.T) {
+		c := startMCPChild(t, exec.Command("sh", "-c", `exec 1>&-; echo "stdout closed" >&2; exec sleep 30`))
+		began := time.Now()
+		_, err := c.next("an answer", 500*time.Millisecond, func(map[string]any) bool { return true })
+		if err == nil || !strings.Contains(err.Error(), "had not exited within 500ms") || !strings.Contains(err.Error(), "stdout closed") {
+			t.Fatalf("a live child that closed its stdout: %v", err)
+		}
+		if took := time.Since(began); took > 5*time.Second {
+			t.Fatalf("next kept its 500 ms deadline for %s", took)
 		}
 	})
 	t.Run("a line that is not JSON-RPC", func(t *testing.T) {
