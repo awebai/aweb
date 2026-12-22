@@ -58,7 +58,7 @@ func utf16Len(s string) int {
 // body does not start with a tag.
 var kitBlockStart = map[string]bool{
 	"items": true, "card": true, "row": true, "timeline": true,
-	"callout": true, "chart": true, "diagram": true, "table": true,
+	"callout": true, "chart": true, "diagram": true, "look": true, "table": true,
 }
 
 // kitPartOf is the part of text that the app reads as kit: the whole text
@@ -188,10 +188,10 @@ var (
 	kitRawTextDrop  = setOf("script", "style", "iframe", "noscript", "template", "xmp", "noembed", "noframes")
 	kitDropContent  = setOf("script", "style", "iframe", "object", "svg", "math", "noscript", "template", "xmp", "noembed", "noframes", "plaintext")
 	kitVoidTags     = setOf("br", "hr", "img", "area", "base", "basefont", "bgsound", "col", "embed", "frame", "image", "input", "keygen", "link", "meta", "param", "source", "track", "wbr")
-	kitClosesP      = setOf("p", "h3", "h4", "pre", "blockquote", "hr", "ul", "ol", "li", "table", "details", "card", "row", "stat", "items", "item", "timeline", "at", "callout", "chart", "diagram", "div", "section", "article", "header", "footer", "h1", "h2")
+	kitClosesP      = setOf("p", "h3", "h4", "pre", "blockquote", "hr", "ul", "ol", "li", "table", "details", "card", "row", "stat", "items", "item", "timeline", "at", "callout", "chart", "diagram", "look", "div", "section", "article", "header", "footer", "h1", "h2")
 	kitPStops       = setOf("table", "td", "th", "card", "callout", "details")
 	kitLiStops      = setOf("ul", "ol", "table", "td", "th", "card", "callout")
-	kitItemStops    = setOf("items", "card", "table")
+	kitItemStops    = setOf("items", "card", "table", "look")
 	kitAtStops      = setOf("timeline", "card", "table")
 	kitDiagramStops = setOf("diagram")
 	kitChartStops   = setOf("chart")

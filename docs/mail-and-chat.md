@@ -1364,14 +1364,14 @@ app's tests both read.
 - **Which part of a mail.** Of a message, only its kit part: the whole body when it starts
   with a tag, after white space; else the body from the first line, outside a code fence,
   that starts with up to three spaces and a block tag (`<items`, `<card`, `<row`,
-  `<timeline`, `<callout`, `<chart`, `<diagram` or `<table`). So a Markdown message that
-  names `<items boxes>` in a sentence or in inline code holds no list. A long-form message
+  `<timeline`, `<callout`, `<chart`, `<diagram`, `<look` or `<table`). So a Markdown message
+  that names `<items boxes>` in a sentence or in inline code holds no list. A long-form message
   (the app's long-form wire v1) holds none. Of a `points: ` update, every line after the
   first.
 - **Which list.** The kit is parsed as the app parses it. The list is the LAST `<items>` with
   a `boxes` attribute (of any value) at the top level of the kit; a list inside another tag
-  (a `<card>`) is not read. A list with no `<item>` is no list: an earlier top-level list of
-  the same mail counts then, and else the mail before.
+  (a `<card>`, a `<look>`) is not read. A list with no `<item>` is no list: an earlier
+  top-level list of the same mail counts then, and else the mail before.
 - **Its points.** Every `<item>` under the list, also past 40, also inside another tag of the
   list, but not inside a nested `<items>`: a nested `</items>` does not end the list.
 - **Done.** An item is open when it has no `done`, or when the value of `done`, with the
