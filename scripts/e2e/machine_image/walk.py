@@ -43,7 +43,6 @@ SCRIPT = (ROOT / "scripts" / "aweb-machine.sh").read_bytes()
 IMAGE_URL = "https://cloud-images.ubuntu.com/releases/24.04/release-20261213/ubuntu-24.04-server-cloudimg-amd64.img"
 IMAGE_SHA256 = "ce8aacfc51dca2628edf87901336f21d0443bb9961d8523e727f33d76c2c77e2"
 
-UNIT = "ai.aweb.standing-wake.service"
 HARNESSES = ("claude", "codex", "pi", "opencode")
 # opencode alone, without the background service it would otherwise leave running for the user.
 STARTS = {"opencode": "opencode --standalone"}
@@ -75,10 +74,7 @@ echo "== /etc/claude-code"; find /etc/claude-code -printf '%M %u %s %T@ %p\n' 2>
 echo "== /etc/apt/apt.conf.d"; ls /etc/apt/apt.conf.d
 echo "== /var/tmp"; ls /var/tmp | grep aweb-machine || echo "no download left"
 apt-config dump | grep -E '^APT::Periodic::(Update-Package-Lists|Unattended-Upgrade) ' || echo "no periodic updates"
-if id agent >/dev/null 2>&1; then
-  runuser -u agent -- env XDG_RUNTIME_DIR="/run/user/$(id -u agent)" systemctl --user show -p MainPID,ActiveState UNIT 2>&1
-fi
-""".replace("UNIT", UNIT)
+"""
 
 
 def say(text):
@@ -311,6 +307,7 @@ class Walk:
         say("\n== 1. Run the script")
         first = self.person(install, minutes=30)
         assert "nothing to change" not in first, first
+        assert "aweb auth login EMAIL" in first and "aweb machine add" in first, first
         say("\n== 2. Check it")
         # The guide's check finds the commands as agent's login shell does. The walk then runs each
         # one alone, since four of them are other makers' programs that can reach their services.
@@ -339,19 +336,11 @@ class Walk:
 
         say("\n== A restart, with nobody logged in as agent")
         self.restart()
-        self.root(
-            f"uid=$(id -u agent); for i in $(seq 90); do "
-            f'[ "$(runuser -u agent -- env XDG_RUNTIME_DIR=/run/user/$uid systemctl --user is-active {UNIT})" = active ] && break; '
-            f"sleep 2; done; "
-            f"runuser -u agent -- env XDG_RUNTIME_DIR=/run/user/$uid systemctl --user is-active {UNIT}"
-        )
+        # The wake service is `aweb machine add`'s to start, with a person signed in. What the script
+        # owes it is this: agent's own systemd runs from boot, with no session of agent's.
+        self.root('systemctl is-active --wait "user@$(id -u agent).service"')
         sessions = self.root("loginctl list-sessions --no-legend")
         assert "agent" not in sessions, sessions
-        status = self.root(
-            "runuser -u agent -- env -i HOME=/home/agent PATH=/home/agent/.local/bin:/usr/local/bin:/usr/bin:/bin "
-            'XDG_RUNTIME_DIR="/run/user/$(id -u agent)" aweb wake service status'
-        )
-        assert "The wake service is running" in status, status
         say("\nWALKED")
 
     def installed(self):
@@ -369,7 +358,10 @@ class Walk:
         self.root(
             "dpkg-query -W -f='${Status}\n' unattended-upgrades | grep -qx 'install ok installed'"
         )
-        assert "ActiveState=active" in self.root(STATE)
+        # Nobody has signed in, so there is no wake service yet: `aweb machine add` starts it.
+        self.root(
+            "! test -e /home/agent/.config/systemd/user/ai.aweb.standing-wake.service && ! pgrep -u agent -x aweb"
+        )
         policy = json.loads(
             self.root("cat /etc/claude-code/managed-settings.d/aweb-machine.json")
         )

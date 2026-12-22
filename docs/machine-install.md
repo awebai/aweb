@@ -24,8 +24,8 @@ On the server, run this one command. It downloads the script, checks it, and
 runs it as root only if the check passes:
 
 ```sh
-curl -fsSLo aweb-machine.sh https://raw.githubusercontent.com/awebai/aweb/5a61b95c8be3a1ffe25f632271724b5977ce48d6/scripts/aweb-machine.sh &&
-  echo "ca660c2c31dfd23b4e32b1a650d952c22b61bbb7d0536f7fec153bd92819cbf6  aweb-machine.sh" | sha256sum -c &&
+curl -fsSLo aweb-machine.sh https://raw.githubusercontent.com/awebai/aweb/eda0295d2a6077ed8802ccde69ba353204e35fc8/scripts/aweb-machine.sh &&
+  echo "b59f14f11de9cd56a2ef78e1519a96b17d4f4bf96178ef8494ff21417098981b  aweb-machine.sh" | sha256sum -c &&
   sudo bash aweb-machine.sh
 ```
 
@@ -51,8 +51,9 @@ It also:
 - makes a user, `agent`, who has no `sudo`. Your agents run as this user;
 - installs `git` and `tmux` from Ubuntu, if they are missing;
 - switches on Ubuntu's daily security updates, if they are off;
-- starts aweb's wake service for `agent`, and keeps that user's services
-  running after a restart, with nobody logged in.
+- keeps the services of `agent` running after a restart, with nobody logged
+  in. aweb's wake service, which brings your agents their mail, is one: it
+  starts when you add the machine.
 
 Node.js and the four agents go in `/opt/aweb-machine`, owned by root, with
 their commands in `/usr/local/bin`. aweb goes in the home of `agent`.
@@ -85,8 +86,9 @@ does not refuse: it works on a free hosted model of opencode's own.
 
 Become the agent user with `sudo -iu agent`. From there the server is like any
 computer with aweb installed: [Install aweb](native-aweb-install.md) shows,
-from its step 4, how to sign in and add a machine. Sign in to each of the four
-that you will use as its own guide says.
+from its step 4, how to sign in and add a machine. Adding the machine starts
+aweb's wake service; there is no command of your own to run for it. Sign in to
+each of the four that you will use as its own guide says.
 
 ## Later: newer versions
 
