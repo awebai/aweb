@@ -662,6 +662,13 @@ test("an agent the organisation does not offer says which it does, and how to st
   const { error } = w.aweb(["spawn", "nope", "--team", "product", "--no-launch", "--harness", "claude"]);
   assert.equal(error?.code, "E_SOUL_UNKNOWN", JSON.stringify(error));
   assert.equal(error.message, 'No agent called "nope" can be started in this organization. The ones you can start are: helper. To start one, run:\n\n  aweb spawn helper --team product');
+  // A soul value no spawn can name is not offered, and no printed command carries it as shell words
+  // (aweb-expert-reviewer's third return of PR 581, item 1).
+  const file = join(w.dir, "aweb-org.yaml");
+  writeFileSync(file, readFileSync(file, "utf8").replace("souls: [helper]", 'souls: ["helper with spaces; touch pwned", helper]'));
+  const odd = w.aweb(["spawn", "nope", "--team", "product", "--no-launch", "--harness", "claude"]).error;
+  assert.equal(odd?.code, "E_SOUL_UNKNOWN", JSON.stringify(odd));
+  assert.equal(odd.message, 'No agent called "nope" can be started in this organization. The ones you can start are: helper. To start one, run:\n\n  aweb spawn helper --team product');
   w.untouched();
 });
 const VERBS = [["status"], ["stop", "theirs"], ["start", "theirs"], ["retire", "theirs", "--force"], ["retire", "theirs", "--plan"]];

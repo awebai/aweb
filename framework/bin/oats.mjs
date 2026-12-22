@@ -115,7 +115,7 @@ const { BOARD_API, BUILTIN_SESSION_BACKENDS, KERNEL_FEATURES, LAUNCH_HARNESSES, 
 const { inheritedContextRefusal } = await kernelImport("captured-context", () => import("../lib/captured-context.mjs"));
 const { callSession, parseMaxAge, readBudget } = await kernelImport("read-call", () => import("../lib/read-call.mjs"));
 const { cachedWorkspace, legacyLayoutProblems, statusAnswer, statusView } = await kernelImport("roster-read", () => import("../lib/roster-read.mjs"));
-const { firstAgentStep } = await kernelImport("first-agent", () => import("../lib/first-agent.mjs"));
+const { firstAgentStep, offeredSouls, spawnCommand } = await kernelImport("first-agent", () => import("../lib/first-agent.mjs"));
 const { memberLabel, memberRows, packageRows, workspaceName, workspaceStatusAnswer, workspaceStatusView } = await kernelImport("workspace-read", () => import("../lib/workspace-read.mjs"));
 const { expandInlineValues, flagValue } = await kernelImport("argv", () => import("../lib/argv.mjs"));
 const { launchChoicesOfFlags } = await kernelImport("launch-choices", () => import("../lib/launch-choices.mjs"));
@@ -3188,12 +3188,12 @@ async function spawnCmd() {
       }
       // An agent the organisation does not offer, in the person's words (the first-run analysis, J41).
       if (e?.code === "E_SOUL_UNKNOWN" && isFrameworkPair() && basename(found.path) === ORG_FILE) {
-        const { ADMIN, readOrganisation } = await import("../lib/organisation.mjs");
+        const { readOrganisation } = await import("../lib/organisation.mjs");
         let offered;
-        try { offered = readOrganisation(readFileSync(found.path), found.path).teams.filter((t) => t.name !== ADMIN).flatMap((t) => t.souls.map((soul) => ({ soul, team: t.name }))); } catch (read) { bail(read.code, read.message, read.details); }
+        try { offered = offeredSouls(readOrganisation(readFileSync(found.path), found.path).teams); } catch (read) { bail(read.code, read.message, read.details); }
         const names = [...new Set(offered.map((o) => o.soul))];
         bail(e.code, offered.length
-          ? `No agent called "${name}" can be started in this organization. The ones you can start are: ${names.join(", ")}. To start one, run:\n\n  aweb spawn ${offered[0].soul} --team ${offered[0].team}`
+          ? `No agent called "${name}" can be started in this organization. The ones you can start are: ${names.join(", ")}. To start one, run:\n\n  ${spawnCommand(offered[0])}`
           : `No agent called "${name}" can be started in this organization: its ${ORG_FILE} lists none under a team yet.`, e.details);
       }
       if (e?.code?.startsWith?.("E_")) bail(e.code, e.message, e.details);

@@ -41,4 +41,15 @@ test("status in an organisation with no agent says so, and the command that star
   const offered = run(LAUNCHER);
   assert.equal(offered.status, 0, offered.stdout + offered.stderr);
   assert.equal(offered.stdout, "You have no agents yet.\nTo start your first one, run:\n\n  aweb spawn aweb-agent --team product\n", offered.stdout);
+
+  // A team that is there but offers nothing is the one to add a soul to: a second main would make the
+  // file unreadable (aweb-expert-reviewer's third return of PR 581, item 2). A soul value no spawn can
+  // name is not offered (item 1).
+  const toMain = "You have no agents yet.\nNo team in aweb-org.yaml offers an agent yet. Add one to the souls of the team main there, such as aweb-agent, and keep its other settings; then run:\n\n  aweb spawn aweb-agent --team main\n";
+  for (const main of ["main: { souls: [] }", 'main: { souls: ["helper with spaces; touch pwned"] }']) {
+    writeFileSync(join(dir, "aweb-org.yaml"), `organization: acme.example\nteams:\n  admin: {}\n  ${main}\n`);
+    const empty = run(LAUNCHER);
+    assert.equal(empty.status, 0, empty.stdout + empty.stderr);
+    assert.equal(empty.stdout, toMain, `${main}: ${empty.stdout}${empty.stderr}`);
+  }
 });
