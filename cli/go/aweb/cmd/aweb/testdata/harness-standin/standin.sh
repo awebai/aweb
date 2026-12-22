@@ -37,6 +37,12 @@ status)
 	if [ -f "$signed" ]; then echo "STANDIN-STATUS logged in"; exit 0; fi
 	echo "STANDIN-STATUS not logged in"
 	exit 1 ;;
+held)
+	# A status command that does not answer until a line is written to the
+	# gate, a named pipe in its HOME.
+	IFS= read -r line < "$HOME/.standin-gate"
+	echo "STANDIN-STATUS not logged in, after $line"
+	exit 1 ;;
 logout)
 	/bin/rm -f "$signed"
 	echo "STANDIN-LOGOUT signed out"

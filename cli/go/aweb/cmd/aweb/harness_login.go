@@ -223,6 +223,11 @@ type harnessLogins struct {
 	// after runs f once d has passed.
 	after func(d time.Duration, f func())
 
+	// busy holds one lock for each harness, held while one of its commands
+	// is started or its status or sign-out command runs: a harness's
+	// command that does not answer holds no other harness.
+	busy map[string]*sync.Mutex
+	// mu guards current and status, and is never held while a command runs.
 	mu      sync.Mutex
 	current map[string]*harnessLogin
 	status  map[string]harnessStatus
@@ -237,11 +242,35 @@ type harnessStatus struct {
 // newHarnessLogins is the sign-ins of a machine that runs commands, in the
 // directory home, which is also their HOME.
 func newHarnessLogins(commands map[string]harnessCommands, home string, now func() time.Time) *harnessLogins {
+	busy := map[string]*sync.Mutex{}
+	for harness := range commands {
+		busy[harness] = &sync.Mutex{}
+	}
 	return &harnessLogins{
 		commands: commands, home: home, limit: harnessLoginLimit, kept: harnessLoginKept, now: now,
-		after:   func(d time.Duration, f func()) { time.AfterFunc(d, f) },
-		current: map[string]*harnessLogin{}, status: map[string]harnessStatus{},
+		after: func(d time.Duration, f func()) { time.AfterFunc(d, f) },
+		busy:  busy, current: map[string]*harnessLogin{}, status: map[string]harnessStatus{},
 	}
+}
+
+// runs is harness's sign-in whose command still runs, if one does.
+func (l *harnessLogins) runs(harness string) bool {
+	l.mu.Lock()
+	login := l.current[harness]
+	l.mu.Unlock()
+	if login == nil {
+		return false
+	}
+	state, _ := login.standing()
+	return state == awid.HarnessLoginRunning
+}
+
+// said forgets what harness's status command last said: something may have
+// changed it.
+func (l *harnessLogins) said(harness string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.status, harness)
 }
 
 // command is a harness's command as this machine runs it: as the service's
@@ -278,9 +307,11 @@ func (l *harnessLogins) run(ctx context.Context, argv []string) ([]byte, bool, e
 }
 
 // asked runs harness's status command, and keeps what it said. The caller
-// holds l.mu.
+// holds the harness's lock.
 func (l *harnessLogins) asked(ctx context.Context, harness string) (bool, error) {
 	_, signedIn, err := l.run(ctx, l.commands[harness].status)
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	if err != nil {
 		delete(l.status, harness)
 		return false, err
@@ -293,17 +324,20 @@ func (l *harnessLogins) asked(ctx context.Context, harness string) (bool, error)
 // status command says. Asked again within harnessStatusKept, it gives the
 // last answer and does not run the command again.
 func (l *harnessLogins) signedIn(ctx context.Context, harness string) (string, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
 	if _, listed := l.commands[harness]; !listed {
 		return "", strictjson.Refuse(awid.MachineActHarnessUnsupported, "harness")
 	}
-	if login := l.current[harness]; login != nil {
-		if state, _ := login.standing(); state == awid.HarnessLoginRunning {
-			return awid.HarnessSigningIn, nil
-		}
+	if l.runs(harness) {
+		return awid.HarnessSigningIn, nil
 	}
+	l.busy[harness].Lock()
+	defer l.busy[harness].Unlock()
+	if l.runs(harness) {
+		return awid.HarnessSigningIn, nil
+	}
+	l.mu.Lock()
 	last, kept := l.status[harness]
+	l.mu.Unlock()
 	signedIn := last.signedIn
 	if since := l.now().Sub(last.at); !kept || since < 0 || since >= harnessStatusKept {
 		var err error
@@ -321,8 +355,6 @@ func (l *harnessLogins) signedIn(ctx context.Context, harness string) (string, e
 // sign-in of that harness runs, and, unless replace, when the harness says
 // it is signed in already: a harness may sign out before it signs in.
 func (l *harnessLogins) start(ctx context.Context, owner, harness, method string, replace bool) (*harnessLogin, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
 	commands, listed := l.commands[harness]
 	if !listed {
 		return nil, strictjson.Refuse(awid.MachineActHarnessUnsupported, "harness")
@@ -331,10 +363,13 @@ func (l *harnessLogins) start(ctx context.Context, owner, harness, method string
 	if !listed {
 		return nil, strictjson.Refuse(awid.MachineActMethodUnsupported, "method")
 	}
-	if last := l.current[harness]; last != nil {
-		if state, _ := last.standing(); state == awid.HarnessLoginRunning {
-			return nil, strictjson.Refuse(awid.MachineActLoginInProgress, "a sign-in of %s runs", harness)
-		}
+	if l.runs(harness) {
+		return nil, strictjson.Refuse(awid.MachineActLoginInProgress, "a sign-in of %s runs", harness)
+	}
+	l.busy[harness].Lock()
+	defer l.busy[harness].Unlock()
+	if l.runs(harness) {
+		return nil, strictjson.Refuse(awid.MachineActLoginInProgress, "a sign-in of %s runs", harness)
 	}
 	if !replace {
 		signedIn, err := l.asked(ctx, harness)
@@ -362,11 +397,13 @@ func (l *harnessLogins) start(ctx context.Context, owner, harness, method string
 	login.pid = command.Process.Pid
 	// The sign-in may change what the harness's status says, and takes the
 	// place of an ended one.
+	l.mu.Lock()
 	delete(l.status, harness)
 	if last := l.current[harness]; last != nil {
 		last.output.wipe()
 	}
 	l.current[harness] = login
+	l.mu.Unlock()
 	started := l.now()
 	l.after(l.limit, func() { l.stopAtLimit(login) })
 	go l.wait(login, command, started)
@@ -382,9 +419,10 @@ func (l *harnessLogins) stopAtLimit(login *harnessLogin) {
 }
 
 // wait waits for a sign-in's command to end, asks the harness's own status
-// command what came of it, and has the sign-in forgotten: at once when it
-// was stopped at its limit, and otherwise harnessLoginKept later, or at its
-// limit if that is sooner.
+// command what came of it, and has the sign-in forgotten harnessLoginKept
+// later. The text of a sign-in stopped at its limit is gone at once, and
+// that of any other at its limit if that is sooner: no text outlives the
+// limit.
 func (l *harnessLogins) wait(login *harnessLogin, command *exec.Cmd, started time.Time) {
 	defer close(login.done)
 	err := command.Wait()
@@ -394,14 +432,15 @@ func (l *harnessLogins) wait(login *harnessLogin, command *exec.Cmd, started tim
 	stopped, cancelled := login.stopped, login.cancelled
 	login.mu.Unlock()
 	if stopped {
-		l.forget(login)
-		return
+		login.output.wipe()
 	}
-	l.mu.Lock()
+	l.busy[login.harness].Lock()
 	signedIn, asked := l.asked(context.Background(), login.harness)
-	l.mu.Unlock()
+	l.busy[login.harness].Unlock()
 	login.mu.Lock()
 	switch {
+	case stopped:
+		login.state = awid.HarnessLoginStopped
 	case cancelled:
 		login.state = awid.HarnessLoginCancelled
 	case err == nil:
@@ -413,7 +452,10 @@ func (l *harnessLogins) wait(login *harnessLogin, command *exec.Cmd, started tim
 		login.signedIn = &signedIn
 	}
 	login.mu.Unlock()
-	l.after(min(l.kept, max(l.limit-l.now().Sub(started), 0)), func() { l.forget(login) })
+	if left := l.limit - l.now().Sub(started); !stopped && left < l.kept {
+		l.after(max(left, 0), login.output.wipe)
+	}
+	l.after(l.kept, func() { l.forget(login) })
 }
 
 // forget drops a sign-in and its text.
@@ -488,20 +530,21 @@ func (l *harnessLogins) cancel(owner, id string) (*harnessLogin, error) {
 // logout runs harness's own sign-out command, and returns whether it exited
 // 0 and what it printed.
 func (l *harnessLogins) logout(ctx context.Context, harness string) (string, []byte, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
 	commands, listed := l.commands[harness]
 	if !listed {
 		return "", nil, strictjson.Refuse(awid.MachineActHarnessUnsupported, "harness")
 	}
-	if running := l.current[harness]; running != nil {
-		if state, _ := running.standing(); state == awid.HarnessLoginRunning {
-			return "", nil, strictjson.Refuse(awid.MachineActLoginInProgress, "a sign-in of %s runs", harness)
-		}
+	if l.runs(harness) {
+		return "", nil, strictjson.Refuse(awid.MachineActLoginInProgress, "a sign-in of %s runs", harness)
+	}
+	l.busy[harness].Lock()
+	defer l.busy[harness].Unlock()
+	if l.runs(harness) {
+		return "", nil, strictjson.Refuse(awid.MachineActLoginInProgress, "a sign-in of %s runs", harness)
 	}
 	text, ok, err := l.run(ctx, commands.logout)
 	// The sign-out may change what the harness's status says.
-	delete(l.status, harness)
+	l.said(harness)
 	if err != nil {
 		return "", nil, err
 	}

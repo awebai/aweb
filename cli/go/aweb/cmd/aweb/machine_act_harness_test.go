@@ -474,8 +474,12 @@ func TestAMachineStopsAHarnessSignInAtItsLimit(t *testing.T) {
 	if !processGone(login.pid) {
 		t.Fatalf("the command started as PID %d still runs after its limit", login.pid)
 	}
-	_, answer := w.status(started.LoginID, 0)
-	w.refusedWith(answer, awid.MachineActLoginUnknown, "the status of a sign-in stopped at its limit")
+	// Its owner is told it was stopped, with none of its text.
+	act, answer := w.status(started.LoginID, 0)
+	stopped, text := w.answered(act, answer)
+	if stopped.State != awid.HarnessLoginStopped || stopped.SignedIn == nil || *stopped.SignedIn || text != "" {
+		t.Fatalf("a sign-in stopped at its limit answered %+v with %q", stopped, text)
+	}
 	// The harness is free for a new sign-in.
 	if again, _ := w.start("device", nil); again.LoginID == started.LoginID {
 		t.Fatal("a new sign-in was given the stopped one's id")
