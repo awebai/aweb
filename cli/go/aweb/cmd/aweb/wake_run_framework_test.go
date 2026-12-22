@@ -12,6 +12,7 @@ import (
 
 	"github.com/awebai/aw/aweb/internal/frameworkbundle"
 	"github.com/awebai/aw/aweb/internal/frameworkbundle/frameworktest"
+	"github.com/awebai/aw/aweb/internal/wake"
 )
 
 // buildBoundAweb builds dir/aweb with binding stamped into it, as the release
@@ -126,8 +127,11 @@ func copyExecutable(t *testing.T, from, to string) string {
 }
 
 // A managed start proves the framework before it takes the store lock: each
-// failed step is refused with wake_service_path naming the step and the
-// reinstall, and leaves no lock, socket or worker behind.
+// failed step is refused with wake_service_path naming the step and its
+// repair (the reinstall, or for the interpreter `aweb wake service install`
+// with the wanted Node.js first on PATH, aweb-aeih), and leaves no lock,
+// socket or worker behind. A retargeted link is accepted now (aweb-aeih,
+// TestCheckNodeFollowsALinkItsOwnerRetargets); a link to nothing is refused.
 func TestWakeRunRefusesAFrameworkThatFailsItsProofBeforeTheLock(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
@@ -140,7 +144,7 @@ func TestWakeRunRefusesAFrameworkThatFailsItsProofBeforeTheLock(t *testing.T) {
 	older := frameworktest.Dir(t)
 	writeFileMode(t, filepath.Join(older, "node"), "#!/bin/sh\necho v20.18.0\n", 0o755)
 	link := filepath.Join(frameworktest.Dir(t), "node")
-	if err := os.Symlink(framework.Node, link); err != nil {
+	if err := os.Symlink(filepath.Join(filepath.Dir(link), "removed", "node"), link); err != nil {
 		t.Fatal(err)
 	}
 	cases := []struct {
@@ -168,8 +172,8 @@ func TestWakeRunRefusesAFrameworkThatFailsItsProofBeforeTheLock(t *testing.T) {
 		{"no host interpreter", func(t *testing.T) string { return bin }, nil, nil, "--framework-node"},
 		{"an unsupported interpreter", func(t *testing.T) string { return bin },
 			[]string{"--framework-node", filepath.Join(older, "node")}, nil, "E_NODE_UNSUPPORTED"},
-		{"a retargeted interpreter", func(t *testing.T) string { return bin },
-			[]string{"--framework-node", link}, nil, "is not its canonical path"},
+		{"an interpreter link to nothing", func(t *testing.T) string { return bin },
+			[]string{"--framework-node", link}, nil, "which does not exist"},
 		// Last: it alters the release's framework.
 		{"an altered dependency", func(t *testing.T) string {
 			writeFileMode(t, filepath.Join(filepath.Dir(framework.Launcher), "lib.js"), "module.exports = 2;\n", 0o644)
@@ -187,7 +191,11 @@ func TestWakeRunRefusesAFrameworkThatFailsItsProofBeforeTheLock(t *testing.T) {
 			before, _ := os.ReadFile(lock)
 			r := w.runBinary(tc.bin(t), tc.env, "", append([]string{"--json", "wake", "run"}, tc.args...)...)
 			wantRefused(t, r, "wake_service_path")
-			for _, want := range []string{tc.detail, "managed_start", "reinstall"} {
+			repair := "reinstall"
+			if strings.Contains(r.stdout, "at step interpreter") {
+				repair = wake.RepairInterpreter
+			}
+			for _, want := range []string{tc.detail, "managed_start", repair} {
 				if !strings.Contains(r.stdout, want) {
 					t.Fatalf("the refusal does not say %q: %s", want, r.stdout)
 				}

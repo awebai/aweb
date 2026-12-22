@@ -99,7 +99,13 @@ func (c *Client) PostAgentInvitation(ctx context.Context, operation AgentInvitat
 			if c.grantID != "" || len(c.signingKey) != ed25519.PrivateKeySize || c.did == "" {
 				return errors.New("this request requires the prepared subject's identity key; select its original home")
 			}
-			for name, value := range onboardingDIDKeyHeaders(req.Method, req.URL.Path, body, c.signingKey) {
+			// The proof names the origin of the server this request goes to, as
+			// the mint's does, so it cannot be replayed at another service.
+			headers, err := DIDKeyRequestHeadersForAudience(req.Method, req.URL.Path, req.URL.Scheme+"://"+req.URL.Host, body, c.signingKey)
+			if err != nil {
+				return errors.New("could not sign the request for its server; select an HTTP(S) invitation API base")
+			}
+			for name, value := range headers {
 				req.Header.Set(name, value)
 			}
 		}

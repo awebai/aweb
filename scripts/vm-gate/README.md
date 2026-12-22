@@ -432,15 +432,41 @@ inventory, including resolved dependencies, to the reference manifest and
 record the comparison digest in `package_delta_sha256`. Activate the reviewed
 raw disk digest, manifest and package comparison together.
 
-The guest's size is measured, not configured. When it admits a run, the host
-script reads its own CPU count and memory: the guest gets every CPU, and the
-host keeps an eighth of its memory (at least 2 GiB) plus QEMU's own 4 GiB. The
-admission record carries the guest size. Inside the guest each gate measures
-its own Docker engine (`vm_gate/budget.py`), so nothing names a machine or
-assumes a size.
+Whole-host runs get the measured CPUs and memory the host can spare. The
+host keeps an eighth of its memory (at least 2 GiB), and each running QEMU
+reserves another 4 GiB beyond its guest memory. Whole-host runs, including
+the scale harness, hold the existing exclusive lock.
+
+For package or attended branch commands, `vm-gate run --target merak
+--merak-slot 1 ...` selects an optional bounded slot. The operator's
+`merak.slots` object defines the available slots (positive integer keys written
+as strings) and their limits. For example, a three-slot package profile for
+the 12-CPU, 62.1 GiB Merak host is:
+
+```json
+{
+  "1": {"cpus": 4, "memory_mib": 14336},
+  "2": {"cpus": 4, "memory_mib": 14336},
+  "3": {"cpus": 4, "memory_mib": 14336}
+}
+```
+
+The host refuses a busy slot or any allocation that would exceed measured
+CPU or memory capacity after counting active guests, each launcher's
+overhead and the host memory reserve. A slot stays locked until its own
+teardown, and the host holds a shared lock to exclude whole-host runs.
+An interrupted controller's recorded allocation remains until its exact
+run is reconciled, even if its slot leaves the configured profile. Drain
+and reconcile bounded runs before switching all bound-slot launchers to
+this version. Older helpers only count reservations for slots 1 and 2, so
+upgrade them before starting any guest in a higher-numbered slot. The
+admission record names the slot and size. The
+bounded receipt also records launcher cgroup CPU time, throttling, peak
+memory and peak overlay allocation. Continue to preflight staging and
+disk space per run.
 
 Place the verified disk at `~/.local/share/aweb-gates/base/<sha256>.raw` with
-mode 0444. Merak holds one slot from admission through cleanup. Each invocation
+mode 0444. Each invocation
 boots a new writable overlay and NoCloud seed under
 `~/.local/share/aweb-gates/runs/<run-id>`. The controller reaches the guest SSH listener through the launcher container’s
 loopback interface using the pinned host connection. The controller checks both SSH pins and runs the shared Linux
