@@ -35,11 +35,11 @@
  *
  *  State: <scope>/.agents/schedules/triggers.json (gitignored with the schedule state). */
 import { hostRunAdmissionOpen, hostRunChildArgs } from "./host-run-admission.mjs";
+import { kernelCommand } from "./kernel-command.mjs";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { readDefinitions, writeDefinitions, stateDir, withScopeLock, childEnv, parseEnvelopeText, schedulerStatus, readRegistry, definitionsPath, runWarnings } from "./schedule.mjs";
 import { herdrSettingRemoved } from "./errors.mjs";
 import { MODEL_RE, SNAPSHOT_MAX_AGE_MS, automationError, baseRow, localEntry, localId, parseOwner, qualifiedId, soulOriginOf, validateDescription } from "./automations.mjs";
@@ -95,7 +95,6 @@ const TICK_POLL_DEADLINE_MS = 50_000;
 /** A capability-source trigger's state keeps at most this many of the last poll's invalid events,
  *  and of its skipped items, for status. */
 const KEPT_INVALID_EVENTS = 20, KEPT_SKIPPED = 100;
-const OATS_BIN = join(dirname(fileURLToPath(import.meta.url)), "..", "bin", "oats.mjs");
 /** A triggered instance name is at most 61 characters: spawn de-duplicates a taken name with
  *  `-2`, `-3`, … and never rewrites one, so 3 of MAX_INSTANCE_NAME are kept for that suffix. */
 export const TRIGGER_NAME_MAX = MAX_INSTANCE_NAME - 3;
@@ -857,7 +856,7 @@ function retainFired(ts) {
 /** Run a child `oats` in the deployment: COMMAND_TIMEOUT_MS and SIGTERM unless `timeoutMs` and
  *  `killSignal` say otherwise; `env` adds to the child's environment. */
 function runOats(ws, argv, io, { timeoutMs = io?.commandTimeoutMs || COMMAND_TIMEOUT_MS, killSignal = "SIGTERM", env = {} } = {}) {
-  const r = spawnSync(process.execPath, hostRunChildArgs(io?.oatsBin || OATS_BIN, argv), { cwd: ws, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: timeoutMs, killSignal, maxBuffer: 16 * 1024 * 1024, env: { ...childEnv(), ...env } });
+  const r = spawnSync(process.execPath, hostRunChildArgs(io?.oatsBin || kernelCommand(), argv), { cwd: ws, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: timeoutMs, killSignal, maxBuffer: 16 * 1024 * 1024, env: { ...childEnv(), ...env } });
   const timedOut = r.error?.code === "ETIMEDOUT" || (r.status === null && r.signal === killSignal);
   return { envelope: parseEnvelopeText(r.stdout), timedOut, status: r.status, stderr: String(r.stderr || "") };
 }

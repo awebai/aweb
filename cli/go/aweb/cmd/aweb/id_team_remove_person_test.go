@@ -55,7 +55,12 @@ func TestRemovingAPersonStopsTheirAgents(t *testing.T) {
 		t.Fatalf("the removal answered %+v", out)
 	}
 	text := formatTeamRemoveMember(out)
-	for _, want := range []string{"Also revoked, as it answers to this person: laptop", "Not attributable from the registry; revoke by --cert-id if they are this person's:", "helper (", "Removal:     partial"} {
+	wants := []string{"Also revoked, as it answers to this person: laptop", "helper (", "Removal:     partial",
+		"Still in the team, as the registry does not tie them to this person. Only once you have confirmed one is theirs, remove it from the same home, with the --founder-home or --registry you gave here, if any:"}
+	for _, member := range out.Unattributed {
+		wants = append(wants, "    aweb id team remove-member --team crew --namespace "+w.op.domain+" --cert-id "+member.CertificateID+"\n")
+	}
+	for _, want := range wants {
 		if !strings.Contains(text, want) {
 			t.Fatalf("the removal's text lacks %q:\n%s", want, text)
 		}

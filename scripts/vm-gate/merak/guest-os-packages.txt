@@ -1,0 +1,16 @@
+ca-certificates
+curl
+git
+make
+python3
+jq
+openssh-server
+tar
+gzip
+coreutils
+procps
+iproute2
+lsof
+time
+g++
+unzip

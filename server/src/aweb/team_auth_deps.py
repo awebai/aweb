@@ -970,6 +970,13 @@ def _reusable_identity(row, cert_info: dict, admitted) -> dict | None:
         covering.add(admitted.identity.statement.issuer)
     if has_facts and row["standing_identity_issuer"] not in covering:
         return None
+    # A local seat's chain is committed only by its nearest registered
+    # identity's ID statement. Its team statement attests its team certificate,
+    # which a revocation of that identity, such as its machine's, does not end:
+    # the certificate names no did:aw to bind it by. Without an admitted ID
+    # statement, the chain keeps its live check (aweb-aehq).
+    if not did_aw and row["standing_id_chain"] and admitted.identity is None:
+        return None
     return {
         "did_aw": did_aw,
         "address": row["standing_address"] or "",

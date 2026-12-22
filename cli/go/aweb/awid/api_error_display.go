@@ -3,6 +3,7 @@ package awid
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -149,4 +150,33 @@ func isHTMLResponse(body, contentType string) bool {
 	lowerBody := strings.ToLower(strings.TrimSpace(body))
 	lowerType := strings.ToLower(contentType)
 	return strings.Contains(lowerType, "text/html") || strings.Contains(lowerType, "application/xhtml+xml") || strings.HasPrefix(lowerBody, "<html") || strings.HasPrefix(lowerBody, "<!doctype html")
+}
+
+// revokedIdentity is the team's refusal of a request whose team certificate,
+// or a key in whose chain, the registry has revoked: the server answers 403
+// {"detail":"revoked"} (server team_auth_deps.py) for a membership ended and
+// for a machine removed alike, so the sentence names both (aweb-aehv).
+const revokedIdentity = "The team refuses this identity: its team membership, or the machine it was started on, has been revoked. " +
+	"If it is an agent, aweb status in its organisation's directory says whether it can start again."
+
+// refusalSentence is the sentence that stands for a refusal whose body the
+// client recognises exactly, or "" for any other.
+func refusalSentence(status int, body string) string {
+	if status != http.StatusForbidden {
+		return ""
+	}
+	var answer struct {
+		Detail string `json:"detail"`
+	}
+	if json.Unmarshal([]byte(body), &answer) != nil || answer.Detail != "revoked" {
+		return ""
+	}
+	return revokedIdentity
+}
+
+// IsRevokedRefusal reports whether err is the team's refusal of a revoked
+// identity: 403 {"detail":"revoked"} (aweb-aehv).
+func IsRevokedRefusal(err error) bool {
+	var e *APIError
+	return errors.As(err, &e) && refusalSentence(e.StatusCode, e.Body) != ""
 }

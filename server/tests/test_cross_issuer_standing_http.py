@@ -116,6 +116,13 @@ async def test_the_team_statement_alone_does_not_admit_a_cross_issuer_member(sta
 
     assert response.status_code == 401, response.text
     assert _code(response) == "standing_invalid"
+    # The words say what is missing and who keeps it, not to fetch it
+    # (aweb-adyx.43.3.1); a malformed array keeps the shape detail.
+    assert "carries none" in response.json()["detail"]["message"]
+    malformed = await stack.get_team(member, [team, team, team])
+    assert _code(malformed) == "standing_invalid"
+    assert "carries none" not in malformed.json()["detail"]["message"]
+    assert "standing must be an array" in malformed.json()["detail"]["message"]
 
 
 @pytest.mark.asyncio
