@@ -17,10 +17,13 @@ import (
 
 // A thread's state line (reyero.app-threads, "Three quiet lines, v1", "A
 // thread's state"): an agent's mail whose body is `state: ` and one word,
-// working, waiting, idle or read, and then a note. working and read are signs
-// of a turn, which the stream bridge sends. waiting and idle say what is next
-// in the thread when no turn runs: `mail state` sends them, and the thread
-// state's field `state` gives the newest of them (foldThreadStateLine).
+// working, waiting, idle or read, and then a note. working says that the agent
+// works on the thread's matter now: the stream bridge sends it while a turn
+// that the person's mail started runs, and `mail state working` sends it for
+// any other work on the matter. read is the bridge's alone. waiting and idle
+// say what is next in the thread when no turn runs: `mail state` sends them,
+// and the thread state's field `state` gives the newest of them
+// (foldThreadStateLine).
 //
 // A waiting line names what it waits for in its second line, `on: <kind>:<id>`
 // (waitOn): a thread, an agent or a Task. Readers that know only the first
@@ -236,12 +239,12 @@ type stateLine struct {
 
 // stateLineBody is the line that `mail state` sends for args and --on (onSet:
 // whether --on was given) into conversationID: `waiting` with an optional
-// note and what it waits for, or `idle` alone. working and read are the
+// note and what it waits for, or `working` or `idle` alone. read is the
 // bridge's. It reads nothing; a thing that names the person is refused by
 // waitsOnPerson, which reads.
 func stateLineBody(args []string, onValue string, onSet bool, conversationID string) (stateLine, error) {
 	if len(args) == 0 {
-		return stateLine{}, usage(`mail state takes waiting ["<note>"] --on <thing>, or idle`)
+		return stateLine{}, usage(`mail state takes waiting ["<note>"] --on <thing>, working, or idle`)
 	}
 	switch word := args[0]; word {
 	case "waiting":
@@ -287,10 +290,18 @@ func stateLineBody(args []string, onValue string, onSet bool, conversationID str
 			return stateLine{}, refuse(codeIdleNamesNothing, "mail state idle takes no --on: nothing follows in the thread, so it waits for nothing")
 		}
 		return stateLine{body: stateLinePrefix + "idle"}, nil
-	case "working", "read":
-		return stateLine{}, usage("%s is a sign of a turn, which the bridge sends: mail state takes waiting or idle", word)
+	case "working":
+		if len(args) != 1 {
+			return stateLine{}, usage("mail state working takes no note")
+		}
+		if onSet {
+			return stateLine{}, usage("mail state working takes no --on: it says that you work on the thread's matter now, and waits for nothing")
+		}
+		return stateLine{body: stateLinePrefix + "working"}, nil
+	case "read":
+		return stateLine{}, usage("read is the stream bridge's line, which nobody else sends: mail state takes waiting, working or idle")
 	default:
-		return stateLine{}, usage("mail state takes waiting or idle, not %q", word)
+		return stateLine{}, usage("mail state takes waiting, working or idle, not %q", word)
 	}
 }
 
@@ -492,24 +503,29 @@ type mailStateAnswer struct {
 }
 
 // newMailStateCmd is `mail state`: it sends a thread's state line, `state:
-// waiting [<note>]` and `on: <kind>:<id>`, or `state: idle`, into the
-// conversation, as `mail send --conversation-id` sends a mail
+// waiting [<note>]` and `on: <kind>:<id>`, `state: working` or `state: idle`,
+// into the conversation, as `mail send --conversation-id` sends a mail
 // (continueMailConversation). Only an agent's mail is a state line, so the
 // command has no person flags.
 func newMailStateCmd() *cobra.Command {
 	var conversationID, on string
 	cmd := &cobra.Command{
-		Use:   `state (waiting ["<note>"] --on <thing> | idle) --conversation-id <id>`,
-		Short: "Say what a thread waits for, or that nothing follows in it",
+		Use:   `state (waiting ["<note>"] --on <thing> | working | idle) --conversation-id <id>`,
+		Short: "Say what a thread waits for, that you work on it, or that nothing follows in it",
 		Long: "Send a thread's state line into its conversation: `state: waiting` when the thread's\n" +
-			"work goes on without you, with --on naming what it waits for, or `state: idle` when\n" +
-			"nothing follows from you.\n\n" +
+			"work goes on without you, with --on naming what it waits for; `state: working` when you\n" +
+			"work on the thread's matter now; or `state: idle` when nothing follows from you.\n\n" +
 			"--on is thread:<conversation_id> (another thread), agent:<name> (an agent that has the\n" +
 			"work) or task:<slug> (a Task). It is never the person: to wait for the person, ask a\n" +
 			"question (aweb mail ask). It is never you, nor this thread: such a wait never ends. The note is optional: one line of at most 120 characters.\n" +
 			"The line is `state: waiting <note>`, then a second line `on: <kind>:<id>`.\n\n" +
-			"working and read are signs of a turn, which the stream bridge sends. The thread's state\n" +
-			"(mail show --json) gives the newest waiting or idle line as `state`, with `on`.",
+			"The stream bridge sends working, and read, only for a turn that the person's mail\n" +
+			"started. For other work on the thread's matter (a timer, another agent's mail), send\n" +
+			"mail state working yourself, and again about every 2 minutes in a long job: the app\n" +
+			"stops showing working 3 minutes after the last sign. It takes no note and no --on.\n" +
+			"Nobody sends read but the bridge.\n\n" +
+			"The thread's state (mail show --json) gives the newest waiting or idle line as `state`,\n" +
+			"with `on`.",
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := strings.TrimSpace(conversationID)

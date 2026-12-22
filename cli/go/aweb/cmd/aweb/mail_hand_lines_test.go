@@ -1,0 +1,315 @@
+package main
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/awebai/aw/aweb/awid"
+)
+
+// An agent's mail whose first line is a line that a command writes is
+// refused with the command to use; only the first line counts, the other
+// lines are not this check's, and the bridge's own state lines go.
+func TestHandLineRefusal(t *testing.T) {
+	const thread = "1a1a1a1a-2222-4333-8444-555555555555"
+	refused := []struct{ body, code, way string }{
+		{"task: task-d13-28", codeTaskLineByHand, "--conversation-id " + thread + " --task <slug|none>"},
+		{"task: none", codeTaskLineByHand, "--task"},
+		{"task: Not A Slug", codeTaskLineByHand, "--task"},
+		{"  \n\ttask: task-d13-28\nmore", codeTaskLineByHand, "--task"},
+		{"task: x\r\n", codeTaskLineByHand, "--task"},
+		{"parent: " + thread, codeParentLineByHand, "--parent"},
+		{"parent: none", codeParentLineByHand, "--conversation-id " + thread + " --parent <conversation_id|none>"},
+		{"\nparent: junk", codeParentLineByHand, "--parent"},
+		{"state: working", codeWorkingLineByHand, "aweb mail state working --conversation-id " + thread},
+		{"state: working on the fix", codeWorkingLineByHand, "aweb mail state working"},
+		{"  state: working\r\n", codeWorkingLineByHand, "aweb mail state working"},
+		{"state: read", codeReadLineByHand, "the stream bridge sends"},
+		{"state: read\nmore", codeReadLineByHand, "the stream bridge sends"},
+	}
+	for _, tc := range refused {
+		err := handLineRefusal(tc.body, thread, false)
+		if err == nil || err.code != tc.code || err.exit != 2 {
+			t.Errorf("%q: %v; want %s, exit 2", tc.body, err, tc.code)
+			continue
+		}
+		if !strings.Contains(err.message, tc.way) || !strings.HasSuffix(err.message, "nothing was sent") {
+			t.Errorf("%q: the refusal names no way: %s", tc.body, err.message)
+		}
+		if strings.Contains(err.message, streamBridgeEnv) {
+			t.Errorf("%q: the refusal names the bridge's mark: %s", tc.body, err.message)
+		}
+	}
+	// A new thread has no ID yet: the way says where it goes.
+	if err := handLineRefusal("task: x", unknownConversation, false); err == nil || !strings.Contains(err.message, "--conversation-id <conversation_id> --task") {
+		t.Errorf("a new thread's task line: %v", err)
+	}
+	passes := []string{
+		"agent: weasley-fix | The fix of the count\ntask: task-d13-28",
+		"starting: luna-threads | Threads in aweb\ntask: task-d13-28",
+		"thinking: I look at the branch", "points: Two to go\n<items boxes><item>One</item></items>",
+		"title: Threads in aweb", "moved: " + thread, "dropped: " + thread,
+		"state: waiting for the review\non: task:fix-the-count", "state: idle", "state: workingly", "state:working",
+		"Task: the fix", "The task: the fix", "tasks: two", "Parent: the thread", "State: working", "State: read",
+		"My answer.\ntask: x", "My answer.\nstate: working", "",
+	}
+	for _, body := range passes {
+		if err := handLineRefusal(body, thread, false); err != nil {
+			t.Errorf("%q: %v", body, err)
+		}
+	}
+	// The bridge sends its own working and read lines; it writes no task or
+	// parent line.
+	for _, body := range []string{"state: working", "state: read"} {
+		if err := handLineRefusal(body, thread, true); err != nil {
+			t.Errorf("the bridge's %q: %v", body, err)
+		}
+	}
+	for _, body := range []string{"task: x", "parent: none"} {
+		if err := handLineRefusal(body, thread, true); err == nil {
+			t.Errorf("the bridge's mark let %q through", body)
+		}
+	}
+}
+
+// The decision reads who only for a body that it would refuse: a mail of the
+// agent's own person is a message, and a read that fails refuses.
+func TestHandLineCheck(t *testing.T) {
+	const thread = "1a1a1a1a-2222-4333-8444-555555555555"
+	person := "did:aw:person"
+	calls := 0
+	who := func(err error) func() (whoAnswer, error) {
+		return func() (whoAnswer, error) {
+			calls++
+			return whoAnswer{IDChainResult: awid.IDChainResult{Outcome: string(awid.IDChainOutcomeNearestHuman), HumanID: &person}}, err
+		}
+	}
+	if err := handLineCheck("The fix is in review.", thread, "did:aw:agent", false, who(nil)); err != nil || calls != 0 {
+		t.Fatalf("a message: %v, who read %d times", err, calls)
+	}
+	var r *refusal
+	if err := handLineCheck("task: x", thread, "did:aw:agent", false, who(nil)); !errors.As(err, &r) || r.code != codeTaskLineByHand || calls != 1 {
+		t.Fatalf("an agent's task line: %v, who read %d times", err, calls)
+	}
+	if err := handLineCheck("task: x", thread, person, false, who(nil)); err != nil {
+		t.Fatalf("the person's own mail: %v", err)
+	}
+	if err := handLineCheck("state: read", thread, person, false, who(errors.New("the registry did not answer"))); !errors.As(err, &r) || r.code != codeReadLineByHand {
+		t.Fatalf("a read of who that fails: %v", err)
+	}
+	if err := handLineCheck("state: read", thread, "did:aw:agent", true, who(nil)); err != nil {
+		t.Fatalf("the bridge's read line: %v", err)
+	}
+}
+
+// The bridge's mark has one name on both sides (stream-bridge.mjs sets it,
+// mail_hand_lines.go reads it).
+func TestBridgeSendEnvMatchesTheBridge(t *testing.T) {
+	path, err := filepath.Abs(filepath.Join("..", "..", "..", "..", "..", "framework", "oats-package", "capabilities", "aweb-messaging", "lib", "stream-bridge.mjs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `export const BRIDGE_SEND_ENV = "` + streamBridgeEnv + `";`; !strings.Contains(string(data), want) {
+		t.Fatalf("stream-bridge.mjs has no %s", want)
+	}
+}
+
+func TestTaskFlag(t *testing.T) {
+	for raw, want := range map[string]string{"task-d13-28": "task-d13-28", " none ": "none", "a": "a", strings.Repeat("a", 64): strings.Repeat("a", 64)} {
+		if got, err := taskFlag(raw); err != nil || got != want {
+			t.Errorf("%q: %q, %v; want %q", raw, got, err, want)
+		}
+	}
+	for _, raw := range []string{"", " ", "-task", "Task", "task_1", "task d13", strings.Repeat("a", 65), "None", "task\nx"} {
+		var r *refusal
+		if _, err := taskFlag(raw); !errors.As(err, &r) || r.code != codeTaskInvalid || r.exit != 2 || !strings.Contains(r.message, "nothing was sent") {
+			t.Errorf("%q: %v; want %s, exit 2", raw, err, codeTaskInvalid)
+		}
+	}
+}
+
+// The task line's ID is the parent line's rule with the name "task":
+// Python's str(uuid.uuid5(uuid.UUID(message_id), "task")).
+func TestTaskLineMessageID(t *testing.T) {
+	if got := taskLineMessageID("6f1c2a52-3b5e-4c1d-9a7e-0d2f4b8c1e93"); got != "769b40c7-c110-5915-9921-c38157fd21c3" {
+		t.Fatalf("taskLineMessageID = %s", got)
+	}
+	if taskLineMessageID("not-a-uuid") != "" {
+		t.Fatal("an ID that is no UUID derives one")
+	}
+}
+
+// sendMailWithLines' orders, IDs and answers: the parent line, then the task
+// line; a parent opens a new thread; with no body the last line is the mail.
+func TestSendMailWithLines(t *testing.T) {
+	const (
+		child  = "22222222-3333-4444-8555-666666666666"
+		parent = "11111111-2222-4333-8444-555555555555"
+		chosen = "6f1c2a52-3b5e-4c1d-9a7e-0d2f4b8c1e93"
+	)
+	type sent struct {
+		body, conversation, subject, to, id string
+		opens                               bool
+		act                                 bool
+	}
+	record := func(log *[]sent) mailRequestSender {
+		return func(r *awid.SendMessageRequest) (*awid.SendMessageResponse, error) {
+			*log = append(*log, sent{body: r.Body, conversation: r.ConversationID, subject: r.Subject, to: r.ToStableID, id: r.MessageID, opens: r.NewConversation, act: r.ThreadAct != nil})
+			return &awid.SendMessageResponse{ConversationID: child, MessageID: "m" + string(rune('0'+len(*log)))}, nil
+		}
+	}
+	newThread := func() *awid.SendMessageRequest {
+		return &awid.SendMessageRequest{Subject: "Fix the count", Body: "Hello", ToStableID: "did:aw:person", NewConversation: true, ConversationID: child, ThreadAct: &awid.ThreadAct{Act: awid.ThreadAsk}}
+	}
+	inThread := func() *awid.SendMessageRequest {
+		return &awid.SendMessageRequest{Body: "Hello", ConversationID: child, ToStableID: "did:aw:person"}
+	}
+	for _, tc := range []struct {
+		name         string
+		req          *awid.SendMessageRequest
+		parent, task string
+		bodyless     bool
+		want         []string
+		lines        []string
+		answer       string
+	}{
+		{"new thread, parent and task", newThread(), parent, "task-d13-28", false, []string{"parent: " + parent, "task: task-d13-28", "Hello"}, []string{"parent", "task"}, "m3"},
+		{"new thread, task alone", newThread(), "", "task-d13-28", false, []string{"Hello", "task: task-d13-28"}, []string{"task"}, "m1"},
+		{"new thread, parent none and task", newThread(), "none", "none", false, []string{"Hello", "parent: none", "task: none"}, []string{"parent", "task"}, "m1"},
+		{"new thread, parent alone (as before)", newThread(), parent, "", false, []string{"parent: " + parent, "Hello"}, []string{"parent"}, "m2"},
+		{"thread, task and body", inThread(), "", "task-d13-28", false, []string{"task: task-d13-28", "Hello"}, []string{"task"}, "m2"},
+		{"thread, parent, task and body", inThread(), parent, "task-d13-28", false, []string{"parent: " + parent, "task: task-d13-28", "Hello"}, []string{"parent", "task"}, "m3"},
+		{"thread, parent and body (as before)", inThread(), parent, "", false, []string{"Hello", "parent: " + parent}, []string{"parent"}, "m1"},
+		{"thread, task alone", inThread(), "", "task-d13-28", true, []string{"task: task-d13-28"}, []string{"task"}, "m1"},
+		{"thread, parent and task alone", inThread(), parent, "task-d13-28", true, []string{"parent: " + parent, "task: task-d13-28"}, []string{"parent", "task"}, "m2"},
+		{"thread, parent alone (as before)", &awid.SendMessageRequest{Body: "parent: " + parent, ConversationID: child, ToStableID: "did:aw:person"}, parent, "", true, []string{"parent: " + parent}, []string{"parent"}, "m1"},
+		{"no line", inThread(), "", "", false, []string{"Hello"}, nil, "m1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var log []sent
+			resp, lines, err := sendMailWithLines(record(&log), tc.req, tc.parent, tc.task, tc.bodyless)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bodies := make([]string, len(log))
+			for i, s := range log {
+				bodies[i] = s.body
+				// Only the first mail of a new thread opens it, with its title
+				// and recipient; the rest continue it. Only the question is
+				// the act.
+				if s.opens != (i == 0 && tc.req.Subject != "") || s.conversation != child {
+					t.Errorf("mail %d %q: opens=%v conversation=%s", i, s.body, s.opens, s.conversation)
+				}
+				// After a new thread's opening the rest continue it with no
+				// recipient; in a thread that exists each is addressed as
+				// the mail is.
+				if tc.req.Subject != "" && i > 0 && (s.to != "" || s.subject != "Re: Fix the count") {
+					t.Errorf("mail %d %q continues with to=%q subject=%q", i, s.body, s.to, s.subject)
+				}
+				if tc.req.Subject == "" && s.to != tc.req.ToStableID {
+					t.Errorf("mail %d %q in the thread is to %q; want %q", i, s.body, s.to, tc.req.ToStableID)
+				}
+				if s.act != (s.body == "Hello" && tc.req.ThreadAct != nil) {
+					t.Errorf("mail %d %q: act=%v", i, s.body, s.act)
+				}
+			}
+			if strings.Join(bodies, "|") != strings.Join(tc.want, "|") {
+				t.Fatalf("sent %q; want %q", bodies, tc.want)
+			}
+			if strings.Join(lines, ",") != strings.Join(tc.lines, ",") || resp.MessageID != tc.answer || resp.ConversationID != child {
+				t.Fatalf("answer %+v, lines %q; want %s, %q", resp, lines, tc.answer, tc.lines)
+			}
+		})
+	}
+
+	// Under a chosen ID each line has its derived ID, and the mail the
+	// chosen one; with no body the last line is the mail.
+	var log []sent
+	req := inThread()
+	chooseMessageID(req, chosen)
+	if _, _, err := sendMailWithLines(record(&log), req, parent, "task-d13-28", false); err != nil {
+		t.Fatal(err)
+	}
+	if len(log) != 3 || log[0].id != parentLineMessageID(chosen) || log[1].id != taskLineMessageID(chosen) || log[2].id != chosen {
+		t.Fatalf("IDs %+v", log)
+	}
+	log = nil
+	req = inThread()
+	chooseMessageID(req, chosen)
+	if _, _, err := sendMailWithLines(record(&log), req, parent, "task-d13-28", true); err != nil {
+		t.Fatal(err)
+	}
+	if len(log) != 2 || log[0].id != parentLineMessageID(chosen) || log[1].id != chosen || log[1].body != "task: task-d13-28" {
+		t.Fatalf("bodyless IDs %+v", log)
+	}
+}
+
+// A send that fails after the thread exists names the thread and what did
+// not go, and never asks to open the thread again.
+func TestSendMailWithLinesFailure(t *testing.T) {
+	const (
+		child  = "22222222-3333-4444-8555-666666666666"
+		parent = "11111111-2222-4333-8444-555555555555"
+	)
+	failAt := func(n int) mailRequestSender {
+		calls := 0
+		return func(r *awid.SendMessageRequest) (*awid.SendMessageResponse, error) {
+			calls++
+			if calls == n {
+				return nil, errors.New("http 503")
+			}
+			return &awid.SendMessageResponse{ConversationID: child, MessageID: "m"}, nil
+		}
+	}
+	newThread := func() *awid.SendMessageRequest {
+		return &awid.SendMessageRequest{Subject: "Fix", Body: "Hello", ToStableID: "did:aw:person", NewConversation: true, ConversationID: child}
+	}
+	for _, tc := range []struct {
+		name         string
+		req          *awid.SendMessageRequest
+		parent, task string
+		at           int
+		want         []string
+		not          []string
+	}{
+		{"the task line after the parent opened it", newThread(), parent, "t", 2, []string{"thread " + child + " exists (its parent line opened it)", "the task line, the mail", "--conversation-id " + child, "never open the thread again"}, nil},
+		{"the mail after the parent and the task", newThread(), parent, "t", 3, []string{"thread " + child + " exists", "not sent, or not known to be sent: the mail.", "never open the thread again"}, []string{"the task line"}},
+		{"the task line after the mail opened it", newThread(), "", "t", 2, []string{"thread " + child + " exists (the mail opened it)", "to be sent: the task line.", "never open the thread again"}, []string{"the task line, the mail"}},
+		{"the mail in a thread", &awid.SendMessageRequest{Body: "Hello", ConversationID: child}, "", "t", 2, []string{"thread " + child + ": not sent, or not known to be sent: the mail."}, []string{"open"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := sendMailWithLines(failAt(tc.at), tc.req, tc.parent, tc.task, false)
+			if err == nil {
+				t.Fatal("no error")
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("%q lacks %q", err, want)
+				}
+			}
+			for _, not := range tc.not {
+				if strings.Contains(err.Error(), not) {
+					t.Errorf("%q says %q", err, not)
+				}
+			}
+		})
+	}
+	// The opening's own failure opened nothing: it is the send's error.
+	if _, _, err := sendMailWithLines(failAt(1), newThread(), parent, "t", false); err == nil || strings.Contains(err.Error(), "exists") {
+		t.Fatalf("the opening's failure: %v", err)
+	}
+}
+
+// asOlderClient makes the commands that run until the function that it gives
+// back is called send a line by hand, as a client before the check did.
+func asOlderClient() func() {
+	refuseHandLines = false
+	return func() { refuseHandLines = true }
+}

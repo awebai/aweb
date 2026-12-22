@@ -572,7 +572,7 @@ func TestResolveWhileItsMatterIsOpenOnTheService(t *testing.T) {
 	// A thread with a Task: children are checked, points are not.
 	task := agent("send", "--to-did", to, "--subject", "The sidebar", "--body", "I start on the sidebar.").thread(t).ConversationID
 	agent("send", "--conversation-id", task, "--body", list).thread(t)
-	agent("send", "--conversation-id", task, "--body", "task: task-d13-21").thread(t)
+	agent("send", "--conversation-id", task, "--task", "task-d13-21").thread(t)
 	under := agent("send", "--to-did", to, "--subject", "Sidebar review", "--body", "The review starts.", "--parent", task).thread(t).ConversationID
 	agent("resolve", task).refused(t, codeOpenChildren)
 	agent("resolve", under).thread(t)

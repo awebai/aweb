@@ -12,8 +12,8 @@ import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import {
-  BRIDGE_MARKER, BRIDGE_RULES, MAX_DRAFT_TEXT_BYTES, MAX_STEP_CHARS, ReplyText, awakeningTurn, draftOf, gateOf, isPersonAct, isAppSystemMessage, isStreamBridge, markReadArgs, modelThinkingOptions,
-  nextTurn, readAwakening, readBridgeArgs, readMailEvent, replyTarget, runBridge, stepText, stepWords, threadOfTurn, WaitingStore,
+  BRIDGE_MARKER, BRIDGE_RULES, BRIDGE_SEND_ENV, MAX_DRAFT_TEXT_BYTES, MAX_STEP_CHARS, ReplyText, awakeningTurn, draftOf, gateOf, isPersonAct, isAppSystemMessage, isStreamBridge, markReadArgs, modelThinkingOptions,
+  nextTurn, READ_LINE, readAwakening, readBridgeArgs, readMailEvent, replyTarget, runBridge, stepText, stepWords, threadOfTurn, WaitingStore, WORKING_LINE,
 } from "../oats-package/capabilities/aweb-messaging/lib/stream-bridge.mjs";
 
 const CAPABILITY = fileURLToPath(new URL("../oats-package/capabilities/aweb-messaging", import.meta.url));
@@ -182,6 +182,8 @@ const dir = process.env.STAND_IN_DIR;
 if (process.argv.includes("--help")) { console.log(existsSync(dir + "/no-echo") ? "Usage: claude [options]" : "Usage: claude [options]\\n  --replay-user-messages  Re-emit user messages"); process.exit(0); }
 if (!process.argv.includes("-p")) { console.log("stand-in claude " + process.argv.slice(2).join(" ")); process.exit(0); }
 appendFileSync(dir + "/claude-args.jsonl", JSON.stringify(process.argv.slice(2)) + "\\n");
+// The mark of the bridge's own state lines, if Claude got it (it must not: its commands would carry it).
+if ("AWEB_STREAM_BRIDGE" in process.env) appendFileSync(dir + "/claude-bridge-send", process.env.AWEB_STREAM_BRIDGE);
 const turns = JSON.parse(readFileSync(dir + "/turns.json", "utf8"));
 // With the file no-echo, a Claude that takes the flag and never echoes.
 const replay = process.argv.includes("--replay-user-messages") && !existsSync(dir + "/no-echo");
@@ -251,7 +253,7 @@ if (args[0] === "channel") {
   require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => appendFileSync(dir + "/drafts.jsonl", line + "\\n"));
 } else {
   const file = args.indexOf("--body-file");
-  appendFileSync(dir + "/client.jsonl", JSON.stringify({ home: argv[1], args, body: file < 0 ? null : readFileSync(args[file + 1], "utf8") }) + "\\n");
+  appendFileSync(dir + "/client.jsonl", JSON.stringify({ home: argv[1], args, body: file < 0 ? null : readFileSync(args[file + 1], "utf8"), bridgeSend: process.env.AWEB_STREAM_BRIDGE ?? null }) + "\\n");
   const drafts = args.includes("--draft-message-id"), chosen = drafts || args.includes("--message-id");
   if (chosen && existsSync(dir + "/refuse-chosen-id")) { console.error("aweb: a message ID is chosen only for a plain mail this identity signs; nothing was sent"); process.exit(1); }
   if (drafts && existsSync(dir + "/refuse-encrypted-reply")) { console.error("Error: Live drafts are plaintext: the server has read their text, so the reply that replaces them is not encrypted. Reply without --e2ee, or send an encrypted reply without --draft-message-id"); process.exit(1); }
@@ -335,7 +337,7 @@ async function bridge(t, { turns, awakenings = [], prompt = "", files = [], type
   const dir = earlier ?? realpathSync(mkdtempSync(join(tmpdir(), "stream-bridge-")));
   if (!earlier) t.after(() => rmSync(dir, { recursive: true, force: true }));
   const home = join(dir, "home"), bin = join(dir, "bin");
-  for (const name of ["claude-args.jsonl", "claude-turns.jsonl", "client.jsonl", "drafts.jsonl", "draft-args.jsonl", "own.json", "claude-order.jsonl", "shows.json", "shows-used", "later.jsonl", "stored.jsonl"]) rmSync(join(dir, name), { force: true });
+  for (const name of ["claude-args.jsonl", "claude-turns.jsonl", "client.jsonl", "drafts.jsonl", "draft-args.jsonl", "own.json", "claude-order.jsonl", "shows.json", "shows-used", "later.jsonl", "stored.jsonl", "claude-bridge-send"]) rmSync(join(dir, name), { force: true });
   mkdirSync(home, { recursive: true }); mkdirSync(bin, { recursive: true });
   for (const [name, source] of [["claude", CLAUDE], ["aweb", CLIENT]]) { writeFileSync(join(bin, name), source); chmodSync(join(bin, name), 0o755); }
   writeFileSync(join(dir, "turns.json"), JSON.stringify(turns));
@@ -1104,6 +1106,25 @@ test("a mail of the person that the turn answers with `[no reply]` gets one quie
   assert.deepEqual(acts(r), [`ack ${MAIL}`, "send --conversation-id", `reply ${MAIL}`, "show --conversation-id"], r.shown);
   assert.deepEqual(replies(r), [[MAIL, "state: read\n"]]);
   assert.ok(!r.client.at(-1).args.includes("--draft-message-id"), "the line is a mail of its own, not the drafts' reply");
+});
+
+// The client refuses a `state: working` and a `state: read` that an agent writes by hand
+// (mail_hand_lines.go); the bridge's own sends of them carry BRIDGE_SEND_ENV, and nothing else does.
+test("only the bridge's own working and read lines carry the mark that the client lets them through by, also when the bridge's environment has it", async (t) => {
+  const quiet = await bridge(t, { awakenings: [EVENT, mail(FROM_PERSON, "Ok. Keep going.")], turns: [[...TWO_LINES, text(0, "[no reply]")]], env: { [BRIDGE_SEND_ENV]: "1" } });
+  const answered = await bridge(t, { awakenings: [EVENT, mail(FROM_PERSON, "What is 2 + 2?")], turns: [[...TWO_LINES, text(0, "4.")]], env: { [BRIDGE_SEND_ENV]: "1" } });
+  for (const r of [quiet, answered]) {
+    assert.equal(r.status, 0, r.shown);
+    const marked = r.client.filter((c) => c.body === `${WORKING_LINE}\n` || c.body === `${READ_LINE}\n`);
+    assert.ok(marked.some((c) => c.body === `${WORKING_LINE}\n`), r.shown);
+    assert.deepEqual(marked.map((c) => c.bridgeSend), marked.map(() => "1"), "the bridge's state lines carry the mark");
+    const rest = r.client.filter((c) => !marked.includes(c));
+    assert.ok(rest.length >= 3, "the ack, the thinking lines and the gate's read run too");
+    assert.deepEqual(rest.map((c) => c.bridgeSend), rest.map(() => null), "no other run of the client carries it");
+    assert.equal(existsSync(join(r.dir, "claude-bridge-send")), false, "Claude, and so its commands, never get it");
+  }
+  assert.deepEqual(replies(quiet).at(-1), [MAIL, `${READ_LINE}\n`], quiet.shown);
+  assert.deepEqual(replies(answered).at(-1), [MAIL, "4.\n"], answered.shown);
 });
 
 test("a mail of the person whose turn writes no text gets the same quiet line", async (t) => {

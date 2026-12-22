@@ -148,7 +148,7 @@ const AWEB_USAGE = {
     "      --for-thread <conversation_id>  the thread it works for, with exactly one of the next two:",
     "      --thread-title <title>  it opens its own thread under that thread, with this title",
     "      --doing <what>      it opens no thread; what it does for that thread",
-    "      --for-task <slug>   with --doing only: the Task it does",
+    "      --for-task <slug>   the Task it does: in its agent line (--doing), or in the thread it opens (--thread-title)",
   ],
   status: ["  aweb status", "      Your agents here, and whether each is running.", "      --json --watch      the same as JSON, a line now and one at each change"],
   stop: ["  aweb stop <agent>", "      Stop an agent, and the agents it started.", "      --no-recursive      stop it alone"],

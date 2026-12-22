@@ -759,8 +759,16 @@ with the person while no turn of its own runs:
 
 ```bash
 aweb mail state waiting ["<note>"] --on <thing> --conversation-id <conversation_id>
+aweb mail state working --conversation-id <conversation_id>
 aweb mail state idle --conversation-id <conversation_id>
 ```
+
+`working` says that the agent works on the thread's matter now. The
+[stream bridge](../framework/docs/aweb-messaging.md#the-stream-form) sends it
+for a turn that the person's mail started; for other work (a timer, another
+agent's mail) the agent sends it with this command, and again about every 2
+minutes in a long job: the app stops showing `working` 3 minutes after the
+last sign. It takes no note and no `--on` (exit 2, `error`).
 
 A waiting line names what it waits for, and its wait ends when that ends.
 `--on` is one of:
@@ -772,7 +780,7 @@ A waiting line names what it waits for, and its wait ends when that ends.
 | `task:<slug>` | a Task | `^[a-z0-9][a-z0-9-]{0,63}$` (the `task: ` line's form), never `none` |
 
 The command sends `state: waiting <note>` (with no note, `state: waiting`),
-then LF, then `on: <kind>:<id>`, or `state: idle`, into the conversation, as
+then LF, then `on: <kind>:<id>`, `state: working`, or `state: idle`, into the conversation, as
 `mail send --conversation-id` sends a mail: a line in an encrypted
 conversation is encrypted. A reader that knows only the first line drops every
 later one, so it still reads the state. `--conversation-id` is required. The
@@ -794,15 +802,16 @@ Only `agent:` reads before the send: the person's ID (`aweb who`), and the
 team's member of that name. A read that fails refuses with its error, and
 nothing is sent; only a `who` that answers `no_human` refuses no name as the
 person's. Any other word is refused (exit 2, `error`), and nothing is
-sent: `working` and `read` are signs of a turn, which the
-[stream bridge](../framework/docs/aweb-messaging.md#the-stream-form) sends.
+sent: `read` is the stream bridge's, which nobody else sends.
 `--json` answers `message_id` and `conversation_id`. The command has no
 `--human`: only an agent's mail is a state line.
 
 `mail send` and `mail reply` refuse a body that is a waiting line by the
 wire (`state: waiting`, its second line read as a reader reads it) when `mail
 state waiting` would refuse it, with the same codes, in any thread; nothing is
-sent. The person's mail is a message and is never refused.
+sent. The person's mail is a message and is never refused. A body that is a
+working or a read line is refused too ("Questions in a thread", "Lines that a command
+writes").
 
 On read, `thread.state` is
 `{"word": "waiting"|"idle", "note": ..., "message_id": ..., "on": {"kind": ..., "id": ...} | null}`:
@@ -1008,6 +1017,47 @@ cleared by `none`), `parent_source_id` (the last verified parent line), and
 ("Parent threads"); a person's mail starting with `parent: ` is a normal message and sets
 nothing.
 
+**The thread's Task.** `--task <slug|none>` on `aweb mail send` and `aweb mail ask` sends the
+thread's task line, `task: <slug|none>`, beside the mail. The value is a Task's slug
+(`^[a-z0-9][a-z0-9-]{0,63}$`) or `none`; anything else is refused before any send (exit 2,
+`task_invalid`), and `--human` takes no `--task`. The lines go in one order, the parent line
+before the task line:
+
+| The send | What goes, in order |
+| --- | --- |
+| A new thread with `--parent <conversation_id>` | the parent line (it opens the thread, with the subject), the task line, the mail or question |
+| A new thread with no `--parent`, or `--parent none` | the mail or question (it opens the thread), the parent line of `none`, the task line |
+| `--conversation-id` with `--task` and a body | the parent line (with `--parent`), the task line, the mail or question |
+| `--conversation-id` with `--task` and no body (`mail send`) | the parent line (with `--parent`), the task line |
+| `--conversation-id` with `--parent` and no `--task` | as before: the mail, then the parent line, or the parent line alone with no body |
+
+The answer is the mail's (or, with no body, the last line's); `--json` adds `lines_sent`, the
+lines that went beside it in the order sent (`["parent", "task"]`), and leaves it out when
+none went. Under `--message-id` the task line has the ID derived from the mail's by the
+parent line's rule with the name `task` (Python: `str(uuid.uuid5(uuid.UUID(message_id),
+"task"))`), so the same command again writes no line twice. When a send fails after the new
+thread exists, the command names the thread and what was not sent, or is not known to be
+sent; send that with `--conversation-id`, and never run the opening command again.
+`mail reply` has no `--task`.
+
+**Lines that a command writes.** An agent's body (`mail send`, `mail reply`, and a question of
+`mail ask`) whose first line, after any white space at its start, is one of these lines is
+refused before any send, exit 2, and nothing is sent:
+
+| The first line | Code | What sends it |
+| --- | --- | --- |
+| `task: ` | `task_line_by_hand` | `--task`, when the thread opens or by `mail send --conversation-id <id> --task <slug\|none>` |
+| `parent: ` | `parent_line_by_hand` | `--parent` |
+| `state: working` | `working_line_by_hand` | `aweb mail state working --conversation-id <id>`, and the stream bridge for a turn on the person's mail |
+| `state: read` | `read_line_by_hand` | the stream bridge, and nobody else |
+
+Only the first line counts: an `agent: ` or `starting: ` line with a second line `task:
+<slug>` is sent. The other lines (`thinking: `, `points: `, `title: `, `moved: `, `dropped: `,
+a waiting or an idle line) are not this check's. The person's mail is a message and is never
+refused, nor is the mail of an agent that `aweb who` names as its own person. The stream
+bridge's own sends of `state: working` and `state: read` go: it marks them in the
+environment of those two runs of the client alone.
+
 Only an agent sets a parent. Before any mail goes out, `--parent` checks the agent's own
 identity, once for the command: a person, or an agent that the check finds is not one, is
 refused (`parent_requires_agent`, exit 2, nothing sent). When the check cannot be made now
@@ -1081,19 +1131,22 @@ unread counts and last lines then count and show an agent's lines. `--rows-only`
 `aweb spawn <soul> ... --for-thread <conversation_id>` ties the new agent to a thread of the
 person's, with exactly one of:
 
-- **`--thread-title "<title>"`:** the agent opens its own thread with the person under that
-  one. Its task gets a `## Parent thread` block first, with the title and the `--parent`
-  command, and once the spawn succeeded the client sends the starting line into the thread,
-  `starting: <name> | <title>`.
+- **`--thread-title "<title>"`** [`--for-task <slug>`]**:** the agent opens its own thread
+  with the person under that one. Its task gets a `## Parent thread` block first, with the
+  title and the `--parent` command, and once the spawn succeeded the client sends the
+  starting line into the thread, `starting: <name> | <title>`. With `--for-task`, the block
+  names the Task too, and its command opens the thread with `--parent <conversation_id>
+  --task <slug>`, so the thread has its task line from the start.
 - **`--doing "<what it does there>"` [`--for-task <slug>`]:** the agent works for the thread and
   opens none (a developer, a reviewer, a helper). Its task is handed on as it was given, and
   once the spawn succeeded the client sends the agent line into the thread, `agent: <name> |
   <doing>`, with a second line `task: <slug>` for `--for-task`.
 
 The title and what the agent does are trimmed, made one line, and cut at 60 characters.
-`--for-task` is a Task's slug (lowercase letters, digits and dashes, at most 64; not `none`),
-and goes only with `--doing`. Each other mix, and any of the three without `--for-thread`, is
-a usage error (exit 2), before the framework runs. A spawn that fails sends nothing;
+`--for-task` is a Task's slug (lowercase letters, digits and dashes, at most 64; not `none`).
+With `--thread-title` it goes into the agent's task, not into the framework's record: the
+client hands the framework the title tie without it. Each other mix, and any of the three
+without `--for-thread`, is a usage error (exit 2), before the framework runs. A spawn that fails sends nothing;
 `--preview` shows the line and sends nothing; a line that cannot be sent is a warning, and the
 agent stays spawned. `--json` answers `{spawn, for_thread, title, starting_line,
 starting_sent}`, or, with `--doing`, `{spawn, for_thread, doing, task, agent_line,

@@ -420,7 +420,11 @@ What the bridge does with each thing that arrives:
   (`reyero.app-threads`, "A thread's state"): the agent read it, and nothing
   follows. So the reader's app stops waiting for an answer. It changes no
   state of the thread: a `state: waiting` that the agent sent in the turn
-  holds. Only the bridge sends it; the agent never does. Nothing for a mail
+  holds. Only the bridge sends it; the agent never does: the client refuses a
+  `state: read` and a `state: working` that an agent writes in a mail
+  (`read_line_by_hand`, `working_line_by_hand`), and lets the bridge's own two
+  sends of them through by a mark in the environment of those runs alone,
+  which Claude and its commands never get. Nothing for a mail
   of an agent, for a turn that sent a reply, or for a turn that ended in an
   error. A send that fails is tried again as the read mark is, while the
   bridge runs, under one message ID of its own in every try; a stop of the
@@ -442,7 +446,9 @@ What the bridge does with each thing that arrives:
     (`aweb mail send --conversation-id`, never a reply), and again every 2
     minutes while the turn runs: the app stops showing `working` 3 minutes
     after the last sign. It sends none after the turn's end or the bridge's
-    end. A send that fails is said on the terminal and not tried again.
+    end. A send that fails is said on the terminal and not tried again. For
+    work that no mail of the person started, the agent sends it itself:
+    `aweb mail state working --conversation-id <id>`.
   - **The gate.** At the turn's end, after its reply was sent (or kept), the
     bridge reads the thread's state one time
     (`aweb mail show --conversation-id <id> --newest 1 --json`, its `thread`).

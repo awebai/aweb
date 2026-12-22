@@ -80,6 +80,13 @@ export const READ_LINE = "state: read";
  *  thread says nothing about what is next after the agent was asked one time. */
 export const WORKING_LINE = "state: working";
 export const IDLE_LINE = "state: idle";
+/** Set to "1" in the client's environment for the bridge's own state lines (sendState,
+ *  sendReadLine), and for nothing else: the client refuses a working or a read line that anyone
+ *  else writes (cli/go/aweb/cmd/aweb/mail_hand_lines.go reads the same name). Claude and its
+ *  commands never get it: the bridge takes it out of the environment that it starts them with.
+ *  It guards against a mistake, not against an agent that sets it on purpose. A client older than
+ *  the check ignores it. */
+export const BRIDGE_SEND_ENV = "AWEB_STREAM_BRIDGE";
 export const WORKING_EVERY_MS = 120_000;
 /** The longest answer of the gate's read of a thread that the bridge takes. */
 const SHOW_MAX_BYTES = 4 * 1024 * 1024;
@@ -594,6 +601,8 @@ export class WaitingStore {
  */
 export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout, signals = process, receivedWaitMs = RECEIVED_WAIT_MS, ackRetryMs = ACK_RETRY_MS, workingEveryMs = WORKING_EVERY_MS, clientTimeoutMs = CLIENT_TIMEOUT_MS }) {
   const launch = readBridgeArgs(argv);
+  // Only the bridge's own state lines carry the mark (runClient's `bridgeLine`).
+  env = Object.fromEntries(Object.entries(env).filter(([name]) => name !== BRIDGE_SEND_ENV));
   const say = (text) => io.stdout.write(`[${clock()}] ${text}\n`);
   let seat, claudePath, draftArgs, thinkingOptions;
   try { seat = readSeat(env); claudePath = findClaude(env); draftArgs = ["mail", "draft", "--stdin", ...draftFlags(env)]; thinkingOptions = modelThinkingOptions(env, launch.args); } catch (error) {
@@ -630,13 +639,15 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // `heldBy`: asked when the run's place in the queue comes; a promise that it returns holds the
     // run, which then gives its place up and answers `held` (a reply behind an earlier reply that
     // waits for its next try, sendReply). `timedOut`: the run was stopped after clientTimeoutMs.
+    // `bridgeLine`: the run sends the bridge's own state line (`state: working`, `state: read`),
+    // which the client refuses from anyone else; BRIDGE_SEND_ENV tells it that the bridge sends it.
     let clientRuns = Promise.resolve();
-    const runClient = (args, what, { capture = false, heldBy = null } = {}) => {
+    const runClient = (args, what, { capture = false, heldBy = null, bridgeLine = false } = {}) => {
       const run = clientRuns.then(() => {
         const held = heldBy?.();
         if (held) return { ok: false, held, diagnostic: "", stdout: "" };
         return new Promise((done) => {
-          const child = spawnChild(seat.client, clientArgs(args), { cwd, env, stdio: ["ignore", capture ? "pipe" : "ignore", "pipe"] });
+          const child = spawnChild(seat.client, clientArgs(args), { cwd, env: bridgeLine ? { ...env, [BRIDGE_SEND_ENV]: "1" } : env, stdio: ["ignore", capture ? "pipe" : "ignore", "pipe"] });
           let diagnostic = "", bytes = 0, timedOut = false;
           const out = [];
           child.stderr.on("data", (chunk) => { diagnostic = (diagnostic + chunk).slice(-2000); });
@@ -741,7 +752,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // waits for its next try; it holds no reply back itself.
     const sendReadLine = (messageId, key, file = bodyFile(`${randomUUID()}.md`, `${READ_LINE}\n`), since = now(), attempt = 0, chosen = randomUUID()) => {
       const args = ["mail", "reply", messageId, "--body-file", file, ...(chosen ? ["--message-id", chosen] : [])];
-      return runClient(args, "sending the read line", { heldBy: () => replyHeld(key) }).then((result) => {
+      return runClient(args, "sending the read line", { heldBy: () => replyHeld(key), bridgeLine: true }).then((result) => {
         if (result.held) return result.held.then(() => sendReadLine(messageId, key, file, since, attempt, chosen));
         if (result.ok) { say(`the read line went to ${messageId}`); return rmSync(file, { force: true }); }
         if (ID_TAKEN.test(result.diagnostic)) { rmSync(file, { force: true }); return say(`the read line to ${messageId} is not tried again: another message holds its ID`); }
@@ -757,7 +768,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     const threadTurns = new Map();
     const sendState = (conversationId, line, what) => {
       const file = bodyFile(`${randomUUID()}.md`, `${line}\n`);
-      return runClient(["mail", "send", "--conversation-id", conversationId, "--body-file", file], what).then((result) => {
+      return runClient(["mail", "send", "--conversation-id", conversationId, "--body-file", file], what, { bridgeLine: true }).then((result) => {
         rmSync(file, { force: true });
         if (result.ok) say(`${oneLine(line)} went to ${conversationId}`);
         return result;
