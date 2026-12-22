@@ -71,6 +71,7 @@ for path in /opt/aweb-machine /usr/local/bin /var/lib/systemd/linger /home/agent
   if [ -e "$path" ]; then find "$path" -maxdepth 2 -printf '%M %u %s %T@ %p %l\n' | sort -k5; else echo absent; fi
 done
 echo "== /etc/claude-code"; find /etc/claude-code -printf '%M %u %s %T@ %p\n' 2>/dev/null | sort -k5 || true
+echo "== /home/agent/.bashrc"; sha256sum /home/agent/.bashrc 2>/dev/null || echo absent
 echo "== /etc/apt/apt.conf.d"; ls /etc/apt/apt.conf.d
 echo "== /var/tmp"; ls /var/tmp | grep aweb-machine || echo "no download left"
 apt-config dump | grep -E '^APT::Periodic::(Update-Package-Lists|Unattended-Upgrade) ' || echo "no periodic updates"
@@ -196,12 +197,12 @@ class Walk:
         virt = self.person("systemd-detect-virt").strip()
         assert virt == "kvm", f"the server runs under {virt!r}, not KVM"
 
-    def ssh(self, command, timeout):
+    def ssh(self, command, timeout, user="ubuntu"):
         return subprocess.run(
             [
                 "ssh", "-i", self.out / "person", "-p", str(self.port), "-o", f"UserKnownHostsFile={self.out}/known_hosts",
                 "-o", "StrictHostKeyChecking=yes", "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
-                "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=15", "ubuntu@127.0.0.1", command,
+                "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=15", f"{user}@127.0.0.1", command,
             ],
             text=True, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout,
         )  # fmt: skip
@@ -224,14 +225,14 @@ class Walk:
                 )
             time.sleep(2)
 
-    def attempt(self, script, minutes=5):
+    def attempt(self, script, minutes=5, user="ubuntu"):
         """Give sshd a text as a person does (`ssh server 'text'`), so the person's own shell runs it:
         its exit, what it printed and what it complained of, each kept apart in OUT."""
         self.step += 1
-        say(f"$ {script.strip()[:400]}")
-        done = self.ssh(script, minutes * 60)
+        say(f"{user}$ {script.strip()[:400]}")
+        done = self.ssh(script, minutes * 60, user)
         (self.out / f"{self.step:02d}.txt").write_text(
-            f"$ {script}\nexit {done.returncode}\n-- stdout\n{done.stdout}-- stderr\n{done.stderr}"
+            f"{user}$ {script}\nexit {done.returncode}\n-- stdout\n{done.stdout}-- stderr\n{done.stderr}"
         )
         say(done.stdout[-3000:])
         if done.stderr:
@@ -336,6 +337,29 @@ class Walk:
         second = self.person(run, minutes=30)
         assert "nothing to change" in second, second
         assert self.root(STATE) == state, "the second run changed the server"
+
+        say(
+            "\n== A command given to SSH as agent, as someone with a key of their own would"
+        )
+        # The key is the walk's, put there now: the script gives agent no key.
+        self.root(
+            "install -d -m 700 -o agent -g agent /home/agent/.ssh && install -m 600 -o agent -g agent "
+            "/home/ubuntu/.ssh/authorized_keys /home/agent/.ssh/authorized_keys"
+        )
+        code, found, complaint = self.attempt(
+            "command -v aweb && "
+            + " && ".join(f"command -v {name}" for name in HARNESSES)
+            + " && aweb version",
+            user="agent",
+        )
+        assert code == 0, (
+            f"`ssh agent@server aweb ...` does not find its commands: {complaint}"
+        )
+        assert found.split()[:5] == [
+            "/home/agent/.local/bin/aweb",
+            *(f"/usr/local/bin/{name}" for name in HARNESSES),
+        ], found
+        assert pin("AWEB_VERSION") in found, found
 
         say("\n== A restart, with nobody logged in as agent")
         self.restart()
