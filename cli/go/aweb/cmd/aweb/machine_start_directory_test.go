@@ -123,8 +123,8 @@ func TestAMachineNeverStartsItsOwnersAgentsThroughALink(t *testing.T) {
 		t.Fatal(err)
 	}
 	refused("a linked directory", "work:acme.example", codeMachineStartDirectory)
-	if found := treeOf(t, elsewhere); len(found) != 0 {
-		t.Fatalf("a definition was made through the link: %v", found)
+	if found, err := os.ReadDir(elsewhere); err != nil || len(found) != 0 {
+		t.Fatalf("a definition was made through the link: %v, %v", found, err)
 	}
 	if err := os.WriteFile(outside, one, 0o644); err != nil {
 		t.Fatal(err)

@@ -7,11 +7,14 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"time"
 
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/founderauth"
 	"github.com/awebai/aw/aweb/internal/standinghome"
@@ -48,11 +51,8 @@ type machineEnrolment struct {
 	service, registry, secret string
 }
 
-var (
-	// The service's secret is 32 random bytes, base64url without padding.
-	machineEnrolmentSecret = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
-	serviceRefusalCode     = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
-)
+// The service's secret is 32 random bytes, base64url without padding.
+var machineEnrolmentSecret = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 
 func readMachineEnrolment(in io.Reader) (machineEnrolment, error) {
 	// The refusal says nothing of what was read: it may hold the secret.
@@ -75,6 +75,14 @@ func readMachineEnrolment(in io.Reader) (machineEnrolment, error) {
 	if err != nil || base != origin {
 		return machineEnrolment{}, malformed
 	}
+	// Its host is a DNS name, or this machine itself: the secret goes there.
+	named, err := url.Parse(origin)
+	if err != nil {
+		return machineEnrolment{}, malformed
+	}
+	if address := net.ParseIP(named.Hostname()); !awid.IDCertificateDomain(named.Hostname()) && (address == nil || !address.IsLoopback()) {
+		return machineEnrolment{}, malformed
+	}
 	registry, err := awid.CanonicalRegistryServerOrigin(registryURL)
 	if err != nil || !machineEnrolmentSecret.MatchString(secret) {
 		return machineEnrolment{}, malformed
@@ -88,19 +96,20 @@ func postEnrolment(ctx context.Context, url string, body []byte, out any) error 
 	return postJSON(ctx, awid.APITimeout(), "machine enrolment", url, body, out, awid.DoNoRedirect)
 }
 
-// enrolmentRefused is the refusal of a call the service did not accept. It
-// keeps the service's code when that is a plain code, and never the
-// service's own text, which may repeat what it was sent.
+// enrolmentRefused is the refusal of a call the service did not accept.
+// Nothing of the service's answer is repeated, its code included: a code
+// and a secret are written in the same letters, and the service was sent
+// the secret. The service's own record says why it refused.
 func enrolmentRefused(err error) error {
 	var answered *awid.APIError
-	if !errors.As(err, &answered) {
-		return refuse("enrolment_unanswered", "The service that rents this machine did not answer its enrolment, so the machine was not added.\nDetail: %v", err)
+	if errors.As(err, &answered) {
+		return refuse("enrolment_refused", "The service that rents this machine refused its enrolment (HTTP %d), so the machine was not added.", answered.StatusCode)
 	}
-	code := awid.RefusalCode(err)
-	if !serviceRefusalCode.MatchString(code) {
-		code = "enrolment_refused"
+	var unreached *url.Error
+	if errors.As(err, &unreached) {
+		return refuse("enrolment_unanswered", "The service that rents this machine did not answer its enrolment, so the machine was not added.\nDetail: %v", unreached)
 	}
-	return refuse(code, "The service that rents this machine refused its enrolment (%s, HTTP %d), so the machine was not added.", code, answered.StatusCode)
+	return refuse("enrolment_answer_invalid", "The service that rents this machine answered its enrolment with what is not the agreed answer, so the machine was not added.")
 }
 
 // executeEnrolledMachineAdd adds this machine for the person the service
@@ -119,17 +128,43 @@ func executeEnrolledMachineAdd(ctx context.Context, in io.Reader, resolver awid.
 	if err != nil {
 		return machineAddOutput{}, err
 	}
+	if identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(root, "identity.yaml")); err == nil {
+		if !awid.SameRegistryOrigin(enrolment.registry, identity.RegistryURL) {
+			return machineAddOutput{}, refuse("machine_registry", "This machine's ID is registered at %s, and its enrolment names the registry %s, so the enrolment is not this machine's. Nothing was sent or changed.", identity.RegistryURL, enrolment.registry)
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return machineAddOutput{}, err
+	}
+	// An installed chain says the machine is somebody's, not that this
+	// enrolment made it so. What a run knows its own earlier run by is the
+	// record of the renting service, which is written before the secret is
+	// presented: with that record it is added already, and without it the
+	// machine was added some other way, and the enrolment is not used.
 	if _, err := os.Lstat(filepath.Join(root, standinghome.InstalledChainFile)); err == nil {
+		record, err := readActService(root)
+		if err != nil {
+			return machineAddOutput{}, err
+		}
+		if record == nil {
+			return machineAddOutput{}, refuse("machine_added_otherwise", "This machine is added already, and not by an enrolment: it has no record of a service that rents it. The enrolment was not used, and nothing was sent or changed.")
+		}
+		if record.ServiceURL != enrolment.service {
+			return machineAddOutput{}, rentedElsewhere(record.ServiceURL, enrolment.service)
+		}
 		added, err := verifiedMachine(ctx, root, resolver)
 		if err != nil {
 			return machineAddOutput{}, err
 		}
-		return rentedBy(added, root, enrolment.service)
+		added.ActService = record.ServiceURL
+		return added, nil
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return machineAddOutput{}, err
 	}
 	machineID, machineKey, err := machineIdentity(ctx, root, enrolment.registry, resolver)
 	if err != nil {
+		return machineAddOutput{}, err
+	}
+	if err := rentedBy(root, enrolment.service); err != nil {
 		return machineAddOutput{}, err
 	}
 	machine, err := standinghome.Resolve(root, &root)
@@ -206,27 +241,31 @@ func executeEnrolledMachineAdd(ctx context.Context, in io.Reader, resolver awid.
 	if err != nil {
 		return machineAddOutput{}, err
 	}
-	added.Status = "added"
-	return rentedBy(added, root, enrolment.service)
+	added.Status, added.ActService = "added", enrolment.service
+	return added, nil
 }
 
 // rentedBy records service, which rents the machine in root, as the one it
-// takes its owner's requests from (docs/machine-act.md), once the machine is
-// its owner's: before its wake service, which asks, is installed. Nobody has
-// been at the machine, so the record names no organisation's directory; one
-// already there stays. A machine set to another service is left so, and
-// refused: nobody is at it to read a note.
-func rentedBy(added machineAddOutput, root, service string) (machineAddOutput, error) {
-	record, err := writeActService(root, service, "", false)
+// takes its owner's requests from (docs/machine-act.md), with aweb-aein.5's
+// one writer. It is written before the secret is presented, so that a later
+// run knows this enrolment by it; the machine asks nobody until it is added
+// and its wake service installed. Nobody has been at the machine, so the
+// record names no organisation's directory; one already there stays. A
+// machine set to another service is left so, and refused.
+func rentedBy(root, service string) error {
+	_, err := writeActService(root, service, "", false)
 	var set *refusal
 	if errors.As(err, &set) && set.code == codeActServiceSet {
 		if existing, readErr := readActService(root); readErr == nil && existing != nil {
-			return machineAddOutput{}, refuse(codeActServiceSet, "This machine is added, and takes its owner's requests from %s. Its enrolment names %s, and an enrolment sets the service only where none is set, so nothing was changed. If %s is the right one, its owner changes it on this machine:\n\n  aweb machine act-service %s --replace", existing.ServiceURL, service, service, service)
+			return rentedElsewhere(existing.ServiceURL, service)
 		}
 	}
-	if err != nil {
-		return machineAddOutput{}, err
-	}
-	added.ActService = record.ServiceURL
-	return added, nil
+	return err
+}
+
+// rentedElsewhere refuses an enrolment that names service to a machine set
+// to take its owner's requests from recorded. Nobody is at the machine, so
+// it says what its owner would run there.
+func rentedElsewhere(recorded, service string) error {
+	return refuse(codeActServiceSet, "This machine takes its owner's requests from %s. Its enrolment names %s, and an enrolment sets the service only where none is set, so it was not used: nothing was sent or changed. If %s is the right one, its owner changes it on this machine:\n\n  aweb machine act-service %s --replace", recorded, service, service, service)
 }
