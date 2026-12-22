@@ -174,6 +174,9 @@ presented as shipped.
 - [Owner act](owner-act.md) — experimental controller-signed artifact for
   owner-only governance acts: the server and naapps verify it; the `aw` commands
   that sign it are open.
+- [Machine act](machine-act.md) — experimental contract for the request a
+  machine's owner signs so that the machine starts or stops an agent, or says
+  what it runs, and for the machine's signed answer.
 - [Owner-act delivery](owner-act-delivery.md) — specified contract for how a
   client delivers an app's human-role owner act to the app's declared human
   origin; not shipped.

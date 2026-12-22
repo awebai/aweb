@@ -108,7 +108,7 @@ func TestAHarnessAnswerHoldsOnlyWhatAHarnessActAnswers(t *testing.T) {
 		}
 	}
 	for name, change := range map[string]func(*MachineActAnswer){
-		"a state outside the list":    func(a *MachineActAnswer) { a.State = "stopped" },
+		"a state outside the list":    func(a *MachineActAnswer) { a.State = "paused" },
 		"a login_id with no state":    func(a *MachineActAnswer) { a.LoginID = login },
 		"a login_id of another shape": func(a *MachineActAnswer) { a.State, a.LoginID = HarnessLoginRunning, "short" },
 		"an end before its from": func(a *MachineActAnswer) {

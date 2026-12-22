@@ -146,7 +146,7 @@ func recordSignInActService(root, origin, dir string) machineActServiceOutput {
 	switch {
 	case err == nil && record.Directory == "":
 		return machineActServiceOutput{ActService: record.ServiceURL,
-			ActServiceNote: "It starts no agent for them yet: it has no organization's directory. In your organization's directory, run:\n\n  " + set + "\n"}
+			ActServiceNote: "It has no organization's directory yet: it makes one in your home when you first start an agent on it. To use your own instead, in your organization's directory run:\n\n  " + set + "\n"}
 	case err == nil:
 		return machineActServiceOutput{ActService: record.ServiceURL}
 	case errors.As(err, &refused) && refused.code == codeActServiceSet:
@@ -345,7 +345,9 @@ func (l *machineActLoop) round(ctx context.Context) time.Duration {
 		l.logins = newHarnessLogins(harnessSignIns, userHome, l.now)
 	}
 	if l.acts == nil || l.acts.directory != record.Directory {
-		l.acts = &machineActs{home: home, directory: record.Directory, seen: l.seen, resolver: l.resolver, framework: l.framework, now: l.now, logf: l.logf, logins: l.logins}
+		service := record.ServiceURL
+		l.acts = &machineActs{home: home, directory: record.Directory, seen: l.seen, resolver: l.resolver, framework: l.framework, now: l.now, logf: l.logf, logins: l.logins,
+			record: func(directory string) error { _, err := writeActService(root, service, directory, false); return err }}
 	}
 	l.prepareKey(ctx, home)
 	out, err := l.ask(ctx, home, record.ServiceURL)
@@ -353,7 +355,7 @@ func (l *machineActLoop) round(ctx context.Context) time.Duration {
 		return failed(err)
 	}
 	l.failed, l.given = 0, nil
-	l.say(wake.MachineActsStatus{Service: record.ServiceURL, Directory: record.Directory, KeyError: l.keyError})
+	l.say(wake.MachineActsStatus{Service: record.ServiceURL, Directory: record.Directory, OwnDefinition: record.Directory != "" && machineMadeDefinition(record.Directory), KeyError: l.keyError})
 	if err := l.acts.confirm(out.Confirmed); err != nil {
 		l.logf("machine acts: %v", err)
 	}
@@ -437,8 +439,11 @@ func machineActsLines(acts *wake.MachineActsStatus) string {
 		return "It takes no requests for this machine: " + acts.None + ".\n"
 	}
 	text := "It takes this machine's owner's requests from " + acts.Service + ", for the organization in " + acts.Directory + ".\n"
+	if acts.OwnDefinition {
+		text += "That organization's definition there is one this machine made itself: it lists the teams its owner started agents in, and nothing else of the organization's.\n"
+	}
 	if acts.Directory == "" {
-		text = "It takes this machine's owner's requests from " + acts.Service + ". It has no organization's directory yet, so it starts no agent. To set one, in your organization's directory run: aweb machine act-service " + acts.Service + "\n"
+		text = "It takes this machine's owner's requests from " + acts.Service + ". It has no organization's directory yet: it makes one in your home when you first start an agent on it. To use your own instead, in your organization's directory run: aweb machine act-service " + acts.Service + "\n"
 	}
 	if acts.KeyError != "" {
 		text += "This machine cannot take a typed line yet: its encryption key is not published: " + acts.KeyError + "\n"
