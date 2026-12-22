@@ -174,6 +174,22 @@ func TestHostedInviteMintsAsTheFoundersAdminMembership(t *testing.T) {
 	if _, err := invite(); !hostedRefusal(err, "invitation_already_accepted") {
 		t.Fatalf("an accepted invitation: %v", err)
 	}
+	// A refusal a person must act on carries the service's sentence and its
+	// page (aweb-aehl): the 4th seat on Free, as the hosted service writes it
+	// (aweb-cloud member_invitation_routes.py _seat_taken, at 0ac6561). The
+	// sentence is printed as the service wrote it; the page, which it holds
+	// already, is not repeated.
+	page := "https://dashboard.example.test/organisations/" + w.domain
+	sentence := "Free holds 3 people and this organisation has 3: to invite another, pay for Business ($50 per person a month) at " + page + ", then invite again."
+	answers = append(answers, reply(402, map[string]any{"code": "needs_business", "message": sentence, "page": page}))
+	if _, err := invite(); !hostedRefusal(err, "needs_business") || err.Error() != sentence {
+		t.Fatalf("the 4th seat on Free: %v", err)
+	}
+	// A page the sentence does not hold follows it.
+	answers = append(answers, reply(402, map[string]any{"code": "needs_business", "message": "Pay for Business, then invite again.", "page": page}))
+	if _, err := invite(); !hostedRefusal(err, "needs_business") || err.Error() != "Pay for Business, then invite again.\n"+page {
+		t.Fatalf("a sentence without its page: %v", err)
+	}
 	// A service that cannot replace one refuses the request it does not know.
 	answers = append(answers, outstanding, reply(400, map[string]any{"code": "malformed"}))
 	if _, err := invite(); !hostedRefusal(err, "invitation_already_outstanding") {
@@ -214,8 +230,8 @@ func TestHostedInviteMintsAsTheFoundersAdminMembership(t *testing.T) {
 		t.Fatalf("an invite to a service the team does not name: %v, %d requests reached it", err, strays)
 	}
 	base = elsewhere
-	if mints != 18 {
-		t.Fatalf("the service saw %d mints for thirteen invites, five of them replacing", mints)
+	if mints != 20 {
+		t.Fatalf("the service saw %d mints for fifteen invites, five of them replacing", mints)
 	}
 }
 
