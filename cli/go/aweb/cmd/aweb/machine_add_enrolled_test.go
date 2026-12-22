@@ -24,7 +24,10 @@ import (
 
 // enrolmentSecret is the one-time secret the service placed on the rented
 // machine of these tests.
-const enrolmentSecret = "Zm9yLXRoaXMtbWFjaGluZS1vbmx5LW9uZS11c2UtMDA"
+// enrolmentSecret is in the alphabet of a secret and of a refusal code, so a
+// service that answers with it as its code would be repeated by a client
+// that passes codes on.
+const enrolmentSecret = "for_this_machine_only_one_use_0123456789abc"
 
 // machineEnrolmentService stands in for the hosted service that rents a
 // machine to a person whose key it holds (aweb-aein.4): it placed a one-time
@@ -239,11 +242,39 @@ func TestARentedMachineIsAddedWithNobodyAtItsTerminal(t *testing.T) {
 	}
 	addedAgain("with its record")
 	recorded("added again", "")
-	if err := os.Remove(filepath.Join(root, standinghome.ActServiceFile)); err != nil {
+
+	// An installed chain says the machine is somebody's, not that this
+	// enrolment made it so. A machine added some other way has no record of
+	// the renting service, or its identity is at another registry: it is
+	// refused, nothing is sent, and no record is made or changed.
+	otherwise := func(what, fed, code string) {
+		t.Helper()
+		var not *refusal
+		again, err := executeEnrolledMachineAdd(ctx, strings.NewReader(fed), resolver, 10*time.Millisecond, time.Minute)
+		if !errors.As(err, &not) || not.code != code || len(s.presented) != 1 || len(s.requests) != 3 {
+			t.Fatalf("%s: %+v, %v; want the refusal %s and nothing sent (%d, %d)", what, again, err, code, len(s.presented), len(s.requests))
+		}
+		if strings.Contains(not.message, enrolmentSecret) {
+			t.Fatalf("%s: the refusal says the secret: %s", what, not.message)
+		}
+	}
+	otherwise("at another registry", strings.Replace(document, w.person.Person.RegistryURL, "https://registry.elsewhere.example", 1), "machine_registry")
+	recorded("fed another registry", "")
+	record := filepath.Join(root, standinghome.ActServiceFile)
+	kept, err := os.ReadFile(record)
+	if err != nil {
 		t.Fatal(err)
 	}
-	addedAgain("with no record")
-	recorded("added again with no record", "")
+	if err := os.Remove(record); err != nil {
+		t.Fatal(err)
+	}
+	otherwise("added some other way", document, "machine_added_otherwise")
+	if _, err := os.Lstat(record); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a machine added some other way was given an act service: %v", err)
+	}
+	if err := os.WriteFile(record, kept, 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	// The directory its owner's first start made stays.
 	directory, _, err := machineStartDirectory("work:acme.example")
@@ -359,6 +390,26 @@ func TestAFailedEnrolmentNeverShowsOrKeepsTheSecret(t *testing.T) {
 			return true
 		}
 	}
+	// A 200 whose body is not the agreed JSON, and holds the secret.
+	garbled := func(path string) func(string, []byte, func(int, any)) bool {
+		return func(asked string, raw []byte, reply func(int, any)) bool {
+			if asked != path {
+				return false
+			}
+			reply(http.StatusOK, enrolmentSecret+` {"state": "`+enrolmentSecret)
+			return true
+		}
+	}
+	// A refusal whose code is the secret.
+	coded := func(path string) func(string, []byte, func(int, any)) bool {
+		return func(asked string, raw []byte, reply func(int, any)) bool {
+			if asked != path {
+				return false
+			}
+			reply(http.StatusForbidden, map[string]any{"code": enrolmentSecret})
+			return true
+		}
+	}
 	otherKey := didOf(newKey(t))
 	for _, c := range []struct {
 		name, code string
@@ -370,6 +421,22 @@ func TestAFailedEnrolmentNeverShowsOrKeepsTheSecret(t *testing.T) {
 		}},
 		{"the service refuses the request, repeating the secret", "enrolment_refused", func(s *machineEnrolmentService, document string) string {
 			s.refuse = echo("/api/v1/machine-enrolments/issue")
+			return document
+		}},
+		{"the service answers the presentation with what is not JSON, holding the secret", "enrolment_answer_invalid", func(s *machineEnrolmentService, document string) string {
+			s.refuse = garbled("/api/v1/machine-enrolments/prepare")
+			return document
+		}},
+		{"the service answers the request with what is not JSON, holding the secret", "enrolment_answer_invalid", func(s *machineEnrolmentService, document string) string {
+			s.refuse = garbled("/api/v1/machine-enrolments/issue")
+			return document
+		}},
+		{"the service refuses the presentation with the secret as its code", "enrolment_refused", func(s *machineEnrolmentService, document string) string {
+			s.refuse = coded("/api/v1/machine-enrolments/prepare")
+			return document
+		}},
+		{"the service refuses the request with the secret as its code", "enrolment_refused", func(s *machineEnrolmentService, document string) string {
+			s.refuse = coded("/api/v1/machine-enrolments/issue")
 			return document
 		}},
 		{"the service names another key", "invitation_binding_invalid", func(s *machineEnrolmentService, document string) string {
@@ -429,12 +496,19 @@ func TestAFailedEnrolmentNeverShowsOrKeepsTheSecret(t *testing.T) {
 			if s.held.approvals != 0 {
 				t.Fatalf("the custody signed %d times", s.held.approvals)
 			}
-			if s.never && len(s.requests) < 2 {
-				t.Fatalf("the machine asked %d times before its own time ran out, want more than once", len(s.requests))
-			}
+			// The service the enrolment names is recorded before the secret
+			// is presented: it is what a later run knows this enrolment by.
 			root, err := machineHomePath()
 			if err != nil {
 				t.Fatal(err)
+			}
+			if record, err := readActService(root); c.code != "enrolment_malformed" && (err != nil || record == nil || record.ServiceURL != s.held.origin) {
+				t.Fatalf("the act service after a failed enrolment is %+v, %v; want %s", record, err, s.held.origin)
+			} else if c.code == "enrolment_malformed" && record != nil {
+				t.Fatalf("a malformed enrolment left the act service %+v", record)
+			}
+			if s.never && len(s.requests) < 2 {
+				t.Fatalf("the machine asked %d times before its own time ran out, want more than once", len(s.requests))
 			}
 			if _, err := os.Lstat(filepath.Join(root, standinghome.InstalledChainFile)); !errors.Is(err, fs.ErrNotExist) {
 				t.Fatalf("a failed enrolment left the machine a chain: %v", err)

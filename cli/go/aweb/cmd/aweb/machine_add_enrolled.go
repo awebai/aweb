@@ -33,6 +33,11 @@ const (
 	machineEnrolmentIssuePath   = "/api/v1/machine-enrolments/issue"
 	// machineEnrolmentMaxBytes bounds the enrolment read from standard input.
 	machineEnrolmentMaxBytes = 4096
+	// machineEnrolmentLife bounds the whole add, from its first call to the
+	// service: the service lets an enrolment live for 30 minutes from the
+	// machine's creation (agreed with the service, aweb-aein.4), so past it
+	// no answer can add the machine, whatever time the service names.
+	machineEnrolmentLife = 30 * time.Minute
 )
 
 // machineEnrolment is what a rented machine is given at its first boot: the
@@ -105,7 +110,7 @@ func enrolmentRefused(err error) error {
 // machine requests (3); the service's custody, or the person's own computer,
 // signs (4); the machine imports and registers the certificate (5) and reads
 // its chain back to the person the invitation named (6).
-func executeEnrolledMachineAdd(ctx context.Context, in io.Reader, resolver awid.TXTResolver, poll time.Duration) (machineAddOutput, error) {
+func executeEnrolledMachineAdd(ctx context.Context, in io.Reader, resolver awid.TXTResolver, poll, life time.Duration) (machineAddOutput, error) {
 	enrolment, err := readMachineEnrolment(in)
 	if err != nil {
 		return machineAddOutput{}, err
@@ -131,6 +136,9 @@ func executeEnrolledMachineAdd(ctx context.Context, in io.Reader, resolver awid.
 	if err != nil {
 		return machineAddOutput{}, err
 	}
+	// The machine's own bound: a service that never signs does not hold
+	// root's first boot for ever.
+	latest := time.Now().Add(life)
 	presented, err := json.Marshal(map[string]any{"secret": enrolment.secret, "subject_did_aw": machineID, "subject_did_key": machineKey})
 	if err != nil {
 		return machineAddOutput{}, err
@@ -177,6 +185,9 @@ func executeEnrolledMachineAdd(ctx context.Context, in io.Reader, resolver awid.
 			if !time.Now().Before(expires) {
 				return machineAddOutput{}, refuse("request_expired", "The service did not sign for this machine in time, so the machine was not added.")
 			}
+			if !time.Now().Add(poll).Before(latest) {
+				return machineAddOutput{}, refuse("enrolment_timed_out", "The service did not sign for this machine within %s of being asked, which is as long as an enrolment lives, so the machine was not added.", life)
+			}
 			timer := time.NewTimer(poll)
 			select {
 			case <-ctx.Done():
@@ -207,6 +218,12 @@ func executeEnrolledMachineAdd(ctx context.Context, in io.Reader, resolver awid.
 // refused: nobody is at it to read a note.
 func rentedBy(added machineAddOutput, root, service string) (machineAddOutput, error) {
 	record, err := writeActService(root, service, "", false)
+	var set *refusal
+	if errors.As(err, &set) && set.code == codeActServiceSet {
+		if existing, readErr := readActService(root); readErr == nil && existing != nil {
+			return machineAddOutput{}, refuse(codeActServiceSet, "This machine is added, and takes its owner's requests from %s. Its enrolment names %s, and an enrolment sets the service only where none is set, so nothing was changed. If %s is the right one, its owner changes it on this machine:\n\n  aweb machine act-service %s --replace", existing.ServiceURL, service, service, service)
+		}
+	}
 	if err != nil {
 		return machineAddOutput{}, err
 	}

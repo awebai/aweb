@@ -59,7 +59,7 @@ func newMachineCommand() *cobra.Command {
 					return usage("--enrolment-stdin is for a rented machine's first boot: it reads the machine's enrolment from standard input, which is a terminal here. To add a machine of your own, run aweb machine add.")
 				}
 				return runMachineAddWith(cmd, func(ctx context.Context) (machineAddOutput, error) {
-					return executeEnrolledMachineAdd(ctx, in, resolver, heldMachinePoll)
+					return executeEnrolledMachineAdd(ctx, in, resolver, heldMachinePoll, machineEnrolmentLife)
 				}, hostWakeService, hostMachineTick)
 			}
 			selection, err := personlocal.Selected()

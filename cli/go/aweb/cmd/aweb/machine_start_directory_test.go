@@ -99,3 +99,55 @@ func TestAMachineMakesTheDirectoryItsOwnersAgentsStartIn(t *testing.T) {
 		holds("the person's file", theirs)
 	}
 }
+
+// The directory is one of its own in the home. A link there leads
+// elsewhere, so nothing is made or written through it; and a definition
+// that is a link is never the machine's to write, whatever it holds.
+func TestAMachineNeverStartsItsOwnersAgentsThroughALink(t *testing.T) {
+	home := canonicalDir(t)
+	t.Setenv("HOME", home)
+	elsewhere := canonicalDir(t)
+	one := orgcreate.TeamsDefinition("acme", "acme.example", "work")
+	outside := filepath.Join(elsewhere, orgDefinitionFile)
+	refused := func(what, teamID, code string) {
+		t.Helper()
+		var not *refusal
+		if directory, own, err := machineStartDirectory(teamID); !errors.As(err, &not) || not.code != code || own || directory != "" {
+			t.Fatalf("%s: %q, %v, %v; want the refusal %s", what, directory, own, err, code)
+		}
+	}
+
+	// ~/acme is a link to a directory that holds nothing, then to one that
+	// holds a definition the machine would have written.
+	if err := os.Symlink(elsewhere, filepath.Join(home, "acme")); err != nil {
+		t.Fatal(err)
+	}
+	refused("a linked directory", "work:acme.example", codeMachineStartDirectory)
+	if found := treeOf(t, elsewhere); len(found) != 0 {
+		t.Fatalf("a definition was made through the link: %v", found)
+	}
+	if err := os.WriteFile(outside, one, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, teamID := range []string{"work:acme.example", "ops:acme.example"} {
+		refused("a linked directory with a definition", teamID, codeMachineStartDirectory)
+	}
+
+	// ~/acme is its own directory, and its definition is a link.
+	if err := os.Remove(filepath.Join(home, "acme")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(home, "acme"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(home, "acme", orgDefinitionFile)); err != nil {
+		t.Fatal(err)
+	}
+	if directory, own, err := machineStartDirectory("work:acme.example"); err != nil || own || directory != filepath.Join(home, "acme") {
+		t.Fatalf("a team the linked definition lists: %q, %v, %v", directory, own, err)
+	}
+	refused("a team the linked definition does not list", "ops:acme.example", codeDefinitionTeamUnlisted)
+	if held, err := os.ReadFile(outside); err != nil || !bytes.Equal(held, one) {
+		t.Fatalf("the definition outside the home was written: %q, %v", held, err)
+	}
+}
