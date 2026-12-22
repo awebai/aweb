@@ -7,13 +7,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/awebai/aw/aweb/awconfig"
+	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/frameworkbundle/frameworktest"
+	"github.com/awebai/aw/aweb/internal/orgcreate"
+	"github.com/awebai/aw/aweb/internal/registrysel"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
 // removedMachineOats is an agent framework stand-in whose status lists, as
@@ -156,4 +163,132 @@ func TestAgentsOfARemovedMachineAreToldSo(t *testing.T) {
 	if _, handled, err := beforeFrameworkVerb(ctx, "stop", []string{"perm-1"}, false, &discard, &discard); handled || err != nil {
 		t.Fatalf("stop of perm-1 is the framework's: handled %v, %v", handled, err)
 	}
+}
+
+// What status, start and stop tell people to run works: once the machine is
+// removed, retiring an agent started on it ends its membership (Protocol
+// 326e09d1, point 3). The agent is a real seat, started and retired by the
+// aweb.messaging capability against a real stack.
+func TestRetireAfterMachineRemoveEndsTheMembership(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	t.Setenv(standinghome.EnvVar, "")
+	t.Setenv("AWEB_IDENTITY_HOME", "")
+	founder := newFoundedWorld(t, ctx)
+	resolver := founder.stack.TXTResolver()
+	selection, _ := selectedFounder(t, founder)
+	person := noKeychain(t, selection.ID, selection.Domain, &bytes.Buffer{})
+	person.Terminal = func() error { return nil }
+	person.Confirm = func(string) (bool, error) { return true, nil }
+	if _, err := executeMachineAdd(ctx, person, selection.Registry, resolver); err != nil {
+		t.Fatal(err)
+	}
+	team := awid.BuildTeamID(founder.domain, orgcreate.MainTeam)
+	authority := founderTeamAuthority(founder.home, resolver)
+	if _, err := registerTeamWithService(ctx, team, founder.stack.ServerURL, resolver, authority); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := setTeamServer(ctx, orgcreate.MainTeam, founder.domain, founder.stack.ServerURL, resolver, authority); err != nil {
+		t.Fatal(err)
+	}
+	holderCtx, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); newTeamKeyHolder(resolver, t.Logf).run(holderCtx) }()
+	defer func() { stop(); <-done }()
+
+	started := founderSeatStart(t, ctx, founder, team, nil)("on-removed", "false")
+	if !started.Result.OK || started.Receipt.Steps["connect"].State != "done" {
+		t.Fatalf("the agent's start: %+v", started)
+	}
+	certificate := admittedCertificate(t, started)
+	// The seat's settings as its start had them: the kernel hands retire the
+	// settings it recorded, and reading them again needs an added machine.
+	settings := nodeAnswer(t, ctx, founder, `
+const [pair, team] = process.argv.slice(1);
+const { enterFrameworkPair } = await import("file://" + pair + "/lib/framework-pair.mjs");
+const { seatSettings } = await import("file://" + pair + "/lib/seat-settings.mjs");
+enterFrameworkPair();
+console.log(JSON.stringify(seatSettings({ slots: { messaging: "aweb.messaging" }, defaultTeam: { team } }).settings));
+`, team)
+
+	pkg, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	if out, err := executeMachineRemove(ctx, machineRemover{Terminal: func() error { return nil }, Confirm: func(string) (bool, error) { return true, nil }}, resolver); err != nil || out.Status != "removed" {
+		t.Fatalf("remove: %+v, %v", out, err)
+	}
+	t.Chdir(pkg) // the capability's modules are found from the package
+
+	module, err := filepath.Abs("../../../../../framework/oats-package/capabilities/aweb-messaging/lib/seat-retire.mjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var retired founderRetired
+	if err := json.Unmarshal(nodeAnswer(t, ctx, founder, `
+const [pair, module, settings, home, receipt] = process.argv.slice(1);
+const { enterFrameworkPair } = await import("file://" + pair + "/lib/framework-pair.mjs");
+const { retireSeat } = await import(module);
+enterFrameworkPair();
+console.log(JSON.stringify(retireSeat({ OATS_SETTINGS: settings, OATS_INSTANCE_HOME: home, OATS_META: receipt })));
+`, "file://"+module, string(settings), started.Home, string(started.Raw)), &retired); err != nil {
+		t.Fatal(err)
+	}
+	if !retired.Meta.Retired {
+		t.Fatalf("retire after the machine was removed: %+v", retired)
+	}
+	registry, err := registrysel.Client(resolver, founder.stack.RegistryURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err := registry.GetTeamCertificateStatus(ctx, founder.stack.RegistryURL, founder.domain, orgcreate.MainTeam, certificate)
+	if err != nil || status.Status != "revoked" {
+		t.Fatalf("the membership after retire: %+v, %v", status, err)
+	}
+}
+
+// admittedCertificate is the team certificate the seat start's admit step
+// recorded, read from the result file its receipt pins.
+func admittedCertificate(t *testing.T, start firstFounderStart) string {
+	t.Helper()
+	var receipt struct {
+		Steps struct {
+			Admit struct {
+				Result struct{ Path string }
+			}
+		}
+	}
+	if err := json.Unmarshal(start.Raw, &receipt); err != nil || receipt.Steps.Admit.Result.Path == "" {
+		t.Fatalf("the receipt pins no admit result: %v", err)
+	}
+	raw, err := os.ReadFile(receipt.Steps.Admit.Result.Path)
+	var result struct {
+		Admission struct {
+			CertificateID string `json:"certificate_id"`
+		}
+	}
+	if err != nil || json.Unmarshal(raw, &result) != nil || result.Admission.CertificateID == "" {
+		t.Fatalf("admit result %s: %v", raw, err)
+	}
+	return result.Admission.CertificateID
+}
+
+// nodeAnswer runs script as founderSeatStart runs its own, with the
+// framework pair's directory first among its arguments, and returns what it
+// printed.
+func nodeAnswer(t *testing.T, ctx context.Context, founder foundedWorld, script string, args ...string) []byte {
+	t.Helper()
+	framework := filepath.Join(fixtureFrameworkPair(t), "framework")
+	node := exec.CommandContext(ctx, "node", append([]string{"--input-type=module", "-e", script, framework}, args...)...)
+	node.Dir = founder.directory
+	node.Env = append(os.Environ(), clientZoneEnv+"="+founder.stack.zoneAddress())
+	node.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	var stderr bytes.Buffer
+	node.Stderr = &stderr
+	raw, err := node.Output()
+	if err != nil {
+		t.Fatalf("node: %v\n%s\n%s", err, raw, stderr.String())
+	}
+	return raw
 }
