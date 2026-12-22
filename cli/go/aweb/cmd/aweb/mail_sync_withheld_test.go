@@ -182,6 +182,9 @@ func TestMailSyncWithholdsAnUnverifiableMailAndDeliversTheNext(t *testing.T) {
 	if withheld.ConversationID != bad.ConversationID || withheld.Code != string(awid.Failed) || withheld.Mail != nil {
 		t.Fatalf("the unverifiable mail was reported as %+v", withheld)
 	}
+	if at, err := time.Parse(time.RFC3339Nano, withheld.CreatedAt); err != nil || at.IsZero() {
+		t.Fatalf("the withheld line's created_at is %q: %v", withheld.CreatedAt, err)
+	}
 	good := sent("good", "After the unverifiable one")
 	row := await(isMail(good.MessageID)).Mail
 	if row.VerificationStatus != awid.Verified || row.Body != "After the unverifiable one" {

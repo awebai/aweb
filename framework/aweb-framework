@@ -16,6 +16,11 @@
 // in with the host timer and installs the timer, when the directory's aweb-local.yaml names this machine; the
 // second removes the timer when no directory is registered (lib/org-tick.mjs). Each prints one JSON line, an
 // error as {"error":{"code","message"}} with exit 1.
+//
+// `org-souls` is aweb's too: it reads, from this host's cache only, whether each
+// team of the working directory's aweb-org.yaml has a soul that may hold
+// top-level threads, and prints the answer as one JSON line (lib/org-souls.mjs).
+// It exits 0 whatever the answer.
 import { enterFrameworkPair } from "./lib/framework-pair.mjs";
 
 enterFrameworkPair();
@@ -40,4 +45,7 @@ if (process.argv[2] === "org-definition" && process.argv.length === 3) {
     process.stdout.write(`${JSON.stringify({ error: { code: e.code || "E_SCHEDULE_HOST", message: e.message } })}\n`);
     process.exitCode = 1;
   }
+} else if (process.argv[2] === "org-souls" && process.argv.length === 3) {
+  const { orgSouls } = await import("./lib/org-souls.mjs");
+  process.stdout.write(`${JSON.stringify(await orgSouls(process.cwd()))}\n`);
 } else await import("./bin/oats.mjs");
