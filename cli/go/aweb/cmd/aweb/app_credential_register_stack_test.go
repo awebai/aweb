@@ -33,9 +33,12 @@ type handoffApp struct {
 	// requester is whose team-auth a start must carry; purpose and scope are
 	// the start it admits, and answer is the result it hands over.
 	requester *awid.TeamCertificate
-	purpose   string
-	scope     map[string]any
-	answer    map[string]any
+	// chain is the X-AWID-ID-Chain a start must carry, and none when empty:
+	// an agent asking for its human sends its chain, a holder for itself none.
+	chain   string
+	purpose string
+	scope   map[string]any
+	answer  map[string]any
 
 	mu       sync.Mutex
 	starts   []map[string]any
@@ -87,6 +90,10 @@ func (a *handoffApp) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		signed["body_sha256"] != hex.EncodeToString(digest[:]) || len(standing) == 0 ||
 		err != nil || certificate.CertificateID != a.requester.CertificateID || r.Header.Get("X-AWEB-DID-AW") != a.requester.MemberDIDAW {
 		a.refuse(w, http.StatusForbidden, "team_auth_invalid")
+		return
+	}
+	if r.Header.Get("X-AWID-ID-Chain") != a.chain {
+		a.refuse(w, http.StatusForbidden, "requester_chain_invalid")
 		return
 	}
 	var start map[string]any
