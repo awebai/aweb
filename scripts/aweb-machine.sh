@@ -10,7 +10,8 @@
 #     nobody is logged in (systemd lingering);
 #   - Node.js, Claude Code, Codex, pi and opencode, each as the one file its
 #     maker publishes, in /opt/aweb-machine and on PATH from /usr/local/bin;
-#   - aweb, for `agent`.
+#   - aweb, for `agent`, on PATH in that user's shells, a command run over
+#     SSH included.
 # It stops before `aweb machine add`, which is yours to run once you have
 # signed in, and which starts aweb's wake service.
 #
@@ -282,6 +283,17 @@ as_agent() {
 if ! present aweb-installer; then
   as_agent env AWEB_VERSION="$AWEB_VERSION" sh "$stage/aweb-installer"
   did "Installed aweb $AWEB_VERSION for $AGENT."
+fi
+
+# aweb is in the agent's ~/.local/bin. A login shell puts that on PATH; a
+# command given to SSH (`ssh agent@server aweb ...`) gets a shell that does
+# not. Ubuntu's bash reads ~/.bashrc for such a command, so the line goes
+# there, and first, because that file stops early in a shell nobody types in.
+rc="$home/.bashrc"
+line='case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) PATH="$HOME/.local/bin:$PATH" ;; esac # aweb-machine.sh'
+if ! grep -qxF "$line" "$rc" 2>/dev/null; then
+  as_agent sh -c 'touch "$2" && { printf "%s\n" "$1"; cat "$2"; } > "$2.new" && mv "$2.new" "$2"' sh "$line" "$rc"
+  did "Put aweb on PATH for a command run as $AGENT over SSH, in $rc."
 fi
 
 # 6. The agent's services run from boot, with nobody logged in: aweb's wake
