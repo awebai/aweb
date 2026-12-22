@@ -595,6 +595,62 @@
       "line": null,
       "agrees_with_body": false,
       "server_key": null
+    },
+    {
+      "name": "a line with a line separator",
+      "from": "agent",
+      "to": "person",
+      "message_id": "8b2c3d4e-5f60-4a71-8b92-000000000029",
+      "conversation_id": "6b7c8d9e-2f30-4b4c-8d5e-6f708192a3b4",
+      "body": "title: a b",
+      "signed_payload": "{\"body\":\"title: a b\",\"conversation_id\":\"6b7c8d9e-2f30-4b4c-8d5e-6f708192a3b4\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"8b2c3d4e-5f60-4a71-8b92-000000000029\",\"priority\":\"normal\",\"subject\":\"Login page\",\"thread_line\":{\"key\":\"title\",\"value\":\"a b\"},\"timestamp\":\"2026-12-22T12:00:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "iECpLrA7EKEb1OGi5TF5nCVX16O6O5zCpaQrDFHGbZ15nRn0v8s4I5yAtw/BOQ1xgoURdHxm1EsWf07Qi1NSDQ",
+      "line": null,
+      "agrees_with_body": false,
+      "server_key": null
+    },
+    {
+      "name": "a line with a paragraph separator",
+      "from": "agent",
+      "to": "person",
+      "message_id": "8b2c3d4e-5f60-4a71-8b92-00000000002a",
+      "conversation_id": "6b7c8d9e-2f30-4b4c-8d5e-6f708192a3b4",
+      "body": "thinking: a b",
+      "signed_payload": "{\"body\":\"thinking: a b\",\"conversation_id\":\"6b7c8d9e-2f30-4b4c-8d5e-6f708192a3b4\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"8b2c3d4e-5f60-4a71-8b92-00000000002a\",\"priority\":\"normal\",\"subject\":\"Login page\",\"thread_line\":{\"key\":\"thinking\",\"value\":\"a b\"},\"timestamp\":\"2026-12-22T12:00:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "VGuGOdiWyeTiBttZajqfutiDGX5FTsgnDTUcrFPQYZgmhpnghHsYIgzVMZsv9giZchWieSDxAbIwwKjykq7sDA",
+      "line": null,
+      "agrees_with_body": false,
+      "server_key": null
+    },
+    {
+      "name": "an agent at sixty",
+      "from": "agent",
+      "to": "person",
+      "message_id": "8b2c3d4e-5f60-4a71-8b92-00000000002b",
+      "conversation_id": "6b7c8d9e-2f30-4b4c-8d5e-6f708192a3b4",
+      "body": "agent: weasley-fix | dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "signed_payload": "{\"body\":\"agent: weasley-fix | dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\"conversation_id\":\"6b7c8d9e-2f30-4b4c-8d5e-6f708192a3b4\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"8b2c3d4e-5f60-4a71-8b92-00000000002b\",\"priority\":\"normal\",\"subject\":\"Login page\",\"thread_line\":{\"agent\":\"weasley-fix\",\"key\":\"agent\",\"value\":\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\"},\"timestamp\":\"2026-12-22T12:00:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "tt0bcfOZbtRFFKlbotCSiYaBiVZMYxUuFXH8jEHgfDCxQo1vnrXBL8skmuJmUw1s591MIDMtbzUV0H6SDnUDDQ",
+      "line": {
+        "key": "agent",
+        "value": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "agent": "weasley-fix"
+      },
+      "agrees_with_body": true,
+      "server_key": "agent"
+    },
+    {
+      "name": "an agent past sixty",
+      "from": "agent",
+      "to": "person",
+      "message_id": "8b2c3d4e-5f60-4a71-8b92-00000000002c",
+      "conversation_id": "6b7c8d9e-2f30-4b4c-8d5e-6f708192a3b4",
+      "body": "agent: weasley-fix | ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "signed_payload": "{\"body\":\"agent: weasley-fix | ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\"conversation_id\":\"6b7c8d9e-2f30-4b4c-8d5e-6f708192a3b4\",\"from\":\"acme.com/agent\",\"from_did\":\"did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z\",\"from_stable_id\":\"did:aw:agent\",\"message_id\":\"8b2c3d4e-5f60-4a71-8b92-00000000002c\",\"priority\":\"normal\",\"subject\":\"Login page\",\"thread_line\":{\"agent\":\"weasley-fix\",\"key\":\"agent\",\"value\":\"ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\"},\"timestamp\":\"2026-12-22T12:00:00Z\",\"to\":\"acme.com/person\",\"to_did\":\"did:key:z6Mkfmm57fsb6VL7zVusP8zeA9SYkCKdvUhby2G7Yh8vvQ1P\",\"to_stable_id\":\"did:aw:person\",\"type\":\"mail\"}",
+      "signature": "rGrCrDcjw8lidKJAcSKo3uSL3etHr3Bm2bckaf1qHA2oY85bqamcPnghbLKIIgUhHMNys64CDqCjGllt2CDJCA",
+      "line": null,
+      "agrees_with_body": false,
+      "server_key": null
     }
   ]
 }

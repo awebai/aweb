@@ -820,23 +820,25 @@ field reads the line from the body as before.
 | `{"key":"moved","value":"<id>"}` | a lowercase conversation UUID | `moved: <id>` |
 | `{"key":"dropped","value":"…"}` | 1 to 120 characters | `dropped: <value>` |
 | `{"key":"task","value":"<name>"}` | a name: `[a-z0-9][a-z0-9-]{0,63}` | `task: <name>` |
-| `{"key":"agent","value":"…","agent":"<name>","task":"<name>"}` | what the agent does, 1 to 120 characters, required; the agent's name; `task` optional, a name, never `none` | `agent: <name> \| <value>`, then `task: <task>` as the second line; a value may contain ` \| `, since a reader takes the field and never splits the body |
+| `{"key":"agent","value":"…","agent":"<name>","task":"<name>"}` | what the agent does, 1 to 60 characters after trimming, required (the body cuts it at 60, as a starting title); the agent's name; `task` optional, a name, never `none` | `agent: <name> \| <value>`, then `task: <task>` as the second line; a value may contain ` \| `, since a reader takes the field and never splits the body |
 | `{"key":"points"}`, `{"key":"view"}` | no value: the body carries the points or the view | `points: …`, `view:` |
 | `{"key":"starting","value":"…","agent":"<name>"}` | a title of 1 to 60 characters, and the new agent's name | `starting: <agent> \| <title>` |
 | `{"key":"thinking","value":"…"}` | 1 to 120 characters | `thinking: <value>` |
 
 The body line is for display: a reader that knows the field reads the field.
 Every text value is one line, with no white space at either end and no
-control character; lengths count code points. `note` is absent when empty,
+control character and no line or paragraph separator (U+2028, U+2029); lengths count code points. `note` is absent when empty,
 and so is `on`. Only points and view have no value; any other key without
 one is no line. A line with another field, a field another key carries, a
 name given twice or a value spelled otherwise is no line, and neither is a
 key this client does not know: the mail is ordinary mail and shows as text.
 `thread_act` and `thread_line` never go in one mail; a mail with both carries
-neither. The client sends a line only in a plain mail it signs, with no act,
-and whose body says it; otherwise it sends nothing.
-In encrypted mail the field is not sent yet: the body line alone carries the
-fact, as before the field.
+neither. A released reader, which knows only the act, still reads such a
+mail's act; only its sender can make such a mail, of its own mail. The aweb client does not send the field yet: its commands write the
+body line alone, as before the field, and they gain the field in a later
+change. A sender sends a line only in a plain mail it signs, with no act,
+and whose body says it. In encrypted mail the field is not sent: the body
+line alone carries the fact, as before the field.
 
 **The reader's rule.** When a mail carries the field, the field decides: it
 is the line when the body says the same, and otherwise the mail is ordinary
@@ -855,8 +857,9 @@ native participants, and the sender is an agent writing to a person, or the
 person writing a title to the agent. Kind is read from the participants'
 current local identities; one it cannot read makes the mail ordinary. A
 quiet line stays in the thread's history. It does not enter `unread_count`
-or the unread total, it is not the thread's last line (unless every mail of
-the thread is one), and it wakes nobody. Released clients send no field, so
+or the unread total, it is not the thread's last line (when every mail of the
+thread is one, the last line is a quiet mail of it, not necessarily the
+newest), and it wakes nobody. Released clients send no field, so
 their lines stay counted as before. `GET /v1/conversations` says
 `quiet_lines_excluded: true`, so a reader does not subtract quiet lines a
 second time; it still subtracts a body line without the field, as before.

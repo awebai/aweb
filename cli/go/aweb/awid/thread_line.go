@@ -67,10 +67,16 @@ type ThreadLine struct {
 func LineValue(value string) *string { return &value }
 
 // lineText reports whether text is one trimmed line of plain text of one to
-// max code points.
+// max code points: no control character, and no line or paragraph separator
+// (U+2028, U+2029), as the service reads it.
 func lineText(text string, max int) bool {
 	return text != "" && text == strings.TrimSpace(text) && utf8.ValidString(text) &&
-		utf8.RuneCountInString(text) <= max && !strings.ContainsFunc(text, unicode.IsControl)
+		utf8.RuneCountInString(text) <= max && !strings.ContainsFunc(text, notInLine)
+}
+
+// notInLine reports whether r may not be in one line of plain text.
+func notInLine(r rune) bool {
+	return unicode.IsControl(r) || r == '\u2028' || r == '\u2029'
 }
 
 // lineOn reports whether on names what a waiting state waits on.
@@ -155,7 +161,7 @@ func (l ThreadLine) fields() (map[string]any, bool) {
 			}
 			fields["task"] = l.Task
 		}
-		return fields, lineText(value, maxLineTextRunes) && lineSlug.MatchString(l.Agent)
+		return fields, lineText(value, maxLineTitleRunes) && lineSlug.MatchString(l.Agent)
 	case LineStarting:
 		fields["agent"] = l.Agent
 		return fields, lineText(value, maxLineTitleRunes) && lineSlug.MatchString(l.Agent)
