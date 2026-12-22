@@ -789,6 +789,7 @@ authority remains the ordered SQL itself; this SOT does not duplicate that DDL.
 - `chat_participant_state`
 - `chat_listener_horizons`
 - `replacement_announcements`
+- `mail_thread_state_backfill`
 <!-- END SOURCE INVENTORY: aweb-tables -->
 
 `maintenance_leases` holds one row per periodic
@@ -822,6 +823,9 @@ write so that reads take a page of rows instead of counting history:
 - `mail_summary_backfill` records the single bounded backfill of the mail
   activity and unread state for rows that existed before migration 009;
   readiness waits until its phase is `done`.
+- `mail_thread_state_backfill` records the single bounded backfill of each mail
+  thread's state pointers (migration 023) for threads stored before it;
+  readiness waits until it is `done`.
 - `recipient_change_heads` keeps each recipient's last change sequence number.
 - `recipient_changes` records each recipient's committed changes (mail, chat,
   reads, sessions, control signals, app events and subscriptions, and passive

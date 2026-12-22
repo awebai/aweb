@@ -601,7 +601,9 @@ func TestMailSendUnderAMessageIDEncrypted(t *testing.T) {
 		t.Fatalf("the old artifact: %+v, %v", stored, err)
 	}
 	expires, _ := time.Parse(time.RFC3339, envelope.ExpiresAt)
-	time.Sleep(time.Until(expires) + 2*time.Second)
+	// The service refuses once its clock is past expires_at, which has
+	// whole seconds.
+	awaitSecondAfter(t, ctx, expires)
 	if err := aliceClient.Post(ctx, "/v1/messages", stale, &stored); err == nil || !strings.Contains(awid.DescribeError(err).Detail, "expired") {
 		t.Fatalf("the service replayed an expired artifact: %v", err)
 	}

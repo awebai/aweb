@@ -123,16 +123,7 @@ func listMailInbox(ctx context.Context, cmd *cobra.Command, showAll bool, limit 
 	if err != nil {
 		return err
 	}
-	continuation := inboxContinuation{showAll: showAll, limit: limit}
-	if flag := cmd.Flag("team"); flag != nil {
-		continuation.team = flag.Value.String()
-	}
-	if flag := cmd.Flag("identity-home"); flag != nil {
-		continuation.identityHome = flag.Value.String()
-	}
-	if personRequested(cmd) {
-		continuation.human, continuation.humanDomain = cmd.Flag("human").Value.String(), cmd.Flag("human-domain").Value.String()
-	}
+	continuation := inboxContinuation{mailSelection: mailSelectionOf(cmd), showAll: showAll, limit: limit}
 	if asJSON, _ := cmd.Flags().GetBool("json"); !asJSON {
 		resp.Messages = inboxWithoutParentLines(ctx, c, resp.Messages, make(map[string]map[string]verifiedParentLine))
 		if err := ctx.Err(); err != nil {
