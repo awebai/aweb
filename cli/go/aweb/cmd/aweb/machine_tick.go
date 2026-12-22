@@ -28,7 +28,7 @@ type machineTickOutput struct {
 func (o machineTickOutput) lines() string {
 	text := ""
 	if o.Installed {
-		text = fmt.Sprintf("The automations of the organisation in %s now run here, as %s.\n", o.Directory, o.Machine)
+		text = fmt.Sprintf("The automations of the organization in %s now run here, as %s.\n", o.Directory, o.Machine)
 	} else if o.Reason != "" {
 		text = upperFirst(o.Reason) + ".\n"
 	}
@@ -86,7 +86,7 @@ func frameworkTick(ctx context.Context, framework frameworkbundle.Framework, com
 		} `json:"error"`
 	}
 	if json.Unmarshal(stdout.Bytes(), &failed) == nil && failed.Error != nil {
-		return &refusal{code: "machine_tick", message: "the timer that runs the organisation's automations: " + failed.Error.Message, exit: 1}
+		return &refusal{code: "machine_tick", message: "the timer that runs the organization's automations: " + failed.Error.Message, exit: 1}
 	}
 	if runErr != nil {
 		return &refusal{code: "machine_tick", message: fmt.Sprintf("the framework could not run %s: %v %s", command, runErr, strings.TrimSpace(stderr.String())), exit: 1}

@@ -2,7 +2,7 @@
 
 Status: **draft contract** (C2, aweb-acgg.8). It defines what a pages naapp
 does with the actions an `aweb.page/1` page declares
-([page-format.md](page-format.md)), how a person's decision on a proposal
+([page-format.md](https://github.com/awebai/naapp/blob/main/docs/page-format.md)), how a person's decision on a proposal
 becomes an approval, and which approval adapters accept it. The member's
 task authorization and the task body it binds are
 [app-task-requests.md](app-task-requests.md); the task service that creates
@@ -71,7 +71,7 @@ operation by an authorized member.
 ```
 
 - `input` validates against the stored `input_schema`, using the same bounded
-  checks as record values ([page-format.md](page-format.md)).
+  checks as record values ([page-format.md](https://github.com/awebai/naapp/blob/main/docs/page-format.md)).
 - `expected_page_rev` is required: missing is 428 `precondition_required`.
   `expected_record_revs` maps `<collection>/<record_id>` to revisions the
   action depends on.
@@ -271,7 +271,7 @@ committed.
 ## 4. Proposals and their digest
 
 A proposal is a record that a person decides on. Its digest binds the
-record's identity and exact value, as [page-format.md](page-format.md) §5
+record's identity and exact value, as [page-format.md](https://github.com/awebai/naapp/blob/main/docs/page-format.md) §5
 defines it:
 
 ```text
@@ -287,7 +287,7 @@ content at a new revision has the same digest, while any change to the
 content, to the record it lives in or to its collection has a different one.
 Re-editing a proposal therefore needs a fresh answer.
 
-A bundle's digest is the C1 rule ([page-format.md](page-format.md) §5): the
+A bundle's digest is the C1 rule ([page-format.md](https://github.com/awebai/naapp/blob/main/docs/page-format.md) §5): the
 digest of its ordered `{record_id, record_rev, proposal_sha256}` items, each
 item's `proposal_sha256` computed as above over its record in
 `items_collection`.
@@ -354,7 +354,7 @@ and format, and nothing else from the record. It also refuses when a bound
 field is missing from the record at the verified revision, or when a
 `money_minor` field's record has no ISO 4217 `currency` (three uppercase
 letters): a person approving an amount sees its currency. Elsewhere on a page
-the two-decimal fallback of [page-format.md](page-format.md) §3 applies. For a
+the two-decimal fallback of [page-format.md](https://github.com/awebai/naapp/blob/main/docs/page-format.md) §3 applies. For a
 bundle, `fields` describes every item record. The host checks the chosen value
 against the task's `choices`, never the page. `decision-display-v1.json`
 pins these cases.

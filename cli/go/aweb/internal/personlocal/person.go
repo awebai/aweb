@@ -251,33 +251,41 @@ var HostedDefaults struct {
 // selectCommand is the exact aweb auth select command that selects s, each
 // value shell-quoted, so it can be pasted as it is printed.
 func (s Selection) selectCommand() string {
-	args := []string{"aweb", "auth", "select"}
 	switch {
 	case s.Kind == "founder":
-		args = append(args, "--founder-home", s.Home, "--root-domain", s.Domain)
+		args := []string{"aweb", "auth", "select", "--founder-home", s.Home, "--root-domain", s.Domain}
+		for i, arg := range args {
+			args[i] = shellQuoteIfNeeded(arg)
+		}
+		return strings.Join(args, " ")
 	case s.Address != "":
-		origin := HostedDefaults.Origin
-		if s.Origin != "" && !awid.SameRegistryOrigin(s.Origin, origin) {
-			args, origin = append(args, "--service", s.Origin), s.Origin
-		}
-		home := ""
-		if HostedDefaults.Home != nil && origin != "" {
-			home, _ = HostedDefaults.Home(origin, s.Address)
-		}
-		if home == "" || home != s.Home {
-			args = append(args, "--auth-home", s.Home)
-		}
-		if HostedDefaults.Registry == "" || !awid.SameRegistryOrigin(s.Registry, HostedDefaults.Registry) {
-			args = append(args, "--registry", s.Registry)
-		}
-		return AuthCommand("select", s.Address, args[3:]...)
+		return s.Command("select")
 	default:
 		return "aweb auth select ADDRESS"
 	}
-	for i, arg := range args {
-		args[i] = shellQuoteIfNeeded(arg)
+}
+
+// Command is the exact "aweb auth VERB" command for the hosted sign-in s:
+// its email, and each selector (--service, --auth-home, --registry) where s
+// differs from what the command assumes for that email (HostedDefaults), so
+// that, pasted as printed, it opens s and no other sign-in.
+func (s Selection) Command(verb string) string {
+	var selectors []string
+	origin := HostedDefaults.Origin
+	if s.Origin != "" && !awid.SameRegistryOrigin(s.Origin, origin) {
+		selectors, origin = append(selectors, "--service", s.Origin), s.Origin
 	}
-	return strings.Join(args, " ")
+	home := ""
+	if HostedDefaults.Home != nil && origin != "" && s.Address != "" {
+		home, _ = HostedDefaults.Home(origin, s.Address)
+	}
+	if s.Home != "" && (home == "" || home != s.Home) {
+		selectors = append(selectors, "--auth-home", s.Home)
+	}
+	if s.Registry != "" && (HostedDefaults.Registry == "" || !awid.SameRegistryOrigin(s.Registry, HostedDefaults.Registry)) {
+		selectors = append(selectors, "--registry", s.Registry)
+	}
+	return AuthCommand(verb, s.Address, selectors...)
 }
 
 // AuthCommand is the exact "aweb auth VERB" command for an email, with the
