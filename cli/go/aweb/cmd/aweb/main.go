@@ -174,6 +174,7 @@ func newRootCommand(out, errOut io.Writer) *cobra.Command {
 	root.AddCommand(newContactsCmd())
 	root.AddCommand(newEventsCommand())
 	root.AddCommand(newPluginCommand())
+	root.AddCommand(newHooksCommand())
 	for verb := range frameworkVerbs {
 		root.AddCommand(newFrameworkCommand(verb))
 	}
