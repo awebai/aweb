@@ -679,6 +679,46 @@ did:aw:abc → did:key:new  (rotation signed by old key)
 Recipients who trust the old key can follow the chain to trust the new
 key.  The `did:aw` is preserved.
 
+### Mail signed by a retired key
+
+A rotation does not turn the mail its owner signed before it into a mismatch.
+The new Go client keeps the status of a mail row whose signing key is no
+longer the identity's current key when, and only when, all of this holds
+(vectors: `docs/vectors/registry-rotation-v1.json`):
+
+- the identity's full log, read from the same registry, verifies from its
+  first entry to the current key and contains the reader's checkpoint. A log
+  that fails is an `identity_mismatch`; a log that cannot be read leaves the
+  row `verification_stale`, never verified;
+- the signing key entered that log and was retired by its owner's own
+  `rotate_key`, the entry the retiring key signs. A key retired by any other
+  act is never vouched for, before or after: such an act exists because the
+  key may be compromised;
+- the row's receipt time is inside the key's own interval: at or after the
+  entering entry's timestamp less 300 seconds, and strictly before the
+  retiring entry's timestamp.
+
+The receipt time is the row's own `created_at`: the time the reader's own
+service says it received the mail. It is unsigned; the rule trusts that
+service for time as the reader already trusts it to deliver. For federated
+mail it is the receiving service's receipt, never the sending service's, and
+never a value the message carries. The signer's own timestamp is never read:
+whoever holds a retired key can backdate it.
+
+Such a row never creates, moves or refreshes a pin, and is never the
+confirmation of a current key. A pin that holds the address for the same
+identity under its newer key is no mismatch for it; a pin that holds the
+address for another identity still is. Chat rows and callers that give no
+receipt time keep the `identity_mismatch`.
+
+Known limit: a log entry's timestamp is its signer's clock, which the
+registry accepts within 300 seconds of its own. An owner whose clock ran
+ahead leaves up to 300 seconds after their rotation in which the retired key
+still verifies, for someone who already held it. A margin was not taken: it
+would turn the honest mail of the last minutes before every rotation into a
+mismatch. The limit closes when the registry serves its own witness time for
+each log entry.
+
 ### Replacement (controller-authorized continuity)
 
 The namespace controller signs the address reassignment.  A new `did:aw`

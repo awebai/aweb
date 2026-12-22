@@ -1009,6 +1009,7 @@ func receivedMailMessage(m *InboxMessage) receivedMessage {
 		toAlias:                 m.ToAlias,
 		priority:                m.Priority,
 		timestamp:               m.CreatedAt,
+		receivedAt:              m.CreatedAt,
 		authenticatedSenderRead: m.authenticatedSenderRead,
 		messageID:               m.MessageID,
 		conversationID:          m.ConversationID,
