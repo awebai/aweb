@@ -72,3 +72,38 @@ func TestMailReplyInAnEncryptedConversationIsEncrypted(t *testing.T) {
 		t.Fatalf("the reply in a plaintext conversation reached bob as %+v", got)
 	}
 }
+
+// A reply whose conversation's encryption cannot be read is sent as `mail
+// send --conversation-id` sends it: plaintext, with the notice that says so.
+// The server's failures to read become this unknown reading
+// (awid.readConversationEncryption); here it comes from a plaintext
+// conversation longer than the widest page the server returns.
+func TestMailReplyInAConversationOfUnknownEncryptionSaysSo(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
+	defer cancel()
+	bin := buildAweb(t, ctx)
+	w := newTeamWorld(t, ctx)
+	alice, _, _ := keyedMember(t, ctx, w, "alice")
+	_, _, bob := keyedMember(t, ctx, w, "bob")
+
+	long, err := bob.SendMessage(ctx, &awid.SendMessageRequest{ToAlias: "alice", Subject: "long", Body: "first"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var last string
+	for i := 0; i < 500; i++ {
+		sent, err := bob.SendMessage(ctx, &awid.SendMessageRequest{ConversationID: long.ConversationID, Body: "more", Priority: awid.PriorityNormal})
+		if err != nil {
+			t.Fatalf("mail %d of the long conversation: %v", i, err)
+		}
+		last = sent.MessageID
+	}
+	r := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
+		"--identity-home", alice.Root, "--team", w.teamID, "mail", "reply", last, "--body-file", bodyFile(t, "the reply"), "--json")
+	if r.exit != 0 || !strings.Contains(string(r.stderr), "cannot tell whether this conversation is end-to-end encrypted") {
+		t.Fatalf("reply in a conversation of unknown encryption: exit %d; stdout=%s stderr=%s", r.exit, r.stdout, r.stderr)
+	}
+	if got := received(t, ctx, bob, decodeSend(t, r).MessageID); got.ContentMode == awid.ContentModeEncryptedV2 || got.Body != "the reply" {
+		t.Fatalf("the reply reached bob as %+v", got)
+	}
+}
