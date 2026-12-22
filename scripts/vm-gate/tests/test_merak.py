@@ -390,9 +390,69 @@ class MerakSlots(unittest.TestCase):
         merak_host.write_receipt(
             self.root / "slot-04.claim.json", {"run": fourth["run"], **fourth["slot"]}
         )
-        with self.assertRaisesRegex(merak_host.SlotRefused, "invalid recorded"):
-            with merak_host.guest_slot(self.first, None):
-                self.fail("ignored an invalid record")
+        with merak_host.admission_lock():
+            with (
+                patch.object(Path, "open") as path_open,
+                patch("builtins.open") as file_open,
+            ):
+                with self.assertRaisesRegex(merak_host.SlotRefused, "invalid recorded"):
+                    merak_host.claims()
+            path_open.assert_not_called()
+            file_open.assert_not_called()
+
+    def test_nonregular_claim_entries_are_refused_before_opening(self):
+        claim = merak_host.claim_path(3)
+        regular = self.root / "unused.json"
+        regular.write_text("{}")
+        for kind, create in (
+            ("fifo", lambda: os.mkfifo(claim)),
+            ("symlink", lambda: claim.symlink_to(regular)),
+        ):
+            with self.subTest(kind=kind), merak_host.admission_lock():
+                create()
+                try:
+                    with (
+                        patch.object(
+                            Path,
+                            "open",
+                            side_effect=AssertionError("opened nonregular claim"),
+                        ),
+                        patch(
+                            "builtins.open",
+                            side_effect=AssertionError("opened nonregular claim"),
+                        ),
+                        self.assertRaisesRegex(
+                            merak_host.SlotRefused, "invalid recorded"
+                        ),
+                    ):
+                        merak_host.claims()
+                finally:
+                    claim.unlink()
+
+    def test_claim_file_type_is_rechecked_after_opening(self):
+        claim = merak_host.claim_path(3)
+        claim.write_text("{}")
+        fifo = self.root / "replacement"
+        os.mkfifo(fifo)
+        open_file = os.open
+
+        def open_replacement(path, flags):
+            self.assertEqual(Path(path), claim)
+            self.assertTrue(flags & os.O_NONBLOCK)
+            self.assertTrue(flags & os.O_NOFOLLOW)
+            return open_file(fifo, flags)
+
+        with (
+            merak_host.admission_lock(),
+            patch.object(merak_host.os, "open", side_effect=open_replacement),
+            patch.object(
+                merak_host.json,
+                "load",
+                side_effect=AssertionError("read nonregular claim"),
+            ),
+            self.assertRaisesRegex(merak_host.SlotRefused, "invalid recorded"),
+        ):
+            merak_host.claims()
 
     def test_a_stale_legacy_job_prevents_unaccounted_capacity(self):
         self.owned_job(self.first)

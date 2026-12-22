@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import select
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -19,6 +20,7 @@ LABEL = "aweb.merak.run"
 # QEMU's own memory beyond the guest's.
 QEMU_OVERHEAD_MIB = 4096
 DOCKER_TIMEOUT_SECONDS = 120
+SLOT_CLAIM = re.compile(r"slot-([1-9][0-9]*)\.claim\.json")
 
 
 class SlotRefused(ValueError):
@@ -276,6 +278,11 @@ def claim_path(number):
     return ROOT / f"slot-{number}.claim.json"
 
 
+def open_claim(path, flags):
+    # A replacement after lstat must not follow a link or block on a pipe.
+    return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+
 def claims():
     """Read the slot allocations with the admission lock held."""
     found = {}
@@ -284,9 +291,17 @@ def claims():
     for path in sorted(ROOT.iterdir()):
         if not (path.name.startswith("slot-") and path.name.endswith(".claim.json")):
             continue
+        named = SLOT_CLAIM.fullmatch(path.name)
+        if named is None:
+            raise SlotRefused("invalid recorded Merak slot allocation")
         try:
-            claim = json.loads(path.read_bytes())
-        except json.JSONDecodeError as exc:
+            if not stat.S_ISREG(path.lstat().st_mode):
+                raise SlotRefused("invalid recorded Merak slot allocation")
+            with open(path, "rb", opener=open_claim) as stream:
+                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                    raise SlotRefused("invalid recorded Merak slot allocation")
+                claim = json.load(stream)
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
             raise SlotRefused("invalid recorded Merak slot allocation") from exc
         if not isinstance(claim, dict):
             raise SlotRefused("invalid recorded Merak slot allocation")
@@ -296,7 +311,7 @@ def claims():
         if (
             not isinstance(run, str)
             or not RUN.fullmatch(run)
-            or path != claim_path(number)
+            or number != int(named[1])
         ):
             raise SlotRefused("invalid recorded Merak slot allocation")
         found[number] = claim
