@@ -133,6 +133,64 @@ STANDING = tuple(
 )
 
 
+# The server's fixed detail phrases inside a standing refusal's parentheses
+# (server/src/aweb/standing_admission.py, server/src/aweb/routes/connect.py,
+# awid/src/awid/member_standing.py), so a screened record names the cause.
+# Only these words are kept, with the statement's role when it has one; a
+# phrase the server follows with an exception's text keeps its fixed prefix
+# alone, and any other text in the parentheses is never kept.
+STANDING_DETAILS = (
+    # unavailable (503)
+    "the registry feed is not available yet",
+    "the registry key is not known yet",
+    "the registry key is being re-read",
+    "this server is not following a standing feed",
+    "this connect's identity evidence names no registered certificate",
+    "verifier clock is not qualified",
+    "feed prefix is not complete",
+    "standing is ahead of the applied feed",
+    "feed observation is not fresh",
+    "feed range is not an object",
+    "feed range is malformed",
+    "feed range names another registry",
+    "the registry's feed exceeds the retained deny limit",
+    # denied (403)
+    "credential standing was invalidated",
+    "the connected row no longer binds this credential",
+    "no live-connect row binds this credential",
+    "the connected row binds another certificate",
+    "the identity's standing handle changed since connect",
+    # invalid (401)
+    "standing is not an object",
+    "standing is malformed",
+    "standing has expired",
+    "registry signature does not verify",
+    "standing names another registry",
+    "standing does not attest this certificate and signer",
+    "standing was verified under an earlier registry key",
+    "standing predates the admission floor",
+    "standing must be an array of one team statement",
+    "standing must be an array of the team and ID statements",
+    "no live connect recorded this identity's standing handle",
+    "a cross-issuer connect carries an array of one ID statement",
+)
+STANDING_DETAIL = re.compile(
+    r"\((?:(team|ID) statement: )?("
+    + "|".join(map(re.escape, sorted(STANDING_DETAILS, key=len, reverse=True)))
+    + r")(?=[):])"
+)
+
+
+def standing_details(out):
+    """The closed-list detail phrases of OUT's standing refusals, in order."""
+    found = []
+    for role, phrase in STANDING_DETAIL.findall(out):
+        kept = f"{role} statement: {phrase}" if role else phrase
+        if kept not in found:
+            found.append(kept)
+    return found
+
+
 def terminal_outcome(answer):
     """A failed terminal call in fixed words: its exit status, the names of
     the walk's rules whose prompts came, in order, and its error's kind. An
@@ -157,7 +215,8 @@ def terminal_outcome(answer):
     return {"exit": answer["exit"], "prompts": list(answer["prompts"]), "error": kinds, "echoed": echoed,
             "http": sorted({int(n) for n in HTTP.findall(out)}),
             "reasons": sorted(set(REASON.findall(out)) & REASONS
-                              | {code for start, code in STANDING if start.search(out)})}  # fmt: skip
+                              | {code for start, code in STANDING if start.search(out)}),
+            "details": standing_details(out)}  # fmt: skip
 
 
 def label(argv):
