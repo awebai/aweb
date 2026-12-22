@@ -1472,7 +1472,9 @@ on ends. This includes its membership and the identity evidence bound to it
 at live connect. Revoking the identity or any ancestor in its verified chain,
 replacing the identity's bound key, or reassigning its bound address ends the
 affected credentials' standing. The registry uses indexed bindings from the
-subject identity and its affected descendants to find those credentials.
+subject identity and its affected descendants to find those credentials:
+team certificates bound by member_did_aw, and key-only team certificates whose
+key is in an affected ID's did:aw log ([ID certificates](id-certificates.md#revocation-authority-and-cascade)).
 A change reads the affected bindings and appends their handles, without
 scanning unrelated team rosters or members.
 

@@ -670,6 +670,15 @@ use or descendant in other teams. To end that subtree's portable authority,
 revoke its nearest registered ancestor or explicitly register/enroll it. Do not
 claim that a local member revocation is a global ID revocation.
 
+The other direction holds at the ID's own registry. A team certificate that
+names no did:aw still names a key, and revoking an ID is how a lost or stolen
+key is ended. So a revocation also ends the standing of every live key-only
+team certificate at that registry whose key is, or was, the key of an ID the
+revocation affects: any key in that ID's did:aw log. The same walk and the same
+cutoff decide which IDs are affected, and the certificates end in the same
+transaction as the IDs' own (aweb-adyx.51). A key-only certificate of a key no
+affected ID ever held keeps its standing.
+
 Org/team membership removal is a separate act: it ends that org's owner/role
 authority immediately under the host's transaction and never revokes a human
 ID shared with other orgs. Domain-ID offboarding is signed with
