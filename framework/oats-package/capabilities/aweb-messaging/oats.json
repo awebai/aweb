@@ -78,6 +78,10 @@
       "hostOnly": true,
       "description": "Optional. Absolute path of the home authorized to read the team's signed server record; without it, the bound person reads the record as a member of the team, through their selected sign-in."
     },
+    "requested_by": {
+      "hostOnly": true,
+      "description": "Optional, for a helper an agent starts from its session: absolute path of that agent's seat home, which must also be team_reader_home. The binding records it as the agent that asked; the machine still signs the helper's seat."
+    },
     "team_admission_home": {
       "hostOnly": true,
       "description": "Absolute path of the team key owner's home that admits a seat (O4); never inferred from the machine. Set one of team_admission_home, hosted_invitation_file, team_admission_handoff, team_founder_home and team_key_holder."

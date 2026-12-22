@@ -29,7 +29,18 @@ const { team_admission_home: _owner, ...hosted0 } = complete;
 const hosted = { ...hosted0, hosted_invitation_file: "/srv/machine/invitation" };
 
 test("the host settings are exactly the binding's machine facts, with any one admission route", () => {
-  assert.deepEqual([...HOST_SETTINGS].sort(), [...Object.keys(complete), "hosted_invitation_file", "team_admission_handoff", "team_founder_home", "team_key_holder"].sort());
+  assert.deepEqual([...HOST_SETTINGS].sort(), [...Object.keys(complete), "hosted_invitation_file", "team_admission_handoff", "team_founder_home", "team_key_holder", "requested_by"].sort());
+});
+
+test("a helper's starting agent is its seat home, which also reads its team", () => {
+  const helper = { ...complete, team_reader_home: "/srv/agent/.aweb-standing-seat", requested_by: "/srv/agent/.aweb-standing-seat" };
+  assert.deepEqual(readHostSettings(helper, hostOrigins(helper)), { ok: true, settings: helper });
+  const elsewhere = { ...helper, team_reader_home: "/srv/reader/.aweb-standing" };
+  assert.equal(readHostSettings(elsewhere, hostOrigins(elsewhere)).code, "seat_settings_invalid");
+  const { team_reader_home: _reader, ...unread } = helper;
+  assert.equal(readHostSettings(unread, hostOrigins(unread)).code, "seat_settings_invalid");
+  const relative = { ...helper, team_reader_home: "agent/seat", requested_by: "agent/seat" };
+  assert.equal(readHostSettings(relative, hostOrigins(relative)).code, "seat_settings_invalid");
 });
 
 test("a team whose key is held elsewhere admits by its hand-off directory, as the one route", () => {

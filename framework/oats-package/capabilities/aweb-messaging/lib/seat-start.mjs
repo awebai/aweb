@@ -333,6 +333,8 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
       delivery: { ...(channel ? { mode: "native-channel", runtime_owner: "native-channel" } : { mode: "session", runtime_owner: "external-session" }), primary_identity_home: seatHome },
     },
     soul: { id: env.OATS_SOUL_ID, resolution_revision: revision },
+    // A helper's binding names the seat of the agent that asked for it, whose key the client fills in.
+    ...(s.requested_by !== undefined ? { requested_by: { identity_home: s.requested_by, did_key: null } } : {}),
   };
 
   const refs = artifactRefs(home);
@@ -347,8 +349,10 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
     if (!resolved.ok) return resolved;
     const binding = resolved.json.binding;
     const asCandidate = { ...binding, issuer: { ...binding?.issuer, did_key: null } };
-    if (canonical(asCandidate) !== canonical(candidate) || typeof binding.issuer.did_key !== "string") {
-      return refuse("seat_binding_changed", "the resolved binding differs from the expected one in more than the machine's key");
+    if (candidate.requested_by) asCandidate.requested_by = { ...binding?.requested_by, did_key: null };
+    if (canonical(asCandidate) !== canonical(candidate) || typeof binding.issuer.did_key !== "string" ||
+        (candidate.requested_by && typeof binding.requested_by?.did_key !== "string")) {
+      return refuse("seat_binding_changed", "the resolved binding differs from the expected one in more than the machine's and the starter's keys");
     }
 
     const fits = receiptFits(binding);

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/spf13/cobra"
 )
@@ -74,6 +75,10 @@ func executeGuardedApprove(ctx context.Context, home standinghome.Home, effect s
 	if err != nil || bound.Root != home.Root {
 		return nil, seatBindingMismatch("the approval is the bound machine's, in %s, not %s's", b.Issuer.IdentityHome, home.Root)
 	}
+	// The machine signs only for a helper whose starting agent is still its person's seat here.
+	if _, err := checkSeatStarter(ctx, b, resolver); err != nil {
+		return nil, err
+	}
 	if _, err := bindingSeat(b, effect.seat); err != nil {
 		return nil, err
 	}
@@ -133,12 +138,23 @@ func executeGuardedApprove(ctx context.Context, home standinghome.Home, effect s
 		if err != nil {
 			return nil, err
 		}
+		if _, err := registrysel.CheckPin(ctx, resolver, b.Team.Namespace, b.Team.RegistryURL); err != nil {
+			return nil, seatBindingUnavailable("check team %s's registry %s: %v", b.Team.ID, b.Team.RegistryURL, err)
+		}
+		teams, err := registrysel.Client(resolver, b.Team.RegistryURL)
+		if err != nil {
+			return nil, seatBindingUnavailable("team %s's registry %s: %v", b.Team.ID, b.Team.RegistryURL, err)
+		}
 		check = func(status *awid.IDChainEvidence) error {
 			readAt = statusReadAt(status)
 			if _, err := machine.check(b.Issuer, b.Person, status); err != nil {
 				return err
 			}
-			if _, err := checkSeatBindingPerson(b.Issuer.Domain, b.Person, member.cert.MemberDIDKey, status); err != nil {
+			// G5 on this live read: the person's membership names their current key and is
+			// current now, whenever the proof was read (a helper's is its starter's).
+			read := seatEvidence{status: status, readAt: readAt}
+			read.membership, read.membershipErr = teams.GetTeamCertificateStatus(ctx, b.Team.RegistryURL, b.Team.Namespace, b.Team.Name, member.cert.CertificateID)
+			if _, _, err := member.check(b, read); err != nil {
 				return err
 			}
 			if afterGuardedApproveChecks != nil {

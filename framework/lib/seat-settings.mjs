@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { isFrameworkPair } from "./framework-pair.mjs";
 import { MESSAGING } from "./organisation.mjs";
 import { permanentForegroundFD } from "./permanent-run-foreground.mjs";
@@ -85,10 +85,13 @@ function memberIn(team) {
   return { person: json.person, kept, sha256 };
 }
 
-/** The name of each member `team` has or has had, read as `person`, whom nothing here asks to be at a terminal.
+/** The name of each member `team` has or has had, read as `reader`, seatSettings's: the person, whom nothing
+ *  here asks to be at a terminal, or, for a helper, its starter's seat with its own key.
  *  A member's who left is kept by the team's service, and its mail with it, so it is nobody else's. */
-export function namesIn(team, person) {
-  const { json, why } = ask(nativeClient(), ["id", "team", "members", "--team-id", team, "--include-revoked", "--human", person.did_aw, "--human-domain", person.domain, "--json"]);
+export function namesIn(team, reader) {
+  const as = reader.home ? ["--identity-home", reader.home] : [];
+  const human = reader.home ? [] : ["--human", reader.person.did_aw, "--human-domain", reader.person.domain];
+  const { json, why } = ask(nativeClient(), [...as, "id", "team", "members", "--team-id", team, "--include-revoked", ...human, "--json"]);
   if (why) throw fail("E_TEAM_MEMBERSHIP", `the names taken in ${team} could not be read: ${why}`);
   return json.members.map((m) => m.alias);
 }
@@ -117,14 +120,62 @@ export function admissionSettings(person, state) {
   return { hosted_invitation_file: join(invitations, randomUUID()) };
 }
 
-/** aweb.messaging's settings for a start of `resolution` (lib/instance-resolution.mjs), and the person they are
- *  for, or null when the soul takes no messaging. `member` is the person's membership, when ownTeam has read it. */
+/** The settings of a helper that the agent whose seat is `starter` starts from its session, with nothing of its
+ *  person's (product spec sections 13 and 14; Protocol's ruling on adyx.25.7). First, the starter is a current,
+ *  verified seat of this machine, whose nearest human is the machine's person; any other is refused before
+ *  anything is read for it. The machine then signs the helper's seat, as it does every seat it holds. The helper
+ *  joins the starter's team, on this machine. The person's membership is the starter's proof, kept by its start,
+ *  whose standing the client decides live again before the machine signs. The team is read as the starter's seat,
+ *  and the binding records the starter as the agent that asked: its attribution, not its authority. */
+function helperSettings(team, starter, client, state) {
+  const machine = join(state, "machine");
+  const enrollment = join(machine, "id-chain.json");
+  const seat = ask(client, ["--identity-home", starter, "who"]);
+  if (seat.why) throw fail("E_TEAM_MEMBERSHIP", `the agent starting this one (${starter}) is not a seat of this machine: ${seat.why}`);
+  if (!existsSync(enrollment)) throw fail("E_MACHINE_NOT_ADDED", "this machine is not yours yet: add it with aweb machine add");
+  const who = ask(client, ["--identity-home", machine, "who"]);
+  if (who.why) throw fail("E_MACHINE_NOT_ADDED", `this machine's id could not be checked: ${who.why}`);
+  // Its chain, root first: the person, this machine, then the seat.
+  const [parent, leaf] = (seat.json.chain ?? []).slice(-2);
+  if (seat.json.outcome !== "nearest_human" || seat.json.identity_valid !== true || leaf?.id !== seat.json.id || leaf.kind !== "agent" ||
+      parent?.id !== who.json.id || seat.json.human_id !== who.json.human_id) {
+    throw fail("E_TEAM_MEMBERSHIP", `the agent starting this one (${starter}) is not a seat of this machine that answers to its person`);
+  }
+  // The starter's own start: its binding, which the client checked, and the person's membership proof it kept.
+  let kept;
+  try { kept = JSON.parse(readFileSync(join(dirname(starter), ".aweb-seat-binding-v1", "binding-before_create.json"), "utf8")); } catch (e) {
+    throw fail("E_TEAM_MEMBERSHIP", `the agent starting this one (${starter}) has no start of its own here: ${e.code || e.message}`);
+  }
+  const b = kept?.binding, membership = kept?.membership;
+  if (b?.seat_home !== realpathSync(starter) || b.issuer?.id !== who.json.id || b.person !== who.json.human_id || typeof membership?.path !== "string") {
+    throw fail("E_TEAM_MEMBERSHIP", `the agent starting this one (${starter}) was not started here as a seat of this machine`);
+  }
+  if (b.team.id !== team) throw fail("E_TEAM_MEMBERSHIP", `an agent starts helpers only in its own team, ${b.team.id}, not ${team}`);
+  const person = { did_aw: b.person, registry_url: b.issuer.registry_url, hosted_team: b.team.admission === "hosted" };
+  const settings = {
+    enrollment_identity_home: machine, enrollment_id: who.json.id, enrollment_domain: who.json.domain,
+    enrollment_registry_url: person.registry_url, enrollment_person: person.did_aw,
+    enrollment_result: enrollment, enrollment_result_sha256: digest(enrollment),
+    client_path: client, client_sha256: digest(client),
+    membership_handback: membership.path, membership_handback_sha256: digest(membership.path),
+    team_reader_home: starter, requested_by: starter,
+    ...admissionSettings(person, state),
+  };
+  return { settings, person, reader: { home: starter } };
+}
+
+/** aweb.messaging's settings for a start of `resolution` (lib/instance-resolution.mjs), the person they are for,
+ *  and the reader of the team's names (namesIn), or null when the soul takes no messaging. `member` is the
+ *  person's membership, when ownTeam has read it. A start from inside an agent's session, whose seat it names in
+ *  AWEB_STANDING_IDENTITY_HOME, is that agent's helper (helperSettings). */
 export function seatSettings(resolution, member) {
   if (resolution.slots.messaging !== MESSAGING) return null;
   const team = resolution.defaultTeam?.team;
   if (!team) throw fail("E_TEAM_NOT_ELIGIBLE", "no team offers this soul: list it under a team other than admin in aweb-org.yaml");
   if (!isFrameworkPair()) throw fail("E_BAD_ARGS", "an agent joins its team through aweb: start it with aweb spawn");
   const client = nativeClient(), state = stateDir();
+  const starter = process.env.AWEB_STANDING_IDENTITY_HOME;
+  if (starter) return helperSettings(team, starter, client, state);
 
   // Who: the person's own current certificate in the team.
   member ??= memberIn(team);
@@ -148,5 +199,5 @@ export function seatSettings(resolution, member) {
     membership_handback: member.kept, membership_handback_sha256: member.sha256,
     ...admissionSettings(person, state),
   };
-  return { settings, person };
+  return { settings, person, reader: { person } };
 }
