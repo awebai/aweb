@@ -117,6 +117,15 @@ HOSTED_ENDPOINT_BASELINE = {
     "/api/v1/organisations/member-invitations/{invite_id}",
     "/api/v1/cli/sessions/{session_id}/team-invitations/inspect",
     "/api/v1/cli/sessions/{session_id}/team-invitations/accept",
+    # A person whose key the service holds adds their machine (aweb-aeie,
+    # Fable 17ba48d1, P0; docs/design/oats-machine-identity.md §3.2, custody
+    # §3.4's second exception). Deliberate public operator interface, agreed
+    # with the service (dashboard-ui 26c991aa): the signed-in session asks
+    # for the invitation and gives the machine's request; the answer is the
+    # contract's own certificate response, registered by the machine at the
+    # registry. No hosted account schema crosses.
+    "/api/v1/cli/sessions/{session_id}/machine/prepare",
+    "/api/v1/cli/sessions/{session_id}/machine/issue",
     "/api/v1/teams/byoidt/projection-delete",
     # Public sibling-team creation (aweb-abkh.2): selected member certificate
     # authorizes a hosted service request; response is an ordinary invite plus
