@@ -154,6 +154,33 @@ func TestRealStackDropsItsDatabasesAfterTheirSessionCloses(t *testing.T) {
 	}
 }
 
+// Stop accepting new connections after startup, while preserving every
+// established connection. Teardown must not need another connection slot.
+func TestRealStackDropsItsDatabaseWithoutOpeningAnotherConnection(t *testing.T) {
+	relay := startPGRelay(t)
+	stack := startStackProcess(t, stackProcessEnv(t, relay.port)...)
+	ready := stack.readiness(t)
+	created := relay.createdDatabases()
+	if len(created) != 1 || created[0] != ready.Database {
+		t.Fatalf("relay saw CREATE DATABASE for %v, want %q", created, ready.Database)
+	}
+	t.Cleanup(func() {
+		if stackDatabaseExists(t, created[0]) {
+			stackDatabaseCommand(t, created[0], `await connection.execute(f'DROP DATABASE IF EXISTS "{sys.argv[1]}"')`)
+		}
+	})
+	if err := relay.listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	stack.closeInput()
+	if err := stack.exitWithin(t, time.Minute); err != nil {
+		t.Errorf("the stack needed another connection during teardown: %v", err)
+	}
+	if stackDatabaseExists(t, ready.Database) {
+		t.Errorf("the stack left its database %s", ready.Database)
+	}
+}
+
 // stackProcessEnv is the fixture's environment: its own Redis, a fresh
 // domain and, when pgPort is set, PostgreSQL through the relay at that port.
 func stackProcessEnv(t *testing.T, pgPort string) []string {
@@ -285,6 +312,21 @@ func (s *stackProcess) stillRunningAfter(t *testing.T, wait time.Duration, while
 // connection settings, whether the named database exists.
 func stackDatabaseExists(t *testing.T, name string) bool {
 	t.Helper()
+	answer := stackDatabaseCommand(t, name, `print(await connection.fetchval(
+            "SELECT count(*) FROM pg_database WHERE datname = $1", sys.argv[1]
+        ))`)
+	switch answer {
+	case "0":
+		return false
+	case "1":
+		return true
+	}
+	t.Fatalf("pg_database count for %s: %q", name, answer)
+	return false
+}
+
+func stackDatabaseCommand(t *testing.T, name, statement string) string {
+	t.Helper()
 	project, err := filepath.Abs("../../../../../server")
 	if err != nil {
 		t.Fatal(err)
@@ -302,27 +344,17 @@ async def main():
         database=os.environ.get("PGDATABASE", "postgres"),
     )
     try:
-        found = await connection.fetchval(
-            "SELECT count(*) FROM pg_database WHERE datname = $1", sys.argv[1]
-        )
+        ` + statement + `
     finally:
         await connection.close()
-    print(found)
 
 asyncio.run(main())
 `
 	answer, err := exec.Command("uv", "run", "--offline", "--frozen", "--project", project, "python", "-c", query, name).Output()
 	if err != nil {
-		t.Fatalf("read pg_database for %s: %v", name, err)
+		t.Fatalf("PostgreSQL command for %s: %v", name, err)
 	}
-	switch strings.TrimSpace(string(answer)) {
-	case "0":
-		return false
-	case "1":
-		return true
-	}
-	t.Fatalf("pg_database count for %s: %q", name, answer)
-	return false
+	return strings.TrimSpace(string(answer))
 }
 
 // rowLock is a transaction, in its own process, holding one database's
