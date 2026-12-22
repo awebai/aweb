@@ -13,6 +13,8 @@ from contextlib import suppress
 from pathlib import Path
 from unittest.mock import patch
 
+from fixture_repo import candidate_stage_selection
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -42,7 +44,10 @@ class CandidateInterruption(unittest.TestCase):
         ledger = root / "ledger.tsv"
         ledger.touch()
         source = (ROOT / "scripts/candidate-docker-gate.sh").read_text()
-        tail = source[source.index("# The child owns Docker cleanup.") :]
+        # Include the production source of the recorder before the wrapper runs.
+        tail = source[
+            source.index('source "$TOOLS_ROOT/scripts/candidate-record.sh"') :
+        ]
         if repeat:
             tail = tail.replace(
                 'finalize_candidate "$status"',
@@ -139,6 +144,8 @@ run_candidate() {
         env = dict(
             os.environ,
             ROOT=str(ROOT),
+            TOOLS_ROOT=str(ROOT),
+            server_image_out="",
             LOG_DIR=str(logs),
             LEDGER_LOGS=str(root / "ledger-logs"),
             LEDGER=str(ledger),
@@ -260,8 +267,7 @@ run_candidate() {
         self.cleanup_assertions(signal.SIGINT)
 
     def test_term_during_cleanup_controls_reuse(self):
-        gate = (ROOT / "scripts/candidate-docker-gate.sh").read_text()
-        lookup = gate[gate.index("recorded() {") : gate.index("run_candidate() {")]
+        lookup = candidate_stage_selection(ROOT)
         for verdict in ("failed", "absent", "passed"):
             with self.subTest(verdict=verdict):
                 code, rows, logs, output = self.invoke(
@@ -369,8 +375,7 @@ run_candidate() {
             [(r[1], r[2]) for r in rows], [(r[1], r[2]) for r in temporary_ledger[0]]
         )
         self.assertEqual(Path(rows[1][5]).read_text(), "real completed checks\n")
-        gate = (ROOT / "scripts/candidate-docker-gate.sh").read_text()
-        lookup = gate[gate.index("recorded() {") : gate.index("run_candidate() {")]
+        lookup = candidate_stage_selection(ROOT)
         result = subprocess.run(
             ["bash", "-ec", lookup + "\nprintf '%s\\n' \"$pending\"; exit 99"],
             env=dict(
