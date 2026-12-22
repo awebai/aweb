@@ -1644,7 +1644,7 @@ class OwnServersStanding(unittest.TestCase):
     def test_a_removed_member_s_send_is_refused_by_its_revocation(self):
         denied = (
             "Member standing is not established here (team statement: credential standing was invalidated). "
-            "Run aw connect with your current team certificate, then retry."
+            "Connect to this service again with the current team certificate, then retry."
         )
         for error in (
             {"code": "certificate_revoked", "http_status": 403},

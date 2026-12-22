@@ -48,3 +48,16 @@ export function machineOf(dir, { origin, parseRepoRef }) {
   if (!origin || named !== origin.key) return { machine: null, reason: `${path} names organization ${named}, but this directory's origin is ${origin?.key ?? "not a repository"}` };
   return { machine: doc.machine };
 }
+
+/** Whether the organisation's directory `dir` says it is no declared machine: its aweb-local.yaml is gone, or
+ *  is a mapping without `machine:`. A file that cannot be read or parsed, or a machine: that is malformed, says
+ *  nothing either way (machineOf gives its reason), so the timer keeps the directory until it is fixed. */
+export function namesNoMachine(dir) {
+  let bytes;
+  try { bytes = readFileSync(join(dir, MACHINE_FILE)); }
+  catch (e) { return e?.code === "ENOENT"; }
+  let doc;
+  try { doc = parseConfigData(bytes, { origin: { kind: "machine", path: join(dir, MACHINE_FILE) } }).value; }
+  catch { return false; }
+  return isMap(doc) && !Object.hasOwn(doc, "machine");
+}

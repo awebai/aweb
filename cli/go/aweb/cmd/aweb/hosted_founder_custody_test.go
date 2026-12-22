@@ -37,6 +37,7 @@ type hostedIssuer struct {
 	scopes      []any
 	invitation  string
 	bound       map[string]any
+	completed   bool
 }
 
 const (
@@ -72,9 +73,18 @@ func (h *hostedIssuer) serve(w http.ResponseWriter, r *http.Request) {
 		h.scopes = body.Scopes
 		reply(http.StatusAccepted, map[string]any{"attempt_id": hostedIssuerAttempt, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": h.world.Domain})
 	case "GET /api/v1/cli/sign-in/attempts/" + hostedIssuerAttempt:
-		// A sign-in reopened before its code was taken asks after its attempt.
-		reply(http.StatusOK, map[string]any{"state": "pending", "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339)})
+		// A sign-in reopened before its code was taken asks after its
+		// attempt, which is still pending; one again after aweb auth logout
+		// asks after the first attempt, which its completion consumed.
+		if !h.completed {
+			reply(http.StatusOK, map[string]any{"state": "pending", "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339)})
+			break
+		}
+		reply(http.StatusGone, map[string]any{"code": "consumed", "message": "This sign-in was completed."})
 	case "POST /api/v1/cli/sign-in/complete", "GET " + sessionPath:
+		if r.Method == http.MethodPost {
+			h.completed = true
+		}
 		reply(http.StatusOK, h.session())
 	case "DELETE " + sessionPath:
 		// aweb auth logout ends the session and keeps the person.

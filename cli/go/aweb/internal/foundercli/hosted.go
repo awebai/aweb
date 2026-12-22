@@ -89,7 +89,10 @@ func hostedSignInNeeded(cmd *cobra.Command, err error) string {
 	for _, flag := range []string{"service", "registry", "auth-home"} {
 		if cmd.Flags().Changed(flag) {
 			value, _ := cmd.Flags().GetString(flag)
-			if flag == "auth-home" {
+			// An empty --auth-home is the default profile home to auth
+			// login and select too, so only a given one is made absolute
+			// (aweb-expert-reviewer's third return of PR 560).
+			if flag == "auth-home" && value != "" {
 				if home, err := filepath.Abs(value); err == nil {
 					value = home
 				}

@@ -127,6 +127,15 @@ func newWakeRunCommand(stateDir *string, stateDirFlag func(*cobra.Command), noAr
 				holder.run(ctx)
 			}()
 			defer func() { <-held }()
+			// It also keeps this user's machine's ID statement, which the
+			// local seats under the machine carry to a team at another
+			// registry (aweb-adyx.43.3).
+			kept := make(chan struct{})
+			go func() {
+				defer close(kept)
+				runMachineStatementKeeper(ctx, teamServiceResolver, logf)
+			}()
+			defer func() { <-kept }()
 			runErr := make(chan error, 1)
 			go func() { runErr <- broker.Run(ctx) }()
 			select {

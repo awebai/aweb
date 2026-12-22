@@ -55,6 +55,13 @@ from starlette.routing import Mount
 import uvicorn
 
 
+# A command-test stack can run two registries and two aweb servers. Keep
+# each pool small so one test process can retain several stacks and still
+# share PostgreSQL with other test processes. Regular service pools are
+# configured independently.
+COMMAND_POOL_MAX_CONNECTIONS = 2
+
+
 def record_requests(
     app: FastAPI, destination: Callable[[], Path | None], service: str
 ) -> None:
@@ -522,7 +529,9 @@ async def main(stop: asyncio.Event) -> None:
             Redis.from_url(redis_url, decode_responses=True)
         )
         registry = await resources.enter_async_context(
-            running_registry(dsn, redis=redis)
+            running_registry(
+                dsn, redis=redis, max_connections=COMMAND_POOL_MAX_CONNECTIONS
+            )
         )
         registry.app.state.rate_limiter = MemoryFixedWindowRateLimiter()
         registry.app.state.awid_public_origins = (REGISTRY_URL, registry_url)
@@ -562,7 +571,9 @@ async def main(stop: asyncio.Event) -> None:
         domain_registry = None
         if team_domain:
             team_registry = await resources.enter_async_context(
-                running_registry(team_dsn, redis=redis)
+                running_registry(
+                    team_dsn, redis=redis, max_connections=COMMAND_POOL_MAX_CONNECTIONS
+                )
             )
             team_registry.app.state.rate_limiter = MemoryFixedWindowRateLimiter()
             team_registry.app.state.awid_public_origins = (team_registry_url,)
@@ -601,6 +612,7 @@ async def main(stop: asyncio.Event) -> None:
                 awid_transport=awid_transport,
                 domain_registry_resolver=domain_registry,
                 public_origin=server_origin,
+                max_connections=COMMAND_POOL_MAX_CONNECTIONS,
             )
         )
         peer = None
@@ -617,6 +629,7 @@ async def main(stop: asyncio.Event) -> None:
                     awid_transport=awid_transport,
                     domain_registry_resolver=domain_registry,
                     public_origin=peer_origin,
+                    max_connections=COMMAND_POOL_MAX_CONNECTIONS,
                 )
             )
         if peer_registry_url:

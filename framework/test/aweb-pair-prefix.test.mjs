@@ -22,14 +22,23 @@ test("status in an organisation with no agent says so, and the command that star
   // The first-run analysis, T4c: no agents is an answer, not a failure.
   const aweb = run(LAUNCHER);
   assert.equal(aweb.status, 0, aweb.stdout + aweb.stderr);
-  assert.equal(aweb.stdout, "You have no agents yet.\nTo start your first one, run:\n\n  aweb spawn aweb-agent\n", aweb.stdout);
+  // The file aweb org create writes offers no agent: the step says what to add first
+  // (aweb-expert-reviewer's return of PR 581).
+  const add = "No team in aweb-org.yaml offers an agent yet. Add a team that offers one under teams:, such as\n\n  main: { souls: [aweb-agent] }\n\nthen run:\n\n  aweb spawn aweb-agent --team main";
+  assert.equal(aweb.stdout, `You have no agents yet.\n${add}\n`, aweb.stdout);
   // The fixture's own directory is named for oats; what aweb says is not.
   assert.doesNotMatch((aweb.stdout + aweb.stderr).replaceAll(dir, "DIR"), /\boats\b/i, aweb.stdout + aweb.stderr);
 
-  // A command that needs an agent says the same, under the command that was run.
+  // A command that needs an agent says there is none, under the command that was run, and points to status.
   const stop = spawnSync(process.execPath, [LAUNCHER, "stop", "x"], { cwd: dir, env: fx.env, encoding: "utf8", timeout: 20_000 });
   assert.notEqual(stop.status, 0, stop.stdout);
-  assert.match(stop.stderr, /^aweb: You have no agents yet\. To start your first one, run:\n\n {2}aweb spawn aweb-agent$/m, stop.stderr);
+  assert.equal(stop.stderr.includes("aweb: You have no agents yet. To see how to start the first one, run:\n\n  aweb status\n"), true, stop.stderr);
   const oats = spawnSync(process.execPath, [CLI, "stop", "x"], { cwd: dir, env: fx.env, encoding: "utf8", timeout: 20_000 });
   assert.match(oats.stderr, /^oats: /m, oats.stderr);
+
+  // A team that offers a soul of its own: the step starts that one, in that team.
+  writeFileSync(join(dir, "aweb-org.yaml"), "organization: acme.example\nteams:\n  admin: {}\n  product: { souls: [aweb-agent] }\n");
+  const offered = run(LAUNCHER);
+  assert.equal(offered.status, 0, offered.stdout + offered.stderr);
+  assert.equal(offered.stdout, "You have no agents yet.\nTo start your first one, run:\n\n  aweb spawn aweb-agent --team product\n", offered.stdout);
 });
