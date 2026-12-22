@@ -22,6 +22,7 @@ import { fileURLToPath } from "node:url";
 import { UnsafeArtifacts, ensureArtifactDir, writeDurable } from "./artifacts.mjs";
 import { SEAT_HOME, artifactRefs, initialReceipt, receiptFits, withStep } from "./receipt.mjs";
 import { readHostSettings } from "./settings.mjs";
+import { isStreamBridge } from "./stream-bridge.mjs";
 
 // aweb's Claude Code plugin (packages/channel-standing), built into this capability, and so in every
 // home that has it. Claude names a plugin loaded from a directory `@inline`.
@@ -547,6 +548,10 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
     const agentEnv = { AWEB_STANDING_CLIENT: s.client_path, AWEB_STANDING_IDENTITY_HOME: seatHome };
     // Claude's channel holds the seat's own stream, so the broker has nothing to register: two
     // would deliver each message twice. (AWEB_DELIVERY: never another program's session setting.)
+    // Where the launch runs the stream bridge in place of Claude (bin/claude-stream.mjs, as a launch
+    // configuration's executable), the bridge holds that stream: Claude gets no channel, so the
+    // launcher waits for no development-channel prompt.
+    if (channel && isStreamBridge(env.OATS_HARNESS_EXECUTABLE)) return { ok: true, env: { ...agentEnv, AWEB_DELIVERY: "stream" } };
     if (channel) return { ok: true, env: { ...agentEnv, AWEB_DELIVERY: "channel" }, launch: CHANNEL_LAUNCH };
 
     // wake: W names the instance home, the seat as its primary and receiving identity, and the

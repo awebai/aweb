@@ -344,6 +344,76 @@ spawn decides: an agent spawned on Claude and later started on another gets no
 wake there, and one spawned on another and later started on Claude keeps the
 broker's.
 
+### The stream form
+
+In the stream form, the reader of an agent's reply sees it while it is
+written. A [launch configuration](configuration.md#launch-configurations) starts it: harness
+`claude`, the machine's copy of the capability's launcher as its `executable`,
+and `yolo: true` or the permissions that the agent's work needs. Claude runs
+headless there, so it can ask nobody for a permission.
+
+```yaml
+launch-configs:
+  claude-stream:
+    harness: claude
+    executable: /abs/path/on/this/machine/claude-stream
+    yolo: true
+```
+
+**The launcher.** A capability's files are in each agent's home, so no path
+on the machine holds them before an agent exists. The machine therefore keeps
+one copy of the capability's `bin/claude-stream` (a shell script) at a fixed
+path, and the launch configuration names that copy. The launcher runs the
+bridge that the agent's own home holds
+(`.oats/modules/aweb.messaging/bin/claude-stream.mjs`), so an agent always
+runs the bridge of the capability that it was started with. In a home whose
+capability has no bridge, the launcher refuses the launch. Outside a home, for
+a version check, it is Claude's own command. It needs `node` and `claude` on
+the `PATH` of the agent's terminal.
+
+The launcher then runs in the agent's terminal in place of Claude, and the
+bridge runs Claude itself (`claude -p`, with its stream as JSON; the `claude`
+on `PATH`, or `AWEB_STREAM_CLAUDE`). A spawn on such a launch:
+
+- binds the seat as on every Claude start, and registers no wake;
+- passes Claude no channel, and sets `AWEB_DELIVERY=stream`: the bridge holds
+  the seat's own stream (`aweb channel stdio`), so the kernel waits for no
+  prompt about development channels. The seat's start knows a stream launch by
+  a mark in the head of the launch's executable, which the launcher and the
+  bridge carry.
+
+What the bridge does with each thing that arrives:
+
+- **A mail is one turn, and the turn's text is the reply.** While Claude
+  writes, the bridge sends the text so far as live drafts
+  ([Live drafts of a mail](../../docs/mail-and-chat.md), at most one each
+  100 ms). When the turn ends it sends the text as one signed mail, under the
+  drafts' message ID (`aweb mail reply --draft-message-id`). The mail is
+  marked read when Claude takes it.
+- **A line that starts with `thinking: `** is a thinking line. It is a draft
+  of the kind `thinking` at once, and a mail of its own when the line is
+  whole. It is not part of the reply.
+- **`[no reply]`**, alone, sends nothing.
+- **Anything else** (a chat, a control signal, a notice, the first task, a
+  line typed into the terminal, which is also what `session input` types) is
+  a turn whose text reaches nobody: the agent answers with the aweb client,
+  as on every harness.
+
+The agent is told this after its own instructions. The terminal shows each
+turn, the text as Claude writes it, and each mail that was sent.
+
+Its limits:
+
+- The reader sees early what Claude's API streams: an answer's text. The text
+  after a tool call arrives in one piece.
+- An encrypted conversation has no drafts: its reply is sent as one mail.
+- A reply that the client could not send is kept in the home
+  (`.aweb-stream/unsent/<message id>.md`), and the agent is told to send it.
+- Turns run one at a time, in the order in which they arrived. A mail does
+  not interrupt a turn.
+- The service must know live drafts. Where it does not, each draft is
+  refused, and the reply still arrives as one mail.
+
 ## Retire
 
 Explicit retirement of a local seat ends its membership and releases its
