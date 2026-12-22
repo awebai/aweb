@@ -58,7 +58,7 @@ func newAppCommand() *cobra.Command {
 		humanRoleActCmd("replace", "human-credential.replace", "Replace a holder's passkey, as the team owner",
 			"Signs human-credential.replace with the team's controller key. The current passkey is retired\n"+
 				"at once and the replacement takes effect after the app's cooling-off period."))
-	cmd.AddCommand(role, credential)
+	cmd.AddCommand(role, credential, newAppHumanCmd())
 	return cmd
 }
 

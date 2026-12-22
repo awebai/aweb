@@ -30,9 +30,12 @@ import (
 // the client sends.
 type handoffApp struct {
 	appOrigin, humanOrigin, teamID string
-	holder                         *awid.TeamCertificate
-	scope                          map[string]any
-	credential                     map[string]any
+	// requester is whose team-auth a start must carry; purpose and scope are
+	// the start it admits, and answer is the result it hands over.
+	requester *awid.TeamCertificate
+	purpose   string
+	scope     map[string]any
+	answer    map[string]any
 
 	mu       sync.Mutex
 	starts   []map[string]any
@@ -62,7 +65,7 @@ func (a *handoffApp) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	authorization := strings.Fields(r.Header.Get("Authorization"))
 	payload, err := base64.RawURLEncoding.DecodeString(r.Header.Get("X-AWEB-Signed-Payload"))
-	if err != nil || len(authorization) != 3 || authorization[0] != "DIDKey" || authorization[1] != a.holder.MemberDIDKey {
+	if err != nil || len(authorization) != 3 || authorization[0] != "DIDKey" || authorization[1] != a.requester.MemberDIDKey {
 		a.refuse(w, http.StatusUnauthorized, "team_auth_invalid")
 		return
 	}
@@ -82,12 +85,12 @@ func (a *handoffApp) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	certificate, err := awid.DecodeTeamCertificateHeader(r.Header.Get("X-AWID-Team-Certificate"))
 	if signed["aud"] != a.appOrigin || signed["method"] != "POST" || signed["path"] != "/handoffs" || signed["team_id"] != a.teamID ||
 		signed["body_sha256"] != hex.EncodeToString(digest[:]) || len(standing) == 0 ||
-		err != nil || certificate.CertificateID != a.holder.CertificateID || r.Header.Get("X-AWEB-DID-AW") != a.holder.MemberDIDAW {
+		err != nil || certificate.CertificateID != a.requester.CertificateID || r.Header.Get("X-AWEB-DID-AW") != a.requester.MemberDIDAW {
 		a.refuse(w, http.StatusForbidden, "team_auth_invalid")
 		return
 	}
 	var start map[string]any
-	if json.Unmarshal(body, &start) != nil || start["purpose"] != "credential" || start["return"] != "loopback" || !reflect.DeepEqual(start["scope"], a.scope) {
+	if json.Unmarshal(body, &start) != nil || start["purpose"] != a.purpose || start["return"] != "loopback" || !reflect.DeepEqual(start["scope"], a.scope) {
 		a.refuse(w, http.StatusUnprocessableEntity, "handoff_scope_invalid")
 		return
 	}
@@ -115,7 +118,7 @@ func (a *handoffApp) result(w http.ResponseWriter, r *http.Request) {
 		a.refuse(w, http.StatusForbidden, "handoff_result_refused")
 		return
 	}
-	_ = json.NewEncoder(w).Encode(map[string]any{"purpose": "credential", "credential": a.credential})
+	_ = json.NewEncoder(w).Encode(a.answer)
 }
 
 // browserReturns is the browser's return to the client's loopback listener,
@@ -138,17 +141,27 @@ func (a *handoffApp) browserReturns(t *testing.T, page string) error {
 	return nil
 }
 
-// A person registers a passkey for an app role with aweb alone and the team
-// owner designates them with the export, on the real registry and server:
-// the person's membership, standing and the installation are the stack's,
-// and the app's two origins receive what the handoff wire and the owner-act
-// delivery route verify.
-func TestAPersonRegistersAPasskeyAndTheOwnerDesignatesThem(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
-	defer cancel()
+// roleHolderWorld is an owner-act world whose app declares holder roles, with a
+// person who is a member of the team on this machine, connected to its
+// service as `aweb team` leaves them, and selected as at their terminal; the
+// app's two origins are app, and the browser's return is app's.
+type roleHolderWorld struct {
+	*ownerActWorld
+	humanOrigin    string
+	human          *http.ServeMux
+	installationID string
+	person         personWorld
+	principal      string
+	cert           *awid.TeamCertificate
+	app            *handoffApp
+}
+
+func newRoleHolderWorld(t *testing.T, ctx context.Context, manifest func(origin, humanOrigin string) []byte) *roleHolderWorld {
+	t.Helper()
+
 	t.Setenv("HOME", canonicalDir(t))
 	humanListener := bindFixtureTLS(t, "127.0.0.1", "localhost")
-	w := newOwnerActWorld(t, ctx, 3, false, func(origin string) []byte { return holderManifest(t, origin, humanListener.origin) })
+	w := newOwnerActWorld(t, ctx, 3, false, func(origin string) []byte { return manifest(origin, humanListener.origin) })
 	resolver := w.stack.TXTResolver()
 	previousTeam, previousIdentity := teamServiceResolver, identityPinResolver
 	teamServiceResolver, identityPinResolver = resolver, resolver
@@ -203,25 +216,38 @@ func TestAPersonRegistersAPasskeyAndTheOwnerDesignatesThem(t *testing.T) {
 	t.Setenv(standinghome.EnvVar, "")
 	t.Setenv("AWEB_IDENTITY_HOME", "")
 
-	credential := testHolderExport().Credential
-	credential.RPID = "localhost"
-	app := &handoffApp{
-		appOrigin: w.appOrigin, humanOrigin: humanListener.origin, teamID: w.teamID, holder: cert,
-		scope:      map[string]any{"installation_id": installationID, "role": "fixture.owner", "principal": principal},
-		credential: map[string]any{"credential_id": credential.CredentialID, "public_key": credential.PublicKey, "rp_id": "localhost"},
-	}
+	app := &handoffApp{appOrigin: w.appOrigin, humanOrigin: humanListener.origin, teamID: w.teamID, requester: cert}
 	w.app.handle(app)
-	receiver := &ownerActReceiver{
-		teamID: w.teamID, teamKeyDID: didOf(w.teamKey), audience: humanListener.origin,
-		nonces: map[string]bool{}, applied: map[string]bool{},
-	}
 	human := http.NewServeMux()
-	human.Handle(ownerActDeliveryPath, receiver)
 	human.HandleFunc("/handoffs/h1/result", app.result)
 	humanListener.serve(t, human)
 	previousBrowser := openBrowser
 	openBrowser = func(page string) error { return app.browserReturns(t, page) }
 	t.Cleanup(func() { openBrowser = previousBrowser })
+	return &roleHolderWorld{ownerActWorld: w, humanOrigin: humanListener.origin, human: human, installationID: installationID,
+		person: person, principal: principal, cert: cert, app: app}
+}
+
+// A person registers a passkey for an app role with aweb alone and the team
+// owner designates them with the export, on the real registry and server:
+// the person's membership, standing and the installation are the stack's,
+// and the app's two origins receive what the handoff wire and the owner-act
+// delivery route verify.
+func TestAPersonRegistersAPasskeyAndTheOwnerDesignatesThem(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newRoleHolderWorld(t, ctx, func(origin, humanOrigin string) []byte { return holderManifest(t, origin, humanOrigin) })
+	app, principal, person, installationID, cert := w.app, w.principal, w.person, w.installationID, w.cert
+	credential := testHolderExport().Credential
+	credential.RPID = "localhost"
+	app.purpose = "credential"
+	app.scope = map[string]any{"installation_id": installationID, "role": "fixture.owner", "principal": principal}
+	app.answer = map[string]any{"purpose": "credential", "credential": map[string]any{"credential_id": credential.CredentialID, "public_key": credential.PublicKey, "rp_id": "localhost"}}
+	receiver := &ownerActReceiver{
+		teamID: w.teamID, teamKeyDID: didOf(w.teamKey), audience: w.humanOrigin,
+		nonces: map[string]bool{}, applied: map[string]bool{},
+	}
+	w.human.Handle(ownerActDeliveryPath, receiver)
 
 	register := func(args ...string) (commandRun, string) {
 		t.Helper()
@@ -270,7 +296,7 @@ func TestAPersonRegistersAPasskeyAndTheOwnerDesignatesThem(t *testing.T) {
 	if !strings.HasSuffix(string(out.stderr), next) {
 		t.Fatalf("register does not end with the owner's next command:\n%s", out.stderr)
 	}
-	for _, shown := range []string{humanListener.origin + "/handoff/h1", "Passkey registered for fixture.owner at " + humanListener.origin, awid.CredentialFingerprint(digest)} {
+	for _, shown := range []string{w.humanOrigin + "/handoff/h1", "Passkey registered for fixture.owner at " + w.humanOrigin, awid.CredentialFingerprint(digest)} {
 		if !strings.Contains(string(out.stderr), shown) {
 			t.Fatalf("register's words lack %q:\n%s", shown, out.stderr)
 		}
@@ -283,7 +309,7 @@ func TestAPersonRegistersAPasskeyAndTheOwnerDesignatesThem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := export.bindsTo(holderBinding{"fixture", humanListener.origin, installationID, w.teamID, "fixture.owner", principal}); err != nil || export.Credential != credential || export.Certificate != header {
+	if err := export.bindsTo(holderBinding{"fixture", w.humanOrigin, installationID, w.teamID, "fixture.owner", principal}); err != nil || export.Credential != credential || export.Certificate != header {
 		t.Fatalf("the export %+v (%v)", export, err)
 	}
 

@@ -32,6 +32,7 @@ import (
 	"strings"
 	"time"
 
+	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/handoff"
 	"github.com/awebai/aw/aweb/internal/standinghome"
@@ -116,9 +117,44 @@ func holderAppHome(named string) (standinghome.Home, error) {
 	return home, nil
 }
 
-// registerHolderCredential runs a credential handoff as the person p for the
-// role roleName of the app installed in appHome, and returns its export.
-func registerHolderCredential(cmd *cobra.Command, p *personSelection, appHome, appName, roleName string) (*holderCredentialExport, error) {
+// holderParty is who starts a handoff for a holding of an installed app:
+// the app, the requester's team client and credentials, the holder, and the
+// requester's signature on a request to the app origin.
+type holderParty struct {
+	app       *holderApp
+	client    *aweb.Client
+	signed    standinghome.SignedService
+	principal string
+	sign      handoff.Signer
+	close     func()
+}
+
+// options are the handoff options for the party's holding of roleName
+// (cli/go/cmd/aw/app_holder.go:104-141).
+func (h *holderParty) options(cmd *cobra.Command, roleName string) (handoff.Options, error) {
+	role, err := h.app.role(roleName)
+	if err != nil {
+		return handoff.Options{}, err
+	}
+	ctx, cancel := context.WithTimeout(commandContext(cmd), awid.APITimeout())
+	defer cancel()
+	installationID, err := h.app.installation(ctx, h.client, h.signed.Service.Team)
+	if err != nil {
+		return handoff.Options{}, err
+	}
+	return handoff.Options{
+		Origins: handoff.Origins{App: h.app.Resolved.Manifest.App.Origin, Human: h.app.HumanOrigin},
+		Scope:   handoff.Scope{InstallationID: installationID, Role: role.Name, Principal: h.principal},
+		Sign:    h.sign,
+		Open:    openBrowser,
+		Notify:  cmd.ErrOrStderr(),
+		HTTP:    &http.Client{Timeout: awid.APITimeout(), Transport: awid.NewAPITransport()},
+	}, nil
+}
+
+// personHolder is the person p as their own holder, for the app appName
+// installed in the standing home appHome.
+func personHolder(cmd *cobra.Command, p *personSelection, appHome, appName string) (*holderParty, error) {
 	home, err := holderAppHome(appHome)
 	if err != nil {
 		return nil, err
@@ -127,58 +163,71 @@ func registerHolderCredential(cmd *cobra.Command, p *personSelection, appHome, a
 	if err != nil {
 		return nil, err
 	}
-	role, err := app.role(roleName)
-	if err != nil {
-		return nil, err
-	}
 	m, err := personMessaging(commandContext(cmd), p, selectedTeam(cmd), cmd.CommandPath())
 	if err != nil {
 		return nil, err
 	}
-	defer m.Close()
 	signed := m.standing.signed
+	return &holderParty{app: app, client: m.Client, signed: signed, principal: signed.Identity.StableID, sign: personAppSigner(m), close: m.Close}, nil
+}
+
+// registerHolderCredential runs a credential handoff as the person p for the
+// role roleName of the app installed in appHome, and returns its export.
+func registerHolderCredential(cmd *cobra.Command, p *personSelection, appHome, appName, roleName string) (*holderCredentialExport, error) {
+	holder, err := personHolder(cmd, p, appHome, appName)
+	if err != nil {
+		return nil, err
+	}
+	defer holder.close()
+	signed := holder.signed
 	if signed.Chain == nil {
-		return nil, withErrorCode("id_chain_required", fmt.Errorf("%s has no installed ID chain on this machine, so it cannot show that it is a human", signed.Identity.StableID))
+		return nil, withErrorCode("id_chain_required", fmt.Errorf("%s has no installed ID chain on this machine, so it cannot show that it is a human", holder.principal))
 	}
 	certificate, err := awid.EncodeTeamCertificateHeader(signed.Certificate)
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(commandContext(cmd), awid.APITimeout())
-	installationID, err := app.installation(ctx, m.Client, signed.Service.Team)
-	cancel()
+	opts, err := holder.options(cmd, roleName)
 	if err != nil {
 		return nil, err
 	}
-	scope := handoff.Scope{InstallationID: installationID, Role: role.Name, Principal: signed.Identity.StableID}
-	ctx, cancel = context.WithTimeout(commandContext(cmd), handoffLifetime)
+	ctx, cancel := context.WithTimeout(commandContext(cmd), handoffLifetime)
 	defer cancel()
-	credential, err := handoff.RegisterCredential(ctx, handoff.Options{
-		Origins: handoff.Origins{App: app.Resolved.Manifest.App.Origin, Human: app.HumanOrigin},
-		Scope:   scope,
-		Sign:    personAppSigner(m),
-		Open:    openBrowser,
-		Notify:  cmd.ErrOrStderr(),
-		HTTP:    &http.Client{Timeout: awid.APITimeout(), Transport: awid.NewAPITransport()},
-	})
+	credential, err := handoff.RegisterCredential(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
 	return &holderCredentialExport{
-		V: 1, Type: holderExportType, AppID: app.AppID, OwnerActsOrigin: app.HumanOrigin,
-		InstallationID: installationID, TeamID: signed.Service.Team, Role: role.Name, Principal: scope.Principal,
+		V: 1, Type: holderExportType, AppID: holder.app.AppID, OwnerActsOrigin: holder.app.HumanOrigin,
+		InstallationID: opts.Scope.InstallationID, TeamID: signed.Service.Team, Role: opts.Scope.Role, Principal: holder.principal,
 		Credential:  awid.HumanCredential{CredentialID: credential.CredentialID, PublicKey: credential.PublicKey, RPID: credential.RPID},
 		Certificate: certificate, IDChain: signed.Chain,
 	}, nil
 }
 
-// personAppSigner sends a request to an app origin signed with team-auth v2
-// as the person of m, with their standing as their team requests carry it,
-// following no redirect (signResidentRequestHeaders, for a person's signing
-// session in place of a home's key).
+// appOriginSigner sends a request to an app origin with the team-auth v2
+// headers sign gives it, following no redirect
+// (cli/go/cmd/aw/app_holder.go:178-195).
+func appOriginSigner(sign func(ctx context.Context, method string, target *url.URL, body []byte) (http.Header, error)) handoff.Signer {
+	return func(ctx context.Context, method string, target *url.URL, body []byte) (*http.Response, error) {
+		headers, err := sign(ctx, method, target, body)
+		if err != nil {
+			return nil, err
+		}
+		result, err := executeUnsignedManifestRequest(method, target, body, headers)
+		if err != nil {
+			return nil, err
+		}
+		return &http.Response{StatusCode: result.Status, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(result.Body))}, nil
+	}
+}
+
+// personAppSigner signs as the person of m, with their standing as their
+// team requests carry it (signResidentRequestHeaders, for a person's
+// signing session in place of a home's key).
 func personAppSigner(m messaging) handoff.Signer {
 	signed := m.standing.signed
-	return func(ctx context.Context, method string, target *url.URL, body []byte) (*http.Response, error) {
+	return appOriginSigner(func(ctx context.Context, method string, target *url.URL, body []byte) (http.Header, error) {
 		certificate, err := awid.EncodeTeamCertificateHeader(signed.Certificate)
 		if err != nil {
 			return nil, err
@@ -193,31 +242,15 @@ func personAppSigner(m messaging) handoff.Signer {
 		if err != nil {
 			return nil, err
 		}
-		req, err := http.NewRequestWithContext(ctx, method, target.String(), bytes.NewReader(body))
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-AWID-Team-Certificate", certificate)
-		req.Header.Set("Authorization", fmt.Sprintf("DIDKey %s %s", signed.Identity.DID, signature))
-		req.Header.Set("X-AWEB-Timestamp", timestamp)
-		req.Header.Set("X-AWEB-Signed-Payload", base64.RawURLEncoding.EncodeToString([]byte(canonical)))
-		req.Header.Set("X-AWEB-DID-AW", signed.Identity.StableID)
-		client := &http.Client{
-			Timeout: awid.APITimeout(), Transport: awid.NewAPITransport(),
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		}
-		resp, err := client.Do(req)
-		if err != nil {
-			return nil, err
-		}
-		defer resp.Body.Close()
-		reply, err := readAllBounded(resp.Body, maxResponseBytes)
-		if err != nil {
-			return nil, err
-		}
-		return &http.Response{StatusCode: resp.StatusCode, Header: resp.Header, Body: io.NopCloser(bytes.NewReader(reply))}, nil
-	}
+		headers := http.Header{}
+		headers.Set("Content-Type", "application/json")
+		headers.Set("X-AWID-Team-Certificate", certificate)
+		headers.Set("Authorization", fmt.Sprintf("DIDKey %s %s", signed.Identity.DID, signature))
+		headers.Set("X-AWEB-Timestamp", timestamp)
+		headers.Set("X-AWEB-Signed-Payload", base64.RawURLEncoding.EncodeToString([]byte(canonical)))
+		headers.Set("X-AWEB-DID-AW", signed.Identity.StableID)
+		return headers, nil
+	})
 }
 
 // openBrowser opens target in the platform's browser
