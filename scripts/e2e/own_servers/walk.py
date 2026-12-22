@@ -52,9 +52,6 @@ MAILPIT = mailpit_api(DOMAIN)
 
 # Where the walk is, in fixed words of this file only, never output or a
 # script: the last section() heading, and the last step's label.
-# How long the walk waits after a passphrase prompt before typing it.
-PASSPHRASE_SETTLE = 0.5
-
 WHERE = {"section": "", "step": "", "terminal": None}
 
 
@@ -139,9 +136,10 @@ STANDING = tuple(
 def terminal_outcome(answer):
     """A failed terminal call in fixed words: its exit status, the names of
     the walk's rules whose prompts came, in order, and its error's kind. An
-    error's own text may carry output, so only its kind is kept."""
+    error's own text may carry output, so only its kind is kept. A secret
+    that echoed is named by its rule (the dialogue's `echoed`)."""
     error, kinds = answer["error"] or "", []
-    echoed = "a secret answer echoed" in error
+    echoed = list(answer.get("echoed") or ())
     if echoed:  # the dialogue's own refusal, alone or after the first failure
         error = error.split("a secret answer echoed")[0].rstrip("; ")
     for start, kind in (
@@ -156,7 +154,7 @@ def terminal_outcome(answer):
     if echoed:
         kinds.append("secret echoed")
     out = answer.get("stdout") or ""
-    return {"exit": answer["exit"], "prompts": list(answer["prompts"]), "error": kinds,
+    return {"exit": answer["exit"], "prompts": list(answer["prompts"]), "error": kinds, "echoed": echoed,
             "http": sorted({int(n) for n in HTTP.findall(out)}),
             "reasons": sorted(set(REASON.findall(out)) & REASONS
                               | {code for start, code in STANDING if start.search(out)})}  # fmt: skip
@@ -356,7 +354,7 @@ class Walk:
                 Rule(
                     "passphrase",
                     r"(?i)passphrase[^\n]*: ",
-                    self.typed_passphrase,
+                    self.passphrase,
                     repeat=True,
                     secret=True,
                 ),
@@ -364,15 +362,6 @@ class Walk:
             ],
             timeout=180,
         )
-
-    def typed_passphrase(self, _match, seconds):
-        """The passphrase, as a person types it: a moment after its prompt.
-        The CLI prints the prompt, then turns the terminal's echo off
-        (awid.terminalPassphrase); an answer sent the instant the prompt
-        shows can reach the container's terminal first and be echoed, which
-        the dialogue then refuses."""
-        time.sleep(min(PASSPHRASE_SETTLE, max(0.0, seconds - 1)))
-        return self.passphrase
 
     def start_person(self, who=PERSON):
         run(
@@ -557,8 +546,12 @@ class Walk:
             quiet="aweb id enroll, with the invitation and the mailed code",
             rules=[
                 Rule("paste", r"Paste the invitation you were sent: ", invitation[0], redact=True),
+                # The code is typed by Bob and read with echo on (id_enroll.go ReadCode,
+                # awid.TerminalTextPrompt): kept only as its mark, never a secret
+                # (mailbox_case.py's code rule; mailbox-verifier/README.md: bound to
+                # Bob's key, single use, 15 minutes, 5 tries).
                 Rule("code", r"Enter the 12-digit code \S+ mailed to \S+; [^\n]*: ", self.mailed_code,
-                     secret=True, redact=True),
+                     redact=True),
             ],
         )  # fmt: skip
         # Enrolling selects nobody: Bob's ID is the one enroll registered, and
