@@ -228,6 +228,12 @@ func TestTheRootRevokesAStolenAgentID(t *testing.T) {
 	if _, standing, err := registry.FetchTeamCertificateStanding(ctx, w.founded.pin, w.founded.domain, "admin", w.certID, w.key(t)); err == nil && len(standing) > 0 {
 		t.Fatalf("the registry still gives the revoked agent standing: %s", standing)
 	}
+	// The ID's revocation ends the certificate's standing, not the
+	// certificate: it is still active, with no revoked_at.
+	status, err := registry.GetTeamCertificateStatus(ctx, w.founded.pin, w.founded.domain, "admin", w.certID)
+	if err != nil || status.Status != "active" || status.RevokedAt != nil {
+		t.Fatalf("the agent's team certificate after its ID's revocation: %+v, %v; want active and not revoked", status, err)
+	}
 
 	// The team's server, at the same registry, applies the feed on its own
 	// clock: wait for it to refuse the kept statement, within a bound.
