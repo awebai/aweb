@@ -40,24 +40,23 @@ func connectJoined(ctx context.Context, p *personSelection, service, teamID stri
 	return false
 }
 
-// connectAgain is how p connects to teamID again: the bare connect when p is
-// the person in use here, which is whom it connects; else the connect after
-// the command that switches to p's saved sign-in; else, for a person who
-// holds their own key here, the connect naming them (aweb-expert-reviewer's
-// return of PR 594, item 2).
+// connectAgain is how p connects to teamID again. The connect names p with
+// --human and --human-domain, since a bare connect acts as an agent's home
+// where the directory holds one, even with p selected; for a saved sign-in
+// of p's, the command that switches to it comes first, as that sign-in
+// holds p's key (aweb-expert-reviewer's returns of PR 594).
 func connectAgain(p *personSelection, teamID string) string {
-	connect := "aweb team connect --team " + shellQuoteIfNeeded(teamID)
-	if selected, err := personlocal.Selected(); err == nil && selected.ID == strings.TrimSpace(p.ID) {
-		return "To try again, run:\n\n  " + connect + "\n"
-	}
-	if saved, err := founderauth.SignIns(); err == nil {
-		for _, s := range saved {
-			if s.ID == strings.TrimSpace(p.ID) {
-				return "To try again, switch to " + s.Name() + " and connect, with:\n\n  " + s.SelectCommand() + "\n  " + connect + "\n"
+	connect := "aweb team connect --team " + shellQuoteIfNeeded(teamID) + " --human " + shellQuoteIfNeeded(strings.TrimSpace(p.ID)) + " --human-domain " + shellQuoteIfNeeded(awconfig.NormalizeDomain(p.Domain))
+	if selected, err := personlocal.Selected(); err != nil || selected.ID != strings.TrimSpace(p.ID) {
+		if saved, err := founderauth.SignIns(); err == nil {
+			for _, s := range saved {
+				if s.ID == strings.TrimSpace(p.ID) {
+					return "To try again, switch to " + s.Name() + " and connect, with:\n\n  " + s.SelectCommand() + "\n  " + connect + "\n"
+				}
 			}
 		}
 	}
-	return "To try again, run:\n\n  " + connect + " --human " + shellQuoteIfNeeded(p.ID) + " --human-domain " + shellQuoteIfNeeded(awconfig.NormalizeDomain(p.Domain)) + "\n"
+	return "To try again, run:\n\n  " + connect + "\n"
 }
 
 // askPassphraseOnce makes p's passphrase, once given, serve every signature

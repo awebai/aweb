@@ -5,12 +5,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"io"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
 // A person who joins a team is connected to its service by the same command,
@@ -117,5 +119,34 @@ func TestJoiningConnects(t *testing.T) {
 	}
 	if teams, err = awconfig.LoadTeamStateFromIdentityHome(dir); err != nil || teams.ActiveTeam != second {
 		t.Fatalf("after team connect: %+v, %v", teams, err)
+	}
+}
+
+// J15's retry, pasted where the directory holds an agent's home, acts as the
+// person who joined even when they are the one selected: a bare connect
+// would act as the home (aweb-expert-reviewer's second return of PR 594).
+func TestTheConnectRetryActsAsThePersonBesideAnAgentsHome(t *testing.T) {
+	selected := signedIn(t, "bob@example.com")
+	t.Chdir(t.TempDir())
+	mkdir(t, standinghome.DefaultDirName)
+	writeMarker(t, standinghome.DefaultDirName)
+	said := connectAgain(&personSelection{ID: selected.ID, Domain: selected.Domain}, "main:acme.aweb.ai")
+	want := "To try again, run:\n\n  aweb team connect --team main:acme.aweb.ai --human did:aw:bob --human-domain issuer.test\n"
+	if said != want {
+		t.Fatalf("said:\n%s\nwant:\n%s", said, want)
+	}
+	words, err := shellWords(strings.TrimPrefix(strings.TrimSpace(strings.TrimPrefix(said, "To try again, run:")), "aweb "))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, rest, err := newRootCommand(io.Discard, io.Discard).Find(words)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.ParseFlags(rest); err != nil {
+		t.Fatalf("%q does not parse: %v", said, err)
+	}
+	if !personRequested(c) || c.Flag("human").Value.String() != selected.ID || c.Flag("human-domain").Value.String() != selected.Domain {
+		t.Fatalf("%q does not name the person who joined", said)
 	}
 }
