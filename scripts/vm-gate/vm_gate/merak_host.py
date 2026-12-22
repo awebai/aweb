@@ -53,6 +53,7 @@ def guest_size(host_cpus, host_memory_mib):
 
 
 RUN = re.compile(r"vm-[a-f0-9]{32}")
+PREPARING = ".preparing-"
 
 
 def docker(*args):
@@ -125,6 +126,14 @@ def remove_guest(job):
         raise ValueError("invalid guest directory")
     if job.exists() and (job / "owner").read_text().strip() != job.name:
         raise ValueError("missing run directory ownership")
+    # An unpublished directory can only contain the marker being written.
+    # No launcher or firewall setup can use it before the rename.
+    preparation = job.with_name(PREPARING + job.name)
+    if preparation.is_symlink():
+        raise ValueError("invalid guest preparation directory")
+    if preparation.exists():
+        (preparation / "owner").unlink(missing_ok=True)
+        preparation.rmdir()
     selector = f"label={LABEL}={job.name}"
     ids = docker("ps", "-aq", "--no-trunc", "--filter", selector).splitlines()
     for identifier in ids:
@@ -269,6 +278,28 @@ def write_receipt(path, value):
     temporary.replace(path)
 
 
+def guest_runs():
+    return {
+        name
+        for path in (ROOT / "runs").iterdir()
+        if RUN.fullmatch(name := path.name.removeprefix(PREPARING))
+    }
+
+
+def guest_directory_present(run):
+    runs = ROOT / "runs"
+    return any(
+        path.exists() or path.is_symlink()
+        for path in (runs / run, runs / (PREPARING + run))
+    )
+
+
+def read_closure(run, path):
+    if guest_directory_present(run):
+        raise ValueError("closed Merak run still has a guest directory")
+    return json.loads(path.read_bytes())
+
+
 def close_run(run, store):
     path = ROOT / (run + ".closure.json")
     job = ROOT / "runs" / run
@@ -276,9 +307,7 @@ def close_run(run, store):
         closure = remove_guest(job)
         write_receipt(path, closure)
         return closure
-    if job.exists() or job.is_symlink():
-        raise ValueError("closed Merak run still has a guest directory")
-    closure = json.loads(path.read_bytes())
+    closure = read_closure(run, path)
     if closure.pop("finalization_pending", False):
         settle_dataset(store, closure)
         # Preserve the receipt without inventing a slot release time.
@@ -328,10 +357,7 @@ def guest_slot(spec, store):
         with admission_lock():
             active = claims()
             accounted = {claim["run"] for claim in active.values()}
-            jobs = {
-                job.name for job in (ROOT / "runs").iterdir() if RUN.fullmatch(job.name)
-            }
-            if jobs - accounted:
+            if guest_runs() - accounted:
                 raise SlotRefused("unreconciled whole-host Merak run")
             if run in accounted or (ROOT / (run + ".closure.json")).exists():
                 raise SlotRefused("Merak run identity is already recorded")
@@ -353,26 +379,22 @@ def guest_slot(spec, store):
         finally:
             # A failed close can lose the directory before recording its receipt.
             # Keep the allocation so reconciliation can still find its slot.
-            job = ROOT / "runs" / run
-            if (ROOT / (run + ".closure.json")).exists() and not (
-                job.exists() or job.is_symlink()
-            ):
+            if (
+                ROOT / (run + ".closure.json")
+            ).exists() and not guest_directory_present(run):
                 clear_slot(number, run)
 
 
 def reconcile(run, store):
     if not RUN.fullmatch(run):
         raise ValueError("invalid reconciliation identity")
-    path = ROOT / (run + ".closure.json")
-    closure = json.loads(path.read_bytes()) if path.exists() else {}
-    if closure and not closure.get("finalization_pending"):
-        job = ROOT / "runs" / run
-        if job.exists() or job.is_symlink():
-            raise ValueError("closed Merak run still has a guest directory")
-        return with_slot_receipt(run, closure)
     with admission_lock():
         number = next((n for n, c in claims().items() if c["run"] == run), None)
     if number is None:
+        path = ROOT / (run + ".closure.json")
+        closure = read_closure(run, path) if path.exists() else {}
+        if closure and not closure.get("finalization_pending"):
+            return with_slot_receipt(run, closure)
         with lock_file("slot.lock", fcntl.LOCK_EX):
             return close_run(run, store)
     with (
@@ -407,9 +429,8 @@ def serve(spec, dataset_store=None):
         slot = spec.get("slot")
         slot_start = time.monotonic()
         if slot is None:
-            for stale in sorted(runs.iterdir()):
-                if RUN.fullmatch(stale.name):
-                    close_run(stale.name, dataset_store)
+            for stale in sorted(guest_runs()):
+                close_run(stale, dataset_store)
         base = ROOT / "base" / (spec["base"] + ".raw")
         if base.is_symlink() or not base.is_file() or base.stat().st_mode & 0o222:
             raise ValueError("base disk must be a read-only regular file")
@@ -420,8 +441,10 @@ def serve(spec, dataset_store=None):
         if (ROOT / (run + ".closure.json")).exists():
             raise ValueError("Merak run identity is already recorded")
         before = shutil.disk_usage(runs).free
-        job.mkdir(mode=0o700)
-        (job / "owner").write_text(run)
+        preparation = job.with_name(PREPARING + run)
+        preparation.mkdir(mode=0o700)
+        (preparation / "owner").write_text(run)
+        preparation.rename(job)
         metrics = {}
         request = spec.get("harness")
         publish = False

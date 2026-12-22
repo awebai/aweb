@@ -2,6 +2,7 @@ import fcntl
 import hashlib
 import ipaddress
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -297,6 +298,15 @@ class MerakSlots(unittest.TestCase):
         (job / "owner").write_text(spec["run"])
         return job
 
+    def interrupt(self, action):
+        pid = os.fork()
+        if pid == 0:
+            try:
+                action()
+            finally:
+                os._exit(99)
+        self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 97)
+
     def test_two_slots_share_host_but_exclude_another_guest_in_either_slot(self):
         with merak_host.guest_slot(self.first, None) as first:
             with merak_host.guest_slot(self.second, None) as second:
@@ -373,6 +383,75 @@ class MerakSlots(unittest.TestCase):
         ):
             self.assertTrue(merak_host.reconcile(run, None)["exact_ids_absent"])
         self.assertFalse(merak_host.claim_path(1).exists())
+
+    def test_recorded_closure_releases_its_claim_beside_a_live_slot(self):
+        run = self.first["run"]
+        docker = FakeDocker({"finished": f"{merak_host.LABEL}={run}"})
+
+        def stop_after_closure():
+            with (
+                patch.object(merak_host, "docker", docker),
+                patch.object(merak_host, "firewall", return_value={"present": False}),
+                patch.object(
+                    merak_host, "clear_slot", side_effect=lambda *args: os._exit(97)
+                ),
+                merak_host.guest_slot(self.first, None),
+            ):
+                self.owned_job(self.first)
+                merak_host.close_run(run, None)
+
+        self.interrupt(stop_after_closure)
+        self.assertTrue(merak_host.claim_path(1).exists())
+        with merak_host.guest_slot(self.second, None):
+            neighbor = self.owned_job(self.second)
+            with patch.object(merak_host, "docker") as docker_calls:
+                receipt = merak_host.reconcile(run, None)
+                self.assertTrue(receipt["exact_ids_absent"])
+                self.assertEqual(receipt["container_ids"], ["finished"])
+                self.assertFalse(merak_host.claim_path(1).exists())
+                self.assertEqual(merak_host.reconcile(run, None), receipt)
+            docker_calls.assert_not_called()
+            self.assertTrue(neighbor.exists())
+
+    def test_interrupted_ownership_write_is_reconciled_beside_a_live_slot(self):
+        raw = b"test raw disk"
+        digest = hashlib.sha256(raw).hexdigest()
+        base = self.root / "base" / (digest + ".raw")
+        base.parent.mkdir()
+        base.write_bytes(raw)
+        base.chmod(0o444)
+        first = {
+            **self.first,
+            "base": digest,
+            "launcher": "sha256:" + "a" * 64,
+            "duration": 30,
+        }
+        run = first["run"]
+        write_text = Path.write_text
+
+        def stop_at_marker(path, *args, **kwargs):
+            if path.name == "owner":
+                os._exit(97)
+            return write_text(path, *args, **kwargs)
+
+        def stop_during_launch():
+            with patch.object(Path, "write_text", stop_at_marker):
+                merak_host.serve(first)
+
+        self.interrupt(stop_during_launch)
+        self.assertTrue(merak_host.claim_path(1).exists())
+        with (
+            merak_host.guest_slot(self.second, None),
+            patch.object(merak_host, "docker", FakeDocker({})),
+            patch.object(merak_host, "firewall", return_value={"present": False}),
+        ):
+            neighbor = self.owned_job(self.second)
+            receipt = merak_host.reconcile(run, None)
+            self.assertTrue(receipt["guest_disk_and_checkout_absent"])
+            self.assertEqual(list(self.runs.iterdir()), [neighbor])
+            self.assertFalse(merak_host.claim_path(1).exists())
+            with merak_host.guest_slot(self.spec("c", 1), None) as allocation:
+                self.assertEqual(allocation[1:], (6, 22 * 1024))
 
     def test_a_receipt_with_a_remaining_guest_does_not_release_its_slot(self):
         run = self.first["run"]
