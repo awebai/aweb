@@ -334,24 +334,36 @@ with another model, `aweb start <agent> --model <provider>/<model>`, needs
 that provider's key in the same variable.
 
 Every opencode start sets `OPENCODE_CONFIG_CONTENT` for its pane: the model,
-only that model's provider enabled, and `OPENCODE_PROVIDER_API_KEY` as its
-key. opencode's terminal interface takes no model on its command line, so
-the `--model` the recorded command shows is not in what runs. A launch
-configuration or a capability that sets `OPENCODE_CONFIG_CONTENT` itself is
-refused (`E_LAUNCH_ENV_CONFLICT`). With a wrong key opencode fails on that
-provider and answers from no other. An opencode configuration file of the
-OS user (`~/.config/opencode/`) or in the agent's home can enable other
-providers again: that file is the person's own to set, and a new machine
-has none. A model id the provider does not list is opencode's to resolve,
-within that provider.
+only that model's provider enabled, `OPENCODE_PROVIDER_API_KEY` as its key,
+and the provider and the model named by their ids, so that opencode's screen
+shows `<model id> <provider id>` under its input box. opencode's terminal
+interface takes no model on its command line, so the `--model` the recorded
+command shows is not in what runs. A launch configuration or a capability
+that sets `OPENCODE_CONFIG_CONTENT` itself is refused
+(`E_LAUNCH_ENV_CONFLICT`). With a wrong key opencode fails on that provider
+and answers from no other. An opencode configuration file of the OS user
+(`~/.config/opencode/`) or in the agent's home can enable other providers
+again: that file is the person's own to set, and a new machine has none. A
+model id the provider does not list is sent to that provider as written.
 
-opencode reads the agent's `AGENTS.md` and `.agents/skills` from its home,
-and the initial prompt tells it to read `TASK.md`. `yolo` is opencode's
-`--auto`, which approves what its configuration does not deny. Mail and chat
-reach it as they reach Codex: the wake broker pastes the message into its
-terminal and presses Enter once, and opencode takes a paste of several lines
-as one message. Start after a lost session opens a fresh conversation. Its
-turns are not reported, and its transcripts are not captured.
+**A message is typed only while opencode shows the agent's model.** opencode
+starts on a default model of its own and applies the configured one a moment
+later, and a prompt given on its command line is sent before that (seen on
+2.6.7). So the launcher gives it none: it waits, for up to 30 seconds, until
+the row under opencode's input box names the agent's model, and then types
+the pointer to `TASK.md`. If that row never names it, nothing is typed,
+opencode is stopped, and the start fails (`E_SPAWN_INCOMPLETE`) saying what
+opencode showed; start the agent again. Mail and chat reach opencode as they
+reach Codex: the wake broker pastes the message into its terminal and presses
+Enter once, and opencode takes a paste of several lines as one message. The
+same row is read first: when it names another model (someone chose one in
+opencode's interface, say), the input is refused with
+`E_SESSION_PROMPT_OPEN` and nothing is typed.
+
+opencode reads the agent's `AGENTS.md` and `.agents/skills` from its home.
+`yolo` is opencode's `--auto`, which approves what its configuration does
+not deny. Start after a lost session opens a fresh conversation. Its turns
+are not reported, and its transcripts are not captured.
 
 ### Unattended launches: folder trust
 

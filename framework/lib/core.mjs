@@ -35,7 +35,8 @@ import { assertHostRunAdmission } from "./host-run-admission.mjs";
 import { isLaunchEnvReference, referenceSource, referenceValue, fileReferenceRemedy, launchEnvHandoff, LAUNCH_ENV_HANDOFF } from "./launch-env.mjs";
 import { canonicalHomePath, realPathOrNearest } from "./real-path.mjs";
 import { LAUNCH_HARNESSES } from "./kernel-features.mjs";
-import { antigravityPromptAdvice, antigravityTrustScreens, createLaunchPromptController, neverSettled } from "./launch-prompts.mjs";
+import { antigravityPromptAdvice, antigravityTrustScreens, createLaunchPromptController, neverSettled, opencodeReadyScreens } from "./launch-prompts.mjs";
+import { opencodeModelRow, opencodeShown, opencodeTakesInput } from "./opencode-screen.mjs";
 import { antigravityScreenReading, antigravityTakesInput, readAntigravityPaste } from "./antigravity-screen.mjs";
 import { retainLaunchPromptFrame } from "./launch-prompt-evidence.mjs";
 import { launchChannel, STANDING_PLUGIN, claudeVersionOf, CLAUDE_SESSION_HINT } from "./launch-prompt-fixtures.mjs";
@@ -501,8 +502,9 @@ function devChannelStatement(harness, command) {
   const channel = launchDevelopmentChannel(harness, command);
   return channel === null ? null : channel === STANDING_PLUGIN ? STANDING_CHANNEL_STATEMENT : DEV_CHANNEL_STATEMENT;
 }
-// Antigravity may show a workspace-trust prompt on any local pane launch.
-const promptEngaged = (harness, channel) => harness === "antigravity" || channel !== null;
+// Antigravity may show a workspace-trust prompt on any local pane launch. opencode's start is
+// watched until it shows the launch's model: its task is typed only then (opencodeTask).
+const promptEngaged = (harness, channel) => harness === "antigravity" || harness === "opencode" || channel !== null;
 /** A start that does not engage the confirmation still records that, so the
  *  record always describes the last start. */
 const notEngaged = startId => ({ status: "not-engaged", startId, at: new Date().toISOString() });
@@ -538,13 +540,57 @@ function promptController(home, startId, { harness, channel, command }, io, expe
   const antigravity = harness === "antigravity";
   const profile = antigravity
     ? { screens: antigravityTrustScreens({ workspace: home }) }
+    : harness === "opencode" ? { screens: opencodeReadyScreens({ model: opencodeCommandModel(command) }) }
     : { channel, ...claudeVersionOf(describeLaunchCommand(command).executable) };
   return createLaunchPromptController({ home: realPathOrNearest(home), startId, ...profile, expectedHomeIdentity,
     transport: launchPromptTransport(io, { preserveTrailingSpaces: antigravity }),
     audit: data => appendEvent(home, { kind: "launch-prompt", data }), retainFrame: retainLaunchPromptFrame,
     ...(io?.now ? { now: io.now } : {}), ...(io?.sleep ? { sleep: io.sleep } : {}) });
 }
+/** The model an opencode launch command runs on (`<provider>/<model>`): what its screen must show. */
+function opencodeCommandModel(command) {
+  const { tokens, modelIndex } = parseLaunchCommand(command);
+  return modelIndex >= 0 ? tokens[modelIndex].value : "";
+}
+/** The task of an opencode start, typed once opencode waits on the launch's model, by the path a
+ *  wake takes (inputSessionTarget, with the same screen check: opencodeScreenRefusal). opencode
+ *  takes no task at start: a prompt on its command line is sent before the configured model
+ *  applies, to the model opencode starts on (seen on 2.6.7). `observed` is the start's
+ *  launch-prompt result (opencodeReadyScreens). A start that never showed the model, or whose
+ *  task could not be typed, ends blocked with opencode stopped: a pane left on another model
+ *  would take the next wake. Other harnesses' results pass through. */
+function opencodeTask(observed, { harness, home, instance, target, command, io }) {
+  if (harness !== "opencode") return observed;
+  let result = observed;
+  if (result.status === "completed") {
+    const model = opencodeCommandModel(command);
+    try { inputSessionTarget(target, TASK_PROMPT.opencode, io, { screen: (shown) => opencodeScreenRefusal(home, instance, shown, model) }); }
+    catch (e) { result = { ...observed, status: "blocked", reason: `blocked: task not typed (${isKernelCode(e?.code) ? e.code : "input failed"})`, differed: { nearest: "opencode-ready", firstDifference: { index: 0, expected: opencodeShown(model), found: "" } } }; }
+  }
+  if (result.status === "completed") return result;
+  try { tmuxOn(target.socket, ["kill-window", "-t", target.windowId], io); } catch { /* already gone */ }
+  return result;
+}
+/** The screen check of an input to an opencode home (inputInstanceSession, opencodeTask), made
+ *  before any key and again before Enter: the row under opencode's input box names the agent's
+ *  model (lib/opencode-screen.mjs). On any other screen nothing is typed: the message would go to
+ *  the model shown. `shown` is the pane's visible screen (null when it could not be read). */
+function opencodeScreenRefusal(home, name, shown, model) {
+  if (opencodeTakesInput(shown, model)) return;
+  const row = opencodeModelRow(shown);
+  const seen = row === null ? "opencode's screen does not show its input box and the model under it" : `opencode shows "${row}" under its input box`;
+  throw Object.assign(oatsError("E_SESSION_PROMPT_OPEN", `${name}: ${seen}, where this agent's model is "${opencodeShown(model)}", so nothing was sent: a message goes to the model opencode shows. Look at the agent's terminal (${isFrameworkPair() ? `aweb attach ${name}` : `oats session attach --home ${shellWord(home)}`}): close what is open there, or choose the agent's model again, or restart the agent; then send the input again`),
+    { details: { screen: row === null ? "unrecognized" : "other-model" } });
+}
 function retainedPromptError(home, instance, target, parentLineageCommitted, launchPrompts, harness) {
+  if (harness === "opencode") {
+    const name = instance ?? basename(home), found = launchPrompts.differed?.firstDifference;
+    const what = found?.found ? `opencode showed "${found.found}" under its input box and never "${found.expected}", this agent's model` : `opencode did not come to wait for a message on "${found?.expected ?? "this agent's model"}" (${launchPrompts.reason})`;
+    return Object.assign(oatsError("E_SPAWN_INCOMPLETE", `${name}: ${what}, so its task was not typed and opencode was stopped: a message typed there would have gone to another model. Start it again: ${isFrameworkPair() ? `aweb start ${name}` : `oats session start --home ${shellWord(home)}`}. If it says this again, run opencode in a terminal and see what it shows`), {
+      instance, home, launched: false,
+      details: { retained: true, unconfirmed: true, instance, home, launched: false, target, parentLineageCommitted, launchPrompts },
+    });
+  }
   const hint = launchPrompts.claudeSessionShown ? ` ${CLAUDE_SESSION_HINT}` : "";
   // A screen that never settled established no prompt: nothing to read and answer.
   const enterSent = launchPrompts.answers?.some((a) => a.status === "submitted");
@@ -3198,11 +3244,13 @@ function opencodeProviderEnv(tokens, modelIndex, harness) {
   return [`${OPENCODE_CONFIG_ENV}=${shq(opencodeProviderConfig(modelIndex >= 0 ? tokens[modelIndex].value : ""))}`];
 }
 /** The inline configuration of an opencode launch on `model` (opencodeProviderEnv). A model that
- *  names no provider is never run. */
+ *  names no provider is never run. The provider and the model are named by their ids, so that
+ *  opencode's screen says which they are in words the kernel can read (lib/opencode-screen.mjs). */
 function opencodeProviderConfig(model) {
   if (!model || !resolveModelPreference(model, "opencode")) throw oatsError("E_OPENCODE_MODEL_REQUIRED", opencodeModelRequired());
   const provider = model.slice(0, model.indexOf("/"));
-  return JSON.stringify({ model, enabled_providers: [provider], provider: { [provider]: { options: { apiKey: `{env:${OPENCODE_CREDENTIAL_ENV}}` } } } });
+  const id = model.slice(provider.length + 1);
+  return JSON.stringify({ model, enabled_providers: [provider], provider: { [provider]: { name: provider, options: { apiKey: `{env:${OPENCODE_CREDENTIAL_ENV}}` }, models: { [id]: { name: id } } } } });
 }
 /** The binary and its arguments as the execution runs them. opencode's `--model` pair is left
  *  out: its model is in its inline configuration (opencodeProviderEnv). */
@@ -3305,8 +3353,10 @@ function trustAgentHome({ harness, home, launch, launchConfig }) {
  *  opencode (2.x) starts as its terminal interface in the home, which is what a wake types into
  *  (`opencode run` answers once and exits), with a server of its own (`--standalone`): by default
  *  it would use the OS user's shared background service, which has another environment. It reads
- *  the home's AGENTS.md and .agents/skills itself, takes yolo as `--auto` (approve what its
- *  configuration does not deny) and the task pointer as `--prompt`, which it submits at start.
+ *  the home's AGENTS.md and .agents/skills itself, and takes yolo as `--auto` (approve what its
+ *  configuration does not deny). It is given no prompt at start: opencode sends one before its
+ *  configured model applies. The task pointer is typed once its screen shows the launch's model
+ *  (opencodeTask), and so is every later input (opencodeScreenRefusal).
  *  The command carries `--model <provider>/<model>` as every harness's does; what runs carries it
  *  in opencode's inline configuration instead (executionArgv, opencodeProviderEnv). An opencode
  *  launch always names a model and has that provider's credential (opencodeLaunchRefusal).
@@ -3352,7 +3402,7 @@ export function renderLaunchRecipe(recipe, { home, instance, redact = false, tru
   } else if (harness === "opencode") {
     // A lost opencode session starts fresh (resume-unproven): no resume selector is ever asked for.
     if (resume) throw new Error("renderLaunchRecipe: opencode has no resume rendering");
-    cmdline = `${shq(executable)} --standalone${model ? ` --model ${shq(model)}` : ""}${yolo ? " --auto" : ""} --prompt ${shq(TASK_PROMPT.opencode)}${tail}`;
+    cmdline = `${shq(executable)} --standalone${model ? ` --model ${shq(model)}` : ""}${yolo ? " --auto" : ""}${tail}`;
   } else {
     // Decision 13: pi starts NORMALLY — its own skill discovery (~/.pi/agent/skills,
     // .agents/skills up the tree, so the instance's copied capability skills are
@@ -5857,7 +5907,7 @@ ${task.trim() ? `\n## Task\n\n${task.trim()}\n` : "\nNo task was provided at spa
               ambient: ["user-global skills (~/.agents/skills, ~/.gemini/config/skills) and agy's built-ins", "the user's agy settings, trusted workspaces, conversations and sign-in (~/.gemini/antigravity-cli)"],
               why: yolo ? "agy keeps the user's native configuration, with its permission prompts skipped by the OATS yolo setting." : "agy keeps the user's native configuration and agent mode, including its permission dialogs.",
             } : harness === "opencode" ? {
-              oatsComposed: "skills via .agents/skills; instructions via AGENTS.md; task via initial prompt (--prompt); model and its provider's key via OPENCODE_CONFIG_CONTENT",
+              oatsComposed: "skills via .agents/skills; instructions via AGENTS.md; task typed once opencode shows the launch's model; model and its provider's key via OPENCODE_CONFIG_CONTENT",
               curtailed: ["every provider but the model's own (enabled_providers), unless the user's or the home's own opencode configuration enables one", "the user's shared opencode background service (--standalone)"],
               ambient: ["user and ancestor instructions (AGENTS.md, CLAUDE.md)", "user, project and ancestor skills", "the user's and the project's opencode configuration, agents, plugins and MCP servers"],
               why: yolo ? "opencode keeps the user's native configuration, with what it does not deny approved by the OATS yolo setting (--auto)." : "opencode keeps the user's native configuration and permission rules; only its providers are confined, to the one the launch's model names.",
@@ -6039,7 +6089,7 @@ ${task.trim() ? `\n## Task\n\n${task.trim()}\n` : "\nNo task was provided at spa
       try { prepareAgentWindow(socket, windowId); }
       catch (e) { throw launchFailed("set-option", "the new window's options were refused", e); }
       if (controller) {
-        promptResult = controller.observeNew(promptTarget);
+        promptResult = opencodeTask(controller.observeNew(promptTarget), { harness, home, instance, target: promptTarget, command: cmdline });
         if (promptResult.status === "flag-ignored") warnings.splice(0, warnings.length, ...flagIgnoredWarnings(warnings));
         meta.launchPrompts = promptResult.status === "flag-ignored" ? channelsUnavailable(promptStartId, promptResult) : promptResult;
         meta.launchPromptTarget = promptTarget;
@@ -7792,7 +7842,8 @@ export function inputInstanceSession(home, text) {
       let permission = null;
       try { permission = permissionClaim(s.home); } catch (e) { if (isKernelCode(e?.code) || isDefect(e)) throw e; }
       if (permission) throw oatsError("E_SESSION_PROMPT_OPEN", `${name} has a permission prompt open (the ${permission.producer} claim): an input's Enter would answer it, so nothing was sent. ${isFrameworkPair() ? "Answer it in the agent's own terminal, then send the input again." : `Answer it in the agent's terminal (oats session attach --home ${shellWord(s.home)}) or in your client's own prompt card, then send the input again. If no prompt is on its screen (a dialog that was refused leaves its claim), send a prompt in that terminal or clear the claim: oats instance waiting clear --producer ${permission.producer} --home ${shellWord(s.home)}`}`);
-      const screen = s.meta?.harness === "antigravity" ? (shown, after) => antigravityScreenRefusal(s.home, name, shown, after) : undefined;
+      const screen = s.meta?.harness === "antigravity" ? (shown, after) => antigravityScreenRefusal(s.home, name, shown, after)
+        : s.meta?.harness === "opencode" ? (shown) => opencodeScreenRefusal(s.home, name, shown, opencodeCommandModel(s.meta.command)) : undefined;
       try { return { home: s.home, ...inputSessionTarget(s.target, text, undefined, { unsubmitted: unsubmittedPaste(s.home), screen }) }; }
       catch (e) {
         if (e?.code === "E_SESSION_PROMPT_OPEN" || e?.code === "E_SESSION_INPUT_FAILED") throw e;
@@ -9066,7 +9117,7 @@ function startSession(home, o) {
       catch (e) { envHandoff?.remove(); throw launchFailure(e); }
       if (recordedSocket && recordedSocket !== socket) moved = sessionMovedWarning(meta.instance, recordedSocket, socket);
     }
-    if (launchController) launchPrompts = inPlace ? launchController.observeRespawn(launchPromptTarget, beforeRespawn) : launchController.observeNew(launchPromptTarget);
+    if (launchController) launchPrompts = opencodeTask(inPlace ? launchController.observeRespawn(launchPromptTarget, beforeRespawn) : launchController.observeNew(launchPromptTarget), { harness: launchHarness, home: realHome, instance: meta.instance, target: launchPromptTarget, command, io: o.io });
     if (launchPrompts?.status === "flag-ignored") { launchPrompts = channelsUnavailable(id, launchPrompts); warnings = flagIgnoredWarnings(warnings); }
   } catch (error) {
     if (!promptDispatched) throw error;

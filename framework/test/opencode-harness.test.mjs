@@ -1,11 +1,13 @@
 import "../scripts/test-file-tmpdir.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CODEX_TASK_PROMPT, LAUNCH_HARNESSES, launchShellCommand, machineLaunchConfigsFile, parseLaunchCommand, planLaunch, renderLaunchCommand, renderLaunchRecipe, resolveModelPreference, resumeConversation } from "../lib/core.mjs";
+import { LAUNCH_HARNESSES, launchShellCommand, machineLaunchConfigsFile, parseLaunchCommand, planLaunch, renderLaunchCommand, renderLaunchRecipe, resolveModelPreference, resumeConversation } from "../lib/core.mjs";
 import { tmuxActivity } from "../lib/turn-activity.mjs";
+import { opencodeModelRow, opencodeReady, opencodeShown, opencodeTakesInput } from "../lib/opencode-screen.mjs";
+import { createLaunchPromptController, neverSettled, opencodeReadyScreens } from "../lib/launch-prompts.mjs";
 
 const base = mkdtempSync(join(tmpdir(), "oats-opencode-"));
 test.after(() => rmSync(base, { recursive: true, force: true }));
@@ -25,12 +27,14 @@ test("an opencode model is provider/model: the first such entry, its thinking su
   for (const none of ["", "sonnet", "claude-sonnet-4-5:high", "/claude", "anthropic/"]) assert.equal(resolveModelPreference(none, "opencode"), "", none);
 });
 
-test("opencode starts as its terminal interface on a server of its own, with the task pointer submitted, and is re-rendered as written", () => {
+test("opencode starts as its terminal interface on a server of its own, with no prompt on its command line, and is re-rendered as written", () => {
   const home = "/tmp/it's home";
   const bare = renderLaunchRecipe(recipe({ env: { OPENCODE_PROVIDER_API_KEY: { fromFile: "/srv/login/opencode-token" } } }), { home, instance: "n" });
-  assert.equal(bare, `OATS_INSTANCE='n' OATS_INSTANCE_HOME=${shq(home)} OPENCODE_PROVIDER_API_KEY="$OATS_LAUNCH_REF_OPENCODE_PROVIDER_API_KEY" '/usr/bin/true' --standalone --model 'anthropic/claude-sonnet-4-5' --prompt ${shq(CODEX_TASK_PROMPT)}`);
+  assert.equal(bare, `OATS_INSTANCE='n' OATS_INSTANCE_HOME=${shq(home)} OPENCODE_PROVIDER_API_KEY="$OATS_LAUNCH_REF_OPENCODE_PROVIDER_API_KEY" '/usr/bin/true' --standalone --model 'anthropic/claude-sonnet-4-5'`);
   const yolo = renderLaunchRecipe({ ...recipe({ yolo: true }), args: ["--agent", "build"], hooks: { launch: { opencode: "--print-logs" }, env: {}, contributions: [] } }, { home, instance: "n" });
-  assert.equal(yolo, `OATS_INSTANCE='n' OATS_INSTANCE_HOME=${shq(home)} '/usr/bin/true' --standalone --model 'anthropic/claude-sonnet-4-5' --auto --prompt ${shq(CODEX_TASK_PROMPT)} '--agent' 'build' --print-logs`);
+  assert.equal(yolo, `OATS_INSTANCE='n' OATS_INSTANCE_HOME=${shq(home)} '/usr/bin/true' --standalone --model 'anthropic/claude-sonnet-4-5' --auto '--agent' 'build' --print-logs`);
+  // opencode sends a prompt given at start before its configured model applies (seen on 2.6.7).
+  for (const c of [bare, yolo]) assert.equal(c.includes("--prompt"), false, c);
   for (const c of [bare, yolo]) assert.equal(renderLaunchCommand(parseLaunchCommand(c).tokens), c, "still a shape the kernel re-renders");
   assert.throws(() => renderLaunchRecipe(recipe(), { home, instance: "n", resume: { sessionId: "ses_1", prompt: "go on" } }), /opencode has no resume rendering/);
 });
@@ -40,10 +44,12 @@ test("the command a pane runs gives opencode its model in its configuration, con
   const shell = launchShellCommand(command, base, "opencode");
   const set = [...shell.matchAll(/ OPENCODE_CONFIG_CONTENT='([^']*)' /g)];
   assert.equal(set.length, 1, shell);
-  assert.deepEqual(JSON.parse(set[0][1]), { model: "openrouter/anthropic/claude-sonnet-4-5", enabled_providers: ["openrouter"], provider: { openrouter: { options: { apiKey: "{env:OPENCODE_PROVIDER_API_KEY}" } } } });
+  assert.deepEqual(JSON.parse(set[0][1]), { model: "openrouter/anthropic/claude-sonnet-4-5", enabled_providers: ["openrouter"],
+    // The provider and the model are shown by their ids, so that the screen says which they are.
+    provider: { openrouter: { name: "openrouter", options: { apiKey: "{env:OPENCODE_PROVIDER_API_KEY}" }, models: { "anthropic/claude-sonnet-4-5": { name: "anthropic/claude-sonnet-4-5" } } } } });
   // opencode's terminal interface takes no model on its command line (2.6.7): what runs carries none.
   assert.equal(shell.includes("--model"), false, shell);
-  assert.ok(shell.endsWith(`'/usr/bin/true' --standalone --prompt ${shq(CODEX_TASK_PROMPT)}`), shell);
+  assert.ok(shell.endsWith(`'/usr/bin/true' --standalone`), shell);
   assert.equal(command.includes("--model 'openrouter/anthropic/claude-sonnet-4-5'"), true, "the recorded command names the model, as every harness's does");
   assert.ok(shell.indexOf("OPENCODE_CONFIG_CONTENT=") < shell.indexOf("'/usr/bin/true'"), "set for the harness, before it");
   // What is persisted never carries it: it is derived from the model the command runs.
@@ -90,4 +96,76 @@ test("an opencode launch whose model's provider has no credential is refused, ne
 test("a lost opencode session starts fresh, and its turn is not reported", () => {
   assert.deepEqual(resumeConversation(base, { harness: "opencode", createdAt: "2026-12-22T00:00:00Z" }), { harness: "opencode", reason: "resume-unproven" });
   assert.equal(tmuxActivity(base, { startedAt: "2026-12-22T00:00:00Z", harness: "opencode" }), null);
+});
+
+// Screens captured from opencode 2.6.7 in a 120x30 pane, started as the kernel starts it with the
+// model anthropic/claude-haiku-4-5 and a wrong key. Only the directory in the status row was replaced.
+const screen = (name) => readFileSync(new URL(`./helpers/opencode-screens/2.6.7-${name}.txt`, import.meta.url), "utf8");
+const MODEL = "anthropic/claude-haiku-4-5";
+
+test("the row under opencode's input box says which model and provider a message goes to", () => {
+  assert.equal(opencodeShown(MODEL), "claude-haiku-4-5 anthropic");
+  assert.equal(opencodeShown("openrouter/anthropic/claude-sonnet-4-5"), "anthropic/claude-sonnet-4-5 openrouter");
+  assert.equal(opencodeModelRow(screen("home-ready")), "claude-haiku-4-5 anthropic");
+  // The start of every opencode: its own default model, before the configured one applies.
+  assert.equal(opencodeModelRow(screen("home-default-model")), "Big Pickle OpenCode");
+  assert.equal(opencodeModelRow(screen("session-after-first-message")), "claude-haiku-4-5 anthropic");
+  for (const none of ["", "$ \n", "Build · claude-haiku-4-5 anthropic\n"]) assert.equal(opencodeModelRow(none), null, JSON.stringify(none));
+});
+
+test("opencode is ready for its task when its empty input box is on the configured model, and takes input only on that model", () => {
+  assert.equal(opencodeReady(screen("home-ready"), MODEL), true);
+  assert.equal(opencodeReady(screen("home-default-model"), MODEL), false);
+  assert.equal(opencodeReady(screen("home-pasted"), MODEL), false, "a box that holds text is not an empty one");
+  assert.equal(opencodeReady(screen("home-ready"), "anthropic/claude-haiku-4-5-20251001"), false);
+  assert.equal(opencodeReady(screen("home-ready"), "openrouter/claude-haiku-4-5"), false);
+  for (const name of ["home-ready", "home-pasted", "session-after-first-message"]) assert.equal(opencodeTakesInput(screen(name), MODEL), true, name);
+  assert.equal(opencodeTakesInput(screen("home-default-model"), MODEL), false);
+  assert.equal(opencodeTakesInput("", MODEL), false);
+  assert.equal(opencodeTakesInput(null, MODEL), false);
+});
+
+// The controller with the tmux transport stood in, as test/launch-prompts.test.mjs has it.
+function readiness(t, frames, snapshotCost = 0) {
+  const home = join(realpathSync(mkdtempSync(join(tmpdir(), "oats-opencode-ready-"))), "home");
+  mkdirSync(home);
+  t.after(() => rmSync(join(home, ".."), { recursive: true, force: true }));
+  const target = { socket: "/private/test.sock", windowId: "@4", paneId: "%7", pid: "42" };
+  const io = { time: 0, sends: [], retained: [] };
+  const controller = createLaunchPromptController({ home, startId: "start-test", screens: opencodeReadyScreens({ model: MODEL }),
+    transport: {
+      // As the tmux transport: a capture takes time, and one the bound cuts short throws tmux's timeout.
+      snapshot: (tgt, timeout) => {
+        if (timeout < snapshotCost) { io.time += timeout; throw new Error("spawnSync tmux ETIMEDOUT"); }
+        io.time += snapshotCost;
+        return { ...tgt, width: 120, height: 30, text: frames(io.time) };
+      },
+      send: (tgt, key) => { io.sends.push(key); return { status: "submitted" }; },
+    },
+    audit: (data) => ({ ok: true, row: { kind: "launch-prompt", data: { ...data } }, results: [{ path: join(home, "events.jsonl"), ok: true }] }),
+    retainFrame: (input) => { io.retained.push([input.outcome, input.recognition]); return { ok: true }; },
+    // (A real sleep can wake a moment early: then the last capture starts with a millisecond left.)
+    now: () => io.time, sleep: (ms) => { io.time += snapshotCost ? ms * 0.98 : ms; } });
+  return { io, result: controller.observeNew(target) };
+}
+
+test("an opencode start waits out opencode's default model and ends ready on the configured one, with no key sent", (t) => {
+  // Longer than the settle window of an unknown screen: a loaded machine holds the first frame.
+  const { io, result } = readiness(t, (time) => screen(time < 9000 ? "home-default-model" : "home-ready"));
+  assert.equal(result.status, "completed", JSON.stringify(result));
+  assert.deepEqual(result.answers, []);
+  assert.deepEqual(io.sends, []);
+  assert.ok(io.time >= 9000 && io.time < 10000, String(io.time));
+  assert.deepEqual(io.retained, [["completed", "session-screen"]]);
+});
+
+test("an opencode that never shows the configured model ends blocked at the bound, saying what it showed, with no key sent", (t) => {
+  // The second: the bound cuts the last capture short, as it does when a capture takes time.
+  for (const cost of [0, 30]) {
+    const { io, result } = readiness(t, () => screen("home-default-model"), cost);
+    assert.equal(result.status, "blocked");
+    assert.equal(neverSettled(result.reason), true, `${cost}: ${result.reason}`);
+    assert.deepEqual(io.sends, []);
+    assert.deepEqual(result.differed, { nearest: "opencode-ready", firstDifference: { index: 0, expected: "claude-haiku-4-5 anthropic", found: "Big Pickle OpenCode" } });
+  }
 });
