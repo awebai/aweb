@@ -685,6 +685,15 @@ under the new key carries the ending: the registry signs no standing for it,
 whether it names a did:aw or only a key. A rotation never brings back a
 standing a revocation ended.
 
+A revocation ends the standing that exists. The registry does not refuse a team
+certificate registered afterwards for a revoked did:aw or for a key in its log:
+admitting the member again is the team controller's own act, and it shows as a
+new handle, live, that the feed does not list. So for a member with a did:aw, a
+verifier MUST check the member ID's status (its chain at its registry, or that
+registry's feed) and MUST NOT rely on the team certificate's own status or
+standing. That check is what refuses the readmitted certificate. The aweb
+server, the hosted service and the naapp SDK make it.
+
 Org/team membership removal is a separate act: it ends that org's owner/role
 authority immediately under the host's transaction and never revokes a human
 ID shared with other orgs. Domain-ID offboarding is signed with
