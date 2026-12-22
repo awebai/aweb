@@ -3,6 +3,7 @@ package awid
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -171,4 +172,11 @@ func refusalSentence(status int, body string) string {
 		return ""
 	}
 	return revokedIdentity
+}
+
+// IsRevokedRefusal reports whether err is the team's refusal of a revoked
+// identity: 403 {"detail":"revoked"} (aweb-aehv).
+func IsRevokedRefusal(err error) bool {
+	var e *APIError
+	return errors.As(err, &e) && refusalSentence(e.StatusCode, e.Body) != ""
 }

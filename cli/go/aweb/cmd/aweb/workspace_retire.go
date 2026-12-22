@@ -88,6 +88,11 @@ type retirementReceipt struct {
 	RegistryURL   string                `json:"registry_url"`
 	Revoked       bool                  `json:"revoked"`
 	Delete        workspaceDeleteRecord `json:"delete"`
+	// MemberRevoked records that the team refused the member's own delete as
+	// revoked: its machine was removed. The controller then ends the
+	// membership first, and a live teammate releases the workspace once it
+	// is stale (aweb-aehv; Protocol 5c68e09f).
+	MemberRevoked bool `json:"member_revoked,omitempty"`
 }
 
 const (
@@ -296,7 +301,7 @@ func (r *retirement) matchReceipt(receipt retirementReceipt, s standinghome.Sign
 	cert := s.Certificate
 	if receipt.Version != retirementReceiptVersion || receipt.TeamID != s.Team || receipt.MemberDIDKey != cert.MemberDIDKey ||
 		!strings.EqualFold(receipt.Delete.WorkspaceID, r.workspaceID) || receipt.Delete.Alias != cert.Alias ||
-		receipt.CertificateID != r.expect || receipt.RegistryURL != s.Registry || (receipt.Revoked && !receipt.Delete.IdentityDeleted) {
+		receipt.CertificateID != r.expect || receipt.RegistryURL != s.Registry || (receipt.Revoked && !receipt.Delete.IdentityDeleted && !receipt.MemberRevoked) {
 		return r.refused("retirement_receipt_unavailable", "the retirement receipt does not match this exact member, workspace, certificate and registry; it is kept, and the home's original binding is needed to retry")
 	}
 	return nil
@@ -391,7 +396,9 @@ func (r *retirement) fresh() (workspaceRetireOutput, error) {
 	if err := saveRetirementReceipt(r.receiptPath, receipt); err != nil {
 		return workspaceRetireOutput{}, r.refused("retirement_receipt_unavailable", "save the prepared retirement receipt: %v", err)
 	}
-	if receipt, err = r.cleanup(client, receipt); err != nil {
+	if receipt, err = r.cleanup(client, receipt); errors.Is(err, errMemberRevoked) {
+		return r.releaseRevoked(registry, signed.Base, receipt)
+	} else if err != nil {
 		return workspaceRetireOutput{}, err
 	}
 	return r.finish(registry, signed.Base, receipt)
@@ -429,12 +436,17 @@ func (r *retirement) resume() (workspaceRetireOutput, error) {
 	if err != nil {
 		return workspaceRetireOutput{}, err
 	}
+	if receipt.MemberRevoked && !receipt.Delete.IdentityDeleted {
+		return r.releaseRevoked(registry, signed.Base, receipt)
+	}
 	if !receipt.Delete.IdentityDeleted {
 		client, _, err := r.signedClient(false, &receipt)
 		if err != nil {
 			return workspaceRetireOutput{}, err
 		}
-		if receipt, err = r.cleanup(client, receipt); err != nil {
+		if receipt, err = r.cleanup(client, receipt); errors.Is(err, errMemberRevoked) {
+			return r.releaseRevoked(registry, signed.Base, receipt)
+		} else if err != nil {
 			return workspaceRetireOutput{}, err
 		}
 	}
@@ -445,6 +457,15 @@ func (r *retirement) resume() (workspaceRetireOutput, error) {
 // confirmed cleanup of that exact workspace before any controller work.
 func (r *retirement) cleanup(client *aweb.Client, receipt retirementReceipt) (retirementReceipt, error) {
 	deleted, err := retireDeleteWorkspace(r.ctx, client, receipt.Delete.WorkspaceID)
+	if awid.IsRevokedRefusal(err) {
+		// The team refuses the member itself: nothing was deleted, and only
+		// the controller and a live teammate can finish (releaseRevoked).
+		receipt.MemberRevoked = true
+		if err := saveRetirementReceipt(r.receiptPath, receipt); err != nil {
+			return receipt, r.unconfirmed("retirement_receipt_unavailable", "save that the team refuses this member: %v", err)
+		}
+		return receipt, errMemberRevoked
+	}
 	if err != nil {
 		return receipt, r.unconfirmed("workspace_cleanup_incomplete", "workspace cleanup is not confirmed: %v; the prepared receipt is kept", err)
 	}

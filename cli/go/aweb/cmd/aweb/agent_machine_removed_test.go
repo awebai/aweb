@@ -171,12 +171,14 @@ func TestAgentsOfARemovedMachineAreToldSo(t *testing.T) {
 // 326e09d1, point 3). The agent is a real seat, started and retired by the
 // aweb.messaging capability against a real stack.
 func TestRetireAfterMachineRemoveEndsTheMembership(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()
 	t.Setenv(standinghome.EnvVar, "")
 	t.Setenv("AWEB_IDENTITY_HOME", "")
-	const presenceTTL = 20 * time.Second
-	founder := newFoundedWorld(t, ctx, "AWEB_PRESENCE_TTL_SECONDS=20")
+	const presenceTTL = 100 * time.Second
+	// Member standing off, as the hosted service runs today: the team refuses
+	// the removed machine's seat as revoked (walk 0.1.5).
+	founder := newFoundedWorld(t, ctx, "AWEB_PRESENCE_TTL_SECONDS=100", "AWEB_MEMBER_STANDING=false")
 	resolver := founder.stack.TXTResolver()
 	previousTeam, previousIdentity := teamServiceResolver, identityPinResolver
 	teamServiceResolver, identityPinResolver = resolver, resolver
@@ -207,6 +209,7 @@ func TestRetireAfterMachineRemoveEndsTheMembership(t *testing.T) {
 	defer func() { stop(); <-done }()
 
 	started := founderSeatStart(t, ctx, founder, team, nil)("on-removed", "false")
+	connected := time.Now()
 	if !started.Result.OK || started.Receipt.Steps["connect"].State != "done" {
 		t.Fatalf("the agent's start: %+v", started)
 	}
@@ -230,6 +233,10 @@ console.log(JSON.stringify(seatSettings({ slots: { messaging: "aweb.messaging" }
 		t.Fatalf("remove: %+v, %v", out, err)
 	}
 	t.Chdir(pkg) // the capability's modules are found from the package
+	// With member standing off, the service checks a seat's chain on a
+	// status cached for 60 seconds: until then the seat's own delete still
+	// passes. Past it, the team refuses the seat as revoked.
+	time.Sleep(65 * time.Second)
 
 	module, err := filepath.Abs("../../../../../framework/oats-package/capabilities/aweb-messaging/lib/seat-retire.mjs")
 	if err != nil {
@@ -249,13 +256,17 @@ console.log(JSON.stringify(retireSeat({ OATS_SETTINGS: settings, OATS_INSTANCE_H
 		}
 		return retired
 	}
-	registry, err := registrysel.Client(resolver, founder.stack.RegistryURL)
+	teamRegistry, err := registrysel.DomainRegistry(ctx, resolver, founder.domain, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, err := registrysel.Client(resolver, teamRegistry)
 	if err != nil {
 		t.Fatal(err)
 	}
 	membership := func() string {
 		t.Helper()
-		status, err := registry.GetTeamCertificateStatus(ctx, founder.stack.RegistryURL, founder.domain, orgcreate.MainTeam, certificate)
+		status, err := registry.GetTeamCertificateStatus(ctx, teamRegistry, founder.domain, orgcreate.MainTeam, certificate)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -269,7 +280,7 @@ console.log(JSON.stringify(retireSeat({ OATS_SETTINGS: settings, OATS_INSTANCE_H
 		!regexp.MustCompile(`on-removed's membership has ended\. Its machine was removed, so its workspace can be released after \d\d:\d\d\. Run aweb retire on-removed again then\.`).MatchString(early.Warning) {
 		t.Fatalf("retire within the TTL: %+v (membership %s)", early, membership())
 	}
-	time.Sleep(presenceTTL + 2*time.Second)
+	time.Sleep(time.Until(connected.Add(presenceTTL + 3*time.Second)))
 	// Past it, the rerun releases the workspace as the founder, a live
 	// teammate; the capability's identity_deleted and alias_released check
 	// passes unchanged.
@@ -338,7 +349,7 @@ func TestTheWordsOfAWorkspaceNotYetReleasable(t *testing.T) {
 		return &awid.APIError{StatusCode: 409, Body: `{"detail":{"code":"local_workspace_still_active","workspace_id":"w"` + detail + `}}`}
 	}
 	for _, c := range []struct{ detail, want string }{
-		{`,"stale_after":"2026-12-22T07:35:30+00:00"`, "on-removed's membership has ended. Its machine was removed, so its workspace can be released after 09:35. Run aweb retire on-removed again then."},
+		{`,"stale_after":"2026-12-22T07:35:30+00:00"`, "on-removed's membership has ended. Its machine was removed, so its workspace can be released after 09:36. Run aweb retire on-removed again then."},
 		{`,"stale_after":"2026-12-22T22:10:00+00:00"`, "on-removed's membership has ended. Its machine was removed, so its workspace can be released after 00:10 on 23 December. Run aweb retire on-removed again then."},
 		{``, "on-removed's membership has ended. Its machine was removed, so its workspace is released once it has been idle for the team service's presence window (30 minutes by default). Run aweb retire on-removed again then."},
 	} {
