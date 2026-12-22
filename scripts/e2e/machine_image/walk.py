@@ -47,6 +47,12 @@ UNIT = "ai.aweb.standing-wake.service"
 HARNESSES = ("claude", "codex", "pi", "opencode")
 # opencode alone, without the background service it would otherwise leave running for the user.
 STARTS = {"opencode": "opencode --standalone"}
+# A root shell's start for one command of another maker's, as agent: nothing of the walk's
+# environment, and a home that is new and empty each time, so no run leaves anything to the next.
+ALONE = (
+    'home=$(runuser -u agent -- mktemp -d) && cd "$home" && alone() { runuser -u agent -- env -i HOME="$home" '
+    'TERM=xterm-256color PATH=/home/agent/.local/bin:/usr/local/bin:/usr/bin:/bin "$@"; }; '
+)
 # How long each harness runs before the walk looks at what it did to itself.
 START_SECONDS = 45
 REACHES = (
@@ -302,13 +308,24 @@ class Walk:
         first = self.person(install, minutes=30)
         assert "nothing to change" not in first, first
         say("\n== 2. Check it")
-        versions = self.person(block("sudo -iu agent"))
-        for name in ("AWEB", "CLAUDE", "CODEX", "PI", "OPENCODE"):
-            assert pin(f"{name}_VERSION") in versions, (
-                f"{name} {pin(f'{name}_VERSION')} did not print its version"
-            )
+        # The guide's check finds the commands as agent's login shell does. The walk then runs each
+        # one alone, since four of them are other makers' programs that can reach their services.
+        commands = re.fullmatch(
+            r"sudo -iu agent sh -c '(.*)'\n", block("sudo -iu agent")
+        )[1].split(" && ")
+        names = [command.split()[0] for command in commands]
+        assert names == ["aweb", *HARNESSES], names
+        found = self.person(
+            f"sudo -iu agent sh -c 'command -v {' '.join(names)}'"
+        ).split()
+        assert found == [
+            "/home/agent/.local/bin/aweb",
+            *(f"/usr/local/bin/{name}" for name in HARNESSES),
+        ], found
+        self.versions(commands)
         self.installed()
-        self.started(block("sudo -iu agent"))
+        self.started()
+        self.versions(commands)
 
         say("\n== The script again: it changes nothing, and says so")
         state = self.root(STATE)
@@ -354,25 +371,23 @@ class Walk:
         )
         assert policy == {"env": {"DISABLE_AUTOUPDATER": "1"}}, policy
 
-    def started(self, check):
-        """Each harness, started as agent with no login and left running a while: it has not replaced
-        itself. It gets a terminal and no input, nothing of the walk's environment, and an empty directory."""
+    def versions(self, commands):
+        for command in commands:
+            version = pin(f"{command.split()[0].upper()}_VERSION")
+            assert version in self.root(ALONE + f"alone {command}"), (
+                f"`{command}` does not print {version}"
+            )
+
+    def started(self):
+        """Each harness, started with no login and left running a while, has put no copy of itself
+        in its home. It gets a terminal and no input."""
         for name in HARNESSES:
             self.root(
-                'cd "$(runuser -u agent -- mktemp -d)" && touch /tmp/started && '
-                f"(sleep {START_SECONDS + 5} | runuser -u agent -- env -i HOME=/home/agent TERM=xterm-256color "
-                "PATH=/home/agent/.local/bin:/usr/local/bin:/usr/bin:/bin "
-                f"script -qec 'timeout {START_SECONDS} {STARTS.get(name, name)}' /dev/null >/dev/null 2>&1 || true) && "
-                "echo 'what it wrote in the home of agent:' && "
-                "find /home/agent -maxdepth 3 -newer /tmp/started | head -40"
-            )
-            where = self.person(f"sudo -iu agent sh -c 'command -v {name}'").strip()
-            assert where == f"/usr/local/bin/{name}", f"{name} is now {where}"
-        versions = self.person(check)
-        for name in HARNESSES:
-            version = pin(f"{name.upper()}_VERSION")
-            assert version in versions, (
-                f"{name} no longer prints {version} after it ran"
+                ALONE
+                + f"(sleep {START_SECONDS + 5} | alone script -qec 'timeout {START_SECONDS} {STARTS.get(name, name)}' "
+                "/dev/null >/dev/null 2>&1 || true); "
+                "echo 'what it wrote in its home:'; find \"$home\" -maxdepth 4 | head -60; "
+                f'[ -z "$(find "$home" -name {name} ! -type d)" ]'
             )
 
     # -- the end
