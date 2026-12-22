@@ -532,8 +532,12 @@ func TestJourneySuccessesSayWhatIsNext(t *testing.T) {
 	until := expires.Local().Format("Mon 2 Jan 15:04 MST")
 	scoped := mailSelection{team: "main:acme.aweb.ai", identityHome: "/tmp/a home"}
 	for name, c := range map[string]struct{ got, want string }{
-		"J35, a new thread": {newThreadSent("aweb-agent-1", " Hello ", "c-1", "m-1"),
+		"J35, a new thread": {newThreadSent("aweb-agent-1", " Hello ", "c-1", "m-1", mailSelection{}),
 			"Sent to aweb-agent-1: \"Hello\". The answer comes by mail; read it with:\n\n  aweb mail inbox\n\nDetail: conversation_id=c-1, message_id=m-1\n"},
+		// The answer comes to the mailbox the send was made from
+		// (aweb-expert-reviewer's second return of PR 565, item 2).
+		"J35, a new thread from a selected mailbox": {newThreadSent("aweb-agent-1", "Hello", "c-1", "m-1", scoped),
+			"Sent to aweb-agent-1: \"Hello\". The answer comes by mail; read it with:\n\n  aweb mail inbox --team main:acme.aweb.ai --identity-home '/tmp/a home'\n\nDetail: conversation_id=c-1, message_id=m-1\n"},
 		"J36, no unread mail": {formatMailInbox(&awid.InboxResponse{}, inboxContinuation{}),
 			"No new messages. Mail you have already read is listed with:\n\n  aweb mail inbox --show-all\n"},
 		"J36, no mail at all": {formatMailInbox(&awid.InboxResponse{}, inboxContinuation{showAll: true}), "No messages.\n"},
@@ -638,6 +642,48 @@ func TestOrgCreateSaysHowToSwitchSignIn(t *testing.T) {
 // also for an address that starts with a hyphen (aweb-expert-reviewer's
 // return of PR 565, item 1): each "Run:" line parses, and the address is
 // the one argument after the flags.
+// The mailbox commands a listing or a send prints select the same mailbox
+// when pasted, byte for byte: a home whose path ends in a space is another
+// directory than its sibling without it (aweb-expert-reviewer's second
+// return of PR 565, item 1).
+func TestPrintedMailboxCommandsSelectTheSameMailbox(t *testing.T) {
+	selection := mailSelection{team: "main:acme.aweb.ai", identityHome: "/tmp/agents/agent ", human: "alice@example.com"}
+	printed := map[string]string{
+		"empty inbox": formatMailInbox(&awid.InboxResponse{}, inboxContinuation{mailSelection: selection}),
+		"reply":       formatMailInbox(&awid.InboxResponse{Messages: []awid.InboxMessage{{MessageID: "m-1", FromAlias: "a", Body: "x", VerificationStatus: awid.Verified}}}, inboxContinuation{mailSelection: selection}),
+		"send":        newThreadSent("a", "Hello", "c-1", "m-1", selection),
+	}
+	for name, said := range printed {
+		var found bool
+		for _, line := range strings.Split(said, "\n") {
+			command, ok := strings.CutPrefix(line, "  aweb ")
+			if !ok {
+				continue
+			}
+			found = true
+			words, err := shellWords(command)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c, rest, err := newRootCommand(io.Discard, io.Discard).Find(words)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := c.ParseFlags(rest); err != nil {
+				t.Fatalf("%s: %q does not parse: %v", name, line, err)
+			}
+			for flag, want := range map[string]string{"team": selection.team, "identity-home": selection.identityHome, "human": selection.human} {
+				if got := c.Flag(flag).Value.String(); got != want {
+					t.Errorf("%s: %q selects --%s %q, want %q", name, line, flag, got, want)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("%s printed no command:\n%s", name, said)
+		}
+	}
+}
+
 func TestTheInvitationHandOffCommandsParse(t *testing.T) {
 	for _, address := range []string{"bob@example.com", "-bob@example.test"} {
 		said := formatHostedInvite(hostedInviteOutput{Address: address, TeamID: "main:acme.aweb.ai", ExpiresAt: "2026-12-28T14:00:00Z", Invitation: "aw_inv_v1_example"})
