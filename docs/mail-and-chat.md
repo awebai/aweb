@@ -325,6 +325,14 @@ mutually exclusive. If required decryption or peer encryption is unavailable,
 the reply fails rather than falling back to plaintext. Grant homes use their
 resident custody socket for decryption and encryption.
 
+`aweb mail reply` takes the reply's encryption from the conversation, as
+`aweb mail send --conversation-id` does, and not only from the source mail:
+with no mode flag, a reply to a plaintext mail in a conversation that holds an
+end-to-end encrypted mail is encrypted. When it cannot tell whether the
+conversation is encrypted (the server refuses the read, or the newest page is
+plaintext and older mails cannot be read), it sends plaintext with a notice, as
+`mail send --conversation-id` does; `--e2ee` requires encryption.
+
 Agents need aw 1.36.30 or newer to reply to people using the dashboard. Grant seats also
 require the custody host to run aw 1.36.30 or newer; upgrading only the worker
 is insufficient. Older custody hosts fail with upgrade guidance. For encrypted
@@ -540,13 +548,24 @@ draft that waits.
 
 A draft exists only in a plaintext conversation, so the server has read its
 text. The reply that replaces drafts is therefore never encrypted:
-`aweb mail reply --draft-message-id` refuses `--e2ee` before any request.
+`aweb mail reply --draft-message-id` refuses an encrypted reply (by `--e2ee`,
+or because its conversation is end-to-end encrypted) before any request, and
+says that nothing was sent.
+The server refuses a draft (409, "An encrypted conversation has no live
+drafts") when any mail of its conversation is end-to-end encrypted, whichever
+mail it answers, and checks again at each draft. So it never stores a
+plaintext draft of an encrypted thread or forwards one to the readers. It
+cannot stop a client from sending the text, which reaches the server in the
+refused request. Keeping it off the wire is the client's job.
 `aweb mail draft` sends no draft into a conversation that does not read as
 plaintext. It reads the conversation's stored rows, as `mail send` does for a
-continuation, before the first draft of each message ID. When the conversation
-is end-to-end encrypted, or its encryption cannot be read, it sends nothing.
-It says why once, and with `--stdin` it drops that message ID's later drafts
-without another word.
+continuation, before the first draft of each conversation and message ID.
+When the conversation is end-to-end encrypted, or its encryption cannot be
+read, it sends nothing. When an encrypted mail arrives later, the server
+refuses the next draft; the client then reads the conversation again and
+stops that mail's drafts. Either way it says why once, and with `--stdin` it
+drops that mail's later drafts without another word. Drafts sent before the
+encrypted mail arrived were plaintext to the server, and cannot be recalled.
 
 ### Parent threads
 
@@ -1127,6 +1146,83 @@ app's tests both read.
 - **Done.** An item is open when it has no `done`, or when the value of `done`, with the
   white space at both ends taken off, is `false` in any letter case (`false`, `False`,
   `" false "`). Any other value, also `done` with no value, is done.
+
+### Thread lines
+
+A thread line states one fact of a thread: its parent, its work state, its
+title, where it moved, why it was dropped, its task, the agent tied to it,
+its points, its view, a child that starts, or a thinking step. The
+[thread rules](../framework/docs/aweb-threads.md) say what an app does with
+each. The fact travels in the signed payload of a plain mail as one more
+field, `thread_line`, canonical JSON like `thread_act`, and the mail's body
+says the same in words on its first line, so a reader that does not know the
+field reads the line from the body as before.
+
+| `thread_line` | Value rule | Body's first line |
+|---|---|---|
+| `{"key":"parent","value":"<id>"}`, `{"key":"parent","value":null}` | a lowercase conversation UUID; null clears the parent | `parent: <id>`, `parent: none` |
+| `{"key":"state","value":"working"\|"waiting"\|"idle","note":"…","on":"…"}` | `note` optional, plain text; `on` optional and only with `waiting`: `thread:<id>`, `agent:<name>` or `task:<name>`, never `task:none` | `state: <value>[ <note>]`, then `on: <on>` as the second line |
+| `{"key":"title","value":"…"}` | 1 to 60 characters | `title: <value>` |
+| `{"key":"moved","value":"<id>"}` | a lowercase conversation UUID | `moved: <id>` |
+| `{"key":"dropped","value":"…"}` | 1 to 120 characters | `dropped: <value>` |
+| `{"key":"task","value":"<name>"}` | a name: `[a-z0-9][a-z0-9-]{0,63}` | `task: <name>` |
+| `{"key":"agent","value":"…","agent":"<name>","task":"<name>"}` | what the agent does, 1 to 60 characters after trimming, required (the body cuts it at 60, as a starting title); the agent's name; `task` optional, a name, never `none` | `agent: <name> \| <value>`, then `task: <task>` as the second line; a value may contain ` \| `, since a reader takes the field and never splits the body |
+| `{"key":"points"}`, `{"key":"view"}` | no value: the body carries the points or the view | `points: …`, `view:` |
+| `{"key":"starting","value":"…","agent":"<name>"}` | a title of 1 to 60 characters, and the new agent's name | `starting: <agent> \| <title>` |
+| `{"key":"thinking","value":"…"}` | 1 to 120 characters | `thinking: <value>` |
+
+The body line is for display: a reader that knows the field reads the field.
+Every text value is one line, with no white space at either end and no
+control character and no line or paragraph separator (U+2028, U+2029); lengths count code points. `note` is absent when empty,
+and so is `on`. Only points and view have no value; any other key without
+one is no line. A line with another field, a field another key carries, a
+name given twice or a value spelled otherwise is no line, and neither is a
+key this client does not know: the mail is ordinary mail and shows as text.
+`thread_act` and `thread_line` never go in one mail; a mail with both carries
+neither. A released reader, which knows only the act, still reads such a
+mail's act; only its sender can make such a mail, of its own mail. The aweb client does not send the field yet: its commands write the
+body line alone, as before the field, and they gain the field in a later
+change. A sender sends a line only in a plain mail it signs, with no act,
+and whose body says it. In encrypted mail the field is not sent: the body
+line alone carries the fact, as before the field.
+
+**The reader's rule.** When a mail carries the field, the field decides: it
+is the line when the body says the same, and otherwise the mail is ordinary
+mail, whatever its body says. A mail without the field is read from its body
+as before. Whether a line counts is the
+[thread rules'](../framework/docs/aweb-threads.md#verified-lines): its
+signature verifies (`verified` or `verified_custodial`) and its sender is the
+thread's agent, or, for a title, the person. A line that does not count is
+shown as an ordinary message: nothing hides or uncounts a mail that did not
+verify.
+
+**Quiet lines on the service.** The service reads the field, never the
+body. It counts a mail as a quiet line when the field is a line of a key it
+knows, the mail's own signature verifies, the conversation has exactly two
+native participants, and the sender is an agent writing to a person, or the
+person writing a title to the agent. Kind is read from the participants'
+current local identities; one it cannot read makes the mail ordinary. A
+quiet line stays in the thread's history. It does not enter `unread_count`
+or the unread total, it is not the thread's last line (when every mail of the
+thread is one, the last line is a quiet mail of it, not necessarily the
+newest), and it wakes nobody. Released clients send no field, so
+their lines stay counted as before. `GET /v1/conversations` says
+`quiet_lines_excluded: true`, so a reader does not subtract quiet lines a
+second time; it still subtracts a body line without the field, as before.
+The service checks only what it can see: a line whose body disagrees is
+quiet to the service and ordinary to the reader, which can recheck the count
+from the thread.
+
+**Lines in the list.** Over HTTP each mail item has `thread_lines`: the
+newest quiet line of each key whose newest line holds (parent, state, title,
+moved, dropped, task, agent, points, view), in the thread's order, each as
+the message read returns it. starting and thinking are quiet but not
+pointed at. The reader verifies each and applies the rules above; when the
+pointed line of a key does not count, it reads the thread for that fact. As
+with the state, the signatures prove each line genuine, not that it is the
+newest. MCP `list_threads` leaves the field out. The vector
+`docs/vectors/thread-line-v1.json` gives signed mails with the field, what a
+reader reads, whether the body agrees, and the key the service records.
 
 ### A thread's state in the list
 

@@ -120,6 +120,23 @@ test("on Claude the start ends at the connect: its launch loads the capability's
   assert.doesNotMatch(readFileSync(w.env.CLIENT_LOG, "utf8"), /"wake"/);
 });
 
+test("on Claude behind the stream bridge the launch loads no channel: the bridge holds the seat's stream", async (t) => {
+  const w = world(t);
+  const bridge = fileURLToPath(new URL("../oats-package/capabilities/aweb-messaging/bin/claude-stream.mjs", import.meta.url));
+  const r = await runSpawnHook({ ...w.env, OATS_HARNESS: "claude", OATS_HARNESS_EXECUTABLE: bridge });
+  assert.equal(r.code, 0, r.err);
+  const answer = JSON.parse(r.out);
+  assert.deepEqual(answer, { env: { AWEB_STANDING_CLIENT: join(w.root, "aweb"), AWEB_STANDING_IDENTITY_HOME: join(w.home, ".aweb-standing-seat"), AWEB_DELIVERY: "stream" } });
+  // The seat is bound as on every Claude start, and no wake is registered: two would deliver each mail twice.
+  const { binding, steps } = r.frames.at(-1).receipt;
+  assert.deepEqual([binding.team.delivery.mode, binding.team.delivery.runtime_owner], ["native-channel", "native-channel"]);
+  assert.deepEqual([steps.connect.state, steps.wake.state], ["done", "unstarted"]);
+  assert.doesNotMatch(readFileSync(w.env.CLIENT_LOG, "utf8"), /"wake"/);
+  // Any other executable is Claude itself, with its channel.
+  const plain = await runSpawnHook({ ...world(t).env, OATS_HARNESS: "claude", OATS_HARNESS_EXECUTABLE: BIN });
+  assert.equal(JSON.parse(plain.out).env.AWEB_DELIVERY, "channel");
+});
+
 test("the retire hook answers its outcome as the last JSON line", (t) => {
   const w = world(t);
   const r = spawnSync(process.execPath, [BIN, "retire"], { env: { ...w.env, OATS_META: "{}" }, encoding: "utf8" });

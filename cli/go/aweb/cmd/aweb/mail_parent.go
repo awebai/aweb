@@ -41,6 +41,23 @@ func parentLine(body string) (string, bool) {
 	return strings.TrimSpace(first), true
 }
 
+// rowParentLine is the parent line that row says, read as typedThreadLine
+// rules: its typed field when it carries one (no line when the field is no
+// parent line, or its body says otherwise), and else its body's first line
+// (parentLine). A typed clear is "none", as the body says it.
+func rowParentLine(row awid.InboxMessage) (string, bool) {
+	line, source := typedThreadLine(row)
+	switch {
+	case source == lineFromBody:
+		return parentLine(row.Body)
+	case source == lineNone || line.Key != awid.LineParent:
+		return "", false
+	case line.Value == nil:
+		return "none", true
+	}
+	return *line.Value, true
+}
+
 // signedParentParties accepts only a verified message bound to this exact
 // conversation and its presented sender. Body text alone gives no authority.
 func signedParentParties(message awid.InboxMessage) (sender, recipient string) {
@@ -404,7 +421,7 @@ func foldParentLines(ctx context.Context, c messaging, id string, rows []awid.In
 	pair := nativeThreadPair(indexed, id, self)
 	checked := map[threadIdentity]parentProof{}
 	for _, row := range rows {
-		value, isLine := parentLine(row.Body)
+		value, isLine := rowParentLine(row)
 		if !isLine || row.ConversationID != id || row.MessageID == "" || state.parentLines[row.MessageID].sender != "" {
 			continue
 		}
