@@ -112,7 +112,7 @@ func codedRefusalText(err error, msg string) string {
 // reportCLIError reports a failed command: always on stderr, and under --json
 // as one envelope on stdout unless the command already printed output.
 func reportCLIError(stdout *trackedWriter, stderr io.Writer, err error, asJSON bool) error {
-	msg := codedRefusalText(err, err.Error())
+	msg := notSignedInText(err, codedRefusalText(err, err.Error()))
 	if grant := awid.GrantRefusalCode(err); grant != "" {
 		msg = grantEndedText(grant, err)
 	}

@@ -261,7 +261,7 @@ var personCommands = map[string][]string{
 // anything is read; a complete selection then needs a person at a real
 // terminal, outside an agent runtime.
 func TestPersonSelectorGuards(t *testing.T) {
-	const agentRuntimeRefusal = "refuses inside an agent runtime (OATS_INSTANCE_HOME is set)"
+	const agentRuntimeRefusal = "you are inside an agent session (OATS_INSTANCE_HOME is set)"
 	t.Setenv("HOME", canonicalDir(t))
 	decoy := filepath.Join(canonicalDir(t), "decoy")
 	if err := standinghome.WriteMarker(decoy); err != nil {
