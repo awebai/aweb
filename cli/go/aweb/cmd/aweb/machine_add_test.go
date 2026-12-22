@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -62,7 +63,7 @@ func TestAFounderAddsTheirMachine(t *testing.T) {
 	if err != nil || who.ID != out.ID || who.HumanID == nil || *who.HumanID != selection.ID {
 		t.Fatalf("the machine declined at first is %+v (%v), want %s", who, err, out.ID)
 	}
-	question := "Add this machine to ana@example.test? The agents it runs will be yours, and Claude will trust their folders. [y/N] "
+	question := "Add this machine, so the agents on it act for ana@example.test? aweb will also run in the background so mail reaches them, and Claude Code will trust their folders. [y/N] "
 	if !slices.Equal(asked, []string{question, question}) || shown.Len() != 0 {
 		t.Fatalf("asked %q, and showed %q", asked, shown.String())
 	}
@@ -182,6 +183,29 @@ func TestAStoppedMachineAddFinishesWithoutAskingAgain(t *testing.T) {
 	}
 }
 
+// A machine whose ID is at another registry than the person's says where
+// each is and how to sign in with the one that matches (the first-run
+// analysis, J17).
+func TestAMachineAtAnotherRegistrySaysWhichSignInAddsIt(t *testing.T) {
+	t.Setenv("HOME", canonicalDir(t))
+	root := t.TempDir()
+	if err := awconfig.SaveWorktreeIdentityTo(root+"/identity.yaml", &awconfig.WorktreeIdentity{SchemaVersion: 1, DID: "did:key:zMachine", StableID: "did:aw:machine", IdentityScope: "global",
+		RegistryURL: "https://registry-a.example.test"}); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := machineIdentity(context.Background(), root, "https://registry-b.example.test", nil)
+	// Nobody saved here has an ID there: sign in with one, switch to it
+	// (a sign-in alone leaves the person in use), and add the machine.
+	const want = "This machine's ID is registered at https://registry-a.example.test, and the ID of the person in use here at https://registry-b.example.test, so it cannot be added for them. " +
+		"To add it, sign in with the email address whose ID is registered there, in place of EMAIL, switch to it, and add the machine:\n\n" +
+		"  aweb auth login --registry https://registry-a.example.test EMAIL\n  aweb auth select --registry https://registry-a.example.test EMAIL\n  aweb machine add"
+	var not *refusal
+	if !errors.As(err, &not) || not.code != "machine_registry" || not.message != want {
+		t.Fatalf("said %v, want %q", err, want)
+	}
+	keepsTheStandard(t, not.message)
+}
+
 // signInHostedAs signs address in at a hosted service, as `aweb auth login`
 // does, keeping the sign-in where `aweb auth login` keeps it
 // (founderauth.ProfileHome), and selects it.
@@ -278,6 +302,96 @@ func TestAMachineAddedByAnotherSignInNamesThemAndHowToSwitch(t *testing.T) {
 	again, err := executeMachineAdd(ctx, signedIn(alice), alice.Registry, resolver)
 	if err != nil || again.Status != "already_added" || again.ID != added.ID {
 		t.Fatalf("alice adds the machine again: %+v, %v", again, err)
+	}
+}
+
+// A machine at another registry than the person in use, where a saved
+// sign-in's ID is at the machine's registry: the refusal names that
+// sign-in and its exact select command, which, run as printed, selects it
+// (aweb-expert-reviewer's return of PR 562, item 2; the first-run
+// analysis, J17).
+func TestAMachineAtAnotherRegistryNamesTheSavedSignInThere(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newFoundedWorld(t, ctx)
+	alice := signInHostedAs(t, ctx, w, "alice@example.test")
+	other := personlocal.Selection{Version: 1, Kind: "hosted", ID: "did:aw:other", Domain: "other.example", Registry: "https://registry-b.example.test",
+		Origin: "https://cloud-b.example.test", Address: "other@example.test", Home: filepath.Join(t.TempDir(), "other")}
+	if err := personlocal.Choose(other); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	if err := awconfig.SaveWorktreeIdentityTo(root+"/identity.yaml", &awconfig.WorktreeIdentity{SchemaVersion: 1, DID: "did:key:zMachine", StableID: "did:aw:machine", IdentityScope: "global",
+		RegistryURL: alice.Registry}); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := machineIdentity(ctx, root, other.Registry, nil)
+	var not *refusal
+	want := "This machine's ID is registered at " + alice.Registry + ", and the ID of the person in use here at " + other.Registry + ", so it cannot be added for them. " +
+		"It can be added for alice@example.test, whose ID is registered there. To switch to them and add it, run:\n\n  " + alice.SelectCommand() + "\n  aweb machine add"
+	if !errors.As(err, &not) || not.code != "machine_registry" || not.message != want {
+		t.Fatalf("said %v, want %q", err, want)
+	}
+	keepsTheStandard(t, not.message)
+	words, err := shellWords(strings.TrimPrefix(alice.SelectCommand(), "aweb "))
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := teamServiceResolver
+	teamServiceResolver = w.stack.TXTResolver()
+	t.Cleanup(func() { teamServiceResolver = previous })
+	var stdout, stderr bytes.Buffer
+	if exit := runCLI(words, &stdout, &stderr); exit != 0 {
+		t.Fatalf("%s: exit %d\n%s%s", alice.SelectCommand(), exit, stdout.String(), stderr.String())
+	}
+	if selected, err := personlocal.Selected(); err != nil || selected.ID != alice.ID {
+		t.Fatalf("after %s the selection is %+v (%v), want alice", alice.SelectCommand(), selected, err)
+	}
+}
+
+// With several saved sign-ins at the machine's registry, the registry does
+// not say whose the machine should be: each is offered with its own select
+// command, and the one chosen is the one in use after it (the first-run
+// analysis, J17; aweb-expert-reviewer's second return of PR 562).
+func TestAMachineAtAnotherRegistryOffersEverySavedSignInThere(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newFoundedWorld(t, ctx)
+	alice := signInHostedAs(t, ctx, w, "alice@example.test")
+	bob := signInHostedAs(t, ctx, w, "bob@example.test")
+	other := personlocal.Selection{Version: 1, Kind: "hosted", ID: "did:aw:other", Domain: "other.example", Registry: "https://registry-b.example.test",
+		Origin: "https://cloud-b.example.test", Address: "other@example.test", Home: filepath.Join(t.TempDir(), "other")}
+	if err := personlocal.Choose(other); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	if err := awconfig.SaveWorktreeIdentityTo(root+"/identity.yaml", &awconfig.WorktreeIdentity{SchemaVersion: 1, DID: "did:key:zMachine", StableID: "did:aw:machine", IdentityScope: "global",
+		RegistryURL: alice.Registry}); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := machineIdentity(ctx, root, other.Registry, nil)
+	var not *refusal
+	want := "This machine's ID is registered at " + alice.Registry + ", and the ID of the person in use here at " + other.Registry + ", so it cannot be added for them. " +
+		"It can be added for any of these, whose IDs are registered there: alice@example.test, bob@example.test. Choose who should own it, and switch to them with their line:\n\n  " +
+		alice.SelectCommand() + "\n  " + bob.SelectCommand() + "\n\nThen add it:\n\n  aweb machine add"
+	if !errors.As(err, &not) || not.code != "machine_registry" || not.message != want {
+		t.Fatalf("said %v, want %q", err, want)
+	}
+	keepsTheStandard(t, not.message)
+	// The second is not the alphabetically first: choosing it selects bob.
+	words, err := shellWords(strings.TrimPrefix(bob.SelectCommand(), "aweb "))
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := teamServiceResolver
+	teamServiceResolver = w.stack.TXTResolver()
+	t.Cleanup(func() { teamServiceResolver = previous })
+	var stdout, stderr bytes.Buffer
+	if exit := runCLI(words, &stdout, &stderr); exit != 0 {
+		t.Fatalf("%s: exit %d\n%s%s", bob.SelectCommand(), exit, stdout.String(), stderr.String())
+	}
+	if selected, err := personlocal.Selected(); err != nil || selected.ID != bob.ID {
+		t.Fatalf("after %s the selection is %+v (%v), want bob", bob.SelectCommand(), selected, err)
 	}
 }
 

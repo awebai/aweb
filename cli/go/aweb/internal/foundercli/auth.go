@@ -71,10 +71,18 @@ func codeReader(cmd *cobra.Command, address string) func(context.Context) (strin
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "Enter the 8-digit code we emailed to %s: ", address); err != nil {
+		// The first-run analysis, J3: what was sent, and that typing does
+		// not show at a terminal.
+		file, ok := input.(*os.File)
+		atTerminal := ok && term.IsTerminal(int(file.Fd()))
+		prompt := fmt.Sprintf("We emailed an 8-digit code to %s. Type it here: ", address)
+		if atTerminal {
+			prompt = fmt.Sprintf("We emailed an 8-digit code to %s. Type it here (it does not show as you type): ", address)
+		}
+		if _, err := fmt.Fprint(cmd.ErrOrStderr(), prompt); err != nil {
 			return "", err
 		}
-		if file, ok := input.(*os.File); ok && term.IsTerminal(int(file.Fd())) {
+		if atTerminal {
 			raw, err := term.ReadPassword(int(file.Fd()))
 			fmt.Fprintln(cmd.ErrOrStderr())
 			if err != nil {
@@ -85,7 +93,7 @@ func codeReader(cmd *cobra.Command, address string) func(context.Context) (strin
 		}
 		line, err := reader.ReadString('\n')
 		if err != nil && !(err == io.EOF && line != "") {
-			return "", &founderauth.Error{Status: 202, Code: "sign_in_pending", Message: "The code we emailed is still to be entered; run this again and enter it."}
+			return "", founderauth.ErrNoTerminal
 		}
 		return strings.TrimSpace(line), nil
 	}
