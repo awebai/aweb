@@ -631,6 +631,16 @@ question, after a withdraw, a second time, or when `by` names an act; and a
 `by` that cannot be checked stops the derivation. See
 [questions in a thread](../mail-and-chat.md#questions-in-a-thread), "Words and a question".
 
+### `thread-state-evidence-v1.json`
+
+For each thread of `thread-act-v2.json`: the mails a conversation summary
+carries as `state_evidence` once the thread's mail is stored, and whether
+their reader can tell the thread's state from them alone. The service points
+by the signed typed fields; the reader gives each carried mail the status the
+source thread gives it. A thread whose carried mail does not all count is
+`unknown`, and its reader reads the thread. See
+[a thread's state in the list](../mail-and-chat.md#a-threads-state-in-the-list).
+
 ### `decision-display-v1.json`
 
 What a decision card shows (aweb-acgg.8): the host's evidence carries the
@@ -1123,6 +1133,7 @@ reference duplication are mutation-tested failures.
 | `stable-id-v1.json` | Python AWID and aweb conformance tests; Go shared `conformance_test.go` |
 | `thread-act-v1.json` | Go AWID in the aweb client, `thread_act_test.go`; TypeScript channel-core `thread_act.test.ts` |
 | `thread-act-v2.json` | Go AWID in the aweb client, `thread_act_test.go`; the aweb client's thread state, `mail_question_test.go`; TypeScript channel-core `thread_act.test.ts` |
+| `thread-state-evidence-v1.json` | Python aweb `test_thread_state_evidence.py`, which stores each thread through the real mail storage; the aweb client's summary fold, `mail_state_evidence_test.go` |
 | `trust-web-cases-v1.json` | Python aweb `trust_web_cases.py`, run by `test_trust_web_cases.py` against a real AWID and aweb server |
 | `secrets-runner-protocol-v1.json` | awebai/naapp secrets `test_runner_protocol_vectors.py` and production-server `test_runner_server_protocol.py` |
 | `secrets-runner-http-v1.json` | awebai/naapp secrets `test_runner_protocol_vectors.py` |
