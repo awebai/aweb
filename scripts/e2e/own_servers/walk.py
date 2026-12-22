@@ -52,6 +52,9 @@ MAILPIT = mailpit_api(DOMAIN)
 
 # Where the walk is, in fixed words of this file only, never output or a
 # script: the last section() heading, and the last step's label.
+# How long the walk waits after a passphrase prompt before typing it.
+PASSPHRASE_SETTLE = 0.5
+
 WHERE = {"section": "", "step": "", "terminal": None}
 
 
@@ -72,6 +75,9 @@ def terminal_outcome(answer):
     the walk's rules whose prompts came, in order, and its error's kind. An
     error's own text may carry output, so only its kind is kept."""
     error, kinds = answer["error"] or "", []
+    echoed = "a secret answer echoed" in error
+    if echoed:  # the dialogue's own refusal, alone or after the first failure
+        error = error.split("a secret answer echoed")[0].rstrip("; ")
     for start, kind in (
         ("terminal deadline; remote", "deadline"),
         ("terminal deadline; an answer", "answer too late"),
@@ -81,7 +87,7 @@ def terminal_outcome(answer):
             kinds.append(kind)
     if error and not kinds:
         kinds.append("raised")  # the child's failure, or a rule's answer raised
-    if "a secret answer echoed" in error:
+    if echoed:
         kinds.append("secret echoed")
     return {"exit": answer["exit"], "prompts": list(answer["prompts"]), "error": kinds}
 
@@ -279,7 +285,7 @@ class Walk:
                 Rule(
                     "passphrase",
                     r"(?i)passphrase[^\n]*: ",
-                    self.passphrase,
+                    self.typed_passphrase,
                     repeat=True,
                     secret=True,
                 ),
@@ -287,6 +293,15 @@ class Walk:
             ],
             timeout=180,
         )
+
+    def typed_passphrase(self, _match, seconds):
+        """The passphrase, as a person types it: a moment after its prompt.
+        The CLI prints the prompt, then turns the terminal's echo off
+        (awid.terminalPassphrase); an answer sent the instant the prompt
+        shows can reach the container's terminal first and be echoed, which
+        the dialogue then refuses."""
+        time.sleep(min(PASSPHRASE_SETTLE, max(0.0, seconds - 1)))
+        return self.passphrase
 
     def start_person(self, who=PERSON):
         run(
