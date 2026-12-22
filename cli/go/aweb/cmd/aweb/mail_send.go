@@ -201,7 +201,7 @@ func newMailSendCmd() *cobra.Command {
 				if targetKind == "conversation" {
 					return fmt.Sprintf("Sent mail in conversation %s (message_id=%s)\n", targetValue, resp.MessageID)
 				}
-				return newThreadSent(recipientLabel, f.subject, resp.ConversationID, resp.MessageID)
+				return newThreadSent(recipientLabel, f.subject, resp.ConversationID, resp.MessageID, mailSelectionOf(cmd))
 			})
 		},
 	}
@@ -493,8 +493,11 @@ func httpErrorReason(err error) string {
 
 // newThreadSent is what a new thread's send says (the first-run analysis,
 // J35): to whom it went, where the answer comes and how to read it, and the
-// ids on a trailing Detail line; --json has them as fields.
-func newThreadSent(recipient, subject, conversationID, messageID string) string {
-	return fmt.Sprintf("Sent to %s: \"%s\". The answer comes by mail; read it with:\n\n  aweb mail inbox\n\nDetail: conversation_id=%s, message_id=%s\n",
-		termtext.Line(recipient), termtext.Line(strings.TrimSpace(subject)), conversationID, messageID)
+// ids on a trailing Detail line; --json has them as fields. The inbox
+// command repeats the mailbox selection the send was made with, as the
+// answer comes to that mailbox (aweb-expert-reviewer's second return of
+// PR 565, item 2).
+func newThreadSent(recipient, subject, conversationID, messageID string, selection mailSelection) string {
+	return fmt.Sprintf("Sent to %s: \"%s\". The answer comes by mail; read it with:\n\n  aweb mail inbox%s\n\nDetail: conversation_id=%s, message_id=%s\n",
+		termtext.Line(recipient), termtext.Line(strings.TrimSpace(subject)), selection.flags(), conversationID, messageID)
 }
