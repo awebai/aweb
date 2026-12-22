@@ -21,6 +21,13 @@ import YAML from "yaml";
 import { v2Deployment } from "./helpers/v2-deployment.mjs";
 import { packageRepo } from "./helpers/package-repo.mjs";
 import { noLoginShell } from "./helpers/host-fixture.mjs";
+import { PARTIAL_GIT, olderGitNotice } from "./helpers/partial-git.mjs";
+
+/** One more thing that differs between hosts: on a git that cannot keep a partial cache (Ubuntu's stock
+ *  2.43), the command that starts a cache says so once on stderr (lib/remote.mjs). The recordings were
+ *  made with a git that keeps one. It is taken out once per command: a second would still differ. */
+const OLDER_GIT_LINE = PARTIAL_GIT ? null : `oats: warning: ${olderGitNotice()}\n`;
+const withoutOlderGit = (stderr) => (OLDER_GIT_LINE ? stderr.replace(OLDER_GIT_LINE, "") : stderr);
 
 const T = await import("../lib/triggers.mjs");
 const S = await import("../lib/schedule.mjs");
@@ -153,7 +160,7 @@ function normalizer(fx, extraRepos = []) {
 function recorder(fx, { id = "kb-review", ctx = null, extraRepos = [] } = {}) {
   const norm = normalizer(fx, extraRepos);
   const steps = [];
-  const cli = (args) => { const r = fx.cli(args); return norm(`exit ${r.status}\n${r.stdout}${r.stderr ? `\n--- stderr\n${r.stderr}` : ""}`); };
+  const cli = (args) => { const r = fx.cli(args), stderr = withoutOlderGit(r.stderr); return norm(`exit ${r.status}\n${r.stdout}${stderr ? `\n--- stderr\n${stderr}` : ""}`); };
   const inGh = (fn) => inFixture(fx, fn);
   const rec = {
     norm,
