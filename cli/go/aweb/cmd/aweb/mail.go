@@ -307,7 +307,7 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 		return messaging{}, err
 	}
 	configureE2EEForRead(c, home, keyring, keys)
-	m := messaging{Client: c, Keys: keys, Service: service, Home: home, parentStatus: &parentStatus{}}
+	m := messaging{Client: c, Keys: keys, Service: service, Home: home, personCache: &personIDCache{}, parentStatus: &parentStatus{}}
 	m.maybeRenewEncryptionKey(ctx, cmd.ErrOrStderr())
 	return m, nil
 }
@@ -319,11 +319,12 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 // client's member standing source, which signs through that session.
 type messaging struct {
 	*aweb.Client
-	Keys     *standinghome.EncryptionKey
-	Service  standinghome.Service
-	Home     standinghome.Home
-	person   *humanSigningSession
-	standing *teamStandingSource
+	Keys        *standinghome.EncryptionKey
+	Service     standinghome.Service
+	Home        standinghome.Home
+	person      *humanSigningSession
+	standing    *teamStandingSource
+	personCache *personIDCache
 	// parentStatus is the status evidence of this command's parent checks.
 	parentStatus *parentStatus
 }

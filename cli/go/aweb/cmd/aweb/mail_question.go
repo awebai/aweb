@@ -31,6 +31,14 @@ type threadState struct {
 	ResolvedBy           string           `json:"resolved_by,omitempty"`
 	Questions            []threadQuestion `json:"questions"`
 	ParentConversationID string           `json:"parent_conversation_id,omitempty"`
+	// State is the thread's newest verified state line of the words waiting
+	// and idle, from its agent (foldThreadStateLine), or nil.
+	State *threadStateLine `json:"state,omitempty"`
+	// StateCheck names a newer state line whose evidence could not be got.
+	StateCheck *threadStateCheck `json:"state_check,omitempty"`
+	// Dropped is the thread's newest dropped line of its agent
+	// (foldThreadDropped), or nil.
+	Dropped *threadDropped `json:"dropped"`
 	// threadParentCheck says which verified line gave the parent, and names
 	// a newer parent line whose evidence could not be got (mail_parent.go).
 	threadParentCheck
@@ -239,11 +247,7 @@ func personWords(message awid.InboxMessage, question *threadQuestion) (why strin
 
 // resolutionPeer returns the other party if caller can resolve or reopen.
 func (s *threadState) resolutionPeer(caller string) string {
-	parties := s.parties
-	if n := len(s.Questions); n != 0 {
-		last := s.Questions[n-1]
-		parties = [2]string{last.asker.id(), last.person.id()}
-	}
+	parties := s.partyPair()
 	switch {
 	case caller != "" && caller == parties[0]:
 		return parties[1]
@@ -252,6 +256,16 @@ func (s *threadState) resolutionPeer(caller string) string {
 	default:
 		return ""
 	}
+}
+
+// partyPair is the thread's two parties: its last question's asker and
+// person, or else the pair that its signed mail establishes.
+func (s *threadState) partyPair() [2]string {
+	if n := len(s.Questions); n != 0 {
+		last := s.Questions[n-1]
+		return [2]string{last.asker.id(), last.person.id()}
+	}
+	return s.parties
 }
 
 // apply reports whether the act counts, having counted it.
@@ -390,8 +404,14 @@ func readThread(ctx context.Context, c messaging, conversationID string, indexed
 	if indexed == nil {
 		indexed = findThreadParticipants(ctx, c, conversationID, messages)
 	}
+	personID := ""
+	if hasAnyThreadLine(messages) {
+		personID = c.threadPersonID(ctx)
+	}
 	state := threadStateOf(conversationID, messages, nativeThreadPair(indexed, conversationID, self))
 	foldThreadParents(ctx, c, conversationID, messages, indexed, &state)
+	foldThreadStateLine(conversationID, messages, personID, c.identity(), &state)
+	foldThreadDropped(conversationID, messages, personID, c.identity(), &state)
 	return messages, state, nil
 }
 
@@ -1103,6 +1123,19 @@ func formatThreadState(state threadState) string {
 		case questionDropped:
 			fmt.Fprintf(&sb, "Question %s was dropped: the thread was resolved without an answer.\n", id)
 		}
+	}
+	if line := state.State; line != nil {
+		on := ""
+		if line.On != nil {
+			on = "on " + termtext.Line(line.On.String()) + ", "
+		}
+		fmt.Fprintf(&sb, "State: %s (%smessage %s)\n", termtext.Line(strings.TrimSpace(line.Word+" "+line.Note)), on, termtext.Line(line.MessageID))
+	}
+	if check := state.StateCheck; check != nil {
+		sb.WriteString(check.text())
+	}
+	if dropped := state.Dropped; dropped != nil {
+		fmt.Fprintf(&sb, "Dropped: %s (message %s)\n", termtext.Line(dropped.Reason), termtext.Line(dropped.MessageID))
 	}
 	if state.Resolved {
 		sb.WriteString("This thread is resolved.\n")
