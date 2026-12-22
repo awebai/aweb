@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -266,6 +267,34 @@ func TestTheOwnerDesignatesReplacesAndRevokesAHolderOnTheRealStack(t *testing.T)
 	borrowed := export
 	borrowed.IDChain = secondChain.Bundle
 	designate("--credential", write(borrowed), "--notice-contact", "owner@example.test", "--yes").refused(t, "principal_not_human")
+
+	// A member whose ID the team's registry does not hold is refused as the
+	// known limit it is, not as an outage.
+	abroadKey := newKey(t)
+	abroadID := awid.ComputeStableID(abroadKey.Public().(ed25519.PublicKey))
+	abroadCert, err := awid.SignTeamCertificate(w.teamKey, awid.TeamCertificateFields{
+		Team: w.teamID, MemberDIDKey: didOf(abroadKey), MemberDIDAW: abroadID, Alias: "abroad", IdentityScope: awid.IdentityModeGlobal,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.registry.RegisterCertificate(ctx, w.stack.RegistryURL, w.domain, w.team, abroadCert, w.teamKey); err != nil {
+		t.Fatalf("register the abroad member's certificate: %v", err)
+	}
+	abroadHeader, err := awid.EncodeTeamCertificateHeader(abroadCert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	abroad := export
+	abroad.Principal, abroad.Certificate = abroadID, abroadHeader
+	refused := w.run(t, w.owner, "app", "role", "designate", "fixture", "--role", "fixture.owner", "--principal", abroadID,
+		"--credential", write(abroad), "--notice-contact", "owner@example.test", "--yes")
+	refused.refused(t, "principal_status_unavailable")
+	limit := abroadID + "'s ID is at another registry than team " + w.teamID + "'s (" + w.stack.RegistryURL +
+		"); this version designates only holders whose ID is at the team's registry, so it cannot designate them yet"
+	if !strings.Contains(string(refused.stdout), limit) {
+		t.Fatalf("the refusal does not say the limit:\n%s", refused.stdout)
+	}
 	if sent() != 0 {
 		t.Fatalf("%d acts were delivered for a holder not shown to be a human member", sent())
 	}
@@ -306,7 +335,7 @@ func TestTheOwnerDesignatesReplacesAndRevokesAHolderOnTheRealStack(t *testing.T)
 	receiver.fail(0, "")
 
 	// A revocation carries no credential, certificate or notice contact, and
-	// a member without the team key signs none.
+	// a home without the app signs none.
 	before := sent()
 	w.run(t, w.other, revoke...).refused(t, "app_not_installed")
 	out = w.run(t, w.owner, revoke...).must(t)
