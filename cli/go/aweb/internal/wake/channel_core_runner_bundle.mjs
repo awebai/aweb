@@ -10788,6 +10788,7 @@ function presentMessageAwakening(awakening) {
   } else {
     meta.trust_status = raw.trust_status;
     meta.verified = "false";
+    if (raw.encrypted === "true") Object.assign(meta, { encrypted: "true", decrypted: "true" });
   }
   const sender = claimedSenderIdentifier(raw.from);
   if (sender) meta.from = sender;
