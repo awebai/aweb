@@ -160,8 +160,12 @@ def judge_harness_closure(request, summary, closure):
 
 def run_guest(runtime, remote):
     cfg, run, directory = runtime.config, runtime.run_id, runtime.directory
+    settings = cfg.get("merak") or {}
+    number = getattr(runtime.args, "merak_slot", None)
+    memory_class = getattr(runtime.args, "merak_memory_class", None)
+    validate_memory_class(settings, memory_class, number)
     host, base, launcher = endpoint(cfg)
-    slot = requested_slot(cfg["merak"], getattr(runtime.args, "merak_slot", None))
+    slot = requested_slot(settings, number)
     manifest_bytes = Path(cfg["execution_manifest"]).read_bytes()
     manifest_hash = hashlib.sha256(manifest_bytes).hexdigest()
     delta = Path(cfg["merak"]["package_delta"]).read_bytes()
@@ -260,6 +264,8 @@ def run_guest(runtime, remote):
     }
     if slot is not None:
         summary["requested_slot"] = slot
+    if memory_class is not None:
+        summary["memory_class"] = memory_class
     if request:
         summary.update(
             sha=request["sha"],
@@ -400,6 +406,23 @@ def run_guest(runtime, remote):
                 summary["total_seconds"] = summary["finished"] - summary["created"]
                 write_summary(directory, summary)
     return summary
+
+
+def validate_memory_class(config, name, number):
+    if name is None:
+        if number is not None:
+            raise Refused("a bounded slot requires a Merak memory class")
+        return
+    classes = config.get("memory_classes")
+    mode = (
+        classes.get(name)
+        if isinstance(classes, dict) and isinstance(name, str)
+        else None
+    )
+    if mode not in ("bounded", "whole-host"):
+        raise Refused("unknown Merak memory class or invalid memory policy")
+    if number is not None and mode == "whole-host":
+        raise Refused("this Merak memory class requires the whole host")
 
 
 def requested_slot(config, number):

@@ -37,6 +37,9 @@ def parser():
     run.add_argument("--type", choices=["ccx33", "ccx43"])
     run.add_argument("--target", choices=["merak", "hetzner"])
     run.add_argument("--merak-slot", type=int, help="slot number from merak.slots")
+    run.add_argument(
+        "--merak-memory-class", help="workload class from merak.memory_classes"
+    )
     run.add_argument("--timeout", type=int, default=7200)
     # A project receipt: one project's full gate for its release command.
     run.add_argument("--project", choices=["aweb", "ac", "aweb-cloud", "servers"])
@@ -86,6 +89,20 @@ def main(argv=None, *, factory=None, out=None):
                 raise Refused(
                     "--merak-slot selects a bounded branch run, not a project gate"
                 )
+            if args.intent == "train" or not (args.command or args.stages):
+                raise Refused("the full candidate gate requires the whole host")
+            if {aweb.INSTALLED, "integration"}.intersection(
+                (args.stages or "").split()
+            ):
+                raise Refused("candidate journey stages require the whole host")
+        if (
+            args.action == "run"
+            and args.merak_memory_class is not None
+            and (args.project or args.receipt)
+        ):
+            raise Refused(
+                "--merak-memory-class selects the class of a Merak branch run"
+            )
         if args.action == "run" and args.project and args.installed_case is not None:
             raise Refused("--installed-case is not for --project")
         if args.action == "run" and (args.project or args.receipt):
@@ -151,6 +168,8 @@ def main(argv=None, *, factory=None, out=None):
                 select_target(args, config)
                 if args.merak_slot and args.target != "merak":
                     raise Refused("--merak-slot requires the Merak target")
+                if args.merak_memory_class is not None and args.target != "merak":
+                    raise Refused("--merak-memory-class requires the Merak target")
                 select_manifest(config, args.target)
                 if args.timeout <= 0:
                     raise Refused("timeout must be positive")
