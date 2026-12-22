@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -461,6 +462,75 @@ func TestSendDraftLinesSendsAFinalOrAStepOneTimeMoreAfterA429(t *testing.T) {
 	report := errOut.String()
 	if !strings.Contains(report, "message "+text+":") || !strings.Contains(report, "message "+step+":") || strings.Contains(report, "message "+final+":") {
 		t.Fatalf("stderr:\n%s", report)
+	}
+}
+
+// The gate (plaintextDrafts) and the resend after a 429 meet in
+// sendDraftLines. In a plaintext conversation a step and a final draft that
+// the server refused as too fast still go one time more, on the one reading
+// of their mail. In any other conversation neither is posted, not the first
+// time and not again, and one line says why.
+func TestSendDraftLinesReadsTheConversationOnceAndResendsOnlyWhatTheGateLetThrough(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, rows string
+		status     int
+		posts      map[int]int
+		why        string
+	}{
+		{name: "plaintext", rows: `{"messages":[{"message_version":1}]}`, status: http.StatusOK, posts: map[int]int{1: 2, 2: 2}},
+		{name: "encrypted", rows: `{"messages":[{"message_version":1},{"content_mode":"encrypted_v2"}]}`, status: http.StatusOK, posts: map[int]int{}, why: "the conversation is end-to-end encrypted"},
+		{name: "unreadable", rows: `{"detail":"Forbidden"}`, status: http.StatusForbidden, posts: map[int]int{}, why: "could not be read"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			var mu sync.Mutex
+			reads, posts := 0, map[int]int{}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				if r.URL.Path == "/health" { // The client asks it after a refusal.
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				if r.Method == http.MethodGet {
+					reads++
+					w.WriteHeader(c.status)
+					_, _ = w.Write([]byte(c.rows))
+					return
+				}
+				var draft awid.MessageDraft
+				if err := json.NewDecoder(r.Body).Decode(&draft); err != nil {
+					t.Error(err)
+				}
+				posts[draft.Seq]++
+				if posts[draft.Seq] == 1 {
+					w.WriteHeader(http.StatusTooManyRequests)
+					return
+				}
+				w.WriteHeader(http.StatusAccepted)
+				_, _ = w.Write([]byte(`{"status":"accepted"}`))
+			}))
+			t.Cleanup(server.Close)
+			client, err := awid.New(server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			input := draftKindJSON(t, mail1, 1, "step", "Run the tests", false) + draftJSON(t, mail1, 2, "The whole mail.", true)
+			var errOut bytes.Buffer
+			if err := sendDraftLines(context.Background(), strings.NewReader(input), &errOut, 5*time.Millisecond, plaintextDrafts(client.MailConversationEncryption, client.SendMessageDraft)); err != nil {
+				t.Fatal(err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if reads != 1 || !maps.Equal(posts, c.posts) {
+				t.Fatalf("%d reads and posts by seq %v, want 1 and %v; stderr:\n%s", reads, posts, c.posts, errOut.String())
+			}
+			report := errOut.String()
+			if c.why == "" && report != "" || c.why != "" && (strings.Count(report, "\n") != 1 || !strings.Contains(report, c.why)) {
+				t.Fatalf("stderr, want %q one time:\n%s", c.why, report)
+			}
+		})
 	}
 }
 

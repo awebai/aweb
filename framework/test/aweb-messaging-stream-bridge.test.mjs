@@ -266,7 +266,16 @@ if (args[0] === "channel") {
   process.stdout.write(JSON.stringify({ id: "did:key:z6MkSeat", domain: "acme.com", outcome: "nearest_human", human_id: "${PERSON}", identity_valid: true, kind: "agent", reason: "verified", chain: [] }) + "\\n");
 } else if (args[0] === "mail" && args[1] === "draft") {
   appendFileSync(dir + "/draft-args.jsonl", JSON.stringify(args) + "\\n");
-  require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => appendFileSync(dir + "/drafts.jsonl", line + "\\n"));
+  // With the file withhold-drafts, the client's own gate (cli/go/aweb/cmd/aweb/mail_draft.go,
+  // plaintextDrafts): the conversation does not read as plaintext, so no draft of a message ID goes,
+  // it says why one time for each ID, and it runs on.
+  const gated = existsSync(dir + "/withhold-drafts"), withheld = new Set();
+  require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+    if (!gated) return appendFileSync(dir + "/drafts.jsonl", line + "\\n");
+    const { message_id: id, seq } = JSON.parse(line);
+    if (!withheld.has(id)) console.error("aweb mail draft: draft " + seq + " of message " + id + ": no draft of message " + id + " is sent: whether the conversation is end-to-end encrypted could not be read (the 500 messages the server returns are plaintext and the rest cannot be read), and a draft is plaintext to the server");
+    withheld.add(id);
+  });
 } else {
   const file = args.indexOf("--body-file");
   appendFileSync(dir + "/client.jsonl", JSON.stringify({ home: argv[1], args, body: file < 0 ? null : readFileSync(args[file + 1], "utf8"), bridgeSend: process.env.AWEB_STREAM_BRIDGE ?? null }) + "\\n");
@@ -727,6 +736,23 @@ test("a mail that the channel decrypted gets no draft of any kind, and its reply
   assert.equal(plain.status, 0, plain.shown);
   assert.deepEqual([...new Set(plain.drafts.map((d) => d.kind))], ["received", "thinking_started", "model_thinking", "thinking", "step", "text"]);
   assert.ok(replyRuns(plain).at(-1).args.includes("--draft-message-id"));
+});
+
+test("where the client withholds a mail's drafts, the terminal says why one time and the reply still goes as one mail under their ID", async (t) => {
+  // Two mails: the one draft client serves both, and each mail's drafts are withheld on their own.
+  const second = { ...mail(), meta: { ...mail().meta, message_id: SECOND } };
+  const r = await bridge(t, { files: ["withhold-drafts"], awakenings: [EVENT, mail(), second],
+    turns: [[START, text(0, "The answer "), { wait: 150 }, text(0, "is 4.")], [START, text(0, "Yes, "), { wait: 150 }, text(0, "4.")]] });
+  assert.equal(r.status, 0, r.shown);
+  assert.deepEqual(r.drafts, []);
+  assert.deepEqual(r.draftArgs, [["mail", "draft", "--stdin"]], "the refusal does not end the draft client, so the bridge starts it one time");
+  assert.deepEqual(replies(r), [[MAIL, "The answer is 4.\n"], [SECOND, "Yes, 4.\n"]]);
+  const ids = replyRuns(r).map((c) => [chosenOf(c), c.args[c.args.indexOf("--draft-message-id") + 1]]);
+  for (const [chosen, drafted] of ids) {
+    assert.equal(chosen, drafted);
+    assert.equal(r.shown.split(`no draft of message ${chosen} is sent: `).length, 2, r.shown);
+  }
+  assert.ok(!existsSync(join(r.home, ".aweb-stream", "unsent")), "nothing is kept: both replies were sent");
 });
 
 const replyRuns = (r) => r.client.filter((c) => c.args[1] === "reply");

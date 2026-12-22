@@ -567,6 +567,14 @@ Its limits:
   ([The state of a thread](../../docs/mail-and-chat.md)): a newer line whose
   sender cannot be checked now is `state_check`, and that turn has no gate.
 - An encrypted conversation has no drafts: its reply is sent as one mail.
+- Before the first draft of each reply goes to the service, the client reads
+  the conversation's encryption
+  ([Live drafts of a mail](../../docs/mail-and-chat.md)), so the `received`
+  mark waits for one read. When the conversation does not read as plaintext,
+  the client withholds the reply's drafts: also where the read fails, and in a
+  conversation of 500 mails or more with no encrypted one among the newest
+  500. The bridge goes on: its terminal says why, one time for each reply, and
+  the reply still arrives as one mail. The local path (below) has no such read.
 - A reply that the client could not send is kept in the home, in
   `.aweb-stream/unsent/<mail id>.<message id>.md`: the mail it answers, and
   the message ID to send it under (`--message-id`), so that it never comes

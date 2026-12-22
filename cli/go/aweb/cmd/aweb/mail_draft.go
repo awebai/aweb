@@ -74,8 +74,8 @@ func newMailDraftCmd() *cobra.Command {
 			"With --local, send nothing to the server: hand each draft to the event streams\n" +
 			"that this user runs on this machine with --local-drafts. It is a stopgap for a\n" +
 			"server that has no live drafts, for one machine and one user. The draft's\n" +
-			"author is this home's member; no server checks the conversation, and with no\n" +
-			"stream the draft is lost.",
+			"author is this home's member; no server checks the conversation, its\n" +
+			"encryption is not read, and with no stream the draft is lost.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			single := conversationID != "" || messageID != "" || inReplyTo != "" || seq != 0 ||
