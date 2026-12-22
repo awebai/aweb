@@ -1,0 +1,350 @@
+//go:build unix
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/wake"
+)
+
+// The record of the service a machine asks for its acts is written by one
+// writer, which takes only an https origin (http for loopback, as a team's
+// server), only an organisation's directory, and never replaces a record
+// unless asked to by name.
+func TestTheActServiceRecordIsWrittenOnceAndOnlyForHTTPS(t *testing.T) {
+	root, directory := canonicalDir(t), canonicalDir(t)
+	writeFileMode(t, filepath.Join(directory, orgDefinitionFile), "organization: example.org\n", 0o644)
+	if record, err := readActService(root); record != nil || err != nil {
+		t.Fatalf("a home with no record reads %+v, %v", record, err)
+	}
+	refused := func(url, dir string, replace bool, code string) {
+		t.Helper()
+		var not *refusal
+		if _, err := writeActService(root, url, dir, replace); !errors.As(err, &not) || not.code != code {
+			t.Fatalf("writing %s in %s: %v, want %s", url, dir, err, code)
+		}
+	}
+	for _, url := range []string{"http://example.org", "https://example.org/api", "https://example.org/", "ftp://example.org", "example.org", "https://user@example.org", ""} {
+		refused(url, directory, false, codeActServiceInvalid)
+	}
+	refused("https://example.org", canonicalDir(t), false, codeActServiceDirectory)
+	if record, err := readActService(root); record != nil || err != nil {
+		t.Fatalf("a refused write left %+v, %v", record, err)
+	}
+
+	written, err := writeActService(root, "https://example.org", filepath.Join(directory), false)
+	if err != nil || written.ServiceURL != "https://example.org" || written.Directory != directory {
+		t.Fatalf("write: %+v, %v", written, err)
+	}
+	if record, err := readActService(root); err != nil || record == nil || *record != written {
+		t.Fatalf("read back %+v, %v", record, err)
+	}
+	// The same record again is no change, and another is not written over it.
+	if again, err := writeActService(root, "https://example.org", directory, false); err != nil || again != written {
+		t.Fatalf("the same record again: %+v, %v", again, err)
+	}
+	refused("https://other.example.org", directory, false, codeActServiceSet)
+	if record, err := readActService(root); err != nil || *record != written {
+		t.Fatalf("a refused replacement left %+v, %v", record, err)
+	}
+	replaced, err := writeActService(root, "https://other.example.org", directory, true)
+	if err != nil || replaced.ServiceURL != "https://other.example.org" {
+		t.Fatalf("replace by name: %+v, %v", replaced, err)
+	}
+}
+
+// actRelay is a stand-in for the service that carries acts, which is not in
+// this repository: it takes the machine's signed list statement and answers,
+// checks both under the machine's key, and gives the acts it was told to.
+type actRelay struct {
+	t             *testing.T
+	server        *httptest.Server
+	machineKeyDID string
+
+	mu sync.Mutex
+	// What it gives: the acts, whether it confirms the answers it is given,
+	// ask_again_in, and a status to fail with instead.
+	acts    []signedMachineAct
+	confirm bool
+	again   int
+	fail    int
+	// What it was given.
+	statements []awid.MachineActList
+	answers    [][]awid.MachineActAnswer
+}
+
+func newActRelay(t *testing.T, machineKeyDID string) *actRelay {
+	t.Helper()
+	r := &actRelay{t: t, machineKeyDID: machineKeyDID, again: 7}
+	r.server = httptest.NewServer(http.HandlerFunc(r.serve))
+	t.Cleanup(r.server.Close)
+	return r
+}
+
+func (r *actRelay) serve(w http.ResponseWriter, req *http.Request) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var body struct {
+		Statement string         `json:"statement"`
+		Signature string         `json:"signature"`
+		Answers   []signedAnswer `json:"answers"`
+	}
+	if req.Method != http.MethodPost || req.URL.Path != machineActsPath || json.NewDecoder(req.Body).Decode(&body) != nil {
+		http.Error(w, `{"error":{"code":"bad_request"}}`, http.StatusBadRequest)
+		return
+	}
+	list, err := awid.VerifyMachineActList(body.Statement, body.Signature, r.machineKeyDID)
+	if err != nil {
+		r.t.Errorf("the list statement is not the machine's: %v", err)
+		http.Error(w, `{"error":{"code":"signature_invalid"}}`, http.StatusUnauthorized)
+		return
+	}
+	r.statements = append(r.statements, *list)
+	given, confirmed := []awid.MachineActAnswer{}, []string{}
+	for _, signed := range body.Answers {
+		answer, err := awid.VerifyMachineActAnswer(signed.Answer, signed.Signature, r.machineKeyDID)
+		if err != nil {
+			r.t.Errorf("an answer is not the machine's: %v", err)
+			continue
+		}
+		given = append(given, *answer)
+		if r.confirm && answer.RequestID != "" {
+			confirmed = append(confirmed, answer.RequestID)
+		}
+	}
+	r.answers = append(r.answers, given)
+	if r.fail != 0 {
+		http.Error(w, `{"error":{"code":"unavailable"}}`, r.fail)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"acts": append([]signedMachineAct{}, r.acts...), "confirmed": confirmed, "ask_again_in": r.again})
+}
+
+func (r *actRelay) set(change func(*actRelay)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	change(r)
+}
+
+// calls is how many times the machine asked, and last the answers it gave
+// the last time.
+func (r *actRelay) calls() (int, []awid.MachineActAnswer) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.answers) == 0 {
+		return 0, nil
+	}
+	return len(r.answers), r.answers[len(r.answers)-1]
+}
+
+// loop is the machine's ask loop as `aweb wake run` starts it, on w's
+// machine and framework, with its reports kept.
+func (w *actWorld) loop(home string) (*machineActLoop, *wake.MachineActsStatus) {
+	state := &wake.MachineActsStatus{}
+	return &machineActLoop{
+		home: func() (string, error) { return home, nil }, seen: w.acts.seen, resolver: w.person.Resolver, framework: w.acts.framework,
+		now: time.Now, logf: w.acts.logf, report: func(s wake.MachineActsStatus) { *state = s },
+	}, state
+}
+
+// TestAMachineWithNoActServiceAsksNobody: a machine added before there was
+// such a record, or by a person who holds their own key, runs no loop: it
+// asks no service, its status says so with the one command that sets one, and
+// the home is otherwise as it was.
+func TestAMachineWithNoActServiceAsksNobody(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newActWorld(t, ctx)
+	relay := newActRelay(t, w.machineKeyDID)
+	before, err := os.ReadDir(w.machine.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	loop, state := w.loop(w.machine.Root)
+	if wait := loop.round(ctx); wait != machineActIdle {
+		t.Fatalf("a machine with no service looks again after %s, want %s", wait, machineActIdle)
+	}
+	if n, _ := relay.calls(); n != 0 {
+		t.Fatalf("a machine with no service asked one %d times", n)
+	}
+	if state.Service != "" || !strings.Contains(state.None, "aweb machine act-service URL") {
+		t.Fatalf("its status is %+v", state)
+	}
+	if said := machineActsLines(state); said != "It takes no requests for this machine: "+state.None+".\n" {
+		t.Fatalf("the status says %q", said)
+	}
+	after, err := os.ReadDir(w.machine.Root)
+	if err != nil || len(after) != len(before) {
+		t.Fatalf("the home had %d entries and has %d, %v", len(before), len(after), err)
+	}
+	if _, err := loadStandingIdentity(w.machine, w.person.Resolver); err != nil {
+		t.Fatalf("the machine's identity no longer loads: %v", err)
+	}
+	if ran := w.runs(); ran != nil {
+		t.Fatalf("ran %q", ran)
+	}
+
+	// A computer that is no added machine has nothing to ask for.
+	loop, state = w.loop(canonicalDir(t))
+	if wait := loop.round(ctx); wait != machineActIdle || !strings.Contains(state.None, "aweb machine add") {
+		t.Fatalf("a computer that is no machine: %s, %+v", wait, state)
+	}
+	if said := machineActsLines(nil); !strings.Contains(said, "has reported nothing") {
+		t.Fatalf("a service that never reported says %q", said)
+	}
+}
+
+// TestAMachineAsksItsServiceForItsActs: the machine asks the service its
+// record names with a statement under its own key, runs each act it is
+// given once however often it is listed, gives the answer at once and again
+// until the service confirms it, asks again when the service says, within
+// bounds, and backs off when the service fails.
+func TestAMachineAsksItsServiceForItsActs(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newActWorld(t, ctx)
+	relay := newActRelay(t, w.machineKeyDID)
+	record, err := writeActService(w.machine.Root, relay.server.URL, w.acts.directory, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loop, state := w.loop(w.machine.Root)
+
+	// Nothing waits: the machine asks again when the service says.
+	if wait := loop.round(ctx); wait != 7*time.Second {
+		t.Fatalf("asks again after %s, want 7s", wait)
+	}
+	if state.Service != record.ServiceURL || state.Directory != w.acts.directory || state.None != "" || state.LastError != "" {
+		t.Fatalf("its status is %+v", state)
+	}
+	if said := machineActsLines(state); said != "It takes this machine's owner's requests from "+record.ServiceURL+", for the organization in "+w.acts.directory+".\n" {
+		t.Fatalf("the status says %q", said)
+	}
+	for again, want := range map[int]time.Duration{0: time.Second, -5: time.Second, 1: time.Second, 300: 5 * time.Minute, 86400: 5 * time.Minute} {
+		relay.set(func(r *actRelay) { r.again = again })
+		if wait := loop.round(ctx); wait != want {
+			t.Fatalf("told to ask again in %d s, asks after %s, want %s", again, wait, want)
+		}
+	}
+	relay.set(func(r *actRelay) { r.again = 7 })
+
+	// An act waits. The machine runs it and gives its answer at once.
+	act := w.start(nil)
+	relay.set(func(r *actRelay) { r.acts = []signedMachineAct{w.signed(w.ownerKey, act)} })
+	if wait := loop.round(ctx); wait != 0 {
+		t.Fatalf("with an answer to give, asks again after %s", wait)
+	}
+	spawned := w.acts.directory + ": spawn developer --name dev-1 --harness codex --team product --idempotency-key " + act["request_id"].(string) + " --json"
+	if ran := w.runs(); len(ran) != 1 || ran[0] != spawned {
+		t.Fatalf("ran %q", ran)
+	}
+	// The service lists it again, and does not yet confirm: nothing runs
+	// twice, and the answer is given each time.
+	for i := 0; i < 2; i++ {
+		if wait := loop.round(ctx); wait != 7*time.Second {
+			t.Fatalf("asks again after %s", wait)
+		}
+		if _, given := relay.calls(); len(given) != 1 || given[0].RequestID != act["request_id"] || given[0].Outcome != awid.MachineActStarted {
+			t.Fatalf("gave %+v", given)
+		}
+	}
+	if ran := w.runs(); ran != nil {
+		t.Fatalf("an act listed again ran %q", ran)
+	}
+	// A service that fails: the answer is kept, and the machine asks again
+	// after one second, then twice as long each time, up to five minutes.
+	relay.set(func(r *actRelay) { r.fail = http.StatusServiceUnavailable })
+	for i, want := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second, 64 * time.Second, 128 * time.Second, 256 * time.Second, 5 * time.Minute, 5 * time.Minute} {
+		if wait := loop.round(ctx); wait != want {
+			t.Fatalf("after %d failures asks again after %s, want %s", i+1, wait, want)
+		}
+	}
+	if state.LastError == "" || state.LastErrorAt.IsZero() {
+		t.Fatalf("a failing service left the status %+v", state)
+	}
+	// It answers again, and confirms: the answer is given once more, then no
+	// more, and the wait is the service's again.
+	relay.set(func(r *actRelay) { r.fail, r.confirm, r.acts = 0, true, nil })
+	if wait := loop.round(ctx); wait != 7*time.Second {
+		t.Fatalf("after the service came back asks again after %s", wait)
+	}
+	if _, given := relay.calls(); len(given) != 1 || given[0].RequestID != act["request_id"] {
+		t.Fatalf("gave %+v", given)
+	}
+	loop.round(ctx)
+	if _, given := relay.calls(); len(given) != 0 {
+		t.Fatalf("a confirmed answer was given again: %+v", given)
+	}
+
+	// An act the machine refuses before it knows it is its owner's is kept
+	// nowhere, and its refusal is given at once all the same.
+	_, forger, err := awid.GenerateKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	forged := w.start(nil)
+	relay.set(func(r *actRelay) { r.acts, r.confirm = []signedMachineAct{w.signed(forger, forged)}, false })
+	if wait := loop.round(ctx); wait != 0 {
+		t.Fatalf("with a refusal to give, asks again after %s", wait)
+	}
+	relay.set(func(r *actRelay) { r.acts = nil })
+	loop.round(ctx)
+	if _, given := relay.calls(); len(given) != 1 || given[0].RequestID != forged["request_id"] || given[0].Code != awid.MachineActSignatureInvalid || w.runs() != nil {
+		t.Fatalf("gave %+v", given)
+	}
+	loop.round(ctx)
+	if _, given := relay.calls(); len(given) != 0 {
+		t.Fatalf("a refusal that is not kept was given twice: %+v", given)
+	}
+
+	// Each statement names this machine and this service, and no two carry
+	// the same value.
+	relay.set(func(r *actRelay) {
+		nonces := map[string]bool{}
+		for _, s := range r.statements {
+			if s.Machine != w.machineID || s.ServiceURL != relay.server.URL || nonces[s.Nonce] {
+				t.Fatalf("statement %+v", s)
+			}
+			nonces[s.Nonce] = true
+		}
+	})
+}
+
+// The held-key add records the service of the person's sign-in as the
+// machine's act service, for the organisation's directory it runs in, and
+// never writes over a record that is there.
+func TestRecordingTheSignInsServiceAsTheMachinesActService(t *testing.T) {
+	root, directory := canonicalDir(t), canonicalDir(t)
+	writeFileMode(t, filepath.Join(directory, orgDefinitionFile), "organization: example.org\n", 0o644)
+	sub := filepath.Join(directory, "agents")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out := recordSignInActService(root, "https://app.example.org", canonicalDir(t)); out.ActService != "" || !strings.Contains(out.ActServiceNote, "aweb machine act-service https://app.example.org") {
+		t.Fatalf("outside an organisation's directory: %+v", out)
+	}
+	if out := recordSignInActService(root, "https://app.example.org", sub); out.ActService != "https://app.example.org" || out.ActServiceNote != "" {
+		t.Fatalf("in an organisation's directory: %+v", out)
+	}
+	if record, err := readActService(root); err != nil || record.Directory != directory {
+		t.Fatalf("recorded %+v, %v", record, err)
+	}
+	// Another sign-in's service is not written over the first.
+	if out := recordSignInActService(root, "https://other.example.org", sub); out.ActService != "https://app.example.org" || !strings.Contains(out.ActServiceNote, "--replace") {
+		t.Fatalf("with a record there: %+v", out)
+	}
+}

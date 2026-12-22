@@ -92,6 +92,9 @@ type Daemon struct {
 	// KeyHolder is what the broker's team key holder reports: the teams it
 	// holds, or why it holds none, and its last error.
 	KeyHolder *wake.KeyHolderStatus `json:"key_holder,omitempty"`
+	// MachineActs is which service the broker asks for the acts of this
+	// machine's owner, or why it asks none.
+	MachineActs *wake.MachineActsStatus `json:"machine_acts,omitempty"`
 }
 
 // Service is the wake service of one user of this machine. Program, Version

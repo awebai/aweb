@@ -179,7 +179,7 @@ func (w *actWorld) signed(key ed25519.PrivateKey, act map[string]any) signedMach
 // key, which must name the act by its request_id and by its digest.
 func (w *actWorld) asks(ctx context.Context, signed signedMachineAct) awid.MachineActAnswer {
 	w.t.Helper()
-	given, err := w.acts.answer(ctx, signed)
+	given, _, err := w.acts.answer(ctx, signed)
 	if err != nil {
 		w.t.Fatalf("the machine could not answer: %v", err)
 	}
@@ -310,7 +310,7 @@ func TestAMachineRunsItsOwnersActs(t *testing.T) {
 		cancel()
 		fresh := *w.acts
 		fresh.keys = nil
-		given, err := fresh.answer(gone, w.signed(w.ownerKey, w.start(nil)))
+		given, _, err := fresh.answer(gone, w.signed(w.ownerKey, w.start(nil)))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -416,7 +416,7 @@ func TestAMachineRunsAnActOnce(t *testing.T) {
 	// After a restart: another service, the same disk.
 	restarted := *w.acts
 	restarted.keys = nil
-	kept, err := restarted.answer(ctx, first)
+	kept, _, err := restarted.answer(ctx, first)
 	if err != nil {
 		t.Fatal(err)
 	}

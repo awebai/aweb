@@ -28,6 +28,7 @@ type machineAddOutput struct {
 	ID      string `json:"did_aw"`
 	HumanID string `json:"human_id"`
 
+	machineActServiceOutput
 	WakeService wakeServiceOutput `json:"wake_service"`
 	Tick        machineTickOutput `json:"tick"`
 }
@@ -59,7 +60,22 @@ func newMachineCommand() *cobra.Command {
 			if held, err := founderauth.OpenHeld(selection, resolver); err == nil {
 				held.Close()
 				return runMachineAddWith(cmd, func(ctx context.Context) (machineAddOutput, error) {
-					return executeHeldMachineAdd(ctx, selection, resolver, cmd.ErrOrStderr(), heldMachinePoll)
+					out, err := executeHeldMachineAdd(ctx, selection, resolver, cmd.ErrOrStderr(), heldMachinePoll)
+					if err != nil {
+						return out, err
+					}
+					// The service that signed for the person is the one this
+					// machine takes their requests from (aweb-aein.5).
+					root, err := machineHomePath()
+					if err != nil {
+						return out, err
+					}
+					dir, err := os.Getwd()
+					if err != nil {
+						return out, err
+					}
+					out.machineActServiceOutput = recordSignInActService(root, selection.Origin, dir)
+					return out, nil
 				}, hostWakeService, hostMachineTick)
 			} else if !founderauth.IsNotHeld(err) {
 				return err
@@ -69,6 +85,7 @@ func newMachineCommand() *cobra.Command {
 			return runMachineAdd(cmd, person, selection.Registry, resolver, hostWakeService, hostMachineTick)
 		},
 	})
+	machine.AddCommand(newMachineActServiceCommand())
 	machine.AddCommand(newMachineRemoveCommand())
 	machine.AddCommand(newMachineReparentCommand())
 	return machine
@@ -120,7 +137,7 @@ func runMachineAddWith(cmd *cobra.Command, add func(context.Context) (machineAdd
 		for _, warning := range started.Warnings {
 			text += "Warning: " + warning + "\n"
 		}
-		return text + ticked.lines() + "Next, in your organization's directory, start an agent:\n\n  aweb spawn aweb-agent\n"
+		return text + out.machineActServiceOutput.lines() + ticked.lines() + "Next, in your organization's directory, start an agent:\n\n  aweb spawn aweb-agent\n"
 	})
 }
 

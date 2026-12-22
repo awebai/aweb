@@ -88,12 +88,13 @@ var machineActRuns = map[string]func(*machineActs, context.Context, *awid.Machin
 }
 
 // answer checks signed, runs it when every check passes and it was not seen
-// before, and returns the machine's signed answer. The error is only for a
+// before, and returns the machine's signed answer; before is true for the
+// answer it kept when it first saw these bytes. The error is only for a
 // machine that cannot answer at all: its own identity or its disk failed.
-func (m *machineActs) answer(ctx context.Context, signed signedMachineAct) (signedAnswer, error) {
+func (m *machineActs) answer(ctx context.Context, signed signedMachineAct) (_ signedAnswer, before bool, _ error) {
 	self, err := loadStandingIdentity(m.home, m.resolver)
 	if err != nil {
-		return signedAnswer{}, err
+		return signedAnswer{}, false, err
 	}
 	signing := []byte(awid.MachineActPrefix + signed.Act)
 	answer := awid.MachineActAnswer{ActSHA256: awid.MachineActSHA256(signing), Machine: self.id}
@@ -102,53 +103,59 @@ func (m *machineActs) answer(ctx context.Context, signed signedMachineAct) (sign
 		text, signature, err := awid.SignMachineActAnswer(self.key, answer)
 		return signedAnswer{Answer: text, Signature: signature}, err
 	}
+	refuse := func(code string) (signedAnswer, bool, error) {
+		refused, err := sign(awid.MachineActRefused, code)
+		return refused, false, err
+	}
 	// The act's own shape, before anything else is read.
 	act, err := awid.ReadMachineAct(signing)
 	if err != nil {
-		return sign(awid.MachineActRefused, strictjson.Code(err))
+		return refuse(strictjson.Code(err))
 	}
 	answer.RequestID = act.RequestID
 	if act.Machine != self.id {
-		return sign(awid.MachineActRefused, awid.MachineActNotThisMachine)
+		return refuse(awid.MachineActNotThisMachine)
 	}
 	chain, err := awid.IDChainFromBundle(self.chain)
 	if err != nil {
-		return signedAnswer{}, err
+		return signedAnswer{}, false, err
 	}
 	// The person in the machine's own installed certificate: its parent.
 	if parent := chain.Leaf().Parent(); chain.Leaf().ID() != self.id || parent.Kind() != awid.IDParentKindIdentity || parent.ID() != act.Owner {
-		return sign(awid.MachineActRefused, awid.MachineActNotTheOwner)
+		return refuse(awid.MachineActNotTheOwner)
 	}
 	if err := act.CheckWindow(m.now()); err != nil {
-		return sign(awid.MachineActRefused, strictjson.Code(err))
+		return refuse(strictjson.Code(err))
 	}
 	ownerKey, err := m.ownerKey(ctx, self.record.RegistryURL, act.Owner)
 	if err != nil {
 		m.logf("machine act %s: the owner's key could not be read: %v", act.RequestID, err)
-		return sign(awid.MachineActRefused, awid.MachineActOwnerKeyUnavailable)
+		return refuse(awid.MachineActOwnerKeyUnavailable)
 	}
 	if err := act.VerifySignature(ownerKey, signed.Signature); err != nil {
-		return sign(awid.MachineActRefused, strictjson.Code(err))
+		return refuse(strictjson.Code(err))
 	}
 
 	// The act is its owner's. From here it is run at most once.
 	record, fresh, err := m.see(act)
 	if err != nil {
-		return signedAnswer{}, err
+		return signedAnswer{}, false, err
 	}
 	if !fresh {
 		switch {
 		case record.ActSHA256 != act.SHA256:
-			return sign(awid.MachineActRefused, awid.MachineActReplayed)
+			return refuse(awid.MachineActReplayed)
 		case record.Answer != nil:
-			return *record.Answer, nil
+			return *record.Answer, true, nil
 		}
 		// Seen, and never answered: its run was interrupted.
-		return m.keep(act, record, sign, awid.MachineActFailed, machineActInterrupted)
+		kept, err := m.keep(act, record, sign, awid.MachineActFailed, machineActInterrupted)
+		return kept, false, err
 	}
 	outcome, code := machineActRuns[act.Act](m, ctx, act)
 	m.logf("machine act %s: %s %s %s", act.RequestID, act.Act, outcome, code)
-	return m.keep(act, record, sign, outcome, code)
+	kept, err := m.keep(act, record, sign, outcome, code)
+	return kept, false, err
 }
 
 // keep signs the answer to act and keeps it in the act's record.
