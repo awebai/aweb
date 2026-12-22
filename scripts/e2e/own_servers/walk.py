@@ -77,11 +77,18 @@ def section(heading):
 
 def screened(out, failed, phase):
     """OUT/screened-failure.json, safe to collect where the log is not:
-    the phase, the exception's type, walk.py's line numbers and WHERE."""
-    lines = [f.lineno for f in traceback.extract_tb(failed.__traceback__)
-             if f.filename == __file__]  # fmt: skip
-    record = {"phase": phase, "type": type(failed).__name__, "walk_lines": lines}
-    (out / "screened-failure.json").write_text(json.dumps({**record, **WHERE}) + "\n")
+    the phase, the exception's type, walk.py's line numbers and WHERE. Best
+    effort: a record that cannot be written never stops the teardown or
+    replaces the failure it records."""
+    try:
+        lines = [f.lineno for f in traceback.extract_tb(failed.__traceback__)
+                 if f.filename == __file__]  # fmt: skip
+        record = {"phase": phase, "type": type(failed).__name__, "walk_lines": lines}
+        (out / "screened-failure.json").write_text(
+            json.dumps({**record, **WHERE}) + "\n"
+        )
+    except Exception as unwritten:
+        say(f"screened failure record not written: {type(unwritten).__name__}")
 
 
 def run(*argv, check=True, quiet=None, step=None, **kw):
@@ -202,11 +209,11 @@ class Walk:
     def person(self, *argv, at="/home/person", check=True, who=PERSON, **kw):
         return run("docker", "exec", "-w", at, who, *argv, check=check, **kw)
 
-    def at_terminal(self, command, at, who=PERSON, rules=(), quiet=None):
+    def at_terminal(self, command, at, who=PERSON, rules=(), quiet=None, step=None):
         """COMMAND at a real terminal; its output. With QUIET, a label, only
         the label and the exit status are printed, even on failure."""
         WHERE["step"] = (
-            f"({quiet})" if quiet else "terminal: " + " ".join(command.split()[:2])
+            f"({quiet})" if quiet else step or "terminal: " + label(command.split())
         )
         say(f"$ ({quiet})" if quiet else f"$ {command}")
         answer = terminal(
@@ -285,13 +292,14 @@ class Walk:
 
     def founder(self, command, quiet=None):
         return self.at_terminal(
-            f"export PATH=$HOME/aweb:$PATH; {command}", "/home/person/acme", quiet=quiet
-        )
+            f"export PATH=$HOME/aweb:$PATH; {command}", "/home/person/acme", quiet=quiet,
+            step="founder: " + label(command.split()),
+        )  # fmt: skip
 
     def bob(self, command, quiet=None, rules=()):
         return self.at_terminal(
             f"export PATH=$HOME/aweb:$PATH; {command}", "/home/person", who=BOB,
-            rules=rules, quiet=quiet,
+            rules=rules, quiet=quiet, step="bob: " + label(command.split()),
         )  # fmt: skip
 
     def mailed_code(self, _match, seconds):
