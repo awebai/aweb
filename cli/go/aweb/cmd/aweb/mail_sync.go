@@ -40,7 +40,11 @@ type mailSyncLine struct {
 	DeliveredAt    string             `json:"delivered_at,omitempty"`
 	CreatedAt      string             `json:"created_at,omitempty"`
 	Code           string             `json:"code,omitempty"`
-	Message        string             `json:"message,omitempty"`
+	// Result is what a send with a message_id came to (mail_message_id.go):
+	// sent, sent_before or sent_before_body_not_compared on a sent line,
+	// conflict or unknown on its error line.
+	Result  string `json:"result,omitempty"`
+	Message string `json:"message,omitempty"`
 }
 
 type mailSyncOp struct {
@@ -50,6 +54,9 @@ type mailSyncOp struct {
 	ConversationID string `json:"conversation_id"`
 	Subject        string `json:"subject"`
 	Body           string `json:"body"`
+	// MessageID is the mail's message ID, chosen by the program: a send
+	// given again under it never makes a second mail.
+	MessageID string `json:"message_id"`
 }
 
 func newMailSyncCmd() *cobra.Command {
@@ -326,7 +333,7 @@ func (s *mailSync) readOps(ctx context.Context, input io.Reader, ops chan<- mail
 				if len(op.ID) > mailSyncMaxID {
 					op.ID = ""
 				}
-				if s.emit(mailSyncLine{Type: "error", ID: op.ID, Code: "bad_line", Message: "expected a bounded send with its ID, body, and either recipient and subject or a conversation ID"}) != nil {
+				if s.emit(mailSyncLine{Type: "error", ID: op.ID, Code: "bad_line", Message: "expected a bounded send with its ID, body, either recipient and subject or a conversation ID, and any message_id a lowercase UUID"}) != nil {
 					stop()
 					return
 				}
@@ -350,6 +357,7 @@ func (s *mailSync) readOps(ctx context.Context, input io.Reader, ops chan<- mail
 func (op mailSyncOp) valid() bool {
 	newThread := strings.TrimSpace(op.To) != ""
 	return op.Op == "send" && strings.TrimSpace(op.ID) != "" && len(op.ID) <= mailSyncMaxID && op.Body != "" &&
+		(op.MessageID == "" || conversationUUID.MatchString(op.MessageID)) &&
 		((newThread && strings.TrimSpace(op.ConversationID) == "" && strings.TrimSpace(op.Subject) != "") ||
 			(!newThread && conversationUUID.MatchString(strings.TrimSpace(op.ConversationID)) && op.Subject == ""))
 }
@@ -387,6 +395,7 @@ func (s *mailSync) send(ctx context.Context, op mailSyncOp) error {
 	m.person.told = true
 	m.describeMail(target, op.Subject, op.Body)
 	req := &awid.SendMessageRequest{Subject: op.Subject, Body: op.Body, Priority: awid.PriorityNormal}
+	chooseMessageID(req, op.MessageID)
 	if kind == "conversation" {
 		req.ConversationID = target
 		reading, err := m.MailConversationEncryption(ctx, target)
@@ -414,6 +423,18 @@ func (s *mailSync) send(ctx context.Context, op mailSyncOp) error {
 		result, err = m.SendMessageByIdentity(ctx, req)
 	}
 	if err != nil {
+		// A send with a message_id says its result, with the message and the
+		// conversation when it is known (chosenSendError's two outcomes).
+		var conflict *awid.MessageIDConflictError
+		var unknown *awid.SendOutcomeUnknownError
+		switch {
+		case errors.As(err, &conflict):
+			return s.write(mailSyncLine{Type: "error", ID: op.ID, Code: messageIDConflictCode, Message: awid.SanitizeErrorText(err.Error()),
+				Result: resultConflict, MessageID: conflict.MessageID, ConversationID: conflict.ConversationID})
+		case errors.As(err, &unknown):
+			return s.write(mailSyncLine{Type: "error", ID: op.ID, Code: unknownOutcomeCode, Message: awid.SanitizeErrorText(err.Error()),
+				Result: resultUnknown, MessageID: unknown.MessageID, ConversationID: unknown.ConversationID})
+		}
 		var unresolved *awid.RecipientResolutionError
 		var standing *awid.MemberStandingError
 		if errors.As(err, &unresolved) || errors.As(err, &standing) {
@@ -427,11 +448,17 @@ func (s *mailSync) send(ctx context.Context, op mailSyncOp) error {
 	if err := newThreadAnswered(req, result); err != nil {
 		return failure("unknown_outcome", err)
 	}
-	if result.MessageID == "" || (result.ConversationID != "" && result.ConversationID != req.ConversationID) {
+	conversationID := req.ConversationID
+	if sentBefore(result) && req.NewConversation && result.ConversationID != "" {
+		// A mail sent before under its message_id is in the thread that its
+		// first send opened (newThreadAnswered).
+		conversationID = result.ConversationID
+	}
+	if result.MessageID == "" || (result.ConversationID != "" && result.ConversationID != conversationID) {
 		return failure("unknown_outcome", errors.New("the service did not confirm the exact conversation and message"))
 	}
 	return s.write(mailSyncLine{Type: "sent", ID: op.ID, MessageID: result.MessageID,
-		ConversationID: req.ConversationID, DeliveredAt: result.DeliveredAt})
+		ConversationID: conversationID, DeliveredAt: result.DeliveredAt, Result: result.Result})
 }
 
 func bindMailSyncRecipient(ctx context.Context, c messaging, req *awid.SendMessageRequest, kind, target string) error {

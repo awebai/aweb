@@ -201,12 +201,56 @@ func TestMailSyncWatchesAndSendsWithTheRetainedPerson(t *testing.T) {
 	if got := countMailPosts(t, receipts); got != beforePosts+2 {
 		t.Fatalf("expected exactly two submitted mails, got %d", got-beforePosts)
 	}
+
+	// A send with a message_id never makes a second mail: given again under
+	// it, its line says sent_before, in the thread of the first send; another
+	// mail under it is a conflict; an ID in another form is refused unsent.
+	chosen := newMessageID(t)
+	answer := func(op mailSyncOp) mailSyncLine {
+		t.Helper()
+		if err := enc.Encode(op); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			select {
+			case line, ok := <-lines:
+				if !ok {
+					t.Fatal("mail sync closed before the send was answered")
+				}
+				if line.ID == op.ID {
+					return line
+				}
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+		}
+	}
+	posts := countMailPosts(t, receipts)
+	if line := answer(mailSyncOp{Op: "send", ID: "badid", ConversationID: first.ConversationID, Body: "No", MessageID: strings.ToUpper(chosen)}); line.Code != "bad_line" {
+		t.Fatalf("a message_id in another form was not refused: %+v", line)
+	}
+	if got := countMailPosts(t, receipts); got != posts {
+		t.Fatalf("a refused message_id submitted %d mail requests", got-posts)
+	}
+	opened := answer(mailSyncOp{Op: "send", ID: "chosen", To: recipient.StableID, Subject: "Chosen ID", Body: "Once", MessageID: chosen})
+	if opened.Type != "sent" || opened.MessageID != chosen || opened.Result != resultSent || opened.ConversationID == "" {
+		t.Fatalf("a send with a message_id: %+v", opened)
+	}
+	again := answer(mailSyncOp{Op: "send", ID: "again", To: recipient.StableID, Subject: "Chosen ID", Body: "Once", MessageID: chosen})
+	if again.Type != "sent" || again.MessageID != chosen || again.Result != resultSentBefore || again.ConversationID != opened.ConversationID {
+		t.Fatalf("the same send again: %+v, first %+v", again, opened)
+	}
+	other := answer(mailSyncOp{Op: "send", ID: "other", ConversationID: opened.ConversationID, Body: "Another mail", MessageID: chosen})
+	if other.Type != "error" || other.Code != messageIDConflictCode || other.Result != resultConflict || other.MessageID != chosen {
+		t.Fatalf("another mail under the message_id: %+v", other)
+	}
 	finish(write, done)
 
 	historyReads := countMailSyncHistoryReads(t, receipts)
 	write, lines, done = start(initial.Cursor)
 	rowFor(lines, first.MessageID)
 	rowFor(lines, second.MessageID)
+	rowFor(lines, chosen)
 	recovered := await(lines, func(line mailSyncLine) bool { return line.Type == "synced" })
 	scope := mailSyncCursorScope(founder.ID, founder.Domain, team, w.stack.ServerURL)
 	if parsed := parseMailSyncCursor(recovered.Cursor, scope); parsed == "" {
@@ -214,7 +258,7 @@ func TestMailSyncWatchesAndSendsWithTheRetainedPerson(t *testing.T) {
 	}
 	finish(write, done)
 	if got := countMailSyncHistoryReads(t, receipts) - historyReads; got != 0 {
-		t.Fatalf("resume with two changes made %d historical page requests, want 0", got)
+		t.Fatalf("resume with three changes made %d historical page requests, want 0", got)
 	}
 
 	write, lines, done = start(recovered.Cursor)
