@@ -1,7 +1,7 @@
 """The conversation summary carries the stored signed mails that hold a thread's state."""
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -14,6 +14,7 @@ from aweb.db import TransactionInfra
 from aweb.identity_auth_deps import MessagingAuth
 from aweb.messaging.conversations import ConversationParticipant, create_conversation
 from aweb.messaging.kinds import MessagePriority
+from aweb.messaging import mail_storage
 from aweb.messaging.mail_storage import (
     EncryptedMailContent,
     MailAttestation,
@@ -23,8 +24,6 @@ from aweb.messaging.mail_storage import (
     PlaintextMailContent,
     store_mail,
 )
-from aweb.migrations import apply_native_migrations, pending_native_migrations
-from aweb.migrations import mail_thread_state_evidence as backfill
 from aweb.routes.conversations import list_conversations_for_auth
 
 CHOICES = ["Red", "Blue"]
@@ -290,69 +289,27 @@ async def test_a_thread_with_unreadable_mail_carries_no_evidence(aweb_cloud_db):
 
 
 @pytest.mark.asyncio
-async def test_a_mail_stored_behind_a_later_one_reads_the_thread_again(aweb_cloud_db):
+async def test_a_mail_stored_behind_a_later_one_reads_the_thread_again(
+    aweb_cloud_db, monkeypatch
+):
     thread = await _Thread(aweb_cloud_db).open()
-    await _write(thread, [("first", "A", None), ("ask", "A", _ask())])
-    # The question's writer took its receipt time after the resolve's.
-    await aweb_cloud_db.aweb_db.execute(
-        "UPDATE {{tables.messages}} SET created_at = created_at + interval '1 hour'"
-        " WHERE message_id = $1",
-        thread.ids["ask"],
-    )
+    await _write(thread, [("first", "A", None)])
+    # Two writers whose receipt times cross: the question is stored first,
+    # with a receipt time an hour after the resolve's.
+    now = datetime.now(UTC)
+    receipt = {"at": now + timedelta(hours=1)}
+
+    class _Receipt(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return receipt["at"]
+
+    monkeypatch.setattr(mail_storage, "datetime", _Receipt)
+    await thread.mail("ask", thread.agent, _ask())
+    receipt["at"] = now
     await thread.mail("resolve", thread.agent, RESOLVE)
     # In the thread's order the resolve comes first, so the question is mail.
     assert await thread.evidence() == ["first", "resolve"]
-
-
-@pytest.mark.asyncio
-async def test_backfill_resumes_and_matches_the_writer(aweb_cloud_db, monkeypatch):
-    db = aweb_cloud_db.aweb_db
-    threads = []
-    for mails in (CASES["answered by choice"], CASES["resolved with no question"]):
-        thread = await _Thread(aweb_cloud_db).open()
-        await _write(thread, mails[0])
-        threads.append((thread, mails[1]))
-    pointers = """SELECT conversation_id, state_question_message_id,
-                         state_answer_message_id, state_resolve_message_id, state_opaque
-                  FROM {{tables.conversations}} ORDER BY conversation_id"""
-    written = await db.fetch_all(pointers)
-    await db.execute(
-        """UPDATE {{tables.conversations}}
-           SET state_question_message_id = NULL, state_answer_message_id = NULL,
-               state_resolve_message_id = NULL"""
-    )
-    await db.execute(
-        """UPDATE {{tables.mail_thread_state_backfill}}
-           SET done = false, conversation_after = NULL"""
-    )
-    pending = await pending_native_migrations(db)
-    assert pending.pending_thread_evidence and not pending.ready
-    assert "thread state evidence" in pending.message
-
-    # Stop after the first batch of one thread: the next run goes on from it.
-    monkeypatch.setattr(backfill, "BATCH_SIZE", 1)
-    rebuild, calls = backfill.rebuild_thread_evidence, []
-
-    async def interrupted(tx, conversation_id):
-        if calls:
-            raise RuntimeError("stopped")
-        calls.append(conversation_id)
-        await rebuild(tx, conversation_id)
-
-    with monkeypatch.context() as stop:
-        stop.setattr(backfill, "rebuild_thread_evidence", interrupted)
-        with pytest.raises(RuntimeError, match="stopped"):
-            await backfill.backfill_thread_evidence(db)
-    progress = await db.fetch_one(
-        "SELECT conversation_after, done FROM {{tables.mail_thread_state_backfill}}"
-    )
-    assert (progress["conversation_after"], progress["done"]) == (calls[0], False)
-
-    await apply_native_migrations(db)
-    assert (await pending_native_migrations(db)).ready
-    assert await db.fetch_all(pointers) == written
-    for thread, expected in threads:
-        assert await thread.evidence() == expected
 
 
 class _Rollback(Exception):
