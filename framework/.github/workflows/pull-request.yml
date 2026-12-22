@@ -80,6 +80,9 @@ jobs:
 
       - name: Unit and integration tests
         run: npm test -- --test-shard=${{ matrix.shard }}/6
+        env:
+          # Partial-cache mechanics never skip here (test/helpers/partial-git.mjs).
+          OATS_TEST_PARTIAL_GIT_REQUIRED: "1"
 
   verify:
     name: Node 22 / check, validate, pack, smoke
