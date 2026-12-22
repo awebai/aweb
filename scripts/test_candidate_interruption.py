@@ -266,6 +266,24 @@ run_candidate() {
     def test_cleanup_survives_group_int(self):
         self.cleanup_assertions(signal.SIGINT)
 
+    def test_group_int_works_when_the_runner_ignored_sigint(self):
+        # A shell running the test runner in the background can leave INT ignored.
+        result = subprocess.run(
+            [
+                "bash",
+                "-c",
+                'trap "" INT; exec "$@"',
+                "fixture",
+                sys.executable,
+                str(Path(__file__).resolve()),
+                "CandidateInterruption.test_cleanup_survives_group_int",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_term_during_cleanup_controls_reuse(self):
         lookup = candidate_stage_selection(ROOT)
         for verdict in ("failed", "absent", "passed"):
