@@ -184,7 +184,23 @@ func TestMailSyncWatchesAndSendsWithTheRetainedPerson(t *testing.T) {
 		t.Helper()
 		return await(lines, func(line mailSyncLine) bool { return line.Mail != nil && line.Mail.MessageID == id }).Mail
 	}
-	row := rowFor(lines, first.MessageID)
+	// The new thread's line comes before its first mail: the service's row,
+	// without what nobody checked, and with the title that the process holds
+	// verified, the subject of that first mail.
+	var thread *awid.ConversationItem
+	row := await(lines, func(line mailSyncLine) bool {
+		if line.Type == "thread" && line.Thread != nil && line.Thread.ConversationID == first.ConversationID {
+			thread = line.Thread
+		}
+		return line.Mail != nil && line.Mail.MessageID == first.MessageID
+	}).Mail
+	if thread == nil {
+		t.Fatal("the mail of a new thread came with no thread line before it")
+	}
+	if thread.Title != op.Subject || thread.FirstMessageID != first.MessageID || thread.Status == "" || len(thread.ParticipantDetails) != 2 ||
+		thread.Subject != "" || thread.LastMessagePreview != "" || thread.LastMessageFrom != "" || thread.LastMessageAt == "" {
+		t.Fatalf("the new thread's line: %+v", thread)
+	}
 	if row.ToStableID != recipient.StableID || row.ToDID != recipient.DIDKey || row.VerificationStatus != awid.Verified ||
 		row.Body != op.Body || row.Signature != "" || row.SignedPayload != "" || row.ConversationID != first.ConversationID {
 		t.Fatalf("unexpected verified recipient binding or row: %+v", row)
@@ -257,21 +273,35 @@ func TestMailSyncWatchesAndSendsWithTheRetainedPerson(t *testing.T) {
 		t.Fatalf("catch-up supplied no usable cursored watermark: %q", recovered.Cursor)
 	}
 	finish(write, done)
-	if got := countMailSyncHistoryReads(t, receipts) - historyReads; got != 0 {
-		t.Fatalf("resume with three changes made %d historical page requests, want 0", got)
+	// A resume reads the list of threads once, and no thread's history.
+	if got := countMailSyncHistoryReads(t, receipts) - historyReads; got != 1 {
+		t.Fatalf("resume with three changes made %d list and history requests, want the one list read", got)
 	}
 
 	write, lines, done = start(recovered.Cursor, "--keepalive")
 	if ready := await(lines, func(line mailSyncLine) bool { return line.Type == "ready" }); ready.Type != "ready" {
 		t.Fatalf("unexpected ready: %+v", ready)
 	}
-	select {
-	case line := <-lines:
-		if line.Type != "synced" || line.Cursor != recovered.Cursor {
-			t.Fatalf("idle resume replayed history or changed its cursor: %+v", line)
+	// An idle resume prints the threads, with no title: this process holds
+	// no first mail. Then it is synced where it was.
+	listed := map[string]bool{}
+	for idle := true; idle; {
+		select {
+		case line := <-lines:
+			if line.Type == "thread" && line.Thread != nil && line.Thread.Title == "" && line.Thread.LastMessagePreview == "" {
+				listed[line.Thread.ConversationID] = true
+				continue
+			}
+			if line.Type != "synced" || line.Cursor != recovered.Cursor {
+				t.Fatalf("idle resume replayed history or changed its cursor: %+v", line)
+			}
+			idle = false
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
 		}
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
+	}
+	if !listed[first.ConversationID] || !listed[opened.ConversationID] || len(listed) != 2 {
+		t.Fatalf("idle resume listed the threads %v", listed)
 	}
 	// With --keepalive, an idle sync that hears the server's heartbeat says
 	// so, with a line that is only its type.

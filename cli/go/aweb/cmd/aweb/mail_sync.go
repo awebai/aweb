@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"syscall"
@@ -27,20 +28,25 @@ import (
 const (
 	mailSyncMaxLine = 256 * 1024
 	mailSyncMaxID   = 64
+	// mailSyncThreadPage is the most rows that the service gives of the
+	// person's threads in one read.
+	mailSyncThreadPage = 100
 )
 
 type mailSyncLine struct {
-	Type           string             `json:"type"`
-	V              int                `json:"v,omitempty"`
-	Team           string             `json:"team,omitempty"`
-	Cursor         string             `json:"cursor,omitempty"`
-	Mail           *awid.InboxMessage `json:"mail,omitempty"`
-	ID             string             `json:"id,omitempty"`
-	MessageID      string             `json:"message_id,omitempty"`
-	ConversationID string             `json:"conversation_id,omitempty"`
-	DeliveredAt    string             `json:"delivered_at,omitempty"`
-	CreatedAt      string             `json:"created_at,omitempty"`
-	Code           string             `json:"code,omitempty"`
+	Type   string             `json:"type"`
+	V      int                `json:"v,omitempty"`
+	Team   string             `json:"team,omitempty"`
+	Cursor string             `json:"cursor,omitempty"`
+	Mail   *awid.InboxMessage `json:"mail,omitempty"`
+	// Thread is a thread's row, on a thread line (threadLine).
+	Thread         *awid.ConversationItem `json:"thread,omitempty"`
+	ID             string                 `json:"id,omitempty"`
+	MessageID      string                 `json:"message_id,omitempty"`
+	ConversationID string                 `json:"conversation_id,omitempty"`
+	DeliveredAt    string                 `json:"delivered_at,omitempty"`
+	CreatedAt      string                 `json:"created_at,omitempty"`
+	Code           string                 `json:"code,omitempty"`
 	// Result is what a send with a message_id came to (mail_message_id.go):
 	// sent, sent_before or sent_before_body_not_compared on a sent line,
 	// conflict or unknown on its error line.
@@ -89,6 +95,27 @@ type mailSync struct {
 	// keepalive is --keepalive; last is when the last line was written.
 	keepalive bool
 	last      time.Time
+
+	// listing serializes what the process knows of the person's threads.
+	// threads are the service's rows of the threads whose line it printed,
+	// by conversation; titles, the first mails that it holds verified.
+	listing sync.Mutex
+	threads map[string]awid.ConversationItem
+	titles  map[string]mailSyncTitle
+	// listedThrough is the time of the newest mail in the last list of the
+	// threads that the process read whole (listThreads).
+	listedThrough time.Time
+}
+
+// mailSyncTitle is a thread's title as this process checked it: the subject
+// of a verified mail, which is the title when the mail is the thread's first.
+type mailSyncTitle struct {
+	firstMessageID, subject string
+}
+
+// mailSyncThreadLister is the read of the person's threads.
+type mailSyncThreadLister interface {
+	ListConversationsWithParams(ctx context.Context, p awid.ConversationListParams) (*awid.ConversationsResponse, error)
 }
 
 func runMailSync(cmd *cobra.Command, since string) error {
@@ -128,6 +155,7 @@ func runMailSync(cmd *cobra.Command, since string) error {
 	s := &mailSync{
 		person: person, selected: selected, membership: member,
 		operation: cmd.CommandPath(), encoder: json.NewEncoder(cmd.OutOrStdout()),
+		threads: map[string]awid.ConversationItem{}, titles: map[string]mailSyncTitle{},
 	}
 	s.keepalive, _ = cmd.Flags().GetBool("keepalive")
 	custody, err := openPersonCustody(ctx, person)
@@ -213,6 +241,15 @@ func (s *mailSync) run(ctx context.Context, input io.Reader, since string) error
 	if err := s.emit(mailSyncLine{Type: "ready", V: 1, Team: s.membership.teamID}); err != nil {
 		return err
 	}
+	// The person's threads first, so that a thread's line precedes its mails.
+	if err := s.listThreads(ctx, watch.Client.Client); err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		if err := s.readFailed(err); err != nil {
+			return err
+		}
+	}
 	// With --keepalive, every read of the stream is the server heard: a
 	// change, or its heartbeat.
 	var heard func()
@@ -228,7 +265,11 @@ func (s *mailSync) run(ctx context.Context, input io.Reader, since string) error
 			if row.ConversationID == "" {
 				return nil
 			}
-			if reason := mailSyncWithheldReason(row); reason != "" {
+			reason := mailSyncWithheldReason(row)
+			if err := s.beforeMail(ctx, watch.Client.Client, row, reason == ""); err != nil {
+				return err
+			}
+			if reason != "" {
 				// A mail that cannot be verified or read is reported without its
 				// content, and the sync goes on past it (aweb-aegm.13). Its time
 				// is the service's, so a program can place the row in its thread.
@@ -298,6 +339,106 @@ func mailSyncWithheldReason(row awid.InboxMessage) string {
 		return string(awid.Unverified)
 	}
 	return string(row.VerificationStatus)
+}
+
+// listThreads prints a thread line for each of the person's threads that is
+// new or whose row changed. The service lists them newest activity first, so
+// it reads until a row whose last mail is older than the newest one of the
+// list before (listedThrough): no mail came to that row or to a later one
+// since. The first list reads them all.
+func (s *mailSync) listThreads(ctx context.Context, r mailSyncThreadLister) error {
+	s.listing.Lock()
+	defer s.listing.Unlock()
+	return s.listThreadsLocked(ctx, r)
+}
+
+func (s *mailSync) listThreadsLocked(ctx context.Context, r mailSyncThreadLister) error {
+	params := awid.ConversationListParams{Limit: mailSyncThreadPage, ConversationType: "mail"}
+	newest := s.listedThrough
+	for {
+		page, err := r.ListConversationsWithParams(ctx, params)
+		if err != nil {
+			return err
+		}
+		for _, thread := range page.Conversations {
+			// A time that cannot be read is zero, and never ends the list.
+			activity, _ := time.Parse(time.RFC3339Nano, thread.LastMessageAt)
+			if !activity.IsZero() && activity.Before(s.listedThrough) {
+				s.listedThrough = newest
+				return nil
+			}
+			if activity.After(newest) {
+				newest = activity
+			}
+			if thread.ConversationID == "" {
+				// A legacy mail in no conversation is no thread.
+				continue
+			}
+			if printed, ok := s.threads[thread.ConversationID]; ok && reflect.DeepEqual(printed, thread) {
+				continue
+			}
+			if err := s.threadLine(thread); err != nil {
+				return err
+			}
+		}
+		if page.NextCursor == "" {
+			s.listedThrough = newest
+			return nil
+		}
+		if page.NextCursor == params.Cursor {
+			return errors.New("aweb: mail thread index did not advance")
+		}
+		params.Cursor = page.NextCursor
+	}
+}
+
+// threadLine prints the line of a thread and remembers its row. The line
+// leaves out what the service says of the thread's mails and nobody checked
+// (its preview, its last sender, its subject and its title), and it has a
+// title only when this process holds the thread's first mail verified: with
+// none, a program keeps the title that it has. The caller holds listing.
+func (s *mailSync) threadLine(thread awid.ConversationItem) error {
+	s.threads[thread.ConversationID] = thread
+	thread.LastMessagePreview, thread.LastMessageFrom, thread.Subject, thread.Title = "", "", "", ""
+	if title := s.titles[thread.ConversationID]; title.firstMessageID != "" && title.firstMessageID == thread.FirstMessageID {
+		thread.Title = title.subject
+	}
+	return s.emit(mailSyncLine{Type: "thread", Thread: &thread})
+}
+
+// beforeMail prints what a program needs of a mail's thread before the mail's
+// own line: the thread's line when the process has printed none, and its line
+// again, with its title, when the mail is the thread's first and verified. A
+// thread list that cannot be read is an error line, and the mail's line
+// follows all the same: the thread's line comes with the next list.
+func (s *mailSync) beforeMail(ctx context.Context, r mailSyncThreadLister, row awid.InboxMessage, verified bool) error {
+	s.listing.Lock()
+	defer s.listing.Unlock()
+	thread, listed := s.threads[row.ConversationID]
+	learned := verified && (!listed || thread.FirstMessageID == row.MessageID) && s.titles[row.ConversationID].firstMessageID != row.MessageID
+	if learned {
+		// For a thread not listed yet, the list says whether this mail is
+		// its first: threadLine uses the subject only then.
+		s.titles[row.ConversationID] = mailSyncTitle{firstMessageID: row.MessageID, subject: row.Subject}
+	}
+	switch {
+	case !listed:
+		if err := s.listThreadsLocked(ctx, r); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return s.readFailed(err)
+		}
+	case learned:
+		return s.threadLine(thread)
+	}
+	return nil
+}
+
+// readFailed prints the error line of a read of the person's threads that
+// failed. It has no id: it answers no line in.
+func (s *mailSync) readFailed(err error) error {
+	return s.emit(mailSyncLine{Type: "error", Code: "read_failed", Message: awid.SanitizeErrorText(err.Error())})
 }
 
 func (s *mailSync) emit(line mailSyncLine) error {

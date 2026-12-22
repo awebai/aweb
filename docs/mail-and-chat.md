@@ -905,7 +905,23 @@ without `--since`) evaluates it again, so a restored key recovers it. A
 message whose verification evidence is temporarily unreadable is not reported;
 the sync retries it, waiting longer after each attempt, up to a minute.
 Ignore any line type you do not know: later versions may add some within
-`v: 1`. A `synced` line carries a cursor after the
+`v: 1`.
+
+A `thread` line carries a thread's row under `thread`, as `aweb mail threads
+--json` lists it, for a program's list of threads: its `conversation_id`,
+`status`, participants, `first_message_id`, `last_message_at` and
+`unread_count`. It leaves out what the service says of the thread's mails and
+nobody checked: the preview, the last sender and the subject. It has a `title`
+only when this process holds the thread's first mail verified; with none, keep
+the title you have. The process prints the person's threads after `ready`, and
+a thread's line before the first `mail` or `withheld` line of a thread it has
+not printed. Each list after the first reads the threads newest mail first,
+down to the newest mail of the list before, and prints those whose row
+changed; a row that changed with no new mail is printed when it is next read. Apply each by `conversation_id`: a later line replaces an earlier
+one. A list of threads that cannot be read is an `error` line with code
+`read_failed` and no `id`; the mail lines go on.
+
+A `synced` line carries a cursor after the
 preceding mail rows have been written to the program. Store it with those
 rows, then pass it as `--since` to resume for the same person, issuer, team
 and service. A reset starts one authorized history read and can safely
