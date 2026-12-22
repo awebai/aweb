@@ -599,6 +599,29 @@ only when its line can be verified in the same command. When the evidence of
 every line of the thread cannot be got, the thread reads as having no parent,
 with `parent_check`; a reader that holds a parent keeps it.
 
+**The thread's Task.** `--task <slug|none>` on `aweb mail send` and `aweb mail ask` sends the
+thread's task line, `task: <slug|none>`, beside the mail. The value is a Task's slug
+(`^[a-z0-9][a-z0-9-]{0,63}$`) or `none`; anything else is refused before any send (exit 2,
+`task_invalid`), and `--human` takes no `--task`. The lines go in one order, the parent line
+before the task line:
+
+| The send | What goes, in order |
+| --- | --- |
+| A new thread with `--parent <conversation_id>` | the parent line (it opens the thread, with the subject), the task line, the mail or question |
+| A new thread with no `--parent`, or `--parent none` | the mail or question (it opens the thread), the parent line of `none`, the task line |
+| `--conversation-id` with `--task` and a body | the parent line (with `--parent`), the task line, the mail or question |
+| `--conversation-id` with `--task` and no body (`mail send`) | the parent line (with `--parent`), the task line |
+| `--conversation-id` with `--parent` and no `--task` | as before: the mail, then the parent line, or the parent line alone with no body |
+
+The answer is the mail's (or, with no body, the last line's); `--json` adds `lines_sent`, the
+lines that went beside it in the order sent (`["parent", "task"]`), and leaves it out when
+none went. Under `--message-id` the task line has the ID derived from the mail's by the
+parent line's rule with the name `task` (Python: `str(uuid.uuid5(uuid.UUID(message_id),
+"task"))`), so the same command again writes no line twice. When a send fails after the new
+thread exists, the command names the thread and what was not sent, or is not known to be
+sent; send that with `--conversation-id`, and never run the opening command again.
+`mail reply` has no `--task`.
+
 Only an agent sets a parent. Before any mail goes out, `--parent` checks the
 agent's own identity, once for the command: a person, or an agent that the
 check finds is not one, is refused (`parent_requires_agent`, exit 2, nothing
