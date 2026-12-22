@@ -256,7 +256,11 @@ func admitHosted(ctx context.Context, cmd *cobra.Command, person *personSelectio
 		return none, err
 	}
 	defer join.Close()
-	options := founderauth.Options{Origin: origin, Address: address, Resolver: teamServiceResolver, Show: cmd.ErrOrStderr()}
+	// The invitation pins the join's service, person and sign-in home, so a
+	// sign-in it refuses is resumed by the same join, not by aweb auth login
+	// (aweb-expert-reviewer's return of PR 564, item 2).
+	options := founderauth.Options{Origin: origin, Address: address, Resolver: teamServiceResolver, Show: cmd.ErrOrStderr(),
+		Again: "the same " + cmd.CommandPath() + " command again, with the same invitation and flags"}
 
 	var profile *founderauth.Profile
 	if person != nil {
