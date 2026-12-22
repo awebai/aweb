@@ -1,9 +1,10 @@
 # A person adds a machine; the machine signs its agents
 
-Status: design for review. Task aweb-adyx.5 (backlog B10). Reviewers: aweb
-(the coordinator) and Antares, against the product spec; then protocol
-coordination for the identity contract and the pilot lead for the custody
-lane.
+Status: agreed design, built. Task aweb-adyx.5 (backlog B10). The person who
+holds their key (§3.1) is built; the closed lane where the service holds the
+person's key (§3.2) is built by aweb-aeie. That lane applies product spec v1
+step 4 and custody §3.4's second exception (custody-and-bootstrap.md:274,
+:930), as approved by the coordinator (aweb-fable, mail 3f888c9e-55f5-4fc8-a912-3a0edbd43b0a).
 
 Governing row: product spec v1 (dsp xrxv4RPq; mirror ac 05334884c,
 docs/product-spec-v1.md), step 4: "Add a machine | Signs for it once. | The
