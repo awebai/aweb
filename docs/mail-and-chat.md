@@ -541,6 +541,12 @@ draft that waits.
 A draft exists only in a plaintext conversation, so the server has read its
 text. The reply that replaces drafts is therefore never encrypted:
 `aweb mail reply --draft-message-id` refuses `--e2ee` before any request.
+`aweb mail draft` sends no draft into a conversation that does not read as
+plaintext. It reads the conversation's stored rows, as `mail send` does for a
+continuation, before the first draft of each message ID. When the conversation
+is end-to-end encrypted, or its encryption cannot be read, it sends nothing.
+It says why once, and with `--stdin` it drops that message ID's later drafts
+without another word.
 
 ### Parent threads
 
