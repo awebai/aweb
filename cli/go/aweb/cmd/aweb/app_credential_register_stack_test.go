@@ -296,7 +296,7 @@ func TestAPersonRegistersAPasskeyAndTheOwnerDesignatesThem(t *testing.T) {
 	if !strings.HasSuffix(string(out.stderr), next) {
 		t.Fatalf("register does not end with the owner's next command:\n%s", out.stderr)
 	}
-	for _, shown := range []string{w.humanOrigin + "/handoff/h1", "Passkey registered for fixture.owner at " + w.humanOrigin, awid.CredentialFingerprint(digest)} {
+	for _, shown := range []string{"start a credential handoff at ", w.humanOrigin + "/handoff/h1", "Passkey registered for fixture.owner at " + w.humanOrigin, awid.CredentialFingerprint(digest)} {
 		if !strings.Contains(string(out.stderr), shown) {
 			t.Fatalf("register's words lack %q:\n%s", shown, out.stderr)
 		}

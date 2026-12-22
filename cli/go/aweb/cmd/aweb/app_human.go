@@ -122,7 +122,7 @@ func sessionHolder(cmd *cobra.Command, appName, appHome, human, humanDomain stri
 		return nil, err
 	}
 	requester := signed.Identity.StableID
-	principal, err := holderFor(requester, signed.Chain)
+	principal, err := holderFor(requester, signed.Chain, appName)
 	if err != nil {
 		return nil, err
 	}
@@ -154,8 +154,10 @@ func sessionHolder(cmd *cobra.Command, appName, appHome, human, humanDomain stri
 
 // holderFor is the holder the identity requester starts sessions for
 // (cli/go/cmd/aw/app_holder.go:143-167, 216-242): the human who certified it
-// directly when its chain ends in an agent, and otherwise itself.
-func holderFor(requester string, chain map[string]any) (string, error) {
+// directly when its chain ends in an agent, and otherwise itself. An agent
+// under anything else is told to run appName's action as the holder, the
+// person path; aweb has no aw id create --human-parent to point to.
+func holderFor(requester string, chain map[string]any, appName string) (string, error) {
 	certificates, _ := chain["certificates"].([]any)
 	fields := func(signed any) map[string]any {
 		envelope, _ := signed.(map[string]any)
@@ -165,7 +167,7 @@ func holderFor(requester string, chain map[string]any) (string, error) {
 	if len(certificates) == 0 || fields(certificates[len(certificates)-1])["kind"] != "agent" {
 		return requester, nil
 	}
-	missing := withErrorCode("requester_missing", fmt.Errorf("this identity is not an agent certified directly by a human, so it cannot start a session for one"))
+	missing := withErrorCode("requester_missing", fmt.Errorf("this identity is not an agent certified directly by a human, so it cannot start a session for one; run it as the holder yourself: aweb app human %s --app-home <the home that installed the app>, with --human and --human-domain or as the person signed in on this machine", appName))
 	if len(certificates) < 2 {
 		return "", missing
 	}

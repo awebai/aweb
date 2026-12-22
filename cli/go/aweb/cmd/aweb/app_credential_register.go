@@ -244,9 +244,14 @@ func personAppSigner(m messaging) handoff.Signer {
 		if err != nil {
 			return nil, err
 		}
+		// The person is shown what the start is for: the handoff's purpose.
+		var start struct {
+			Purpose string `json:"purpose"`
+		}
+		_ = json.Unmarshal(body, &start)
 		timestamp := time.Now().UTC().Format(time.RFC3339)
 		signature, canonical, err := awid.SignRequestCredentialWithSigner(signed.Identity.DID, m.standing.sign, method, target,
-			"team_id", signed.Service.Team, timestamp, body, standing, "start a passkey handoff at "+target.Host)
+			"team_id", signed.Service.Team, timestamp, body, standing, fmt.Sprintf("start a %s handoff at %s", start.Purpose, target.Host))
 		if err != nil {
 			return nil, err
 		}

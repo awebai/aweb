@@ -115,6 +115,9 @@ func TestAHolderRunsASessionActionOnTheRealStack(t *testing.T) {
 	}
 	out, _ := run(append([]string{"fixture", "change-set", "--change_id", "c1"}, asPerson...)...)
 	answered(out)
+	if !strings.Contains(string(out.stderr), "start a session handoff at ") {
+		t.Fatalf("the person was not shown what the start is for:\n%s", out.stderr)
+	}
 
 	// What the client refuses starts nothing.
 	starts := len(w.app.starts)
@@ -157,6 +160,11 @@ func TestAHolderRunsASessionActionOnTheRealStack(t *testing.T) {
 	answered(out)
 }
 
+// missingRequester is the requester_missing refusal for the app fixture.
+const missingRequester = "this identity is not an agent certified directly by a human, so it cannot start a session for one; " +
+	"run it as the holder yourself: aweb app human fixture --app-home <the home that installed the app>, " +
+	"with --human and --human-domain or as the person signed in on this machine"
+
 // An agent a human certified directly starts sessions for that human; any
 // other identity is its own holder; an agent under anything
 // else starts none (handoff-wire 1a).
@@ -177,9 +185,12 @@ func TestAnAgentAsksForTheHumanWhoCertifiedIt(t *testing.T) {
 		"an agent alone":       {chain(link("agent", "did:aw:agent", "identity", "did:aw:human")), "", "requester_missing"},
 		"another parent":       {chain(link("human", "did:aw:other", "namespace", "example.com"), link("agent", "did:aw:agent", "identity", "did:aw:human")), "", "requester_missing"},
 	} {
-		holder, err := holderFor("did:aw:agent", tc.chain)
+		holder, err := holderFor("did:aw:agent", tc.chain, "fixture")
 		if holder != tc.holder || errorCodeOf(err) != tc.code {
 			t.Errorf("%s: holder %q err %v", name, holder, err)
+		}
+		if tc.code != "" && (err == nil || err.Error() != missingRequester) {
+			t.Errorf("%s: the refusal says %v", name, err)
 		}
 	}
 }
