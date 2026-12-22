@@ -533,6 +533,12 @@ draft that waits.
 A draft exists only in a plaintext conversation, so the server has read its
 text. The reply that replaces drafts is therefore never encrypted:
 `aweb mail reply --draft-message-id` refuses `--e2ee` before any request.
+`aweb mail draft` sends no draft into a conversation that does not read as
+plaintext. It reads the conversation's stored rows, as `mail send` does for a
+continuation, before the first draft of each message ID. When the conversation
+is end-to-end encrypted, or its encryption cannot be read, it sends nothing.
+It says why once, and with `--stdin` it drops that message ID's later drafts
+without another word.
 
 #### The local path, a stopgap
 
@@ -541,8 +547,9 @@ client can carry drafts on one machine, for one user. This is a stopgap: it is
 off by default, it is not part of the protocol, and it goes when the service
 takes drafts.
 
-- `aweb mail draft --local` sends nothing to the service. It writes each draft
-  as a `message_draft` event, with the same fields, to the event streams that
+- `aweb mail draft --local` sends nothing to the service, so it does not read
+  the conversation's encryption first. It writes each draft as a
+  `message_draft` event, with the same fields, to the event streams that
   listen on this machine.
 - `aweb events stream --json --local-drafts` listens for them and prints each
   one as a `message_draft` line. A reader cannot tell it from a line of the

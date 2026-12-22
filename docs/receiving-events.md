@@ -148,7 +148,8 @@ Beyond dispatch, the channel also:
   workspace to decrypt before presenting. A message it decrypted says so on
   the notification, `encrypted="true"` and `decrypted="true"`, so a reader
   that answers it, such as a stream bridge, sends no plaintext of its own into
-  the thread. When local decryption fails it still wakes the agent, with
+  the thread; one withheld for trust keeps the pair on its withheld notice.
+  When local decryption fails it still wakes the agent, with
   metadata only and the failure recorded on the notification
   (`encrypted="true"`, `decrypted="false"`, `decrypt_error`). A plain message
   carries neither key.
