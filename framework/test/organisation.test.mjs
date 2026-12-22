@@ -106,6 +106,10 @@ test("a team starts only the souls it offers, and the file aweb org create write
   assert.equal(org.spawn("helper", "--team", "main").error.code, "E_SOUL_UNKNOWN");
   const souls = repository(org.base, "souls", { souls: ["helper", "other"] });
   org.write(`organization: acme.example\nrepositories: [${souls.ref}]\nteams:\n  admin: {}\n  product: { souls: [helper] }\n`);
+  // Before its first agent, status names the soul a team offers, in that team, not aweb-agent,
+  // which no team here offers (aweb-expert-reviewer's return of PR 581).
+  const status = spawnSync(process.execPath, [LAUNCHER, "status"], { cwd: org.dir, env: org.env, encoding: "utf8" });
+  assert.equal(status.stdout, "You have no agents yet.\nTo start your first one, run:\n\n  aweb spawn helper --team product\n", status.stdout + status.stderr);
   const { error } = org.spawn("helper", "--team", "admin");
   assert.equal(error.code, "E_TEAM_ADMIN");
   // The first-run analysis, J42.
