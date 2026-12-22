@@ -26,6 +26,7 @@ type orgDefinition struct {
 	Repositories               []string          `json:"repositories"`
 	Packages                   []json.RawMessage `json:"packages"`
 	DefaultCapabilities        []string          `json:"defaultCapabilities"`
+	SessionReader              []string          `json:"sessionReader"`
 	Teams                      []orgTeam         `json:"teams"`
 	// source is the file's content.
 	source []byte

@@ -5345,7 +5345,9 @@ function* spawnBody(root, agent, o = {}) {
     workspaceDir: workspaceOf(root), rootDir: root, resolved: resolvedCfg,
     // OATS_BACKEND: the session backend this instance launches on (`tmux`, or a session provider's
     // name), also for a spawn that launches nothing: it is what a later start launches on.
-    extraEnv: { OATS_TASK: task, OATS_REPO: repoAbs, OATS_BRANCH: branch || "", OATS_WORK: work, OATS_HARNESS: harness, OATS_BACKEND: backend, ...harnessExecutableHanded, OATS_RUNTIME: harness, OATS_KIND: agent.kind || "persistent", ...(triggerEventFile ? { OATS_TRIGGER_EVENT_FILE: triggerEventFile } : {}), ...(spawnedBy ? { OATS_SPAWNER_HOME: spawnedBy.home } : {}) },
+    extraEnv: { OATS_TASK: task, OATS_REPO: repoAbs, OATS_BRANCH: branch || "", OATS_WORK: work, OATS_HARNESS: harness, OATS_BACKEND: backend, ...harnessExecutableHanded, OATS_RUNTIME: harness, OATS_KIND: agent.kind || "persistent", ...(triggerEventFile ? { OATS_TRIGGER_EVENT_FILE: triggerEventFile } : {}), ...(spawnedBy ? { OATS_SPAWNER_HOME: spawnedBy.home } : {}),
+      // The tie as the record will hold it: the record is written after the spawn hooks (feature thread-tie).
+      ...(forThread ? { OATS_FOR_THREAD: JSON.stringify(forThread) } : {}) },
   });
   }
   // The spawn hooks' receipt (their `meta`), on disk as soon as there is one: a retire after a kill

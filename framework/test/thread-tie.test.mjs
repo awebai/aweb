@@ -231,6 +231,26 @@ test("spawn records the tie, both forms; refuses each wrong use before anything 
 
 const LIVE = Object.freeze({ present: true, state: "unknown", running: true });
 
+test("a spawn hook gets the tie as the record will hold it, and no hook an inherited one", (t) => {
+  const probe = `import { existsSync, writeFileSync } from "node:fs";
+const home = process.env.OATS_INSTANCE_HOME;
+writeFileSync(home + "/tie-seen.json", JSON.stringify({ tie: process.env.OATS_FOR_THREAD ?? null, recorded: existsSync(home + "/instance.json") && JSON.parse((await import("node:fs")).readFileSync(home + "/instance.json", "utf8")).forThread !== undefined }));
+console.log("{}");`;
+  const fx = v2Deployment({ t, souls: { dev: { soul: { capabilities: { "acme.probe": { from: "here" } } } } },
+    capabilities: { "acme.probe": { manifest: { hooks: { spawn: "hook.mjs" } }, files: { "hook.mjs": probe } } } });
+  const seen = (name, flags, env) => {
+    const answer = fx.cli(["spawn", "dev", "--no-launch", "--json", "--name", name, ...flags], { env }).json();
+    assert.equal(answer.ok, true, JSON.stringify(answer));
+    const { tie, recorded } = json(join(answer.result.home, "tie-seen.json"));
+    assert.equal(recorded, false, "the record has no tie yet when the hooks run");
+    return { tie: tie && JSON.parse(tie), meta: metaOf(answer.result.home) };
+  };
+  const tied = seen("tied", ["--for-thread", THREAD, "--doing", "Review of the fix", "--for-task", "task-1"]);
+  assert.deepEqual(tied.tie, { conversationId: THREAD, opensThread: false, title: null, doing: "Review of the fix", task: "task-1" });
+  assert.deepEqual(tied.meta.forThread, tied.tie);
+  assert.equal(seen("untied", [], { OATS_FOR_THREAD: JSON.stringify(tied.tie) }).tie, null);
+});
+
 test("live state: working, idle, stopped, failed and not known; a failed start's record goes with the next start; the tie survives a stop and a start", async (t) => {
   const fx = providerDeployment(t);
   const spawned = fx.cli(["spawn", "dev", "--name", "tied", "--backend", "fake", "--launch-config", "claude", "--for-thread", THREAD, "--doing", "The fix", "--json"]).json();

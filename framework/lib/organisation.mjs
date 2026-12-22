@@ -11,6 +11,8 @@ import { memberNameOf } from "./teams.mjs";
 export const ADMIN = "admin";
 /** The capability that makes an agent a member of its team. */
 export const MESSAGING = "aweb.messaging";
+/** The capability that reads the organisation's sessions, with the reader that the file's `memory:` names. */
+export const MEMORY = "aweb.memory";
 
 const invalid = (path, message, details) => {
   const all = { path, ...details };
@@ -37,6 +39,8 @@ export function readOrganisation(bytes, path) {
  * MESSAGING, from there, and a team offers a soul that comes with aweb as it does a repository's. A start
  * never takes an agent into ADMIN, so that team offers none. `keyOf(ref)` is a repository's key,
  * `capabilitiesOf(ref)` the names of the capabilities in it (asked only when the file names defaults).
+ * `fileSettings` is what the file itself sets for a capability, `{ <capability>: { at, settings } }`, which the
+ * resolver merges as this machine's own (lib/resolve.mjs): the session reader, for MEMORY.
  */
 export async function organisationWorkspace(definition, path, { keyOf, capabilitiesOf, builtin }) {
   for (const { id } of definition.packages) {
@@ -80,5 +84,6 @@ export async function organisationWorkspace(definition, path, { keyOf, capabilit
     teams: Object.fromEntries(definition.teams.map((team) => [team.name, { team: team.teamId }])),
     souls: Object.fromEntries([...offers].map(([key, teams]) => [key, { teams, ...(teams.length === 1 ? { default: teams[0] } : {}) }])),
     defaults: { messaging: { [MESSAGING]: { from: "package" } }, capabilities },
+    ...(definition.sessionReader ? { fileSettings: { [MEMORY]: { at: "aweb-org.yaml#/memory", settings: { reader: definition.sessionReader } } } } : {}),
   };
 }

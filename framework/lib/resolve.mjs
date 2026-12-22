@@ -45,8 +45,8 @@
  *
  * Payloads (decision 14), later wins on scalars/arrays, objects deep-merge:
  *   manifest defaults ⊕ workspace.<slot> (messaging and tasks slots only: WORKSPACE_PAYLOAD_SLOTS)
- *   ⊕ soul.<slot> ⊕ local.settings[cap] ⊕ spawn.providers[cap]
- * A manifest settings key marked hostOnly comes only from local.settings[cap]; one marked committedOnly
+ *   ⊕ soul.<slot> ⊕ an organisation's fileSettings[cap] (lib/organisation.mjs) ⊕ local.settings[cap] ⊕ spawn.providers[cap]
+ * A manifest settings key marked hostOnly comes only from fileSettings[cap] or local.settings[cap]; one marked committedOnly
  * never comes from local.settings[cap] or spawn.providers[cap] (#1719).
  *
  * This module shells out to nothing. Remote access is injected (`remote`, default
@@ -814,6 +814,10 @@ export async function resolveSoul(discovery, soulEntry, { local = null, lock = n
       committed(workspace[m.layer], `/${m.layer}`, { kind: "workspace", at: `oats-workspace.yaml#/${m.layer}` });
     }
     if (m.layer && isObject(definition[m.layer])) { assertNoReservedKey(definition[m.layer], `/${m.layer}`); committed(definition[m.layer], `/${m.layer}`, { kind: "soul", at: `soul.yaml#/${m.layer}` }); }
+    // What an organisation's file on this machine sets for the capability (lib/organisation.mjs fileSettings): a
+    // host fact, as oats-local.yaml's settings are, and the only layer of an organisation that may set a hostOnly key.
+    const own = workspace?.organisation && isObject(workspace.fileSettings) && Object.hasOwn(workspace.fileSettings, m.name) ? workspace.fileSettings[m.name] : null;
+    if (own) add(own.settings, { kind: "host", at: own.at });
     if (Object.hasOwn(settings, m.name) && isObject(settings[m.name])) { assertHostSettings(settings[m.name], { capability: m.name, layer: m.layer, manifest: m.manifest }); add(settings[m.name], { kind: "host", at: `oats-local.yaml#/settings/${m.name}` }); } // the host layer: hostOnly keys are legal here, committedOnly ones are not
     if (Object.hasOwn(providers, m.name) && isObject(providers[m.name])) {
       notCommitted(providers[m.name], `/spawn/providers/${m.name}`, "spawn", `--provider ${m.name}`);

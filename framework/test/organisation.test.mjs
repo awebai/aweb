@@ -149,6 +149,28 @@ test("packages are locked by the start that needs them, and default capabilities
   assert.equal(org.spawn("acme.pkg/keeper", "--team", "product").error, undefined);
 });
 
+test("the file's session reader reaches aweb.memory, which a soul with knowledge: none takes", (t) => {
+  const org = organisation(t);
+  const reader = join(org.base, "reader.mjs");
+  writeFileSync(reader, 'console.log(["helper: 1 session before this one", ...process.argv.slice(2)].join(" | "));\n');
+  const souls = repository(org.base, "souls", { souls: ["helper"], files: {
+    "souls/reader/soul.yaml": "schemaVersion: 2\nname: reader\ndescription: reads first.\nwork: directory\nmessaging: none\nknowledge: none\ncapabilities:\n  aweb.memory: { from: package }\n", "souls/reader/AGENTS.md": "# reader\n" } });
+  const text = `organization: acme.example\nrepositories: [${souls.ref}]\nteams:\n  product: { souls: [helper, reader] }\n`;
+  org.write(`${text}memory: { reader: [${process.execPath}, ${reader}, the-log] }\n`);
+  const { home, meta, error } = org.spawn("reader", "--team", "product");
+  assert.equal(error, undefined, JSON.stringify(error));
+  assert.deepEqual(Object.keys(meta.modules), ["aweb.memory"]);
+  assert.deepEqual(meta.providers["aweb.memory"], { reader: [process.execPath, reader, "the-log"] });
+  assert.match(readFileSync(join(home, "TASK.md"), "utf8"), new RegExp(`Memory: what agents of your soul did before you[^]*helper: 1 session before this one \\| the-log \\| card \\| --agent \\| ${meta.instance}\\n`));
+  const helper = org.spawn("helper", "--team", "product");
+  assert.equal(helper.meta.providers?.["aweb.memory"], undefined, "a soul without the capability takes nothing of it");
+  org.write(`${text}defaults: { capabilities: [aweb.memory] }\n`);
+  const quiet = org.spawn("helper", "--team", "product");
+  assert.equal(quiet.error, undefined, JSON.stringify(quiet.error));
+  assert.deepEqual(Object.keys(quiet.meta.modules), ["aweb.memory"]);
+  assert.doesNotMatch(readFileSync(join(quiet.home, "TASK.md"), "utf8"), /Memory:/);
+});
+
 test("every start takes the messaging that comes with aweb, which the file neither names nor changes", (t) => {
   const org = organisation(t);
   const souls = repository(org.base, "souls", { souls: ["helper"], messaging: true });

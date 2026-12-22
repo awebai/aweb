@@ -120,7 +120,11 @@ below it, reads the organisation from it:
   that has it, else from a package;
 - every soul takes the `aweb.messaging` that comes with aweb, at aweb's own
   version, unless its `soul.yaml` says `messaging: none`. The file does not name
-  its package, `oats.framework`, and is refused if it does.
+  its package, `oats.framework`, and is refused if it does;
+- `memory: { reader: [<command>, <argument>, …] }` names the command that reads
+  the organisation's sessions, for the souls that take `aweb.memory`. The file
+  is the one an agent's own machine holds, so this counts as a host setting
+  ([The session reader](session-reader.md)).
 
 `aweb spawn` there joins the agent to its team and needs no settings. It checks,
 with aweb, that the person signed in on this machine is a member of the team
@@ -760,13 +764,17 @@ The merged payload is the manifest's setting defaults ⊕ the workspace's
 `messaging:` (for the messaging-slot capability only) or `tasks:` (for the
 tasks-slot capability only) ⊕ soul slot payload ⊕ `local.settings[cap]` ⊕
 `spawn.providers[cap]` — objects deep-merge, later wins on scalars and arrays.
+In an [organisation's directory](#aweb-orgyaml-an-organisations-directory),
+`aweb-org.yaml` holds the host layer of one capability: its `memory:` is the
+`reader` of `aweb.memory`.
 There is no workspace `knowledge:` payload. A workspace `tasks:` needs a kernel
 with the feature `workspace-tasks-payload`: an older one refuses the file
 (unknown property). The provider's own `binding` contract (its readiness
 check) runs over the merged payload.
 
 A capability's manifest may pin a setting to one of these layers. A key it
-marks `hostOnly` comes only from `oats-local.yaml`; a key it marks
+marks `hostOnly` comes only from `oats-local.yaml` (or an organisation's
+`memory:`, above); a key it marks
 `committedOnly` never comes from `oats-local.yaml` or `--provider`: it is set
 in the workspace's `messaging:` or `tasks:`, a soul's slot payload, or left at
 the manifest default, so every deployment shares one value. Either one set in

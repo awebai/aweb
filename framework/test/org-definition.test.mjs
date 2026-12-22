@@ -20,7 +20,7 @@ teams:
 `), {
     valid: true, problems: [],
     definition: {
-      organization: "acme.com", everyAgentAnswersToAPerson: true, repositories: [], packages: [], defaultCapabilities: [],
+      organization: "acme.com", everyAgentAnswersToAPerson: true, repositories: [], packages: [], defaultCapabilities: [], sessionReader: null,
       teams: [{ name: "admin", teamId: "admin:acme.com", repositories: [], souls: [], machines: [], permanentAgents: [], automations: [], operations: [], warmCoordinator: null }],
     },
   });
@@ -122,6 +122,28 @@ for (const [name, text, pointer] of [
   ["a name no operation has", "organization: acme.com\nteams:\n  admin: { operations: [teams.rotate, nonsense] }\n", "/teams/admin/operations/1"],
   ["an operation in two teams", "organization: acme.com\nteams:\n  admin: { operations: [teams.rotate] }\n  b: { operations: [teams.create, teams.rotate] }\n", "/teams/b/operations/1"],
 ]) test(`${name} is refused at its place`, () => assert.deepEqual(at(text), [pointer]));
+
+test("the session reader is one command of 1 to 8 plain words", () => {
+  const read = (memory) => parse(`organization: acme.com\nmemory: ${memory}\nteams: { admin: {} }\n`);
+  for (const [memory, reader] of [["{ reader: [sessions-of, the-log] }", ["sessions-of", "the-log"]], ["{ reader: [/opt/log/bin/read, --as=agent@acme.com, a:b, 5%] }", ["/opt/log/bin/read", "--as=agent@acme.com", "a:b", "5%"]],
+    [`{ reader: [${Array(8).fill("w").join(", ")}] }`, Array(8).fill("w")]]) {
+    const { valid, problems, definition } = read(memory);
+    assert.deepEqual([valid, problems, definition?.sessionReader], [true, [], reader], memory);
+  }
+  for (const [memory, pointer, message] of [
+    ["{}", "/memory", /memory names no reader/], ["[sessions-of]", "/memory", /./], ["{ reader: [r], store: s }", "/memory/store", /store is not a field here/],
+    ["{ reader: sessions-of the-log }", "/memory/reader", /./], ["{ reader: [] }", "/memory/reader", /1 to 8 words/], [`{ reader: [${Array(9).fill("w").join(", ")}] }`, "/memory/reader", /1 to 8 words/],
+    ["{ reader: [sessions-of, 7] }", "/memory/reader/1", /plain word/], ['{ reader: [sessions-of, "the log"] }', "/memory/reader/1", /plain word/], ['{ reader: [sessions-of, "$(id)"] }', "/memory/reader/1", /plain word/],
+    ['{ reader: ["a;b"] }', "/memory/reader/0", /plain word/], ['{ reader: [""] }', "/memory/reader/0", /plain word/],
+    ["{ reader: [--help] }", "/memory/reader/0", /not a command/], ["{ reader: [bin/read] }", "/memory/reader/0", /not a command/], ["{ reader: [./read] }", "/memory/reader/0", /not a command/],
+  ]) {
+    const { valid, problems, definition } = read(memory);
+    assert.equal(valid, false, memory);
+    assert.equal(definition, undefined, memory);
+    assert.equal(problems[0].pointer, pointer, `${memory}: ${JSON.stringify(problems)}`);
+    assert.match(problems[0].message, message, memory);
+  }
+});
 
 test("owners are not needed when agents need not answer to a person", () => {
   assert.deepEqual(at(withRule("false", "souls: [s], machines: { m: {} }, permanent-agents: { a: { soul: s } }, automations: { n: { soul: s, runs: m, schedule: \"0 6 * * *\" } }")), []);

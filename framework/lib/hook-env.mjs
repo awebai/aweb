@@ -65,7 +65,7 @@ export function teamEnv(resolved) {
 }
 export function withoutAmbientHookFacts(env) {
   // (OATS_PREVIOUS_BACKEND: a launch hook's, from the home's receipt; absent means a first launch.)
-  const { OATS_LAUNCH_PREVIEW: _ambient, OATS_HARNESS_EXECUTABLE: _inherited, OATS_SPAWNER_HOME: _spawner, OATS_PREVIOUS_BACKEND: _previous, ...rest } = env;
+  const { OATS_LAUNCH_PREVIEW: _ambient, OATS_HARNESS_EXECUTABLE: _inherited, OATS_SPAWNER_HOME: _spawner, OATS_FOR_THREAD: _tie, OATS_PREVIOUS_BACKEND: _previous, ...rest } = env;
   return rest;
 }
 /** The environment one capability's lifecycle hook runs with: the invoker's own
@@ -77,8 +77,9 @@ export function lifecycleHookEnv(event, cap, { home, instance, agentName, soulDi
   return {
     // OATS_LAUNCH_PREVIEW is the kernel's to give (prepareLaunchHooks), never
     // inherited: a real start's hook must not read an ambient one as a preview.
-    // Nor are OATS_HARNESS_EXECUTABLE and OATS_SPAWNER_HOME (spawn's
-    // callerSpawner): a hook started from inside an instance must not read its caller's.
+    // Nor are OATS_HARNESS_EXECUTABLE, OATS_SPAWNER_HOME (spawn's callerSpawner)
+    // and OATS_FOR_THREAD (the spawn's thread tie): a hook started from inside an
+    // instance must not read its caller's.
     ...withoutAmbientHookFacts(process.env),
     // OATS_INSTANCE_HOME is the runtime-neutral contract name for the
     // instance home (absolute). OATS_HOME predates it and stays as a
