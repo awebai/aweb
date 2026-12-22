@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -30,12 +31,16 @@ type machineRemoveOutput struct {
 	Status  string `json:"status"`
 	ID      string `json:"did_aw,omitempty"`
 	HumanID string `json:"human_id,omitempty"`
+	// Stopped is the agents remove stopped in the organisation's directory
+	// it ran in; NotStopped each one it could not stop there, with why.
+	Stopped    []string `json:"stopped,omitempty"`
+	NotStopped []string `json:"not_stopped,omitempty"`
 }
 
 func newMachineRemoveCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "remove",
-		Short: "Remove this machine, so that it can be added again: the agents started on it stop",
+		Short: "Remove this machine, so that it can be added again: the agents started on it stop working",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if flag := cmd.Flag("identity-home"); flag != nil && flag.Changed {
@@ -58,7 +63,14 @@ func (o machineRemoveOutput) lines() string {
 	if selected, err := personlocal.Selected(); err == nil {
 		next = fmt.Sprintf("To add it for %s, run:\n\n  aweb machine add\n", selected.Name())
 	}
-	return "This machine is removed: the agents started on it no longer run.\n" + next
+	text := "This machine is removed.\n"
+	if len(o.Stopped) > 0 {
+		text += "Stopped here: " + strings.Join(o.Stopped, ", ") + ".\n"
+	}
+	for _, failed := range o.NotStopped {
+		text += "Not stopped: " + failed + ".\n"
+	}
+	return text + elsewhereStops + next
 }
 
 // executeMachineRemove removes this machine: the machine revokes its own ID
@@ -135,7 +147,7 @@ func executeMachineRemove(ctx context.Context, at machineRemover, resolver awid.
 			owner = name
 		}
 	}
-	question := fmt.Sprintf("Remove this machine, added by %s? Every agent started on it stops, %s's included, until the machine is added again. [y/N] ", owner, owner)
+	question := fmt.Sprintf("Remove this machine, added by %s? Every agent started on it stops working, %s's included: those in this directory now, the others within a minute. [y/N] ", owner, owner)
 	ok, err := at.Confirm(question)
 	if err != nil {
 		return machineRemoveOutput{}, err
@@ -158,7 +170,11 @@ func executeMachineRemove(ctx context.Context, at machineRemover, resolver awid.
 	if _, err := registry.RevokeIDCertificateAt(ctx, identity.RegistryURL, leaf.Domain(), leaf.ID(), awid.KeySigner(key), &head, nil); err != nil {
 		return machineRemoveOutput{}, fmt.Errorf("the registry did not revoke this machine, so nothing was removed: %w", err)
 	}
-	return out, clearMachineHome(root)
+	if err := clearMachineHome(root); err != nil {
+		return out, err
+	}
+	out.Stopped, out.NotStopped = stopAgentsHere(ctx)
+	return out, nil
 }
 
 // clearMachineHome removes the whole machine home: a partial clear would let
@@ -201,7 +217,7 @@ func removeUnfinishedMachine(ctx context.Context, root string, at machineRemover
 	}
 	question := "This machine's add stopped before it finished. Clear it, so that it can be added afresh? [y/N] "
 	if head != "" {
-		question = "This machine's add stopped before it finished, but the machine is registered. Remove it? Any agent started on it stops. [y/N] "
+		question = "This machine's add stopped before it finished, but the machine is registered. Remove it? Any agent started on it stops working. [y/N] "
 	}
 	ok, err := at.Confirm(question)
 	if err != nil {
@@ -219,7 +235,14 @@ func removeUnfinishedMachine(ctx context.Context, root string, at machineRemover
 			return machineRemoveOutput{}, fmt.Errorf("the registry did not revoke this machine, so nothing was removed: %w", err)
 		}
 	}
-	return machineRemoveOutput{Status: "removed", ID: identity.StableID}, clearMachineHome(root)
+	out := machineRemoveOutput{Status: "removed", ID: identity.StableID}
+	if err := clearMachineHome(root); err != nil {
+		return out, err
+	}
+	if head != "" {
+		out.Stopped, out.NotStopped = stopAgentsHere(ctx)
+	}
+	return out, nil
 }
 
 // liveMachineCertificate is the domain and current certificate of id at
