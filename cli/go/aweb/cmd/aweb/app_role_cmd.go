@@ -207,7 +207,7 @@ func verifyHolderEvidence(ctx context.Context, e *holderCredentialExport, teamID
 	}
 	team, err := owner.registry.GetTeam(ctx, owner.pin, domain, name, owner.key)
 	if err != nil {
-		return nil, withErrorCode("principal_status_unavailable", fmt.Errorf("read team %s from the registry: %w", teamID, err))
+		return nil, withErrorCode("principal_status_unavailable", fmt.Errorf("team %s could not be read at its registry, so its membership is unknown; nothing was signed. Retry shortly: %w", teamID, err))
 	}
 	// The registry's list of active certificates, read next, stands for
 	// registration.
@@ -220,7 +220,7 @@ func verifyHolderEvidence(ctx context.Context, e *holderCredentialExport, teamID
 	}
 	active, err := owner.registry.ListCertificates(ctx, owner.pin, domain, name, true, owner.key)
 	if err != nil {
-		return nil, withErrorCode("principal_status_unavailable", fmt.Errorf("list team %s's certificates: %w", teamID, err))
+		return nil, withErrorCode("principal_status_unavailable", fmt.Errorf("team %s's certificates could not be listed at its registry, so its membership is unknown; nothing was signed. Retry shortly: %w", teamID, err))
 	}
 	current := false
 	for _, c := range active {
@@ -231,7 +231,7 @@ func verifyHolderEvidence(ctx context.Context, e *holderCredentialExport, teamID
 	if !current {
 		return nil, notMember("the certificate is not an active certificate of the team")
 	}
-	kind, err := holderKind(ctx, e, cert, owner, resolver)
+	kind, err := holderKind(ctx, e, cert, teamID, owner, resolver)
 	if err != nil {
 		return nil, err
 	}
@@ -242,7 +242,7 @@ func verifyHolderEvidence(ctx context.Context, e *holderCredentialExport, teamID
 // returns its kind, which must be human. The holder's enrollment and its ID
 // tree's status are read at the team's pin, independently of the exported
 // chain (nearestHumanOf reads a member the same way).
-func holderKind(ctx context.Context, e *holderCredentialExport, cert *awid.TeamCertificate, owner teamController, resolver awid.TXTResolver) (string, error) {
+func holderKind(ctx context.Context, e *holderCredentialExport, cert *awid.TeamCertificate, teamID string, owner teamController, resolver awid.TXTResolver) (string, error) {
 	unavailable := func(err error) error { return withErrorCode("principal_status_unavailable", err) }
 	certificates, _ := e.IDChain["certificates"].([]any)
 	domain := ""
@@ -251,9 +251,15 @@ func holderKind(ctx context.Context, e *holderCredentialExport, cert *awid.TeamC
 		inner, _ := last["certificate"].(map[string]any)
 		domain, _ = inner["domain"].(string)
 	}
+	// The holder's ID is read at the team's registry only (aweb-cli.md
+	// section 2.4): an ID that registry does not hold is a known limit of
+	// this version, said as one, and kept apart from an outage.
 	resolution, err := owner.registry.ResolveKeyAt(ctx, owner.pin, e.Principal)
+	if registryHasNo(err) {
+		return "", unavailable(fmt.Errorf("%s's ID is at another registry than team %s's (%s); this version designates only holders whose ID is at the team's registry, so it cannot designate them yet", e.Principal, teamID, owner.pin))
+	}
 	if err != nil || resolution == nil {
-		return "", unavailable(fmt.Errorf("the holder's ID could not be read at the team's registry: %v", err))
+		return "", unavailable(fmt.Errorf("%s's ID could not be read at team %s's registry (%s); nothing was signed. Retry shortly: %v", e.Principal, teamID, owner.pin, err))
 	}
 	enrollment := resolution.IDTreeEnrollmentOf(e.Principal, cert.MemberDIDKey, time.Now())
 	opts := idexchange.WhoOptions{
