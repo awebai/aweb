@@ -251,11 +251,28 @@ class Walk:
     def at_terminal(self, command, at, who=PERSON, rules=(), quiet=None, step=None):
         """COMMAND at a real terminal; its output. With QUIET, a label, only
         the label and the exit status are printed, even on failure."""
-        WHERE["step"] = (
-            f"({quiet})" if quiet else step or "terminal: " + label(command.split())
-        )
+        own = f"({quiet})" if quiet else step or "terminal: " + label(command.split())
+        WHERE["step"] = own
         say(f"$ ({quiet})" if quiet else f"$ {command}")
-        answer = terminal(
+        try:
+            answer = self._terminal(command, at, who, rules)
+        finally:
+            # A rule's nested call (a Mailpit read) sets the step; whatever
+            # follows this call, it is this call's.
+            WHERE["step"] = own
+        if quiet:
+            say(f"exit {answer['exit']}")
+            if answer["exit"] != 0 or answer["error"]:
+                WHERE["terminal"] = terminal_outcome(answer)
+                raise SystemExit(f"{quiet}: exit {answer['exit']}")
+            return answer["stdout"]
+        say(json.dumps(answer, indent=1).replace("\\n", "\n"))
+        if answer["exit"] != 0 or answer["error"]:
+            raise SystemExit(f"{command}: exit {answer['exit']}, {answer['error']}")
+        return answer["stdout"]
+
+    def _terminal(self, command, at, who, rules):
+        return terminal(
             ["docker", "exec", "-it", "-w", at, who, "bash", "-lc", command],
             [
                 *rules,
@@ -270,18 +287,6 @@ class Walk:
             ],
             timeout=180,
         )
-        if quiet:
-            say(f"exit {answer['exit']}")
-            if answer["exit"] != 0 or answer["error"]:
-                # A nested call (a rule reading Mailpit) may have set the step.
-                WHERE["step"] = f"({quiet})"
-                WHERE["terminal"] = terminal_outcome(answer)
-                raise SystemExit(f"{quiet}: exit {answer['exit']}")
-            return answer["stdout"]
-        say(json.dumps(answer, indent=1).replace("\\n", "\n"))
-        if answer["exit"] != 0 or answer["error"]:
-            raise SystemExit(f"{command}: exit {answer['exit']}, {answer['error']}")
-        return answer["stdout"]
 
     def start_person(self, who=PERSON):
         run(
@@ -369,17 +374,24 @@ class Walk:
                 in [a.get("Address", "").lower() for a in m.get("To") or []]
             ]
             if mine:
-                read = json.loads(self.person(
-                    "curl", "-sS", "-m", "5", MAILPIT["message"].replace("{message_id}", mine[0]["ID"]),
-                    who=BOB, quiet="the mail check's mail to Bob",
-                ))  # fmt: skip
+                try:
+                    read = json.loads(self.person(
+                        "curl", "-sS", "-m", "5", MAILPIT["message"].replace("{message_id}", mine[0]["ID"]),
+                        who=BOB, quiet="the mail check's mail to Bob",
+                    ))  # fmt: skip
+                except (
+                    SystemExit
+                ):  # an Exception, so the terminal records it as its error
+                    raise RuntimeError(
+                        "the mail check's mail to Bob could not be read"
+                    ) from None
                 found = re.findall(
                     r"^Your code for \S+ is (\d{12})\r?$", read["Text"], re.M
                 )
                 assert len(found) == 1, "the mail check's mail names no single code"
                 return found[0]
             time.sleep(2)
-        raise SystemExit("the mail check sent Bob no code")
+        raise RuntimeError("the mail check sent Bob no code")
 
     def people(self):
         """The guide's "Give your people IDs": the two services, the people
