@@ -1,5 +1,6 @@
-"""Run on the Merak SSH host. One flock covers the whole guest lifetime."""
+"""Run on the Merak SSH host, with exclusive or bounded guest slots."""
 
+from contextlib import contextmanager, ExitStack
 import fcntl
 import hashlib
 import json
@@ -18,6 +19,11 @@ LABEL = "aweb.merak.run"
 # QEMU's own memory beyond the guest's.
 QEMU_OVERHEAD_MIB = 4096
 DOCKER_TIMEOUT_SECONDS = 120
+BOUNDED_SLOTS = (1, 2)
+
+
+class SlotRefused(ValueError):
+    """Admission failed before this run acquired any guest resources."""
 
 
 def host_capacity():
@@ -191,27 +197,191 @@ def with_slot_receipt(run, closure):
     return closure
 
 
+def slot_limits(slot):
+    if (
+        not isinstance(slot, dict)
+        or set(slot) != {"number", "cpus", "memory_mib"}
+        or any(type(value) is not int for value in slot.values())
+        or slot["number"] not in BOUNDED_SLOTS
+        or slot["cpus"] < 1
+        or slot["memory_mib"] < 1024
+    ):
+        raise SlotRefused("invalid Merak slot or resource limits")
+    return slot["number"], slot["cpus"], slot["memory_mib"]
+
+
+@contextmanager
+def lock_file(name, mode, *, wait=False):
+    with (ROOT / name).open("a") as lock:
+        while True:
+            try:
+                fcntl.flock(lock, mode | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if not wait:
+                    raise SlotRefused("Merak slot is in use") from None
+                if select.select([sys.stdin], [], [], 2)[0]:
+                    yield None
+                    return
+        yield lock
+
+
+def claim_path(number):
+    return ROOT / f"slot-{number}.claim.json"
+
+
+def claims():
+    """Read the slot allocations with the admission lock held."""
+    found = {}
+    for number in BOUNDED_SLOTS:
+        path = claim_path(number)
+        try:
+            claim = json.loads(path.read_bytes())
+        except FileNotFoundError:
+            continue
+        if not isinstance(claim, dict):
+            raise SlotRefused("invalid recorded Merak slot allocation")
+        run = claim.get("run")
+        limits = {key: value for key, value in claim.items() if key != "run"}
+        if (
+            not isinstance(run, str)
+            or not RUN.fullmatch(run)
+            or slot_limits(limits)[0] != number
+        ):
+            raise SlotRefused("invalid recorded Merak slot allocation")
+        found[number] = claim
+    if len({claim["run"] for claim in found.values()}) != len(found):
+        raise SlotRefused("duplicate recorded Merak run")
+    return found
+
+
+@contextmanager
+def admission_lock():
+    # Short lock for reading or updating resource allocations, never guest work.
+    with (ROOT / "admission.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def write_receipt(path, value):
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(value))
+    temporary.replace(path)
+
+
+def close_run(run, store):
+    path = ROOT / (run + ".closure.json")
+    job = ROOT / "runs" / run
+    if not path.exists():
+        closure = remove_guest(job)
+        write_receipt(path, closure)
+        return closure
+    if job.exists() or job.is_symlink():
+        raise ValueError("closed Merak run still has a guest directory")
+    closure = json.loads(path.read_bytes())
+    if closure.pop("finalization_pending", False):
+        settle_dataset(store, closure)
+        # Preserve the receipt without inventing a slot release time.
+        closure["slot_verdict"] = "unverified"
+        store.durable_json(path, closure)
+    return with_slot_receipt(run, closure)
+
+
+def clear_slot(number, run):
+    with admission_lock():
+        claim = claims().get(number)
+        if claim is not None and claim["run"] == run:
+            claim_path(number).unlink()
+
+
+@contextmanager
+def guest_slot(spec, store):
+    run = spec["run"]
+    slot = spec.get("slot")
+    if slot is None:
+        # Preserve exclusion with deployed helpers that still take this lock
+        # exclusively. Whole-host runs and the dataset store remain exclusive.
+        with lock_file("slot.lock", fcntl.LOCK_EX, wait=True) as lock:
+            if lock is None:
+                yield None
+                return
+            with admission_lock():
+                previous = claims()
+            for number, claim in previous.items():
+                close_run(claim["run"], store)
+                clear_slot(number, claim["run"])
+            yield lock, *guest_size(*host_capacity())
+        return
+
+    number, cpus, memory_mib = slot_limits(slot)
+    if spec.get("harness"):
+        raise SlotRefused("Merak harness requires the whole host")
+    with (
+        lock_file("slot.lock", fcntl.LOCK_SH),
+        lock_file(f"slot-{number}.lock", fcntl.LOCK_EX) as lock,
+    ):
+        with admission_lock():
+            previous = claims().get(number)
+        if previous:
+            close_run(previous["run"], store)
+            clear_slot(number, previous["run"])
+        with admission_lock():
+            active = claims()
+            accounted = {claim["run"] for claim in active.values()}
+            jobs = {
+                job.name for job in (ROOT / "runs").iterdir() if RUN.fullmatch(job.name)
+            }
+            if jobs - accounted:
+                raise SlotRefused("unreconciled whole-host Merak run")
+            if run in accounted or (ROOT / (run + ".closure.json")).exists():
+                raise SlotRefused("Merak run identity is already recorded")
+            host_cpus, whole_memory = guest_size(*host_capacity())
+            total_cpus = cpus + sum(c["cpus"] for c in active.values())
+            total_memory = (
+                memory_mib
+                + QEMU_OVERHEAD_MIB
+                + sum(c["memory_mib"] + QEMU_OVERHEAD_MIB for c in active.values())
+            )
+            if (
+                total_cpus > host_cpus
+                or total_memory > whole_memory + QEMU_OVERHEAD_MIB
+            ):
+                raise SlotRefused("Merak allocations exceed host CPU or memory reserve")
+            write_receipt(claim_path(number), {"run": run, **slot})
+        try:
+            yield lock, cpus, memory_mib
+        finally:
+            # A failed close can lose the directory before recording its receipt.
+            # Keep the allocation so reconciliation can still find its slot.
+            job = ROOT / "runs" / run
+            if (ROOT / (run + ".closure.json")).exists() and not (
+                job.exists() or job.is_symlink()
+            ):
+                clear_slot(number, run)
+
+
 def reconcile(run, store):
     if not RUN.fullmatch(run):
         raise ValueError("invalid reconciliation identity")
     path = ROOT / (run + ".closure.json")
     closure = json.loads(path.read_bytes()) if path.exists() else {}
     if closure and not closure.get("finalization_pending"):
+        job = ROOT / "runs" / run
+        if job.exists() or job.is_symlink():
+            raise ValueError("closed Merak run still has a guest directory")
         return with_slot_receipt(run, closure)
-    with (ROOT / "slot.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if not path.exists():
-            closure = remove_guest(ROOT / "runs" / run)
-            path.write_text(json.dumps(closure))
-            return closure
-        closure = json.loads(path.read_bytes())
-        if closure.pop("finalization_pending", False):
-            settle_dataset(store, closure)
-            # The helper died before recording slot release. Preserve the
-            # exact resource and publication receipts, without inventing a time.
-            closure["slot_verdict"] = "unverified"
-            store.durable_json(path, closure)
-        return with_slot_receipt(run, closure)
+    with admission_lock():
+        number = next((n for n, c in claims().items() if c["run"] == run), None)
+    if number is None:
+        with lock_file("slot.lock", fcntl.LOCK_EX):
+            return close_run(run, store)
+    with (
+        lock_file("slot.lock", fcntl.LOCK_SH),
+        lock_file(f"slot-{number}.lock", fcntl.LOCK_EX),
+    ):
+        closure = close_run(run, store)
+        clear_slot(number, run)
+        return closure
 
 
 def serve(spec, dataset_store=None):
@@ -223,25 +393,23 @@ def serve(spec, dataset_store=None):
     duration = spec["duration"]
     if type(duration) is not int or not 0 < duration <= 86400:
         raise ValueError("invalid guest lifetime")
-    cpus, memory_mib = guest_size(*host_capacity())
     runs = ROOT / "runs"
     runs.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with (ROOT / "slot.lock").open("a") as lock:
-        # Do not hold an SSH connection in the queue after its caller disconnects.
-        while True:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                if select.select([sys.stdin], [], [], 2)[0]:
-                    return
-        # The exclusive lock is inherited by no guest. A stale directory belongs
-        # to a previous interrupted controller; reconcile its exact run first.
+    with ExitStack() as stack:
+        try:
+            allocation = stack.enter_context(guest_slot(spec, dataset_store))
+        except SlotRefused as exc:
+            notify(run=run, refused=str(exc), before_allocation=True)
+            return
+        if allocation is None:
+            return
+        lock, cpus, memory_mib = allocation
+        slot = spec.get("slot")
         slot_start = time.monotonic()
-        for stale in sorted(runs.iterdir()):
-            if RUN.fullmatch(stale.name):
-                receipt = remove_guest(stale)
-                (ROOT / (stale.name + ".closure.json")).write_text(json.dumps(receipt))
+        if slot is None:
+            for stale in sorted(runs.iterdir()):
+                if RUN.fullmatch(stale.name):
+                    close_run(stale.name, dataset_store)
         base = ROOT / "base" / (spec["base"] + ".raw")
         if base.is_symlink() or not base.is_file() or base.stat().st_mode & 0o222:
             raise ValueError("base disk must be a read-only regular file")
@@ -249,6 +417,8 @@ def serve(spec, dataset_store=None):
             if hashlib.file_digest(stream, "sha256").hexdigest() != spec["base"]:
                 raise ValueError("base image digest mismatch")
         job = runs / run
+        if (ROOT / (run + ".closure.json")).exists():
+            raise ValueError("Merak run identity is already recorded")
         before = shutil.disk_usage(runs).free
         job.mkdir(mode=0o700)
         (job / "owner").write_text(run)
@@ -337,6 +507,7 @@ def serve(spec, dataset_store=None):
                 "--read-only",
                 "--tmpfs",
                 "/tmp",
+                *(("--cpus", str(cpus)) if slot else ()),
                 "--memory",
                 f"{memory_mib + QEMU_OVERHEAD_MIB}m",
                 "--memory-swap",
@@ -361,6 +532,7 @@ def serve(spec, dataset_store=None):
                 egress=egress,
                 base=spec["base"],
                 disk_free_before=before,
+                **({"slot": slot["number"]} if slot else {}),
             )
             # EOF (including lost controller) and deadline take the same cleanup path.
             if request:
@@ -379,10 +551,27 @@ def serve(spec, dataset_store=None):
                 metrics["launcher_cgroup_sample"] = "skipped_for_cleanup"
             else:
                 try:
-                    metrics["launcher_cgroup_peak_bytes"] = int(
-                        docker("exec", identifier, "cat", "/sys/fs/cgroup/memory.peak")
+                    counters = docker(
+                        "exec",
+                        identifier,
+                        "cat",
+                        "/sys/fs/cgroup/memory.peak",
+                        *(("/sys/fs/cgroup/cpu.stat",) if slot else ()),
+                    ).splitlines()
+                    metrics["launcher_cgroup_peak_bytes"] = int(counters[0])
+                    metrics.update(
+                        {
+                            f"launcher_cpu_{name}": int(value)
+                            for name, value in map(str.split, counters[1:])
+                            if name in {"usage_usec", "nr_throttled", "throttled_usec"}
+                        }
                     )
-                except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                except (
+                    IndexError,
+                    ValueError,
+                    OSError,
+                    subprocess.SubprocessError,
+                ) as exc:
                     metrics["launcher_cgroup_error"] = type(exc).__name__
         finally:
             closure = remove_guest(job)
@@ -419,7 +608,7 @@ def serve(spec, dataset_store=None):
                     {"slot_seconds": elapsed, "slot_verdict": verdict},
                 )
             else:
-                path.write_text(json.dumps(closure))
+                write_receipt(path, closure)
             notify(cleanup=run if request else closure)
 
 
