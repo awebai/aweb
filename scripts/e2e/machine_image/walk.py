@@ -247,7 +247,8 @@ class Walk:
 
     def root(self, script):
         """The walk's own looking, as root, stopping at the first thing that fails."""
-        return self.person("sudo bash -c " + shlex.quote("set -eu\n" + script))
+        # From /, which agent can stand in: the person's own home is closed to it.
+        return self.person("sudo bash -c " + shlex.quote("set -eu\ncd /\n" + script))
 
     def restart(self):
         before = self.person("cat /proc/sys/kernel/random/boot_id")
@@ -317,7 +318,9 @@ class Walk:
         names = [command.split()[0] for command in commands]
         assert names == ["aweb", *HARNESSES], names
         found = self.person(
-            f"sudo -iu agent sh -c 'command -v {' '.join(names)}'"
+            "sudo -iu agent sh -c '"
+            + " && ".join(f"command -v {name}" for name in names)
+            + "'"
         ).split()
         assert found == [
             "/home/agent/.local/bin/aweb",
@@ -338,7 +341,10 @@ class Walk:
         self.restart()
         # The wake service is `aweb machine add`'s to start, with a person signed in. What the script
         # owes it is this: agent's own systemd runs from boot, with no session of agent's.
-        self.root('systemctl is-active --wait "user@$(id -u agent).service"')
+        self.root(
+            'unit="user@$(id -u agent).service"; for i in $(seq 90); do '
+            'systemctl is-active --quiet "$unit" && break; sleep 2; done; systemctl is-active "$unit"'
+        )
         sessions = self.root("loginctl list-sessions --no-legend")
         assert "agent" not in sessions, sessions
         say("\nWALKED")
