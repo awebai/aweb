@@ -136,7 +136,6 @@ func runHostedJoin(cmd *cobra.Command, input *hostedJoinInput, raw string, perso
 		}
 	}
 	if address == "" {
-		// The first-run analysis, J28.
 		// The first-run analysis, J28. The person reruns their own command, so
 		// the flags they gave stay (aweb-expert-reviewer's return of PR 586).
 		return usage("This invitation is for an email address, and aweb needs to know which. Run the same command again with --address and the address it was sent to added, and paste the invitation again.")
