@@ -63,6 +63,9 @@ func TestAgentsOfARemovedMachineAreToldSo(t *testing.T) {
 	defer cancel()
 	w := newFoundedWorld(t, ctx)
 	resolver := w.stack.TXTResolver()
+	prior := agentMachineResolver
+	agentMachineResolver = resolver
+	t.Cleanup(func() { agentMachineResolver = prior })
 	alice := signInHostedAs(t, ctx, w, "alice@example.test")
 	adds := noKeychain(t, alice.ID, alice.Domain, &bytes.Buffer{})
 	adds.Address, adds.Terminal = alice.Address, func() error { return nil }

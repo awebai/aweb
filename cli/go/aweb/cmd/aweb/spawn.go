@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os/exec"
 	"path/filepath"
@@ -161,6 +162,14 @@ func dispatchFrameworkCommand(root *cobra.Command, args []string) (int, bool, er
 			return 1, true, usage("--identity-home must be an absolute standing home path")
 		}
 		owner = &permanentForegroundStartup{Verb: verb, Target: frameworkArgs[0], Home: *globals.identityHome}
+	}
+	if owner == nil {
+		// An agent started on a machine since removed: aweb says so before
+		// the framework, which knows nothing of machines (aweb-aehv).
+		asJSON := globals.json || slices.Contains(frameworkArgs, "--json")
+		if exit, handled, err := beforeFrameworkVerb(context.Background(), verb, frameworkArgs, asJSON, root.OutOrStdout(), root.ErrOrStderr()); err != nil || handled {
+			return exit, true, err
+		}
 	}
 	if globals.json {
 		frameworkArgs = withFrameworkJSON(verb, frameworkArgs)
