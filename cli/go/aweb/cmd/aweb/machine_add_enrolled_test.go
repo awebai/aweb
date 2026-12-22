@@ -204,11 +204,68 @@ func TestARentedMachineIsAddedWithNobodyAtItsTerminal(t *testing.T) {
 	}
 	keptNowhere(t)
 
-	// A machine already added answers so and presents nothing.
-	again, err := executeEnrolledMachineAdd(ctx, strings.NewReader(document), resolver, 10*time.Millisecond)
-	if err != nil || again.Status != "already_added" || again.ID != out.ID || again.HumanID != out.HumanID || len(s.presented) != 1 {
-		t.Fatalf("add again: %+v, %v (presented %d times)", again, err, len(s.presented))
+	// The service that rents the machine is the one it takes its owner's
+	// requests from (aweb-aein.5). Nobody has been at it, so it has no
+	// organisation's directory yet.
+	var fed struct {
+		Service string `json:"service_url"`
 	}
+	if err := json.Unmarshal([]byte(document), &fed); err != nil {
+		t.Fatal(err)
+	}
+	recorded := func(what, directory string) {
+		t.Helper()
+		record, err := readActService(root)
+		if err != nil || record == nil || *record != (actService{Version: 1, ServiceURL: fed.Service, Directory: directory}) {
+			t.Fatalf("%s: the act service is %+v, %v; want %s with the directory %q", what, record, err, fed.Service, directory)
+		}
+	}
+	recorded("a machine just added", "")
+	if out.ActService != fed.Service || out.ActServiceNote != "" {
+		t.Fatalf("the add says its act service is %q (%q), want %s", out.ActService, out.ActServiceNote, fed.Service)
+	}
+
+	// A machine already added answers so and presents nothing. A run that
+	// was stopped before the record was written writes it then.
+	addedAgain := func(what string) {
+		t.Helper()
+		again, err := executeEnrolledMachineAdd(ctx, strings.NewReader(document), resolver, 10*time.Millisecond)
+		if err != nil || again.Status != "already_added" || again.ID != out.ID || again.HumanID != out.HumanID || again.ActService != fed.Service || len(s.presented) != 1 {
+			t.Fatalf("%s: add again: %+v, %v (presented %d times)", what, again, err, len(s.presented))
+		}
+	}
+	addedAgain("with its record")
+	recorded("added again", "")
+	if err := os.Remove(filepath.Join(root, standinghome.ActServiceFile)); err != nil {
+		t.Fatal(err)
+	}
+	addedAgain("with no record")
+	recorded("added again with no record", "")
+
+	// The directory its owner's first start made stays.
+	directory, _, err := machineStartDirectory("work:acme.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writeActService(root, fed.Service, directory, false); err != nil {
+		t.Fatal(err)
+	}
+	addedAgain("with a directory")
+	recorded("added again with a directory", directory)
+
+	// A machine set to take its owner's requests from another service is
+	// left so, and the add says it.
+	if _, err := writeActService(root, "https://elsewhere.example", "", true); err != nil {
+		t.Fatal(err)
+	}
+	var not *refusal
+	if again, err := executeEnrolledMachineAdd(ctx, strings.NewReader(document), resolver, 10*time.Millisecond); !errors.As(err, &not) || not.code != codeActServiceSet || len(s.presented) != 1 {
+		t.Fatalf("with another service recorded: %+v, %v (presented %d times)", again, err, len(s.presented))
+	}
+	if record, err := readActService(root); err != nil || record == nil || record.ServiceURL != "https://elsewhere.example" {
+		t.Fatalf("the other service's record was changed: %+v, %v", record, err)
+	}
+	keptNowhere(t)
 }
 
 // What a run that failed says never holds the secret, whatever the service
