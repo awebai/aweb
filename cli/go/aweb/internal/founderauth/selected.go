@@ -61,6 +61,9 @@ func openSelectedPerson(ctx context.Context, selection personlocal.Selection) (P
 		return none, err
 	}
 	fail := func(err error) (PersonSigner, error) { p.Close(); return none, err }
+	if held := p.Held(); held != nil && held.ID == expectedID {
+		return fail(refusal("service_custody", "The service holds this person's key, so nothing on this machine can sign as them. aweb machine add asks the service for this machine's signature; anything else that signs as the person is done in the browser."))
+	}
 	if p.ID() != expectedID || p.state.IssuerDomain != expectedDomain {
 		return fail(refusal("selected_person_mismatch", "The original sign-in home names another person; select the requested person's original custody."))
 	}
