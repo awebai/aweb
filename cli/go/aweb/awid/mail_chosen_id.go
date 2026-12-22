@@ -78,6 +78,7 @@ type chosenMail struct {
 	conversationID        string
 	subject, body         string
 	act                   string // the signed thread_act, as signed; "" for none
+	line                  string // the signed thread_line, as signed; "" for none
 	encrypted             bool
 	// opened: an encrypted stored mail whose subject and body this client
 	// read from its own copy of it; unopened says why it could not.
@@ -105,6 +106,7 @@ func plainChosenMail(signedPayload string, newThread bool) (chosenMail, bool) {
 		subject:        fields.text("subject"),
 		body:           fields.text("body"),
 		act:            string(fields["thread_act"]),
+		line:           string(fields["thread_line"]),
 	}, true
 }
 
@@ -185,6 +187,8 @@ func (ours chosenMail) differs(stored chosenMail) string {
 		return "subject"
 	case ours.act != stored.act:
 		return "act"
+	case ours.line != stored.line:
+		return "line"
 	case ours.body != stored.body:
 		return "body"
 	}

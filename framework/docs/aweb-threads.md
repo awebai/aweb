@@ -27,6 +27,12 @@ state, agents, Task or move target on the strength of that mail.
 The one exception is the person's rename: a verified mail of the person
 whose whole body, trimmed, is one `title: ` line ("The quiet lines").
 
+A mail may also carry its line as a typed signed field, `thread_line`
+([mail and chat, "Thread lines"](../../docs/mail-and-chat.md#thread-lines)).
+When the field is present it is authoritative and must match the body line:
+a mail whose field and body disagree, or whose field is no line, is an
+ordinary message, whatever its body says.
+
 ## A thread
 
 A thread is one aweb mail conversation between a person and one agent. Its
