@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LAUNCH_HARNESSES, launchShellCommand, machineLaunchConfigsFile, parseLaunchCommand, planLaunch, renderLaunchCommand, renderLaunchRecipe, resolveModelPreference, resumeConversation } from "../lib/core.mjs";
 import { tmuxActivity } from "../lib/turn-activity.mjs";
-import { opencodeModelRow, opencodeReady, opencodeShown, opencodeShowsPaste, opencodeTakesInput } from "../lib/opencode-screen.mjs";
+import { opencodeInspectState, opencodeModelRow, opencodeReady, opencodeShown, opencodeShowsPaste, opencodeTakesInput } from "../lib/opencode-screen.mjs";
 import { createLaunchPromptController, neverSettled, opencodeReadyScreens } from "../lib/launch-prompts.mjs";
 
 const base = mkdtempSync(join(tmpdir(), "oats-opencode-"));
@@ -25,6 +25,10 @@ test("an opencode model is provider/model: the first such entry, its thinking su
   assert.equal(resolveModelPreference("sonnet, openai/gpt-5.2:high, anthropic/claude-sonnet-4-5", "opencode"), "openai/gpt-5.2");
   assert.equal(resolveModelPreference("openrouter/anthropic/claude-sonnet-4-5", "opencode"), "openrouter/anthropic/claude-sonnet-4-5");
   for (const none of ["", "sonnet", "claude-sonnet-4-5:high", "/claude", "anthropic/"]) assert.equal(resolveModelPreference(none, "opencode"), "", none);
+  // A provider id is letters, digits and single dashes, so that each has a key variable no other
+  // id has: these would share one with vendor-eu, wafer-ai, anthropic.
+  assert.equal(resolveModelPreference("vendor-eu/model-a", "opencode"), "vendor-eu/model-a");
+  for (const alias of ["vendor_eu/model-b", "wafer.ai/model-c", "Anthropic/claude", "vendor--eu/x", "-vendor/x", "vendor-/x", "vendor eu/x"]) assert.equal(resolveModelPreference(alias, "opencode"), "", alias);
 });
 
 test("opencode starts as its terminal interface on a server of its own, with no prompt on its command line, and is re-rendered as written", () => {
@@ -60,6 +64,30 @@ test("the command a pane runs gives opencode its model in its configuration, con
   for (const env of [{ OPENCODE_CONFIG_CONTENT: "{}" }]) assert.equal(refused(recipe({ env: { ...env, OPENCODE_ANTHROPIC_API_KEY: "fixture-key" } }))?.code, "E_LAUNCH_ENV_CONFLICT");
 });
 
+test("an opencode launch that gives opencode a prompt at start is refused, from a launch configuration or a capability", () => {
+  const key = { OPENCODE_ANTHROPIC_API_KEY: "fixture-key" };
+  const rendered = (r) => { try { launchShellCommand(renderLaunchRecipe(r, { home: base, instance: "n" }), base, r.harness); } catch (e) { return e; } return null; };
+  const said = (e, what) => {
+    assert.equal(e?.code, "E_LAUNCH_ARG_CONFLICT", what);
+    assert.match(e.message, /opencode sends a prompt given at start before its model applies.*nothing was started/);
+    assert.equal(e.message.includes("do this"), false, "an argument's value is not printed");
+  };
+  // A launch configuration's args: refused when the launch is planned, before anything is made.
+  for (const args of [["--prompt", "do this"], ["--auto", "--prompt=do this"], ["-p", "do this"], ["-cp", "do this"], ["-p=do this"]]) {
+    said(refused({ ...recipe({ env: key }), args }), JSON.stringify(args));
+    said(rendered({ ...recipe({ env: key }), args }), JSON.stringify(args));
+  }
+  // A capability's launch arguments (a string, in the grammar of a launch command). They are the
+  // recorded contributions of a real capability, so here they are shown at the command that would
+  // run: none that carries a prompt is rendered, whatever recorded it.
+  const hooked = (launch) => ({ ...recipe({ env: key }), hooks: { launch: { opencode: launch }, env: {}, contributions: [] } });
+  for (const launch of ["--prompt 'do this'", "--print-logs -p 'do this'", "--prompt=dothis"]) said(rendered(hooked(launch)), launch);
+  // Other options pass, and another harness's -p is its own.
+  for (const args of [["--auto", "--print-logs"], ["--log-level", "debug"]]) { assert.equal(refused({ ...recipe({ env: key }), args }), null, JSON.stringify(args)); assert.equal(rendered({ ...recipe({ env: key }), args }), null); }
+  assert.equal(rendered(hooked("--print-logs")), null);
+  assert.equal(rendered({ ...recipe(), harness: "claude", model: null, args: ["-p", "x"] }), null);
+});
+
 test("an opencode launch that names no model is refused: opencode would choose a provider nobody chose", () => {
   const key = join(base, "key"); writeFileSync(key, "fixture-key\n");
   const e = refused(recipe({ model: null, env: { OPENCODE_ANTHROPIC_API_KEY: { fromFile: key } } }));
@@ -93,7 +121,14 @@ test("an opencode launch whose model's provider has no credential of its own is 
   assert.match(crossed, /no API key for openrouter, the provider of the model openrouter\/model-b, so nothing was started/);
   assert.match(crossed, /It has anthropic's \(OPENCODE_ANTHROPIC_API_KEY\), which is given to no other provider\./);
   assert.ok(crossed.endsWith("env: { OPENCODE_OPENROUTER_API_KEY: { fromFile: /absolute/path/to/the/key } } } }"), crossed);
-  assert.match(said({}, "wafer.ai/model-c"), /OPENCODE_WAFER_AI_API_KEY: \{ fromFile/);
+  // An id that would share another's key variable is no model the launch runs, whatever key is there.
+  for (const alias of ["vendor_eu/model-b", "wafer.ai/model-c", "Anthropic/claude"]) {
+    const e = refused(recipe({ model: alias, env: { OPENCODE_VENDOR_EU_API_KEY: "fixture-key", OPENCODE_WAFER_AI_API_KEY: "fixture-key", OPENCODE_ANTHROPIC_API_KEY: "fixture-key" } }));
+    assert.equal(e?.code, "E_MODEL_UNKNOWN", alias);
+    assert.match(e.message, /provider id .* lower-case letters, digits and single dashes.*nothing was started/, e.message);
+    assert.throws(() => launchShellCommand(renderLaunchRecipe(recipe({ model: alias }), { home: base, instance: "n" }), base, "opencode"), (x) => x.code === "E_MODEL_UNKNOWN");
+  }
+  assert.equal(refused(recipe({ model: "vendor-eu/model-a", env: { OPENCODE_VENDOR_EU_API_KEY: "fixture-key" } })), null);
   const key = join(base, "key"); writeFileSync(key, "fixture-key\n");
   for (const value of ["fixture-key", { fromFile: key }, { fromEnv: "SRC" }]) assert.equal(refused(recipe({ env: { OPENCODE_ANTHROPIC_API_KEY: value } }), { ...process.env, SRC: "fixture-key" }), null, JSON.stringify(value));
   // Another model of the same provider, and a launch that holds both providers' keys.
@@ -109,7 +144,9 @@ test("a lost opencode session starts fresh, and its turn is not reported", () =>
 });
 
 // Screens captured from opencode 2.6.7 in a 120x30 pane, started as the kernel starts it with the
-// model anthropic/claude-haiku-4-5 and a wrong key. Only the directory in the status row was
+// model anthropic/claude-haiku-4-5 and a wrong key. The `styled-` ones keep the terminal's colours
+// (tmux capture-pane -e), as the kernel reads a screen before it types: opencode's placeholder is
+// told from a person's words by its colour. Only the directory in the status row was
 // replaced, and the blank rows at the end dropped. What the kernel reads of opencode's screen is
 // tied to these rows: when the machine script installs another opencode version, retake the
 // captures on it and run this file and the opencode test of organisation.test.mjs against it.
@@ -126,17 +163,40 @@ test("the row under opencode's input box says which model and provider a message
   for (const none of ["", "$ \n", "Build · claude-haiku-4-5 anthropic\n"]) assert.equal(opencodeModelRow(none), null, JSON.stringify(none));
 });
 
-test("opencode is ready for its task when its empty input box is on the configured model, and takes input only on that model", () => {
+test("opencode is ready for its task when its input box shows its placeholder on the configured model", () => {
   assert.equal(opencodeReady(screen("home-ready"), MODEL), true);
   assert.equal(opencodeReady(screen("home-default-model"), MODEL), false);
   assert.equal(opencodeReady(screen("home-pasted"), MODEL), false, "a box that holds text is not an empty one");
   assert.equal(opencodeReady(screen("home-ready"), "anthropic/claude-haiku-4-5-20251001"), false);
   assert.equal(opencodeReady(screen("home-ready"), "openrouter/claude-haiku-4-5"), false);
+});
+
+test("opencode takes input only on the agent's model and an empty box, and its placeholder is empty only in its own colour", () => {
   // Input is typed on an empty box only: text there would be joined to it and submitted with it.
-  for (const name of ["home-ready", "session-after-first-message"]) assert.equal(opencodeTakesInput(screen(name), MODEL), true, name);
-  for (const name of ["home-default-model", "home-pasted", "home-pasted-two-lines", "home-pasted-lines"]) assert.equal(opencodeTakesInput(screen(name), MODEL), false, name);
-  assert.equal(opencodeTakesInput("", MODEL), false);
-  assert.equal(opencodeTakesInput(null, MODEL), false);
+  for (const name of ["styled-home-ready", "styled-session-after-first-message", "session-after-first-message"]) {
+    assert.equal(opencodeTakesInput(screen(name), MODEL), true, name);
+    assert.equal(opencodeInspectState(screen(name), MODEL), null, name);
+  }
+  // A draft, whatever its words: here one that begins as opencode's placeholder does.
+  for (const name of ["styled-home-lookalike-draft", "styled-session-draft", "styled-home-pasted-lines", "home-pasted", "home-pasted-two-lines", "home-pasted-lines"]) {
+    assert.equal(opencodeTakesInput(screen(name), MODEL), false, name);
+    assert.equal(opencodeInspectState(screen(name), MODEL), "blocked", name);
+  }
+  // The placeholder's words in a colour that was not read (a capture without colours), or in
+  // another colour than the captured one, are taken for a draft: waiting is recoverable.
+  const recoloured = screen("styled-home-ready").replace("\x1b[38;2;128;128;128mAsk anything", "\x1b[38;2;200;200;200mAsk anything");
+  assert.notEqual(recoloured, screen("styled-home-ready"));
+  for (const [name, text] of [["no colours", screen("home-ready")], ["another colour", recoloured]]) {
+    assert.equal(opencodeTakesInput(text, MODEL), false, name);
+    assert.equal(opencodeInspectState(text, MODEL), "blocked", name);
+  }
+  // Another model under the box.
+  assert.equal(opencodeTakesInput(screen("home-default-model"), MODEL), false);
+  assert.equal(opencodeInspectState(screen("home-default-model"), MODEL), "blocked");
+  assert.equal(opencodeTakesInput(screen("styled-home-ready"), "openrouter/claude-haiku-4-5"), false);
+  // No input box at all: nothing is typed, and the state is not this module's to say.
+  for (const none of ["", null, "$ \n"]) { assert.equal(opencodeTakesInput(none, MODEL), false); assert.equal(opencodeInspectState(none, MODEL), null); }
+  assert.equal(opencodeModelRow(screen("styled-home-ready")), "claude-haiku-4-5 anthropic");
 });
 
 // The controller with the tmux transport stood in, as test/launch-prompts.test.mjs has it.
@@ -191,6 +251,10 @@ test("before Enter, opencode's input box shows the paste on the agent's model: i
   assert.equal(opencodeShowsPaste(screen("home-pasted"), MODEL, pointer), true, "a line the box wrapped");
   assert.equal(opencodeShowsPaste(screen("home-pasted-two-lines"), MODEL, two), true);
   assert.equal(opencodeShowsPaste(screen("home-pasted-lines"), MODEL, five), true);
+  assert.equal(opencodeShowsPaste(screen("styled-home-pasted-lines"), MODEL, five), true);
+  // The box as it was before the paste is not the paste: the placeholder, or a draft like it.
+  assert.equal(opencodeShowsPaste(screen("styled-home-ready"), MODEL, five), false);
+  assert.equal(opencodeShowsPaste(screen("styled-home-lookalike-draft"), MODEL, five), false);
   // Not this paste: other words, another count of lines, an empty box, another model.
   assert.equal(opencodeShowsPaste(screen("home-pasted"), MODEL, two), false);
   assert.equal(opencodeShowsPaste(screen("home-pasted-lines"), MODEL, two), false);

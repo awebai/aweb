@@ -567,7 +567,7 @@ function opencodeTask(observed, { harness, home, instance, target, command, io }
   let result = observed;
   if (result.status === "completed") {
     const model = opencodeCommandModel(command);
-    try { inputSessionTarget(target, TASK_PROMPT.opencode, io, { screen: (shown, after) => opencodeScreenRefusal(home, instance, shown, model, after) }); }
+    try { inputSessionTarget(target, TASK_PROMPT.opencode, io, { styled: true, screen: (shown, after) => opencodeScreenRefusal(home, instance, shown, model, after) }); }
     catch (e) { result = { ...observed, status: "blocked", reason: `blocked: task not typed (${isKernelCode(e?.code) ? e.code : "input failed"})`, differed: { nearest: "opencode-ready", firstDifference: { index: 0, expected: opencodeShown(model), found: "" } } }; }
   }
   if (result.status === "completed") return result;
@@ -2757,7 +2757,7 @@ export function resolveModelPreference(model, harness = "pi") {
   if (harness === "opencode") {
     for (const pref of prefs) {
       const bare = pref.replace(/:[a-z]+$/i, "");
-      if (/^[^/]+\/.+$/.test(bare)) return bare;
+      if (OPENCODE_MODEL.test(bare)) return bare;
     }
     return ""; // no provider named: never a provider opencode picks by itself
   }
@@ -3003,6 +3003,28 @@ function claudeLoginCredential({ harness, launch, configEnv = {}, hooksEnv = {} 
     ? { code: "E_CLAUDE_LOGIN_CREDENTIAL", message: `Claude has a /login credential at ${join(dir, ".credentials.json")} alongside the token OATS sets. Remove that /login credential before starting. Use oats harness token set claude to provision an inference-only token.` }
     : null;
 }
+/** An opencode model the kernel runs: `<provider>/<model>`, the provider's id in lower-case
+ *  letters, digits and single dashes. Each such id has a key variable no other id has
+ *  (opencodeCredentialEnv): `vendor_eu`, `vendor.eu` and `Vendor-EU` would share `vendor-eu`'s, and
+ *  with it its key. */
+const OPENCODE_MODEL = /^[a-z0-9]+(?:-[a-z0-9]+)*\/.+$/;
+const opencodeProviderIdRefused = (model) => `opencode cannot be started on the model ${model}: the provider id before the slash must be lower-case letters, digits and single dashes (anthropic, google-vertex), so that its API key is that provider's alone; nothing was started. Give a model whose provider is written so (\`opencode models\` lists them)`;
+/** opencode's option that gives it a prompt at start, if `words` has one: `--prompt`, `-p`, with
+ *  `=value` or in a cluster of short options (`-cp`). Returned without its value. */
+function opencodePromptArg(words) {
+  for (const word of words) {
+    const option = String(word).split("=")[0];
+    if (option === "--prompt" || /^-[A-Za-z]*p[A-Za-z]*$/.test(option)) return option;
+  }
+  return null;
+}
+/** A capability's launch arguments as words (the grammar of a launch command); as written, split
+ *  at spaces, when they do not parse. */
+function opencodeHookWords(hookArgs) {
+  if (!String(hookArgs || "").trim()) return [];
+  try { return parseLaunchCommand(`harness ${hookArgs}`).tokens.slice(1).map((t) => t.value ?? t.text); } catch { return String(hookArgs).trim().split(/\s+/); }
+}
+const opencodePromptRefused = (option, where) => `${option} in ${where} would give opencode a prompt at start, and opencode sends a prompt given at start before its model applies, to a model of its own choosing; nothing was started. Remove it: the agent's task is typed once opencode shows the agent's model`;
 /** What an opencode launch must have before anything starts, since opencode itself refuses
  *  nothing (opencodeProviderEnv): a model that names its provider, and that provider's own
  *  credential in the launch's environment (opencodeCredentialEnv), with a value. Another
@@ -3010,10 +3032,13 @@ function claudeLoginCredential({ harness, launch, configEnv = {}, hooksEnv = {} 
  *  key the launch has. `configEnv` values are literals or references, read from `env` as the
  *  launch reads them; never printed. Each refusal says the one thing to do next, to a person who
  *  has not met launch configurations. */
-function opencodeLaunchRefusal({ harness, model, configEnv = {}, hooksEnv = {}, env = process.env }) {
+function opencodeLaunchRefusal({ harness, model, configEnv = {}, hooksEnv = {}, args = [], hookArgs = "", env = process.env }) {
   if (harness !== "opencode") return null;
+  const prompt = opencodePromptArg([...args, ...opencodeHookWords(hookArgs)]);
+  if (prompt) return { code: "E_LAUNCH_ARG_CONFLICT", message: opencodePromptRefused(prompt, args.some((a) => opencodePromptArg([a])) ? "the launch configuration's args" : "a capability's launch arguments") };
   if (Object.hasOwn(configEnv, OPENCODE_CONFIG_ENV) || Object.hasOwn(hooksEnv, OPENCODE_CONFIG_ENV)) return { code: "E_LAUNCH_ENV_CONFLICT", message: `${OPENCODE_CONFIG_ENV} is set by every opencode launch, which confines opencode to its model's provider, and cannot be set by a launch configuration or a capability; put opencode's settings in its own configuration file; nothing was started` };
   if (!model) return { code: "E_OPENCODE_MODEL_REQUIRED", message: opencodeModelRequired() };
+  if (!OPENCODE_MODEL.test(model)) return { code: "E_MODEL_UNKNOWN", message: opencodeProviderIdRefused(model) };
   const provider = model.slice(0, model.indexOf("/")), name = opencodeCredentialEnv(provider);
   const set = Object.hasOwn(hooksEnv, name) ? hooksEnv[name] : configEnv[name];
   const value = typeof set === "string" ? set : isLaunchEnvReference(set) ? referenceValue(set, env) : undefined;
@@ -3270,6 +3295,7 @@ function opencodeProviderEnv(tokens, modelIndex, harness) {
  *  names no provider is never run. The provider and the model are named by their ids, so that
  *  opencode's screen says which they are in words the kernel can read (lib/opencode-screen.mjs). */
 function opencodeProviderConfig(model) {
+  if (model && model.includes("/") && !OPENCODE_MODEL.test(model)) throw oatsError("E_MODEL_UNKNOWN", opencodeProviderIdRefused(model));
   if (!model || !resolveModelPreference(model, "opencode")) throw oatsError("E_OPENCODE_MODEL_REQUIRED", opencodeModelRequired());
   const provider = model.slice(0, model.indexOf("/"));
   const id = model.slice(provider.length + 1);
@@ -3280,6 +3306,9 @@ function opencodeProviderConfig(model) {
 function executionArgv(tokens, binary, harness, modelIndex) {
   const run = harness === "opencode" && modelIndex >= 0 ? tokens.filter((_, k) => k !== modelIndex && k !== modelIndex - 1) : tokens;
   const texts = run.slice(binary).map((t) => t.text);
+  // The last word on it, whatever recorded the command: no opencode is run with a prompt.
+  const prompt = harness === "opencode" ? opencodePromptArg(run.slice(binary + 1).map((t) => t.value ?? t.text)) : null;
+  if (prompt) throw oatsError("E_LAUNCH_ARG_CONFLICT", opencodePromptRefused(prompt, "its launch command"));
   if (harness === "codex") texts.splice(1, 0, CODEX_TOOL_PATH);
   return texts;
 }
@@ -3655,7 +3684,7 @@ export function planLaunch({ home, instance, meta, contextDir, agentLike, select
   else if (!owned.length) problems.push({ check: "environment", ok: true, detail: `${Object.keys(configEnv).length} value(s), references resolved on the execution host at start` });
   const login = sessionProvider ? null : claudeLoginCredential({ harness, configEnv, hooksEnv: hooks.env, launch: launchEnvironment({ configEnv, capabilities: { env: hooks.env }, removed: removedEnv, env, pane: launchEnv.pane, cwd: home }) });
   if (login?.code) fail("credentials", login.code, login.message);
-  const opencode = opencodeLaunchRefusal({ harness, model, configEnv, hooksEnv: hooks.env, env });
+  const opencode = opencodeLaunchRefusal({ harness, model, configEnv, hooksEnv: hooks.env, args: config?.args, hookArgs: hooks.launch?.[harness], env });
   if (opencode) fail("credentials", opencode.code, opencode.message);
   problems.push({ check: "model", ok: true, detail: model ? `${model} (${modelSource})` : `native default (${modelSource})` });
   // Harness package requirements: the captured providers' (bindings united
@@ -4800,7 +4829,7 @@ function* spawnBody(root, agent, o = {}) {
   // (A capability whose hook supplies the credential has not run yet; its final check remains below.)
   const credentialEnv = harness === "opencode" && model ? opencodeCredentialEnv(model.slice(0, model.indexOf("/"))) : null;
   const credentialPending = credentialEnv !== null && !Object.hasOwn(launchConfig?.env || {}, credentialEnv) && resolvedCfg.capabilities.some((cap) => cap.environment?.includes(credentialEnv) && (cap.hooks?.spawn || cap.hooks?.launch));
-  const opencodePreflight = opencodeLaunchRefusal({ harness, model, configEnv: launchConfig?.env, hooksEnv: credentialPending ? { [credentialEnv]: "pending" } : {} });
+  const opencodePreflight = opencodeLaunchRefusal({ harness, model, configEnv: launchConfig?.env, hooksEnv: credentialPending ? { [credentialEnv]: "pending" } : {}, args: launchConfig?.args });
   if (opencodePreflight) throw oatsError(opencodePreflight.code, opencodePreflight.message);
   // A configuration's executable answers the package probe (without one the
   // context-selected name does, as before: its remedies name that command),
@@ -6029,7 +6058,7 @@ ${task.trim() ? `\n## Task\n\n${task.trim()}\n` : "\nNo task was provided at spa
       const pane = paneEnvironment(socket, session, undefined, home);
       const login = claudeLoginCredential({ harness, configEnv: recipe.env, hooksEnv: hookRes.env, launch: launchEnvironment({ configEnv: recipe.env, capabilities: { env: hookRes.env }, removed: removedEnv, env: process.env, pane, cwd: home }) });
       if (login?.code) throw oatsError(login.code, login.message);
-      const opencode = opencodeLaunchRefusal({ harness, model: recipe.model, configEnv: recipe.env, hooksEnv: hookRes.env });
+      const opencode = opencodeLaunchRefusal({ harness, model: recipe.model, configEnv: recipe.env, hooksEnv: hookRes.env, args: recipe.args, hookArgs: hookRes.launch?.[harness] });
       if (opencode) throw oatsError(opencode.code, opencode.message);
       const actualEnv = launchEnvOn(pane, removedEnv);
       // The harness looked up again on that PATH. Not there: refused, and the spawn is compensated.
@@ -7878,7 +7907,7 @@ export function inputInstanceSession(home, text) {
       if (permission) throw oatsError("E_SESSION_PROMPT_OPEN", `${name} has a permission prompt open (the ${permission.producer} claim): an input's Enter would answer it, so nothing was sent. ${isFrameworkPair() ? "Answer it in the agent's own terminal, then send the input again." : `Answer it in the agent's terminal (oats session attach --home ${shellWord(s.home)}) or in your client's own prompt card, then send the input again. If no prompt is on its screen (a dialog that was refused leaves its claim), send a prompt in that terminal or clear the claim: oats instance waiting clear --producer ${permission.producer} --home ${shellWord(s.home)}`}`);
       const screen = s.meta?.harness === "antigravity" ? (shown, after) => antigravityScreenRefusal(s.home, name, shown, after)
         : s.meta?.harness === "opencode" ? (shown, after) => opencodeScreenRefusal(s.home, name, shown, opencodeCommandModel(s.meta.command), after) : undefined;
-      try { return { home: s.home, ...inputSessionTarget(s.target, text, undefined, { unsubmitted: unsubmittedPaste(s.home), screen }) }; }
+      try { return { home: s.home, ...inputSessionTarget(s.target, text, undefined, { unsubmitted: unsubmittedPaste(s.home), screen, styled: s.meta?.harness === "opencode" }) }; }
       catch (e) {
         if (e?.code === "E_SESSION_PROMPT_OPEN" || e?.code === "E_SESSION_INPUT_FAILED") throw e;
         throw oatsError("E_SESSION_INPUT_FAILED", `cannot submit session input: ${e.message}`);
@@ -9010,7 +9039,7 @@ function startSession(home, o) {
     const configEnv = Object.fromEntries(Object.entries(r.env || {}).map(([name, value]) => [name, typeof value === "string" ? value : paneEnv.find((ref) => ref.target === name)?.value]));
     const login = claudeLoginCredential({ harness: launchPlan?.harness || harness, configEnv, hooksEnv: r.hooks?.env, launch: launchEnvironment({ configEnv, capabilities: { env: r.hooks?.env }, removed, env: o.env || process.env, pane, cwd: realHome }) });
     if (login?.code) throw oatsError(login.code, login.message);
-    const opencode = opencodeLaunchRefusal({ harness: launchPlan?.harness || harness, model, configEnv, hooksEnv: r.hooks?.env });
+    const opencode = opencodeLaunchRefusal({ harness: launchPlan?.harness || harness, model, configEnv, hooksEnv: r.hooks?.env, args: r.args, hookArgs: r.hooks?.launch?.[launchPlan?.harness || harness] });
     if (opencode) throw oatsError(opencode.code, opencode.message);
   };
   loginOn(retained ? () => paneEnvironment(target.socket, target.session, o.io, realHome) : () => expectedPaneEnvironment(tmuxSessionPlan, planSession, o.io, realHome));

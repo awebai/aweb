@@ -150,9 +150,10 @@ export function createSessionPaneInspector(io) {
 }
 /** The pane's visible screen as it shows now: its rows exactly, with no history and no joined
  *  lines, as the launch-prompt transport reads it (lib/launch-prompt-transport.mjs) and as agy's
- *  screens were recorded. Throws what tmux throws. */
-export function visibleScreen(target, paneId, io) {
-  return tmux(target, ["capture-pane", "-p", "-t", paneId], io);
+ *  screens were recorded; `styled` keeps the terminal's colours (capture-pane -e), which
+ *  opencode's screen needs (lib/opencode-screen.mjs). Throws what tmux throws. */
+export function visibleScreen(target, paneId, io, { styled = false } = {}) {
+  return tmux(target, ["capture-pane", "-p", ...(styled ? ["-e"] : []), "-t", paneId], io);
 }
 // Settling gives a large bracketed paste time before the single Enter. Screen
 // bytes are observations only: neither change nor silence proves acceptance
@@ -226,12 +227,13 @@ function unchanged(a, b) {
  * `screen(text, { pasted })`: called with the agent's pane's visible screen (visibleScreen) twice.
  * First, it must approve a visible empty input line before any key is sent. An earlier paste note
  * is then cleared without a key. Just before Enter, the callback receives the text sent to tmux
- * and the screen (null if unreadable). A refusal leaves the input unsubmitted. */
-export function inputSessionTarget(target, text, io, { unsubmitted, screen } = {}) {
+ * and the screen (null if unreadable). A refusal leaves the input unsubmitted. `styled`: the
+ * screen is read with its colours. */
+export function inputSessionTarget(target, text, io, { unsubmitted, screen, styled = false } = {}) {
   const { panePid, ...state } = inspectSessionTarget(target, io, { includePid: !!unsubmitted });
   if (!state.present || state.state === "shell") throw new Error(`cannot submit input: session is ${state.state}`);
   // A guarded launch must show an empty line before it receives any key.
-  if (screen) screen(visibleScreen(target, state.paneId, io));
+  if (screen) screen(visibleScreen(target, state.paneId, io, { styled }));
   const sleep = io?.sleep || realSleep, now = io?.now || (() => performance.now());
   const wait = (ms, deadline) => { const remaining = deadline - now(); if (remaining > 0) sleep(Math.min(ms, remaining)); };
   // The note's own file: kept when the system lets it be. What a lost note costs is said where it is used.
@@ -276,7 +278,7 @@ export function inputSessionTarget(target, text, io, { unsubmitted, screen } = {
   // The caller checks the visible paste just before Enter. It receives null if the screen is unreadable.
   if (screen) {
     let shown = null;
-    try { shown = visibleScreen(target, state.paneId, io); } catch { /* null: the caller refuses it */ }
+    try { shown = visibleScreen(target, state.paneId, io, { styled }); } catch { /* null: the caller refuses it */ }
     screen(shown, { pasted: text });
   }
   tmux(target, ["send-keys", "-t", state.paneId, "Enter"], io);

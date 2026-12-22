@@ -426,7 +426,8 @@ const configured = (named?.models?.[rest.join('/')]?.name ?? 'Fixture Model') + 
 let draft = '', pasting = false, applied = false, sent = 0, last;
 const shown = () => applied && !fs.existsSync(${JSON.stringify(other)}) ? configured : 'Big Pickle OpenCode';
 const draw = () => {
-  const box = draft.includes('\\n') ? '[Pasted ~' + draft.split('\\n').length + ' lines]' : draft || (sent ? '' : 'Ask anything… "Fix a TODO in the codebase"');
+  // The placeholder in opencode's own colour; what is typed, in the box's.
+  const box = draft.includes('\\n') ? '[Pasted ~' + draft.split('\\n').length + ' lines]' : draft || (sent ? '' : '\\x1b[38;2;128;128;128mAsk anything… "Fix a TODO in the codebase"\\x1b[38;2;255;255;255m');
   last = shown();
   process.stdout.write('\\x1b[2J\\x1b[H' + ['fixture opencode', '', '  ┃', '  ┃  ' + box, '  ┃', '  ┃  Build · ' + last, '  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀', '  shift+tab agents  ctrl+p commands'].join('\\r\\n'));
   publish(${JSON.stringify(drawn)}, last);
@@ -564,8 +565,10 @@ process.stdin.on('data', keys => {
   // A person's draft in the input box: a wake would be joined to it and sent with it.
   const pane = JSON.parse(readFileSync(join(home, "instance.json"), "utf8")).tmux, at = `=${pane.session}:=${pane.window}`;
   const tmux = (...args) => execFileSync("tmux", ["-u", "-S", pane.socket, ...args], { encoding: "utf8" });
-  tmux("send-keys", "-t", at, "-l", "half a thought");
-  await waitFor("the draft on screen", () => tmux("capture-pane", "-p", "-t", at).includes("half a thought"));
+  // (It begins as opencode's placeholder does: its colour, not its words, says it is a person's.)
+  const draft = 'Ask anything… "half a thought"';
+  tmux("send-keys", "-t", at, "-l", draft);
+  await waitFor("the draft on screen", () => tmux("capture-pane", "-p", "-t", at).includes(draft));
   const { error: drafted } = run("session", "input", "--home", home, "--text-file", mail);
   assert.equal(drafted?.code, "E_SESSION_PROMPT_OPEN", JSON.stringify(drafted));
   assert.match(drafted.message, /opencode's input box holds text, and an input would be joined to it and sent with it, so nothing was sent/);

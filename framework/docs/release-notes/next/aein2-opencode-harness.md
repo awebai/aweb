@@ -16,6 +16,8 @@
   another. Its task, and every later message, is typed only while
   opencode's screen names the agent's model; a start that never shows it is
   stopped and fails, and `oats session inspect` answers `blocked` while a
-  wake would be refused. opencode runs in tmux only. A lost opencode session starts fresh; its turns are not
-  reported and its transcripts are not captured.
+  wake would be refused. opencode runs in tmux only. A provider id is
+  lower-case letters, digits and single dashes, and a launch that passes
+  opencode a prompt itself is refused. A lost opencode session starts
+  fresh; its turns are not reported and its transcripts are not captured.
   See [opencode](../souls-and-instances.md#opencode).

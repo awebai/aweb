@@ -304,7 +304,7 @@ export function inspectInstanceSession(home, { io, absentMeta, screen = false } 
   const opencode = s.meta?.harness === "opencode";
   if (screen && (onScreen || opencode) && running) {
     let shown = null;
-    try { shown = visibleScreen(s.target, observed.paneId, io); } catch { /* unread: the state stays unknown */ }
+    try { shown = visibleScreen(s.target, observed.paneId, io, { styled: opencode }); } catch { /* unread: the state stays unknown */ }
     const state = shown === null ? null : opencode ? opencodeInspectState(shown, opencodeModelOf(s.meta)) : antigravityInspectState(antigravityScreenReading(shown));
     if (state !== null) observed = { ...observed, state };
   }

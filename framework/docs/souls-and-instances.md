@@ -309,7 +309,11 @@ checked before anything is made or started:
   `anthropic/claude-haiku-4-5`, on the command, in the launch configuration
   or in the soul (`opencode models` lists them). A bare model id names no
   provider. Without a model the start is refused with
-  `E_OPENCODE_MODEL_REQUIRED`.
+  `E_OPENCODE_MODEL_REQUIRED`. The provider's id is lower-case letters,
+  digits and single dashes (`anthropic`, `google-vertex`); a model whose
+  provider is written otherwise (`wafer.ai/…`, `vendor_eu/…`) is refused
+  with `E_MODEL_UNKNOWN`, because its key's name could not be told from
+  another provider's.
 - **That provider's own API key,** in the launch's environment under a name
   that carries the provider's id: `OPENCODE_<PROVIDER>_API_KEY`, the id in
   capitals with every other character an underscore
@@ -358,7 +362,9 @@ model id the provider does not list is sent to that provider as written.
 **A message is typed only while opencode shows the agent's model.** opencode
 starts on a default model of its own and applies the configured one a moment
 later, and a prompt given on its command line is sent before that (seen on
-2.6.7). So the launcher gives it none: it waits, for up to 30 seconds, until
+2.6.7). So the launcher gives it none, and refuses a launch configuration's `args`
+or a capability's launch arguments that carry one (`--prompt`, `-p`:
+`E_LAUNCH_ARG_CONFLICT`). It waits, for up to 30 seconds, until
 the row under opencode's input box names the agent's model, and then types
 the pointer to `TASK.md`. If that row never names it, nothing is typed,
 opencode is stopped, and the start fails (`E_SPAWN_INCOMPLETE`) saying what
@@ -368,7 +374,11 @@ Enter once, and opencode takes a paste of several lines as one message. The
 screen is read first. When the row names another model (someone chose one in
 opencode's interface, say), or the input box holds text (a person's draft),
 the input is refused with `E_SESSION_PROMPT_OPEN` and nothing is typed; and
-Enter is pressed only once the box shows the paste. While the screen is so,
+Enter is pressed only once the box shows the paste. An empty box before the
+first message shows opencode's own words (`Ask anything…`), in grey: the
+colour is read, so the same words typed by a person are a draft, and where
+the colour cannot be read or is another one the box is taken to hold a
+draft. While the screen is so,
 `oats session inspect` answers `state: blocked` for the agent. The wake
 broker sends nothing to a blocked session: the mail stays unread, is offered
 again, and is delivered once the screen takes input; `aweb wake status`

@@ -14,20 +14,43 @@
 const ROW = /^\s*┃\s+\S.*? · (\S.*?)\s*$/;
 const EDGE = /^\s*╹▀+\s*$/;
 const BOX = /^\s*┃(.*)$/;
-/** The words opencode shows, in an empty input box, before a session's first message. */
+/** The words opencode shows, in an empty input box, before a session's first message, and the
+ *  colour it draws them in (2.6.7, as tmux capture-pane -e gives it). A person can type the same
+ *  words: theirs are in the box's text colour. So the words say "empty" only in this colour; in
+ *  any other, or on a screen read without its colours, they are taken for a person's draft, and
+ *  nothing is typed. Waiting wrongly is recoverable; typing onto a person's words is not. */
 const PLACEHOLDER = /^Ask anything…/;
+const PLACEHOLDER_COLOUR = "38;2;128;128;128";
+const STYLE = /\x1b\[([0-9;]*)m/g;
+const plain = (line) => line.replace(STYLE, "");
+/** Whether every character of a box row's text is drawn in opencode's placeholder colour. */
+function inPlaceholderColour(line) {
+  let colour = null, seen = false, last = 0;
+  const text = (part) => { for (const c of part) if (c.trim() && c !== "┃") { if (colour !== PLACEHOLDER_COLOUR) return false; seen = true; } return true; };
+  for (const m of line.matchAll(STYLE)) {
+    if (!text(line.slice(last, m.index))) return false;
+    last = m.index + m[0].length;
+    // (A foreground colour is all that is tracked: 38;… sets it, 0 or an empty sequence clears it.)
+    if (m[1] === "" || m[1] === "0" || m[1] === "39") colour = null;
+    else if (m[1].startsWith("38;")) colour = m[1];
+  }
+  return text(line.slice(last)) && seen;
+}
 
 /** The input box at the bottom of the screen: `{ shown, rows }`, the model and provider its last
  *  row names and the text of its rows above that one; or null when the screen has no such box. */
 function inputBox(text) {
-  const lines = String(text ?? "").split("\n");
+  const styled = String(text ?? "").split("\n"), lines = styled.map(plain);
   for (let edge = lines.length - 1; edge > 0; edge--) {
     if (!EDGE.test(lines[edge])) continue;
     const shown = ROW.exec(lines[edge - 1])?.[1];
     if (shown === undefined) return null;
-    const rows = [];
-    for (let i = edge - 2; i >= 0 && BOX.test(lines[i]); i--) rows.unshift(BOX.exec(lines[i])[1].trim());
-    return { shown, rows: rows.filter(Boolean) };
+    const rows = [], drawn = [];
+    for (let i = edge - 2; i >= 0 && BOX.test(lines[i]); i--) {
+      const row = BOX.exec(lines[i])[1].trim();
+      if (row) { rows.unshift(row); drawn.unshift(styled[i]); }
+    }
+    return { shown, rows, placeholder: rows.length === 1 && PLACEHOLDER.test(rows[0]), placeholderColour: rows.length === 1 && inPlaceholderColour(drawn[0]) };
   }
   return null;
 }
@@ -38,8 +61,9 @@ export function opencodeShown(model) {
   const at = String(model).indexOf("/");
   return `${model.slice(at + 1)} ${model.slice(0, at)}`;
 }
-/** Whether the box holds nothing a person or a paste put there: no text, or opencode's placeholder. */
-const empty = (box) => box.rows.length === 0 || (box.rows.length === 1 && PLACEHOLDER.test(box.rows[0]));
+/** Whether the box holds nothing a person or a paste put there: no text, or opencode's placeholder
+ *  in its own colour. */
+const empty = (box) => box.rows.length === 0 || (box.placeholder && box.placeholderColour);
 /** Whether opencode's input box holds text (a person's draft, or a paste not yet sent). */
 export function opencodeDraft(text) {
   const box = inputBox(text);
@@ -52,10 +76,12 @@ export function opencodeTakesInput(text, model) {
   return box !== null && box.shown === opencodeShown(model) && empty(box);
 }
 /** Whether opencode has started and waits for its first message on `model`: the row names it, and
- *  the box above it shows opencode's placeholder. */
+ *  the box above it shows opencode's placeholder words. This is the launch's sign that opencode is
+ *  up, read by the launch controller without colours; it types nothing. The task that follows is
+ *  typed through opencodeTakesInput, which reads the colour. */
 export function opencodeReady(text, model) {
   const box = inputBox(text);
-  return box?.shown === opencodeShown(model) && box.rows.length === 1 && PLACEHOLDER.test(box.rows[0]);
+  return box?.shown === opencodeShown(model) && box.placeholder === true;
 }
 /** Whether the box shows `pasted`, and nothing else, on `model`: what must be seen before the Enter
  *  that sends it. opencode shows a short paste as its words (wrapped to the box) and a longer one
