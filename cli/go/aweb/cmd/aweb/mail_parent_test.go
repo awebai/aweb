@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -453,4 +455,120 @@ func stateOfThreads(t *testing.T, run commandRun) map[string]threadState {
 		states[item.ConversationID] = item.Thread
 	}
 	return states
+}
+
+// The registry answers 429 to the status read of a parent line's sender.
+// The check is the real one, against the real registry: DNS, the pin, the
+// status read, the verifier; only the registry's answer to that one request
+// is replaced on its way back. The thread then has no parent, and
+// parent_check names the line: its evidence could not be got. A check that
+// read the 429 as "not the agent" would leave no parent and nothing to say
+// why. Once the registry answers, the same line gives the parent. A command
+// sends the registry one status request for one sender, refused or
+// answered, however many threads read it.
+func TestARegistryThatRefusesTheStatusReadGivesParentCheck(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w, agent, person, _ := personAndHelper(t, ctx)
+	withStackDNS(t, w)
+	to := w.person.Person.StableID
+	parent := agent("send", "--to-did", to, "--subject", "Plan", "--body", "The plan.").thread(t).ConversationID
+	child := agent("send", "--to-did", to, "--subject", "Step", "--body", "A step.", "--parent", parent).thread(t).ConversationID
+	sibling := agent("send", "--to-did", to, "--subject", "Next step", "--body", "Another step.", "--parent", parent).thread(t).ConversationID
+	limited := limitParentStatusReads(t)
+	limited.refuse.Store(true)
+
+	shown := person("show", "--conversation-id", child).thread(t)
+	state := shown.Thread
+	if got := limited.refused.Swap(0); got != 1 {
+		t.Fatalf("show sent the registry %d status requests that it refused; want 1", got)
+	}
+	if state.ParentConversationID != "" || state.ParentSourceID != "" || state.Unknown != "" || state.ParentCheck == nil || state.ParentCheck.Status != parentCheckUnavailable {
+		t.Fatalf("after a 429 for the line's status read the person reads parent %q, source %q, check %+v, unknown %q; want no parent, no source, the line unavailable, and nothing unknown", state.ParentConversationID, state.ParentSourceID, state.ParentCheck, state.Unknown)
+	}
+	line := state.ParentCheck.MessageID
+	if value, ok := parentLine(rowOf(t, shown.Messages, line).Body); !ok || value != parent {
+		t.Fatalf("parent_check names %s, which is not the thread's parent line", line)
+	}
+	listed := stateOfThreads(t, person("threads", "--state"))
+	for _, thread := range []string{child, sibling} {
+		if item := listed[thread]; item.ParentConversationID != "" || item.ParentCheck == nil || item.ParentCheck.Status != parentCheckUnavailable {
+			t.Fatalf("after a 429 threads --state reads %s as %+v; want no parent, and its line unavailable", thread, item)
+		}
+	}
+	if got := limited.refused.Swap(0); got != 1 {
+		t.Fatalf("threads --state sent the registry %d refused status requests for one sender; want 1", got)
+	}
+
+	limited.refuse.Store(false)
+	limited.answered.Store(0)
+	listed = stateOfThreads(t, person("threads", "--state"))
+	for _, thread := range []string{child, sibling} {
+		if item := listed[thread]; item.ParentConversationID != parent || item.ParentCheck != nil {
+			t.Fatalf("once the registry answers threads --state reads %s as %+v; want the parent %s and no check", thread, item, parent)
+		}
+	}
+	if got := limited.answered.Load(); got != 1 {
+		t.Fatalf("threads --state sent the registry %d answered status requests for one sender; want 1", got)
+	}
+	again := person("show", "--conversation-id", child).thread(t).Thread
+	if again.ParentConversationID != parent || again.ParentSourceID != line || again.ParentCheck != nil {
+		t.Fatalf("once the registry answers the person reads parent %q, source %q, check %+v; want %q, the source %s, and no check", again.ParentConversationID, again.ParentSourceID, again.ParentCheck, parent, line)
+	}
+}
+
+// limitedStatusReads answers 429, as a registry that limits its callers
+// does, to each status read that parent checks make while refuse is set.
+// Every other request, and every status read while refuse is not set, goes
+// to the registry. It counts the status reads it refused and those the
+// registry answered.
+type limitedStatusReads struct {
+	refused, answered atomic.Int64
+	refuse            atomic.Bool
+}
+
+type limitedStatusTransport struct {
+	registry http.RoundTripper
+	reads    *limitedStatusReads
+}
+
+func (l limitedStatusTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method != http.MethodPost || r.URL.Path != "/v1/id-certificates/status" {
+		return l.registry.RoundTrip(r)
+	}
+	if !l.reads.refuse.Load() {
+		l.reads.answered.Add(1)
+		return l.registry.RoundTrip(r)
+	}
+	l.reads.refused.Add(1)
+	if r.Body != nil {
+		_, _ = io.Copy(io.Discard, r.Body)
+		_ = r.Body.Close()
+	}
+	return &http.Response{
+		Status: "429 Too Many Requests", StatusCode: http.StatusTooManyRequests,
+		Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1, Request: r,
+		Header: http.Header{"Content-Type": {"application/json"}},
+		Body:   io.NopCloser(strings.NewReader(`{"detail":{"code":"rate_limited","message":"too many requests"}}`)),
+	}, nil
+}
+
+func limitParentStatusReads(t *testing.T) *limitedStatusReads {
+	t.Helper()
+	reads := &limitedStatusReads{}
+	previous := newParentStatus
+	newParentStatus = func(registry *awid.RegistryClient, domain string, authority awid.DomainAuthority) parentEvidence {
+		client := http.Client{Timeout: awid.APITimeout(), Transport: awid.NewAPITransport()}
+		if registry.HTTPClient != nil {
+			client = *registry.HTTPClient
+		}
+		if client.Transport == nil {
+			client.Transport = http.DefaultTransport
+		}
+		client.Transport = limitedStatusTransport{registry: client.Transport, reads: reads}
+		registry.HTTPClient = &client
+		return previous(registry, domain, authority)
+	}
+	t.Cleanup(func() { newParentStatus = previous })
+	return reads
 }

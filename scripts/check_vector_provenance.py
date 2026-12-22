@@ -91,13 +91,13 @@ ROOT_CONSUMERS = {
         "identity-log-v1.json",
         'loadFederationVector(t, "identity-log-v1.json"',
     ),
+    PurePosixPath("cli/go/aweb/awid/retired_key_test.go"): _consumer(
+        "registry-rotation-v1.json",
+        'loadFederationVector(t, "registry-rotation-v1.json"',
+    ),
     PurePosixPath("cli/go/aweb/awid/no_default_registry_test.go"): _consumer(
         "dns-txt-v1.json",
         'filepath.Join("..", "..", "..", "..", "docs", "vectors", "dns-txt-v1.json")',
-    ),
-    PurePosixPath("cli/go/aweb/cmd/aweb/mail_parent_registry_test.go"): _consumer(
-        "id-certificates-v1.json",
-        '"../../../../../docs/vectors/id-certificates-v1.json"',
     ),
     PurePosixPath("cli/go/aweb/cmd/aweb/mail_points_test.go"): _consumer(
         "points-v1.json", '"../../../../../docs/vectors/points-v1.json"'
