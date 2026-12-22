@@ -60,8 +60,10 @@ func TestContinuationEncryptionIsTheOneContinuationRule(t *testing.T) {
 
 // A successful answer establishes a plaintext conversation only when it
 // carries the message list both routes return: an answer without one is
-// unknown, an empty list is plaintext. Mail asks for the latest page, so a
-// recent encrypted row is seen in a conversation longer than the page.
+// unknown, an empty list is plaintext. Mail takes the server's `encrypted`
+// field, which answers for the whole conversation, and from a server
+// without it asks for the latest page, so a recent encrypted row is seen in
+// a conversation longer than the page.
 func TestConversationEncryptionNeedsTheMessageListAndTheLatestPage(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -75,6 +77,9 @@ func TestConversationEncryptionNeedsTheMessageListAndTheLatestPage(t *testing.T)
 		{name: "mail answer without a message list", mail: true, body: `{"has_more":false}`, wantState: ConversationEncryptionUnknown},
 		{name: "mail empty list", mail: true, body: `{"messages":[],"has_more":false}`, wantState: ConversationPlaintext},
 		{name: "mail latest page shows a recent encrypted row", mail: true, body: `{"messages":[{"content_mode":"encrypted_v2","message_version":2}],"has_more":true}`, wantState: ConversationEncrypted},
+		{name: "mail field says encrypted beyond a plaintext page", mail: true, body: `{"messages":[{"content_mode":"legacy_plaintext_v1"}],"has_more":true,"encrypted":true}`, wantState: ConversationEncrypted},
+		{name: "mail field says plaintext beyond a full page", mail: true, body: `{"messages":[{"content_mode":"legacy_plaintext_v1"}],"has_more":true,"encrypted":false}`, wantState: ConversationPlaintext},
+		{name: "mail without the field and a full page", mail: true, body: `{"messages":[{"content_mode":"legacy_plaintext_v1"}],"has_more":true}`, wantState: ConversationEncryptionUnknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var query url.Values

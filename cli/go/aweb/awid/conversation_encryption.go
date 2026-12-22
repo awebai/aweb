@@ -51,9 +51,12 @@ type storedEncryptionRow struct {
 
 // storedEncryptionPage is a history answer. Messages is nil when the answer
 // carries no message list, which both routes always return on success.
+// Encrypted is the mail conversation route's answer for the whole
+// conversation, nil from a server that predates it.
 type storedEncryptionPage struct {
-	Messages *[]storedEncryptionRow `json:"messages"`
-	HasMore  bool                   `json:"has_more"`
+	Messages  *[]storedEncryptionRow `json:"messages"`
+	HasMore   bool                   `json:"has_more"`
+	Encrypted *bool                  `json:"encrypted"`
 }
 
 // StoredRowEncrypted reports whether a stored chat or mail row is end-to-end
@@ -70,11 +73,13 @@ func (c *Client) ChatSessionEncryption(ctx context.Context, sessionID string) (C
 	return c.readConversationEncryption(ctx, path, chatEncryptionPage, false)
 }
 
-// MailConversationEncryption reads a mail conversation's latest stored rows
-// (order=desc; a server that predates the order parameter ignores it and
-// answers its oldest page, which is encrypted if it holds an encrypted row
-// and otherwise, when full, unknown) to learn whether it is end-to-end
-// encrypted. A server that answers the route itself
+// MailConversationEncryption reads whether a mail conversation is end-to-end
+// encrypted. The server's `encrypted` field answers for every mail of the
+// conversation, however long it is. A server that predates the field is
+// read from its latest stored rows (order=desc; a server that predates the
+// order parameter ignores it and answers its oldest page, which is encrypted
+// if it holds an encrypted row and otherwise, when full, unknown). A server
+// that answers the route itself
 // as not found predates the conversation route (server-v1.19.0) and so
 // end-to-end encryption (server-v1.26.0): its conversations are plaintext.
 func (c *Client) MailConversationEncryption(ctx context.Context, conversationID string) (ConversationEncryptionReading, error) {
@@ -105,6 +110,12 @@ func (c *Client) readConversationEncryption(ctx context.Context, path string, pa
 			}
 		}
 		return ConversationEncryptionReading{State: ConversationEncryptionUnknown, Reason: "reading the conversation failed (" + err.Error() + ")"}, nil
+	}
+	if out.Encrypted != nil {
+		if *out.Encrypted {
+			return ConversationEncryptionReading{State: ConversationEncrypted}, nil
+		}
+		return ConversationEncryptionReading{State: ConversationPlaintext}, nil
 	}
 	if out.Messages == nil {
 		return ConversationEncryptionReading{State: ConversationEncryptionUnknown, Reason: "the server's answer carries no message list"}, nil

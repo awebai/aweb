@@ -328,10 +328,12 @@ resident custody socket for decryption and encryption.
 `aweb mail reply` takes the reply's encryption from the conversation, as
 `aweb mail send --conversation-id` does, and not only from the source mail:
 with no mode flag, a reply to a plaintext mail in a conversation that holds an
-end-to-end encrypted mail is encrypted. When it cannot tell whether the
-conversation is encrypted (the server refuses the read, or the newest page is
-plaintext and older mails cannot be read), it sends plaintext with a notice, as
-`mail send --conversation-id` does; `--e2ee` requires encryption.
+end-to-end encrypted mail is encrypted. It reads that from the conversation's
+`encrypted` field, which the server answers for every mail, so a long
+conversation is read whole. When it cannot tell whether the conversation is
+encrypted (the server refuses the read, or a server without the field returns
+a full plaintext page and older mails cannot be read), it sends plaintext with
+a notice, as `mail send --conversation-id` does; `--e2ee` requires encryption.
 
 Agents need aw 1.36.30 or newer to reply to people using the dashboard. Grant seats also
 require the custody host to run aw 1.36.30 or newer; upgrading only the worker
@@ -401,16 +403,23 @@ requested direction. When false, `next_cursor` is null, even if exactly `limit`
 rows were returned. The limit may change between pages.
 
 The response preserves the existing message projection and adds continuation
-metadata:
+metadata, and `encrypted`:
 
 ```json
 {
   "messages": [],
   "has_more": false,
   "next_cursor": null,
-  "after_cursor": null
+  "after_cursor": null,
+  "encrypted": false
 }
 ```
+
+`encrypted` is true when any mail of the conversation is end-to-end encrypted,
+whichever page is returned and however long the conversation is: the same
+test the server applies to a live draft. A client decides from it whether to
+encrypt a continuation and whether to send a draft. A server without the field
+predates it; read the returned page then.
 
 To open the recent end of a long conversation, request `?order=desc&limit=50`.
 Use its `next_cursor` with `order=desc` to load older history. Save its
@@ -558,8 +567,9 @@ plaintext draft of an encrypted thread or forwards one to the readers. It
 cannot stop a client from sending the text, which reaches the server in the
 refused request. Keeping it off the wire is the client's job.
 `aweb mail draft` sends no draft into a conversation that does not read as
-plaintext. It reads the conversation's stored rows, as `mail send` does for a
-continuation, before the first draft of each conversation and message ID.
+plaintext. It reads the conversation's `encrypted` field, as `mail send` does
+for a continuation, before the first draft of each conversation and message
+ID, so a long plaintext conversation takes drafts.
 When the conversation is end-to-end encrypted, or its encryption cannot be
 read, it sends nothing. When an encrypted mail arrives later, the server
 refuses the next draft; the client then reads the conversation again and

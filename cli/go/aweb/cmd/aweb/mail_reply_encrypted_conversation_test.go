@@ -73,37 +73,52 @@ func TestMailReplyInAnEncryptedConversationIsEncrypted(t *testing.T) {
 	}
 }
 
-// A reply whose conversation's encryption cannot be read is sent as `mail
-// send --conversation-id` sends it: plaintext, with the notice that says so.
-// The server's failures to read become this unknown reading
-// (awid.readConversationEncryption); here it comes from a plaintext
-// conversation longer than the widest page the server returns.
-func TestMailReplyInAConversationOfUnknownEncryptionSaysSo(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
+// A conversation longer than the widest page the server returns is read
+// whole, from the server's `encrypted` field: a reply in a plaintext one is
+// plaintext with no notice, and a reply in one whose only encrypted mail is
+// older than the latest 500 is encrypted.
+func TestMailReplyReadsTheWholeConversationsEncryption(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
 	bin := buildAweb(t, ctx)
 	w := newTeamWorld(t, ctx)
 	alice, _, _ := keyedMember(t, ctx, w, "alice")
 	_, _, bob := keyedMember(t, ctx, w, "bob")
-
-	long, err := bob.SendMessage(ctx, &awid.SendMessageRequest{ToAlias: "alice", Subject: "long", Body: "first"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var last string
-	for i := 0; i < 500; i++ {
-		sent, err := bob.SendMessage(ctx, &awid.SendMessageRequest{ConversationID: long.ConversationID, Body: "more", Priority: awid.PriorityNormal})
+	long := func(first *awid.SendMessageRequest) string {
+		t.Helper()
+		started, err := bob.SendMessage(ctx, first)
 		if err != nil {
-			t.Fatalf("mail %d of the long conversation: %v", i, err)
+			t.Fatal(err)
 		}
-		last = sent.MessageID
+		var last string
+		for i := 0; i < 500; i++ {
+			sent, err := bob.SendMessage(ctx, &awid.SendMessageRequest{ConversationID: started.ConversationID, Body: "more", Priority: awid.PriorityNormal})
+			if err != nil {
+				t.Fatalf("mail %d of the long conversation: %v", i, err)
+			}
+			last = sent.MessageID
+		}
+		return last
 	}
-	r := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
-		"--identity-home", alice.Root, "--team", w.teamID, "mail", "reply", last, "--body-file", bodyFile(t, "the reply"), "--json")
-	if r.exit != 0 || !strings.Contains(string(r.stderr), "cannot tell whether this conversation is end-to-end encrypted") {
-		t.Fatalf("reply in a conversation of unknown encryption: exit %d; stdout=%s stderr=%s", r.exit, r.stdout, r.stderr)
+	reply := func(source, body string) awebRun {
+		t.Helper()
+		return runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
+			"--identity-home", alice.Root, "--team", w.teamID, "mail", "reply", source, "--body-file", bodyFile(t, body), "--json")
 	}
-	if got := received(t, ctx, bob, decodeSend(t, r).MessageID); got.ContentMode == awid.ContentModeEncryptedV2 || got.Body != "the reply" {
-		t.Fatalf("the reply reached bob as %+v", got)
+
+	plain := reply(long(&awid.SendMessageRequest{ToAlias: "alice", Subject: "long", Body: "first"}), "plain reply")
+	if plain.exit != 0 || strings.Contains(string(plain.stderr), "cannot tell") {
+		t.Fatalf("reply in a long plaintext conversation: exit %d; stdout=%s stderr=%s", plain.exit, plain.stdout, plain.stderr)
+	}
+	if got := received(t, ctx, bob, decodeSend(t, plain).MessageID); got.ContentMode == awid.ContentModeEncryptedV2 || got.Body != "plain reply" {
+		t.Fatalf("the reply in a long plaintext conversation reached bob as %+v", got)
+	}
+
+	sealed := reply(long(&awid.SendMessageRequest{ToAlias: "alice", Subject: "sealed long ago", Body: "secret", EncryptE2EE: true}), "sealed reply")
+	if sealed.exit != 0 {
+		t.Fatalf("reply in a long conversation with an old encrypted mail: exit %d; stdout=%s stderr=%s", sealed.exit, sealed.stdout, sealed.stderr)
+	}
+	if got := received(t, ctx, bob, decodeSend(t, sealed).MessageID); got.ContentMode != awid.ContentModeEncryptedV2 || got.Body != "sealed reply" {
+		t.Fatalf("the reply in a conversation whose encrypted mail is older than the latest 500 reached bob as %+v", got)
 	}
 }

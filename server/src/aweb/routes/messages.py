@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from aweb.identity_binding import IdentityProjectionField, verified_identity_field_sql
 
-from aweb.messaging.kinds import ContentMode
+from aweb.messaging.kinds import CONVERSATION_HOLDS_ENCRYPTED_MAIL_SQL, ContentMode
 
 from aweb.messaging.mail_models import SendMessageRequest as SendMessageRequest
 from aweb.client_address import request_client_address
@@ -124,6 +124,9 @@ class InboxResponse(BaseModel):
 
 class MailConversationResponse(InboxResponse):
     after_cursor: str | None = None
+    # Whether any mail of the conversation is end-to-end encrypted, read over
+    # all of it, not only the page returned.
+    encrypted: bool
 
 
 class AckResponse(BaseModel):
@@ -299,9 +302,12 @@ async def get_mail_conversation(
 
     conversation = await aweb_db.fetch_one(
         """
-        SELECT conversation_id, conversation_type
-        FROM {{tables.conversations}}
-        WHERE conversation_id = $1
+        SELECT c.conversation_id, c.conversation_type,
+               """
+        + CONVERSATION_HOLDS_ENCRYPTED_MAIL_SQL
+        + """ AS encrypted
+        FROM {{tables.conversations}} c
+        WHERE c.conversation_id = $1
         """,
         conv_uuid,
     )
@@ -373,6 +379,7 @@ async def get_mail_conversation(
             has_more=response.has_more,
             next_cursor=response.next_cursor,
             after_cursor=after_cursor,
+            encrypted=bool(conversation["encrypted"]),
         )
 
     legacy_rows = await aweb_db.fetch_all(
@@ -522,17 +529,15 @@ async def draft_message(
                    SELECT 1 FROM {{tables.messages}} m
                    WHERE m.message_id = $3 AND m.conversation_id = c.conversation_id
                ) AS sent,
-               EXISTS (
-                   SELECT 1 FROM {{tables.messages}} m
-                   WHERE m.conversation_id = c.conversation_id AND m.content_mode <> $4
-               ) AS encrypted
+               """
+        + CONVERSATION_HOLDS_ENCRYPTED_MAIL_SQL
+        + """ AS encrypted
         FROM {{tables.conversations}} c
         WHERE c.conversation_id = $1
         """,
         conv_uuid,
         payload.in_reply_to,
         payload.message_id,
-        ContentMode.PLAINTEXT,
     )
     participants = list(conversation["dids"]) if conversation else []
     if not set(participants) & set(actor_dids):
