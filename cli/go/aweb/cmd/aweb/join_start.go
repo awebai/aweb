@@ -134,3 +134,42 @@ func writeStart(directory string, definition []byte) error {
 	}
 	return atomicfile.WriteExclusive(path, definition, 0o644)
 }
+
+// codeMachineStartDirectory refuses a team no directory can be made or used
+// for on this machine.
+const codeMachineStartDirectory = "machine_start_directory"
+
+// machineStartDirectory is the organisation's directory this machine starts
+// its owner's agents of teamID in, when nobody has sat at it to make one
+// (aweb-aein.27): the one startJoined leaves a person, in the home, named
+// after the organisation, with the same definition. made says it was made
+// now. A definition already there for that organisation is left exactly as
+// it is, the person's own included: what its teams offer is the file's to
+// say. One of another organisation is never used.
+func machineStartDirectory(teamID string) (directory string, made bool, err error) {
+	domain, team, err := awid.ParseTeamID(teamID)
+	if err != nil || team == "admin" || !teamNameInFile.MatchString(team) {
+		return "", false, refuse(codeMachineStartDirectory, "no directory can be made to start agents of %s in: it is not a team of an organization that agents join", teamID)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", false, err
+	}
+	name, _, _ := strings.Cut(domain, ".")
+	if directory, err = startDirectory(home, name); err != nil {
+		return "", false, err
+	}
+	path := filepath.Join(directory, orgDefinitionFile)
+	switch held, err := definedOrganization(path); {
+	case err == nil && held == domain:
+		return directory, false, nil
+	case err == nil:
+		return "", false, refuse(codeMachineStartDirectory, "%s is the directory of another organization, so agents of %s are not started in it", directory, domain)
+	case !errors.Is(err, os.ErrNotExist):
+		return "", false, err
+	}
+	if err := writeStart(directory, orgcreate.TeamDefinition(name, domain, team)); err != nil {
+		return "", false, err
+	}
+	return directory, true, nil
+}
