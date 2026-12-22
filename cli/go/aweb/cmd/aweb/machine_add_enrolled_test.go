@@ -24,7 +24,7 @@ import (
 
 // enrolmentSecret is the one-time secret the service placed on the rented
 // machine of these tests.
-const enrolmentSecret = "Zm9yLXRoaXMtbWFjaGluZS1vbmx5LW9uZS11c2UtMDAwMQ"
+const enrolmentSecret = "Zm9yLXRoaXMtbWFjaGluZS1vbmx5LW9uZS11c2UtMDA"
 
 // machineEnrolmentService stands in for the hosted service that rents a
 // machine to a person whose key it holds (aweb-aein.4): it placed a one-time
@@ -249,6 +249,9 @@ func TestAFailedEnrolmentNeverShowsOrKeepsTheSecret(t *testing.T) {
 		}},
 		{"the enrolment has a value more", "enrolment_malformed", func(s *machineEnrolmentService, document string) string {
 			return strings.Replace(document, "{", `{"note":"`+enrolmentSecret+`",`, 1)
+		}},
+		{"the enrolment's secret is a character longer", "enrolment_malformed", func(s *machineEnrolmentService, document string) string {
+			return strings.Replace(document, enrolmentSecret, enrolmentSecret+"A", 1)
 		}},
 		{"the enrolment is not JSON", "enrolment_malformed", func(s *machineEnrolmentService, document string) string {
 			return "secret=" + enrolmentSecret

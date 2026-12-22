@@ -44,7 +44,8 @@ type machineEnrolment struct {
 }
 
 var (
-	machineEnrolmentSecret = regexp.MustCompile(`^[A-Za-z0-9_-]{32,128}$`)
+	// The service's secret is 32 random bytes, base64url without padding.
+	machineEnrolmentSecret = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 	serviceRefusalCode     = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 )
 
