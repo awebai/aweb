@@ -288,6 +288,61 @@ operator to submit and ends that wake. Start after a lost
 session opens a fresh conversation. Transcript capture from `agy` is unavailable.
 The launch and input rules come from the [upstream OATS Antigravity adapter](https://github.com/oats-project/oats/blob/47917be0cbb25935fec2957cf1835d3d8bbeb2b3/docs/design/2026-12-08-antigravity-harness.md).
 
+### opencode
+
+Select it with `aweb spawn <soul> --team <team> --harness opencode`, or set
+`launch.harness: opencode` in the soul. The launcher looks up `opencode` on
+the pane's `PATH` or uses the configured `executable`, and starts its
+terminal interface in the agent's home: `opencode run` answers once and
+exits, so it could not be woken.
+
+opencode with no credential does not stop: it works on a free hosted model
+of its own (opencode 1.19.6). So an opencode start has two requirements,
+checked before anything is made or started:
+
+- **A model that names its provider:** `--model <provider>/<model>`, such as
+  `anthropic/claude-sonnet-4-5`, on the command, in the launch configuration
+  or in the soul. A bare model id names no provider. Without a model the
+  start is refused with `E_OPENCODE_MODEL_REQUIRED`.
+- **That provider's API key,** in the launch's environment as
+  `OPENCODE_PROVIDER_API_KEY`. Without it, or with an empty one, the start
+  is refused with `E_OPENCODE_CREDENTIAL_MISSING`. A provider's own
+  variable, such as `ANTHROPIC_API_KEY`, does not count.
+
+Give the key through the
+[machine launch configurations](configuration.md#this-machines-launch-configurations),
+by reference, so that no file of the organisation or of the agent holds it:
+
+```yaml
+launch-configs:
+  opencode:
+    harness: opencode
+    model: anthropic/claude-sonnet-4-5
+    default: true
+    env:
+      OPENCODE_PROVIDER_API_KEY: { fromFile: /srv/oats-team/team/login/opencode-token }
+```
+
+On a server, `oats harness token set opencode --server <id>` puts the key in
+that file ([harness credentials](servers.md#harness-credentials)). Starting
+with another model, `aweb start <agent> --model <provider>/<model>`, needs
+that provider's key in the same variable.
+
+Every opencode start sets `OPENCODE_CONFIG_CONTENT` for its pane: it enables
+only the provider the model names, with `OPENCODE_PROVIDER_API_KEY` as its
+key. A launch configuration or a capability that sets
+`OPENCODE_CONFIG_CONTENT` itself is refused (`E_LAUNCH_ENV_CONFLICT`); other
+opencode settings belong in opencode's own configuration file. A model the
+provider does not have is opencode's to report, in the agent's terminal.
+
+opencode reads the agent's `AGENTS.md` and `.agents/skills` from its home,
+and the initial prompt tells it to read `TASK.md`. `yolo` is opencode's
+`--auto`, which approves what its configuration does not deny. Mail and chat
+reach it as they reach Codex: the wake broker pastes the message into its
+terminal and presses Enter once, and opencode takes a paste of several lines
+as one message. Start after a lost session opens a fresh conversation. Its
+turns are not reported, and its transcripts are not captured.
+
 ### Unattended launches: folder trust
 
 Claude Code and Codex ask before they work in a folder they have not seen, and

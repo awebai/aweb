@@ -24,7 +24,7 @@
  * soul.yaml (flat key: value):
  *   name, description, kind (persistent|local), type (optional agent-type/family, targeted by config),
  *   repo (path rel. to workspace or absolute),
- *   work (worktree|checkout|attached|workspace|directory), harness (pi|claude|codex|antigravity), model (pi model pattern, optional)
+ *   work (worktree|checkout|attached|workspace|directory), harness (pi|claude|codex|antigravity|opencode), model (pi model pattern, optional)
  *   (attached as soul default is for service agents — spawn must supply workDir)
  */
 import { isDeepStrictEqual } from "node:util";
@@ -2657,6 +2657,9 @@ export function legacyClaudeConfigRefusal(contextDir) {
  * codex: translate openai/openai-codex entries to native ids, otherwise use its default.
  * antigravity: agy's own bare ids (`agy models`) pass; another provider's "provider/id" is no agy
  * id, so nothing usable → "" (agy's default).
+ * opencode: the first "provider/id" entry, without its thinking suffix: the provider is part of
+ * an opencode model, so a bare id names none → "" (which an opencode launch refuses:
+ * opencodeLaunchRefusal).
  * Probe failures: first entry wins (pi errors loudly at launch). */
 /** instance.json `modelFrom` (feature desktop-facts): where the model a home runs came from — "soul" (the
  *  soul's preference), "spawn" / "start" (an explicit --model then), "launch-config", "harness-default" (the
@@ -2690,6 +2693,13 @@ export function resolveModelPreference(model, harness = "pi") {
       if (!bare.includes("/")) return bare;
     }
     return ""; // agy's account default rather than another provider's id
+  }
+  if (harness === "opencode") {
+    for (const pref of prefs) {
+      const bare = pref.replace(/:[a-z]+$/i, "");
+      if (/^[^/]+\/.+$/.test(bare)) return bare;
+    }
+    return ""; // no provider named: never a provider opencode picks by itself
   }
   if (harness === "claude") {
     // Claude accepts its aliases and bare claude-* ids — NOT pi-style
@@ -2869,8 +2879,8 @@ const LAUNCH_PROMPT = { kind: "task-file", file: "TASK.md" };
  *  readable by every local user). Codex reads the file with a tool. */
 export const CODEX_TASK_PROMPT = "Read TASK.md in this directory first: it is your briefing and your task.";
 /** The prompt each harness gets, so the task's text never travels in argv: Claude Code inlines an
- *  `@file` mention; codex and agy are pointed at the file. pi takes `@TASK.md` among its own arguments. */
-const TASK_PROMPT = Object.freeze({ claude: "@TASK.md", codex: CODEX_TASK_PROMPT, antigravity: CODEX_TASK_PROMPT });
+ *  `@file` mention; codex, agy and opencode are pointed at the file. pi takes `@TASK.md` among its own arguments. */
+const TASK_PROMPT = Object.freeze({ claude: "@TASK.md", codex: CODEX_TASK_PROMPT, antigravity: CODEX_TASK_PROMPT, opencode: CODEX_TASK_PROMPT });
 /** The prompt a resumed session gets in place of the task prompt (feature session-resume, R1): without
  *  it, a harness cut off mid-turn would sit idle until someone types. It states only what holds for
  *  every instance a resume brings back. */
@@ -2932,6 +2942,20 @@ function claudeLoginCredential({ harness, launch, configEnv = {}, hooksEnv = {} 
   return token
     ? { code: "E_CLAUDE_LOGIN_CREDENTIAL", message: `Claude has a /login credential at ${join(dir, ".credentials.json")} alongside the token OATS sets. Remove that /login credential before starting. Use oats harness token set claude to provision an inference-only token.` }
     : null;
+}
+/** What an opencode launch must have before anything starts, since opencode itself refuses
+ *  nothing (opencodeProviderEnv): a model that names its provider, and that provider's credential
+ *  in the launch's environment under OPENCODE_CREDENTIAL_ENV, with a value. `configEnv` values
+ *  are literals or references, read from `env` as the launch reads them; never printed. */
+function opencodeLaunchRefusal({ harness, model, configEnv = {}, hooksEnv = {}, env = process.env }) {
+  if (harness !== "opencode") return null;
+  if (Object.hasOwn(configEnv, OPENCODE_CONFIG_ENV) || Object.hasOwn(hooksEnv, OPENCODE_CONFIG_ENV)) return { code: "E_LAUNCH_ENV_CONFLICT", message: `${OPENCODE_CONFIG_ENV} is set by every opencode launch, which confines opencode to its model's provider, and cannot be set by a launch configuration or a capability; put opencode's settings in its own configuration file; nothing was started` };
+  if (!model) return { code: "E_OPENCODE_MODEL_REQUIRED", message: opencodeModelRequired() };
+  const set = Object.hasOwn(hooksEnv, OPENCODE_CREDENTIAL_ENV) ? hooksEnv[OPENCODE_CREDENTIAL_ENV] : configEnv[OPENCODE_CREDENTIAL_ENV];
+  const value = typeof set === "string" ? set : isLaunchEnvReference(set) ? referenceValue(set, env) : undefined;
+  if (typeof value === "string" && value.trim()) return null;
+  const provider = model.slice(0, model.indexOf("/"));
+  return { code: "E_OPENCODE_CREDENTIAL_MISSING", message: `opencode has no credential for ${provider}, the provider of its model ${model}: this launch sets no ${OPENCODE_CREDENTIAL_ENV}, or an empty one. Install that provider's API key with oats harness token set opencode --server <id>, and name its file in the launch configuration: env: { ${OPENCODE_CREDENTIAL_ENV}: { fromFile: <the delivered opencode-token> } }. opencode is never started on another provider; nothing was started` };
 }
 /** The selection a start makes: which configuration (explicit name, "none",
  *  a frozen recipe's, or the soul's default), and from it the harness and
@@ -3146,6 +3170,32 @@ function shimPathPrefix(tokens, binary, home) {
  *  shim first): its value is this host's, so only the execution carries it. The user's login shell,
  *  which Codex runs tool commands through, may still put its own profile entries ahead of it. */
 const CODEX_TOOL_PATH = `-c "shell_environment_policy.set.PATH=\\"$PATH\\""`;
+/** The one variable an opencode launch takes its credential under: the key of the provider its
+ *  model names, set by the launch configuration (a `fromFile` of the delivered opencode token,
+ *  docs/servers.md) or by a capability. Never a provider's own variable (ANTHROPIC_API_KEY, …):
+ *  which one a provider reads is opencode's catalogue's to say, and the kernel keeps no copy of it. */
+const OPENCODE_CREDENTIAL_ENV = "OPENCODE_PROVIDER_API_KEY";
+/** opencode's inline configuration, which every opencode launch sets (opencodeProviderEnv). */
+const OPENCODE_CONFIG_ENV = "OPENCODE_CONFIG_CONTENT";
+const opencodeModelRequired = () => "an opencode agent needs its model named, as --model <provider>/<model> (anthropic/claude-sonnet-4-5, say) or in its launch configuration or soul: with none, opencode chooses a provider itself, and with no key that is a free hosted one nobody chose; nothing was started";
+/** opencode with no credential runs on its own free hosted models, and with
+ *  `enabled_providers` naming one provider offers no other's (both seen on opencode 1.19.6:
+ *  `opencode models`). So the pane confines it to the one provider its model names
+ *  (`enabled_providers`), whose key is the launch's credential, read by opencode from its
+ *  environment (`{env:…}`: the value is in no argument and no file). Derived from the `--model` the
+ *  command runs, so a start with another model is confined to that model's provider: execution
+ *  only, like the shim's PATH; the persisted bytes never carry it. It goes last in the prefix. */
+function opencodeProviderEnv(tokens, modelIndex, harness) {
+  if (harness !== "opencode") return [];
+  return [`${OPENCODE_CONFIG_ENV}=${shq(opencodeProviderConfig(modelIndex >= 0 ? tokens[modelIndex].value : ""))}`];
+}
+/** The inline configuration that confines opencode to `model`'s provider (opencodeProviderEnv). A
+ *  model that names no provider is never run. */
+function opencodeProviderConfig(model) {
+  if (!model || !resolveModelPreference(model, "opencode")) throw oatsError("E_OPENCODE_MODEL_REQUIRED", opencodeModelRequired());
+  const provider = model.slice(0, model.indexOf("/"));
+  return JSON.stringify({ enabled_providers: [provider], provider: { [provider]: { options: { apiKey: `{env:${OPENCODE_CREDENTIAL_ENV}}` } } } });
+}
 /** The binary and its arguments as the execution runs them. */
 function executionArgv(tokens, binary, harness) {
   const texts = tokens.slice(binary).map((t) => t.text);
@@ -3155,8 +3205,8 @@ function executionArgv(tokens, binary, harness) {
 /** The persisted launch command as a shell runs it: the same command, with the home's kernel shim
  *  first on PATH. The persisted bytes never carry it (they stay a shape parseLaunchCommand reads). */
 export function launchShellCommand(command, home, harness) {
-  const { tokens, binary } = parseLaunchCommand(command);
-  return [...shimPathPrefix(tokens, binary, home), ...executionArgv(tokens, binary, harness)].join(" ");
+  const { tokens, binary, modelIndex } = parseLaunchCommand(command);
+  return [...shimPathPrefix(tokens, binary, home), ...opencodeProviderEnv(tokens, modelIndex, harness), ...executionArgv(tokens, binary, harness)].join(" ");
 }
 
 /** The deployment directory a home belongs to: the one its spawn recorded, else the nearest
@@ -3242,6 +3292,13 @@ function trustAgentHome({ harness, home, launch, launchConfig }) {
  *  answered by the launch-prompt controller (lib/antigravity-screen.mjs), never by a flag or a
  *  write to agy's settings.
  *
+ *  opencode starts as its terminal interface in the home, which is what a wake types into
+ *  (`opencode run` answers once and exits). It reads the home's AGENTS.md and .agents/skills
+ *  itself, takes its model as `--model <provider>/<model>`, yolo as `--auto` (approve what its
+ *  configuration does not deny) and the task pointer as `--prompt`, which it submits at start. An
+ *  opencode launch always names a model and has that provider's credential (opencodeLaunchRefusal),
+ *  and its pane confines it to that provider (opencodeProviderEnv).
+ *
  *  `resume` ({ sessionId, prompt }, feature session-resume): the same launch continuing the harness's
  *  own conversation. Claude takes `--resume <id>` among its own options, before contributed ones, and
  *  the prompt after `--` in place of the task; pi takes `--session <id>`, and the prompt as the
@@ -3280,6 +3337,10 @@ export function renderLaunchRecipe(recipe, { home, instance, redact = false, tru
     // A lost agy session starts fresh (resume-unproven): no resume selector is ever asked for.
     if (resume) throw new Error("renderLaunchRecipe: antigravity has no resume rendering");
     cmdline = `${shq(executable)}${model ? ` --model ${shq(model)}` : ""}${yolo ? " --dangerously-skip-permissions" : ""} -i ${shq(TASK_PROMPT.antigravity)}${tail}`;
+  } else if (harness === "opencode") {
+    // A lost opencode session starts fresh (resume-unproven): no resume selector is ever asked for.
+    if (resume) throw new Error("renderLaunchRecipe: opencode has no resume rendering");
+    cmdline = `${shq(executable)}${model ? ` --model ${shq(model)}` : ""}${yolo ? " --auto" : ""} --prompt ${shq(TASK_PROMPT.opencode)}${tail}`;
   } else {
     // Decision 13: pi starts NORMALLY — its own skill discovery (~/.pi/agent/skills,
     // .agents/skills up the tree, so the instance's copied capability skills are
@@ -3309,7 +3370,7 @@ const nativeRecorded = (harness) => NATIVE_RECORD_HARNESSES.includes(harness);
  * signal), which the start's exit marker (.oats-start-exited) reads as a harness that exited, never
  * one to relaunch, so the race cannot cause a spurious resume. No home file tells the two apart. */
 function nativeRecordCommand(command, home, harness, { start, scope } = {}) {
-  const { tokens, binary } = parseLaunchCommand(command);
+  const { tokens, binary, modelIndex } = parseLaunchCommand(command);
   const args = tokens.slice(binary + 1).map(t => t.value ?? t.text);
   const recorder = join(PKG_ROOT, "packages", "record", "bin", "record-native-start.mjs");
   // A harness whose transcripts the recorder doesn't know (agy keeps its own under the user's
@@ -3317,7 +3378,7 @@ function nativeRecordCommand(command, home, harness, { start, scope } = {}) {
   const id = nativeRecorded(harness) ? start ?? prepareNativeStart(home, harness) : null;
   const inner = `${id ? `${shq(process.execPath)} ${shq(recorder)} ${shq(home)} ${shq(id)} ${shq(harness)} ${shq(JSON.stringify(args))} && ` : ""}exec ${executionArgv(tokens, binary, harness).join(" ")}`;
   const wrapper = scope ? agentScopeArgv(scope, agentScopeUnit({ home })).map(shq) : [];
-  return `${[...shimPathPrefix(tokens, binary, home), ...wrapper].join(" ")} /bin/sh -c ${shq(inner)}`;
+  return `${[...shimPathPrefix(tokens, binary, home), ...opencodeProviderEnv(tokens, modelIndex, harness), ...wrapper].join(" ")} /bin/sh -c ${shq(inner)}`;
 }
 /** The agent's scope of the launch of `command` in a pane with `pane`'s environment (paneEnvironment)
  *  → agentScope's answer. The values the probe gets for SCOPE_ENV_NAMES are the ones systemd-run
@@ -3509,6 +3570,8 @@ export function planLaunch({ home, instance, meta, contextDir, agentLike, select
   else if (!owned.length) problems.push({ check: "environment", ok: true, detail: `${Object.keys(configEnv).length} value(s), references resolved on the execution host at start` });
   const login = sessionProvider ? null : claudeLoginCredential({ harness, configEnv, hooksEnv: hooks.env, launch: launchEnvironment({ configEnv, capabilities: { env: hooks.env }, removed: removedEnv, env, pane: launchEnv.pane, cwd: home }) });
   if (login?.code) fail("credentials", login.code, login.message);
+  const opencode = opencodeLaunchRefusal({ harness, model, configEnv, hooksEnv: hooks.env, env });
+  if (opencode) fail("credentials", opencode.code, opencode.message);
   problems.push({ check: "model", ok: true, detail: model ? `${model} (${modelSource})` : `native default (${modelSource})` });
   // Harness package requirements: the captured providers' (bindings united
   // with contributions, by id, current manifest, captured settings for
@@ -3743,6 +3806,8 @@ function providerLaunchInput({ home, instance, recipe, env: hostEnv, removed = [
       env.push({ name, value: resolved, source: "launch-config-reference", secret: true });
     }
   }
+  // A provider's opencode is confined as a window's is (opencodeProviderEnv).
+  if (recipe.harness === "opencode") env.push({ name: OPENCODE_CONFIG_ENV, value: opencodeProviderConfig(recipe.model), source: "kernel" });
   // A capability's launch arguments are a string in the grammar a launch command is written in:
   // read as the words a window's shell would hand the harness (the stand-in binary is never sent).
   const hookArgs = recipe.hooks?.launch?.[recipe.harness] || "";
@@ -4646,6 +4711,10 @@ function* spawnBody(root, agent, o = {}) {
   const selectorPending = !Object.hasOwn(launchConfig?.env || {}, "CLAUDE_CONFIG_DIR") && resolvedCfg.capabilities.some((cap) => cap.environment?.includes("CLAUDE_CONFIG_DIR") && (cap.hooks?.spawn || cap.hooks?.launch));
   const loginPreflight = selectorPending || provider ? null : claudeLoginCredential({ harness, configEnv: launchConfig?.env, launch: launchEnvOn(expectedEnv.pane, preflightRemoved) });
   if (loginPreflight?.code) throw oatsError(loginPreflight.code, loginPreflight.message);
+  // (A capability whose hook supplies the credential has not run yet; its final check remains below.)
+  const credentialPending = !Object.hasOwn(launchConfig?.env || {}, OPENCODE_CREDENTIAL_ENV) && resolvedCfg.capabilities.some((cap) => cap.environment?.includes(OPENCODE_CREDENTIAL_ENV) && (cap.hooks?.spawn || cap.hooks?.launch));
+  const opencodePreflight = opencodeLaunchRefusal({ harness, model, configEnv: launchConfig?.env, hooksEnv: credentialPending ? { [OPENCODE_CREDENTIAL_ENV]: "pending" } : {} });
+  if (opencodePreflight) throw oatsError(opencodePreflight.code, opencodePreflight.message);
   // A configuration's executable answers the package probe (without one the
   // context-selected name does, as before: its remedies name that command),
   // under the environment the launch will have (launchEffectiveEnv: the
@@ -5775,6 +5844,11 @@ ${task.trim() ? `\n## Task\n\n${task.trim()}\n` : "\nNo task was provided at spa
               oatsComposed: "skills via .agents/skills; instructions via AGENTS.md; task via initial prompt (-i)",
               ambient: ["user-global skills (~/.agents/skills, ~/.gemini/config/skills) and agy's built-ins", "the user's agy settings, trusted workspaces, conversations and sign-in (~/.gemini/antigravity-cli)"],
               why: yolo ? "agy keeps the user's native configuration, with its permission prompts skipped by the OATS yolo setting." : "agy keeps the user's native configuration and agent mode, including its permission dialogs.",
+            } : harness === "opencode" ? {
+              oatsComposed: "skills via .agents/skills; instructions via AGENTS.md; task via initial prompt (--prompt)",
+              curtailed: ["every provider but the model's own (OPENCODE_CONFIG_CONTENT enabled_providers)"],
+              ambient: ["user and ancestor instructions (AGENTS.md, CLAUDE.md)", "user, project and ancestor skills", "the user's and the project's opencode configuration, agents, plugins and MCP servers"],
+              why: yolo ? "opencode keeps the user's native configuration, with what it does not deny approved by the OATS yolo setting (--auto)." : "opencode keeps the user's native configuration and permission rules; only its providers are confined, to the one the launch's model names.",
             } : {
               oatsComposed: "skills via --skill <instance-home>/.agents/skills; instructions via --append-system-prompt",
               curtailed: ["user skills", "project and ancestor skills", "package skills", "ambient AGENTS.md/CLAUDE.md discovery", "ambient prompt templates"],
@@ -5861,6 +5935,8 @@ ${task.trim() ? `\n## Task\n\n${task.trim()}\n` : "\nNo task was provided at spa
       const pane = paneEnvironment(socket, session, undefined, home);
       const login = claudeLoginCredential({ harness, configEnv: recipe.env, hooksEnv: hookRes.env, launch: launchEnvironment({ configEnv: recipe.env, capabilities: { env: hookRes.env }, removed: removedEnv, env: process.env, pane, cwd: home }) });
       if (login?.code) throw oatsError(login.code, login.message);
+      const opencode = opencodeLaunchRefusal({ harness, model: recipe.model, configEnv: recipe.env, hooksEnv: hookRes.env });
+      if (opencode) throw oatsError(opencode.code, opencode.message);
       const actualEnv = launchEnvOn(pane, removedEnv);
       // The harness looked up again on that PATH. Not there: refused, and the spawn is compensated.
       // Found elsewhere than the preflight found it: the launch runs that one.
@@ -8307,11 +8383,11 @@ export function preWorkspaceHome(home, what) {
  *  transcript of this incarnation whose cwd is the home, in the locations its native-record receipts
  *  name (packages/record lib/last-conversation.mjs), `since` its recorded `createdAt` (a reused name
  *  reuses the path). → { harness, sessionId } or { harness, reason, warning? }: no conversation (R2)
- *  is the ordinary fresh start on TASK.md. Codex and agy are never resumed until a signed-in host
+ *  is the ordinary fresh start on TASK.md. Codex, agy and opencode are never resumed until a signed-in host
  *  proves it end to end (`resume-unproven`). A lookup that fails is a fresh start too, and says why. */
 export function resumeConversation(home, meta) {
   const harness = meta.launch?.harness ?? meta.harness;
-  if (harness === "codex" || harness === "antigravity") return { harness, reason: FRESH_REASON.RESUME_UNPROVEN };
+  if (harness === "codex" || harness === "antigravity" || harness === "opencode") return { harness, reason: FRESH_REASON.RESUME_UNPROVEN };
   let found;
   try { found = lastConversation(home, { harness, since: meta.createdAt }); }
   catch (e) { return { harness, reason: FRESH_REASON.NO_CONVERSATION, warning: `the last conversation of ${meta.instance} could not be looked up (${e?.message ?? e}): it starts a fresh conversation on TASK.md` }; }
@@ -8816,6 +8892,8 @@ function startSession(home, o) {
     const configEnv = Object.fromEntries(Object.entries(r.env || {}).map(([name, value]) => [name, typeof value === "string" ? value : paneEnv.find((ref) => ref.target === name)?.value]));
     const login = claudeLoginCredential({ harness: launchPlan?.harness || harness, configEnv, hooksEnv: r.hooks?.env, launch: launchEnvironment({ configEnv, capabilities: { env: r.hooks?.env }, removed, env: o.env || process.env, pane, cwd: realHome }) });
     if (login?.code) throw oatsError(login.code, login.message);
+    const opencode = opencodeLaunchRefusal({ harness: launchPlan?.harness || harness, model, configEnv, hooksEnv: r.hooks?.env });
+    if (opencode) throw oatsError(opencode.code, opencode.message);
   };
   loginOn(retained ? () => paneEnvironment(target.socket, target.session, o.io, realHome) : () => expectedPaneEnvironment(tmuxSessionPlan, planSession, o.io, realHome));
   noteReplacedExecutable();

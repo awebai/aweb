@@ -4,7 +4,7 @@ import "../scripts/test-file-tmpdir.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -398,6 +398,136 @@ process.stdin.on('data', keys => {
   assert.equal(existsSync(join(org.dir, "oats-local.yaml")), false);
   t.diagnostic("machine-configured fixture wrote one reply and retained its executable and policy through restart and stop/start");
   t.diagnostic("explicit reset restored interactive argv across restart; bare reset restored the PATH executable");
+});
+
+test("aweb starts opencode only with a named model and its provider's credential, confined to that provider, and a wake reaches it", { timeout: 60_000 }, async (t) => {
+  const org = organisation(t);
+  const souls = repository(org.base, "souls", { souls: ["helper"] });
+  org.write(`organization: acme.example\nrepositories: [${souls.ref}]\nteams:\n  product: { souls: [helper] }\n`);
+  // This provider stand-in has no network or mail backend. It takes a bracketed paste as one
+  // message, as opencode's terminal interface does, and a complete reply is an outbox entry.
+  const started = join(org.base, "opencode-started.jsonl");
+  const opencode = writeFixtureExecutable(org.base, join(org.base, "opencode"), `#!${process.execPath}
+const fs = require('node:fs');
+const { createHash } = require('node:crypto');
+const argv = process.argv.slice(2);
+const start = { pid: process.pid, cwd: process.cwd(), argv, config: process.env.OPENCODE_CONFIG_CONTENT ?? null,
+  credential: process.env.OPENCODE_PROVIDER_API_KEY === undefined ? null : createHash('sha256').update(process.env.OPENCODE_PROVIDER_API_KEY).digest('hex') };
+fs.appendFileSync(${JSON.stringify(started)}, JSON.stringify(start) + '\\n');
+const publish = (path, text) => { fs.writeFileSync(path + '.tmp', text); fs.renameSync(path + '.tmp', path); };
+const draw = draft => process.stdout.write('\\x1b[2J\\x1b[H' + ['fixture opencode', '┃ ' + (draft.includes('\\n') ? '[Pasted ~' + draft.split('\\n').length + ' lines]' : draft), 'ctrl+p commands'].join('\\n'));
+let draft = '', pasting = false;
+process.stdout.write('\\x1b[?2004h');
+draw(draft);
+process.stdin.setRawMode(true);
+process.stdin.resume();
+process.stdin.on('data', keys => {
+  let text = keys.toString();
+  while (text) {
+    const mark = pasting ? '\\x1b[201~' : '\\x1b[200~', at = text.indexOf(mark);
+    const piece = at < 0 ? text : text.slice(0, at);
+    text = at < 0 ? '' : text.slice(at + mark.length);
+    for (const key of piece) {
+      if (pasting) draft += key === '\\r' ? '\\n' : key;
+      else if (key !== '\\r') draft += key;
+      else {
+        const messages = fs.existsSync('messages.json') ? JSON.parse(fs.readFileSync('messages.json', 'utf8')) : [];
+        messages.push(draft);
+        publish('messages.json', JSON.stringify(messages));
+        if (draft.startsWith('Fixture mail is waiting.')) publish('outbox.json', JSON.stringify([{ replyTo: 'fixture-mail-1' }]));
+        draft = '';
+      }
+    }
+    if (at >= 0) pasting = !pasting;
+  }
+  draw(draft);
+});
+`);
+  const env = { ...org.env, PATH: `${org.base}:${org.env.PATH}` };
+  function run(...args) {
+    const r = spawnSync(process.execPath, [LAUNCHER, ...args, "--json"], { cwd: org.dir, env, encoding: "utf8", timeout: 20_000 });
+    assert.ifError(r.error);
+    return JSON.parse(r.stdout.trim().split("\n").at(-1));
+  }
+  function succeeded(...args) {
+    const answer = run(...args);
+    assert.equal(answer.ok, true, JSON.stringify(answer));
+    return answer.result;
+  }
+  const spawnArgs = ["spawn", "helper", "--team", "product", "--harness", "opencode"];
+  const instances = join(org.dir, "agents", "helper", "instances");
+  const made = () => existsSync(instances) ? readdirSync(instances).filter((name) => !name.startsWith(".")) : [];
+  const starts = () => existsSync(started) ? readFileSync(started, "utf8").trim().split("\n").map((line) => JSON.parse(line)) : [];
+  async function waitFor(what, ready) {
+    const deadline = Date.now() + 5_000;
+    while (!ready()) {
+      assert.ok(Date.now() < deadline, `${what} did not happen`);
+      await delay(25);
+    }
+  }
+
+  // No model: opencode would choose a provider itself. Refused before a home or a process exists.
+  for (const extra of [[], ["--model", "fixture-model"]]) {
+    const { error } = run(...spawnArgs, "--name", "unnamed", ...extra);
+    assert.equal(error?.code, extra.length ? "E_MODEL_UNKNOWN" : "E_OPENCODE_MODEL_REQUIRED", JSON.stringify(error));
+  }
+  // A model, and no credential for its provider: refused the same way, in words that say what to do.
+  const model = "anthropic/fixture-model";
+  const { error: bare } = run(...spawnArgs, "--name", "bare", "--model", model);
+  assert.equal(bare?.code, "E_OPENCODE_CREDENTIAL_MISSING", JSON.stringify(bare));
+  assert.match(bare.message, /no credential for anthropic/);
+  assert.match(bare.message, /OPENCODE_PROVIDER_API_KEY: \{ fromFile: /);
+  assert.match(bare.message, /nothing was started/);
+  const { error: unlaunched } = run(...spawnArgs, "--name", "bare", "--model", model, "--no-launch");
+  assert.equal(unlaunched?.code, "E_OPENCODE_CREDENTIAL_MISSING");
+  assert.deepEqual(made(), []);
+  assert.deepEqual(starts(), [], "a refused opencode start ran nothing");
+  t.diagnostic("with no model, and with a model and no credential, nothing was made and the fixture never ran");
+
+  // The delivered token, named by the machine's launch configuration.
+  const key = join(org.base, "opencode-token");
+  writeFileSync(key, "fixture-provider-key\n", { mode: 0o600 });
+  const machine = join(env.OATS_HOME_DIR, "config", "launch-configs.yaml");
+  mkdirSync(join(machine, ".."), { recursive: true });
+  writeFileSync(machine, JSON.stringify({ "launch-configs": {
+    "fixture-opencode": { harness: "opencode", model, env: { OPENCODE_PROVIDER_API_KEY: { fromFile: key } }, default: true },
+  } }));
+  const home = succeeded(...spawnArgs, "--name", "worker", "--no-launch").home;
+  assert.deepEqual(starts(), []);
+  succeeded("start", "worker");
+  await waitFor("the first opencode start", () => starts().length === 1);
+  const [first] = starts();
+  assert.equal(first.cwd, realpathSync(home));
+  assert.deepEqual(first.argv, ["--model", model, "--prompt", "Read TASK.md in this directory first: it is your briefing and your task."]);
+  assert.deepEqual(JSON.parse(first.config), { enabled_providers: ["anthropic"], provider: { anthropic: { options: { apiKey: "{env:OPENCODE_PROVIDER_API_KEY}" } } } });
+  assert.equal(first.credential, createHash("sha256").update("fixture-provider-key").digest("hex"));
+  const recorded = readFileSync(join(home, "instance.json"), "utf8");
+  assert.equal(recorded.includes("fixture-provider-key"), false, "the home records the reference, never the key");
+  assert.equal(JSON.parse(recorded).harness, "opencode");
+
+  // A wake: the broker's one call, a multi-line paste and one Enter, is one message.
+  const mail = join(org.base, "mail.txt");
+  const text = "Fixture mail is waiting.\nfrom: fixture\n\nAnswer it.";
+  writeFileSync(mail, text);
+  assert.equal(succeeded("session", "input", "--home", home, "--text-file", mail).submitted, true);
+  await waitFor("the reply", () => existsSync(join(home, "outbox.json")));
+  assert.deepEqual(JSON.parse(readFileSync(join(home, "messages.json"), "utf8")), [text]);
+  assert.deepEqual(JSON.parse(readFileSync(join(home, "outbox.json"), "utf8")), [{ replyTo: "fixture-mail-1" }]);
+  t.diagnostic("the fixture started confined to its model's provider with the delivered key, took the mail as one message and wrote one reply");
+
+  // Another model's provider on a later start: the pane is confined to that one.
+  succeeded("stop", "worker");
+  succeeded("start", "worker", "--model", "openrouter/fixture-model", "--yolo");
+  await waitFor("the second opencode start", () => starts().length === 2);
+  const second = starts()[1];
+  assert.deepEqual(second.argv, ["--model", "openrouter/fixture-model", "--auto", "--prompt", "Read TASK.md in this directory first: it is your briefing and your task."]);
+  assert.deepEqual(JSON.parse(second.config).enabled_providers, ["openrouter"]);
+  succeeded("stop", "worker");
+
+  // The key gone from the machine: the next start is refused, and nothing runs.
+  writeFileSync(key, "\n");
+  assert.equal(run("start", "worker").error?.code, "E_OPENCODE_CREDENTIAL_MISSING");
+  assert.equal(starts().length, 2);
 });
 
 test("aweb spawns and stops a soul that declares Antigravity", { timeout: 60_000 }, async (t) => {

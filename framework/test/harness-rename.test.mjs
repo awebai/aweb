@@ -41,7 +41,7 @@ const quiet = (r) => assert.equal(Object.hasOwn(r.json(), "warnings"), false, r.
 test("version --json advertises harnesses and the harness feature, and no runtimes", (t) => {
   const fx = v2Deployment(); t.after(fx.cleanup);
   const v = JSON.parse(fx.cli(["version", "--json"]).stdout);
-  assert.deepEqual(v.harnesses, ["pi", "claude", "codex", "antigravity"]);
+  assert.deepEqual(v.harnesses, ["pi", "claude", "codex", "antigravity", "opencode"]);
   assert.equal(Object.hasOwn(v, "runtimes"), false, "no alias: the Desktop gates on the feature");
   assert.ok(v.features.includes("harness"));
 });
@@ -68,7 +68,7 @@ test("--runtime is --harness on spawn, session start|restart and launch-config p
     assert.notEqual(fail(r).code, "E_BAD_ARGS", `${verb}: ${r.stdout}`);
     warned(r, "--runtime");
     assert.equal(fail(fx.cli(["session", verb, "--home", "/nonexistent/home", "--runtime", "pi", "--harness", "claude", "--json"])).code, "E_BAD_ARGS");
-    assert.equal(fail(fx.cli(["session", verb, "--home", "/nonexistent/home", "--runtime", "gemini", "--json"])).message, "--harness must be one of pi, claude, codex, antigravity");
+    assert.equal(fail(fx.cli(["session", verb, "--home", "/nonexistent/home", "--runtime", "gemini", "--json"])).message, "--harness must be one of pi, claude, codex, antigravity, opencode");
   }
   // Text mode: the warning is one stderr line.
   const text = fx.cli(["spawn", "dev", "--preview", "--runtime", "pi"]);
