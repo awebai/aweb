@@ -844,10 +844,32 @@ broker refuses to start a worker from a launcher that fails the proof.
 It is outside the private bundle and outside `framework.bundle_sha256`.
 
 - `install`, right after the operator-shell refusal, selects Node once: the
-  `node` on the operator's `PATH`, resolved to its real path. It verifies that
-  this is a regular executable file that passes the ownership and permission
-  rule below. It then checks its version against the framework's range
-  `^22.13.0 || >=23.4.0`.
+  `node` on the operator's `PATH`, resolved to its real path. It then pins the
+  path to that Node that survives an upgrade of Node, by the framework's one
+  rule for a node path written into something that outlives the process
+  (`framework/lib/stable-node.mjs`, `stableNode`, ported): Homebrew's
+  `<prefix>/opt/<formula>/bin/node` when it resolves to that real path, else
+  the first `node` on the operator's `PATH`, outside a versioned Homebrew keg
+  and an agent's `.oats/bin`, that resolves to it, else the real path itself
+  (aweb-aeih). It verifies the pinned path as every start does (below), and
+  checks the version against the framework's range `^22.13.0 || >=23.4.0`.
+- `install` refuses, with `wake_service_path` and a sentence saying to put a
+  Node.js that stays first on `PATH` and rerun, a pinned path that goes away
+  before the service does: one with a `fnm_multishells` directory (the link
+  fnm makes for one shell, which goes away when that shell ends), or one in
+  a temporary directory (the system's temporary directory, `/tmp`,
+  `/var/tmp`, `/var/folders`, their `/private` forms and
+  `$XDG_RUNTIME_DIR`).
+- What the version managers get. Homebrew: the `opt` link, which each
+  upgrade moves, so the service keeps running across upgrades. fnm: its
+  per-shell link is refused at install; its default alias
+  (`$FNM_DIR/aliases/default/bin/node`, a linked directory) passes the same
+  checks and is followed. nvm: it puts each version's own directory on
+  `PATH`, so the pinned path is that version's real path, which lasts until
+  that version is removed; a start then refuses and names the repair (below).
+  asdf: its shim is a shell script, which the interpreter rule does not
+  admit as a stable choice; with asdf the pinned path is the real path of the
+  version found, as with nvm.
 - An unsupported version is refused with `wake_service_path`, carrying the
   framework's `E_NODE_UNSUPPORTED` reason with the version found and the
   range. A missing or unusable interpreter is also `wake_service_path`.
@@ -871,21 +893,36 @@ It is outside the private bundle and outside `framework.bundle_sha256`.
   shell reports as 128 plus the signal; a SIGKILL sent to the pid ends the
   command. A selection or proof refusal (`framework_refused`), or a handoff
   that fails to start, is reported by aweb before anything runs.
-- The selected absolute path is pinned in the program as `--framework-node
+- The pinned absolute path is in the program as `--framework-node
   ABS_NODE`, beside `--framework-bin ABS_FRAMEWORK`. The argument binds the
   managed `wake run`. `install` takes no override for it, and no environment
   variable feeds it.
-- The pinned identity of the interpreter is its canonical absolute path, as
-  a trusted host dependency. The managed broker rechecks that path before
-  each managed start and each worker start (real path, regular executable,
-  ownership and permissions, version in the range). A retargeted path, or a
-  missing, unsafe or unsupported interpreter, is refused before it is used
-  for the launcher. An admissible replacement at the same canonical path by
-  its trusted host owner, a supported operating-system upgrade included, is
-  accepted. No content pin binds host Node; the private
-  bundle's byte binding and its replacement refusals are unchanged. It runs its JavaScript
-  worker and the framework launcher by executing `ABS_NODE` explicitly, never
-  through a shebang or a `PATH` lookup.
+- The pinned path is resolved again before each managed start and each
+  worker start, one name at a time, following every link on the way (at most
+  32; more, or a loop, is refused). Each link is admitted only when the
+  directory that holds it, and every directory above, passes the ownership
+  and permission rule below, with its macOS admin-group exception: that
+  directory is what could retarget the link, and a link's own mode means
+  nothing. The resolved interpreter is then rechecked as before (regular
+  executable, ownership and permissions, version in the range), and it is
+  what runs: the broker executes the resolved path explicitly, never through
+  a shebang or a `PATH` lookup, for its JavaScript worker and for the
+  framework launcher.
+- A retarget of a link by its trusted owner, as an upgrade of Node moves
+  Homebrew's `opt` link, is accepted, and the next start runs the new Node.
+  The protection is the same as pinning the real path: whoever can retarget
+  such a link already owns the directories that hold the Node it named, and
+  could replace that Node in place, which the rule has always accepted. An
+  admissible replacement at the same path by its trusted host owner is also
+  accepted. A missing, dangling, unsafe or unsupported interpreter, and an
+  unsafe link, are refused before anything is used for the launcher. No
+  content pin binds host Node; the private bundle's byte binding and its
+  replacement refusals are unchanged.
+- A start refused for its interpreter names the one repair: run `aweb wake
+  service install` in your own terminal with the Node.js you want first on
+  `PATH`. Reinstalling aweb does not repair it, and that refusal does not say
+  to. A start refused for the bundle still says to reinstall the owned
+  wake service from the matching release.
 - The unit's environment is `PATH` only, and the operator-shell refusal comes
   first.
 
@@ -1001,7 +1038,12 @@ No worker runs after a failed proof.
   launcher nor the unit, and the unit never carries it;
 - the host interpreter:
   - the `node` on the operator's `PATH` is selected once, by real path, and
-    pinned as `--framework-node`;
+    pinned as `--framework-node` by the stable-node rule: Homebrew's `opt`
+    link, a link on `PATH` that resolves to it, or the real path (nvm's
+    shape);
+  - a pinned path with a `fnm_multishells` directory, or in a temporary
+    directory, is refused at install with words saying what to put first on
+    `PATH`;
   - the pinned supported interpreter is the one used, even when the
     manager's `PATH` finds another `node` first;
   - refused with `wake_service_path`: an interpreter outside
@@ -1009,14 +1051,20 @@ No worker runs after a failed proof.
     or unusable one, and one with unsafe ownership or permissions;
   - at a managed start or a worker start, a bound interpreter that fails
     its recheck refuses before it is used for the launcher;
-  - a `--framework-node` that is relative, and one whose canonical path at
-    broker start no longer resolves to the pinned path (retargeted), are
-    refused before use;
-  - the accepted neighbour: an admissible replacement at the same canonical
-    path by its trusted host owner (a supported operating-system upgrade of
-    Node) passes the recheck and is used;
-  - the worker and the launcher run by executing `ABS_NODE`, with no
-    shebang or `PATH` lookup;
+  - a `--framework-node` that is relative is refused before use; so are a
+    link to nothing (naming both), a link in a directory another user could
+    change (naming the link and the directory), a loop of links, and an
+    unsupported version after a retarget;
+  - the accepted neighbours: a retarget of a link by its trusted owner, as a
+    Homebrew upgrade of Node moves the `opt` link and removes the old
+    version, passes the recheck, and a worker started after it runs the new
+    Node; a linked directory on the way (fnm's default alias) is followed;
+    an admissible replacement at the same path by its trusted host owner
+    passes the recheck and is used;
+  - a start refused for its interpreter names `aweb wake service install`
+    with the wanted Node.js first on `PATH`, and not reinstalling aweb;
+  - the worker and the launcher run by executing the resolved interpreter,
+    with no shebang or `PATH` lookup;
 - the bundle's shape: a symbolic link leaving the tree, and one resolving
   inside it, are both refused before use, and so are a special entry, `.git`
   below the root and an empty directory;
