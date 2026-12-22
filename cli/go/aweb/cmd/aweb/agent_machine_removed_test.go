@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"testing"
@@ -174,8 +175,12 @@ func TestRetireAfterMachineRemoveEndsTheMembership(t *testing.T) {
 	defer cancel()
 	t.Setenv(standinghome.EnvVar, "")
 	t.Setenv("AWEB_IDENTITY_HOME", "")
-	founder := newFoundedWorld(t, ctx)
+	const presenceTTL = 20 * time.Second
+	founder := newFoundedWorld(t, ctx, "AWEB_PRESENCE_TTL_SECONDS=20")
 	resolver := founder.stack.TXTResolver()
+	previousTeam, previousIdentity := teamServiceResolver, identityPinResolver
+	teamServiceResolver, identityPinResolver = resolver, resolver
+	t.Cleanup(func() { teamServiceResolver, identityPinResolver = previousTeam, previousIdentity })
 	selection, _ := selectedFounder(t, founder)
 	person := noKeychain(t, selection.ID, selection.Domain, &bytes.Buffer{})
 	person.Terminal = func() error { return nil }
@@ -190,6 +195,11 @@ func TestRetireAfterMachineRemoveEndsTheMembership(t *testing.T) {
 	}
 	if _, err := setTeamServer(ctx, orgcreate.MainTeam, founder.domain, founder.stack.ServerURL, resolver, authority); err != nil {
 		t.Fatal(err)
+	}
+	// The founder is a live member of the team, as aweb org create leaves
+	// them: the teammate who releases a removed machine's agent's workspace.
+	if _, err := executePersonConnect(ctx, noKeychain(t, selection.ID, selection.Domain, &bytes.Buffer{}), founder.stack.ServerURL, team, resolver); err != nil {
+		t.Fatalf("the founder connects to %s: %v", team, err)
 	}
 	holderCtx, stop := context.WithCancel(ctx)
 	done := make(chan struct{})
@@ -225,26 +235,49 @@ console.log(JSON.stringify(seatSettings({ slots: { messaging: "aweb.messaging" }
 	if err != nil {
 		t.Fatal(err)
 	}
-	var retired founderRetired
-	if err := json.Unmarshal(nodeAnswer(t, ctx, founder, `
+	retire := func() founderRetired {
+		t.Helper()
+		var retired founderRetired
+		if err := json.Unmarshal(nodeAnswer(t, ctx, founder, `
 const [pair, module, settings, home, receipt] = process.argv.slice(1);
 const { enterFrameworkPair } = await import("file://" + pair + "/lib/framework-pair.mjs");
 const { retireSeat } = await import(module);
 enterFrameworkPair();
 console.log(JSON.stringify(retireSeat({ OATS_SETTINGS: settings, OATS_INSTANCE_HOME: home, OATS_META: receipt })));
 `, "file://"+module, string(settings), started.Home, string(started.Raw)), &retired); err != nil {
-		t.Fatal(err)
-	}
-	if !retired.Meta.Retired {
-		t.Fatalf("retire after the machine was removed: %+v", retired)
+			t.Fatal(err)
+		}
+		return retired
 	}
 	registry, err := registrysel.Client(resolver, founder.stack.RegistryURL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	status, err := registry.GetTeamCertificateStatus(ctx, founder.stack.RegistryURL, founder.domain, orgcreate.MainTeam, certificate)
-	if err != nil || status.Status != "revoked" {
-		t.Fatalf("the membership after retire: %+v, %v", status, err)
+	membership := func() string {
+		t.Helper()
+		status, err := registry.GetTeamCertificateStatus(ctx, founder.stack.RegistryURL, founder.domain, orgcreate.MainTeam, certificate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return status.Status
+	}
+
+	// Within the presence TTL of its last activity: the membership ends, and
+	// retire says when the workspace can be released; it is not retired yet.
+	early := retire()
+	if early.Meta.Retired || membership() != "revoked" ||
+		!regexp.MustCompile(`on-removed's membership has ended\. Its machine was removed, so its workspace can be released after \d\d:\d\d\. Run aweb retire on-removed again then\.`).MatchString(early.Warning) {
+		t.Fatalf("retire within the TTL: %+v (membership %s)", early, membership())
+	}
+	time.Sleep(presenceTTL + 2*time.Second)
+	// Past it, the rerun releases the workspace as the founder, a live
+	// teammate; the capability's identity_deleted and alias_released check
+	// passes unchanged.
+	if retired := retire(); !retired.Meta.Retired {
+		t.Fatalf("retire after the machine was removed, past the TTL: %+v", retired)
+	}
+	if membership() != "revoked" {
+		t.Fatalf("the membership after retire: %s", membership())
 	}
 }
 
@@ -291,4 +324,30 @@ func nodeAnswer(t *testing.T, ctx context.Context, founder foundedWorld, script 
 		t.Fatalf("node: %v\n%s\n%s", err, raw, stderr.String())
 	}
 	return raw
+}
+
+// The words of a retire whose workspace is not yet releasable: membership
+// ended first, then when it can be released, from the service's stale_after
+// in the person's zone as HH:MM, with the date when it is not today; from a
+// service that names no time, the presence window instead (Protocol
+// 5c68e09f).
+func TestTheWordsOfAWorkspaceNotYetReleasable(t *testing.T) {
+	zone := time.FixedZone("here", 2*60*60)
+	now := time.Date(2026, 12, 22, 9, 0, 0, 0, zone)
+	refusal := func(detail string) error {
+		return &awid.APIError{StatusCode: 409, Body: `{"detail":{"code":"local_workspace_still_active","workspace_id":"w"` + detail + `}}`}
+	}
+	for _, c := range []struct{ detail, want string }{
+		{`,"stale_after":"2026-12-22T07:35:30+00:00"`, "on-removed's membership has ended. Its machine was removed, so its workspace can be released after 09:35. Run aweb retire on-removed again then."},
+		{`,"stale_after":"2026-12-22T22:10:00+00:00"`, "on-removed's membership has ended. Its machine was removed, so its workspace can be released after 00:10 on 23 December. Run aweb retire on-removed again then."},
+		{``, "on-removed's membership has ended. Its machine was removed, so its workspace is released once it has been idle for the team service's presence window (30 minutes by default). Run aweb retire on-removed again then."},
+	} {
+		got, ok := workspaceNotYetReleasable(refusal(c.detail), "on-removed", now)
+		if !ok || got != c.want {
+			t.Errorf("detail %q: %q, %v\nwant %q", c.detail, got, ok, c.want)
+		}
+	}
+	if _, ok := workspaceNotYetReleasable(&awid.APIError{StatusCode: 409, Body: `{"detail":{"code":"other"}}`}, "on-removed", now); ok {
+		t.Error("another refusal is not a workspace not yet releasable")
+	}
 }
