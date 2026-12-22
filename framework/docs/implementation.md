@@ -133,6 +133,7 @@ and the rules its tests pin.
 | `session-end.mjs`, `session-resume.mjs`, `session-resume-contract.mjs`, `session-seen.mjs`, `start-env.mjs` | session resume (#1559): what every local listing saw of each home and the pure rule that decides which losses the sweep resumes (`session-seen.mjs`: local listings and the sweep recording homes it started; never in the way of the listing); the contract's names (`sessionEnd`, the start's `resume` object, the sweep's outcomes and reasons, the feature) in one dependency-free module that every producer, test and doc reads (awebai/oats#1567 settles them); how a launched home's last session ended (`sessionEnd`, from the kernel-private exit marker and stop record, both forms of the marker), and the machine sweep `oats session resume` with its lock (a claim taken through `dir-lock.mjs` `acquireDirLock`, its record naming the boot too; `E_RESUME_LOCK_STUCK` for a lock that needs a person, which `oats doctor` reports as `resume-lock-stuck`) and its per-boot note (refusals, and the count behind the bound of 3 sweep starts per home per boot); a resume holds the home's lifecycle claim (`claim.mjs` below), as every start does, the sweep's status-row read of a retire or a claim holder is only its filter, and every stop OATS does writes the stop record through `core.mjs` `recordStop`, a retire's before its window kill; the record of each start's `fromEnv` and `fromFile` values (`start-env.mjs`: a keyed digest per source, never a value) and the one check a resume and `--plan` share, so a resume never starts under a changed value; the conversation a resume continues is `packages/record/lib/last-conversation.mjs` |
 | `stable-node.mjs` | the one rule for a node path written into anything that outlives the process: the host timer's unit and `OATS_NODE_BIN`, which is also the node the kernel starts its hooks, operations and package commands with (`kernelNode`, `hookCommandLine`; [capabilities](capabilities.md#the-node-a-hook-writes-down)). It imports nothing of the kernel but `framework-pair.mjs` |
 | `framework-pair.mjs` | whether the native pair's launcher started this kernel: process-local state the launcher sets before it imports `bin/oats.mjs`, never an environment variable. It imports nothing |
+| `kernel-command.mjs` | the script a process the kernel starts runs to be the kernel again (`kernelCommand`): the pair's launcher under the pair, so the child is in the pair too, else `bin/oats.mjs`. The host timer's unit, and the scheduler's and triggers' children, run it |
 | `trigger-sources.mjs` | a capability's `triggerSources`: the use-time validator (per source, never from the manifest contract or discovery) and the source wire's answer and event rules; `triggers.mjs` runs a source with `instance-inspect.mjs`'s `runModuleCommand`, the provider-check runner |
 | `session-providers.mjs` | a capability's `sessionProviders` (feature `session-providers`): the use-time validator (per provider, never from the manifest contract or discovery), `--backend`'s selection among an instance's capabilities, the wire (one call per verb of the kernel's own copy of the home's module, with the hook environment) and the rules of each verb's answer, the receipt's `runtime` for a provider home. A leaf: `session-inspect.mjs` and `instance-listing.mjs` call a provider on the hot reads; `core.mjs` holds the launch, stop, start and retire of a provider home. |
 | `home-integrity.mjs` | what the kernel runs of a provider home ([capabilities](capabilities.md#what-the-kernel-trusts-in-a-provider-home)): its own copies of the home's modules, kept beside the receipt (`session-receipt.mjs`, the receipt's own primitives), the receipt's `composition`, and the capability rows read from it. A leaf: the hot reads load it. |
@@ -620,6 +621,16 @@ reading, and then each automation expanded by the scheduler's own kinds, as
 discovery expands it, so a declaration the scheduler would refuse (a name too
 long for its triggers' or agents' names) is refused at its place before it is
 applied.
+
+`lib/org-tick.mjs` decides which organisation directories the host timer
+ticks, for the launcher's private `tick-install` (run by `aweb machine add`)
+and `tick-remove` (run by `aweb wake service remove`). It registers a
+directory only when its `aweb-local.yaml` names a machine, using
+`lib/schedule.mjs` for the registry and `lib/schedule-host.mjs` for the unit.
+The tick (`tickHost`) drops a directory that names no machine any more
+(`lib/org-machine.mjs` `namesNoMachine`). The commands the tick starts run
+`lib/kernel-command.mjs`'s `kernelCommand`, so under the pair an
+organisation's start keeps the pair's path.
 
 ## Tests and gates
 

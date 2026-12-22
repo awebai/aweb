@@ -122,6 +122,13 @@ HOSTED_ENDPOINT_BASELINE = {
     # authorizes a hosted service request; response is an ordinary invite plus
     # public team identifiers. No hosted account schema or private source paths.
     "/api/v1/teams/sibling",
+    # The old key stops a pending replacement of its ID (aweb-aegm.25.3;
+    # lookup aweb-fable d290c49d under Juan's aegm.25 delegation 639332c7;
+    # docs/design/aweb-cli.md, aweb auth cancel-replacement). Deliberate public
+    # operator interface: the requests carry the old key's signed envelope
+    # and the old and new did:aw, never hosted account schemas.
+    "/api/v1/person-replacements/lookup",
+    "/api/v1/person-replacements/{instruction}/cancel",
     "/api/v1/workspaces/init",
     # Found only once the scan covered the whole corpus rather than CLI Go
     # source. The first derivation missed these: byoidt/import sits inside the

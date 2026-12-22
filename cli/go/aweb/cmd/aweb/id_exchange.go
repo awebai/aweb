@@ -704,6 +704,12 @@ type idParentRequestInput struct {
 	// refuse, or return a kept record to answer in its place, keeping
 	// nothing new.
 	Retain func(store awconfig.IDRequestFileStore, request *awconfig.IDOutgoingRequest) (*awconfig.IDOutgoingRequest, error)
+	// Replaces is the certificate ID of the registered head a move replaces
+	// (aweb machine re-parent): the request is made for an identity whose
+	// chain is installed, kept as the record's ReplacesCertificateID, and its
+	// import registers at that expected head, as aw's registered adoption does
+	// (cmd/aw/id_parent.go:280-309,617).
+	Replaces string
 }
 
 type idParentRequestOutput struct {
@@ -761,8 +767,11 @@ func executeIDParentRequest(home standinghome.Home, in idParentRequestInput) (id
 	if r.standing != nil && strings.HasPrefix(r.id, "did:aw:") && strings.TrimSpace(r.standing.record.RegistryURL) == "" {
 		return idParentRequestOutput{}, nil, usage("%s records no registry, so its certificate cannot be registered and read back", r.id)
 	}
-	if r.chained {
+	if r.chained && in.Replaces == "" {
 		return idParentRequestOutput{}, nil, usage("%s already has an installed ID chain", r.id)
+	}
+	if in.Replaces != "" && (!r.chained || !strings.HasPrefix(r.id, "did:aw:")) {
+		return idParentRequestOutput{}, nil, usage("only a registered identity with an installed chain moves to another parent; %s has none", r.id)
 	}
 	if parent == nil {
 		parent = map[string]any{"kind": "namespace", "id": r.domain}
@@ -784,7 +793,7 @@ func executeIDParentRequest(home standinghome.Home, in idParentRequestInput) (id
 		if err := r.unchanged(); err != nil {
 			return err
 		}
-		outgoing := &awconfig.IDOutgoingRequest{RequestID: requestID, InvitationID: in.InvitationID, Request: string(raw), State: awconfig.IDRequestOutstanding}
+		outgoing := &awconfig.IDOutgoingRequest{RequestID: requestID, InvitationID: in.InvitationID, Request: string(raw), State: awconfig.IDRequestOutstanding, ReplacesCertificateID: in.Replaces}
 		if in.Retain != nil {
 			kept, err := in.Retain(r.requests(), outgoing)
 			if err != nil {

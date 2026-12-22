@@ -161,6 +161,9 @@ func executeHostedInvite(ctx context.Context, p *personSelection, req hostedInvi
 		case code == "":
 			code = "invitation_refused"
 		}
+		if text := serviceRefusalText(body); text != "" {
+			return none, refuse(code, "%s", text)
+		}
 		return none, refuse(code, "the service refused the invitation (HTTP %d)", status)
 	}
 	var claim hostedInviteClaim

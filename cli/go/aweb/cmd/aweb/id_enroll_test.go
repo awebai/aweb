@@ -10,7 +10,6 @@ import (
 	"errors"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -70,7 +69,7 @@ func (v *sdkVerifier) Statement(_ context.Context, inv idInvitation, _ *personSe
 	if err != nil {
 		return nil, err
 	}
-	command := exec.Command("uv", "run", "--offline", "--frozen", "--project", keyHolderProject(v.t), "python", "-I", "-c", sdkStatement)
+	command := keyHolderPython(v.t, "-I", "-c", sdkStatement)
 	command.Stdin = bytes.NewReader(asked)
 	var stderr bytes.Buffer
 	command.Stderr = &stderr

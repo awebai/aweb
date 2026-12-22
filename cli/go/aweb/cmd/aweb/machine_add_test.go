@@ -91,9 +91,13 @@ func TestAFounderAddsTheirMachine(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := executeMachineAdd(ctx, other, selection.Registry, resolver); !errors.As(err, &not) || not.code != "machine_not_yours" ||
-		!strings.HasPrefix(not.message, "This machine was added by another person, who is not signed in on this computer") ||
+		!strings.HasPrefix(not.message, "This machine was added by another person, who is not signed in on this machine") ||
+		!strings.Contains(not.message, "\n"+moveOrRemove+"\nDetail: ") ||
 		!strings.Contains(not.message, "\nDetail: added by "+selection.ID+"; you are "+w.person.Person.StableID) {
 		t.Fatalf("an add once nobody here holds the adder's ID: %v", err)
+	}
+	if strings.Contains(not.message, "computer") {
+		t.Fatalf("the refusal says computer, not the spec's machine:\n%s", not.message)
 	}
 	if _, err := os.Stat(root); err != nil {
 		t.Fatal(err)
@@ -273,7 +277,7 @@ func TestAMachineAddedByAnotherSignInNamesThemAndHowToSwitch(t *testing.T) {
 	}
 	var command string
 	for _, line := range strings.Split(not.message, "\n") {
-		if strings.HasPrefix(line, "  aweb ") {
+		if strings.HasPrefix(line, "  aweb auth select ") {
 			command = strings.TrimPrefix(line, "  ")
 		}
 	}
@@ -388,5 +392,48 @@ func TestAMachineAtAnotherRegistryOffersEverySavedSignInThere(t *testing.T) {
 	}
 	if selected, err := personlocal.Selected(); err != nil || selected.ID != bob.ID {
 		t.Fatalf("after %s the selection is %+v (%v), want bob", bob.SelectCommand(), selected, err)
+	}
+}
+
+// The other way out (walk 0.1.4, aweb-aehn): the person now signed in may
+// want this machine for themselves, as Juan did. The refusal names that way
+// too: remove the machine, which stops the agents of the person who added it,
+// and add it again. Followed as printed, the machine is then theirs.
+func TestAMachineAddedByAnotherSignInSaysHowToMakeItYours(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newFoundedWorld(t, ctx)
+	resolver := w.stack.TXTResolver()
+	signedIn := func(s personlocal.Selection) *personSelection {
+		p := noKeychain(t, s.ID, s.Domain, &bytes.Buffer{})
+		p.Address = s.Address
+		p.Terminal = func() error { return nil }
+		p.Confirm = func(string) (bool, error) { return true, nil }
+		return p
+	}
+	alice := signInHostedAs(t, ctx, w, "alice@example.test")
+	if _, err := executeMachineAdd(ctx, signedIn(alice), alice.Registry, resolver); err != nil {
+		t.Fatalf("alice adds the machine: %v", err)
+	}
+	bob := signInHostedAs(t, ctx, w, "bob@example.test")
+	_, err := executeMachineAdd(ctx, signedIn(bob), bob.Registry, resolver)
+	var not *refusal
+	if !errors.As(err, &not) || not.code != "machine_not_yours" {
+		t.Fatalf("bob adds alice's machine: %v", err)
+	}
+	want := "To use it as bob@example.test instead, remove it first: every agent started on it stops working, alice@example.test's included.\n\n  aweb machine remove\n"
+	if !strings.Contains(not.message, want) {
+		t.Fatalf("the refusal does not say how bob makes the machine his:\n%s", not.message)
+	}
+	if strings.Contains(not.message, "computer") {
+		t.Fatalf("the refusal says computer, not the spec's machine:\n%s", not.message)
+	}
+	removed, err := executeMachineRemove(ctx, machineRemover{Terminal: func() error { return nil }, Confirm: func(string) (bool, error) { return true, nil }}, resolver)
+	if err != nil || removed.Status != "removed" {
+		t.Fatalf("aweb machine remove, as printed: %+v, %v", removed, err)
+	}
+	added, err := executeMachineAdd(ctx, signedIn(bob), bob.Registry, resolver)
+	if err != nil || added.Status != "added" || added.HumanID != bob.ID {
+		t.Fatalf("bob adds the machine after removing it: %+v, %v", added, err)
 	}
 }

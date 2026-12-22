@@ -102,8 +102,8 @@ type teamInvitation struct {
 }
 
 func newTeamCommand() *cobra.Command {
-	team := &cobra.Command{Use: "team", Short: "Invite a person into a team, join one, and connect to it"}
-	team.AddCommand(newTeamInviteCmd(), newTeamInviteAgentCmd(), newTeamJoinCmd(), newTeamConnectCmd())
+	team := &cobra.Command{Use: "team", Short: "Invite a person into a team, join one, connect to it, and remove a person"}
+	team.AddCommand(newTeamInviteCmd(), newTeamInviteAgentCmd(), newTeamJoinCmd(), newTeamConnectCmd(), newTeamRemoveCmd())
 	return team
 }
 
@@ -124,7 +124,7 @@ func newTeamInviteCmd() *cobra.Command {
 			"with `aweb team join`.\n\n" +
 			"On your own domain, on the machine you made your organisation on, invite a\n" +
 			"person by the ID that `aweb who` shows them:\n\n" +
-			"  aweb team invite did:aw:... --human-domain aweb.ai --name bob\n\n" +
+			"  aweb team invite did:aw:... --human-domain pilot.aweb.ai --name bob\n\n" +
 			"In the home that holds the team's key, invite a person by the ID they hold: their\n" +
 			"did:aw with --human-domain, the domain that issued it, or their address. Their\n" +
 			"current key is read at their own issuer, and the team's certificate for that ID\n" +

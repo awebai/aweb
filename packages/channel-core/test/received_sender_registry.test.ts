@@ -73,6 +73,21 @@ describe("an addressless sender is checked at the registry their chain selects",
     expect(w.requests).toEqual([`POST ${selectedRegistry}/v1/id-certificates/status`]);
   });
 
+  // The selection rests on evidence independent of the registry: the
+  // domain's _awid record names the controller whose key must have signed
+  // the namespace the chain hangs from (aweb-adyx.43.7). A record naming
+  // another controller decides nothing, even when the registry it names
+  // serves status that would verify the chain.
+  test("a record whose controller did not sign the chain decides nothing", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const w = world(`awid=v1; controller=did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK; registry=${selectedRegistry};`);
+    const verified = await w.registry.verifyReceivedIdentity(team, stableID, signingKey, undefined, chain);
+    expect(verified.registryURL).toBe("");
+    expect((await w.receive()).status).toBe("verification_stale");
+    expect(w.requests.some(r => r.endsWith("/key"))).toBe(false);
+    expect(w.requests.some(r => r.includes(teamRegistry))).toBe(false);
+  });
+
   test("a chain for another key selects nothing", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const w = world(selects);

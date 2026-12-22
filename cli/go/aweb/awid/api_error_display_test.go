@@ -127,3 +127,26 @@ func TestNewAPIErrorIgnoresAServerSentAnsweringMountHeader(t *testing.T) {
 		t.Fatalf("error %q, want %q", out, want)
 	}
 }
+
+// A team's refusal of a revoked identity is a sentence: what was revoked,
+// and where to find what to do, with the request's IDs kept for support,
+// never the raw body (aweb-aehv (a); the 0.1.5 walk printed
+// `aweb: http 403 (x-request-id: ...): {"detail":"revoked"}`).
+func TestAPIErrorOfARevokedIdentityIsASentence(t *testing.T) {
+	client, _ := New("https://example.test")
+	client.httpClient = &http.Client{Transport: registryRetryRoundTripper(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 403, Request: r, Header: http.Header{
+			"Content-Type": []string{"application/json"},
+			"X-Request-Id": []string{"req-1"},
+		}, Body: io.NopCloser(strings.NewReader(`{"detail":"revoked"}`))}, nil
+	})}
+	err := client.Get(context.Background(), "/v1/test", nil)
+	want := "The team refuses this identity: its team membership, or the machine it was started on, has been revoked. " +
+		"If it is an agent, aweb status in its organisation's directory says whether it can start again. (http 403, x-request-id: req-1)"
+	if err == nil || err.Error() != want {
+		t.Fatalf("revoked refusal:\n%v\nwant\n%s", err, want)
+	}
+	if body, ok := HTTPErrorBody(err); !ok || body != `{"detail":"revoked"}` {
+		t.Fatalf("the structured body is kept for callers: %q %v", body, ok)
+	}
+}
