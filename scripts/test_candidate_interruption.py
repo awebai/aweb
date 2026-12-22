@@ -168,8 +168,20 @@ run_candidate() {
         env.pop(
             "AWEB_GATE_RUN_REGISTRY", None
         )  # Private fixtures do not attest outer gate cleanup.
+        command = ["bash", str(program)]
+        if signal_number == signal.SIGINT:
+            # Bash cannot install an INT trap if it starts with INT ignored.
+            # Reset it in this fixture child before replacing it with Bash.
+            command = [
+                sys.executable,
+                "-c",
+                "import os, signal, sys; "
+                "signal.signal(signal.SIGINT, signal.SIG_DFL); "
+                "os.execvp(sys.argv[1], sys.argv[1:])",
+                *command,
+            ]
         process = subprocess.Popen(
-            ["bash", str(program)],
+            command,
             env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
