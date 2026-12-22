@@ -236,6 +236,16 @@ func appOriginSigner(sign func(ctx context.Context, method string, target *url.U
 func personAppSigner(m messaging) handoff.Signer {
 	signed := m.standing.signed
 	return appOriginSigner(func(ctx context.Context, method string, target *url.URL, body []byte) (http.Header, error) {
+		// signResidentRequestHeaders' checks, before the keychain is asked.
+		if signed.Certificate == nil || signed.Identity == nil {
+			return nil, fmt.Errorf("the person's signing identity is required")
+		}
+		if strings.TrimSpace(signed.Certificate.Team) != strings.TrimSpace(signed.Service.Team) {
+			return nil, fmt.Errorf("the person's team certificate is for %q, not the selected team %q", signed.Certificate.Team, signed.Service.Team)
+		}
+		if strings.TrimSpace(signed.Certificate.MemberDIDKey) != strings.TrimSpace(signed.Identity.DID) {
+			return nil, fmt.Errorf("the person's team certificate names key %q, not their signing key %q", signed.Certificate.MemberDIDKey, signed.Identity.DID)
+		}
 		certificate, err := awid.EncodeTeamCertificateHeader(signed.Certificate)
 		if err != nil {
 			return nil, err
@@ -244,14 +254,19 @@ func personAppSigner(m messaging) handoff.Signer {
 		if err != nil {
 			return nil, err
 		}
-		// The person is shown what the start is for: the handoff's purpose.
+		// The person is shown what they sign: the handoff's purpose, from the
+		// signed body, or else the request itself.
 		var start struct {
 			Purpose string `json:"purpose"`
 		}
 		_ = json.Unmarshal(body, &start)
+		description := fmt.Sprintf("%s %s", method, target.String())
+		if purpose := strings.TrimSpace(start.Purpose); purpose != "" {
+			description = fmt.Sprintf("start a %s handoff at %s", purpose, target.Host)
+		}
 		timestamp := time.Now().UTC().Format(time.RFC3339)
 		signature, canonical, err := awid.SignRequestCredentialWithSigner(signed.Identity.DID, m.standing.sign, method, target,
-			"team_id", signed.Service.Team, timestamp, body, standing, fmt.Sprintf("start a %s handoff at %s", start.Purpose, target.Host))
+			"team_id", signed.Service.Team, timestamp, body, standing, description)
 		if err != nil {
 			return nil, err
 		}
