@@ -266,6 +266,10 @@ func TestAPersonRegistersAPasskeyAndTheOwnerDesignatesThem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	next := "aweb app role designate fixture --role fixture.owner --principal " + principal + " --credential " + path + " --notice-contact CONTACT\n"
+	if !strings.HasSuffix(string(out.stderr), next) {
+		t.Fatalf("register does not end with the owner's next command:\n%s", out.stderr)
+	}
 	for _, shown := range []string{humanListener.origin + "/handoff/h1", "Passkey registered for fixture.owner at " + humanListener.origin, awid.CredentialFingerprint(digest)} {
 		if !strings.Contains(string(out.stderr), shown) {
 			t.Fatalf("register's words lack %q:\n%s", shown, out.stderr)

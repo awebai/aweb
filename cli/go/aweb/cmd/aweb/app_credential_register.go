@@ -71,11 +71,22 @@ func newAppCredentialRegisterCmd() *cobra.Command {
 				return err
 			}
 			data = append(data, '\n')
-			if strings.TrimSpace(out) == "" {
+			file := strings.TrimSpace(out)
+			if file == "" {
+				file = "FILE"
 				_, err = cmd.OutOrStdout().Write(data)
+			} else {
+				err = os.WriteFile(out, data, 0o644)
+			}
+			if err != nil {
 				return err
 			}
-			return os.WriteFile(out, data, 0o644)
+			if file == "FILE" {
+				fmt.Fprintln(cmd.ErrOrStderr(), "Save the export above to a file, FILE below.")
+			}
+			fmt.Fprintf(cmd.ErrOrStderr(), "Next, the team owner runs, in the home that installed the app:\n  aweb app role designate %s --role %s --principal %s --credential %s --notice-contact CONTACT\n",
+				args[0], export.Role, export.Principal, file)
+			return nil
 		},
 	}
 	cmd.Flags().StringVar(&role, "role", "", "The app role, as its manifest names it")
