@@ -1,18 +1,24 @@
 """Passive delivery survives a lost wake and retains its transport deadline."""
 
 import asyncio
+from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
 from redis.exceptions import ConnectionError
 
+from aweb.agent_wake import did_wake_key
 from aweb.live_authority import elapsed
 from aweb.resource_startup import start_agent_wakes, stop_agent_wakes
 from aweb.messaging.mail_changes import MailChangeReadBudget
 from aweb.recipient_changes import read_change_heads, read_recipient_changes
-from aweb.routes.mail_changes import _MailChangeResponse
+from aweb.routes.mail_changes import _MailChangeResponse, _attributed_conversation
+from awid.identity_observation import IdentityKind
+from messaging_actor_support import admit_privacy_actor
 from test_coordination_state_http import request_as
+from test_dashboard_privacy import TEAM
 from test_events_http import privacy_app
+from test_thread_state_delivery import _send_followup, _signed_followup
 
 __all__ = ["privacy_app"]
 
@@ -207,3 +213,63 @@ async def test_a_read_queued_behind_two_same_team_reads_is_refused():
         assert [isinstance(r, TimeoutError) for r in results] == [False, False, True]
     finally:
         await budget.close()
+
+
+@pytest.mark.asyncio
+async def test_mail_signed_to_a_persons_id_reaches_their_participant_stream(
+    privacy_app,
+):
+    # An agent writes to a person by stable ID, as `aweb mail send --to-did`
+    # and every agent's `mail resolve` and `mail reopen` do. The ID route
+    # stores no recipient actor; the person's participant stream must still
+    # hear the mail and the signed notices, for the person's one actor.
+    env = privacy_app
+    person = await admit_privacy_actor(env, "bob", kind=IdentityKind.HUMAN)
+    key = did_wake_key(person.stable_id)
+    positions = await read_change_heads(env.db, [key])
+    sent = await request_as(
+        env,
+        alias="alice",
+        method="POST",
+        path="/v1/messages",
+        payload={
+            "to_stable_id": person.stable_id,
+            "subject": "Schedule",
+            "body": "Tomorrow?",
+        },
+    )
+    assert sent.status_code == 200, sent.text
+    conversation = sent.json()["conversation_id"]
+    stored = [sent.json()["message_id"]]
+    for act, body in (("resolve", "Resolved."), ("reopen", "Reopened.")):
+        notice = _signed_followup(env, conversation, act={"act": act}, body=body)
+        replied = await _send_followup(env, notice)
+        assert replied.status_code == 200, replied.text
+        stored.append(replied.json()["message_id"])
+    unread = await request_as(
+        env, alias="bob", method="GET", path="/v1/messages/inbox?unread_only=true"
+    )
+    assert unread.status_code == 200, unread.text
+    assert [m["message_id"] for m in unread.json()["messages"]] == stored[:1]
+
+    page = await read_recipient_changes(env.db, positions)
+    passive = [
+        (change.item_id, change.conversation_id, change.team_id, change.actor_id)
+        for change in page.changes
+        if change.kind == "passive_mail"
+    ]
+    assert passive == [
+        (UUID(message), UUID(conversation), TEAM, person.id) for message in stored
+    ]
+    # The stream's own recheck admits each one for that actor, and no other.
+    identity = SimpleNamespace(team_id=TEAM, did_aw=person.stable_id)
+    for message in stored:
+        assert await _attributed_conversation(
+            env.infra, identity, person.id, UUID(message)
+        ) == UUID(conversation)
+        assert (
+            await _attributed_conversation(
+                env.infra, identity, env.actors["carol"].id, UUID(message)
+            )
+            is None
+        )
