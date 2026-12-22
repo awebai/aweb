@@ -161,6 +161,8 @@ async def _person_actor(db, *, team_id: str, did: str) -> str | None:
 
     It is the actor that the participant stream's recheck admits for a mail
     signed to that ID (routes/mail_changes.py, _attributed_conversation).
+    The plain did_aw match lets idx_agents_did_aw serve the read; the
+    verified projection decides.
     """
     if not did.startswith("did:aw:"):
         return None
@@ -168,6 +170,7 @@ async def _person_actor(db, *, team_id: str, did: str) -> str | None:
         f"""
         SELECT a.agent_id FROM {{{{tables.agents}}}} a
         WHERE a.team_id = $1 AND a.deleted_at IS NULL
+          AND a.did_aw = $2
           AND {human_predicate_sql("a")}
           AND {verified_identity_field_sql(IdentityProjectionField.STABLE_DID, agent="a")} = $2
         LIMIT 2
