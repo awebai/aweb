@@ -71,8 +71,11 @@ func TestAgentInvitationTransportTargetsBodiesAndSignatures(t *testing.T) {
 							"body_sha256": hex.EncodeToString(hash[:]), "method": "POST",
 							"path": decodedPath, "timestamp": r.Header.Get(HeaderRequestTimestamp),
 						}
+						// Every possession proof names the origin it was made for:
+						// the server this request reached (aegm.31).
+						claims["aud"] = "http://" + r.Host
 						if op == AgentInvitationMint {
-							claims["v"], claims["aud"], claims["team_id"] = 2, "http://"+r.Host, cert.Team
+							claims["v"], claims["team_id"] = 2, cert.Team
 							claims["path"] = wantPath
 							wantCert, _ := EncodeTeamCertificateHeader(cert)
 							if r.Header.Get(HeaderTeamCertificate) != wantCert || r.Header.Get(HeaderIDChain) != "retained-starter-chain" {
@@ -374,7 +377,9 @@ func TestAgentLeaveIsSignedByTheAgentsOwnKey(t *testing.T) {
 			t.Errorf("leave reached %s %s with %s", r.Method, r.URL.Path, got)
 		}
 		hash := sha256.Sum256(got)
-		canonical, _ := CanonicalJSONValue(map[string]any{"body_sha256": hex.EncodeToString(hash[:]), "method": "POST", "path": r.URL.Path, "timestamp": r.Header.Get(HeaderRequestTimestamp)})
+		// The proof names the origin it was made for, so it cannot be replayed
+		// at another service (aegm.31).
+		canonical, _ := CanonicalJSONValue(map[string]any{"aud": "http://" + r.Host, "body_sha256": hex.EncodeToString(hash[:]), "method": "POST", "path": r.URL.Path, "timestamp": r.Header.Get(HeaderRequestTimestamp)})
 		auth := strings.Fields(r.Header.Get("Authorization"))
 		if len(auth) != 3 || auth[0] != "DIDKey" || auth[1] != ComputeDIDKey(pub) {
 			t.Error("the leave is not signed by the agent's key")

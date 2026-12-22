@@ -30,28 +30,31 @@ const (
 // pre-release, which is a version found but never in SupportedNode.
 var nodeVersionAnswer = regexp.MustCompile(`^v([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)$`)
 
+// maxNodeLinks bounds the links followed from the pinned path to the
+// interpreter; a chain longer than any package manager makes is a loop.
+const maxNodeLinks = 32
+
 // CheckNode admits the host interpreter at path before it is used for the
-// launcher: an absolute canonical path (a path that now resolves elsewhere is
-// retargeted), an executable regular file that passes the ownership and
-// permission rule, and a version, probed with an environment built from
-// nothing, in SupportedNode.
+// launcher. path is where node was found on PATH, pinned: an absolute path,
+// which may be a link its owner moves to each new version, as Homebrew's
+// /opt/homebrew/bin/node is (aweb-aeih). It is resolved again at each check,
+// and every link on the way is admitted only when the directory that holds
+// it, and each one above, passes the ownership and permission rule: that
+// directory is what could retarget it. The resolved interpreter must then
+// be an executable regular file that passes the same rule, with a version,
+// probed with an environment built from nothing, in SupportedNode. The
+// Interpreter's Path is the resolved one, which is what runs.
 func CheckNode(path string) (Interpreter, error) {
 	if !filepath.IsAbs(path) {
 		return Interpreter{}, refuse(StepInterpreter, "the interpreter %q is not an absolute path", path)
 	}
-	info, err := os.Lstat(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return Interpreter{}, refuse(StepInterpreter, "the interpreter %s does not exist", path)
+	path, err := resolveNode(path, uint32(os.Geteuid()))
+	if err != nil {
+		return Interpreter{}, err
 	}
+	info, err := os.Lstat(path)
 	if err != nil {
 		return Interpreter{}, refuse(StepInterpreter, "the interpreter %s cannot be read: %v", path, err)
-	}
-	canonical, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return Interpreter{}, refuse(StepInterpreter, "the interpreter %s cannot be resolved: %v", path, err)
-	}
-	if canonical != filepath.Clean(path) {
-		return Interpreter{}, refuse(StepInterpreter, "the interpreter %s is not its canonical path: it resolves to %s", path, canonical)
 	}
 	if !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
 		return Interpreter{}, refuse(StepInterpreter, "the interpreter %s is not an executable regular file", path)
@@ -76,6 +79,83 @@ func CheckNode(path string) (Interpreter, error) {
 		}
 	}
 	return Interpreter{Path: path, Version: version}, nil
+}
+
+// resolveNode is pinned with every link on the way followed, one name at a
+// time as the kernel does, so each directory it passes through is a real
+// one. Each link it meets is checked by its directory before it is
+// followed (checkNodeLink). A link to nothing names both, and a chain
+// longer than maxNodeLinks is refused as a loop.
+func resolveNode(pinned string, euid uint32) (string, error) {
+	resolved, rest, links, via := "/", strings.Split(filepath.Clean(pinned), "/"), 0, ""
+	for len(rest) > 0 {
+		name := rest[0]
+		rest = rest[1:]
+		switch name {
+		case "", ".":
+			continue
+		case "..":
+			resolved = filepath.Dir(resolved)
+			continue
+		}
+		next := filepath.Join(resolved, name)
+		info, err := os.Lstat(next)
+		if errors.Is(err, fs.ErrNotExist) {
+			if via != "" {
+				return "", refuse(StepInterpreter, "the interpreter %s links to %s, which does not exist", pinned, filepath.Join(append([]string{next}, rest...)...))
+			}
+			return "", refuse(StepInterpreter, "the interpreter %s does not exist", pinned)
+		}
+		if err != nil {
+			return "", refuse(StepInterpreter, "the interpreter %s cannot be read at %s: %v", pinned, next, err)
+		}
+		if info.Mode()&fs.ModeSymlink == 0 {
+			resolved = next
+			continue
+		}
+		if links++; links > maxNodeLinks {
+			return "", refuse(StepInterpreter, "the interpreter %s goes through more than %d links, or a loop of them", pinned, maxNodeLinks)
+		}
+		if err := checkNodeLink(pinned, next, euid); err != nil {
+			return "", err
+		}
+		target, err := os.Readlink(next)
+		if err != nil {
+			return "", refuse(StepInterpreter, "the interpreter %s cannot be read at %s: %v", pinned, next, err)
+		}
+		if filepath.IsAbs(target) {
+			resolved = "/"
+		}
+		via = next
+		rest = append(strings.Split(target, "/"), rest...)
+	}
+	return resolved, nil
+}
+
+// checkNodeLink applies the ownership and permission rule to the directory
+// that holds link and every one above it, with the macOS admin-group
+// exception. A link's own mode means nothing; its directory is what lets
+// another user replace it.
+func checkNodeLink(pinned, link string, euid uint32) error {
+	var found nodeProblems
+	err := eachControllingDirectory(link, func(dir string, stat syscall.Stat_t) error {
+		if stat.Mode&syscall.S_IFMT != syscall.S_IFDIR {
+			return refuse(StepOwnership, "the controlling directory %s is not a directory", dir)
+		}
+		found.add(dir, stat, nodeDirectoryMode(runtime.GOOS, stat), euid)
+		return nil
+	})
+	if err != nil {
+		var refusal *Refusal
+		if errors.As(err, &refusal) {
+			return refuse(StepInterpreter, "the interpreter %s, at its link %s: %s", pinned, link, refusal.Detail)
+		}
+		return err
+	}
+	if len(found.said) == 0 {
+		return nil
+	}
+	return refuse(StepInterpreter, "%s", found.refusal(link, euid))
 }
 
 // checkNodeOwnership applies the ownership and permission rule to the

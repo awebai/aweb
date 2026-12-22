@@ -59,6 +59,7 @@ console.log(text);
 process.exit(JSON.parse(text).exit ?? 0);
 `;
 const fx = v2Deployment({
+  runtimeDir: true,
   souls: { both: { soul: { capabilities: { "test.claims": { from: "here" }, "test.spawnonly": { from: "here" } } } },
     unaware: { soul: { capabilities: { "test.unaware": { from: "here" } } } },
     dev: { soul: { capabilities: { "oats.core": { from: "here" } } } },
@@ -87,6 +88,19 @@ console.log('{"dialogClaims":"reported"}');
   } },
 });
 test.after(() => fx.cleanup());
+// start and restart below run with this process's environment, not the fixture's: they get the
+// fixture's runtime directory for the file's life (restoreEnvironment removes it), so oats.core's
+// waiting markers never land in the runner's own runtime directory or in this file's TMPDIR.
+process.env.XDG_RUNTIME_DIR = fx.env.XDG_RUNTIME_DIR;
+const MARKERS = join(fx.env.XDG_RUNTIME_DIR, "oats-waiting");
+/** Where oats.core's waiting emitter made its per-user directory (markerDirPath): in the fixture's
+ *  runtime directory, and not in this file's temporary directory, where the run's leftover check
+ *  would find it. (Its marker is '' here: the fixture's PATH has no `ls`, so markerDir cannot rule out
+ *  an ACL and uses no debounce; the directory is made before that check.) */
+function waitingDirInFixture() {
+  assert.ok(existsSync(MARKERS), `oats.core's waiting directory is in the fixture's runtime directory (${MARKERS})`);
+  assert.ok(!existsSync(join(tmpdir(), `oats-waiting-${process.getuid()}`)), "and not in this file's temporary directory");
+}
 
 /** A spawned home, pointed at the private tmux socket as a started home would be, and not running. */
 async function spawnHome(soul, name, { launchConfig = "probe", ...opts } = {}) {
@@ -103,12 +117,14 @@ async function start(home, opts = {}) {
   rmSync(join(home, "pid.txt"), { force: true });
   const r = startInstanceSession(home, { env: { ...process.env }, ...opts });
   await up(home);
+  if (existsSync(join(home, ".claude", "settings.json"))) waitingDirInFixture();
   return r;
 }
 async function restart(home, opts = {}) {
   rmSync(join(home, "pid.txt"), { force: true });
   const r = restartInstanceSession(home, { env: { ...process.env }, stopGraceMs: 5000, ...opts });
   await up(home);
+  if (existsSync(join(home, ".claude", "settings.json"))) waitingDirInFixture();
   return r;
 }
 const hold = (home) => inspectInstanceSession(home).wakeHold;

@@ -86,3 +86,32 @@ func TestPeopleAreToldInWords(t *testing.T) {
 		})
 	}
 }
+
+// The code prompt says what was sent and where to type it; with no code to
+// read, it answers founderauth.ErrNoTerminal, which the sign-in turns into
+// its sign_in_pending refusal with its exact command (the first-run
+// analysis, J3 and J6; founderauth's TestSignInRefusalsInWords).
+func TestTheCodePromptInWords(t *testing.T) {
+	for name, c := range map[string]struct {
+		input string
+		code  string
+		err   string
+	}{
+		"a code":  {"68195342\n", "68195342", ""},
+		"no code": {"", "", founderauth.ErrNoTerminal.Error()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cmd := &cobra.Command{}
+			var errOut bytes.Buffer
+			cmd.SetIn(bytes.NewBufferString(c.input))
+			cmd.SetErr(&errOut)
+			code, err := codeReader(cmd, "alice@example.com")(t.Context())
+			if errOut.String() != "We emailed an 8-digit code to alice@example.com. Type it here: " {
+				t.Fatalf("prompted %q", errOut.String())
+			}
+			if code != c.code || (c.err == "") != (err == nil) || (err != nil && !errors.Is(err, founderauth.ErrNoTerminal)) {
+				t.Fatalf("read %q, %v", code, err)
+			}
+		})
+	}
+}

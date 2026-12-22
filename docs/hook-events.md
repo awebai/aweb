@@ -147,8 +147,11 @@ the external call is sent. `op_kind` is `broker` or `run_job`.
   test that a request whose concrete path holds a credential-shaped segment
   emits only its configured template. A runner job names `runner_id`, `job_id` and
   `job_digest` instead, and the two sets exclude each other.
-- `refused` requires `refusal_code`, from the catalog's 33 codes; no other
-  action carries one.
+- `refused` requires `refusal_code`, from the catalog's 36 codes; no other
+  action carries one. `run_expired`, `run_withdrawn` and `member_removed` close
+  an admitted run that no runner has claimed; they were added to v1 in place
+  under decision 93's pre-deployment exception
+  ([its conditions](hook-terminal-delivery.md#deliberate-catalog-re-freeze-and-implementation-evidence)).
 - `completed` requires `disposition` (`returned`, `withheld` or
   `stored_as_secret`) and `undeclared_credential`. A returned result carries
   `returned_hmac`, a withheld one never does, and a stored one names

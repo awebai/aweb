@@ -71,12 +71,18 @@ writeFileSync(join(earlier, "bin", "oats-core.mjs"), current.replace(READS_VARIA
 // A provider command that answers the two paths the kernel handed it.
 const show = `console.log(JSON.stringify({ schemaVersion: 1, ok: true, result: { node: process.env.OATS_NODE_BIN ?? null, cli: process.env.OATS_CLI_BIN ?? null } }));\n`;
 const fx = v2Deployment({
+  runtimeDir: true,
   souls: { dev: { soul: { capabilities: { "oats.core": { from: "here" }, "test.paths": { from: "here" } } } } },
   capabilityDirs: { "oats-core": earlier },
   capabilities: { "test.paths": { manifest: { command: "paths", commands: { show: "show.mjs" } }, files: { "show.mjs": show } } },
   local: { "launch-configs": { probe: { harness: "claude", executable: probe }, piprobe: { harness: "pi", executable: probe } } },
 });
 test.after(() => fx.cleanup());
+// The direct starts below run with this process's environment, not the fixture's: they get the
+// fixture's runtime directory for the file's life (restoreEnvironment removes it), so oats.core's
+// waiting markers never land in the runner's own runtime directory or in this file's TMPDIR.
+process.env.XDG_RUNTIME_DIR = fx.env.XDG_RUNTIME_DIR;
+const MARKERS = join(fx.env.XDG_RUNTIME_DIR, "oats-waiting");
 
 /** A spawned home, not launched, pointed at the private tmux socket as a started home would be. */
 async function spawnHome(name, { launchConfig = "probe", ...opts } = {}) {
@@ -89,10 +95,19 @@ async function spawnHome(name, { launchConfig = "probe", ...opts } = {}) {
   write(baselinePath, JSON.stringify({ ...readJson(baselinePath), runtime: { launched: true, tmux: { session, window: name, socket } } }, null, 2) + "\n");
   return spawned;
 }
+/** Where oats.core's waiting emitter made its per-user directory (markerDirPath): in the fixture's
+ *  runtime directory, and not in this file's temporary directory, where the run's leftover check
+ *  would find it. (Its marker is '' here: the fixture's PATH has no `ls`, so markerDir cannot rule out
+ *  an ACL and uses no debounce; the directory is made before that check.) */
+function waitingDirInFixture() {
+  assert.ok(existsSync(MARKERS), `oats.core's waiting directory is in the fixture's runtime directory (${MARKERS})`);
+  assert.ok(!existsSync(join(tmpdir(), `oats-waiting-${process.getuid()}`)), "and not in this file's temporary directory");
+}
 /** The node and the CLI every waiting hook of a home names: `… <action> '<node>' '<cli>' '<marker>' '<home>' >/dev/null 2>&1; exit 0`. */
 function baked(home) {
   const commands = Object.values(readJson(join(home, ".claude", "settings.json")).hooks).flatMap((groups) => groups.flatMap((g) => g.hooks.map((e) => e.command)));
   assert.equal(commands.length, 15, "oats.core's fifteen entries, and no second copy of any");
+  waitingDirInFixture();
   const pairs = commands.map((c) => { const m = / '([^']+)' '([^']+)' '[^']*' '[^']*' >\/dev\/null 2>&1; exit 0$/.exec(c); assert.ok(m, c); return `${m[1]} ${m[2]}`; });
   assert.equal(new Set(pairs).size, 1, `every command names one node and one CLI: ${[...new Set(pairs)].join(" | ")}`);
   const [node, cli] = pairs[0].split(" ");
