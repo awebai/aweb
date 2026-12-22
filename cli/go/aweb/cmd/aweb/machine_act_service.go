@@ -208,6 +208,9 @@ type machineActLoop struct {
 
 	state wake.MachineActsStatus
 	acts  *machineActs
+	// logins is the sign-ins of harnesses the machine runs for its owner:
+	// in memory, for as long as the loop runs.
+	logins *harnessLogins
 	// given are the answers of the last call's acts, which the next call
 	// gives whether or not the machine keeps them.
 	given []signedAnswer
@@ -218,6 +221,12 @@ type machineActLoop struct {
 }
 
 func (l *machineActLoop) run(ctx context.Context) {
+	// No sign-in command the machine started outlives the loop.
+	defer func() {
+		if l.logins != nil {
+			l.logins.stop()
+		}
+	}()
 	for {
 		wait := l.round(ctx)
 		select {
@@ -283,8 +292,16 @@ func (l *machineActLoop) round(ctx context.Context) time.Duration {
 	if err != nil {
 		return failed(err)
 	}
+	if l.logins == nil {
+		// A harness's own commands run in the home of the service's user.
+		userHome, err := os.UserHomeDir()
+		if err != nil {
+			return failed(err)
+		}
+		l.logins = newHarnessLogins(harnessSignIns, userHome, l.now)
+	}
 	if l.acts == nil || l.acts.directory != record.Directory {
-		l.acts = &machineActs{home: home, directory: record.Directory, seen: l.seen, resolver: l.resolver, framework: l.framework, now: l.now, logf: l.logf}
+		l.acts = &machineActs{home: home, directory: record.Directory, seen: l.seen, resolver: l.resolver, framework: l.framework, now: l.now, logf: l.logf, logins: l.logins}
 	}
 	out, err := l.ask(ctx, home, record.ServiceURL)
 	if err != nil {

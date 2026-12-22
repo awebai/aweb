@@ -1,7 +1,6 @@
 package awid
 
 import (
-	"encoding/base64"
 	"regexp"
 
 	"github.com/awebai/aw/aweb/internal/strictjson"
@@ -10,11 +9,6 @@ import (
 // The harness acts sign a harness in and out on a machine by running the
 // harness's own command there (docs/machine-act.md; aweb-aein.11). These are
 // their words on the wire, beside the agent acts'.
-
-// MachineActAnswered is the outcome of a harness act the machine carried
-// out: its answer holds a state and, where the act has a reply key, the
-// command's text, sealed.
-const MachineActAnswered = "answered"
 
 // The codes of a harness act's refusal, with nothing run.
 const (
@@ -42,100 +36,111 @@ const (
 	HarnessSigningIn   = "login_running"
 )
 
+// The harness acts' own fields, beside the envelope's. A login_id is 128
+// random bits the machine made, in base64url. A typed line is short: a
+// sealed body of at most 1000 characters holds a line of at most 702 bytes.
 var (
+	machineActMethod  = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 	machineActLoginID = regexp.MustCompile(`^[A-Za-z0-9_-]{22}$`)
-	machineActSealed  = regexp.MustCompile(`^[A-Za-z0-9+/]+$`)
-	harnessStates     = []string{
-		HarnessLoginRunning, HarnessLoginEndedOK, HarnessLoginEndedFailed, HarnessLoginCancelled,
-		HarnessSignedIn, HarnessNotSignedIn, HarnessSigningIn,
+	machineActTyped   = regexp.MustCompile(`^[A-Za-z0-9+/]{64,1000}$`)
+
+	harnessLoginStart = ownerSubject{
+		fields: map[string]ownerField{
+			"harness": ownerString(machineActHarness), "method": ownerString(machineActMethod),
+			"reply_key": ownerString(machineActReplyKey), "replace": ownerTrue(),
+		},
+		required: []string{"harness", "method", "reply_key"},
+	}
+	harnessLoginInput = ownerSubject{
+		fields: map[string]ownerField{
+			"login_id": ownerString(machineActLoginID), "sealed": ownerString(machineActTyped), "reply_key": ownerString(machineActReplyKey),
+		},
+		required: []string{"login_id", "sealed", "reply_key"},
+	}
+	harnessLoginStatus = ownerSubject{
+		fields: map[string]ownerField{
+			"login_id": ownerString(machineActLoginID), "harness": ownerString(machineActHarness),
+			"after": ownerInteger(0, strictjson.MaxSafeInteger), "reply_key": ownerString(machineActReplyKey),
+		},
+		required: []string{"after", "reply_key"},
+	}
+	harnessLoginCancel = ownerSubject{
+		fields:   map[string]ownerField{"login_id": ownerString(machineActLoginID)},
+		required: []string{"login_id"},
+	}
+	harnessLogout = ownerSubject{
+		fields:   map[string]ownerField{"harness": ownerString(machineActHarness), "reply_key": ownerString(machineActReplyKey)},
+		required: []string{"harness", "reply_key"},
 	}
 )
 
-// MachineActTextMax is the most of a command's text one sealed body holds,
-// and the most a machine keeps of it.
-const MachineActTextMax = 64 << 10
-
-// validMachineActSealed reports whether sealed has the shape of a sealed
-// body: unpadded standard base64 of a sender's key, a tag and at most
-// MachineActTextMax bytes between.
-func validMachineActSealed(sealed string) bool {
-	return len(sealed) >= base64.RawStdEncoding.EncodedLen(machineActSealOverhead) &&
-		len(sealed) <= base64.RawStdEncoding.EncodedLen(machineActSealOverhead+MachineActTextMax) &&
-		machineActSealed.MatchString(sealed)
+// machineActChecks is what an act's own fields must satisfy beyond each
+// field's shape. A status asks about one sign-in or about one harness.
+var machineActChecks = map[string]func(map[string]any) error{
+	"harness.login.status": func(own map[string]any) error {
+		_, login := own["login_id"]
+		_, harness := own["harness"]
+		if login == harness {
+			return strictjson.Refuse(MachineActMalformed, "a status names one of login_id and harness")
+		}
+		return nil
+	},
 }
 
-// harnessAnswerKeys are the fields of an answer that only a harness act's
-// answer has.
-var harnessAnswerKeys = []string{"state", "signed_in", "login_id", "sealed", "from", "end"}
+var (
+	harnessStates = []string{
+		HarnessLoginRunning, HarnessLoginEndedOK, HarnessLoginEndedFailed, HarnessLoginCancelled,
+		HarnessSignedIn, HarnessNotSignedIn, HarnessSigningIn,
+	}
+	// harnessAnswerKeys are the fields only a harness act's answer has.
+	harnessAnswerKeys = []string{"state", "signed_in", "login_id", "from", "end"}
+)
 
-// HarnessAnswer is what a machine's answer to a harness act holds beside
-// its outcome. State is the sign-in's, the harness's or the sign-out's.
-// SignedIn is what the harness's own status command said once a sign-in's
-// command had ended. LoginID is in clear, because the seal binds it. Sealed
-// is the command's text, sealed to the act's reply key; From and End are
-// the offsets of its first byte and of the end of all the command has
-// printed, so that a From later than the act's `after` says the oldest
-// bytes went.
-type HarnessAnswer struct {
-	State    string
-	SignedIn *bool
-	LoginID  string
-	Sealed   string
-	From     *int64
-	End      *int64
-}
-
-// fields adds the answer's fields to f, refusing an answer no harness act
-// gives.
-func (h HarnessAnswer) fields(f map[string]any) error {
-	offsets := h.From != nil && h.End != nil
+// harnessFields adds to f what an answered harness act's answer holds
+// beside its sealed text, refusing an answer no harness act gives. State is
+// the sign-in's, the harness's or the sign-out's. SignedIn is what the
+// harness's own status command said once a sign-in's command had ended.
+// LoginID is in clear, because the seal binds it. From and End are the
+// offsets of the first byte of the sealed text and of the end of all the
+// command has printed, so that a From later than the act's `after` says the
+// oldest bytes went.
+func (a MachineActAnswer) harnessFields(f map[string]any) error {
+	offsets := a.From != nil && a.End != nil
+	if a.State == "" && a.SignedIn == nil && a.LoginID == "" && a.From == nil && a.End == nil {
+		return nil
+	}
 	switch {
-	case !containsString(harnessStates, h.State),
-		h.LoginID != "" && !machineActLoginID.MatchString(h.LoginID),
-		h.Sealed != "" && !validMachineActSealed(h.Sealed),
-		(h.From != nil) != (h.End != nil),
-		offsets && (h.Sealed == "" || *h.From < 0 || *h.End < *h.From || *h.End > strictjson.MaxSafeInteger):
+	case a.Outcome != MachineActAnswered, !containsString(harnessStates, a.State),
+		a.LoginID != "" && !machineActLoginID.MatchString(a.LoginID),
+		(a.From != nil) != (a.End != nil),
+		offsets && (a.Sealed == "" || *a.From < 0 || *a.End < *a.From || *a.End > strictjson.MaxSafeInteger):
 		return strictjson.Refuse("invalid_value", "harness answer")
 	}
-	f["state"] = h.State
-	if h.SignedIn != nil {
-		f["signed_in"] = *h.SignedIn
+	f["state"] = a.State
+	if a.SignedIn != nil {
+		f["signed_in"] = *a.SignedIn
 	}
-	if h.LoginID != "" {
-		f["login_id"] = h.LoginID
-	}
-	if h.Sealed != "" {
-		f["sealed"] = h.Sealed
+	if a.LoginID != "" {
+		f["login_id"] = a.LoginID
 	}
 	if offsets {
-		f["from"], f["end"] = *h.From, *h.End
+		f["from"], f["end"] = *a.From, *a.End
 	}
 	return nil
 }
 
-// harnessAnswerOf is the harness part of an answer's fields, or nil when it
-// has none. It reads what is there: fields refuses what may not be.
-func harnessAnswerOf(f map[string]any) *HarnessAnswer {
-	var h HarnessAnswer
-	found := false
-	for _, key := range harnessAnswerKeys {
-		_, has := f[key]
-		found = found || has
-	}
-	if !found {
-		return nil
-	}
-	h.State, _ = f["state"].(string)
-	h.LoginID, _ = f["login_id"].(string)
-	h.Sealed, _ = f["sealed"].(string)
+// readHarnessFields reads what is there: harnessFields refuses what may not
+// be.
+func (a *MachineActAnswer) readHarnessFields(f map[string]any) {
+	a.State, _ = f["state"].(string)
+	a.LoginID, _ = f["login_id"].(string)
 	if signedIn, ok := f["signed_in"].(bool); ok {
-		h.SignedIn = &signedIn
+		a.SignedIn = &signedIn
 	}
 	if from, ok := f["from"].(int64); ok {
-		h.From = &from
+		a.From = &from
 	}
 	if end, ok := f["end"].(int64); ok {
-		h.End = &end
+		a.End = &end
 	}
-	return &h
 }

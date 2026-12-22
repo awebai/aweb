@@ -67,6 +67,8 @@ type machineActs struct {
 	// described is what the framework last said the machine runs and
 	// offers, by owner.
 	described map[string]machineDescribed
+	// logins is the sign-ins of harnesses this machine runs for its owner.
+	logins *harnessLogins
 }
 
 type machineActOwnerKey struct {
@@ -96,6 +98,12 @@ var machineActRuns = map[string]func(*machineActs, context.Context, *awid.Machin
 		return ran(m.stopAgent(ctx, act))
 	},
 	"machine.describe": (*machineActs).describe,
+	// Signing a harness in and out, with the harness's own command.
+	"harness.login.start":  harnessAct((*machineActs).harnessLoginStart),
+	"harness.login.input":  harnessAct((*machineActs).harnessLoginInput),
+	"harness.login.status": harnessAct((*machineActs).harnessLoginStatus),
+	"harness.login.cancel": harnessAct((*machineActs).harnessLoginCancel),
+	"harness.logout":       harnessAct((*machineActs).harnessLogout),
 }
 
 // ran is the answer of an act with an outcome and, for a refusal or a

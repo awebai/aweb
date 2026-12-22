@@ -35,7 +35,7 @@ const (
 	harnessLoginKept = 5 * time.Minute
 	// harnessOutputKept is how much of a command's text is kept: beyond it
 	// the oldest bytes go.
-	harnessOutputKept = awid.MachineActTextMax
+	harnessOutputKept = awid.MachineActSealedMax
 	// harnessCommandLimit bounds a harness's status or sign-out command.
 	harnessCommandLimit = time.Minute
 	// A command given a pseudo-terminal sees one of this size: wide, so that
