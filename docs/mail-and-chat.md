@@ -760,9 +760,10 @@ the other participant's lines count, when the signed mail and the sender's ID
 verify as an agent. Any other sender's line sets nothing, and between two
 agents a parent line is a message and gives no parent. The newest valid
 parent line wins. In a thread that the person is in, text views and local
-unread counts omit an agent's parent line by its key alone, like the other
-lines ("Lines are not messages"); the signature decides only whether it sets
-the parent. Between two agents it is shown and counted.
+unread counts omit the thread's agent's verified parent line, like the other
+lines ("Lines are not messages"); a parent line that is not verified, or of
+another sender, is shown and counted. Between two agents it is shown and
+counted.
 The JSON message history retains the original mail, and
 `mail show --json` and `mail threads --state --json` expose the parent ID in
 `thread.parent_conversation_id`. Opening a parent still requires the usual
@@ -804,9 +805,8 @@ state: `mail show --json`, `mail threads --state --json`, and the answers of
 questions are untouched, and ask, answer, resolve and reopen work as
 before. A definite answer that the sender or the responsible person is not
 the thread's (a mismatch) is a refusal, never `parent_check`: that line is
-ordinary mail. Only a verified line sets the parent or is hidden as a line;
-the text hides an agent's parent line by its key in a thread with the
-person in any case (above).
+ordinary mail. Only a verified line sets the parent or is hidden as a line
+("Lines are not messages").
 The client keeps no parent between commands: an older verified parent holds
 only when its line can be verified in the same command. When the evidence of
 every line of the thread cannot be got, the thread reads as having no parent,
@@ -1156,13 +1156,19 @@ A thread that only points into a loop keeps its parent.
 **Lines are not messages.** The threads rules define mails whose body, after any white space
 at its start, begins with a key, a colon and one space: `parent: `, `thinking: `, `points: `,
 `state: `, `starting: `, `title: `, `moved: `, `agent: `, `task: ` and `dropped: ` (the one
-list is `threadLineKeys` in `cli/go/aweb/cmd/aweb/mail_lines.go`). An agent's such mail is a line,
-and so is the person's rename: a mail of the person whose whole body, trimmed, is one
-`title: ` line. Any other mail of the person is a message, also one that starts with a key.
-A line is a line only in a thread that the person is in: the person sent or got that mail,
-or, for a reader of the whole thread (`mail show`, `mail threads`), the thread holds a mail
-of the person. Between two agents every mail is a message, also one that starts with a key,
-so `mail inbox`, which marks what it shows read, never hides an agent's mail from another.
+list is `threadLineKeys` in `cli/go/aweb/cmd/aweb/mail_lines.go`). Such a mail is a line only
+when it counts as one (`lineCounts`, by the test that the state and dropped lines are read by,
+`agentLineCounts`): it is verified (`verified` or `verified_custodial`, its signature covers its
+body), and it is the mail of the thread's agent to the person, by the thread's pair, or the
+person's rename: a verified mail of the person whose whole body, trimmed, is one `title: `
+line. Any other mail that starts with a key is a message, shown and counted: the person's
+other mail, a mail that is not verified (a service that changed a stored body, a key that no
+longer checks), and a mail of a third sender in a thread that the person is in (Task
+task-hermione-100). The client fails visible: when the person, the pair or a check cannot be
+had, the mail is shown. Between two agents every mail is a message, also one that starts with
+a key. `mail inbox`, which marks what it shows read, marks read only the mails that it showed
+and the mails that counted as lines (in `--json` it shows every mail), so it never marks a
+mail read unseen.
 A line is left out of the text of `mail show`, `mail inbox` and `mail threads`, out of every
 unread count (`mail inbox --count-only`, `unread_count` of `mail threads`), and is never a
 thread's last line, with one exception: plain `mail threads` (without `--state`) reads a
@@ -1178,7 +1184,16 @@ Plain `aweb mail threads` (`adjustVisibleThreadSummaries`,
 `cli/go/aweb/cmd/aweb/mail_threads_walk.go`) reads as little as those rules need, for the
 threads that it adjusts. It walks the reader's unread inbox once, in pages of 200, and counts
 each thread's unread lines from it, until each row's `unread_count` is accounted for (at most
-10 pages). When a row's last line looks like a line, it reads that thread's newest mails,
+10 pages). A row read with no identity check can only look like a line: the walk takes it out
+of a count only after the reader's own copy of the mail, read with its identity checked, counts
+as a line (`lineChecks`, `cli/go/aweb/cmd/aweb/mail_line_rows.go`). The copies come from one
+checked read of the thread's newest 100 mails, made once for the command, for its unread rows
+and its newest rows together; a thread whose check cannot be read is read whole.
+`mail inbox --count-only` checks such rows the same way, after its walk of the inbox: one
+checked read of the newest 100 mails of each thread that has such a row, and one read of the
+conversation index for the thread's pair (the person's inbox only); a row that the newest 100
+do not hold is read exactly (at most 4), and else the thread is read whole, once (pages of
+500). A row whose check cannot be read stays counted. When a row's last line looks like a line, it reads that thread's newest mails,
 newest first, to find the last mail that is not one; it reads 8 threads at a time
 (`threadNewestReads`), and only these reads run side by side. Both reads take the mail as
 the service stores it, with no identity check, as `inbox --count-only` does: each check
@@ -1188,8 +1203,11 @@ each mail's sender, and stays one thread at a time. A row names the sender and t
 knows, so it decides a line only when it names the person. A thread is still read whole,
 as before, when the walk did not see all its unread mail, a mail of it is encrypted, its
 last line is empty, a line in it names neither the person as sender nor as recipient (a
-line between two agents: a message unless the thread holds a mail of the person), or the
-person can be known only from the thread. The counts and last lines are those of whole
+line between two agents, or a row whose recipient the service did not name), more than 4 of
+its newest rows may be lines before its last message (`lineChecksPerThread`), or a check
+cannot be read. When the person cannot be established, nothing is a line, and the walk reads
+no thread: a question in a thread never names the person for hiding, as an agent's mail can
+ask another agent. The counts and last lines are those of whole
 reads (`TestThreadSummariesWalkMatchesWholeReads`, and on the service
 `TestThreadListWalkMatchesWholeReadsOnTheService`, against `mail threads --state`).
 

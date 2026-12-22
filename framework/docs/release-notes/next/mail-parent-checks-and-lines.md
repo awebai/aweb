@@ -13,9 +13,10 @@
   `mail threads --state` give no `parent_conversation_id` for a stored parent
   line that names the thread itself or makes a loop: such a thread reads as a
   top thread.
-- **Lines are not messages**: an agent's `thinking: `, `points: `, `state: `,
-  `starting: `, `title: `, `moved: `, `agent: ` and `task: ` mail, and the
-  person's one-line `title: ` rename, are now left out of the text of
+- **Lines are not messages**: the thread's agent's verified `thinking: `,
+  `points: `, `state: `, `starting: `, `title: `, `moved: `, `agent: ` and
+  `task: ` mail to the person, and the person's verified one-line `title: `
+  rename, are now left out of the text of
   `mail show`, `mail inbox` and `mail threads`, out of every unread count, and
   are never a thread's last line, as the `parent: ` line already was. Plain
   `mail threads` reads no more threads than before, so a thread with no unread

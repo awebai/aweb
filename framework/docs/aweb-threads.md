@@ -155,9 +155,11 @@ agent. A person's mail that starts with `parent: ` is a message, and so is an
 unverified one; a line of any other sender sets nothing. In a thread that the
 person is in, the parent line is a line like the quiet lines below: the
 client leaves it out of its own text output and unread counts, and it is
-never the thread's last line. It hides the mail by its key alone and does not
-check its signature for that: the signature decides only whether the mail
-sets the parent. Between two agents it is a message, as every mail is
+never the thread's last line. It hides a mail only when the mail counts as a
+line: it is verified, and it is the thread's agent's mail to the person (or
+the person's one-line rename). A mail that starts with a key and is not
+verified, or is a third sender's, is a message: shown and counted. Between
+two agents it is a message, as every mail is
 (`docs/mail-and-chat.md`, "Lines are not messages"): shown and counted, and
 it gives no parent. The mail
 stays in `messages` of the `--json` output, so an app that lists a person's
@@ -261,8 +263,9 @@ line, and it never marks the thread unread. The newest line of its key
 holds. It folds no thinking lines and ends no wait. A line break is LF; CRLF
 counts as LF. An app that does not draw one shows it as a message, so an
 agent sends one only where its app draws it. In a thread that the person is
-in, the client leaves an agent's line out of its own text output and unread
-counts, as it leaves out the parent line, and keeps it in `--json`; between
+in, the client leaves the thread's agent's verified line out of its own text
+output and unread counts, as it leaves out the parent line, and keeps it in
+`--json`; between
 two agents every mail is a message (`docs/mail-and-chat.md`, "Lines are not
 messages"). The person's one-line `title: ` rename does not close an open
 question.

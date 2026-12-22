@@ -124,7 +124,15 @@ func threadStateOf(conversationID string, messages []awid.InboxMessage, binding 
 func threadStateOfForPerson(conversationID string, messages []awid.InboxMessage, binding [2]string, personID string) threadState {
 	state := threadState{Questions: []threadQuestion{}}
 	resolvedPersonID := resolveThreadPersonID(messages, personID)
-	inThread := personInThread(messages, resolvedPersonID)
+	// A mail answers no question only when it counts as a line (lineCounts):
+	// the person's verified rename, or a verified line of the thread's agent
+	// to the person, by the thread's pair so far or else the index's.
+	linePair := func() [2]string {
+		if pair := state.partyPair(); pair[0] != "" && pair[1] != "" {
+			return pair
+		}
+		return binding
+	}
 	counted := map[string]bool{}
 	// words are the thread's plain mails so far, by message ID, each with
 	// its place: what an answered_by act can name.
@@ -149,8 +157,10 @@ func threadStateOfForPerson(conversationID string, messages []awid.InboxMessage,
 			// A line is no message: it answers no
 			// question. The person's rename is an act, so it does not close an
 			// open question either; their next real mail does (Task
-			// task-d13-21).
-			if isThreadLine(message, resolvedPersonID, inThread) {
+			// task-d13-21). A mail that only starts with a key is a message:
+			// the person's that cannot be checked holds the state, as any
+			// other mail of theirs does.
+			if lineCounts(message, resolvedPersonID, linePair, threadIdentity{}) {
 				counted[id] = true
 				continue
 			}
@@ -384,7 +394,7 @@ func readThreads(ctx context.Context, c messaging, page *awid.ConversationsRespo
 				item.Thread = state
 				knownParents[conversation.ConversationID] = state.ParentConversationID
 				if hasAnyThreadLine(messages) {
-					applyVisibleThreadSummary(&item.ConversationItem, messages, c.threadPersonID(ctx), reader)
+					applyVisibleThreadSummary(&item.ConversationItem, messages, threadLines(c.threadPersonID(ctx), state.partyPair(), reader), reader)
 				}
 			}
 		}
@@ -426,7 +436,7 @@ func readThread(ctx context.Context, c messaging, conversationID string, indexed
 	}
 	// Which parent line counts is upstream's rule (foldThreadParents: a
 	// verified line of the thread's own agent); which mails are lines, and so
-	// no messages, is ours (isThreadLine).
+	// no messages, is ours (lineCounts).
 	state := threadStateOfForPerson(conversationID, messages, nativeThreadPair(indexed, conversationID, self), personID)
 	foldThreadParents(ctx, c, conversationID, messages, indexed, &state)
 	foldThreadStateLine(conversationID, messages, personID, c.identity(), &state)
@@ -1072,8 +1082,9 @@ func theirWords(conversationID string, messages []awid.InboxMessage, question *t
 			return awid.InboxMessage{}, refuse("not_their_words", "message %s came before the question", by)
 		case message.ThreadAct() != nil:
 			return awid.InboxMessage{}, refuse("not_their_words", "message %s is a thread act, not words", by)
-		case isThreadLine(message, question.person.stableID, true):
-			// The person's rename is a line, as in the thread's state.
+		case lineCounts(message, question.person.stableID, func() [2]string { return [2]string{question.asker.id(), question.person.id()} }, question.asker):
+			// The person's rename is a line, as in the thread's state. A mail
+			// that only starts with a key is read as words (personWords).
 			return awid.InboxMessage{}, refuse("not_their_words", "message %s is a line, not words", by)
 		}
 		if why, unchecked := personWords(message, question); unchecked {

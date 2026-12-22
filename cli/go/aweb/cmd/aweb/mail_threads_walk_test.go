@@ -53,8 +53,14 @@ func (f *fakeMailService) rows() awid.ConversationsResponse {
 	var page awid.ConversationsResponse
 	for _, thread := range f.threads {
 		last := thread[len(thread)-1]
-		item := awid.ConversationItem{ConversationID: last.ConversationID, Title: last.ConversationID,
-			LastMessageAt: last.CreatedAt, LastMessageFrom: last.FromAlias, LastMessagePreview: last.Body}
+		// The pair of the thread, as the index gives it (nativeThreadPair).
+		first := thread[0]
+		item := awid.ConversationItem{ConversationType: "mail", ConversationID: last.ConversationID, Title: last.ConversationID,
+			LastMessageAt: last.CreatedAt, LastMessageFrom: last.FromAlias, LastMessagePreview: last.Body,
+			ParticipantDetails: []awid.ConversationParticipant{
+				{ParticipantRef: &awid.ParticipantRef{Kind: "native", DID: first.FromStableID}},
+				{ParticipantRef: &awid.ParticipantRef{Kind: "native", DID: first.ToStableID}},
+			}}
 		if last.Encrypted != nil {
 			item.LastMessagePreview = ""
 		}
@@ -72,11 +78,80 @@ func (f *fakeMailService) toReader(msg awid.InboxMessage) bool {
 	return msg.ToStableID == f.reader || (msg.ToDID != "" && msg.ToDID == f.readerDID)
 }
 
-// paged answers one page of messages from offset cursor.
+// checkedCopies makes the service's mail the reader's checked copies for the
+// test (readCheckedNewest, readCheckedMessage, readCheckedConversation), as
+// the client would verify the signed mail of this fake, each verified: a read
+// of a thread's newest copies is counted as "checked newest", an exact read
+// as "exact", and a whole read is a read of the thread from the service,
+// counted there.
+func (f *fakeMailService) checkedCopies(t *testing.T) {
+	t.Helper()
+	newest, exact, whole := readCheckedNewest, readCheckedMessage, readCheckedConversation
+	t.Cleanup(func() { readCheckedNewest, readCheckedMessage, readCheckedConversation = newest, exact, whole })
+	readCheckedNewest = func(_ context.Context, _ messaging, conversationID string, limit int) ([]awid.InboxMessage, bool, error) {
+		f.count("checked newest")
+		for _, thread := range f.threads {
+			if thread[0].ConversationID != conversationID {
+				continue
+			}
+			var out []awid.InboxMessage
+			for i := len(thread) - 1; i >= 0 && len(out) < limit; i-- {
+				out = append(out, thread[i])
+			}
+			return out, len(thread) > limit, nil
+		}
+		return nil, false, nil
+	}
+	readCheckedMessage = func(_ context.Context, _ messaging, conversationID, messageID string) (awid.InboxMessage, bool, error) {
+		f.count("exact")
+		for _, thread := range f.threads {
+			for _, m := range thread {
+				if m.MessageID == messageID && m.ConversationID == conversationID {
+					return m, true, nil
+				}
+			}
+		}
+		return awid.InboxMessage{}, false, nil
+	}
+	readCheckedConversation = func(ctx context.Context, c messaging, conversationID string) ([]awid.InboxMessage, error) {
+		var out []awid.InboxMessage
+		for cursor := ""; ; {
+			var page awid.InboxResponse
+			if err := c.Client.Get(ctx, "/v1/messages/conversations/"+conversationID+"?limit=500&cursor="+cursor, &page); err != nil {
+				return nil, err
+			}
+			for _, m := range page.Messages {
+				m.VerificationStatus = awid.Verified
+				out = append(out, m)
+			}
+			if !page.HasMore {
+				return out, nil
+			}
+			cursor = page.NextCursor
+		}
+	}
+}
+
+// signedRow gives msg the signed payload of its own fields, as a client
+// signs a mail (signedParentParties reads it).
+func signedRow(msg awid.InboxMessage) awid.InboxMessage {
+	msg.SignedPayload = awid.CanonicalJSON(&awid.MessageEnvelope{
+		FromDID: msg.FromDID, FromStableID: msg.FromStableID, ToDID: msg.ToDID, ToStableID: msg.ToStableID,
+		Type: "mail", MessageID: msg.MessageID, ConversationID: msg.ConversationID, Body: msg.Body,
+	})
+	return msg
+}
+
+// paged answers one page of messages from offset cursor, as the service
+// stores them: with no verification, which only a client makes.
 func paged(w http.ResponseWriter, messages []awid.InboxMessage, limit int, cursor string) {
 	from, _ := strconv.Atoi(cursor)
 	to := min(from+limit, len(messages))
-	out := awid.InboxResponse{Messages: messages[from:to], HasMore: to < len(messages)}
+	page := append([]awid.InboxMessage{}, messages[from:to]...)
+	for i := range page {
+		page[i].VerificationStatus = ""
+	}
+	out := awid.InboxResponse{Messages: page, HasMore: to < len(messages)}
 	if out.HasMore {
 		out.NextCursor = strconv.Itoa(to)
 	}
@@ -138,15 +213,18 @@ func TestThreadSummariesWalkMatchesWholeReads(t *testing.T) {
 	const personKey = "did:key:z6MkPerson"
 	read := "2026-12-19T09:00:00Z"
 	clock := 0
+	keys := map[string]string{person: personKey, agent: "did:key:z6MkAgent", peer: "did:key:z6MkPeer"}
+	// Each mail is signed and verified, as the reader's checked copy of it
+	// is (checkedCopies): a line counts only so (Task task-hermione-100).
 	mailTo := func(conversation, from, to, body string, unread bool) awid.InboxMessage {
 		clock++
 		msg := awid.InboxMessage{MessageID: fmt.Sprintf("m%05d", clock), ConversationID: conversation,
-			FromStableID: from, FromAlias: strings.TrimPrefix(from, "did:aw:"), ToStableID: to,
+			FromDID: keys[from], FromStableID: from, FromAlias: strings.TrimPrefix(from, "did:aw:"), ToStableID: to,
 			Body: body, CreatedAt: fmt.Sprintf("2026-12-19T10:%02d:%02dZ", clock/60, clock%60), VerificationStatus: awid.Verified}
 		if !unread {
 			msg.ReadAt = &read
 		}
-		return msg
+		return signedRow(msg)
 	}
 	// mail is a mail of the agent to the person, or of the person to the
 	// agent.
@@ -206,8 +284,8 @@ func TestThreadSummariesWalkMatchesWholeReads(t *testing.T) {
 				mail(id, agent, "Here it is.", true), mail(id, agent, "points: One to go", true))
 		case "a row without the person":
 			// The service could not name the recipient of the last line, so
-			// its row is not the person's; the thread holds a mail of the
-			// person, so a whole read hides it. A row cannot show that.
+			// its row is not the person's; its signature names the person,
+			// so a whole read hides it. A row cannot show that.
 			line := mail(id, agent, "parent: "+testParentUUID1, false)
 			line.ToStableID, line.ToDID = "", personKey
 			thread = append(thread, mail(id, person, "Please look.", true), line)
@@ -229,6 +307,7 @@ func TestThreadSummariesWalkMatchesWholeReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
+	f.checkedCopies(t)
 
 	for _, reader := range []string{person, agent} {
 		f.reader, f.readerDID = reader, ""
@@ -280,6 +359,12 @@ func TestThreadSummariesWalkMatchesWholeReads(t *testing.T) {
 				kinds["the person's rename"] + kinds["a row without the person"],
 			"whole read": kinds["encrypted"] + kinds["encrypted first"] + kinds["between two agents"] + kinds["a row without the person"] +
 				kinds["an unread row without the person"],
+			// The checked copies: one read of the newest mails of each
+			// thread with a row that may be a line, for its unread rows and
+			// its newest rows together.
+			"checked newest": kinds["opened with a parent"] + kinds["last is a parent line"] + kinds["every mail a line"] +
+				kinds["many unread"] + kinds["thinking lines to the person"] + kinds["some lines read"] +
+				kinds["the person's rename"],
 		}
 		if !reflect.DeepEqual(walkRequests, want) {
 			t.Fatalf("the person: the walk made %v; want %v", walkRequests, want)
@@ -391,7 +476,8 @@ func (r *countingResolver) Resolve(_ context.Context, identifier string) (*awid.
 }
 
 // The newest-mail reads run threadNewestReads at a time, and only they do.
-// They check no sender and write no state of the client: each request is a
+// They check no sender and write no state of the client (the checks of the
+// rows that may be lines come after them, one at a time: settleLastMessage): each request is a
 // read of a thread's newest mail, the client asks its resolver for no
 // identity and writes no pin, and a mail comes back as the service sent it,
 // its signature unchecked (a check would mark this one failed). So the reads
@@ -401,6 +487,7 @@ func TestThreadNewestReadsCheckNoSenderAndWriteNothing(t *testing.T) {
 	const threads = 3*threadNewestReads + 4
 	newest := map[string][]awid.InboxMessage{} // newest first
 	var rows []awid.ConversationItem
+	var copies []awid.InboxMessage
 	for i := 0; i < threads; i++ {
 		id := fmt.Sprintf("%08x-2222-4333-8444-555555555555", i+1)
 		words := awid.InboxMessage{MessageID: fmt.Sprintf("w%02d", i), ConversationID: id, FromDID: "did:key:z6MkAgent", FromStableID: agent,
@@ -409,8 +496,17 @@ func TestThreadNewestReadsCheckNoSenderAndWriteNothing(t *testing.T) {
 		line := words
 		line.MessageID, line.Body, line.CreatedAt = fmt.Sprintf("p%02d", i), "parent: "+testParentUUID1, "2026-12-19T10:00:01Z"
 		newest[id] = []awid.InboxMessage{line, words}
-		rows = append(rows, awid.ConversationItem{ConversationID: id, ConversationType: "mail", LastMessagePreview: line.Body})
+		// The reader's checked copy of the line: signed as sent, and
+		// verified (readCheckedMessage). The checks run after the reads side
+		// by side, one at a time, and are not what this test pins.
+		copied := line
+		copied.Signature, copied.VerificationStatus = "", awid.Verified
+		copies = append(copies, signedRow(copied))
+		row := indexRow(id, threadIdentity{stableID: agent}, threadIdentity{stableID: person})
+		row.LastMessagePreview = line.Body
+		rows = append(rows, row)
 	}
+	useCheckedCopies(t, &lineReads{}, copies)
 
 	var mu sync.Mutex
 	inFlight, most := 0, 0
@@ -475,12 +571,12 @@ func TestThreadNewestReadsCheckNoSenderAndWriteNothing(t *testing.T) {
 
 	// The mail comes back as the service sent it.
 	id := rows[0].ConversationID
-	last, ok := readLastMessageRows(context.Background(), c, id, person)
-	var sent awid.InboxMessage
-	if data, err := json.Marshal(newest[id][1]); err != nil || json.Unmarshal(data, &sent) != nil {
+	newestRows, ok := readLastMessageRows(context.Background(), c, id, person)
+	var sent []awid.InboxMessage
+	if data, err := json.Marshal(newest[id]); err != nil || json.Unmarshal(data, &sent) != nil {
 		t.Fatal(err)
 	}
-	if !ok || !last.lastIsLine || last.message == nil || !reflect.DeepEqual(*last.message, sent) {
-		t.Fatalf("the newest mail %+v (ok %v); want the service's row unchanged, %+v", last, ok, sent)
+	if !ok || !reflect.DeepEqual(newestRows, sent) {
+		t.Fatalf("the newest mails %+v (ok %v); want the service's rows unchanged, %+v", newestRows, ok, sent)
 	}
 }
