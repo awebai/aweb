@@ -290,8 +290,8 @@ func TestTheOwnerDesignatesReplacesAndRevokesAHolderOnTheRealStack(t *testing.T)
 	refused := w.run(t, w.owner, "app", "role", "designate", "fixture", "--role", "fixture.owner", "--principal", abroadID,
 		"--credential", write(abroad), "--notice-contact", "owner@example.test", "--yes")
 	refused.refused(t, "principal_status_unavailable")
-	limit := abroadID + "'s ID is at another registry than team " + w.teamID + "'s (" + w.stack.RegistryURL +
-		"); this version designates only holders whose ID is at the team's registry, so it cannot designate them yet"
+	limit := abroadID + "'s ID is not registered at team " + w.teamID + "'s registry (" + w.stack.RegistryURL +
+		"); this version designates only holders whose ID is there, so it cannot designate them"
 	if !strings.Contains(string(refused.stdout), limit) {
 		t.Fatalf("the refusal does not say the limit:\n%s", refused.stdout)
 	}

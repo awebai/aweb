@@ -253,7 +253,7 @@ func holderKind(ctx context.Context, e *holderCredentialExport, cert *awid.TeamC
 	// this version, said as one, and kept apart from an outage.
 	resolution, err := owner.registry.ResolveKeyAt(ctx, owner.pin, e.Principal)
 	if registryHasNo(err) {
-		return "", unavailable(fmt.Errorf("%s's ID is at another registry than team %s's (%s); this version designates only holders whose ID is at the team's registry, so it cannot designate them yet", e.Principal, teamID, owner.pin))
+		return "", unavailable(fmt.Errorf("%s's ID is not registered at team %s's registry (%s); this version designates only holders whose ID is there, so it cannot designate them", e.Principal, teamID, owner.pin))
 	}
 	if err != nil || resolution == nil {
 		return "", unavailable(fmt.Errorf("%s's ID could not be read at team %s's registry (%s); nothing was signed. Retry shortly: %v", e.Principal, teamID, owner.pin, err))
