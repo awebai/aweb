@@ -1,0 +1,294 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/awebai/aw/aweb/awconfig"
+	"github.com/awebai/aw/aweb/internal/standinghome"
+)
+
+// enrolmentSecret is the one-time secret the service placed on the rented
+// machine of these tests.
+const enrolmentSecret = "Zm9yLXRoaXMtbWFjaGluZS1vbmx5LW9uZS11c2UtMDAwMQ"
+
+// machineEnrolmentService stands in for the hosted service that rents a
+// machine to a person whose key it holds (aweb-aein.4): it placed a one-time
+// secret on the machine, fixes the invitation's recipient at the secret's
+// single presentation, and its custody signs the machine's parent certificate
+// with nobody approving. Its signing side is heldPersonService's, which is
+// aweb's own. The wire is the one agreed with the service
+// (machine-enrolments/prepare, machine-enrolments/issue).
+type machineEnrolmentService struct {
+	held *heldPersonService
+	mu   sync.Mutex
+	// presented is each secret a prepare carried, and requests each issue.
+	presented []string
+	requests  [][]byte
+	// waits is how many issues answer pending before the custody signs.
+	waits int
+	// refuse, when it answers true for a path, has written the service's
+	// answer for it.
+	refuse func(path string, raw []byte, reply func(int, any)) bool
+	// recipient, when set, is the key the service's invitation names in
+	// place of the machine's.
+	recipient string
+	// expired makes a pending answer one whose time has run out.
+	expired bool
+}
+
+func newMachineEnrolmentService(t *testing.T, w foundedWorld) (*machineEnrolmentService, string) {
+	t.Helper()
+	// Nobody is signed in on a rented machine.
+	selected, err := awconfig.PathInUserState("selected-person", "selected.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(selected); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	s := &machineEnrolmentService{held: &heldPersonService{t: t, person: w.person, resolver: w.stack.TXTResolver(),
+		invitations: awconfig.IDInvitationFileStore{Dir: filepath.Join(canonicalDir(t), "service-invitations")},
+		issuance:    awconfig.IDIssuanceFileStore{Dir: filepath.Join(canonicalDir(t), "service-issuance")}}}
+	peer := httptest.NewServer(http.HandlerFunc(s.serve))
+	t.Cleanup(peer.Close)
+	s.held.origin = peer.URL
+	document, err := json.Marshal(map[string]any{"service_url": peer.URL, "registry_url": w.person.Person.RegistryURL, "secret": enrolmentSecret})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, string(document)
+}
+
+func (s *machineEnrolmentService) serve(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	raw, _ := io.ReadAll(r.Body)
+	reply := func(status int, body any) {
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(body)
+	}
+	if s.refuse != nil && s.refuse(r.URL.Path, raw, reply) {
+		return
+	}
+	h := s.held
+	switch r.Method + " " + r.URL.Path {
+	case "POST /api/v1/machine-enrolments/prepare":
+		var body struct {
+			Secret string `json:"secret"`
+			ID     string `json:"subject_did_aw"`
+			Key    string `json:"subject_did_key"`
+		}
+		_ = json.Unmarshal(raw, &body)
+		s.presented = append(s.presented, body.Secret)
+		if body.Secret != enrolmentSecret {
+			reply(http.StatusForbidden, map[string]any{"code": "enrolment_refused"})
+			return
+		}
+		// The single presentation fixes the recipient.
+		if h.key != "" && body.Key != h.key {
+			reply(http.StatusConflict, map[string]any{"code": "enrolment_refused"})
+			return
+		}
+		invitation, ok := h.invite(body.ID, body.Key)
+		if !ok {
+			reply(http.StatusInternalServerError, nil)
+			return
+		}
+		if s.recipient != "" {
+			invitation["invitation"].(map[string]any)["recipient"].(map[string]any)["did_key"] = s.recipient
+		}
+		reply(http.StatusOK, invitation)
+	case "POST /api/v1/machine-enrolments/issue":
+		var body struct {
+			Request string `json:"request_b64url"`
+		}
+		_ = json.Unmarshal(raw, &body)
+		request, err := base64.RawURLEncoding.DecodeString(body.Request)
+		if err != nil {
+			reply(http.StatusBadRequest, map[string]any{"code": "malformed"})
+			return
+		}
+		s.requests = append(s.requests, request)
+		if !h.receive(request) {
+			reply(http.StatusConflict, map[string]any{"code": "invitation_subject_mismatch"})
+			return
+		}
+		if len(s.requests) <= s.waits || s.expired {
+			expires := time.Now().Add(time.Hour)
+			if s.expired {
+				expires = time.Now().Add(-time.Second)
+			}
+			reply(http.StatusAccepted, map[string]any{"state": "pending", "expires_at": expires.UTC().Format(time.RFC3339)})
+			return
+		}
+		response, err := h.approve(r.Context())
+		if err != nil {
+			h.t.Errorf("the service signs the machine: %v", err)
+			reply(http.StatusConflict, map[string]any{"code": "approval_refused"})
+			return
+		}
+		h.approvals++
+		reply(http.StatusOK, map[string]any{"state": "issued", "response_b64url": base64.RawURLEncoding.EncodeToString(response)})
+	default:
+		h.t.Errorf("unexpected request to the service %s %s", r.Method, r.URL.Path)
+		reply(http.StatusInternalServerError, nil)
+	}
+}
+
+// keptNowhere fails when any file under this user's home holds the secret.
+func keptNowhere(t *testing.T) {
+	t.Helper()
+	err := filepath.WalkDir(os.Getenv("HOME"), func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || !entry.Type().IsRegular() {
+			return err
+		}
+		body, err := os.ReadFile(path)
+		if err == nil && bytes.Contains(body, []byte(enrolmentSecret)) {
+			t.Errorf("%s holds the enrolment secret", path)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A machine the service rents to a person is added with nobody at its
+// terminal: it makes its own key, presents it once with the one-time secret
+// the service placed on it, and the service's signature makes it the
+// person's. The secret is presented once and kept nowhere, the machine's
+// chain reads back to that person, and the machine records the service it
+// asks for its owner's acts (aweb-aein.4; aweb-aein.5, ruling d).
+func TestARentedMachineIsAddedWithNobodyAtItsTerminal(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newFoundedWorld(t, ctx)
+	resolver := w.stack.TXTResolver()
+	s, document := newMachineEnrolmentService(t, w)
+	s.waits = 2
+
+	out, err := executeEnrolledMachineAdd(ctx, strings.NewReader(document), resolver, 10*time.Millisecond)
+	if err != nil || out.Status != "added" || out.HumanID != w.person.Person.StableID {
+		t.Fatalf("add a rented machine: %+v, %v", out, err)
+	}
+	root, err := machineHomePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	who, err := executeWho(ctx, resolvedHome(t, root), "", resolver)
+	if err != nil || who.ID != out.ID || who.HumanID == nil || *who.HumanID != w.person.Person.StableID {
+		t.Fatalf("the machine is %+v (%v), want its person %s", who, err, w.person.Person.StableID)
+	}
+	if len(s.presented) != 1 || s.presented[0] != enrolmentSecret || s.held.approvals != 1 {
+		t.Fatalf("the secret was presented %d times and the custody signed %d times, want once each", len(s.presented), s.held.approvals)
+	}
+	// The same request is the poll: the service is given the same bytes each
+	// time, and nothing else.
+	if len(s.requests) != 3 || !bytes.Equal(s.requests[0], s.requests[1]) || !bytes.Equal(s.requests[1], s.requests[2]) {
+		t.Fatalf("the service was given %d requests, want the same one three times", len(s.requests))
+	}
+	keptNowhere(t)
+
+	// A machine already added answers so and presents nothing.
+	again, err := executeEnrolledMachineAdd(ctx, strings.NewReader(document), resolver, 10*time.Millisecond)
+	if err != nil || again.Status != "already_added" || again.ID != out.ID || again.HumanID != out.HumanID || len(s.presented) != 1 {
+		t.Fatalf("add again: %+v, %v (presented %d times)", again, err, len(s.presented))
+	}
+}
+
+// What a run that failed says never holds the secret, whatever the service
+// answered, and nothing it wrote does: a refusal that repeats the request, a
+// service that cannot be reached, an invitation for another key, a signature
+// that does not come in time, and an enrolment that is not the three values.
+func TestAFailedEnrolmentNeverShowsOrKeepsTheSecret(t *testing.T) {
+	echo := func(path string) func(string, []byte, func(int, any)) bool {
+		return func(asked string, raw []byte, reply func(int, any)) bool {
+			if asked != path {
+				return false
+			}
+			// A validation refusal that repeats what it was sent.
+			reply(http.StatusUnprocessableEntity, map[string]any{"detail": []any{map[string]any{"msg": "refused", "input": string(raw) + enrolmentSecret}}})
+			return true
+		}
+	}
+	otherKey := didOf(newKey(t))
+	for _, c := range []struct {
+		name, code string
+		arrange    func(s *machineEnrolmentService, document string) string
+	}{
+		{"the service refuses the presentation, repeating it", "enrolment_refused", func(s *machineEnrolmentService, document string) string {
+			s.refuse = echo("/api/v1/machine-enrolments/prepare")
+			return document
+		}},
+		{"the service refuses the request, repeating the secret", "enrolment_refused", func(s *machineEnrolmentService, document string) string {
+			s.refuse = echo("/api/v1/machine-enrolments/issue")
+			return document
+		}},
+		{"the service names another key", "invitation_binding_invalid", func(s *machineEnrolmentService, document string) string {
+			s.recipient = otherKey
+			return document
+		}},
+		{"the service does not sign in time", "request_expired", func(s *machineEnrolmentService, document string) string {
+			s.expired = true
+			return document
+		}},
+		{"the enrolment has a value more", "enrolment_malformed", func(s *machineEnrolmentService, document string) string {
+			return strings.Replace(document, "{", `{"note":"`+enrolmentSecret+`",`, 1)
+		}},
+		{"the enrolment is not JSON", "enrolment_malformed", func(s *machineEnrolmentService, document string) string {
+			return "secret=" + enrolmentSecret
+		}},
+		{"the enrolment names a service that is not https", "enrolment_malformed", func(s *machineEnrolmentService, document string) string {
+			return strings.Replace(document, s.held.origin, "http://rented.example.test", 1)
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+			defer cancel()
+			w := newFoundedWorld(t, ctx)
+			s, document := newMachineEnrolmentService(t, w)
+			out, err := executeEnrolledMachineAdd(ctx, strings.NewReader(c.arrange(s, document)), w.stack.TXTResolver(), 10*time.Millisecond)
+			var not *refusal
+			if !errors.As(err, &not) || not.code != c.code {
+				t.Fatalf("got %+v, %v; want the refusal %s", out, err, c.code)
+			}
+			var plain, asJSON, errOut bytes.Buffer
+			if err := reportRefusal(&plain, &plain, not, false); err != nil {
+				t.Fatal(err)
+			}
+			if err := reportRefusal(&asJSON, &errOut, not, true); err != nil {
+				t.Fatal(err)
+			}
+			for _, said := range []string{err.Error(), plain.String(), asJSON.String(), errOut.String()} {
+				if strings.Contains(said, enrolmentSecret) {
+					t.Fatalf("the failed run says the secret: %q", said)
+				}
+			}
+			keptNowhere(t)
+			if s.held.approvals != 0 {
+				t.Fatalf("the custody signed %d times", s.held.approvals)
+			}
+			root, err := machineHomePath()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Lstat(filepath.Join(root, standinghome.InstalledChainFile)); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("a failed enrolment left the machine a chain: %v", err)
+			}
+		})
+	}
+}
