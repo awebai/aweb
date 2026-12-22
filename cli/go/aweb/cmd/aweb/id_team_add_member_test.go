@@ -432,6 +432,36 @@ func TestIDTeamAddMemberAsksWhoSignedForAnAgent(t *testing.T) {
 	}
 
 	inUse, _ := selectedFounder(t, org.foundedWorld)
+	// An identity issuer with no _awid record has no controller to check the
+	// chain against: the chain is not read at the address's registry instead.
+	ownedAddress, _, err := registry.GetNamespaceAddressAt(ctx, org.pin, org.domain, "owned")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := registeredIDChain(ctx, withoutRecords{resolver, org.person.Domain}, registry, org.pin, ownedAddress); refusalCode(err) != "agent_identity_unverified" || !strings.Contains(err.Error(), "has no _awid record") {
+		t.Fatalf("an issuer with no _awid record: %v", err)
+	}
+
+	// The same is asked of an agent named by its key with --address.
+	byKey := func(team, name string) error {
+		t.Helper()
+		holder := subjects[name]
+		_, err := addTeamMember(ctx, teamAddMemberRequest{
+			Team: team, Namespace: org.domain, DID: holder.didKey, DIDAW: holder.id, Name: name, Global: true, Address: org.domain + "/" + name,
+		}, resolver, founderTeamController(org.home, resolver))
+		return err
+	}
+	receipts.receiving(t)
+	before := len(receipts.since(t, 0))
+	if err := byKey("main", "unsigned"); refusalCode(err) != "agent_owner_missing" || slices.Contains(receipts.since(t, before), register) {
+		t.Fatalf("an unsigned agent admitted by its key: %v", err)
+	}
+	for _, name := range []string{"owned", "person"} {
+		if err := byKey("main", name); err != nil {
+			t.Fatalf("%s admitted by its key: %v", name, err)
+		}
+	}
+
 	refused("unsigned", fmt.Sprintf("aweb id child invite --human %s --human-domain %s --kind agent --subject-id %s --recipient unsigned",
 		inUse.ID, inUse.Domain, subjects["unsigned"].id))
 	refused("rootsigned", "requires every agent to answer to a person")
@@ -444,4 +474,18 @@ func TestIDTeamAddMemberAsksWhoSignedForAnAgent(t *testing.T) {
 	}
 	admitted("rootsigned")
 	refused("unsigned", "aweb id child invite --human")
+}
+
+// withoutRecords answers as base does, except that domain and the names under
+// it have no TXT records.
+type withoutRecords struct {
+	base   awid.TXTResolver
+	domain string
+}
+
+func (r withoutRecords) LookupTXT(ctx context.Context, name string) ([]string, error) {
+	if name == r.domain || strings.HasSuffix(name, "."+r.domain) {
+		return nil, &net.DNSError{Err: "no such host", Name: name, IsNotFound: true}
+	}
+	return r.base.LookupTXT(ctx, name)
 }

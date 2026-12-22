@@ -242,7 +242,11 @@ func addTeamMember(ctx context.Context, request teamAddMemberRequest, resolver a
 		if err != nil {
 			return teamAddMemberOutput{}, err
 		}
-		if err := validateMemberAddressForCertificate(ctx, registry, addressRegistryURL, memberAddress, memberDIDAW, memberDID, lookupKey); err != nil {
+		address, err := validateMemberAddressForCertificate(ctx, registry, addressRegistryURL, memberAddress, memberDIDAW, memberDID, lookupKey)
+		if err != nil {
+			return teamAddMemberOutput{}, err
+		}
+		if err := checkSignedFor(ctx, resolver, registry, addressRegistryURL, domain, address); err != nil {
 			return teamAddMemberOutput{}, err
 		}
 	}
@@ -268,8 +272,8 @@ func addTeamMember(ctx context.Context, request teamAddMemberRequest, resolver a
 	}, nil
 }
 
-// checkSignedFor is what a team asks of an addressed member before it signs
-// its certificate (product spec v1 section 13: "Every agent has a place in
+// checkSignedFor is what a team asks of an addressed member, named by --member
+// or by --did with --address, before it signs its certificate (product spec v1 section 13: "Every agent has a place in
 // the identity tree. Whoever creates it signs for it. A team asks for that
 // when it admits the agent."). An agent is admitted when its current ID chain
 // verifies and ends in a person, or ends in no person where the organisation
@@ -383,40 +387,41 @@ func namespaceAddress(ctx context.Context, registry *awid.RegistryClient, regist
 }
 
 // validateMemberAddressForCertificate is aw's: an address a certificate names
-// must be registered to the member's stable identity and current key.
-func validateMemberAddressForCertificate(ctx context.Context, registry *awid.RegistryClient, registryURL, memberAddress, memberDIDAW, memberDIDKey string, signingKey ed25519.PrivateKey) error {
+// must be registered to the member's stable identity and current key. It
+// returns the address it read.
+func validateMemberAddressForCertificate(ctx context.Context, registry *awid.RegistryClient, registryURL, memberAddress, memberDIDAW, memberDIDKey string, signingKey ed25519.PrivateKey) (*awid.RegistryAddress, error) {
 	memberAddress = strings.TrimSpace(memberAddress)
 	if memberAddress == "" {
-		return nil
+		return nil, nil
 	}
 	memberDIDAW = strings.TrimSpace(memberDIDAW)
 	memberDIDKey = strings.TrimSpace(memberDIDKey)
 	if memberDIDAW == "" {
-		return fmt.Errorf("member address %q requires member_did_aw", memberAddress)
+		return nil, fmt.Errorf("member address %q requires member_did_aw", memberAddress)
 	}
 	if memberDIDKey == "" {
-		return fmt.Errorf("member address %q requires member_did_key", memberAddress)
+		return nil, fmt.Errorf("member address %q requires member_did_key", memberAddress)
 	}
 	domain, name, err := parseAddress(memberAddress)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	address, err := namespaceAddress(ctx, registry, registryURL, domain, name, signingKey)
 	if err != nil {
-		return fmt.Errorf("validate member address %s: %w", memberAddress, err)
+		return nil, fmt.Errorf("validate member address %s: %w", memberAddress, err)
 	}
 	resolvedDIDAW := strings.TrimSpace(address.DIDAW)
 	if resolvedDIDAW != memberDIDAW {
-		return fmt.Errorf("member address %s belongs to %s, not %s", memberAddress, resolvedDIDAW, memberDIDAW)
+		return nil, fmt.Errorf("member address %s belongs to %s, not %s", memberAddress, resolvedDIDAW, memberDIDAW)
 	}
 	resolvedDIDKey := strings.TrimSpace(address.CurrentDIDKey)
 	if resolvedDIDKey == "" {
-		return fmt.Errorf("member address %s registry record is missing current_did_key", memberAddress)
+		return nil, fmt.Errorf("member address %s registry record is missing current_did_key", memberAddress)
 	}
 	if resolvedDIDKey != memberDIDKey {
-		return fmt.Errorf("member address %s resolves to did:key %s, not %s", memberAddress, resolvedDIDKey, memberDIDKey)
+		return nil, fmt.Errorf("member address %s resolves to did:key %s, not %s", memberAddress, resolvedDIDKey, memberDIDKey)
 	}
-	return nil
+	return address, nil
 }
 
 // teamMembershipIssuer is aw's (team_membership_issuer.go): signing and

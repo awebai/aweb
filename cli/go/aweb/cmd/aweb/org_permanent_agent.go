@@ -136,9 +136,13 @@ func registeredIDChain(ctx context.Context, resolver awid.TXTResolver, client *a
 	if err != nil {
 		return checkedIDChain{}, false, fmt.Errorf("find the identity issuer of %s: %w", who, err)
 	}
+	// As registrysel.DomainRegistry reads it: an issuer with no _awid record
+	// has no controller to bind its namespace to and is refused, and a
+	// record that names no registry leaves the one the address was read from.
+	if authority.ControllerDID == "" {
+		return checkedIDChain{}, false, refuse("agent_identity_unverified", "Could not verify the current identity of %s: its identity issuer %s has no _awid record.", who, issuer)
+	}
 	if authority.RegistryURL == "" {
-		// A record that names no registry leaves the one the address was
-		// read from, as registrysel.DomainRegistry reads it.
 		authority.RegistryURL = registryURL
 	}
 	issuerClient, err := registrysel.Client(resolver, authority.RegistryURL)

@@ -287,7 +287,7 @@ func executeIDCreate(ctx context.Context, home standinghome.Home, req idCreateRe
 		return idCreateOutput{}, err
 	}
 	if founder || req.ControllerHome != "" {
-		if err := validateMemberAddressForCertificate(ctx, registry, pin, plan.Address, plan.DIDAW, plan.DIDKey, controllerKey); err != nil {
+		if _, err := validateMemberAddressForCertificate(ctx, registry, pin, plan.Address, plan.DIDAW, plan.DIDKey, controllerKey); err != nil {
 			return idCreateOutput{}, fmt.Errorf("read back the exact address claim: %w. %s", err, prepared.Retained.retryAdvice())
 		}
 	}
