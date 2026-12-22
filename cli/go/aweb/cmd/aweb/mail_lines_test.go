@@ -436,7 +436,7 @@ func TestLinesAreNotMessages(t *testing.T) {
 	}
 	inboxText := h.personText("inbox").ok(t)
 	hidden(inboxText)
-	if !strings.Contains(inboxText, "MAILS: 3") {
+	if !strings.Contains(inboxText, "3 new messages:") {
 		t.Fatalf("the inbox text does not list 3 mails:\n%s", inboxText)
 	}
 

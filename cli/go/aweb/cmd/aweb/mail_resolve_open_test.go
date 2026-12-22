@@ -511,4 +511,14 @@ func TestResolveWhileItsMatterIsOpenOnTheService(t *testing.T) {
 	if got := person("resolve", header).thread(t); !got.Thread.Resolved {
 		t.Fatalf("the person's resolve: %+v", got)
 	}
+
+	// A thread between two agents is not checked: the person has no mail in
+	// it, so an agent resolves it over open points, as a released client does.
+	machine, machineID, _ := w.person.machineUnderPerson(t, ctx)
+	peerSeat := w.person.seatUnderMachine(t, ctx, machine, machineID)
+	joined(t, ctx, w.op, peerSeat, "peer")
+	between := agent("send", "--to", "peer", "--subject", "The footer", "--body", "<p>One to go.</p><items boxes><item>One</item></items>").thread(t).ConversationID
+	if got := agent("resolve", between).thread(t); !got.Thread.Resolved {
+		t.Fatalf("a thread between two agents with an open point: %+v", got)
+	}
 }
