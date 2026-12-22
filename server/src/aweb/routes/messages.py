@@ -521,13 +521,18 @@ async def draft_message(
                EXISTS (
                    SELECT 1 FROM {{tables.messages}} m
                    WHERE m.message_id = $3 AND m.conversation_id = c.conversation_id
-               ) AS sent
+               ) AS sent,
+               EXISTS (
+                   SELECT 1 FROM {{tables.messages}} m
+                   WHERE m.conversation_id = c.conversation_id AND m.content_mode <> $4
+               ) AS encrypted
         FROM {{tables.conversations}} c
         WHERE c.conversation_id = $1
         """,
         conv_uuid,
         payload.in_reply_to,
         payload.message_id,
+        ContentMode.PLAINTEXT,
     )
     participants = list(conversation["dids"]) if conversation else []
     if not set(participants) & set(actor_dids):
@@ -541,8 +546,13 @@ async def draft_message(
         raise HTTPException(
             status_code=422, detail="in_reply_to is not a mail of this conversation"
         )
-    if conversation["answered_mode"] != ContentMode.PLAINTEXT:
-        # The server would read the text of a draft. An encrypted thread has none.
+    if conversation["encrypted"]:
+        # The server would read the text of a draft. A thread that holds an
+        # encrypted mail has none, whichever mail the draft answers; each draft
+        # checks, so a thread that turns encrypted while a reply is written
+        # stops the next draft. This keeps a draft from being forwarded to the
+        # readers; it cannot keep a client from sending the text, which arrives
+        # in the refused request (the client's own check does: aweb mail draft).
         raise HTTPException(
             status_code=409, detail="An encrypted conversation has no live drafts"
         )
