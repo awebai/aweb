@@ -1716,6 +1716,16 @@ the exact team. The handback carries public signed evidence and no home
 selector, and does not itself establish the owner's consent to publish.
 The existing person export is the separate human-authorized operation.
 
+`aweb org apply` takes no handback. It signs the definition only
+([awid-sot.md](../awid-sot.md), "The record establishes signed configuration
+only"): it reads again the identity facts the record states, that each
+declared address names the agent and that the agent answers directly to its
+declared owner, and it reads no team membership. The reader that relies on
+membership is the launch, which checks the agent's and the owner's current
+certificates at prepare and at mint. `--membership-evidence`, which aweb
+0.1.5 and 0.1.6 took, is still accepted, reads nothing and says that it is
+no longer needed.
+
 #### The guarded local create
 
 `aweb --identity-home H id create --local --expected-binding-file F --json`

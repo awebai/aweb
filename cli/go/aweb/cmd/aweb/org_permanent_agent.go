@@ -252,44 +252,15 @@ func (p *orgPlan) recheckPermanentAgent(ctx context.Context, resolver awid.TXTRe
 	return nil
 }
 
-func (p *orgPlan) checkPermanentAgents(ctx context.Context, resolver awid.TXTResolver, domain string, evidence orgMembershipEvidence) error {
+// checkPermanentAgents reads again, inside apply's exclusion, the identity
+// facts the record is about to state: each declared address still names the
+// agent, and that agent still answers to its declared owner. Membership is not
+// among them.
+func (p *orgPlan) checkPermanentAgents(ctx context.Context, resolver awid.TXTResolver, domain string) error {
 	for _, check := range p.permanent {
 		if err := p.recheckPermanentAgent(ctx, resolver, domain, check); err != nil {
 			return err
 		}
-		if err := p.checkPermanentMembership(ctx, check.teamID, check.identity.agent, evidence, true); err != nil {
-			return err
-		}
-		if check.identity.owner.ID != "" {
-			if err := p.checkPermanentMembership(ctx, check.teamID, check.identity.owner, evidence, false); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func (p *orgPlan) checkPermanentMembership(ctx context.Context, teamID string, subject awid.IDChainSubject, evidence orgMembershipEvidence, agent bool) error {
-	handback, ok := evidence[orgMembershipKey{teamID, subject.ID}]
-	if !ok {
-		return refuse("membership_unverified", "No authorized handback supplied the signed team certificate for %s in %s. Nothing was applied.", subject.ID, teamID)
-	}
-	var err error
-	if agent {
-		_, err = p.client.CheckAgentMembershipHandback(ctx, handback, awid.ExpectedAgentMembership{
-			RegistryURL: p.registryURL, TeamID: teamID, CertificateID: handback.CertificateID, AgentDIDAW: subject.ID, AgentDIDKey: subject.DIDKey,
-		})
-	} else {
-		_, err = p.client.CheckMembershipHandback(ctx, handback, awid.ExpectedMembership{
-			RegistryURL: p.registryURL, TeamID: teamID, PersonDIDAW: subject.ID, PersonDIDKey: subject.DIDKey,
-		})
-	}
-	var invalid *awid.MembershipHandbackError
-	if errors.As(err, &invalid) {
-		return refuse("membership_conflict", "The signed team certificate does not match the current global identity of %s in %s.", subject.ID, teamID)
-	}
-	if err != nil {
-		return withErrorClassification("membership_unverified", fmt.Errorf("verify current membership for %s in %s: %w", subject.ID, teamID, err))
 	}
 	return nil
 }
