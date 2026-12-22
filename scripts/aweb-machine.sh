@@ -10,8 +10,9 @@
 #     nobody is logged in (systemd lingering);
 #   - Node.js, Claude Code, Codex, pi and opencode, each as the one file its
 #     maker publishes, in /opt/aweb-machine and on PATH from /usr/local/bin;
-#   - aweb, for `agent`, with its wake service running.
-# It stops before `aweb machine add`, which is yours to run.
+#   - aweb, for `agent`.
+# It stops before `aweb machine add`, which is yours to run once you have
+# signed in, and which starts aweb's wake service.
 #
 # Every file it downloads is pinned below: its version, its SHA-256, and where
 # that digest was read. It downloads and checks them all before it changes
@@ -199,7 +200,6 @@ if ! id "$AGENT" >/dev/null 2>&1; then
   did "Made the user $AGENT."
 fi
 home=$(agent_home)
-uid=$(id -u "$AGENT")
 
 # 4. Node.js and the harnesses. unpack starts an empty directory, and place
 # moves it to $PREFIX/NAME-VERSION whole, so a run that is killed leaves no
@@ -277,27 +277,19 @@ fi
 # environment reaches it.
 as_agent() {
   (cd "$home" && runuser -u "$AGENT" -- env -i HOME="$home" USER="$AGENT" LOGNAME="$AGENT" \
-    PATH="$home/.local/bin:$BIN:/usr/bin:/bin" XDG_RUNTIME_DIR="/run/user/$uid" "$@")
+    PATH="$home/.local/bin:$BIN:/usr/bin:/bin" "$@")
 }
 if ! present aweb-installer; then
   as_agent env AWEB_VERSION="$AWEB_VERSION" sh "$stage/aweb-installer"
   did "Installed aweb $AWEB_VERSION for $AGENT."
 fi
 
-# 6. The agent's services run from boot, with nobody logged in.
+# 6. The agent's services run from boot, with nobody logged in: aweb's wake
+# service, once `aweb machine add` has started it.
 if [ ! -e "/var/lib/systemd/linger/$AGENT" ]; then
   loginctl enable-linger "$AGENT"
   did "Switched on lingering for $AGENT, so its services run with nobody logged in."
 fi
-
-# 7. aweb's wake service, which brings mail to the agents. `aweb machine add`
-# finds it running and leaves it alone.
-systemctl start "user@$uid.service"
-wake=$(as_agent aweb wake service install --json)
-if node -e 'process.exit(JSON.parse(process.argv[1]).started ? 0 : 1)' "$wake"; then
-  did "Started aweb's wake service for $AGENT."
-fi
-node -e 'for (const w of JSON.parse(process.argv[1]).warnings || []) console.error(`Warning: ${w}`)' "$wake"
 
 if [ "$changed" -eq 0 ]; then
   echo "This server is already an aweb machine: nothing to change."
@@ -305,4 +297,6 @@ else
   echo
   echo "This server is now an aweb machine. Its agents run as the user $AGENT:"
   echo "  sudo -iu $AGENT"
+  echo "Next, as $AGENT, sign in with: aweb auth login EMAIL"
+  echo "Then add this server with: aweb machine add. That starts aweb's wake service."
 fi
