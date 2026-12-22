@@ -38,9 +38,19 @@ type permanentResidentSelection struct {
 }
 
 type permanentRunOwner struct {
-	resolver awid.TXTResolver
-	actorDID string
-	lookup   func(residentDID, teamID string) (permanentResidentSelection, error)
+	resolver       awid.TXTResolver
+	actorDID       string
+	authorizeActor func(context.Context) error
+	lookup         func(residentDID, teamID string) (permanentResidentSelection, error)
+}
+
+// checkActor delegates the final custody check to the foreground owner when
+// that isolated adapter is in use. The native component fixture owns its own scope.
+func (o permanentRunOwner) checkActor(ctx context.Context) error {
+	if o.authorizeActor == nil {
+		return nil
+	}
+	return o.authorizeActor(ctx)
 }
 
 func (o permanentRunOwner) selected(binding permanentRunBinding) (permanentResidentSelection, error) {

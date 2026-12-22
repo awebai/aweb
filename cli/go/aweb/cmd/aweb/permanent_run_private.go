@@ -12,6 +12,10 @@ import (
 // The verified native owner attaches this command only after it has selected
 // the person and installed the protected resident lookup.
 func newPermanentRunCommand(owner permanentRunOwner) *cobra.Command {
+	return newPermanentRunCommandWithRunner(owner.run)
+}
+
+func newPermanentRunCommandWithRunner(run func(context.Context, string, io.Reader, io.Writer) error) *cobra.Command {
 	group := &cobra.Command{Use: "permanent-run", Hidden: true}
 	for _, op := range []string{"prepare", "mint", "release"} {
 		var request string
@@ -22,7 +26,7 @@ func newPermanentRunCommand(owner permanentRunOwner) *cobra.Command {
 				if request != "-" || !asJSON {
 					return usage("the private permanent run exchange requires --request-json - and --json")
 				}
-				return owner.run(cmd.Context(), op, cmd.InOrStdin(), cmd.OutOrStdout())
+				return run(cmd.Context(), op, cmd.InOrStdin(), cmd.OutOrStdout())
 			},
 		}
 		command.Flags().StringVar(&request, "request-json", "", "Read the private request from stdin")

@@ -96,6 +96,9 @@ func (o permanentRunOwner) mint(ctx context.Context, req permanentRunMint) (perm
 			return permanentRunResult{}, err
 		}
 		crashtest.Checkpoint("permanent-run-before-mint", intent.path)
+		if err := o.checkActor(ctx); err != nil {
+			return permanentRunResult{}, permanentRunPending(err)
+		}
 		view, err = client.MintIdentityGrant(ctx, &aweb.IdentityGrantMintRequest{
 			GrantDIDKey: intent.SessionDID, Scopes: permanentWorkerScopes,
 			NeverExpires: true, Label: intent.RunID,
@@ -210,6 +213,9 @@ func (o permanentRunOwner) release(ctx context.Context, req permanentRunRelease)
 		return permanentRunResult{}, wrongPermanentGrant()
 	}
 	if view.RevokedAt == "" {
+		if err := o.checkActor(ctx); err != nil {
+			return permanentRunResult{}, permanentRunPending(err)
+		}
 		outcome, _, err := requestGrantRevocation(ctx, client, view.GrantID, intent.Binding.TeamID)
 		if outcome != revocationConfirmed {
 			return permanentRunResult{}, permanentRunPending(err)

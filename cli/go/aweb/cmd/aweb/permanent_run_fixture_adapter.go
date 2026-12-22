@@ -42,45 +42,58 @@ func attachPermanentRunFixture(root *cobra.Command, args []string) error {
 		return errors.New("the private fixture owner descriptor is unavailable")
 	}
 	defer file.Close()
+	owner, err := readPermanentFixtureOwner(context.Background(), file, args[2] != "release")
+	if err != nil {
+		return err
+	}
+	id, _, err := root.Find([]string{"id"})
+	if err != nil {
+		return err
+	}
+	id.AddCommand(newPermanentRunCommand(owner))
+	return nil
+}
+
+func readPermanentFixtureOwner(ctx context.Context, file *os.File, active bool) (permanentRunOwner, error) {
 	info, err := file.Stat()
 	if err != nil {
-		return errors.New("the private fixture owner descriptor is unavailable")
+		return permanentRunOwner{}, errors.New("the private fixture owner descriptor is unavailable")
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok || stat.Uid != uint32(os.Geteuid()) || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 ||
 		info.Size() <= 0 || info.Size() > seatBindingInputMaxBytes {
-		return errors.New("the private fixture owner descriptor must carry one protected regular file")
+		return permanentRunOwner{}, errors.New("the private fixture owner descriptor must carry one protected regular file")
 	}
 	raw, err := io.ReadAll(io.NewSectionReader(file, 0, info.Size()))
 	if err != nil {
-		return errors.New("the private fixture owner descriptor could not be read")
+		return permanentRunOwner{}, errors.New("the private fixture owner descriptor could not be read")
 	}
 	value, err := parseSeatBindingObject(raw, "the private fixture owner selection")
 	if err != nil {
-		return err
+		return permanentRunOwner{}, err
 	}
 	if err := closedMembers(value, "the private fixture owner selection", "version", "zone", "resident_did_aw", "team_id",
 		"owner_did_aw", "standing_home", "owner_certificate", "custody_socket", "custody_service_id", "custody_service_url"); err != nil {
-		return err
+		return permanentRunOwner{}, err
 	}
 	var config permanentFixtureOwner
 	if err := json.NewDecoder(bytes.NewReader(raw)).Decode(&config); err != nil {
-		return err
+		return permanentRunOwner{}, err
 	}
 	host, _, err := net.SplitHostPort(config.Zone)
 	if err != nil || !net.ParseIP(host).IsLoopback() || config.Version != 1 ||
 		!awid.RegisteredIDValid(config.ResidentDID) || !awid.RegisteredIDValid(config.OwnerDID) || config.OwnerCertificate == nil {
-		return errors.New("the private fixture owner selection is incomplete")
+		return permanentRunOwner{}, errors.New("the private fixture owner selection is incomplete")
 	}
-	if active := args[2] == "mint" || args[2] == "prepare"; active && (config.CustodySocket == "" || config.CustodyServiceID == "" || config.CustodyServiceURL == "") {
-		return errors.New("the private fixture owner selection has no verified custody endpoint")
+	if active && (config.CustodySocket == "" || config.CustodyServiceID == "" || config.CustodyServiceURL == "") {
+		return permanentRunOwner{}, errors.New("the private fixture owner selection has no verified custody endpoint")
 	}
 	home, err := standinghome.Resolve("", &config.StandingHome)
 	if err != nil {
-		return err
+		return permanentRunOwner{}, err
 	}
 	if home.State != standinghome.StateStanding {
-		return errors.New("the private fixture has no selected resident standing home")
+		return permanentRunOwner{}, errors.New("the private fixture has no selected resident standing home")
 	}
 	resolver := &awid.NetTXTResolver{Resolver: &net.Resolver{
 		PreferGo: true,
@@ -101,8 +114,8 @@ func attachPermanentRunFixture(root *cobra.Command, args []string) error {
 			if want != key {
 				return permanentResidentSelection{}, errors.New("the protected fixture does not own this resident and team")
 			}
-			if args[2] != "release" {
-				if _, err := resolvePermanentResident(root.Context(), protectedLookup, want, config.OwnerDID, resolver); err != nil {
+			if active {
+				if _, err := resolvePermanentResident(ctx, protectedLookup, want, config.OwnerDID, resolver); err != nil {
 					return permanentResidentSelection{}, err
 				}
 			}
@@ -112,10 +125,5 @@ func attachPermanentRunFixture(root *cobra.Command, args []string) error {
 			}, nil
 		},
 	}
-	id, _, err := root.Find([]string{"id"})
-	if err != nil {
-		return err
-	}
-	id.AddCommand(newPermanentRunCommand(owner))
-	return nil
+	return owner, nil
 }
