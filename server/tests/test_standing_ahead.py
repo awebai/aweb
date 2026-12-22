@@ -55,7 +55,7 @@ async def _warm_then_advance(stack):
     applied = follower.view.resume_after()
     await stack.revoke_team_certificate(dan)
     fresh = await stack.team_statement(cora)
-    assert fresh["cut"] > applied, (fresh["cut"], applied)
+    assert int(fresh["cut"]) > applied, (fresh["cut"], applied)
     return feeds, cora, fresh
 
 
@@ -65,7 +65,7 @@ async def test_a_statement_ahead_of_a_warm_view_is_served_after_catching_up(stac
     try:
         response = await stack.get_team(cora, [fresh])
         assert response.status_code == 200, response.text
-        assert feeds.follower(TEAM_ORIGIN).view.resume_after() >= fresh["cut"]
+        assert feeds.follower(TEAM_ORIGIN).view.resume_after() >= int(fresh["cut"])
     finally:
         await feeds.aclose()
 
