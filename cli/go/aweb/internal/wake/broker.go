@@ -51,9 +51,10 @@ const (
 
 // Config configures a Broker.
 type Config struct {
-	Store       *Store
-	Session     session.Client
-	ChannelCore *ChannelCoreRunner
+	Store                 *Store
+	Session               session.Client
+	ChannelCore           *ChannelCoreRunner
+	AttachResidentCustody ResidentCustodyControl
 
 	// OpenStream builds the event stream source for one identity home. It is
 	// injected so the broker can be tested with no server and no credentials,
@@ -67,6 +68,9 @@ type Config struct {
 	// again, and may do what only a refused stream needs, such as looking for
 	// the server mount that answers; anything it waits on must end with ctx.
 	ReloadStream func(ctx context.Context, identityHome, teamID string) (run.EventStreamOpener, error)
+	// OpenCursorStream supplies both modes for the native broker. The worker's
+	// hello determines whether to resume or open without an after parameter.
+	OpenCursorStream func(ctx context.Context, identityHome, teamID string) (CursorStream, error)
 	// Heartbeat uses the same explicit identity/team selection as OpenStream.
 	// The runner calls it only after this tick's fresh inspect says present.
 	Heartbeat         func(ctx context.Context, identityHome, teamID string) error
@@ -153,6 +157,8 @@ type Broker struct {
 	overBound map[string]struct{}
 	// registrationFaults are the registry files the last sweep skipped.
 	registrationFaults []RegistrationFault
+	// keyHolder is the key holder's last report, nil until it reports.
+	keyHolder *KeyHolderStatus
 
 	ctx context.Context
 }
@@ -486,31 +492,51 @@ func (b *Broker) ensureStream(binding ReceiveIdentity) bool {
 	}
 	b.mu.Unlock()
 
-	if b.cfg.OpenStream == nil {
+	if b.cfg.OpenStream == nil && b.cfg.OpenCursorStream == nil {
 		return false
 	}
 	ctx := b.runningContext()
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	opener, err := b.cfg.OpenStream(ctx, binding.IdentityHome, teamID)
-	if err != nil {
-		b.cfg.Log("stream unavailable identity_home=%s team=%s err=%v", binding.IdentityHome, teamID, err)
-		return false
-	}
 	identityHome := binding.IdentityHome
-	// OpenStream and ReloadStream resolve the identity home from disk, so
-	// calling one again is how a refused stream's retry picks up a renewed
-	// certificate or grant.
-	reopen := b.cfg.OpenStream
-	if b.cfg.ReloadStream != nil {
-		reopen = b.cfg.ReloadStream
-	}
-	reload := func(ctx context.Context) (run.EventStreamOpener, error) {
+	var runner *streamRunner
+	open := func(ctx context.Context, reload bool) (run.EventStreamOpener, error) {
+		if b.cfg.OpenCursorStream != nil {
+			source, err := b.cfg.OpenCursorStream(ctx, identityHome, teamID)
+			if err != nil {
+				return nil, err
+			}
+			return func(attemptCtx context.Context, deadline time.Time) (awid.EventSource, error) {
+				if !cursorTargetsReady(b.streamTargets(key)) {
+					return source.Open(attemptCtx, deadline, nil)
+				}
+				file := wakeCursorFile(b.cfg.Store.Dir(), identityHome, source)
+				next, err := newWakeCursorAttempt(attemptCtx, file, func() {
+					runner.requestSnapshot(snapshotBackoffMin)
+				}, b.cfg.Log)
+				if err != nil {
+					return nil, err
+				}
+				runner.cursorAttempt = next
+				return source.Open(attemptCtx, deadline, &next.last)
+			}, nil
+		}
+		reopen := b.cfg.OpenStream
+		if reload && b.cfg.ReloadStream != nil {
+			reopen = b.cfg.ReloadStream
+		}
 		return reopen(ctx, identityHome, teamID)
 	}
-	runner := newStreamRunner(key, identityHome, teamID, opener, reload, func(ev awid.AgentEvent) {
-		b.dispatchStream(key, ev)
+	opener, err := open(ctx, false)
+	if err != nil {
+		b.cfg.Log("stream unavailable identity_home=%s team=%s err=%v", identityHome, teamID, err)
+		return false
+	}
+	runner = newStreamRunner(key, identityHome, teamID, opener, func(ctx context.Context) (run.EventStreamOpener, error) {
+		return open(ctx, true)
+	}, func(ev awid.AgentEvent) {
+		b.dispatchStreamWithCursor(key, ev, runner.cursorAttempt)
 	}, b.cfg.Log, b.cfg.Now, b.cfg.StreamPolicy)
 
 	b.mu.Lock()
@@ -619,45 +645,83 @@ type dispatchTarget struct {
 	generation int
 }
 
-func (b *Broker) dispatchStream(key string, ev awid.AgentEvent) {
+func (b *Broker) streamTargets(key string) []dispatchTarget {
 	b.mu.Lock()
-	targets := make([]dispatchTarget, 0, len(b.instances))
+	defer b.mu.Unlock()
+	var targets []dispatchTarget
 	for _, runner := range b.instances {
 		if binding, generation, ok := runner.bindingForStreamKey(key); ok {
 			targets = append(targets, dispatchTarget{runner: runner, binding: binding, generation: generation})
 		}
 	}
-	b.mu.Unlock()
+	return targets
+}
+
+func cursorTargetsReady(targets []dispatchTarget) bool {
+	if len(targets) == 0 {
+		return false
+	}
+	for _, target := range targets {
+		if !target.runner.cursorReady(target.generation) {
+			return false
+		}
+	}
+	return true
+}
+
+func (b *Broker) dispatchStream(key string, ev awid.AgentEvent) {
+	b.dispatchStreamWithCursor(key, ev, nil)
+}
+
+func (b *Broker) dispatchStreamWithCursor(key string, ev awid.AgentEvent, attempt *wakeCursorAttempt) {
+	targets := b.streamTargets(key)
+	if attempt != nil && !cursorTargetsReady(targets) {
+		attempt.enqueue(ev.Cursor, 1).complete(false)
+		return
+	}
 	if len(targets) == 0 {
 		b.cfg.Log("event dropped stream_key=%s reason=no_registered_binding message_id=%s session_id=%s", key, ev.MessageID, ev.SessionID)
 	}
 
 	switch ev.Type {
-	case awid.AgentEventControlPause:
+	case awid.AgentEventControlPause, awid.AgentEventControlResume:
+		paused := ev.Type == awid.AgentEventControlPause
 		for _, target := range targets {
 			if target.binding.Controls {
-				target.runner.setPaused(true, "control_pause")
+				target.runner.setPaused(paused, string(ev.Type))
 			}
 		}
-		return
-	case awid.AgentEventControlResume:
-		for _, target := range targets {
-			if target.binding.Controls {
-				target.runner.setPaused(false, "control_resume")
-			}
+		if attempt != nil {
+			attempt.enqueue(ev.Cursor, 0)
 		}
 		return
 	}
 
-	class, ok := eventDeliveryClass(ev)
-	if !ok {
-		return
+	class, allowed := eventDeliveryClass(ev)
+	if allowed {
+		eligible := targets[:0]
+		for _, target := range targets {
+			if target.binding.allowsEventClass(class) {
+				eligible = append(eligible, target)
+			}
+		}
+		targets = eligible
+	} else {
+		targets = nil
+	}
+	var delivery wakeDelivery
+	if attempt != nil {
+		// Controls are consumed by the server before delivery. Their ticket
+		// closes when the broker hands them on, without waiting for a receipt.
+		if ev.Type != awid.AgentEventControlInterrupt {
+			delivery = attempt.enqueue(ev.Cursor, len(targets))
+		}
 	}
 	for _, target := range targets {
-		if !target.binding.allowsEventClass(class) {
-			continue
-		}
-		target.runner.offerEvent(ev, target.binding, target.generation)
+		target.runner.offerWithReceipt(ev, target.binding, target.generation, delivery)
+	}
+	if attempt != nil && ev.Type == awid.AgentEventControlInterrupt {
+		attempt.enqueue(ev.Cursor, 0)
 	}
 }
 
@@ -897,6 +961,12 @@ func (b *Broker) Status() Status {
 		instances = append(instances, runner.snapshot())
 	}
 	faults := append([]RegistrationFault(nil), b.registrationFaults...)
+	var holder *KeyHolderStatus
+	if b.keyHolder != nil {
+		copied := *b.keyHolder
+		copied.Teams = append([]KeyHolderTeam{}, b.keyHolder.Teams...)
+		holder = &copied
+	}
 	b.mu.Unlock()
 
 	enrichInstancesWithStreamStatus(instances, streams)
@@ -915,7 +985,18 @@ func (b *Broker) Status() Status {
 		Instances:     instances,
 
 		RegistrationFaults: faults,
+		KeyHolder:          holder,
 	}
+}
+
+// SetKeyHolder records the key holder's state and writes it into status.json,
+// so that a running holder can be asked what it holds.
+func (b *Broker) SetKeyHolder(state KeyHolderStatus) {
+	state.Teams = append([]KeyHolderTeam{}, state.Teams...)
+	b.mu.Lock()
+	b.keyHolder = &state
+	b.mu.Unlock()
+	b.writeStatus()
 }
 
 func enrichInstancesWithStreamStatus(instances []InstanceStatus, streams []StreamStatus) {

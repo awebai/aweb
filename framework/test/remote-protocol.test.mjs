@@ -14,6 +14,11 @@ import { createServer } from "node:http";
 import { devNull, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createReadSession, observeRemote, runGit, V0_ADVERTISEMENT_BUDGET } from "../lib/remote.mjs";
+import { PARTIAL_GIT, olderGitNotice } from "./helpers/partial-git.mjs";
+
+/** What a session that starts a cache also says on a git that cannot keep a partial cache (Ubuntu's stock
+ *  2.43): the kernel's one notice, after what the observation said. */
+const OLDER = PARTIAL_GIT ? [] : [olderGitNotice()];
 
 const GIT_ENV = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t",
   GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1" };
@@ -138,7 +143,7 @@ test("an advertisement over budget: git is killed, the remote observed under v2,
   assert.deepEqual(t.lsRemote.map((c) => c.protocol), [0, 2]);
   assert.equal(t.lsRemote[0].maxBuffer, 512);
   assert.deepEqual(plain(obs), { key: `local/${f.bare}`, url: f.bare, commit: f.commit, ref: "refs/heads/trunk" });
-  assert.deepEqual(session.notices, [`${f.bare} sends a ref advertisement over 512 bytes; OATS observes it with protocol v2`]);
+  assert.deepEqual(session.notices, [`${f.bare} sends a ref advertisement over 512 bytes; OATS observes it with protocol v2`, ...OLDER]);
   const rec = readRecord(f, "overflow");
   assert.deepEqual([rec.protocol, rec.reason, typeof rec.recordedAt], ["v2", "overflow", "string"]);
   await session.close();
@@ -209,7 +214,8 @@ test("a v0 timeout records v2 for 7 days and says so: the next command goes stra
   await observeRemote(f.bare, { cacheDir: f.cacheDir, exec: next.exec, session: later });
   await later.close();
   assert.deepEqual(next.lsRemote.map((c) => c.protocol), [2]);
-  assert.deepEqual(later.notices, []);
+  // The timed-out command started no cache; this one does.
+  assert.deepEqual(later.notices, OLDER);
   // Each of these is no record: v0 is tried again.
   const DAY = 24 * 3600 * 1000;
   const noRecord = {
@@ -289,20 +295,21 @@ test("any other v0 failure is retried once under v2: said once, never recorded; 
     killed: failure("", { code: null, signal: "SIGKILL" }),
     unknown: failure("fatal: protocol error: bad line length character"),
   };
-  for (const [reason, answer] of Object.entries(others)) {
+  for (const [i, [reason, answer]] of Object.entries(others).entries()) {
     const session = createReadSession();
     const t = intercepting({ v0: answer });
     const obs = await observeRemote(f.bare, { cacheDir: f.cacheDir, exec: t.exec, session });
     assert.deepEqual(t.lsRemote.map((c) => c.protocol), [0, 2], reason);
     assert.equal(obs.commit, f.commit);
-    assert.deepEqual(session.notices, [`${f.bare} failed under protocol v0 (${reason}); observed with protocol v2`]);
+    // The first command starts the cache.
+    assert.deepEqual(session.notices, [...(i === 0 ? OLDER : []), `${f.bare} failed under protocol v0 (${reason}); observed with protocol v2`]);
     assert.ok(noRecords(f), "a retried failure is not recorded");
     await session.close();
   }
   // Said once per remote per command, however many observations of it the command makes.
   const session = createReadSession();
   for (const cacheDir of [join(f.base, "c1"), join(f.base, "c2")]) await observeRemote(f.bare, { cacheDir, exec: intercepting({ v0: others.network }).exec, session });
-  assert.equal(session.notices.length, 1);
+  assert.equal(session.notices.length, 1 + OLDER.length, "and the older git's notice once, for the two caches it starts");
   await session.close();
   // The v2 retry fails: its own classification is the error, exactly as today.
   const retried = intercepting({ v0: others.network, v2: failure("fatal: Authentication failed") });
@@ -409,7 +416,7 @@ test("over real smart HTTP: v0 is one GET where v2 is a GET and a POST, and both
     const fallback = await observeRemote(url, { cacheDir: join(f.base, "h3"), session });
     await session.close();
     assert.deepEqual(plain(fallback), plain(viaV2));
-    assert.deepEqual(session.notices, ["https://smart.example/org/remote.git sends a ref advertisement over 1024 bytes; OATS observes it with protocol v2"]);
+    assert.deepEqual(session.notices, ["https://smart.example/org/remote.git sends a ref advertisement over 1024 bytes; OATS observes it with protocol v2", ...OLDER]);
     assert.equal(JSON.parse(readFileSync(join(f.base, "h3", ".ls-remote", `${createHash("sha256").update("smart.example/org/remote").digest("hex")}.overflow.json`), "utf8")).reason, "overflow");
   } finally { http.close(); }
 });
@@ -439,7 +446,7 @@ test("the budget bounds what OATS keeps, not the wire: git reads a whole adverti
     assert.equal(sent, Buffer.byteLength(ad), "the whole advertisement crossed the wire");
     assert.equal(flushed, true, "git overflowed only once the advertisement was complete");
     assert.deepEqual([obs.commit, obs.ref], [f.commit, "refs/heads/trunk"], "observed under v2");
-    assert.deepEqual(session.notices, ["https://huge.example/org/remote.git sends a ref advertisement over 4 MiB; OATS observes it with protocol v2"]);
+    assert.deepEqual(session.notices, ["https://huge.example/org/remote.git sends a ref advertisement over 4 MiB; OATS observes it with protocol v2", ...OLDER]);
     const record = join(f.base, "cache-huge", ".ls-remote", `${createHash("sha256").update("huge.example/org/remote").digest("hex")}.overflow.json`);
     assert.equal(JSON.parse(readFileSync(record, "utf8")).reason, "overflow");
     // Paid once: the next command asks for v2 only.

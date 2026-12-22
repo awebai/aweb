@@ -5,7 +5,7 @@
 // approve and import (docs/design/aweb-cli.md, the guarded rows); the check before admission;
 // admit; the check before activation; the certificate step, the seat's fetch of its admitted
 // certificate; connect, the seat's connect to the bound service; and wake, the seat's
-// registration with the standing wake broker for the bound delivery. Each effect is published
+// registration with the standing wake broker, unless Claude's channel delivers the seat's mail. Each effect is published
 // intended with its attempt and intent before it runs, and done with its answer after; a start
 // that runs them all is complete. A hosted team, whose key stays with the service, admits the seat
 // by the seat's own accept of the invitation the service minted for its key (coordinator dc08bf04,
@@ -18,10 +18,16 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 import { basename, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { UnsafeArtifacts, ensureArtifactDir, writeDurable } from "./artifacts.mjs";
 import { SEAT_HOME, artifactRefs, initialReceipt, receiptFits, withStep } from "./receipt.mjs";
 import { readHostSettings } from "./settings.mjs";
 
+// aweb's Claude Code plugin (packages/channel-standing), built into this capability, and so in every
+// home that has it. Claude names a plugin loaded from a directory `@inline`.
+const CHANNEL_PLUGIN = fileURLToPath(new URL("../plugin", import.meta.url));
+const shellQuoted = (word) => `'${word.replaceAll("'", `'\\''`)}'`;
+const CHANNEL_LAUNCH = { claude: `--plugin-dir ${shellQuoted(CHANNEL_PLUGIN)} --dangerously-load-development-channels plugin:aweb-channel-standing@inline` };
 const SURFACE = { name: "standing-seat-binding", version: 1 };
 
 /** The time limit of one native run. */
@@ -32,15 +38,24 @@ export const NATIVE_TIMEOUT_MS = 30_000;
 export const EFFECT_TIMEOUT_MS = 75_000;
 /** How long the seat's invitation stays open: the whole start runs inside the hook's budget. */
 export const INVITE_EXPIRES_SECONDS = 3600;
-/** The kernel's time limit for this hook (framework/lib/core.mjs SPAWN_HOOK_TIMEOUT_MS), the
+/** The kernel's time limit for this hook (framework/lib/core.mjs RECEIPT_HOOK_TIMEOUT_MS), the
  *  budget a run's start is decided against. The kernel starts its timer earlier and stays the hard
  *  limit. */
-export const HOOK_BUDGET_MS = 120_000;
+export const HOOK_BUDGET_MS = 240_000;
 /** The time a run leaves after its limit for the receipt frame that follows it and the hook's exit. */
 export const AFTER_RUN_MS = 5_000;
 /** The limit of one hosted accept run: short enough that a pending accept can run again inside the
  *  hook. A run it ends keeps native's retained original request for the same intent. */
 export const ACCEPT_TIMEOUT_MS = 30_000;
+/** The limit of one asking of the team's key holder: past the 30 seconds in which the client
+ *  answers (docs/design/aweb-cli.md). */
+export const KEY_HOLDER_TIMEOUT_MS = 35_000;
+/** The limit of each step after a key holder's admission (certificate, connect and wake). An asking
+ *  starts only with all three left: an agent it admits is one that starts. */
+export const FINISH_TIMEOUT_MS = 30_000;
+const FINISH_MS = 3 * FINISH_TIMEOUT_MS;
+/** The key holder's computer has not answered yet, or the service both reach has not: ask again. */
+const ASK_AGAIN = new Set(["key_holder_waiting", "seat_binding_unavailable"]);
 /** How often the start looks for the hand-off's answer while it waits. */
 export const ANSWER_POLL_MS = 1_000;
 /** The wait before a pending accept runs again, when the service names none, and the least wait. */
@@ -70,7 +85,7 @@ function canonical(v) {
 function nativeAnswer(what, answer) {
   if (answer.status === 0 && answer.json && !answer.json.error) return { ok: true, json: answer.json, stdout: answer.stdout };
   const error = answer.json?.error;
-  if (error?.code) return refuse(error.code, `${what}: ${error.message ?? error.code}`);
+  if (error?.code) return { ...refuse(error.code, `${what}: ${error.message ?? error.code}`), said: error.message ?? error.code };
   return refuse("seat_native_unreadable", `${what} exited ${answer.status} without an answer`);
 }
 
@@ -147,7 +162,7 @@ const admissionNotCurrent = (binding, seat, registration) => refuse("seat_admiss
  *  with a current registration is done, and its exact stdout is the owner's receipt. Pending is not
  *  done yet, and the same intent continues it; not current is the operator's. Each of those leaves
  *  the step intended. */
-function admittedSeat(binding, seat, operation = "admit") {
+export function admittedSeat(binding, seat, operation = "admit") {
   return (answer, { bindingId, attemptKey, intentSha256 }) => {
     const json = answer.json;
     const differs = stampDiffers(json, { mode: "effect", operation, binding_id: bindingId, attempt_key: attemptKey, intent_sha256: intentSha256 });
@@ -270,7 +285,7 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
   // A run starts only when its whole limit, and the time after it, is left of the hook's budget.
   const outOfTime = (before, limitMs, after) => (leaves(limitMs) ? null : refuse(
     "seat_start_out_of_time",
-    `the seat stops ${before}: less than its ${limitMs / 1000} s limit and ${AFTER_RUN_MS / 1000} s after it are left of the spawn hook's ${HOOK_BUDGET_MS / 1000} s, and the kernel would end the hook inside it. ${after}`,
+    `the seat stops ${before}: less than the ${limitMs / 1000} s it needs and ${AFTER_RUN_MS / 1000} s after it are left of the spawn hook's ${HOOK_BUDGET_MS / 1000} s, and the kernel would end the hook inside it. ${after}`,
   ));
   const local = checkLocal(JSON.parse(env.OATS_SETTINGS || "{}"), env);
   if (!local.ok) return local;
@@ -299,8 +314,9 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
   try { origin = new URL(shown.json.server_url).origin; } catch { return refuse("seat_team_mismatch", `the team's server record names no valid service (${shown.json.server_url})`); }
 
   const seatHome = join(home, SEAT_HOME);
+  const channel = env.OATS_HARNESS === "claude";
   const hosted = s.hosted_invitation_file !== undefined;
-  const handoff = s.team_admission_handoff, founder = s.team_founder_home;
+  const handoff = s.team_admission_handoff, founder = s.team_founder_home, keyHolder = s.team_key_holder;
   const candidate = {
     binding_id: randomUUID(),
     client: { path: s.client_path, sha256: s.client_sha256, edition: "standing", integration_contract: 1 },
@@ -312,9 +328,9 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
     team: {
       id: team.id, namespace: team.namespace, name: team.name, registry_url: shown.json.registry_url,
       reader_home: s.team_reader_home ?? null,
-      ...(hosted ? { admission: "hosted", admission_home: null } : handoff || founder ? { admission: "handoff", admission_home: null } : { admission_home: s.team_admission_home }),
+      ...(hosted ? { admission: "hosted", admission_home: null } : handoff || founder || keyHolder ? { admission: "handoff", admission_home: null } : { admission_home: s.team_admission_home }),
       service_origin: origin, api_base: shown.json.server_url,
-      delivery: { mode: "session", runtime_owner: "external-session", primary_identity_home: seatHome },
+      delivery: { ...(channel ? { mode: "native-channel", runtime_owner: "native-channel" } : { mode: "session", runtime_owner: "external-session" }), primary_identity_home: seatHome },
     },
     soul: { id: env.OATS_SOUL_ID, resolution_revision: revision },
   };
@@ -351,9 +367,10 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
     // native owner's record. `argv(intentPath)` is the run; `read(answer, attempt)` takes a done
     // answer to the bytes kept as the step's result, or says why it is not one, or that it is
     // pending. An effect that `replays` runs the same intent again after a pending answer's wait,
-    // while a whole run still fits; any other pending answer stops it.
-    const effect = (step, { operation = step, seat, args, prior = null, withMembership = false, evidence, limitMs = EFFECT_TIMEOUT_MS, replays = false, argv, dispatch, read }) => {
-      const early = outOfTime(`before ${step}`, limitMs, step === "create" ? "Create was not run, and no seat exists." : `${step} was not run.`);
+    // while a whole run still fits, and so does one whose refusal's code is in `askAgain`; any other
+    // pending answer stops it. `keepMs` is what each run leaves of the budget for the steps after it.
+    const effect = (step, { operation = step, seat, args, prior = null, withMembership = false, evidence, limitMs = EFFECT_TIMEOUT_MS, replays = false, askAgain, keepMs = 0, argv, dispatch, read }) => {
+      const early = outOfTime(`before ${step}`, limitMs + keepMs, step === "create" ? "Create was not run, and no seat exists." : `${step} was not run.`);
       if (early) return early;
       const attemptKey = randomUUID();
       const input = JSON.stringify({ surface: SURFACE, mode: "effect", binding, seat, call: { operation, attempt_key: attemptKey, arguments: args }, prior, membership: withMembership ? membership : null, ...(evidence ? { evidence } : {}) }, null, 2) + "\n";
@@ -362,7 +379,7 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
       receipt = withStep(receipt, step, { state: "intended", attempt_key: attemptKey, intent });
       publish(receipt);
       // The kernel's acknowledgement of the intent may itself take time: the budget is read again.
-      const late = outOfTime(`before ${step}`, limitMs, `${step} was not run; its intent stays published, intended, and nothing of it was dispatched.`);
+      const late = outOfTime(`before ${step}`, limitMs + keepMs, `${step} was not run; its intent stays published, intended, and nothing of it was dispatched.`);
       if (late) return late;
       const stays = (r) => ({ ...r, message: `${r.message}; ${step} stays intended, for its native owner's record of this attempt` });
       let done;
@@ -370,7 +387,12 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
         // A wait may overrun: the budget is read again before each run after one.
         if (done?.pending && !leaves(limitMs)) return stays(done.pending.refusal);
         const answer = dispatch ? dispatch(input) : native(`seat ${step}`, argv(intentPath), limitMs);
-        if (!answer.ok) return stays(answer);
+        if (!answer.ok && askAgain?.has(answer.code) && leaves(PENDING_RETRY_MS + limitMs + keepMs)) {
+          sleep(PENDING_RETRY_MS);
+          if (leaves(limitMs + keepMs)) continue;
+        }
+        // Whoever starts an agent is told what the key holder's command says, as it says it.
+        if (!answer.ok) return askAgain && answer.said ? { ...refuse(answer.code, answer.said), refusal: answer.said } : stays(answer);
         done = read(answer, { bindingId: binding.binding_id, attemptKey, intentSha256: intent.sha256 });
         if (!done.pending) break;
         if (!replays || !leaves(done.pending.waitMs + limitMs)) return stays(done.pending.refusal);
@@ -450,11 +472,13 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
         operation: "accept", seat, args: acceptArgs, withMembership: true, limitMs: ACCEPT_TIMEOUT_MS, replays: true, read: acceptedSeat(binding, seat),
         argv: (f) => ["--identity-home", seatHome, "id", "team", "accept-invitation", "--team", acceptArgs.team, "--namespace", acceptArgs.namespace, "--name", acceptArgs.name, "--service", acceptArgs.api_base, "--invitation-file", invitation, "--expected-binding-file", f, "--json"],
       });
-    } else if (handoff || founder) {
+    } else if (handoff || founder || keyHolder) {
       // admit, by the key's holder elsewhere: the request is the admit effect's input, handed off
       // under the binding's name; the holder runs the guarded admission where the key is and writes
       // its exact stdout beside it. The start waits for it while the hook has room. A founder home on
-      // this computer is that holder, and the start runs its guarded admission of the same input.
+      // this computer is that holder, and the start runs its guarded admission of the same input. The
+      // team's key holder, on its founder's computer, is asked as this machine through the team's
+      // service, again and again while the hook has room.
       const request = `${binding.binding_id}.admit.json`;
       const reply = handoff && join(handoff, `${binding.binding_id}.admit-answer.json`);
       const admitArgs = { team: binding.team.name, namespace: binding.team.namespace, did: seat.did_key, name: alias, registry_url: binding.team.registry_url };
@@ -469,8 +493,9 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
       };
       admitted = effect("admit", {
         seat, args: admitArgs, withMembership: true, evidence, read: admittedSeat(binding, seat, "admit"),
-        argv: (f) => ["id", "team", "add-member", "--team", admitArgs.team, "--namespace", admitArgs.namespace, "--did", admitArgs.did, "--name", admitArgs.name, "--local", "--expected-binding-file", f, "--founder-home", founder, "--json"],
-        dispatch: founder ? undefined : (input) => {
+        ...(keyHolder ? { limitMs: KEY_HOLDER_TIMEOUT_MS, keepMs: FINISH_MS, askAgain: ASK_AGAIN } : {}),
+        argv: (f) => ["id", "team", "add-member", "--team", admitArgs.team, "--namespace", admitArgs.namespace, "--did", admitArgs.did, "--name", admitArgs.name, "--local", "--expected-binding-file", f, ...(keyHolder ? ["--key-holder"] : ["--founder-home", founder]), "--json"],
+        dispatch: founder || keyHolder ? undefined : (input) => {
           writeDurable(handoff, request, input);
           while (!delivered(reply)) {
             if (!leaves(ANSWER_POLL_MS)) return refuse("seat_admission_unanswered", `no admission answered the admit request ${join(handoff, request)} at ${reply} while the spawn hook had room`);
@@ -498,12 +523,14 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
     const { team_id, registry_url, member_did_key, certificate_id, certificate_sha256 } = admitted.json.admission;
     // A hand-off's Admission also names the admit intent it handed off: its receipt has no admitter's
     // record on this computer to be checked against, so the intent binds it to this attempt.
-    const admission = { team_id, registry_url, member_did_key, certificate_id, certificate_sha256, owner_receipt: admitted.result, ...(handoff || founder ? { intent: admitted.intent } : {}) };
+    const admission = { team_id, registry_url, member_did_key, certificate_id, certificate_sha256, owner_receipt: admitted.result, ...(handoff || founder || keyHolder ? { intent: admitted.intent } : {}) };
+
+    const finish = keyHolder ? { limitMs: FINISH_TIMEOUT_MS } : {};
 
     // certificate, in the seat's home: the guarded fetch installs the admitted certificate.
     const fetchArgs = { team: binding.team.name, namespace: binding.team.namespace, certificate_id };
     const installed = effect("certificate", {
-      operation: "fetch", seat, args: fetchArgs, prior: admission, read: installedCertificate(binding, admission, alias),
+      ...finish, operation: "fetch", seat, args: fetchArgs, prior: admission, read: installedCertificate(binding, admission, alias),
       argv: (f) => ["--identity-home", seatHome, "id", "team", "fetch-cert", "--team", fetchArgs.team, "--namespace", fetchArgs.namespace, "--cert-id", certificate_id, "--expected-binding-file", f, "--json"],
     });
     if (!installed.ok) return installed;
@@ -512,10 +539,15 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
     // (docs/design/aweb-cli.md, the guarded connect row), continuing the same Admission.
     const connectArgs = { team_id: binding.team.id, api_base: binding.team.api_base };
     const connected = effect("connect", {
-      seat, args: connectArgs, prior: admission, read: doneWith(CONNECTED, { team_id: binding.team.id, aweb_url: binding.team.api_base }),
-      argv: (f) => ["--identity-home", seatHome, "workspace", "connect", "--team", connectArgs.team_id, "--service", connectArgs.api_base, "--expected-binding-file", f, "--json"],
+      ...finish, seat, args: connectArgs, prior: admission, read: doneWith(CONNECTED, { team_id: binding.team.id, aweb_url: binding.team.api_base }),
+      argv: (f) => ["--identity-home", seatHome, "team", "connect", "--team", connectArgs.team_id, "--service", connectArgs.api_base, "--expected-binding-file", f, "--json"],
     });
     if (!connected.ok) return connected;
+
+    const agentEnv = { AWEB_STANDING_CLIENT: s.client_path, AWEB_STANDING_IDENTITY_HOME: seatHome };
+    // Claude's channel holds the seat's own stream, so the broker has nothing to register: two
+    // would deliver each message twice. (AWEB_DELIVERY: never another program's session setting.)
+    if (channel) return { ok: true, env: { ...agentEnv, AWEB_DELIVERY: "channel" }, launch: CHANNEL_LAUNCH };
 
     // wake: W names the instance home, the seat as its primary and receiving identity, and the
     // bound delivery; the guarded register registers it with the standing wake broker
@@ -524,12 +556,12 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
     const registration = JSON.stringify({ home: binding.instance_home, identity_home: seatHome, delivery: delivery.mode, runtime_delivery: delivery.runtime_owner, primary_identity_home: delivery.primary_identity_home }, null, 2) + "\n";
     const W = writeDurable(refs.dir, "10-registration.json", registration);
     const registered = effect("wake", {
-      seat, args: { registration_file: { path: W, sha256: sha256(registration) } }, prior: admission,
+      ...finish, seat, args: { registration_file: { path: W, sha256: sha256(registration) } }, prior: admission,
       read: doneWith(REGISTERED, { home: binding.instance_home, identity_home: seatHome, team_id: binding.team.id, delivery: delivery.mode, runtime_delivery: delivery.runtime_owner }),
       argv: (f) => ["wake", "register", "--registration-json", W, "--expected-binding-file", f, "--json"],
     });
     if (!registered.ok) return registered;
-    return { ok: true, env: { AWEB_STANDING_CLIENT: s.client_path, AWEB_STANDING_IDENTITY_HOME: seatHome } };
+    return { ok: true, env: agentEnv };
   } catch (e) {
     if (e instanceof UnsafeArtifacts) return refuse("seat_artifacts_unsafe", e.message);
     throw e;

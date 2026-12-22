@@ -15,24 +15,63 @@ import (
 // team key. Selecting custody does not rerun founding or recreate anything.
 // What it signs with is checked against this machine's records only: whoever
 // accepts the signature checks that the person is current.
+//
+// The founder home is held, shared, only while it is opened: the founding's
+// state and the key are read under the lock, and then the lock is released.
+// The signer signs from what it read, and checks the person's record again at
+// each signature. So a command that signs for hours (aweb mail sync) does not
+// keep a command that needs the home alone (a seat's admission, a member's
+// removal) from it. Nothing changes a completed founding's subject key.
 func OpenFounderPerson(ctx context.Context, home, domain string) (personlocal.PersonSigner, error) {
+	person, _, err := openFounderPerson(ctx, home, domain, false)
+	return person, err
+}
+
+// FounderStatus checks the selected local subject and its current registered
+// identity. An own-domain founder has no hosted session to check.
+func FounderStatus(ctx context.Context, selection personlocal.Selection, resolver awid.TXTResolver) (string, error) {
+	person, op, err := openFounderPerson(ctx, selection.Home, selection.Domain, true)
+	if err != nil {
+		return "", err
+	}
+	defer person.Close()
+	if selection.ID != person.ID || selection.Domain != person.Domain || selection.Registry != person.Registry {
+		return "", &personlocal.SelectionError{Code: "selected_person_mismatch", Message: "The selected founder does not match the retained original. Select the original founder explicitly."}
+	}
+	registry := awid.NewAWIDRegistryClient(nil, resolver)
+	if err := registry.TrustRegistryOrigin(person.Registry); err != nil {
+		return "", err
+	}
+	op.options.Resolver = resolver
+	if err := op.currentFounder(ctx, registry); err != nil {
+		return "", err
+	}
+	return person.DIDKey, nil
+}
+
+// openFounderPerson opens the founder home shared and returns its subject's
+// signer. With hold the home stays held until the signer is closed, for a
+// caller that goes on to use the operation; without it the home is released
+// before the signer is returned.
+func openFounderPerson(ctx context.Context, home, domain string, hold bool) (personlocal.PersonSigner, *operation, error) {
 	var none personlocal.PersonSigner
 	if err := protected(home, true); err != nil {
-		return none, err
+		return none, nil, err
 	}
 	if err := protected(filepath.Join(home, "founder.json"), false); err != nil {
-		return none, err
+		return none, nil, err
 	}
 	op, done, err := beginUnder(Options{Home: home, Domain: domain}, false, true)
 	if err != nil {
-		return none, err
+		return none, nil, err
 	}
 	key, err := loadKey(op.state.FounderKey)
 	if err != nil {
 		done()
-		return none, err
+		return none, nil, err
 	}
 	var keyMu sync.Mutex
+	var release sync.Once
 	closed := false
 	close := func() {
 		keyMu.Lock()
@@ -40,10 +79,13 @@ func OpenFounderPerson(ctx context.Context, home, domain string) (personlocal.Pe
 		if !closed {
 			closed = true
 			clear(key)
-			done()
+			release.Do(done)
 		}
 	}
-	fail := func(err error) (personlocal.PersonSigner, error) { close(); return none, err }
+	fail := func(err error) (personlocal.PersonSigner, *operation, error) {
+		close()
+		return none, nil, err
+	}
 	s := op.state
 	if !s.Completed || s.Chain == nil || did(key) != s.FounderDID || awid.ComputeStableID(key.Public().(ed25519.PublicKey)) != s.FounderID {
 		return fail(fmt.Errorf("the original founder identity is incomplete or its key changed; resume the original founding"))
@@ -60,6 +102,9 @@ func OpenFounderPerson(ctx context.Context, home, domain string) (personlocal.Pe
 		return fail(err)
 	}
 	out := personlocal.PersonSigner{ID: s.FounderID, DIDKey: s.FounderDID, Domain: s.Domain, Registry: s.Registry, Chain: chain.Bundle(), RecordDir: dir, Close: close}
+	if !hold {
+		release.Do(done)
+	}
 	out.Sign = func(raw []byte, description string) (string, []byte, error) {
 		keyMu.Lock()
 		ended := closed || ctx.Err() != nil
@@ -77,5 +122,5 @@ func OpenFounderPerson(ctx context.Context, home, domain string) (personlocal.Pe
 		}
 		return awid.KeySigner(key)(raw)
 	}
-	return out, nil
+	return out, op, nil
 }

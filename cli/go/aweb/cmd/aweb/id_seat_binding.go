@@ -179,24 +179,16 @@ func checkSeatCreated(b seatBinding, seat seatBindingSeat) error {
 	return nil
 }
 
-// firstAdmissionRegistry refuses a team at another registry than the
-// issuer's: a fresh seat is first admitted at its issuer's registry.
-func firstAdmissionRegistry(b seatBinding, issuerRegistry, teamRegistry string) error {
-	if !awid.SameRegistryOrigin(issuerRegistry, teamRegistry) {
-		return seatBindingMismatch("a fresh seat is admitted at its issuer's registry %s, not at team %s's registry %s", issuerRegistry, b.Team.ID, teamRegistry)
-	}
-	return nil
-}
-
 // readSeatCreatable reads what a seat may be made from, with no network read:
-// the bound machine in its home and the person's membership at its Ref, the
-// seat's first admission being at its team's registry.
+// the bound machine in its home and the person's membership at its Ref. The
+// team may be at another registry than the machine's: the seat's chain is
+// issued and pinned at its issuer's registry, and its team facts are read at
+// the team's (docs/aweb-sot.md, "Local membership evidence for standing":
+// a local seat whose nearest registered identity is its machine at the other
+// registry).
 func readSeatCreatable(b seatBinding, membership seatBindingRef) (boundMachine, boundMembership, error) {
 	machine, err := readBoundMachine(b.Issuer, b.Person)
 	if err != nil {
-		return boundMachine{}, boundMembership{}, err
-	}
-	if err := firstAdmissionRegistry(b, b.Issuer.RegistryURL, b.Team.RegistryURL); err != nil {
 		return boundMachine{}, boundMembership{}, err
 	}
 	member, err := readMembership(membership, b)

@@ -350,7 +350,7 @@ func TestIDNamespaceSetDeliveryOriginThroughTheBinaryNeedsAnExplicitHome(t *test
 	root := pinnedSeat(t, controllerPin, newKey(t))
 	before := homeFiles(t, root)
 	run := runAweb(t, ctx, bin, dir, "https://unused.example", []string{standinghome.EnvVar + "=" + root},
-		"id", "namespace", "set-delivery-origin", "--domain", "example.com", "--origin", "https://alpha.example.com", "--json")
+		"org", "set-delivery-origin", "--domain", "example.com", "--origin", "https://alpha.example.com", "--json")
 	if run.exit != 2 || !strings.Contains(string(run.stderr)+string(run.stdout), "requires an explicit --identity-home") {
 		t.Fatalf("exit %d\nstdout: %s\nstderr: %s", run.exit, run.stdout, run.stderr)
 	}

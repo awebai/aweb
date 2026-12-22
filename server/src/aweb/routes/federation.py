@@ -24,6 +24,7 @@ from aweb.application_state import (
 from aweb.message_vocabulary import MessageInputSource, observe_message_vocabulary
 from aweb.agent_wake import agent_wake_publisher, agent_wake_scope
 from aweb.awid_error_handling import AWID_DEPENDENCY_ERRORS
+from aweb.connection_scope import database_connection_error
 from aweb.deps import get_db
 from aweb.federation.authority import AuthorityClaim
 from aweb.federation.delivery import (
@@ -187,9 +188,16 @@ async def _resolve_target_identity(
                 "federation_authority_coordination_unavailable"
             ) from exc
         except Exception as exc:
-            logger.exception(
-                "Unexpected AWID registry dependency error for federation target identity resolution"
-            )
+            lost = database_connection_error(exc)
+            if lost is not None:
+                logger.warning(
+                    "database_unavailable during federation target identity resolution (%s)",
+                    type(lost).__name__,
+                )
+            else:
+                logger.exception(
+                    "Unexpected AWID registry dependency error for federation target identity resolution"
+                )
             raise FederationAuthorityError(
                 "federation_authority_coordination_unavailable"
             ) from exc
@@ -543,6 +551,10 @@ async def receive_federated_message(
                 recipient=recipient,
                 authority_token=authority_token,
                 registry_client=registry_client,
+                domain_authority=getattr(
+                    request.app.state, "federation_authority", None
+                ),
+                source_ip=request_client_address(request),
                 stored_route_continuation=stored_route,
                 stored_route_snapshot=stored_route_snapshot,
                 envelope_hash_override=ingress_envelope_hash,

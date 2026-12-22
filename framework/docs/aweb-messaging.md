@@ -26,8 +26,9 @@ checks again that each value's origin (`OATS_SETTINGS_ORIGINS`) is `host`.
 | `team_reader_home` | Optional. The home authorized to read the team's signed server record. Without it, the bound person (`enrollment_person` at `enrollment_domain`) reads it as a member of the team, through their selected sign-in |
 | `team_admission_home` | The team key owner's home that admits a seat. It is never inferred from the machine |
 | `hosted_invitation_file` | For a hosted team, whose key stays with the service: a new file, where the start keeps the seat's invitation until the seat accepts it. Set it in place of `team_admission_home` |
-| `team_admission_handoff` | For a team whose key is held on another computer: a private directory, a real directory this operator owns at mode 0700, through which the start hands the seat's admit request to that key's holder and takes its admission. Set it in place of `team_admission_home`. A set with more than one of `team_admission_home`, `hosted_invitation_file`, `team_admission_handoff` and `team_founder_home`, or none, is refused |
+| `team_admission_handoff` | For a team whose key is held on another computer: a private directory, a real directory this operator owns at mode 0700, through which the start hands the seat's admit request to that key's holder and takes its admission. Set it in place of `team_admission_home`. A set with more than one of `team_admission_home`, `hosted_invitation_file`, `team_admission_handoff`, `team_founder_home` and `team_key_holder`, or none, is refused |
 | `team_founder_home` | For a team whose key this operator's own founder home holds: that home, with which the start admits the seat. Set it in place of `team_admission_home` |
+| `team_key_holder` | `true`, for a team whose key is on its founder's computer: the start asks the key holder there, through the team's service, to admit the seat. Set it in place of `team_admission_home` |
 | `membership_handback`, `membership_handback_sha256` | The person's public membership artifact (G5) and its digest |
 
 The team is the soul's default team: `OATS_DEFAULT_TEAM_ID`, as
@@ -83,14 +84,15 @@ order:
      seat home, of the certificate of its Admission: admit's commitment, with
      admit's kept output as the owner's receipt. It continues that Admission
      as its prior;
-   - connect, `workspace connect --team <team id> --service <api_base>`,
+   - connect, `team connect --team <team id> --service <api_base>`,
      from the seat home, to the bound team at the bound service. It
      continues the same Admission;
    - wake, `wake register --registration-json W`, of the registration file
      `<home>/.aweb-seat-binding-v1/10-registration.json`. W names the
      instance home, the seat home as the primary and receiving identity, and
      the bound delivery (`session`, by `external-session`). It continues the
-     same Admission.
+     same Admission. A start on Claude leaves this step out (see "How mail
+     reaches the agent").
 7. The start is complete, and the spawn goes on. Every launch of the agent
    gets `AWEB_STANDING_CLIENT`, the pinned client's path, and
    `AWEB_STANDING_IDENTITY_HOME`, the seat home: what its instructions run
@@ -223,8 +225,50 @@ its kept record, and writes the answer when that run settles.
 With `team_founder_home` set instead, the key is in a founder home on this
 computer. The binding and the intent are a hand-off's, and the start runs the
 founder's guarded admission of that intent itself
-(`id team add-member --founder-home`), once: a founder home another run holds
-stops it with `seat_binding_unavailable`, admit `intended`.
+(`id team add-member --founder-home`), once. That command waits up to 15
+seconds for a founder home another run holds, such as a person's signer,
+which holds the home shared while it opens. A home still held then stops the
+start with `seat_binding_unavailable`, admit `intended`.
+
+An automatic start from `aweb-org.yaml` uses `team_key_holder` for an
+own-domain team, including when the selected person founded the team. The
+machine requests admission for its seat. A refusal or unavailable holder ends
+the attempt through that route. The setting `team_founder_home` is for
+explicit host configuration.
+
+For the first own-domain start, founding must be complete and the ordinary
+team's service and organisation record must be published. The person running the
+agent must be a current member and enroll their launch machine with
+`aweb machine add`. The operator keeps the team's holder online where its
+current signing key is already held. On a supported custodian host,
+`aweb wake service install` starts the unit under the custodian account and
+`aweb wake service status` reports whether the unit is running, and which
+teams its key holder holds and at which registry, or why it holds none, with
+its last error. An existing
+standing wake store can also use the [foreground broker](../../docs/design/aweb-cli.md#28-the-wake-service)
+under the operator's supervisor. The team's published service carries the
+signed request and response. Custody isolation requires a host or OS
+account outside the agent runtime's access. A user-local wake unit and
+private files under the agent's own OS account provide no such isolation.
+
+With `team_key_holder` set, the key is on its founder's computer, where a key
+holder signs for the agents of the team's members. The binding and the intent
+are a hand-off's, and the start asks with
+`id team add-member --key-holder`. On `key_holder_waiting` or
+`seat_binding_unavailable` it asks the same again while the hook has room.
+Without the exact signed answer after the request deadline, the admission
+stays pending with `seat_binding_unavailable`. Keep the original request and
+retry it to read the holder's answer. The holder decides within the request's
+lifetime. A registry certificate alone leaves the outcome unsettled. Other
+refusals end the start at once and the start reports the refusal. One
+of them is `key_holder_unseen`: the team's service says no key holder has
+ever asked for the team's requests, so the start stops within seconds and
+names the computer whose wake service to start. Another is
+`key_holder_unsupported`: the team's service has no admission-request
+routes, as a service older than the client does, so no holder can be asked;
+the agent is admitted where the team's key is, or after that service is
+updated. A holder logs once as it
+starts which teams it holds and at which registry, or that it holds none.
 
 The answer is read as the controller's admission is (operation `admit`),
 and its exact bytes are the owner's receipt. The Admission the steps after
@@ -239,10 +283,11 @@ is read.
 
 Each native run has a limit: every guarded effect 75 s, past the create's
 own 60-second deadline for its checks, except a hosted accept, 30 s, so that
-a pending accept can run again inside the hook; every other run 30 s. The hook
-has the kernel's 120 s. A run starts only when its limit, and 5 s for the
-receipt and exit after it, is left of those 120 s, measured on a monotonic
-clock. Otherwise the start stops with `seat_start_out_of_time`. For an
+a pending accept can run again inside the hook, and those after a key
+holder's admission, 30 s; one asking of a key holder 35 s; every other run
+30 s. The hook has the kernel's 240 s. A run starts only when its limit, and 5 s for the
+receipt and exit after it, is left of those 240 s, measured on a monotonic
+clock. An asking of a key holder also leaves the 90 s of the steps after it. Otherwise the start stops with `seat_start_out_of_time`. For an
 effect, that check runs before its intent is published, and again after the
 kernel acknowledges it. A stop after the acknowledgement leaves the intent
 published and runs no effect. The kernel starts its timer earlier and is
@@ -267,24 +312,97 @@ codes are:
   `seat_admission_pending`, `seat_admission_not_current`;
 - `seat_start_out_of_time`.
 
+## How mail reaches the agent
+
+On Claude Code, mail comes through Claude's own channel, and nothing is typed
+into the agent's terminal. The capability carries aweb's channel plugin
+(`packages/channel-standing` in the aweb repository) in `plugin/`, so every
+home has it and nothing is installed for the person. A spawn on Claude:
+
+- binds the seat's delivery as `native-channel`, and registers no wake: the
+  plugin holds the seat's own stream, and the broker would deliver each
+  message a second time;
+- launches Claude, at this and every later start, with
+  `--plugin-dir <home>/.oats/modules/aweb.messaging/plugin
+  --dangerously-load-development-channels plugin:aweb-channel-standing@inline`
+  and `AWEB_DELIVERY=channel`. The launcher confirms Claude's prompt about
+  development channels ([configuration](configuration.md#the-development-channel-confirmation)).
+
+A message is marked read once Claude takes it, by the plugin's hook: where
+Claude's settings turn hooks off, it is shown and stays unread.
+
+Claude's banner then says `plugin not installed`: it lists installed plugins
+only, and the channel works. The plugin says that it is loaded, beside it.
+Mail that arrives while Claude shows a question,
+or works, waits, and Claude takes it afterwards.
+
+Where Claude ignores the channel (a telemetry opt-out, or an account with no
+channels), mail and chat stay unread, and the start [warns of it](configuration.md#the-development-channel-confirmation).
+
+On any other harness the wake broker delivers (`session`). The harness of the
+spawn decides: an agent spawned on Claude and later started on another gets no
+wake there, and one spawned on another and later started on Claude keeps the
+broker's.
+
 ## Retire
 
-An agent's id dies when it is retired. Retire undoes what the receipt it is
-handed proves the start did outside the home, and the kernel then removes the
-home, with the seat's key in it: the recovery copy leaves the seat's identity
-home out.
-- It removes the home's wake registration (`aweb wake deregister`), and
-  revokes the seat's membership with the team's key, in the founder home that
-  admitted it (`aweb id team remove-member --founder-home`). In a hosted team,
-  whose key its service keeps, the seat's own key asks that service to end it
-  (`aweb id team leave`). Running any of them again changes nothing.
+Explicit retirement of a local seat ends its membership and releases its
+name. Stopping a runtime keeps its identity. Ending a permanent agent's run
+leaves its permanent identity and address in place.
+
+Retire undoes the effects the seat receipt proves. After confirmation the
+kernel removes the home and the seat's key. The recovery copy excludes the
+seat identity home.
+
+- Retire removes the home's wake registration with `aweb wake deregister`.
+- For a connected own-domain seat it uses the receipt's exact workspace and
+  certificate with `aweb workspace delete WORKSPACE_ID --retire-member
+  --expect-certificate CERT`. The seat signs its own workspace delete and
+  the native client saves the confirmed cleanup before asking the selected
+  team controller to revoke. `--founder-home` uses the founder's existing
+  team key in its own home. `--key-holder` uses the existing remote leave
+  request. Retire keeps the home on uncertain or pending outcomes. A retry
+  with a confirmed cleanup receipt resumes revocation without a second
+  delete.
+- If connect began and its exact workspace is unconfirmed, the result is
+  `seat_workspace_unsettled`. Retire preserves the seat credential for
+  workspace cleanup before revocation.
+- If connect never began, retire releases the exact certificate through
+  `aweb id team remove-member --founder-home` or
+  `aweb id team leave --key-holder`. On a hosted team, the seat's own key
+  requests leave through the team's service and retire keeps the home
+  until that service confirms revocation.
+
+- Retire retries the original request of a start that asked a key holder. A
+  confirmed admission can proceed to cleanup. A pending native result keeps
+  the home and its receipt (`seat_admission_unsettled`).
+- A hand-off start whose admission by a founder home did not end (admit
+  `intended`) is settled the same way. Only the founder home's own record of
+  that attempt says how far it went, so retire runs the start's own request
+  again (`aweb id team add-member --founder-home`), which answers from that
+  record. A hosted or a team-key-home binding asks no founder home.
+  The founder home signs for what the request names, so retire first checks
+  that the request at the fixed artifact path is the bytes that the receipt
+  pins: one that changed, or that cannot be read, runs nothing and keeps the
+  home (`seat_admission_unreadable`). The member that the answer names is
+  then released as above. Where the start had admitted nothing, this run
+  admits the seat, and the same retire releases it. A certificate that the
+  team's registry shows revoked, from an earlier retire, leaves nothing to
+  release. Any other answer keeps the home (`seat_admission_unsettled`), and
+  the next retire asks again.
+  One such answer never changes: the founder home signed the seat's
+  certificate and kept it, but its one request to the team's registry never
+  arrived. The founder home never sends a kept certificate again, so the
+  request answers `pending` on every retire, and the home is kept each time.
+  The seat is no member of the team: the registry holds no certificate of
+  it. No command of this release settles that home.
 - A step that fails keeps the home, and the next retire goes on:
-  `seat_wake_registered`, `seat_member`. `seat_member` is also the answer for
-  a team no founder home on this computer holds the key of; it names the
-  certificate for whoever holds the key to remove.
-- So does an admission whose outcome is not known (`seat_admission_unsettled`),
-  or whose result is not the one the receipt pins
-  (`seat_admission_unreadable`).
+  `seat_wake_registered`, `seat_member`, or `seat_workspace_unsettled`.
+  `seat_member` also reports a missing controller selector and names the
+  certificate to reconcile.
+- So does an admission that did not end with no key holder to ask, and no
+  founder home for a hand-off binding (`seat_admission_unsettled`), or whose
+  result is not the one the receipt pins (`seat_admission_unreadable`).
 - With no step started and no seat home, there is `nothing-to-delete`.
 - An incomplete cleanup that keeps the home is also a seat home the receipt does not account for
   (`seat_home_unaccounted`), a home moved since its binding

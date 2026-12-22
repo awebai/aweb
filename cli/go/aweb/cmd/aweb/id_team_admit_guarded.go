@@ -117,8 +117,9 @@ func admitEffectArguments(value any) (map[string]any, error) {
 
 // runGuardedAdmit is `id team add-member --did K --local --expected-binding-file F`,
 // in the binding's bound team-key home, or, with --founder-home H, in the
-// own-domain founding's home that answers the binding's hand-off.
-func runGuardedAdmit(cmd *cobra.Command, file, founderHome string, request teamAddMemberRequest) error {
+// own-domain founding's home that answers the binding's hand-off, or, with
+// --key-holder, asking that home's holder to.
+func runGuardedAdmit(cmd *cobra.Command, file, founderHome string, keyHolder bool, request teamAddMemberRequest) error {
 	if flag := cmd.Flag("json"); flag == nil || flag.Value.String() != "true" {
 		return usage("--expected-binding-file answers only as JSON: pass --json")
 	}
@@ -139,11 +140,20 @@ func runGuardedAdmit(cmd *cobra.Command, file, founderHome string, request teamA
 		(request.Registry != "" && request.Registry != a["registry_url"]) {
 		return seatBindingMismatch("--team, --namespace, --did, --name and --registry are not the effect's arguments")
 	}
-	keeper, err := guardedAdmissionKeeper(cmd, founderHome, effect.binding)
-	if err != nil {
-		return err
+	var out guardedAdmitOutput
+	if keyHolder {
+		for _, name := range []string{"founder-home", "identity-home"} {
+			if flag := cmd.Flag(name); flag != nil && flag.Changed {
+				return usage("--%s does not take --key-holder, which asks another computer to admit the agent", name)
+			}
+		}
+		out, err = askKeyHolder(cmd.Context(), file, effect, teamServiceResolver)
+	} else {
+		var keeper admissionKeeper
+		if keeper, err = guardedAdmissionKeeper(cmd, founderHome, effect.binding); err == nil {
+			out, err = executeGuardedAdmit(cmd.Context(), keeper, effect, teamServiceResolver)
+		}
 	}
-	out, err := executeGuardedAdmit(cmd.Context(), keeper, effect, teamServiceResolver)
 	if err != nil {
 		return err
 	}
@@ -205,8 +215,10 @@ type admissionKeeper struct {
 	// POST, while the issuer is open.
 	registered func(record *admissionRecord) error
 	// recovered marks the kept record registered in a recovery, which
-	// opens no key.
-	recovered func(record *admissionRecord) error
+	// opens no key. ctx is the run's: a wait for the home ends with it.
+	recovered func(ctx context.Context, record *admissionRecord) error
+	// checkRecovery revalidates a remote request before using a kept record.
+	checkRecovery func(ctx context.Context, effect seatBindingEffect, record *admissionRecord, resolver awid.TXTResolver) error
 }
 
 // homeAdmissionKeeper is the bound team-key home T: its records and its
@@ -252,7 +264,7 @@ func homeAdmissionKeeper(home standinghome.Home) admissionKeeper {
 			return err
 		},
 		registered: mark,
-		recovered:  mark,
+		recovered:  func(_ context.Context, record *admissionRecord) error { return mark(record) },
 	}
 }
 
@@ -261,7 +273,8 @@ func homeAdmissionKeeper(home standinghome.Home) admissionKeeper {
 // founderTeamAuthority opens. The founder lock is held from the key's
 // opening to its release, so the pin and key checks, the signature, the
 // kept record and its POST are all under it. A recovery holds the same lock
-// without the key.
+// without the key. Both wait for a home another run holds
+// (aloneInFounderHome).
 func founderAdmissionKeeper(home string) admissionKeeper {
 	return admissionKeeper{
 		root:       home,
@@ -298,8 +311,10 @@ func founderAdmissionKeeper(home string) admissionKeeper {
 		},
 		signing:    func(_ seatBinding, _ teamMembershipIssuer, keep func() error) error { return keep() },
 		registered: func(record *admissionRecord) error { return markKeptRegistered(home, record) },
-		recovered: func(record *admissionRecord) error {
-			team, err := orgcreate.LockFounderTeam(home, record.TeamID)
+		recovered: func(ctx context.Context, record *admissionRecord) error {
+			team, err := aloneInFounderHome(ctx, func() (orgcreate.FounderTeam, error) {
+				return orgcreate.LockFounderTeam(home, record.TeamID)
+			})
 			if err != nil {
 				return founderAdmissionRefusal(home, err)
 			}
@@ -347,9 +362,6 @@ func handedOffAdmissible(ctx context.Context, effect seatBindingEffect, resolver
 	if err := chain.checkMachine(b, effect.seat); err != nil {
 		return seatBindingMembershipFacts{}, time.Time{}, err
 	}
-	if err := firstAdmissionRegistry(b, b.Issuer.RegistryURL, b.Team.RegistryURL); err != nil {
-		return seatBindingMembershipFacts{}, time.Time{}, err
-	}
 	member, err := readMembershipBytes(effect.evidence.membership, "the handed-off membership artifact", effect.membership.SHA256, b)
 	if err != nil {
 		return seatBindingMembershipFacts{}, time.Time{}, err
@@ -375,12 +387,13 @@ func checkSeatAdmissible(b seatBinding, seat seatBindingSeat, chain seatChain, m
 }
 
 // founderAdmissionRefusal is the guarded refusal of a founder home that
-// cannot answer: another run holding its lock is retried; anything else is
-// not this binding's admitter.
+// cannot answer: one that other runs still hold after the wait for them
+// (aloneInFounderHome) is retried; anything else is not this binding's
+// admitter.
 func founderAdmissionRefusal(home string, err error) error {
 	var refused *orgcreate.Error
 	if errors.As(err, &refused) && refused.Code == "founding_in_progress" {
-		return seatBindingUnavailable("founder home %s is held by another run; retry the same F once it ends", home)
+		return seatBindingUnavailable("founder home %s stayed held by other runs for the %s this command waits for them; retry the same F once they end", home, founderHomeWait)
 	}
 	return seatBindingMismatch("founder home %s cannot admit this seat: %v", home, err)
 }
@@ -411,6 +424,11 @@ func executeGuardedAdmit(ctx context.Context, keeper admissionKeeper, effect sea
 		}
 		if err := record.boundTo(effect); err != nil {
 			return guardedAdmitOutput{}, err
+		}
+		if keeper.checkRecovery != nil {
+			if err := keeper.checkRecovery(ctx, effect, record, resolver); err != nil {
+				return guardedAdmitOutput{}, err
+			}
 		}
 		return recoverAdmission(ctx, keeper, effect, record, resolver)
 	}
@@ -518,7 +536,7 @@ func recoverAdmission(ctx context.Context, keeper admissionKeeper, effect seatBi
 		if record.State == admissionRegistered {
 			return admissionAnswer(effect, record, admissionStatusAlready, registrationCurrent), nil
 		}
-		if err := keeper.recovered(record); err != nil {
+		if err := keeper.recovered(ctx, record); err != nil {
 			return guardedAdmitOutput{}, err
 		}
 		return admissionAnswer(effect, record, admissionStatusRecovered, registrationCurrent), nil

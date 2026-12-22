@@ -240,6 +240,51 @@ class TagContractTest(unittest.TestCase):
         self.assertEqual((prefix, version), ("server-v", "1.2.3"))
         self.assertNotEqual(source, command(root, "git", "rev-parse", "HEAD"))
 
+    def test_the_aweb_client_tag_names_its_version_and_commit(self):
+        # aweb-vX.Y.Z[-rc.N] publishes the aweb client release
+        # (.github/workflows/aweb-release.yml). Its version is the tag's: the
+        # builder stamps it, and no manifest carries it.
+        self.assertEqual(VERSIONS.tag_parts("aweb-v1.2.3"), ("aweb-v", "1.2.3"))
+        self.assertEqual(
+            VERSIONS.tag_parts("aweb-v1.2.3-rc.4"), ("aweb-v", "1.2.3-rc.4")
+        )
+        self.assertEqual(
+            VERSIONS.tag_parts("aw-v1.2.3"), ("aw-v", "1.2.3"), "aw-v stays aw's"
+        )
+        for tag in ("aweb-v1.2.3rc4", "aweb-v1.2.3-rc.0", "aweb-v1.2", "aweb-1.2.3"):
+            with self.subTest(tag=tag), self.assertRaises(VERSIONS.VersionRefusal):
+                VERSIONS.tag_parts(tag)
+        temporary, root = self.repository()
+        self.addCleanup(temporary.cleanup)
+        command(root, "git", "tag", "-a", "aweb-v1.2.3-rc.4", "-m", "tested")
+        self.assertEqual(
+            PUBLISH.tag_identity(root, "aweb-v1.2.3-rc.4"),
+            ("aweb-v", "1.2.3-rc.4", command(root, "git", "rev-parse", "HEAD")),
+        )
+
+    def test_the_aweb_release_notes_link_the_install_page_at_the_tag(self):
+        # A person reading the release must reach the install page from it:
+        # docs/native-aweb-install.md is not on the default branch, so the
+        # notes link it at the tag (walk 0.1.4, card aweb-aehm).
+        source = (ROOT / ".github/workflows/aweb-release.yml").read_text()
+        notes = re.findall(r'--notes ("[^"\n]*")', source)
+        self.assertEqual(len(notes), 1, "one --notes in the aweb release workflow")
+        shown = subprocess.run(
+            ["bash", "-c", f"printf %s {notes[0]}"],
+            env={
+                "PATH": os.environ["PATH"],
+                "version": "0.1.4",
+                "GITHUB_REF_NAME": "aweb-v0.1.4",
+                "GITHUB_REPOSITORY": "awebai/aweb",
+            },
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        page = "https://github.com/awebai/aweb/blob/aweb-v0.1.4/docs/native-aweb-install.md"
+        self.assertIn(page, shown)
+        self.assertTrue((ROOT / "docs/native-aweb-install.md").is_file())
+
     def test_registry_image_rc_tag_is_bound_to_the_awid_manifest(self):
         # The registry image lane carries rc versions in awid's Python spelling;
         # the other image lanes keep final-only tags.

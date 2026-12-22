@@ -32,6 +32,32 @@ from there.
 "$AWEB_STANDING_CLIENT" mail send --to <alias> --subject "<subject>" --body-file /path/msg.md
 ```
 
+## Ask your person to decide
+
+When you need a decision from the person you answer to, ask a question with
+one to five choices. Their answer arrives as mail in the same thread:
+
+```sh
+"$AWEB_STANDING_CLIENT" mail ask --subject "<subject>" --body-file /path/question.md --choice "<one>" --choice "<another>"
+```
+
+Say in the body what led to it. A thread has one open question at a time; ask
+the next in it with `--conversation-id <id>` in place of `--subject`.
+
+The person answers with a choice or in words. A choice closes your question.
+Their words do not: when a mail of theirs answers it, close the question with
+that mail: `mail answered <question-id> --by <their message-id>`. If their
+words did not answer it, answer what they wrote; the question stays open for
+their choice. A question that the thread's state shows with `v` 1 (an older
+client asked it) is closed by their next mail, whatever it says. If you no
+longer need the answer, withdraw it: `mail withdraw <message-id>`. When the
+matter is finished: `mail resolve <conversation-id>`.
+
+The person may also resolve the thread while your question is open. Then the
+question is dropped: they gave no answer, and the thread's state says
+`dropped`, not `answered`. Send no reply, do not take a choice for them, and
+do not ask it again unless they write to you again.
+
 ## Read
 
 ```sh

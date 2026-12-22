@@ -23,7 +23,7 @@
   `seat_admission_pending`, and one that is not current with
   `seat_admission_not_current`, both leaving admit intended. Nothing selects
   it by default. A native run starts only when its limit (each effect 75 s,
-  others 30 s) is left of the hook's 120 s; otherwise the start stops with
+  others 30 s) is left of the hook's 240 s; otherwise the start stops with
   `seat_start_out_of_time`. Readiness answers `ready` for a complete
   configuration. Retire reconciles only within the receipt and revokes
   nothing: it keeps the home of any started seat, a completed one included,

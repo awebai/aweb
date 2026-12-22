@@ -2,13 +2,16 @@
 # run from aweb's root: GitHub reads workflows only here. It runs that file's
 # steps, in fewer jobs: GitHub runs twenty of the organisation's jobs at once,
 # and a landing's framework and client checks must fit in them together. Two
-# things are aweb's own: `changes`, which decides whether a branch's push needs
+# things are aweb's own: `changes`, which decides whether a branch needs
 # the other jobs, and the private framework bundle's packager, launcher and
 # development pair builder tests (docs/design/aweb-cli.md section 2.8.1).
 name: Framework CI
 
 on:
+  # A branch is checked by its pull request; a push runs only on one-organisation, so one
+  # commit is not queued twice (push and pull_request).
   push:
+    branches: [one-organisation]
     paths:
       - "framework/**"
       - ".github/workflows/framework.yml"
@@ -19,15 +22,6 @@ on:
       - "scripts/install-aweb.sh"
       - "scripts/test-build-aweb-dev-pair.mjs"
   pull_request:
-    paths:
-      - "framework/**"
-      - ".github/workflows/framework.yml"
-      - "scripts/framework-bundle.mjs"
-      - "scripts/test-framework-bundle.mjs"
-      - "scripts/test-aweb-framework-launcher.mjs"
-      - "scripts/build-aweb-dev-pair.sh"
-      - "scripts/install-aweb.sh"
-      - "scripts/test-build-aweb-dev-pair.mjs"
   workflow_dispatch:
 
 permissions:
@@ -46,9 +40,8 @@ defaults:
     working-directory: framework
 
 jobs:
-  # A push that merges one-organisation into a branch brings the base's framework changes, which
-  # the base's own run checks. A branch's push needs the other jobs only when the branch itself
-  # changes what this workflow tests. (Only an explicit "false" skips them.)
+  # A push to one-organisation runs the framework checks. A PR into it, and other branches, run them when
+  # the change touches their inputs.
   changes:
     name: Does this branch change the framework?
     runs-on: ubuntu-latest
@@ -57,17 +50,41 @@ jobs:
       run:
         working-directory: .
     outputs:
-      run: ${{ steps.decide.outputs.run }}
+      run: ${{ steps.select.outputs.run || steps.decide.outputs.run }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           filter: blob:none
 
-      - id: decide
-        if: github.event_name == 'push' && github.ref != 'refs/heads/one-organisation'
+      # A pull request into one-organisation runs the framework when its changes touch anything it reads
+      # (scripts/ci_select.py: the list below, cli/go and docs/vectors), and when it changes CI or a path no list names.
+      - id: select
+        if: github.event_name == 'pull_request' && github.base_ref == 'one-organisation'
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          changed="$(git diff --name-only origin/one-organisation...HEAD -- \
+          python3 scripts/test_ci_select.py
+          git diff --name-only --no-renames "$PR_BASE_SHA...$PR_HEAD_SHA" > "$RUNNER_TEMP/changed"
+          cat "$RUNNER_TEMP/changed"
+          if test "$(python3 scripts/ci_select.py framework < "$RUNNER_TEMP/changed")" = false; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - id: decide
+        if: >-
+          (github.event_name == 'push' && github.ref != 'refs/heads/one-organisation') ||
+          (github.event_name == 'pull_request' && github.base_ref != 'one-organisation')
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          range=origin/one-organisation...HEAD
+          if test "$GITHUB_EVENT_NAME" = pull_request; then
+            range="$PR_BASE_SHA...$PR_HEAD_SHA"
+          fi
+          changed="$(git diff --name-only "$range" -- \
             framework .github/workflows/framework.yml \
             scripts/framework-bundle.mjs scripts/test-framework-bundle.mjs \
             scripts/test-aweb-framework-launcher.mjs \
@@ -115,6 +132,11 @@ jobs:
 
       - name: Unit and integration tests
         run: npm test -- --test-shard=${{ matrix.shard }}/4
+        env:
+          # The tests of partial-cache mechanics run here and never skip: a runner whose git is older than
+          # 2.45 fails them (framework/test/helpers/partial-git.mjs, framework/test/partial-git-required.test.mjs).
+          # Only this workflow sets it; stock Ubuntu's git 2.43 elsewhere skips them, naming why (aweb-aehw).
+          OATS_TEST_PARTIAL_GIT_REQUIRED: "1"
 
   # The short checks, one after another in one job: GitHub runs twenty of the organisation's jobs
   # at once. Their order matters: each step's comment says what it must run before. A failed check
@@ -317,16 +339,22 @@ jobs:
 
   # The one check to wait on (the name reviewers and merge tooling already know).
   gate:
-    name: Node 22 / test, validate, pack, smoke
+    # GitHub calls a run whose tests were all skipped a success, so this name says which it was.
+    name: ${{ needs.changes.outputs.run == 'false' && 'No test ran, this commit is NOT tested' || 'Node 22 / test, validate, pack, smoke' }}
     needs: [changes, tests, checks, provider-lifecycle]
-    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     # The gate checks out nothing, so it runs where the runner starts, not in framework/.
     defaults:
       run:
         working-directory: .
     steps:
+      - name: No test ran
+        if: needs.changes.outputs.run == 'false'
+        run: echo "::warning::No test ran. This branch changes nothing Framework CI tests, so this run does not show that the commit passes."
+
       - name: All shards and gates passed
+        if: needs.changes.outputs.run != 'false'
         run: |
           test "${{ needs.changes.result }}" = success
           test "${{ needs.tests.result }}" = success

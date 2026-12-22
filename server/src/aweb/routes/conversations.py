@@ -1,6 +1,7 @@
 from __future__ import annotations
 from aweb.messaging.conversation_index import CONVERSATION_PAGE_SQL
-from aweb.messaging.mail_attribution import incoming_mail_sql
+from aweb.messaging.thread_evidence import thread_state_evidence
+from aweb.messaging.thread_notices import UNREAD_MAIL_SQL
 
 import json
 from collections.abc import Mapping
@@ -16,6 +17,7 @@ from aweb.identity_auth_deps import participant_dids
 from aweb.deps import get_db
 from aweb.identity_auth_deps import MessagingAuth, get_messaging_auth
 from aweb.identity_metadata import native_participant_reference
+from aweb.routes.messages import InboxMessage, _inbox_response_from_rows
 
 router = APIRouter(prefix="/v1/conversations", tags=["aweb-conversations"])
 
@@ -42,6 +44,9 @@ class ConversationItem(BaseModel):
     last_message_from: str
     last_message_preview: str
     unread_count: int
+    # The stored mails that hold a mail thread's state, in its order, for
+    # the reader to verify and fold. None: read the thread instead.
+    state_evidence: list[InboxMessage] | None = None
 
 
 class ConversationsResponse(BaseModel):
@@ -192,22 +197,23 @@ async def unread_counts(
     peers = list(dict.fromkeys(participant_did))
     rows = await db.get_manager("aweb").fetch_all(
         f"""
-        WITH incoming AS MATERIALIZED (
-            SELECT conversation_id, from_did, COUNT(*) AS n
-            FROM {{{{tables.messages}}}} m
-            WHERE {incoming_mail_sql("$1")} AND read_at IS NULL
-            GROUP BY conversation_id, from_did
-        )
-        SELECT peer.did AS participant_did, COALESCE(SUM(i.n), 0)::bigint AS unread_count
+        SELECT peer.did AS participant_did,
+               threads.unread_count + legacy.unread_count AS unread_count
         FROM unnest($2::text[]) AS peer(did)
-        LEFT JOIN incoming i ON (
-            (i.conversation_id IS NULL AND i.from_did = peer.did)
-            OR EXISTS (
-                SELECT 1 FROM {{{{tables.conversation_participants}}}} cp
-                WHERE cp.conversation_id = i.conversation_id AND cp.did = peer.did
-            )
-        )
-        GROUP BY peer.did
+        CROSS JOIN LATERAL (
+            SELECT COALESCE(SUM(own.unread_count), 0)::bigint AS unread_count
+            FROM {{{{tables.conversation_participants}}}} member
+            JOIN {{{{tables.conversation_participants}}}} own USING (conversation_id)
+            WHERE member.did = peer.did AND own.did = ANY($1::text[])
+              AND own.unread_count > 0
+        ) threads
+        CROSS JOIN LATERAL (
+            SELECT COUNT(*) AS unread_count
+            FROM {{{{tables.messages}}}} m
+            WHERE m.conversation_id IS NULL AND m.from_did = peer.did
+              AND m.to_did = ANY($1::text[]) AND m.from_did <> ALL($1::text[])
+              AND {UNREAD_MAIL_SQL}
+        ) legacy
         """,
         actor_dids,
         peers,
@@ -235,6 +241,8 @@ async def list_conversations(
     return await list_conversations_for_auth(
         db,
         auth,
+        request=request,
+        state_evidence=True,
         cursor=cursor,
         limit=limit,
         conversation_type=conversation_type,
@@ -247,6 +255,8 @@ async def list_conversations_for_auth(
     db,
     auth: MessagingAuth,
     *,
+    request: Request | None = None,
+    state_evidence: bool = False,
     cursor: str | None = None,
     limit: int = 50,
     conversation_type: str | None = None,
@@ -306,9 +316,25 @@ async def list_conversations_for_auth(
                 participant
             )
 
+    # Only a reader that verifies signatures asks for the evidence.
+    evidence_rows = await thread_state_evidence(
+        aweb_db, [row for row in rows if state_evidence and row["kind"] == "mail"]
+    )
+    evidence_mails = {
+        mail.message_id: mail
+        for mail in (
+            await _inbox_response_from_rows(
+                request,
+                db,
+                [mail for mails in evidence_rows.values() for mail in mails or []],
+            )
+        ).messages
+    }
+
     result = []
     for row in rows:
         kind = row["kind"]
+        evidence = evidence_rows.get(row["row_id"]) if kind == "mail" else None
         if kind == "chat":
             details = row["participant_details"]
             if isinstance(details, str):
@@ -323,7 +349,7 @@ async def list_conversations_for_auth(
             participant_addresses = row["participant_addresses"]
         elif kind == "mail":
             details = mail_participants.get(row["row_id"], [])
-            participants = row["participants"]
+            participants = [_conversation_label(p["alias"], p["did"]) for p in details]
             participant_dids_list = [p["did"] for p in details]
             participant_addresses = [p["address"] for p in details]
         else:
@@ -363,6 +389,9 @@ async def list_conversations_for_auth(
                 ),
                 last_message_preview=row["preview"] or "",
                 unread_count=row["unread_count"],
+                state_evidence=None
+                if evidence is None
+                else [evidence_mails[str(mail["message_id"])] for mail in evidence],
             )
         )
 

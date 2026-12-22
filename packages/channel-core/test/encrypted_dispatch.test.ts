@@ -124,7 +124,8 @@ describe.each(["mail", "chat"] as const)("encrypted %s trust", kind => {
     const { awakenings } = await dispatch(kind);
     expect(awakenings).toHaveLength(1);
     expect(awakenings[0].content).toBe("authenticated content");
-    expect(awakenings[0].meta).toMatchObject({ trust_status: "verified", verified: "true" });
+    // Encrypted and readable, apart from encrypted and unreadable (`decrypted: "false"`, below).
+    expect(awakenings[0].meta).toMatchObject({ trust_status: "verified", verified: "true", encrypted: "true", decrypted: "true" });
   });
   test.each(["invalid-signature", "signed-by-other-key", "wrong-signing-key", "unknown-key", "provider-id", "provider-thread", "provider-sender", "provider-recipient", "provider-envelope", "no-proof", "recipient", "stale", "stable-mismatch", "unresolved", "pin-mismatch", "rotation-unproven"])("never upgrades %s", async mutation => {
     const { awakenings } = await dispatch(kind, mutation);

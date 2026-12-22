@@ -54,7 +54,7 @@ from awid.team_server_record import (
     canonical_team_server_url,
     record_signing_bytes,
 )
-from awid.utc_timestamps import parse_utc_seconds
+from awid.utc_timestamps import parse_utc_microseconds, parse_utc_seconds
 
 
 class ControllerSigningError(ValueError):
@@ -287,7 +287,14 @@ def _validate(operation, domain, parameters, definitions):
             _require(type(value) is bool)
         elif name == "default_delivery_origin" and value is not None:
             _require(canonical_server_origin(value) == value)
-        elif name in ("timestamp", "since", "effective_from") and value is not None:
+        elif name == "effective_from" and value is not None:
+            # The registry takes the ID tree's microsecond wire time; the
+            # second-precision form stays accepted here as before.
+            try:
+                parse_utc_microseconds(value)
+            except ValueError:
+                parse_utc_seconds(value)
+        elif name in ("timestamp", "since") and value is not None:
             parse_utc_seconds(value)
         elif name in ("id", "did_aw"):
             from awid.did import validate_stable_id
@@ -672,6 +679,9 @@ def controller_http_plan(request: ControllerRequest) -> ControllerHTTPPlan:
         }
         if query:
             path += "?" + urlencode(query)
+        if op == "certificate_list":
+            # The covering read binds the query (aweb-adsc).
+            wire, fmt, claims = "read_team", "covering", {"name": p["name"]}
     elif op == "server_publish":
         method, path, wire, fmt = "PUT", team + "/server", "", "object"
         body = p["record"]

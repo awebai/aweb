@@ -37,6 +37,7 @@ type hostedIssuer struct {
 	scopes      []any
 	invitation  string
 	bound       map[string]any
+	completed   bool
 }
 
 const (
@@ -70,9 +71,28 @@ func (h *hostedIssuer) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.Unmarshal(raw, &body)
 		h.scopes = body.Scopes
+		// The fixture issues one attempt ID at a time: a new start is a
+		// new attempt, pending until its code is entered
+		// (aweb-expert-reviewer's return of PR 564, 368ee168).
+		h.completed = false
 		reply(http.StatusAccepted, map[string]any{"attempt_id": hostedIssuerAttempt, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": h.world.Domain})
+	case "GET /api/v1/cli/sign-in/attempts/" + hostedIssuerAttempt:
+		// A sign-in reopened before its code was taken asks after its
+		// attempt, which is still pending; one again after aweb auth logout
+		// asks after the first attempt, which its completion consumed.
+		if !h.completed {
+			reply(http.StatusOK, map[string]any{"state": "pending", "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339)})
+			break
+		}
+		reply(http.StatusGone, map[string]any{"code": "consumed", "message": "This sign-in was completed."})
 	case "POST /api/v1/cli/sign-in/complete", "GET " + sessionPath:
+		if r.Method == http.MethodPost {
+			h.completed = true
+		}
 		reply(http.StatusOK, h.session())
+	case "DELETE " + sessionPath:
+		// aweb auth logout ends the session and keeps the person.
+		reply(http.StatusOK, map[string]any{})
 	case "POST " + sessionPath + "/person/prepare":
 		if h.invitation == "" {
 			id, err := awid.GenerateUUID4()
@@ -150,14 +170,7 @@ func (h *hostedIssuer) serve(w http.ResponseWriter, r *http.Request) {
 // does. The person's ID is at the issuer's domain, not the organisation's.
 func signInHostedFounder(t *testing.T, ctx context.Context, w foundedWorld) personlocal.Selection {
 	t.Helper()
-	issuer := &hostedIssuer{t: t, world: w.person, pin: w.pin,
-		invitations: awconfig.IDInvitationFileStore{Dir: filepath.Join(canonicalDir(t), "invitations")},
-		issuance:    awconfig.IDIssuanceFileStore{Dir: filepath.Join(canonicalDir(t), "issuance")}}
-	peer := httptest.NewServer(http.HandlerFunc(issuer.serve))
-	t.Cleanup(peer.Close)
-	issuer.origin = peer.URL
-	p, err := founderauth.Open(founderauth.Options{Origin: peer.URL, Address: "alice@example.test", Home: filepath.Join(canonicalDir(t), "sign-in"),
-		Registry: w.pin, IssuerDomain: w.person.Domain, Resolver: w.person.Resolver, Client: peer.Client()})
+	p, err := founderauth.Open(hostedFounderLoginOptions(t, w))
 	if err != nil {
 		t.Fatalf("open the hosted sign-in: %v", err)
 	}
@@ -177,6 +190,18 @@ func signInHostedFounder(t *testing.T, ctx context.Context, w foundedWorld) pers
 		t.Fatalf("the hosted selection: %+v, %v", selection, err)
 	}
 	return selection
+}
+
+func hostedFounderLoginOptions(t *testing.T, w foundedWorld) founderauth.Options {
+	t.Helper()
+	issuer := &hostedIssuer{t: t, world: w.person, pin: w.pin,
+		invitations: awconfig.IDInvitationFileStore{Dir: filepath.Join(canonicalDir(t), "invitations")},
+		issuance:    awconfig.IDIssuanceFileStore{Dir: filepath.Join(canonicalDir(t), "issuance")}}
+	peer := httptest.NewServer(http.HandlerFunc(issuer.serve))
+	t.Cleanup(peer.Close)
+	issuer.origin = peer.URL
+	return founderauth.Options{Origin: peer.URL, Address: "alice@example.test", Home: filepath.Join(canonicalDir(t), "sign-in"),
+		Registry: w.pin, IssuerDomain: w.person.Domain, Resolver: w.person.Resolver, Client: peer.Client()}
 }
 
 // A hosted sign-in founder, whose ID the issuer's namespace issued, acts in
@@ -252,6 +277,7 @@ func TestHostedSignInFounderCreatesThroughTheSelectedCustody(t *testing.T) {
 	t.Cleanup(func() { teamServiceResolver = previous })
 	noHomeSelected(t)
 	atTerminal(t, nil)
+	waitForHostedTeam(t, 0)
 	service.answer(http.StatusAccepted, map[string]any{"status": "unsettled", "instruction_id": "instruction-2", "team_id": awid.BuildTeamID(w.domain, "crew")})
 	var stdout, stderr bytes.Buffer
 	if exit := runCLI([]string{"id", "team", "create", "--name", "crew"}, &stdout, &stderr); exit != 0 || !strings.Contains(stdout.String(), "Team crew:"+w.domain+" is being made.") {

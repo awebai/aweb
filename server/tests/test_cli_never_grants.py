@@ -53,6 +53,14 @@ async def registry_listener(env, *, listener_socket: socket.socket | None = None
             await asyncio.sleep(0.02)
         assert server.started
         origin = f"http://127.0.0.1:{sock.getsockname()[1]}"
+        # The kernel hands a freed port out again, registry cache keys name
+        # the origin, and the shared Redis outlives each test's database: drop
+        # any answer cached for an earlier listener at this origin.
+        redis = getattr(env, "redis", None)
+        if redis is not None:
+            stale = [key async for key in redis.scan_iter(match=f"awid:*:{origin}:*")]
+            if stale:
+                await redis.delete(*stale)
         # Served there, the registry has that public origin too, which covering
         # controller signatures name.
         env.registry_app.state.awid_public_origins = (

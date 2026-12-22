@@ -25,6 +25,7 @@ from pathlib import Path
 import re
 import signal
 import socket
+import ssl
 import sys
 import tempfile
 import time
@@ -52,6 +53,13 @@ from fastapi.responses import JSONResponse
 from starlette.applications import Starlette
 from starlette.routing import Mount
 import uvicorn
+
+
+# A command-test stack can run two registries and two aweb servers. Keep
+# each pool small so one test process can retain several stacks and still
+# share PostgreSQL with other test processes. Regular service pools are
+# configured independently.
+COMMAND_POOL_MAX_CONNECTIONS = 2
 
 
 def record_requests(
@@ -218,7 +226,9 @@ LEASED = {
 }
 
 
-def awid_answers(settings: Mapping[str, str], team_registry_url: str) -> dict:
+def awid_answers(
+    settings: Mapping[str, str], team_registry_url: str, peer_registry_url: str = ""
+) -> dict:
     """The zone's _awid records for the domains settings name.
 
     AW_COMMAND_DNS_RECORD_FILE, when set, is a test's file holding the _awid
@@ -240,16 +250,38 @@ def awid_answers(settings: Mapping[str, str], team_registry_url: str) -> dict:
         answer = published
     else:
         record = f"awid=v1; controller={settings['AW_COMMAND_CONTROLLER']};"
-        if dns_registry := settings.get("AW_COMMAND_DNS_REGISTRY"):
+        if dns_registry := peer_registry_url or settings.get("AW_COMMAND_DNS_REGISTRY"):
             record += f" registry={dns_registry};"
         answer = [f'"{record}"']
     answers = {("_awid." + settings["AW_COMMAND_DOMAIN"], "TXT"): answer}
+    if peer_domain := settings.get("AW_COMMAND_PEER_DOMAIN"):
+        peer_controller = settings["AW_COMMAND_PEER_CONTROLLER"]
+        answers[("_awid." + peer_domain, "TXT")] = [
+            f'"awid=v1; controller={peer_controller}; registry={peer_registry_url};"'
+        ]
+        answers[(TEAM_REGISTRY_HOST, "A")] = ["127.0.0.1"]
+        answers[("localhost", "A")] = ["127.0.0.1"]
     if team_domain := settings.get("AW_COMMAND_TEAM_REGISTRY_DOMAIN"):
         team_controller = settings["AW_COMMAND_TEAM_REGISTRY_CONTROLLER"]
         answers[("_awid." + team_domain, "TXT")] = [
             f'"awid=v1; controller={team_controller}; registry={team_registry_url};"'
         ]
+        # A client that reaches this DNS-named registry through its pinned
+        # transport, which resolves the host itself (isolated development
+        # only), finds it on loopback.
+        answers[(TEAM_REGISTRY_HOST, "A")] = ["127.0.0.1"]
     return answers
+
+
+class FixtureHostResolver:
+    """Resolve federation endpoints through the fixture's authoritative zone."""
+
+    def __init__(self, resolver: dns.asyncresolver.Resolver) -> None:
+        self.resolver = resolver
+
+    async def resolve_all(self, hostname: str) -> tuple[str, ...]:
+        records = await self.resolver.resolve(hostname, "A", search=False)
+        return tuple(record.address for record in records)
 
 
 # The second registry's host name (AW_COMMAND_TEAM_REGISTRY_DOMAIN), which
@@ -395,6 +427,10 @@ async def main(stop: asyncio.Event) -> None:
         resources.callback(registry_sock.close)
         if standing:
             registry_url = registry_url.replace("http://127.0.0.1", "https://localhost")
+        peer_registry_url = ""
+        if os.environ.get("AW_COMMAND_PEER_DOMAIN"):
+            registry_url = registry_url.replace("localhost", TEAM_REGISTRY_HOST)
+            peer_registry_url = registry_url
         # AW_COMMAND_TEAM_REGISTRY_DOMAIN, with standing, serves that domain
         # from a second real registry, with its own database, issuer origin,
         # signer and feed, and _awid record naming it; identities stay at the
@@ -432,9 +468,21 @@ async def main(stop: asyncio.Event) -> None:
             server_origin = public_origin
         server_mount = os.environ.get("AW_COMMAND_SERVER_MOUNT", "")
         server_url = server_origin + server_mount
+        peer_origin = ""
+        if os.environ.get("AW_COMMAND_PEER_SERVICE") == "true":
+            if not peer_registry_url or certificates is None:
+                raise ValueError(
+                    "The peer service requires a peer namespace and TLS registry"
+                )
+            peer_sock, peer_listener = bind_loopback_listener()
+            resources.callback(peer_sock.close)
+            peer_origin = peer_listener.replace("127.0.0.1", "localhost", 1)
+            peer_database = "aw_command_" + uuid4().hex
+            await create_owned_database(admin, peer_database, resources)
+            peer_dsn = dsn.rsplit("/", 1)[0] + "/" + peer_database
         domain = os.environ["AW_COMMAND_DOMAIN"]
         # Real DNS packets pass through the production domain verifier.
-        answers = awid_answers(os.environ, team_registry_url)
+        answers = awid_answers(os.environ, team_registry_url, peer_registry_url)
         zone = DnsServer(answers)
         await zone.start()
         resources.callback(zone.close)
@@ -470,6 +518,9 @@ async def main(stop: asyncio.Event) -> None:
         )
         os.environ.pop("AWID_SKIP_DNS_VERIFY", None)
         os.environ.pop("AWID_RATE_LIMIT_DISABLED", None)
+        if peer_origin:
+            # Each listener must check the origin at which it received the act.
+            os.environ.pop("AWEB_DISCOVERY_ORIGIN", None)
         if not require_registered_certificates() or not enforce_team_key_pins():
             raise RuntimeError(
                 "Enable registered certificates and team-key pins before publishing fixture readiness"
@@ -478,7 +529,9 @@ async def main(stop: asyncio.Event) -> None:
             Redis.from_url(redis_url, decode_responses=True)
         )
         registry = await resources.enter_async_context(
-            running_registry(dsn, redis=redis)
+            running_registry(
+                dsn, redis=redis, max_connections=COMMAND_POOL_MAX_CONNECTIONS
+            )
         )
         registry.app.state.rate_limiter = MemoryFixedWindowRateLimiter()
         registry.app.state.awid_public_origins = (REGISTRY_URL, registry_url)
@@ -518,7 +571,9 @@ async def main(stop: asyncio.Event) -> None:
         domain_registry = None
         if team_domain:
             team_registry = await resources.enter_async_context(
-                running_registry(team_dsn, redis=redis)
+                running_registry(
+                    team_dsn, redis=redis, max_connections=COMMAND_POOL_MAX_CONNECTIONS
+                )
             )
             team_registry.app.state.rate_limiter = MemoryFixedWindowRateLimiter()
             team_registry.app.state.awid_public_origins = (team_registry_url,)
@@ -557,12 +612,40 @@ async def main(stop: asyncio.Event) -> None:
                 awid_transport=awid_transport,
                 domain_registry_resolver=domain_registry,
                 public_origin=server_origin,
+                max_connections=COMMAND_POOL_MAX_CONNECTIONS,
             )
         )
+        peer = None
+        if peer_origin:
+            peer_redis = await resources.enter_async_context(
+                Redis.from_url(
+                    redis_url.rsplit("/", 1)[0] + "/1", decode_responses=True
+                )
+            )
+            peer = await resources.enter_async_context(
+                running_server(
+                    peer_dsn,
+                    peer_redis,
+                    awid_transport=awid_transport,
+                    domain_registry_resolver=domain_registry,
+                    public_origin=peer_origin,
+                    max_connections=COMMAND_POOL_MAX_CONNECTIONS,
+                )
+            )
+        if peer_registry_url:
+            # The servers discover and verify federation authority over the
+            # fixture's real DNS and TLS endpoints.
+            host_resolver = FixtureHostResolver(resolver)
+            trust = ssl.create_default_context(cafile=str(certificates.ca_file))
+            for listening_server in (server,) if peer is None else (server, peer):
+                federation = listening_server.app.state.federation_authority.resolver
+                federation.host_resolver = host_resolver
+                federation.ssl_context = trust
         if standing:
-            # The test supplies the time owner the deployment has not yet
-            # chosen: the host's wall clock, read together with the elapsed
-            # clock (macOS has no boot-time clock for the default). The
+            # The test supplies its own time owner: the host's wall clock, read
+            # together with the elapsed clock. Production reads the Linux
+            # kernel's (awid.standing_clock), which macOS does not have and a
+            # test host need not have synchronised. The
             # production clock's interval, ceiling and fault checks remain
             # real.
             def host_clock_evidence() -> ClockEvidence:
@@ -593,7 +676,30 @@ async def main(stop: asyncio.Event) -> None:
             follower.view.apply(await reader.read_range(0), now=clock())
             feeds.add(follower)
             feed_tasks = [asyncio.create_task(follower.run(poll_interval=1.0))]
-            if team_domain:
+            if peer is not None:
+                peer_feeds = peer.app.state.standing_feeds
+                peer_feeds.clock = clock
+                peer_reader = RegistryFeedReader(
+                    application_registry_client(peer.app.state), registry_url
+                )
+                peer_follower = FeedFollower(
+                    issuer=registry_url,
+                    reader=peer_reader,
+                    clock=clock,
+                    pinned_key=verify_key,
+                )
+                peer_follower.view.apply(await peer_reader.read_range(0), now=clock())
+                peer_feeds.add(peer_follower)
+                feed_tasks.append(
+                    asyncio.create_task(peer_follower.run(poll_interval=1.0))
+                )
+            # AW_COMMAND_UNMET_TEAM_REGISTRY leaves the second registry's feed
+            # for the server to start following at the first request that
+            # needs it.
+            if (
+                team_domain
+                and os.environ.get("AW_COMMAND_UNMET_TEAM_REGISTRY") != "true"
+            ):
                 team_reader = RegistryFeedReader(
                     application_registry_client(server.app.state), team_registry_url
                 )
@@ -625,6 +731,10 @@ async def main(stop: asyncio.Event) -> None:
             # requests to <mount>/... reach the app with root_path set.
             served = Starlette(routes=[Mount(server_mount, app=server.app)])
         await serve_fixture_app(served, sock=server_sock, resources=resources)
+        if peer is not None:
+            if recorded:
+                record_requests(peer.app, receipts_file, "peer_server")
+            await serve_fixture_app(peer.app, sock=peer_sock, resources=resources)
         print(
             json.dumps(
                 {
@@ -632,6 +742,7 @@ async def main(stop: asyncio.Event) -> None:
                     "team_registry_url": team_registry_url,
                     "server_url": server_url,
                     "server_listener_url": server_listener_origin + server_mount,
+                    "peer_server_url": peer_origin,
                     # The authoritative zone, for clients that resolve the
                     # domain's _awid record themselves.
                     "dns_port": zone.port,

@@ -782,6 +782,100 @@ checkout of that member (for you to commit and push), or prints it anywhere
 else. `oats trigger test <member>/<id>` and `oats schedule test <member>/<id>`
 check the placement and everything else on this host.
 
+## An organisation's automations
+
+In an organisation's directory (the one that holds `aweb-org.yaml`,
+[workspaces.md](workspaces.md)), the automations a team declares under
+`automations:` are triggers and schedules too (product spec section 12).
+`oats automations refresh`, and the tick that runs it every ten minutes, add
+them to the snapshot beside the members' own, named after the team that
+declares them (below).
+
+**They run as the organisation applied them.** The refresh asks the pair's
+`aweb org applied --json` which commit the signed organisation record names
+(`definition_commit`), and reads `aweb-org.yaml` as the Git blob at that
+commit (`--no-replace-objects`). The working file is never read for them: an
+automation added, changed or removed only there changes nothing until the
+file is committed, pushed and applied. When the commit is not in the
+directory's repository, the refresh runs `git fetch origin` once, with the
+remote's own refspec, and nothing else. Nothing of the organisation runs,
+and the snapshot names the reason (`E_ORG_APPLIED_UNAVAILABLE`), when:
+
+- the record cannot be read or verified, or names no commit (it was applied
+  from a file that differed from its commit);
+- the commit is still missing after the fetch (most likely it was applied
+  from a commit that was never pushed);
+- the file at the commit is another organisation's than the record's.
+
+No earlier answer is reused, and there is no fallback to the working file.
+
+**They run on the machine they name, and only there.** A machine says which
+declared machine it is in its own `aweb-local.yaml`, beside `aweb-org.yaml`
+and never in Git:
+
+```yaml
+organization: github.com/acme/org   # the repository that holds aweb-org.yaml
+machine: product/build-1            # <team>/<machine>, as aweb-org.yaml declares it
+```
+
+The file has only these two keys; any other key, a `machine:` that is not
+`<team>/<machine>`, or an `organization:` that is not this directory's origin
+means the machine runs none of the organisation's automations
+(`host-unnamed`, with the reason). An automation whose `runs:` is another
+machine is `assigned-elsewhere`. There is no owner (`gh`) or
+`automations.trust` check for them: what runs unattended was checked when the
+organisation's file was reviewed and applied.
+
+**What runs.** An automation of a soul runs:
+
+- with `schedule:`, as a spawn schedule: its cron in this machine's time zone;
+- with `on: pull_request.<event>` (`opened`, `reopened`, `ready_for_review`,
+  `labeled` or `synchronize`), as a `github.pull_request` trigger of each
+  repository the team lists, or, with none, of the organisation's own
+  repository.
+
+A schedule is named `<team>/<automation>`. A trigger is named
+`<team>/<automation>-<8 hex>` for each repository it watches, the hex being
+SHA-256 of the repository's canonical key (`github.com/acme/web`, however the
+file spells it), even when it watches one: adding or removing a repository
+leaves the others' names, and so their past runs and the pull requests they
+already handled, as they were. Two repositories with the same last name are two
+triggers; two spellings of one repository are one.
+
+A member's automations are named `<member>/<id>`; an organisation's
+whose name a member's automation of the same kind already has is not listed
+(`E_AUTOMATION_DUPLICATE`), and the team's others are. `aweb org check` refuses
+a `schedule:` the scheduler cannot run, with the scheduler's own cron check,
+and any automation the scheduler would refuse, at its place: it expands each as
+the refresh does. So an automation on pull requests is named in at most 25
+characters (its trigger's name adds 9, and its agents' purpose
+`<trigger>-<number>` 6 more, each within 40), and a schedule's name must leave
+its runs' agents, `<soul>-<name>-<YYYYMMDDHHMM>`, within 64.
+
+Its agent starts in the team that declared it (`--team <team>`), and its task
+names the automation and what started it; a pull request's title and body
+never reach it. `aweb org check` refuses an automation of a permanent agent,
+one with neither `schedule:` nor `on:` (always on), and one with both: those
+do not run yet. Past runs are the machine's own, as for every schedule and
+trigger: `oats schedule show`, `oats trigger status`.
+
+**The timer runs the directories this machine was added in.** The host timer
+ticks only the directories in its registry. `aweb machine add`, run in an
+organisation's directory whose `aweb-local.yaml` names a machine, registers
+that directory and installs the timer, with the launcher's private
+`tick-install`. Run anywhere else, it registers nothing and installs no timer:
+a personal machine runs none of an organisation's automations. Under the
+native pair the unit runs the pair's launcher (`node <release>/framework/aweb-framework
+schedule tick --host --json`), not `bin/oats.mjs`.
+
+A directory whose `aweb-local.yaml` is gone, or has no `machine:`, leaves the
+registry at the next tick (`deregistered`, with the reason), once none of its
+jobs holds a slot. A file that cannot be read or parsed, or a malformed
+`machine:`, keeps the directory registered until it is fixed. `aweb wake
+service remove` also removes the timer, with the launcher's private
+`tick-remove`, when no directory is registered with it. While one is, the
+timer stays.
+
 ## Commands
 
 ```sh

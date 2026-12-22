@@ -17,6 +17,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/registrysel"
 )
 
 type dns struct {
@@ -106,6 +107,96 @@ func TestPrepareOriginalCustodyAndOffline(t *testing.T) {
 		t.Fatal("missing DNS initiated public effects")
 	}
 }
+
+// The directory of an organisation's files is shared, so a founding keeps its
+// keys with the person's others; one that has them in the directory, from
+// before, goes on from them there.
+func TestFoundingKeepsItsKeysOutOfTheSharedDirectory(t *testing.T) {
+	o := options(t)
+	user := filepath.Dir(o.Home)
+	o.Home = ""
+	o.Directory = filepath.Join(user, "acme")
+	t.Setenv("HOME", user)
+	if err := os.Mkdir(o.Directory, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	first, err := Prepare(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := filepath.Join(user, ".config", "aw", "founder", "acme.example")
+	if entries, err := os.ReadDir(o.Directory); first.KeysDirectory != keys || err != nil || len(entries) != 0 {
+		t.Fatalf("keys in %s, and %v in the shared directory, %v", first.KeysDirectory, entries, err)
+	}
+	if first.FinishCommand != "aweb org create --root-domain acme.example NAME" {
+		t.Fatalf("finish: %s", first.FinishCommand)
+	}
+	elsewhere := o
+	elsewhere.Directory = user
+	if again, err := Prepare(elsewhere); err != nil || again.FounderID != first.FounderID {
+		t.Fatalf("from another directory: %+v, %v", again, err)
+	}
+
+	inside := filepath.Join(o.Directory, ".aweb-founder", "acme.example")
+	if err := os.Mkdir(filepath.Dir(inside), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(keys, inside); err != nil {
+		t.Fatal(err)
+	}
+	if home, err := FounderHome(o.Directory, o.Domain); err != nil || home != inside {
+		t.Fatalf("a founding made in the directory: %s, %v", home, err)
+	}
+}
+
+// A founding's home is whole: a copy of it elsewhere, as a backup is, goes on
+// with the keys it holds and not those where it was made.
+func TestACopiedFoundingUsesItsOwnKeys(t *testing.T) {
+	o := options(t)
+	first, err := Prepare(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	made := o.Home
+	o.Home = filepath.Join(o.Directory, "restored")
+	if err := os.CopyFS(o.Home, os.DirFS(made)); err != nil {
+		t.Fatal(err)
+	}
+	if err := filepath.WalkDir(o.Home, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			return os.Chmod(path, 0o700)
+		}
+		return os.Chmod(path, 0o600)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(made); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := Prepare(o)
+	if err != nil || restored.FounderID != first.FounderID || restored.DNS != first.DNS {
+		t.Fatalf("the restored founding: %+v, %v", restored, err)
+	}
+	if err := os.WriteFile(filepath.Join(o.Home, "admin.key"), mustRead(t, filepath.Join(o.Home, "founder.key")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Prepare(o); err == nil {
+		t.Fatal("a key that is not the founding's was used")
+	}
+}
+
+func mustRead(t *testing.T, path string) []byte {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
 func TestDirectCreateWithoutPrepareAndProofRetention(t *testing.T) {
 	original := options(t)
 	if _, err := Prepare(original); err != nil {
@@ -173,6 +264,22 @@ func TestFounderRefusalsBeforeEffects(t *testing.T) {
 		defer lock.Close()
 		_, err := Prepare(o)
 		code(t, err, "founding_in_progress")
+	})
+	t.Run("lock_unopenable", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root opens a read-only file for writing")
+		}
+		o := options(t)
+		Prepare(o)
+		lockPath := filepath.Join(o.Home, "founder.lock")
+		if err := os.Chmod(lockPath, 0400); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Prepare(o)
+		var refused *Error
+		if errors.As(err, &refused) || !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), "founder lock") || strings.Count(err.Error(), lockPath) != 1 {
+			t.Fatalf("a founder lock that cannot be opened gave %v; want its own permission error, naming the lock's path once, not a refusal", err)
+		}
 	})
 	t.Run("changed_key", func(t *testing.T) {
 		o := options(t)
@@ -281,7 +388,7 @@ func TestFounderRefusesFrozenRegistryBeforeEffects(t *testing.T) {
 		t.Fatal(err)
 	}
 	retained := setup(t, original)
-	for _, selection := range []string{"derived", "explicit", "retained"} {
+	for _, selection := range []string{"derived", "derived_unnamed", "explicit", "retained"} {
 		t.Run(selection, func(t *testing.T) {
 			o := options(t)
 			o.Name = "acme"
@@ -293,9 +400,18 @@ func TestFounderRefusesFrozenRegistryBeforeEffects(t *testing.T) {
 				return nil, fmt.Errorf("HTTP forbidden in frozen-registry refusal")
 			})}, nil)
 			o.Resolver.(*dns).records = map[string][]string{awid.AWIDTXTName(o.Domain): {"awid=v1; controller=" + retained.ControllerDID + ";"}}
+			want := "registry_frozen"
+			switch selection {
+			case "derived":
+				// DNS names the frozen registry itself.
+				o.Resolver.(*dns).records = map[string][]string{awid.AWIDTXTName(o.Domain): {"awid=v1; controller=" + retained.ControllerDID + "; registry=" + registrysel.FrozenOrigin + ";"}}
+			case "derived_unnamed":
+				// DNS names no registry: that selects nothing, not a default.
+				want = "registry_required"
+			}
 			var before []byte
 			if selection == "explicit" {
-				o.Registry = awid.DefaultAWIDRegistryURL
+				o.Registry = registrysel.FrozenOrigin
 			}
 			if selection == "retained" {
 				// Historical state is an input; the refused call must never rewrite it.
@@ -303,14 +419,14 @@ func TestFounderRefusesFrozenRegistryBeforeEffects(t *testing.T) {
 					t.Fatal(err)
 				}
 				s := setup(t, o)
-				s.Registry = awid.DefaultAWIDRegistryURL
+				s.Registry = registrysel.FrozenOrigin
 				before, _ = json.Marshal(s)
 				if err := os.WriteFile(filepath.Join(o.Home, "founder.json"), before, 0600); err != nil {
 					t.Fatal(err)
 				}
 			}
 			_, err := Create(t.Context(), o)
-			code(t, err, "registry_frozen")
+			code(t, err, want)
 			if calls != 0 {
 				t.Fatalf("frozen selection made %d HTTP requests", calls)
 			}
@@ -329,7 +445,7 @@ func TestFounderRefusesFrozenRegistryBeforeEffects(t *testing.T) {
 	}
 	t.Run("prepare_explicit", func(t *testing.T) {
 		o := options(t)
-		o.Registry = awid.DefaultAWIDRegistryURL
+		o.Registry = registrysel.FrozenOrigin
 		_, err := Prepare(o)
 		code(t, err, "registry_frozen")
 		if _, err := os.Stat(o.Home); !os.IsNotExist(err) {

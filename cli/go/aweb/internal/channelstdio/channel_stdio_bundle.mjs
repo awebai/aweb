@@ -98,7 +98,7 @@ var require_polyfills = __commonJS({
       }
       if (platform === "win32") {
         fs.rename = typeof fs.rename !== "function" ? fs.rename : (function(fs$rename) {
-          function rename2(from, to, cb) {
+          function rename3(from, to, cb) {
             var start = Date.now();
             var backoff = 0;
             fs$rename(from, to, function CB(er) {
@@ -118,8 +118,8 @@ var require_polyfills = __commonJS({
               if (cb) cb(er);
             });
           }
-          if (Object.setPrototypeOf) Object.setPrototypeOf(rename2, fs$rename);
-          return rename2;
+          if (Object.setPrototypeOf) Object.setPrototypeOf(rename3, fs$rename);
+          return rename3;
         })(fs.rename);
       }
       fs.read = typeof fs.read !== "function" ? fs.read : (function(fs$read) {
@@ -523,8 +523,8 @@ var require_graceful_fs = __commonJS({
       fs2.createReadStream = createReadStream;
       fs2.createWriteStream = createWriteStream;
       var fs$readFile = fs2.readFile;
-      fs2.readFile = readFile5;
-      function readFile5(path, options, cb) {
+      fs2.readFile = readFile6;
+      function readFile6(path, options, cb) {
         if (typeof options === "function")
           cb = options, options = null;
         return go$readFile(path, options, cb);
@@ -700,7 +700,7 @@ var require_graceful_fs = __commonJS({
       }
       function ReadStream$open() {
         var that = this;
-        open2(that.path, that.flags, that.mode, function(err2, fd) {
+        open3(that.path, that.flags, that.mode, function(err2, fd) {
           if (err2) {
             if (that.autoClose)
               that.destroy();
@@ -720,7 +720,7 @@ var require_graceful_fs = __commonJS({
       }
       function WriteStream$open() {
         var that = this;
-        open2(that.path, that.flags, that.mode, function(err2, fd) {
+        open3(that.path, that.flags, that.mode, function(err2, fd) {
           if (err2) {
             that.destroy();
             that.emit("error", err2);
@@ -737,8 +737,8 @@ var require_graceful_fs = __commonJS({
         return new fs2.WriteStream(path, options);
       }
       var fs$open = fs2.open;
-      fs2.open = open2;
-      function open2(path, flags, mode, cb) {
+      fs2.open = open3;
+      function open3(path, flags, mode, cb) {
         if (typeof mode === "function")
           cb = mode, mode = null;
         return go$open(path, flags, mode, cb);
@@ -1339,68 +1339,68 @@ var require_lockfile = __commonJS({
       });
     }
     function updateLock(file, options) {
-      const lock4 = locks[file];
-      if (lock4.updateTimeout) {
+      const lock5 = locks[file];
+      if (lock5.updateTimeout) {
         return;
       }
-      lock4.updateDelay = lock4.updateDelay || options.update;
-      lock4.updateTimeout = setTimeout(() => {
-        lock4.updateTimeout = null;
-        options.fs.stat(lock4.lockfilePath, (err2, stat) => {
-          const isOverThreshold = lock4.lastUpdate + options.stale < Date.now();
+      lock5.updateDelay = lock5.updateDelay || options.update;
+      lock5.updateTimeout = setTimeout(() => {
+        lock5.updateTimeout = null;
+        options.fs.stat(lock5.lockfilePath, (err2, stat) => {
+          const isOverThreshold = lock5.lastUpdate + options.stale < Date.now();
           if (err2) {
             if (err2.code === "ENOENT" || isOverThreshold) {
-              return setLockAsCompromised(file, lock4, Object.assign(err2, { code: "ECOMPROMISED" }));
+              return setLockAsCompromised(file, lock5, Object.assign(err2, { code: "ECOMPROMISED" }));
             }
-            lock4.updateDelay = 1e3;
+            lock5.updateDelay = 1e3;
             return updateLock(file, options);
           }
-          const isMtimeOurs = lock4.mtime.getTime() === stat.mtime.getTime();
+          const isMtimeOurs = lock5.mtime.getTime() === stat.mtime.getTime();
           if (!isMtimeOurs) {
             return setLockAsCompromised(
               file,
-              lock4,
+              lock5,
               Object.assign(
                 new Error("Unable to update lock within the stale threshold"),
                 { code: "ECOMPROMISED" }
               )
             );
           }
-          const mtime = mtimePrecision.getMtime(lock4.mtimePrecision);
-          options.fs.utimes(lock4.lockfilePath, mtime, mtime, (err3) => {
-            const isOverThreshold2 = lock4.lastUpdate + options.stale < Date.now();
-            if (lock4.released) {
+          const mtime = mtimePrecision.getMtime(lock5.mtimePrecision);
+          options.fs.utimes(lock5.lockfilePath, mtime, mtime, (err3) => {
+            const isOverThreshold2 = lock5.lastUpdate + options.stale < Date.now();
+            if (lock5.released) {
               return;
             }
             if (err3) {
               if (err3.code === "ENOENT" || isOverThreshold2) {
-                return setLockAsCompromised(file, lock4, Object.assign(err3, { code: "ECOMPROMISED" }));
+                return setLockAsCompromised(file, lock5, Object.assign(err3, { code: "ECOMPROMISED" }));
               }
-              lock4.updateDelay = 1e3;
+              lock5.updateDelay = 1e3;
               return updateLock(file, options);
             }
-            lock4.mtime = mtime;
-            lock4.lastUpdate = Date.now();
-            lock4.updateDelay = null;
+            lock5.mtime = mtime;
+            lock5.lastUpdate = Date.now();
+            lock5.updateDelay = null;
             updateLock(file, options);
           });
         });
-      }, lock4.updateDelay);
-      if (lock4.updateTimeout.unref) {
-        lock4.updateTimeout.unref();
+      }, lock5.updateDelay);
+      if (lock5.updateTimeout.unref) {
+        lock5.updateTimeout.unref();
       }
     }
-    function setLockAsCompromised(file, lock4, err2) {
-      lock4.released = true;
-      if (lock4.updateTimeout) {
-        clearTimeout(lock4.updateTimeout);
+    function setLockAsCompromised(file, lock5, err2) {
+      lock5.released = true;
+      if (lock5.updateTimeout) {
+        clearTimeout(lock5.updateTimeout);
       }
-      if (locks[file] === lock4) {
+      if (locks[file] === lock5) {
         delete locks[file];
       }
-      lock4.options.onCompromised(err2);
+      lock5.options.onCompromised(err2);
     }
-    function lock3(file, options, callback) {
+    function lock4(file, options, callback) {
       options = {
         stale: 1e4,
         update: null,
@@ -1430,7 +1430,7 @@ var require_lockfile = __commonJS({
             if (err3) {
               return callback(operation.mainError());
             }
-            const lock4 = locks[file2] = {
+            const lock5 = locks[file2] = {
               lockfilePath: getLockFile(file2, options),
               mtime,
               mtimePrecision: mtimePrecision2,
@@ -1439,7 +1439,7 @@ var require_lockfile = __commonJS({
             };
             updateLock(file2, options);
             callback(null, (releasedCallback) => {
-              if (lock4.released) {
+              if (lock5.released) {
                 return releasedCallback && releasedCallback(Object.assign(new Error("Lock is already released"), { code: "ERELEASED" }));
               }
               unlock(file2, { ...options, realpath: false }, releasedCallback);
@@ -1458,12 +1458,12 @@ var require_lockfile = __commonJS({
         if (err2) {
           return callback(err2);
         }
-        const lock4 = locks[file2];
-        if (!lock4) {
+        const lock5 = locks[file2];
+        if (!lock5) {
           return callback(Object.assign(new Error("Lock is not acquired/owned by you"), { code: "ENOTACQUIRED" }));
         }
-        lock4.updateTimeout && clearTimeout(lock4.updateTimeout);
-        lock4.released = true;
+        lock5.updateTimeout && clearTimeout(lock5.updateTimeout);
+        lock5.released = true;
         delete locks[file2];
         removeLock(file2, options, callback);
       });
@@ -1500,7 +1500,7 @@ var require_lockfile = __commonJS({
         }
       }
     });
-    module.exports.lock = lock3;
+    module.exports.lock = lock4;
     module.exports.unlock = unlock;
     module.exports.check = check;
     module.exports.getLocks = getLocks;
@@ -1578,7 +1578,7 @@ var require_proper_lockfile = __commonJS({
     "use strict";
     var lockfile = require_lockfile();
     var { toPromise, toSync, toSyncOptions } = require_adapter();
-    async function lock3(file, options) {
+    async function lock4(file, options) {
       const release = await toPromise(lockfile.lock)(file, options);
       return toPromise(release);
     }
@@ -1598,8 +1598,8 @@ var require_proper_lockfile = __commonJS({
     function checkSync(file, options) {
       return toSync(lockfile.check)(file, toSyncOptions(options));
     }
-    module.exports = lock3;
-    module.exports.lock = lock3;
+    module.exports = lock4;
+    module.exports.lock = lock4;
     module.exports.unlock = unlock;
     module.exports.lockSync = lockSync;
     module.exports.unlockSync = unlockSync;
@@ -3440,7 +3440,7 @@ function signCanonical(payload, signingKey) {
 }
 function signRequestHeaders(options) {
   const target = signedTarget(options.baseURL, options.path, options.method, options.bodyText || "");
-  const signed = signCanonical({ v: 2, ...target, [options.claim]: options.value, timestamp: options.timestamp }, options.signingKey);
+  const signed = signCanonical({ v: 2, ...target, [options.claim]: options.value, timestamp: options.timestamp, ...options.standing ? { standing: options.standing } : {} }, options.signingKey);
   return {
     Authorization: `DIDKey ${signed.did} ${signed.signature}`,
     "X-AWEB-Timestamp": options.timestamp,
@@ -3461,12 +3461,24 @@ function signIdentityGrantHeaders(options) {
   };
 }
 var APIClient = class {
-  constructor(baseURL, auth) {
+  constructor(baseURL, auth, standing) {
     this.baseURL = baseURL;
     this.auth = auth;
+    this.standing = standing;
   }
   baseURL;
   auth;
+  standing;
+  eventCursorScope(presentation) {
+    return JSON.stringify([
+      presentation,
+      this.baseURL,
+      this.auth.teamID,
+      this.auth.stableID.trim() || this.auth.did,
+      this.auth.authMode ?? "team",
+      this.auth.grantID ?? ""
+    ]);
+  }
   /**
    * Take the credentials of a client built from the same identity home read
    * again: a renewed certificate or grant, or the key and certificate a key
@@ -3496,11 +3508,15 @@ var APIClient = class {
     if (this.auth.authMode !== "grant") return this.hasTeamCertificateAuth(teamID);
     return this.auth.teamID === teamID && (this.auth.grantID || "").trim() !== "" && this.auth.did.trim() !== "" && this.auth.signingKey.length === 32;
   }
-  async get(path) {
-    return this.request("GET", path);
+  async get(path, signal) {
+    return this.request("GET", path, void 0, false, signal);
   }
   async getFresh(path) {
     return this.request("GET", path, void 0, true);
+  }
+  /** One member of the authenticated team by alias, read fresh by key (aweb-aegq.4.9). */
+  async memberByAlias(alias) {
+    return this.getFresh(`/v1/agents/by-alias/${encodeURIComponent(alias)}`);
   }
   async post(path, body, signal) {
     return this.request("POST", path, body, false, signal);
@@ -3514,54 +3530,52 @@ var APIClient = class {
     return readBoundedJSON(await this.send(method, path, body, noCache, signal));
   }
   async send(method, path, body, noCache = false, signal) {
-    const url = this.baseURL + path;
     const bodyText = body === void 0 ? "" : JSON.stringify(body);
     const headers = {
-      Accept: "application/json",
-      ...this.authHeaders(method, path, bodyText)
+      Accept: "application/json"
     };
     if (noCache) headers["Cache-Control"] = "no-cache";
     const init = {
       method,
       headers,
-      redirect: "error",
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(3e4)]) : AbortSignal.timeout(3e4)
     };
-    if (body !== void 0) {
-      headers["Content-Type"] = "application/json";
-      init.body = bodyText;
-    }
-    const resp = await fetch(url, init);
-    if (!resp.ok) {
-      const text2 = await readSafeErrorExcerpt(resp).catch(() => "");
-      throw new APIError(resp.status, text2, retryAfterSeconds(resp.headers.get("Retry-After")));
-    }
-    return resp;
+    if (body !== void 0) headers["Content-Type"] = "application/json";
+    return this.fetchSigned(path, init, body === void 0 ? void 0 : bodyText);
   }
-  /** Open an SSE stream. Returns the raw Response for streaming. */
-  async openSSE(path, signal) {
-    const url = this.baseURL + path;
-    const resp = await fetch(url, {
-      signal,
-      redirect: "error",
-      headers: {
-        Accept: "text/event-stream",
-        "Cache-Control": "no-cache",
-        ...this.authHeaders("GET", path, "")
-      }
-    });
-    if (!resp.ok) {
+  /**
+   * Sign a request and send it. One refused for its member standing, which the
+   * server does before any effect, is signed and sent once more with new
+   * statements; every other failure is the caller's.
+   */
+  async fetchSigned(path, init, body) {
+    for (let renew = false; ; renew = true) {
+      const resp = await fetch(this.baseURL + path, {
+        ...init,
+        headers: { ...init.headers, ...await this.authHeaders(init.method, path, body ?? "", renew) },
+        redirect: "error",
+        ...body === void 0 ? {} : { body }
+      });
+      if (resp.ok) return resp;
       const text2 = await readSafeErrorExcerpt(resp).catch(() => "");
+      if (!renew && this.standing && STANDING_REFUSALS.has(refusalCode(resp.status, text2))) continue;
       const retryAfter = resp.headers.get("Retry-After");
       throw new APIError(resp.status, text2, retryAfterSeconds(retryAfter), retryAfter ?? void 0);
     }
-    return resp;
   }
-  authHeaders(method, path, bodyText) {
+  /** Open an SSE stream. Returns the raw Response for streaming. */
+  async openSSE(path, signal) {
+    return this.fetchSigned(path, {
+      method: "GET",
+      headers: { Accept: "text/event-stream", "Cache-Control": "no-cache" },
+      signal
+    });
+  }
+  async authHeaders(method, path, bodyText, renewStanding) {
     if (this.auth.authMode === "grant") {
       return this.grantAuthHeaders(method, path, bodyText);
     }
-    return this.usesIdentityMessagingAuth(path) ? this.identityAuthHeaders(method, path, bodyText) : this.teamAuthHeaders(method, path, bodyText);
+    return this.usesIdentityMessagingAuth(path) ? this.identityAuthHeaders(method, path, bodyText) : this.teamAuthHeaders(method, path, bodyText, await this.standing?.statements(renewStanding));
   }
   usesIdentityMessagingAuth(path) {
     const cleanPath = path.split("?", 1)[0] ?? path;
@@ -3578,8 +3592,8 @@ var APIClient = class {
       "X-AWEB-Signed-Payload": signed["X-AWEB-Signed-Payload"]
     };
   }
-  rootAuthHeaders(method, path, bodyText, claim, value) {
-    const signed = signRequestHeaders({ baseURL: this.baseURL, path, method, bodyText, signingKey: this.auth.signingKey, claim, value, timestamp: canonicalTimestamp() });
+  rootAuthHeaders(method, path, bodyText, claim, value, standing) {
+    const signed = signRequestHeaders({ baseURL: this.baseURL, path, method, bodyText, signingKey: this.auth.signingKey, claim, value, timestamp: canonicalTimestamp(), standing });
     return {
       Authorization: signed.Authorization,
       "X-AWEB-Timestamp": signed["X-AWEB-Timestamp"],
@@ -3592,9 +3606,9 @@ var APIClient = class {
     if (stableID) headers["X-AWEB-DID-AW"] = stableID;
     return headers;
   }
-  teamAuthHeaders(method, path, bodyText) {
+  teamAuthHeaders(method, path, bodyText, standing) {
     return {
-      ...this.rootAuthHeaders(method, path, bodyText, "team_id", this.auth.teamID),
+      ...this.rootAuthHeaders(method, path, bodyText, "team_id", this.auth.teamID, standing),
       "X-AWID-Team-Certificate": this.auth.teamCertificateHeader
     };
   }
@@ -3612,6 +3626,15 @@ var APIError = class extends Error {
   retryAfterSeconds;
   retryAfter;
 };
+var STANDING_REFUSALS = /* @__PURE__ */ new Set(["standing_required", "standing_invalid", "standing_denied"]);
+function refusalCode(status, text2) {
+  if (status !== 401 && status !== 403) return "";
+  try {
+    return String(JSON.parse(text2).detail?.code ?? "");
+  } catch {
+    return "";
+  }
+}
 function retryAfterSeconds(header) {
   return header !== null && /^\d+$/.test(header.trim()) ? Number(header.trim()) : void 0;
 }
@@ -3875,6 +3898,103 @@ var StreamConnection = class {
   }
 };
 
+// packages/channel-core/src/event_cursor.ts
+var import_proper_lockfile2 = __toESM(require_proper_lockfile(), 1);
+import { createHash as createHash3, randomUUID } from "node:crypto";
+import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
+import { dirname } from "node:path";
+var MAX_EVENT_CURSOR_LENGTH = 8192;
+var EventCursor = class {
+  constructor(deliveryPath, scope, log) {
+    this.deliveryPath = deliveryPath;
+    this.scope = scope;
+    this.log = log;
+  }
+  deliveryPath;
+  scope;
+  log;
+  path = "";
+  current = "";
+  applied = Promise.resolve(true);
+  writing = Promise.resolve();
+  async resume(signal) {
+    await this.applied;
+    await this.writing;
+    signal.throwIfAborted();
+    const suffix = createHash3("sha256").update(this.scope()).digest("hex");
+    const path = `${this.deliveryPath}.cursor-${suffix}`;
+    const current = await this.read(path);
+    signal.throwIfAborted();
+    this.applied = Promise.resolve(true);
+    this.path = path;
+    this.current = current;
+    return current;
+  }
+  track(delivery) {
+    this.applied = Promise.all([this.applied, delivery]).then(
+      ([previous, delivered]) => previous && delivered
+    );
+  }
+  checkpoint(cursor) {
+    const prefix = this.applied;
+    this.writing = this.writing.then(async () => {
+      if (!await prefix || cursor === this.current) return;
+      const saved = await this.write(cursor);
+      if (saved) this.current = cursor;
+    }).catch(() => {
+      this.log("aweb: could not save the event cursor; the last saved position will be replayed");
+    });
+  }
+  flush() {
+    return this.writing;
+  }
+  async read(path) {
+    let value;
+    try {
+      value = await readFile(path, "utf-8");
+    } catch (error) {
+      if (error.code === "ENOENT") return "";
+      throw error;
+    }
+    if (value.length > 0 && value.length <= MAX_EVENT_CURSOR_LENGTH) return value;
+    this.log("aweb: invalid saved event cursor; requesting a fresh snapshot");
+    return "";
+  }
+  async write(cursor) {
+    await mkdir(dirname(this.path), { recursive: true, mode: 448 });
+    const release = await (0, import_proper_lockfile2.lock)(this.path, { realpath: false, retries: 2 });
+    try {
+      if (await this.read(this.path) !== this.current) return false;
+      const temporary = `${this.path}.${randomUUID()}.tmp`;
+      const file = await open(temporary, "wx", 384);
+      try {
+        try {
+          await file.writeFile(cursor, "utf-8");
+          await file.sync();
+        } finally {
+          await file.close();
+        }
+        await rename(temporary, this.path);
+        if (process.platform !== "win32") {
+          const parent = await open(dirname(this.path), "r");
+          try {
+            await parent.sync();
+          } finally {
+            await parent.close();
+          }
+        }
+      } catch (error) {
+        await rm(temporary, { force: true }).catch(() => {
+        });
+        throw error;
+      }
+      return true;
+    } finally {
+      await release();
+    }
+  }
+};
+
 // packages/channel-core/src/api/events.ts
 var EVENT_STREAM_INACTIVITY_MS = STREAM_SILENCE_LIMIT_MS;
 async function* streamAgentEvents(client, signal, onState = () => {
@@ -3912,24 +4032,31 @@ async function* streamAgentEvents(client, signal, onState = () => {
       if (connection.reloadsCredentials && options.reloadCredentials) {
         await untilAborted(options.reloadCredentials(attemptAbort.signal), attemptAbort.signal);
       }
-      resp = await client.openSSE(
-        `/v1/events/stream?deadline=${encodeURIComponent(deadline)}`,
-        attemptAbort.signal
-      );
+      let path = `/v1/events/stream?deadline=${encodeURIComponent(deadline)}`;
+      if (options.cursor) {
+        const after = await untilAborted(options.cursor.resume(attemptAbort.signal), attemptAbort.signal);
+        path += `&after=${encodeURIComponent(after)}`;
+      }
+      resp = await client.openSSE(path, attemptAbort.signal);
       connection.opened();
       try {
-        for await (const event of parseSSEResponse(resp, attemptAbort.signal, () => {
+        for await (const { event, cursor } of parseSSEResponse(resp, attemptAbort.signal, !!options.cursor, () => {
           try {
             observer?.onRead(openedAt, Date.now());
           } catch {
           }
         }, () => connection.comment())) {
-          connection.event(event.type);
-          try {
-            onEvent(event);
-          } catch {
+          if (event) {
+            connection.event(event.type);
+            try {
+              onEvent(event);
+            } catch {
+            }
+            yield event;
+          } else {
+            connection.comment();
           }
-          yield event;
+          if (cursor) options.cursor?.checkpoint(cursor);
         }
       } finally {
         try {
@@ -3986,7 +4113,7 @@ function untilAborted(work, signal) {
     work.then(resolve2, reject).finally(() => signal.removeEventListener("abort", onAbort));
   });
 }
-async function* parseSSEResponse(resp, signal, onRead = () => {
+async function* parseSSEResponse(resp, signal, cursorMode, onRead = () => {
 }, onComment = () => {
 }) {
   const reader = resp.body?.getReader();
@@ -4007,8 +4134,8 @@ async function* parseSSEResponse(resp, signal, onRead = () => {
         const line = rawLine.replace(/\r$/, "");
         if (line === "") {
           if (currentEvent || dataLines.length > 0) {
-            const event = parseAgentEvent(currentEvent, dataLines.join("\n"));
-            if (event) yield event;
+            const frame = parseStreamFrame(currentEvent, dataLines.join("\n"), cursorMode);
+            if (frame) yield frame;
             currentEvent = "";
             dataLines = [];
           }
@@ -4028,6 +4155,35 @@ async function* parseSSEResponse(resp, signal, onRead = () => {
   } finally {
     reader.releaseLock();
   }
+}
+function parseStreamFrame(name, data, cursorMode) {
+  const event = parseAgentEvent(name, data);
+  if (!cursorMode) return event ? { event } : null;
+  if (name === "message_draft") return null;
+  let payload;
+  try {
+    payload = JSON.parse(data);
+  } catch {
+    throw new Error("invalid event stream frame");
+  }
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw new Error("invalid event stream frame");
+  }
+  const { cursor, recipient_key, seq: seq2, ...presentation } = payload;
+  if (cursor !== void 0 && (typeof cursor !== "string" || !cursor || cursor.length > MAX_EVENT_CURSOR_LENGTH)) {
+    throw new Error("invalid event stream cursor");
+  }
+  if (name === "cursor") {
+    if (!cursor) throw new Error("event stream checkpoint has no cursor");
+    return { cursor };
+  }
+  if (!event) {
+    if (cursor !== void 0 || recipient_key !== void 0 || seq2 !== void 0) {
+      throw new Error("unsupported sequenced event");
+    }
+    return null;
+  }
+  return { event: { ...presentation, type: event.type }, cursor };
 }
 function readWithInactivity(reader, signal) {
   return new Promise((resolve2, reject) => {
@@ -4167,7 +4323,7 @@ function sleep(ms, signal) {
 }
 
 // packages/channel-core/src/identity/encrypted.ts
-import { createHash as createHash3 } from "node:crypto";
+import { createHash as createHash4 } from "node:crypto";
 
 // packages/channel-core/src/identity/base64.ts
 var RAW_STD_BASE64 = /^[A-Za-z0-9+/]*$/;
@@ -4338,7 +4494,7 @@ function envelopeForSignature(value) {
   }
   return envelope;
 }
-var hash = (value) => `sha256:${createHash3("sha256").update(value).digest("base64").replace(/=+$/, "")}`;
+var hash = (value) => `sha256:${createHash4("sha256").update(value).digest("base64").replace(/=+$/, "")}`;
 async function verifyDecryptedMessage(fetched, decrypted, kind, conversationID, self) {
   try {
     const envelope = envelopeForSignature(decrypted.encrypted_envelope);
@@ -4441,14 +4597,13 @@ function stableIdentityStandsFor(signed, name, shown, claim, displayed) {
 }
 
 // packages/channel-core/src/api/mail.ts
-async function fetchInbox(client, unreadOnly = true, limit = 50, messageID, log = (message) => console.error(message), reader = { did: "", stableID: "" }) {
+async function fetchInbox(client, unreadOnly = true, limit = 50, messageID, log = (message) => console.error(message), reader = { did: "", stableID: "" }, signal) {
   const params = new URLSearchParams();
   if (unreadOnly) params.set("unread_only", "true");
   if (limit > 0) params.set("limit", String(limit));
   if ((messageID || "").trim()) params.set("message_id", messageID.trim());
-  const resp = await client.get(
-    `/v1/messages/inbox?${params}`
-  );
+  const path = `/v1/messages/inbox?${params}`;
+  const resp = await client.get(path, ...signal ? [signal] : []);
   let verificationErrors = 0;
   for (const msg of resp.messages) {
     try {
@@ -4553,14 +4708,13 @@ async function verifyInboxMessage(msg) {
 }
 
 // packages/channel-core/src/api/chat.ts
-async function fetchHistory(client, sessionId, unreadOnly = false, limit = 50, messageID) {
+async function fetchHistory(client, sessionId, unreadOnly = false, limit = 50, messageID, signal) {
   const params = new URLSearchParams();
   if (unreadOnly) params.set("unread_only", "true");
   if (limit > 0) params.set("limit", String(limit));
   if ((messageID || "").trim()) params.set("message_id", messageID.trim());
-  const resp = await client.get(
-    `/v1/chat/sessions/${encodeURIComponent(sessionId)}/messages?${params}`
-  );
+  const path = `/v1/chat/sessions/${encodeURIComponent(sessionId)}/messages?${params}`;
+  const resp = await client.get(path, ...signal ? [signal] : []);
   for (const msg of resp.messages) {
     const rowConversation = msg.conversation_id;
     if (rowConversation && rowConversation !== sessionId) {
@@ -4732,8 +4886,8 @@ async function ackRoomNotice(client, id) {
 
 // packages/channel-core/src/config.ts
 import { lstatSync } from "node:fs";
-import { readdir, readFile as readFile3 } from "node:fs/promises";
-import { dirname, isAbsolute, join, normalize, parse, relative, resolve, sep } from "node:path";
+import { readdir, readFile as readFile4 } from "node:fs/promises";
+import { dirname as dirname2, isAbsolute, join, normalize, parse, relative, resolve, sep } from "node:path";
 
 // packages/channel-core/node_modules/js-yaml/dist/js-yaml.mjs
 function getDefaultExportFromCjs(x) {
@@ -7802,9 +7956,9 @@ var {
 } = yaml;
 
 // packages/channel-core/src/identity/certificate.ts
-import { readFile } from "node:fs/promises";
+import { readFile as readFile2 } from "node:fs/promises";
 async function loadTeamCertificate(path) {
-  const content = await readFile(path, "utf-8");
+  const content = await readFile2(path, "utf-8");
   return JSON.parse(content);
 }
 function encodeTeamCertificateHeader(cert) {
@@ -7812,9 +7966,9 @@ function encodeTeamCertificateHeader(cert) {
 }
 
 // packages/channel-core/src/identity/keys.ts
-import { readFile as readFile2 } from "node:fs/promises";
+import { readFile as readFile3 } from "node:fs/promises";
 async function loadSigningKey(path) {
-  const content = await readFile2(path, "utf-8");
+  const content = await readFile3(path, "utf-8");
   const match = content.match(
     /-----BEGIN ED25519 PRIVATE KEY-----\r?\n([\s\S]+?)\r?\n-----END ED25519 PRIVATE KEY-----/
   );
@@ -8034,7 +8188,7 @@ function preflightDirectory(path, label) {
   }
 }
 function preflightFile(path, label) {
-  preflightDirectory(dirname(path), label);
+  preflightDirectory(dirname2(path), label);
   const stat = lstatIfExists(path);
   if (!stat) return;
   if (stat.isSymbolicLink()) throw new Error(`${label} ${path} must not be a symlink`);
@@ -8051,7 +8205,7 @@ function lstatIfExists(path) {
 async function readYAML(path) {
   let content;
   try {
-    content = await readFile3(path, "utf-8");
+    content = await readFile4(path, "utf-8");
   } catch (error) {
     if (error.code === "ENOENT") return null;
     throw new Error(`cannot read YAML configuration ${path}`, { cause: error });
@@ -8367,9 +8521,6 @@ function hasExactKeys(value, keys) {
   const actual = Object.keys(value).sort();
   return actual.length === keys.length && actual.every((key, index) => key === keys[index]);
 }
-
-// packages/channel-core/src/identity/id_status.ts
-import * as dns from "node:dns/promises";
 
 // packages/channel-core/src/identity/id_verification.ts
 var ID_STATUS_FRESH_SECONDS = 60;
@@ -8704,18 +8855,26 @@ function idRequestDisposition(result, subject, originalAuthPassed) {
 }
 
 // packages/channel-core/src/identity/id_status.ts
+import * as dns from "node:dns/promises";
 var IdStatusClient = class {
-  constructor(fetchImpl = fetch, resolveTxt3 = dns.resolveTxt, now = Date.now) {
+  constructor(fetchImpl = fetch, resolveTxt3 = dns.resolveTxt, now = Date.now, options = {}) {
     this.fetchImpl = fetchImpl;
     this.resolveTxt = resolveTxt3;
     this.now = now;
+    this.options = options;
   }
   fetchImpl;
   resolveTxt;
   now;
+  options;
   cache = /* @__PURE__ */ new Map();
   inflight = /* @__PURE__ */ new Map();
   enrollment = /* @__PURE__ */ new Map();
+  async authority(domain) {
+    const defaultRegistryURL = this.options.defaultRegistryURL === void 0 ? DEFAULT_AWID_REGISTRY_URL : this.options.defaultRegistryURL;
+    const authority = await discoverAuthoritativeRegistry(domain, this.resolveTxt, defaultRegistryURL);
+    return defaultRegistryURL === null ? selectedRegistryAuthority(authority, this.options.fallbackRegistryURL || "") : authority;
+  }
   async enrollmentFor(id, address) {
     const domain = address.includes("/") ? address.split("/")[0] : "";
     if (!domain) return { state: "unknown", domain: null };
@@ -8724,7 +8883,7 @@ var IdStatusClient = class {
     if (cached && this.fresh(cached.at)) return cached.value;
     try {
       const value = await this.bounded(async (signal) => {
-        const authority = await discoverAuthoritativeRegistry(domain, this.resolveTxt);
+        const authority = await this.authority(domain);
         const response = await this.fetchImpl(`${authority.registryURL}/v1/did/${encodeURIComponent(id)}/key`, { redirect: "error", signal });
         if (!response.ok && response.status !== 404) throw Error("identity enrollment unavailable");
         return keyResponseIdTree(await readBoundedJSON(response));
@@ -8763,7 +8922,7 @@ var IdStatusClient = class {
     this.cache.delete(key);
     try {
       const evidence = await this.bounded(async (signal) => {
-        const authority = await discoverAuthoritativeRegistry(request.domain, this.resolveTxt);
+        const authority = await this.authority(request.domain);
         if (!authority.controllerDid) throw Error("identity namespace authority unavailable");
         const response = await this.fetchImpl(`${authority.registryURL}/v1/id-certificates/status`, {
           method: "POST",
@@ -8819,13 +8978,36 @@ function pathSafeSegment(value) {
 function isValidDidLogSequence(seq2) {
   return Number.isSafeInteger(seq2) && seq2 >= 1;
 }
+function selectedRegistryAuthority(authority, fallbackRegistryURL) {
+  const named = authority.registryURL;
+  if (named) {
+    if (isFrozenRegistry(named)) {
+      throw new Error(`${authority.dnsName} names the frozen registry ${named}`);
+    }
+    return authority;
+  }
+  if (!fallbackRegistryURL) {
+    throw new Error(`${authority.dnsName}: no registry is selected: the record names none, and none was chosen`);
+  }
+  return { ...authority, registryURL: fallbackRegistryURL };
+}
+function isFrozenRegistry(origin) {
+  return canonicalServerOrigin(origin) === canonicalServerOrigin(DEFAULT_AWID_REGISTRY_URL);
+}
 var RegistryResolver = class _RegistryResolver {
   constructor(fetchImpl = fetch, resolveTxtImpl = dns2.resolveTxt, now = () => Date.now(), options) {
     this.fetchImpl = fetchImpl;
     this.resolveTxtImpl = resolveTxtImpl;
     this.now = now;
-    this.idStatus = new IdStatusClient(fetchImpl, resolveTxtImpl, now);
+    this.defaultRegistryURL = options?.defaultRegistryURL === void 0 ? DEFAULT_AWID_REGISTRY_URL : options.defaultRegistryURL;
     this.fallbackRegistryURL = options?.fallbackRegistryURL ? canonicalServerOrigin(options.fallbackRegistryURL) : "";
+    if (this.defaultRegistryURL === null && this.fallbackRegistryURL && isFrozenRegistry(this.fallbackRegistryURL)) {
+      throw new Error(`the selected registry ${this.fallbackRegistryURL} is the frozen registry`);
+    }
+    this.idStatus = new IdStatusClient(fetchImpl, resolveTxtImpl, now, {
+      defaultRegistryURL: this.defaultRegistryURL,
+      fallbackRegistryURL: this.fallbackRegistryURL
+    });
     const identityAddress = (options?.identityAddress || "").trim();
     const splitIdentityAddress = identityAddress ? splitRegistryAddress(identityAddress) : null;
     if (identityAddress && !splitIdentityAddress) {
@@ -8846,6 +9028,7 @@ var RegistryResolver = class _RegistryResolver {
   forcedReads = /* @__PURE__ */ new Map();
   fallbackRegistryURL;
   identityDomain;
+  defaultRegistryURL;
   async verifyStableIdentity(address, stableID, expectedCurrentDidKey = "", checkpointFor) {
     const split2 = splitRegistryAddress(address);
     if (!split2 || !stableID.trim()) {
@@ -8900,16 +9083,26 @@ var RegistryResolver = class _RegistryResolver {
     const read = this.forcedReads.get(key);
     if (read) this.forcedReads.set(key, { ...read, failed });
   }
-  /** Addressless receive authority comes only from the selected delivery team.
-   * Each registry has independent key/log caches; no address is manufactured. */
-  async verifyReceivedIdentity(teamID, stableID, did, checkpointFor) {
+  /** An addressless sender's key is read at the registry their presented ID
+   * chain selects when that registry's status evidence verifies the chain for
+   * this exact sender and key, otherwise at the selected delivery team's
+   * (docs/identity-messaging-contract.md, "Received global senders without an
+   * address"; aweb-adyx.43.2). Each registry has independent key/log caches;
+   * no address is manufactured. An ID the team's registry already verified
+   * (checkpointHeldAt) is not moved to another registry by a chain. */
+  async verifyReceivedIdentity(teamID, stableID, did, checkpointFor, idChain, checkpointHeldAt) {
     try {
       const separator = teamID.indexOf(":");
       if (separator < 1 || teamID.indexOf(":", separator + 1) !== -1) throw new Error("invalid delivery team");
-      const registryURL = (await this.discoverRegistry(teamID.slice(separator + 1))).replace(/\/+$/, "");
+      const teamRegistryURL = (await this.discoverRegistry(teamID.slice(separator + 1))).replace(/\/+$/, "");
+      const registryURL = await this.senderChainRegistry(teamRegistryURL, idChain, stableID, did);
+      if (registryURL === null) throw new Error("the registry the sender's ID chain selects does not verify it");
+      if (registryURL !== teamRegistryURL && checkpointHeldAt?.(teamRegistryURL)) {
+        throw new Error("the team's registry already verified this ID; its chain does not move it");
+      }
       let scoped = this.receivedRegistries.get(registryURL);
       if (!scoped) {
-        scoped = new _RegistryResolver(this.fetchImpl, this.resolveTxtImpl, this.now);
+        scoped = new _RegistryResolver(this.fetchImpl, this.resolveTxtImpl, this.now, { defaultRegistryURL: this.defaultRegistryURL });
         this.receivedRegistries.set(registryURL, scoped);
       }
       const checkpoint = checkpointFor?.(registryURL);
@@ -8917,6 +9110,68 @@ var RegistryResolver = class _RegistryResolver {
       return { registryURL, result: await scoped.verifyStableIdentityAtRegistry(registryURL, stableID, did, true) };
     } catch (error) {
       return { registryURL: "", result: { outcome: "OK_DEGRADED", error: String(error) } };
+    }
+  }
+  /** The registry a presented ID chain selects for an addressless sender, the
+   * team's registry when it selects none, or null when the selection decides
+   * nothing. The chain's domain is a lookup hint: its own _awid record, read
+   * independently of the team's pin, names the registry, and a registry other
+   * than the team's is used only when its status evidence verifies the chain
+   * for this sender and key, as the server's selected_id_registry requires.
+   * The team's registry is never asked in place of a selection that fails. */
+  async senderChainRegistry(teamRegistryURL, idChain, stableID, did) {
+    if (idChain === void 0 || idChain === null) return teamRegistryURL;
+    let chain;
+    try {
+      const decoded = decodeIdChain(new TextEncoder().encode(canonicalJSONValue(idChain, "invalid chain")));
+      if (!decoded.ok) return teamRegistryURL;
+      chain = decoded.value;
+    } catch {
+      return teamRegistryURL;
+    }
+    const subject = { id: stableID, did_key: did, team_member_did_aw: null, team_member_did_key: null };
+    const plan = idStatusRequest(chain, subject);
+    if (plan.lookup !== "status") return teamRegistryURL;
+    const domain = plan.request.domain;
+    let authority;
+    try {
+      authority = await discoverAuthoritativeRegistry(domain, this.resolveTxtImpl, null);
+    } catch {
+      return teamRegistryURL;
+    }
+    if (!authority.registryURL) return teamRegistryURL;
+    if (isFrozenRegistry(authority.registryURL)) return null;
+    let selected;
+    try {
+      selected = canonicalServerOrigin(authority.registryURL);
+    } catch {
+      return null;
+    }
+    if (selected === canonicalServerOrigin(teamRegistryURL)) return teamRegistryURL;
+    if (!authority.controllerDid) return null;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5e3);
+    try {
+      const response = await this.fetchImpl(`${selected}/v1/id-certificates/status`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(plan.request),
+        redirect: "error",
+        signal: controller.signal
+      });
+      if (!response.ok) return null;
+      const status = await readBoundedJSON(response);
+      if (!status || typeof status !== "object" || Array.isArray(status)) return null;
+      const evidence = {
+        status,
+        age_seconds: 0,
+        namespace_authority: { domain, dns_name: authority.dnsName, inherited: authority.inherited, controller_key: authority.controllerDid }
+      };
+      return verifyIdChain(chain, subject, evidence).identity_valid === true ? selected : null;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
     }
   }
   /** Enrollment from the very key snapshot used to authenticate an addressless sender. */
@@ -9106,7 +9361,7 @@ var RegistryResolver = class _RegistryResolver {
     }
     let authority;
     try {
-      authority = await discoverAuthoritativeRegistry(domain, this.resolveTxtImpl);
+      authority = await discoverAuthoritativeRegistry(domain, this.resolveTxtImpl, this.defaultRegistryURL);
     } catch (error) {
       if (!this.fallbackRegistryURL || !isDnsTransportFailure(error)) throw error;
       return {
@@ -9116,7 +9371,7 @@ var RegistryResolver = class _RegistryResolver {
         inherited: false
       };
     }
-    const resolvedAuthority = !authority.controllerDid && this.fallbackRegistryURL ? { ...authority, registryURL: this.fallbackRegistryURL } : authority;
+    const resolvedAuthority = this.defaultRegistryURL === null ? selectedRegistryAuthority(authority, this.fallbackRegistryURL) : !authority.controllerDid && this.fallbackRegistryURL ? { ...authority, registryURL: this.fallbackRegistryURL } : authority;
     this.registryCache.set(domain, {
       value: resolvedAuthority,
       expiresAt: this.now() + REGISTRY_DISCOVERY_TTL_MS
@@ -9174,7 +9429,7 @@ var RegistryResolver = class _RegistryResolver {
     return readBoundedJSON(response);
   }
 };
-async function discoverAuthoritativeRegistry(domain, resolveTxtImpl = dns2.resolveTxt) {
+async function discoverAuthoritativeRegistry(domain, resolveTxtImpl = dns2.resolveTxt, defaultRegistryURL = DEFAULT_AWID_REGISTRY_URL) {
   const canonical = canonicalizeDomain(domain);
   const candidates = candidateDomainsForLookup(canonical);
   for (const candidate of candidates) {
@@ -9195,7 +9450,7 @@ async function discoverAuthoritativeRegistry(domain, resolveTxtImpl = dns2.resol
     if (awidRecords.length > 1) {
       throw new Error(`multiple awid TXT records found at ${qname}`);
     }
-    const authority = parseAwidTXTRecord(awidRecords[0], qname);
+    const authority = parseAwidTXTRecord(awidRecords[0], qname, defaultRegistryURL);
     return {
       ...authority,
       inherited: candidate !== canonical
@@ -9203,12 +9458,12 @@ async function discoverAuthoritativeRegistry(domain, resolveTxtImpl = dns2.resol
   }
   return {
     controllerDid: "",
-    registryURL: DEFAULT_AWID_REGISTRY_URL,
+    registryURL: defaultRegistryURL ?? "",
     dnsName: awidTXTName(domain),
     inherited: false
   };
 }
-function parseAwidTXTRecord(record, dnsName) {
+function parseAwidTXTRecord(record, dnsName, defaultRegistryURL = DEFAULT_AWID_REGISTRY_URL) {
   const fields = /* @__PURE__ */ new Map();
   for (const rawPart of record.split(";")) {
     const part = rawPart.trim();
@@ -9230,7 +9485,7 @@ function parseAwidTXTRecord(record, dnsName) {
   }
   extractPublicKey(controller);
   const registryValue = (fields.get("registry") || "").trim();
-  const registryURL = registryValue ? validateRegistryOrigin(registryValue) : DEFAULT_AWID_REGISTRY_URL;
+  const registryURL = registryValue ? validateRegistryOrigin(registryValue) : defaultRegistryURL ?? "";
   return {
     controllerDid: controller,
     registryURL,
@@ -10052,8 +10307,32 @@ var AGENT_META_CACHE_TTL_MS = 60 * 60 * 1e3;
 var AGENT_META_FAILURE_CACHE_MIN_MS = 3e4;
 var AGENT_META_FAILURE_CACHE_JITTER_MS = 3e4;
 var TEAM_ROSTER_CACHE_TTL_MS = 6e4;
+var PRESENTATION_ROSTER_MAX_AGE_MS = 1e4;
 var TEAM_ROSTER_FAILURE_BACKOFF_MIN_MS = 1e4;
 var TEAM_ROSTER_FAILURE_BACKOFF_JITTER_MS = 2e4;
+var MEMBER_LOOKUP_UNSUPPORTED = /* @__PURE__ */ Symbol("member lookup unsupported");
+function lookupRefusal(error) {
+  const status = error?.statusCode;
+  if (status !== 404 && status !== 405) return void 0;
+  if (status === 404) {
+    try {
+      const body = String(error.body ?? "");
+      if (JSON.parse(body).detail?.code === "member_not_found") {
+        return "member_not_found";
+      }
+    } catch {
+    }
+  }
+  return MEMBER_LOOKUP_UNSUPPORTED;
+}
+var IncompleteTeamRosterError = class extends Error {
+  constructor() {
+    super("local alias is absent from an incomplete authenticated team roster");
+  }
+};
+function isIncompleteRoster(roster) {
+  return roster.truncated === true || roster.has_more === true || !!roster.next_cursor?.trim();
+}
 function normalizeIdentityScope(identityScope, legacyLifetime, defaultScope) {
   const normalizedScope = (identityScope || "").trim().toLowerCase();
   if (normalizedScope === "global" || normalizedScope === "local") return normalizedScope;
@@ -10084,6 +10363,28 @@ var SenderTrustManager = class {
   localMismatchRefreshAfter = /* @__PURE__ */ new Map();
   teamRosterCache;
   teamRosterRequest;
+  memberLookupUnsupported = false;
+  /** Reuse recent roster evidence for matching senders, with at most one refresh per presentation. */
+  newPresentationRoster() {
+    let reused;
+    let refresh;
+    return (alias, senderDID) => {
+      if (refresh) return refresh;
+      if (!reused) {
+        const cached = this.teamRosterCache;
+        if (cached && "roster" in cached) {
+          const age = this.now() - cached.roster.receivedAt;
+          if (age >= 0 && age <= PRESENTATION_ROSTER_MAX_AGE_MS) reused = cached.roster;
+        }
+      }
+      const member = reused?.byAlias.get(alias);
+      if (reused && senderDID && member?.did_key?.trim() === senderDID) {
+        return Promise.resolve(reused);
+      }
+      refresh = this.resolveAuthenticatedTeamRoster(true);
+      return refresh;
+    };
+  }
   /** A key rotation gave this identity another did:key; recipients are bound to it. */
   renewSelfDID(did) {
     this.selfDid = did;
@@ -10107,6 +10408,16 @@ var SenderTrustManager = class {
       this.preparedMetadata.add(resolved2);
       return resolved2;
     }
+    const projected = context && !fromStableID && this.prepareProjectedSameTeamSender(status, trimmedAddress, context);
+    if (projected) {
+      const resolved2 = {
+        trustAddress: this.canonicalTrustAddress(trimmedAddress),
+        meta: this.unavailableAgentMeta(),
+        projectedLocalSender: projected
+      };
+      this.preparedMetadata.add(resolved2);
+      return resolved2;
+    }
     if (context && context.senderAddress === "" && fromStableID?.startsWith("did:aw:")) {
       const resolved2 = {
         trustAddress: this.canonicalTrustAddress(trimmedAddress),
@@ -10125,21 +10436,31 @@ var SenderTrustManager = class {
       return void 0;
     }
     const trustAddress = this.canonicalTrustAddress(trimmedAddress);
-    const cachedMeta = this.metaCache.get(trustAddress);
-    const cachedRoster = this.teamRosterCache;
-    const usedCachedMetadata = cachedMeta && this.now() <= cachedMeta.expiresAt || cachedRoster && "roster" in cachedRoster && this.now() <= cachedRoster.expiresAt;
-    let meta = await this.resolveAgentMeta(trimmedAddress);
-    const localKeyMismatch = meta.resolved && meta.identityScope === "local" && meta.did && meta.did !== context?.fromDID;
-    const cachedAbsence = !meta.resolved && meta.resolutionError === "not_found";
-    if (usedCachedMetadata && rosterAlias !== void 0 && isTrustedVerificationStatus(status) && context?.fromDID && !fromStableID?.startsWith("did:aw:") && (localKeyMismatch || cachedAbsence) && this.now() >= (this.localMismatchRefreshAfter.get(trustAddress) ?? 0)) {
-      meta = await this.resolveAgentMeta(trimmedAddress, true);
-      if (meta.resolved && meta.identityScope === "local" && meta.did === context.fromDID) {
-        this.localMismatchRefreshAfter.delete(trustAddress);
-      } else {
-        this.localMismatchRefreshAfter.set(trustAddress, this.now() + this.jitteredTTL(
-          TEAM_ROSTER_FAILURE_BACKOFF_MIN_MS,
-          TEAM_ROSTER_FAILURE_BACKOFF_JITTER_MS
-        ));
+    const presentationRoster = rosterAlias !== void 0 && isTrustedVerificationStatus(status) ? context?.presentationRoster : void 0;
+    let meta;
+    if (presentationRoster) {
+      meta = await this.resolveAgentMeta(
+        trimmedAddress,
+        false,
+        (alias) => presentationRoster(alias, context?.fromDID)
+      );
+    } else {
+      const cachedMeta = this.metaCache.get(trustAddress);
+      const cachedRoster = this.teamRosterCache;
+      const usedCachedMetadata = cachedMeta && this.now() <= cachedMeta.expiresAt || cachedRoster && "roster" in cachedRoster && this.now() <= cachedRoster.expiresAt;
+      meta = await this.resolveAgentMeta(trimmedAddress);
+      const localKeyMismatch = meta.resolved && meta.identityScope === "local" && meta.did && meta.did !== context?.fromDID;
+      const cachedAbsence = !meta.resolved && meta.resolutionError === "not_found";
+      if (usedCachedMetadata && rosterAlias !== void 0 && isTrustedVerificationStatus(status) && context?.fromDID && !fromStableID?.startsWith("did:aw:") && (localKeyMismatch || cachedAbsence) && this.now() >= (this.localMismatchRefreshAfter.get(trustAddress) ?? 0)) {
+        meta = await this.resolveAgentMeta(trimmedAddress, true);
+        if (meta.resolved && meta.identityScope === "local" && meta.did === context.fromDID) {
+          this.localMismatchRefreshAfter.delete(trustAddress);
+        } else {
+          this.localMismatchRefreshAfter.set(trustAddress, this.now() + this.jitteredTTL(
+            TEAM_ROSTER_FAILURE_BACKOFF_MIN_MS,
+            TEAM_ROSTER_FAILURE_BACKOFF_JITTER_MS
+          ));
+        }
       }
     }
     const stableIdentityCheck = context && meta.resolved && meta.identityScope !== "local" ? await this.prepareStableIdentityRegistry(
@@ -10218,6 +10539,12 @@ var SenderTrustManager = class {
       if (!acceptedInput || recipientBindingMismatch) return { status, stored: false };
       if (local.did !== fromDID || fromStableID) return { status: "verification_stale", stored: false };
       return { status: local.status, stored: local.status === "verified" ? releaseTeamNamePin(store, rawAddress, rawAddress, this.now()) : false };
+    }
+    if (resolved?.projectedLocalSender) {
+      const local = resolved.projectedLocalSender;
+      if (!acceptedInput || recipientBindingMismatch) return { status, stored: false };
+      if (local.did !== fromDID || fromStableID) return { status: "verification_stale", stored: false };
+      return { status: local.status, stored: local.status === "verified" ? releaseTeamNamePin(store, rawAddress, resolved.trustAddress, this.now()) : false };
     }
     if (resolved?.receivedSender) {
       const received = resolved.receivedSender;
@@ -10321,7 +10648,7 @@ var SenderTrustManager = class {
     if (!isTrustedVerificationStatus(result.status)) return result;
     result.status = "verification_stale";
     if (!member) return result;
-    if (member.member_did_aw || member.state === "inactive" || protectedTeam && member.team_id && protectedTeam !== member.team_id || addressNamespace && member.team_id && !referenceMatches(member.team_id) || context.projectedSenderDID && context.projectedSenderDID !== context.fromDID) {
+    if (member.member_did_aw || member.state === "inactive" || member.member_did_key && member.member_did_key !== context.fromDID || protectedTeam && member.team_id && protectedTeam !== member.team_id || addressNamespace && member.team_id && !referenceMatches(member.team_id) || context.projectedSenderDID && context.projectedSenderDID !== context.fromDID) {
       result.status = "identity_mismatch";
       return result;
     }
@@ -10333,6 +10660,37 @@ var SenderTrustManager = class {
       return result;
     }
     result.status = "verified";
+    return result;
+  }
+  /**
+   * A same-team local sender settled by the read's own membership projection,
+   * with no roster read (aweb-aegq.3.1). The projection comes from the same
+   * authenticated delivery server as the roster, carries certificate standing
+   * the roster does not, and names the member's current key. Only a
+   * reference the live roster would answer (a member name, or an address in
+   * the selected team's namespace) whose projection settles the question is
+   * handled; anything else, including a server that omits
+   * member_did_key, returns undefined and takes the live roster path.
+   */
+  prepareProjectedSameTeamSender(status, rawAddress, context) {
+    const member = context.senderMembership;
+    const selected = this.teamID;
+    if (!member || !selected || member.team_id !== selected || member.member_did_aw) return;
+    const alias = this.teamRosterAliasReference(rawAddress);
+    if (alias === void 0) return;
+    if (member.state === "active" && (!member.member_did_key || !member.member_alias)) return;
+    const result = { did: context.fromDID || "", status: status || "unverified" };
+    if (!isTrustedVerificationStatus(result.status)) return result;
+    const protectedTeam = context.senderTeamID || "";
+    if (member.state === "inactive" || protectedTeam && protectedTeam !== member.team_id || context.projectedSenderDID && context.projectedSenderDID !== context.fromDID) {
+      result.status = "identity_mismatch";
+    } else if (member.state !== "active" || !context.fromDID) {
+      result.status = "verification_stale";
+    } else if (member.member_did_key !== context.fromDID || member.member_alias !== alias) {
+      result.status = "identity_mismatch";
+    } else {
+      result.status = "verified";
+    }
     return result;
   }
   async prepareReceivedSender(status, stableID, context) {
@@ -10350,7 +10708,7 @@ var SenderTrustManager = class {
       const head = context.pinStore.receivedIdentityCheckpoint(registryURL, stableID);
       check.checkpoint = head;
       return head;
-    });
+    }, context.senderIdChain, (registryURL) => context.pinStore.receivedIdentityCheckpoint(registryURL, stableID) !== void 0);
     if (verified.result.error) console.error("aweb: received sender identity verification:", verified.result.error);
     if (verified.result.outcome === "HARD_ERROR") check.status = "identity_mismatch";
     if (verified.result.outcome === "OK_VERIFIED" && verified.result.currentDidKey === context.fromDID && verified.result.verifiedHead) {
@@ -10636,16 +10994,16 @@ var SenderTrustManager = class {
     }
     return { status: acceptedStatus, stored: releaseTeamNamePin(store, rawAddress, trustAddress, this.now()) };
   }
-  async resolveAgentMeta(address, forceRefresh = false) {
+  async resolveAgentMeta(address, forceRefresh = false, presentationRoster) {
     const rawAddress = address.trim();
     const trustAddress = this.canonicalTrustAddress(rawAddress);
     if (!trustAddress) {
       return { identityScope: "global", custody: "self", resolved: false };
     }
     const cached = this.metaCache.get(trustAddress);
-    if (!forceRefresh && cached && this.now() <= cached.expiresAt) return cached.meta;
+    if (!forceRefresh && !presentationRoster && cached && this.now() <= cached.expiresAt) return cached.meta;
     try {
-      const identity = await this.resolveIdentity(rawAddress, forceRefresh);
+      const identity = await this.resolveIdentity(rawAddress, forceRefresh, presentationRoster);
       const meta = {
         did: identity.did,
         stableID: identity.stableID,
@@ -10654,10 +11012,9 @@ var SenderTrustManager = class {
         controllerDid: identity.controllerDid,
         resolved: true
       };
-      this.metaCache.set(trustAddress, {
-        meta,
-        expiresAt: this.now() + AGENT_META_CACHE_TTL_MS
-      });
+      if (!presentationRoster) {
+        this.metaCache.set(trustAddress, { meta, expiresAt: this.now() + AGENT_META_CACHE_TTL_MS });
+      }
       return meta;
     } catch (error) {
       const statusCode = error?.statusCode;
@@ -10665,15 +11022,17 @@ var SenderTrustManager = class {
         identityScope: "global",
         custody: "self",
         resolved: false,
-        resolutionError: statusCode === 404 ? "not_found" : "unavailable"
+        resolutionError: error instanceof IncompleteTeamRosterError ? "incomplete" : statusCode === 404 ? "not_found" : "unavailable"
       };
-      this.metaCache.set(trustAddress, {
-        meta,
-        expiresAt: this.now() + this.jitteredTTL(
-          AGENT_META_FAILURE_CACHE_MIN_MS,
-          AGENT_META_FAILURE_CACHE_JITTER_MS
-        )
-      });
+      if (!presentationRoster) {
+        this.metaCache.set(trustAddress, {
+          meta,
+          expiresAt: this.now() + this.jitteredTTL(
+            AGENT_META_FAILURE_CACHE_MIN_MS,
+            AGENT_META_FAILURE_CACHE_JITTER_MS
+          )
+        });
+      }
       return meta;
     }
   }
@@ -10689,7 +11048,7 @@ var SenderTrustManager = class {
       typeof client.hasTeamCertificateAuth === "function"
     );
   }
-  async resolveIdentity(address, forceRefresh = false) {
+  async resolveIdentity(address, forceRefresh = false, presentationRoster) {
     const trimmed = address.trim();
     if (!trimmed) {
       throw new Error("missing address");
@@ -10701,13 +11060,21 @@ var SenderTrustManager = class {
       }
       throw new Error(`unsupported local address ${trimmed}`);
     }
+    const qualifiedTeamPrefix = `${this.teamID.toLowerCase()}/`;
     if (!(this.client.hasTeamRosterAuth?.(this.teamID) ?? this.client.hasTeamCertificateAuth(this.teamID))) {
       throw new Error("team roster resolution requires authenticated team access");
     }
-    const roster = await this.resolveAuthenticatedTeamRoster(forceRefresh);
-    const response = (roster.agents || []).find((agent) => (agent.alias || "").trim() === localAlias);
+    const member = await this.lookupMember(localAlias);
+    if (member === null) {
+      throw Object.assign(new Error(`local alias ${localAlias} is not a current member of the authenticated team`), {
+        statusCode: 404
+      });
+    }
+    if (member !== void 0) return this.localIdentity(member, localAlias);
+    const roster = presentationRoster ? await presentationRoster(localAlias) : await this.resolveAuthenticatedTeamRoster(forceRefresh);
+    const response = roster.byAlias.get(localAlias);
     if (!response) {
-      const qualifiedTeamPrefix = `${this.teamID.toLowerCase()}/`;
+      if (roster.incomplete) throw new IncompleteTeamRosterError();
       if (!forceRefresh && trimmed.includes("/") && !trimmed.toLowerCase().startsWith(qualifiedTeamPrefix)) {
         return this.registry.resolveIdentity(trimmed);
       }
@@ -10715,6 +11082,37 @@ var SenderTrustManager = class {
         statusCode: 404
       });
     }
+    return this.localIdentity(response, localAlias);
+  }
+  /**
+   * The member by alias, read fresh by key: the member, null for a definitive
+   * absence (member_not_found, or a certificate out of standing, which the
+   * roster omits too), or undefined when the server lacks the routes.
+   */
+  async lookupMember(alias) {
+    if (this.memberLookupUnsupported || typeof this.client.memberByAlias !== "function") return void 0;
+    let member;
+    try {
+      member = await this.client.memberByAlias(alias);
+    } catch (error) {
+      const refusal2 = lookupRefusal(error);
+      if (refusal2 === "member_not_found") return null;
+      if (refusal2 === MEMBER_LOOKUP_UNSUPPORTED) {
+        this.memberLookupUnsupported = true;
+        return void 0;
+      }
+      throw error;
+    }
+    if ((member.team_id || "").trim() !== this.teamID) {
+      throw new Error("member lookup answered for another team");
+    }
+    if (member.standing === "inactive") return null;
+    if (member.standing !== "active") {
+      throw new Error(`member ${alias} standing is ${JSON.stringify(member.standing)}: retry`);
+    }
+    return member;
+  }
+  localIdentity(response, localAlias) {
     const did = (response.did_key || "").trim();
     if (did) {
       extractPublicKey(did);
@@ -10739,7 +11137,12 @@ var SenderTrustManager = class {
       if ((roster.team_id || "").trim() !== this.teamID) {
         throw new Error("team roster response does not match the authenticated team");
       }
-      return roster;
+      const byAlias = /* @__PURE__ */ new Map();
+      for (const agent of roster.agents ?? []) {
+        const alias = (agent.alias || "").trim();
+        if (!byAlias.has(alias)) byAlias.set(alias, agent);
+      }
+      return { byAlias, incomplete: isIncompleteRoster(roster), receivedAt: this.now() };
     });
     this.teamRosterRequest = request;
     try {
@@ -10829,10 +11232,10 @@ function isTeamScopedName(reference) {
 }
 
 // packages/channel-core/src/channel.ts
-var import_proper_lockfile2 = __toESM(require_proper_lockfile(), 1);
-import { dirname as dirname2, join as join2 } from "node:path";
+var import_proper_lockfile3 = __toESM(require_proper_lockfile(), 1);
+import { dirname as dirname3, join as join2 } from "node:path";
 import { homedir } from "node:os";
-import { appendFile, mkdir, open, readFile as readFile4, rename, rm } from "node:fs/promises";
+import { appendFile, mkdir as mkdir2, open as open2, readFile as readFile5, rename as rename2, rm as rm2 } from "node:fs/promises";
 
 // packages/channel-core/src/message_presentation.ts
 import { isIP as isIP2 } from "node:net";
@@ -10889,6 +11292,7 @@ function presentMessageAwakening(awakening) {
   } else {
     meta.trust_status = raw.trust_status;
     meta.verified = "false";
+    if (raw.encrypted === "true") Object.assign(meta, { encrypted: "true", decrypted: "true" });
   }
   const sender = claimedSenderIdentifier(raw.from);
   if (sender) meta.from = sender;
@@ -10953,6 +11357,34 @@ function createLocalAWDecryptProvider(options) {
       const payload = parseJSONOutput(stdout);
       const message = (payload.messages || []).find((msg) => msg.message_id === id);
       return message ? { ...decryptionProof(message), conversation_id: payload.session_id, body: message.body } : null;
+    }
+  };
+}
+function createLocalAWStandingSource(options) {
+  const awCommand = options.awCommand || process.env.AW_BIN || "aw";
+  const identityArgs = options.identityHome?.trim() ? ["--identity-home", options.identityHome.trim()] : [];
+  const teamArgs = options.teamID?.trim() ? ["--team", options.teamID.trim()] : [];
+  let kept = [];
+  let usableUntil = 0;
+  let reading;
+  const read = async (renew) => {
+    const { stdout } = await execFileAsync(
+      awCommand,
+      [...identityArgs, ...teamArgs, "channel", "standing", ...renew ? ["--renew"] : []],
+      { cwd: options.workdir, timeout: 3e4, maxBuffer: 1024 * 1024 }
+    );
+    const { statements } = parseJSONOutput(stdout);
+    const expiry = Math.min(...(statements ?? []).map((statement) => Date.parse(statement.expires_at ?? "")));
+    if (!statements?.length || !Number.isFinite(expiry)) throw new Error("aweb gave no member standing statement");
+    usableUntil = expiry - 6e4;
+    return kept = statements;
+  };
+  return {
+    statements(renew) {
+      if (!renew && Date.now() < usableUntil) return Promise.resolve(kept);
+      return reading ??= read(renew).finally(() => {
+        reading = void 0;
+      });
     }
   };
 }
@@ -11038,7 +11470,7 @@ var LANE_RETRY_DELAYS_MS = [100, 250, 500];
 async function loadPinStore(path = DEFAULT_PIN_STORE_PATH) {
   let content;
   try {
-    content = await readFile4(path, "utf-8");
+    content = await readFile5(path, "utf-8");
   } catch (error) {
     if (error?.code === "ENOENT") {
       return new PinStore();
@@ -11079,7 +11511,7 @@ var DeliveryStore = class _DeliveryStore {
   static async readEntries(path) {
     let content;
     try {
-      content = await readFile4(path, "utf-8");
+      content = await readFile5(path, "utf-8");
     } catch (error) {
       const code = error.code;
       if (code === "ENOENT") return /* @__PURE__ */ new Map();
@@ -11111,7 +11543,7 @@ var DeliveryStore = class _DeliveryStore {
   static async quarantine(path, reason, cause) {
     const quarantinePath = `${path}.corrupt-${Date.now()}-${process.pid}-${_DeliveryStore.quarantineCounter += 1}`;
     try {
-      await rename(path, quarantinePath);
+      await rename2(path, quarantinePath);
     } catch (error) {
       if (error.code === "ENOENT") {
         throw new Error(
@@ -11146,10 +11578,10 @@ var DeliveryStore = class _DeliveryStore {
   // The complete transaction must be cross-process exclusive: readback retries
   // can each observe success before a later rename silently replaces it.
   async save() {
-    await mkdir(dirname2(this.path), { recursive: true, mode: 448 });
+    await mkdir2(dirname3(this.path), { recursive: true, mode: 448 });
     const own = new Map(this.entries);
     let compromised;
-    const release = await (0, import_proper_lockfile2.lock)(this.path, {
+    const release = await (0, import_proper_lockfile3.lock)(this.path, {
       realpath: false,
       stale: 3e4,
       update: 1e4,
@@ -11185,19 +11617,19 @@ var DeliveryStore = class _DeliveryStore {
     const data = `${JSON.stringify(payload, null, 2)}
 `;
     const tmp = `${this.path}.tmp-${process.pid}-${Date.now()}-${_DeliveryStore.tmpCounter += 1}`;
-    const file = await open(tmp, "wx", 384);
+    const file = await open2(tmp, "wx", 384);
     try {
       await file.writeFile(data, "utf-8");
       await file.sync();
     } catch (error) {
       await file.close().catch(() => {
       });
-      await rm(tmp, { force: true }).catch(() => {
+      await rm2(tmp, { force: true }).catch(() => {
       });
       throw error;
     }
     await file.close();
-    await rename(tmp, this.path);
+    await rename2(tmp, this.path);
   }
   static tmpCounter = 0;
   static quarantineCounter = 0;
@@ -11225,7 +11657,7 @@ var UndeliveredLog = class {
       reason: entry.reason,
       at: (/* @__PURE__ */ new Date()).toISOString()
     });
-    await mkdir(dirname2(this.path), { recursive: true });
+    await mkdir2(dirname3(this.path), { recursive: true });
     await appendFile(this.path, `${line}
 `, { encoding: "utf-8", mode: 384 });
   }
@@ -11244,10 +11676,11 @@ function resolveRegistryFallbackURL(identityRegistryURL = "") {
 function createRegistryResolver(config, resolveTxt3) {
   return new RegistryResolver(fetch, resolveTxt3, void 0, {
     fallbackRegistryURL: resolveRegistryFallbackURL(config.registryURL),
-    identityAddress: config.address
+    identityAddress: config.address,
+    defaultRegistryURL: config.defaultRegistryURL
   });
 }
-function createChannelClient(config) {
+function createChannelClient(config, standing) {
   const client = new APIClient(config.baseURL, {
     did: config.did,
     stableID: config.stableID,
@@ -11256,7 +11689,7 @@ function createChannelClient(config) {
     teamCertificateHeader: config.teamCertificateHeader,
     authMode: config.authMode,
     grantID: config.grantID
-  });
+  }, standing);
   if (config.authMode !== "grant" && !client.hasTeamCertificateAuth(config.teamID)) {
     throw new Error(`selected active team ${config.teamID} is missing certificate signing authentication`);
   }
@@ -11317,6 +11750,14 @@ async function startChannelLoop(options) {
   const dispatched = /* @__PURE__ */ new Set();
   const deliveryStorePath = options.deliveryStorePath || (options.workdir ? join2(options.workdir, ".aw", "channel-delivered-ids.json") : DEFAULT_DELIVERY_STORE_PATH);
   const deliveryStore = options.deliveryStore || await DeliveryStore.load(deliveryStorePath);
+  const log = options.log || (() => {
+  });
+  const presentation = options.cursorPresentation;
+  const cursor = presentation ? new EventCursor(
+    deliveryStorePath,
+    () => options.client.eventCursorScope(presentation),
+    log
+  ) : void 0;
   const undeliveredLogPath = options.undeliveredLogPath || (options.workdir ? join2(options.workdir, ".aw", "channel-undelivered.jsonl") : DEFAULT_UNDELIVERED_LOG_PATH);
   const undeliveredLog = options.undeliveredLog || new UndeliveredLog(undeliveredLogPath);
   const localDecrypt = options.localDecrypt || (options.workdir ? createLocalAWDecryptProvider({
@@ -11344,14 +11785,14 @@ async function startChannelLoop(options) {
       },
       (event) => emitTrace(options, "frame_parsed", event, eventDispatchLane(event)),
       options.streamObserver,
-      { reloadCredentials: options.reloadCredentials }
+      { reloadCredentials: options.reloadCredentials, cursor }
     ),
-    options.log || (() => {
-    })
+    log,
+    cursor
   );
 }
 async function consumeAgentEvents(options, dispatched, events, log = () => {
-}) {
+}, receipts) {
   const lanes = /* @__PURE__ */ new Map();
   const pending = /* @__PURE__ */ new Set();
   for await (const event of events) {
@@ -11360,9 +11801,10 @@ async function consumeAgentEvents(options, dispatched, events, log = () => {
     const previous = lane ? lanes.get(lane) : void 0;
     const job = (previous || Promise.resolve()).then(async () => {
       emitTrace(options, "lane_job_started", event, lane);
-      await dispatchAgentEventWithRetry(options, dispatched, event, log);
+      const applied = await dispatchAgentEventWithRetry(options, dispatched, event, log);
       pruneDispatched(dispatched);
       emitTrace(options, "lane_job_completed", event, lane);
+      return applied;
     }).catch((error) => {
       emitTrace(options, "lane_job_failed", event, lane);
       if (error instanceof RetryableAwakeningError && (event.type === "mail_message" || event.type === "chat_message" || event.type === "room_post") && !options.signal?.aborted) {
@@ -11370,7 +11812,9 @@ async function consumeAgentEvents(options, dispatched, events, log = () => {
       }
       const detail = error instanceof Error ? error.message : String(error);
       log(`aweb: could not process an incoming event: ${detail}; it remains pending`);
+      return false;
     });
+    receipts?.track(job, event);
     pending.add(job);
     if (lane) lanes.set(lane, job);
     void job.finally(() => {
@@ -11379,6 +11823,7 @@ async function consumeAgentEvents(options, dispatched, events, log = () => {
     });
   }
   await Promise.all([...pending]);
+  await receipts?.flush?.();
 }
 function eventDeliveryIntent(event) {
   switch (event.type) {
@@ -11430,6 +11875,8 @@ function eventDispatchLane(event) {
       return "room";
     case "chat_message":
       return `chat:${event.session_id || event.conversation_id || "unknown"}`;
+    case "app_event":
+      return event.event_id ? `app:${event.event_id}` : "";
     default:
       return "";
   }
@@ -11453,8 +11900,7 @@ async function dispatchAgentEventWithRetry(options, dispatched, event, log) {
   while (true) {
     throwIfAborted(options.signal);
     try {
-      await dispatchAgentEvent(options, dispatched, event, log);
-      return;
+      return await applyAgentEvent(options, dispatched, event, log);
     } catch (error) {
       if (!(error instanceof RetryableAwakeningError) || !shouldRetryEvent(event) || attempt >= LANE_RETRY_DELAYS_MS.length) throw error;
       const detail = error.message;
@@ -11464,15 +11910,12 @@ async function dispatchAgentEventWithRetry(options, dispatched, event, log) {
     }
   }
 }
-async function dispatchAgentEvent(options, dispatched, event, log = (message) => console.error(message)) {
+async function applyAgentEvent(options, dispatched, event, log) {
   switch (event.type) {
     case "mail_message":
-      await dispatchMailEvent(options, dispatched, event, log);
-      break;
-    case "chat_message": {
-      await dispatchChatEvent(options, dispatched, event);
-      break;
-    }
+      return dispatchMailEvent(options, dispatched, event, log);
+    case "chat_message":
+      return dispatchChatEvent(options, dispatched, event);
     case "room_post":
       await dispatchRoomPostEvent(options, dispatched, event);
       break;
@@ -11491,16 +11934,16 @@ async function dispatchAgentEvent(options, dispatched, event, log = (message) =>
       });
       break;
     case "app_event":
-      await dispatchAppEvent(options, dispatched, event);
-      break;
+      return dispatchAppEvent(options, dispatched, event);
     default:
       break;
   }
+  return true;
 }
 async function dispatchAppEvent(options, dispatched, event) {
-  if (!event.event_id) return;
+  if (!event.event_id) return false;
   const key = dispatchKey("app", event.app_event_type || "app_event", event.event_id);
-  if (dispatched.has(key) || options.deliveryStore?.has(key)) return;
+  if (dispatched.has(key) || options.deliveryStore?.has(key)) return true;
   const meta = {
     type: event.app_event_type || "app_event",
     event_id: event.event_id,
@@ -11519,14 +11962,19 @@ async function dispatchAppEvent(options, dispatched, event) {
     meta
   });
   await persistDeliveryMark(options, dispatched, key, event, eventDispatchLane(event));
+  return true;
 }
 async function dispatchMailEvent(options, dispatched, event, log) {
+  if (options.cursorPresentation && !event.message_id?.trim()) return false;
+  let applied = true;
   emitTrace(options, "exact_fetch_started", event, "mail");
-  const messages = await fetchInbox(options.client, true, MAIL_FETCH_LIMIT, event.message_id, log, options.self);
+  const messages = await fetchInbox(options.client, true, MAIL_FETCH_LIMIT, event.message_id, log, options.self, options.signal);
   emitTrace(options, "exact_fetch_completed", event, "mail");
+  const presentationRoster = options.trust.newPresentationRoster?.();
   for (const msg of messages) {
     const messageEvent = eventForMessage(event, msg.message_id, msg.conversation_id);
     if (msg.verification_error) {
+      applied = false;
       try {
         await options.undeliveredLog?.record({
           messageID: msg.message_id,
@@ -11552,10 +12000,12 @@ async function dispatchMailEvent(options, dispatched, event, log) {
     }
     const transport = { message_id: msg.message_id };
     if (conversationID) transport.conversation_id = conversationID;
+    const encrypted = isEncryptedMessage(msg);
     emitTrace(options, "decrypt_started", messageEvent, "mail");
     const decrypt = await resolveMailForDelivery(options, msg);
     emitTrace(options, "decrypt_completed", messageEvent, "mail");
     if (!decrypt) {
+      applied = false;
       await deliverAwakening(options, presentMessageAwakening({
         kind: "mail",
         content: "",
@@ -11574,7 +12024,8 @@ async function dispatchMailEvent(options, dispatched, event, log) {
       msg.to_did,
       msg.to_stable_id,
       messageEvent,
-      "mail"
+      "mail",
+      presentationRoster
     );
     emitTrace(options, "trust_completed", messageEvent, "mail");
     msg.verification_status = trust.status;
@@ -11588,6 +12039,7 @@ async function dispatchMailEvent(options, dispatched, event, log) {
     };
     if (msg.subject) meta.subject = msg.subject;
     if (msg.priority && msg.priority !== "normal") meta.priority = msg.priority;
+    if (encrypted) Object.assign(meta, { encrypted: "true", decrypted: "true" });
     Object.assign(meta, senderMembershipMetadata(msg.sender_membership));
     emitTrace(options, "notification_started", messageEvent, "mail");
     await deliverAwakening(options, presentMessageAwakening({
@@ -11604,6 +12056,7 @@ async function dispatchMailEvent(options, dispatched, event, log) {
       emitTrace(options, "ack_completed", messageEvent, "mail");
     }
   }
+  return applied;
 }
 async function dispatchRoomPostEvent(options, dispatched, event) {
   if (!options.teamID || event.team_id !== options.teamID || !event.room_id || !event.message_id) {
@@ -11633,11 +12086,13 @@ async function dispatchRoomPostEvent(options, dispatched, event) {
   await ackRoomNotice(options.client, post.message_id);
 }
 async function dispatchChatEvent(options, dispatched, event) {
-  if (!event.session_id) return;
+  if (!event.session_id) return false;
+  let applied = true;
   const lane = eventDispatchLane(event);
   emitTrace(options, "exact_fetch_started", event, lane);
-  const messages = await fetchHistory(options.client, event.session_id, true, CHAT_FETCH_LIMIT, event.message_id);
+  const messages = await fetchHistory(options.client, event.session_id, true, CHAT_FETCH_LIMIT, event.message_id, options.signal);
   emitTrace(options, "exact_fetch_completed", event, lane);
+  const presentationRoster = options.trust.newPresentationRoster?.();
   const presentedMessageIds = [];
   for (const msg of messages) {
     const conversationID = msg.conversation_id || event.conversation_id || event.session_id;
@@ -11650,10 +12105,12 @@ async function dispatchChatEvent(options, dispatched, event) {
     }
     const transport = { session_id: event.session_id, message_id: msg.message_id };
     if (conversationID) transport.conversation_id = conversationID;
+    const encrypted = isEncryptedMessage(msg);
     emitTrace(options, "decrypt_started", messageEvent, lane);
     const decrypt = await resolveChatForDelivery(options, event.session_id, msg);
     emitTrace(options, "decrypt_completed", messageEvent, lane);
     if (!decrypt) {
+      applied = false;
       await deliverAwakening(options, presentMessageAwakening({
         kind: "chat",
         content: "",
@@ -11672,7 +12129,8 @@ async function dispatchChatEvent(options, dispatched, event) {
       msg.to_did,
       msg.to_stable_id,
       messageEvent,
-      lane
+      lane,
+      presentationRoster
     );
     emitTrace(options, "trust_completed", messageEvent, lane);
     msg.verification_status = trust.status;
@@ -11686,6 +12144,7 @@ async function dispatchChatEvent(options, dispatched, event) {
     };
     if (event.sender_waiting) meta.sender_waiting = "true";
     if (msg.sender_leaving) meta.sender_leaving = "true";
+    if (encrypted) Object.assign(meta, { encrypted: "true", decrypted: "true" });
     Object.assign(meta, senderMembershipMetadata(msg.sender_membership));
     emitTrace(options, "notification_started", messageEvent, lane);
     await deliverAwakening(options, presentMessageAwakening({
@@ -11698,11 +12157,12 @@ async function dispatchChatEvent(options, dispatched, event) {
     await persistDeliveryMark(options, dispatched, key, messageEvent, lane);
     presentedMessageIds.push(msg.message_id);
   }
-  if (presentedMessageIds.length > 0) {
+  if (options.chatAcknowledgment !== "manual" && presentedMessageIds.length > 0) {
     emitTrace(options, "ack_started", event, lane);
     await markRead(options.client, event.session_id, presentedMessageIds);
     emitTrace(options, "ack_completed", event, lane);
   }
+  return applied;
 }
 async function commitPinStore(options) {
   const writer = options.pinStoreWriter || createLocalAWPinStoreWriter({
@@ -11719,7 +12179,7 @@ async function commitPinStore(options) {
     throw error;
   }
 }
-async function normalizeAndPersistMessageTrust(options, msg, fromAlias, fromAddress, toDID, toStableID, event, lane) {
+async function normalizeAndPersistMessageTrust(options, msg, fromAlias, fromAddress, toDID, toStableID, event, lane, presentationRoster) {
   const trustAddress = senderTrustAddress(fromAlias, fromAddress);
   const resolveTrustMetadata = options.trust.resolveTrustMetadata;
   let attempt = 0;
@@ -11737,6 +12197,8 @@ async function normalizeAndPersistMessageTrust(options, msg, fromAlias, fromAddr
         // signed-envelope normalization cannot supply membership authority.
         senderAddress: fromAddress?.trim() || (msg.signed_from?.includes("/") ? msg.signed_from : ""),
         senderMembership: msg.sender_membership,
+        senderIdChain: msg.id_chain,
+        presentationRoster,
         senderTeamID: msg.signed_from_team_id,
         projectedSenderDID: msg.projected_from_did,
         pinStore: options.pinStore,
@@ -11981,7 +12443,7 @@ async function main() {
     return { ...loaded, registryURL: init.registry };
   };
   const config = await load2();
-  const client = createChannelClient(config);
+  const client = createChannelClient(config, createLocalAWStandingSource({ workdir, awCommand: init.aw_command, identityHome: init.identity_home, teamID: config.teamID }));
   const abort = new AbortController();
   process.once("SIGINT", () => abort.abort());
   process.once("SIGTERM", () => abort.abort());
@@ -11993,7 +12455,7 @@ async function main() {
     process.exit(1);
   }, () => loadPinStore(init.pin_store_path));
   if (!pinStore) return;
-  const trust = new SenderTrustManager(client, createRegistryResolver(config), config.teamID, config.did, config.stableID);
+  const trust = new SenderTrustManager(client, createRegistryResolver({ ...config, defaultRegistryURL: null }), config.teamID, config.did, config.stableID);
   const self = { alias: config.alias, address: config.address, did: config.did, stableID: config.stableID };
   await startChannelLoop({
     client,
@@ -12022,8 +12484,10 @@ async function main() {
     // The integration acks mail itself once it has handled the message
     // (aweb mail ack), so refused or failed mail stays unread and can be
     // recovered from the inbox. The delivery store keeps this channel from
-    // presenting it again. Chat is marked read on presentation, as core does.
+    // presenting it again. Chat is marked read on presentation, as core does,
+    // unless the integration says it marks that itself too (aweb chat read).
     mailAcknowledgment: "manual",
+    chatAcknowledgment: process.env.AWEB_CHANNEL_CHAT_READ === "manual" ? "manual" : "delivery",
     deliveryStorePath: init.delivery_store_path,
     undeliveredLogPath: init.undelivered_log_path,
     localDecrypt: createLocalAWDecryptProvider({ workdir, awCommand: init.aw_command, identityHome: init.identity_home, teamID: config.teamID }),

@@ -10,6 +10,7 @@ import (
 
 	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/spf13/cobra"
 )
@@ -17,7 +18,7 @@ import (
 // mailSendFlags are aw's mail send flags (cli/go/cmd/aw/mail.go:1045-1058).
 type mailSendFlags struct {
 	to, toDID, toAddress, subject, body, bodyFile, priority, conversationID string
-	human, humanDomain                                                      string
+	human, humanDomain, parent, messageID                                   string
 	e2ee, plaintext                                                         bool
 }
 
@@ -60,9 +61,25 @@ func newMailSendCmd() *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			text, err := resolveMailBody(f.body, f.bodyFile)
+			messageID, err := chosenMessageID(cmd, f.messageID)
 			if err != nil {
 				return err
+			}
+			var parent string
+			if cmd.Flags().Changed("parent") {
+				var err error
+				if parent, err = parentFlag(f.parent); err != nil {
+					return err
+				}
+			}
+			parentOnly := parent != "" && strings.TrimSpace(f.conversationID) != "" &&
+				!cmd.Flags().Changed("body") && !cmd.Flags().Changed("body-file")
+			text := parentLinePrefix + parent
+			if !parentOnly {
+				var err error
+				if text, err = resolveMailBody(f.body, f.bodyFile); err != nil {
+					return err
+				}
 			}
 			targetKind, targetValue, err := resolveMailTarget(f)
 			if err != nil {
@@ -73,6 +90,10 @@ func newMailSendCmd() *cobra.Command {
 			}
 			recipientLabel := targetValue
 			choice := e2eeFlagChoice(cmd, f.e2ee, f.plaintext)
+			byStableTeamID := targetKind == "did" && strings.HasPrefix(targetValue, "did:aw:") && cmd.Flags().Changed("to-did")
+			if byStableTeamID && choice == awid.E2EERequired {
+				return usage("encrypted first contact requires a concrete recipient address; use --to-address")
+			}
 			ctx := commandContext(cmd)
 			// A new plaintext thread reads no keys, as aw's does; a
 			// continuation may inherit encryption, and --e2ee requires it.
@@ -99,8 +120,14 @@ func newMailSendCmd() *cobra.Command {
 				Priority:       awid.MessagePriority(f.priority),
 				ConversationID: strings.TrimSpace(f.conversationID),
 			}
+			chooseMessageID(req, messageID)
 			if targetKind != "conversation" {
 				if err := startNewThread(req); err != nil {
+					return err
+				}
+			}
+			if parent != "" {
+				if err := checkThreadParent(ctx, c, req.ConversationID, parent); err != nil {
 					return err
 				}
 			}
@@ -134,7 +161,15 @@ func newMailSendCmd() *cobra.Command {
 					targetKind, targetValue = kind, value
 				}
 			case "did":
-				req.ToDID = targetValue
+				if byStableTeamID {
+					key, err := mailTeamRecipientKey(ctx, c, targetValue, teamServiceResolver)
+					if err != nil {
+						return err
+					}
+					req.ToStableID, req.ToDID = targetValue, key
+				} else {
+					req.ToDID = targetValue
+				}
 			case "address":
 				req.ToAddress = targetValue
 			}
@@ -144,14 +179,14 @@ func newMailSendCmd() *cobra.Command {
 				}
 			}
 			req.EncryptE2EE, req.E2EEInherited = encrypt, inherited
-			var resp *awid.SendMessageResponse
-			if targetKind == "alias" {
-				resp, err = c.SendMessage(ctx, req)
-			} else {
-				resp, err = c.SendMessageByIdentity(ctx, req)
-			}
+			resp, err := sendMailWithParent(func(req *awid.SendMessageRequest) (*awid.SendMessageResponse, error) {
+				if targetKind == "alias" {
+					return c.SendMessage(ctx, req)
+				}
+				return c.SendMessageByIdentity(ctx, req)
+			}, req, parent, parentOnly)
 			if err != nil {
-				if targetKind == "conversation" {
+				if targetKind == "conversation" || isChosenSendOutcome(err) {
 					return err
 				}
 				return networkError(err, targetValue)
@@ -159,24 +194,30 @@ func newMailSendCmd() *cobra.Command {
 			if err := newThreadAnswered(req, resp); err != nil {
 				return err
 			}
+			warnBodyNotCompared(cmd, resp)
 			return printOutput(cmd, resp, func(any) string {
+				if line := sentBeforeLine(resp); line != "" {
+					return line
+				}
 				if targetKind == "conversation" {
 					return fmt.Sprintf("Sent mail in conversation %s (message_id=%s)\n", targetValue, resp.MessageID)
 				}
-				return fmt.Sprintf("Started a new thread with %s: \"%s\" (conversation_id=%s, message_id=%s)\n", termtext.Line(recipientLabel), termtext.Line(strings.TrimSpace(f.subject)), resp.ConversationID, resp.MessageID)
+				return newThreadSent(recipientLabel, f.subject, resp.ConversationID, resp.MessageID, mailSelectionOf(cmd))
 			})
 		},
 	}
 	cmd.Flags().StringVar(&f.to, "to", "", "Recipient name within the active team, or a routable address")
-	cmd.Flags().StringVar(&f.toDID, "to-did", "", "Recipient stable identity (did:aw:...)")
+	cmd.Flags().StringVar(&f.toDID, "to-did", "", "Recipient key DID, or a verified teammate's stable DID for a new plaintext thread")
 	cmd.Flags().StringVar(&f.toAddress, "to-address", "", "Recipient address (domain/name)")
 	cmd.Flags().StringVar(&f.subject, "subject", "", "Title of the new thread (required with a recipient)")
 	cmd.Flags().StringVar(&f.body, "body", "", "Body (inline; prefer --body-file)")
 	cmd.Flags().StringVar(&f.bodyFile, "body-file", "", "Read the message body from this file")
 	cmd.Flags().StringVar(&f.priority, "priority", "normal", "Priority: low|normal|high|urgent")
+	cmd.Flags().StringVar(&f.parent, "parent", "", "Parent conversation ID, or none to clear")
 	cmd.Flags().StringVar(&f.conversationID, "conversation-id", "", "Existing mail conversation to continue (no recipient or --subject)")
 	cmd.Flags().BoolVar(&f.plaintext, "plaintext", false, "Send explicit server-readable plaintext mail (the default for a new conversation; --conversation-id inherits its conversation's encryption, and is plaintext, with a notice, when that cannot be read or this identity cannot encrypt)")
 	cmd.Flags().BoolVar(&f.e2ee, "e2ee", false, "Send E2E encrypted mail; fails closed if encryption keys are missing")
+	addMessageIDFlag(cmd, &f.messageID)
 	addPersonFlags(cmd, &f.human, &f.humanDomain, "Send")
 	return cmd
 }
@@ -249,8 +290,11 @@ func startNewThread(req *awid.SendMessageRequest) error {
 
 // newThreadAnswered is aw's (cli/go/cmd/aw/mail.go:118-126): a server that
 // answered a new thread with another conversation is refused without retry.
+//
+// A mail sent before under a chosen message ID is in the thread that its
+// first send opened: a retry does not know it, and the read by ID names it.
 func newThreadAnswered(req *awid.SendMessageRequest, resp *awid.SendMessageResponse) error {
-	if req.NewConversation && resp.ConversationID != req.ConversationID {
+	if req.NewConversation && resp.ConversationID != req.ConversationID && !sentBefore(resp) {
 		return fmt.Errorf("server does not support new conversations: returned a different conversation_id; the message may already have been sent; do not retry automatically")
 	}
 	return nil
@@ -318,19 +362,10 @@ func agentListRecipient(alias string, agent awid.AgentView) (*awid.ConfirmedReci
 	return recipient, nil
 }
 
-// clientAgentForAlias is aw's (cli/go/cmd/aw/helpers.go:600-615).
+// clientAgentForAlias is aw's (cli/go/cmd/aw/helpers.go:600-615), read by
+// key instead of from the whole roster (aweb-aegq.4.9).
 func clientAgentForAlias(ctx context.Context, c *aweb.Client, targetAlias string) (awid.AgentView, bool, error) {
-	resp, err := c.Client.ListAgents(ctx)
-	if err != nil {
-		return awid.AgentView{}, false, err
-	}
-	targetAlias = strings.TrimSpace(targetAlias)
-	for _, agent := range resp.Agents {
-		if strings.TrimSpace(agent.Alias) == targetAlias {
-			return agent, true, nil
-		}
-	}
-	return awid.AgentView{}, false, nil
+	return c.Client.TeamMemberByAlias(ctx, targetAlias)
 }
 
 // recipientLookupError is aw's (cli/go/cmd/aw/helpers.go:596-598).
@@ -411,9 +446,22 @@ func networkError(err error, target string) error {
 	}
 	var recipientErr *awid.RecipientResolutionError
 	if errors.As(err, &recipientErr) {
+		// An address whose registry is the frozen one is refused by name
+		// (aweb-cli.md §3).
+		var frozen *registrysel.FrozenRegistryError
+		if errors.As(err, &frozen) {
+			return refuse("registry_frozen", "%s cannot be sent to: %v, which the clean client never uses.", target, frozen)
+		}
 		return err
 	}
 	code, ok := awid.HTTPStatusCode(err)
+	// The service refuses mail to its own sender, saying why and what to do
+	// (aweb-aegn.16); that sentence is the whole answer.
+	if ok && code == http.StatusBadRequest && httpErrorReason(err) == "self_send" {
+		if detail := awid.DescribeError(err).Detail; detail != "" && detail != "self_send" {
+			return &plainRefusal{text: termtext.Line(detail), err: err}
+		}
+	}
 	if ok && code == http.StatusNotFound {
 		switch httpErrorReason(err) {
 		case "recipient_identity_not_found":
@@ -442,4 +490,15 @@ func httpErrorReason(err error) string {
 		return ""
 	}
 	return strings.TrimSpace(envelope.Reason)
+}
+
+// newThreadSent is what a new thread's send says (the first-run analysis,
+// J35): to whom it went, where the answer comes and how to read it, and the
+// ids on a trailing Detail line; --json has them as fields. The inbox
+// command repeats the mailbox selection the send was made with, as the
+// answer comes to that mailbox (aweb-expert-reviewer's second return of
+// PR 565, item 2).
+func newThreadSent(recipient, subject, conversationID, messageID string, selection mailSelection) string {
+	return fmt.Sprintf("Sent to %s: \"%s\". The answer comes by mail; read it with:\n\n  aweb mail inbox%s\n\nDetail: conversation_id=%s, message_id=%s\n",
+		termtext.Line(recipient), termtext.Line(strings.TrimSpace(subject)), selection.flags(), conversationID, messageID)
 }

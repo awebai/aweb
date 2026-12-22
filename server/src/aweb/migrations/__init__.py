@@ -15,6 +15,20 @@ from pgdbm import AsyncDatabaseManager, AsyncMigrationManager
 
 from aweb_naapp.hooks.owner_act_nonces import MIGRATIONS_MODULE, MIGRATIONS_PATH
 
+from .chat_participant_state import (
+    backfill_chat_participant_state,
+    has_unbackfilled_chat_state,
+)
+from .mail_conversation_summary import backfill_mail_summary, has_pending_mail_summary
+from .mail_thread_state_evidence import (
+    backfill_thread_evidence,
+    has_pending_thread_evidence,
+)
+from .thread_state_notices import (
+    classify_stored_thread_state_notices,
+    has_unclassified_thread_state_notices,
+)
+
 logger = logging.getLogger(__name__)
 
 __all__ = [
@@ -49,17 +63,35 @@ class AppliedNativeMigrations:
 @dataclass(frozen=True)
 class PendingNativeMigrations:
     pending: tuple[NativeMigration, ...]
+    pending_thread_state_notices: bool = False
+    pending_mail_summary: bool = False
+    pending_chat_state: bool = False
+    pending_thread_evidence: bool = False
 
     @property
     def ready(self) -> bool:
         """Whether every module in the native migration inventory is applied."""
-        return not self.pending
+        return (
+            not self.pending
+            and not self.pending_thread_state_notices
+            and not self.pending_mail_summary
+            and not self.pending_chat_state
+            and not self.pending_thread_evidence
+        )
 
     @property
     def message(self) -> str:
         """Describe the migration readiness result with an actionable missing-module list."""
         if self.ready:
             return "Native migrations are current."
+        if self.pending_thread_state_notices:
+            return "Pending thread state notice classification. Run apply_native_migrations(db) before serving traffic."
+        if self.pending_mail_summary:
+            return "Pending mail conversation summary backfill. Run apply_native_migrations(db) before serving traffic."
+        if self.pending_chat_state:
+            return "Pending chat participant state backfill. Run apply_native_migrations(db) before serving traffic."
+        if self.pending_thread_evidence:
+            return "Pending mail thread state evidence backfill. Run apply_native_migrations(db) before serving traffic."
         names = ", ".join(
             f"{item.module_name}/{item.filename}" for item in self.pending
         )
@@ -115,6 +147,11 @@ async def apply_native_migrations(db: AsyncDatabaseManager) -> AppliedNativeMigr
     for module in native_migration_modules():
         try:
             result = await _manager(db, module).apply_pending_migrations()
+            if module.module_name == "aweb-aweb":
+                await classify_stored_thread_state_notices(db)
+                await backfill_mail_summary(db)
+                await backfill_chat_participant_state(db)
+                await backfill_thread_evidence(db)
         except Exception as exc:
             logger.exception("Native migration apply failed for %s", module.module_name)
             raise NativeMigrationError(
@@ -157,4 +194,22 @@ async def pending_native_migrations(
         pending.extend(
             NativeMigration(module.module_name, item.filename) for item in migrations
         )
-    return PendingNativeMigrations(tuple(pending))
+    if pending:
+        return PendingNativeMigrations(tuple(pending))
+    try:
+        pending_notices = await has_unclassified_thread_state_notices(db)
+        pending_mail_summary = await has_pending_mail_summary(db)
+        pending_chat_state = await has_unbackfilled_chat_state(db)
+        pending_evidence = await has_pending_thread_evidence(db)
+    except Exception as exc:
+        logger.exception(
+            "Could not check the native data backfills (thread state notices, mail summary, chat state, thread state evidence)"
+        )
+        raise NativeMigrationError(operation="check", module_name="aweb-aweb") from exc
+    return PendingNativeMigrations(
+        (),
+        pending_thread_state_notices=pending_notices,
+        pending_mail_summary=pending_mail_summary,
+        pending_chat_state=pending_chat_state,
+        pending_thread_evidence=pending_evidence,
+    )

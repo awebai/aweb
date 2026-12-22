@@ -345,7 +345,9 @@ async def get_contact_addresses(
 
 class IdentityContactMatch(Enum):
     MATCHED = auto()
+    DOMAIN_MATCHED = auto()
     NEEDS_BINDING = auto()
+    CONFLICTING_BINDING = auto()
     NOT_FOUND = auto()
 
 
@@ -382,6 +384,8 @@ async def identity_contact_match(
         return IdentityContactMatch.MATCHED
     if any(row["contact_did_aw"] is None for row in rows):
         return IdentityContactMatch.NEEDS_BINDING
+    if rows:
+        return IdentityContactMatch.CONFLICTING_BINDING
     return IdentityContactMatch.NOT_FOUND
 
 
@@ -633,13 +637,13 @@ async def resolve_handle_contact_agent(
               AND {current_member_sql("a")}
               AND a.identity_scope = 'global'
               AND {verified_key_sql("a")}
-              AND a.address LIKE $1
+              AND starts_with(a.address, $1)
             GROUP BY a.agent_id, a.team_id, a.did_key, a.did_aw, a.address, a.alias,
                      a.identity_scope, a.status, a.created_at
             ORDER BY last_seen_at DESC NULLS LAST, a.created_at ASC
             LIMIT 1
             """,
-            f"{namespace}/%",
+            f"{namespace}/",
         )
     if row is None:
         return None

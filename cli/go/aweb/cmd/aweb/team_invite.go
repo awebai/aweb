@@ -36,6 +36,8 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/orgcreate"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/spf13/cobra"
@@ -100,8 +102,8 @@ type teamInvitation struct {
 }
 
 func newTeamCommand() *cobra.Command {
-	team := &cobra.Command{Use: "team", Short: "Invite a person into a team, and join one"}
-	team.AddCommand(newTeamInviteCmd(), newTeamInviteAgentCmd(), newTeamJoinCmd())
+	team := &cobra.Command{Use: "team", Short: "Invite a person into a team, join one, connect to it, and remove a person"}
+	team.AddCommand(newTeamInviteCmd(), newTeamInviteAgentCmd(), newTeamJoinCmd(), newTeamConnectCmd(), newTeamRemoveCmd())
 	return team
 }
 
@@ -120,6 +122,9 @@ func newTeamInviteCmd() *cobra.Command {
 			"name another), as a member of the organisation's admin team (--admission-team\n" +
 			"names another). Give the printed invitation to them privately; they accept it\n" +
 			"with `aweb team join`.\n\n" +
+			"On your own domain, on the machine you made your organisation on, invite a\n" +
+			"person by the ID that `aweb who` shows them:\n\n" +
+			"  aweb team invite did:aw:... --human-domain pilot.aweb.ai --name bob\n\n" +
 			"In the home that holds the team's key, invite a person by the ID they hold: their\n" +
 			"did:aw with --human-domain, the domain that issued it, or their address. Their\n" +
 			"current key is read at their own issuer, and the team's certificate for that ID\n" +
@@ -155,7 +160,12 @@ func newTeamInviteCmd() *cobra.Command {
 			if err := checkInviteRecipient(request.Recipient); err != nil {
 				return err
 			}
-			if cmd.Flags().Changed("founder-home") {
+			if !cmd.Flags().Changed("founder-home") && request.Registry == "" {
+				if founderHome, err = founderInvites(cmd, &request); err != nil {
+					return err
+				}
+			}
+			if founderHome != "" || cmd.Flags().Changed("founder-home") {
 				if err := founderHomeSelection(cmd); err != nil {
 					return err
 				}
@@ -176,7 +186,7 @@ func newTeamInviteCmd() *cobra.Command {
 			return printOutput(cmd, out, formatTeamInvite)
 		},
 	}
-	cmd.Flags().StringVar(&request.Team, "team", "", "The team, as name:domain (by email: the one you are in, besides the admin team)")
+	cmd.Flags().StringVar(&request.Team, "team", "", "The team, as name:domain (by email: its name is enough, and the one you are in is meant without it)")
 	cmd.Flags().StringVar(&request.HumanDomain, "human-domain", "", "The domain that issued the person's did:aw")
 	cmd.Flags().StringVar(&request.Name, "name", "", "The person's name in the team (an address's name by default)")
 	cmd.Flags().StringVar(&request.Registry, "registry", "", "The team's registry, when this home records none for it")
@@ -186,6 +196,42 @@ func newTeamInviteCmd() *cobra.Command {
 	cmd.Flags().StringVar(&service, "service", "", "By email: the team's service, when you want to name it")
 	cmd.Flags().StringVar(&admissionTeam, "admission-team", "", "By email: your team holding the organisation's admission authority (its admin team by default)")
 	return cmd
+}
+
+// foundedHere reports whether the person signed in here founded domain.
+func foundedHere(domain string) bool {
+	selection, err := personlocal.Selected()
+	return err == nil && selection.Kind == "founder" && selection.Domain == domain
+}
+
+// founderInvites is the founding's home of the person signed in here, for an
+// invitation into a team of their domain from no other home, and completes
+// request's team: main without one. It is empty where that is not who
+// invites. The founder must be at the terminal.
+func founderInvites(cmd *cobra.Command, request *teamInviteRequest) (string, error) {
+	home, err := resolveHome(cmd)
+	if err != nil || !noHome(home) {
+		return "", err
+	}
+	selection, err := personlocal.Selected()
+	if err != nil || selection.Kind != "founder" {
+		return "", nil
+	}
+	team := strings.TrimSpace(request.Team)
+	if team == "" {
+		team = orgcreate.MainTeam
+	}
+	if !strings.Contains(team, ":") {
+		team = awid.BuildTeamID(selection.Domain, team)
+	}
+	if domain, _, err := awid.ParseTeamID(team); err != nil || domain != selection.Domain {
+		return "", nil
+	}
+	if _, err := signedInPerson(cmd, selection); err != nil {
+		return "", err
+	}
+	request.Team = team
+	return selection.Home, nil
 }
 
 // emailedInvite reports whether recipient is an email address invited by a
@@ -234,7 +280,8 @@ func newTeamJoinCmd() *cobra.Command {
 			"machine; with nobody signed in, an invitation sent to your email address\n" +
 			"(--address) gets you an ID first, and you enter the code we email you.\n\n" +
 			"--human and --human-domain join as another person on this machine. --name is\n" +
-			"your name in the team, when the invitation leaves it to you. Joining connects\n" +
+			"your name in the team, when the invitation leaves it to you and the part of\n" +
+			"your address before the @ is not it. Joining connects\n" +
 			"you to the team's service, so your teammates can write to you." + humanSigningHelp,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -282,13 +329,17 @@ func newTeamJoinCmd() *cobra.Command {
 				return err
 			}
 			out.Connected = connectJoined(cmd.Context(), person, "", out.TeamID, teamServiceResolver, cmd.ErrOrStderr())
-			return printOutput(cmd, out, formatTeamJoin)
+			if err := printOutput(cmd, out, formatTeamJoin); err != nil {
+				return err
+			}
+			startJoined(cmd.Context(), person, out.TeamID, teamServiceResolver, cmd.ErrOrStderr())
+			return nil
 		},
 	}
 	addPersonFlags(cmd, &human, &humanDomain, "Join")
 	cmd.Flags().BoolVar(&hosted, "hosted", false, "The invitation is a hosted team's; join knows one without being told")
 	cmd.Flags().StringVar(&address, "address", "", "With --hosted: the email address the invitation was sent to")
-	cmd.Flags().StringVar(&name, "name", "", "With --hosted: your name in the team, when the invitation leaves it to you")
+	cmd.Flags().StringVar(&name, "name", "", "With --hosted: your name in the team, when the invitation leaves it to you (the part of your address before the @)")
 	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Minute, "With --hosted: how long to wait for sign-in and admission")
 	cmd.Flags().StringVar(&hostedFlags.Service, "service", "", "With --hosted: the hosted service, which must be the invitation's")
 	cmd.Flags().StringVar(&hostedFlags.Registry, "registry", "", "With --hosted and no --human: the registry a new ID is enrolled at")
@@ -425,6 +476,10 @@ type invitedPerson struct {
 // resolveInvitedPerson reads id at the registry domain's _awid record names,
 // and verifies its registered chain there as a current human's of domain.
 func resolveInvitedPerson(ctx context.Context, resolver awid.TXTResolver, id, domain string) (invitedPerson, error) {
+	return resolveRegisteredPerson(ctx, resolver, id, domain, false)
+}
+
+func resolveRegisteredPerson(ctx context.Context, resolver awid.TXTResolver, id, domain string, reportOwnerStatus bool) (invitedPerson, error) {
 	registry, err := registrysel.DomainRegistry(ctx, resolver, domain, "")
 	if err != nil {
 		return invitedPerson{}, fmt.Errorf("the person's issuer %s names no usable registry: %w", domain, err)
@@ -438,15 +493,44 @@ func resolveInvitedPerson(ctx context.Context, resolver awid.TXTResolver, id, do
 		return invitedPerson{}, err
 	}
 	subject := awid.IDChainSubject{ID: id, DIDKey: didKey}
-	chain, err := awid.RegisteredIDChain(status.IDChainEvidence(ctx, nil, subject, domain).Status, id)
+	readEvidence := func(chain map[string]any) (*awid.IDChainEvidence, error) {
+		if !reportOwnerStatus {
+			return status.IDChainEvidence(ctx, chain, subject, domain), nil
+		}
+		evidence, err := status.ReadIDChainEvidence(ctx, chain, subject, domain)
+		if err != nil {
+			return nil, permanentOwnerStatusFailure(err)
+		}
+		return evidence, nil
+	}
+	evidence, err := readEvidence(nil)
 	if err != nil {
+		return invitedPerson{}, err
+	}
+	chain, err := awid.RegisteredIDChain(evidence.Status, id)
+	if err != nil {
+		if reportOwnerStatus {
+			if errors.Is(err, awid.ErrMalformedIDStatus) {
+				return invitedPerson{}, permanentOwnerStatusFailure(err)
+			}
+			// An absent row in the raw status can mean omission or an explicit
+			// missing assertion. Only the checked snapshot distinguishes them.
+			return invitedPerson{}, permanentOwnerChainRefusal(awid.CheckIDChain(nil, subject, evidence, domain), evidence, domain, id)
+		}
 		return invitedPerson{}, fmt.Errorf("%s is not a registered ID of %s at %s: %w", id, domain, registry, err)
 	}
-	verdict := awid.VerifyIDChain(chain, subject, status.IDChainEvidence(ctx, chain, subject, domain), domain)
-	if verdict.IdentityValid == nil || !*verdict.IdentityValid {
-		return invitedPerson{}, fmt.Errorf("%s is not a current ID of %s at %s: %s", id, domain, registry, verdict.Reason)
+	evidence, err = readEvidence(chain)
+	if err != nil {
+		return invitedPerson{}, err
 	}
-	if verdict.Kind == nil || *verdict.Kind != "human" {
+	verdict := awid.CheckIDChain(chain, subject, evidence, domain)
+	if verdict.IdentityValid == nil || !*verdict.IdentityValid {
+		if reportOwnerStatus {
+			return invitedPerson{}, permanentOwnerChainRefusal(verdict, evidence, domain, id)
+		}
+		return invitedPerson{}, fmt.Errorf("%s is not a current ID of %s at %s: %s", id, domain, registry, verdict.Refusal)
+	}
+	if verdict.Kind == nil || *verdict.Kind != awid.IDCertificateKindHuman {
 		return invitedPerson{}, refuse("not_a_person", "%s is not a person's ID: a team invitation is for a person", id)
 	}
 	return invitedPerson{id: id, didKey: didKey, domain: domain}, nil

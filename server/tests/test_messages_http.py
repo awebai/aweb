@@ -8377,6 +8377,11 @@ async def test_send_message_to_address_local_ephemeral_without_route_is_not_rout
         == "otherco.com/bob is not a registered address. A local identity has no address and is reachable only from inside its own team, by alias; a global identity is reachable by address once one is assigned. Check the address or use a teammate alias and retry."
     )
     assert await env.db.fetch_value("SELECT count(*) FROM {{tables.messages}}") == 0
+    # A teammate reaches bob by alias. (bob mailing his own alias is a
+    # self-send, refused since aweb-aegn.16.)
+    carol = await admitted_local_recipient(
+        server, team="eng:otherco.com", alias="carol"
+    )
     member_body = json.dumps(
         {"to_alias": "bob", "subject": "same-team", "body": "allowed"}
     ).encode()
@@ -8385,7 +8390,7 @@ async def test_send_message_to_address_local_ephemeral_without_route_is_not_rout
         content=member_body,
         headers={
             **_signed_team_headers(
-                bob.sk, bob.did, bob.team, bob.certificate, member_body
+                carol.sk, carol.did, carol.team, carol.certificate, member_body
             ),
             "Content-Type": "application/json",
         },

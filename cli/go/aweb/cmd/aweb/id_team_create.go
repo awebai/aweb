@@ -34,6 +34,7 @@ type idTeamCreateOutput struct {
 	TeamDIDKey  string `json:"team_did_key"`
 	TeamKeyPath string `json:"team_key_path"`
 	RegistryURL string `json:"registry_url,omitempty"`
+	ServiceURL  string `json:"service_url,omitempty"`
 }
 
 type idTeamCreateRequest struct {
@@ -60,7 +61,8 @@ func newTeamCreateCmd() *cobra.Command {
 			"the registry pins the team to it, so the same command completes an\n" +
 			"interrupted create.\n\n" +
 			"With --founder-home, an own-domain founding's home is that home: its retained\n" +
-			"controller creates the team at the founding's registry, with the founder in it.\n\n" +
+			"controller creates the team at the founding's registry, with the founder in it,\n" +
+			"and the service of the founding's admin team serves it.\n\n" +
 			"Where a service holds your organisation's keys, you (--human, --human-domain name\n" +
 			"another person) ask your acting team's\n" +
 			"service to create the team in the acting team's namespace, as their member\n" +
@@ -116,6 +118,11 @@ func newTeamCreateCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if founder {
+				if out.ServiceURL, err = serveFounderTeam(cmd.Context(), founderHome, out.TeamID, request.Resolver, cmd.ErrOrStderr()); err != nil {
+					return fmt.Errorf("team %s is made, but could not be connected to its service; run the same command again: %w", out.TeamID, err)
+				}
+			}
 			return printOutput(cmd, out, formatIDTeamCreate)
 		},
 	}
@@ -143,6 +150,11 @@ func signedInCreator(cmd *cobra.Command) (*personlocal.Selection, error) {
 	}
 	if err != nil {
 		return nil, err
+	}
+	if selection.Kind == "founder" {
+		if marker := agentRuntimeMarker(); marker != "" {
+			return nil, usage("an agent runtime cannot use the selected founder to create a team (%s is set)", marker)
+		}
 	}
 	return &selection, nil
 }
@@ -434,5 +446,9 @@ func teamKeyForCreate(root, domain, name string) (ed25519.PrivateKey, bool, erro
 
 func formatIDTeamCreate(v any) string {
 	out := v.(idTeamCreateOutput)
-	return fmt.Sprintf("Created team %s\nTeam key: %s\nTeam key file: %s\n", out.TeamID, out.TeamDIDKey, out.TeamKeyPath)
+	text := fmt.Sprintf("Created team %s\nTeam key: %s\nTeam key file: %s\n", out.TeamID, out.TeamDIDKey, out.TeamKeyPath)
+	if out.ServiceURL != "" {
+		text += fmt.Sprintf("Served at: %s\n", out.ServiceURL)
+	}
+	return text
 }

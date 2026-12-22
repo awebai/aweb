@@ -301,7 +301,10 @@ membership is not independent ingress authentication. This model requires the
 private network to be restricted to the operator's services; an operator with
 untrusted private callers needs a different ingress trust boundary. The ASGI
 host must preserve the socket peer: keep Uvicorn's `FORWARDED_ALLOW_IPS` at its
-loopback default rather than adding private ranges or `*`.
+loopback default rather than adding private ranges or `*`. The one exception
+is `*` where the only way in from the internet is a proxy that replaces
+`X-Forwarded-For`, and only the operator's own services can reach the registry
+directly, as in `server/docker-compose.own.yml`.
 
 This selects rate-limit buckets only. Service-token exemptions and route
 authentication and write authority are unchanged. The Cloud resolver remains
@@ -487,12 +490,19 @@ Identity handles within namespaces. `acme.com/alice`.
 
 ```
 POST   /v1/namespaces/{domain}/addresses          Create (controller auth)
-GET    /v1/namespaces/{domain}/addresses           List (public, paginated)
+GET    /v1/namespaces/{domain}/addresses           List (public, paginated; persons left out)
 POST   /v1/namespaces/{domain}/addresses/occupancy Which name keys are held (public)
 GET    /v1/namespaces/{domain}/addresses/{name}    Read global address handle (public resolver)
 PUT    /v1/namespaces/{domain}/addresses/{name}    Compatibility no-op for legacy metadata fields (controller auth)
 DELETE /v1/namespaces/{domain}/addresses/{name}    Delete (controller auth)
 ```
+
+**Persons are not listed.** The anonymous list leaves out every address
+whose `did_aw` is a registered human ID (`id_identities.kind = 'human'`). A
+person's address is theirs to share: resolving an exact name someone was given
+is sharing and stays public, while enumerating the namespace would publish it.
+An owner's complete listing needs an authorised read, which is not yet part of
+the contract.
 
 **Address-read absence compatibility.** A missing address answers HTTP 404
 with `{"detail":{"code":"address_not_found","message":"Address not found"}}`.
@@ -701,6 +711,10 @@ Entry-field values specific to this op:
 - `authorized_by`: equals `new_did_key` — the identity holder
   authorizes its own registration
 - `proof` is signed by the private half of `new_did_key`
+- `state_hash`: the canonical state of this `did_aw` and `new_did_key`. The
+  registry checks the proof first (`401 invalid proof`), then refuses a
+  signed `state_hash` other than that state with `400 state_hash mismatch`
+  before writing anything, as `rotate_key` does
 
 `awid.log.initial_registration_entry(did_key, timestamp=...)` builds these
 entry fields; `log_entry_payload(**entry)` is the signed payload.
@@ -1502,7 +1516,11 @@ range. Caches and relays preserve the observation time.
 For new ordinary effects, the qualified current time must be at or after the
 observation and before both the statement's expiry and the observation plus
 30 seconds. An unprovable time,
-unapplied or stale observation, or unresolved gap refuses. Fetching or
+unapplied or stale observation, or unresolved gap refuses. The aweb server's
+qualified current time is the Linux kernel's clock, read with `adjtimex(2)`,
+within the kernel's own bound on its error. It is unprovable while the kernel
+says that the clock is not synchronised, inside a leap second, where that
+bound is over 1.25 seconds, and on any other system. Fetching or
 following the feed happens outside ordinary request verification. Already
 admitted work may finish. The same feed response establishes idle freshness
 and carries invalidations. Recovery and positive local rows use authoritative

@@ -24,6 +24,9 @@ func (c *messaging) prepareToEncrypt(ctx context.Context) error {
 	if c.person != nil {
 		return personPlaintextOnly()
 	}
+	if c.Home.State == standinghome.StateGrantSeat {
+		return usage("a grant seat encrypts through its resident's custody service, which aweb does not serve yet; send in plaintext, or from the resident's own standing home")
+	}
 	out, assertion, err := c.prepareEncryptionKey(ctx, false, true)
 	if err != nil {
 		return err

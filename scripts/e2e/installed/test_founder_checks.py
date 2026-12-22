@@ -4,6 +4,11 @@ aweb 9f12d80b (internal/orgcreate Result, finish_command from CommandName: the i
 import copy
 import json
 import unittest
+from unittest import mock
+from pathlib import Path
+import types
+import tempfile
+import subprocess
 
 import founder_journey as fj
 
@@ -55,6 +60,7 @@ CREATED = {
     "name": "founders",
     "finish_command": "aweb org create --root-domain awebai.org founders --home '/w/homes/main'",
     "founder_chain": {"leaf": "L"},
+    "service_url": fj.SERVICE,
 }
 
 
@@ -80,6 +86,14 @@ class Answer(unittest.TestCase):
     def test_each_departure_is_refused(self):
         cases = [
             (PREPARED, 1, fj.Expect(0, "pending", "dns_pending")),
+            *(
+                (
+                    {**CREATED, "service_url": url},
+                    0,
+                    fj.Expect(0, "created", "organisation_ready"),
+                )
+                for url in (None, fj.SERVICE + "/api")
+            ),
             (PREPARED, 0, fj.Expect("nonzero", "pending", "dns_pending")),
             (
                 {**PREPARED, "status": "created"},
@@ -192,13 +206,17 @@ class Finish(unittest.TestCase):
                 "founders",
                 "--home",
                 "/w/homes/main",
+                "--service",
+                fj.SERVICE,
             ],
         )
+        own = {**PREPARED, "registry_url": fj.SELF_HOSTED_ORIGIN}
+        self.assertEqual(fj.finish_argv(own, "founders")[-1], "/w/homes/main")
         proof = {
             **PREPARED,
             "finish_command": PREPARED["finish_command"] + " --prove-human",
         }
-        self.assertEqual(fj.finish_argv(proof, "founders")[-1], "--prove-human")
+        self.assertEqual(fj.finish_argv(proof, "founders")[8], "--prove-human")
         self.assertEqual(fj.finish_argv(CREATED, "founders")[5], "founders")
 
     def test_a_finish_command_of_any_other_shape_is_refused(self):
@@ -593,7 +611,7 @@ class Joined(unittest.TestCase):
             "member_did_key": "did:key:zF",
             "member_domain": "awebai.org",
             "membership": "active",
-            "connected": False,
+            "connected": True,
         }
         answer.update(change)
         return answer
@@ -810,7 +828,7 @@ class Outside(unittest.TestCase):
             "member_did_key": "did:key:zB",
             "member_domain": self.X,
             "membership": "active",
-            "connected": False,
+            "connected": True,
         }
         answer.update(change)
         return answer
@@ -969,6 +987,8 @@ class SecondDomain(unittest.TestCase):
                 "second",
                 "--home",
                 "/w/homes/second",
+                "--service",
+                fj.SERVICE,
             ],
         )
         with self.assertRaises(fj.Unexpected):
@@ -1186,8 +1206,15 @@ class Spawn(unittest.TestCase):
         journey.cli = "p-cli"
         calls = []
 
-        def at_terminal(name, argv, prompts=()):
-            calls.append((name, argv, [p[0] for p in prompts]))
+        def at_terminal(name, argv, prompts=(), succeed=True):
+            calls.append((name, argv, [p[0] for p in prompts], succeed))
+            self.assertEqual(
+                prompts[0][1],
+                fj.re.escape(
+                    "Add this machine, so the agents on it act for you? aweb will also run in the background so mail "
+                    "reaches them, and Claude Code will trust their folders. [y/N] "
+                ),
+            )
             return {"exit": 0}
 
         answer = {"status": "added", "did_aw": "did:aw:M", "human_id": "did:aw:F"}
@@ -1201,6 +1228,7 @@ class Spawn(unittest.TestCase):
                     "machine-add",
                     "docker exec -it -w /w/cwd p-cli aweb machine add --json".split(),
                     ["add"],
+                    True,
                 )
             ],
         )
@@ -1211,6 +1239,60 @@ class Spawn(unittest.TestCase):
         ):
             with self.subTest(change=change), self.assertRaises(fj.Unexpected):
                 fj.check_machine_added({**answer, **change}, "did:aw:F")
+
+    def test_a_machine_whose_service_cannot_run_is_added_and_exits_1_with_its_code(
+        self,
+    ):
+        journey = fj.Journey.__new__(fj.Journey)
+        journey.cli = "p-cli"
+        terminals, calls = [], []
+        refusal = {
+            "error": {
+                "code": "wake_service_home",
+                "message": "This machine is added, but ...",
+            }
+        }
+
+        def run(exit_code, answer, held=0, unmanaged="wake_service_home"):
+            journey.at_terminal = lambda name, argv, prompts=(), succeed=True: (
+                terminals.append(succeed) or {"exit": exit_code}
+            )
+            journey.terminal_answer = lambda name, result: answer
+            journey.call = lambda name, argv, **kw: (
+                calls.append(argv) or subprocess.CompletedProcess(argv, held, "", "")
+            )
+            journey.add_own_machine(
+                "did:aw:B", "o6", "/w/bob", "/w/bob/awebai", unmanaged=unmanaged
+            )
+
+        run(1, refusal)
+        self.assertEqual(terminals, [False])
+        self.assertEqual(
+            calls,
+            [
+                [
+                    "docker",
+                    "exec",
+                    "p-cli",
+                    "test",
+                    "-s",
+                    "/w/bob/.config/aw/machine/identity.yaml",
+                ]
+            ],
+        )
+        for name, exit_code, answer, held in (
+            (
+                "a success",
+                0,
+                {"status": "added", "did_aw": "did:aw:M", "human_id": "did:aw:B"},
+                0,
+            ),
+            ("another code", 1, {"error": {"code": "wake_service_failed"}}, 0),
+            ("a usage exit", 2, refusal, 0),
+            ("no machine ID", 1, refusal, 1),
+        ):
+            with self.subTest(name), self.assertRaises(fj.Unexpected):
+                run(exit_code, answer, held)
 
     def test_a_start_sets_nothing_by_hand(self):
         journey = fj.Journey.__new__(fj.Journey)
@@ -1227,6 +1309,503 @@ class Spawn(unittest.TestCase):
                 for home, team in (("/w/stranger", ""), ("/w/user", "--team admin "))
             ],
         )
+
+
+class ManualCrossRegistry(unittest.TestCase):
+    """The manual case ox: a forwarding world for the founder's half, never a required case."""
+
+    def test_ox_is_manual_and_no_gate_case(self):
+        import installed_cases
+
+        self.assertTrue(fj.CASES["ox"]["manual"])
+        self.assertTrue(fj.CASES["ox"]["forward_dns"])
+        self.assertTrue(fj.CASES["ox"]["member_standing"])
+        self.assertEqual(fj.CASES["ox"]["origin"], fj.SELF_HOSTED_ORIGIN)
+        self.assertNotIn("ox", installed_cases.REQUIRED_CASES)
+        self.assertEqual(
+            [
+                c
+                for c in installed_cases.REQUIRED_CASES
+                if fj.CASES[c].get("forward_dns")
+            ],
+            [],
+        )
+        with self.assertRaises(installed_cases.SelectionRefused):
+            installed_cases.selected_case({installed_cases.SELECTOR: "ox"})
+
+    def journey_against(self, forward_dns):
+        work = Path(tempfile.mkdtemp())
+        state = {
+            "origin": fj.SELF_HOSTED_ORIGIN,
+            "namespaces": [fj.DOMAIN],
+            "second": None,
+            "forward_dns": forward_dns,
+            "project": "p",
+        }
+        (work / "state.json").write_text(json.dumps(state))
+        receipt = work / "receipt.json"
+        receipt.write_text(
+            json.dumps(
+                {
+                    "framework": {"bundle_sha256": "a", "source_revision": "r"},
+                    "executable_sha256": "b",
+                    "version": "v",
+                }
+            )
+        )
+        return lambda case: fj.Journey(work, case, work, work, receipt, work)
+
+    def test_only_a_forwarding_world_s_containers_add_the_public_roots(self):
+        for forward in (True, False):
+            state = {
+                "network": "n",
+                "dns_ip": "10.0.0.2",
+                "ca_pem": "/ca.pem",
+                "forward_dns": forward,
+            }
+            argv = fj.Journey.network(
+                types.SimpleNamespace(state=state, user="1000:1000")
+            )
+            self.assertIn("SSL_CERT_FILE=/b7/ca.pem", argv)
+            self.assertEqual("SSL_CERT_DIR=/etc/ssl/certs" in argv, forward, forward)
+
+    def test_the_journey_refuses_a_world_whose_forwarding_is_not_the_case_s(self):
+        with self.assertRaises(fj.Unexpected):
+            self.journey_against(False)("ox")
+        with self.assertRaises(fj.Unexpected):
+            self.journey_against(True)("w4")
+
+
+class OwnServers(unittest.TestCase):
+    """Case o's judges: a creation at the organisation's own registry served by its own server, delivery and the
+    inbox of each direction, the colleague's main row, and the founder's key holder."""
+
+    def test_the_case_is_the_organisation_s_registry_with_the_colleague_s_namespace_on_it(
+        self,
+    ):
+        self.assertEqual(fj.CASES["o"]["origin"], fj.SELF_HOSTED_ORIGIN)
+        self.assertEqual(fj.CASES["o"]["namespaces"], [fj.DOMAIN, fj.SECOND_DOMAIN])
+        # A colleague from another registry is the manual case, never the gate's.
+        self.assertNotIn("second", fj.CASES["o"])
+        self.assertFalse(hasattr(fj, "COLLEAGUE_ORIGIN"))
+        self.assertIsNone(fj.CASES["o"]["loss"])
+
+    def test_a_creation_at_its_own_registry_names_the_server_only_when_expected(self):
+        own = copy.deepcopy(CREATED)
+        own["registry_url"] = fj.SELF_HOSTED_ORIGIN
+        own["dns"]["value"] = own["dns"]["value"].replace(
+            REGISTRY, fj.SELF_HOSTED_ORIGIN
+        )
+        expect = fj.Expect(0, "created", "organisation_ready", served=True)
+        fj.check_answer(own, 0, expect, fj.SELF_HOSTED_ORIGIN)
+        with self.assertRaises(fj.Unexpected):
+            fj.check_answer(
+                own,
+                0,
+                fj.Expect(0, "created", "organisation_ready"),
+                fj.SELF_HOSTED_ORIGIN,
+            )
+        unserved = {k: v for k, v in own.items() if k != "service_url"}
+        fj.check_answer(
+            unserved,
+            0,
+            fj.Expect(0, "created", "organisation_ready"),
+            fj.SELF_HOSTED_ORIGIN,
+        )
+        with self.assertRaises(fj.Unexpected):
+            fj.check_answer(unserved, 0, expect, fj.SELF_HOSTED_ORIGIN)
+
+    SENT = {
+        "conversation_id": "c",
+        "delivered_at": "t",
+        "message_id": "m-1",
+        "recipient_did": "did:key:zF",
+        "recipient_stable_id": "did:aw:F",
+        "status": "delivered",
+    }
+
+    def test_a_send_is_delivered_to_the_named_recipient(self):
+        self.assertEqual(
+            fj.check_delivered(self.SENT, 0, "did:aw:F", "did:key:zF"), "m-1"
+        )
+        agent = {
+            **self.SENT,
+            "recipient_stable_id": None,
+            "recipient_did": "did:key:zG",
+        }
+        self.assertEqual(fj.check_delivered(agent, 0, "", "did:key:zG"), "m-1")
+        for bad, code in (
+            ({**self.SENT, "recipient_stable_id": "did:aw:B"}, 0),
+            ({**self.SENT, "recipient_did": "did:key:zB"}, 0),
+            ({**self.SENT, "status": "queued"}, 0),
+            ({**self.SENT, "extra": 1}, 0),
+            (self.SENT, 1),
+        ):
+            with self.subTest(bad=bad, code=code), self.assertRaises(fj.Unexpected):
+                fj.check_delivered(bad, code, "did:aw:F", "did:key:zF")
+
+    MESSAGE = {
+        "message_id": "m-1",
+        "from_alias": "bob",
+        "from_stable_id": "did:aw:B",
+        "subject": "Hello",
+        "body": "From Bob",
+        "verification_status": "verified",
+    }
+    WANT = {
+        "from_alias": "bob",
+        "from_stable_id": "did:aw:B",
+        "subject": "Hello",
+        "body": "From Bob",
+    }
+
+    def test_the_inbox_holds_the_message_once_verified_from_its_sender(self):
+        fj.check_message({"messages": [self.MESSAGE]}, 0, "m-1", self.WANT)
+        for messages, code in (
+            ([], 0),
+            ([self.MESSAGE, self.MESSAGE], 0),
+            ([{**self.MESSAGE, "verification_status": "unverified"}], 0),
+            ([{**self.MESSAGE, "from_stable_id": "did:aw:X"}], 0),
+            ([{**self.MESSAGE, "message_id": "m-2"}], 0),
+            ([self.MESSAGE], 1),
+        ):
+            with (
+                self.subTest(messages=messages, code=code),
+                self.assertRaises(fj.Unexpected),
+            ):
+                fj.check_message({"messages": messages}, code, "m-1", self.WANT)
+
+    def test_the_colleague_s_main_row_is_global_in_the_organisation_s_main_team(self):
+        created = {"domain": DOMAIN, "main_certificate": MAIN_CERT}
+        row = fj.main_person_row(
+            created, "cert-b", "did:aw:B", "did:key:zB", fj.SECOND_DOMAIN
+        )
+        self.assertEqual(
+            row,
+            {
+                "domain": DOMAIN,
+                "name": "main",
+                "team_did_key": "did:key:zM",
+                "certificate_id": "cert-b",
+                "member_did_key": "did:key:zB",
+                "member_did_aw": "did:aw:B",
+                "alias": "bob",
+                "identity_scope": "global",
+            },
+        )
+
+    def test_the_key_holder_holds_main_at_the_organisation_s_registry_with_no_error(
+        self,
+    ):
+        held = {
+            "teams": [{"team_id": "main:awebai.org", "registry": fj.SELF_HOSTED_ORIGIN}]
+        }
+        fj.check_key_holder(
+            fj.key_holder_fields({"key_holder": held}),
+            "main:awebai.org",
+            fj.SELF_HOSTED_ORIGIN,
+        )
+        for status in (
+            {},
+            {"key_holder": {"none": True}},
+            {"key_holder": {**held, "last_error": "poll failed"}},
+            {
+                "key_holder": {
+                    "teams": [
+                        {"team_id": "main:awebai.org", "registry": fj.DEFAULT_ORIGIN}
+                    ]
+                }
+            },
+            {
+                "key_holder": {
+                    "teams": [
+                        {
+                            "team_id": "admin:awebai.org",
+                            "registry": fj.SELF_HOSTED_ORIGIN,
+                        }
+                    ]
+                }
+            },
+        ):
+            with self.subTest(status=status), self.assertRaises(fj.Unexpected):
+                fj.check_key_holder(
+                    fj.key_holder_fields(status),
+                    "main:awebai.org",
+                    fj.SELF_HOSTED_ORIGIN,
+                )
+
+    def test_the_key_holder_keeps_only_its_allowed_fields_and_a_screened_error(self):
+        token = "C" * 40
+        status = {
+            "key_holder": {
+                "teams": [
+                    {"team_id": "main:awebai.org", "registry": "r", "secret": token}
+                ],
+                "last_error": f"poll failed {token}",
+                "other": token,
+            },
+            "homes": [token],
+        }
+        self.assertEqual(
+            fj.key_holder_fields(status),
+            {
+                "teams": [{"team_id": "main:awebai.org", "registry": "r"}],
+                "none": False,
+                "last_error": "poll failed [screened]",
+            },
+        )
+        self.assertEqual(
+            fj.key_holder_fields("not an object"),
+            {"teams": [], "none": False, "last_error": None},
+        )
+
+
+class OwnServersStanding(unittest.TestCase):
+    """Case o with standing: mail sync, a removal from main, a refused send, and the wake log's screen."""
+
+    READY = {"type": "ready", "v": 1, "team": "main:awebai.org"}
+    MAIL = {
+        "type": "mail",
+        "mail": {
+            "message_id": "m-1",
+            "from_stable_id": "did:aw:F",
+            "verification_status": "verified",
+        },
+    }
+    SYNCED = {"type": "synced", "cursor": "c"}
+
+    def lines(self, *lines):
+        return "".join(json.dumps(line) + "\n" for line in lines)
+
+    def test_a_sync_shows_ready_the_mail_verified_and_synced(self):
+        for code in (0, 143, 137):
+            fj.check_synced(
+                self.lines(self.READY, self.MAIL, self.SYNCED),
+                code,
+                "main:awebai.org",
+                "m-1",
+                "did:aw:F",
+            )
+
+    def test_a_sync_refuses_every_neighbour(self):
+        unverified = {
+            "type": "mail",
+            "mail": {**self.MAIL["mail"], "verification_status": "failed"},
+        }
+        other = {
+            "type": "mail",
+            "mail": {**self.MAIL["mail"], "from_stable_id": "did:aw:X"},
+        }
+        for stdout, code in (
+            (self.lines(self.READY, self.MAIL, self.SYNCED), 1),
+            (self.lines(self.READY, self.MAIL, self.SYNCED), 124),
+            (self.lines(self.READY, self.SYNCED, self.MAIL), 0),
+            (self.lines(self.MAIL, self.READY, self.SYNCED), 0),
+            (
+                self.lines(
+                    {**self.READY, "team": "admin:awebai.org"}, self.MAIL, self.SYNCED
+                ),
+                0,
+            ),
+            (self.lines(self.READY, self.MAIL), 0),
+            (self.lines(self.READY, self.SYNCED), 0),
+            (self.lines(self.READY, self.MAIL, self.MAIL, self.SYNCED), 0),
+            (self.lines(self.READY, unverified, self.SYNCED), 0),
+            (self.lines(self.READY, other, self.SYNCED), 0),
+            (self.lines(self.READY, self.MAIL, {"type": "withheld"}, self.SYNCED), 0),
+            (self.lines(self.READY, self.MAIL, {"type": "error"}, self.SYNCED), 0),
+            ("", 143),
+            ("not json\n", 0),
+        ):
+            with (
+                self.subTest(stdout=stdout, code=code),
+                self.assertRaises(fj.Unexpected),
+            ):
+                fj.check_synced(stdout, code, "main:awebai.org", "m-1", "did:aw:F")
+
+    def test_a_removal_is_that_certificate_revoked_in_main(self):
+        answer = {
+            "status": "revoked",
+            "team_id": "main:awebai.org",
+            "certificate_id": "cert-b",
+        }
+        fj.check_revoked(answer, 0, "cert-b", "main:awebai.org")
+        for bad, code in (
+            ({**answer, "team_id": "admin:awebai.org"}, 0),
+            ({**answer, "certificate_id": "cert-x"}, 0),
+            ({**answer, "status": "active"}, 0),
+            (answer, 1),
+        ):
+            with self.subTest(bad=bad, code=code), self.assertRaises(fj.Unexpected):
+                fj.check_revoked(bad, code, "cert-b", "main:awebai.org")
+        with self.assertRaises(fj.Unexpected):
+            fj.check_revoked(answer, 0, "cert-b")
+
+    def test_a_removed_member_s_send_is_refused_by_its_revocation(self):
+        denied = (
+            "Member standing is not established here (team statement: credential standing was invalidated). "
+            "Connect to this service again with the current team certificate, then retry."
+        )
+        for error in (
+            {"code": "certificate_revoked", "http_status": 403},
+            {"code": "team_certificate_invalid", "reason": "revoked"},
+            {"code": "standing_denied", "message": denied, "http_status": 403},
+            {"code": "standing_denied", "message": "refused", "detail": denied},
+        ):
+            self.assertEqual(
+                fj.check_refused_send(json.dumps({"error": error}), 2, ""),
+                error["code"],
+            )
+        neighbours = (
+            # The server's other standing refusals, which no revocation gives (standing_admission.py:367-387).
+            {
+                "code": "standing_denied",
+                "message": "Member standing is not established here (no live-connect row binds this credential).",
+            },
+            {
+                "code": "standing_denied",
+                "message": "Member standing is not established here (ID statement: credential standing was invalidated).",
+            },
+            {
+                "code": "standing_invalid",
+                "message": "standing must be an array of one team statement",
+            },
+            {"code": "standing_required"},
+        )
+        for error in neighbours:
+            with self.subTest(error=error), self.assertRaises(fj.Unexpected):
+                fj.check_refused_send(json.dumps({"error": error}), 2, "")
+        for stdout, code in (
+            ('{"message_id": "m-9", "status": "delivered"}', 0),
+            ('{"message_id": "m-9", "status": "delivered"}', 1),
+            ("", 0),
+            ("", 125),
+            ("", 1),
+            ('{"error": {"code": "certificate_revoked"}}', 0),
+            ('{"error": {"code": "rate_limited"}}', 2),
+            ('{"error": {"code": "standing_unavailable"}}', 2),
+            ('{"error": {"code": "certificate_revoked"}, "message_id": "m-9"}', 2),
+            ("Error response from daemon: No such container", 125),
+        ):
+            with (
+                self.subTest(stdout=stdout, code=code),
+                self.assertRaises(fj.Unexpected),
+            ):
+                fj.check_refused_send(stdout, code, "")
+
+    def test_the_kept_wake_log_is_its_tail_with_no_token(self):
+        token = "A" * 40
+        text = "".join(f"line {i}\n" for i in range(50)) + f"invitation {token} kept\n"
+        kept = fj.screened(text)
+        self.assertEqual(len(kept.splitlines()), fj.WAKE_LOG_LINES)
+        self.assertNotIn(token, kept)
+        self.assertTrue(kept.endswith("invitation [screened] kept\n"))
+        self.assertNotIn("line 10\n", kept)
+        self.assertEqual(fj.screened("short words only"), "short words only\n")
+
+    def test_the_case_runs_member_standing(self):
+        self.assertTrue(fj.CASES["o"]["member_standing"])
+        self.assertFalse(
+            any(
+                c.get("member_standing")
+                for n, c in fj.CASES.items()
+                if n not in ("o", "ox")
+            )
+        )
+
+
+class OwnServersSteps(unittest.TestCase):
+    """Case o's steps against scripted calls: the refusal loop's bound, and the wake log kept only screened."""
+
+    class Result:
+        def __init__(self, code, stdout="", stderr=""):
+            self.returncode, self.stdout, self.stderr = code, stdout, stderr
+
+    def journey(self, answers):
+        journey = types.SimpleNamespace(calls_made=[], timeouts=[])
+
+        def native_raw(name, argv, env=(), stdin=None, cwd="/w/cwd", timeout=None):
+            journey.calls_made.append(name)
+            journey.timeouts.append(timeout)
+            return answers.pop(0)
+
+        journey.native_raw = native_raw
+        return journey
+
+    def test_a_refusal_is_awaited_past_an_unrelated_failure_each_try_given_the_time_left(
+        self,
+    ):
+        refused = json.dumps({"error": {"code": "certificate_revoked"}})
+        neighbour = json.dumps({"error": {"code": "standing_invalid"}})
+        journey = self.journey(
+            [
+                self.Result(125, "", "no such container"),
+                self.Result(2, neighbour),
+                self.Result(2, refused),
+            ]
+        )
+        with mock.patch.object(fj.time, "sleep"):
+            fj.Journey.refused_send(
+                journey, "o8", ["aweb", "mail", "send"], (), "/w/cwd"
+            )
+        self.assertEqual(journey.calls_made, ["o8-1", "o8-2", "o8-3"])
+        self.assertTrue(all(0 < t <= fj.REMOVAL_WAIT for t in journey.timeouts))
+
+    def test_no_refusal_within_the_bound_fails_with_the_last_answer(self):
+        now = [0.0]
+        delivered = json.dumps({"message_id": "m", "status": "delivered"})
+        journey = self.journey([self.Result(0, delivered) for _ in range(100)])
+
+        def sleep(seconds):
+            now[0] += seconds
+
+        with (
+            mock.patch.object(fj.time, "monotonic", lambda: now[0]),
+            mock.patch.object(fj.time, "sleep", sleep),
+        ):
+            with self.assertRaises(fj.Unexpected) as raised:
+                fj.Journey.refused_send(journey, "o8", ["aweb"], (), "/w/cwd")
+        self.assertIn("not refused within", str(raised.exception))
+        self.assertLessEqual(
+            len(journey.calls_made), fj.REMOVAL_WAIT // fj.REMOVAL_EVERY + 1
+        )
+
+    def test_the_wake_log_is_kept_only_screened(self):
+        token = "B" * 48
+        calls = Path(tempfile.mkdtemp())
+        names = []
+        journey = types.SimpleNamespace(
+            cli="c",
+            calls=calls,
+            step=0,
+            call=lambda name, argv, **k: (names.append(name), self.Result(0))[1],
+        )
+        # The holder's error is both in its status and in its log (team_key_holder.go).
+        status = json.dumps(
+            {"key_holder": {"teams": [], "last_error": f"admission failed: {token}"}}
+        )
+        answers = [
+            subprocess.CompletedProcess([], 0, status + "\n", ""),
+            subprocess.CompletedProcess(
+                [], 0, f"started\nadmission failed: {token}\n", ""
+            ),
+        ]
+        with mock.patch.object(fj.subprocess, "run", side_effect=answers):
+            with self.assertRaises(fj.Unexpected) as raised:
+                fj.Journey.start_founder_wake(journey)
+        self.assertEqual(names, ["o5-founder-wake"])
+        self.assertEqual(
+            (calls / "02-founder-wake-log.txt").read_text(),
+            "started\nadmission failed: [screened]\n",
+        )
+        self.assertEqual(
+            json.loads((calls / "01-key-holder.json").read_text())["last_error"],
+            "admission failed: [screened]",
+        )
+        for kept in calls.iterdir():
+            self.assertNotIn(token, kept.read_text())
+        self.assertNotIn(token, str(raised.exception))
+        self.assertIn("admission failed: [screened]", str(raised.exception))
 
 
 if __name__ == "__main__":

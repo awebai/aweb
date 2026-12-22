@@ -96,8 +96,9 @@ func BuildMint(prepared idexchange.AdmissionSubject, options MintOptions) (Reque
 // the inviter's organisation; address is normalised as the hosted service
 // normalises it (trimmed, lowercased); aliasHint, when given, fixes the
 // person's name in the team; expiresInSeconds is 60 through 2592000, or
-// the service default when nil.
-func BuildMemberInvitation(team, address, aliasHint string, expiresInSeconds *uint64) (Request, error) {
+// the service default when nil. replace asks the service to revoke the
+// outstanding invitation of that address to that team and mint another.
+func BuildMemberInvitation(team, address, aliasHint string, expiresInSeconds *uint64, replace bool) (Request, error) {
 	_, name, err := awid.ParseTeamID(strings.TrimSpace(team))
 	if err != nil {
 		return Request{}, errors.New("--team must be a canonical team ID, name:domain")
@@ -121,6 +122,9 @@ func BuildMemberInvitation(team, address, aliasHint string, expiresInSeconds *ui
 			return Request{}, errors.New("invite lifetime must be from 60 through 2592000 seconds; omit it for the service default")
 		}
 		fields["expires_in_seconds"] = *expiresInSeconds
+	}
+	if replace {
+		fields["replace"] = true
 	}
 	return snapshot(awid.MemberInvitationMint, fields)
 }

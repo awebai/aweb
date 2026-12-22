@@ -29,6 +29,7 @@ from aweb.awid_error_handling import (
     awid_dependency_http_exception,
 )
 from aweb.config import get_settings
+from aweb.connection_scope import database_connection_error
 from aweb.deps import get_db, get_redis
 from aweb.events import (
     team_events_channel_name,
@@ -126,6 +127,8 @@ async def _get_team_visibility(request: Request, team_id: str) -> str:
             exc, operation="AWID dashboard team visibility lookup"
         ) from exc
     except Exception as exc:
+        if database_connection_error(exc) is not None:
+            raise
         logger.exception(
             "Unexpected AWID registry dependency error for team visibility lookup: %s",
             team_id,

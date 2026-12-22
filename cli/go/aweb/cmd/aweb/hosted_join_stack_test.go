@@ -27,7 +27,11 @@ type hostedCloud struct {
 	person, key, team string
 	certificateID     string
 	name              string
-	accepts           int
+	// unnamed is an invitation that leaves the name to the person.
+	unnamed bool
+	// taken is a name another member of the team has.
+	taken   string
+	accepts int
 }
 
 func (c *hostedCloud) serve(w http.ResponseWriter, r *http.Request) {
@@ -37,9 +41,18 @@ func (c *hostedCloud) serve(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(status)
 		json.NewEncoder(w).Encode(v)
 	}
+	signedIn := func() map[string]any {
+		scopes := []string{"cli.person_bind", "cli.team_accept"}
+		sort.Strings(scopes)
+		return map[string]any{"session": map[string]any{"session_id": session, "account_id": "c520bcc9-7fdb-4407-ab8e-465cb2b07058", "scopes": scopes, "audience": c.origin,
+			"expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339), "idle_expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}, "person": nil}
+	}
 	switch r.Method + " " + r.URL.Path {
 	case "POST /api/v1/cli/sign-in/start":
-		reply(202, map[string]any{"attempt_id": "AbCdefghijklmnop_QRSTUVWXYZ0123-4", "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": "aweb.ai"})
+		reply(202, map[string]any{"attempt_id": hostedIssuerAttempt, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": "aweb.ai"})
+	case "GET /api/v1/cli/sign-in/attempts/" + hostedIssuerAttempt:
+		// A join rerun before its code was taken asks after its attempt.
+		reply(200, map[string]any{"state": "pending", "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339)})
 	case "POST /api/v1/cli/sign-in/complete":
 		var asked struct {
 			Code string `json:"code"`
@@ -48,18 +61,25 @@ func (c *hostedCloud) serve(w http.ResponseWriter, r *http.Request) {
 		if asked.Code != "12345678" {
 			c.t.Errorf("the code read after the invitation was %q", asked.Code)
 		}
-		scopes := []string{"cli.person_bind", "cli.team_accept"}
-		sort.Strings(scopes)
-		reply(200, map[string]any{"session": map[string]any{"session_id": session, "account_id": "c520bcc9-7fdb-4407-ab8e-465cb2b07058", "scopes": scopes, "audience": c.origin,
-			"expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339), "idle_expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}, "person": nil})
+		reply(200, signedIn())
+	case "GET /api/v1/cli/sessions/" + session:
+		reply(200, signedIn())
 	case "POST /api/v1/cli/sessions/" + session + "/person/bind":
 		reply(200, map[string]any{"person": map[string]any{"did_aw": c.person, "did_key": c.key}})
 	case "POST /api/v1/cli/sessions/" + session + "/team-invitations/inspect":
-		reply(200, map[string]any{"invite_id": "7d3c8a50-0000-4000-8000-000000000001", "team_id": c.team, "alias_hint": c.name, "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339), "status": "open"})
+		hint := &c.name
+		if c.unnamed {
+			hint = nil
+		}
+		reply(200, map[string]any{"invite_id": "7d3c8a50-0000-4000-8000-000000000001", "team_id": c.team, "alias_hint": hint, "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339), "status": "open"})
 	case "POST /api/v1/cli/sessions/" + session + "/team-invitations/accept":
 		c.accepts++
 		var accept map[string]any
 		json.Unmarshal(body, &accept)
+		if c.taken != "" && accept["name"] == c.taken {
+			reply(409, map[string]any{"code": "name_taken"})
+			return
+		}
 		if accept["subject_id"] != c.person || accept["subject_did_key"] != c.key || accept["identity_scope"] != "global" || accept["name"] != c.name {
 			c.t.Errorf("the acceptance names %v", accept)
 		}
@@ -98,7 +118,7 @@ func TestHostedJoinInstallsThroughTheSelectedCustodyItSignedWith(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cloud := &hostedCloud{t: t, person: selection.ID, key: record.DIDKey, team: teamID, certificateID: cert.CertificateID, name: cert.Alias}
+	cloud := &hostedCloud{t: t, person: selection.ID, key: record.DIDKey, team: teamID, certificateID: cert.CertificateID, name: cert.Alias, unnamed: true, taken: "taken"}
 	peer := httptest.NewServer(http.HandlerFunc(cloud.serve))
 	defer peer.Close()
 	cloud.origin = peer.URL
@@ -110,10 +130,46 @@ func TestHostedJoinInstallsThroughTheSelectedCustodyItSignedWith(t *testing.T) {
 	t.Cleanup(func() { teamServiceResolver = previous })
 	noHomeSelected(t)
 
+	// A code that is not 8 digits: the join's sign-in is resumed by the same
+	// join, which keeps the invitation's service, person and home, not by
+	// aweb auth login (aweb-expert-reviewer's return of PR 564, item 2).
 	var out, errOut bytes.Buffer
 	root := newRootCommand(&out, &errOut)
+	root.SetIn(strings.NewReader(token + "\n1234\n"))
+	root.SetArgs([]string{"team", "join", "--address", cert.Alias + "@example.test", "--name", "taken"})
+	atTerminal(t, nil)
+	if err := root.Execute(); err == nil ||
+		err.Error() != "That is not an 8-digit code. Check the email, then run the same aweb team join command again, with the same invitation and flags." {
+		t.Fatalf("a malformed code in a join: %v\n%s%s", err, out.String(), errOut.String())
+	}
+
+	// A name somebody else has is refused, and leaves the invitation open to
+	// another.
+	out.Reset()
+	errOut.Reset()
+	root = newRootCommand(&out, &errOut)
 	root.SetIn(strings.NewReader(token + "\n12345678\n"))
-	root.SetArgs([]string{"team", "join", "--address", "founder@example.test", "--json"})
+	root.SetArgs([]string{"team", "join", "--address", cert.Alias + "@example.test", "--name", "taken"})
+	atTerminal(t, nil)
+	if err := root.Execute(); err == nil || !strings.Contains(errOut.String(), "already has somebody called taken") || !strings.Contains(out.String(), "(name_taken)") {
+		t.Fatalf("joining under a taken name: %v\n%s%s", err, out.String(), errOut.String())
+	}
+	// Where the invitation gives the name, another cannot be given.
+	cloud.unnamed, cloud.taken = false, cert.Alias
+	out.Reset()
+	errOut.Reset()
+	root = newRootCommand(&out, &errOut)
+	root.SetIn(strings.NewReader(token + "\n12345678\n"))
+	root.SetArgs([]string{"team", "join", "--address", cert.Alias + "@example.test"})
+	if err := root.Execute(); err == nil || !strings.Contains(errOut.String(), "ask who invited you") || strings.Contains(errOut.String(), "--name") {
+		t.Fatalf("an invitation under a taken name: %v\n%s%s", err, out.String(), errOut.String())
+	}
+	cloud.unnamed, cloud.taken, cloud.accepts = true, "", 0
+	out.Reset()
+	errOut.Reset()
+	root = newRootCommand(&out, &errOut)
+	root.SetIn(strings.NewReader(token + "\n12345678\n"))
+	root.SetArgs([]string{"team", "join", "--address", cert.Alias + "@example.test", "--json"})
 	atTerminal(t, nil)
 	if err := root.Execute(); err != nil {
 		t.Fatalf("the hosted join: %v\n%s%s", err, out.String(), errOut.String())

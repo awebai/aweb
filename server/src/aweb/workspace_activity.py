@@ -20,6 +20,7 @@ from .grant_liveness import (
 )
 from .grant_liveness_policy import GrantLivenessFailurePolicy
 from .presence import list_agent_presences_by_workspace_ids
+from .request_evidence import read_request_evidence
 
 
 class PresenceStatus(StrEnum):
@@ -41,12 +42,24 @@ class WorkspaceActivity:
     last_seen_at: datetime | None
     presence: Mapping[str, str] | None
 
+    def activity_at(self, *, reserved_at: datetime | None = None) -> datetime | None:
+        """The activity lifecycle compares: last seen, else the reservation."""
+        return self.last_seen_at if self.last_seen_at is not None else reserved_at
+
     def is_newer_than(
         self, *, cutoff: datetime, reserved_at: datetime | None = None
     ) -> bool:
         """Check observed activity, with a reservation fallback for lifecycle callers."""
-        timestamp = self.last_seen_at if self.last_seen_at is not None else reserved_at
+        timestamp = self.activity_at(reserved_at=reserved_at)
         return timestamp is not None and timestamp > cutoff
+
+    def stale_after(self, *, reserved_at: datetime | None = None) -> datetime | None:
+        """When this activity is older than the presence TTL: the earliest time a
+        peer may clean the workspace up (docs/aweb-sot.md, stale rule)."""
+        timestamp = self.activity_at(reserved_at=reserved_at)
+        if timestamp is None:
+            return None
+        return timestamp + timedelta(seconds=get_presence_ttl_seconds())
 
     def is_online(self, *, now: datetime) -> bool:
         """All displays use the configured presence TTL (docs/aweb-sot.md)."""
@@ -161,7 +174,13 @@ async def workspace_activity_by_id(
         else None
     )
     presences = (
-        await list_agent_presences_by_workspace_ids(redis, workspace_ids, fields=fields)
+        # Before a lifecycle transaction, never under its locks (aweb-aegq.2.4).
+        await read_request_evidence(
+            ("presence", tuple(workspace_ids), fields),
+            lambda: list_agent_presences_by_workspace_ids(
+                redis, workspace_ids, fields=fields
+            ),
+        )
         if redis is not None
         else []
     )

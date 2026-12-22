@@ -30,7 +30,7 @@ import (
 // `aweb id team create`, so holds its team key and the namespace
 // controller's pin, checked against the namespace's _awid record before any
 // registry request. show-server runs in any home, and reports the record as
-// workspace connect verifies it (readTeamServer).
+// team connect verifies it (readTeamServer).
 
 // teamServiceResolver is the DNS resolver the team service commands and the
 // seat-binding preflight read _awid records with.
@@ -64,7 +64,7 @@ func newTeamRegisterCmd() *cobra.Command {
 		Long: "Register the team --team names (canonical team id) with the aweb service at\n" +
 			"--service, the service's API base with its mount (for example\n" +
 			"https://example.com/api, or https://example.com for a service served at its\n" +
-			"origin's root), as set-server and workspace connect name it. The request is\n" +
+			"origin's root), as set-server and team connect name it. The request is\n" +
 			"signed, naming the service's public origin, with the team key this home\n" +
 			"holds, which must be the key the team's registry pins.",
 		Args: cobra.NoArgs,
@@ -256,6 +256,62 @@ func homeTeamAuthority(home standinghome.Home, resolver awid.TXTResolver) teamAu
 	}
 }
 
+// founderHomeWait is how long a command that needs a founder home alone waits
+// for the runs that hold it, and founderHomePoll is how often it asks again.
+// A person's signer holds the home only while it opens, shared
+// (orgcreate.OpenFounderPerson), and another team command holds it for its
+// few registry requests; one try would refuse a command that met either. The
+// wait is half of what a guarded admission's live read may decide for
+// (seatEvidenceLive), so an admission that waited can still sign. The poll is
+// short, so that a gap between two of a person's reads is not missed.
+var (
+	founderHomeWait = 15 * time.Second
+	founderHomePoll = 20 * time.Millisecond
+	// whenFounderHomeHeld is called at each try that finds the home, or a
+	// person's custody (openPersonCustody), held; set by tests.
+	whenFounderHomeHeld func()
+)
+
+// aloneInFounderHome is open's answer once the founder home is free: while
+// another run holds it (orgcreate's founding_in_progress), open is asked
+// again, until founderHomeWait has passed or ctx ends. The refusal is then
+// open's own. Nothing is kept between two tries: open takes the home's lock
+// with one try and holds nothing when that fails.
+func aloneInFounderHome[T any](ctx context.Context, open func() (T, error)) (T, error) {
+	return whileHeld(ctx, foundingInProgress, open)
+}
+
+// foundingInProgress reports whether err is a founder home that another run
+// holds (orgcreate's founding_in_progress).
+func foundingInProgress(err error) bool {
+	var refused *orgcreate.Error
+	return errors.As(err, &refused) && refused.Code == "founding_in_progress"
+}
+
+// whileHeld is open's answer once what it opens is free: while held says that
+// another run holds it, open is asked again every founderHomePoll, until
+// founderHomeWait has passed or ctx ends. The refusal is then open's own.
+func whileHeld[T any](ctx context.Context, held func(error) bool, open func() (T, error)) (T, error) {
+	deadline := time.Now().Add(founderHomeWait)
+	for {
+		opened, err := open()
+		if err == nil || !held(err) {
+			return opened, err
+		}
+		if whenFounderHomeHeld != nil {
+			whenFounderHomeHeld()
+		}
+		if !time.Now().Before(deadline) {
+			return opened, err
+		}
+		select {
+		case <-ctx.Done():
+			return opened, err
+		case <-time.After(founderHomePoll):
+		}
+	}
+}
+
 // founderTeamAuthority is an own-domain founding's authority over its admin
 // team and the teams its home created (orgcreate.OpenFounderTeamAuthority):
 // the team key its founder home keeps, never the controller or the founder's
@@ -263,10 +319,13 @@ func homeTeamAuthority(home standinghome.Home, resolver awid.TXTResolver) teamAu
 // _awid record must allow and which must pin that key, as a team read the
 // key signs shows, before any certificate, registration or server record is
 // signed for the team. Nothing is copied into a standing home; close wipes
-// the key and releases the founder lock.
+// the key and releases the founder lock. A home another run holds is waited
+// for (aloneInFounderHome).
 func founderTeamAuthority(home string, resolver awid.TXTResolver) teamAuthoritySource {
 	return func(ctx context.Context, domain, name string) (teamAuthority, error) {
-		opened, err := orgcreate.OpenFounderTeamAuthority(home, awid.BuildTeamID(domain, name))
+		opened, err := aloneInFounderHome(ctx, func() (orgcreate.FounderTeamAuthority, error) {
+			return orgcreate.OpenFounderTeamAuthority(home, awid.BuildTeamID(domain, name))
+		})
 		if err != nil {
 			return teamAuthority{}, err
 		}
@@ -364,7 +423,7 @@ func registerTeamWithService(ctx context.Context, teamID, service string, resolv
 		Status    string          `json:"status"`
 		NextSteps json.RawMessage `json:"next_steps"`
 	}
-	if err := postServiceRegister(ctx, base, body, &answer); err != nil {
+	if err := postToService(ctx, "service register", base, "/v1/teams/service-register", body, &answer); err != nil {
 		return teamRegisterOutput{}, err
 	}
 	out := teamRegisterOutput{
@@ -380,10 +439,10 @@ func registerTeamWithService(ctx context.Context, teamID, service string, resolv
 	return out, nil
 }
 
-// postServiceRegister is aw's postTeamRegister: a refusal is the service's
-// answer, its open code kept as the error's code.
-func postServiceRegister(ctx context.Context, base string, body []byte, out any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/v1/teams/service-register", bytes.NewReader(body))
+// postToService posts body to path of the service at base, for what: a
+// refusal is the service's answer, its open code kept as the error's code.
+func postToService(ctx context.Context, what, base, path string, body []byte, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+path, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -401,10 +460,10 @@ func postServiceRegister(ctx context.Context, base string, body []byte, out any)
 	}
 	data, err := awid.ReadAllBounded(resp.Body, limit)
 	if err != nil {
-		return fmt.Errorf("read service register response: %w", err)
+		return fmt.Errorf("read %s response: %w", what, err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		refused := fmt.Errorf("service register: %w", &awid.APIError{StatusCode: resp.StatusCode, Body: string(data)})
+		refused := fmt.Errorf("%s: %w", what, &awid.APIError{StatusCode: resp.StatusCode, Body: string(data)})
 		if code := awid.RefusalCode(refused); code != "" {
 			return withErrorCode(code, refused)
 		}

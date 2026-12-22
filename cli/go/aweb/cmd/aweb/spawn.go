@@ -1,10 +1,11 @@
 package main
 
 import (
+	"context"
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -48,11 +49,61 @@ func hostNode() (string, error) {
 
 // frameworkVerbs are the framework's commands aweb runs as given.
 var frameworkVerbs = map[string]string{
-	"spawn":  "Spawn an agent instance through the framework",
+	"spawn":  "Start a new agent",
 	"status": "The agents here, and whether each runs",
 	"stop":   "Stop an agent",
 	"start":  "Start a stopped agent again",
-	"retire": "Retire an agent: its id ends, and its home is removed",
+	"retire": "Retire an agent (its id ends and its home is removed), or end a permanent agent's run and its grant",
+	// Only the subcommands in frameworkSubcommands are handed over.
+	"session":     "Type a line into an agent's session, or inspect the session",
+	"schedule":    "List the schedules here, or show or test one: when it runs next and its past runs",
+	"trigger":     "List the triggers here, or show, test or see the status of one: its past runs",
+	"automations": "Read the organisation's applied automations again",
+}
+
+// frameworkSubcommands are the subcommands of the framework's verbs that aweb
+// hands over, and how each verb's refusal names them. For `session`, what a
+// wake needs to reach an agent's one home, and to see that its session is
+// there; the others start, restart or attach a session, which here are
+// `aweb start`, `aweb stop` and the app. For `schedule`, `trigger` and
+// `automations`, the reads of what runs unattended on this machine (product
+// spec section 12): what changes it is the organisation's file, applied.
+var frameworkSubcommands = map[string]struct {
+	allowed map[string]bool
+	says    string
+}{
+	"session":     {map[string]bool{"input": true, "inspect": true}, "aweb session takes input or inspect: aweb session input --home HOME --text-file FILE, aweb session inspect --home HOME"},
+	"schedule":    {map[string]bool{"list": true, "show": true, "test": true}, "aweb schedule takes list, show ID or test ID: an automation changes in aweb-org.yaml, applied"},
+	"trigger":     {map[string]bool{"list": true, "show": true, "status": true, "test": true}, "aweb trigger takes list, show ID, status [ID] or test ID: an automation changes in aweb-org.yaml, applied"},
+	"automations": {map[string]bool{"refresh": true}, "aweb automations takes refresh"},
+}
+
+// frameworkReadOnlyRefused are the framework flags that would make a handed
+// over read act: a trigger test that runs a capability's source, or a command
+// sent to another machine.
+var frameworkReadOnlyRefused = map[string]bool{"--run-source": true, "--server": true}
+
+// checkFrameworkArgs refuses, before the framework runs, a framework command
+// that aweb does not hand over: a subcommand outside frameworkSubcommands, or
+// a read given a flag that makes it act.
+func checkFrameworkArgs(verb string, args []string) error {
+	sub, ok := frameworkSubcommands[verb]
+	if !ok {
+		return nil
+	}
+	// The framework reads the subcommand right after the verb, so aweb does too.
+	if len(args) == 0 || !sub.allowed[args[0]] {
+		return usage("%s", sub.says)
+	}
+	if verb != "session" {
+		for _, arg := range args[1:] {
+			name, _, _ := strings.Cut(arg, "=")
+			if frameworkReadOnlyRefused[name] {
+				return usage("aweb %s %s does not take %s: it reads this machine's automations and changes nothing", verb, args[0], name)
+			}
+		}
+	}
+	return nil
 }
 
 // newFrameworkCommand is the framework's own verb, such as `aweb spawn`
@@ -88,19 +139,42 @@ func dispatchFrameworkCommand(root *cobra.Command, args []string) (int, bool, er
 	if err != nil {
 		return 1, true, err
 	}
-	// aweb's --team and --identity-home name an AWID team and an identity
-	// the framework never reads; refused rather than dropped.
+	// aweb's --team names an AWID team the framework never reads.
 	if globals.team != "" {
 		return 1, true, usage("--team before %s is aweb's own flag, which %s does not read; give the framework's flags after %s", verb, verb, verb)
 	}
-	if globals.identityHome != nil {
-		return 1, true, usage("--identity-home before %s is aweb's own flag, which %s does not read", verb, verb)
-	}
 	frameworkArgs := args[index+1:]
-	if globals.json {
-		frameworkArgs = withFrameworkJSON(frameworkArgs)
+	// Outside an organization's directory aweb answers status itself.
+	if verb == "status" && statusHereIsOurs(frameworkArgs, globals) {
+		if err := runStatusAnywhere(root, globals.json || slices.Contains(frameworkArgs, "--json")); err != nil {
+			return 1, true, err
+		}
+		return 0, true, nil
 	}
-	if err := runFrameworkCommand(verb, frameworkArgs); err != nil {
+	var owner *permanentForegroundStartup
+	if globals.identityHome != nil {
+		if (verb != "retire" && (verb != "spawn" || !slices.Contains(frameworkArgs, "--permanent"))) ||
+			len(frameworkArgs) == 0 || frameworkArgs[0] == "" || strings.HasPrefix(frameworkArgs[0], "-") ||
+			(verb == "retire" && (slices.Contains(frameworkArgs, "--plan") || slices.Contains(frameworkArgs, "--self"))) {
+			return 1, true, usage("--identity-home before %s requires a declared permanent spawn or exact foreground retirement", verb)
+		}
+		if !filepath.IsAbs(*globals.identityHome) {
+			return 1, true, usage("--identity-home must be an absolute standing home path")
+		}
+		owner = &permanentForegroundStartup{Verb: verb, Target: frameworkArgs[0], Home: *globals.identityHome}
+	}
+	if owner == nil {
+		// An agent started on a machine since removed: aweb says so before
+		// the framework, which knows nothing of machines (aweb-aehv).
+		asJSON := globals.json || slices.Contains(frameworkArgs, "--json")
+		if exit, handled, err := beforeFrameworkVerb(context.Background(), verb, frameworkArgs, asJSON, root.OutOrStdout(), root.ErrOrStderr()); err != nil || handled {
+			return exit, true, err
+		}
+	}
+	if globals.json {
+		frameworkArgs = withFrameworkJSON(verb, frameworkArgs)
+	}
+	if err := handoffFrameworkCommand(verb, frameworkArgs, owner); err != nil {
 		return 1, true, err
 	}
 	return 0, true, nil
@@ -110,8 +184,13 @@ func dispatchFrameworkCommand(root *cobra.Command, args []string) (int, bool, er
 // take it: after the soul or instance, which the framework reads first, so it
 // is never read as a flag's value or in that place. Before a first argument
 // that is a flag, the framework refuses the command whatever follows, and
-// --json right after the verb makes that refusal JSON.
-func withFrameworkJSON(args []string) []string {
+// --json right after the verb makes that refusal JSON. The schedule, trigger
+// and automations reads take their ID right after the subcommand, so there it
+// goes last.
+func withFrameworkJSON(verb string, args []string) []string {
+	if verb == "schedule" || verb == "trigger" || verb == "automations" {
+		return append(slices.Clone(args), "--json")
+	}
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
 		return append([]string{"--json"}, args...)
 	}
@@ -133,6 +212,13 @@ func frameworkCommandGlobals(args []string) (dispatchGlobals, error) {
 // the command's. It returns only a refusal, before anything runs, or a
 // handoff that failed to start.
 func runFrameworkCommand(verb string, args []string) error {
+	return handoffFrameworkCommand(verb, args, nil)
+}
+
+func handoffFrameworkCommand(verb string, args []string, owner *permanentForegroundStartup) error {
+	if err := checkFrameworkArgs(verb, args); err != nil {
+		return err
+	}
 	framework, err := foregroundFramework()
 	if err != nil {
 		return refuse(codeFrameworkRefused, "%v", err)
@@ -144,7 +230,23 @@ func runFrameworkCommand(verb string, args []string) error {
 		return refuse(codeFrameworkRefused, "%v", err)
 	}
 	argv := append([]string{interpreter.Path, proof.Launcher, verb}, args...)
-	if err := syscall.Exec(interpreter.Path, argv, os.Environ()); err != nil {
+	env := foregroundExecEnv()
+	if owner != nil {
+		for _, entry := range env {
+			key, _, _ := strings.Cut(entry, "=")
+			if key == "NODE_OPTIONS" || strings.HasPrefix(key, "LD_") || strings.HasPrefix(key, "DYLD_") {
+				return refuse(codeFrameworkRefused, "the verified permanent foreground does not accept a loader override")
+			}
+		}
+		owner.Interpreter = interpreter.Path
+		fd, abort, err := startPermanentForegroundOwner(*owner)
+		if err != nil {
+			return err
+		}
+		defer abort()
+		env = permanentForegroundExecEnv(fd)
+	}
+	if err := syscall.Exec(interpreter.Path, argv, env); err != nil {
 		return fmt.Errorf("start the framework %s: %w", proof.Launcher, err)
 	}
 	return nil

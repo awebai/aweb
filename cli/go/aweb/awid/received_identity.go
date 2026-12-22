@@ -13,6 +13,10 @@ type SenderMembership struct {
 	TeamID      string `json:"team_id"`
 	MemberDIDAW string `json:"member_did_aw"`
 	State       string `json:"state"`
+	// MemberDIDKey is the member row's current did:key, sent only while the
+	// membership is active. A server that predates it sends none.
+	MemberDIDKey string `json:"member_did_key,omitempty"`
+	MemberAlias  string `json:"member_alias,omitempty"`
 }
 
 // receivedRegistry isolates key/log caches by the delivery team's registry.
@@ -31,19 +35,7 @@ func (r *RegistryResolver) receivedRegistry(ctx context.Context, teamID string) 
 	if registryURL == "" {
 		return "", nil, fmt.Errorf("delivery team registry unavailable")
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.receivedRegistries == nil {
-		r.receivedRegistries = make(map[string]*RegistryResolver)
-	}
-	scoped := r.receivedRegistries[registryURL]
-	if scoped == nil {
-		scoped = NewRegistryResolver(r.HTTPClient, r.DNSResolver)
-		scoped.Now = r.Now
-		scoped.inheritRegistryPolicy(r)
-		r.receivedRegistries[registryURL] = scoped
-	}
-	return registryURL, scoped, nil
+	return registryURL, r.scopedReceivedRegistry(registryURL), nil
 }
 
 // ReceivedSender is what a received message says about its sender, as trust
@@ -61,6 +53,13 @@ type ReceivedSender struct {
 	// Binding is the delivery server's projection of the sender for a
 	// received read; nil when the read carries none.
 	Binding *ReceivedSenderBinding
+	// IDChain is the ID chain the message presents for its sender, unverified;
+	// nil when it carries none. Its domain is only a lookup hint.
+	IDChain map[string]any
+	// ReceivedAt is a mail row's own created_at: the time this reader's
+	// service received it, which the signer does not control. It decides mail
+	// signed by a key its owner has since rotated; empty for anything else.
+	ReceivedAt string
 }
 
 // NormalizeReceivedSenderTrust is the released form of
@@ -106,13 +105,20 @@ func (c *Client) normalizeReceivedSender(ctx context.Context, status Verificatio
 		if localStatus, handled := c.receivedLocalSenderTrust(status, address, did, membership, *sender.Binding); handled {
 			return localStatus, nil
 		}
+		reference := address
+		if strings.TrimSpace(reference) == "" {
+			reference = alias
+		}
+		if localStatus, handled := c.projectedSameTeamSenderTrust(status, reference, did, membership, *sender.Binding); handled {
+			return localStatus, nil
+		}
 	}
 	if strings.TrimSpace(address) != "" || !strings.HasPrefix(strings.TrimSpace(stableID), "did:aw:") {
 		reference := address
 		if reference == "" {
 			reference = alias
 		}
-		return c.normalizeSenderTrust(ctx, status, reference, did, stableID, sender.Rotation, sender.Replacement, sender.IsContact)
+		return c.normalizeSenderTrust(ctx, status, reference, did, stableID, sender.ReceivedAt, sender.Rotation, sender.Replacement, sender.IsContact)
 	}
 	if !status.Trusted() {
 		return status, nil
@@ -133,9 +139,22 @@ func (c *Client) normalizeReceivedSender(ctx context.Context, status Verificatio
 	if teamID == "" || membership.TeamID != teamID {
 		return VerificationStale, nil
 	}
-	registryURL, registry, err := chain.DeliveryTeamRegistry.receivedRegistry(ctx, teamID)
+	teamURL, teamRegistry, err := chain.DeliveryTeamRegistry.receivedRegistry(ctx, teamID)
 	if err != nil {
 		return VerificationStale, nil
+	}
+	// The registry the sender's presented ID chain selects, when it verifies
+	// there; otherwise the delivery team's (aweb-adyx.43.2).
+	registryURL, registry, decided := c.senderChainRegistry(ctx, chain, teamURL, teamRegistry, sender)
+	if !decided {
+		return VerificationStale, nil
+	}
+	// Continuity: an ID this team's registry already verified keeps its
+	// continuity there; a presented chain does not move it to another.
+	if registryURL != teamURL {
+		if held, err := c.identityCheckpoint(teamURL, stableID); err != nil || held != nil {
+			return VerificationStale, nil
+		}
 	}
 	checkpoint, err := c.identityCheckpoint(registryURL, stableID)
 	if err != nil {
@@ -150,8 +169,12 @@ func (c *Client) normalizeReceivedSender(ctx context.Context, status Verificatio
 	case StableIdentityHardError:
 		return IdentityMismatch, nil
 	case StableIdentityVerified:
+		// A key the owner has rotated away keeps the mail the service
+		// received while it was theirs (aweb-aeif).
 		if result.CurrentDIDKey != did {
-			return IdentityMismatch, nil
+			if kept := registry.retiredKeyStatus(ctx, registryURL, stableID, result.CurrentDIDKey, did, sender.ReceivedAt); kept != Verified {
+				return kept, nil
+			}
 		}
 		if result.VerifiedHead == nil {
 			return VerificationStale, nil
@@ -203,6 +226,10 @@ func (c *Client) receivedLocalSenderTrust(status VerificationStatus, address, di
 		return VerificationStale, true
 	}
 	if member.MemberDIDAW != "" || member.State == "inactive" ||
+		// The member's current key, when the server sends it, must be the
+		// signing key: mail signed before a replace-key does not verify
+		// (aweb-aegm.11). A server without the field leaves today's check.
+		(member.MemberDIDKey != "" && member.MemberDIDKey != did) ||
 		(binding.TeamID != "" && member.TeamID != "" && binding.TeamID != member.TeamID) ||
 		(addressNamespace != "" && member.TeamID != "" && !referenceMatches(member.TeamID)) ||
 		(binding.ProjectedDID != "" && binding.ProjectedDID != did) {
@@ -219,6 +246,52 @@ func (c *Client) receivedLocalSenderTrust(status VerificationStatus, address, di
 	// anchor, and a pin at a real address is left untouched.
 	c.releaseTeamNamePin(address, address)
 	return Verified, true
+}
+
+// projectedSameTeamSenderTrust verifies a same-team local sender from the
+// read's own membership projection, with no roster read (aweb-aegq.3.1): the
+// projection comes from the same authenticated delivery server as the roster,
+// carries certificate standing the roster does not, and names the member's
+// current key. It handles only a reference the live roster would answer (a
+// member name, or an address in the selected team's namespace) whose
+// projection settles the question; anything else returns handled=false and
+// takes the live roster path, as does a server that omits member_did_key.
+func (c *Client) projectedSameTeamSenderTrust(status VerificationStatus, rawAddress, did string, member *SenderMembership, binding ReceivedSenderBinding) (VerificationStatus, bool) {
+	chain, ok := c.resolver.(*ChainResolver)
+	if !ok || chain.Team == nil || chain.Team.TeamID == "" || member == nil {
+		return status, false
+	}
+	selected := chain.Team.TeamID
+	rawAddress = strings.TrimSpace(rawAddress)
+	trustAddress := c.canonicalTrustAddress(rawAddress)
+	if member.TeamID != selected || member.MemberDIDAW != "" || trustAddress == "" ||
+		!c.isCurrentTeamRosterReference(trustAddress) {
+		return status, false
+	}
+	// A server that sends the member's current key sends its alias with it;
+	// without both the projection cannot bind the signed name to the key, and
+	// the roster path decides as before.
+	if member.State == "active" && (member.MemberDIDKey == "" || member.MemberAlias == "") {
+		return status, false
+	}
+	if !status.Trusted() {
+		return status, true
+	}
+	switch {
+	case member.State == "inactive",
+		binding.TeamID != "" && binding.TeamID != member.TeamID,
+		binding.ProjectedDID != "" && binding.ProjectedDID != did:
+		return IdentityMismatch, true
+	case member.State != "active":
+		return VerificationStale, true
+	case member.MemberDIDKey != did:
+		return IdentityMismatch, true
+	case teamMemberAlias(chain.Team, trustAddress) != member.MemberAlias:
+		// The signed sender name must be this member's current alias: the
+		// name binds to the signing key at read time, as the roster made it.
+		return IdentityMismatch, true
+	}
+	return c.verifyResolvedLocalSender(&agentMeta{DID: member.MemberDIDKey, IdentityScope: IdentityModeLocal, Resolved: true, Authoritative: true}, rawAddress, trustAddress, did, status), true
 }
 
 // ReceivedIDTreeEnrollment reuses the selected delivery registry's coherent
@@ -268,4 +341,15 @@ func (c *Client) ReceivedAddressIDTreeEnrollment(ctx context.Context, address, s
 		return unknown
 	}
 	return key.IDTreeEnrollmentOf(stableID, didKey, registry.now())
+}
+
+// teamMemberAlias is the alias a same-team roster reference names.
+func teamMemberAlias(team *TeamRosterResolver, address string) string {
+	if _, alias, ok := splitTeamMemberReference(address); ok {
+		return alias
+	}
+	if _, alias, ok := team.reference(address); ok {
+		return alias
+	}
+	return ""
 }

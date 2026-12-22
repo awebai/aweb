@@ -411,3 +411,16 @@ test("decision 27 K1″: a settings key the manifest marks hostOnly is accepted 
       (e) => e.code === "E_WORKSPACE_SCHEMA" && e.details?.reason === "host-only-key" && e.details.path === "/knowledge/custody-root");
   });
 });
+
+test("the name chosen for an agent is none of those its team has", { timeout: 300_000 }, async () => {
+  const d = await deployment();
+  await withFixtureEnv(d, async () => {
+    const name = async (o) => {
+      const { prepared, agent } = await prepareWithProviders(d, "release-manager", {});
+      return (await spawnInstanceAsync(d.root, agent, { prepared, work: "directory", repo: d.dep, launch: false, preview: true, ...o })).instance;
+    };
+    assert.equal(await name({}), "release-manager-1");
+    assert.equal(await name({ teamNames: ["ada", "release-manager-1", "release-manager-2"] }), "release-manager-3");
+    assert.equal(await name({ purpose: "docs", teamNames: ["release-manager-docs"] }), "release-manager-docs-2");
+  });
+});

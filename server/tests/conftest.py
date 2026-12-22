@@ -26,7 +26,14 @@ import pytest_asyncio  # noqa: E402
 from pgdbm import AsyncDatabaseManager, DatabaseConfig  # noqa: E402
 
 from awid.db_config import build_database_config  # noqa: E402
+from aweb.connection_scope import DatabaseManager  # noqa: E402
 from aweb.migrations import apply_native_migrations  # noqa: E402
+from tests.connection_held_guard import ConnectionHeldGuard, install  # noqa: E402
+
+# aweb-aegq.2.9: no product code waits on the network while it holds a
+# database connection. Every test runs under the guard and fails at teardown
+# when product code did (tests/connection_held_guard.py).
+_CONNECTION_HELD_GUARD = install(ConnectionHeldGuard())
 
 pytest_plugins = (
     "pgdbm.fixtures.conftest",
@@ -147,11 +154,26 @@ async def aweb_cloud_db(shared_test_pool):
     temp_manager = AsyncDatabaseManager(pool=shared_test_pool, schema=None)
     await temp_manager.execute("CREATE SCHEMA IF NOT EXISTS aweb")
 
-    aweb_db = AsyncDatabaseManager(pool=shared_test_pool, schema="aweb")
+    # The product's manager, so the connection-held guard sees what it holds.
+    aweb_db = DatabaseManager(pool=shared_test_pool, schema="aweb")
 
     await apply_native_migrations(aweb_db)
 
     yield DatabaseManagers(aweb_db)
+
+
+@pytest.fixture(autouse=True)
+def _no_connection_held_across_the_network():
+    """Fail a test whose product code waited on the network holding a connection."""
+    _CONNECTION_HELD_GUARD.start()
+    yield
+    found = _CONNECTION_HELD_GUARD.stop()
+    if found:
+        pytest.fail(
+            "product code held a database connection across a network call "
+            "(aweb-aegq.2.9)\n" + "\n".join(f"  {violation}" for violation in found),
+            pytrace=False,
+        )
 
 
 def _source_cli_build(tmp_path_factory, name, package, override):

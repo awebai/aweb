@@ -13,6 +13,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
@@ -161,7 +162,7 @@ func TestIDCreateNoAddressResumesWithItsInstalledKey(t *testing.T) {
 
 // The frozen registry is refused before anything is written.
 func TestIDCreateNoAddressRefusesTheFrozenRegistry(t *testing.T) {
-	if _, err := newUnaddressedCreate(&awid.NetTXTResolver{}, awid.DefaultAWIDRegistryURL); err == nil || !strings.Contains(err.Error(), "frozen") {
+	if _, err := newUnaddressedCreate(&awid.NetTXTResolver{}, registrysel.FrozenOrigin); err == nil || !strings.Contains(err.Error(), "frozen") {
 		t.Fatalf("want a frozen refusal, got %v", err)
 	}
 }

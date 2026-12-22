@@ -28,7 +28,7 @@ var hostedApplyRefusals = map[string]string{
 	"organisation_not_active": "the organization is still being created, or is frozen",
 	"evidence_unavailable":    "the service could not read what it needs. Run aweb org apply again later",
 	"operation_unknown":       "aweb-org.yaml gives a team an operation that the service does not know",
-	"team_not_registered":     "aweb-org.yaml names a team that the service does not hold. Create it with aweb id team create --service",
+	"team_not_registered":     "aweb-org.yaml names a team that the service does not hold. Create it with aweb id team create --name NAME",
 	"admins_admit_moved":      "the operation admins.admit cannot move to another team yet",
 }
 
@@ -84,6 +84,13 @@ func applyHostedOrg(ctx context.Context, out io.Writer, resolver awid.TXTResolve
 	}
 	client.SetHTTPClient(&http.Client{Timeout: 30 * time.Second, Transport: awid.NewAPITransport()})
 
+	// The signed record carries DIDs only. Check the declared address after
+	// confirmation and the custody and service reads, before the first POST.
+	for _, check := range plan.permanent {
+		if err := plan.recheckPermanentAgent(ctx, resolver, domain, check); err != nil {
+			return err
+		}
+	}
 	ask := map[string]any{"record": plan.record, "base": plan.current}
 	instruction := ""
 	for deadline := time.Now().Add(request.wait); ; {

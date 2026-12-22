@@ -15,9 +15,14 @@ import (
 type AgentEventType string
 
 const (
-	AgentEventConnected        AgentEventType = "connected"
-	AgentEventActionableMail   AgentEventType = "actionable_mail"
-	AgentEventActionableChat   AgentEventType = "actionable_chat"
+	AgentEventConnected      AgentEventType = "connected"
+	AgentEventCursor         AgentEventType = "cursor"
+	AgentEventActionableMail AgentEventType = "actionable_mail"
+	AgentEventActionableChat AgentEventType = "actionable_chat"
+	// AgentEventMessageDraft is a mail that its author is still writing
+	// (docs/mail-and-chat.md, "Live drafts of a mail"). It is unsigned and
+	// never stored: the mail with the same message ID replaces it.
+	AgentEventMessageDraft     AgentEventType = "message_draft"
 	AgentEventWorkAvailable    AgentEventType = "work_available"
 	AgentEventClaimUpdate      AgentEventType = "claim_update"
 	AgentEventClaimRemoved     AgentEventType = "claim_removed"
@@ -35,6 +40,7 @@ const (
 type AgentEvent struct {
 	Type           AgentEventType  `json:"type"`
 	Raw            json.RawMessage `json:"raw,omitempty"`
+	Cursor         string          `json:"cursor,omitempty"`
 	AgentID        string          `json:"agent_id,omitempty"`
 	TeamID         string          `json:"team_id,omitempty"`
 	WakeMode       string          `json:"wake_mode,omitempty"`
@@ -64,6 +70,11 @@ type AgentEvent struct {
 	ProducerIntent string          `json:"producer_delivery_intent,omitempty"`
 	Payload        map[string]any  `json:"payload,omitempty"`
 	Text           string          `json:"text,omitempty"`
+	// The fields of a message_draft; Text is its whole text so far.
+	InReplyTo string `json:"in_reply_to,omitempty"`
+	Seq       int    `json:"seq,omitempty"`
+	Kind      string `json:"kind,omitempty"`
+	Final     bool   `json:"final,omitempty"`
 }
 
 func (e AgentEvent) IsActionableCoordination() bool {
@@ -82,8 +93,9 @@ func (e AgentEvent) IsInterruptWake() bool {
 // AgentEventStream decodes typed events from GET /v1/events/stream.
 // It is intentionally low-level: EOF and reconnect/backoff strategy are left to callers.
 type AgentEventStream struct {
-	sse  *SSEStream
-	body *observedBody
+	sse        *SSEStream
+	body       *observedBody
+	cursorMode bool
 }
 
 func newAgentEventStream(body io.ReadCloser) *AgentEventStream {
@@ -155,7 +167,43 @@ func (s *AgentEventStream) Next(_ context.Context) (*AgentEvent, error) {
 			return nil, &AgentEventDecodeError{Event: ev.Event, Err: err}
 		}
 		if !ok {
+			if s.cursorMode {
+				var fields map[string]json.RawMessage
+				if err := json.Unmarshal([]byte(ev.Data), &fields); err != nil || fields == nil {
+					return nil, &AgentEventDecodeError{Event: ev.Event, Err: errors.New("invalid event stream frame")}
+				}
+				if fields["cursor"] != nil || fields["recipient_key"] != nil || fields["seq"] != nil {
+					return nil, &AgentEventDecodeError{Event: ev.Event, Err: errors.New("unsupported sequenced event")}
+				}
+			}
 			continue
+		}
+		if ev.Event != string(AgentEventMessageDraft) {
+			var position struct {
+				Cursor       string `json:"cursor"`
+				RecipientKey string `json:"recipient_key"`
+			}
+			if err := json.Unmarshal([]byte(ev.Data), &position); err != nil ||
+				len(position.Cursor) > 8192 ||
+				(out.Type == AgentEventCursor && position.Cursor == "") {
+				return nil, &AgentEventDecodeError{Event: ev.Event, Err: errors.New("invalid event cursor")}
+			}
+			out.Cursor = position.Cursor
+			if len(out.Raw) != 0 && (position.Cursor != "" || position.RecipientKey != "") {
+				var raw map[string]json.RawMessage
+				if err := json.Unmarshal(out.Raw, &raw); err != nil {
+					return nil, &AgentEventDecodeError{Event: ev.Event, Err: err}
+				}
+				delete(raw, "cursor")
+				if position.RecipientKey != "" {
+					delete(raw, "recipient_key")
+					delete(raw, "seq")
+				}
+				out.Raw, err = json.Marshal(raw)
+				if err != nil {
+					return nil, &AgentEventDecodeError{Event: ev.Event, Err: err}
+				}
+			}
 		}
 		return &out, nil
 	}
@@ -164,12 +212,26 @@ func (s *AgentEventStream) Next(_ context.Context) (*AgentEvent, error) {
 // EventStream opens GET /v1/events/stream using the active client auth.
 // deadline is sent as an ISO8601/RFC3339 timestamp because the server expects an absolute time.
 func (c *Client) EventStream(ctx context.Context, deadline time.Time) (*AgentEventStream, error) {
+	return c.openAgentEventStream(ctx, deadline, nil)
+}
+
+// EventStreamAfter opts into cursor mode, including an empty initial cursor.
+func (c *Client) EventStreamAfter(ctx context.Context, deadline time.Time, after string) (*AgentEventStream, error) {
+	return c.openAgentEventStream(ctx, deadline, &after)
+}
+
+func (c *Client) openAgentEventStream(ctx context.Context, deadline time.Time, after *string) (*AgentEventStream, error) {
 	path := "/v1/events/stream?deadline=" + urlQueryEscape(deadline.UTC().Format(time.RFC3339))
+	if after != nil {
+		path += "&after=" + urlQueryEscape(*after)
+	}
 	resp, err := c.openStream(ctx, path)
 	if err != nil {
 		return nil, err
 	}
-	return newAgentEventStream(resp.Body), nil
+	stream := newAgentEventStream(resp.Body)
+	stream.cursorMode = after != nil
+	return stream, nil
 }
 
 func parseAgentEvent(eventName, data string) (AgentEvent, bool, error) {
@@ -197,6 +259,8 @@ func parseAgentEvent(eventName, data string) (AgentEvent, bool, error) {
 	raw := json.RawMessage(data)
 
 	switch AgentEventType(eventName) {
+	case AgentEventCursor:
+		return AgentEvent{Type: AgentEventCursor}, true, nil
 	case AgentEventConnected:
 		var payload struct {
 			AgentID string `json:"agent_id"`
@@ -280,6 +344,35 @@ func parseAgentEvent(eventName, data string) (AgentEvent, bool, error) {
 			SessionID:      payload.SessionID,
 			UnreadCount:    payload.UnreadCount,
 			SenderWaiting:  payload.SenderWaiting,
+		}, true, nil
+
+	case AgentEventMessageDraft:
+		var payload struct {
+			ConversationID string `json:"conversation_id"`
+			MessageID      string `json:"message_id"`
+			InReplyTo      string `json:"in_reply_to"`
+			Seq            int    `json:"seq"`
+			Kind           string `json:"kind"`
+			Text           string `json:"text"`
+			Final          bool   `json:"final"`
+			FromDID        string `json:"from_did"`
+			FromStableID   string `json:"from_stable_id"`
+		}
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			return AgentEvent{}, false, fmt.Errorf("parse message_draft event: %w", err)
+		}
+		return AgentEvent{
+			Type:           AgentEventMessageDraft,
+			Raw:            raw,
+			ConversationID: payload.ConversationID,
+			MessageID:      payload.MessageID,
+			InReplyTo:      payload.InReplyTo,
+			Seq:            payload.Seq,
+			Kind:           payload.Kind,
+			Text:           payload.Text,
+			Final:          payload.Final,
+			FromDID:        payload.FromDID,
+			FromStableID:   payload.FromStableID,
 		}, true, nil
 
 	case AgentEventWorkAvailable:

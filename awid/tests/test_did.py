@@ -278,6 +278,69 @@ async def test_register_did_state_hash_tamper_breaks_signature(client, register_
     assert response.json()["detail"] == "invalid proof"
 
 
+def _signed_register_body(
+    identity_vectors: dict, register_vector: dict, state_hash: str
+) -> dict:
+    # The holder signs a genesis entry committing to the given state.
+    entry = {**register_vector["entry_payload"], "state_hash": state_hash}
+    seed = bytes.fromhex(identity_vectors["key_seeds"]["initial_seed_hex"])
+    return {**entry, "proof": sign_message(seed, log_entry_payload(**entry))}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("claimed", ["zeros", "empty", "another_state"])
+async def test_register_did_refuses_a_signed_state_other_than_its_own_before_any_write(
+    client, awid_db_infra, identity_vectors, register_vector, claimed
+):
+    # A genesis entry signed over a state other than its own did:aw and key
+    # would be served beside the canonical state_hash, and every verifier
+    # recomputing entry_hash would reject that identity's log for good.
+    state_hash = {
+        "zeros": "0" * 64,
+        "empty": "",
+        "another_state": next(
+            entry["state_hash"]
+            for entry in identity_vectors["entries"]
+            if entry["name"] == "rotate_key"
+        ),
+    }[claimed]
+    body = _signed_register_body(identity_vectors, register_vector, state_hash)
+
+    response = await client.post("/v1/did", json=body)
+
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"] == "state_hash mismatch"
+    db = awid_db_infra.get_manager("aweb")
+    mappings = await db.fetch_value(
+        "SELECT COUNT(*) FROM {{tables.did_aw_mappings}} WHERE did_aw = $1",
+        body["did_aw"],
+    )
+    log_rows = await db.fetch_value(
+        "SELECT COUNT(*) FROM {{tables.did_aw_log}} WHERE did_aw = $1",
+        body["did_aw"],
+    )
+    assert (mappings, log_rows) == (0, 0)
+
+
+@pytest.mark.asyncio
+async def test_register_did_stores_a_first_entry_its_fields_verify(
+    client, awid_db_infra, register_vector
+):
+    body = _register_body(register_vector)
+
+    response = await client.post("/v1/did", json=body)
+
+    assert response.status_code == 200, response.text
+    row = await awid_db_infra.get_manager("aweb").fetch_one(
+        "SELECT entry_hash, state_hash, signature FROM {{tables.did_aw_log}} WHERE did_aw = $1",
+        body["did_aw"],
+    )
+    entry = {name: value for name, value in body.items() if name != "proof"}
+    assert row["state_hash"] == body["state_hash"]
+    assert row["signature"] == body["proof"]
+    assert row["entry_hash"] == hashlib.sha256(log_entry_payload(**entry)).hexdigest()
+
+
 @pytest.mark.asyncio
 async def test_did_delivery_origin_endpoint_is_not_exposed(client, register_vector):
     body = _register_body(register_vector)

@@ -96,8 +96,8 @@ type registryTeamMemberCacheValue struct {
 type RegistryResolver struct {
 	// trust holds the registry origins the operator named on the current
 	// command line or in the program's own configuration;
-	// pinnedHTTPClient reaches every origin that is neither those, the
-	// built-in default nor AWID_REGISTRY_URL. Tests in this package set pinnedHTTPClient.
+	// pinnedHTTPClient reaches every origin that is neither those nor
+	// AWID_REGISTRY_URL. Tests in this package set pinnedHTTPClient.
 	trust            registryTrust
 	pinnedMu         sync.Mutex
 	pinnedHTTPClient *http.Client
@@ -218,12 +218,21 @@ func (r *RegistryResolver) setRegistryPolicy(fallbackRegistryURL, identityDomain
 	clear(r.keyCache)
 }
 
+// canonicalFallbackRegistryURL is raw as a fallback: a selected registry
+// that stands in for a domain, so never the frozen one (aweb-cli.md §3).
 func canonicalFallbackRegistryURL(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return "", nil
 	}
-	return CanonicalRegistryServerOrigin(raw)
+	canonical, err := CanonicalRegistryServerOrigin(raw)
+	if err != nil {
+		return "", err
+	}
+	if FrozenRegistry(canonical) {
+		return "", &FrozenRegistryError{Origin: canonical}
+	}
+	return canonical, nil
 }
 
 func (r *RegistryResolver) Resolve(ctx context.Context, identifier string) (*ResolvedIdentity, error) {
@@ -566,9 +575,17 @@ func (r *RegistryResolver) seedCheckpoint(registryURL, stableID string, checkpoi
 }
 
 func (r *RegistryResolver) verifyStableIdentityViaFullLog(ctx context.Context, registryURL, stableID, currentDIDKey string) *StableIdentityVerification {
+	_, result := r.verifiedDIDLog(ctx, registryURL, stableID, currentDIDKey)
+	return result
+}
+
+// verifiedDIDLog reads stableID's full log at registryURL and verifies it from
+// genesis, to currentDIDKey and against the checkpoint. The entries are the
+// verified log only when the outcome is StableIdentityVerified.
+func (r *RegistryResolver) verifiedDIDLog(ctx context.Context, registryURL, stableID, currentDIDKey string) ([]DidKeyEvidence, *StableIdentityVerification) {
 	entries, err := r.fetchDIDLog(ctx, registryURL, stableID)
 	if err != nil {
-		return &StableIdentityVerification{
+		return nil, &StableIdentityVerification{
 			Outcome:       StableIdentityDegraded,
 			CurrentDIDKey: currentDIDKey,
 			Error:         err.Error(),
@@ -576,21 +593,21 @@ func (r *RegistryResolver) verifyStableIdentityViaFullLog(ctx context.Context, r
 	}
 	head, err := VerifyDidLogEntries(stableID, entries, r.now())
 	if err != nil {
-		return &StableIdentityVerification{
+		return nil, &StableIdentityVerification{
 			Outcome:       StableIdentityHardError,
 			CurrentDIDKey: currentDIDKey,
 			Error:         err.Error(),
 		}
 	}
 	if head == nil {
-		return &StableIdentityVerification{
+		return nil, &StableIdentityVerification{
 			Outcome:       StableIdentityDegraded,
 			CurrentDIDKey: currentDIDKey,
 			Error:         "missing verified audit log head",
 		}
 	}
 	if strings.TrimSpace(head.CurrentDIDKey) != strings.TrimSpace(currentDIDKey) {
-		return &StableIdentityVerification{
+		return nil, &StableIdentityVerification{
 			Outcome:       StableIdentityHardError,
 			CurrentDIDKey: currentDIDKey,
 			Error:         "audit log current did:key mismatch",
@@ -606,14 +623,14 @@ func (r *RegistryResolver) verifyStableIdentityViaFullLog(ctx context.Context, r
 	r.mu.Unlock()
 	if checkpoint != nil {
 		if head.Seq < checkpoint.Seq {
-			return &StableIdentityVerification{
+			return nil, &StableIdentityVerification{
 				Outcome:       StableIdentityHardError,
 				CurrentDIDKey: currentDIDKey,
 				Error:         "audit log behind verified checkpoint",
 			}
 		}
 		if !didLogContainsEntry(entries, checkpoint.Seq, checkpoint.EntryHash) {
-			return &StableIdentityVerification{
+			return nil, &StableIdentityVerification{
 				Outcome:       StableIdentityHardError,
 				CurrentDIDKey: currentDIDKey,
 				Error:         "audit log does not extend verified checkpoint",
@@ -623,7 +640,7 @@ func (r *RegistryResolver) verifyStableIdentityViaFullLog(ctx context.Context, r
 	r.mu.Lock()
 	r.headCache[headCacheKey(registryURL, stableID)] = head
 	r.mu.Unlock()
-	return &StableIdentityVerification{
+	return entries, &StableIdentityVerification{
 		Outcome:       StableIdentityVerified,
 		CurrentDIDKey: currentDIDKey,
 		VerifiedHead:  head,
@@ -777,11 +794,17 @@ func (r *RegistryResolver) discoverAuthority(ctx context.Context, domain string)
 		}
 		return DomainAuthority{}, err
 	}
-	if strings.TrimSpace(authority.ControllerDID) == "" && fallback != "" {
-		authority.RegistryURL = fallback
-	}
 	if strings.TrimSpace(authority.RegistryURL) == "" {
-		authority.RegistryURL = DefaultAWIDRegistryURL
+		// No record, or a record that names no registry: only a registry
+		// the person selected may stand in.
+		if fallback == "" {
+			return DomainAuthority{}, fmt.Errorf("%s: %w", domain, ErrNoRegistrySelected)
+		}
+		authority.RegistryURL = fallback
+	} else if FrozenRegistry(authority.RegistryURL) {
+		// The frozen registry is refused whoever named it, before it is
+		// cached or requested (aweb-cli.md §3).
+		return DomainAuthority{}, &FrozenRegistryError{Origin: authority.RegistryURL, DNSName: authority.DNSName}
 	}
 	r.storeRegistryCache(domain, authority, registryDiscoveryTTL)
 	return authority, nil

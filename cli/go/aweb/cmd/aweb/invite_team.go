@@ -10,11 +10,12 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 )
 
-// invitedTeam is the team selected invites into when they name none: the
-// one ordinary team they are in among the organisations they can invite for,
-// which is admission's when it is given and every one whose admin team they
-// are in otherwise.
-func invitedTeam(selected *humanParent, admission string) (string, error) {
+// invitedTeam is the team selected invites into when they name it without
+// its organisation, or name none: the team of that name in the one
+// organisation they can invite for, or the one ordinary team they are in
+// among those organisations. They are admission's when it is given, and
+// every one whose admin team they are in otherwise.
+func invitedTeam(selected *humanParent, named, admission string) (string, error) {
 	state, err := awconfig.LoadTeamStateFromIdentityHome(selected.dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return "", usage("you are in no team yet; make an organisation with `aweb org create NAME`, or join one with `aweb team join`")
@@ -22,7 +23,7 @@ func invitedTeam(selected *humanParent, admission string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var teams []string
+	var teams, organisations []string
 	for _, membership := range state.Memberships {
 		domain, name, err := awid.ParseTeamID(membership.TeamID)
 		if err != nil {
@@ -35,9 +36,22 @@ func invitedTeam(selected *humanParent, admission string) (string, error) {
 			}
 			admits = admission
 		}
+		if state.Membership(admits) != nil && !slices.Contains(organisations, domain) {
+			organisations = append(organisations, domain)
+		}
 		if name != "admin" && membership.TeamID != admits && state.Membership(admits) != nil {
 			teams = append(teams, membership.TeamID)
 		}
+	}
+	if named != "" {
+		slices.Sort(organisations)
+		switch len(organisations) {
+		case 0:
+			return "", usage("you can invite into no organisation's teams from here; ask somebody in its admin team")
+		case 1:
+			return awid.BuildTeamID(organisations[0], named), nil
+		}
+		return "", usage("you can invite into several organisations; say which one's team, as --team %s:DOMAIN, where DOMAIN is one of: %s", named, strings.Join(organisations, ", "))
 	}
 	slices.Sort(teams)
 	switch len(teams) {

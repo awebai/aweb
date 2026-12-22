@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standingregistry"
 )
 
@@ -95,7 +96,7 @@ func TestStandingRegistryCreateRefusesAnUncheckedRegistry(t *testing.T) {
 	}
 	teamKey := newKey(t)
 
-	if _, err := standingregistry.CreateTeam(ctx, stack.TXTResolver(), awid.DefaultAWIDRegistryURL, domain, "crew", "Crew", didOf(teamKey), namespaceKey); err == nil || !strings.Contains(err.Error(), "frozen") {
+	if _, err := standingregistry.CreateTeam(ctx, stack.TXTResolver(), registrysel.FrozenOrigin, domain, "crew", "Crew", didOf(teamKey), namespaceKey); err == nil || !strings.Contains(err.Error(), "frozen") {
 		t.Fatalf("frozen registry: %v, want a refusal naming it", err)
 	}
 	_, err := standingregistry.CreateTeam(ctx, stack.TXTResolver(), stack.RegistryURL, domain, "crew", "Crew", didOf(teamKey), namespaceKey)

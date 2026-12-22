@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -39,6 +40,7 @@ type realStack struct {
 	TeamRegistryURL   string `json:"team_registry_url"`
 	ServerURL         string `json:"server_url"`
 	ServerListenerURL string `json:"server_listener_url"`
+	PeerServerURL     string `json:"peer_server_url"`
 	DNSPort           int    `json:"dns_port"`
 	RegistryCAFile    string `json:"registry_ca_file"`
 	// Database is the PostgreSQL database the stack created, and drops when
@@ -71,6 +73,15 @@ var processDirectory string
 func TestMain(m *testing.M) {
 	if zone := os.Getenv(clientZoneEnv); zone != "" {
 		os.Exit(runAsClient(zone))
+	}
+	// The test runner can itself be an agent. Clear its markers before tests
+	// run in-process or start clients. The client path above keeps markers
+	// that a fixture deliberately passes to test a refusal.
+	for _, name := range slices.Concat(agentRuntimeMarkers, []string{"OATS_HOME"}) {
+		if err := os.Unsetenv(name); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	}
 	proxy, err := startLoopbackProxy()
 	if err != nil {
@@ -160,8 +171,14 @@ func startLoopbackProxy() (string, error) {
 	return "http://" + listener.Addr().String(), nil
 }
 
+// networkDown makes every registry named through the proxy unreachable.
+var networkDown atomic.Bool
+
 func proxyConnect(client net.Conn) {
 	defer client.Close()
+	if networkDown.Load() {
+		return
+	}
 	request, err := http.ReadRequest(bufio.NewReader(client))
 	if err != nil {
 		return
@@ -231,21 +248,26 @@ func privateRedis(t *testing.T) string {
 // startRedis starts a private redis-server, with no persistence, and returns
 // its URL and what stops it.
 func startRedis() (string, func(), error) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	reserved, err := reserveFixturePort()
 	if err != nil {
 		return "", nil, err
 	}
-	port := listener.Addr().(*net.TCPAddr).Port
-	if err := listener.Close(); err != nil {
-		return "", nil, err
-	}
+	return startRedisAt(reserved.Port, reserved.release, reserved.done)
+}
+
+// startRedisAt starts redis-server on port, calling release just before it
+// binds and done once it is stopped.
+func startRedisAt(port int, release, done func()) (string, func(), error) {
 	directory, err := os.MkdirTemp("", "aweb-redis-")
 	if err != nil {
+		done()
 		return "", nil, err
 	}
 	server := exec.Command("redis-server", "--port", strconv.Itoa(port), "--bind", "127.0.0.1",
 		"--save", "", "--appendonly", "no", "--dir", directory)
+	release()
 	if err := server.Start(); err != nil {
+		done()
 		_ = os.RemoveAll(directory)
 		return "", nil, fmt.Errorf("start redis-server: %w", err)
 	}
@@ -253,21 +275,59 @@ func startRedis() (string, func(), error) {
 		_ = server.Process.Kill()
 		_ = server.Wait()
 		_ = os.RemoveAll(directory)
+		done()
 	}
 	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		conn, err := net.DialTimeout("tcp", address, 200*time.Millisecond)
-		if err == nil {
-			_ = conn.Close()
-			return "redis://" + address + "/0", stop, nil
-		}
-		if time.Now().After(deadline) {
-			stop()
-			return "", nil, fmt.Errorf("redis-server did not listen on %s: %w", address, err)
+	if err := awaitRedis(address, 10*time.Second); err != nil {
+		stop()
+		return "", nil, err
+	}
+	return "redis://" + address + "/0", stop, nil
+}
+
+// awaitRedis waits until the server on address answers PING with +PONG. A
+// listener alone is not Redis: when redis-server cannot bind its port,
+// whatever else holds it accepts (aweb-adzj.37). Any other answer is a
+// foreign server and fails at once; Redis's -LOADING, no answer yet or no
+// listener yet is waited out until timeout.
+func awaitRedis(address string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	last := errors.New("no answer yet")
+	for time.Now().Before(deadline) {
+		answer, err := pingRedis(address)
+		switch {
+		case err != nil:
+			last = err
+		case answer == "+PONG\r\n":
+			return nil
+		case strings.HasPrefix(answer, "-LOADING"):
+			last = fmt.Errorf("still loading: %q", answer)
+		default:
+			return fmt.Errorf("a foreign server answered on the Redis fixture's port %s: PING got %q, not +PONG", address, answer)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+	return fmt.Errorf("redis-server did not answer PING with +PONG on %s: %w", address, last)
+}
+
+// pingRedis sends one PING and reads the first answer line.
+func pingRedis(address string) (string, error) {
+	conn, err := net.DialTimeout("tcp", address, 200*time.Millisecond)
+	if err != nil {
+		return "", err
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(time.Second)); err != nil {
+		return "", err
+	}
+	if _, err := conn.Write([]byte("PING\r\n")); err != nil {
+		return "", err
+	}
+	line, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil && line == "" {
+		return "", err
+	}
+	return line, nil
 }
 
 // fixtureCommand runs aweb_fixture.py in the server project's environment.
@@ -287,7 +347,38 @@ type stackRun struct {
 	output  *bufio.Scanner
 	redis   func()
 	// leased is set while a test holds this stack as its own.
-	leased bool
+	leased   bool
+	lastUsed time.Time
+}
+
+// A fixture can open four two-connection pools (registry, team registry,
+// server and peer server) and at most one administrative connection. Three
+// live stacks per test process budget at most 27 connections, or 81 for
+// three processes on a 100-connection host. Most stacks have two pools.
+// Count both leased and private stacks, and reclaim idle stacks first.
+const maxLiveStackRuns = 3
+
+var liveStackRuns atomic.Int32
+
+func reserveStackRun() error {
+	if liveStackRuns.Load() >= maxLiveStackRuns {
+		var idleKey string
+		var oldest *stackRun
+		for key, run := range sharedStacks {
+			if !run.leased && (oldest == nil || run.lastUsed.Before(oldest.lastUsed)) {
+				oldest, idleKey = run, key
+			}
+		}
+		if oldest == nil {
+			return fmt.Errorf("real-stack fixture limit (%d) reached: all stacks are in use", maxLiveStackRuns)
+		}
+		delete(sharedStacks, idleKey)
+		if err := oldest.stop(); err != nil {
+			return fmt.Errorf("stop idle real-stack fixture: %w", err)
+		}
+	}
+	liveStackRuns.Add(1)
+	return nil
 }
 
 // runStack starts the fixture on environ with settings and waits until it is
@@ -297,8 +388,12 @@ func runStack(environ []string, settings map[string]string) (_ *stackRun, err er
 	if os.Getenv("PGHOST") == "" {
 		return nil, errors.New("PGHOST must name the host PostgreSQL for the real AWID stack")
 	}
+	if err := reserveStackRun(); err != nil {
+		return nil, err
+	}
 	redisURL, stopRedis, err := startRedis()
 	if err != nil {
+		liveStackRuns.Add(-1)
 		return nil, err
 	}
 	run := &stackRun{command: fixtureCommand(), redis: stopRedis}
@@ -307,10 +402,13 @@ func runStack(environ []string, settings map[string]string) (_ *stackRun, err er
 			err = errors.Join(err, run.stop())
 		}
 	}()
-	run.command.Env = append(slices.Clone(environ), "REDIS_URL="+redisURL)
+	run.command.Env = slices.Clone(environ)
 	for name, value := range settings {
 		run.command.Env = append(run.command.Env, name+"="+value)
 	}
+	// A fixture always uses the Redis process it owns, even when a caller
+	// has a different REDIS_URL in its environment or settings.
+	run.command.Env = append(run.command.Env, "REDIS_URL="+redisURL)
 	run.command.Stderr = os.Stderr
 	if run.input, err = run.command.StdinPipe(); err != nil {
 		return nil, err
@@ -337,6 +435,7 @@ func runStack(environ []string, settings map[string]string) (_ *stackRun, err er
 
 // stop closes the fixture's input, at which it drops its database and exits.
 func (r *stackRun) stop() error {
+	defer liveStackRuns.Add(-1)
 	defer r.redis()
 	if r.command.Process == nil {
 		return nil
@@ -487,6 +586,7 @@ func startRealStack(t *testing.T, ctx context.Context, domain, controller, dnsRe
 	run.leased = true
 	t.Cleanup(func() {
 		run.leased = false
+		run.lastUsed = time.Now()
 		if err := run.lease(map[string]string{}); err != nil {
 			t.Error(err)
 		}
@@ -514,6 +614,21 @@ func freshDomain(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return fmt.Sprintf("who-%s.test", hex.EncodeToString(suffix))
+}
+
+func TestRealStackReclaimsIdleTopologies(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	// Each mount has its own stack configuration. Finished tests return
+	// their leases, so creating another topology can reclaim an idle one.
+	for _, mount := range []string{"/budget-one", "/budget-two", "/budget-three", "/budget-four"} {
+		t.Run(mount, func(t *testing.T) {
+			startRealStack(t, ctx, freshDomain(t), didOf(newKey(t)), "", "AW_COMMAND_SERVER_MOUNT="+mount)
+			if n := len(sharedStacks); n > 3 {
+				t.Fatalf("%d cached stacks, want at most three", n)
+			}
+		})
+	}
 }
 
 // With AW_COMMAND_DNS_ZONE_DIR the fixture also writes each of its domains'

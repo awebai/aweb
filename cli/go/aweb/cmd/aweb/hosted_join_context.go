@@ -154,6 +154,21 @@ func (j *hostedJoin) RecordAcceptance(target hostedJoinTarget, body []byte) erro
 	return nil
 }
 
+// ReleaseAcceptance forgets the recorded acceptance, which the service
+// refused without recording it: another may be sent for the invitation.
+func (j *hostedJoin) ReleaseAcceptance() error {
+	if j.pinned == nil || j.pinned.Target == nil {
+		return nil
+	}
+	next := *j.pinned
+	next.Target, next.Acceptance = nil, ""
+	if err := j.save(next); err != nil {
+		return err
+	}
+	j.pinned = &next
+	return nil
+}
+
 func (j *hostedJoin) save(context hostedJoinContext) error {
 	raw, err := json.Marshal(context)
 	if err != nil {

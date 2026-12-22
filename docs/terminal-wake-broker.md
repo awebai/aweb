@@ -178,7 +178,7 @@ Mail defers while the existing OATS inspection reports a known working state
 (`working`, `busy` or `running`). Each attempt re-fetches unread content and
 inspects again before input; refusal sends no text or Enter and creates no
 local delivery mark or server acknowledgement. When inspection later permits
-input, the existing unread snapshot retry presents the message. Chat, including
+input, stream recovery can present the message. Chat, including
 waiting-sender steer, still delivers while working.
 
 Unknown readiness retains its released behavior and delivers. Some terminal
@@ -189,12 +189,12 @@ cannot establish that the agent consumed the text. Legacy `--coalesce` and
 
 The serialized terminal adapter inspects readiness and safety before input. A raw
 shell, `blocked` modal, stopped/not-launched harness, `present:false`, or failed inspect refuses
-input and leaves the message unread for bounded retry and fresh-snapshot recovery.
+input and leaves the message unread for bounded retry and stream recovery.
 Each lane makes at most four attempts (initial, then after 100, 250 and 500 ms).
 Exhausted mail/chat presentation requests one coalesced stream re-open after
 five seconds. Stopped/not-launched observations mark the instance inactive only
 after the child has observed `present:true`; a prelaunch home stays pending and retries
-through unread snapshots without needing re-registration.
+through stream recovery without needing re-registration.
 
 A quiet prelaunch registration also observes startup until that runner first
 sees process presence. Registration completes before the process exists; this
@@ -211,12 +211,12 @@ the modal; `unknown` goes on to the input, and protecting a modal then is the se
 A submitted-input receipt is not evidence of
 model consumption.
 
-Persistent refusal backs off the coalesced snapshot re-open per stream: five
+Persistent refusal backs off the coalesced stream re-open: five
 seconds, ten seconds, twenty seconds, doubling to a five-minute cap. Requests
 within one pending window coalesce without advancing that backoff. Accepted
 terminal input resets the receiving stream's window; resume resets it and
 re-opens immediately. Transport reconnects retain the refusal backoff. A newly
-launched terminal recovers on the next unread snapshot; no re-registration is
+launched terminal recovers on the next replay or snapshot; no re-registration is
 required, though a long-refused home can wait for its current backoff window.
 
 Full sanitized content includes sender/trust metadata and a recovery footer for
@@ -224,29 +224,39 @@ multiple receiving identities; no ID-only notice substitutes for mail/chat.
 
 Pause is durable operator control, independent of readiness. While paused,
 channel-core rejects input; after applying resume it immediately requests a
-stream re-open so the fresh snapshot re-offers unread content.
+stream re-open to recover pending delivery.
 There is no held-text readiness queue or timer.
 
 ## Reconnect and crash windows
 
-The event stream has no resumable cursor. On reconnect the server snapshot
-raises actionable unread mail and pending chat. That means:
+The native `aweb wake` broker uses [cursor mode](receiving-events.md#raw-event-stream)
+when the worker advertises application receipt version 1 in its ready status.
+Each event that requires application has a ticket on that worker's pipe.
+The worker returns the version, ticket, binding and `applied` or `failed`
+result after dispatch settles. The broker accepts each receipt once from
+that worker and binding. It saves the opaque cursor in an owner-only file
+under the broker state directory, scoped to the receiving identity, team
+and service.
 
-- if input/presentation fails before read marking, the item remains unread and a
-  a requested fresh snapshot raises it again (an unrelated exact-ID event does
-  not recover that message);
-- if terminal input is accepted and read marking succeeds, the server row is read
-  and unread-only reconnect will not raise it again;
-- if the child dies after accepting input but before the local delivered mark or
-  server ack/read lands, a later snapshot may present the item again;
-- if the child dies after accepting an event but before completing presentation,
-  Go does not force a reconnect or replay the in-flight offer; recovery waits for
-  the next stream snapshot, up to the stream's planned close (at most four
-  minutes).
+A checkpoint covers its entire stream prefix, including snapshot frames
+before a reset. A delivery in another lane can finish earlier, but its
+receipt cannot advance beyond an unfinished or evicted event. The cursor
+file is atomically replaced after application. The broker resumes from the
+last saved position when a worker exits or delivery fails. Durable delivered
+IDs suppress repeated presentation on replay. A crash after terminal input
+and before a durable delivery mark can still cause repeat presentation.
+Control signals keep their at-most-once semantics. The broker counts a
+control when it hands it on, and the service does not replay consumed
+controls. Live drafts carry no checkpoint.
 
-Those are presentation crash windows, not guarantees of task completion. A
-crashed or compacted agent must recover procedurally from durable state instead
-of assuming unread state is a work-completion ledger.
+The released `aw wake` and an `aweb wake` worker without the receipt version
+use the stream's unread mail and pending chat snapshot at reconnect. An
+ordinary reconnect on that lane can re-offer an unread item. Successful
+read marking removes it from the unread snapshot.
+
+Presentation records terminal input acceptance. Work completion still
+requires recovery from the agent's durable task state after a crash or
+compaction.
 
 ## Recovery after uncertain crash or compaction
 
@@ -410,7 +420,7 @@ report these fields. Per-instance `channel_core.last_error` and
 `channel_core.binding_errors` expose delivery refusals and input errors;
 `readiness_state` and `readiness_error` expose inspection results. A lane that
 exhausts its four attempts leaves mail unread and the error visible while
-coalesced snapshot recovery backs off. No new delivery receipt is introduced.
+coalesced stream recovery backs off. Cursor receipts are internal to the broker.
 
 For a current unread-mail count without acknowledging messages, use the
 selected identity's read-only command:

@@ -7,12 +7,26 @@ import { parseConfigData } from "./config-data.mjs";
 import { decodeUtf8, lineAt } from "./canonical-json.mjs";
 import { classifyPackageValue } from "./packages.mjs";
 import { parseRepoRef } from "./remote.mjs";
+import { validateCron } from "./schedule-cron.mjs";
 
 // The names the registry can hold (docs/awid-sot.md).
 const LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,126}[a-z0-9])?$/;
 const MACHINE_RE = /^[a-z0-9][a-z0-9_-]{0,127}$/;
+// The pull request events the trigger poller infers (lib/triggers.mjs).
+const ON_RE = /^pull_request\.(?:opened|reopened|ready_for_review|labeled|synchronize)$/;
 const OPERATION_RE = /^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$/;
+const BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+
+function isRegisteredDID(text) {
+  const suffix = text.slice("did:aw:".length);
+  if (!text.startsWith("did:aw:") || suffix.length < 20 || suffix.length > 28 || /[^1-9A-HJ-NP-Za-km-z]/.test(suffix)) return false;
+  let value = 0n;
+  for (const char of suffix) value = value * 58n + BigInt(BASE58.indexOf(char));
+  const leadingZeros = suffix.match(/^1*/)[0].length;
+  const significantBytes = value === 0n ? 0 : Math.ceil(value.toString(16).length / 2);
+  return leadingZeros + significantBytes === 20;
+}
 
 const isMap = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const isDomain = (text) => text.length <= 253 && text.split(".").every((label) => LABEL_RE.test(label));
@@ -115,9 +129,11 @@ function readDefinition(root, refuse) {
       if (soul !== null && !souls.includes(soul)) refuse(pointer, `${who} runs ${soul}, which team ${name} does not offer. Add it to ${name}'s souls, or choose one of them.`);
       return soul;
     };
-    const ownerOf = (found, pointer, who) => {
+    const ownerOf = (found, pointer, who, permanent = false) => {
       if (found === undefined && everyAgentAnswersToAPerson === true) refuse(pointer, `${who} has no owner, and every agent answers to a person. Add owner:.`);
-      return text(found, `${pointer}/owner`, "a person");
+      return permanent
+        ? text(found, `${pointer}/owner`, "a person's registered did:aw", isRegisteredDID)
+        : text(found, `${pointer}/owner`, "a person");
     };
 
     const permanentAgents = [];
@@ -125,7 +141,7 @@ function readDefinition(root, refuse) {
       if (!map(declared, where, ["soul", "owner"])) continue;
       const who = `permanent agent ${agent}`;
       if (declared.soul === undefined) refuse(where, `${who} has no soul. Add soul:, with one that team ${name} offers.`);
-      permanentAgents.push({ name: agent, address: `${organization}/${agent}`, soul: offered(declared.soul, `${where}/soul`, who), owner: ownerOf(declared.owner, where, who) });
+      permanentAgents.push({ name: agent, address: `${organization}/${agent}`, soul: offered(declared.soul, `${where}/soul`, who), owner: ownerOf(declared.owner, where, who, true) });
     }
 
     const automations = [];
@@ -141,7 +157,17 @@ function readDefinition(root, refuse) {
       if (declared.runs === undefined) refuse(where, `${who} does not say where it runs. Add runs:, with a machine of team ${name}.`);
       const runs = text(declared.runs, `${where}/runs`, "a machine's name");
       if (runs !== null && !machines.some((row) => row.id === runs)) refuse(`${where}/runs`, `${who} runs on ${runs}, which is not a machine of team ${name}. Add it to ${name}'s machines, or name one of them.`);
-      automations.push({ id, permanentAgent, soul, owner, runs, schedule: text(declared.schedule, `${where}/schedule`, "a schedule"), on: text(declared.on, `${where}/on`, "an event") });
+      const schedule = text(declared.schedule, `${where}/schedule`, "a schedule"), on = text(declared.on, `${where}/on`, "an event");
+      // This version runs an automation of a soul, on a schedule or a trigger. One of a permanent agent, and
+      // one that is always on, wait for the permanent run: refused here, never accepted and left unrun.
+      if (permanentAgent !== null) {
+        if (declared.soul === undefined && permanentAgents.some((row) => row.name === permanentAgent)) refuse(`${where}/permanent-agent`, `${who} runs a permanent agent, which this version of aweb cannot run yet. Name a soul with soul: and owner:, or remove the automation.`);
+      } else if (declared.schedule === undefined && declared.on === undefined) refuse(where, `${who} has no schedule: and no on:, so it would always be on, which this version of aweb cannot run yet. Add schedule: or on:.`);
+      // The scheduler's own check: the zone is the running machine's, so only the cron is checked here.
+      if (schedule !== null) { try { validateCron(schedule, "UTC", "schedule"); } catch (e) { refuse(`${where}/schedule`, `${who} has schedule ${JSON.stringify(schedule)}, which the scheduler cannot run (${e.message.replace(/^schedule: /, "")}). Use five cron fields: minute hour day month weekday.`); } }
+      if (on !== null && !ON_RE.test(on)) refuse(`${where}/on`, `${who} starts on ${on}, which aweb does not watch. Use pull_request.opened, pull_request.reopened, pull_request.ready_for_review, pull_request.labeled or pull_request.synchronize.`);
+      if (declared.schedule !== undefined && declared.on !== undefined) refuse(where, `${who} has both schedule: and on:. Keep one: a schedule, or a trigger.`);
+      automations.push({ id, permanentAgent, soul, owner, runs, schedule, on });
     }
 
     const operations = list(value.operations, `${at}/operations`, "an operation's name, like teams.rotate", (found) => OPERATION_RE.test(found));

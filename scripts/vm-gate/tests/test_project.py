@@ -8,11 +8,13 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from vm_gate import project
+from vm_gate import project, release
 from vm_gate.cli import main
+from vm_gate.errors import Infrastructure, Refused
 from test_config import hashes
-from test_release import CloudFixture, commit
+from test_release import PRE_JOURNEY_GATE, CloudFixture, commit, journey_gate
 from test_source import git
+from test_images import QualifyingRun
 
 # Cloud's gate takes the image index; the launcher resolves its amd64 member.
 INDEX = "ghcr.io/awebai/ac@sha256:" + "a" * 64
@@ -584,6 +586,7 @@ class ProjectJob(CloudFixture, unittest.TestCase):
         steps=None,
         registry=True,
         root=None,
+        images=None,
         **source,
     ):
         """A reviewed spec over a real servers bundle: one step, as D has it."""
@@ -623,6 +626,8 @@ class ProjectJob(CloudFixture, unittest.TestCase):
         }
         if root is not None:
             spec["root"] = root
+        if images is not None:
+            spec["images"] = images
         if registry:
             spec["registry"] = {
                 "name": "registry",
@@ -716,6 +721,82 @@ class ProjectJob(CloudFixture, unittest.TestCase):
         # The guest gets the reviewed bytes and checks their digest itself.
         self.assertEqual(servers["spec_bytes"], spec.read_bytes())
         self.assertIn(f"--spec-sha256 {digest(spec.read_bytes())} ", call["command"])
+
+    def registry_image(self, **changes):
+        """The qualified export of a completed run in the operator's own, canonical state_root."""
+        state_root = (self.root / "state").resolve()
+        config = json.loads(self.config.read_text())
+        config["state_root"] = str(state_root)
+        self.config.write_text(json.dumps(config))
+        self.qualified = QualifyingRun(state_root, self.root / "receipts/b7.json")
+        return self.qualified.entry(**changes)
+
+    def test_servers_images_are_staged_shipped_recorded_and_their_copies_removed(self):
+        spec = self.servers_spec(images={"registry": self.registry_image()})
+        self.servers_evidence()
+        seen = []
+        runtime = self.runtime
+
+        def staged_runtime(**kwargs):
+            staged = kwargs["executor_factory"].keywords["servers"]["images"][
+                "registry"
+            ]["staged"]
+            seen.append(Path(staged).read_bytes())
+            (kwargs["directory"] / "image-registry.stdout").write_text(
+                json.dumps(
+                    {"name": "registry", "id": "sha256:" + "9" * 64, "error": None}
+                )
+            )
+            return runtime(**kwargs)
+
+        self.runtime = staged_runtime
+        code, receipt = self.invoke_servers(spec)
+        self.assertEqual(code, 0, receipt)
+        archive = self.qualified.archive
+        self.assertEqual(seen, [archive.read_bytes()])
+        registry = receipt["images"]["registry"]
+        self.assertEqual(registry["archive_sha256"], digest(archive.read_bytes()))
+        self.assertEqual(registry["graph"]["descriptors"], 3)
+        self.assertEqual(registry["guest"]["id"], "sha256:" + "9" * 64)
+        directory = Path(receipt["evidence"]).parent
+        self.assertFalse((directory / "images").exists())
+        self.assertTrue(archive.exists())
+
+    def test_a_servers_run_that_fails_before_its_machine_still_removes_the_copies(self):
+        spec = self.servers_spec(images={"registry": self.registry_image()})
+
+        def failing_runtime(**kwargs):
+            self.calls.append(kwargs)
+            raise Infrastructure("no machine")
+
+        self.runtime = failing_runtime
+        code, receipt = self.invoke_servers(spec)
+        self.assertEqual(
+            receipt["vm_gate"]["infrastructure"], "infrastructure", receipt
+        )
+        directory = self.root / "state/runs" / receipt["run_id"]
+        self.assertTrue(directory.exists())
+        self.assertFalse((directory / "images").exists())
+        self.assertTrue(self.qualified.archive.exists())
+
+    def test_servers_without_images_records_none(self):
+        spec = self.servers_spec()
+        self.servers_evidence()
+        code, receipt = self.invoke_servers(spec)
+        self.assertEqual(code, 0, receipt)
+        self.assertEqual(receipt["images"], {})
+
+    def test_a_servers_image_that_is_not_its_graph_starts_no_machine(self):
+        spec = self.servers_spec(
+            images={"registry": self.registry_image(config="sha256:" + "3" * 64)}
+        )
+        code, receipt = self.invoke_servers(spec)
+        self.assertEqual(code, 2, receipt)
+        self.assertEqual(receipt["vm_gate"]["infrastructure"], "refused")
+        self.assertIn("config is", receipt["vm_gate"]["error"])
+        self.assertEqual(self.calls, [])
+        runs = list((self.root / "state/runs").iterdir())
+        self.assertTrue(all(not (run / "images").exists() for run in runs))
 
     def test_servers_is_red_unless_every_step_passed_and_the_registry_is_gone(self):
         spec = self.servers_spec()
@@ -1022,6 +1103,37 @@ class ProjectJob(CloudFixture, unittest.TestCase):
         with patch.object(project.release, "image_archive", self.pilot_resolved):
             return self.invoke("aweb-cloud", "--image", PILOT_INDEX, *extra)
 
+    def test_aweb_cloud_release_gate_takes_the_image_from_its_export(self):
+        self.without_hermes_key()
+        self.pilot_evidence()
+        seen = []
+
+        def exported(image, export, revision, run_id, out):
+            seen.append((export, revision))
+            return self.pilot_resolved(image, run_id, out)
+
+        def pulled(*args):
+            raise AssertionError("the image is read from its export, not a registry")
+
+        with (
+            patch.object(project.release, "exported_image_archive", exported),
+            patch.object(project.release, "image_archive", pulled),
+        ):
+            code, receipt = self.invoke(
+                "aweb-cloud", "--image", PILOT_INDEX, "--image-archive", "/export.tar"
+            )
+        self.assertEqual(code, 0, receipt)
+        self.assertEqual(seen, [("/export.tar", receipt["sha"])])
+        [call] = self.calls
+        self.assertIn(f"RELEASE_IMAGE={PILOT_INDEX}", call["command"])
+        self.assertIn(f"RELEASE_IMAGE_MEMBER={MEMBER_DIGEST}", call["command"])
+
+    def test_an_image_export_without_its_image_is_refused(self):
+        code, receipt = self.invoke("aweb-cloud", "--image-archive", "/export.tar")
+        self.assertEqual(code, 2)
+        self.assertIn("--image-archive", receipt["vm_gate"]["error"])
+        self.assertEqual(self.calls, [])
+
     def test_aweb_cloud_release_gate_runs_the_pilots_target_with_its_own_image_names(
         self,
     ):
@@ -1266,6 +1378,581 @@ class ProjectJob(CloudFixture, unittest.TestCase):
         self.assertIn("builds no aweb", receipt["vm_gate"]["error"])
         code, receipt = self.invoke("aweb-cloud", "--aweb-source", self.sha)
         self.assertEqual(code, 2, receipt)
+        self.assertEqual(self.calls, [])
+
+    # aweb-cloud with its journeys stage: its gate pins the mail sink's commit and
+    # bytes, and the launcher ships that checkout beside Cloud's as its own source.
+
+    def sink_repository(self, text=b"the journeys' mail sink\n"):
+        """awebai/ac as the operator holds it: one commit with the mail sink."""
+        sink = self.root / "ac"
+        git(self.root, "init", "--quiet", "-b", "main", str(sink))
+        git(sink, "config", "user.email", "fixture@example.invalid")
+        git(sink, "config", "user.name", "Fixture")
+        (sink / "scripts").mkdir()
+        (sink / "scripts/journey_mail_sink.py").write_bytes(text)
+        git(sink, "add", "scripts/journey_mail_sink.py")
+        git(sink, "commit", "--quiet", "-m", "sink")
+        return sink, git(sink, "rev-parse", "HEAD"), hashlib.sha256(text).hexdigest()
+
+    def journeys_head(self, gate):
+        """A train head whose scripts/gate.py is ``gate``."""
+        (self.cloud / "scripts/gate.py").write_text(gate)
+        git(self.cloud, "add", "scripts/gate.py")
+        git(self.cloud, "commit", "--quiet", "-m", "journeys")
+        return git(self.cloud, "rev-parse", "HEAD")
+
+    def journeys_evidence(self, head, journeys="PASSED"):
+        stages = {stage: "PASSED" for stage in PILOT_STAGES}
+        if journeys is not None:
+            stages["journeys"] = journeys
+        self.pilot_evidence(stages=stages, sha=head)
+
+    def test_a_journeys_head_ships_its_pinned_sink_and_is_green_with_journeys_passed(
+        self,
+    ):
+        self.without_hermes_key()
+        sink, sink_commit, sink_sha256 = self.sink_repository()
+        head = self.journeys_head(journey_gate(sink_commit, sink_sha256))
+        self.journeys_evidence(head)
+        shipped = {}
+
+        def runtime(**kwargs):
+            # The sink's bundle exists when the machine starts, and it is the receipt's.
+            bundle = kwargs["executor_factory"].keywords["release"]["sink"]
+            shipped["sha256"] = digest(bundle.read_bytes())
+            return self.runtime(**kwargs)
+
+        code = main(
+            [
+                "--config",
+                str(self.config),
+                "run",
+                "--project",
+                "aweb-cloud",
+                "--repo",
+                str(self.cloud),
+                "--sha",
+                head,
+                "--intent",
+                "train",
+                "--machine",
+                "merak",
+                "--receipt",
+                str(self.receipt),
+                "--sink-repo",
+                str(sink),
+            ],
+            factory=runtime,
+            out=io.StringIO(),
+        )
+        receipt = json.loads(self.receipt.read_text())
+        self.assertEqual(code, 0, receipt)
+        self.assertEqual(
+            receipt["journeys"],
+            {
+                "repository": str(sink.resolve()),
+                "file": "scripts/journey_mail_sink.py",
+                "commit": sink_commit,
+                "file_sha256": "sha256:" + sink_sha256,
+                "bundle_sha256": shipped["sha256"],
+            },
+        )
+        self.assertEqual(receipt["stages"]["journeys"], "PASSED")
+        [call] = self.calls
+        command = call["command"]
+        bundle_hex = shipped["sha256"].removeprefix("sha256:")
+        self.assertIn(f"{bundle_hex}  /opt/vm-gate/sink.bundle", command)
+        self.assertIn(f"checkout --quiet --detach {sink_commit}", command)
+        self.assertIn(
+            f"{sink_sha256}  /home/gateuser/sink-source/scripts/journey_mail_sink.py",
+            command,
+        )
+        self.assertIn("JOURNEY_SINK_CHECKOUT=/home/gateuser/sink-source", command)
+        # The sink is checked before Cloud's gate starts.
+        self.assertLess(
+            command.index("sink-source/scripts/journey_mail_sink.py"),
+            command.index("python3 scripts/gate.py"),
+        )
+
+    def test_a_journeys_head_is_red_unless_its_journeys_row_passed(self):
+        self.without_hermes_key()
+        sink, sink_commit, sink_sha256 = self.sink_repository()
+        head = self.journeys_head(journey_gate(sink_commit, sink_sha256))
+        for journeys, expected in (
+            ("PASSED", 0),
+            ("FAILED", 1),
+            ("NOT RUN", 1),
+            (None, 1),
+        ):
+            with self.subTest(journeys=journeys):
+                self.calls.clear()
+                self.journeys_evidence(head, journeys)
+                code, receipt = self.invoke(
+                    "aweb-cloud", "--sink-repo", str(sink), sha=head
+                )
+                self.assertEqual(code, expected, receipt)
+                self.assertEqual(receipt["stages"]["journeys"], journeys or "MISSING")
+
+    def test_a_journeys_head_without_its_sink_starts_no_machine(self):
+        self.without_hermes_key()
+        sink, sink_commit, sink_sha256 = self.sink_repository()
+        for name, gate, extra, says in (
+            (
+                "no --sink-repo",
+                journey_gate(sink_commit, sink_sha256),
+                (),
+                "--sink-repo",
+            ),
+            (
+                "the sink's bytes are not the pinned ones",
+                journey_gate(sink_commit, "0" * 64),
+                ("--sink-repo", str(sink)),
+                "sha256",
+            ),
+            (
+                "the pinned commit is not in the sink repository",
+                journey_gate("1" * 40, sink_sha256),
+                ("--sink-repo", str(sink)),
+                "1" * 40,
+            ),
+            (
+                "the pinned file is not in the commit",
+                journey_gate(sink_commit, sink_sha256, file="scripts/elsewhere.py"),
+                ("--sink-repo", str(sink)),
+                "scripts/elsewhere.py",
+            ),
+            (
+                "journeys without its pins",
+                'STAGES = ("checks", "storage", "image", "journeys")\n',
+                ("--sink-repo", str(sink)),
+                "SINK_",
+            ),
+        ):
+            with self.subTest(name=name):
+                head = self.journeys_head(gate)
+                code, receipt = self.invoke("aweb-cloud", *extra, sha=head)
+                self.assertEqual(code, 2, receipt)
+                self.assertIn(says, receipt["vm_gate"]["error"])
+                self.assertEqual(self.calls, [])
+
+    def test_a_stages_declaration_the_launcher_cannot_decode_starts_no_machine(self):
+        self.without_hermes_key()
+        sink, sink_commit, sink_sha256 = self.sink_repository()
+        pins = journey_gate(sink_commit, sink_sha256).split("\n", 1)[1]
+        for name, gate in (
+            ("computed stages", "STAGES = (computed_stages)\n" + pins),
+            ("a name, not a tuple", "STAGES = computed_stages\n" + pins),
+            ("a stage that is not a string", 'STAGES = ("checks", 3)\n' + pins),
+            (
+                "stages assigned twice",
+                'STAGES = ("checks", "storage", "image")\n'
+                'STAGES = ("checks", "storage", "image", "journeys")\n' + pins,
+            ),
+            (
+                "a second write through a tuple target",
+                'STAGES = ("checks", "storage", "image")\n'
+                '(STAGES,) = (("checks", "storage", "image", "journeys"),)\n' + pins,
+            ),
+            (
+                "a second write through a starred target",
+                'STAGES = ("checks", "storage", "image")\n'
+                'first, *STAGES = ("x", "checks", "journeys")\n' + pins,
+            ),
+            (
+                "a second write in a loop",
+                'STAGES = ("checks", "storage", "image")\n'
+                'for STAGES in [("checks", "journeys")]:\n    pass\n' + pins,
+            ),
+            (
+                "a second binding by import",
+                'STAGES = ("checks", "storage", "image")\n'
+                "from elsewhere import STAGES\n" + pins,
+            ),
+            ("no STAGES", pins),
+            ("source that does not parse", 'STAGES = ("checks",\n'),
+        ):
+            head = self.journeys_head(gate)
+            for extra in ((), ("--sink-repo", str(sink))):
+                with self.subTest(name=name, sink=bool(extra)):
+                    self.calls.clear()
+                    code, receipt = self.invoke("aweb-cloud", *extra, sha=head)
+                    self.assertEqual(code, 2, receipt)
+                    self.assertIn("STAGES", receipt["vm_gate"]["error"])
+                    self.assertEqual(self.calls, [])
+
+    def test_a_single_quoted_journeys_declaration_still_requires_journeys(self):
+        self.without_hermes_key()
+        sink, sink_commit, sink_sha256 = self.sink_repository()
+        gate = (
+            "STAGES = ('checks', 'storage', 'image', 'journeys')\n"
+            f"SINK_FILE = 'scripts/journey_mail_sink.py'\n"
+            f"SINK_COMMIT = '{sink_commit}'\n"
+            f"SINK_SHA256 = '{sink_sha256}'\n"
+        )
+        head = self.journeys_head(gate)
+        code, receipt = self.invoke("aweb-cloud", sha=head)
+        self.assertEqual(code, 2, receipt)
+        self.assertIn("--sink-repo", receipt["vm_gate"]["error"])
+        self.journeys_evidence(head, journeys=None)
+        code, receipt = self.invoke("aweb-cloud", "--sink-repo", str(sink), sha=head)
+        self.assertEqual(code, 1, receipt)
+        self.assertEqual(receipt["stages"]["journeys"], "MISSING")
+        self.assertEqual(receipt["journeys"]["commit"], sink_commit)
+
+    def test_a_pre_journey_head_keeps_the_four_stage_contract_and_takes_no_sink(self):
+        self.without_hermes_key()
+        sink, _, _ = self.sink_repository()
+        self.pilot_evidence()
+        code, receipt = self.invoke("aweb-cloud")
+        self.assertEqual(code, 0, receipt)
+        self.assertIsNone(receipt["journeys"])
+        self.assertEqual(receipt["stages"], {stage: "PASSED" for stage in PILOT_STAGES})
+        [call] = self.calls
+        self.assertNotIn("JOURNEY_SINK_CHECKOUT", call["command"])
+        self.assertNotIn("sink.bundle", call["command"])
+        self.assertIsNone(call["executor_factory"].keywords["release"]["sink"])
+        self.calls.clear()
+        code, receipt = self.invoke("aweb-cloud", "--sink-repo", str(sink))
+        self.assertEqual(code, 2, receipt)
+        self.assertIn("no journeys stage", receipt["vm_gate"]["error"])
+        self.assertEqual(self.calls, [])
+
+    def test_only_aweb_cloud_takes_a_sink_repository(self):
+        sink, _, _ = self.sink_repository()
+        code, receipt = self.invoke("ac", "--sink-repo", str(sink))
+        self.assertEqual(code, 2, receipt)
+        self.assertIn("--sink-repo", receipt["vm_gate"]["error"])
+        code, receipt = self.invoke("aweb", "--sink-repo", str(sink))
+        self.assertEqual(code, 2, receipt)
+        self.assertIn("--sink-repo", receipt["vm_gate"]["error"])
+        self.assertEqual(self.calls, [])
+
+    # aweb-cloud with an installed client pair: the head names the row it writes for
+    # it, the operator pins the pair's receipt, and the guest gets the pair read-only
+    # beside a private directory the run's evidence never holds.
+
+    def pair_head(self, sink_commit, sink_sha256, row="hosted_accept"):
+        line = f'INSTALLED_PAIR_ROW = "{row}"\n' if row else ""
+        return self.journeys_head(journey_gate(sink_commit, sink_sha256) + line)
+
+    def real_pair(self, name="pair", **changes):
+        """A pair whose receipt names a framework commit the operator's aweb repository holds."""
+        from test_installed_pair import BUNDLE, framework_commit, write_pair
+
+        commit, tree = framework_commit(self.repo)
+        directory = self.root / name
+        pinned = write_pair(
+            directory,
+            framework={
+                "source_revision": commit,
+                "source_tree": tree,
+                "bundle_sha256": BUNDLE,
+            },
+            **changes,
+        )
+        return directory, pinned, commit
+
+    def pair_evidence(self, head, row="PASSED"):
+        stages = {stage: "PASSED" for stage in (*PILOT_STAGES, "journeys")}
+        if row is not None:
+            stages["hosted_accept"] = row
+        self.pilot_evidence(stages=stages, sha=head)
+
+    def test_a_pair_head_ships_the_admitted_pair_and_needs_its_row_passed(self):
+        from test_installed_pair import write_pair
+
+        self.without_hermes_key()
+        sink, sink_commit, sink_sha256 = self.sink_repository()
+        head = self.pair_head(sink_commit, sink_sha256)
+        pair, pinned, source_commit = self.real_pair()
+        extra = (
+            "--sink-repo",
+            str(sink),
+            "--pair",
+            str(pair),
+            "--pair-receipt-sha256",
+            pinned,
+        )
+        for row, expected in (("PASSED", 0), ("FAILED", 1), (None, 1)):
+            with self.subTest(row=row):
+                self.calls.clear()
+                self.pair_evidence(head, row)
+                code, receipt = self.invoke("aweb-cloud", *extra, sha=head)
+                self.assertEqual(code, expected, receipt)
+                self.assertEqual(receipt["stages"]["hosted_accept"], row or "MISSING")
+        installed = receipt["installed_pair"]
+        self.assertEqual(installed["row"], "hosted_accept")
+        self.assertEqual(
+            installed["receipt"], {"name": "build-receipt.json", "sha256": pinned}
+        )
+        self.assertEqual(installed["target"], "linux/amd64")
+        [call] = self.calls
+        inputs = call["executor_factory"].keywords["release"]
+        self.assertEqual(inputs["pair"]["receipt"]["sha256"], pinned)
+        self.assertEqual(inputs["private"], "/run/vm-gate-private-" + receipt["run_id"])
+        self.assertEqual(installed["private_directory"], inputs["private"])
+        # The pair's own source commit ships as a bundle, its digest in the receipt.
+        bundle = inputs["pair_source"]["bundle"]
+        self.assertEqual(installed["source_bundle_sha256"], digest(bundle.read_bytes()))
+        self.assertEqual(
+            git(self.root, "bundle", "list-heads", str(bundle)).split(),
+            [source_commit, "refs/heads/pair-source"],
+        )
+        command = call["command"]
+        self.assertIn("AWEB_GATE_PAIR_DIR=/opt/vm-gate/release-files/pair", command)
+        self.assertIn(
+            "AWEB_GATE_PRIVATE_DIR=/run/vm-gate-private-" + receipt["run_id"], command
+        )
+
+    def test_a_pair_that_does_not_fit_starts_no_machine(self):
+        from test_installed_pair import write_pair
+
+        self.without_hermes_key()
+        sink, sink_commit, sink_sha256 = self.sink_repository()
+        pair, pinned, _ = self.real_pair()
+        arm, arm_pinned, _ = self.real_pair("arm-pair", target="linux/arm64")
+        # A pair whose receipt names a commit the operator's repository does not hold.
+        foreign = self.root / "foreign-pair"
+        foreign_pinned = write_pair(foreign)
+        with_row = self.pair_head(sink_commit, sink_sha256)
+        without_row = self.pair_head(sink_commit, sink_sha256, row=None)
+        sinks = ("--sink-repo", str(sink))
+        for name, head, extra, says in (
+            ("a pair head without --pair", with_row, sinks, "--pair"),
+            (
+                "--pair for a head that names no row",
+                without_row,
+                (*sinks, "--pair", str(pair), "--pair-receipt-sha256", pinned),
+                "INSTALLED_PAIR_ROW",
+            ),
+            (
+                "--pair without its receipt pin",
+                with_row,
+                (*sinks, "--pair", str(pair)),
+                "--pair-receipt-sha256",
+            ),
+            (
+                "a receipt pin without --pair",
+                with_row,
+                (*sinks, "--pair-receipt-sha256", pinned),
+                "--pair",
+            ),
+            (
+                "a receipt that is not the pinned one",
+                with_row,
+                (*sinks, "--pair", str(pair), "--pair-receipt-sha256", "0" * 64),
+                "pinned receipt",
+            ),
+            (
+                "a pair for another platform",
+                with_row,
+                (*sinks, "--pair", str(arm), "--pair-receipt-sha256", arm_pinned),
+                "linux/arm64",
+            ),
+            (
+                "a pair whose source commit the operator lacks",
+                with_row,
+                (
+                    *sinks,
+                    "--pair",
+                    str(foreign),
+                    "--pair-receipt-sha256",
+                    foreign_pinned,
+                ),
+                "holds no commit",
+            ),
+        ):
+            with self.subTest(name=name):
+                self.calls.clear()
+                code, receipt = self.invoke("aweb-cloud", *extra, sha=head)
+                self.assertEqual(code, 2, receipt)
+                self.assertIn(says, receipt["vm_gate"]["error"])
+                self.assertEqual(self.calls, [])
+
+    def test_a_pair_row_on_a_head_without_journeys_is_refused(self):
+        self.without_hermes_key()
+        head = self.journeys_head(
+            PRE_JOURNEY_GATE + 'INSTALLED_PAIR_ROW = "hosted_accept"\n'
+        )
+        code, receipt = self.invoke("aweb-cloud", sha=head)
+        self.assertEqual(code, 2, receipt)
+        self.assertIn("journeys", receipt["vm_gate"]["error"])
+        self.assertEqual(self.calls, [])
+
+    def test_only_aweb_cloud_takes_a_pair(self):
+        from test_installed_pair import write_pair
+
+        pair = self.root / "pair"
+        pinned = write_pair(pair)
+        for project_name in ("ac", "aweb"):
+            with self.subTest(project=project_name):
+                code, receipt = self.invoke(
+                    project_name, "--pair", str(pair), "--pair-receipt-sha256", pinned
+                )
+                self.assertEqual(code, 2, receipt)
+                self.assertIn("--pair", receipt["vm_gate"]["error"])
+        self.assertEqual(self.calls, [])
+
+    def founder_inputs(self, selector='SELECTABLE = (*STAGES, "founder")\n'):
+        self.without_hermes_key()
+        sink, commit, digest = self.sink_repository()
+        head = self.journeys_head(journey_gate(commit, digest) + selector)
+        pair, pin, _ = self.real_pair()
+        return head, (
+            "--diagnostic",
+            "hosted-founder",
+            "--intent",
+            "branch",
+            "--sink-repo",
+            str(sink),
+            "--pair",
+            str(pair),
+            "--pair-receipt-sha256",
+            pin,
+        )
+
+    def test_founder_diagnostic_has_its_own_receipt_and_three_rows(self):
+        head, extra = self.founder_inputs()
+        self.pilot_evidence(
+            stages={s: "PASSED" for s in ("tool-image", "image", "founder")}, sha=head
+        )
+        code, receipt = self.invoke("aweb-cloud", *extra, sha=head)
+        self.assertEqual(code, 0, receipt)
+        self.assertEqual(receipt["kind"], "hosted-founder-diagnostic")
+        self.assertEqual(receipt["scope"], "diagnostic")
+        self.assertFalse(receipt["release_qualified"])
+        self.assertEqual(receipt["requested_stages"], ["image", "founder"])
+        self.assertEqual(set(receipt["stages"]), {"tool-image", "image", "founder"})
+        self.assertEqual(receipt["installed_pair"]["row"], "founder")
+        [call] = self.calls
+        self.assertIn("'GATE_STAGES=image founder'", call["command"])
+        self.assertIn("AWEB_GATE_PAIR_DIR=", call["command"])
+        self.assertNotIn("FOUNDER_PAIR", call["command"])
+        inputs = call["executor_factory"].keywords["release"]
+        self.assertEqual(
+            inputs["private"], receipt["installed_pair"]["private_directory"]
+        )
+        self.assertIsNotNone(inputs["pair_source"])
+        self.assertIsNotNone(inputs["sink"])
+
+    def test_founder_diagnostic_requires_every_row_and_refuses_other_coverage(self):
+        head, extra = self.founder_inputs()
+        cases = [
+            {"image": "PASSED", "founder": "PASSED"},
+            {"tool-image": "PASSED", "image": "PASSED"},
+            {"tool-image": "PASSED", "image": "PASSED", "founder": "FAILED"},
+            {
+                "tool-image": "PASSED",
+                "image": "PASSED",
+                "founder": "PASSED",
+                "checks": "PASSED",
+            },
+        ]
+        for stages in cases:
+            self.pilot_evidence(stages=stages, sha=head)
+            code, receipt = self.invoke("aweb-cloud", *extra, sha=head)
+            self.assertEqual(code, 1, receipt)
+            self.assertTrue(any(v != "PASSED" for v in receipt["stages"].values()))
+
+    def test_founder_diagnostic_refuses_release_generic_selector_and_wrong_project(
+        self,
+    ):
+        head, extra = self.founder_inputs()
+        for project_name, more in [
+            ("aweb-cloud", ("--intent", "train")),
+            ("aweb-cloud", ("--image", PILOT_INDEX)),
+            ("aweb-cloud", ("--stages", "image founder")),
+            ("aweb-cloud", ("--command", "true")),
+            ("aweb", ()),
+        ]:
+            code, receipt = self.invoke(
+                project_name, *extra, *more, sha=head, repo=self.cloud
+            )
+            self.assertEqual(code, 2, receipt)
+        self.assertEqual(self.calls, [])
+
+    def test_founder_diagnostic_source_selector_is_read_before_runtime(self):
+        for selector in [
+            "",
+            "SELECTABLE = STAGES\n",
+            'SELECTABLE = (*STAGES, "founder")\nSELECTABLE = ()\n',
+        ]:
+            # Fresh source and sink per subcase, keeping an unsupported selector out of the runtime.
+            if selector:
+                text = (self.cloud / "scripts/gate.py").read_text()
+                text = text[: text.find("SELECTABLE")] if "SELECTABLE" in text else text
+                (self.cloud / "scripts/gate.py").write_text(text + selector)
+                git(self.cloud, "add", ".")
+                git(self.cloud, "commit", "-qm", "unsupported selector")
+                head = git(self.cloud, "rev-parse", "HEAD")
+            else:
+                head, extra = self.founder_inputs()
+                text = (
+                    (self.cloud / "scripts/gate.py")
+                    .read_text()
+                    .replace('SELECTABLE = (*STAGES, "founder")\n', "")
+                )
+                (self.cloud / "scripts/gate.py").write_text(text)
+                git(self.cloud, "add", ".")
+                git(self.cloud, "commit", "-qm", "no optional selector")
+                head = git(self.cloud, "rev-parse", "HEAD")
+            code, receipt = self.invoke("aweb-cloud", *extra, sha=head)
+            self.assertEqual(code, 2, receipt)
+        self.assertEqual(self.calls, [])
+
+    def test_founder_as_a_default_stage_is_read_as_a_selectable_founder(self):
+        """Cloud 76ecac75's form: founder in the default STAGES, SELECTABLE = STAGES and INSTALLED_PAIR_ROW, read
+        from source; the diagnostic still runs exactly image and founder."""
+        head, extra = self.founder_inputs(selector="")
+        text = (self.cloud / "scripts/gate.py").read_text()
+        text = text.replace(
+            'STAGES = ("checks", "storage", "image", "journeys")\n',
+            'STAGES = ("checks", "storage", "image", "journeys", "founder")\nSELECTABLE = STAGES\n'
+            'INSTALLED_PAIR_ROW = "founder"\n',
+        )
+        (self.cloud / "scripts/gate.py").write_text(text)
+        git(self.cloud, "add", ".")
+        git(self.cloud, "commit", "-qm", "founder is a default stage")
+        head = git(self.cloud, "rev-parse", "HEAD")
+        release.require_founder_selector(self.cloud, head)
+        self.assertEqual(release.installed_pair_row(self.cloud, head), "founder")
+
+    def test_selectable_stages_without_a_default_founder_is_still_refused(self):
+        head, _ = self.founder_inputs(selector="SELECTABLE = STAGES\n")
+        with self.assertRaises(Refused):
+            release.require_founder_selector(self.cloud, head)
+
+    def test_founder_diagnostic_keeps_native_refusal_and_infrastructure_outcomes(self):
+        head, extra = self.founder_inputs()
+        for suite, code_expected in [("1", 1), ("2", 2), ("70", 70)]:
+            self.pilot_evidence(
+                stages={s: "PASSED" for s in ("tool-image", "image", "founder")},
+                suite=suite,
+                sha=head,
+            )
+            code, receipt = self.invoke("aweb-cloud", *extra, sha=head)
+            self.assertEqual(code, code_expected, receipt)
+            self.assertEqual(receipt["suite_exit"], int(suite))
+            self.assertEqual(receipt["scope"], "diagnostic")
+            self.assertFalse(receipt["release_qualified"])
+
+    def test_founder_diagnostic_wrong_pair_pin_stops_before_runtime(self):
+        head, extra = self.founder_inputs()
+        code, receipt = self.invoke(
+            "aweb-cloud", *extra, "--pair-receipt-sha256", "0" * 64, sha=head
+        )
+        self.assertEqual(code, 2, receipt)
+        self.assertEqual(self.calls, [])
+
+    def test_optional_founder_does_not_weaken_full_project_rules(self):
+        head, extra = self.founder_inputs()
+        # The optional founder stage declares no INSTALLED_PAIR_ROW for ordinary journeys.
+        full = extra[4:]
+        code, receipt = self.invoke("aweb-cloud", *full, sha=head)
+        self.assertEqual(code, 2, receipt)
+        self.assertIn("no INSTALLED_PAIR_ROW", receipt["vm_gate"]["error"])
+        self.assertNotIn("diagnostic", receipt)
         self.assertEqual(self.calls, [])
 
 

@@ -144,15 +144,21 @@ var notInAMemberName = regexp.MustCompile(`[^a-z0-9_-]+`)
 // already, such as the part of their address before the @, in the letters a
 // member's name may hold. A name with none of them is "founder".
 func MemberName(person string) string {
+	if name, ok := PersonName(person); ok {
+		return name
+	}
+	return defaultMemberName
+}
+
+// PersonName is MemberName where person's name has a letter a member's name
+// may hold.
+func PersonName(person string) (string, bool) {
 	name := notInAMemberName.ReplaceAllString(strings.ToLower(strings.TrimSpace(person)), "-")
 	name = strings.Trim(name, "-_")
 	if len(name) > 64 {
 		name = name[:64]
 	}
-	if name, ok := agentinvitation.GlobalName(name); ok {
-		return name
-	}
-	return defaultMemberName
+	return agentinvitation.GlobalName(name)
 }
 
 // accountMemberName is the name of the person whose account on this machine

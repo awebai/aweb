@@ -19,6 +19,10 @@ and publishes on
 fails or delays the write. A failed publication is retried with backoff until
 Redis accepts it. Streams compare the counters on their slow reconcile, which
 recovers a wake lost while their subscriber was disconnected.
+
+The hub's subscriber also reads the live draft channels (``aweb.message_draft``).
+A draft is not a wake: it carries the text of a mail that is not sent yet, it is
+never counted, and a stream that misses one recovers nothing.
 """
 
 from __future__ import annotations
@@ -32,6 +36,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 
 from aweb.application_state import native_application_state
+from aweb.message_draft import DraftBuffer, draft_channel, is_draft_channel
 from aweb.reconnect import ReconnectBackoff
 
 logger = logging.getLogger(__name__)
@@ -82,9 +87,15 @@ def _merge(into: dict[str, set[str]], wakes: Mapping[str, Iterable[str]]) -> Non
         into.setdefault(key, set()).update(kinds)
 
 
+def _merge_sequences(into: dict[tuple[str, str], int], sequences) -> None:
+    for key_kind, seq in sequences.items():
+        into[key_kind] = max(into.get(key_kind, 0), seq)
+
+
 @dataclass
 class _WakeScope:
     wakes: dict[str, set[str]] = field(default_factory=dict)
+    sequences: dict[tuple[str, str], int] = field(default_factory=dict)
 
 
 _current_scope: ContextVar[_WakeScope | None] = ContextVar(
@@ -115,6 +126,18 @@ def record_did_wakes(dids: Iterable[str], kind: str) -> None:
         record_agent_wake(did_wake_key(did), kind)
 
 
+def record_sequence_wakes(rows) -> None:
+    scope = _current_scope.get()
+    if scope is not None:
+        for row in rows:
+            _merge_sequences(
+                scope.sequences,
+                {
+                    (row["recipient_key"], row["kind"]): row["seq"],
+                },
+            )
+
+
 @contextlib.contextmanager
 def agent_wake_scope(publisher: AgentWakePublisher | None) -> Generator[None]:
     """Collect wakes recorded inside; hand them to the publisher when it exits.
@@ -133,10 +156,18 @@ def agent_wake_scope(publisher: AgentWakePublisher | None) -> Generator[None]:
     token = _current_scope.set(scope)
     try:
         yield
+    except BaseException:
+        # A nested mutation may have rolled back. A legacy wake is harmless,
+        # but this exit cannot attest a durable sequence.
+        scope.sequences.clear()
+        raise
     finally:
         _current_scope.reset(token)
-        if publisher is not None and scope.wakes:
-            publisher.submit(scope.wakes)
+        if publisher is not None:
+            if scope.sequences:
+                publisher.submit(scope.wakes, sequences=scope.sequences)
+            elif scope.wakes:
+                publisher.submit(scope.wakes)
 
 
 def agent_wake_publisher(state) -> AgentWakePublisher | None:
@@ -155,11 +186,14 @@ class AgentWakePublisher:
     def __init__(self, redis) -> None:
         self._redis = redis
         self._pending: dict[str, set[str]] = {}
+        self._sequences: dict[tuple[str, str], int] = {}
         self._task: asyncio.Task | None = None
 
-    def submit(self, wakes: Mapping[str, Iterable[str]]) -> None:
+    def submit(self, wakes: Mapping[str, Iterable[str]], *, sequences=None) -> None:
         """Queue a committed mutation wake for publication by this serving process."""
         _merge(self._pending, wakes)
+        if sequences:
+            _merge_sequences(self._sequences, sequences)
         if self._task is None or self._task.done():
             self._task = asyncio.create_task(self._run(), name="agent-wake-publisher")
 
@@ -174,12 +208,14 @@ class AgentWakePublisher:
             with contextlib.suppress(asyncio.CancelledError):
                 await self._task
             self._task = None
-        if not self._pending:
+        if not self._pending and not self._sequences:
             return
         pending, self._pending = self._pending, {}
+        sequences, self._sequences = self._sequences, {}
         try:
             await asyncio.wait_for(
-                send_agent_wakes(self._redis, pending), SHUTDOWN_FLUSH_SECONDS
+                send_agent_wakes(self._redis, pending, sequences=sequences),
+                SHUTDOWN_FLUSH_SECONDS,
             )
         except Exception:
             logger.warning(
@@ -192,15 +228,18 @@ class AgentWakePublisher:
     async def _run(self) -> None:
         """Send until nothing is pending, then end; submit starts it again."""
         delay = PUBLISH_RETRY_INITIAL_SECONDS
-        while self._pending:
+        while self._pending or self._sequences:
             batch, self._pending = self._pending, {}
+            sequences, self._sequences = self._sequences, {}
             try:
-                await self._send(batch)
+                await send_agent_wakes(self._redis, batch, sequences=sequences)
             except asyncio.CancelledError:
                 _merge(self._pending, batch)
+                _merge_sequences(self._sequences, sequences)
                 raise
             except Exception:
                 _merge(self._pending, batch)
+                _merge_sequences(self._sequences, sequences)
                 logger.warning(
                     "Agent wake publication failed; retrying in %.0f s (%d keys pending)",
                     delay,
@@ -212,23 +251,30 @@ class AgentWakePublisher:
                 continue
             delay = PUBLISH_RETRY_INITIAL_SECONDS
 
-    async def _send(self, wakes: Mapping[str, set[str]]) -> None:
-        await send_agent_wakes(self._redis, wakes)
 
-
-async def send_agent_wakes(redis, wakes: Mapping[str, Iterable[str]]) -> None:
+async def send_agent_wakes(
+    redis, wakes: Mapping[str, Iterable[str]], *, sequences=None
+) -> None:
     """Count and publish wakes in one pipeline; raises when Redis does not take them.
 
     For callers that already run after commit with their own retry, such as a
     durable outbox. Request paths use a scope and the publisher instead.
     """
     pipe = redis.pipeline(transaction=False)
-    for key, kinds in wakes.items():
-        kinds = sorted(set(kinds))
+    changes: dict[str, list[dict[str, str | int]]] = {}
+    for (key, kind), seq in (sequences or {}).items():
+        changes.setdefault(key, []).append(
+            {"recipient_key": key, "kind": kind, "seq": seq}
+        )
+    for key in dict.fromkeys((*wakes, *changes)):
+        kinds = sorted(set(wakes.get(key, ())))
         for kind in kinds:
             pipe.incr(wake_mark(key, kind))
             pipe.expire(wake_mark(key, kind), WAKE_MARK_TTL_SECONDS)
-        pipe.publish(wake_channel(key), json.dumps({"kinds": kinds}))
+        payload = {"kinds": kinds}
+        if key in changes:
+            payload["changes"] = changes[key]
+        pipe.publish(wake_channel(key), json.dumps(payload))
     await pipe.execute()
 
 
@@ -256,15 +302,24 @@ async def read_wake_marks(
 class AgentWakeBatch:
     kinds: frozenset[str]
     resync: bool
+    drafts: tuple[dict, ...] = ()
 
 
 class AgentWakeSubscription:
-    """One stream's view of the hub: the kinds woken since it last took them."""
+    """One stream's view of the hub: the kinds woken since it last took them.
 
-    def __init__(self, keys: Iterable[str]) -> None:
+    ``draft_keys`` are the keys whose live drafts the stream also reads.
+    """
+
+    def __init__(
+        self, keys: Iterable[str], draft_keys: Iterable[str] = (), *, sequenced=False
+    ) -> None:
         self.keys = tuple(dict.fromkeys(keys))
+        self.draft_keys = tuple(dict.fromkeys(draft_keys))
+        self.sequenced = sequenced
         self._kinds: set[str] = set()
         self._resync = False
+        self._drafts = DraftBuffer()
         self._event = asyncio.Event()
 
     def _notify(self, kinds: Iterable[str]) -> None:
@@ -275,13 +330,21 @@ class AgentWakeSubscription:
         self._resync = True
         self._event.set()
 
+    def _notify_draft(self, data: str) -> None:
+        if self._drafts.add(data):
+            self._event.set()
+
     async def wait(self) -> None:
         """Wait for a wake without consuming the accumulated reasons."""
         await self._event.wait()
 
     def take(self) -> AgentWakeBatch:
         """Consume the reasons accumulated since the previous read."""
-        batch = AgentWakeBatch(kinds=frozenset(self._kinds), resync=self._resync)
+        batch = AgentWakeBatch(
+            kinds=frozenset(self._kinds),
+            resync=self._resync,
+            drafts=self._drafts.take(),
+        )
         self._kinds.clear()
         self._resync = False
         self._event.clear()
@@ -324,14 +387,19 @@ class AgentWakeHub:
             self._task = None
 
     @contextlib.asynccontextmanager
-    async def subscribe(self, keys: Iterable[str]):
+    async def subscribe(
+        self, keys: Iterable[str], draft_keys: Iterable[str] = (), *, sequenced=False
+    ):
         """Subscribe a stream to ``keys``; returns once the channels are live.
 
         If Redis does not confirm within a bound the stream proceeds anyway:
         the reader subscribes when Redis returns and then asks it to resync.
+        ``draft_keys`` adds the live draft channels of those keys.
         """
-        subscription = AgentWakeSubscription(keys)
-        channels = [wake_channel(key) for key in subscription.keys]
+        subscription = AgentWakeSubscription(keys, draft_keys, sequenced=sequenced)
+        channels = [wake_channel(key) for key in subscription.keys] + [
+            draft_channel(key) for key in subscription.draft_keys
+        ]
         loop = asyncio.get_running_loop()
         waits: list[asyncio.Future] = []
         new_channels: list[str] = []
@@ -456,10 +524,22 @@ class AgentWakeHub:
         holders = self._subscriptions.get(channel)
         if not holders:
             return
+        if is_draft_channel(channel):
+            for subscription in holders:
+                subscription._notify_draft(data)
+            return
         try:
-            kinds = [k for k in json.loads(data).get("kinds", []) if k in WAKE_KINDS]
+            payload = json.loads(data)
+            kinds = [k for k in payload.get("kinds", []) if k in WAKE_KINDS]
+            sequenced = bool(payload.get("changes"))
         except (ValueError, AttributeError):
             kinds = []
+            sequenced = False
+        if sequenced:
+            for subscription in holders:
+                if kinds or subscription.sequenced:
+                    subscription._notify(kinds)
+            return
         if not kinds:
             # An unreadable wake still means "something changed": resync.
             for subscription in holders:

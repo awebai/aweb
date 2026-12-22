@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -229,6 +231,39 @@ func TestExplicitSelectionRepairsOnlyInvalidProtectedReferences(t *testing.T) {
 	}
 }
 
+func TestFounderCompletionChecksThePriorLoginAtWrite(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", root)
+	before := Selection{Version: 1, Kind: "hosted", ID: "did:aw:before", Domain: "issuer.test", Home: filepath.Join(root, "before"), Registry: "https://registry.example.test"}
+	after := before
+	after.ID, after.Home = "did:aw:after", filepath.Join(root, "after")
+	founder := Selection{Version: 1, Kind: "founder", ID: "did:aw:founder", Domain: "founder.test", Home: filepath.Join(root, "founder"), Registry: before.Registry}
+	if err := Choose(after); err != nil {
+		t.Fatal(err)
+	}
+	advisory, err := SelectFounderForCompletion(t.Context(), founder, &before)
+	if err != nil || advisory == nil || advisory.Status != "retained_other" || advisory.ID != after.ID {
+		t.Fatalf("stale prior selection: %+v, %v", advisory, err)
+	}
+	stopped, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := SelectFounderForCompletion(stopped, founder, &after); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled before write: %v", err)
+	}
+	if selected, err := Selected(); err != nil || selected != after {
+		t.Fatalf("current login changed: %+v, %v", selected, err)
+	}
+	if advisory, err := SelectFounderForCompletion(t.Context(), founder, &after); err != nil || advisory != nil {
+		t.Fatalf("unchanged prior login: %+v, %v", advisory, err)
+	}
+	if selected, err := Selected(); err != nil || selected != founder {
+		t.Fatalf("founder was not selected: %+v, %v", selected, err)
+	}
+}
+
 func TestSelectionRequiresExplicitMatchingPersonAndAnExplicitSwitch(t *testing.T) {
 	userHome, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -251,7 +286,7 @@ func TestSelectionRequiresExplicitMatchingPersonAndAnExplicitSwitch(t *testing.T
 	other := original
 	other.Kind, other.ID, other.Home = "hosted", "did:aw:other", filepath.Join(userHome, "login")
 	err = Select(other)
-	if err == nil || !strings.Contains(err.Error(), "selected_person_conflict") || !strings.Contains(err.Error(), original.ID) || !strings.Contains(err.Error(), "auth select") {
+	if err == nil || !strings.Contains(err.Error(), "selected_person_conflict") || !strings.Contains(err.Error(), "the founder of "+original.Domain) || !strings.Contains(err.Error(), "aweb auth select") {
 		t.Fatalf("silent switch/action: %v", err)
 	}
 	current, err := Selected()
@@ -343,14 +378,54 @@ func TestCompletionRetainsAnotherSelectionAsAnAdvisory(t *testing.T) {
 	}
 	t.Setenv("HOME", root)
 	first := Selection{Version: 1, Kind: "founder", ID: "did:aw:first", Home: filepath.Join(root, "founder"), Domain: "example.com", Registry: "https://registry.example.test"}
-	second := Selection{Version: 1, Kind: "hosted", ID: "did:aw:second", Home: filepath.Join(root, "hosted"), Domain: "other.example", Registry: first.Registry}
+	second := Selection{Version: 1, Kind: "hosted", ID: "did:aw:second", Home: filepath.Join(root, "hosted"), Domain: "other.example", Address: "pat@other.example", Registry: first.Registry}
+	hostedDefaults(t, "https://app.example.test", first.Registry, second.Home)
 	advisory, err := SelectForCompletion(first)
 	if err != nil || advisory != nil {
 		t.Fatalf("empty selection: %+v %v", advisory, err)
 	}
 	advisory, err = SelectForCompletion(second)
-	if err != nil || advisory == nil || advisory.Status != "retained_other" || advisory.ID != first.ID || advisory.Domain != first.Domain || !strings.Contains(advisory.Message, "aweb auth select") {
+	if err != nil || advisory == nil || advisory.Status != "retained_other" || advisory.ID != first.ID || advisory.Domain != first.Domain {
 		t.Fatalf("completed outcome advisory: %+v %v", advisory, err)
+	}
+	// The person is told, in words they recognise, who this machine is still
+	// set up for, that their commands and agents here belong to them, and the
+	// exact command to switch on its own line (aweb-adyx.11.18, 11.20 W7): no
+	// did, no "selected person". aweb auth login has already said the sign-in
+	// worked.
+	want := "This machine is still set up for the founder of example.com, so your commands and agents here belong to the founder of example.com.\nTo switch to pat@other.example, run:\n\n  aweb auth select pat@other.example"
+	if advisory.Message != want {
+		t.Fatalf("the advisory says %q, want %q", advisory.Message, want)
+	}
+	// A founder completing while a hosted login is selected is told the
+	// founder's own selection command.
+	hostedFirst := second
+	hostedFirst.ID = "did:aw:third"
+	if err := Choose(hostedFirst); err != nil {
+		t.Fatal(err)
+	}
+	advisory, err = SelectForCompletion(first)
+	want = "This machine is still set up for pat@other.example, so your commands and agents here belong to pat@other.example.\nTo switch to the founder of example.com, run:\n\n  aweb auth select --founder-home " + first.Home + " --root-domain example.com"
+	if err != nil || advisory == nil || advisory.Message != want {
+		t.Fatalf("the founder's advisory: %+v, %v; want %q", advisory, err, want)
+	}
+	// Two sign-ins with one email, at two services: the person is not told
+	// they are the same person, only which sign-in is in use and how to use
+	// the new one, told apart by service (aweb-adyx.11.20, W7, D1).
+	elsewhere := hostedFirst
+	elsewhere.ID, elsewhere.Origin, elsewhere.Home = "did:aw:fourth", "https://other-service.example.test", filepath.Join(root, "elsewhere")
+	if err := Choose(elsewhere); err != nil {
+		t.Fatal(err)
+	}
+	here := hostedFirst
+	here.Origin = "https://app.example.test"
+	advisory, err = SelectForCompletion(here)
+	want = "This machine is still set up for an earlier sign-in of pat@other.example at https://other-service.example.test, so your commands and agents here belong to that sign-in.\nTo use the one you just made at https://app.example.test, run:\n\n  aweb auth select pat@other.example"
+	if err != nil || advisory == nil || advisory.Message != want {
+		t.Fatalf("the same email at two services: %+v, %v; want %q", advisory, err, want)
+	}
+	if err := Choose(first); err != nil {
+		t.Fatal(err)
 	}
 	current, err := Selected()
 	if err != nil || current != first {
@@ -536,5 +611,56 @@ func TestOnlyAnAbsentSelectionHasTheNoSelectionSentinel(t *testing.T) {
 				t.Fatalf("%s: %v; absent=%v", kind, err, absent)
 			}
 		})
+	}
+}
+
+// hostedDefaults stands in for founderauth's defaults: origin and registry,
+// and home for every service and email.
+func hostedDefaults(t *testing.T, origin, registry, home string) {
+	t.Helper()
+	previous := HostedDefaults
+	HostedDefaults.Origin, HostedDefaults.Registry = origin, registry
+	HostedDefaults.Home = func(string, string) (string, error) { return home, nil }
+	t.Cleanup(func() { HostedDefaults = previous })
+}
+
+// The command the advisory prints reaches the sign-in it names when pasted
+// into a shell as printed: values with spaces stay one argument, and a
+// hosted sign-in away from auth select's defaults names its service,
+// protected home and registry (aweb-adyx.11.18, review d703453f).
+func TestTheSwitchCommandPastesAsPrinted(t *testing.T) {
+	const origin, registry = "https://app.example.test", "https://registry.example.test"
+	defaultHome := "/state/founder-auth/pat"
+	hostedDefaults(t, origin, registry, defaultHome)
+	for name, c := range map[string]struct {
+		s    Selection
+		want []string
+	}{
+		"a founder home with a space": {
+			s:    Selection{Kind: "founder", Home: "/Users/pat/My Org/founder", Domain: "acme.example"},
+			want: []string{"aweb", "auth", "select", "--founder-home", "/Users/pat/My Org/founder", "--root-domain", "acme.example"},
+		},
+		"a default hosted sign-in": {
+			s:    Selection{Kind: "hosted", Address: "pat@acme.example", Origin: origin, Home: defaultHome, Registry: registry},
+			want: []string{"aweb", "auth", "select", "pat@acme.example"},
+		},
+		"a hosted sign-in of its own": {
+			s: Selection{Kind: "hosted", Address: "pat@acme.example", Origin: "https://other.example.test", Home: "/Users/pat/sign in's", Registry: "https://reg.other.example.test"},
+			want: []string{"aweb", "auth", "select", "--service", "https://other.example.test",
+				"--auth-home", "/Users/pat/sign in's", "--registry", "https://reg.other.example.test", "pat@acme.example"},
+		},
+		"an email that reads as a flag": {
+			s:    Selection{Kind: "hosted", Address: "-pat@acme.example", Origin: origin, Home: defaultHome, Registry: registry},
+			want: []string{"aweb", "auth", "select", "--", "-pat@acme.example"},
+		},
+	} {
+		printed := c.s.selectCommand()
+		out, err := exec.Command("/bin/sh", "-c", "set -- "+printed+"; for a; do printf '%s\\n' \"$a\"; done").Output()
+		if err != nil {
+			t.Fatalf("%s: %s: %v", name, printed, err)
+		}
+		if got := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n"); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: %s pastes as %q, want %q", name, printed, got, c.want)
+		}
 	}
 }

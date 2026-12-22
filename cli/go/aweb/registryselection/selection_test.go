@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/registrysel"
 )
 
 type records map[string][]string
@@ -28,7 +29,7 @@ func TestBridgeKeepsPinPolicyAndTypedRefusals(t *testing.T) {
 	const pin = "https://registry.acme.example"
 	for _, c := range []struct{ field, code string }{
 		{"", ""}, {" registry=" + pin + ";", ""},
-		{" registry=" + awid.DefaultAWIDRegistryURL + ";", "frozen"},
+		{" registry=" + registrysel.FrozenOrigin + ";", "frozen"},
 		{" registry=https://other.example;", "mismatch"},
 	} {
 		resolver := records{"_awid." + domain: {"awid=v1; controller=" + controller + ";" + c.field}}
@@ -51,9 +52,9 @@ func TestBridgeKeepsPinPolicyAndTypedRefusals(t *testing.T) {
 		}
 	}
 	// An explicit frozen pin refuses before DNS, even with no resolver supplied.
-	_, err = CheckPin(t.Context(), nil, domain, awid.DefaultAWIDRegistryURL)
+	_, err = CheckPin(t.Context(), nil, domain, registrysel.FrozenOrigin)
 	var frozen *FrozenRegistryError
-	if !errors.As(err, &frozen) || err.Error() != "the pinned registry "+awid.DefaultAWIDRegistryURL+" is the frozen registry" {
+	if !errors.As(err, &frozen) || err.Error() != "the pinned registry "+registrysel.FrozenOrigin+" is the frozen registry" {
 		t.Fatalf("frozen pin diagnostic: %v", err)
 	}
 }

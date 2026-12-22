@@ -981,14 +981,14 @@ def workspace_bindings(probe, side):
         connected = answer(
             probe.aweb(
                 seat["home"],
-                "workspace",
+                "team",
                 "connect",
                 "--service",
                 ORIGINS[side],
                 "--team",
                 facts["team_id"],
             ),
-            "aweb workspace connect",
+            "aweb team connect",
         )
         expect(
             (connected["team_id"], connected["alias"])
@@ -1240,8 +1240,7 @@ def delivery_origin(probe, side):
     facts = probe.facts[side]
     domain, origin = facts["domain"], ORIGINS[side]
     command = (
-        "id",
-        "namespace",
+        "org",
         "set-delivery-origin",
         "--domain",
         domain,
@@ -1255,7 +1254,7 @@ def delivery_origin(probe, side):
         registry_url=REGISTRY,
     )
     updated = answer(
-        probe.aweb(facts["owner"], *command), "aweb id namespace set-delivery-origin"
+        probe.aweb(facts["owner"], *command), "aweb org set-delivery-origin"
     )
     expect(
         updated == dict(want, status="updated"),
@@ -1263,7 +1262,7 @@ def delivery_origin(probe, side):
     )
     again = answer(
         probe.aweb(facts["owner"], *command),
-        "aweb id namespace set-delivery-origin again",
+        "aweb org set-delivery-origin again",
     )
     expect(
         again == dict(want, status="unchanged"),

@@ -28,17 +28,26 @@ import (
 // the processes it starts (cmd/aw/id_human.go:106-109).
 var agentRuntimeMarkers = []string{"OATS_INSTANCE_HOME", "OATS_INSTANCE", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID"}
 
-// humanAtTerminal holds only for a person at an interactive terminal, never
-// inside an agent runtime (cmd/aw/id_human.go:115-126).
-func humanAtTerminal() error {
-	required := &awid.IDCertificateError{Code: "human_approval_required"}
+func agentRuntimeMarker() string {
 	for _, name := range agentRuntimeMarkers {
 		if strings.TrimSpace(os.Getenv(name)) != "" {
-			return fmt.Errorf("this command needs a human at a terminal; it refuses inside an agent runtime (%s is set): %w", name, required)
+			return name
 		}
 	}
+	return ""
+}
+
+// humanAtTerminal holds only for a person at an interactive terminal, never
+// inside an agent runtime (cmd/aw/id_human.go:115-126). The refusal says so
+// in a person's words and what to do; --json keeps human_approval_required
+// (the first-run analysis, J39).
+func humanAtTerminal() error {
+	required := &awid.IDCertificateError{Code: "human_approval_required"}
+	if name := agentRuntimeMarker(); name != "" {
+		return withErrorCode(required.Code, &plainRefusal{text: fmt.Sprintf("This command must be run by you, in a terminal of your own: you are inside an agent session (%s is set). Open a terminal and run the same command there.", name), err: required})
+	}
 	if !awid.ControllingTerminalAttached() {
-		return fmt.Errorf("this command needs a human at an interactive terminal: %w", required)
+		return withErrorCode(required.Code, &plainRefusal{text: "This command must be run by you, at a terminal of your own: it needs your answer at the terminal. Open a terminal and run the same command there.", err: required})
 	}
 	return nil
 }

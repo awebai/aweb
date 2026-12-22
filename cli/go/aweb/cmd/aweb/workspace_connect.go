@@ -17,10 +17,11 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
+	streampolicy "github.com/awebai/aw/aweb/run"
 	"github.com/spf13/cobra"
 )
 
-// workspace connect is aw's (cli/go/cmd/aw/service.go:47 runServiceInit and
+// team connect is aw's workspace connect (cli/go/cmd/aw/service.go:47 runServiceInit and
 // init_connect.go:79-242 initCertificateConnectWithOptions at 8a93651be7) on
 // the standing home: it sends the home's certificate-signed POST /v1/connect
 // and records the binding in aw's own files, workspace.yaml's aweb_url and the
@@ -54,12 +55,12 @@ type connectOutput struct {
 }
 
 func newWorkspaceCommand() *cobra.Command {
-	workspace := &cobra.Command{Use: "workspace", Short: "Connect to a team's service"}
-	workspace.AddCommand(newWorkspaceConnectCmd(), newWorkspaceStatusCmd(), newWorkspaceDeleteCmd())
+	workspace := &cobra.Command{Use: "workspace", Short: "Show and retire this home's membership"}
+	workspace.AddCommand(newWorkspaceStatusCmd(), newWorkspaceDeleteCmd())
 	return workspace
 }
 
-func newWorkspaceConnectCmd() *cobra.Command {
+func newTeamConnectCmd() *cobra.Command {
 	var service, team, human, humanDomain, connectBinding string
 	cmd := &cobra.Command{
 		Use:   "connect",
@@ -95,9 +96,11 @@ func newWorkspaceConnectCmd() *cobra.Command {
 			return printOutput(cmd, out, formatConnect)
 		},
 	}
-	cmd.Flags().StringVar(&service, "service", "", "The service's exact API base; with --human, the team's own when not given")
+	cmd.Flags().StringVar(&service, "service", "", "The service's exact API base; the one the team's verified server record names when not given")
 	cmd.Flags().StringVar(&team, "team", "", "Canonical AWID team id; defaults to the home's active team")
 	cmd.Flags().StringVar(&connectBinding, "expected-binding-file", "", "A seat binding's connect effect: connect the activated seat to its bound team's service")
+	// The framework's flag, not a person's: it works, unlisted.
+	_ = cmd.Flags().MarkHidden("expected-binding-file")
 	addPersonFlags(cmd, &human, &humanDomain, "Connect")
 	return cmd
 }
@@ -117,8 +120,18 @@ func newWorkspaceConnectCmd() *cobra.Command {
 // show that the team chose it (docs/design/aweb-cli.md §2.1). For a home that
 // is its own nearest registered identity in a team another registry serves
 // (standinghome.Registries), connect carries the identity's ID statement
-// alone, read at the identity's own pin (idStatementSource).
+// alone, read at the identity's own pin (idStatementSource). Given no
+// serviceURL, it connects to the base the team's verified server record
+// names (verifiedHomeService). A guarded connect's base is always its
+// binding's.
 func executeWorkspaceConnect(ctx context.Context, home standinghome.Home, serviceURL, teamID string, resolver awid.TXTResolver) (connectOutput, error) {
+	if strings.TrimSpace(serviceURL) == "" {
+		verified, err := verifiedHomeService(ctx, home, teamID, resolver)
+		if err != nil {
+			return connectOutput{}, err
+		}
+		serviceURL = verified
+	}
 	return executeWorkspaceConnectWith(ctx, home, serviceURL, teamID, resolver, nil)
 }
 
@@ -216,24 +229,9 @@ func (s connectSelection) same(other connectSelection) bool {
 // selectConnect reads the home's selection for teamID (the active team when
 // empty), refusing before any request what the binding reader would refuse.
 func selectConnect(home standinghome.Home, teamID, base string) (connectSelection, ed25519.PrivateKey, error) {
-	state, err := awconfig.LoadTeamStateFromIdentityHome(home.Root)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return connectSelection{}, nil, fmt.Errorf("this home has no teams.yaml; install the team's certificate first")
-		}
-		return connectSelection{}, nil, err
-	}
-	if teamID = strings.TrimSpace(teamID); teamID == "" {
-		teamID = strings.TrimSpace(state.ActiveTeam)
-	}
-	domain, team, err := awid.ParseTeamID(teamID)
+	teamID, domain, team, membership, err := homeMembership(home, teamID)
 	if err != nil {
 		return connectSelection{}, nil, err
-	}
-	teamID = awid.BuildTeamID(domain, team)
-	membership := state.Membership(teamID)
-	if membership == nil {
-		return connectSelection{}, nil, fmt.Errorf("team certificate for %s is not installed in this home; install it first", teamID)
 	}
 	if recorded := strings.TrimSpace(membership.AwebURL); recorded != "" && recorded != base {
 		return connectSelection{}, nil, fmt.Errorf("team %s already records another service; a standing home is bound to one service", teamID)
@@ -287,6 +285,56 @@ func selectConnect(home standinghome.Home, teamID, base string) (connectSelectio
 		didKey: didKey, registry: registry,
 		identityRegistry: identityRegistry, identity: identity, chain: chain,
 	}, signingKey, nil
+}
+
+// homeMembership is the home's installed membership in teamID (the active
+// team when empty), with the team id in canonical form and its parts.
+func homeMembership(home standinghome.Home, teamID string) (string, string, string, *awconfig.TeamMembership, error) {
+	state, err := awconfig.LoadTeamStateFromIdentityHome(home.Root)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", "", "", nil, fmt.Errorf("this home has no teams.yaml; install the team's certificate first")
+		}
+		return "", "", "", nil, err
+	}
+	if teamID = strings.TrimSpace(teamID); teamID == "" {
+		teamID = strings.TrimSpace(state.ActiveTeam)
+	}
+	domain, team, err := awid.ParseTeamID(teamID)
+	if err != nil {
+		return "", "", "", nil, err
+	}
+	teamID = awid.BuildTeamID(domain, team)
+	membership := state.Membership(teamID)
+	if membership == nil {
+		return "", "", "", nil, fmt.Errorf("team certificate for %s is not installed in this home; install it first", teamID)
+	}
+	return teamID, domain, team, membership, nil
+}
+
+// verifiedHomeService is the service a connect given no --service uses: the
+// server_url of the team's server record, read at the membership's pinned
+// registry and verified under the team's current key, as personTeamService
+// reads it for a person. Connect then checks the home and the record against
+// that base exactly as it checks a given --service, so a record that names no
+// service, or a home bound to another, is refused before any request.
+func verifiedHomeService(ctx context.Context, home standinghome.Home, teamID string, resolver awid.TXTResolver) (string, error) {
+	teamID, domain, team, _, err := homeMembership(home, teamID)
+	if err != nil {
+		return "", err
+	}
+	registry, _, err := standinghome.Registries(home, teamID)
+	if err != nil {
+		return "", err
+	}
+	if _, err := registrysel.CheckPin(ctx, resolver, domain, registry); err != nil {
+		return "", err
+	}
+	verified, err := readTeamServerWith(ctx, resolver, registry, domain, team, teamID, homeTeamRead(home, domain, team, teamID))
+	if err != nil {
+		return "", err
+	}
+	return verified.ServerURL, nil
 }
 
 // lockedSelection reads the selection under the home's write lock and
@@ -558,34 +606,78 @@ func postConnect(ctx context.Context, base string, signingKey ed25519.PrivateKey
 // attachConnectIDStanding gives client's connect the holder's ID statement
 // alone when identity's registry is not teamRegistry; with the same registry
 // it attaches nothing and makes no request.
+//
+// A seat that carries its machine's statement waits for the wake service to
+// keep one before it connects without (awaitMachineStatement).
 func attachConnectIDStanding(ctx context.Context, client *awid.Client, identity awid.IDStatementSource, teamRegistry string) error {
-	if _, required, err := identity.Statement(ctx, teamRegistry); err != nil {
+	_, required, err := identity.Statement(ctx, teamRegistry)
+	if err != nil {
 		return err
-	} else if required {
+	}
+	if source, ok := identity.(*idStatementSource); ok && !required {
+		required = source.awaitMachineStatement(ctx, teamRegistry, os.Stderr)
+	}
+	if required {
 		client.SetConnectIDStandingSource(connectIDStanding{identity: identity, teamRegistry: teamRegistry})
 	}
 	return nil
 }
 
+// connectMaxWaits bounds the times one connect waits for the service.
+const connectMaxWaits = 6
+
 // sendConnect sends the connect request with client and decodes the answer.
+// A service that has not met the holder's registry starts following it at the
+// first connect and answers standing_unavailable until it has read it: connect
+// waits the time the service asks for and tries again.
 func sendConnect(ctx context.Context, client *awid.Client, body connectRequest) (*connectResponse, error) {
+	for waits := 0; ; waits++ {
+		result, again, err := tryConnect(ctx, client, body)
+		if err == nil || again == 0 || waits == connectMaxWaits {
+			return result, err
+		}
+		if waits == 0 {
+			fmt.Fprintln(os.Stderr, "The service cannot check your ID yet; waiting.")
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(again):
+		}
+	}
+}
+
+// tryConnect is one connect request. A refusal for standing the service cannot
+// check yet also answers how long the service asks to wait.
+func tryConnect(ctx context.Context, client *awid.Client, body connectRequest) (*connectResponse, time.Duration, error) {
 	resp, err := client.DoRaw(ctx, http.MethodPost, "/v1/connect", "application/json", body)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer resp.Body.Close()
 	data, err := awid.ReadAllBounded(resp.Body, awid.MaxResponseSize)
 	if err != nil {
-		return nil, fmt.Errorf("read connect response: %w", err)
+		return nil, 0, fmt.Errorf("read connect response: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("POST /v1/connect returned %d: %s", resp.StatusCode, awid.SanitizeErrorText(string(data)))
+		refusal := fmt.Errorf("POST /v1/connect returned %d: %s", resp.StatusCode, awid.SanitizeErrorText(string(data)))
+		var answer struct {
+			Detail struct {
+				Code string `json:"code"`
+			} `json:"detail"`
+		}
+		wait, hinted := streampolicy.RetryAfterWait(resp.Header.Get("Retry-After"), time.Now())
+		if resp.StatusCode == http.StatusServiceUnavailable && hinted && wait <= 10*time.Second &&
+			json.Unmarshal(data, &answer) == nil && answer.Detail.Code == "standing_unavailable" {
+			return nil, wait, refusal
+		}
+		return nil, 0, refusal
 	}
 	var result connectResponse
 	if err := json.Unmarshal(data, &result); err != nil {
-		return nil, fmt.Errorf("decode connect response: %w", err)
+		return nil, 0, fmt.Errorf("decode connect response: %w", err)
 	}
-	return &result, nil
+	return &result, 0, nil
 }
 
 // upsertWorkspaceMembership is aw's upsertWorkspaceMembershipCache

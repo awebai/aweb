@@ -77,7 +77,7 @@ func assertNoHumanCreated(t *testing.T, home string) {
 
 func TestHumanInitRefusesWithoutAControllingTerminal(t *testing.T) {
 	out, err, home := runHumanInitBinary(t, false, nil, "--domain", humanInitDomain)
-	if err == nil || !strings.Contains(out, "needs a human at an interactive terminal") {
+	if err == nil || !strings.Contains(out, "This command must be run by you, at a terminal of your own") {
 		t.Fatalf("err=%v output:\n%s", err, out)
 	}
 	assertNoHumanCreated(t, home)
@@ -87,7 +87,7 @@ func TestHumanInitRefusesInsideAnAgentRuntimeEvenAtATerminal(t *testing.T) {
 	for _, marker := range agentRuntimeMarkers {
 		t.Run(marker, func(t *testing.T) {
 			out, err, home := runHumanInitBinary(t, true, []string{marker + "=/somewhere"}, "--domain", humanInitDomain)
-			if err == nil || !strings.Contains(out, "refuses inside an agent runtime") {
+			if err == nil || !strings.Contains(out, "you are inside an agent session ("+marker+" is set)") {
 				t.Fatalf("err=%v output:\n%s", err, out)
 			}
 			assertNoHumanCreated(t, home)

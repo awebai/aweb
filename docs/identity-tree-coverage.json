@@ -2,7 +2,7 @@
   "v": 2,
   "governing_contract": "docs/id-certificates.md",
   "interpretation": [
-    "Each creation path is converted only when its actual constructor and real journey prove a chain or the required refusal. Legacy paths retain their existing behavior for now; reasons are explicit.",
+    "Each creation path is converted only when its actual constructor and real journey prove a chain or the required refusal. Legacy paths retain their existing behavior until they meet that requirement. This inventory records the reasons.",
     "Key rotation, team/session/encryption keys and reused projections are not new identity ancestry.",
     "Cloud coverage belongs to the application repository. Public external runtime paths remain listed with their repository owner.",
     "The one primitive-use check permits shared owners and explicit exceptions for individual calls. Each exemption must resolve to one observed call."
@@ -249,6 +249,30 @@
         "symbol": "run",
         "callee": "crypto/ed25519.NewKeyFromSeed",
         "reason": "Builds the deterministic fixture key for the request-auth conformance driver."
+      },
+      {
+        "file": "scripts/aweb-release-verify.cjs",
+        "symbol": "authenticate",
+        "callee": "crypto.createPublicKey",
+        "reason": "The aweb installer's release verifier builds the pinned Ed25519 release key from its JWK; release signing keys are not identity keys (docs/release.md, Signing the aweb client)."
+      },
+      {
+        "file": "scripts/aweb-release-verify.cjs",
+        "symbol": "authenticate",
+        "callee": "crypto.verify",
+        "reason": "The aweb installer's release verifier checks the release statement's signature by a pinned release key, not an identity signature (docs/release.md, Signing the aweb client)."
+      },
+      {
+        "file": "scripts/sign_aweb_release_statement.py",
+        "symbol": "verify_statement_signature",
+        "callee": "cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PublicKey.from_public_bytes",
+        "reason": "The release signing script loads the YubiKey's Ed25519 release key to verify the signature it just made; release keys are not identity keys."
+      },
+      {
+        "file": "scripts/sign_aweb_release_statement.py",
+        "symbol": "verify_statement_signature",
+        "callee": "cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PublicKey.verify",
+        "reason": "The release signing script verifies the YubiKey's signature of the release statement before writing it; not an identity signature."
       }
     ]
   }

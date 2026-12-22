@@ -178,7 +178,8 @@ func newPersonMessaging(ctx context.Context, cmd *cobra.Command, p *personSelect
 		return messaging{}, err
 	}
 	verb := "Reading"
-	if cmd.Name() == "send" || cmd.Name() == "reply" {
+	switch cmd.Name() {
+	case "send", "reply", "answer", "resolve", "reopen":
 		verb = "Sending"
 	}
 	if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "%s as %s in %s, at %s.\n", verb, m.Service.Alias, m.Service.Team, m.Service.Base); err != nil {
@@ -217,11 +218,7 @@ func personMessaging(ctx context.Context, p *personSelection, team, operation st
 		return messaging{}, err
 	}
 	if membership.awebURL == "" {
-		return messaging{}, usage("human %s's membership of %s is not connected; run `aweb workspace connect --team %s --human %s --human-domain %s` first (you may leave out the last two if you are signed in as them here)", record.StableID, membership.teamID, membership.teamID, record.StableID, record.Domain)
-	}
-	pins, pinPath, err := loadTrustPins()
-	if err != nil {
-		return messaging{}, err
+		return messaging{}, usage("human %s's membership of %s is not connected; run `aweb team connect --team %s --human %s --human-domain %s` first (you may leave out the last two if you are signed in as them here)", record.StableID, membership.teamID, membership.teamID, record.StableID, record.Domain)
 	}
 	session, err := custody.session(p, selected)
 	if err != nil {
@@ -231,9 +228,26 @@ func personMessaging(ctx context.Context, p *personSelection, team, operation st
 	session.operation = operation
 	session.watchSignals()
 	sign := personSigner(session, personDomain, selected)
-	raw, err := awid.NewWithInteractiveSigner(membership.awebURL, record.DIDKey, membership.cert, sign)
+	m, err := personMailClient(selected, membership, sign)
 	if err != nil {
 		session.close()
+		return messaging{}, err
+	}
+	m.person = session
+	return m, nil
+}
+
+// personMailClient wires the existing person/team proofs to the supplied
+// signer. A foreground command owns a session; an application watch can
+// supply a signer that opens retained custody only for the signature.
+func personMailClient(selected *humanParent, membership personMembership, sign awid.InteractiveSigner) (messaging, error) {
+	record := selected.record
+	pins, pinPath, err := loadTrustPins()
+	if err != nil {
+		return messaging{}, err
+	}
+	raw, err := awid.NewWithInteractiveSigner(membership.awebURL, record.DIDKey, membership.cert, sign)
+	if err != nil {
 		return messaging{}, err
 	}
 	c := &aweb.Client{Client: raw}
@@ -250,7 +264,6 @@ func personMessaging(ctx context.Context, p *personSelection, team, operation st
 		Chain: selected.chain,
 	}
 	if err := configureStandingClient(c, signed, pins, pinPath); err != nil {
-		session.close()
 		return messaging{}, err
 	}
 	// The team statement carries standing, and, when the person's own
@@ -259,7 +272,7 @@ func personMessaging(ctx context.Context, p *personSelection, team, operation st
 	identity := newPersonIDStatementSource(signed.Identity, selected.chain, record.DIDKey, sign, membership.identityRegistry, identityPinResolver)
 	standing := &teamStandingSource{signed: signed, sign: sign, identity: identity}
 	c.SetMemberStandingSource(standing)
-	return messaging{Client: c, Service: signed.Service, person: session, standing: standing}, nil
+	return messaging{Client: c, Service: signed.Service, standing: standing, parentStatus: &parentStatus{}}, nil
 }
 
 // executePersonInstallCert is fetch-cert's person form: the person's member
@@ -439,7 +452,7 @@ func personTeamService(ctx context.Context, resolver awid.TXTResolver, given, pe
 	return base, nil
 }
 
-// executePersonConnect is workspace connect's person form, aw's runHumanConnect
+// executePersonConnect is team connect's person form, aw's runHumanConnect
 // (cmd/aw/human_participation.go:296-337) with the standing connect's checks.
 // Before any request to the service: serviceURL is an exact canonical base;
 // the person is at a terminal, their record and chain are current as a

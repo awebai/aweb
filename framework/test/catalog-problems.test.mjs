@@ -9,20 +9,30 @@ import * as remoteModule from "../lib/remote.mjs";
 import { discoverWorkspace } from "../lib/workspace.mjs";
 import { terminalText } from "../lib/refused-text.mjs";
 import { packageRepo } from "./helpers/package-repo.mjs";
+import { PARTIAL_GIT, olderGitNotice } from "./helpers/partial-git.mjs";
 
-function success(result) {
+/** What a deployment's first command says on stderr, as it starts the caches, on a git that cannot keep
+ *  a partial cache (Ubuntu's stock 2.43): the kernel's one notice. Every later command says nothing. */
+const started = new WeakSet();
+const firstSaid = (fx) => {
+  if (PARTIAL_GIT || started.has(fx)) return "";
+  started.add(fx);
+  return `oats: warning: ${olderGitNotice()}\n`;
+};
+
+function success(fx, result) {
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.equal(result.stderr, "");
+  assert.equal(result.stderr, firstSaid(fx));
   const doc = result.json();
   assert.equal(doc.ok, true);
   return doc.result;
 }
 
 function compare(fx, kind) {
-  const json = success(fx.cli([kind, "--json"]));
+  const json = success(fx, fx.cli([kind, "--json"]));
   const text = fx.cli([kind]);
   assert.equal(text.status, 0, text.stdout + text.stderr);
-  assert.equal(text.stderr, "");
+  assert.equal(text.stderr, firstSaid(fx));
   assert.deepEqual(text.stdout.split("\n").filter((line) => line.startsWith("! ")),
     json.problems.map((p) => {
       const context = p.repoKey ? `${p.repoKey}: ${p.path}` : p.package ? `${p.package}: ${p.path}` : p.source ? `${remoteModule.displayRepoRef(p.source, { pinned: true })}: ${p.path}` : null;
@@ -49,12 +59,13 @@ for (const kind of ["souls", "capabilities"]) {
       workspace: { packages: { "acme.pkg": `${pkg.ref}@v1.0.0` } },
       local: { souls: { launch: { "absent/zulu": { harness: "codex" }, "absent/alpha": { harness: "codex" } } } },
     });
-    success(fx.cli(["sync", "--json"]));
+    success(fx, fx.cli(["sync", "--json"]));
     // A real locked package becomes unreadable; remove only the fixture cache so
     // previously fetched blobs cannot hide the failure. No remote layer is mocked.
     renameSync(pkg.bare, `${pkg.bare}.blocked`);
     rmSync(fx.env.OATS_REMOTE_CACHE, { recursive: true, force: true });
-    const json = success(fx.cli([kind, "--json"]));
+    started.delete(fx); // the next command starts the caches again
+    const json = success(fx, fx.cli([kind, "--json"]));
     const reads = json.problems.filter((p) => p.code === "E_REMOTE_UNREADABLE");
     assert.equal(reads.length, 2);
     assert.deepEqual(reads.map((p) => p.package), ["acme.pkg", "acme.pkg"]);
@@ -94,7 +105,7 @@ for (const kind of ["souls", "capabilities"]) {
       dev: { soul: { name: "renamed" } },
       broken: { soul: { capabilities: { "bad\u202ename": { from: "here" } } } },
     } });
-    const json = success(fx.cli([kind, "--json"]));
+    const json = success(fx, fx.cli([kind, "--json"]));
     assert.ok(json.problems.some((p) => p.repoKey === fx.key && p.path.includes("bad\u202ename")), JSON.stringify(json.problems));
     assert.ok(json.problems.some((p) => p.path === "souls/dev/soul.yaml#/name"));
     if (kind === "souls") assert.ok(json.souls.some((s) => s.name === "renamed"), "a name mismatch does not omit the item");

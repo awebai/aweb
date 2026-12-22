@@ -11,7 +11,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -33,7 +32,7 @@ func foundOrg(t *testing.T) foundedOrg {
 	t.Cleanup(cancel)
 	useFramework(t, newOrgClient(t).framework)
 	world := newFoundedWorld(t, ctx)
-	t.Chdir(filepath.Dir(filepath.Dir(world.home)))
+	t.Chdir(world.directory)
 	return foundedOrg{world}
 }
 
@@ -47,7 +46,7 @@ func (o foundedOrg) createTeam(t *testing.T, name string) {
 	t.Setenv(standinghome.EnvVar, "")
 	t.Setenv("AWEB_IDENTITY_HOME", "")
 	var stdout, stderr bytes.Buffer
-	if exit := runCLI([]string{"id", "team", "create", "--name", name, "--namespace", o.domain, "--founder-home", ".aweb-founder/" + o.domain}, &stdout, &stderr); exit != 0 {
+	if exit := runCLI([]string{"id", "team", "create", "--name", name, "--namespace", o.domain, "--founder-home", o.home}, &stdout, &stderr); exit != 0 {
 		t.Fatalf("create team %s: exit %d, %s%s", name, exit, stdout.Bytes(), stderr.Bytes())
 	}
 }
@@ -171,7 +170,7 @@ func checkHostedOrgPlan(t *testing.T, hosted hostedOrganization) {
 	}
 
 	hosted.define(t, "  admin: {}\n  product: {}\n")
-	if _, err := hosted.plan(t); err == nil || !strings.Contains(err.Error(), "aweb id team create --service") || strings.Contains(err.Error(), "founder-home") {
+	if _, err := hosted.plan(t); err == nil || !strings.Contains(err.Error(), "aweb id team create --name product, or") || strings.Contains(err.Error(), "founder-home") {
 		t.Fatalf("a team a hosted organization does not have: %v", err)
 	}
 
@@ -190,7 +189,7 @@ func checkOrgPlan(t *testing.T, o foundedOrg) {
 	}
 
 	o.define(t, "  admin: { machines: { build-1: {} } }\n  main: {}\n  product: {}\n")
-	if _, err := o.plan(t); err == nil || !strings.Contains(err.Error(), "aweb id team create --name product --namespace "+o.domain+" --founder-home .aweb-founder/"+o.domain+",") {
+	if _, err := o.plan(t); err == nil || !strings.Contains(err.Error(), "aweb id team create --name product --namespace "+o.domain+" --founder-home '"+o.home+"',") {
 		t.Fatalf("a team the registry does not have: %v", err)
 	}
 	o.createTeam(t, "product")
@@ -223,7 +222,7 @@ func checkOrgPlan(t *testing.T, o foundedOrg) {
 		t.Fatalf("a record that cannot be signed was planned: %+v, %v", plan, err)
 	}
 
-	o.define(t, "  admin: { souls: [reviewer], machines: { m: {} }, automations: { nightly: { soul: reviewer, owner: ana, runs: m } } }\n  main: {}\ndefaults: { capabilities: [tasks] }\n")
+	o.define(t, "  admin: { souls: [reviewer], machines: { m: {} }, automations: { nightly: { soul: reviewer, owner: ana, runs: m, schedule: \"0 6 * * *\" } } }\n  main: {}\ndefaults: { capabilities: [tasks] }\n")
 	want = "add machine m to team admin\n1 change, not applied yet. Apply it with aweb org apply.\nNot compared: souls, automations, default capabilities. The registry's record does not hold them.\n"
 	if out, err := o.plan(t); err != nil || out != want {
 		t.Fatalf("a change, beside what the record does not hold: %q, %v", out, err)
@@ -263,18 +262,20 @@ func TestOrgChangesSaysWhatIsRemovedAsWellAsAdded(t *testing.T) {
 	team := func(name string, machines, operations []any) any {
 		return map[string]any{"team_id": name + ":acme.test", "machine_ids": machines, "operations": operations, "permanent_agents": []any{}}
 	}
-	full := record(true, team("admin", []any{"a", "b"}, []any{"teams.rotate"}), team("product", []any{}, []any{}))
+	full := record(true, team("admin", []any{"a", "b"}, []any{"teams.rotate"}), team("product", []any{"c"}, []any{"members.admit"}))
 	bare := record(false, team("admin", []any{"b"}, []any{}))
 	for _, test := range []struct {
 		current, next map[string]any
-		want          []string
+		want, removes []string
 	}{
-		{full, full, []string{}},
-		{full, bare, []string{"let agents have no person they answer to", "remove machine a from team admin", "take operation teams.rotate from team admin", "remove team product"}},
-		{bare, full, []string{"require every agent to answer to a person", "add machine a to team admin", "give operation teams.rotate to team admin", "add team product"}},
+		{full, full, []string{}, nil},
+		{full, bare, []string{"let agents have no person they answer to", "remove machine a from team admin", "take operation teams.rotate from team admin", "remove machine c from team product", "take operation members.admit from team product", "remove team product"},
+			[]string{"remove machine a from team admin", "take operation teams.rotate from team admin", "remove machine c from team product", "take operation members.admit from team product", "remove team product"}},
+		{bare, full, []string{"require every agent to answer to a person", "add machine a to team admin", "give operation teams.rotate to team admin", "add team product", "add machine c to team product", "give operation members.admit to team product"}, nil},
 	} {
-		if got := orgChanges(test.current, test.next); !slices.Equal(got, test.want) {
-			t.Errorf("got %q, want %q", got, test.want)
+		got, removes := orgChanges(test.current, test.next)
+		if !slices.Equal(got, test.want) || !slices.Equal(removes, test.removes) {
+			t.Errorf("got %q removing %q, want %q removing %q", got, removes, test.want, test.removes)
 		}
 	}
 }

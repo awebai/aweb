@@ -9,6 +9,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { isFrameworkPair } from "./framework-pair.mjs";
 import { MESSAGING } from "./organisation.mjs";
+import { permanentForegroundFD } from "./permanent-run-foreground.mjs";
 import { PKG_ROOT } from "./version.mjs";
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
@@ -18,10 +19,12 @@ const SELECTORS = ["AWEB_IDENTITY_HOME", "AWEB_STANDING_IDENTITY_HOME"];
 const digest = (path) => createHash("sha256").update(readFileSync(path)).digest("hex");
 
 /** The client's one JSON answer, or why it gave none and that answer's code. */
-function ask(client, argv) {
+function ask(client, argv, input, ownerFD = null, cwd = undefined) {
   const env = { ...process.env };
   for (const k of SELECTORS) delete env[k];
-  const r = spawnSync(client, argv, { env, encoding: "utf8", timeout: CLIENT_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] });
+  const stdio = [input === undefined ? "ignore" : "pipe", "pipe", "pipe"];
+  if (ownerFD !== null) stdio.push(ownerFD);
+  const r = spawnSync(client, argv, { env, encoding: "utf8", timeout: CLIENT_TIMEOUT_MS, input, stdio, cwd });
   let json = null;
   try { json = JSON.parse(r.stdout); } catch { json = null; }
   if (r.status === 0 && json) return { json };
@@ -30,6 +33,44 @@ function ask(client, argv) {
 
 const nativeClient = () => realpathSync(join(PKG_ROOT, "..", "aweb"));
 const stateDir = () => join(realpathSync(homedir()), ".config", "aw");
+
+const PERMANENT_BINDING_FIELDS = ["organization", "team_id", "name", "soul", "owner_did_aw",
+  "address", "did_aw", "definition_commit", "registry_url", "service_url"];
+
+/** Prepare against the native executable in the verified release layout. A verified
+ *  relocated launcher does not identify the executable at its new location. */
+export function preparePermanentAgent(declaration) {
+  if (process.env.AWEB_WAKE_FRAMEWORK_BIN) return null;
+  const path = nativeClient();
+  const sha256 = digest(path);
+  const request = {
+    organization: declaration.organization,
+    team_id: declaration.teamID,
+    name: declaration.name,
+    soul: declaration.soul,
+    owner_did_aw: declaration.owner,
+  };
+  const { json } = ask(path, ["id", "permanent-run", "prepare", "--request-json", "-", "--json"],
+    JSON.stringify(request) + "\n", permanentForegroundFD());
+  const binding = json?.binding;
+  if (!binding || Object.keys(json).length !== 1 || Object.keys(binding).length !== PERMANENT_BINDING_FIELDS.length ||
+      !PERMANENT_BINDING_FIELDS.every((key) => Object.hasOwn(binding, key) && typeof binding[key] === "string" && binding[key] !== "") ||
+      digest(path) !== sha256) return null;
+  return { binding, client: { path, sha256 } };
+}
+
+/** The commit the organisation's signed record, as its registry holds it, was applied from: the pair's own
+ *  aweb client's `aweb org applied --json`, run in the organisation's directory `dir` (it reads only that
+ *  file's organization key, to find the record). → `{ organization, registry_url, definition_commit }`, or
+ *  `{ why, code }`. */
+export function appliedRecord(dir) {
+  let client;
+  try { client = nativeClient(); } catch (e) { return { why: `no aweb client beside the framework (${e.code || e.message})` }; }
+  const { json, why, code } = ask(client, ["org", "applied", "--json"], undefined, null, dir);
+  if (why) return { why, code };
+  return json;
+}
+
 /** The person's own current certificate in `team`, read at its registry and kept by its bytes: `{ person, kept,
  *  sha256 }`, or `{ why, code }`. */
 function memberIn(team) {
@@ -42,6 +83,14 @@ function memberIn(team) {
   const sha256 = digest(exported), kept = join(memberships, `${sha256}.json`);
   renameSync(exported, kept);
   return { person: json.person, kept, sha256 };
+}
+
+/** The name of each member `team` has or has had, read as `person`, whom nothing here asks to be at a terminal.
+ *  A member's who left is kept by the team's service, and its mail with it, so it is nobody else's. */
+export function namesIn(team, person) {
+  const { json, why } = ask(nativeClient(), ["id", "team", "members", "--team-id", team, "--include-revoked", "--human", person.did_aw, "--human-domain", person.domain, "--json"]);
+  if (why) throw fail("E_TEAM_MEMBERSHIP", `the names taken in ${team} could not be read: ${why}`);
+  return json.members.map((m) => m.alias);
 }
 
 /** The client's code for a person who holds no membership of the team. */
@@ -60,8 +109,16 @@ export function chooseTeam(asked) {
 /** chooseTeam over `teams` (a resolution's). */
 export const ownTeam = (teams) => chooseTeam(teams.map(({ label, team }) => ({ label, member: memberIn(team) })));
 
-/** aweb.messaging's settings for a start of `resolution` (lib/instance-resolution.mjs), or null when the
- *  soul takes no messaging. `member` is the person's membership, when ownTeam has read it. */
+/** Organisation starts leave admission to the hosted service or the team's delegated holder. */
+export function admissionSettings(person, state) {
+  if (!person.hosted_team) return { team_key_holder: true };
+  const invitations = join(state, "invitations");
+  mkdirSync(invitations, { recursive: true, mode: 0o700 });
+  return { hosted_invitation_file: join(invitations, randomUUID()) };
+}
+
+/** aweb.messaging's settings for a start of `resolution` (lib/instance-resolution.mjs), and the person they are
+ *  for, or null when the soul takes no messaging. `member` is the person's membership, when ownTeam has read it. */
 export function seatSettings(resolution, member) {
   if (resolution.slots.messaging !== MESSAGING) return null;
   const team = resolution.defaultTeam?.team;
@@ -83,20 +140,13 @@ export function seatSettings(resolution, member) {
   if (who.json.outcome !== "nearest_human" || who.json.human_id !== person.did_aw) {
     throw fail("E_MACHINE_NOT_ADDED", who.json.human_id ? `this machine was added by ${who.json.human_id}, not by you (${person.did_aw})` : `this machine's id does not answer to a person (${who.json.reason || who.json.outcome})`);
   }
-  // How the team admits the agent: by its founder's home, or by its hosted service's invitation.
-  let admission;
-  if (person.founder_home) admission = { team_founder_home: person.founder_home };
-  else if (person.hosted_team) {
-    const invitations = join(state, "invitations");
-    mkdirSync(invitations, { recursive: true, mode: 0o700 });
-    admission = { hosted_invitation_file: join(invitations, randomUUID()) };
-  } else throw fail("E_TEAM_ADMISSION", `you cannot start an agent in ${team} here: its key is on its founder's computer, so ask its founder to start the agent there`);
-  return {
+  const settings = {
     enrollment_identity_home: machine, enrollment_id: who.json.id, enrollment_domain: who.json.domain,
     enrollment_registry_url: person.registry_url, enrollment_person: person.did_aw,
     enrollment_result: enrollment, enrollment_result_sha256: digest(enrollment),
     client_path: client, client_sha256: digest(client),
     membership_handback: member.kept, membership_handback_sha256: member.sha256,
-    ...admission,
+    ...admissionSettings(person, state),
   };
+  return { settings, person };
 }

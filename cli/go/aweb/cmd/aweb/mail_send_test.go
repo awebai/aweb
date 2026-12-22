@@ -145,6 +145,24 @@ func TestMailReplyRefusesE2EEWithADamagedKeyringBeforeAnyRequest(t *testing.T) {
 	}
 }
 
+// Live drafts exist only in a plaintext conversation, so the server has read
+// their text: a reply that replaces them is never sent encrypted. Asking for
+// both is refused before any request.
+func TestMailReplyRefusesADraftMessageIDWithE2EEBeforeAnyRequest(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	bin := buildAweb(t, ctx)
+	w := newTeamWorld(t, ctx)
+	home, key, requests := unconfirmedHome(t, ctx, w)
+	addKey(t, ctx, home, key)
+	r := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
+		"--identity-home", home.Root, "--team", w.teamID, "mail", "reply", "m-1", "--e2ee",
+		"--draft-message-id", "8f0c8c1e-6a4e-4d47-9a51-6c6f1b1d2a10", "--body-file", bodyFile(t, "x"), "--json")
+	if r.exit != 2 || !strings.Contains(string(r.stdout), "plaintext") || requests() != 0 {
+		t.Fatalf("--e2ee with --draft-message-id: exit %d, %d requests; stdout=%s", r.exit, requests(), r.stdout)
+	}
+}
+
 // Replying to mail this identity sent is refused with aw's guidance to
 // continue the conversation instead; a subject is refused before any request.
 func TestMailReplyRefusesOwnMailAndASubject(t *testing.T) {
@@ -463,6 +481,11 @@ func TestPlaintextNewThreadDoesNotReadTheKeyring(t *testing.T) {
 // global-identity form. It has no keyring.
 func registeredMember(t *testing.T, ctx context.Context, w *teamWorld, alias, kind string) (standinghome.Home, ed25519.PrivateKey, string) {
 	t.Helper()
+	return registeredMemberUnder(t, ctx, w, alias, kind, nil)
+}
+
+func registeredMemberUnder(t *testing.T, ctx context.Context, w *teamWorld, alias, kind string, owner *idHolder) (standinghome.Home, ed25519.PrivateKey, string) {
+	t.Helper()
 	key := newKey(t)
 	didKey := didOf(key)
 	didAW := awid.ComputeStableID(key.Public().(ed25519.PublicKey))
@@ -470,10 +493,22 @@ func registeredMember(t *testing.T, ctx context.Context, w *teamWorld, alias, ki
 	if _, err := w.registry.RegisterIdentity(ctx, url, didKey, didAW, key); err != nil {
 		t.Fatalf("register %s: %v", alias, err)
 	}
-	evidence := idexchange.StatusAt(w.registry, w.stack.TXTResolver(), url).IDChainEvidence(ctx, nil, awid.IDChainSubject{ID: didAW, DIDKey: didKey}, w.domain)
+	status := idexchange.StatusAt(w.registry, w.stack.TXTResolver(), url)
+	parent := map[string]any{"kind": "namespace", "id": w.domain}
+	var parentBundle map[string]any
+	signer := w.namespaceKey
+	subject := awid.IDChainSubject{ID: didAW, DIDKey: didKey}
+	if owner != nil {
+		parent = map[string]any{"kind": "identity", "id": owner.id}
+		parentBundle = owner.chain
+		signer = owner.key
+		subject = awid.IDChainSubject{ID: owner.id, DIDKey: owner.didKey}
+	}
+	chain, _ := parentBundle["certificates"].([]any)
+	evidence := status.IDChainEvidence(ctx, parentBundle, subject, w.domain)
 	bundle, err := awid.IssueIDChild(awconfig.IDIssuanceFileStore{Dir: filepath.Join(t.TempDir(), "issuance")}, awid.IDChild{
-		ID: didAW, Domain: w.domain, Parent: map[string]any{"kind": "namespace", "id": w.domain}, Kind: kind,
-	}, nil, evidence, awid.KeySigner(w.namespaceKey), time.Now())
+		ID: didAW, Domain: w.domain, Parent: parent, Kind: kind,
+	}, chain, evidence, awid.KeySigner(signer), time.Now())
 	if err != nil {
 		t.Fatalf("issue %s as %s: %v", alias, kind, err)
 	}

@@ -288,9 +288,17 @@ The operator's replace operation handles this:
 5. Issue a new team certificate for the new `did:key` (team controller
    authority)
 
-The replacement is recorded in `replacement_announcements` with the
-namespace controller's signature.  Recipients can distinguish this from
-a key rotation (which would be signed by the old identity key).
+The namespace controller signs a replacement announcement over the
+address, the controller's `did:key`, the old `did:aw`, the new `did:key` and
+a timestamp. The replacement key gives it to its service with
+`POST /v1/contacts/replacement-announcements`. The service keeps it only when
+the address now resolves to that key under that controller, the signature
+verifies and the timestamp is within seven days. It then returns the
+announcement as `replacement_announcement` on the new key's messages at that
+address. A recipient's client checks it again against the address's
+controller, as named by its `_awid` record, and against its pin for the old
+`did:aw`, so it can tell a replacement from a key rotation (which the old
+identity key would sign).
 
 A hosted operator may provide this operation for custodial identities and
 hosted addresses it manages. A BYOT address still requires the customer's
@@ -591,7 +599,8 @@ gives one answer for an address that was retired and one that never existed, so
 no history cut is drawn.
 
 The delivering server can never delete a pin or its anti-rollback anchor. When
-the team roster gives a team-scoped member name to a local identity, the name's
+the team roster or the read's membership projection gives a team-scoped member
+name to a local identity, the name's
 previous holder's pin moves to a retired key (`retired:<name>@<time>`) that no
 lookup reaches, keeping its record and anchor, and the name is free for the
 holder the roster names. A pin at a real `domain/name` address is never touched
@@ -614,15 +623,26 @@ interval. Go and TypeScript clients both pass
 
 For a sender shown only by a display alias, with no address, `verified` means
 the message was signed by the key shown; there is no identity claim behind the
-alias, so this rule has nothing to confirm. A local team sender is still
-checked against the reader's own team roster.
+alias, so this rule has nothing to confirm. A local team sender is checked
+against the delivery server's read-time membership projection for its team (its
+current key and certificate standing), or against the reader's own team roster
+when the server does not provide it.
 
 The cases are shared by both clients in
 [`test-vectors/trust/first-contact-v1.json`](https://github.com/awebai/aweb/blob/main/test-vectors/trust/first-contact-v1.json).
 
 Local single-team identities skip persistent global TOFU pinning. Their current
-key is refreshed against the live team roster; a changed key that cannot be
+key is refreshed against the read's membership projection or, without it, the
+live team roster; a changed key that cannot be
 reconciled is not silently accepted.
+
+A command reads the live roster once for all the messages it verifies. A
+long-running read, such as `aweb mail sync`, keeps that read for its whole
+life, so a sender that the kept roster lacks gets one more read, and the read
+decides: a sender it lists is checked as usual, a sender it still lacks is
+`identity_mismatch`, and a failed read leaves that sender
+`verification_stale`. Each sender gets at most one such read in a command;
+its answer, the failure included, stands for the rest of the command.
 
 The visible outcomes mean:
 
@@ -658,6 +678,48 @@ did:aw:abc → did:key:new  (rotation signed by old key)
 
 Recipients who trust the old key can follow the chain to trust the new
 key.  The `did:aw` is preserved.
+
+### Mail signed by a retired key
+
+A rotation does not turn the mail its owner signed before it into a mismatch.
+The new Go client keeps the status of a mail row whose signing key is no
+longer the identity's current key when, and only when, all of this holds
+(vectors: `docs/vectors/registry-rotation-v1.json`):
+
+- the identity's full log, read from the same registry, verifies from its
+  first entry to the current key and contains the reader's checkpoint. A log
+  that fails is an `identity_mismatch`; a log that cannot be read leaves the
+  row `verification_stale`, never verified;
+- the signing key entered that log and was retired by its owner's own
+  `rotate_key`, the entry the retiring key signs. A key retired by any other
+  act is never vouched for, before or after: such an act exists because the
+  key may be compromised;
+- the row's receipt time is inside the key's own interval: at or after the
+  entering entry's timestamp less 300 seconds, and strictly before the
+  retiring entry's timestamp.
+
+The receipt time is the row's own `created_at`: the time the reader's own
+service says it received the mail. It is unsigned; the rule trusts that
+service for time as the reader already trusts it to deliver. For federated
+mail it is the receiving service's receipt, never the sending service's, and
+never a value the message carries. The signer's own timestamp is never read:
+whoever holds a retired key can backdate it.
+
+Such a row never creates, moves or refreshes a pin, and is never the
+confirmation of a current key. A pin that holds the address for the same
+identity under its newer key is no mismatch for it; a pin that holds the
+address for another identity still is. Chat rows and callers that give no
+receipt time keep the `identity_mismatch`.
+
+Known limit: a log entry's timestamp is its signer's clock, which the
+registry accepts within 300 seconds of its own. An owner whose clock ran
+ahead leaves up to 300 seconds after their rotation in which the retired key
+still verifies, for someone who already held it. A margin was not taken: it
+would turn the honest mail of the last minutes before every rotation into a
+mismatch. The limit closes when the registry serves its own witness time for
+each log entry. A log entry's timestamp also has whole seconds, and a client
+signs a rotation with the second it began in: mail the service received
+earlier in that same second reads as a mismatch.
 
 ### Replacement (controller-authorized continuity)
 

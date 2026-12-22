@@ -560,3 +560,31 @@ async def test_unknown_registry_liveness_cannot_authorize_stale_workspace_deleti
         )
         == before
     )
+
+
+@pytest.mark.asyncio
+async def test_still_active_refusal_names_when_the_workspace_becomes_releasable(
+    privacy_app,
+    monkeypatch,
+):
+    """A peer's delete refused as still active names stale_after: the activity
+    the check compared (here the reservation, never seen) plus the configured
+    presence TTL, as an ISO 8601 UTC time (aweb-aehv; Protocol 5c68e09f). A
+    non-default TTL keeps the test from passing on the default."""
+    env = privacy_app
+    monkeypatch.setenv("AWEB_PRESENCE_TTL_SECONDS", "777")
+    actor = await _connect_registered_member(env, alias="releasable-peer", reserve=True)
+    row = await env.db.fetch_one(
+        "SELECT created_at, last_seen_at FROM {{tables.workspaces}} WHERE workspace_id=$1",
+        actor.workspace,
+    )
+    assert row["last_seen_at"] is None
+    refused = await _send_member_request(
+        env, alias="bob", method="DELETE", path=f"/v1/workspaces/{actor.workspace}"
+    )
+    assert refused.status_code == 409, refused.text
+    detail = refused.json()["detail"]
+    assert detail["code"] == "local_workspace_still_active"
+    stale_after = datetime.fromisoformat(detail["stale_after"])
+    assert stale_after.utcoffset() == timedelta(0)
+    assert stale_after == row["created_at"] + timedelta(seconds=777)

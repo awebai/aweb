@@ -305,3 +305,22 @@ func TestJoinTakesAHostedInvitationWithoutTheFlag(t *testing.T) {
 		t.Fatalf("a hosted invitation without --hosted: %v", err)
 	}
 }
+
+// A person who gives no name joins as the part of their address before the
+// @, or as they began.
+func TestAPersonJoinsUnderTheirOwnName(t *testing.T) {
+	for _, c := range []struct {
+		started       *hostedJoinContext
+		address, want string
+	}{
+		{nil, "bob@example.com", "bob"},
+		{nil, "Bob.Smith+work@example.com", "bob-smith-work"},
+		{&hostedJoinContext{}, "bob@example.com", "bob"},
+		{&hostedJoinContext{Target: &hostedJoinTarget{Name: "robert"}}, "bob@example.com", "robert"},
+		{nil, "\u00e9\u00e9@example.com", ""},
+	} {
+		if got := joinName(c.started, c.address); got != c.want {
+			t.Errorf("%s joins as %q, want %q", c.address, got, c.want)
+		}
+	}
+}

@@ -35,6 +35,12 @@ class Refused(ApprovalRefused):
 
 
 HOLDER_REFUSAL_MESSAGES = {
+    "cutoff_invalid": (
+        "Give the cutoff as an ISO 8601 time with its zone, such as 2026-12-20T09:00:00Z."
+    ),
+    "person_not_in_organisation": (
+        "The registry holds no such ID under this organisation; nothing was signed."
+    ),
     "metadata_check_unavailable": (
         "Check the reviewed metadata pin, its private cache and the holder state."
     ),
@@ -81,6 +87,11 @@ ROUTINE = frozenset(
         "namespace_id_issue",
     }
 )
+# Root acts of the holder's own organisation that only its operator runs, at
+# the server's terminal: replacing a lost or stolen key and revoking a person
+# (docs/id-certificates.md:402-414, 639-648). They are never routine signing
+# and have no HTTP route (aweb-adyx.43.10).
+OPERATOR = frozenset({"namespace_reset", "id_revoke"})
 
 
 def _private(path, mode, *, directory=False):
@@ -328,7 +339,7 @@ class KeyStore:
             )
         return descriptor
 
-    def sign_controller(self, context, *, actor):
+    def sign_controller(self, context, *, actor, before_sign=None):
         """Internal SDK callback after the operation's caller authorization.
 
         It signs only a real typed SDK context and the current owned key. Human
@@ -356,11 +367,61 @@ class KeyStore:
                 raise Refused("controller_mismatch")
             payload = context.signing_bytes()
             signature = self._sign(
-                db, expected, payload, operation=request.operation, actor=actor
+                db,
+                expected,
+                payload,
+                operation=request.operation,
+                actor=actor,
+                before_sign=before_sign,
             )
         return expected.did_key, signature
 
-    def _sign(self, db, descriptor, payload, *, operation, actor, approval=None):
+    def sign_operator(self, context):
+        """The operator's own signature for one OPERATOR act on the holder's
+        own organisation, with its current root key; audited before it leaves.
+
+        namespace_reset names only the holder's own current key, so a holder
+        can make its key the domain's again but never hand the domain to
+        another key; the registry accepts it only with exact DNS naming it.
+        """
+        if (
+            type(context) is not ControllerSigningContext
+            or type(context.request) is not ControllerRequest
+        ):
+            raise Refused("operation_invalid")
+        request = context.request
+        if request.operation not in OPERATOR:
+            raise Refused("operation_not_served")
+        with self._connection() as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            expected = self._descriptor(db)
+            if context.controller != expected:
+                raise Refused("controller_mismatch")
+            if (
+                request.operation == "namespace_reset"
+                and request.parameters["new_controller_did"] != expected.did_key
+            ):
+                raise Refused("controller_mismatch")
+            signature = self._sign(
+                db,
+                expected,
+                context.signing_bytes(),
+                operation=request.operation,
+                actor="operator",
+            )
+        return expected.did_key, signature
+
+    def _sign(
+        self,
+        db,
+        descriptor,
+        payload,
+        *,
+        operation,
+        actor,
+        approval=None,
+        before_sign=None,
+    ):
         """Internal effect helper; the caller builds and authorizes the typed act."""
         if descriptor != self._descriptor(db, team=descriptor.team):
             raise Refused("controller_mismatch")
@@ -369,6 +430,8 @@ class KeyStore:
         ).fetchone()
         if did_key_from_signing_key(row["seed"]) != descriptor.did_key:
             raise Refused("key_unavailable")
+        if before_sign is not None:
+            before_sign()
         signature = base64.b64decode(
             sign_message(row["seed"], payload) + "==", validate=True
         )

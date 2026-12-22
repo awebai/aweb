@@ -12,6 +12,7 @@ import (
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/idexchange"
+	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
@@ -219,7 +220,7 @@ func frozenPinHome(t *testing.T) standinghome.Home {
 		t.Fatal(err)
 	}
 	writeIdentity(t, root, awconfig.WorktreeIdentity{
-		DID: didOf(key), StableID: awid.ComputeStableID(key.Public().(ed25519.PublicKey)), RegistryURL: awid.DefaultAWIDRegistryURL,
+		DID: didOf(key), StableID: awid.ComputeStableID(key.Public().(ed25519.PublicKey)), RegistryURL: registrysel.FrozenOrigin,
 	})
 	return resolvedHome(t, root)
 }
@@ -240,7 +241,7 @@ func TestWhoRefusesAFrozenOrForeignRegistryBeforeAnyRequest(t *testing.T) {
 	for _, tc := range []struct {
 		name, dnsRegistry, want string
 	}{
-		{"frozen registry in DNS", awid.DefaultAWIDRegistryURL, "frozen"},
+		{"frozen registry in DNS", registrysel.FrozenOrigin, "frozen"},
 		{"another registry in DNS", "https://registry.other.test", "names the registry"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

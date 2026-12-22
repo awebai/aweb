@@ -5,7 +5,10 @@
 name: Client CI
 
 on:
+  # A branch is checked by its pull request; a push runs only on one-organisation, so one
+  # commit is not queued twice (push and pull_request).
   push:
+    branches: [one-organisation]
     paths:
       - "cli/go/**"
       - "server/**"
@@ -20,6 +23,8 @@ on:
       - "test-vectors/**"
       - "deploy/team/**"
       - ".github/workflows/client.yml"
+  pull_request:
+    branches: [one-organisation]
   workflow_dispatch:
 
 permissions:
@@ -41,8 +46,9 @@ env:
   REDIS_URL: redis://localhost:6379/0
 
 jobs:
-  # one-organisation runs every suite. A branch runs the suites its own change touches, which is
-  # none for a plain merge of one-organisation. Two things a branch's run leaves to
+  # one-organisation pushes run every suite; a pull request runs the suites its changes touch. Other pushes run
+  # only the suites they touch. A plain merge of one-organisation touches none.
+  # Two things a branch's run leaves to
   # one-organisation's: the client suite runs the framework, and the server suite runs the aw and
   # aweb binaries, but a branch that changes only the framework runs neither suite, and one that
   # changes only the client does not run the server's.
@@ -51,14 +57,30 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      shards: ${{ steps.decide.outputs.shards }}
+      shards: ${{ steps.select.outputs.shards || steps.decide.outputs.shards }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           filter: blob:none
 
+      # A pull request runs Client CI when its own changes touch anything a shard reads (scripts/ci_select.py:
+      # the lists below and what they leave to one-organisation's run), and when it changes CI or a path no list names.
+      - id: select
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 scripts/test_ci_select.py
+          git diff --name-only --no-renames "$PR_BASE_SHA...$PR_HEAD_SHA" > "$RUNNER_TEMP/changed"
+          cat "$RUNNER_TEMP/changed"
+          python3 scripts/ci_select.py client < "$RUNNER_TEMP/changed" > "$RUNNER_TEMP/shards"
+          cat "$RUNNER_TEMP/shards"
+          echo "shards=$(cat "$RUNNER_TEMP/shards")" >> "$GITHUB_OUTPUT"
+
       - id: decide
+        if: github.event_name != 'pull_request'
         run: |
           touches() {
             test "$GITHUB_EVENT_NAME" != push && return 0
@@ -130,24 +152,27 @@ jobs:
           enable-cache: true
 
       - name: Install what the tests use offline
-        run: |
-          for project in server awid key-holder mailbox-verifier; do
-            uv sync --frozen --project "$project"
-          done
-          make production-awid-sync
-          (cd cli/go && go mod download)
-          (cd framework && npm ci --ignore-scripts)
+        run: make prepare-native-cli-tests
 
       - name: Install the redis-server the tests start
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends redis-server
+          # Limit the test installs to Ubuntu and the PGDG source added below.
+          mkdir "$RUNNER_TEMP/test-apt-sources"
+          cat > "$RUNNER_TEMP/test-apt.conf" <<EOF
+          Dir::Etc::sourcelist "/etc/apt/sources.list.d/ubuntu.sources";
+          Dir::Etc::sourceparts "$RUNNER_TEMP/test-apt-sources";
+          APT::Update::Error-Mode "any";
+          EOF
+          sudo env APT_CONFIG="$RUNNER_TEMP/test-apt.conf" apt-get update
+          sudo env APT_CONFIG="$RUNNER_TEMP/test-apt.conf" apt-get install -y --no-install-recommends redis-server
           sudo systemctl stop redis-server || true
 
       - name: Install the server tests' database client and Node packages
         if: matrix.suite == 'server'
         run: |
-          sudo bash scripts/test-egress/install-postgres-client.sh
+          # The installer writes this source with its pinned signing key before invoking APT.
+          ln -s /etc/apt/sources.list.d/pgdg.list "$RUNNER_TEMP/test-apt-sources/pgdg.list"
+          sudo env APT_CONFIG="$RUNNER_TEMP/test-apt.conf" bash scripts/test-egress/install-postgres-client.sh
           make prepare-server-node
           (cd cli/go && go build -o "$RUNNER_TEMP/aw" ./cmd/aw && go build -o "$RUNNER_TEMP/aweb" ./aweb/cmd/aweb)
           echo "AW_TEST_CLI_BINARY=$RUNNER_TEMP/aw" >> "$GITHUB_ENV"
@@ -182,13 +207,19 @@ jobs:
           python3 ../scripts/test-egress/native.py -- uv run --offline --no-sync pytest -q $files
 
   # The one check to wait on.
+  # GitHub calls a run whose suites were all skipped a success, so this job's name says which it was.
   gate:
-    name: Client CI passed
+    name: ${{ needs.changes.outputs.shards == '[]' && 'No suite ran, this commit is NOT tested' || 'Client CI passed' }}
     needs: [changes, tests]
-    if: ${{ !cancelled() && needs.changes.outputs.shards != '[]' }}
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
+      - name: No suite ran
+        if: needs.changes.outputs.shards == '[]'
+        run: echo "::warning::No suite ran. This branch changes nothing Client CI tests, so this run does not show that the commit passes."
+
       - name: Every shard passed
+        if: needs.changes.outputs.shards != '[]'
         run: |
           test "${{ needs.changes.result }}" = success
           test "${{ needs.tests.result }}" = success

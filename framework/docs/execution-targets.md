@@ -1274,6 +1274,7 @@ two.
 
 When a spawn, start or restart launches Claude with
 `--dangerously-load-development-channels plugin:aweb-channel@awebai-marketplace`
+(or `plugin:aweb-channel-standing@inline`)
 ([configuration](configuration.md#the-development-channel-confirmation)), the
 launcher observes only the process created by that invocation. A new window
 supplies the exact pane identity. Reusing a pane requires a changed numeric

@@ -20,7 +20,8 @@ import (
 
 // id team leave ends the selected home's membership of a hosted team: the
 // service, which keeps the team's key, revokes the certificate it admitted
-// this home's own key with. remove-member does it for a team whose key is here.
+// this home's own key with; or, with --key-holder, of an own domain's team: the
+// holder of its key does. remove-member does it for a team whose key is here.
 
 type teamLeaveRequest struct {
 	Team, Namespace, CertificateID, Service string
@@ -30,16 +31,23 @@ var serviceCodePattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 
 func newTeamLeaveCmd() *cobra.Command {
 	var request teamLeaveRequest
+	var keyHolder bool
 	cmd := &cobra.Command{
 		Use:   "leave",
-		Short: "End an agent's own membership of a hosted team",
+		Short: "End an agent's own membership of a team whose key is not here",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			home, err := selectedHome(cmd)
 			if err != nil {
 				return err
 			}
-			out, err := executeTeamLeave(cmd.Context(), home, request)
+			leave := executeTeamLeave
+			if keyHolder {
+				leave = func(ctx context.Context, home standinghome.Home, request teamLeaveRequest) (teamRemoveMemberOutput, error) {
+					return leaveByKeyHolder(ctx, home, request, teamServiceResolver)
+				}
+			}
+			out, err := leave(cmd.Context(), home, request)
 			if err != nil {
 				return err
 			}
@@ -49,7 +57,8 @@ func newTeamLeaveCmd() *cobra.Command {
 	cmd.Flags().StringVar(&request.Team, "team", "", "Team name")
 	cmd.Flags().StringVar(&request.Namespace, "namespace", "", "Namespace domain")
 	cmd.Flags().StringVar(&request.CertificateID, "cert-id", "", "The certificate ID the team's service admitted this home with")
-	cmd.Flags().StringVar(&request.Service, "service", "", "The hosted service's API base")
+	cmd.Flags().StringVar(&request.Service, "service", "", "The API base of the team's service")
+	cmd.Flags().BoolVar(&keyHolder, "key-holder", false, "Ask the holder of the team's key, on another computer, for a team of an own domain")
 	return cmd
 }
 

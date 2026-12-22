@@ -28,7 +28,7 @@ import (
 
 // DefaultFounderRegistry is the hosted registry selected for own-domain
 // founding by the approved aweb-adyx.11.1.3 three-journey contract (d092ec9a).
-// It is separate from awid.DefaultAWIDRegistryURL, the frozen legacy registry.
+// It is separate from registrysel.FrozenOrigin, the frozen legacy registry.
 const DefaultFounderRegistry = "https://api.awdid.org"
 
 // Key inputs are paths to protected signer files, never private bytes in argv.
@@ -36,10 +36,17 @@ type Options struct {
 	Domain, Name, Home, Directory, Registry        string
 	ControllerKey, FounderKey, AdminKey, FounderID string
 	// MemberName is the founder's name in the organisation's teams.
-	MemberName      string
-	ProveHuman      bool
-	Resolver        awid.TXTResolver
-	Client          *awid.RegistryClient
+	MemberName string
+	ProveHuman bool
+	// Service is the service named to serve the organisation's teams; the
+	// founding only repeats it in the command that finishes it.
+	Service  string
+	Resolver awid.TXTResolver
+	Client   *awid.RegistryClient
+	// Serve configures the verified founding's teams before selecting the
+	// founder. PriorLogin is the hosted selection when the CLI began.
+	Serve           func(context.Context, *Result) error
+	PriorLogin      *personlocal.Selection
 	registryDerived bool
 }
 
@@ -57,12 +64,25 @@ type Result struct {
 	FounderKey  string `json:"founder_key,omitempty"`
 	AdminTeamID string `json:"admin_team_id,omitempty"`
 	MainTeamID  string `json:"main_team_id,omitempty"`
-	// Connected is whether a hosted organisation's creator is connected to
-	// its first team's service.
-	Connected      bool   `json:"connected,omitempty"`
-	Registry       string `json:"registry_url,omitempty"`
-	DNS            DNS    `json:"dns"`
-	FinishCommand  string `json:"finish_command"`
+	// Connected is whether the organisation's creator is connected to its
+	// first team's service.
+	Connected bool `json:"connected,omitempty"`
+	// Service serves an own-domain organisation's teams.
+	Service string `json:"service_url,omitempty"`
+	// DeliveryOriginCommand sets the namespace's delivery origin to the
+	// service's, given when the service serves it and the namespace names none.
+	DeliveryOriginCommand string `json:"delivery_origin_command,omitempty"`
+	// DeliveryOriginUnchecked is whether the namespace could not be read, so
+	// the command is given for the case that it names no origin.
+	DeliveryOriginUnchecked bool   `json:"delivery_origin_unchecked,omitempty"`
+	Registry                string `json:"registry_url,omitempty"`
+	DNS                     DNS    `json:"dns"`
+	FinishCommand           string `json:"finish_command"`
+	// DefinitionMissing is whether the directory has no aweb-org.yaml, and the
+	// organisation has changed since its founding, whose file would undo that.
+	DefinitionMissing bool `json:"definition_missing,omitempty"`
+	// KeysDirectory holds an own-domain organisation's keys.
+	KeysDirectory  string `json:"keys_directory,omitempty"`
 	ProofRequested bool   `json:"proof_requested"`
 	CreationGrade  string `json:"creation_grade"`
 	// Public signed artifacts for independent current readback. They carry no
@@ -72,6 +92,7 @@ type Result struct {
 	MainCertificate  *awid.TeamCertificate          `json:"main_certificate,omitempty"`
 	Organisation     map[string]any                 `json:"organisation,omitempty"`
 	Selection        *personlocal.SelectionAdvisory `json:"selection,omitempty"`
+	startedHere      bool
 }
 
 type Error struct {
@@ -116,6 +137,23 @@ type operation struct {
 	store   awconfig.RecoveryFile
 }
 
+// FounderHome is the home of domain's founding by a person in directory: with
+// the person's other keys, outside the directory of the organisation's files,
+// which are shared. A founding whose home is in directory keeps it.
+func FounderHome(directory, domain string) (string, error) {
+	inside := filepath.Join(directory, ".aweb-founder", domain)
+	if _, err := os.Lstat(inside); err == nil {
+		return inside, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	return personFounderHome(domain)
+}
+
+func personFounderHome(domain string) (string, error) {
+	return awconfig.PathInUserState("founder", domain)
+}
+
 // ResolveOptions validates and resolves local targets without creating state.
 func ResolveOptions(o Options) (Options, error) {
 	o.Domain = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(o.Domain), "."))
@@ -144,7 +182,9 @@ func ResolveOptions(o Options) (Options, error) {
 		return o, err
 	}
 	if o.Home == "" {
-		o.Home = filepath.Join(o.Directory, ".aweb-founder", o.Domain)
+		if o.Home, err = FounderHome(o.Directory, o.Domain); err != nil {
+			return o, err
+		}
 	}
 	o.Home, err = filepath.Abs(o.Home)
 	if err != nil {
@@ -211,9 +251,20 @@ func beginUnder(o Options, prepare, signing bool) (*operation, func(), error) {
 	if signing {
 		take = awconfig.TryLockShared
 	}
+	// Only a lock that another call holds is founding_in_progress, which a
+	// caller may wait for and retry. A lock file that cannot be opened or
+	// locked for another reason is that error, with its path.
 	lock, err := take(lockPath)
-	if err != nil {
+	if errors.Is(err, awconfig.ErrLockUnavailable) {
 		return nil, nil, refuse("founding_in_progress", "Another call owns this founder setup; retry the same command when it finishes.")
+	}
+	if err != nil {
+		// An open's error already names the file: the message names it once.
+		var pathErr *os.PathError
+		if errors.As(err, &pathErr) && pathErr.Path == lockPath {
+			err = fmt.Errorf("%s: %w", pathErr.Op, pathErr.Err)
+		}
+		return nil, nil, fmt.Errorf("founder lock %s: %w", lockPath, err)
 	}
 	finish := func() { _ = lock.Close() }
 	op := &operation{options: o, home: o.Home, store: awconfig.RecoveryFile{Home: awconfig.IdentityHome{Root: o.Home, Source: awconfig.IdentityHomeFlag}, Name: "founder.json"}}
@@ -240,6 +291,7 @@ func beginUnder(o Options, prepare, signing bool) (*operation, func(), error) {
 		return nil, nil, err
 	}
 	s := op.state
+	op.keysHere()
 	if err := requireModernRegistry(s.Registry); err != nil {
 		finish()
 		return nil, nil, err
@@ -282,6 +334,18 @@ func beginUnder(o Options, prepare, signing bool) (*operation, func(), error) {
 		return nil, nil, err
 	}
 	return op, finish, nil
+}
+
+// keysHere has a founding whose home is not where it was made, such as one
+// restored from a backup, use the keys in it. What uses a key checks that it
+// is the founding's.
+func (op *operation) keysHere() {
+	for name, kept := range map[string]*string{"controller": &op.state.ControllerKey, "founder": &op.state.FounderKey, "admin": &op.state.AdminKey} {
+		here := filepath.Join(op.home, name+".key")
+		if _, err := os.Lstat(here); err == nil && filepath.Base(*kept) == name+".key" {
+			*kept = here
+		}
+	}
 }
 
 func (op *operation) initial(prepare bool) (*state, error) {
@@ -384,10 +448,21 @@ func InitialOrganisationRecord(domain, registry string, main bool) map[string]an
 // Definition is the aweb-org.yaml of InitialOrganisationRecord's
 // organisation. Its first team offers the soul that ships with aweb.
 func Definition(name, domain string, main bool) []byte {
-	teams := "  admin: {}\n"
 	if main {
-		teams += "  " + MainTeam + ": {souls: [" + FirstSoul + "]}\n"
+		return TeamDefinition(name, domain, MainTeam)
 	}
+	return definition(name, domain, "")
+}
+
+// TeamDefinition is the aweb-org.yaml of somebody in an organisation's team:
+// it names the admin team, and theirs, which offers the soul that ships
+// with aweb.
+func TeamDefinition(name, domain, team string) []byte {
+	return definition(name, domain, "  "+team+": {souls: ["+FirstSoul+"]}\n")
+}
+
+func definition(name, domain, teams string) []byte {
+	teams = "  admin: {}\n" + teams
 	return []byte("# " + name + "\norganization: " + domain + "\nrepositories: []\npackages: {}\ndefaults:\n  capabilities: []\nrules:\n  every-agent-answers-to-a-person: true\nteams:\n" + teams)
 }
 
@@ -449,11 +524,17 @@ func (op *operation) result(code, message string) Result {
 	if name == "" {
 		name = "NAME"
 	}
-	finish := "aweb org create --root-domain " + s.Domain + " " + name + " --home " + shellQuote(op.home)
+	finish := "aweb org create --root-domain " + s.Domain + " " + name
+	if usual, err := personFounderHome(s.Domain); err != nil || op.home != usual {
+		finish += " --home " + shellQuote(op.home)
+	}
 	if s.ProofRequested {
 		finish += " --prove-human"
 	}
-	return Result{Status: "pending", Code: code, Message: message, Domain: s.Domain, Name: s.Name, FounderID: s.FounderID, FounderKey: s.FounderDID, AdminTeamID: "admin:" + s.Domain, Registry: s.Registry, DNS: DNS{Name: awid.AWIDTXTName(s.Domain), Value: fmt.Sprintf("awid=v1; controller=%s; registry=%s;", s.ControllerDID, s.Registry)}, FinishCommand: finish, ProofRequested: s.ProofRequested, CreationGrade: "unproved", FounderChain: s.Chain, AdminCertificate: s.AdminCertificate, MainTeamID: op.mainTeamID(), MainCertificate: s.MainCertificate, Organisation: s.Organisation}
+	if op.options.Service != "" {
+		finish += " --service " + shellQuote(op.options.Service)
+	}
+	return Result{Status: "pending", Code: code, Message: message, Domain: s.Domain, Name: s.Name, FounderID: s.FounderID, FounderKey: s.FounderDID, AdminTeamID: "admin:" + s.Domain, Registry: s.Registry, DNS: DNS{Name: awid.AWIDTXTName(s.Domain), Value: fmt.Sprintf("awid=v1; controller=%s; registry=%s;", s.ControllerDID, s.Registry)}, FinishCommand: finish, KeysDirectory: op.home, ProofRequested: s.ProofRequested, CreationGrade: "unproved", FounderChain: s.Chain, AdminCertificate: s.AdminCertificate, MainTeamID: op.mainTeamID(), MainCertificate: s.MainCertificate, Organisation: s.Organisation}
 }
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
 
@@ -477,6 +558,39 @@ func Prepare(o Options) (Result, error) {
 }
 
 func Create(ctx context.Context, o Options) (Result, error) {
+	answer, err := create(ctx, o)
+	if err != nil || answer.Status != "created" {
+		return answer, err
+	}
+	if o.Serve != nil {
+		if err := o.Serve(ctx, &answer); err != nil {
+			return answer, err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return answer, err
+	}
+	p, err := OpenFounderPerson(ctx, answer.KeysDirectory, answer.Domain)
+	if err != nil {
+		return answer, err
+	}
+	defer p.Close()
+	if p.ID != answer.FounderID || p.DIDKey != answer.FounderKey || p.Registry != answer.Registry {
+		return answer, refuse("founder_setup_invalid", "The verified founder changed before selection. Select the original founder explicitly.")
+	}
+	var priorLogin *personlocal.Selection
+	if answer.startedHere {
+		priorLogin = o.PriorLogin
+	}
+	selection := personlocal.Selection{Version: 1, Kind: "founder", ID: p.ID, Home: answer.KeysDirectory, Domain: p.Domain, Registry: p.Registry}
+	answer.Selection, err = personlocal.SelectFounderForCompletion(ctx, selection, priorLogin)
+	if answer.Selection != nil {
+		answer.Message += " " + answer.Selection.Message
+	}
+	return answer, err
+}
+
+func create(ctx context.Context, o Options) (Result, error) {
 	if strings.TrimSpace(o.Name) == "" {
 		return Result{}, refuse("organisation_name_required", "Supply NAME, the organisation name: aweb org create --root-domain DOMAIN NAME.")
 	}
@@ -491,6 +605,11 @@ func Create(ctx context.Context, o Options) (Result, error) {
 				return Result{}, fmt.Errorf("discover the direct creation registry: %w", e)
 			}
 			if authority.ControllerDID != "" {
+				// A direct create takes its registry from DNS or --registry
+				// (aweb-cli.md §3): a record that names none selects nothing.
+				if authority.RegistryURL == "" {
+					return Result{}, refuse("registry_required", "The _awid record for "+checked.Domain+" names no registry. Publish an explicit registry= origin, or supply --registry; keep DNS consistent with it.")
+				}
 				if err := requireModernRegistry(authority.RegistryURL); err != nil {
 					return Result{}, err
 				}
@@ -550,7 +669,9 @@ func Create(ctx context.Context, o Options) (Result, error) {
 			return result, err
 		}
 	}
+	startedHere := !s.WritesStarted
 	answer, err := op.finish(ctx, client, authority, keys, result)
+	answer.startedHere = startedHere
 	// Even a lost-answer result carries the original public leaf already
 	// retained during this invocation, so recovery can compare exact bytes.
 	answer.FounderChain = s.Chain
@@ -578,7 +699,7 @@ func (op *operation) finish(ctx context.Context, c *awid.RegistryClient, authori
 	if err := pathpreflight.PreflightFile(definitionPath, "organisation definition", pathpreflight.AllowTempAmbientSymlinkPrefix()); err != nil {
 		return result, err
 	}
-	if raw, err := os.ReadFile(definitionPath); err == nil && !bytesEqual(raw, definition) {
+	if raw, err := os.ReadFile(definitionPath); err == nil && !s.Completed && !bytesEqual(raw, definition) {
 		return result, refuse("definition_conflict", "aweb-org.yaml already holds another definition; keep it unchanged and choose a fresh target directory.")
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return result, err
@@ -699,13 +820,17 @@ func (op *operation) finish(ctx context.Context, c *awid.RegistryClient, authori
 			return result, err
 		}
 	}
-	if raw, err := os.ReadFile(definitionPath); errors.Is(err, os.ErrNotExist) {
+	raw, err := os.ReadFile(definitionPath)
+	switch {
+	case errors.Is(err, os.ErrNotExist) && s.Completed && !op.recordIsFirst(ns):
+		result.DefinitionMissing = true
+	case errors.Is(err, os.ErrNotExist):
 		if err := atomicfile.WriteExclusive(definitionPath, definition, 0644); err != nil {
 			return result, err
 		}
-	} else if err != nil {
+	case err != nil:
 		return result, err
-	} else if !bytesEqual(raw, definition) {
+	case !s.Completed && !bytesEqual(raw, definition):
 		return result, refuse("definition_conflict", "The target definition changed during founding; it was not overwritten.")
 	}
 	s.Completed = true
@@ -721,18 +846,10 @@ func (op *operation) finish(ctx context.Context, c *awid.RegistryClient, authori
 			return result, err
 		}
 	}
-	selection, err := personlocal.SelectForCompletion(personlocal.Selection{Version: 1, Kind: "founder", ID: s.FounderID, Home: op.home, Domain: s.Domain, Registry: s.Registry})
-	if err != nil {
-		return result, err
-	}
-	result.Selection = selection
 	result.FounderChain = s.Chain
 	result.Status = "created"
 	result.Code = "organisation_ready"
 	result.Message = "Organisation, current founder and initial memberships verified. The founder is domain-vouched; no independent human-presence evidence was obtained."
-	if selection != nil {
-		result.Message += " " + selection.Message
-	}
 	return result, nil
 }
 
@@ -752,6 +869,9 @@ func (op *operation) namespace(ns *awid.RegistryNamespace) error {
 	}
 	return nil
 }
+
+// record checks the organisation's public record: the one this founding made
+// until it is complete, and then whichever its controller has signed since.
 func (op *operation) record(ns *awid.RegistryNamespace) error {
 	signed, err := awid.DecodeOrganisationRecord(ns.OrganisationRecord)
 	if err != nil {
@@ -760,10 +880,17 @@ func (op *operation) record(ns *awid.RegistryNamespace) error {
 	if err := awid.VerifyOrganisationRecord(signed, op.state.Domain, op.state.Registry, op.state.ControllerDID); err != nil {
 		return err
 	}
-	if !equal(signed, op.state.Organisation) {
+	if !op.state.Completed && !op.recordIsFirst(ns) {
 		return refuse("organisation_already_founded", "The current organisation differs from this founding original; no replacement was attempted.")
 	}
 	return nil
+}
+
+// recordIsFirst is whether the organisation's record is the one its founding
+// made.
+func (op *operation) recordIsFirst(ns *awid.RegistryNamespace) bool {
+	signed, err := awid.DecodeOrganisationRecord(ns.OrganisationRecord)
+	return err == nil && equal(signed, op.state.Organisation)
 }
 func (op *operation) checkArtifacts(keys []ed25519.PrivateKey) error {
 	s := op.state

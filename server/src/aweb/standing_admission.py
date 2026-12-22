@@ -22,9 +22,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
+from awid.log import canonical_server_origin
 from awid.team_certificate import (
     CheckedTeamCertificate,
     TeamCertificateError,
@@ -32,8 +34,16 @@ from awid.team_certificate import (
 )
 from fastapi import HTTPException
 
-from awid.standing_clock import QualifiedClock, TimeInterval
+from awid.standing_clock import (
+    KERNEL_CLOCK_CEILING,
+    QualifiedClock,
+    TimeInterval,
+    kernel_clock_evidence,
+    kernel_clock_report,
+)
 from awid.member_standing import (
+    STATEMENT_LIFETIME,
+    SYNC_ERRORS,
     FeedFollower,
     RegistryFeedReader,
     FeedView,
@@ -42,7 +52,7 @@ from awid.member_standing import (
     StandingRefusalReason,
     verify_statement,
 )
-from aweb.config import member_standing_key_pins
+from aweb.config import member_standing_key_pins, require_member_standing
 from aweb.id_chain_auth import stored_id_chain
 from aweb.team_auth import certificate_refusal
 
@@ -50,6 +60,12 @@ from aweb.team_auth import certificate_refusal
 logger = logging.getLogger(__name__)
 
 RETRY_AFTER_SECONDS = "5"
+# A request that finds its registry's view cold waits this long, at most, for
+# one immediate sync: no longer than the retry it would otherwise be told.
+COLD_SYNC_SECONDS = float(RETRY_AFTER_SECONDS)
+MAX_NAMED_REGISTRY_DENIES = 20_000
+MAX_NAMED_REGISTRIES_FOLLOWED = 32
+NAMED_REGISTRY_IDLE_SECONDS = STATEMENT_LIFETIME.total_seconds()
 
 _UNAVAILABLE = frozenset(
     {
@@ -72,24 +88,45 @@ def standing_required() -> HTTPException:
     )
 
 
-def _invalid(detail: str) -> HTTPException:
+# The refusals' words say only what their reader can do (aweb-adyx.43.3.1):
+# a member's client renews its own statements and connects; an agent whose
+# nearest registered ID is its machine gets the ID statement from that
+# machine's wake service, never by fetching it itself.
+
+
+def _invalid(detail: str, message: str | None = None) -> HTTPException:
     return HTTPException(
         status_code=401,
         detail={
             "code": "standing_invalid",
-            "message": f"The member standing statement was not accepted ({detail}). Fetch a new one with your team certificate, then retry.",
+            "message": message
+            or f"The member standing statement was not accepted ({detail}). The member's client reads a new one from its registry and retries.",
         },
     )
 
 
-def _denied(detail: str) -> HTTPException:
+def _denied(detail: str, message: str | None = None) -> HTTPException:
     return HTTPException(
         status_code=403,
         detail={
             "code": "standing_denied",
-            "message": f"Member standing is not established here ({detail}). Run aw connect with your current team certificate, then retry.",
+            "message": message
+            or f"Member standing is not established here ({detail}). Connect to this service again with the current team certificate, then retry.",
         },
     )
+
+
+_NO_ID_STATEMENT = (
+    "This member's nearest registered ID is at another registry, so each request "
+    "also carries that ID's statement, and this one carries none. The member's "
+    "client reads it from that registry; for an agent whose nearest registered ID "
+    "is its machine, the machine's wake service keeps it (aweb wake service status)."
+)
+_NO_ID_HANDLE = (
+    "This connection was made without the member's ID statement, so it recorded "
+    "none, and requests that need one are refused. Connect again now that the "
+    "statement is available (restarting the agent does this), then retry."
+)
 
 
 def _unavailable(detail: str) -> HTTPException:
@@ -122,39 +159,80 @@ class StandingFeeds:
         reader_for: Callable[[str], object] | None = None,
         pins: Mapping[str, bytes] | None = None,
         poll_interval: float = 5.0,
+        home: str | None = None,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self.clock = clock
+        self._home = home
+        self._monotonic = monotonic
         self._reader_for = reader_for
         self._pins = dict(pins or {})
         self._poll_interval = poll_interval
         self._followers: dict[str, FeedFollower] = {}
         self._tasks: dict[str, asyncio.Task] = {}
+        self._last_needed: dict[str, float] = {}
 
     def add(self, follower: FeedFollower) -> None:
         self._followers[follower.issuer] = follower
 
+    def start(self) -> None:
+        """Start following the home registry and every pinned one now."""
+        for issuer in (self._home, *self._pins):
+            if issuer is not None:
+                self.follower(issuer)
+
     def follower(self, issuer: str) -> FeedFollower | None:
-        """The issuer's follower, starting one in the background if none."""
+        """Find or start the issuer's follower within the named-registry limit."""
         follower = self._followers.get(issuer)
         if follower is None and self._reader_for is not None:
+            kept = issuer == self._home or issuer in self._pins
+            if not kept and len(self._last_needed) >= MAX_NAMED_REGISTRIES_FOLLOWED:
+                return None
             follower = FeedFollower(
                 issuer=issuer,
                 reader=self._reader_for(issuer),
                 clock=self.clock,
                 pinned_key=self._pins.get(issuer),
+                max_denies=None if kept else MAX_NAMED_REGISTRY_DENIES,
             )
             self._followers[issuer] = follower
-            self._tasks[issuer] = asyncio.get_running_loop().create_task(
-                follower.run(poll_interval=self._poll_interval)
-            )
+            if kept:
+                run = follower.run(poll_interval=self._poll_interval)
+            else:
+                self._last_needed[issuer] = self._monotonic()
+                run = self._follow_named(follower)
+            self._tasks[issuer] = asyncio.get_running_loop().create_task(run)
+        elif issuer in self._last_needed:
+            self._last_needed[issuer] = self._monotonic()
         return follower
+
+    async def _follow_named(self, follower: FeedFollower) -> None:
+        issuer = follower.issuer
+
+        def needed() -> bool:
+            return (
+                self._monotonic() - self._last_needed[issuer]
+                < NAMED_REGISTRY_IDLE_SECONDS
+            )
+
+        try:
+            await follower.run(poll_interval=self._poll_interval, keep_following=needed)
+        finally:
+            # A later request must establish a fresh admission floor.
+            del self._last_needed[issuer], self._tasks[issuer]
+            if self._followers.get(issuer) is follower:
+                del self._followers[issuer]
 
     async def aclose(self) -> None:
         tasks = list(self._tasks.values())
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        # A task canceled before it starts cannot execute its finally block.
+        for issuer in self._tasks:
+            self._followers.pop(issuer, None)
         self._tasks.clear()
+        self._last_needed.clear()
 
 
 def _checked_certificate(
@@ -260,7 +338,23 @@ def cross_issuer_identity_registry(
     return identity_issuer
 
 
-def _admit_statement(
+async def _cold_sync(follower: FeedFollower, deadline: float) -> None:
+    """One immediate sync for a cold view, bounded; a failure leaves the refusal."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return
+    try:
+        async with asyncio.timeout(remaining):
+            await follower.catch_up()
+    except TimeoutError:
+        logger.info(
+            "Standing feed %s: cold sync did not finish in time", follower.issuer
+        )
+    except SYNC_ERRORS as exc:
+        logger.info("Standing feed %s: cold sync failed: %r", follower.issuer, exc)
+
+
+async def _admit_statement(
     feeds: StandingFeeds,
     raw: object,
     *,
@@ -269,9 +363,21 @@ def _admit_statement(
     certificate_fingerprint: str,
     member_did_key: str,
 ) -> AdmittedStatement:
-    """Admit one registry's statement against that registry's applied feed."""
+    """Admit one registry's statement against that registry's applied feed.
+
+    A cold view (docs/aweb-sot.md, "Local membership evidence for standing")
+    learns its key, takes this statement's cut as its floor and reads the
+    suffix through a fresh head now, within COLD_SYNC_SECONDS, rather than on
+    a later poll; what is still unverified then refuses.
+    """
     follower = feeds.follower(issuer)
-    if follower is None or follower.registry_key is None or follower.view is None:
+    if follower is None:
+        raise _unavailable(f"{role} statement: the registry feed is not available yet")
+    deadline = time.monotonic() + COLD_SYNC_SECONDS
+    if follower.registry_key is None:
+        await _cold_sync(follower, deadline)
+    if follower.registry_key is None or follower.view is None:
+        logger.debug("Standing admission at %s: registry key not known", issuer)
         raise _unavailable(f"{role} statement: the registry key is not known yet")
     view = follower.view
     registry_key, generation = view.key_generation()
@@ -290,8 +396,12 @@ def _admit_statement(
             and now.latest < statement.expires_at
         ):
             follower.anchor(statement)
+        if follower.cold():
+            await _cold_sync(follower, deadline)
+            now = feeds.clock()
         view.admit(statement, now=now, generation=generation)
     except StandingRefusal as refusal:
+        logger.debug("Standing admission at %s refused: %s", issuer, refusal.detail)
         if (
             refusal.reason is StandingRefusalReason.BAD_SIGNATURE
             and not follower.pinned
@@ -303,6 +413,7 @@ def _admit_statement(
                 f"{role} statement: the registry key is being re-read"
             ) from None
         raise _statement_refusal(refusal, role) from None
+    logger.debug("Standing admission at %s admitted", issuer)
     return AdmittedStatement(statement, view, generation, role)
 
 
@@ -335,8 +446,13 @@ async def admit_member_standing(
         if not isinstance(standing, list) or len(standing) != 1:
             raise _invalid("standing must be an array of one team statement")
     elif not isinstance(standing, list) or len(standing) != 2:
-        raise _invalid("standing must be an array of the team and ID statements")
-    team = _admit_statement(
+        raise _invalid(
+            "standing must be an array of the team and ID statements",
+            _NO_ID_STATEMENT
+            if isinstance(standing, list) and len(standing) == 1
+            else None,
+        )
+    team = await _admit_statement(
         feeds,
         standing[0],
         role="team",
@@ -347,8 +463,11 @@ async def admit_member_standing(
     identity = None
     if identity_issuer is not None:
         if not row.get("standing_id_handle"):
-            raise _denied("no live connect recorded this identity's standing handle")
-        identity = _admit_statement(
+            raise _denied(
+                "no live connect recorded this identity's standing handle",
+                _NO_ID_HANDLE,
+            )
+        identity = await _admit_statement(
             feeds,
             standing[1],
             role="ID",
@@ -361,7 +480,7 @@ async def admit_member_standing(
     return AdmittedStanding(checked, team, identity)
 
 
-def admit_connect_id_statement(
+async def admit_connect_id_statement(
     feeds: StandingFeeds,
     standing: object,
     *,
@@ -380,7 +499,7 @@ def admit_connect_id_statement(
     """
     if not isinstance(standing, list) or len(standing) != 1:
         raise _invalid("a cross-issuer connect carries an array of one ID statement")
-    return _admit_statement(
+    return await _admit_statement(
         feeds,
         standing[0],
         role="ID",
@@ -392,8 +511,16 @@ def admit_connect_id_statement(
 
 def build_standing_feeds(registry_client) -> StandingFeeds:
     """One process's followers, reading each issuer through the registry client."""
-    return StandingFeeds(
-        clock=QualifiedClock(),
+    # Whether member standing can be turned on here, before it is.
+    logger.warning("Member standing's clock is %s", kernel_clock_report())
+    feeds = StandingFeeds(
+        clock=QualifiedClock(
+            evidence=kernel_clock_evidence, ceiling=KERNEL_CLOCK_CEILING
+        ),
         reader_for=lambda issuer: RegistryFeedReader(registry_client, issuer),
         pins=member_standing_key_pins(),
+        home=canonical_server_origin(registry_client.registry_url),
     )
+    if require_member_standing():
+        feeds.start()
+    return feeds

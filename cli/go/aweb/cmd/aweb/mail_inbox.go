@@ -2,13 +2,10 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"strings"
 
-	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/spf13/cobra"
 )
@@ -17,7 +14,7 @@ import (
 // page of unread mail (all mail with --show-all), newest first, continued by
 // --cursor, each message acknowledged once it has been presented; or, with
 // --count-only, every unread message counted, page by page, with nothing
-// acknowledged, displayed or decrypted. aw's local communication logs are not
+// acknowledged or displayed. aw's local communication logs are not
 // written by this client.
 func newMailInboxCmd() *cobra.Command {
 	var countOnly, showAll bool
@@ -50,12 +47,12 @@ func newMailInboxCmd() *cobra.Command {
 			if !countOnly {
 				return listMailInbox(ctx, cmd, showAll, limit, cursor)
 			}
-			c, err := newMessagingClient(ctx, cmd, keysUnused)
+			c, err := newMessagingClient(ctx, cmd, keysForReading)
 			if err != nil {
 				return err
 			}
 			defer c.Close()
-			count, err := countUnreadMail(ctx, c.Client)
+			count, err := countUnreadMail(ctx, c)
 			if err != nil {
 				return err
 			}
@@ -81,32 +78,28 @@ func newMailInboxCmd() *cobra.Command {
 
 // countUnreadMail is aw's (cli/go/cmd/aw/mail.go): the unread inbox walked in
 // pages of 200, refusing a continuation that repeats or is empty.
-func countUnreadMail(ctx context.Context, client *aweb.Client) (int, error) {
+func countUnreadMail(ctx context.Context, c messaging) (int, error) {
 	count := 0
-	cursor := ""
+	params := awid.InboxParams{UnreadOnly: true, Limit: 200, KeepUndecryptable: true}
 	seen := map[string]bool{}
+	parents := make(map[string]map[string]verifiedParentLine)
 	for {
-		path := "/v1/messages/inbox?unread_only=true&limit=200"
-		if cursor != "" {
-			path += "&cursor=" + url.QueryEscape(cursor)
-		}
-		var page struct {
-			Messages   []json.RawMessage `json:"messages"`
-			HasMore    bool              `json:"has_more"`
-			NextCursor string            `json:"next_cursor"`
-		}
-		if err := client.Get(ctx, path, &page); err != nil {
+		page, err := c.Inbox(ctx, params)
+		if err != nil {
 			return 0, err
 		}
-		count += len(page.Messages)
-		if !page.HasMore {
+		count += len(inboxWithoutParentLines(ctx, c, page.Messages, parents))
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		cursor := strings.TrimSpace(page.NextCursor)
+		if cursor == "" && !page.HasMore {
 			return count, nil
 		}
-		cursor = strings.TrimSpace(page.NextCursor)
 		if cursor == "" || seen[cursor] {
 			return 0, errors.New("unread mail count: invalid inbox continuation")
 		}
-		seen[cursor] = true
+		seen[cursor], params.Cursor = true, cursor
 	}
 }
 
@@ -130,15 +123,12 @@ func listMailInbox(ctx context.Context, cmd *cobra.Command, showAll bool, limit 
 	if err != nil {
 		return err
 	}
-	continuation := inboxContinuation{showAll: showAll, limit: limit}
-	if flag := cmd.Flag("team"); flag != nil {
-		continuation.team = flag.Value.String()
-	}
-	if flag := cmd.Flag("identity-home"); flag != nil {
-		continuation.identityHome = flag.Value.String()
-	}
-	if personRequested(cmd) {
-		continuation.human, continuation.humanDomain = cmd.Flag("human").Value.String(), cmd.Flag("human-domain").Value.String()
+	continuation := inboxContinuation{mailSelection: mailSelectionOf(cmd), showAll: showAll, limit: limit}
+	if asJSON, _ := cmd.Flags().GetBool("json"); !asJSON {
+		resp.Messages = inboxWithoutParentLines(ctx, c, resp.Messages, make(map[string]map[string]verifiedParentLine))
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 	}
 	if err := printOutput(cmd, resp, func(v any) string { return formatMailInbox(v.(*awid.InboxResponse), continuation) }); err != nil {
 		return fmt.Errorf("present mail inbox: %w", err)

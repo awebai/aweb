@@ -210,23 +210,30 @@ class Lane(Base):
         record = json.loads((self.evidence / "lane.json").read_text())
         self.assertEqual(record["verdict"], "PASSED")
         self.assertEqual(record["pair"]["executable_sha256"], "e" * 64)
-        self.assertEqual(
-            world.shapes["k"]["server_image"], BUILT["images"]["server"]["image_id"]
-        )
-        self.assertEqual(
-            world.shapes["s"]["server_image"], BUILT["images"]["server"]["image_id"]
-        )
-        self.assertIsNone(world.shapes["j"]["server_image"])
+        for case in ("w1", "l1", "j", "k", "s", "a", "c", "o"):
+            self.assertEqual(
+                world.shapes[case]["server_image"],
+                BUILT["images"]["server"]["image_id"],
+            )
+        for case in ("w3", "w4", "m"):
+            self.assertIsNone(world.shapes[case]["server_image"])
         self.assertEqual(world.shapes["m"]["services"], "alice-org.test")
         self.assertEqual(world.shapes["c"]["services"], "alice-org.test")
         self.assertEqual(
             world.shapes["c"]["namespaces"], ["awebai.org", "alice-org.test"]
         )
-        self.assertIsNone(world.shapes["c"]["server_image"])
         self.assertEqual(
             world.shapes["l4"]["loss"], ("POST", "/v1/namespaces/awebai.org/teams")
         )
         self.assertEqual(world.shapes["w4"]["origin"], "https://registry.founder.test")
+        self.assertEqual(world.shapes["o"]["origin"], "https://registry.founder.test")
+        self.assertEqual(
+            world.shapes["o"]["namespaces"], ["awebai.org", "second-org.test"]
+        )
+        self.assertTrue(world.shapes["o"]["member_standing"])
+        for case in lane.REQUIRED_CASES:
+            if case != "o":
+                self.assertFalse(world.shapes[case]["member_standing"])
         self.assertEqual(
             journeys.environment["INSTALLED_PERSON_IMAGE"],
             BUILT["images"]["person"]["image_id"],
@@ -619,6 +626,10 @@ class CompletionBound(Base):
     is left after startup, and a success after the bound is not a pass. Crossed through the world's real held with
     a scripted Docker, both on one virtual clock."""
 
+    # A case whose world waits on one readiness probe, the registry's, so STARTUP is the world's whole start. (w1's
+    # world has also started a server since b8f04a37, and the fake Docker charges each probe.)
+    CASE = "w3"
+
     def run_one(self, startup, journey_seconds, deadline=601, reserve=0):
         clock = WorldClock()
         docker = Docker(clock=clock, probe_seconds=startup)
@@ -643,7 +654,7 @@ class CompletionBound(Base):
             lane.LANE_DEADLINE,
             lane.CASE_MINIMUM,
             lane.TEARDOWN_RESERVE,
-        ) = ["w1"], deadline, 1, reserve
+        ) = [self.CASE], deadline, 1, reserve
         try:
             with redirect_stdout(io.StringIO()):
                 code = lane.lane(
@@ -666,7 +677,7 @@ class CompletionBound(Base):
                 lane.CASE_MINIMUM,
                 lane.TEARDOWN_RESERVE,
             ) = saved
-        return code, timeouts, self.rows()["w1"]
+        return code, timeouts, self.rows()[self.CASE]
 
     def test_a_slow_start_leaves_the_journey_only_what_is_left_and_a_late_success_fails(
         self,

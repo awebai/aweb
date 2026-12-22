@@ -17,7 +17,10 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from types import MappingProxyType
 
+import base64
+
 from awid.did import did_key_from_signing_key
+from awid.id_tree_requests import covering_payload
 from awid.ratelimit import AWID_SERVICE_TOKEN_HEADER
 from awid.signing import sign_message
 from awid.team_ids import build_team_id
@@ -76,4 +79,38 @@ def path_signature_headers(
     return {
         "Authorization": f"DIDKey {did_key} {sign_message(signing_key, payload)}",
         "X-AWEB-Timestamp": timestamp,
+    }
+
+
+def covering_read_headers(
+    registry_url: str, path: str, *, domain: str, name: str, signing_key: bytes
+) -> dict[str, str]:
+    """``signing_key``'s covering ``read_team`` proof of one GET of ``path``.
+
+    ``path`` is the raw path with its query, as sent; the proof binds it and
+    ``registry_url``, the canonical origin it is sent to.
+    """
+    timestamp = (
+        datetime.now(timezone.utc)
+        .replace(microsecond=0)
+        .isoformat()
+        .replace("+00:00", "Z")
+    )
+    payload = covering_payload(
+        aud=registry_url,
+        path=path,
+        domain=domain,
+        operation="read_team",
+        body=b"",
+        timestamp=timestamp,
+        claims={"name": name},
+        method="GET",
+    )
+    did_key = did_key_from_signing_key(signing_key)
+    return {
+        "Authorization": f"DIDKey {did_key} {sign_message(signing_key, payload)}",
+        "X-AWEB-Timestamp": timestamp,
+        "X-AWEB-Signed-Payload": base64.urlsafe_b64encode(payload)
+        .rstrip(b"=")
+        .decode("ascii"),
     }

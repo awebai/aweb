@@ -1,4 +1,4 @@
-export { APIClient, APIError, signIdentityGrantHeaders, signRequestHeaders, type APIClientAuth } from "./api/client.js";
+export { APIClient, APIError, signIdentityGrantHeaders, signRequestHeaders, type APIClientAuth, type MemberStandingSource } from "./api/client.js";
 export { startPresenceHeartbeat, PRESENCE_HEARTBEAT_INTERVAL_MS } from "./presence.js";
 export { ReceiveStreamReceipt, type ReceiveReceiptOptions } from "./receive.js";
 export { streamAgentEvents, parseAgentEvent, formatEventStreamState, localClockTime, streamErrorCause, type AgentEvent, type AgentEventType, type EventStreamOptions, type EventStreamState } from "./api/events.js";
@@ -64,6 +64,7 @@ export {
 export {
   createLocalAWDecryptProvider,
   createLocalAWPinStoreWriter,
+  createLocalAWStandingSource,
   PinStoreCASConflictError,
   type LocalAWDecryptOptions,
   type LocalAWPinStoreOptions,

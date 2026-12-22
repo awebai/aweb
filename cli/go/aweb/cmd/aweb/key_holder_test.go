@@ -5,16 +5,19 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/awebai/aw/aweb/internal/testhome"
 )
 
 // keyHolder is the repository's real key holder (key-holder/), run as its
@@ -31,15 +34,32 @@ type keyHolder struct {
 	DNSPort   int
 	verifiers []string
 	served    *exec.Cmd
+	port      *fixturePort
 }
 
-func keyHolderProject(t *testing.T) string {
+// Prepare the locked environment once, before any test runs the holder or SDK.
+// It may use previously cached packages, and never downloads dependencies here.
+var keyHolderProject = sync.OnceValues(func() (string, error) {
+	project := filepath.Join(processDirectory, "../../../../../key-holder")
+	command := exec.Command("uv", "sync", "--offline", "--frozen", "--project", project)
+	// uv needs the developer's home to discover managed Python.
+	command.Env = append(slices.Clone(processEnviron), "HOME="+testhome.Real)
+	if output, err := command.CombinedOutput(); err != nil {
+		return "", fmt.Errorf(
+			"cannot prepare the key-holder test dependencies offline: %w\n%s\nFrom the repository root, run: make prepare-native-cli-tests",
+			err, strings.TrimSpace(string(output)),
+		)
+	}
+	return project, nil
+})
+
+func keyHolderPython(t *testing.T, args ...string) *exec.Cmd {
 	t.Helper()
-	project, err := filepath.Abs("../../../../../key-holder")
+	project, err := keyHolderProject()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return project
+	return exec.Command("uv", append([]string{"run", "--offline", "--no-sync", "--project", project, "python"}, args...)...)
 }
 
 // command is one aweb-key-holder command on the holder's state, through
@@ -51,7 +71,7 @@ func (h *keyHolder) command(t *testing.T, args ...string) *exec.Cmd {
 	if err != nil {
 		t.Fatal(err)
 	}
-	command := exec.Command("uv", append([]string{"run", "--offline", "--frozen", "--project", keyHolderProject(t), "python", script, "--state", h.State}, args...)...)
+	command := keyHolderPython(t, append([]string{script, "--state", h.State}, args...)...)
 	command.Env = os.Environ()
 	if h.DNSPort != 0 {
 		command.Env = append(command.Env, "AW_COMMAND_DNS_PORT="+strconv.Itoa(h.DNSPort))
@@ -97,14 +117,12 @@ func newKeyHolder(t *testing.T, domain string) *keyHolder {
 		t.Fatalf("holder descriptor %q: %v", out, err)
 	}
 	h.DIDKey = descriptor.DIDKey
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	h.port, err = reserveFixturePort()
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.Origin = "http://" + listener.Addr().String()
-	if err := listener.Close(); err != nil {
-		t.Fatal(err)
-	}
+	t.Cleanup(h.port.done)
+	h.Origin = "http://" + h.port.Address()
 	return h
 }
 
@@ -138,19 +156,13 @@ func (h *keyHolder) issuePerson(t *testing.T, person, identityKey string) []byte
 	return out
 }
 
-// serve starts the holder's routes at its origin and waits until they
-// answer.
+// serve starts the holder's routes at its origin and waits until the holder
+// itself answers there.
 func (h *keyHolder) serve(t *testing.T) {
 	t.Helper()
-	_, port, err := net.SplitHostPort(strings.TrimPrefix(h.Origin, "http://"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := strconv.Atoi(port); err != nil {
-		t.Fatal(err)
-	}
-	command := h.command(t, h.runtime("serve", "--bind", "127.0.0.1", "--port", port)...)
+	command := h.command(t, h.runtime("serve", "--bind", "127.0.0.1", "--port", strconv.Itoa(h.port.Port))...)
 	command.Stderr = os.Stderr
+	h.port.release()
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +172,17 @@ func (h *keyHolder) serve(t *testing.T) {
 	for {
 		response, err := http.Get(h.Origin + "/v1/issuance-invitations/00000000-0000-4000-8000-000000000000")
 		if err == nil {
+			// The holder refuses this unsigned read of its invitation route
+			// as unauthenticated. A server without the route, such as the
+			// verifier that once took the holder's port, answers 404.
+			var refusal struct {
+				Detail string `json:"detail"`
+			}
+			decodeErr := json.NewDecoder(response.Body).Decode(&refusal)
 			response.Body.Close()
+			if decodeErr != nil || response.StatusCode != http.StatusUnauthorized || refusal.Detail == "" {
+				t.Fatalf("something other than the key holder answers at %s: HTTP %d", h.Origin, response.StatusCode)
+			}
 			return
 		}
 		if time.Now().After(deadline) {

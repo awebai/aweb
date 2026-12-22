@@ -59,3 +59,28 @@ export function unsubmittedPaste(home) {
     clear() { rmSync(path, { force: true }); },
   };
 }
+
+/** The last screen an input read in `home`'s agy pane (lib/core.mjs inputInstanceSession, which
+ *  reads it under the lock before every input to an antigravity home) → `{ read, write }`:
+ *  readiness's `antigravity-screen-unrecognized` (lib/instance-inspect.mjs) reads it. `write(reading)`
+ *  records the reading (lib/antigravity-screen.mjs antigravityScreenReading: `idle`, `working`,
+ *  `dialog`, `draft`, `empty`, or null for a screen with no dialog and no input line) with its time; it throws
+ *  what the system throws, and the input goes on without it. `read` → `{ reading, at }`, or null
+ *  (none, or one that cannot be read: nothing is assumed from it). */
+export function lastScreenRead(home) {
+  const path = `${fileOf(home)}.screen.json`, key = homeKey(home);
+  return {
+    read() {
+      let doc;
+      try { doc = JSON.parse(readFileSync(path, "utf8")); } catch { return null; }
+      if (!doc || typeof doc !== "object" || doc.home !== key || typeof doc.at !== "string" || !(doc.reading === null || typeof doc.reading === "string")) return null;
+      return { reading: doc.reading, at: doc.at };
+    },
+    write(reading) {
+      mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+      const tmp = `${path}.${process.pid}.tmp`;
+      writeFileSync(tmp, `${JSON.stringify({ home: key, reading: reading ?? null, at: new Date().toISOString() })}\n`, { mode: 0o600 });
+      renameSync(tmp, path);
+    },
+  };
+}

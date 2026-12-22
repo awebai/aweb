@@ -14,9 +14,10 @@ commit.
 | `pi-vX.Y.Z` | npm Pi extension |
 | `skills-vX.Y.Z` | npm skills package, unpinned marketplace source, and resumable hosted ZIP assets |
 | `a2a-gw-vX.Y.Z` | `ghcr.io/awebai/a2a-gateway` image |
+| `aweb-vX.Y.Z` | the `aweb` client: a GitHub Release on this repository (see [The aweb client](#the-aweb-client)) |
 
-Manifest-backed tags must equal the version in their package manifest. CLI and
-A2A gateway versions are explicit in their tags.
+Manifest-backed tags must equal the version in their package manifest. CLI,
+`aweb` and A2A gateway versions are explicit in their tags.
 
 The naapp applications and their packages (`aweb-naapp`, the Secrets and Logs
 images, the Secrets runner) release from `github.com/awebai/naapp`, not from
@@ -191,7 +192,7 @@ files, `test-federation-oss-e2e` also runs the federation journey on the
 release's server wheel. The released aw pairs with the frozen registry ("Rollout
 and measurement" in [awid-controller-requests.md](awid-controller-requests.md)),
 so its lanes, `test-a2a-gateway-e2e`, `test-channel-integration`,
-`test-e2e-oss-journey`, `test-federation-oss-e2e`, `cli-e2e` and
+`test-e2e-oss-journey`, `test-federation-oss-e2e` and
 `e2e-folio-wakes`, run in main's gate. No candidate journey yet covers native
 delivery between two registries or a real channel-standing integration.
 
@@ -354,6 +355,105 @@ command.
 
 GitHub omits tag-push events when more than three tags are pushed together, so
 never batch this step.
+
+## The aweb client
+
+`aweb-vX.Y.Z` or `aweb-vX.Y.Z-rc.N` releases the `aweb` client.
+`.github/workflows/aweb-release.yml` checks the tag, then runs
+`scripts/build-aweb-release.sh` once. That builds the release pair for each
+supported platform, darwin/arm64, linux/amd64 and linux/arm64, from the
+tagged commit:
+- the archive;
+- that platform's `aweb-release-pair` installer;
+- the pair's build receipt.
+It writes `checksums.txt` over every file. It then writes
+`release-manifest.json`, which lists those files and `checksums.txt` with
+their sha256 and size, and `release-statement.txt`, the statement the release
+key signs (`scripts/aweb-release-manifest.mjs create`).
+
+The workflow creates the tag's GitHub Release on `awebai/aweb` as a draft
+with those bytes, marked as a prerelease for an `-rc`. It drafts only while
+the tag on `origin` still names the commit the files were built from. It then
+downloads the draft again and verifies it, while the tag still names that
+commit. What follows depends on `scripts/aweb-release-verify.cjs pinned`,
+which the installer built from the same pins also asks:
+- While `scripts/aweb-release-pins.json` pins no release key, the workflow
+  checks the tag once more and publishes the read-back draft, and
+  `checksums.txt` is the installer's check.
+- Once a key is pinned, the draft waits for the operator to sign and publish
+  it (below).
+
+A release is never public before its read-back passes. `--verify` refuses
+unless:
+- the directory holds exactly the nine files of that version, `checksums.txt`,
+  the manifest and the statement;
+- each file matches;
+- every receipt names that version, its platform and the commit;
+- the manifest and statement are those files', that version's and that
+  commit's.
+
+Build and check the same release locally, without publishing:
+
+```sh
+scripts/build-aweb-release.sh --version 1.2.3 --out "$HOME/aweb-release"
+scripts/build-aweb-release.sh --verify "$HOME/aweb-release" --version 1.2.3 --commit "$(git rev-parse HEAD)"
+```
+
+The output's parent directories must be writable only by you, because each pair
+is installed there once. A shared `/tmp` is refused.
+
+### Signing the aweb client
+
+Once it pins a release key, `scripts/install-aweb.sh` installs a release only
+if `release-manifest.sig` holds a signature of `release-statement.txt` by a
+key it pins, for exactly the version it installs and no older than its pinned
+minimum, and every file it installs matches the signed manifest. Without the
+signature, such an installer installs nothing; it never falls back to
+`checksums.txt` alone. The pins are in `scripts/aweb-release-pins.json`.
+`scripts/generate-aweb-install-verifier.mjs` writes them, and the one verifier
+`scripts/aweb-release-verify.cjs`, into the installer. CI refuses an installer
+that does not carry them (`--check`). Until the release key is set up the pins
+name no key, the installer checks `checksums.txt` only, and the workflow
+publishes releases unsigned. The change that pins the first key also sets the
+pinned minimum to the first signed release and puts its installer on the
+install page.
+
+The release key is an on-device Ed25519 key in PIV slot 9c of a YubiKey with
+firmware 5.7 or later, PIN and touch ALWAYS. The signing runs on the operator's
+machine; no runner holds the key. The draft run's summary names the tag and
+the commit SHA it built and drafted. That SHA is the one the release is
+approved at, and every step below names it, from a clean checkout of
+`awebai/aweb` whose `origin` is that repository:
+
+1. Download the draft and check it at that commit:
+   `gh release download aweb-vV --repo awebai/aweb --dir draft`, then
+   `scripts/build-aweb-release.sh --verify draft --version V --commit SHA`.
+2. Sign the statement on the YubiKey: `ykman script
+   scripts/sign_aweb_release_statement.py --serial SERIAL --public-key KEY.pem
+   --statement draft/release-statement.txt --signature raw-signature`. It
+   shows the exact statement, asks you to type SIGN, asks for the PIV PIN and
+   for a touch, and writes the raw signature only when it verifies. One failed
+   command stops the ceremony. Do not guess PINs, regenerate keys or change
+   the device's configuration.
+3. `node scripts/aweb-release-manifest.mjs attach-signature --dir draft
+   --key-id KEY_ID --raw-signature raw-signature` writes
+   `draft/release-manifest.sig` only once the release verifies with it and
+   the installer's pins.
+4. `node scripts/aweb-release-manifest.mjs publish --dir draft --version V
+   --commit SHA` checks that `origin`'s tag `aweb-vV` names SHA, that the
+   release is signed at SHA and that the hosted release is still a draft. It
+   uploads `release-manifest.sig` to the draft, downloads the draft and
+   requires exactly the approved files, byte for byte, verified. It then
+   checks the tag again and publishes the draft. Any failure stops it, and
+   the release stays a draft.
+5. Read the published release back: `node scripts/aweb-release-manifest.mjs
+   readback --url https://github.com/awebai/aweb/releases/download/aweb-vV
+   --version V --commit SHA`. It requires the tag to name SHA. It downloads
+   the signed metadata first and authenticates it for V at SHA, then
+   downloads and verifies the files the authenticated manifest names.
+
+With GitHub's immutable releases on for the repository, a published release's
+tag and assets cannot change afterwards.
 
 ## PyPI publication
 
@@ -602,3 +702,33 @@ and fetch both platform manifests, configs and layers by digest. Record that
 anonymous-read result alongside the source and digest receipt before declaring
 the server image publicly pullable. Authenticated publication success alone does
 not complete this acceptance step.
+
+### Export a server image for a disposable journey
+
+Gate operators can export a journey input through the candidate gate's owned
+builder without running a candidate stage or publishing a release. Use reviewed
+tooling and a separate clean checkout of the exact product source:
+
+```sh
+bash /path/to/reviewed-tooling/scripts/candidate-docker-gate.sh \
+  --export-server-image /absolute/fresh/evidence/output \
+  --source-root /path/to/product-checkout --source-sha <full-sha> \
+  --source-tree <full-tree>
+```
+
+This calls that product checkout's `publish_release.build_oci_archive` for
+`server/Dockerfile`, then its local `inspect-staged` OCI graph check. It retains
+`server.oci.tar`, both platform identities, revision/version, archive hash/size,
+builder ownership and cleanup evidence. The ordinary candidate builder limits
+and cleanup apply. No candidate stage is recorded or reused in the ledger.
+On interruption, the export joins its own child and cleanup, then writes
+`export-interruption.json` with the run identity, signal/exit, observed child
+exit, joined flag and cleanup result. Its three-field supervisor registry row
+names `server-image-export`; it does not claim a candidate stage writer ran.
+The supervisor requires that signal-bound proof plus the matching cleanup
+verdict. Failed cleanup remains unfinalized. The receiver and export tooling
+must be from the reviewed version of this receipt contract.
+
+This export supplies journey input; it does not qualify native server runtime,
+release publication, a journey, or an ordinary full candidate. The separate
+`test-server-image-build` target retains its skopeo/native-runtime qualification.

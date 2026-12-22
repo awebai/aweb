@@ -12,6 +12,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/idexchange"
+	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/spf13/cobra"
 )
 
@@ -66,9 +67,9 @@ func newVerifyCmd() *cobra.Command {
 			"membership, creation or approval evidence, hardware grade or human action. An\n" +
 			"export's reserved evidence is accepted and never evaluated.\n\n" +
 			"Each domain's registry is the one its _awid record names. --registry supplies\n" +
-			"one where the record names none or the default, and cannot contradict a named\n" +
-			"one. This public route reads no identity, and changes no standing identity's\n" +
-			"registry pin.",
+			"one where the record names none or the frozen registry, and cannot\n" +
+			"contradict a named one; without it such a domain's evidence is unavailable.\n" +
+			"It does not use your local identity or change your registry settings.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			input := cmd.InOrStdin()
@@ -103,7 +104,7 @@ func newVerifyCmd() *cobra.Command {
 			return result
 		},
 	}
-	cmd.Flags().StringVar(&registry, "registry", "", "Registry origin, for a domain whose _awid record names none or the default; it cannot contradict a named one")
+	cmd.Flags().StringVar(&registry, "registry", "", "Registry origin, for a domain whose _awid record names none or the frozen one; it cannot contradict a named one")
 	return cmd
 }
 
@@ -182,7 +183,7 @@ func verifyExportedMessage(ctx context.Context, raw []byte, opts verifyOptions) 
 	}
 	status := awid.NewIDStatusClient(registry, opts.TXTResolver)
 	// Every domain's registry is the one its _awid record names, under aw's
-	// rule: an explicit registry fills an omitted or default one and never
+	// rule: an explicit registry fills an omitted or frozen one and never
 	// contradicts a named one. A route that fails is unavailable.
 	status.Route = func(ctx context.Context, domain string) (string, error) {
 		authority, err := awid.DiscoverAuthoritativeRegistry(ctx, opts.TXTResolver, domain)
@@ -200,8 +201,8 @@ func verifyExportedMessage(ctx context.Context, raw []byte, opts verifyOptions) 
 		if err != nil {
 			return messageVerificationFailure(subject.ID, "malformed_envelope", true)
 		}
-		// With neither address nor chain, the explicit or default registry
-		// is the key route.
+		// With neither address nor chain, the explicit registry is the key
+		// route; with none, there is no route.
 		registryURL := override
 		if domain != "" {
 			registryURL, err = status.Route(ctx, domain)
@@ -210,7 +211,7 @@ func verifyExportedMessage(ctx context.Context, raw []byte, opts verifyOptions) 
 			}
 		}
 		if registryURL == "" {
-			registryURL = registry.DefaultRegistryURL
+			return messageVerificationFailure(subject.ID, "evidence_unavailable", false)
 		}
 		key, err := registry.ResolveKeyAt(ctx, registryURL, subject.ID)
 		if err != nil {
@@ -236,14 +237,18 @@ func verifyExportedMessage(ctx context.Context, raw []byte, opts verifyOptions) 
 
 // domainRegistry is aw's DNS-authority rule (cli/go/cmd/aw/registry_authority.go
 // registryDNSAuthority): the registry the domain's record names, which an
-// explicit registry may fill when the record names none or the default, and
-// may not contradict.
+// explicit registry may fill when the record names none or the frozen
+// registry, and may not contradict. Without one, a record that names none
+// gives no registry, and the frozen registry is refused (aweb-cli.md §3).
 func domainRegistry(authority awid.DomainAuthority, override string) (string, error) {
 	named := strings.TrimSpace(authority.RegistryURL)
 	if override == "" {
+		if registrysel.Frozen(named) {
+			return "", &registrysel.FrozenRegistryError{Origin: named, DNSName: authority.DNSName}
+		}
 		return named, nil
 	}
-	if named != "" && named != awid.DefaultAWIDRegistryURL && named != override {
+	if named != "" && !registrysel.Frozen(named) && named != override {
 		return "", fmt.Errorf("--registry %s contradicts the registry %s that %s names", override, named, authority.DNSName)
 	}
 	return override, nil
@@ -344,11 +349,45 @@ func formatVerifiedMessage(v any) string {
 	if out.IdentityValid != nil && !*out.IdentityValid {
 		return fmt.Sprintf("%s\nHuman: invalid (%s)\n", out.ID, out.Reason)
 	}
-	human := "none"
-	if out.HumanID != nil {
-		human = *out.HumanID
+	return formatWhoAnswer(out)
+}
+
+// formatWhoAnswer is aw's formatWho (cli/go/cmd/aw/who.go): the nearest
+// human, no human, or any other outcome with its reason, then a verified
+// chain from its domain.
+func formatWhoAnswer(out whoAnswer) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s\n", out.ID)
+	switch out.Outcome {
+	case "nearest_human":
+		fmt.Fprintf(&b, "Nearest human: %s\n", *out.HumanID)
+	case "no_human":
+		fmt.Fprintf(&b, "No human: no human in its chain\n")
+	default:
+		fmt.Fprintf(&b, "Human: %s (%s)\n", out.Outcome, out.Reason)
+		if hint := movedMachineHint(out); hint != "" {
+			fmt.Fprintf(&b, "%s\n", hint)
+		}
 	}
-	return fmt.Sprintf("%s\nOutcome: %s\nHuman: %s\n", out.ID, out.Outcome, human)
+	if len(out.Chain) > 0 {
+		fmt.Fprintf(&b, "Chain: %s", out.Domain)
+		for _, link := range out.Chain {
+			fmt.Fprintf(&b, " -> %s (%s)", link.ID, link.Kind)
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+// movedMachineHint is the sentence for a local agent still carrying its
+// machine's certificate from before the machine was moved to another person
+// (aweb machine re-parent; whoAnswer.MachineMoved). Restarting the agent
+// gives it the machine's current chain (aweb-fable 609f871c).
+func movedMachineHint(who whoAnswer) string {
+	if who.MachineMoved {
+		return "Its machine was moved to another person after it started; restart this agent to answer to them."
+	}
+	return ""
 }
 
 // exportMailEnvelope is aw's: the one exact message's original signed bytes,

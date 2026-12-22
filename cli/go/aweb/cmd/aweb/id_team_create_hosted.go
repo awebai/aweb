@@ -412,6 +412,13 @@ func executeHostedTeamCreate(ctx context.Context, p *personSelection, req hosted
 	return hostedTeamCreateOutput{}, refuse(code, "team %s: %s", teamID, known.says)
 }
 
+// hostedTeamCreateWait is how long the command waits for the service to make
+// the team, asking again every hostedTeamCreatePoll.
+var (
+	hostedTeamCreateWait = 30 * time.Second
+	hostedTeamCreatePoll = 2 * time.Second
+)
+
 // runHostedTeamCreate is the command line's hosted lane, as the person
 // --human and --human-domain select or the one signed in here, never a home,
 // in the acting team's namespace and at its registry. Unless they say
@@ -443,6 +450,14 @@ func runHostedTeamCreate(cmd *cobra.Command, req hostedTeamCreateRequest, human,
 		}
 	}
 	out, err := executeHostedTeamCreate(cmd.Context(), p, req, teamServiceResolver)
+	for wait := hostedTeamCreateWait; err == nil && out.Status == "pending" && wait > 0; wait -= hostedTeamCreatePoll {
+		select {
+		case <-cmd.Context().Done():
+			return cmd.Context().Err()
+		case <-time.After(hostedTeamCreatePoll):
+		}
+		out, err = executeHostedTeamCreate(cmd.Context(), p, req, teamServiceResolver)
+	}
 	if err != nil {
 		return err
 	}

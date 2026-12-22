@@ -87,6 +87,33 @@ func TestMailShowNeedsAMessageID(t *testing.T) {
 	}
 }
 
+// --newest windows a conversation, so it refuses a count below one, an exact
+// --message-id and aw's --limit, before any request.
+func TestMailShowNewestRefusesWrongUse(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	bin := buildAweb(t, ctx)
+	server, requests := countingServer(t)
+	conversation := "00000000-0000-4000-8000-000000000000"
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--conversation-id", conversation, "--newest", "-1"}, "--newest must be 1 or more"},
+		{[]string{"--conversation-id", conversation, "--newest", "0"}, "--newest must be 1 or more"},
+		{[]string{"--message-id", "m-1", "--newest", "2"}, "pass --conversation-id"},
+		{[]string{"--conversation-id", conversation, "--newest", "2", "--limit", "200"}, "--newest and --limit are mutually exclusive"},
+	} {
+		show := runAweb(t, ctx, bin, canonicalDir(t), server.URL, nil, append(append([]string{"mail", "show"}, tc.args...), "--json")...)
+		if show.exit != 2 || !strings.Contains(string(show.stdout), tc.want) {
+			t.Fatalf("%v: exit %d; stdout=%s stderr=%s; want %q", tc.args, show.exit, show.stdout, show.stderr, tc.want)
+		}
+	}
+	if got := requests.Load(); got != 0 {
+		t.Fatalf("%d requests reached the server", got)
+	}
+}
+
 // sentTo sets up a recipient and a sender on the real stack, has the sender
 // send the recipient one plaintext team message, and returns the recipient's
 // bound home, key and the message id.
@@ -364,8 +391,9 @@ func addKey(t *testing.T, ctx context.Context, home standinghome.Home, key ed255
 
 // mail show --conversation-id is aw's: the conversation's messages, oldest
 // first, windowed by --limit; at the limit, aw's notice goes to stderr so the
-// JSON stays clean. --message-id and --conversation-id are exclusive, and an
-// unknown conversation is aw's refusal.
+// JSON stays clean. --newest N is the newest N of the whole conversation,
+// still oldest first, with has_more when older ones exist. The two selectors
+// are exclusive. An unknown conversation is refused.
 func TestMailShowReadsAConversation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
@@ -406,12 +434,31 @@ func TestMailShowReadsAConversation(t *testing.T) {
 	if got := bodies(window); strings.Join(got, ",") != "one,two" || !strings.Contains(string(window.stderr), "OLDEST 2") {
 		t.Fatalf("a window of two: %v; stderr=%s", got, window.stderr)
 	}
+	hasMore := func(r awebRun) bool {
+		var answer struct {
+			HasMore bool `json:"has_more"`
+		}
+		if err := json.Unmarshal(r.stdout, &answer); err != nil {
+			t.Fatal(err)
+		}
+		return answer.HasMore
+	}
+	newest := show("--conversation-id", first.ConversationID, "--newest", "2")
+	if got := bodies(newest); strings.Join(got, ",") != "two,three" || !hasMore(newest) || !strings.Contains(string(newest.stderr), "NEWEST 2 of 3") {
+		t.Fatalf("the newest two: %v, has_more %v; stderr=%s", got, hasMore(newest), newest.stderr)
+	}
+	all := show("--conversation-id", first.ConversationID, "--newest", "5")
+	if got := bodies(all); strings.Join(got, ",") != "one,two,three" || hasMore(all) || strings.Contains(string(all.stderr), "NOTE") {
+		t.Fatalf("the newest five of three: %v, has_more %v; stderr=%s", got, hasMore(all), all.stderr)
+	}
 	if r := show("--conversation-id", first.ConversationID, "--message-id", first.MessageID); r.exit != 2 || !strings.Contains(string(r.stdout), "mutually exclusive") {
 		t.Fatalf("both selectors: exit %d; stdout=%s", r.exit, r.stdout)
 	}
 	missing := "00000000-0000-4000-8000-000000000000"
-	if r := show("--conversation-id", missing); r.exit != 2 || !strings.Contains(string(r.stdout), missing) {
-		t.Fatalf("an unknown conversation: exit %d; stdout=%s", r.exit, r.stdout)
+	for _, args := range [][]string{{"--conversation-id", missing}, {"--conversation-id", missing, "--newest", "2"}} {
+		if r := show(args...); r.exit != 2 || !strings.Contains(string(r.stdout), missing) {
+			t.Fatalf("an unknown conversation, %v: exit %d; stdout=%s", args, r.exit, r.stdout)
+		}
 	}
 }
 
@@ -595,8 +642,10 @@ func TestMailInboxListsAndAcknowledgesWhatItShows(t *testing.T) {
 	}
 }
 
-// mail show's text ends with aw's reply hint, naming this client's mail reply,
-// which the hint's command line runs.
+// mail show's text ends with aw's reply hint, naming this client's mail reply
+// with the mailbox selection show was given, and the hint's command line, run
+// as printed from another directory, replies from that mailbox
+// (aweb-expert-reviewer's return of PR 565, item 2).
 func TestMailShowTextNamesHowToReply(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
@@ -610,11 +659,15 @@ func TestMailShowTextNamesHowToReply(t *testing.T) {
 	}
 	show := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
 		"--identity-home", alice.Root, "--team", w.teamID, "mail", "show", "--message-id", sent.MessageID)
-	if show.exit != 0 || !strings.Contains(string(show.stdout), "To reply: aweb mail reply <message-id> --body-file <file>") {
-		t.Fatalf("mail show text: exit %d; stdout=%s", show.exit, show.stdout)
+	hint := "  aweb mail reply --team " + shellQuoteIfNeeded(w.teamID) + " --identity-home " + shellQuoteIfNeeded(alice.Root) + " " + sent.MessageID + " --body-file FILE"
+	if show.exit != 0 || !strings.Contains(string(show.stdout), "\n"+hint+"\n") {
+		t.Fatalf("mail show text: exit %d; stdout=%s\nwant the line %q", show.exit, show.stdout, hint)
 	}
-	reply := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
-		"--identity-home", alice.Root, "--team", w.teamID, "mail", "reply", sent.MessageID, "--body-file", bodyFile(t, "thanks"), "--json")
+	words, err := shellWords(strings.Replace(strings.TrimPrefix(hint, "  aweb "), "FILE", shellQuoteIfNeeded(bodyFile(t, "thanks")), 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil, append(words, "--json")...)
 	if reply.exit != 0 {
 		t.Fatalf("the hinted command: exit %d; stdout=%s stderr=%s", reply.exit, reply.stdout, reply.stderr)
 	}

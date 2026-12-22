@@ -59,6 +59,7 @@ import { readFileSync } from "node:fs";
 import { posix } from "node:path";
 import { oatsError as baseOatsError } from "./errors.mjs";
 import { compareVersions, parseVersion, satisfiesRange } from "./version-range.mjs";
+import { isFrameworkPair } from "./framework-pair.mjs";
 import { composesNoBriefing, noWorkBriefingWarning, workBriefingOf } from "./work-briefing.mjs";
 import * as defaultRemote from "./remote.mjs";
 import { BY_TEAM_REMOVED, chosenTeam, reportRows, soulTeams, teamKeyOf, teamModel } from "./teams.mjs";
@@ -850,7 +851,8 @@ export async function resolveSoul(discovery, soulEntry, { local = null, lock = n
   // The work briefing (design record 2026-12-07, section 1): a warning when no capability carries it. Two
   // carriers, or oats.core at a version without one, are refused by composing the soul
   // (assertComposable), never by resolving it: a home's start resolves its soul too.
-  if (composesNoBriefing(modules)) warnings.push(noWorkBriefingWarning(soul.name));
+  // (aweb's souls compose none, so its people are not told.)
+  if (!isFrameworkPair() && composesNoBriefing(modules)) warnings.push(noWorkBriefingWarning(soul.name));
 
   // Compatibility floors (soul.compatibility) are constraints on PACKAGE versions.
   for (const [cap, range] of Object.entries(isObject(definition.compatibility) ? definition.compatibility : {})) {

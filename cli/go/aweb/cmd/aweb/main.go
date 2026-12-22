@@ -45,17 +45,36 @@ func main() {
 }
 
 func run() int {
+	if len(os.Args) == 2 && os.Args[1] == foregroundOwnerChild {
+		if err := nativeForegroundOwner(os.Stdin); err != nil {
+			return 1
+		}
+		return 0
+	}
 	return runCLI(os.Args[1:], os.Stdout, os.Stderr)
 }
 
-// runCLI runs the command args name, writing to stdout and stderr, and
-// returns its exit status. An installed app's tool is dispatched before
-// cobra parses args.
+// runCLI writes to stdout and stderr and returns the command's exit status.
 func runCLI(args []string, out, errOut io.Writer) int {
+	// Desktop probes the native binary before framework or installed app dispatch.
+	if len(args) == 2 && args[0] == "--app-contract" && args[1] == "--json" {
+		if _, err := io.WriteString(out, `{"app_contract_revision":6,"features":[]}`+"\n"); err != nil {
+			fmt.Fprintf(errOut, "write app contract output: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+
 	root := newRootCommand(out, errOut)
 	root.SetArgs(args)
 	// newRootCommand sets the root's output to its tracked stdout.
 	stdout := root.OutOrStdout().(*trackedWriter)
+	if attached, err := attachedPermanentForeground(args, stdout); attached {
+		if err != nil {
+			return reportCommandError(root, stdout, err, true)
+		}
+		return 0
+	}
 	if code, dispatched, err := dispatchFrameworkCommand(root, args); dispatched {
 		if err == nil {
 			return code
@@ -69,6 +88,9 @@ func runCLI(args []string, out, errOut io.Writer) int {
 		}
 		globals, _ := parseDispatchGlobals(args)
 		return reportCommandError(root, stdout, err, globals.json)
+	}
+	if err, jsonOutput := unknownSubcommand(root, args); err != nil {
+		return reportCommandError(root, stdout, err, jsonOutput)
 	}
 	if err := root.Execute(); err != nil {
 		jsonOutput, _ := root.PersistentFlags().GetBool("json")
@@ -93,6 +115,7 @@ func newRootCommand(out, errOut io.Writer) *cobra.Command {
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		PersistentPreRun: func(cmd *cobra.Command, _ []string) {
+			cmd.SetContext(awid.WithSenderRosterRead(cmd.Context()))
 			// A seat binding's step waits out the registry's rate limit: one it
 			// ends midway leaves a half-made agent. A step that is not told its
 			// limit does not wait, as it could be ended in its write.
@@ -138,7 +161,9 @@ func newRootCommand(out, errOut io.Writer) *cobra.Command {
 	root.AddCommand(newIDCommand())
 	root.AddCommand(newTeamCommand())
 	root.AddCommand(newOrgCommand())
-	root.AddCommand(foundercli.NewAuthCommand())
+	auth := foundercli.NewAuthCommand(teamServiceResolver)
+	auth.AddCommand(newAuthCancelReplacementCommand())
+	root.AddCommand(auth)
 	root.AddCommand(newInitCommand())
 	root.AddCommand(newChannelCommand())
 	root.AddCommand(newWakeCommand())
@@ -153,6 +178,8 @@ func newRootCommand(out, errOut io.Writer) *cobra.Command {
 		root.AddCommand(newFrameworkCommand(verb))
 	}
 	root.AddCommand(newMachineCommand())
+	root.AddCommand(newProtectedAdmissionWorker())
+	hidePlumbing(root)
 	return root
 }
 

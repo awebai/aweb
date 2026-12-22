@@ -14,7 +14,7 @@ const NAMES = [
   "OATS_VERSION", "PACKAGED_SKILLS_DIR", "PKG_ROOT", "QUARANTINE_CLEANUP_VERSION", "QUARANTINE_GIT_DEBT",
   "READ_CLAIM_WHEN_UNWRITABLE", "RECOVERABLE_GIT_ADMIN", "RELATIONS", "RESERVED", "RESERVED_LAUNCH_ENV",
   "RESUME_NOTICE", "RETAINED_LEAF_MAX", "RETIRE_DELETE_BRANCH_REFUSED", "RETIRE_RETRY_DELAYS_MS", "RETIRE_SELECTED_HOME",
-  "RETIRE_UNDER_CLAIM", "SCHEDULING_WAIT_MS", "STOP_UNDER_CLAIM", "TRIGGER_EVENT_FILE", "WORK_MODES",
+  "RETIRE_UNDER_CLAIM", "SCHEDULING_WAIT_MS", "STANDING_CHANNEL_STATEMENT", "STOP_UNDER_CLAIM", "TRIGGER_EVENT_FILE", "WORK_MODES",
   "appendLogEntry", "applicableRequirements", "assertLaunchRecipe", "assertSafeConfigKey",
   "attachInstanceSession", "attachedWorkLink", "canonicalAgentsRoot", "canonicalDeploymentPath",
   "capabilityExecutablePath", "capabilityManifest", "capabilityManifests", "capabilityTrust",

@@ -52,8 +52,10 @@ from .routes.events import router as events_router
 from .routes.federation import router as federation_router
 from .routes.hook_bindings import router as hook_bindings_router
 from .routes.identity_grants import router as identity_grants_router
+from .routes.mail_changes import router as mail_changes_router
 from .routes.messages import router as messages_router
 from .routes.service_registration import router as service_registration_router
+from .routes.team_admission_requests import router as team_admission_requests_router
 from .routes.session_leases import router as session_leases_router
 from .routing_utils import move_mount_before_spa_fallback
 from .error_responses import install_service_error_handlers
@@ -590,9 +592,11 @@ def create_app(
     from aweb.routes.messaging import router as messaging_router
 
     app.include_router(messaging_router)
+    app.include_router(mail_changes_router)
     app.include_router(messages_router)
     app.include_router(session_leases_router)
     app.include_router(service_registration_router)
+    app.include_router(team_admission_requests_router)
     app.include_router(workspaces_router)
 
     if not host_runs_outbox_recovery:

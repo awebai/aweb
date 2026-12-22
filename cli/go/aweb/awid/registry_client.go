@@ -148,9 +148,8 @@ type didUpdateRequest struct {
 func NewAWIDRegistryClient(httpClient *http.Client, dnsResolver TXTResolver) *RegistryClient {
 	resolver := NewRegistryResolver(httpClient, dnsResolver)
 	return &RegistryClient{
-		DefaultRegistryURL: DefaultAWIDRegistryURL,
-		Resolver:           resolver,
-		HTTPClient:         resolver.HTTPClient,
+		Resolver:   resolver,
+		HTTPClient: resolver.HTTPClient,
 	}
 }
 
@@ -174,7 +173,11 @@ func (c *RegistryClient) DiscoverRegistry(ctx context.Context, domain string) (s
 }
 
 func (c *RegistryClient) ResolveKey(ctx context.Context, didAW string) (*DidKeyResolution, error) {
-	return c.ResolveKeyAt(ctx, c.defaultRegistryURL(), didAW)
+	registryURL := c.defaultRegistryURL()
+	if registryURL == "" {
+		return nil, ErrNoRegistrySelected
+	}
+	return c.ResolveKeyAt(ctx, registryURL, didAW)
 }
 
 func (c *RegistryClient) ResolveKeyAt(ctx context.Context, registryURL, didAW string) (*DidKeyResolution, error) {
@@ -185,6 +188,12 @@ func (c *RegistryClient) ResolveKeyAt(ctx context.Context, registryURL, didAW st
 // through their own recovery path after an unsuccessful lookup.
 func (c *RegistryClient) ResolveKeyAtOnce(ctx context.Context, registryURL, didAW string) (*DidKeyResolution, error) {
 	return c.resolveKeyAt(ctx, registryURL, didAW, false)
+}
+
+// VerifyFreshStableIdentityAt checks the current key and its DID log at a
+// registry whose authority the caller has established independently.
+func (c *RegistryClient) VerifyFreshStableIdentityAt(ctx context.Context, registryURL, didAW string) *StableIdentityVerification {
+	return c.Resolver.verifyStableIdentityAtRegistry(ctx, registryURL, didAW, "", true)
 }
 
 func (c *RegistryClient) resolveKeyAt(ctx context.Context, registryURL, didAW string, retry bool) (*DidKeyResolution, error) {
@@ -674,6 +683,9 @@ func (c *RegistryClient) newRequest(ctx context.Context, method, registryURL, pa
 	if registryURL == "" {
 		registryURL = c.defaultRegistryURL()
 	}
+	if registryURL == "" {
+		return nil, ErrNoRegistrySelected
+	}
 	registryURL, err := CanonicalRegistryServerOrigin(registryURL)
 	if err != nil {
 		return nil, err
@@ -700,14 +712,13 @@ func (c *RegistryClient) newRequest(ctx context.Context, method, registryURL, pa
 	return req, nil
 }
 
+// defaultRegistryURL is the registry the person selected for this client,
+// or "" when none was: the client has no registry of its own choosing.
 func (c *RegistryClient) defaultRegistryURL() string {
 	if c == nil {
-		return DefaultAWIDRegistryURL
+		return ""
 	}
-	if strings.TrimSpace(c.DefaultRegistryURL) != "" {
-		return strings.TrimSpace(c.DefaultRegistryURL)
-	}
-	return DefaultAWIDRegistryURL
+	return strings.TrimSpace(c.DefaultRegistryURL)
 }
 
 func (c *RegistryClient) httpClient() *http.Client {

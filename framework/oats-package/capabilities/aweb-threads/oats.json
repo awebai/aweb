@@ -1,0 +1,17 @@
+{
+  "capability": "aweb.threads",
+  "version": "0.6.0",
+  "description": "Default rules for a person and an agent working in aweb mail threads. Needs the messaging layer with the pinned standing client.",
+  "compatibility": {
+    "oats": ">=0.71.0-0"
+  },
+  "requires": [],
+  "requiresLayers": [
+    "messaging"
+  ],
+  "skills": [
+    "skills/work-in-threads",
+    "skills/thread-messages"
+  ],
+  "inject": "injects/aweb-threads.md"
+}

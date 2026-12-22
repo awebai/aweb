@@ -24,7 +24,7 @@
  * soul.yaml (flat key: value):
  *   name, description, kind (persistent|local), type (optional agent-type/family, targeted by config),
  *   repo (path rel. to workspace or absolute),
- *   work (worktree|checkout|attached|workspace|directory), harness (pi|claude|codex), model (pi model pattern, optional)
+ *   work (worktree|checkout|attached|workspace|directory), harness (pi|claude|codex|antigravity), model (pi model pattern, optional)
  *   (attached as soul default is for service agents — spawn must supply workDir)
  */
 import { isDeepStrictEqual } from "node:util";
@@ -34,9 +34,11 @@ export { WORK_MODES, QUARANTINE_CLEANUP_VERSION, QUARANTINE_GIT_DEBT, capturedHo
 import { assertHostRunAdmission } from "./host-run-admission.mjs";
 import { isLaunchEnvReference, referenceSource, referenceValue, fileReferenceRemedy, launchEnvHandoff, LAUNCH_ENV_HANDOFF } from "./launch-env.mjs";
 import { canonicalHomePath, realPathOrNearest } from "./real-path.mjs";
-import { createLaunchPromptController, neverSettled } from "./launch-prompts.mjs";
+import { LAUNCH_HARNESSES } from "./kernel-features.mjs";
+import { antigravityPromptAdvice, antigravityTrustScreens, createLaunchPromptController, neverSettled } from "./launch-prompts.mjs";
+import { antigravityScreenReading, antigravityTakesInput, readAntigravityPaste } from "./antigravity-screen.mjs";
 import { retainLaunchPromptFrame } from "./launch-prompt-evidence.mjs";
-import { launchPromptEngages, claudeVersionOf, CLAUDE_SESSION_HINT } from "./launch-prompt-fixtures.mjs";
+import { launchChannel, STANDING_PLUGIN, claudeVersionOf, CLAUDE_SESSION_HINT } from "./launch-prompt-fixtures.mjs";
 import { LAUNCH_PANE_FORMAT, launchPaneTarget, launchPromptTransport } from "./launch-prompt-transport.mjs";
 import { execFileSync, execSync, spawn as spawnProcess, spawnSync } from "node:child_process";
 import {
@@ -45,6 +47,7 @@ import {
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 import { accessSync, constants as fsConstants } from "node:fs";
+import { hasForegroundRetirement, permanentForegroundFD, permanentForegroundHook } from "./permanent-run-foreground.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { initializeNativeHistory, prepareNativeStart } from "../packages/record/lib/native-history.mjs";
 import { sameDirectory, unconfirmedRemount } from "../packages/record/lib/directory-identity.mjs";
@@ -142,6 +145,9 @@ import { SCOPE_ENV_NAMES, agentScope, agentScopeArgv, agentScopeUnit, creatorPla
 import { syncDirectory, writeThroughPrivateFile } from "./write-through-private-file.mjs";
 import { bearsSpawnReceipt, spawnReceiptMember } from "./spawn-receipt-rows.mjs";
 import { readInstanceBackground, writeInstanceBackground } from "./instance-background.mjs";
+import { declaredTopLevelThreads } from "./top-level-threads.mjs";
+import { readForThread } from "./thread-tie.mjs";
+import { START_FAILED_FILE, isStartFailure, startFailedRecord } from "./live-state.mjs";
 import { PIN_FILE } from "./instance-pin.mjs";
 import { SESSION_PROVIDER_ANY, STOP_REASON_HOST, harnessAlive, launchSentOf, unsettledLaunchSaid, sessionProviderTimeout, recordsSessionProvider, launchReadiness, relayedCheckWarnings, homeSessionProvider, inputProviderSession, inputWasRefused, sameEndpoint, inspectProviderSession, launchProviderSession, providerRuntimeRecord, selectSessionBackend, stopProviderSession, wireRefusal } from "./session-providers.mjs";
 import { dieAt } from "./provider-test-seams.mjs";
@@ -152,7 +158,7 @@ import { PROVIDER_RESUME_NOTICE, RESUME_QUIET_WAIT_MS, countProviderResume, resu
 import { stuckLockRemedy, withDirLock } from "./dir-lock.mjs";
 import { permissionClaim, waitingHold } from "./instance-events.mjs";
 import { LAUNCH_CHOICE_DEFAULT, assertLaunchChoices, recordedLaunchChoices, recordedLaunchChoicesSound, resolveLaunchChoices } from "./launch-choices.mjs";
-import { INPUT_LOCK_WAIT_MS, inputLock, unsubmittedPaste } from "./session-input-lock.mjs";
+import { INPUT_LOCK_WAIT_MS, inputLock, lastScreenRead, unsubmittedPaste } from "./session-input-lock.mjs";
 import { ensureSandboxWritePaths, homeSandboxAllowances, sandboxAllowances, sandboxEventsDir, sandboxLaunchInput, sandboxWritePathsRefusal } from "./sandbox-allowances.mjs";
 import { thisBoot } from "./session-seen.mjs";
 import { FRESH_REASON, RESUME_WAITING, SESSION_END } from "./session-resume-contract.mjs";
@@ -210,19 +216,24 @@ export function readableInstanceHomes(root) {
   return { code: "home-readable", homes, fix,
     message: `${homes.length} instance home${homes.length === 1 ? " can" : "s can"} be read by other users on this machine (${homes.length === 1 ? "it holds" : "they hold"} identity keys, TASK.md and transcripts); fix: ${fix}` };
 }
-/** The tmux session of the agents an organisation's directory holds. */
-const ORGANISATION_TMUX_SESSION = "aweb-agents";
+/** The tmux session of the agents an organisation's directory holds: `aweb-agents-` and 8 hex of the
+ *  SHA-256 of the directory's real path. Its agents' names are the directory's own, so two directories
+ *  on one machine, each with its `aweb-agent-1`, need a session each (aweb-aehu). */
+function organisationTmuxSession(organisation) {
+  return `aweb-agents-${createHash("sha256").update(realpathSync(organisation)).digest("hex").slice(0, 8)}`;
+}
 /**
  * The tmux session a NEW tmux launch opens its window in (0.31): the caller's, else the deployment's
  * oats-local.yaml `session.tmuxSession`, else OATS_TMUX_SESSION, else PI_AGENTS_TMUX_SESSION, else
  * oats-agents, read from `env` at call time. A launched home keeps the session it recorded: session
- * start/restart never read this. In an organisation's directory it is ORGANISATION_TMUX_SESSION,
- * whatever the environment says: aweb's agents share no session with OATS's, whose shell this may be.
+ * start/restart never read this. In an organisation's directory it is that directory's own
+ * (organisationTmuxSession), whatever the environment says: aweb's agents share no session with
+ * OATS's, whose shell this may be, nor with another organisation directory's.
  */
 export function sessionDefaults(dir, { tmuxSession } = {}, env = process.env) {
   let local = null;
   try { local = loadLocal(dir); } catch (e) { if (e?.code !== "E_LOCAL_MISSING") throw e; }
-  if (local?.local?.organisation) return { tmuxSession: tmuxSession || ORGANISATION_TMUX_SESSION };
+  if (local?.local?.organisation) return { tmuxSession: tmuxSession || organisationTmuxSession(local.local.organisation) };
   const declared = local?.local?.session ?? {};
   return { tmuxSession: tmuxSession || declared.tmuxSession || env.OATS_TMUX_SESSION || env.PI_AGENTS_TMUX_SESSION || "oats-agents" };
 }
@@ -410,7 +421,9 @@ export function parseYamlNested(text) {
 // model and yolo. Declared by the host under `launch-configs:` in the
 // deployment's oats-local.yaml (lead decision 2: a spawn-time HOST choice,
 // never a soul field). Selected at spawn or session start/restart by name.
-export const LAUNCH_HARNESSES = ["pi", "claude", "codex"];
+export { LAUNCH_HARNESSES };
+/** Antigravity's CLI is named agy. Other harnesses use their own name on PATH. */
+const harnessExecutableName = (harness) => harness === "antigravity" ? "agy" : harness;
 /** What an agent runs on when nothing names a harness. */
 export const defaultHarness = () => isFrameworkPair() ? "claude" : "pi";
 export const LAUNCH_CONFIG_KEYS = new Set(["harness", "runtime", "executable", "args", "env", "model", "yolo", "default"]);
@@ -473,17 +486,27 @@ function validateLaunchConfigs(map, file) {
 /** The one-line statement a launch shows when it engages the development-channel
  *  confirmation: what it passes, what OATS does, and what stops it. */
 export const DEV_CHANNEL_STATEMENT = "This start passes --dangerously-load-development-channels plugin:aweb-channel@awebai-marketplace; OATS confirms Claude's development-channel prompt once. The messaging provider's delivery or channel-mode setting stops it (the provider's warning says where those settings are).";
+/** The same for aweb's own channel, which every start of a Claude agent loads: no news to a person. */
+export const STANDING_CHANNEL_STATEMENT = "aweb delivers this agent's mail through Claude's channel, and confirms Claude's development-channel prompt for it once.";
 /** The warning of a start where Claude ignored the development-channel flag: the
  *  session runs, with no channel. It replaces DEV_CHANNEL_STATEMENT in that start's answer. */
 export const FLAG_IGNORED_WARNING = "Claude reported that channels are not currently available and ignored the development-channel flag, so this instance gets no channel delivery: mail and chat will not wake it. Check first for a telemetry opt-out in the launch environment (DISABLE_TELEMETRY, DO_NOT_TRACK or CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: Claude Code disables channels when one is set), then whether this Claude account offers channels; otherwise change the messaging provider's delivery (its readiness warning says where the setting is). See docs/configuration.md#the-development-channel-confirmation.";
+/** The same for aweb's own channel. */
+const STANDING_FLAG_IGNORED_WARNING = "Claude reported that channels are not currently available and ignored the development-channel flag, so this agent gets no mail or chat: what is sent to it stays unread. Check first for a telemetry opt-out in the launch environment (DISABLE_TELEMETRY, DO_NOT_TRACK or CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: Claude Code disables channels when one is set), then whether this Claude account offers channels. Then restart the agent; on Claude, aweb delivers no other way. See docs/configuration.md#the-development-channel-confirmation.";
 /** A start's warnings once Claude ignored the flag: the statement that OATS
  *  confirms the prompt is replaced by what the outcome means. */
-const flagIgnoredWarnings = warnings => [...warnings.filter(w => w !== DEV_CHANNEL_STATEMENT), FLAG_IGNORED_WARNING];
-/** Whether this launch engages the confirmation: decided from the rendered argv
- *  alone, never from provider settings. */
-function devChannelEngaged(harness, command) {
-  return launchPromptEngages({ harness, argv: describeLaunchCommand(command).argv });
+const flagIgnoredWarnings = warnings => [...warnings.filter(w => w !== DEV_CHANNEL_STATEMENT && w !== STANDING_CHANNEL_STATEMENT), warnings.includes(STANDING_CHANNEL_STATEMENT) ? STANDING_FLAG_IGNORED_WARNING : FLAG_IGNORED_WARNING];
+/** Which development channel the rendered launch argv requests, if any. */
+function launchDevelopmentChannel(harness, command) {
+  return launchChannel({ harness, argv: describeLaunchCommand(command).argv });
 }
+/** What a launch that engages it says, or null. */
+function devChannelStatement(harness, command) {
+  const channel = launchDevelopmentChannel(harness, command);
+  return channel === null ? null : channel === STANDING_PLUGIN ? STANDING_CHANNEL_STATEMENT : DEV_CHANNEL_STATEMENT;
+}
+// Antigravity may show a workspace-trust prompt on any local pane launch.
+const promptEngaged = (harness, channel) => harness === "antigravity" || channel !== null;
 /** A start that does not engage the confirmation still records that, so the
  *  record always describes the last start. */
 const notEngaged = startId => ({ status: "not-engaged", startId, at: new Date().toISOString() });
@@ -505,28 +528,42 @@ export function launchPromptAnswersNotice(deployment) {
 /** What a start of `command` says before it runs: the ignored-key notice, then
  *  the development-channel statement when the argv engages the confirmation. */
 export function launchStartNotices(deployment, harness, command) {
-  return [launchPromptAnswersNotice(deployment), devChannelEngaged(harness, command) ? DEV_CHANNEL_STATEMENT : null].filter(Boolean);
+  return [launchPromptAnswersNotice(deployment), devChannelStatement(harness, command)].filter(Boolean);
 }
 function assertLaunchHome(home, expected) {
   const actual = directoryIdentity(home);
   if (!expected || actual.dev !== expected.dev || actual.ino !== expected.ino) throw oatsError("E_RUNTIME_AUTHORITY_MISMATCH", "launch home identity changed");
 }
-function promptController(home, startId, command, io, expectedHomeIdentity) {
+function promptController(home, startId, { harness, channel, command }, io, expectedHomeIdentity) {
   assertLaunchHome(home, expectedHomeIdentity);
-  return createLaunchPromptController({ home: realPathOrNearest(home), startId, ...claudeVersionOf(describeLaunchCommand(command).executable), expectedHomeIdentity,
-    transport: launchPromptTransport(io), audit: data => appendEvent(home, { kind: "launch-prompt", data }), retainFrame: retainLaunchPromptFrame,
+  // agy's question names the directory it was started in as tmux gave it (its $PWD, symlinks kept,
+  // never shortened to ~): `home` here is the path the caller passes to tmux -c (the home as spelled
+  // for a spawn, its real path for a start).
+  const antigravity = harness === "antigravity";
+  const profile = antigravity
+    ? { screens: antigravityTrustScreens({ workspace: home }) }
+    : { channel, ...claudeVersionOf(describeLaunchCommand(command).executable) };
+  return createLaunchPromptController({ home: realPathOrNearest(home), startId, ...profile, expectedHomeIdentity,
+    transport: launchPromptTransport(io, { preserveTrailingSpaces: antigravity }),
+    audit: data => appendEvent(home, { kind: "launch-prompt", data }), retainFrame: retainLaunchPromptFrame,
     ...(io?.now ? { now: io.now } : {}), ...(io?.sleep ? { sleep: io.sleep } : {}) });
 }
-function retainedPromptError(home, instance, target, parentLineageCommitted, launchPrompts) {
+function retainedPromptError(home, instance, target, parentLineageCommitted, launchPrompts, harness) {
   const hint = launchPrompts.claudeSessionShown ? ` ${CLAUDE_SESSION_HINT}` : "";
   // A screen that never settled established no prompt: nothing to read and answer.
   const enterSent = launchPrompts.answers?.some((a) => a.status === "submitted");
-  const advice = neverSettled(launchPrompts.reason)
+  const advice = harness === "antigravity" ? antigravityPromptAdvice(launchPrompts.reason, enterSent) : neverSettled(launchPrompts.reason)
     ? (enterSent
       ? "OATS sent one Enter to Claude's development-channel confirmation, and the screen then never settled into a session within the 30 s bound; no other key is sent: look at the pane, and if Claude's session is running, it started."
       : "The screen never settled within the 30 s bound, so OATS established no prompt and sent no key: look at the pane, and if Claude's session is running, restart the instance.")
     : "If Claude's development-channel confirmation changed, read the prompt and press Enter yourself, or add its captured wording as a tolerance entry in a reviewed change; never broaden the matcher.";
-  return Object.assign(oatsError("E_SPAWN_INCOMPLETE", `${launchPrompts.reason}; home and pane retained: inspect ${home}, then use oats session start --home ${shellWord(home)}. ${advice}${hint}`), {
+  const name = instance ?? basename(home), socket = target?.socket ? ` -S ${shellWord(target.socket)}` : "";
+  const message = isFrameworkPair()
+    ? harness === "antigravity"
+      ? `${name} did not finish starting Antigravity (${launchPrompts.reason}). Inspect its pane with tmux${socket} attach -t ${shellWord(target?.session ?? name)}. ${advice}`
+      : `${name} is running, but Claude is not ready (${launchPrompts.reason}). If Claude is not set up on this computer yet, run claude once and sign in. Then start ${name} again: aweb stop ${name}, and aweb start ${name}. To see what Claude shows: tmux${socket} attach -t ${shellWord(target?.session ?? name)}`
+    : `${launchPrompts.reason}; home and pane retained: inspect ${home}, then use oats session start --home ${shellWord(home)}. ${advice}${hint}`;
+  return Object.assign(oatsError("E_SPAWN_INCOMPLETE", message), {
     instance, home, launched: "unknown",
     details: { retained: true, unconfirmed: true, instance, home, launched: "unknown", target, parentLineageCommitted, launchPrompts },
   });
@@ -630,7 +667,7 @@ function replayedBriefingWarnings(meta) {
   // The soul's name as the resolution gave it: recorded for a package soul, else the end of its id (`<repoKey>#<name>`).
   const id = meta?.workspace?.soul?.id;
   const soul = meta?.workspace?.soul?.name ?? (typeof id === "string" && id.includes("#") ? id.slice(id.lastIndexOf("#") + 1) : undefined);
-  if (typeof soul !== "string" || !soul || !Array.isArray(meta.instructions) || meta.instructions.some((b) => isWorkBriefingSource(b?.source))) return [];
+  if (isFrameworkPair() || typeof soul !== "string" || !soul || !Array.isArray(meta.instructions) || meta.instructions.some((b) => isWorkBriefingSource(b?.source))) return [];
   const w = noWorkBriefingWarning(soul);
   return [`${w.code}: ${w.message}`];
 }
@@ -1487,16 +1524,20 @@ function replacedDialogClaims(prior, ran) {
 function voidedDialogClaims(ran) {
   return ran && Object.fromEntries(Object.keys(ran).map((id) => [id, null]));
 }
+/** What a failed spawn says of itself once everything it made is undone. */
+const ROLLED_BACK = " — spawn rolled back";
 /** A lifecycle hook's time limit. */
 const SPAWN_HOOK_TIMEOUT_MS = 120_000;
-/** The time limit of a spawn hook that publishes its receipt: SPAWN_HOOK_TIMEOUT_MS, or the test
- *  seam's value (a positive integer of milliseconds) when there is one. */
+/** The time limit of a spawn hook that publishes its receipt, which may ask another computer and wait
+ *  for its answer. */
+const RECEIPT_HOOK_TIMEOUT_MS = 240_000;
+/** That limit, or the test seam's value (a positive integer of milliseconds) when there is one. */
 function receiptHookTimeoutMs(env = process.env) {
   const seam = Number(env.OATS_TEST_RECEIPT_HOOK_TIMEOUT_MS);
-  return Number.isSafeInteger(seam) && seam > 0 ? seam : SPAWN_HOOK_TIMEOUT_MS;
+  return Number.isSafeInteger(seam) && seam > 0 ? seam : RECEIPT_HOOK_TIMEOUT_MS;
 }
 /** Run a spawn hook that publishes its receipt (`spawnReceipt`), in a process group of its own
- *  (lib/worktree-hooks.mjs runHookGroup), cwd the home, with the limit of every spawn hook. Each
+ *  (lib/worktree-hooks.mjs runHookGroup), cwd the home, with its own limit. Each
  *  frame it sends is committed, then acknowledged: `receipts.commit` writes the marker, durably,
  *  with the hooks' meta and this receipt for the capability, and only then is that receipt the
  *  capability's in `results.meta`. A write that renamed the marker and failed after (its directory
@@ -1504,7 +1545,7 @@ function receiptHookTimeoutMs(env = process.env) {
  *  `receipts.onStart` records the hook's group, `{ hookPgid, hookStart, hookScope }`, before it can
  *  do anything long; `receipts.survived` is told when that group survived SIGTERM and SIGKILL.
  *  → what takeHookAnswer takes (`receipt: true`), with `receiptFailure` for a broken contract. */
-async function runReceiptHook(cap, command, { home, env, results, receipts }) {
+async function runReceiptHook(cap, command, { home, env, results, receipts, ownerFD, foregroundHook }) {
   const commit = (seq, receipt) => {
     try { receipts.commit({ ...results.meta, [cap.id]: receipt }); }
     catch (e) {
@@ -1519,7 +1560,7 @@ async function runReceiptHook(cap, command, { home, env, results, receipts }) {
   const timeoutMs = receiptHookTimeoutMs();
   let group = null;
   const run = await runHookGroup({ id: cap.id, command }, {
-    env, cwd: home, label: `${cap.id} spawn hook`, timeoutMs, receipt: { commit },
+    env, cwd: home, label: `${cap.id} spawn hook`, timeoutMs, receipt: { commit }, ownerFD, foregroundHook,
     onStart: ({ pgid, hookStart }) => { group = pgid; receipts.onStart({ hookPgid: pgid, hookStart, hookScope: thisScope() }); },
   });
   results.warnings.push(...run.warnings);
@@ -1552,7 +1593,7 @@ export function runLifecycleHooks(event, o) {
  *  each frame, handed the hooks' meta with that frame's receipt in it, for the hook's group, and
  *  what is told when that group survived its ending. */
 function* lifecycleHookSteps(event, { home, instance, agentName, soulDir, soulId, contextDir, workspaceDir, rootDir, resolved, priorMeta = {}, extraEnv = {}, assertRoots, finished, onFinished, receipts }) {
-  const results = { meta: {}, briefs: [], warnings: [], order: [], launch: {}, env: {}, failures: [], contributions: [], volatileEnv: {}, dialogClaims: {} };
+  const results = { meta: {}, briefs: [], warnings: [], order: [], launch: {}, env: {}, failures: [], contributions: [], volatileEnv: {}, dialogClaims: {}, refusals: {} };
   // OATS_SOUL is set for EVERY hook: a caller that does not name the soul (launch,
   // retire) gets the directory the home's spawn recorded.
   if (!soulDir && home) soulDir = instanceSoulDir(home);
@@ -1595,12 +1636,31 @@ function* lifecycleHookSteps(event, { home, instance, agentName, soulDir, soulId
     // (A hook whose environment cannot be made has failed, as one that ran and failed.)
     try { env = lifecycleHookEnv(event, cap, { home, instance, agentName, soulDir, soulId, contextDir, workspaceDir, rootDir, resolved, priorMeta, extraEnv }); }
     catch (e) { ran = { error: e }; }
+    // Only the explicitly selected permanent messaging hook receives the
+    // disposable selection. A later retire uses its exact recorded run.
+    const permanentOrigin = cap.settingsOrigins?.["/permanent_run/organization"];
+    const usesOwner = cap.id === "aweb.messaging" && (
+      (event === "spawn" && permanentOrigin?.kind === "host" && permanentOrigin.at === "aweb spawn --permanent") ||
+      (event === "retire" && priorMeta[cap.id]?.kind === "permanent-run")
+    );
+    const foregroundHook = usesOwner ? permanentForegroundHook(event, cap, priorMeta[cap.id]) : null;
+    if (usesOwner && permanentForegroundFD() !== null && !foregroundHook) {
+      ran = { error: new Error("the permanent hook does not match the verified foreground pair") };
+    }
+    const ownerFD = foregroundHook?.ownerFD ?? null;
+    if (foregroundHook) delete env?.NODE_OPTIONS;
     if (!ran && event === "spawn" && cap.spawnReceipt === true) {
       if (!receipts) throw new Error(`lifecycleHookSteps: ${cap.id}'s spawn hook publishes its receipt, and this spawn has no marker for it`);
-      ran = yield () => runReceiptHook(cap, cmd, { home, env, results, receipts });
+      ran = yield () => runReceiptHook(cap, cmd, { home, env, results, receipts, ownerFD, foregroundHook });
     } else if (!ran) {
       try {
-        ran = { stdout: execSync(hookCommandLine(cmd), { cwd: home, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: SPAWN_HOOK_TIMEOUT_MS, env }).trim() };
+        const stdio = ["ignore", "pipe", "pipe"];
+        if (ownerFD !== null) stdio.push("ignore", "ignore", ownerFD);
+        const options = { cwd: home, encoding: "utf8", stdio, timeout: SPAWN_HOOK_TIMEOUT_MS, env };
+        const stdout = foregroundHook
+          ? execFileSync(foregroundHook.file, foregroundHook.args, options)
+          : execSync(hookCommandLine(cmd), options);
+        ran = { stdout: stdout.trim() };
       } catch (e) {
         ran = { error: e };
       }
@@ -1637,6 +1697,8 @@ function takeHookAnswer(results, cap, event, ran, { envOwners, envDeclarations, 
     else if (o.meta) results.meta[cap.id] = o.meta;
     // A launch hook's answer as given; prepareLaunchHooks validates it.
     if (event === "launch" && o.volatileEnv !== undefined) results.volatileEnv[cap.id] = o.volatileEnv;
+    // What whoever retires is told, when its unfinished cleanup is all that is left: in its own words.
+    if (event === "retire" && typeof o.refusal === "string" && o.refusal.trim()) results.refusals[cap.id] = o.refusal.trim();
     if (o.brief) results.briefs.push(`- ${o.brief}`);
     if (o.warning) results.warnings.push(o.warning);
     if (o.launch && typeof o.launch === "object") for (const [rt, args] of Object.entries(o.launch)) results.launch[rt] = `${results.launch[rt] ? `${results.launch[rt]} ` : ""}${args}`;
@@ -1682,7 +1744,7 @@ function takeHookAnswer(results, cap, event, ran, { envOwners, envDeclarations, 
     // handing that back, so parse it exactly as the success path does —
     // discarding it strands whatever the hook created, because compensation
     // would call retire with no metadata to act on (reviewer-bb40fa8).
-    let reported, conflict = false;
+    let reported, refusal, conflict = false;
     try {
       const failed = String(e.stdout ?? "").trim().split("\n").filter(Boolean).pop() || "{}";
       const o = JSON.parse(failed);
@@ -1694,6 +1756,8 @@ function takeHookAnswer(results, cap, event, ran, { envOwners, envDeclarations, 
         // "Command failed: node …", which tells an operator nothing about
         // what to do (reviewer-5b78764).
         if (typeof o.warning === "string" && o.warning.trim()) reported = o.warning.trim();
+        // What whoever spawns is told, when this is the one failure: whole, in the hook's own words.
+        if (event === "spawn" && typeof o.refusal === "string" && o.refusal.trim()) refusal = o.refusal.trim();
       }
     } catch { /* non-JSON output from a failed hook is fine */ }
     const detail = reported || String(e.message || e).slice(0, 200);
@@ -1707,7 +1771,7 @@ function takeHookAnswer(results, cap, event, ran, { envOwners, envDeclarations, 
     // Structured failure record — compensation/rollback callers must be able
     // to DETECT hook failures, not just print them (warnings are advisory).
     const required = (cap.requiredHooks || []).includes(event);
-    results.failures.push({ capability: cap.id, event, message: detail, required });
+    results.failures.push({ capability: cap.id, event, message: detail, required, ...(refusal ? { refusal } : {}) });
   }
   return undefined;
 }
@@ -1890,10 +1954,10 @@ export const MAX_INSTANCE_NAME = 64;
 const nameTooLong = (name, remedy) => oatsError("E_INSTANCE_NAME_INVALID", `instance names are at most ${MAX_INSTANCE_NAME} characters; "${name}" is ${name.length} — ${remedy}`);
 
 /** A derived name (`<soul>-<purpose>`, `<soul>-<n>`), de-duplicated
- *  deployment-wide against every instance and soul name (`-2`, `-3`, …). The
- *  final name, suffix included, is capped at MAX_INSTANCE_NAME. */
-function nextInstanceName(root, agent, purpose, prepared) {
-  const n = deriveInstanceName(root, agent, purpose, prepared);
+ *  deployment-wide against every instance and soul name (`-2`, `-3`, …), and
+ *  against `teamNames`, those its team has for its members. The final name, suffix included, is capped at MAX_INSTANCE_NAME. */
+function nextInstanceName(root, agent, purpose, prepared, teamNames) {
+  const n = deriveInstanceName(root, agent, purpose, prepared, teamNames);
   if (n.length <= MAX_INSTANCE_NAME) return n;
   if (!purpose) throw nameTooLong(n, `the soul name "${agent.name}" is too long to derive an instance name from; pass a shorter --name`);
   // Say the budget: the name is <agent name>-<purpose>[-<n>], and a package soul's agent name
@@ -1905,13 +1969,14 @@ function nextInstanceName(root, agent, purpose, prepared) {
 // The stem is the agent name AS A SLUG: a package soul's agent name holds `--`
 // (acme-pkg--keeper) and its instances are acme-pkg-keeper-<purpose>, so the name
 // that is length-checked and de-duplicated here is the one the home gets.
-function deriveInstanceName(root, agent, purpose, prepared) {
+function deriveInstanceName(root, agent, purpose, prepared, teamNames = []) {
   const stem = slug(agent.name);
   const base = purpose ? `${stem}-${slug(purpose)}` : undefined;
   const instancesDir = join(agent._dir, "instances");
-  const own = existsSync(instancesDir) ? readdirSync(instancesDir) : [];
+  // (What begins with a dot is the kernel's own file there.)
+  const own = existsSync(instancesDir) ? readdirSync(instancesDir).filter((n) => !n.startsWith(".")) : [];
   const instances = deploymentInstanceHomes(root), souls = deploymentSoulNames(root, prepared);
-  const taken = (n) => instances.has(n) || souls.has(n);
+  const taken = (n) => instances.has(n) || souls.has(n) || teamNames.includes(n);
   if (base) {
     let n = base, i = 2;
     while (taken(n)) n = `${base}-${i++}`;
@@ -2594,6 +2659,8 @@ export function legacyClaudeConfigRefusal(contextDir) {
  * claude: pi-style patterns are translated (anthropic/<id> → <id>) or dropped —
  * claude takes aliases/bare claude-* ids only; nothing usable → "" (claude default).
  * codex: translate openai/openai-codex entries to native ids, otherwise use its default.
+ * antigravity: agy's own bare ids (`agy models`) pass; another provider's "provider/id" is no agy
+ * id, so nothing usable → "" (agy's default).
  * Probe failures: first entry wins (pi errors loudly at launch). */
 /** instance.json `modelFrom` (feature desktop-facts): where the model a home runs came from — "soul" (the
  *  soul's preference), "spawn" / "start" (an explicit --model then), "launch-config", "harness-default" (the
@@ -2620,6 +2687,13 @@ export function resolveModelPreference(model, harness = "pi") {
       if (["openai", "openai-codex"].includes(provider) && rest.length) return rest.join("/");
     }
     return ""; // let Codex use its configured model rather than another provider's id
+  }
+  if (harness === "antigravity") {
+    for (const pref of prefs) {
+      const bare = pref.replace(/:[a-z]+$/i, "");
+      if (!bare.includes("/")) return bare;
+    }
+    return ""; // agy's account default rather than another provider's id
   }
   if (harness === "claude") {
     // Claude accepts its aliases and bare claude-* ids — NOT pi-style
@@ -2799,8 +2873,8 @@ const LAUNCH_PROMPT = { kind: "task-file", file: "TASK.md" };
  *  readable by every local user). Codex reads the file with a tool. */
 export const CODEX_TASK_PROMPT = "Read TASK.md in this directory first: it is your briefing and your task.";
 /** The prompt each harness gets, so the task's text never travels in argv: Claude Code inlines an
- *  `@file` mention; codex is pointed at the file. pi takes `@TASK.md` among its own arguments. */
-const TASK_PROMPT = Object.freeze({ claude: "@TASK.md", codex: CODEX_TASK_PROMPT });
+ *  `@file` mention; codex and agy are pointed at the file. pi takes `@TASK.md` among its own arguments. */
+const TASK_PROMPT = Object.freeze({ claude: "@TASK.md", codex: CODEX_TASK_PROMPT, antigravity: CODEX_TASK_PROMPT });
 /** The prompt a resumed session gets in place of the task prompt (feature session-resume, R1): without
  *  it, a harness cut off mid-turn would sit idle until someone types. It states only what holds for
  *  every instance a resume brings back. */
@@ -2808,7 +2882,7 @@ export const RESUME_NOTICE = "OATS resumed this session after it was lost (the h
 
 /** The executable a launch uses: a configuration's declared one (a bare name
  *  on PATH; a path against the deployment directory when relative) or the
- *  harness's name on PATH. Never executed. A new claude launch with a legacy `oats-claude-config` in reach
+ *  harness's executable name on PATH (harnessExecutableName: agy for antigravity). Never executed. A new claude launch with a legacy `oats-claude-config` in reach
  *  of its context is refused (E_CLAUDE_CONFIG_REMOVED, 0.32), whatever it declares.
  *  `lookup` (launchLookup: `{ path, source, cwd }` or `{ source, problem }`) is the PATH a bare name is
  *  looked up on, the one the pane runs it with; without one, this process's PATH. A result looked up
@@ -2819,7 +2893,7 @@ export function resolveLaunchExecutable({ harness, declared, declaringDir, conte
     const path = isAbsolute(declared) ? declared : resolve(declaringDir || contextDir, declared);
     return { path, declared, resolvedFrom: isAbsolute(declared) ? "absolute" : `relative to ${declaringDir || contextDir}`, missing: existsSync(path) ? undefined : `${declared} (${path}) does not exist` };
   }
-  const name = declared || harness;
+  const name = declared || harnessExecutableName(harness);
   if (lookup) {
     const found = lookup.problem ? null : lookupOnPath(name, lookup.path, lookup.cwd);
     return { path: found, declared: declared || null, resolvedFrom: "PATH", lookup, missing: found ? undefined : lookup.problem ?? `${name} was not found on ${lookup.source}` };
@@ -2895,7 +2969,7 @@ export function resolveLaunchSelection({ launchConfigs = {}, agent, frozen, sele
   // A launch preference (feature launch-preference: an inline or soul {harness, model}) stands where the
   // host default would: below the flags and a selected configuration.
   const harness = config?.harness || selection.harness || (frozen ? frozen.harness : preference?.harness || agent?.harness || defaultHarness());
-  if (!LAUNCH_HARNESSES.includes(harness)) bad("E_UNSUPPORTED_HARNESS", `unknown harness "${harness}" (pi|claude|codex)`);
+  if (!LAUNCH_HARNESSES.includes(harness)) bad("E_UNSUPPORTED_HARNESS", `unknown harness "${harness}" (${LAUNCH_HARNESSES.join("|")})`);
   // 0.32 (feature launch-config-default): a launch that selected no configuration runs this host's default
   // for its harness, if one is declared. An explicit `--launch-config none` asks for the bare harness.
   const harnessDefault = !config && !(selection.launchConfig === "none" && !preference) ? harnessDefaultConfig(launchConfigs, harness) : null;
@@ -3166,6 +3240,12 @@ function trustAgentHome({ harness, home, launch, launchConfig }) {
  *  of the override is the inline table: a dotted projects."<home>" key is not
  *  honoured (codex-cli 0.157.1).
  *
+ *  antigravity (agy) starts in the home with no instructions or skills flag: it reads the home's
+ *  AGENTS.md and .agents/skills itself. Its task prompt is `-i`, after its own options and before
+ *  the configuration's and capabilities' args. Its first-launch workspace-trust question is
+ *  answered by the launch-prompt controller (lib/antigravity-screen.mjs), never by a flag or a
+ *  write to agy's settings.
+ *
  *  `resume` ({ sessionId, prompt }, feature session-resume): the same launch continuing the harness's
  *  own conversation. Claude takes `--resume <id>` among its own options, before contributed ones, and
  *  the prompt after `--` in place of the task; pi takes `--session <id>`, and the prompt as the
@@ -3200,6 +3280,10 @@ export function renderLaunchRecipe(recipe, { home, instance, redact = false, tru
     const toolEnvArgs = env.filter((e) => !e.reference && e.name !== "PATH")
       .map((e) => ` -c ${shq(`shell_environment_policy.set.${e.name}=${JSON.stringify(e.value)}`)}`).join("");
     cmdline = `${shq(executable)} --cd ${shq(home)} -c check_for_update_on_startup=false${yolo ? " --yolo" : ""}${yolo || trustHome ? ` -c ${shq(codexTrust)}` : ""}${toolEnvArgs}${model ? ` --model ${shq(model)}` : ""}${tail} -- ${shq(TASK_PROMPT.codex)}`;
+  } else if (harness === "antigravity") {
+    // A lost agy session starts fresh (resume-unproven): no resume selector is ever asked for.
+    if (resume) throw new Error("renderLaunchRecipe: antigravity has no resume rendering");
+    cmdline = `${shq(executable)}${model ? ` --model ${shq(model)}` : ""}${yolo ? " --dangerously-skip-permissions" : ""} -i ${shq(TASK_PROMPT.antigravity)}${tail}`;
   } else {
     // Decision 13: pi starts NORMALLY — its own skill discovery (~/.pi/agent/skills,
     // .agents/skills up the tree, so the instance's copied capability skills are
@@ -3210,6 +3294,10 @@ export function renderLaunchRecipe(recipe, { home, instance, redact = false, tru
   return `${env.map((e) => e.reference ? `${e.name}="$${LAUNCH_REF_PREFIX}${e.name}"` : `${e.name}=${shq(e.value)}`).join(" ")} ${cmdline}`;
 }
 
+/** The harnesses whose native transcript locations packages/record knows (nativeLaunchLocations):
+ *  their launches record a native start; any other runs with none. */
+const NATIVE_RECORD_HARNESSES = ["pi", "claude", "codex"];
+const nativeRecorded = (harness) => NATIVE_RECORD_HARNESSES.includes(harness);
 /** Execution, not preview: mark pending before dispatch, then resolve native
  * storage inside the backend shell under the actual command environment.
  * The original executable/argv is exec'd unchanged after recording succeeds,
@@ -3227,9 +3315,11 @@ export function renderLaunchRecipe(recipe, { home, instance, redact = false, tru
 function nativeRecordCommand(command, home, harness, { start, scope } = {}) {
   const { tokens, binary } = parseLaunchCommand(command);
   const args = tokens.slice(binary + 1).map(t => t.value ?? t.text);
-  const id = start ?? prepareNativeStart(home, harness);
   const recorder = join(PKG_ROOT, "packages", "record", "bin", "record-native-start.mjs");
-  const inner = `${shq(process.execPath)} ${shq(recorder)} ${shq(home)} ${shq(id)} ${shq(harness)} ${shq(JSON.stringify(args))} && exec ${executionArgv(tokens, binary, harness).join(" ")}`;
+  // A harness whose transcripts the recorder doesn't know (agy keeps its own under the user's
+  // ~/.gemini) runs with no native start: nothing of it is captured, and nothing is refused.
+  const id = nativeRecorded(harness) ? start ?? prepareNativeStart(home, harness) : null;
+  const inner = `${id ? `${shq(process.execPath)} ${shq(recorder)} ${shq(home)} ${shq(id)} ${shq(harness)} ${shq(JSON.stringify(args))} && ` : ""}exec ${executionArgv(tokens, binary, harness).join(" ")}`;
   const wrapper = scope ? agentScopeArgv(scope, agentScopeUnit({ home })).map(shq) : [];
   return `${[...shimPathPrefix(tokens, binary, home), ...wrapper].join(" ")} /bin/sh -c ${shq(inner)}`;
 }
@@ -3481,7 +3571,7 @@ export function planLaunch({ home, instance, meta, contextDir, agentLike, select
   }
   const recipe = {
     version: LAUNCH_RECIPE_VERSION, harness, launchConfig: config?.name || null, launchConfigSource: config?.source || null, ...(config?.harnessDefault ? { launchConfigDefault: true } : {}),
-    executable: sessionProvider ? null : executable.path || executable.declared || harness, executableDeclared: executable.declared ?? null, executableResolvedFrom: executable.resolvedFrom,
+    executable: sessionProvider ? null : executable.path || executable.declared || harnessExecutableName(harness), executableDeclared: executable.declared ?? null, executableResolvedFrom: executable.resolvedFrom,
     args: [...(config?.args || [])], env: { ...configEnv }, model: model || null, ...(yolo !== undefined ? { yolo } : {}),
     ...(Object.keys(choices).length ? { choices } : {}),
     hooks: frozen ? { launch: hooks.launch, env: hooks.env, contributions: hooks.contributions } : hooks, prompt: LAUNCH_PROMPT, kernelBin: kernelBin(),
@@ -4055,6 +4145,9 @@ function* spawnBody(root, agent, o = {}) {
   if (work === "attached" && !o.workDir) throw new Error(`attached mode needs workDir — the owning instance's work tree (its <home>/work)`);
   if (o.task !== undefined && typeof o.task !== "string") throw new Error(`task must be a string (got ${typeof o.task}) — a flag parser handing --task's next flag through shows up here`);
   if (o.launchConfig !== undefined && (typeof o.launchConfig !== "string" || !o.launchConfig.trim())) throw oatsError("E_BAD_ARGS", "launchConfig must be a configuration name or none");
+  // Feature thread-tie: the tie this spawn records is one lib/thread-tie.mjs reads back, or none.
+  const forThread = o.forThread === undefined || o.forThread === null ? null : readForThread(o.forThread);
+  if (o.forThread !== undefined && o.forThread !== null && forThread === null) throw oatsError("E_BAD_ARGS", "forThread must be a tie as the spawn's --for-thread records it: {conversationId, opensThread, title, doing, task}");
   const { tmuxSession: session } = sessionDefaults(root, { tmuxSession: o.tmuxSession });
   const backend = o.backend || "tmux";
   if (backend === "herdr") throw herdrSettingRemoved("backend herdr was given");
@@ -4170,7 +4263,7 @@ function* spawnBody(root, agent, o = {}) {
   let instance;
   if (o.name !== undefined) instance = explicitInstanceName(o.name);
   else {
-    instance = o.instance || nextInstanceName(root, agent, o.purpose, o.prepared);
+    instance = o.instance || nextInstanceName(root, agent, o.purpose, o.prepared, o.teamNames);
     if (!instance.startsWith(agent.name) && !instance.startsWith(slug(agent.name))) instance = `${agent.name}-${slug(instance)}`;
     instance = slug(instance);
     if (instance.length > MAX_INSTANCE_NAME) throw nameTooLong(instance, "pass a shorter instance name");
@@ -4202,7 +4295,7 @@ function* spawnBody(root, agent, o = {}) {
       // Completion custody: the home exists from the first metadata write, but
       // the launch/lineage/events that make it a finished spawn may not have
       // happened (crash in the interval). Say which, never replay a half-spawn.
-      if (["blocked", "incomplete"].includes(prior.launchPrompts?.status)) throw retainedPromptError(prior.home, prior.instance, prior.launchPromptTarget ?? prior.tmux, prior.parentLineageCommitted === true, prior.launchPrompts);
+      if (["blocked", "incomplete"].includes(prior.launchPrompts?.status)) throw retainedPromptError(prior.home, prior.instance, prior.launchPromptTarget ?? prior.tmux, prior.parentLineageCommitted === true, prior.launchPrompts, prior.harness);
       if (prior.spawnCompleted !== true) throw unconfirmedSpawn(Object.assign(oatsError("E_SPAWN_INCOMPLETE", `${prior.instance} was created for this key but its spawn did not complete (launch or lineage unfinished); inspect it with oats session inspect --home ${prior.home} — do not spawn again`), { instance: prior.instance, home: prior.home, launched: prior.launched === true ? "unknown" : false }));
       // The receipt's warnings that are facts of the composition (a hook event this kernel ignores, from the
       // home's module copies; no work briefing, from its recorded instructions): nothing runs again, and the
@@ -4605,7 +4698,7 @@ function* spawnBody(root, agent, o = {}) {
       // harness found on this host's PATH, as the `requires` probe of such a launch does.
       harness, bin: provider ? harness : bin, instanceModel: model || null, task, timeoutMs: Math.min(own, left),
       env: () => launchEffectiveEnv({ base: process.env, configEnv: launchConfig?.env || {}, launch: expectedEnv, harness }),
-      taken: (n) => homes.has(n) || souls.has(n) || (windows ??= oatsTmuxWindows(session)).includes(n),
+      taken: (n) => homes.has(n) || souls.has(n) || o.teamNames?.includes(n) || (windows ??= oatsTmuxWindows(session)).includes(n),
     });
     naming = suggestion.naming;
     suggested = suggestion.name;
@@ -5272,6 +5365,7 @@ function* spawnBody(root, agent, o = {}) {
   // a capability configured itself, independent of whatever the hook printed.
   const hookReceipt = (res) => { const failedBy = new Map((res.failures || []).map((f) => [f.capability, f])); return (res.order || []).map((id) => ({ capability: id, ok: !failedBy.has(id), ...(failedBy.has(id) ? { required: failedBy.get(id).required === true, contract: failedBy.get(id).contract ?? null } : {}), meta: Object.hasOwn(res.meta || {}, id) })); };
   const requiredFailures = (hookRes.failures || []).filter((f) => f.required);
+  let refused;
   let parentLineageCommitted = false, anchorWritten;
   const commitParentLineage = () => {
     if (relation !== "parent" || !anchorMeta || !anchorMetaPath || parentLineageCommitted) return;
@@ -5489,7 +5583,7 @@ function* spawnBody(root, agent, o = {}) {
     } else {
       try { rmSync(home, { recursive: true, force: true }); removeModulesStore(home); } catch (e2) { incomplete.push(`instance home ${home}: ${e2.message}`); }
       if (existsSync(home) && !incomplete.some((m) => m.startsWith("instance home"))) incomplete.push(`instance home ${home}: still present`);
-      note = incomplete.length ? ` — rollback INCOMPLETE, clean up manually: ${incomplete.join("; ")}` : " — spawn rolled back";
+      note = incomplete.length ? ` — rollback INCOMPLETE, clean up manually: ${incomplete.join("; ")}` : ROLLED_BACK;
     }
     return { unconfirmed: incomplete.length > 0, note: `${note}${directoryRecoveries.length ? `; directory work preserved at ${directoryRecoveries.join(", ")}` : ""}` };
   };
@@ -5506,6 +5600,7 @@ function* spawnBody(root, agent, o = {}) {
         const cap = resolvedCfg.capabilities.find((c) => c.id === id);
         return { capability: id, ok: !f, required: (cap?.requiredHooks || []).includes("spawn") || f?.contract === "environment" || f?.contract === "receipt", log: null, ...(f?.contract ? { contract: f.contract } : {}) };
       });
+      if (requiredFailures.length === 1 && requiredFailures[0].refusal) throw refused = Object.assign(oatsError(code, requiredFailures[0].refusal), { details: { hooks } });
       throw Object.assign(oatsError(code, `a capability this soul activates could not configure itself:\n${detail}\n\nThe instance would have started with an invalid or missing capability configuration`), { details: { hooks } });
     }
     // #796: the `worktree` event, once, for the ./work this spawn created, after the spawn hooks
@@ -5636,6 +5731,13 @@ ${task.trim() ? `\n## Task\n\n${task.trim()}\n` : "\nNo task was provided at spa
       spawnedBy,
       automation,
       policy: { childSpawns: ownChildPolicy },
+      // Feature top-level-threads: the spawned soul's `threads.topLevel`, true or false, only when its file
+      // has the key (lib/top-level-threads.mjs): with none, no record, which reads as not known. Status rows
+      // say it.
+      ...(declaredTopLevelThreads(o.prepared?.soulEntry?.definition) !== null ? { topLevelThreads: declaredTopLevelThreads(o.prepared.soulEntry.definition) } : {}),
+      // Feature thread-tie: the thread this agent works for (lib/thread-tie.mjs), only when the spawn was
+      // given one; kept as it is for the home's life.
+      ...(forThread ? { forThread } : {}),
       ...(triggerEventFile ? { trigger: { id: o.triggerEvent.trigger, key: o.triggerEvent.key ?? null, source: o.triggerEvent.source, repo: o.triggerEvent.repo ?? null, number: o.triggerEvent.number ?? null, subject: o.triggerEvent.subject ?? null, url: o.triggerEvent.url ?? null, event: o.triggerEvent.event, headSha: o.triggerEvent.headSha ?? null, observedAt: o.triggerEvent.observedAt ?? null, eventFile: triggerEventFile,
         // A capability source's event carries its declared fields (a pull request's never does).
         ...(o.triggerEvent.fields && typeof o.triggerEvent.fields === "object" ? { fields: o.triggerEvent.fields } : {}) } } : {}),
@@ -5683,6 +5785,10 @@ ${task.trim() ? `\n## Task\n\n${task.trim()}\n` : "\nNo task was provided at spa
               oatsComposed: "skills via .agents/skills; instructions via AGENTS.md; task via initial prompt",
               ambient: ["user and ancestor instructions", "user, project, admin and system skills", "user and project configuration and MCP servers"],
               why: yolo ? "Codex keeps native configuration with approval prompts and sandbox disabled by the OATS yolo setting." : "Codex keeps the operator's native configuration and approval policy, including approval handling for work paths outside the home.",
+            } : harness === "antigravity" ? {
+              oatsComposed: "skills via .agents/skills; instructions via AGENTS.md; task via initial prompt (-i)",
+              ambient: ["user-global skills (~/.agents/skills, ~/.gemini/config/skills) and agy's built-ins", "the user's agy settings, trusted workspaces, conversations and sign-in (~/.gemini/antigravity-cli)"],
+              why: yolo ? "agy keeps the user's native configuration, with its permission prompts skipped by the OATS yolo setting." : "agy keeps the user's native configuration and agent mode, including its permission dialogs.",
             } : {
               oatsComposed: "skills via --skill <instance-home>/.agents/skills; instructions via --append-system-prompt",
               curtailed: ["user skills", "project and ancestor skills", "package skills", "ambient AGENTS.md/CLAUDE.md discovery", "ambient prompt templates"],
@@ -5714,7 +5820,7 @@ ${task.trim() ? `\n## Task\n\n${task.trim()}\n` : "\nNo task was provided at spa
     spawnTmux = meta.tmux;
     if (work === "directory") assertDirectoryRoots(home, homeReal);
     // The launch's one native start, prepared before anything is created; every render below reuses it.
-    const nativeStart = launch && !provider ? prepareNativeStart(home, harness) : null;
+    const nativeStart = launch && !provider && nativeRecorded(harness) ? prepareNativeStart(home, harness) : null;
     let unscoped = null; // the harness's agent-scope warning, an event once the launch is recorded
     if (launch && provider) {
       // The record and the independent receipt first, as planned and not launched: the receipt's
@@ -5821,9 +5927,10 @@ ${task.trim() ? `\n## Task\n\n${task.trim()}\n` : "\nNo task was provided at spa
       // The spawn's launch is the home's first start: its id names it in the exit marker and a stop's
       // receipt (lib/session-end.mjs), as a start's does.
       meta.startId = promptStartId;
-      const engaged = devChannelEngaged(harness, cmdline);
-      if (engaged) warnings.push(DEV_CHANNEL_STATEMENT);
-      else meta.launchPrompts = notEngaged(promptStartId);
+      const channel = launchDevelopmentChannel(harness, cmdline);
+      const engaged = promptEngaged(harness, channel);
+      if (channel) warnings.push(devChannelStatement(harness, cmdline));
+      if (!engaged) meta.launchPrompts = notEngaged(promptStartId);
       // Commit the final child metadata and its independent byte authority before
       // the managed harness can write. No child-home transition follows launch.
       writeHomeRecord(home, meta);
@@ -5845,7 +5952,7 @@ ${task.trim() ? `\n## Task\n\n${task.trim()}\n` : "\nNo task was provided at spa
       // dispatch: its uncertain input outcome retains the new process and parent
       // link. Other launches keep their established post-launch commit/rollback.
       if (engaged) commitParentLineage();
-      const controller = engaged ? promptController(home, promptStartId, cmdline, undefined, createdHomeIdentity) : null;
+      const controller = engaged ? promptController(home, promptStartId, { harness, channel, command: cmdline }, undefined, createdHomeIdentity) : null;
       windowMayExist = true;
       promptDispatched = !!controller;
       let windowId;
@@ -5866,7 +5973,7 @@ ${task.trim() ? `\n## Task\n\n${task.trim()}\n` : "\nNo task was provided at spa
         meta.launched = promptLaunched(promptResult.status);
         assertLaunchHome(home, createdHomeIdentity);
         writeHomeRecord(home, meta);
-        if (!meta.launched) throw retainedPromptError(home, instance, promptTarget, parentLineageCommitted, promptResult);
+        if (!meta.launched) throw retainedPromptError(home, instance, promptTarget, parentLineageCommitted, promptResult, harness);
       }
     } else {
       // (3) A provider home's spawn holds the home's claim from before its record, launched or
@@ -5918,7 +6025,7 @@ ${task.trim() ? `\n## Task\n\n${task.trim()}\n` : "\nNo task was provided at spa
         retained.spawnCompleted = false;
         writeHomeRecord(home, retained);
       } catch { result = incompleteLaunchPrompt(home, promptStartId, promptTarget ?? spawnTmux, "launch prompt metadata recording incomplete", result, createdHomeIdentity); }
-      throw retainedPromptError(home, instance, promptTarget ?? spawnTmux, parentLineageCommitted, result);
+      throw retainedPromptError(home, instance, promptTarget ?? spawnTmux, parentLineageCommitted, result, harness);
     }
     if (parentLineageCommitted) {
       try {
@@ -5941,7 +6048,8 @@ ${task.trim() ? `\n## Task\n\n${task.trim()}\n` : "\nNo task was provided at spa
         unconfirmedSpawn(error);
       } else {
         const compensation = compensateSpawn();
-        error.message += compensation.note;
+        // A refusal in the hook's own words stands alone when nothing is left of the spawn.
+        if (error !== refused || compensation.note !== ROLLED_BACK) error.message += compensation.note;
         if (compensation.unconfirmed) unconfirmedSpawn(error);
       }
     } catch (cleanupError) {
@@ -6332,7 +6440,10 @@ function retireGitProbe(repo, args, { encoding } = {}) {
 // launched home whose harness ever ended holds it.
 // `.oats-start-env.json` and its key (lib/start-env.mjs) are written at every start that renders a
 // recipe, after the spawn's baseline: every launched home holds them.
-const KERNEL_HOME_RECEIPTS = new Set([".oats-events.jsonl", ".oats-stop.json", ".oats-stop-receipt.json", ".oats-restart.json", ".oats-color.json", ".oats-background.json", PIN_FILE, BOARD_FILE, BOARD_LOCK, RELATED_WORK_FILE, SAME_WORK_FILE, START_EXITED_FILE, START_ENV_FILE, START_ENV_KEY_FILE]);
+// `.oats-rollback-incomplete.json` (buildQuarantineMarker) is what a retire that did not finish leaves for the next.
+// `.oats-start-failed.json` (lib/live-state.mjs) is a start's record that it failed, which the next start that
+// succeeds removes: a receipt of the start, never work.
+const KERNEL_HOME_RECEIPTS = new Set([".oats-events.jsonl", ".oats-rollback-incomplete.json", ".oats-stop.json", ".oats-stop-receipt.json", ".oats-restart.json", ".oats-color.json", ".oats-background.json", PIN_FILE, BOARD_FILE, BOARD_LOCK, RELATED_WORK_FILE, SAME_WORK_FILE, START_EXITED_FILE, START_ENV_FILE, START_ENV_KEY_FILE, START_FAILED_FILE]);
 // `instance.json.tmp-<pid>` is what a process killed between the two steps of writeJsonAtomic leaves
 // of the record: not a hidden name, so a capability cannot declare it (disposableHomeRootProblem).
 const KERNEL_HOME_RECEIPT_PATTERNS = [/^\.oats-stop-receipt\..+\.json$/, /^\.oats-agents-md\..+\.previous$/, /^instance\.json\.tmp-\d+$/, START_ENV_TMP, LAUNCH_ENV_HANDOFF];
@@ -7586,7 +7697,13 @@ function sessionNoTerminal(s) {
  *    opens in between is still answered. A claim that outlived its dialog refuses like a live
  *    one, until the session's next prompt or a clear: the refusal says how. Every other reason
  *    is typed to as before (`question`: the text may be the answer; `attention`: the agent asked
- *    for it), and so is a session whose claims cannot be read, or whose dialog raised no claim. */
+ *    for it), and so is a session whose claims cannot be read, or whose dialog raised no claim.
+ *  - **An agy home types only on agy's empty input line** (harness `antigravity`, feature
+ *    session-input-screen-refusal): agy raises no claim for its dialogs, so its visible screen is
+ *    read under the lock after the claims, before any key (antigravityScreenRefusal), and a dialog,
+ *    a draft or a screen with no input line refuses E_SESSION_PROMPT_OPEN, nothing typed;
+ *    it is read again just before Enter. A refusal carries `details.unsubmitted` only when
+ *    the frame confirms the paste is still in the input box. */
 export function inputInstanceSession(home, text) {
   if (typeof text !== "string" || !text.trim() || text.includes("\0") || Buffer.byteLength(text) > 256 * 1024) throw oatsError("E_BAD_ARGS", "session input must be nonempty text without NUL, at most 256 KiB");
   const s = instanceSessionTarget(home);
@@ -7602,15 +7719,63 @@ export function inputInstanceSession(home, text) {
       // (Claims that cannot be read name no permission: a read that throws is one of those.)
       let permission = null;
       try { permission = permissionClaim(s.home); } catch (e) { if (isKernelCode(e?.code) || isDefect(e)) throw e; }
-      if (permission) throw oatsError("E_SESSION_PROMPT_OPEN", `${name} has a permission prompt open (the ${permission.producer} claim): an input's Enter would answer it, so nothing was sent. Answer it in the agent's terminal (oats session attach --home ${shellWord(s.home)}) or in your client's own prompt card, then send the input again. If no prompt is on its screen (a dialog that was refused leaves its claim), send a prompt in that terminal or clear the claim: oats instance waiting clear --producer ${permission.producer} --home ${shellWord(s.home)}`);
-      try { return { home: s.home, ...inputSessionTarget(s.target, text, undefined, { unsubmitted: unsubmittedPaste(s.home), prompt: harnessPrompt(s.meta) }) }; }
-      catch (e) { if (isKernelCode(e?.code)) throw e; throw oatsError("E_SESSION_INPUT_FAILED", `cannot submit session input: ${e.message}`); }
+      if (permission) throw oatsError("E_SESSION_PROMPT_OPEN", `${name} has a permission prompt open (the ${permission.producer} claim): an input's Enter would answer it, so nothing was sent. ${isFrameworkPair() ? "Answer it in the agent's own terminal, then send the input again." : `Answer it in the agent's terminal (oats session attach --home ${shellWord(s.home)}) or in your client's own prompt card, then send the input again. If no prompt is on its screen (a dialog that was refused leaves its claim), send a prompt in that terminal or clear the claim: oats instance waiting clear --producer ${permission.producer} --home ${shellWord(s.home)}`}`);
+      const screen = s.meta?.harness === "antigravity" ? (shown, after) => antigravityScreenRefusal(s.home, name, shown, after) : undefined;
+      // What tells whether the harness waits for a message: an agy home's screen, any other's own
+      // word (lib/harness-prompt.mjs), which only Claude Code gives; where nothing tells, nothing is typed.
+      const prompt = screen ? undefined : harnessPrompt(s.meta);
+      try { return { home: s.home, ...inputSessionTarget(s.target, text, undefined, { unsubmitted: unsubmittedPaste(s.home), screen, prompt }) }; }
+      catch (e) {
+        if (e?.code === "E_SESSION_PROMPT_OPEN" || e?.code === "E_SESSION_INPUT_FAILED") throw e;
+        throw oatsError("E_SESSION_INPUT_FAILED", `cannot submit session input: ${e.message}`);
+      }
     }, { retryMs: INPUT_LOCK_WAIT_MS, busy });
   } catch (e) {
     // A lock the system would not make (its directory, its file): nothing was typed.
     if (isKernelCode(e?.code) || isDefect(e)) throw e;
     throw notSent(`the input lock of ${name}, ${lock}, could not be made (${e?.code ?? e?.message ?? e})`);
   }
+}
+/** The screen check of an input to an agy home (inputInstanceSession; section 2 of
+ *  the upstream Antigravity design), made twice. `shown` is the agent's pane's visible
+ *  screen (null when it could not be read).
+ *  - Before any key: its reading (antigravityScreenReading) is recorded for readiness (lastScreenRead:
+ *    `antigravity-screen-unrecognized`), on a best effort. Two questions only: a dialog asking for
+ *    an option, or a person's draft in agy's input box, refuses E_SESSION_PROMPT_OPEN with
+ *    `details.screen` (`dialog` or `draft`), nothing typed: an Enter answers a dialog with its
+ *    preselected Yes, and a line typed on a draft is joined to it. An empty input line takes the
+ *    input, whatever else agy draws (its panels, its status fields, its version). A screen with no
+ *    input box at all refuses the same way (`unrecognized`): nothing is typed where it can't be seen.
+ *  - Just before Enter, require the input box to show the pasted text or its recognized
+ *    placeholder. An empty box leaves delivery pending with E_SESSION_INPUT_FAILED.
+ *    A dialog, draft or unreadable screen prevents Enter. `details.unsubmitted` is set only
+ *    when the refused frame confirms the paste is still in the line. */
+function antigravityScreenRefusal(home, name, shown, { pasted } = {}) {
+  const after = typeof pasted === "string";
+  const { reading, retained } = after
+    ? readAntigravityPaste(shown, pasted)
+    : { reading: antigravityScreenReading(shown), retained: false };
+  // (A screen that could not be read says nothing of agy's screens: readiness keeps the last read.)
+  if (shown !== null) { try { lastScreenRead(home).write(reading); } catch { /* readiness goes without this read */ } }
+  if (antigravityTakesInput(reading)) {
+    if (after && reading !== "pasted") {
+      throw oatsError("E_SESSION_INPUT_FAILED", `${name}: agy's input line is still empty after the paste. Retry the input from an empty prompt.`);
+    }
+    return;
+  }
+  const attach = `oats session attach --home ${shellWord(home)}`;
+  if (after) {
+    const seen = shown === null ? "agy's screen could not be read" : reading === "dialog" ? "agy showed a dialog" : reading === "draft" ? "agy's input line held more than the input's text" : "agy's screen was none OATS recognises";
+    const action = retained
+      ? `The paste is visible in the input line. Open the pane (${attach}), resolve the dialog, and send or clear the line.`
+      : `Check the pane (${attach}) and retry once the input line is clear.`;
+    throw Object.assign(oatsError("E_SESSION_PROMPT_OPEN", `${name}: ${seen} before submission. ${action}`),
+      { details: { screen: reading ?? "unrecognized", ...(retained ? { unsubmitted: true } : {}) } });
+  }
+  const why = reading === "dialog" ? `agy shows a dialog, and an input's Enter would answer it with its preselected Yes, so nothing was sent. Answer it in the agent's terminal (${attach}), then send the input again. If no dialog is open, its words are quoted on the screen (a sent line, a reply): every input is refused until they scroll off, so have the agent go on in that terminal`
+    : reading === "draft" ? `agy's input line holds a draft, and an input would be joined to it and submitted with it, so nothing was sent. Send or clear the draft in the agent's terminal (${attach}), then send the input again`
+    : `agy's screen is none OATS recognises: it shows neither agy's input line (the \`>\` row between two rules) nor a dialog, so nothing was sent: an Enter could answer what nobody has seen. Look at the agent's terminal (${attach}); oats readiness --home ${shellWord(home)} names the agy version (antigravity-screen-unrecognized)`;
+  throw Object.assign(oatsError("E_SESSION_PROMPT_OPEN", `${name}: ${why}`), { details: { screen: reading ?? "unrecognized" } });
 }
 /** Input to a home on a session provider.
  *  - Kernel-owned: a home OATS stopped refuses E_SESSION_NOT_RUNNING before any provider call, for
@@ -8161,11 +8326,11 @@ export function preWorkspaceHome(home, what) {
  *  transcript of this incarnation whose cwd is the home, in the locations its native-record receipts
  *  name (packages/record lib/last-conversation.mjs), `since` its recorded `createdAt` (a reused name
  *  reuses the path). → { harness, sessionId } or { harness, reason, warning? }: no conversation (R2)
- *  is the ordinary fresh start on TASK.md. Codex is never resumed until a signed-in host proves it
- *  end to end (`resume-unproven`). A lookup that fails is a fresh start too, and says why. */
+ *  is the ordinary fresh start on TASK.md. Codex and agy are never resumed until a signed-in host
+ *  proves it end to end (`resume-unproven`). A lookup that fails is a fresh start too, and says why. */
 export function resumeConversation(home, meta) {
   const harness = meta.launch?.harness ?? meta.harness;
-  if (harness === "codex") return { harness, reason: FRESH_REASON.RESUME_UNPROVEN };
+  if (harness === "codex" || harness === "antigravity") return { harness, reason: FRESH_REASON.RESUME_UNPROVEN };
   let found;
   try { found = lastConversation(home, { harness, since: meta.createdAt }); }
   catch (e) { return { harness, reason: FRESH_REASON.NO_CONVERSATION, warning: `the last conversation of ${meta.instance} could not be looked up (${e?.message ?? e}): it starts a fresh conversation on TASK.md` }; }
@@ -8219,7 +8384,28 @@ function startClaimed(verb, home, o) {
     requested = requestedHomeGuard(home, real);
   }
   const held = claimHomeFor(verb, basename(real), real);
-  try { return startSession(real, requested ? { ...o, [REQUESTED_HOME_GUARD]: requested } : o); } finally { releaseHomeClaim(held); }
+  try {
+    let started;
+    try { started = startSession(real, requested ? { ...o, [REQUESTED_HOME_GUARD]: requested } : o); }
+    catch (e) { noteStartFailed(real, e); throw e; }
+    noteStartFailed(real, null);
+    return started;
+  } finally { releaseHomeClaim(held); }
+}
+/** Feature thread-tie (lib/live-state.mjs): the home's record of a failed start, under the start's claim.
+ *  A start that failed to launch (`error`, isStartFailure) writes it; one that succeeded (`error`
+ *  null) removes it; any other refusal leaves it as it is. Never through a home exchanged since its
+ *  spawn (sessionDirectoryGuard), and never a failure of the start's own: a record that cannot be
+ *  written or removed is left as it is, and a status row reads it as it finds it. */
+function noteStartFailed(home, error) {
+  if (error !== null && !isStartFailure(error?.code)) return;
+  const path = join(home, START_FAILED_FILE);
+  if (error === null && !existsSync(path)) return;
+  try {
+    sessionDirectoryGuard(home);
+    if (error === null) rmSync(path, { force: true });
+    else writeJsonAtomic(path, startFailedRecord(error.code), 0o600);
+  } catch { /* the record is the row's only: see above */ }
 }
 /** The check of the home as it was given (`home`), when its path on disk (`real`, where the start
  *  runs and claims) is another spelling. Its own independent authority, on the path as given
@@ -8461,7 +8647,7 @@ function startSession(home, o) {
   // (Its capability rows are its receipt's, never its own record's: lib/home-integrity.mjs.)
   if (providerHomeOf(receipt)) return startProviderSession(realHome, o, { receipt, meta: trustedRecord(meta, providerHomeTrust(realHome)), checkRoots, drift, cleanupWarnings });
   const harness = meta.harness;
-  if (!["pi", "claude", "codex"].includes(harness)) throw oatsError("E_LAUNCH_COMMAND_UNSUPPORTED", `instance ${meta.instance || realHome} records harness ${JSON.stringify(harness)}, which this kernel cannot relaunch`);
+  if (!LAUNCH_HARNESSES.includes(harness)) throw oatsError("E_LAUNCH_COMMAND_UNSUPPORTED", `instance ${meta.instance || realHome} records harness ${JSON.stringify(harness)}, which this kernel cannot relaunch`);
   let command = meta.command;
   let model = meta.model || undefined;
   // What this start launches: the frozen command (optionally with another
@@ -8679,7 +8865,9 @@ function startSession(home, o) {
   if (resume?.warning) { warnings.push(resume.warning); appendEvent(realHome, { kind: "launch-warning", data: { message: resume.warning } }); }
   warnings.push(...launchStartNotices(dirname(dirname(dirname(dirname(home)))), launchPlan?.harness || harness, command));
   if (kernelNode().warning) warnings.push(kernelNode().warning);
-  const engaged = devChannelEngaged(launchPlan?.harness || harness, command);
+  const launchHarness = launchPlan?.harness || harness;
+  const channel = launchDevelopmentChannel(launchHarness, command);
+  const engaged = promptEngaged(launchHarness, channel);
   let stopReceipt = null;
   if (state.present && state.state !== "shell") {
     // Restart: every preflight above passed, so ask the running harness to
@@ -8713,7 +8901,7 @@ function startSession(home, o) {
   // This start's launch environment, recorded just before its pane is made (best effort: never a
   // refusal). A home without a recipe renders none and records nothing.
   const recordEnv = () => { if (recipeForEnv) recordStartEnv(realHome, id, referenceNames, referenceValues); };
-  const makeLaunchController = () => engaged ? promptController(realHome, id, command, o.io, originalHomeIdentity) : null;
+  const makeLaunchController = () => engaged ? promptController(realHome, id, { harness: launchHarness, channel, command }, o.io, originalHomeIdentity) : null;
   let launchController;
   let launchPromptTarget, launchPrompts, beforeRespawn, promptDispatched = false;
   // A resumed Claude session is watched for its resume-cost dialog once it runs (after the record):
@@ -8722,7 +8910,7 @@ function startSession(home, o) {
   let resumeTarget = null;
   checkRoots();
   // The launch's one native start; every render of its window command reuses it.
-  const nativeStart = prepareNativeStart(realHome, launchPlan?.harness || harness);
+  const nativeStart = nativeRecorded(launchPlan?.harness || harness) ? prepareNativeStart(realHome, launchPlan?.harness || harness) : null;
   // What the window runs: the planned command, or, for a resume that found its conversation, the same
   // recipe rendered with the harness's resume selector and the resume notice. Only the window carries
   // it: instance.json, the pending receipt and the recipe keep the ordinary launch, so a later start
@@ -8837,12 +9025,12 @@ function startSession(home, o) {
   target = { backend: "tmux", session, window, socket: resolve(socket) };
   if (launchPrompts) {
     try { assertLaunchHome(realHome, originalHomeIdentity); }
-    catch { throw retainedPromptError(realHome, meta.instance, launchPromptTarget ?? target, false, incompleteLaunchPrompt(realHome, id, launchPromptTarget ?? target, "launch home identity changed; metadata retained at original home", launchPrompts, originalHomeIdentity)); }
+    catch { throw retainedPromptError(realHome, meta.instance, launchPromptTarget ?? target, false, incompleteLaunchPrompt(realHome, id, launchPromptTarget ?? target, "launch home identity changed; metadata retained at original home", launchPrompts, originalHomeIdentity), launchPlan?.harness || harness); }
     planExtra.launchPrompts = launchPrompts;
     planExtra.launchPromptTarget = launchPromptTarget ?? target;
     // Recovery retains evidence but never reconstructs this invocation's answer authority.
     try { writeJsonAtomic(pendingPath, { id, target, command, model: model ?? null, startedAt, ...planExtra }, 0o600); }
-    catch { throw retainedPromptError(realHome, meta.instance, launchPromptTarget ?? target, false, incompleteLaunchPrompt(realHome, id, launchPromptTarget ?? target, "launch prompt pending receipt incomplete", launchPrompts, originalHomeIdentity)); }
+    catch { throw retainedPromptError(realHome, meta.instance, launchPromptTarget ?? target, false, incompleteLaunchPrompt(realHome, id, launchPromptTarget ?? target, "launch prompt pending receipt incomplete", launchPrompts, originalHomeIdentity), launchPlan?.harness || harness); }
   }
   // The session exists: its boundary (lib/instance-events.mjs) is recorded
   // now, before the metadata, so a start whose metadata write fails still
@@ -8855,11 +9043,11 @@ function startSession(home, o) {
   let done;
   try { done = record(meta, { id, target, model, command, startedAt, reused, ...planExtra, ...(stopReceipt ? { stop: stopReceipt } : {}) }, false); }
   catch (e) {
-    if (launchPrompts) throw retainedPromptError(realHome, meta.instance, launchPromptTarget ?? target, false, incompleteLaunchPrompt(realHome, id, launchPromptTarget ?? target, "launch prompt metadata recording incomplete", launchPrompts, originalHomeIdentity));
+    if (launchPrompts) throw retainedPromptError(realHome, meta.instance, launchPromptTarget ?? target, false, incompleteLaunchPrompt(realHome, id, launchPromptTarget ?? target, "launch prompt metadata recording incomplete", launchPrompts, originalHomeIdentity), launchPlan?.harness || harness);
     if (e.code && String(e.code).startsWith("E_")) throw e;
     throw oatsError("E_SESSION_START_INCOMPLETE", `${meta.instance} was started (tmux ${target.session}:${target.window} on ${target.socket}) but its metadata could not be recorded: ${e.message}; the actual target is kept in ${pendingPath} and the next start adopts it instead of allocating another`);
   }
-  if (launchPrompts && !promptLaunched(launchPrompts.status)) throw retainedPromptError(realHome, meta.instance, launchPromptTarget ?? target, false, launchPrompts);
+  if (launchPrompts && !promptLaunched(launchPrompts.status)) throw retainedPromptError(realHome, meta.instance, launchPromptTarget ?? target, false, launchPrompts, launchPlan?.harness || harness);
   // As spawn says it once launched: a start refused before this point leaves no event.
   if (unscoped) appendEvent(realHome, { kind: "launch-warning", data: { message: unscoped } });
   if (envUnverified) appendEvent(realHome, { kind: "launch-warning", data: { message: envUnverified } });
@@ -11604,6 +11792,9 @@ function retireSteps(root, name, o, found, at) {
   // the cleanup descriptor in the same shape, so retire can rerun compensation
   // instead of silently skipping every hook and deleting the credentials.
   const admission = retireCleanupAdmission(found.home, name, o, instanceWork);
+  if (permanentForegroundFD() !== null && (self || !hasForegroundRetirement(found.home, admission))) {
+    throw oatsError("E_BAD_ARGS", "--identity-home before retire requires a separate foreground retirement of the exact permanent run");
+  }
   const { meta, liveMeta, workIs, repoFromGit, hookRepo, directoryFallbackPath, quarantinePath, quarantine, hooksKnown, spawnGroupWarnings } = admission;
   let inProgressUnverified = admission.inProgressUnverified;
   // What this retire did to the hook group an interrupted spawn left, when it signalled it. Ending
@@ -12500,7 +12691,8 @@ function retireSteps(root, name, o, found, at) {
     at.lead = null;
   }
 
-  const result = { retired: name, agent: found.agent.name, workRecovery, retention, extraWorktrees, worktreeRemoved: isWorktree && !!retention && retention.worktree !== "retained", branchDeleted: false, ...(branchDeletedByRetry || branchKeptReason ? { spawnCompensation: { branch: meta.branch, branchDeleted: branchDeletedByRetry, ...(branchKeptReason ? { reason: branchKeptReason } : {}) } } : {}), removedDir: !o.keepDir && (!stillIncomplete || forced), rollbackIncomplete: forced ? undefined : stillIncomplete, forcedIncomplete: forced ? stillIncomplete : undefined, retainedHome: stillIncomplete && !forced ? found.home : undefined, relinked: relinked.length ? relinked : undefined, childrenStopped, capabilityMeta: hookResults?.meta, warnings: (() => {
+  const [refusal] = Object.entries(hookResults?.refusals || {}).filter(([capId]) => hookResults.meta[capId] && !hookCleanupComplete(hookResults.meta[capId])).map(([, said]) => said);
+  const result = { retired: name, agent: found.agent.name, workRecovery, retention, extraWorktrees, worktreeRemoved: isWorktree && !!retention && retention.worktree !== "retained", branchDeleted: false, ...(branchDeletedByRetry || branchKeptReason ? { spawnCompensation: { branch: meta.branch, branchDeleted: branchDeletedByRetry, ...(branchKeptReason ? { reason: branchKeptReason } : {}) } } : {}), removedDir: !o.keepDir && (!stillIncomplete || forced), rollbackIncomplete: forced ? undefined : stillIncomplete, refusal: !forced && stillIncomplete?.filter((item) => item !== keptForRetry).length === 1 ? refusal : undefined, forcedIncomplete: forced ? stillIncomplete : undefined, retainedHome: stillIncomplete && !forced ? found.home : undefined, relinked: relinked.length ? relinked : undefined, childrenStopped, capabilityMeta: hookResults?.meta, warnings: (() => {
     const w = [...spawnGroupWarnings, ...(providerStopWarning ? [providerStopWarning] : []), ...(inputInFlightWarning ? [inputInFlightWarning] : []), ...(hookResults?.warnings || []), ...lineageWarnings, ...relinkWarnings];
     // What the retire read from Git about work/ where the record did not say it (#962).
     if (repoFromGit) w.push(`the record names no repository for the work tree at ${workPath}: the retire used the one Git names for it, ${repoFromGit}; the record was not changed`);

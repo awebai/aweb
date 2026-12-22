@@ -27,6 +27,7 @@ from aweb.awid_error_handling import (
     serves_team,
     team_not_served_exception,
 )
+from aweb.connection_scope import database_connection_error
 from aweb.certificate_evidence import EvidenceMode
 from aweb.team_key_pins import (
     team_key_unverified_exception,
@@ -125,6 +126,8 @@ async def resolve_team_key(
             reading="team key resolution",
         ) from exc
     except Exception as exc:
+        if database_connection_error(exc) is not None:
+            raise
         logger.exception(
             "Unexpected AWID registry dependency error for team key resolution: %s",
             team_id,
@@ -172,12 +175,35 @@ async def revoked_certificates(
             reading="revocation check",
         ) from exc
     except Exception as exc:
+        if database_connection_error(exc) is not None:
+            raise
         logger.exception(
             "Unexpected AWID registry dependency error for revocation check: %s",
             team_id,
         )
         raise awid_dependency_http_exception(
             exc, operation="AWID team revocation check"
+        ) from exc
+
+
+async def fresh_certificate_status(
+    registry_client, team_id: str, certificate_id: str
+) -> dict[str, Any] | None:
+    """Read the exact live status and team key from the selected registry."""
+    if registry_client is None:
+        raise RegistryClientUnavailable()
+    domain, team_name = member_team_scope(team_id)
+    try:
+        return await registry_client.get_team_certificate_status_fresh(
+            domain, team_name, certificate_id, budgeted=True
+        )
+    except AWID_DEPENDENCY_ERRORS as exc:
+        raise _team_read_failure(
+            exc,
+            registry_client,
+            team_id,
+            operation="AWID certificate status check",
+            reading="certificate status check",
         ) from exc
 
 
@@ -264,6 +290,8 @@ async def registered_certificates(
             reading="certificate existence check",
         ) from exc
     except Exception as exc:
+        if database_connection_error(exc) is not None:
+            raise
         logger.exception(
             "Unexpected AWID registry dependency error for certificate existence check: %s",
             team_id,

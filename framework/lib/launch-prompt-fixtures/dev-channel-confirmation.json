@@ -33,6 +33,20 @@
       ]
     },
     {
+      "id": "aweb-dev-channel-confirmation-2",
+      "kind": "confirmation",
+      "text": "WARNING: Loading development channels --dangerously-load-development-channels is for local channel development only. Do not use this option to run channels you have downloaded off the internet. Please use --channels to run a list of approved channels. Channels: plugin:aweb-channel@awebai-marketplace ❯ 1. I am using this for local development 2. Exit enter to confirm · esc to cancel",
+      "selected": "❯ 1. I am using this for local development",
+      "provenance": [
+        {
+          "claudeVersion": "2.1.345",
+          "platform": "darwin-arm64",
+          "capturedAt": "2026-12-19T19:34:55Z",
+          "source": "test/fixtures/launch-prompts/claude-2.1.345-darwin-arm64-*.txt (aweb-adzj.30: 110x35, 80x35): Claude 2.1.345 writes its footer in lower case for the marketplace channel as well"
+        }
+      ]
+    },
+    {
       "id": "aweb-dev-channel-flag-ignored-1",
       "kind": "flag-ignored",
       "input": "none",
@@ -43,6 +57,48 @@
           "platform": "darwin-arm64",
           "capturedAt": "2026-10-11T08:56:47Z",
           "source": "test/fixtures/launch-prompts/claude-2.1.296-darwin-arm64-flag-ignored-80x24.txt (oats#917 live run at 74946384, root 9df0182b)"
+        }
+      ]
+    },
+    {
+      "id": "aweb-standing-dev-channel-confirmation-1",
+      "kind": "confirmation",
+      "text": "WARNING: Loading development channels --dangerously-load-development-channels is for local channel development only. Do not use this option to run channels you have downloaded off the internet. Please use --channels to run a list of approved channels. Channels: plugin:aweb-channel-standing@inline ❯ 1. I am using this for local development 2. Exit Enter to confirm · Esc to cancel",
+      "selected": "❯ 1. I am using this for local development",
+      "provenance": [
+        {
+          "claudeVersion": "2.1.334",
+          "platform": "darwin-arm64",
+          "capturedAt": "2026-12-10T16:35:48Z",
+          "source": "test/fixtures/launch-prompts/claude-2.1.334-darwin-arm64-standing-*.txt (aweb-adyx.25.2: 110x35, 80x35)"
+        }
+      ]
+    },
+    {
+      "id": "aweb-standing-dev-channel-confirmation-2",
+      "kind": "confirmation",
+      "text": "WARNING: Loading development channels --dangerously-load-development-channels is for local channel development only. Do not use this option to run channels you have downloaded off the internet. Please use --channels to run a list of approved channels. Channels: plugin:aweb-channel-standing@inline ❯ 1. I am using this for local development 2. Exit enter to confirm · esc to cancel",
+      "selected": "❯ 1. I am using this for local development",
+      "provenance": [
+        {
+          "claudeVersion": "2.1.346",
+          "platform": "linux-x64",
+          "capturedAt": "2026-12-12T12:01:25Z",
+          "source": "test/fixtures/launch-prompts/claude-2.1.346-linux-x64-standing-*.txt (110x35, 80x35): Claude 2.1.346 writes its footer in lower case"
+        }
+      ]
+    },
+    {
+      "id": "aweb-standing-dev-channel-flag-ignored-1",
+      "kind": "flag-ignored",
+      "input": "none",
+      "text": "--dangerously-load-development-channels ignored (plugin:aweb-channel-standing@inline) Channels are not currently available",
+      "provenance": [
+        {
+          "claudeVersion": "2.1.334",
+          "platform": "darwin-arm64",
+          "capturedAt": "2026-12-10T17:02:49Z",
+          "source": "test/fixtures/launch-prompts/claude-2.1.334-darwin-arm64-standing-flag-ignored-*.txt (aweb-adyx.25.2: 110x35, 80x35)"
         }
       ]
     }

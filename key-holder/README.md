@@ -41,8 +41,32 @@ After that, a current person can use `aw id human add --issuer URL ...` without
 an approval key when no requirement is configured. Agents, unrelated keys,
 retired people and revoked people are refused on that path.
 Local retirement applies only to enrolled people. To stop a never-enrolled
-person from adding people, the operator revokes that person's ID at the registry;
-`retire-person` has no enrollment row to retire for them.
+person from adding people, the operator revokes that person's ID at the registry
+with `revoke-person` (below); `retire-person` has no enrollment row to retire for
+them.
+
+## The operator's root acts
+
+Two private operator commands act as the organisation's root at the registry.
+They run on the holder host only, with `--registry-origin` and `--origin` like
+`issue-person`; neither has an HTTP route or is part of routine signing. Each
+shows on stderr what it is about to sign and prints what it signed.
+
+- `revoke-person --person <did:aw> [--effective-from <time>]` revokes one ID
+  that the registry holds under this organisation, at its current head. An ID
+  the registry does not hold under it is refused before anything is signed.
+  Without `--effective-from` the registry's own time is the cutoff. An earlier
+  cutoff, an ISO 8601 time with its zone, also catches the people that ID
+  invited at or after it (docs/id-certificates.md, "Revocation authority and
+  cascade"); the registry refuses a future one.
+- `recover --organisation <domain>` replaces a lost or stolen organisation key.
+  Run `init --organisation <domain>` for a new holder state first, publish its
+  key in the domain's `_awid` TXT record, then run `recover` with that state:
+  the registry makes the new key the controller only while exact DNS names it.
+  Every ID registered under the old key stops verifying, a thief's and your
+  people's alike (docs/id-certificates.md, "Namespace continuity and
+  replacement"); give your people new IDs and re-add them to their teams by
+  those IDs. The old key can issue nothing more.
 
 To require approval, the operator adds the organisation's one section to the
 existing deployment.yaml:
@@ -241,3 +265,34 @@ The image runs as UID 1001. Its state volume's `state` child is created by
 The application receives no state mount. The test component path exercises
 real DNS, AWID, PostgreSQL and Redis; its software authenticator is not evidence
 of a physical key or completion of the separate Chromium/service journey.
+
+## Routine admission to an already published own-domain team
+
+Run the responder under the protected holder's OS user. The requesting machine
+and its agents do not get the holder state, policy file or executable
+configuration. The operator installs the matching native client where those
+processes cannot replace it. The person's identity stays in its own custody.
+
+For a team whose current key is in this store, whose ordinary membership role
+is published in the organisation record and whose aweb service is registered
+and published, run one responder for the team:
+
+```sh
+aweb-key-holder --state /private/holder/state \
+  --registry-origin https://registry.example.org --origin https://holder.example.org \
+  admission --team main --service https://aweb.example.org/api \
+  --holder "example.org holder" --aweb /opt/aweb/bin/aweb
+```
+
+Use the same policy file and grading settings as the holder's issuance service
+if configured. The holder runs the native admission policy in a private worker.
+It signs the existing queue list and exact answers with the current team key and
+keeps the admission journal and signature audit under protected custody.
+Ordinary machine-delegated seat admission follows fixed policy without an extra
+approval prompt. A missing holder leaves an ordinary launch pending on the
+original request. The bare-key native wake responder remains an explicit
+alternative for teams operated in that custody model.
+
+The responder consumes an already published team's admission queue. The
+existing offline founding remains separate. In particular, the protected
+holder's current rules do not authorize signing a new organisation record.

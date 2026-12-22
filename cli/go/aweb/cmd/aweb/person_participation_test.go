@@ -44,13 +44,13 @@ func newOutsidePersonTeamWorld(t *testing.T, ctx context.Context) personTeamWorl
 	return newPersonTeamWorldWith(t, ctx, true)
 }
 
-func newPersonTeamWorldWith(t *testing.T, ctx context.Context, outside bool) personTeamWorld {
+func newPersonTeamWorldWith(t *testing.T, ctx context.Context, outside bool, serviceEnv ...string) personTeamWorld {
 	t.Helper()
 	t.Setenv("HOME", canonicalDir(t))
 	// The registry signs member standing (AW_COMMAND_STANDING), and the
 	// service requires it on every ordinary team request
 	// (AWEB_MEMBER_STANDING).
-	env := []string{"AW_COMMAND_STANDING=true", "AWEB_MEMBER_STANDING=true"}
+	env := append([]string{"AW_COMMAND_STANDING=true", "AWEB_MEMBER_STANDING=true"}, serviceEnv...)
 	idDomain, idKey := freshDomain(t), newKey(t)
 	if outside {
 		env = append(env, "AW_COMMAND_TEAM_REGISTRY_DOMAIN="+idDomain, "AW_COMMAND_TEAM_REGISTRY_CONTROLLER="+didOf(idKey))
@@ -247,7 +247,7 @@ func TestPersonInstallsTheirMembershipCertificate(t *testing.T) {
 // operands but no person selectors.
 var personCommands = map[string][]string{
 	"fetch-cert": {"id", "team", "fetch-cert", "--team", "crew", "--namespace", "new.example", "--cert-id", "c1"},
-	"connect":    {"workspace", "connect", "--service", "https://service.example/api"},
+	"connect":    {"team", "connect", "--service", "https://service.example/api"},
 	"mail send":  {"mail", "send", "--to", "seat", "--subject", "Review", "--body", "Please review"},
 	"mail inbox": {"mail", "inbox"},
 	"mail show":  {"mail", "show", "--message-id", "m1"},
@@ -261,6 +261,7 @@ var personCommands = map[string][]string{
 // anything is read; a complete selection then needs a person at a real
 // terminal, outside an agent runtime.
 func TestPersonSelectorGuards(t *testing.T) {
+	const agentRuntimeRefusal = "you are inside an agent session (OATS_INSTANCE_HOME is set)"
 	t.Setenv("HOME", canonicalDir(t))
 	decoy := filepath.Join(canonicalDir(t), "decoy")
 	if err := standinghome.WriteMarker(decoy); err != nil {
@@ -281,7 +282,7 @@ func TestPersonSelectorGuards(t *testing.T) {
 			"an explicit home":         {append(append([]string{}, selected...), "--identity-home", decoy), "", personHomeConflict},
 			"an ambient standing home": {selected, standinghome.EnvVar, personHomeConflict},
 			"an ambient aw home":       {selected, "AWEB_IDENTITY_HOME", personHomeConflict},
-			"an agent runtime":         {selected, "OATS_INSTANCE_HOME", "needs a human at a"},
+			"an agent runtime":         {selected, "OATS_INSTANCE_HOME", agentRuntimeRefusal},
 		} {
 			t.Run(command+"/"+name, func(t *testing.T) {
 				t.Setenv(standinghome.EnvVar, "")
@@ -294,7 +295,7 @@ func TestPersonSelectorGuards(t *testing.T) {
 				if exit == 0 || !strings.Contains(stdout.String(), c.refuse) {
 					t.Fatalf("exit %d, stdout %s, stderr %s; want a refusal saying %q", exit, stdout.String(), stderr.String(), c.refuse)
 				}
-				if c.refuse != "needs a human at a" && (exit != 2 || !strings.Contains(stdout.String(), `"code":"error"`)) {
+				if c.refuse != agentRuntimeRefusal && (exit != 2 || !strings.Contains(stdout.String(), `"code":"error"`)) {
 					t.Fatalf("exit %d, stdout %s; want a usage refusal", exit, stdout.String())
 				}
 			})
@@ -609,6 +610,25 @@ func TestPersonMailsTheirTeam(t *testing.T) {
 		t.Fatalf("the person's show answered %+v", got)
 	}
 
+	// Their own events say that it waits for them, and leave it unread.
+	if run := w.agentRun(t, "mail", "reply", sentID, "--body", "One more thing"); run.exit != 0 {
+		t.Fatalf("the agent's further mail: exit %d: %s", run.exit, run.stdout)
+	}
+	var events, said bytes.Buffer
+	exit := runCLI([]string{"events", "stream", "--timeout", "10", "--human", id, "--human-domain", w.person.Domain, "--json"}, &events, &said)
+	run = commandRun{stdout: events.Bytes(), stderr: said.Bytes(), exit: exit}
+	described(t, run, "aweb events stream")
+	arrived := false
+	for _, event := range eventLines(string(run.stdout)) {
+		arrived = arrived || event["type"] == string(awid.AgentEventActionableMail) && event["conversation_id"] == conversation
+	}
+	if run.exit != 0 || !arrived {
+		t.Fatalf("the person's events: exit %d: %s %s", run.exit, run.stdout, run.stderr)
+	}
+	if got := w.personRun(t, &prompts, "mail", "inbox").inbox(t); len(got.Messages) != 1 || got.Messages[0].Body != "One more thing" {
+		t.Fatalf("after the events the person's inbox shows %+v, want the unread mail", got)
+	}
+
 	run = w.personRun(t, &prompts, "mail", "reply", answerID, "--body", "Thanks")
 	reply := run.answer(t, "conversation_id", "delivered_at", "message_id", "recipient_did", "status")
 	described(t, run, fmt.Sprintf(`mail to "reply source %s"; subject "read source to determine reply subject"; body sha256 %.12x`, answerID, sha256.Sum256([]byte("Thanks"))))
@@ -680,7 +700,7 @@ func TestPersonInboxContinuesAsThePerson(t *testing.T) {
 		HasMore:    true,
 		NextCursor: "c2",
 	}
-	got := formatMailInbox(page, inboxContinuation{human: "did:aw:person", humanDomain: "person.example", showAll: true, limit: 1})
+	got := formatMailInbox(page, inboxContinuation{mailSelection: mailSelection{human: "did:aw:person", humanDomain: "person.example"}, showAll: true, limit: 1})
 	want := "Continue with: aweb mail inbox --human did:aw:person --human-domain person.example --show-all --limit 1 --cursor c2\n"
 	if !strings.HasSuffix(got, want) {
 		t.Fatalf("inbox page ends %q, want %q", got, want)

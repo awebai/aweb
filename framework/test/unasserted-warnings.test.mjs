@@ -9,7 +9,7 @@ import { cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureBase, inheritedEnv } from "./helpers/host-fixture.mjs";
 import { describeNestedTestFailure } from "./helpers/nested-test-failure.mjs";
-import unassertedWarnings, { WARNING_MARK } from "../scripts/test-warnings-reporter.mjs";
+import unassertedWarnings, { AWEB_WARNING_MARK, WARNING_MARK } from "../scripts/test-warnings-reporter.mjs";
 
 const LINE = "oats: warning: could not read your login environment (a reason no fixture expects); and nothing else";
 const HEAD = `import test from "node:test";\nimport assert from "node:assert/strict";\nimport { spawnSync } from "node:child_process";\n`;
@@ -99,11 +99,16 @@ test("the reporter reads lines, whole: one split over two events is one, and an 
     { type: "test:stderr", data: { file, message: `lf\nafter\n` } },
     { type: "test:stdout", data: { file: "/repo/test/b.test.mjs", message: `${WARNING_MARK} with no newline` } },
     { type: "test:diagnostic", data: { file, message: `${WARNING_MARK} a diagnostic is not output` } },
+    // Under aweb's launcher the same warnings say aweb, whole or unfinished.
+    { type: "test:stderr", data: { file, message: `${AWEB_WARNING_MARK} from aweb\n${AWEB_WARNING_MARK} unfin` } },
+    { type: "test:stderr", data: { file, message: `ished` } },
   ];
   const found = [];
   for await (const line of unassertedWarnings((async function* () { yield* events; })())) found.push(JSON.parse(line));
   assert.deepEqual(found, [
     { file, stream: "stderr", line: `${WARNING_MARK} first half` },
+    { file, stream: "stderr", line: `${AWEB_WARNING_MARK} from aweb` },
+    { file, stream: "stderr", line: `${AWEB_WARNING_MARK} unfinished` },
     { file: "/repo/test/b.test.mjs", stream: "stdout", line: `${WARNING_MARK} with no newline` },
   ]);
 });

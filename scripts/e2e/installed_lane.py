@@ -85,8 +85,13 @@ def world_shape(case: str, built: dict) -> dict:
         "namespaces": spec.get("namespaces", [founder_journey.DOMAIN]),
         "loss": spec["loss"],
         "services": spec.get("services"),
+        # o's server runs member standing, as server/docker-compose.own.yml does.
+        "member_standing": spec.get("member_standing", False),
+        # The manual ox's world forwards the names it does not serve, so its server reaches the live registry.
+        "forward_dns": spec.get("forward_dns", False),
+        # A founding at the default registry has its teams served. w3's is refused first, and m founds nothing.
         "server_image": built["images"]["server"]["image_id"]
-        if case in ("k", "s")
+        if case not in ("w3", "w4", "m")
         else None,
     }
 

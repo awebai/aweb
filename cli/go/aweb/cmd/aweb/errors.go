@@ -23,15 +23,23 @@ type cliErrorEnvelope struct {
 }
 
 type cliErrorBody struct {
-	Code           string `json:"code"`
-	Message        string `json:"message"`
-	HTTPStatus     int    `json:"http_status,omitempty"`
-	Detail         string `json:"detail,omitempty"`
-	Reason         string `json:"reason,omitempty"`
-	Classification string `json:"classification,omitempty"`
+	Code              string  `json:"code"`
+	Message           string  `json:"message"`
+	HTTPStatus        int     `json:"http_status,omitempty"`
+	Detail            string  `json:"detail,omitempty"`
+	Reason            string  `json:"reason,omitempty"`
+	Classification    string  `json:"classification,omitempty"`
+	RetryAfterSeconds *uint64 `json:"retry_after_seconds,omitempty"`
 }
 
 func errorEnvelope(err error, message string) cliErrorEnvelope {
+	var ownerStatus *ownerIdentityStatusError
+	if errors.As(err, &ownerStatus) {
+		return cliErrorEnvelope{Error: cliErrorBody{
+			Code: ownerStatus.code, Message: message, HTTPStatus: ownerStatus.httpStatus,
+			RetryAfterSeconds: ownerStatus.retryAfterSeconds,
+		}}
+	}
 	detail := awid.DescribeError(err)
 	body := cliErrorBody{Code: detail.Code, Message: message, HTTPStatus: detail.HTTPStatus, Detail: detail.Detail, Reason: detail.Reason}
 	var coded *codedError
@@ -41,6 +49,9 @@ func errorEnvelope(err error, message string) cliErrorEnvelope {
 	var classified *classifiedError
 	if errors.As(err, &classified) {
 		body.Classification = classified.classification
+	}
+	if grant := awid.GrantRefusalCode(err); grant != "" {
+		body.Code = grant
 	}
 	return cliErrorEnvelope{Error: body}
 }
@@ -101,7 +112,10 @@ func codedRefusalText(err error, msg string) string {
 // reportCLIError reports a failed command: always on stderr, and under --json
 // as one envelope on stdout unless the command already printed output.
 func reportCLIError(stdout *trackedWriter, stderr io.Writer, err error, asJSON bool) error {
-	msg := codedRefusalText(err, err.Error())
+	msg := notSignedInText(err, codedRefusalText(err, err.Error()))
+	if grant := awid.GrantRefusalCode(err); grant != "" {
+		msg = grantEndedText(grant, err)
+	}
 	// The message may carry a server's text: terminal controls are escaped,
 	// as aw's writeCLIError does.
 	fmt.Fprintln(stderr, termtext.Body(msg))
@@ -135,4 +149,13 @@ func (t *trackedWriter) Write(p []byte) (int, error) {
 		t.written = true
 	}
 	return t.w.Write(p)
+}
+
+// grantEndedText is a grant refusal told as what it is (aweb-adyx.11.12): the
+// code a seat stops on and the server's words, whatever request met it first.
+// The context a caller wrapped around it, a recipient lookup's or its advice
+// to retry or to use another address, cannot help a grant that ended, so it
+// is dropped.
+func grantEndedText(code string, err error) string {
+	return code + ": " + awid.DescribeError(err).Detail
 }

@@ -1,15 +1,17 @@
-"""Recovery/rotation through real DNS, signed HTTP, PostgreSQL and Redis."""
+"""Recovery/rotation through DNS answers, signed HTTP, PostgreSQL and Redis."""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 from types import SimpleNamespace
 
 import dns.asyncresolver
 import dns.flags
 import dns.message
+import dns.nameserver
 import dns.rcode
 import dns.rrset
 from httpx import ASGITransport, AsyncClient
@@ -49,16 +51,13 @@ def child_certificate(name):
     return sign(fields, signer)
 
 
-class NamespaceDNS(asyncio.DatagramProtocol):
-    """Real authoritative UDP answers; absent child records inherit the parent."""
+class NamespaceDNS:
+    """Authoritative answers; absent child records inherit the parent."""
 
     def __init__(self):
         self.records = {PARENT: "depth1"}
 
-    def connection_made(self, transport):
-        self.transport = transport
-
-    def datagram_received(self, wire, peer):
+    def answer(self, wire):
         query = dns.message.from_wire(wire)
         answer = dns.message.make_response(query)
         answer.flags |= dns.flags.AA
@@ -73,7 +72,43 @@ class NamespaceDNS(asyncio.DatagramProtocol):
                     query.question[0].name, 0, "IN", "TXT", '"' + value + '"'
                 )
             )
-        self.transport.sendto(answer.to_wire(), peer)
+        return answer.to_wire()
+
+
+class Here(dns.nameserver.Nameserver):
+    """The resolver's nameserver, answering in place.
+
+    Nothing is sent and nothing waits, so a pause of the machine cannot lose an
+    answer. The resolver still reads each answer off the wire.
+    """
+
+    def __init__(self, authority):
+        self.authority = authority
+
+    def __str__(self):
+        return "here"
+
+    def kind(self):
+        return "here"
+
+    def is_always_max_size(self):
+        return True
+
+    def answer_nameserver(self):
+        return "here"
+
+    def answer_port(self):
+        return 0
+
+    async def async_query(self, request, *_args, **_kwargs):
+        return dns.message.from_wire(self.authority.answer(request.to_wire()))
+
+
+def resolver_at(authority):
+    resolver = dns.asyncresolver.Resolver(configure=False)
+    resolver.nameservers = [Here(authority)]
+    resolver.lifetime = math.inf
+    return resolver
 
 
 def parent_headers(parent, domain, child, *, recovery=False):
@@ -171,50 +206,53 @@ def unavailable(response):
 async def delegation_world(awid_db_infra, manual_clock, monkeypatch):
     monkeypatch.delenv("AWID_SKIP_DNS_VERIFY", raising=False)
     authority = NamespaceDNS()
-    channel, _ = await asyncio.get_running_loop().create_datagram_endpoint(
-        lambda: authority, local_addr=("127.0.0.1", 0)
+    monkeypatch.setattr(dns.asyncresolver, "default_resolver", resolver_at(authority))
+    redis_url = os.environ.get("AWID_REDIS_URL") or os.environ.get(
+        "REDIS_URL", "redis://127.0.0.1:6379/0"
     )
-    resolver = dns.asyncresolver.Resolver(configure=False)
-    resolver.nameservers, resolver.port = (
-        ["127.0.0.1"],
-        channel.get_extra_info("sockname")[1],
-    )
-    resolver.timeout, resolver.lifetime = 0.3, 1
-    monkeypatch.setattr(dns.asyncresolver, "default_resolver", resolver)
-    try:
-        redis_url = os.environ.get("AWID_REDIS_URL") or os.environ.get(
-            "REDIS_URL", "redis://127.0.0.1:6379/0"
+    async with Redis.from_url(redis_url) as redis:
+        app = create_app(
+            db_infra=awid_db_infra,
+            redis=redis,
+            rate_limiter=MemoryFixedWindowRateLimiter(),
         )
-        async with Redis.from_url(redis_url) as redis:
-            app = create_app(
-                db_infra=awid_db_infra,
-                redis=redis,
-                rate_limiter=MemoryFixedWindowRateLimiter(),
-            )
-            app.state.id_tree_clock = manual_clock
-            async with app.router.lifespan_context(app):
-                async with AsyncClient(
-                    transport=ASGITransport(app), base_url=ORIGIN
-                ) as client:
-                    client.app = app
-                    tree = Tree(client, manual_clock)
-                    world = SimpleNamespace(
-                        tree=tree, dns=authority, db=awid_db_infra.get_manager("aweb")
+        app.state.id_tree_clock = manual_clock
+        async with app.router.lifespan_context(app):
+            async with AsyncClient(
+                transport=ASGITransport(app), base_url=ORIGIN
+            ) as client:
+                client.app = app
+                tree = Tree(client, manual_clock)
+                world = SimpleNamespace(
+                    tree=tree, dns=authority, db=awid_db_infra.get_manager("aweb")
+                )
+                # Tree.root/exact_dns install synthetic authority; never use them here.
+                ok(await tree.register_namespace("depth1", domain=PARENT))
+                ok(await register_child(world))
+                await tree.did("alice")
+                ok(
+                    await tree.register(
+                        [child_certificate("alice")],
+                        when=at("2026-10-26T00:01:00Z"),
                     )
-                    # Tree.root/exact_dns install synthetic authority; never use them here.
-                    ok(await tree.register_namespace("depth1", domain=PARENT))
-                    ok(await register_child(world))
-                    await tree.did("alice")
-                    ok(
-                        await tree.register(
-                            [child_certificate("alice")],
-                            when=at("2026-10-26T00:01:00Z"),
-                        )
-                    )
-                    tree.clock.now = at("2026-10-26T00:10:00Z")
-                    yield world
-    finally:
-        channel.close()
+                )
+                tree.clock.now = at("2026-10-26T00:10:00Z")
+                yield world
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", [recover, rotate], ids=["recovery", "consent"])
+async def test_controller_changes_spend_the_namespaces_budget(delegation_world, change):
+    world = delegation_world
+    limiter = world.tree.client.app.state.rate_limiter
+    limiter._counts.clear()
+
+    ok(await change(world))
+
+    # Entries are (window, count, reset); read the count as test_signer_rate_limits does.
+    assert {key: entry[1] for key, entry in limiter._counts.items() if entry[1]} == {
+        f"namespace_rotate_signer:namespace:{PARENT}": 1
+    }
 
 
 @consumes("namespace-recovery-withdraws-delegations-and-explicit-restore")
@@ -470,8 +508,10 @@ async def test_old_parent_registration_waiting_behind_recovery_is_refused(
 ):
     world = delegation_world
     async with world.db.transaction() as holder:
-        await holder.fetch_one(
-            "SELECT * FROM {{tables.dns_namespaces}} WHERE domain=$1 FOR UPDATE", PARENT
+        # Recovery touches epochs in its writing transaction, after charging
+        # the signer. The earlier authority check can finish while this is held.
+        await holder.execute(
+            "LOCK TABLE {{tables.id_namespace_epochs}} IN ACCESS EXCLUSIVE MODE"
         )
         recovery = asyncio.create_task(recover(world))
         await wait_until_blocked_on_lock(world.db, recovery)

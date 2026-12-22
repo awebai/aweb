@@ -9,13 +9,14 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 from awid_service.deps import get_db as get_db_infra
+from awid_service.id_revocation import revoked_through_chain
 from awid_service.id_tree_clock import app_clock, serialization_time
 from awid_service.standing_feed import (
     MemberStandingStatement,
     StandingSigner,
     sign_member_standing,
 )
-from awid.ratelimit import count_signer, rate_limit_dep
+from awid.ratelimit import SignerCharge, rate_limit_dep, write_with_signer_charge
 from awid.did import (
     public_key_from_did,
     stable_id_from_public_key,
@@ -27,6 +28,7 @@ from awid.log import (
     sha256_hex as awid_sha256_hex,
 )
 from awid.e2ee_keys import encryption_key_id, validate_encryption_key_assertion
+from awid.id_certificates import ID_CHAIN_MAX_DEPTH
 from awid.signing import verify_did_key_signature
 from awid.pagination import encode_cursor, validate_pagination_params
 from awid_service.routes.dns_addresses import (
@@ -318,6 +320,11 @@ async def register_did(request: Request, req: DidRegisterRequest) -> dict:
             )
         except Exception as exc:
             raise HTTPException(status_code=401, detail="invalid proof") from exc
+        # The signed entry must commit to this did:aw and key's own state: the
+        # row stores the canonical state_hash, and verifiers recompute
+        # entry_hash from the stored fields, as update_did already requires.
+        if req.state_hash != state_hash:
+            raise HTTPException(status_code=400, detail="state_hash mismatch")
         await tx.execute(
             """
             INSERT INTO {{tables.did_aw_mappings}}
@@ -464,90 +471,96 @@ async def publish_encryption_key(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     db = await _db(request)
-    async with db.transaction() as tx:
-        row = await tx.fetch_one(
-            """
-            SELECT did_aw, current_did_key
-            FROM {{tables.did_aw_mappings}}
-            WHERE did_aw = $1
-            """,
-            did_aw,
-        )
-        if row is None:
-            raise HTTPException(status_code=404, detail="did_aw not found")
 
-        try:
-            canonical, assertion_created_at, not_before_at, expires_at = (
-                _validate_encryption_assertion(
-                    assertion,
-                    did_aw=did_aw,
-                    current_did_key=row["current_did_key"],
-                    now=_now(),
-                )
+    async def write(charge: SignerCharge) -> EncryptionKeyAssertion:
+        async with db.transaction() as tx:
+            # Serialize the replay decision with other publishers and key rotations.
+            row = await tx.fetch_one(
+                """
+                SELECT did_aw, current_did_key
+                FROM {{tables.did_aw_mappings}}
+                WHERE did_aw = $1
+                FOR UPDATE
+                """,
+                did_aw,
             )
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            if row is None:
+                raise HTTPException(status_code=404, detail="did_aw not found")
 
-        # Anyone can resend a published assertion, so only a key's first one is
-        # the identity's. Neither its signature, its age nor the key ID it
-        # gives says which it is: a signature and an ID have many spellings,
-        # and an older assertion resent replaces a newer.
-        if not await tx.fetch_value(
-            """
-            SELECT EXISTS (SELECT 1 FROM {{tables.identity_encryption_keys}}
-            WHERE did_aw = $1 AND encryption_key_id = $2)
-            """,
-            did_aw,
-            encryption_key_id(assertion.encryption_public_key),
-        ):
-            await count_signer(request, did_aw)
+            try:
+                canonical, assertion_created_at, not_before_at, expires_at = (
+                    _validate_encryption_assertion(
+                        assertion,
+                        did_aw=did_aw,
+                        current_did_key=row["current_did_key"],
+                        now=_now(),
+                    )
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-        await tx.execute(
-            """
-            INSERT INTO {{tables.identity_encryption_keys}}
-                (did_aw, encryption_key_id, encryption_public_key, algorithm,
-                 identity_did, identity_stable_id, assertion_custody, assertion_signature,
-                 assertion_canonical, created_at_text, not_before_text,
-                 expires_at_text, assertion_created_at, not_before_at,
-                 expires_at, previous_encryption_key_id, published_at)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,NOW())
-            ON CONFLICT (did_aw, encryption_key_id) DO UPDATE SET
-                encryption_public_key = EXCLUDED.encryption_public_key,
-                algorithm = EXCLUDED.algorithm,
-                identity_did = EXCLUDED.identity_did,
-                identity_stable_id = EXCLUDED.identity_stable_id,
-                assertion_custody = EXCLUDED.assertion_custody,
-                assertion_signature = EXCLUDED.assertion_signature,
-                assertion_canonical = EXCLUDED.assertion_canonical,
-                created_at_text = EXCLUDED.created_at_text,
-                not_before_text = EXCLUDED.not_before_text,
-                expires_at_text = EXCLUDED.expires_at_text,
-                assertion_created_at = EXCLUDED.assertion_created_at,
-                not_before_at = EXCLUDED.not_before_at,
-                expires_at = EXCLUDED.expires_at,
-                previous_encryption_key_id = EXCLUDED.previous_encryption_key_id,
-                published_at = NOW(),
-                revoked_at = NULL
-            """,
-            did_aw,
-            assertion.encryption_key_id,
-            assertion.encryption_public_key,
-            assertion.algorithm,
-            assertion.identity_did,
-            assertion.identity_stable_id,
-            assertion.custody,
-            assertion.signature,
-            canonical.decode("utf-8"),
-            assertion.created_at,
-            assertion.not_before,
-            assertion.expires_at,
-            assertion_created_at,
-            not_before_at,
-            expires_at,
-            assertion.previous_encryption_key_id,
-        )
+            # Anyone can resend a published assertion, so only a key's first one is
+            # the identity's. Neither its signature, its age nor the key ID it
+            # gives says which it is: a signature and an ID have many spellings,
+            # and an older assertion resent replaces a newer.
+            if not await tx.fetch_value(
+                """
+                SELECT EXISTS (SELECT 1 FROM {{tables.identity_encryption_keys}}
+                WHERE did_aw = $1 AND encryption_key_id = $2)
+                """,
+                did_aw,
+                encryption_key_id(assertion.encryption_public_key),
+            ):
+                await charge(did_aw)
 
-    return assertion
+            await tx.execute(
+                """
+                INSERT INTO {{tables.identity_encryption_keys}}
+                    (did_aw, encryption_key_id, encryption_public_key, algorithm,
+                     identity_did, identity_stable_id, assertion_custody, assertion_signature,
+                     assertion_canonical, created_at_text, not_before_text,
+                     expires_at_text, assertion_created_at, not_before_at,
+                     expires_at, previous_encryption_key_id, published_at)
+                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,NOW())
+                ON CONFLICT (did_aw, encryption_key_id) DO UPDATE SET
+                    encryption_public_key = EXCLUDED.encryption_public_key,
+                    algorithm = EXCLUDED.algorithm,
+                    identity_did = EXCLUDED.identity_did,
+                    identity_stable_id = EXCLUDED.identity_stable_id,
+                    assertion_custody = EXCLUDED.assertion_custody,
+                    assertion_signature = EXCLUDED.assertion_signature,
+                    assertion_canonical = EXCLUDED.assertion_canonical,
+                    created_at_text = EXCLUDED.created_at_text,
+                    not_before_text = EXCLUDED.not_before_text,
+                    expires_at_text = EXCLUDED.expires_at_text,
+                    assertion_created_at = EXCLUDED.assertion_created_at,
+                    not_before_at = EXCLUDED.not_before_at,
+                    expires_at = EXCLUDED.expires_at,
+                    previous_encryption_key_id = EXCLUDED.previous_encryption_key_id,
+                    published_at = NOW(),
+                    revoked_at = NULL
+                """,
+                did_aw,
+                assertion.encryption_key_id,
+                assertion.encryption_public_key,
+                assertion.algorithm,
+                assertion.identity_did,
+                assertion.identity_stable_id,
+                assertion.custody,
+                assertion.signature,
+                canonical.decode("utf-8"),
+                assertion.created_at,
+                assertion.not_before,
+                assertion.expires_at,
+                assertion_created_at,
+                not_before_at,
+                expires_at,
+                assertion.previous_encryption_key_id,
+            )
+
+        return assertion
+
+    return await write_with_signer_charge(request, write)
 
 
 @router.get(
@@ -708,20 +721,45 @@ async def get_full(
     signer: StandingSigner | None = request.app.state.standing_signer
     observed = clock() if signer is not None else None
     # The mapping, the identity's current registered ID certificate with its
-    # handle and revocation, and the feed head share one snapshot.
+    # handle and revocation, its current chain's revocations and the feed head
+    # share one snapshot. A statement under a revoked ancestor is not signed
+    # (docs/awid-sot.md, the commit rule).
     row = await db.fetch_one(
         """
+        WITH RECURSIVE chain(id, kind, registered_at, parent_kind, parent_id, depth) AS (
+            SELECT c.id, c.kind, c.registered_at, c.parent_kind, c.parent_id, 0
+            FROM {{tables.id_certificates}} c
+            WHERE c.id = $1 AND c.superseded_at IS NULL
+            UNION ALL
+            SELECT p.id, p.kind, p.registered_at, p.parent_kind, p.parent_id,
+                   ch.depth + 1
+            FROM {{tables.id_certificates}} p
+            JOIN chain ch ON p.id = ch.parent_id
+            WHERE ch.parent_kind = 'identity' AND p.superseded_at IS NULL
+              AND ch.depth < $2
+        )
         SELECT m.did_aw, m.current_did_key, m.created_at, m.updated_at,
                c.signed_json, c.standing_handle, c.standing_handle_ended,
-               i.revoked_at, feed.position AS standing_cut
+               i.revoked_at, feed.position AS standing_cut,
+               chain_rows.kinds AS chain_kinds,
+               chain_rows.registered AS chain_registered,
+               chain_rows.cutoffs AS chain_cutoffs
         FROM {{tables.did_aw_mappings}} m
         LEFT JOIN {{tables.id_certificates}} c
             ON c.id = m.did_aw AND c.superseded_at IS NULL
         LEFT JOIN {{tables.id_identities}} i ON i.id = m.did_aw
         LEFT JOIN {{tables.standing_feed_head}} feed ON feed.singleton
+        LEFT JOIN LATERAL (
+            SELECT array_agg(ch.kind ORDER BY ch.depth) AS kinds,
+                   array_agg(ch.registered_at ORDER BY ch.depth) AS registered,
+                   array_agg(r.effective_from ORDER BY ch.depth) AS cutoffs
+            FROM chain ch
+            JOIN {{tables.id_identities}} r ON r.id = ch.id
+        ) chain_rows ON TRUE
         WHERE m.did_aw = $1
         """,
         did_aw,
+        ID_CHAIN_MAX_DEPTH,
     )
     if row is None:
         raise HTTPException(status_code=404, detail="not found")
@@ -734,6 +772,7 @@ async def get_full(
         and observed is not None
         and row["signed_json"] is not None
         and row["revoked_at"] is None
+        and not revoked_through_chain(_chain_path(row))
         and not row["standing_handle_ended"]
         and row["standing_cut"] is not None
     ):
@@ -757,6 +796,19 @@ async def get_full(
         updated_at=row["updated_at"],
         standing=standing,
     )
+
+
+def _chain_path(row) -> list[dict]:
+    """The /full row's current chain, from the ID up."""
+    return [
+        {"kind": kind, "registered_at": registered, "effective_from": cutoff}
+        for kind, registered, cutoff in zip(
+            row["chain_kinds"] or (),
+            row["chain_registered"] or (),
+            row["chain_cutoffs"] or (),
+            strict=True,
+        )
+    ]
 
 
 @router.get(
@@ -813,120 +865,126 @@ async def update_mapping(request: Request, did_aw: str, req: DidUpdateRequest) -
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     db = await _db(request)
-    async with db.transaction() as tx:
-        # The mapping row serializes this rotation with registrations that
-        # select this identity's current key as an issuer or subject key.
-        row = await tx.fetch_one(
-            """
-            SELECT did_aw, current_did_key
-            FROM {{tables.did_aw_mappings}}
-            WHERE did_aw = $1
-            FOR UPDATE
-            """,
-            did_aw,
-        )
-        if row is None:
-            raise HTTPException(status_code=404, detail="not found")
 
-        previous_did_key = row["current_did_key"]
-        if req.new_did_key == previous_did_key:
-            raise HTTPException(
-                status_code=400, detail="rotate_key requires a different did:key"
+    async def write(charge: SignerCharge) -> dict:
+        async with db.transaction() as tx:
+            # The mapping row serializes this rotation with registrations that
+            # select this identity's current key as an issuer or subject key.
+            row = await tx.fetch_one(
+                """
+                SELECT did_aw, current_did_key
+                FROM {{tables.did_aw_mappings}}
+                WHERE did_aw = $1
+                FOR UPDATE
+                """,
+                did_aw,
             )
-        if req.authorized_by != previous_did_key:
-            raise HTTPException(
-                status_code=401, detail="authorized_by must be current did:key"
+            if row is None:
+                raise HTTPException(status_code=404, detail="not found")
+
+            previous_did_key = row["current_did_key"]
+            if req.new_did_key == previous_did_key:
+                raise HTTPException(
+                    status_code=400, detail="rotate_key requires a different did:key"
+                )
+            if req.authorized_by != previous_did_key:
+                raise HTTPException(
+                    status_code=401, detail="authorized_by must be current did:key"
+                )
+
+            last = await tx.fetch_one(
+                """
+                SELECT seq, entry_hash, created_at
+                FROM {{tables.did_aw_log}}
+                WHERE did_aw = $1
+                ORDER BY seq DESC
+                LIMIT 1
+                """,
+                did_aw,
+            )
+            if last is None:
+                raise HTTPException(status_code=500, detail="missing audit log head")
+
+            next_seq = last["seq"] + 1
+            prev_entry_hash = last["entry_hash"]
+            if req.seq != next_seq:
+                raise HTTPException(status_code=409, detail="seq mismatch")
+            if req.prev_entry_hash != prev_entry_hash:
+                raise HTTPException(status_code=409, detail="prev_entry_hash mismatch")
+
+            state_hash = awid_identity_state_hash(
+                did_aw=did_aw, current_did_key=req.new_did_key
+            )
+            if state_hash != req.state_hash:
+                raise HTTPException(status_code=400, detail="state_hash mismatch")
+
+            entry_payload = awid_log_entry_payload(
+                did_aw=did_aw,
+                seq=next_seq,
+                operation=req.operation,
+                previous_did_key=previous_did_key,
+                new_did_key=req.new_did_key,
+                prev_entry_hash=prev_entry_hash,
+                state_hash=state_hash,
+                authorized_by=req.authorized_by,
+                timestamp=req.timestamp,
+            )
+            entry_hash = awid_sha256_hex(entry_payload)
+
+            try:
+                verify_did_key_signature(
+                    did_key=req.authorized_by,
+                    payload=entry_payload,
+                    signature_b64=req.signature,
+                )
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=401, detail="invalid signature"
+                ) from exc
+            await charge(did_aw)
+
+            rotated_at = serialization_time(
+                app_clock(request.app),
+                last["created_at"],
+                await _latest_tree_event_for_key_holder(tx, did_aw),
+            )
+            await tx.execute(
+                """
+                UPDATE {{tables.did_aw_mappings}}
+                SET current_did_key = $2,
+                    updated_at = $3
+                WHERE did_aw = $1
+                """,
+                did_aw,
+                req.new_did_key,
+                rotated_at,
             )
 
-        last = await tx.fetch_one(
-            """
-            SELECT seq, entry_hash, created_at
-            FROM {{tables.did_aw_log}}
-            WHERE did_aw = $1
-            ORDER BY seq DESC
-            LIMIT 1
-            """,
-            did_aw,
-        )
-        if last is None:
-            raise HTTPException(status_code=500, detail="missing audit log head")
-
-        next_seq = last["seq"] + 1
-        prev_entry_hash = last["entry_hash"]
-        if req.seq != next_seq:
-            raise HTTPException(status_code=409, detail="seq mismatch")
-        if req.prev_entry_hash != prev_entry_hash:
-            raise HTTPException(status_code=409, detail="prev_entry_hash mismatch")
-
-        state_hash = awid_identity_state_hash(
-            did_aw=did_aw, current_did_key=req.new_did_key
-        )
-        if state_hash != req.state_hash:
-            raise HTTPException(status_code=400, detail="state_hash mismatch")
-
-        entry_payload = awid_log_entry_payload(
-            did_aw=did_aw,
-            seq=next_seq,
-            operation=req.operation,
-            previous_did_key=previous_did_key,
-            new_did_key=req.new_did_key,
-            prev_entry_hash=prev_entry_hash,
-            state_hash=state_hash,
-            authorized_by=req.authorized_by,
-            timestamp=req.timestamp,
-        )
-        entry_hash = awid_sha256_hex(entry_payload)
-
-        try:
-            verify_did_key_signature(
-                did_key=req.authorized_by,
-                payload=entry_payload,
-                signature_b64=req.signature,
+            await tx.execute(
+                """
+                INSERT INTO {{tables.did_aw_log}}
+                    (did_aw, seq, operation, previous_did_key, new_did_key,
+                     prev_entry_hash, entry_hash, state_hash, authorized_by, signature,
+                     timestamp, created_at)
+                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+                """,
+                did_aw,
+                next_seq,
+                req.operation,
+                previous_did_key,
+                req.new_did_key,
+                prev_entry_hash,
+                entry_hash,
+                state_hash,
+                req.authorized_by,
+                req.signature,
+                req.timestamp,
+                rotated_at,
             )
-        except Exception as exc:
-            raise HTTPException(status_code=401, detail="invalid signature") from exc
-        await count_signer(request, did_aw)
 
-        rotated_at = serialization_time(
-            app_clock(request.app),
-            last["created_at"],
-            await _latest_tree_event_for_key_holder(tx, did_aw),
-        )
-        await tx.execute(
-            """
-            UPDATE {{tables.did_aw_mappings}}
-            SET current_did_key = $2,
-                updated_at = $3
-            WHERE did_aw = $1
-            """,
-            did_aw,
-            req.new_did_key,
-            rotated_at,
-        )
+        return {"updated": True}
 
-        await tx.execute(
-            """
-            INSERT INTO {{tables.did_aw_log}}
-                (did_aw, seq, operation, previous_did_key, new_did_key,
-                 prev_entry_hash, entry_hash, state_hash, authorized_by, signature,
-                 timestamp, created_at)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
-            """,
-            did_aw,
-            next_seq,
-            req.operation,
-            previous_did_key,
-            req.new_did_key,
-            prev_entry_hash,
-            entry_hash,
-            state_hash,
-            req.authorized_by,
-            req.signature,
-            req.timestamp,
-            rotated_at,
-        )
-
-    return {"updated": True}
+    return await write_with_signer_charge(request, write)
 
 
 async def _latest_tree_event_for_key_holder(tx, did_aw: str):

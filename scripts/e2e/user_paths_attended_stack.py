@@ -123,15 +123,13 @@ ROWS = [
     ),
     (
         "the seat start completes: the installed aweb.messaging connected the"
-        " machine-issued seat to the customer's team at its service and"
-        " registered its delivery as session, by external-session",
+        " machine-issued seat to the customer's team at its service, and its launch"
+        " on Claude loads aweb's channel, which delivers its mail",
         [
             ("seat_connect", "status", "=connected"),
             ("seat_connect", "team_id", "team_id"),
-            ("seat_wake", "registered", "=true"),
-            ("seat_wake", "team_id", "team_id"),
-            ("seat_wake", "delivery", "=session"),
-            ("seat_wake", "runtime_delivery", "=external-session"),
+            ("seat_channel", "loaded", "=true"),
+            ("seat_channel", "delivery", "=channel"),
         ],
     ),
     (
@@ -514,17 +512,14 @@ def seat_readback(stages, keeps):
     if spawn.get("ok"):
         files = spawn["answer"]["files"]
         connect = files.get("09-result.json") or {}
-        wake = files.get("10-result.json") or {}
+        hooks = spawn["answer"]["launch"].get("hooks") or {}
         readback["seat_connect"] = dict(
             status=connect.get("status"), team_id=connect.get("team_id")
         )
-        readback["seat_wake"] = dict(
-            registered=str(
-                wake.get("status") in ("registered", "already_registered")
-            ).lower(),
-            team_id=wake.get("team_id"),
-            delivery=wake.get("delivery"),
-            runtime_delivery=wake.get("runtime_delivery"),
+        loads = (hooks.get("launch") or {}).get("claude", "").split()
+        readback["seat_channel"] = dict(
+            loaded=str("plugin:aweb-channel-standing@inline" in loads).lower(),
+            delivery=(hooks.get("env") or {}).get("AWEB_DELIVERY"),
         )
         keeps["seat_did"] = spawn["answer"]["seat_did"]
     exchange = stages.get("exchange") or {}

@@ -200,13 +200,20 @@ def verify_statement(
 class FeedView:
     """One issuer's applied feed, published to admission as one coherent view."""
 
-    def __init__(self, *, issuer: str, registry_key: bytes) -> None:
+    def __init__(
+        self, *, issuer: str, registry_key: bytes, max_denies: int | None = None
+    ) -> None:
         self.issuer = issuer
         self.registry_key = registry_key
+        self._max_denies = max_denies
         self._lock = threading.Lock()
         self._floor: int | None = None
         self._applied: int | None = None
         self._complete = False
+        # True once a complete head has been applied: the view is no longer
+        # cold, though a gap or a key change can make it incomplete or stale.
+        self._established = False
+        self._overflow_cut = 0
         # The signed times of complete heads this view has applied.
         self._observations: frozenset[datetime] = frozenset()
         self._denies: dict[str, datetime] = {}
@@ -230,6 +237,11 @@ class FeedView:
             self.registry_key = registry_key
             self.generation += 1
             self._observations = frozenset()
+
+    def established(self) -> bool:
+        """Whether this view has applied a complete head since it was created."""
+        with self._lock:
+            return self._established
 
     def resume_after(self) -> int | None:
         """The position the next range read starts after, or None when cold."""
@@ -293,6 +305,25 @@ class FeedView:
                 if cut == applied and observed_at is not None:
                     self._observe(observed_at, now)
                 return
+            if now is not None:
+                # Only once the earliest possible time proves it expired.
+                while self._expiry and self._expiry[0][0] <= now.earliest:
+                    until, handle = heapq.heappop(self._expiry)
+                    if self._denies.get(handle) == until:
+                        del self._denies[handle]
+            if (
+                self._max_denies is not None
+                and max(len(self._denies), len(self._expiry)) + len(handles)
+                > self._max_denies
+            ):
+                # Keep the prefix and live denies. A replay signed before this
+                # range cannot restore readiness while the range is unapplied.
+                self._complete = False
+                self._overflow_cut = max(self._overflow_cut, cut)
+                raise _refuse(
+                    StandingRefusalReason.BAD_RANGE,
+                    "the registry's feed exceeds the retained deny limit",
+                )
             if self._applied is None:
                 self._floor = 0
             # Each handle committed before this read reached us, so before the
@@ -312,15 +343,17 @@ class FeedView:
                 if until is not _RETAIN_WITHOUT_BOUND:
                     heapq.heappush(self._expiry, (until, handle))
             self._applied = cut
-            if observed_at is not None:
+            if observed_at is not None and cut >= self._overflow_cut:
+                if not self._established:
+                    logger.info(
+                        "Standing feed %s: first complete head at %d observed at %s",
+                        self.issuer,
+                        cut,
+                        observed_at.isoformat(),
+                    )
                 self._complete = True
+                self._established = True
                 self._observe(observed_at, now)
-            if now is not None:
-                # Only once the earliest possible time proves it expired.
-                while self._expiry and self._expiry[0][0] <= now.earliest:
-                    until, handle = heapq.heappop(self._expiry)
-                    if self._denies.get(handle) == until:
-                        del self._denies[handle]
 
     def _observe(self, observed_at: datetime, now: TimeInterval | None) -> None:
         """Keep an applied head's time beside the earlier ones still in use.
@@ -409,6 +442,10 @@ class RegistryFeedReader:
         )
 
 
+# What a feed sync can fail with: the view is left as it was.
+SYNC_ERRORS = (RegistryError, httpx.HTTPError, ValueError, StandingRefusal)
+
+
 class FeedFollower:
     """Follow one registry's feed in the background for one process.
 
@@ -429,6 +466,7 @@ class FeedFollower:
         reader,
         clock: Callable[[], TimeInterval | None],
         pinned_key: bytes | None = None,
+        max_denies: int | None = None,
         key_retry: timedelta = timedelta(minutes=1),
         monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -437,6 +475,7 @@ class FeedFollower:
         self._reader = reader
         self._clock = clock
         self._pinned = pinned_key is not None
+        self._max_denies = max_denies
         self._key_retry = key_retry
         self._key_read_at: float | None = None
         # Refresh requests, counted: a read serves only those made before
@@ -444,8 +483,15 @@ class FeedFollower:
         self._refresh_requests = 0
         self._refresh_served = 0
         self.registry_key: bytes | None = pinned_key
-        self.view: FeedView | None = (
-            FeedView(issuer=issuer, registry_key=pinned_key) if pinned_key else None
+        self.view: FeedView | None = self._new_view(pinned_key) if pinned_key else None
+        # The one sync in flight, shared by the background loop and by cold
+        # requests waiting on it, and how many have started.
+        self._sync: asyncio.Task | None = None
+        self._syncs_started = 0
+
+    def _new_view(self, key: bytes) -> FeedView:
+        return FeedView(
+            issuer=self.issuer, registry_key=key, max_denies=self._max_denies
         )
 
     async def _read_key(self) -> bytes:
@@ -463,10 +509,15 @@ class FeedFollower:
             return False
         self._key_read_at = started
         key = await self._read_key()
+        logger.info(
+            "Standing feed %s: key read %s",
+            self.issuer,
+            "unchanged" if key == self.registry_key else "applied",
+        )
         if key != self.registry_key:
             self.registry_key = key
             if self.view is None:
-                self.view = FeedView(issuer=self.issuer, registry_key=key)
+                self.view = self._new_view(key)
             else:
                 self.view.rekey(key)
         return True
@@ -483,7 +534,41 @@ class FeedFollower:
     def anchor(self, statement: Statement) -> None:
         """Start a cold view at a verified, unexpired statement's cut."""
         if self.view is not None and statement.issuer == self.issuer:
+            logger.info(
+                "Standing feed %s: admission floor at %d", self.issuer, statement.cut
+            )
             self.view.begin_at_floor(statement.cut)
+
+    def cold(self) -> bool:
+        """Whether the key is unknown or no complete head has been applied."""
+        view = self.view
+        return self.registry_key is None or view is None or not view.established()
+
+    async def catch_up(self) -> None:
+        """Complete one sync started after this call; concurrent callers share it.
+
+        A sync already running when this is called may have started before the
+        caller's anchor, so it is waited out and a new one runs. Cancelling a
+        caller leaves the shared sync running.
+        """
+        started = self._syncs_started
+        while True:
+            task = self._sync
+            if task is None or task.done():
+                self._syncs_started += 1
+                task = self._sync = asyncio.get_running_loop().create_task(
+                    self.sync_once()
+                )
+                # Retrieved here, so a sync whose callers all left logs nothing.
+                task.add_done_callback(
+                    lambda done: done.cancelled() or done.exception()
+                )
+                await asyncio.shield(task)
+                return
+            if self._syncs_started > started:
+                await asyncio.shield(task)
+                return
+            await asyncio.wait({task})
 
     async def sync_once(self) -> None:
         """Read and apply ranges from the applied position through the head."""
@@ -503,6 +588,12 @@ class FeedFollower:
             try:
                 view.apply(signed, now=self._clock())
             except StandingRefusal as exc:
+                logger.info(
+                    "Standing feed %s: range after %d refused: %s",
+                    self.issuer,
+                    after,
+                    exc.detail,
+                )
                 cause = exc.__cause__
                 if (
                     isinstance(cause, StandingRefusal)
@@ -515,22 +606,42 @@ class FeedFollower:
                         self._refresh_requests += 1
                     return
                 raise
-            if isinstance(signed, dict) and signed.get("observed_at") is not None:
+            observed = (
+                isinstance(signed, dict) and signed.get("observed_at") is not None
+            )
+            logger.debug(
+                "Standing feed %s: range after %d applied to %s (%s)",
+                self.issuer,
+                after,
+                view.resume_after(),
+                "a head" if observed else "more to read",
+            )
+            if observed:
                 return
             following = view.resume_after()
             if following == after:
                 return
             after = following
 
-    async def run(self, *, poll_interval: float = 5.0) -> None:
-        """Keep the view fresh until cancelled; errors leave it to go stale."""
-        while True:
-            try:
-                await self.sync_once()
-            except (RegistryError, httpx.HTTPError, ValueError, StandingRefusal):
-                logger.warning(
-                    "Standing feed read failed for %s; ordinary admission refuses once the view is stale",
-                    self.issuer,
-                    exc_info=True,
-                )
-            await asyncio.sleep(poll_interval)
+    async def run(
+        self,
+        *,
+        poll_interval: float = 5.0,
+        keep_following: Callable[[], bool] | None = None,
+    ) -> None:
+        """Keep the view fresh while needed; errors leave it to go stale."""
+        try:
+            while keep_following is None or keep_following():
+                try:
+                    await self.catch_up()
+                except SYNC_ERRORS:
+                    logger.warning(
+                        "Standing feed read failed for %s; ordinary admission refuses once the view is stale",
+                        self.issuer,
+                        exc_info=True,
+                    )
+                await asyncio.sleep(poll_interval)
+        except asyncio.CancelledError:
+            if self._sync is not None:
+                self._sync.cancel()
+            raise

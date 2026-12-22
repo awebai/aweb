@@ -91,7 +91,7 @@ func TestWorkspaceRetireConfirms(t *testing.T) {
 	home, cert, workspaceID := retireSeat(t, ctx, world, "seat")
 	deletes := countDeletes(t)
 
-	out, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, world.stack.TXTResolver())
+	out, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, world.stack.TXTResolver(), retirementAuthority{})
 	if err != nil {
 		t.Fatalf("retire: %v", err)
 	}
@@ -109,7 +109,7 @@ func TestWorkspaceRetireConfirms(t *testing.T) {
 		t.Fatalf("certificate status %s, want revoked", got)
 	}
 
-	again, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, world.stack.TXTResolver())
+	again, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, world.stack.TXTResolver(), retirementAuthority{})
 	if err != nil || again.Release.Outcome != "confirmed" {
 		t.Fatalf("the same retirement again: %+v, %v", again, err)
 	}
@@ -136,7 +136,7 @@ func TestWorkspaceRetireHandsOffToTheKeyHolder(t *testing.T) {
 	}
 	t.Cleanup(func() { afterRetireCleanup = nil })
 
-	out, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, world.stack.TXTResolver())
+	out, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, world.stack.TXTResolver(), retirementAuthority{})
 	if retainedExit(err) != 1 {
 		t.Fatalf("retire without the key after cleanup: %v, want a retained result with exit 1", err)
 	}
@@ -149,7 +149,7 @@ func TestWorkspaceRetireHandsOffToTheKeyHolder(t *testing.T) {
 	if err := world.registry.RevokeCertificate(ctx, world.stack.RegistryURL, world.domain, world.team, cert.CertificateID, world.teamKey); err != nil {
 		t.Fatal(err)
 	}
-	done, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, world.stack.TXTResolver())
+	done, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, world.stack.TXTResolver(), retirementAuthority{})
 	if err != nil {
 		t.Fatalf("the same retirement after the key holder revoked: %v", err)
 	}
@@ -172,7 +172,7 @@ func TestWorkspaceRetireResumesAnUnconfirmedRevocation(t *testing.T) {
 		return errors.New("registry unreachable")
 	}
 
-	out, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, world.stack.TXTResolver())
+	out, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, world.stack.TXTResolver(), retirementAuthority{})
 	retireRevokeCertificate = revokeCertificate
 	if retainedExit(err) != 1 {
 		t.Fatalf("retire with the revocation failing: %v, want a retained result with exit 1", err)
@@ -182,7 +182,7 @@ func TestWorkspaceRetireResumesAnUnconfirmedRevocation(t *testing.T) {
 		t.Fatalf("certificate status %s after a failed revocation", got)
 	}
 
-	done, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, world.stack.TXTResolver())
+	done, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, world.stack.TXTResolver(), retirementAuthority{})
 	if err != nil {
 		t.Fatalf("the same retirement again: %v", err)
 	}
@@ -206,7 +206,7 @@ func TestWorkspaceRetireKeepsAnUnconfirmedCleanup(t *testing.T) {
 	}
 	t.Cleanup(func() { retireDeleteWorkspace = deleteWorkspace })
 
-	_, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, world.stack.TXTResolver())
+	_, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, world.stack.TXTResolver(), retirementAuthority{})
 	var typed *refusal
 	if !errors.As(err, &typed) || typed.code != "workspace_cleanup_incomplete" || typed.exit != 1 || retireReleaseOf(typed) == nil || retireReleaseOf(typed).Outcome != "unknown" {
 		t.Fatalf("an unconfirmed cleanup: %#v", err)
@@ -231,7 +231,7 @@ func TestWorkspaceRetireRefusesBeforeSending(t *testing.T) {
 	refused := func(t *testing.T, home, workspaceID, certificateID, code string) {
 		t.Helper()
 		before := homeFiles(t, home)
-		_, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, certificateID, world.stack.TXTResolver())
+		_, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, certificateID, world.stack.TXTResolver(), retirementAuthority{})
 		var typed *refusal
 		if !errors.As(err, &typed) || typed.code != code || typed.exit != 2 || retireReleaseOf(typed) == nil ||
 			retireReleaseOf(typed).Outcome != "refused" || retireReleaseOf(typed).Code != code ||
@@ -298,7 +298,7 @@ func TestWorkspaceRetireRefusesBeforeSending(t *testing.T) {
 	t.Run("a pin the namespace does not allow", func(t *testing.T) {
 		home, cert, workspaceID := retireSeat(t, ctx, world, "pinned")
 		before := homeFiles(t, home)
-		_, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, otherRegistryRecord{world.stack.TXTResolver(), world.domain})
+		_, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, otherRegistryRecord{world.stack.TXTResolver(), world.domain}, retirementAuthority{})
 		var typed *refusal
 		if !errors.As(err, &typed) || typed.code != "certificate_binding_unavailable" || typed.exit != 2 {
 			t.Fatalf("retire under a record naming another registry: %#v", err)
@@ -347,7 +347,7 @@ func TestWorkspaceRetireChecksTheReceiptOnResume(t *testing.T) {
 	world := newServiceTeam(t, ctx)
 	home, cert, workspaceID := retireSeat(t, ctx, world, "seat")
 	afterRetireCleanup = func() { _ = os.RemoveAll(filepath.Join(home, "team-keys")) }
-	if _, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, world.stack.TXTResolver()); retainedExit(err) != 1 {
+	if _, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, world.stack.TXTResolver(), retirementAuthority{}); retainedExit(err) != 1 {
 		t.Fatalf("retire to a pending receipt: %v", err)
 	}
 	afterRetireCleanup = nil
@@ -355,7 +355,7 @@ func TestWorkspaceRetireChecksTheReceiptOnResume(t *testing.T) {
 	receiptPath := filepath.Join(home, "retirements", strings.ToLower(workspaceID)+".json")
 
 	under := homeFiles(t, home)
-	_, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, otherRegistryRecord{world.stack.TXTResolver(), world.domain})
+	_, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, otherRegistryRecord{world.stack.TXTResolver(), world.domain}, retirementAuthority{})
 	if refusalCode(err) != "certificate_binding_unavailable" {
 		t.Fatalf("resume under a record naming another registry: %v", err)
 	}
@@ -375,7 +375,7 @@ func TestWorkspaceRetireChecksTheReceiptOnResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := homeFiles(t, home)
-	_, err = executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, world.stack.TXTResolver())
+	_, err = executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, world.stack.TXTResolver(), retirementAuthority{})
 	if refusalCode(err) != "retirement_receipt_unavailable" {
 		t.Fatalf("resume of a receipt naming another registry: %v", err)
 	}
@@ -440,9 +440,9 @@ func unconfirmedTeamKey(t *testing.T, home string, cert *awid.TeamCertificate) *
 	var rechecks atomic.Int32
 	recheckTeamKey = func(ctx context.Context, home standinghome.Home, membership *awconfig.TeamMembership, registryURL string, cert *awid.TeamCertificate) error {
 		rechecks.Add(1)
-		return recheckUnconfirmedTeamKey(ctx, home, membership, registryURL, cert)
+		return recheckStandingTeamKey(ctx, home, membership, registryURL, cert)
 	}
-	t.Cleanup(func() { recheckTeamKey = recheckUnconfirmedTeamKey })
+	t.Cleanup(func() { recheckTeamKey = recheckStandingTeamKey })
 	return &rechecks
 }
 
@@ -460,7 +460,7 @@ func TestWorkspaceRetireChecksBeforeTheClientReconfirms(t *testing.T) {
 	home, cert, workspaceID := retireSeat(t, ctx, world, "fresh")
 	rechecks := unconfirmedTeamKey(t, home, cert)
 	before := homeFiles(t, home)
-	if _, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, crossedPin); refusalCode(err) != "certificate_binding_unavailable" {
+	if _, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, crossedPin, retirementAuthority{}); refusalCode(err) != "certificate_binding_unavailable" {
 		t.Fatalf("fresh retirement under a crossed pin: %v", err)
 	}
 	wantUnchanged(t, home, before)
@@ -470,13 +470,13 @@ func TestWorkspaceRetireChecksBeforeTheClientReconfirms(t *testing.T) {
 
 	home, cert, workspaceID = retireSeat(t, ctx, world, "resumed")
 	afterRetireCleanup = func() { _ = os.RemoveAll(filepath.Join(home, "team-keys")) }
-	if _, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, world.stack.TXTResolver()); retainedExit(err) != 1 {
+	if _, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, world.stack.TXTResolver(), retirementAuthority{}); retainedExit(err) != 1 {
 		t.Fatalf("retire to a pending receipt: %v", err)
 	}
 	afterRetireCleanup = nil
 	rechecks = unconfirmedTeamKey(t, home, cert)
 	before = homeFiles(t, home)
-	if _, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, crossedPin); refusalCode(err) != "certificate_binding_unavailable" {
+	if _, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, crossedPin, retirementAuthority{}); refusalCode(err) != "certificate_binding_unavailable" {
 		t.Fatalf("resume under a crossed pin: %v", err)
 	}
 	wantUnchanged(t, home, before)
@@ -491,7 +491,7 @@ func TestWorkspaceRetireChecksBeforeTheClientReconfirms(t *testing.T) {
 		t.Fatal(err)
 	}
 	before = homeFiles(t, home)
-	if _, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, world.stack.TXTResolver()); refusalCode(err) != "retirement_receipt_unavailable" {
+	if _, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, world.stack.TXTResolver(), retirementAuthority{}); refusalCode(err) != "retirement_receipt_unavailable" {
 		t.Fatalf("resume of a crossed receipt: %v", err)
 	}
 	wantUnchanged(t, home, before)
@@ -504,7 +504,7 @@ func TestWorkspaceRetireChecksBeforeTheClientReconfirms(t *testing.T) {
 	if err := world.registry.RevokeCertificate(ctx, world.stack.RegistryURL, world.domain, world.team, cert.CertificateID, world.teamKey); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, world.stack.TXTResolver()); err != nil || out.Release.Outcome != "confirmed" {
+	if out, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, world.stack.TXTResolver(), retirementAuthority{}); err != nil || out.Release.Outcome != "confirmed" {
 		t.Fatalf("resume after the key holder revoked: %+v, %v", out, err)
 	}
 	if got := rechecks.Load(); got != 0 {
@@ -524,7 +524,7 @@ func TestWorkspaceRetireReadsTheReceiptAsARecord(t *testing.T) {
 		home, cert, workspaceID := retireSeat(t, ctx, world, alias)
 		afterRetireCleanup = func() { _ = os.RemoveAll(filepath.Join(home, "team-keys")) }
 		defer func() { afterRetireCleanup = nil }()
-		if _, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, world.stack.TXTResolver()); retainedExit(err) != 1 {
+		if _, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, world.stack.TXTResolver(), retirementAuthority{}); retainedExit(err) != 1 {
 			t.Fatalf("retire to a pending receipt: %v", err)
 		}
 		return home, cert, workspaceID, filepath.Join(home, "retirements", strings.ToLower(workspaceID)+".json")
@@ -532,7 +532,7 @@ func TestWorkspaceRetireReadsTheReceiptAsARecord(t *testing.T) {
 	refusedResume := func(t *testing.T, home string, cert *awid.TeamCertificate, workspaceID string) {
 		t.Helper()
 		before := homeFiles(t, home)
-		if _, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, world.stack.TXTResolver()); refusalCode(err) != "retirement_receipt_unavailable" {
+		if _, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, world.stack.TXTResolver(), retirementAuthority{}); refusalCode(err) != "retirement_receipt_unavailable" {
 			t.Fatalf("resume: %v, want retirement_receipt_unavailable", err)
 		}
 		wantUnchanged(t, home, before)
@@ -587,7 +587,7 @@ func TestWorkspaceRetireEchoesItsInvocation(t *testing.T) {
 	home, cert, workspaceID := retireSeat(t, ctx, world, "echo")
 
 	padded := " " + workspaceID
-	_, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), padded, cert.CertificateID, world.stack.TXTResolver())
+	_, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), padded, cert.CertificateID, world.stack.TXTResolver(), retirementAuthority{})
 	var typed *refusal
 	if !errors.As(err, &typed) || typed.code != "not_own_workspace" || retireReleaseOf(typed).Target.WorkspaceID != padded {
 		t.Fatalf("a padded target: %#v", err)
@@ -598,12 +598,12 @@ func TestWorkspaceRetireEchoesItsInvocation(t *testing.T) {
 	}
 
 	afterRetireCleanup = func() { _ = os.RemoveAll(filepath.Join(home, "team-keys")) }
-	if _, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, world.stack.TXTResolver()); retainedExit(err) != 1 {
+	if _, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, world.stack.TXTResolver(), retirementAuthority{}); retainedExit(err) != 1 {
 		t.Fatalf("retire to a pending receipt: %v", err)
 	}
 	afterRetireCleanup = nil
 	upper := strings.ToUpper(workspaceID)
-	out, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), upper, cert.CertificateID, world.stack.TXTResolver())
+	out, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), upper, cert.CertificateID, world.stack.TXTResolver(), retirementAuthority{})
 	if retainedExit(err) != 1 || out.WorkspaceID != upper || out.Release.Target.WorkspaceID != upper {
 		t.Fatalf("a case-variant resume: %+v, %v; want this invocation's target %s", out, err, upper)
 	}
@@ -637,7 +637,7 @@ func TestWorkspaceRetireRecoversALostDeleteResponse(t *testing.T) {
 	}
 	t.Cleanup(func() { retireDeleteWorkspace = deleteWorkspace })
 
-	_, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, world.stack.TXTResolver())
+	_, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, world.stack.TXTResolver(), retirementAuthority{})
 	var typed *refusal
 	if !errors.As(err, &typed) || typed.code != "workspace_cleanup_incomplete" || typed.exit != 1 || retireReleaseOf(typed).Outcome != "unknown" {
 		t.Fatalf("the lost response: %#v", err)
@@ -646,7 +646,7 @@ func TestWorkspaceRetireRecoversALostDeleteResponse(t *testing.T) {
 		t.Fatalf("certificate status %s after the lost response", got)
 	}
 
-	out, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, world.stack.TXTResolver())
+	out, err := executeWorkspaceRetire(ctx, resolvedHome(t, home), workspaceID, cert.CertificateID, world.stack.TXTResolver(), retirementAuthority{})
 	if err != nil {
 		t.Fatalf("the same retirement again: %v", err)
 	}

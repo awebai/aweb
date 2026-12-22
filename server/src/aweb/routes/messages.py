@@ -6,15 +6,29 @@ from aweb.messaging.kinds import ContentMode
 
 from aweb.messaging.mail_models import SendMessageRequest as SendMessageRequest
 from aweb.client_address import request_client_address
-from aweb.agent_wake import agent_wake_publisher
+from aweb.agent_wake import agent_wake_publisher, did_wake_key
+from aweb.message_draft import (
+    DRAFT_KINDS,
+    MAX_DRAFT_TEXT_BYTES,
+    MAX_SENDER_DRAFTS_PER_WINDOW,
+    MESSAGE_DRAFT_EVENT,
+    MIN_DRAFT_INTERVAL_MS,
+    SENDER_DRAFT_WINDOW_SECONDS,
+    draft_kind_refusal,
+    draft_rate_key,
+    publish_message_draft,
+)
+from awid.ratelimit import RedisFixedWindowRateLimiter
 from aweb.messaging.mail_attribution import (
     exact_incoming_mail_sql,
     historical_recipients_sql,
-    incoming_mail_sql,
     readable_mail_sql,
 )
+from aweb.messaging.mail_summary import mail_unread_total_sql
+from aweb.messaging.replacement_announcements import announcements_by_message
+from aweb.messaging.thread_notices import ACTIONABLE_MAIL_SQL, UNREAD_MAIL_SQL
 
-from aweb.identity_auth_deps import participant_dids
+from aweb.identity_auth_deps import auth_dids, participant_dids
 from aweb.attachment_service import (
     prepare_attachment_send,
     attachment_references_by_message,
@@ -29,12 +43,15 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import (
     BaseModel,
+    ConfigDict,
     Field,
+    field_validator,
     model_serializer,
+    model_validator,
 )
 
 from awid.pagination import decode_cursor, encode_cursor, validate_pagination_params
-from aweb.deps import get_db
+from aweb.deps import get_db, get_redis
 from aweb.hooks import mutation_callback
 from aweb.id_chain_auth import stored_id_chain
 from aweb.identity_metadata import lookup_identity_metadata_by_did
@@ -88,6 +105,7 @@ class InboxMessage(BaseModel):
     signature: Optional[str] = None
     signed_payload: Optional[str] = None
     verification_status: Optional[str] = None
+    replacement_announcement: dict | None = None
 
     @model_serializer(mode="wrap")
     def _serialize(self, handler):
@@ -144,6 +162,25 @@ async def _inbox_response_from_rows(
             if str(r.get("content_mode") or "") == ContentMode.ENCRYPTED
         ],
     )
+    sender_addresses = {
+        str(r["message_id"]): stored_sender_address(
+            r.get("from_address"),
+            identity_map.get((r.get("from_did") or "").strip(), {}).get("address"),
+        )
+        or None
+        for r in rows
+    }
+    replacements = await announcements_by_message(
+        db,
+        (
+            (
+                str(r["message_id"]),
+                sender_addresses[str(r["message_id"])],
+                r.get("signed_payload"),
+            )
+            for r in rows
+        ),
+    )
     messages = []
     for r in rows:
         from_did = (r.get("from_did") or "").strip()
@@ -183,12 +220,9 @@ async def _inbox_response_from_rows(
                     identity_map.get(from_did, {}).get("stable_id") or None
                 ),
                 to_stable_id=(identity_map.get(to_did, {}).get("stable_id") or None),
-                from_address=stored_sender_address(
-                    r.get("from_address"),
-                    identity_map.get(from_did, {}).get("address"),
-                )
-                or None,
+                from_address=sender_addresses[str(r["message_id"])],
                 to_address=(identity_map.get(to_did, {}).get("address") or None),
+                replacement_announcement=replacements.get(str(r["message_id"])),
                 signature=r.get("signature"),
                 signed_payload=r.get("signed_payload"),
                 id_chain=stored_id_chain(r.get("id_chain")),
@@ -365,6 +399,182 @@ async def get_mail_conversation(
     raise HTTPException(status_code=404, detail=RESOURCE_NOT_FOUND_DETAIL)
 
 
+class MessageDraftRequest(BaseModel):
+    """One live draft of a mail that its author is still writing.
+
+    ``text`` is the whole text so far, never a delta. ``message_id`` is the ID
+    the final mail will have, and ``in_reply_to`` the mail that it answers.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    message_id: UUID
+    in_reply_to: UUID
+    seq: int = Field(ge=1)
+    kind: Literal[DRAFT_KINDS] = "text"
+    text: str = ""
+    final: bool = False
+
+    @field_validator("text")
+    @classmethod
+    def _bounded_text(cls, value: str) -> str:
+        if len(value.encode("utf-8")) > MAX_DRAFT_TEXT_BYTES:
+            raise ValueError(f"text is larger than {MAX_DRAFT_TEXT_BYTES} bytes")
+        return value
+
+    @model_validator(mode="after")
+    def _text_fits_kind(self) -> "MessageDraftRequest":
+        # What each kind may carry is said once, with the kinds themselves.
+        refusal = draft_kind_refusal(self.kind, self.text, self.final)
+        if refusal:
+            raise ValueError(refusal)
+        return self
+
+
+class MessageDraftResponse(BaseModel):
+    status: Literal["accepted"] = "accepted"
+
+
+@router.post(
+    "/conversations/{conversation_id}/draft",
+    response_model=MessageDraftResponse,
+    status_code=202,
+)
+async def draft_message(
+    conversation_id: str,
+    payload: MessageDraftRequest,
+    db=Depends(get_db),
+    redis=Depends(get_redis),
+    auth: MessagingAuth = Depends(get_messaging_auth),
+) -> MessageDraftResponse:
+    """Show the other participants a mail while its author writes it.
+
+    Nothing is stored and nothing is signed: the draft goes to the event
+    streams that are open now, and the final mail replaces it. The sender
+    fields of the event are the authenticated sender's, never the body's.
+    """
+    actor_dids = participant_dids(auth)
+    if not actor_dids:
+        raise HTTPException(
+            status_code=401, detail="Authenticated identity is missing a routing DID"
+        )
+    try:
+        conv_uuid = UUID(conversation_id.strip())
+    except ValueError:
+        raise HTTPException(
+            status_code=422, detail="Invalid conversation_id format"
+        ) from None
+    if redis is None:
+        raise HTTPException(status_code=503, detail="Live drafts need Redis")
+    # One draft of a mail per sender per interval, and a bound per sender
+    # across its mails (a new message ID per draft escapes the first), both
+    # held before any read.
+    try:
+        first_in_interval = await redis.set(
+            draft_rate_key(auth.did_key, str(payload.message_id)),
+            1,
+            px=MIN_DRAFT_INTERVAL_MS,
+            nx=True,
+        )
+        sender = (
+            await RedisFixedWindowRateLimiter(redis=redis).hit(
+                bucket="message_draft",
+                key=auth.did_key,
+                limit=MAX_SENDER_DRAFTS_PER_WINDOW,
+                window_seconds=SENDER_DRAFT_WINDOW_SECONDS,
+            )
+            if first_in_interval
+            else None
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503, detail="Live drafts are not available now"
+        ) from exc
+    if not first_in_interval:
+        raise HTTPException(
+            status_code=429,
+            detail=f"At most one draft of a mail every {MIN_DRAFT_INTERVAL_MS} ms",
+        )
+    if not sender.allowed:
+        raise HTTPException(
+            status_code=429,
+            detail=(
+                f"At most {MAX_SENDER_DRAFTS_PER_WINDOW} drafts every "
+                f"{SENDER_DRAFT_WINDOW_SECONDS} s from one sender"
+            ),
+            headers={"Retry-After": str(max(1, sender.retry_after_seconds()))},
+        )
+
+    conversation = await db.get_manager("aweb").fetch_one(
+        """
+        SELECT c.conversation_type,
+               ARRAY(
+                   SELECT p.did
+                   FROM {{tables.conversation_participants}} p
+                   WHERE p.conversation_id = c.conversation_id AND p.did IS NOT NULL
+               ) AS dids,
+               (
+                   SELECT m.content_mode
+                   FROM {{tables.messages}} m
+                   WHERE m.message_id = $2 AND m.conversation_id = c.conversation_id
+               ) AS answered_mode,
+               EXISTS (
+                   SELECT 1 FROM {{tables.messages}} m
+                   WHERE m.message_id = $3 AND m.conversation_id = c.conversation_id
+               ) AS sent
+        FROM {{tables.conversations}} c
+        WHERE c.conversation_id = $1
+        """,
+        conv_uuid,
+        payload.in_reply_to,
+        payload.message_id,
+    )
+    participants = list(conversation["dids"]) if conversation else []
+    if not set(participants) & set(actor_dids):
+        # The same answer as an unknown conversation: it tells an outsider nothing.
+        raise HTTPException(status_code=404, detail=RESOURCE_NOT_FOUND_DETAIL)
+    if conversation["conversation_type"] != "mail":
+        raise HTTPException(
+            status_code=422, detail="Conversation is not a mail conversation"
+        )
+    if conversation["answered_mode"] is None:
+        raise HTTPException(
+            status_code=422, detail="in_reply_to is not a mail of this conversation"
+        )
+    if conversation["answered_mode"] != ContentMode.PLAINTEXT:
+        # The server would read the text of a draft. An encrypted thread has none.
+        raise HTTPException(
+            status_code=409, detail="An encrypted conversation has no live drafts"
+        )
+    if conversation["sent"]:
+        raise HTTPException(
+            status_code=409, detail="This mail is sent: it has no more drafts"
+        )
+
+    own = set(auth_dids(auth))
+    draft = {
+        "type": MESSAGE_DRAFT_EVENT,
+        "conversation_id": str(conv_uuid),
+        "message_id": str(payload.message_id),
+        "in_reply_to": str(payload.in_reply_to),
+        "seq": payload.seq,
+        "kind": payload.kind,
+        "text": payload.text,
+        "final": payload.final,
+        "from_did": auth.did_key,
+        "from_stable_id": (auth.did_aw or "").strip() or None,
+    }
+    try:
+        await publish_message_draft(
+            redis, [did_wake_key(did) for did in participants if did not in own], draft
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503, detail="Live drafts are not available now"
+        ) from exc
+    return MessageDraftResponse()
+
+
 def _send_response(sent: SentMail) -> SendMessageResponse:
     return SendMessageResponse(**asdict(sent))
 
@@ -384,7 +594,11 @@ async def send_message(
     if attachment_context is not None:
         with attachment_context:
             return await send_message(request, payload, db=db, auth=auth)
-    runtime = messaging_runtime(request.app.state)
+    runtime = messaging_runtime(
+        request.app.state,
+        source_ip=request_client_address(request),
+        standing_request=request,
+    )
     sender = replace(
         auth, id_chain=getattr(getattr(request, "state", None), "id_chain", None)
     )
@@ -412,8 +626,7 @@ async def unread_mail_count(
     if not dids:
         raise HTTPException(401, "Authenticated identity is missing a routing DID")
     count = await db.get_manager("aweb").fetch_val(
-        f"""SELECT COUNT(*) FROM {{{{tables.messages}}}} m
-            WHERE {incoming_mail_sql("$1")} AND m.read_at IS NULL""",
+        f"SELECT {mail_unread_total_sql('$1')}",
         dids,
     )
     return UnreadMailCount(unread_count=count)
@@ -481,9 +694,13 @@ async def get_inbox(
     if exact_message_id is not None:
         params.append(exact_message_id)
         where_clause += f" AND m.message_id = ${len(params)}"
+        if unread_only:
+            # The wake consumer uses an unread exact fetch. A delivery hint
+            # retained before the notice was classified cannot present it.
+            where_clause += f" AND {ACTIONABLE_MAIL_SQL}"
     else:
         if unread_only:
-            where_clause += " AND m.read_at IS NULL"
+            where_clause += f" AND {UNREAD_MAIL_SQL}"
         if cursor_data is not None:
             try:
                 cursor_created_at = datetime.fromisoformat(

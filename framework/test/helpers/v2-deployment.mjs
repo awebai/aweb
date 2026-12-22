@@ -216,6 +216,11 @@ export function markStopped(home) {
  *   files         any other repo files
  *   t             the test context: the fixture registers t.after(fx.cleanup) at creation, so a test that
  *                 fails, rejects or times out still removes its base (awebai/oats#830)
+ *   runtimeDir    true: an XDG_RUNTIME_DIR of the fixture's own (<base>/run, 0700), for a test that spawns
+ *                 or launches a Claude home: oats.core's waiting emitter makes its per-user directory there
+ *                 (oats-core.mjs markerDirPath), not in the runner's runtime directory nor, where that is
+ *                 unset (merak's guest), in the test file's temporary directory. Off by default: the tests of
+ *                 a session's environment read the XDG_RUNTIME_DIR they inherit.
  * → { base, dep, root, repo, key, ref, member, env, remoteOptions, inEnv, prepare, spawn, cli, commit, beforeCleanup, cleanup }
  * In-process kernel calls a test makes itself (session start, retire…) go through
  * fx.inEnv(() => …) so they never see the operator's environment.
@@ -231,7 +236,7 @@ export function v2Deployment(opts = {}) {
   }
 }
 
-function buildDeployment(base, ownTmuxTmpdir, { souls = { dev: {} }, capabilities = {}, capabilityDirs = {}, workspace = {}, local = {}, files = {}, name = "fixture", t } = {}) {
+function buildDeployment(base, ownTmuxTmpdir, { souls = { dev: {} }, capabilities = {}, capabilityDirs = {}, workspace = {}, local = {}, files = {}, name = "fixture", runtimeDir = false, t } = {}) {
   if (/[\s@]/.test(base)) throw new Error(`tmpdir ${base} contains whitespace or @ (repo keys embed it)`);
   const bare = join(base, "remotes", "ws.git");
   const ref = pathToFileURL(bare).href;
@@ -276,6 +281,7 @@ function buildDeployment(base, ownTmuxTmpdir, { souls = { dev: {} }, capabilitie
   // nothing a fixture never inherits: no proxies, no variable of the session that runs the suite, so
   // no ambient instance identity or TMUX), its inert harnesses first on PATH.
   const rules = fixtureRules(base, { home });
+  if (runtimeDir) { rules.set.XDG_RUNTIME_DIR = join(base, "run"); mkdirSync(rules.set.XDG_RUNTIME_DIR, { mode: 0o700 }); }
   const env = fixtureEnv(base, { rules, extra: { OATS_HOME_DIR: join(base, "oats-home"), OATS_REMOTE_CACHE: cache,
     OATS_TMUX_SESSION: `none-${process.pid}`, PI_AGENTS_TMUX_SESSION: `none-${process.pid}`, TMUX_TMPDIR: ownTmuxTmpdir ?? isolatedTmuxTmpdir(),
     // Never the operator's login shell (host-fixture.mjs isolateSessionEnvironment says why), nor

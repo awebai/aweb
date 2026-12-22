@@ -35,15 +35,15 @@
  *
  *  State: <scope>/.agents/schedules/triggers.json (gitignored with the schedule state). */
 import { hostRunAdmissionOpen, hostRunChildArgs } from "./host-run-admission.mjs";
+import { kernelCommand } from "./kernel-command.mjs";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { readDefinitions, writeDefinitions, stateDir, withScopeLock, childEnv, parseEnvelopeText, schedulerStatus, readRegistry, definitionsPath, runWarnings } from "./schedule.mjs";
 import { herdrSettingRemoved } from "./errors.mjs";
 import { MODEL_RE, SNAPSHOT_MAX_AGE_MS, automationError, baseRow, localEntry, localId, parseOwner, qualifiedId, soulOriginOf, validateDescription } from "./automations.mjs";
-import { SESSION_PROVIDER_NAME_RE } from "./kernel-features.mjs";
+import { LAUNCH_HARNESSES, SESSION_PROVIDER_NAME_RE } from "./kernel-features.mjs";
 import { judgeAnswer, pollFailure, triggerSourcesOf } from "./trigger-sources.mjs";
 import { REFUSED_TEXT, safeText } from "./refused-text.mjs";
 import { madeByAutomationFlag } from "./made-by-automation.mjs";
@@ -76,7 +76,6 @@ export function parseSource(source) {
 export const isCapabilitySource = (source) => parseSource(source) !== null;
 const ID_RE = /^[a-z0-9-]{1,40}$/;
 const SOUL_RE = /^(?:[a-z0-9][a-z0-9._-]*\/)?[a-z0-9]+(?:-[a-z0-9]+)*$/;
-const HARNESSES = new Set(["pi", "claude", "codex"]);
 /** A launch configuration name (oats-local.yaml launch-configs, docs/oats-local.schema.json). */
 const LAUNCH_CONFIG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const DEFAULT_POLL = "2m";
@@ -96,7 +95,6 @@ const TICK_POLL_DEADLINE_MS = 50_000;
 /** A capability-source trigger's state keeps at most this many of the last poll's invalid events,
  *  and of its skipped items, for status. */
 const KEPT_INVALID_EVENTS = 20, KEPT_SKIPPED = 100;
-const OATS_BIN = join(dirname(fileURLToPath(import.meta.url)), "..", "bin", "oats.mjs");
 /** A triggered instance name is at most 61 characters: spawn de-duplicates a taken name with
  *  `-2`, `-3`, … and never rewrites one, so 3 of MAX_INSTANCE_NAME are kept for that suffix. */
 export const TRIGGER_NAME_MAX = MAX_INSTANCE_NAME - 3;
@@ -205,7 +203,7 @@ export function validateTrigger(def, { backendSource = "the trigger's spawn.back
   const teams = sp.teams === undefined ? [] : sp.teams;
   if (!Array.isArray(teams) || teams.some((t) => teamLabelProblem(t) !== null) || new Set(teams).size !== teams.length) throw invalid("spawn.teams", "a list of distinct team labels");
   if (sp.launchConfig !== undefined && (typeof sp.launchConfig !== "string" || !LAUNCH_CONFIG_RE.test(sp.launchConfig))) throw invalid("spawn.launchConfig", "the name of a launch configuration on the running host (oats-local.yaml launch-configs)");
-  if (sp.harness !== undefined && !HARNESSES.has(sp.harness)) throw invalid("spawn.harness", "pi, claude or codex");
+  if (sp.harness !== undefined && !LAUNCH_HARNESSES.includes(sp.harness)) throw invalid("spawn.harness", LAUNCH_HARNESSES.join(", "));
   if (sp.model !== undefined && (typeof sp.model !== "string" || !MODEL_RE.test(sp.model))) throw invalid("spawn.model", "a model id: a letter or digit, then letters, digits and . _ : / @ + - [ ] (at most 128 characters)");
   if (sp.yolo !== undefined && typeof sp.yolo !== "boolean") throw invalid("spawn.yolo", "boolean");
   if (sp.backend === "herdr") throw Object.assign(herdrSettingRemoved(`${backendSource}: herdr`), { field: "spawn.backend", details: { field: "spawn.backend" } });
@@ -341,7 +339,7 @@ function requireTrigger(ws, id, ctx) {
 /** The definition a tick or test runs: the validated one, carrying its qualified id (`qid`) for
  *  the state, the dedup keys and the instance's trigger record; `id` stays the bare id `{trigger}`
  *  renders. */
-const runDef = (e) => ({ ...e.definition, qid: e.id });
+const runDef = (e) => ({ ...e.definition, qid: e.id, ...(e.origin?.kind === "organisation" ? { team: e.origin.team } : {}) });
 /** A workspace trigger is changed in Git, never here. */
 function refuseWorkspace(e, verb) {
   if (e.member === "local") return;
@@ -858,7 +856,7 @@ function retainFired(ts) {
 /** Run a child `oats` in the deployment: COMMAND_TIMEOUT_MS and SIGTERM unless `timeoutMs` and
  *  `killSignal` say otherwise; `env` adds to the child's environment. */
 function runOats(ws, argv, io, { timeoutMs = io?.commandTimeoutMs || COMMAND_TIMEOUT_MS, killSignal = "SIGTERM", env = {} } = {}) {
-  const r = spawnSync(process.execPath, hostRunChildArgs(io?.oatsBin || OATS_BIN, argv), { cwd: ws, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: timeoutMs, killSignal, maxBuffer: 16 * 1024 * 1024, env: { ...childEnv(), ...env } });
+  const r = spawnSync(process.execPath, hostRunChildArgs(io?.oatsBin || kernelCommand(), argv), { cwd: ws, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: timeoutMs, killSignal, maxBuffer: 16 * 1024 * 1024, env: { ...childEnv(), ...env } });
   const timedOut = r.error?.code === "ETIMEDOUT" || (r.status === null && r.signal === killSignal);
   return { envelope: parseEnvelopeText(r.stdout), timedOut, status: r.status, stderr: String(r.stderr || "") };
 }
@@ -871,6 +869,8 @@ function launchArgs(def) {
   if (def.spawn.model) argv.push(`--model=${def.spawn.model}`);
   if (def.spawn.backend) argv.push(`--backend=${def.spawn.backend}`);
   if (def.spawn.yolo === true) argv.push("--yolo"); else if (def.spawn.yolo === false) argv.push("--no-yolo");
+  // An organisation's automation starts its agent in the team that declared it (lib/org-automations.mjs).
+  if (def.team) argv.push(`--team=${def.team}`);
   return argv;
 }
 /** What `oats spawn <soul> --preview` says about the soul: its qualified resolution, its instance

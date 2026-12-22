@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 
+from aweb.messaging.replacement_announcements import announcements_by_message
 from aweb.messaging.kinds import ContentMode
 
 from aweb.messaging.chat_models import CreateSessionRequest as CreateSessionRequest
@@ -18,6 +19,7 @@ from aweb.identity_metadata import native_participant_reference
 
 import anyio
 import asyncio
+import base64
 import json
 import logging
 import time
@@ -64,12 +66,17 @@ from aweb.identity_auth_deps import MessagingAuth, get_messaging_auth
 from aweb.messaging.chat import (
     HANG_ON_EXTENSION_SECONDS,
     MAX_CHAT_MARK_READ_IDS,
+    PENDING_PAGE_DEFAULT,
+    PENDING_PAGE_MAX,
     get_message_history,
     get_pending_conversations,
+    parse_participant_filter,
+    participant_lookup_page_sql,
     resolve_session_actor_did,
     wake_chat_session_participants,
 )
 from aweb.messaging.chat_read import mark_chat_read
+from aweb.messaging.mail_summary import mail_unread_total_sql
 from aweb.messaging.contacts import (
     get_contact_addresses,
     is_address_in_contacts,
@@ -79,6 +86,7 @@ from aweb.messaging.verification import verified_signed_recipient_fields
 from aweb.messaging.waiting import (
     get_waiting_agents,
     get_waiting_agents_by_session,
+    register_session_waiting,
     register_waiting,
     unregister_waiting,
 )
@@ -273,7 +281,11 @@ async def create_or_send(
     if attachment_context is not None:
         with attachment_context:
             return await create_or_send(request, payload, db=db, redis=redis, auth=auth)
-    runtime = messaging_runtime(request.app.state)
+    runtime = messaging_runtime(
+        request.app.state,
+        source_ip=request_client_address(request),
+        standing_request=request,
+    )
     sender = replace(
         auth, id_chain=getattr(getattr(request, "state", None), "id_chain", None)
     )
@@ -319,6 +331,28 @@ async def create_or_send(
 class PendingResponse(BaseModel):
     pending: list[dict[str, Any]]
     messages_waiting: int = 0
+    has_more: bool = False
+    next_cursor: str | None = None
+
+
+def _page_cursor(at: datetime, session_id: str) -> str:
+    """An opaque keyset cursor: the last row's activity time and session id."""
+    # Full precision: activity times differ by microseconds within a second.
+    stamp = at.astimezone(timezone.utc).isoformat()
+    raw = json.dumps({"at": stamp, "id": session_id}, separators=(",", ":"))
+    return base64.urlsafe_b64encode(raw.encode()).decode().rstrip("=")
+
+
+def _parse_page_cursor(cursor: str | None) -> tuple[datetime, str] | None:
+    if not cursor:
+        return None
+    try:
+        raw = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
+        data = json.loads(raw)
+        at = datetime.fromisoformat(str(data["at"]).replace("Z", "+00:00"))
+        return at, str(UUID(str(data["id"])))
+    except (ValueError, KeyError, TypeError) as exc:
+        raise HTTPException(status_code=422, detail="Invalid cursor") from exc
 
 
 @router.get("/pending", response_model=PendingResponse)
@@ -327,8 +361,12 @@ async def pending(
     db=Depends(get_db),
     redis=Depends(get_redis),
     auth: MessagingAuth = Depends(get_messaging_auth),
+    limit: int = Query(PENDING_PAGE_DEFAULT, ge=1, le=PENDING_PAGE_MAX),
+    cursor: str | None = Query(default=None),
 ) -> PendingResponse:
+    """A keyset page of pending chats (aweb-aegq.4.10)."""
     del request
+    before = _parse_page_cursor(cursor)
     actor_dids = _actor_dids(auth)
     actor_did = actor_dids[0] if actor_dids else ""
     if not actor_did:
@@ -340,24 +378,39 @@ async def pending(
         str(actor_agent["agent_id"]) if actor_agent else None
     )
 
+    # Each routing DID's page after the same key; the union's first `limit`
+    # rows are the page, and a further row means another page.
     conversations_by_session: dict[str, dict[str, Any]] = {}
     for participant_did in actor_dids:
         rows = await get_pending_conversations(
             db,
             participant_did=participant_did,
             participant_agent_id=actor_agent_id,
+            limit=limit,
+            before=before,
         )
         for row in rows:
             conversations_by_session.setdefault(row["session_id"], row)
-    conversations = list(conversations_by_session.values())
+    ordered = sorted(
+        conversations_by_session.values(),
+        key=lambda row: (row["last_activity"], row["session_id"]),
+        reverse=True,
+    )
+    has_more = len(ordered) > limit
+    conversations = ordered[:limit]
+    next_cursor = (
+        _page_cursor(
+            conversations[-1]["last_activity"], conversations[-1]["session_id"]
+        )
+        if has_more
+        else None
+    )
 
     aweb_db = db.get_manager("aweb")
+    # The inbox's own unread count: incoming mail only, maintained with each
+    # message write, so one keyed row instead of a count over the mailbox.
     mail_unread = await aweb_db.fetch_value(
-        """
-        SELECT COUNT(*)::int
-        FROM {{tables.messages}}
-        WHERE to_did = ANY($1::text[]) AND read_at IS NULL
-        """,
+        f"SELECT {mail_unread_total_sql('$1')}",
         actor_dids,
     )
 
@@ -476,7 +529,10 @@ async def pending(
         )
 
     return PendingResponse(
-        pending=pending_items, messages_waiting=int(mail_unread or 0)
+        pending=pending_items,
+        messages_waiting=int(mail_unread or 0),
+        has_more=has_more,
+        next_cursor=next_cursor,
     )
 
 
@@ -550,18 +606,35 @@ async def history(
     attachment_refs = await attachment_references_by_message(
         db, "chat", [m["message_id"] for m in messages]
     )
-    history_items: list[dict[str, Any]] = []
-    for msg in messages:
-        from_did = (msg.get("from_did") or "").strip()
-        from_address = (
+    from_addresses = {
+        msg["message_id"]: (
             stored_sender_address(
                 msg.get("from_address"),
                 routable_chat_address(
-                    identity_map.get(from_did, {}), auth.team_id, msg["from_alias"]
+                    identity_map.get((msg.get("from_did") or "").strip(), {}),
+                    auth.team_id,
+                    msg["from_alias"],
                 ),
             )
             or ""
         )
+        for msg in messages
+    }
+    replacements = await announcements_by_message(
+        db,
+        (
+            (
+                msg["message_id"],
+                from_addresses[msg["message_id"]],
+                msg.get("signed_payload"),
+            )
+            for msg in messages
+        ),
+    )
+    history_items: list[dict[str, Any]] = []
+    for msg in messages:
+        from_did = (msg.get("from_did") or "").strip()
+        from_address = from_addresses[msg["message_id"]]
         history_items.append(
             {
                 "attachment_refs": attachment_refs[str(msg["message_id"])],
@@ -587,6 +660,7 @@ async def history(
                 "signature": msg.get("signature"),
                 "signed_payload": msg.get("signed_payload"),
                 "id_chain": stored_id_chain(msg.get("id_chain")),
+                "replacement_announcement": replacements.get(msg["message_id"]),
                 **verified_signed_recipient_fields(
                     {**msg, "conversation_id": str(session_uuid)}
                 ),
@@ -692,7 +766,6 @@ async def _sse_events(
     aweb_db = db.get_manager("aweb")
     session_id_str = str(session_id)
 
-    await register_waiting(redis, session_id_str, viewer_did)
     last_refresh = time.monotonic()
     last_keepalive = last_refresh
     last_pubsub_ping = last_refresh
@@ -788,7 +861,9 @@ async def _sse_events(
 
             now_mono = time.monotonic()
             if now_mono - last_refresh >= 30:
-                await register_waiting(redis, session_id_str, viewer_did)
+                await register_waiting(
+                    redis, session_id_str, viewer_did, deadline=deadline
+                )
                 last_refresh = now_mono
 
             if redis is not None and pubsub is None and (backoff.due(now_mono)):
@@ -923,21 +998,39 @@ async def _sse_events(
                         db,
                         [dict(r, team_id=delivery_team_id) for r in new_msgs],
                     )
-                    numbered_frames: list[tuple[int, str]] = []
-                    for row in new_msgs:
-                        is_hang_on = bool(row["hang_on"])
-                        from_did = (row.get("from_did") or "").strip()
-                        from_address = (
+                    from_addresses = {
+                        str(row["message_id"]): (
                             stored_sender_address(
                                 row.get("from_address"),
                                 routable_chat_address(
-                                    identity_map.get(from_did, {}),
+                                    identity_map.get(
+                                        (row.get("from_did") or "").strip(), {}
+                                    ),
                                     viewer_team_id,
                                     row["from_alias"],
                                 ),
                             )
                             or ""
                         )
+                        for row in new_msgs
+                    }
+                    # One lookup for the page, not one per event.
+                    replacements = await announcements_by_message(
+                        db,
+                        (
+                            (
+                                str(row["message_id"]),
+                                from_addresses[str(row["message_id"])],
+                                row.get("signed_payload"),
+                            )
+                            for row in new_msgs
+                        ),
+                    )
+                    numbered_frames: list[tuple[int, str]] = []
+                    for row in new_msgs:
+                        is_hang_on = bool(row["hang_on"])
+                        from_did = (row.get("from_did") or "").strip()
+                        from_address = from_addresses[str(row["message_id"])]
                         payload = {
                             "sender_membership": memberships[
                                 (
@@ -978,6 +1071,9 @@ async def _sse_events(
                             "signature": row.get("signature"),
                             "signed_payload": row.get("signed_payload"),
                             "id_chain": stored_id_chain(row.get("id_chain")),
+                            "replacement_announcement": replacements.get(
+                                str(row["message_id"])
+                            ),
                             **verified_signed_recipient_fields(
                                 {**row, "conversation_id": session_id_str}
                             ),
@@ -1120,7 +1216,13 @@ async def stream(
         raise HTTPException(status_code=404, detail=RESOURCE_NOT_FOUND_DETAIL)
     # A cursor past the session's counter would hide the numbers up to it.
     cursor = live_cursor if replay_cursor is None else min(replay_cursor, live_cursor)
-    await register_waiting(redis, str(session_uuid), actor_did)
+    await register_session_waiting(
+        aweb_db,
+        redis,
+        session_id=session_uuid,
+        participant_did=actor_did,
+        deadline=deadline_dt,
+    )
     await wake_chat_session_participants(
         aweb_db, agent_wake_publisher(request.app.state), session_id=session_uuid
     )
@@ -1169,7 +1271,11 @@ async def send_message(
     if attachment_context is not None:
         with attachment_context:
             return await send_message(request, session_id, payload, db=db, auth=auth)
-    runtime = messaging_runtime(request.app.state)
+    runtime = messaging_runtime(
+        request.app.state,
+        source_ip=request_client_address(request),
+        standing_request=request,
+    )
     sender = replace(
         auth, id_chain=getattr(getattr(request, "state", None), "id_chain", None)
     )
@@ -1199,25 +1305,42 @@ class SessionListItem(BaseModel):
     created_at: str
     last_activity: str
     sender_waiting: bool = False
+    # The caller's unread messages in the session (aweb-aegq.4.10.1).
+    unread_count: int = 0
 
 
 class SessionListResponse(BaseModel):
     sessions: list[SessionListItem]
-    # True when the limit left sessions out, so a short page is never mistaken
-    # for the whole list. There is no cursor yet: this reports the omission, it
-    # does not let a caller retrieve what was omitted.
+    # True when the limit left sessions out; next_cursor fetches the next page.
     has_more: bool = False
+    next_cursor: str | None = None
 
 
 @router.get("/sessions", response_model=SessionListResponse)
 async def list_sessions(
     request: Request,
     limit: int = Query(200, ge=1, le=500),
+    cursor: str | None = Query(default=None),
+    participant: str | None = Query(default=None),
     db=Depends(get_db),
     redis=Depends(get_redis),
     auth: MessagingAuth = Depends(get_messaging_auth),
 ) -> SessionListResponse:
+    """A keyset page of the caller's sessions, newest activity first (aweb-aegq.4.10).
+
+    `participant` (a did:aw, a did:key or an address) narrows the page to the
+    caller's sessions that have that participant, read by key
+    (aweb-aegq.4.10.1). It never reveals sessions the caller is not in.
+    """
     del request
+    lookup = None
+    if participant is not None:
+        try:
+            lookup = parse_participant_filter(participant)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    before = _parse_page_cursor(cursor)
+    before_at, before_id = before if before else (None, None)
     actor_dids = _actor_dids(auth)
     actor_did = actor_dids[0] if actor_dids else ""
     if not actor_did:
@@ -1228,36 +1351,62 @@ async def list_sessions(
     aweb_db = db.get_manager("aweb")
     rows_by_session: dict[str, Any] = {}
     for participant_did in actor_dids:
-        rows = await aweb_db.fetch_all(
-            """
+        page_sql = """
+            SELECT ps.session_id, ps.last_message_at, ps.unread_count
+            FROM {{tables.chat_participant_state}} ps
+            WHERE ps.did = $1
+              AND ($3::timestamptz IS NULL
+                   OR (ps.last_message_at, ps.session_id) < ($3::timestamptz, $4::uuid))
+            ORDER BY ps.last_message_at DESC, ps.session_id DESC
+            LIMIT $2::int
+        """
+        page_args: tuple[Any, ...] = ()
+        if lookup is not None:
+            page_sql = await participant_lookup_page_sql(
+                aweb_db, caller_did=participant_did, participant=lookup
+            )
+            page_args = (lookup[1],)
+        rows = await aweb_db.fetch_all(  # nonliteral-call: the page is one of two literal page queries
+            "WITH page AS ("
+            + page_sql
+            + """)
             SELECT s.session_id, s.created_at,
                    s.team_id,
-                   COALESCE(MAX(m.created_at), s.created_at) AS last_activity,
-                   array_agg(DISTINCT p2.alias ORDER BY p2.alias) AS participants,
-                   array_agg(DISTINCT p2.did ORDER BY p2.did) AS participant_dids
-            FROM {{tables.chat_sessions}} s
-            JOIN {{tables.chat_participants}} p
-              ON p.session_id = s.session_id AND p.did = $1
-            JOIN {{tables.chat_participants}} p2
-              ON p2.session_id = s.session_id
-            LEFT JOIN {{tables.chat_messages}} m
-              ON m.session_id = s.session_id
-            GROUP BY s.session_id, s.team_id, s.created_at
-            ORDER BY last_activity DESC, s.created_at DESC, s.session_id DESC
-            LIMIT $2::int
+                   page.last_message_at AS last_activity,
+                   page.unread_count,
+                   (SELECT array_agg(p2.did ORDER BY p2.did)
+                    FROM {{tables.chat_participants}} p2
+                    WHERE p2.session_id = s.session_id) AS participant_dids
+            FROM page
+            CROSS JOIN LATERAL (
+                SELECT * FROM {{tables.chat_sessions}} s0
+                WHERE s0.session_id = page.session_id
+                LIMIT 1
+            ) s
+            ORDER BY page.last_message_at DESC, page.session_id DESC
             """,
             participant_did,
             limit + 1,
+            before_at,
+            before_id,
+            *page_args,
         )
         for row in rows:
             rows_by_session.setdefault(str(row["session_id"]), row)
     rows = list(rows_by_session.values())
-    rows.sort(key=lambda row: (row["last_activity"], row["created_at"]), reverse=True)
+    rows.sort(
+        key=lambda row: (row["last_activity"], str(row["session_id"])), reverse=True
+    )
     # Count after the merge across the identity's dids: the same session reached
     # through two dids is one session, and counting per query would report an
     # omission that deduplication has already undone.
     has_more = len(rows) > limit
     rows = rows[:limit]
+    next_cursor = (
+        _page_cursor(rows[-1]["last_activity"], str(rows[-1]["session_id"]))
+        if has_more
+        else None
+    )
 
     session_ids = [row["session_id"] for row in rows]
     participant_rows: list[dict[str, Any]] = []
@@ -1324,7 +1473,10 @@ async def list_sessions(
                 created_at=_utc_iso(row["created_at"]),
                 last_activity=_utc_iso(row["last_activity"]),
                 sender_waiting=len(waiting) > 0,
+                unread_count=int(row["unread_count"] or 0),
             )
         )
 
-    return SessionListResponse(sessions=sessions, has_more=has_more)
+    return SessionListResponse(
+        sessions=sessions, has_more=has_more, next_cursor=next_cursor
+    )

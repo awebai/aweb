@@ -41,7 +41,7 @@ import (
 //     default (docs/awid-sot.md:1240-1243); the replacement passes the same
 //     checks and is written under the same lock.
 //
-// A new membership records no service; workspace connect fills it in. A
+// A new membership records no service; team connect fills it in. A
 // rerun of the same certificate keeps the membership as it is.
 
 type teamInstallCertOutput struct {
@@ -116,8 +116,8 @@ func newTeamInstallCertCmd() *cobra.Command {
 }
 
 func newTeamFetchCertCmd() *cobra.Command {
-	var namespace, team, certificateID, registry, human, humanDomain, export, fetchBinding string
-	var force bool
+	var namespace, team, certificateID, registry, human, humanDomain, export, fetchBinding, subjectID string
+	var force, requireSelected bool
 	cmd := &cobra.Command{
 		Use:   "fetch-cert",
 		Short: "Fetch and install this home's team certificate from its pinned registry",
@@ -130,6 +130,36 @@ func newTeamFetchCertCmd() *cobra.Command {
 			"person, and without --cert-id takes the certificate they hold here for the team." + humanSigningHelp,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if cmd.Flags().Changed("require-selected-person") {
+				for _, flag := range []string{"subject-id", "identity-home", "expected-binding-file", "force"} {
+					if cmd.Flags().Changed(flag) {
+						return usage("--require-selected-person does not take --%s", flag)
+					}
+				}
+				if !requireSelected || !cmd.Flags().Changed("human") || !cmd.Flags().Changed("human-domain") || !cmd.Flags().Changed("export") ||
+					strings.TrimSpace(human) == "" || strings.TrimSpace(humanDomain) == "" || strings.TrimSpace(export) == "" {
+					return usage("--require-selected-person requires explicit --human, --human-domain and --export")
+				}
+			}
+			if cmd.Flags().Changed("subject-id") {
+				for _, flag := range []string{"expected-binding-file", "human", "human-domain", "force", "registry"} {
+					if cmd.Flags().Changed(flag) {
+						return usage("--subject-id with --export does not take --%s", flag)
+					}
+				}
+				if !cmd.Flags().Changed("identity-home") || !cmd.Flags().Changed("export") || !awid.RegisteredIDValid(subjectID) {
+					return usage("--subject-id requires an exact registered agent DID, explicit --identity-home and private --export file")
+				}
+				home, err := selectedHome(cmd)
+				if err != nil {
+					return err
+				}
+				out, err := executeAgentTeamExportCert(cmd.Context(), home, namespace, team, certificateID, subjectID, export, &awid.NetTXTResolver{})
+				if err != nil {
+					return err
+				}
+				return printOutput(cmd, out, formatTeamExportCert)
+			}
 			if cmd.Flags().Changed("expected-binding-file") {
 				for _, name := range []string{"export", "human", "human-domain"} {
 					if cmd.Flags().Changed(name) {
@@ -148,6 +178,13 @@ func newTeamFetchCertCmd() *cobra.Command {
 					if certificateID, selected, err = selectedExport(person, namespace, team, certificateID); err != nil {
 						return err
 					}
+				}
+				if requireSelected {
+					selection, err := bindPersonExportSelection(person)
+					if err != nil {
+						return err
+					}
+					selected = selection
 				}
 				write := func(path string, data []byte) error { return atomicfile.WriteExclusive(path, data, 0o644) }
 				out, err := executeTeamExportCert(cmd.Context(), person, namespace, team, certificateID, registry, export, &awid.NetTXTResolver{}, write)
@@ -190,6 +227,8 @@ func newTeamFetchCertCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&force, "force", false, "Overwrite an existing local certificate for the team")
 	addPersonFlags(cmd, &human, &humanDomain, "Fetch")
 	cmd.Flags().StringVar(&export, "export", "", "Write the person's membership to this new file instead of installing it")
+	cmd.Flags().StringVar(&subjectID, "subject-id", "", "With --export and explicit --identity-home, export this exact registered agent's own current membership")
+	cmd.Flags().BoolVar(&requireSelected, "require-selected-person", false, "Require the explicit person export to use the matching retained custody")
 	return cmd
 }
 
@@ -387,14 +426,17 @@ var saveAdmittedCertificate = awid.SaveTeamCertificate
 // are read again and must be those that were checked, before the update
 // begins.
 func commitTeamCertificate(home standinghome.Home, cert *awid.TeamCertificate, command string, replacement certificateReplacement, member certificateMember, pin string) (certificateInstallStatus, certificateTarget, error) {
-	return commitExpectedTeamCertificate(home, cert, command, replacement, member, pin, nil)
+	admissionAt := func() (string, error) { return standinghome.AdmissionRegistry(home, cert.Team) }
+	return commitExpectedTeamCertificate(home, cert, command, replacement, member, pin, admissionAt, nil)
 }
 
 // commitExpectedTeamCertificate is commitTeamCertificate with expect, when
 // given, checked inside the locked update against the exact file bytes
 // being recorded; with expect, a member or registry that changed under the
-// lock is a seat_binding_mismatch, the guarded install's refusal.
-func commitExpectedTeamCertificate(home standinghome.Home, cert *awid.TeamCertificate, command string, replacement certificateReplacement, member certificateMember, pin string, expect func(encoded []byte) error) (certificateInstallStatus, certificateTarget, error) {
+// lock is a seat_binding_mismatch, the guarded install's refusal. admissionAt
+// is where the certificate is admitted from, read again under the lock: it
+// must still be pin.
+func commitExpectedTeamCertificate(home standinghome.Home, cert *awid.TeamCertificate, command string, replacement certificateReplacement, member certificateMember, pin string, admissionAt func() (string, error), expect func(encoded []byte) error) (certificateInstallStatus, certificateTarget, error) {
 	encoded, err := awid.EncodeTeamCertificateFile(cert)
 	if err != nil {
 		return "", certificateTarget{}, err
@@ -424,7 +466,7 @@ func commitExpectedTeamCertificate(home standinghome.Home, cert *awid.TeamCertif
 			}
 			return fmt.Errorf("the identity of %s changed while installing; install again", filepath.ToSlash(home.Root))
 		}
-		recheck, err := standinghome.AdmissionRegistry(home, cert.Team)
+		recheck, err := admissionAt()
 		if err != nil {
 			if expect != nil && standinghome.CrossedRegistry(err) {
 				return seatBindingMismatch("the records of %s disagree on %s's registry while installing: %v", filepath.ToSlash(home.Root), cert.Team, err)

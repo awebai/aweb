@@ -39,7 +39,6 @@ FROZEN = (
     "test-e2e",
     "test-e2e-oss-journey",
     "test-federation-e2e",
-    "cli-e2e",
     "e2e-folio-wakes",
 )
 # The release context's federation journey on the release's server wheel.

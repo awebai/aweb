@@ -12,7 +12,7 @@ SERVER_PYTEST_PARALLEL = $(if $(filter-out 0,$(SERVER_TEST_WORKERS)),-n $(SERVER
 	test-channel-integration \
 	sync-doc-copies sync-skill-copies list-awid-site-docs sync-awid-site-docs check-awid-site-docs verify-site deploy-site \
 	test-npm-exact-publish test-pypi-exact-publish test-oci-exact-publish \
-	cli-e2e _candidate-gate-docker-boundaries _candidate-gate-compose-adoption _candidate-channel-version _candidate-node-deps \
+	_candidate-gate-docker-boundaries _candidate-gate-compose-adoption _candidate-channel-version _candidate-node-deps \
 	_candidate-unit-channel _candidate-unit-channel-core _candidate-unit-pi _candidate-oats _candidate-oats-proof-helpers \
 	_candidate-artifact-server _candidate-artifact-awid-package _candidate-artifact-awid-image \
 	_candidate-artifact-channel _candidate-artifact-pi _candidate-artifact-skills _candidate-artifact-a2a-image
@@ -52,13 +52,15 @@ help:
 	@echo "  test-hermes-platform Run the Hermes plugin's tests on Hermes's own locked environment (release precondition)"
 	@echo "  test-hermes-platform-standing Run the standing Hermes plugin's tests on the same environment"
 	@echo "  test-cli     Run CLI tests"
+	@echo "  prepare-native-cli-tests  Install the locked native CLI test dependencies"
 	@echo "  test-cli-released-home  Verify the prepared released aw against the current home reader"
 	@echo "  test-channel Run channel tests"
 	@echo "  test-channel-core Run channel-core tests"
 	@echo "  test-channel-core-process-guard Run the multi-process DeliveryStore guard (release path)"
 	@echo "  test-pi-extension Run pi-extension tests"
 	@echo "  test-pi-standing Run the standing Pi edition's tests"
-	@echo "  check-aw-frozen Check the frozen aw CLI against origin/main before review"
+	@echo "  check-aw-frozen Check frozen aw paths in HEAD against the landing base (override with AW_FROZEN_BASE)"
+	@echo "  check-custody-companion Build the managed custody companion for native and linux/amd64"
 	@echo "  test-sot-source-inventories Verify canonical SOT tables and REST routers against source"
 	@echo "  test-vector-provenance Enforce root-only public conformance vectors and consumer paths"
 	@echo "  test-federation-error-reference Verify generated stable error/status/retryability reference"
@@ -128,10 +130,9 @@ test-scripts:
 	PYTHONPYCACHEPREFIX=/tmp/pycache uv run --frozen --project server python -m unittest discover -s scripts/test-egress -p 'test_*.py' -v
 
 .PHONY: check-aw-frozen
+AW_FROZEN_MODE ?= --frozen-aw-only
 check-aw-frozen:
-	@git diff --quiet origin/main -- cli/go/cmd/aw || { \
-		printf '%s\n' 'aw is frozen; port the code into aweb instead' >&2; exit 1; \
-	}
+	@scripts/vm-gate/check-landing.sh "$(AW_FROZEN_MODE)" . HEAD $(if $(AW_FROZEN_BASE),"$(AW_FROZEN_BASE)")
 
 # Package configurations own rules; the root owner compares raw findings once.
 # AST-only test-state ceiling; no package preparation, services or network.
@@ -204,6 +205,20 @@ test-vector-provenance:
 	python3 scripts/check_vector_provenance.py
 	python3 scripts/check_vector_provenance.py --self-test
 
+.PHONY: check-custody-companion
+check-custody-companion:
+	@set -eu; \
+	tmp="$$(mktemp -d "$${TMPDIR:-/tmp}/aweb-custody-check.XXXXXX")"; \
+	trap 'rm -r "$$tmp"' EXIT; \
+	native_os="$$(go env GOHOSTOS)"; native_arch="$$(go env GOHOSTARCH)"; \
+	builder=scripts/e2e/installed/aegi17-custody/build.py; \
+	printf 'Build custody companion for %s/%s\n' "$$native_os" "$$native_arch"; \
+	GOOS="$$native_os" GOARCH="$$native_arch" python3 "$$builder" --managed-helper "$$tmp/native"; \
+	if [ "$$native_os/$$native_arch" != linux/amd64 ]; then \
+		printf 'Build custody companion for linux/amd64\n'; \
+		GOOS=linux GOARCH=amd64 python3 "$$builder" --managed-helper "$$tmp/linux-amd64"; \
+	fi
+
 # The public support/error table is generated from the canonical code source and
 # cross-checked against the selected-policy vector. The focused suite proves
 # additions, duplicate reasons, Retry-After drift, and stale output fail closed.
@@ -245,6 +260,11 @@ test-mcp-tools-reference:
 
 regenerate-mcp-tools-reference:
 	cd server && PYTHONPYCACHEPREFIX=/tmp/pycache uv run --frozen python ../scripts/regenerate_mcp_reference.py
+
+# Every changelog entry under changelog/ is one list item, and the collector works.
+.PHONY: test-changelog-entries
+test-changelog-entries:
+	node scripts/test-changelog-entries.mjs
 
 # Keep private application paths out of every candidate before it can land.
 .PHONY: check-private-boundary
@@ -438,6 +458,14 @@ test-awid-pooler:
 	AWID_TEST_POOLER_URL=postgresql://postgres:postgres@localhost:$${AWID_TEST_POOLER_PORT:-56433}/postgres \
 		PYTHONPYCACHEPREFIX=/tmp/pycache $(TEST_EGRESS_RUNNER) uv run --offline --no-sync pytest -q tests/test_database_session_settings.py
 
+.PHONY: prepare-native-cli-tests
+prepare-native-cli-tests: production-awid-sync
+	@set -eu; for project in server awid key-holder mailbox-verifier; do \
+		uv sync --frozen --project "$$project"; \
+	done
+	cd cli/go && go mod download
+	cd framework && npm ci --ignore-scripts
+
 test-cli: production-awid-sync
 	cd cli/go && go mod download
 	cd awid && uv sync --frozen
@@ -511,6 +539,7 @@ test-channel:
 # channel: its own package, plugin ID and MCP server.
 test-channel-standing:
 	cd packages/channel-standing && $(TEST_EGRESS_RUNNER) npm test
+	bash scripts/check-aweb-channel-plugin.sh
 
 # packages/channel/package.json excludes test/integration.test.ts from `npm test`, so
 # `make test` never ran the one test that drives Channel against a REAL aweb
@@ -663,10 +692,13 @@ check-cli-release-vcs-stamps:
 
 # ── awid.ai static-site deployment ─────────────────────────────────
 
+# The wrapper's self-tests start their own gates, which must not take a
+# focused run's installed-case selector: it belongs to the gate run alone.
 test-candidate-ledger:
 	bash scripts/candidate-docker-gate.sh --check-disk
-	python3 scripts/test_candidate_make_environment.py
-	python3 scripts/test_candidate_gate_ledger.py
+	env -u AWEB_GATE_INSTALLED_CASE python3 scripts/test_candidate_make_environment.py
+	env -u AWEB_GATE_INSTALLED_CASE python3 scripts/test_candidate_server_image.py
+	env -u AWEB_GATE_INSTALLED_CASE python3 scripts/test_candidate_gate_ledger.py
 
 # The one aw the unit suites use. Workers take it by path and never build.
 # It also prepares the run's module cache with every declared dependency, so
@@ -814,10 +846,6 @@ _candidate-artifact-a2a-image:
 		--build-arg DATE=1970-01-01T00:00:00Z \
 		--output type=oci,dest=/tmp/aweb-candidate-gate/a2a-gateway.oci.tar cli/go
 	test -s /tmp/aweb-candidate-gate/a2a-gateway.oci.tar
-
-# Real-stack CLI journey retained in the fixed local release gate.
-cli-e2e:
-	COMPOSE_BAKE="$${CLI_E2E_COMPOSE_BAKE:-}" $(MAKE) -C cli e2e
 
 # Turns on the repository's hooks: .githooks/pre-commit formats staged Python
 # and Go at every commit. Run once per clone.

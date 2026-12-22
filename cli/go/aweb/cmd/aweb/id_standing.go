@@ -4,7 +4,10 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -46,6 +49,9 @@ type idStatementSource struct {
 	// read from the registry's authenticated signing-key read to verify it.
 	cached    json.RawMessage
 	cachedKey string
+	// machineRegistryKey is the registry key a seat last verified its
+	// machine's kept statement with (machineStatement).
+	machineRegistryKey string
 	// selection, when set, is the bound home's reading the statement is kept
 	// for: it seeds cached and receives each newly acquired statement.
 	home      standinghome.Home
@@ -87,9 +93,23 @@ func (s *idStatementSource) Statement(ctx context.Context, teamRegistry string) 
 		return nil, false, nil
 	}
 	registered, ok, err := s.registeredCertificate()
+	if errors.Is(err, standinghome.ErrRegisteredByAnother) {
+		// A seat whose nearest registered identity is its machine holds no key
+		// that can read the machine's statement: it carries the one its
+		// machine keeps, or none (aweb-adyx.43.3).
+		return s.machineStatement(ctx)
+	}
 	if err != nil || !ok {
 		return nil, false, err
 	}
+	return s.acquire(ctx, registered)
+}
+
+// acquire is the statement of registered, the holder's own registered
+// certificate: the cached one while it is usable, or a fresh read of
+// /v1/did/{did_aw}/full at the identity's registry, signed with the holder's
+// own key and verified for that certificate, key and registry.
+func (s *idStatementSource) acquire(ctx context.Context, registered awid.IDCertificateView) (json.RawMessage, bool, error) {
 	digest, err := awid.IDCertificateSHA256(registered.Signed())
 	if err != nil {
 		return nil, true, err
@@ -130,7 +150,11 @@ func (s *idStatementSource) Statement(ctx context.Context, teamRegistry string) 
 		return nil, true, fmt.Errorf("the identity registry's ID statement expires within a minute")
 	}
 	if s.selection != nil {
-		if err := standinghome.StoreIdentityStanding(s.home, *s.selection, &awid.CachedMemberStanding{Statement: string(s.cached), RegistryKey: s.cachedKey}); err != nil {
+		// Publishing lets later processes reuse the statement. Another
+		// process holding the home (reading it, or publishing its own) only
+		// skips that: the statement is verified for this process's installed
+		// certificate and key and serves it all the same (aweb-adyx.25.6).
+		if err := standinghome.StoreIdentityStanding(s.home, *s.selection, &awid.CachedMemberStanding{Statement: string(s.cached), RegistryKey: s.cachedKey}); err != nil && !errors.Is(err, awconfig.ErrLockUnavailable) {
 			s.cached = nil
 			return nil, true, err
 		}
@@ -161,4 +185,93 @@ func (s *idStatementSource) Renew() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.cached = nil
+}
+
+// The seat's read of its machine's kept statement lives here, beside the
+// source that carries it, because the private custody companion compiles this
+// file without the rest of the machine commands
+// (scripts/e2e/installed/aegi17-custody/build.py).
+
+// machineStatementHome is the home of this user's machine, whose kept
+// statement a seat carries: the one machine identity aweb machine add makes.
+var machineStatementHome = machineHomePath
+
+// machineHomePath is the one home of this machine's identity, for this user.
+func machineHomePath() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	if home, err = filepath.EvalSymlinks(home); err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".config", "aw", "machine"), nil
+}
+
+// machineStatement is the statement a seat carries for its machine: the one
+// this user's machine keeps, when the machine is the nearest registered
+// identity of the seat's own chain, the statement binds the certificate that
+// chain holds and the key the machine's record names, at the registry the
+// seat is pinned at, verified against that registry's key and more than a
+// minute from expiry. It is read without writing, and the seat signs nothing
+// for it. Otherwise the seat supplies none, as before: a service that checks
+// member standing refuses it, and one that does not admits it.
+func (s *idStatementSource) machineStatement(ctx context.Context) (json.RawMessage, bool, error) {
+	chain, err := awid.IDChainFromBundle(s.chain)
+	if err != nil {
+		return nil, false, nil
+	}
+	nearest, ok := chain.NearestRegistered()
+	if !ok {
+		return nil, false, nil
+	}
+	root, err := machineStatementHome()
+	if err != nil {
+		return nil, false, nil
+	}
+	kept, err := standinghome.ReadMachineStatement(root)
+	if err != nil || kept == nil {
+		return nil, false, nil
+	}
+	machine, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(root, standinghome.IdentityFile))
+	if err != nil || machine.StableID != nearest.ID() || kept.ID != nearest.ID() || kept.DIDKey != machine.DID ||
+		!awid.SameRegistryOrigin(kept.Registry, s.registry) {
+		return nil, false, nil
+	}
+	digest, err := awid.IDCertificateSHA256(nearest.Signed())
+	if err != nil || digest != kept.CertificateSHA256 {
+		return nil, false, nil
+	}
+	for fresh := false; ; fresh = true {
+		if s.machineRegistryKey == "" || fresh {
+			key, err := s.registrySigningKey(ctx, nearest.Domain())
+			if err != nil {
+				return nil, false, nil
+			}
+			s.machineRegistryKey = key
+		}
+		expiry, err := awid.VerifyMemberStanding(kept.Statement, s.registry, s.machineRegistryKey, digest, machine.DID, time.Now())
+		if err == nil && time.Now().Add(time.Minute).Before(expiry) {
+			return kept.Statement, true, nil
+		}
+		if err == nil || fresh {
+			return nil, false, nil
+		}
+	}
+}
+
+// registrySigningKey is the key of the seat's registry, read after the
+// domain's _awid record allows that registry as its pin.
+func (s *idStatementSource) registrySigningKey(ctx context.Context, domain string) (string, error) {
+	if _, err := registrysel.CheckPin(ctx, s.resolver, domain, s.registry); err != nil {
+		return "", err
+	}
+	client := s.client
+	if client == nil {
+		client = awid.NewAWIDRegistryClient(nil, nil)
+	}
+	if err := client.Resolver.TrustRegistryOrigin(s.registry); err != nil {
+		return "", err
+	}
+	return client.RegistrySigningKey(ctx, s.registry)
 }

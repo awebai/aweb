@@ -107,13 +107,15 @@ def own_run():
                 seat_did="did:key:seat",
                 files={
                     "09-result.json": dict(status="connected", team_id="crew:run.test"),
-                    "10-result.json": dict(
-                        status="registered",
-                        team_id="crew:run.test",
-                        delivery="session",
-                        runtime_delivery="external-session",
-                    ),
                 },
+                launch=dict(
+                    hooks=dict(
+                        env=dict(AWEB_DELIVERY="channel"),
+                        launch=dict(
+                            claude="--plugin-dir /p --dangerously-load-development-channels plugin:aweb-channel-standing@inline"
+                        ),
+                    )
+                ),
             ),
         ),
         exchange=dict(
@@ -236,6 +238,12 @@ class AttendedStageVerdict(AttendedStage):
                 "seat start": lambda a: a["spawn"]["answer"]["files"][
                     "09-result.json"
                 ].update(status="refused"),
+                "channel not loaded": lambda a: a["spawn"]["answer"]["launch"]["hooks"][
+                    "launch"
+                ].update(claude="--plugin-dir /p"),
+                "another delivery": lambda a: a["spawn"]["answer"]["launch"]["hooks"][
+                    "env"
+                ].update(AWEB_DELIVERY="session"),
                 "who": lambda a: a["exchange"]["answer"]["who"].update(
                     human_id="did:aw:other"
                 ),

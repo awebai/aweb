@@ -2,6 +2,7 @@ import "../../../scripts/test-file-tmpdir.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { superviseCapturePass } from "../lib/capture-pass.mjs";
@@ -52,7 +53,7 @@ test("eight-start ceiling includes finalization, all children share the original
 test("an unresponsive first child is reaped and independent work progresses in the same pass", async t => {
   const f = fixture(t, `await runCaptureWorker(({root,pass,budget})=>{
     fs.appendFileSync(join(root,'pids'),String(process.pid)+'\\n');
-    if(pass.attempt===1)while(true){}
+    if(pass.attempt===1){fs.writeSync(2,'running');while(true){}}
     budget.check();
     if(pass.attempt===2){
       fs.writeFileSync(join(root,'independent-progress'),JSON.stringify(pass.previous));
@@ -61,8 +62,15 @@ test("an unresponsive first child is reaped and independent work progresses in t
     fs.writeFileSync(join(root,'earlier-failure'),String(pass.failure));
     return {outcome:'complete',reason:null};
   });`);
-  const small = { ...allowances, workMs: 200, finalizeMs: 300, hardMs: 400 };
-  const result = await superviseCapturePass(f.root, {}, { ...seams, allowances: small, workerPath: f.workerPath });
+  // The product's own allowances, which no worker's start comes near. The first
+  // child's time is up when it says that it runs.
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const spawnChild = (...args) => {
+    const child = spawn(...args);
+    child.stderr.once("data", () => t.mock.timers.tick(CAPTURE_POLICY.deadlineSeconds * 1000));
+    return child;
+  };
+  const result = await superviseCapturePass(f.root, {}, { workerPath: f.workerPath, spawnChild });
   assert.deepEqual(result, { outcome: "failed", reason: "deadline", exitCode: 1, starts: 3 });
   assert.deepEqual(JSON.parse(fs.readFileSync(join(f.root, "independent-progress"))), { outcome: "failed", reason: "deadline" });
   assert.equal(fs.readFileSync(join(f.root, "earlier-failure"), "utf8"), "deadline", "a healthy intermediate child cannot erase earlier failure evidence");
@@ -96,16 +104,25 @@ test("reset requests hand off a full normal allowance to a fresh worker and neve
 });
 
 test("continued startup and failed finalization cannot renew the absolute deadline or fabricate success", async t => {
-  const f = fixture(t, `await new Promise(resolve=>setTimeout(resolve,150));
-    await runCaptureWorker(({root,pass})=>{
-      fs.appendFileSync(join(root,'attempts'),JSON.stringify(pass)+'\\n');while(true){}
-    });`);
-  const started = performance.now();
-  const result = await superviseCapturePass(f.root, {}, { workerPath: f.workerPath, policy: { ...CAPTURE_POLICY, deadlineSeconds: 1.5 }, drainSeconds: 0.1,
+  const f = fixture(t, `await runCaptureWorker(({root,pass})=>{
+    fs.appendFileSync(join(root,'attempts'),JSON.stringify(pass)+'\\n');fs.writeSync(2,'running');while(true){}
+  });`);
+  // The supervisor's time passes only here: 150 ms in each child's startup, then what is left once it says that it runs.
+  let now = 0;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const spawnChild = (...args) => {
+    const child = spawn(...args);
+    now += 150;
+    child.stderr.once("data", () => { while (!child.killed) { now += 10; t.mock.timers.tick(10); } });
+    return child;
+  };
+  const result = await superviseCapturePass(f.root, {}, { workerPath: f.workerPath, spawnChild, clock: () => now,
+    policy: { ...CAPTURE_POLICY, deadlineSeconds: 1.5 }, drainSeconds: 0.1,
     allowances: { workMs: 200, finalizeMs: 300, hardMs: 400, finalReserveMs: 300, finalDrainMs: 200, maxStarts: 8 } });
-  assert.equal(result.outcome, "failed"); assert.ok(result.starts <= 4);
-  assert.ok(performance.now() - started < 2500, "supporting elapsed bound; child windows also assert the shared absolute deadline");
+  assert.deepEqual(result, { outcome: "failed", reason: "deadline", exitCode: 1, starts: 4 });
+  assert.equal(now, 1500, "the pass ends at its deadline");
   const rows = fs.readFileSync(join(f.root, "attempts"), "utf8").trim().split("\n").map(JSON.parse);
+  assert.deepEqual(rows.map(row => row.finalize), [false, false, false, true]);
   assert.equal(new Set(rows.map(row => row.deadline)).size, 1);
   assert.equal(fs.existsSync(join(f.root, "capture-status.json")), false);
   assert.equal(fs.existsSync(captureLockPath(f.root)), false);

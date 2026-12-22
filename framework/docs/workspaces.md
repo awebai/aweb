@@ -123,20 +123,32 @@ identity home `~/.config/aw/machine`, answers to that person
 (`E_MACHINE_NOT_ADDED`); that the
 team offers the soul is the rule above. A start that names no team
 joins the one that offers the soul; of several, the one the person is a member
-of, and is refused when that is not exactly one. The team's key must be one the person's
-own founder home holds, or one kept by the hosted service they signed in at
-(`E_TEAM_ADMISSION`). It then gives `aweb.messaging`
+of, and is refused when that is not exactly one. The team's key is in the person's own
+founder home, kept by the hosted service they signed in at, or on the founder's
+computer, whose key holder the start asks. It then gives `aweb.messaging`
 [the settings it needs](aweb-messaging.md), and keeps the membership it read
 under `~/.config/aw/memberships`. A preview makes neither check.
 
 The agents of an organisation's directory are its own `agents/`, whatever
 `agents/` is nearer or above and whatever `PI_AGENTS_ROOT` says, and their tmux
-session is `aweb-agents`. `aweb spawn`, `status`, `stop`, `start` and `retire`
+session is the directory's own: `aweb-agents-` and the first 8 hex digits of
+the SHA-256 of the directory's real path. Two organisations' directories on one
+machine can each have an `aweb-agent-1`. An agent keeps the session it was
+started in. `aweb spawn`, `status`, `stop`, `start` and `retire`
 act on those alone, on this machine. They refuse a directory whose nearest
 file is an `oats-local.yaml`, or that has neither (`E_LOCAL_MISSING`), and
 `--server` (`E_BAD_ARGS`). `stop`, `start` and `retire` refuse an agent whose
 record is not of an organisation's directory, such as one OATS made there
 before it became one (`E_HOME_MISMATCH`).
+
+`aweb session input --home <home> --text-file <file>` types a line into the
+session of an organisation's agent, and `aweb session inspect --home <home>`
+says whether that session is there and runs. They are the framework's own
+[`session` commands](execution-targets.md); `aweb` hands over these two alone.
+They name the agent by its home, so they run from any directory, as aweb's wake
+service does: the organisation is the one whose directory holds the home. They
+refuse a home that is in no organisation's directory, or whose record is not
+the organisation's (`E_HOME_MISMATCH`), and `--server` (`E_BAD_ARGS`).
 
 A spawn there also locks the packages and makes `agents/`, as `oats sync` does.
 The file is refused as a whole, with each problem's line (`E_ORG_INVALID`), when

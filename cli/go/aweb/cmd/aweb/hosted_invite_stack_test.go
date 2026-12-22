@@ -23,8 +23,8 @@ import (
 // an ordinary team her organisation's hosted service holds: the request is
 // signed with her admin membership's certificate and her chain, to the
 // service her admin team's server record names, and the minted invitation
-// is printed. An outstanding invitation and an answer for another team
-// refuse; nothing is retried.
+// is printed. An outstanding invitation is replaced, once; an answer for
+// another team refuses.
 func TestHostedInviteMintsAsTheFoundersAdminMembership(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
@@ -47,7 +47,7 @@ func TestHostedInviteMintsAsTheFoundersAdminMembership(t *testing.T) {
 
 	var base string
 	var answers []func(http.ResponseWriter)
-	mints, team := 0, "builders"
+	mints, team, replacing := 0, "builders", false
 	peer := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		if r.Method+" "+r.URL.Path != "POST /api/v1/organisations/member-invitations" {
@@ -61,9 +61,13 @@ func TestHostedInviteMintsAsTheFoundersAdminMembership(t *testing.T) {
 		}
 		var asked map[string]any
 		json.Unmarshal(body, &asked)
+		if (asked["replace"] == true) != replacing {
+			t.Errorf("the mint asked %v", asked)
+		}
 		if asked["team"] != team || asked["address"] != "bob@example.test" || asked["alias_hint"] != "bob" {
 			t.Errorf("the mint asked %v", asked)
 		}
+		replacing = false
 		next := answers[0]
 		answers = answers[1:]
 		next(w)
@@ -152,9 +156,54 @@ func TestHostedInviteMintsAsTheFoundersAdminMembership(t *testing.T) {
 		t.Fatalf("the hosted invite answered %+v", got)
 	}
 
-	answers = append(answers, reply(409, map[string]any{"code": "invitation_already_outstanding"}))
+	// An outstanding invitation is replaced, once and only when it is.
+	outstanding := func(w http.ResponseWriter) {
+		replacing = true
+		reply(409, map[string]any{"code": "invitation_already_outstanding"})(w)
+	}
+	answers = append(answers, outstanding, reply(200, claim(teamID)))
+	if out, err := invite(); err != nil || !strings.Contains(out, token) || !strings.Contains(out, `"replaced":true`) {
+		t.Fatalf("an outstanding invitation was not replaced: %v\n%s", err, out)
+	}
+	// The service does not hold the keys of the founder's own domain.
+	answers = append(answers, reply(403, map[string]any{}))
+	if _, err := invite(); !hostedRefusal(err, "invite_by_id") || !strings.Contains(err.Error(), "aweb team invite ID --human-domain DOMAIN --name NAME --team "+teamID) {
+		t.Fatalf("an invitation the service will not make: %v", err)
+	}
+	answers = append(answers, outstanding, reply(409, map[string]any{"code": "invitation_already_accepted"}))
+	if _, err := invite(); !hostedRefusal(err, "invitation_already_accepted") {
+		t.Fatalf("an accepted invitation: %v", err)
+	}
+	// A refusal a person must act on carries the service's sentence and its
+	// page (aweb-aehl): the 4th seat on Free, as the hosted service writes it
+	// (aweb-cloud member_invitation_routes.py _seat_taken, at 0ac6561). The
+	// sentence is printed as the service wrote it; the page, which it holds
+	// already, is not repeated.
+	page := "https://dashboard.example.test/organisations/" + w.domain
+	sentence := "Free holds 3 people and this organisation has 3: to invite another, pay for Business ($50 per person a month) at " + page + ", then invite again."
+	answers = append(answers, reply(402, map[string]any{"code": "needs_business", "message": sentence, "page": page}))
+	if _, err := invite(); !hostedRefusal(err, "needs_business") || err.Error() != sentence {
+		t.Fatalf("the 4th seat on Free: %v", err)
+	}
+	// A page the sentence does not hold follows it.
+	answers = append(answers, reply(402, map[string]any{"code": "needs_business", "message": "Pay for Business, then invite again.", "page": page}))
+	if _, err := invite(); !hostedRefusal(err, "needs_business") || err.Error() != "Pay for Business, then invite again.\n"+page {
+		t.Fatalf("a sentence without its page: %v", err)
+	}
+	// A service that cannot replace one refuses the request it does not know.
+	answers = append(answers, outstanding, reply(400, map[string]any{"code": "malformed"}))
 	if _, err := invite(); !hostedRefusal(err, "invitation_already_outstanding") {
-		t.Fatalf("an outstanding invitation was not refused as such: %v", err)
+		t.Fatalf("a service that cannot replace it: %v", err)
+	}
+	// Another admin's invitation is not this one's to replace.
+	answers = append(answers, outstanding, reply(409, map[string]any{"code": "invitation_already_outstanding"}))
+	if _, err := invite(); !hostedRefusal(err, "invitation_already_outstanding") || !strings.Contains(err.Error(), "another admin") {
+		t.Fatalf("another admin's invitation: %v", err)
+	}
+	// A gateway's failure may hide a replacement that was made.
+	answers = append(answers, outstanding, func(w http.ResponseWriter) { w.WriteHeader(502) })
+	if _, err := invite(); err == nil || !strings.Contains(err.Error(), "may or may not have been made") {
+		t.Fatalf("a replacement whose answer was lost: %v", err)
 	}
 	answers = append(answers, reply(200, claim(awid.BuildTeamID(w.domain, "other"))))
 	if _, err := invite(); !hostedRefusal(err, "invitation_answer_invalid") {
@@ -181,8 +230,8 @@ func TestHostedInviteMintsAsTheFoundersAdminMembership(t *testing.T) {
 		t.Fatalf("an invite to a service the team does not name: %v, %d requests reached it", err, strays)
 	}
 	base = elsewhere
-	if mints != 8 {
-		t.Fatalf("the service saw %d mints for eight invites; nothing may be retried", mints)
+	if mints != 20 {
+		t.Fatalf("the service saw %d mints for fifteen invites, five of them replacing", mints)
 	}
 }
 

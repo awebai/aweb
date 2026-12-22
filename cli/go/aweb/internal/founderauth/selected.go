@@ -26,6 +26,22 @@ func OpenSelectedPerson(ctx context.Context, expectedID, expectedDomain string) 
 	if err := personlocal.CheckSelection(selection, expectedID, expectedDomain); err != nil {
 		return none, err
 	}
+	return openSelectedPerson(ctx, selection)
+}
+
+// OpenRetainedPerson opens only the original custody retained by the caller.
+// The complete selection is checked before opening either kind of custody.
+func OpenRetainedPerson(ctx context.Context, expected personlocal.Selection) (PersonSigner, error) {
+	current, err := personlocal.Selected()
+	if err != nil || current != expected {
+		return PersonSigner{}, refusal("selected_person_mismatch", "The retained person changed before custody could be opened.")
+	}
+	return openSelectedPerson(ctx, expected)
+}
+
+func openSelectedPerson(ctx context.Context, selection personlocal.Selection) (PersonSigner, error) {
+	var none PersonSigner
+	expectedID, expectedDomain := selection.ID, selection.Domain
 	if selection.Kind == "founder" {
 		person, err := orgcreate.OpenFounderPerson(ctx, selection.Home, selection.Domain)
 		if err != nil {
@@ -45,6 +61,9 @@ func OpenSelectedPerson(ctx context.Context, expectedID, expectedDomain string) 
 		return none, err
 	}
 	fail := func(err error) (PersonSigner, error) { p.Close(); return none, err }
+	if held := p.Held(); held != nil && held.ID == expectedID {
+		return fail(refusal("service_custody", "The service holds this person's key, so nothing on this machine can sign as them. aweb machine add asks the service for this machine's signature; anything else that signs as the person is done in the browser."))
+	}
 	if p.ID() != expectedID || p.state.IssuerDomain != expectedDomain {
 		return fail(refusal("selected_person_mismatch", "The original sign-in home names another person; select the requested person's original custody."))
 	}

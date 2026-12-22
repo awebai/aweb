@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/idexchange"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/spf13/cobra"
@@ -22,15 +24,50 @@ type whoAnswer struct {
 	Domain string `json:"domain"`
 	awid.IDChainResult
 	Chain []idexchange.WhoLink `json:"chain,omitempty"`
+	// MachineMoved is set for a local agent whose carried chain was
+	// superseded because its machine, its immediate parent on this computer,
+	// has been moved to another person since (machineMovedSince).
+	MachineMoved bool `json:"-"`
+}
+
+// whoPerson is the person signed in on this machine.
+type whoPerson struct {
+	ID      string `json:"id"`
+	Domain  string `json:"domain"`
+	Address string `json:"address,omitempty"`
+}
+
+func formatWhoPerson(v any) string {
+	p := v.(whoPerson)
+	you := p.Address
+	if you == "" {
+		you = "signed in"
+	}
+	return fmt.Sprintf("You are %s.\nYour ID is %s, at %s.\n\nTo be invited into a team on somebody's own domain, send them this:\n\n  %s --human-domain %s\n", you, p.ID, p.Domain, p.ID, p.Domain)
 }
 
 func newWhoCmd() *cobra.Command {
 	var registry string
+	var session bool
 	cmd := &cobra.Command{
 		Use:   "who",
-		Short: "Show who an agent is and who answers for it",
-		Args:  cobra.NoArgs,
+		Short: "Show who an agent is and who answers for it, or who you are",
+		Long: "Show who an agent is and who answers for it.\n\n" +
+			"With no agent selected, show who is signed in on this machine: the ID that\n" +
+			"somebody inviting you into a team on their own domain asks you for.",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if session {
+				if cmd.Flags().Changed("registry") {
+					return usage("--session uses the run grant's recorded binding. Remove --registry and rerun.")
+				}
+				return runWhoSession(cmd)
+			}
+			if none, err := resolveHome(cmd); err == nil && noHome(none) && registry == "" {
+				if person, err := personlocal.Selected(); err == nil {
+					return printOutput(cmd, whoPerson{ID: person.ID, Domain: person.Domain, Address: person.Address}, formatWhoPerson)
+				}
+			}
 			home, err := selectedHome(cmd)
 			if err != nil {
 				return err
@@ -43,6 +80,7 @@ func newWhoCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&registry, "registry", "", "Registry origin; it must equal the home's pinned registry")
+	cmd.Flags().BoolVar(&session, "session", false, "Show the run grant's recorded subject and local expiry")
 	return cmd
 }
 
@@ -50,6 +88,17 @@ func newWhoCmd() *cobra.Command {
 // from the home's pinned registry; the domain's root comes from its _awid
 // DNS record. A presentation that needs no evidence is answered offline.
 func executeWho(ctx context.Context, home standinghome.Home, registry string, resolver awid.TXTResolver) (whoAnswer, error) {
+	return executeWhoReading(ctx, home, registry, resolver, nil)
+}
+
+// ownStatus is the status reader of a home's own chain at its pinned
+// registry, for the domain's checked authority.
+type ownStatus func(registry, domain string, authority awid.DomainAuthority) (idexchange.Status, error)
+
+// executeWhoReading is executeWho whose status evidence is read through
+// status, when it is not nil: a command's parent checks share their reads
+// (mail_parent.go). With nil, the check has a status client of its own.
+func executeWhoReading(ctx context.Context, home standinghome.Home, registry string, resolver awid.TXTResolver, status ownStatus) (whoAnswer, error) {
 	identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(home.Root, "identity.yaml"))
 	if err != nil {
 		return whoAnswer{}, err
@@ -61,11 +110,47 @@ func executeWho(ctx context.Context, home standinghome.Home, registry string, re
 	if err != nil {
 		return whoAnswer{}, err
 	}
-	result, err := verifyOwnIdentity(ctx, identity, bundle, resolver)
+	result, err := verifyOwnIdentityReading(ctx, identity, bundle, resolver, status)
 	if err != nil {
 		return whoAnswer{}, err
 	}
-	return whoAnswer{ID: result.ID, Domain: result.Domain, IDChainResult: result.IDChainResult, Chain: result.Chain}, nil
+	answer := whoAnswer{ID: result.ID, Domain: result.Domain, IDChainResult: result.IDChainResult, Chain: result.Chain}
+	if answer.Reason == string(awid.IDRefusalSupersededCertificate) && strings.HasPrefix(answer.ID, "did:key:") {
+		answer.MachineMoved = machineMovedSince(bundle)
+	}
+	return answer, nil
+}
+
+// machineMovedSince reports whether bundle, a local agent's carried chain,
+// names this computer's machine as its immediate parent under a person the
+// machine no longer answers to: the machine was moved (aweb machine
+// re-parent) after the agent started, and a restart gives the agent the
+// machine's current chain. A superseded certificate above the machine is not
+// this, and a restart would not fix it.
+func machineMovedSince(bundle map[string]any) bool {
+	carried, err := awid.IDChainFromBundle(bundle)
+	if err != nil {
+		return false
+	}
+	certificates := carried.Certificates()
+	if len(certificates) < 2 {
+		return false
+	}
+	parent := certificates[len(certificates)-2]
+	root, err := machineHomePath()
+	if err != nil {
+		return false
+	}
+	installed, err := standinghome.LoadInstalledChain(root)
+	if err != nil || installed == nil {
+		return false
+	}
+	current, err := awid.IDChainFromBundle(installed)
+	if err != nil {
+		return false
+	}
+	machine := current.Leaf()
+	return machine.ID() == parent.ID() && machine.Parent().ID() != parent.Parent().ID()
 }
 
 // verifyOwnIdentity verifies an identity's own installed chain, or its
@@ -73,6 +158,12 @@ func executeWho(ctx context.Context, home standinghome.Home, registry string, re
 // checked against the domain's _awid record; a presentation that needs no
 // evidence is answered offline.
 func verifyOwnIdentity(ctx context.Context, identity *awconfig.WorktreeIdentity, bundle map[string]any, resolver awid.TXTResolver) (idexchange.WhoResult, error) {
+	return verifyOwnIdentityReading(ctx, identity, bundle, resolver, nil)
+}
+
+// verifyOwnIdentityReading is verifyOwnIdentity whose status evidence is read
+// through status, when it is not nil.
+func verifyOwnIdentityReading(ctx context.Context, identity *awconfig.WorktreeIdentity, bundle map[string]any, resolver awid.TXTResolver, status ownStatus) (idexchange.WhoResult, error) {
 	id := identity.DID
 	if identity.StableID != "" {
 		id = identity.StableID
@@ -132,7 +223,11 @@ func verifyOwnIdentity(ctx context.Context, identity *awconfig.WorktreeIdentity,
 			if err != nil {
 				return idexchange.WhoResult{}, err
 			}
-			opts.Status = idexchange.StatusFor(client, domain, authority)
+			if status == nil {
+				opts.Status = idexchange.StatusFor(client, domain, authority)
+			} else if opts.Status, err = status(pin, domain, authority); err != nil {
+				return idexchange.WhoResult{}, err
+			}
 		}
 		if identity.StableID != "" {
 			opts.ReceivedEnrollment = func(ctx context.Context, id, key string) awid.IDTreeEnrollmentResult {

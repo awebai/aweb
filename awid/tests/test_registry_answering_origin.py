@@ -13,7 +13,7 @@ import httpx
 import pytest
 
 from awid.did import did_from_public_key, generate_keypair
-from awid.registry import CachedRegistryClient, RegistryClient
+from awid.registry import CachedRegistryClient, RegistryClient, RegistryError
 from test_registry_audience_dns import (
     AuthorityAnswer,
     registry_audience_dns as registry_audience_dns,
@@ -233,15 +233,17 @@ async def test_failed_txt_lookup_does_not_overwrite_the_other_registrys_evidence
         }
         a_entries = dict(redis.values)
         registry_audience_dns.answer = AuthorityAnswer.UNAVAILABLE
-        assert await client.get_team_revocations("example.com", "engineering") == {
-            "revoked-on-b"
-        }
+        # aweb-adhc: a failed lookup selects no registry, so the configured
+        # one is never asked in its place.
+        with pytest.raises(RegistryError) as unavailable:
+            await client.get_team_revocations("example.com", "engineering")
+        assert unavailable.value.status_code == 503
         assert all(redis.values[key] == value for key, value in a_entries.items())
         registry_audience_dns.answer = AuthorityAnswer.OVERRIDE
         assert await client.get_team_revocations("example.com", "engineering") == {
             "revoked-on-a"
         }
-        assert len(first.requests) == len(fallback.requests) == 1
+        assert len(first.requests) == 1 and fallback.requests == []
         assert len(registry_audience_dns.queries) == 3
     finally:
         await client.aclose()
@@ -296,6 +298,7 @@ async def test_id_write_fences_other_clients_using_the_same_canonical_origin(
         200,
         json.dumps(EXAMPLE["response"]).encode(),
     )
+    registry_audience_dns.answer = AuthorityAnswer.PUBLIC_DEFAULT
     redis = ClockedRedis([1_000_000], [0])
     reader = CachedRegistryClient(first.origin, redis)
     writer = CachedRegistryClient(first.origin + suffix, redis)

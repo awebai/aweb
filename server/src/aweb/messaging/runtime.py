@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from dataclasses import dataclass
+from functools import cached_property
 from typing import TYPE_CHECKING
 
 import httpx
 from starlette.datastructures import State
+from starlette.requests import Request
 
 if TYPE_CHECKING:
     from awid.registry import RegistryClient
@@ -24,14 +26,15 @@ from aweb.federation.origins import application_public_origins
 from aweb.federation.transport import delivery_transport
 from aweb.hooks import MutationCallback
 from aweb.identity_binding import identity_binding_cache
+from aweb.request_evidence import active_request_evidence, read_request_evidence
 
 
 @dataclass(frozen=True)
 class MessagingRuntime:
     """The serving application's registry, federation authority and transports, origins and publishers.
 
-    Sends take it in place of a request, so every caller of a send reaches the
-    same application services.
+    Every send uses the same application services. Request-backed sends also
+    retain the admitting request for the final standing check.
     """
 
     registry_client: RegistryClient | None
@@ -43,9 +46,47 @@ class MessagingRuntime:
     on_mutation: MutationCallback | None
     agent_wake_publisher: AgentWakePublisher | None
     identity_binding_cache: OrderedDict
+    source_ip: str = "unknown"
+    standing_request: Request | None = None
+
+    @cached_property
+    def contact_domain_reader(self):
+        authority = self.federation_authority
+        if authority is None:
+            return None
+
+        evidence_by_sender = {}
+
+        async def read(domain, *, sender):
+            # Native send preflight and commit use the same short-lived evidence.
+            # The committing transaction still locks and checks the consent row.
+            if active_request_evidence() is not None:
+                # Read before the commit's transaction; never under its locks.
+                return await read_request_evidence(
+                    ("contact_domain", domain, sender),
+                    lambda: authority.read_contact_domain(
+                        domain, sender=sender, source_ip=self.source_ip
+                    ),
+                )
+            key = (domain, sender)
+            evidence = evidence_by_sender.get(key)
+            if evidence is None or evidence.snapshot.age_seconds() > 5:
+                evidence = await authority.read_contact_domain(
+                    domain, sender=sender, source_ip=self.source_ip
+                )
+                if evidence is not None:
+                    evidence_by_sender[key] = evidence
+            return evidence
+
+        return read
 
 
-def messaging_runtime(app_state: State) -> MessagingRuntime:
+def messaging_runtime(
+    app_state: State,
+    *,
+    source_ip: str = "unknown",
+    standing_request: Request | None = None,
+) -> MessagingRuntime:
     """The messaging runtime of the application that owns ``app_state``.
 
     Registry-independent local sends retain an optional registry. Binding and
@@ -78,6 +119,8 @@ def messaging_runtime(app_state: State) -> MessagingRuntime:
         on_mutation=getattr(app_state, "on_mutation", None),
         agent_wake_publisher=agent_wake_publisher(app_state),
         identity_binding_cache=identity_binding_cache(app_state),
+        source_ip=source_ip,
+        standing_request=standing_request,
     )
 
 

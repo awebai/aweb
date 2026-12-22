@@ -3,9 +3,12 @@ package main
 import (
 	"context"
 	"fmt"
+	"strings"
 
+	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/foundercli"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/spf13/cobra"
 )
 
@@ -51,7 +54,7 @@ func newOrgCommand() *cobra.Command {
 				return connectJoined(ctx, person, "", teamID, teamServiceResolver, cmd.ErrOrStderr())
 			})
 		}
-		for _, flag := range []string{"service", "auth-home", "timeout"} {
+		for _, flag := range []string{"auth-home", "timeout"} {
 			if cmd.Flags().Changed(flag) {
 				return fmt.Errorf("--%s is a hosted account option; own-domain creation uses its retained --home and --registry", flag)
 			}
@@ -60,11 +63,36 @@ func newOrgCommand() *cobra.Command {
 		if err != nil {
 			return err
 		}
+		if marker := agentRuntimeMarker(); marker != "" {
+			return usage("own-domain founding needs a person's environment; %s is set", marker)
+		}
+		if home, err := resolveHome(cmd); err != nil {
+			return err
+		} else if !noHome(home) {
+			return usage("an agent's identity is selected here (%s); run own-domain founding outside that identity", home.Root)
+		}
+		if prior, err := personlocal.Selected(); err == nil && prior.Kind == "hosted" {
+			o.PriorLogin = &prior
+		}
+		if cmd.Flags().Changed("service") {
+			given, _ := cmd.Flags().GetString("service")
+			if o.Service, _, err = awid.CanonicalTeamServerURL(strings.TrimSpace(given)); err != nil {
+				return usage("--service: %v", err)
+			}
+		}
+		o.Resolver = teamServiceResolver
+		o.Serve = func(ctx context.Context, out *orgcreate.Result) error {
+			return serveFounding(ctx, out, o.Service, teamServiceResolver)
+		}
 		out, err := orgcreate.Create(cmd.Context(), o)
+		if err == nil && out.Status == "created" && out.Service != "" {
+			connectFounding(cmd.Context(), &out, teamServiceResolver, cmd.ErrOrStderr())
+			startKeyHolder(cmd.Context(), hostWakeService, cmd.ErrOrStderr())
+		}
 		return answer(cmd, out, err)
 	}}
 	foundercli.AddFlags(create, true)
 	foundercli.AddHostedOrgFlags(create)
-	org.AddCommand(prepare, create, newOrgCheckCommand(), newOrgPlanCommand(), newOrgApplyCommand())
+	org.AddCommand(prepare, create, newOrgCheckCommand(), newOrgPlanCommand(), newOrgApplyCommand(), newOrgSetDeliveryOriginCmd(), newOrgAppliedCommand())
 	return org
 }

@@ -28,6 +28,7 @@ from pydantic import BaseModel, Field
 
 from aweb.application_state import application_registry_client
 from aweb.certificate_auth import VerifiedCertificateGeneration
+from aweb.config import require_member_standing
 from aweb.controller_import import VerifiedControllerImportMember
 from aweb.coordination.workspace_registry import ensure_repo
 from aweb.deps import get_db
@@ -1033,7 +1034,7 @@ async def _verified_standing_identity(
     )
 
 
-def _with_id_standing(
+async def _with_id_standing(
     request: Request,
     cert_info: dict,
     *,
@@ -1047,10 +1048,12 @@ def _with_id_standing(
     team, connect carries [ID statement] only as the source of the handle it
     records. Without one the row records no handle and ordinary admission
     refuses until a live connect records it. A same-issuer connect records
-    none.
+    none, and nor does a server that does not require member standing: reading
+    the statement would start following the other registry's feed, which nothing
+    there uses.
     """
-    if identity is None:
-        return None
+    if identity is None or not require_member_standing():
+        return identity
     identity_issuer = cross_issuer_identity_registry(
         team_issuer=team_issuer,
         identity_issuer=identity.issuer,
@@ -1067,7 +1070,7 @@ def _with_id_standing(
     feeds = getattr(request.app.state, "standing_feeds", None)
     if feeds is None:
         raise standing_unavailable("this server is not following a standing feed")
-    receipt = admit_connect_id_statement(
+    receipt = await admit_connect_id_statement(
         feeds,
         standing,
         issuer=identity_issuer,
@@ -1127,7 +1130,7 @@ async def connect_endpoint(
     # Use the registry-resolved team key (verified by verify_request_certificate)
     team_did_key = cert_info.get("verified_team_did_key", "")
     standing_issuer = await _selected_registry_origin(request, cert_info["team_id"])
-    standing_identity = _with_id_standing(
+    standing_identity = await _with_id_standing(
         request,
         cert_info,
         team_issuer=standing_issuer,

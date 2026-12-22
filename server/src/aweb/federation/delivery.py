@@ -25,8 +25,15 @@ from aweb.messaging.mail_storage import (
     EncryptedMailContent,
 )
 
+from aweb.connection_scope import connection_scope
 from aweb.db import TransactionInfra
 from aweb.federation.errors import FederationPolicyRefused
+from aweb.request_evidence import (
+    EvidenceChanged,
+    read_request_evidence,
+    request_evidence,
+    sealed_commit,
+)
 from aweb.messaging.delivery_policy import (
     DeliveryAttempt,
     DeliveryPolicyRefused,
@@ -35,6 +42,7 @@ from aweb.messaging.delivery_policy import (
 )
 
 from aweb.agent_wake import record_did_wakes
+from aweb.recipient_changes import append_change_targets, did_change_targets
 from aweb.messaging.chat_policy import HumanChatRefused, recipient_label
 
 import hashlib
@@ -50,6 +58,7 @@ from typing import Awaitable, Callable
 from uuid import UUID
 
 from awid.e2ee_keys import validate_encryption_key_assertion
+from awid.external_authority import RegistryAuthority
 from awid.federation_errors import FederationAuthorityError
 from pgdbm.errors import AsyncDBError
 from awid.signing import canonical_json_bytes
@@ -57,7 +66,10 @@ from awid.signing import canonical_json_bytes
 from aweb.inbound_modes import effective_inbound_mode
 from aweb.service_errors import ForbiddenError
 from aweb.e2ee_messages import encrypted_message_storage_metadata
-from aweb.federation.authority_state import AuthoritySecurityToken
+from aweb.federation.authority_state import (
+    AuthoritySecurityToken,
+    registry_authority_from_cohort,
+)
 from aweb.federation.envelope import FederationEnvelope
 from aweb.message_events import FederatedMessageSentContext
 from aweb.hooks import MutationDeliveryOutcome
@@ -110,7 +122,7 @@ async def _require_phase_a(
     tx,
     envelope: FederationEnvelope,
     token: AuthoritySecurityToken | None,
-) -> str | None:
+) -> RegistryAuthority | None:
     if envelope.sender_did_aw.startswith("did:key:"):
         if envelope.sender_current_did_key != envelope.sender_did_aw:
             raise FederationAuthorityError("local_sender_route_mismatch")
@@ -119,7 +131,7 @@ async def _require_phase_a(
         raise FederationAuthorityError("federation_authority_cas_conflict")
     row = await tx.fetch_one(
         """
-        SELECT c.controller_did
+        SELECT c.*
         FROM {{tables.federation_address_authority_cohorts}} c
         JOIN {{tables.federation_did_checkpoints}} d
           ON d.did_aw = c.bound_did_aw
@@ -145,7 +157,7 @@ async def _require_phase_a(
     )
     if row is None:
         raise FederationAuthorityError("federation_authority_cas_conflict")
-    return str(row["controller_did"])
+    return registry_authority_from_cohort(row)
 
 
 def _route_value(value: object) -> str:
@@ -500,12 +512,14 @@ async def _authorize_policy(
     recipient: Mapping,
     stored_route_continuation: bool,
     registry_client,
-) -> None:
+    domain_authority=None,
+) -> bool:
     try:
-        await authorize_delivery(
+        admitted = await authorize_delivery(
             TransactionInfra(None, tx),
             recipient=recipient,
             registry_client=registry_client,
+            domain_authority=domain_authority,
             sender=DeliverySender(
                 did=envelope.sender_did_aw,
                 address=envelope.sender_address,
@@ -515,6 +529,7 @@ async def _authorize_policy(
             if stored_route_continuation
             else DeliveryAttempt.FIRST_CONTACT,
         )
+        return admitted.domain_contact
     except DeliveryPolicyRefused as exc:
         raise FederationPolicyRefused(exc) from exc
     except (HTTPException, RegistryClientUnavailable) as exc:
@@ -789,6 +804,8 @@ async def _store_mail(
                 agent_id=str(recipient_storage_agent_id)
                 if recipient_storage_agent_id is not None
                 else None,
+                current_did_key=recipient.get("did_key"),
+                wake_dids=(recipient.get("did_aw"), recipient.get("did_key")),
             ),
             content=content,
             attestation=MailAttestation(
@@ -864,57 +881,68 @@ async def deliver_federation_mutation_outbox(
 ) -> int:
     """Replay the least-attempted pending rows before retrying older failures.
 
-    docs/aw-hooks-sot.md:83-88 requires durable at-least-once recovery. A
-    permanently failing batch cannot prevent an untried neighbour from running.
-    Row locks still coordinate concurrent workers; callback order is not a
-    conversation-delivery ordering guarantee.
+    A committed claim releases the row and connection before the callback.
+    The lease allows crash recovery, and the attempt number fences settlement
+    after another worker takes over. Delivery remains at least once.
     """
     delivered = 0
-    async with manager.transaction() as tx:
-        rows = await tx.fetch_all(
-            """
-            SELECT outbox_id, event_type, payload_json
-            FROM {{tables.federation_mutation_outbox}}
-            WHERE delivered_at IS NULL
-            ORDER BY attempt_count, created_at, outbox_id
-            FOR UPDATE SKIP LOCKED
-            LIMIT $1
-            """,
-            limit,
-        )
-        for row in rows:
-            payload = _decode_json(row["payload_json"])
-            try:
-                outcome = await callback(row["event_type"], payload)
-                if isinstance(outcome, MutationDeliveryOutcome):
-                    outcome.require_delivery()
-            except Exception as exc:
-                logger.warning(
-                    "Federation mutation outbox delivery failed failure_type=%s",
-                    type(exc).__name__,
-                    extra={"outbox_id": str(row["outbox_id"])},
-                )
-                await tx.execute(
-                    """
-                    UPDATE {{tables.federation_mutation_outbox}}
-                    SET attempt_count = attempt_count + 1,
-                        last_error = $2
-                    WHERE outbox_id = $1 AND delivered_at IS NULL
-                    """,
-                    row["outbox_id"],
-                    type(exc).__name__,
-                )
-                continue
-            await tx.execute(
+    attempted: list[UUID] = []
+    for _ in range(limit):
+        async with connection_scope() as connections:
+            row = await manager.fetch_one(
                 """
-                UPDATE {{tables.federation_mutation_outbox}}
-                SET delivered_at = clock_timestamp(),
-                    attempt_count = attempt_count + 1,
-                    last_error = NULL
-                WHERE outbox_id = $1 AND delivered_at IS NULL
+                WITH candidate AS (
+                    SELECT outbox_id
+                    FROM {{tables.federation_mutation_outbox}}
+                    WHERE delivered_at IS NULL
+                      AND (claim_expires_at IS NULL OR claim_expires_at <= statement_timestamp())
+                      AND outbox_id <> ALL($1::uuid[])
+                    ORDER BY attempt_count, created_at, outbox_id
+                    FOR UPDATE SKIP LOCKED
+                    LIMIT 1
+                )
+                UPDATE {{tables.federation_mutation_outbox}} AS outbox
+                SET attempt_count = outbox.attempt_count + 1,
+                    claim_expires_at = clock_timestamp() + INTERVAL '2 minutes'
+                FROM candidate
+                WHERE outbox.outbox_id = candidate.outbox_id
+                RETURNING outbox.outbox_id, outbox.event_type, outbox.payload_json, outbox.attempt_count
                 """,
-                row["outbox_id"],
+                attempted,
             )
+            # Immediate replay may borrow the HTTP request's connection.
+            await connections.park()
+        if row is None:
+            break
+        attempted.append(row["outbox_id"])
+        failure = None
+        try:
+            outcome = await callback(
+                row["event_type"], _decode_json(row["payload_json"])
+            )
+            if isinstance(outcome, MutationDeliveryOutcome):
+                outcome.require_delivery()
+        except Exception as exc:  # noqa: BLE001 - host callbacks can raise any ordinary exception.
+            failure = type(exc).__name__
+            logger.warning(
+                "Federation mutation outbox delivery failed failure_type=%s",
+                failure,
+                extra={"outbox_id": str(row["outbox_id"])},
+            )
+        settled = await manager.fetch_value(
+            """
+            UPDATE {{tables.federation_mutation_outbox}}
+            SET delivered_at = CASE WHEN $3::text IS NULL THEN clock_timestamp() END,
+                claim_expires_at = NULL,
+                last_error = $3
+            WHERE outbox_id = $1 AND attempt_count = $2 AND delivered_at IS NULL
+            RETURNING TRUE
+            """,
+            row["outbox_id"],
+            row["attempt_count"],
+            failure,
+        )
+        if settled and failure is None:
             delivered += 1
     return delivered
 
@@ -928,6 +956,8 @@ async def _deliver_federated_phase_b(
     id_chain: dict | None = None,
     authority_token: AuthoritySecurityToken | None,
     registry_client,
+    domain_authority=None,
+    source_ip: str = "unknown",
     stored_route_continuation: bool = False,
     stored_route_snapshot: dict | None = None,
     before_commit: BeforeCommit | None = None,
@@ -943,7 +973,7 @@ async def _deliver_federated_phase_b(
     metadata = _metadata(envelope)
 
     async with manager.transaction() as tx:
-        controller_did = await _require_phase_a(tx, envelope, authority_token)
+        cohort_authority = await _require_phase_a(tx, envelope, authority_token)
         await tx.fetch_value(
             "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
             "federation-message:" + envelope.message_id,
@@ -1006,19 +1036,27 @@ async def _deliver_federated_phase_b(
             envelope=envelope,
             storage_agent_ids=locked_residence.storage_agent_ids,
         )
-        await _authorize_policy(
+        via_domain_contact = await _authorize_policy(
             tx,
             envelope=envelope,
             recipient=recipient,
             registry_client=registry_client,
+            domain_authority=_contact_domain_reader(
+                domain_authority, cohort_authority, source_ip
+            ),
             stored_route_continuation=stored_route_continuation,
         )
-        await _ensure_sender_contact(
-            tx,
-            envelope=envelope,
-            recipient=recipient,
-            controller_did=controller_did,
-        )
+        # A domain allowance is revocable as a domain and cannot become an
+        # independent exact-contact allowance merely by receiving the message.
+        if not via_domain_contact:
+            await _ensure_sender_contact(
+                tx,
+                envelope=envelope,
+                recipient=recipient,
+                controller_did=cohort_authority.controller_did
+                if cohort_authority
+                else None,
+            )
         existing_conversation = await tx.fetch_one(
             "SELECT 1 FROM {{tables.conversations}} WHERE conversation_id = $1",
             UUID(str(envelope.conversation_id)),
@@ -1066,11 +1104,23 @@ async def _deliver_federated_phase_b(
                 signature=signature,
                 id_chain=id_chain,
             )
-        # Wake the admitted identity whose residence is locked through commit.
-        # Storage row references never become wake or participant authority.
-        record_did_wakes(
-            (recipient.get("did_aw"), recipient.get("did_key")), envelope.type
-        )
+            # Mail storage owns the wake decision for its admitted recipient.
+            wake_dids = tuple(
+                did
+                for did in (recipient.get("did_aw"), recipient.get("did_key"))
+                if did
+            )
+            await append_change_targets(
+                tx,
+                did_change_targets(
+                    wake_dids,
+                    "chat",
+                    UUID(envelope.message_id),
+                    conversation_id=UUID(envelope.conversation_id),
+                    team_id=recipient.get("team_id"),
+                ),
+            )
+            record_did_wakes(wake_dids, "chat")
 
         created_at: datetime = message["created_at"]
         result: dict[str, object] = {
@@ -1123,6 +1173,74 @@ async def _deliver_federated_phase_b(
         return result
 
 
+def _contact_domain_reader(domain_authority, cohort_authority, source_ip: str):
+    """The sender domain's contact evidence, read once per request.
+
+    Inside the request's evidence scope the read happens before Phase B's
+    transaction; under its locks it is answered from the evidence, or the
+    transaction rolls back and it is read outside it (aweb-aegq.2.1).
+    """
+    if domain_authority is None or cohort_authority is None:
+        return None
+
+    async def read(domain, *, sender):
+        return await read_request_evidence(
+            ("contact_domain", domain, sender, cohort_authority, source_ip),
+            lambda: domain_authority.read_contact_domain(
+                domain,
+                sender=sender,
+                cohort_authority=cohort_authority,
+                source_ip=source_ip,
+            ),
+        )
+
+    return read
+
+
+async def _read_phase_b_evidence(
+    db,
+    *,
+    envelope: FederationEnvelope,
+    recipient: Mapping,
+    authority_token: AuthoritySecurityToken | None,
+    registry_client,
+    domain_authority,
+    source_ip: str,
+    stored_route_continuation: bool,
+) -> None:
+    """Read the evidence Phase B's decision needs, before its transaction.
+
+    Each statement here runs on its own and holds nothing while the remote
+    reads wait. It decides nothing: a refusal or failure here is left for the
+    locked decision, which answers an established receipt first.
+    """
+    if not recipient:
+        return
+    manager = db.get_manager("aweb")
+    if await manager.fetch_value(
+        """
+        SELECT 1 FROM {{tables.message_ingress_receipts}}
+        WHERE message_id = $1 AND established_result IS NOT NULL
+        """,
+        UUID(envelope.message_id),
+    ):
+        return
+    try:
+        cohort_authority = await _require_phase_a(manager, envelope, authority_token)
+        await _authorize_policy(
+            manager,
+            envelope=envelope,
+            recipient=dict(recipient),
+            registry_client=registry_client,
+            domain_authority=_contact_domain_reader(
+                domain_authority, cohort_authority, source_ip
+            ),
+            stored_route_continuation=stored_route_continuation,
+        )
+    except Exception:  # noqa: BLE001 - the locked decision answers
+        return
+
+
 async def deliver_federated_phase_b(
     db,
     *,
@@ -1132,6 +1250,8 @@ async def deliver_federated_phase_b(
     id_chain: dict | None = None,
     authority_token: AuthoritySecurityToken | None,
     registry_client,
+    domain_authority=None,
+    source_ip: str = "unknown",
     stored_route_continuation: bool = False,
     stored_route_snapshot: dict | None = None,
     before_commit: BeforeCommit | None = None,
@@ -1139,21 +1259,40 @@ async def deliver_federated_phase_b(
 ) -> dict[str, object]:
     """Commit validated federation delivery or its exact receipt under the authority token."""
     try:
-        return await _deliver_federated_phase_b(
-            db,
-            envelope=envelope,
-            signature=signature,
-            recipient=recipient,
-            id_chain=id_chain,
-            authority_token=authority_token,
-            registry_client=registry_client,
-            stored_route_continuation=stored_route_continuation,
-            stored_route_snapshot=stored_route_snapshot,
-            before_commit=before_commit,
-            envelope_hash_override=envelope_hash_override,
-        )
+        async with request_evidence():
+            await _read_phase_b_evidence(
+                db,
+                envelope=envelope,
+                recipient=recipient,
+                authority_token=authority_token,
+                registry_client=registry_client,
+                domain_authority=domain_authority,
+                source_ip=source_ip,
+                stored_route_continuation=stored_route_continuation,
+            )
+            return await sealed_commit(
+                lambda: _deliver_federated_phase_b(
+                    db,
+                    envelope=envelope,
+                    signature=signature,
+                    recipient=recipient,
+                    id_chain=id_chain,
+                    authority_token=authority_token,
+                    registry_client=registry_client,
+                    domain_authority=domain_authority,
+                    source_ip=source_ip,
+                    stored_route_continuation=stored_route_continuation,
+                    stored_route_snapshot=stored_route_snapshot,
+                    before_commit=before_commit,
+                    envelope_hash_override=envelope_hash_override,
+                )
+            )
     except FederationAuthorityError:
         raise
+    except EvidenceChanged as exc:
+        raise FederationAuthorityError(
+            "federation_authority_coordination_unavailable"
+        ) from exc
     except (AsyncDBError, asyncpg.PostgresError) as exc:
         raise FederationAuthorityError(
             "federation_authority_coordination_unavailable"

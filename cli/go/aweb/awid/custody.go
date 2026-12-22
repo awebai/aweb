@@ -137,6 +137,17 @@ func (c *UnixCustodyClient) ServiceAudience(ctx context.Context) (string, error)
 	return "local-resident-custody:" + strings.TrimSpace(status.ServiceID), nil
 }
 
+// Ops reads the operations the resident custody service supports.
+func (c *UnixCustodyClient) Ops(ctx context.Context) ([]string, error) {
+	var status struct {
+		Ops []string `json:"ops"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/status", nil, &status); err != nil {
+		return nil, err
+	}
+	return status.Ops, nil
+}
+
 // SignPlainMessage sends one structured envelope to the resident service for signing.
 func (c *UnixCustodyClient) SignPlainMessage(ctx context.Context, req *PlainMessageSignRequest) (*PlainMessageSignResponse, error) {
 	var out PlainMessageSignResponse

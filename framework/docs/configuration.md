@@ -64,7 +64,7 @@ refused (`E_WORKSPACE_SCHEMA`).
 | `teams.<label>` | A **local** team: `{ team: <provider team id>, description? }`, a team only this deployment uses; every soul may join it. Allowed only where `oats-workspace.yaml` says `localTeams: true` (or in the standalone view); otherwise refused (`E_WORKSPACE_SCHEMA`, reason `local-teams-closed`). Shared teams are committed in `oats-workspace.yaml`; a label in both is `team-label-collision` (the shared one wins). Written by `oats teams add <label> --team <id>` and `oats teams remove <label>`. |
 | `defaultTeam` | This deployment's default team: a label of a local or shared team, under the same condition as `teams`. A soul's own default in the workspace's `souls:` wins over it; it wins over the workspace's `defaultTeam`. The first `oats teams add` sets it (unless `--no-default`); `oats teams default <label>` changes it, and `--if-absent` / `--expect <label>` change it only where there is no effective default / it is that label. |
 | `souls.disabled` | Souls not run on this machine; a spawn is refused with `E_SOUL_DISABLED`. A bare name disables every soul of that name; `<package>/<soul>` or `<member>/<soul>` disables one. It is for a soul that must not run here (broken, or not for this machine), with the reason in a comment; it is not a gate for souls without a `launch:`, which take the host default like any launch nobody named (see [Launch preferences](#launch-preferences)). An entry is matched by exact name only, so one whose soul was renamed or moved (a removed package pin, for example) names no soul and keeps nothing off: it fails open, and the soul becomes spawnable again under its new name, unlike a stale `souls.launch` key, which fails closed. Run `oats doctor` after any rename or removal: it reports such an entry as `disabled-soul-unmatched`, with the nearest souls ([what doctor reports](desktop-cli-api.md#launch-preferences)). |
-| `session.tmuxSession` | The tmux session new tmux instances open their windows in (0.31). In an organisation's directory it is always `aweb-agents`. Absent: `OATS_TMUX_SESSION`, else `PI_AGENTS_TMUX_SESSION` (the pre-0.31 variable), else `oats-agents`. `session: { tmuxSession: pi-agents }` keeps the pre-0.31 layout. `oats inspect --json` reports it as `session`. |
+| `session.tmuxSession` | The tmux session new tmux instances open their windows in (0.31). In an organisation's directory it is always that directory's own, `aweb-agents-` and 8 hex digits of the SHA-256 of its real path ([`aweb-org.yaml`](workspaces.md#aweb-orgyaml-an-organisations-directory)). Absent: `OATS_TMUX_SESSION`, else `PI_AGENTS_TMUX_SESSION` (the pre-0.31 variable), else `oats-agents`. `session: { tmuxSession: pi-agents }` keeps the pre-0.31 layout. `oats inspect --json` reports it as `session`. |
 | `host.name` | This machine's name. A workspace trigger or schedule runs only on the host named by its `runsOn` ([schedules.md](schedules.md)). |
 | `automations.trust` | The workspace triggers and schedules (`<member>/<id>`) this host agrees to run, or `"*"` for every one the workspace places here (0.30). Absent or empty: none runs. See [Who runs workspace automations](#who-runs-workspace-automations). |
 | `triggers.disabled`, `schedules.disabled` | Workspace triggers and schedules (`<member>/<id>`) this host does not run, without a commit. Written by `oats trigger disable` / `oats schedule disable`. |
@@ -164,7 +164,7 @@ matches the marketplace by name.
 **What engages it.** Whenever OATS itself starts Claude Code (a spawn, `oats
 session start` or `session restart`, by hand or by an agent) with
 `--dangerously-load-development-channels plugin:aweb-channel@awebai-marketplace`
-in its argv, the launcher confirms Claude's development-channel prompt once.
+or, for aweb's own channel, `plugin:aweb-channel-standing@inline` in its argv, the launcher confirms Claude's development-channel prompt once.
 Launching with that flag is the decision: there is no consent setting and no
 list of homes. Every Claude home the messaging provider starts in development
 mode (`settings.oats.aweb.delivery: channel` with `claudeChannelMode:
@@ -177,8 +177,10 @@ and nothing is captured. `--no-launch` never answers.
 **What it proves before the one key.** The visible screen of the pane this start
 created, normalized by the [enumerated tolerance](../lib/launch-prompt-fixtures/README.md)
 (box-drawing rows dropped, whitespace collapsed, nothing else), must equal one
-entry of the tolerance list: the confirmation's own text, exactly one channel
-(`plugin:aweb-channel@awebai-marketplace`), the affirmative option
+entry of the tolerance list for the exact channel requested in the launch argv:
+the confirmation's own text, exactly one channel
+(`plugin:aweb-channel@awebai-marketplace` or `plugin:aweb-channel-standing@inline`,
+each an entry of its own), the affirmative option
 `1. I am using this for local development` with `❯` before it, option `2. Exit`
 without it, and nothing else on the screen. Matching does not depend on the pane
 width, the Claude binary or the platform: one entry covers Claude 2.1.289 and
@@ -196,8 +198,8 @@ settle window (`SETTLE`, 2 s): Claude paints transient frames while it starts (a
 logo mid-animation, a renderer notice) and can hold one for a second or more
 under load. An unknown screen that holds still for `SETTLE` blocks with no key,
 `blocked: unexpected prompt`, and the receipt says what `differed` from the
-nearest entry. A screen still changing when the 30 s bound is reached, or blank
-for the whole bound, never settled into a prompt: it blocks with no key,
+nearest entry for the requested channel. A screen still changing when the 30 s
+bound is reached, or blank for the whole bound, never settled into a prompt: it blocks with no key,
 `blocked: observation timeout`, keeping what `differed` and the last screen as
 evidence, and its error and readiness remedy say no prompt was established (look
 at the pane; restart a running session) rather than to read and answer one. The instance then waits for a person: the spawn is retained
@@ -223,9 +225,9 @@ session with a notice: `--dangerously-load-development-channels ignored
 (plugin:aweb-channel@awebai-marketplace) Channels are not currently available`.
 Before 0.52 such a start reported launched and said nothing, and the instance
 was never woken by mail or chat. Now, when that notice block equals a
-`flag-ignored` tolerance entry (the block's rows with their `▎` dropped,
-normalized the same way; never a contains test; the entry takes no input), and
-the screen shows no question (none of the
+`flag-ignored` tolerance entry for the requested channel (the block's rows with
+their `▎` dropped, normalized the same way; never a contains test; the entry
+takes no input), and the screen shows no question (none of the
 [question markers](launch-prompt-completion.md)), OATS sends no key and the start
 succeeds. A notice beside a question blocks like any unknown screen. It records `launchPrompts: {status:
 "flag-ignored", reason: "channels-unavailable", signatureId, startId, at}` (the
@@ -234,8 +236,15 @@ statement that OATS confirms the prompt:
 
 > Claude reported that channels are not currently available and ignored the development-channel flag, so this instance gets no channel delivery: mail and chat will not wake it. Check first for a telemetry opt-out in the launch environment (DISABLE_TELEMETRY, DO_NOT_TRACK or CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: Claude Code disables channels when one is set), then whether this Claude account offers channels; otherwise change the messaging provider's delivery (its readiness warning says where the setting is). See docs/configuration.md#the-development-channel-confirmation.
 
-Every start says so until the cause is removed or delivery changes. The kernel's readiness shows no `launch-prompt` warning for it; the
-messaging provider's readiness reports the missing channel. A notice in a wording
+For aweb's own channel (`plugin:aweb-channel-standing@inline`), whose plugin
+runs all the same, they say:
+
+> Claude reported that channels are not currently available and ignored the development-channel flag, so this agent gets no mail or chat: what is sent to it stays unread. Check first for a telemetry opt-out in the launch environment (DISABLE_TELEMETRY, DO_NOT_TRACK or CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: Claude Code disables channels when one is set), then whether this Claude account offers channels. Then restart the agent; on Claude, aweb delivers no other way. See docs/configuration.md#the-development-channel-confirmation.
+
+Every start says so until the cause is removed or, where the messaging provider
+has that setting, delivery changes. The kernel's readiness shows no
+`launch-prompt` warning for it, and neither does aweb.messaging's; `oats.aweb`'s
+reports the missing channel. A notice in a wording
 no entry holds is an unknown screen and blocks.
 
 **Known limit: a hidden notice.** Claude shows a limited number of notices. On a
@@ -246,7 +255,7 @@ start stays `blocked: unexpected prompt` (no key, the home retained). When the
 blocked screen starts with Claude's running-session banner (`Claude Code
 v<semver>` after the logo, which may be caught mid-animation), the error and the readiness remedy add:
 
-> Claude may have reported that channels are not currently available and ignored the development-channel flag, its notice hidden behind another one: look at the pane. If the session is running, restart the instance, and the notice will then show. Check first for a telemetry opt-out in the launch environment (DISABLE_TELEMETRY, DO_NOT_TRACK or CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC), then whether this Claude account offers channels; otherwise change the messaging provider's delivery (its readiness warning says where the setting is). See docs/configuration.md#the-development-channel-confirmation.
+> Claude may have reported that channels are not currently available and ignored the development-channel flag, its notice hidden behind another one: look at the pane. If the session is running, restart the instance, and the notice will then show. Check first for a telemetry opt-out in the launch environment (DISABLE_TELEMETRY, DO_NOT_TRACK or CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC), then whether this Claude account offers channels; otherwise change the messaging provider's delivery, where it has that setting. See docs/configuration.md#the-development-channel-confirmation.
 
 A restart where the notice shows records `flag-ignored`.
 

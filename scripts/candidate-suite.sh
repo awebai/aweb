@@ -97,6 +97,7 @@ host_published_port() {
 # Source safeguards of what ships: minutes, no services. A failure here stops
 # the run before any later stage starts. Type checks run in pull-request CI.
 static() {
+  local -x AW_FROZEN_MODE=--frozen-aw-release AW_FROZEN_BASE=refs/remotes/origin/main
   run check-aw-frozen
   run test-identity-primitives
   run test-sot-source-inventories
@@ -166,7 +167,7 @@ integration() {
   run test-tmux-guard
   # The native journeys and the guards they share. The released aw's lanes
   # (test-a2a-gateway-e2e, test-channel-integration, test-e2e-oss-journey,
-  # test-federation-oss-e2e, cli-e2e, e2e-folio-wakes) pair with the frozen
+  # test-federation-oss-e2e, e2e-folio-wakes) pair with the frozen
   # registry (docs/awid-controller-requests.md, "Rollout and measurement") and
   # run in main's gate.
   run test-e2e-controls

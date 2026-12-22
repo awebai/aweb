@@ -371,12 +371,13 @@ func TestTeamInviteCommandLine(t *testing.T) {
 // person's, under the person's own ID and key, with their active membership
 // of the team.
 //
-// The recipient's verification is recorded apart from delivery: it verifies
-// an addressless sender only at its own delivery team's registry
-// (docs/identity-messaging-contract.md, "Received global senders without an
-// address"), where this person is not registered, so the mail reads
-// verification_stale. That is the open gap of aweb-adyx.11.6.2, held for
-// Juan's trust decision; end-to-end acceptance stays open until it closes.
+// The recipient verifies the mail at the registry the person's presented ID
+// chain selects: its domain's own _awid record names the second registry,
+// whose status evidence verifies the chain for this person and key, and whose
+// key log has the signing key current (docs/identity-messaging-contract.md,
+// "Received global senders without an address"; aweb-adyx.43.2). Before, it
+// read verification_stale, and a stale row stops a selected person's mail
+// sync for good (mail_changes.go), as the own-servers manual case showed.
 func TestOutsidePersonConnectsAndMailsTheirTeam(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
@@ -390,7 +391,7 @@ func TestOutsidePersonConnectsAndMailsTheirTeam(t *testing.T) {
 
 	run := w.personRun(t, &prompts, "mail", "send", "--to", "seat", "--subject", "Hello", "--body", "From another issuer")
 	sent := run.answer(t, "conversation_id", "delivered_at", "message_id", "recipient_did", "status")
-	received := message(t, w.agentRun(t, "mail", "inbox").inbox(t), sent["message_id"].(string))
+	received := message(t, w.agentProcessRun(t, ctx, "mail", "inbox").inbox(t), sent["message_id"].(string))
 	if received.FromAlias != "person" || received.FromStableID != w.person.Person.StableID || received.FromDID != w.person.Person.DIDKey ||
 		received.Body != "From another issuer" || received.SenderMembership == nil {
 		t.Fatalf("the agent received %+v, want the outside person's mail", received)
@@ -398,9 +399,25 @@ func TestOutsidePersonConnectsAndMailsTheirTeam(t *testing.T) {
 	if m := *received.SenderMembership; m.TeamID != w.op.teamID || m.MemberDIDAW != w.person.Person.StableID || m.State != "active" {
 		t.Fatalf("the service attests the sender as %+v", m)
 	}
-	if received.VerificationStatus != awid.VerificationStale {
-		t.Fatalf("the recipient verified the outside person's mail as %q; the recorded gap is %q: update this test with the recipient change", received.VerificationStatus, awid.VerificationStale)
+	if received.VerificationStatus != awid.Verified {
+		t.Fatalf("the recipient verified the outside person's mail as %q, want %q", received.VerificationStatus, awid.Verified)
 	}
+}
+
+// agentProcessRun runs the command line as the world's agent in a client
+// process of its own, as installed: its DNS is the fixture's zone, it trusts
+// the fixture's CA, and it reaches a registry learned from DNS through its
+// pinned transport, which isolated development allows on loopback.
+func (w personTeamWorld) agentProcessRun(t *testing.T, ctx context.Context, args ...string) commandRun {
+	t.Helper()
+	client, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := []string{clientZoneEnv + "=" + w.op.stack.zoneAddress(), "SSL_CERT_FILE=" + w.op.stack.RegistryCAFile,
+		"APP_ENV=development", "AWEB_FEDERATION_TEST=1"}
+	run := runAweb(t, ctx, client, canonicalDir(t), "http://127.0.0.1:9", env, append(append([]string{"--identity-home", w.agent}, args...), "--json")...)
+	return commandRun{stdout: run.stdout, stderr: run.stderr, exit: run.exit}
 }
 
 // invitedOutsidePerson is the outside person's world with crew's invitation
@@ -573,4 +590,12 @@ func TestTeamInviteRefusesAnEmailBeforeSelectingAHome(t *testing.T) {
 	if _, err := os.Stat(home); !os.IsNotExist(err) {
 		t.Fatalf("the refused invite made the home: %v", err)
 	}
+}
+
+// A service that has never met the person's registry refuses their first
+// connect while it starts following it; connect waits and is admitted.
+func TestOutsidePersonConnectsToAServiceThatHasNotMetTheirRegistry(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	newPersonTeamWorldWith(t, ctx, true, "AW_COMMAND_UNMET_TEAM_REGISTRY=true").connected(t, ctx)
 }

@@ -6,6 +6,7 @@ import {
   createChannelClient,
   createLocalAWDecryptProvider,
   createLocalAWPinStoreWriter,
+  createLocalAWStandingSource,
   createRegistryResolver,
   createTerminalAwakeningHandler,
   normalizeTerminalReadiness,
@@ -36,7 +37,7 @@ interface BindingConfig {
 }
 
 type InputLine = InitLine
-  | { type: "event"; binding_id: string; event: AgentEvent }
+  | { type: "event"; binding_id: string; event: AgentEvent; ticket?: number }
   | { type: "pause" }
   | { type: "resume" }
   | { type: "shutdown" };
@@ -71,6 +72,8 @@ class EventQueue implements AsyncIterable<AgentEvent> {
   }
 }
 
+const receiptVersion = 1;
+const tickets = new WeakMap<AgentEvent, number>();
 /** How often a working agent with mail waiting is looked at. */
 const FREE_POLL_MS = 3000;
 const abort = new AbortController();
@@ -85,6 +88,17 @@ const consumers: Promise<void>[] = [];
 
 function emit(payload: Record<string, unknown>): void {
   process.stdout.write(`${JSON.stringify(payload)}\n`);
+}
+
+function receipt(bindingID: string, ticket: number | undefined, applied: boolean): void {
+  if (!ticket) return;
+  emit({
+    type: "receipt",
+    receipt_version: receiptVersion,
+    binding_id: bindingID,
+    ticket,
+    result: applied ? "applied" : "failed",
+  });
 }
 
 function status(extra: Record<string, unknown> = {}): void {
@@ -247,9 +261,9 @@ async function start(init: InitLine): Promise<void> {
     const config = await resolveConfig(init.home, { identityHome: binding.identity_home, teamID: binding.team_id });
     const grantScopes = new Set(config.grantScopes || []);
     bindingCapabilities.set(binding.binding_id, { grant: config.authMode === "grant", scopes: grantScopes });
-    const client = createChannelClient(config);
+    const client = createChannelClient(config, createLocalAWStandingSource({ workdir: init.home, awCommand, identityHome: binding.identity_home, teamID: config.teamID }));
     const pinStore = await loadPinStore(binding.pin_store_path);
-    const trust = new SenderTrustManager(client, createRegistryResolver(config), config.teamID, config.did, config.stableID);
+    const trust = new SenderTrustManager(client, createRegistryResolver({ ...config, defaultRegistryURL: null }), config.teamID, config.did, config.stableID);
     const deliveryStore = await DeliveryStore.load(binding.delivery_store_path);
     consumers.push(consumeAgentEvents({
       client,
@@ -275,6 +289,10 @@ async function start(init: InitLine): Promise<void> {
     }, new Set<string>(), queue, (message) => {
       lastError = message;
       status({ binding_id: binding.binding_id, error: message });
+    }, {
+      track(delivery, event) {
+        void delivery.then((applied) => receipt(binding.binding_id, tickets.get(event), applied));
+      },
     }));
   }
   const startup: StartupPresenceObserver = {
@@ -285,7 +303,7 @@ async function start(init: InitLine): Promise<void> {
   };
   await inspectStartupPresence(startup);
   if (abort.signal.aborted) return;
-  status({ ready: true });
+  status({ ready: true, receipt_version: receiptVersion });
   // Registration must complete before the launcher can create the process.
   // Continue observing in the background without delaying that handshake.
   consumers.push(observeStartupPresence(startup));
@@ -314,11 +332,13 @@ async function main(): Promise<void> {
         if ((type === "actionable_mail" || type === "mail_message") && !capabilities.scopes.has("mail.read")) {
           lastError = "grant lacks mail.read";
           status({ binding_id: msg.binding_id, error: lastError });
+          receipt(msg.binding_id, msg.ticket, false);
           continue;
         }
         if ((type === "actionable_chat" || type === "chat_message") && !capabilities.scopes.has("chat.read")) {
           lastError = "grant lacks chat.read";
           status({ binding_id: msg.binding_id, error: lastError });
+          receipt(msg.binding_id, msg.ticket, false);
           continue;
         }
       }
@@ -326,7 +346,15 @@ async function main(): Promise<void> {
       if (!queue) {
         lastError = `unknown binding_id ${msg.binding_id}`;
         status({ binding_id: msg.binding_id, error: lastError });
+        receipt(msg.binding_id, msg.ticket, false);
         continue;
+      }
+      if (msg.ticket) {
+        if (msg.event.type === "mail_message" && !msg.event.message_id?.trim()) {
+          receipt(msg.binding_id, msg.ticket, false);
+          continue;
+        }
+        tickets.set(msg.event, msg.ticket);
       }
       queue.push(msg.event);
     } else if (msg.type === "pause") {

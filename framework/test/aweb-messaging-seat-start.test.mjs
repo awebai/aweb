@@ -16,7 +16,8 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, renameSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ACCEPT_TIMEOUT_MS, AFTER_RUN_MS, EFFECT_TIMEOUT_MS, HOOK_BUDGET_MS, ANSWER_POLL_MS, INVITE_EXPIRES_SECONDS, NATIVE_TIMEOUT_MS, PENDING_RETRY_MS, startSeat } from "../oats-package/capabilities/aweb-messaging/lib/seat-start.mjs";
+import { admissionSettings } from "../lib/seat-settings.mjs";
+import { ACCEPT_TIMEOUT_MS, AFTER_RUN_MS, FINISH_TIMEOUT_MS, KEY_HOLDER_TIMEOUT_MS, EFFECT_TIMEOUT_MS, HOOK_BUDGET_MS, ANSWER_POLL_MS, INVITE_EXPIRES_SECONDS, NATIVE_TIMEOUT_MS, PENDING_RETRY_MS, startSeat } from "../oats-package/capabilities/aweb-messaging/lib/seat-start.mjs";
 
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const MACHINE_KEY = "did:key:z6MkMachine";
@@ -30,7 +31,7 @@ const EFFECT_STEPS = ["create", "invite", "request", "receive", "approve", "impo
 const OPERATION = { certificate: "fetch" };
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-function world(t, { hosted = false, handoff = false, founder = false, personRead = false } = {}) {
+function world(t, { hosted = false, handoff = false, founder = false, keyHolder = false, personRead = false, organisationFounder = false } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "aweb-seat-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const home = join(root, "agents", "dev", "instances", "dev-1");
@@ -63,6 +64,15 @@ function world(t, { hosted = false, handoff = false, founder = false, personRead
   if (founder) {
     delete settings.team_admission_home;
     settings.team_founder_home = join(root, "founder");
+  }
+  // A colleague's machine asks the key holder on the founder's computer.
+  if (keyHolder) {
+    delete settings.team_admission_home;
+    settings.team_key_holder = true;
+  }
+  if (organisationFounder) {
+    delete settings.team_admission_home;
+    Object.assign(settings, admissionSettings({ founder_home: join(root, "founder") }, root));
   }
   // With no reader home, the bound person reads the team.
   if (personRead) delete settings.team_reader_home;
@@ -123,8 +133,8 @@ function world(t, { hosted = false, handoff = false, founder = false, personRead
   return { root, home, settings, env, calls, timeouts, frames, answers, printed, run, publish, client };
 }
 
-const subcommand = (argv) => { const at = argv.findIndex((a) => ["id", "team", "workspace", "wake"].includes(a)); return argv.slice(at, at + 3).join(" "); };
-const ORDER = ["id team show-server", "id seat-binding preflight", "id seat-binding preflight", "id create --local", "id child invite", "id parent request", "id child receive", "id child approve", "id parent import", "id team add-member", "id team fetch-cert", "workspace connect --team", "wake register --registration-json"];
+const subcommand = (argv) => { const at = argv.findIndex((a) => ["id", "team", "wake"].includes(a)); return argv.slice(at, at + 3).join(" "); };
+const ORDER = ["id team show-server", "id seat-binding preflight", "id seat-binding preflight", "id create --local", "id child invite", "id parent request", "id child receive", "id child approve", "id parent import", "id team add-member", "id team fetch-cert", "team connect --team", "wake register --registration-json"];
 // A start that ran every step: the answer has nothing to report.
 const completed = (answer, what = "the start completes") => assert.equal(answer.ok, true, `${what}: ${answer.message}`);
 
@@ -260,7 +270,7 @@ test("the reads pass, frame 1 binds the seat, each guarded effect runs in order 
   assert.deepEqual(effects.connect.json.call.arguments, { team_id: "crew:acme.com", api_base: "https://app.acme.com/api" });
   assert.deepEqual(effects.connect.json.prior, Admission);
   assert.equal(effects.connect.json.membership, null);
-  assert.deepEqual(w.calls[11], [w.client.path, "--identity-home", binding.seat_home, "workspace", "connect", "--team", "crew:acme.com", "--service", "https://app.acme.com/api", "--expected-binding-file", effects.connect.path, "--json"]);
+  assert.deepEqual(w.calls[11], [w.client.path, "--identity-home", binding.seat_home, "team", "connect", "--team", "crew:acme.com", "--service", "https://app.acme.com/api", "--expected-binding-file", effects.connect.path, "--json"]);
   assert.equal(JSON.parse(results.connect.bytes).status, "connected");
 
   // wake: the registration file names the instance home, the seat as the primary and receiving
@@ -368,7 +378,7 @@ test("a refused or unknown effect after create keeps its step intended, the step
       const last = w.frames.at(-1);
       assert.equal(last.steps[step].state, "intended", what);
       for (const before of EFFECT_STEPS.slice(0, i)) assert.equal(last.steps[before].state, "done", `${what}: ${before}`);
-      assert.equal(subcommand(w.calls.at(-1)), { invite: "id child invite", request: "id parent request", receive: "id child receive", approve: "id child approve", import: "id parent import", admit: "id team add-member", certificate: "id team fetch-cert", connect: "workspace connect --team", wake: "wake register --registration-json" }[step], `${what}: nothing runs after it`);
+      assert.equal(subcommand(w.calls.at(-1)), { invite: "id child invite", request: "id parent request", receive: "id child receive", approve: "id child approve", import: "id parent import", admit: "id team add-member", certificate: "id team fetch-cert", connect: "team connect --team", wake: "wake register --registration-json" }[step], `${what}: nothing runs after it`);
       assert.ok(!existsSync(join(w.home, ".aweb-seat-binding-v1", `${String(i + 1).padStart(2, "0")}-result.json`)), `${what}: no result`);
     }
   }
@@ -684,7 +694,7 @@ test("the default clock is monotonic", (t) => {
 
 test("the hook's time is the kernel's limit for a spawn hook that publishes its receipt", () => {
   const core = readFileSync(new URL("../lib/core.mjs", import.meta.url), "utf8");
-  assert.equal(HOOK_BUDGET_MS, Number(core.match(/const SPAWN_HOOK_TIMEOUT_MS = ([0-9_]+);/)[1].replaceAll("_", "")));
+  assert.equal(HOOK_BUDGET_MS, Number(core.match(/const RECEIPT_HOOK_TIMEOUT_MS = ([0-9_]+);/)[1].replaceAll("_", "")));
 });
 
 test("incomplete settings refuse before any call or frame", (t) => {
@@ -1097,6 +1107,87 @@ test("a founder home another run holds leaves admit intended, and it is not run 
   assert.equal(answer.code, "seat_binding_unavailable");
   assert.equal(w.calls.filter((a) => a.includes("add-member")).length, 1);
   assert.equal(w.frames.at(-1).steps.admit.state, "intended");
+});
+
+test("a colleague's start asks the key holder the same until it admits the seat", (t) => {
+  const w = world(t, { keyHolder: true });
+  const admitted = w.answers.admit, not = ["key_holder_waiting", "seat_binding_unavailable", "key_holder_waiting"];
+  let asked = 0;
+  w.answers.admit = (f, bytes) => asked < not.length ? { status: 1, json: { error: { code: not[asked++], message: "waiting for Ada's computer" } } } : admitted(f, bytes);
+  const c = clocked();
+  completed(startSeat({ env: w.env, run: w.run, publish: w.publish, now: c.now, sleep: c.sleep }));
+  const admits = w.calls.filter((a) => a.includes("add-member"));
+  assert.equal(admits.length, 4);
+  const dir = join(w.home, ".aweb-seat-binding-v1");
+  for (const argv of admits) assert.deepEqual(argv, [w.settings.client_path, "id", "team", "add-member", "--team", "crew", "--namespace", "acme.com", "--did", SEAT_KEY, "--name", "dev-1", "--local", "--expected-binding-file", join(dir, ADMIT_INTENT), "--key-holder", "--json"]);
+  assert.equal(w.timeouts[w.calls.indexOf(admits[0])], KEY_HOLDER_TIMEOUT_MS);
+  assert.equal(w.frames.filter((f) => f.steps.admit.state === "intended").length, 1, "one attempt");
+  assert.equal(w.frames[0].binding.team.admission, "handoff");
+});
+
+test("an agent the key holder admits is one whose start completes: each asking leaves the steps after it their time", (t) => {
+  // Each asking takes all it may, and so does each step after it.
+  for (let waits = 0, stopped = false; !stopped; waits++) {
+    const w = world(t, { keyHolder: true });
+    const admitted = w.answers.admit;
+    let asked = 0;
+    w.answers.admit = (f, bytes) => asked++ < waits ? { status: 1, json: { error: { code: "key_holder_waiting", message: "waiting" } } } : admitted(f, bytes);
+    const c = clocked();
+    const run = (argv, options) => { const a = w.run(argv, options); if (asked > 0) c.at += options.timeoutMs; return a; };
+    const answer = startSeat({ env: w.env, run, publish: w.publish, now: c.now, sleep: c.sleep });
+    stopped = !answer.ok;
+    if (!stopped) continue;
+    assert.equal(answer.code, "key_holder_waiting");
+    assert.ok(waits > 2, `stopped after ${waits} waits`);
+    assert.equal(w.frames.at(-1).steps.admit.state, "intended");
+  }
+});
+
+test("a key holder that does not answer in time ends the start, saying whose computer it waits for; one that refuses ends it at once", (t) => {
+  const w = world(t, { keyHolder: true });
+  w.answers.admit = () => ({ status: 1, json: { error: { code: "key_holder_waiting", message: "waiting for Ada's computer to let this agent into crew" } } });
+  const c = clocked();
+  const answer = startSeat({ env: w.env, run: w.run, publish: w.publish, now: c.now, sleep: c.sleep });
+  assert.deepEqual([answer.ok, answer.code, answer.message, answer.refusal], [false, "key_holder_waiting", ...Array(2).fill("waiting for Ada's computer to let this agent into crew")]);
+  const waiting = w.calls.filter((a) => a.includes("add-member"));
+  assert.ok(waiting.length > 1);
+  assert.ok(waiting.every((argv) => argv.includes("--key-holder") && !argv.includes("--founder-home")));
+  const end = HOOK_BUDGET_MS - c.at;
+  const needs = KEY_HOLDER_TIMEOUT_MS + 3 * FINISH_TIMEOUT_MS + AFTER_RUN_MS;
+  assert.ok(end < needs + 2 * PENDING_RETRY_MS, `stopped with ${end} ms left`);
+
+  const refused = world(t, { keyHolder: true });
+  refused.answers.admit = () => ({ status: 2, json: { error: { code: "not_in_team", message: "no" } } });
+  assert.equal(startSeat({ env: refused.env, run: refused.run, publish: refused.publish }).code, "not_in_team");
+  const admits = refused.calls.filter((a) => a.includes("add-member"));
+  assert.equal(admits.length, 1);
+  assert.ok(admits[0].includes("--key-holder") && !admits[0].includes("--founder-home"));
+});
+
+test("an own-domain founder's first organisation start needs a reachable holder", async (t) => {
+  await t.test("a holder's answer lets the new seat connect", (t) => {
+    const w = world(t, { organisationFounder: true, personRead: true });
+    completed(startSeat({ env: w.env, run: w.run, publish: w.publish, ...clocked() }));
+    assert.deepEqual(w.calls.map(subcommand), ORDER);
+    assert.ok(w.calls.find((argv) => argv.includes("add-member")).includes("--key-holder"));
+    assert.ok(w.calls.every((argv) => !argv.includes("--founder-home")));
+    assert.equal(w.frames.at(-1).steps.connect.state, "done");
+  });
+
+  await t.test("an absent holder leaves one admission pending and the seat disconnected", (t) => {
+    const w = world(t, { organisationFounder: true, personRead: true });
+    w.answers.admit = () => ({ status: 1, json: { error: { code: "key_holder_waiting", message: "waiting for the founder's computer" } } });
+    const answer = startSeat({ env: w.env, run: w.run, publish: w.publish, ...clocked() });
+    assert.equal(answer.code, "key_holder_waiting");
+    const calls = w.calls.filter((argv) => argv.includes("add-member"));
+    assert.ok(calls.length > 1);
+    assert.ok(calls[0].includes("--key-holder"));
+    for (const argv of calls.slice(1)) assert.deepEqual(argv, calls[0]);
+    assert.ok(w.calls.every((argv) => !argv.includes("--founder-home")));
+    const { admit, certificate, connect, wake } = w.frames.at(-1).steps;
+    assert.equal(admit.state, "intended");
+    for (const step of [certificate, connect, wake]) assert.deepEqual(step, { state: "unstarted" });
+  });
 });
 
 test("only a hand-off's admit request carries evidence", (t) => {

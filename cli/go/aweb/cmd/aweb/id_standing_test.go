@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"net/http"
 	"os"
@@ -203,9 +204,11 @@ func TestIDStatementSourceIsSilentForTheSameIssuer(t *testing.T) {
 
 // A local seat's nearest registered identity is its machine, whose key the
 // seat does not hold: the seat cannot authenticate the machine's /full read,
-// so the source refuses, before any request, rather than present the team
-// statement alone.
-func TestIDStatementSourceRefusesASeatUnderARegisteredParent(t *testing.T) {
+// so the source supplies nothing and reads nothing. A service that checks
+// member standing refuses the seat (standing_invalid); one that does not
+// admits it on its team certificate (aweb-adyx.43.3). The first version
+// refused here, which kept the seat from any service.
+func TestIDStatementSourceSuppliesNothingForASeatUnderARegisteredParent(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	world := newCrossIssuerWorld(t, ctx)
@@ -213,16 +216,60 @@ func TestIDStatementSourceRefusesASeatUnderARegisteredParent(t *testing.T) {
 	_, machineChain := world.registeredMember(t, ctx, machineKey)
 	seatKey := newKey(t)
 	seat := &awconfig.WorktreeIdentity{DID: didOf(seatKey), RegistryURL: world.idRegistry}
-	source := newIDStatementSource(seat, machineChain, seatKey, world.idRegistry, awid.NewAWIDRegistryClient(world.stack.RegistryHTTPClient(t), nil), world.stack.TXTResolver())
+	source := newIDStatementSource(seat, seatChainUnder(t, machineChain, machineKey, seatKey), seatKey, world.idRegistry, awid.NewAWIDRegistryClient(world.stack.RegistryHTTPClient(t), nil), world.stack.TXTResolver())
 	machine := awid.ComputeStableID(machineKey.Public().(ed25519.PublicKey))
 	setup := world.fullReads(t, machine)
 
-	_, _, err := source.Statement(ctx, world.teamRegistry)
-	if err == nil || !strings.Contains(err.Error(), "held by another identity") {
-		t.Fatalf("want the registered-parent refusal, got %v", err)
+	raw, required, err := source.Statement(ctx, world.teamRegistry)
+	if err != nil || required || raw != nil {
+		t.Fatalf("a seat under its machine: raw=%s required=%v err=%v; want nothing supplied", raw, required, err)
 	}
 	if reads := world.fullReads(t, machine) - setup; reads != 0 {
 		t.Fatalf("%d /full reads for a seat that holds no registered key", reads)
+	}
+}
+
+// seatChainUnder is machineChain with a local seat's leaf, at seatKey, issued
+// by the machine's key: the chain a seat under its machine installs.
+func seatChainUnder(t *testing.T, machineChain map[string]any, machineKey, seatKey ed25519.PrivateKey) map[string]any {
+	t.Helper()
+	chain, err := awid.IDChainFromBundle(machineChain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	machine := chain.Leaf()
+	certificate := map[string]any{"v": 1, "type": "aweb.id-certificate", "id": didOf(seatKey), "domain": machine.Fields()["domain"],
+		"parent": map[string]any{"kind": "identity", "id": machine.ID()}, "kind": "agent",
+		"issuer_key": didOf(machineKey), "issued_at": time.Now().UTC().Format(time.RFC3339)}
+	payload, err := awid.IDCertificateSigningBytes(certificate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed := map[string]any{"certificate": certificate, "signature": base64.RawURLEncoding.EncodeToString(ed25519.Sign(machineKey, payload))}
+	certificates := append([]any{}, chain.SignedCertificates()...)
+	return map[string]any{"v": 1, "type": "aweb.id-chain", "certificates": append(certificates, signed)}
+}
+
+// A registered home whose installed chain is another identity's, not its
+// own (its leaf is not the home), is refused before any request: it is not a
+// seat under its machine, and supplies no silence.
+func TestIDStatementSourceRefusesAForeignChain(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	world := newCrossIssuerWorld(t, ctx)
+	otherKey := newKey(t)
+	_, otherChain := world.registeredMember(t, ctx, otherKey)
+	key := newKey(t)
+	identity := &awconfig.WorktreeIdentity{DID: didOf(key), StableID: awid.ComputeStableID(key.Public().(ed25519.PublicKey)), RegistryURL: world.idRegistry}
+	source := newIDStatementSource(identity, otherChain, key, world.idRegistry, awid.NewAWIDRegistryClient(world.stack.RegistryHTTPClient(t), nil), world.stack.TXTResolver())
+	other := awid.ComputeStableID(otherKey.Public().(ed25519.PublicKey))
+	setup := world.fullReads(t, other)
+
+	if _, _, err := source.Statement(ctx, world.teamRegistry); err == nil || !strings.Contains(err.Error(), "is not this identity") {
+		t.Fatalf("a home with another identity's chain: %v; want a refusal", err)
+	}
+	if reads := world.fullReads(t, other) - setup; reads != 0 {
+		t.Fatalf("%d /full reads for a home whose chain is not its own", reads)
 	}
 }
 
@@ -674,5 +721,64 @@ func TestCrossIssuerConnectRefusesAPrivateTeamAtAnotherRegistry(t *testing.T) {
 	}
 	if !refused {
 		t.Fatal("the server never read the team at its registry")
+	}
+}
+
+// Another process holding the home while an ordinary client acquires the ID
+// statement only skips publishing it: the statement, verified for this
+// process's installed certificate and key, serves the request all the same
+// (aweb-adyx.25.6, the ID side of aweb-adyx.25.5). Once the home is free, the
+// next client acquires and publishes it.
+func TestCrossIssuerIDStatementIsUsedWhenAnotherProcessHoldsTheHome(t *testing.T) {
+	t.Setenv("HOME", canonicalDir(t))
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	world := newCrossIssuerWorld(t, ctx, "AWEB_MEMBER_STANDING=true", "AW_COMMAND_SERVER_HOST=localhost", "AW_COMMAND_SERVER_MOUNT=/api")
+	member := world.admitToTeam(t, ctx, "seat")
+	teamID := world.servedTeam(t, ctx, member)
+	previous := identityPinResolver
+	identityPinResolver = world.stack.TXTResolver()
+	t.Cleanup(func() { identityPinResolver = previous })
+	home := recordedHome(t, member, teamID, world.idRegistry, world.teamRegistry)
+	if _, err := executeWorkspaceConnect(ctx, home, world.stack.ServerURL, teamID, world.stack.TXTResolver()); err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	stored := func() *awid.CachedMemberStanding {
+		t.Helper()
+		state, err := awconfig.LoadTeamStateFromIdentityHome(home.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return state.Membership(teamID).IdentityStanding
+	}
+	inbox := func() error {
+		c, _, err := newTeamClient(ctx, home, "")
+		if err != nil {
+			return err
+		}
+		_, err = c.Inbox(ctx, awid.InboxParams{Limit: 1})
+		return err
+	}
+	if stored() != nil {
+		t.Fatal("the connected home already keeps an ID statement")
+	}
+
+	reader, err := awconfig.TryLockShared(filepath.Join(home.Root, standinghome.MarkerFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = inbox()
+	_ = reader.Close()
+	if err != nil {
+		t.Fatalf("an ordinary request while another process holds the home: %v", err)
+	}
+	if stored() != nil {
+		t.Fatal("published under another process's lock")
+	}
+	if err := inbox(); err != nil {
+		t.Fatalf("an ordinary request once the home is free: %v", err)
+	}
+	if stored() == nil {
+		t.Fatal("the statement was not published once the home was free")
 	}
 }

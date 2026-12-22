@@ -1,6 +1,8 @@
 import { escapeJSONString as escapeJSON } from "./canonical.js";
 import { verifyBytes } from "./signature_wire.js";
-import { keyResponseIdTree, type IdTreeEnrollment } from "./id_certificates.js";
+import { decodeIdChain, keyResponseIdTree, type IdChain, type IdTreeEnrollment } from "./id_certificates.js";
+import { canonicalJSONValue } from "./canonical.js";
+import { idStatusRequest, verifyIdChain, type IdSubject } from "./id_verification.js";
 import { IdStatusClient } from "./id_status.js";
 import * as dns from "node:dns/promises";
 import { isIP } from "node:net";
@@ -123,6 +125,32 @@ export type ResolveTxt = (hostname: string) => Promise<string[][]>;
 interface RegistryResolverOptions {
   fallbackRegistryURL?: string;
   identityAddress?: string;
+  /** The registry a missing _awid record or an omitted registry= selects:
+   * DEFAULT_AWID_REGISTRY_URL when undefined. null is the clean client's
+   * rule (aweb-cli.md §3): such a domain names no registry, only
+   * fallbackRegistryURL stands in, and DEFAULT_AWID_REGISTRY_URL, frozen for
+   * that client, is refused wherever it is named. */
+  defaultRegistryURL?: string | null;
+}
+
+/** The clean client's registry for authority (aweb-cli.md §3): the one its
+ * record names, else the selected fallback; never the frozen former default. */
+export function selectedRegistryAuthority(authority: DomainAuthority, fallbackRegistryURL: string): DomainAuthority {
+  const named = authority.registryURL;
+  if (named) {
+    if (isFrozenRegistry(named)) {
+      throw new Error(`${authority.dnsName} names the frozen registry ${named}`);
+    }
+    return authority;
+  }
+  if (!fallbackRegistryURL) {
+    throw new Error(`${authority.dnsName}: no registry is selected: the record names none, and none was chosen`);
+  }
+  return { ...authority, registryURL: fallbackRegistryURL };
+}
+
+function isFrozenRegistry(origin: string): boolean {
+  return canonicalServerOrigin(origin) === canonicalServerOrigin(DEFAULT_AWID_REGISTRY_URL);
 }
 
 export class RegistryResolver {
@@ -136,6 +164,7 @@ export class RegistryResolver {
   private forcedReads = new Map<string, { at: number; failed: boolean }>();
   private readonly fallbackRegistryURL: string;
   private readonly identityDomain: string;
+  private readonly defaultRegistryURL: string | null;
 
   constructor(
     private readonly fetchImpl: typeof fetch = fetch,
@@ -143,10 +172,17 @@ export class RegistryResolver {
     private readonly now: () => number = () => Date.now(),
     options?: RegistryResolverOptions,
   ) {
-    this.idStatus = new IdStatusClient(fetchImpl, resolveTxtImpl, now);
+    this.defaultRegistryURL = options?.defaultRegistryURL === undefined ? DEFAULT_AWID_REGISTRY_URL : options.defaultRegistryURL;
     this.fallbackRegistryURL = options?.fallbackRegistryURL
       ? canonicalServerOrigin(options.fallbackRegistryURL)
       : "";
+    if (this.defaultRegistryURL === null && this.fallbackRegistryURL && isFrozenRegistry(this.fallbackRegistryURL)) {
+      throw new Error(`the selected registry ${this.fallbackRegistryURL} is the frozen registry`);
+    }
+    this.idStatus = new IdStatusClient(fetchImpl, resolveTxtImpl, now, {
+      defaultRegistryURL: this.defaultRegistryURL,
+      fallbackRegistryURL: this.fallbackRegistryURL,
+    });
     const identityAddress = (options?.identityAddress || "").trim();
     const splitIdentityAddress = identityAddress ? splitRegistryAddress(identityAddress) : null;
     if (identityAddress && !splitIdentityAddress) {
@@ -222,18 +258,29 @@ export class RegistryResolver {
     if (read) this.forcedReads.set(key, { ...read, failed });
   }
 
-  /** Addressless receive authority comes only from the selected delivery team.
-   * Each registry has independent key/log caches; no address is manufactured. */
+  /** An addressless sender's key is read at the registry their presented ID
+   * chain selects when that registry's status evidence verifies the chain for
+   * this exact sender and key, otherwise at the selected delivery team's
+   * (docs/identity-messaging-contract.md, "Received global senders without an
+   * address"; aweb-adyx.43.2). Each registry has independent key/log caches;
+   * no address is manufactured. An ID the team's registry already verified
+   * (checkpointHeldAt) is not moved to another registry by a chain. */
   async verifyReceivedIdentity(
     teamID: string, stableID: string, did: string, checkpointFor?: (registryURL: string) => VerifiedLogHead | undefined,
+    idChain?: unknown, checkpointHeldAt?: (registryURL: string) => boolean,
   ): Promise<{ registryURL: string; result: StableIdentityVerification }> {
     try {
       const separator = teamID.indexOf(":");
       if (separator < 1 || teamID.indexOf(":", separator + 1) !== -1) throw new Error("invalid delivery team");
-      const registryURL = (await this.discoverRegistry(teamID.slice(separator + 1))).replace(/\/+$/, "");
+      const teamRegistryURL = (await this.discoverRegistry(teamID.slice(separator + 1))).replace(/\/+$/, "");
+      const registryURL = await this.senderChainRegistry(teamRegistryURL, idChain, stableID, did);
+      if (registryURL === null) throw new Error("the registry the sender's ID chain selects does not verify it");
+      if (registryURL !== teamRegistryURL && checkpointHeldAt?.(teamRegistryURL)) {
+        throw new Error("the team's registry already verified this ID; its chain does not move it");
+      }
       let scoped = this.receivedRegistries.get(registryURL);
       if (!scoped) {
-        scoped = new RegistryResolver(this.fetchImpl, this.resolveTxtImpl, this.now);
+        scoped = new RegistryResolver(this.fetchImpl, this.resolveTxtImpl, this.now, { defaultRegistryURL: this.defaultRegistryURL });
         this.receivedRegistries.set(registryURL, scoped);
       }
       const checkpoint = checkpointFor?.(registryURL);
@@ -241,6 +288,58 @@ export class RegistryResolver {
       return { registryURL, result: await scoped.verifyStableIdentityAtRegistry(registryURL, stableID, did, true) };
     } catch (error) {
       return { registryURL: "", result: { outcome: "OK_DEGRADED", error: String(error) } };
+    }
+  }
+
+  /** The registry a presented ID chain selects for an addressless sender, the
+   * team's registry when it selects none, or null when the selection decides
+   * nothing. The chain's domain is a lookup hint: its own _awid record, read
+   * independently of the team's pin, names the registry, and a registry other
+   * than the team's is used only when its status evidence verifies the chain
+   * for this sender and key, as the server's selected_id_registry requires.
+   * The team's registry is never asked in place of a selection that fails. */
+  private async senderChainRegistry(teamRegistryURL: string, idChain: unknown, stableID: string, did: string): Promise<string | null> {
+    if (idChain === undefined || idChain === null) return teamRegistryURL;
+    let chain: IdChain;
+    try {
+      const decoded = decodeIdChain(new TextEncoder().encode(canonicalJSONValue(idChain, "invalid chain")));
+      if (!decoded.ok) return teamRegistryURL;
+      chain = decoded.value;
+    } catch { return teamRegistryURL; }
+    const subject: IdSubject = { id: stableID, did_key: did, team_member_did_aw: null, team_member_did_key: null };
+    const plan = idStatusRequest(chain, subject);
+    if (plan.lookup !== "status") return teamRegistryURL;
+    const domain = plan.request.domain;
+    let authority: DomainAuthority;
+    try {
+      authority = await discoverAuthoritativeRegistry(domain, this.resolveTxtImpl, null);
+    } catch { return teamRegistryURL; }
+    // No record, or one that names no registry: the chain selects nothing.
+    if (!authority.registryURL) return teamRegistryURL;
+    if (isFrozenRegistry(authority.registryURL)) return null;
+    let selected: string;
+    try { selected = canonicalServerOrigin(authority.registryURL); } catch { return null; }
+    if (selected === canonicalServerOrigin(teamRegistryURL)) return teamRegistryURL;
+    if (!authority.controllerDid) return null;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const response = await this.fetchImpl(`${selected}/v1/id-certificates/status`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(plan.request),
+        redirect: "error", signal: controller.signal,
+      });
+      if (!response.ok) return null;
+      const status = await readBoundedJSON(response);
+      if (!status || typeof status !== "object" || Array.isArray(status)) return null;
+      const evidence = {
+        status: status as Record<string, unknown>, age_seconds: 0,
+        namespace_authority: { domain, dns_name: authority.dnsName, inherited: authority.inherited, controller_key: authority.controllerDid },
+      };
+      return verifyIdChain(chain, subject, evidence).identity_valid === true ? selected : null;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -454,7 +553,7 @@ export class RegistryResolver {
     }
     let authority: DomainAuthority;
     try {
-      authority = await discoverAuthoritativeRegistry(domain, this.resolveTxtImpl);
+      authority = await discoverAuthoritativeRegistry(domain, this.resolveTxtImpl, this.defaultRegistryURL);
     } catch (error) {
       if (!this.fallbackRegistryURL || !isDnsTransportFailure(error)) throw error;
       return {
@@ -464,9 +563,11 @@ export class RegistryResolver {
         inherited: false,
       };
     }
-    const resolvedAuthority = !authority.controllerDid && this.fallbackRegistryURL
-      ? { ...authority, registryURL: this.fallbackRegistryURL }
-      : authority;
+    const resolvedAuthority = this.defaultRegistryURL === null
+      ? selectedRegistryAuthority(authority, this.fallbackRegistryURL)
+      : !authority.controllerDid && this.fallbackRegistryURL
+        ? { ...authority, registryURL: this.fallbackRegistryURL }
+        : authority;
     this.registryCache.set(domain, {
       value: resolvedAuthority,
       expiresAt: this.now() + REGISTRY_DISCOVERY_TTL_MS,
@@ -530,9 +631,12 @@ export class RegistryResolver {
   }
 }
 
+/** defaultRegistryURL is what a missing record or an omitted registry=
+ * selects; null selects none (registryURL ""), the clean client's rule. */
 export async function discoverAuthoritativeRegistry(
   domain: string,
   resolveTxtImpl: ResolveTxt = dns.resolveTxt,
+  defaultRegistryURL: string | null = DEFAULT_AWID_REGISTRY_URL,
 ): Promise<DomainAuthority> {
   const canonical = canonicalizeDomain(domain);
   const candidates = candidateDomainsForLookup(canonical);
@@ -556,7 +660,7 @@ export async function discoverAuthoritativeRegistry(
     if (awidRecords.length > 1) {
       throw new Error(`multiple awid TXT records found at ${qname}`);
     }
-    const authority = parseAwidTXTRecord(awidRecords[0], qname);
+    const authority = parseAwidTXTRecord(awidRecords[0], qname, defaultRegistryURL);
     return {
       ...authority,
       inherited: candidate !== canonical,
@@ -564,13 +668,17 @@ export async function discoverAuthoritativeRegistry(
   }
   return {
     controllerDid: "",
-    registryURL: DEFAULT_AWID_REGISTRY_URL,
+    registryURL: defaultRegistryURL ?? "",
     dnsName: awidTXTName(domain),
     inherited: false,
   };
 }
 
-export function parseAwidTXTRecord(record: string, dnsName: string): DomainAuthority {
+export function parseAwidTXTRecord(
+  record: string,
+  dnsName: string,
+  defaultRegistryURL: string | null = DEFAULT_AWID_REGISTRY_URL,
+): DomainAuthority {
   const fields = new Map<string, string>();
   for (const rawPart of record.split(";")) {
     const part = rawPart.trim();
@@ -594,7 +702,7 @@ export function parseAwidTXTRecord(record: string, dnsName: string): DomainAutho
   extractPublicKey(controller);
 
   const registryValue = (fields.get("registry") || "").trim();
-  const registryURL = registryValue ? validateRegistryOrigin(registryValue) : DEFAULT_AWID_REGISTRY_URL;
+  const registryURL = registryValue ? validateRegistryOrigin(registryValue) : defaultRegistryURL ?? "";
 
   return {
     controllerDid: controller,

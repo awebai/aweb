@@ -7,7 +7,8 @@ import { realPathOrNearest, canonicalHomePath } from "./real-path.mjs";
 import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join, resolve, basename } from "node:path";
 import { RETIRE_BASELINE_VERSION, findRetirementBaseline, instancesRetirementRoot, isPlainObject, legacyRetirementBaselinePath, readJsonOrUndefined, receiptHomeIdentity, receiptRecordsHome, retirementBaselinePath } from "./session-receipt.mjs";
-import { inspectSessionTarget } from "./session-input.mjs";
+import { inspectSessionTarget, visibleScreen } from "./session-input.mjs";
+import { antigravityInspectState, antigravityScreenReading } from "./antigravity-screen.mjs";
 import { liveWaiting } from "./instance-events.mjs";
 import { harnessPrompt } from "./harness-prompt.mjs";
 import { oatsError, herdrInstanceRemoved } from "./errors.mjs";
@@ -202,8 +203,11 @@ function providerHomeOf(s) { return s.session ?? s.planned; }
 /** `wakeHold` (feature wake-hold): whether this home's capabilities said its dialogs become the claims
  *  a wake holds on, from the home's record (instance.json `dialogClaims`): `on-claims` if any entry is
  *  `reported`, else `not-exposed` if any is `none`, else `unknown`, which covers no record and an
- *  unreadable one. It answers for the kernel's wake delivery only, and the hold never reads it. */
-function wakeHoldOf(meta) {
+ *  unreadable one; `on-screen` for an agy home on tmux (onScreenHome). It answers for the kernel's
+ *  wake delivery only, and the hold never reads it. */
+function wakeHoldOf(meta, { onScreen = false } = {}) {
+  // An agy home's wake holds on its screen (onScreenHome), whatever its record says.
+  if (onScreen) return "on-screen";
   const answers = isPlainObject(meta?.dialogClaims) ? Object.values(meta.dialogClaims) : [];
   return answers.includes("reported") ? "on-claims" : answers.includes("none") ? "not-exposed" : "unknown";
 }
@@ -268,10 +272,11 @@ function providerMayWait(observed) { return observed.present === true && observe
 
 /** `io` (`{ exec }`) is the tmux and process-table seam inspectSessionTarget takes; for a home on a
  *  session provider, `io.spawnSync` is the provider call's. */
-export function inspectInstanceSession(home, { io, absentMeta } = {}) {
+export function inspectInstanceSession(home, { io, absentMeta, screen = false } = {}) {
   if (typeof home === "string" && isAbsolute(home) && !existsSync(home)) return { home: realPathOrNearest(home), backend: null, present: false, state: "stopped", running: false, waitingOnYou: null, wakeHold: wakeHoldOf(null) };
   const s = instanceSessionTarget(home, { absentMeta });
-  const wakeHold = wakeHoldOf(s.meta);
+  const onScreen = onScreenHome(s);
+  const wakeHold = wakeHoldOf(s.meta, { onScreen });
   // A launch that was sent and never recorded (launchSentOf), on a home launched before or not: a
   // session may run that no record names. Unknown, never "not launched" or "stopped", until a stop
   // or a start has settled it.
@@ -288,10 +293,25 @@ export function inspectInstanceSession(home, { io, absentMeta } = {}) {
   // Features session-inspect-running and waiting-on-you: beside `state`, whose enum is unchanged.
   // `running` is status's own liveness predicate over this observation, never a second reading.
   const running = harnessRunning(observed);
+  // `screen` (`oats session inspect`'s own answer only): an agy home's `state` is what its screen
+  // shows (antigravityScreenReading), read after `running`: `idle`, `working` or `blocked` (a dialog
+  // or a draft), the words a session provider's home answers; `unknown` for an empty input line
+  // above a footer agy is not known to draw, a screen with no input line, or one that cannot be
+  // read, as before. Every other caller (`oats status`, the stop and retire
+  // plans, whose revisions hash `state`, an upgrade, a scheduled wake) reads `unknown`, as before.
+  if (screen && onScreen && running) {
+    let shown = null;
+    try { shown = visibleScreen(s.target, observed.paneId, io); } catch { /* unread: the state stays unknown */ }
+    if (shown !== null) observed = { ...observed, state: antigravityInspectState(antigravityScreenReading(shown)) };
+  }
   // What the harness says it is doing (lib/harness-prompt.mjs): absent where it does not say.
   const said = running ? harnessPrompt(s.meta, { exec: io?.exec })(panePid) : null;
   return { home: s.home, ...observed, running, ...(said ? { harnessStatus: said.status } : {}), waitingOnYou: running ? liveWaiting(s.home) : null, wakeHold };
 }
+/** Whether a home's session is read from its screen: an agy home (harness `antigravity`) on tmux,
+ *  whose dialogs raise no claim (upstream Antigravity design, section 2). A home on
+ *  a session provider, launched or planned, is the provider's to read. */
+function onScreenHome(s) { return s.meta?.harness === "antigravity" && !s.session && !s.planned; }
 /** Whether an observed session runs a harness: present, and neither a
  *  fallback shell nor a dead pane. Only such a session can be waiting on a human. */
 function harnessRunning(observed) { return observed?.present === true && observed.state !== "shell" && observed.state !== "stopped"; }

@@ -330,12 +330,15 @@ def seat_artifacts():
         for path in sorted(artifacts.glob("*.json"))
     }
     created = files.get("01-result.json") or {}
+    instance = home / "instance.json"
+    launch = json.loads(instance.read_text()).get("launch") if instance.exists() else {}
     return dict(
         instance=home.name,
         instance_home=str(home),
         seat_home=str(home / ".aweb-standing-seat"),
         seat_did=(created.get("seat") or {}).get("did_key"),
         files=files,
+        launch=launch or {},
     )
 
 

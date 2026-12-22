@@ -4,8 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -28,30 +32,64 @@ type foundedWorld struct {
 	stack  realStack
 	domain string
 	home   string
-	pin    string
-	person personWorld
+	// directory holds the aweb-org.yaml that the founding wrote.
+	directory string
+	pin       string
+	person    personWorld
 	// founding is what the founding asked the registry, when its requests
 	// are kept.
 	founding []string
 }
 
-func newFoundedWorld(t *testing.T, ctx context.Context) foundedWorld {
+func newFoundedWorld(t *testing.T, ctx context.Context, env ...string) foundedWorld {
 	t.Helper()
-	t.Setenv("HOME", canonicalDir(t))
+	return newFoundedWorldIn(t, ctx, "", env...)
+}
+
+// newFoundedWorldIn is newFoundedWorld with the founding's home at founder.
+func newFoundedWorldIn(t *testing.T, ctx context.Context, founder string, env ...string) foundedWorld {
+	t.Helper()
+	world, options, published, prepared := prepareFoundingWorld(t, ctx, founder, env...)
+	published.publish(t, ctx, prepared.DNS.Value)
+	asked := registryRequests{receipts: os.Getenv("AW_COMMAND_HTTP_RECEIPTS")}
+	before := len(asked.since(t, 0))
+	created, err := orgcreate.Create(ctx, options)
+	world.founding = asked.since(t, before)
+	if err != nil {
+		t.Fatalf("found the organisation: %v (code %s)", err, created.Code)
+	}
+	if created.AdminTeamID != awid.BuildTeamID(world.domain, "admin") {
+		t.Fatalf("the founding answered %+v", created)
+	}
+	return world
+}
+
+// foundingHome, when set, is the home a founding uses in place of a fresh
+// one: the installed unit witness founds in the login's own home, where the
+// service manager runs the unit.
+var foundingHome string
+
+func prepareFoundingWorld(t *testing.T, ctx context.Context, founder string, env ...string) (foundedWorld, orgcreate.Options, publishedRecordStack, orgcreate.Result) {
+	t.Helper()
+	if foundingHome != "" {
+		t.Setenv("HOME", foundingHome)
+	} else {
+		t.Setenv("HOME", canonicalDir(t))
+	}
 	domain := freshDomain(t)
 	record := filepath.Join(canonicalDir(t), "awid-record.txt")
 	idDomain, idKey := freshDomain(t), newKey(t)
 	// The server is named by host, as a team's service registration needs,
 	// mounted under /api, and requires member standing on ordinary requests.
-	stack := startRealStack(t, ctx, domain, "", "",
-		"AW_COMMAND_DNS_RECORD_FILE="+record,
+	stack := startRealStack(t, ctx, domain, "", "", append([]string{
+		"AW_COMMAND_DNS_RECORD_FILE=" + record,
 		"AW_COMMAND_SERVER_HOST=localhost", "AW_COMMAND_SERVER_MOUNT=/api", "AWEB_MEMBER_STANDING=true",
 		// One registry for the founding, its people and its server: the
 		// founding is at the DNS-named registry, so the server's is too.
 		"AW_COMMAND_SERVER_REGISTRY=team",
 		"AW_COMMAND_STANDING=true",
-		"AW_COMMAND_TEAM_REGISTRY_DOMAIN="+idDomain,
-		"AW_COMMAND_TEAM_REGISTRY_CONTROLLER="+didOf(idKey))
+		"AW_COMMAND_TEAM_REGISTRY_DOMAIN=" + idDomain,
+		"AW_COMMAND_TEAM_REGISTRY_CONTROLLER=" + didOf(idKey)}, env...)...)
 	trustStackRegistry(t, stack)
 	pin, err := awid.CanonicalRegistryServerOrigin(stack.TeamRegistryURL)
 	if err != nil {
@@ -63,30 +101,19 @@ func newFoundedWorld(t *testing.T, ctx context.Context) foundedWorld {
 		t.Fatal(err)
 	}
 	directory := canonicalDir(t)
-	options := orgcreate.Options{Domain: domain, Name: "acme", MemberName: "founder", Directory: directory, Registry: pin, Resolver: resolver, Client: client}
+	options := orgcreate.Options{Domain: domain, Name: "acme", MemberName: "founder", Home: founder, Directory: directory, Registry: pin, Resolver: resolver, Client: client}
 	prepared, err := orgcreate.Prepare(options)
 	if err != nil {
 		t.Fatalf("prepare the founding: %v", err)
 	}
 	published := publishedRecordStack{realStack: stack, domain: domain, file: record}
-	published.publish(t, ctx, prepared.DNS.Value)
-	asked := registryRequests{receipts: os.Getenv("AW_COMMAND_HTTP_RECEIPTS")}
-	before := len(asked.since(t, 0))
-	created, err := orgcreate.Create(ctx, options)
-	founding := asked.since(t, before)
-	if err != nil {
-		t.Fatalf("found the organisation: %v (code %s)", err, created.Code)
-	}
-	if created.AdminTeamID != awid.BuildTeamID(domain, "admin") {
-		t.Fatalf("the founding answered %+v", created)
-	}
 
 	if _, err := client.RegisterNamespaceAt(ctx, stack.TeamRegistryURL, idDomain, didOf(idKey), idKey); err != nil {
 		t.Fatalf("register the person's namespace: %v", err)
 	}
 	person := registeredPerson(t, ctx, stack, stack.TeamRegistryURL, idDomain, idKey)
-	home := filepath.Join(directory, ".aweb-founder", domain)
-	return foundedWorld{stack: stack, domain: domain, home: home, pin: pin, person: person, founding: founding}
+	home := prepared.KeysDirectory
+	return foundedWorld{stack: stack, domain: domain, home: home, directory: directory, pin: pin, person: person}, options, published, prepared
 }
 
 // An own-domain founding's home invites a person into its admin team with
@@ -135,13 +162,13 @@ func TestFounderHomeRemovesAMemberOfItsAdminTeam(t *testing.T) {
 		t.Fatal(err)
 	}
 	remove := func(team string) (teamRemoveMemberOutput, error) {
-		return removeTeamMember(ctx, teamRemoveMemberRequest{Team: team, Namespace: w.domain, CertificateID: invited.CertificateID}, founderTeamController(w.home, resolver))
+		return removeTeamMember(ctx, teamRemoveMemberRequest{Team: team, Namespace: w.domain, CertificateID: invited.CertificateID}, founderTeamController(w.home, resolver), resolver)
 	}
 
 	if out, err := remove("crew"); err == nil || !strings.Contains(err.Error(), "admin team") {
 		t.Fatalf("another team's member: %+v, %v", out, err)
 	}
-	if out, err := remove("admin"); err != nil || out != (teamRemoveMemberOutput{Status: "revoked", TeamID: teamID, CertificateID: invited.CertificateID}) {
+	if out, err := remove("admin"); err != nil || !reflect.DeepEqual(out, teamRemoveMemberOutput{Status: "revoked", TeamID: teamID, CertificateID: invited.CertificateID}) {
 		t.Fatalf("remove: %+v, %v", out, err)
 	}
 	if out, err := remove("admin"); err != nil || out.Status != "already_revoked" {
@@ -361,9 +388,72 @@ func TestFounderHomeBindsItsAdminTeamAndItsPeopleMail(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	w := newFoundedWorld(t, ctx)
+	founder, teamID, run := w.mailing(t, ctx)
+	resolver, base := w.stack.TXTResolver(), w.stack.ServerURL
+	invited, err := inviteToTeam(ctx, teamInviteRequest{
+		Recipient: w.person.Person.StableID, HumanDomain: w.person.Domain, Team: teamID, Name: "bob",
+	}, resolver, founderTeamController(w.home, resolver))
+	if err != nil {
+		t.Fatalf("invite: %v", err)
+	}
+	if _, err := executeTeamJoin(ctx, personTerminal(w.person), invited.Invitation, resolver); err != nil {
+		t.Fatalf("Bob joins: %v", err)
+	}
+	if _, err := executePersonConnect(ctx, personTerminal(w.person), base, teamID, resolver); err != nil {
+		t.Fatalf("Bob connects: %v", err)
+	}
+	sent := run("mail", "send", "--to", "founder", "--subject", "Hello", "--body", "From Bob", "--team", teamID,
+		"--human", w.person.Person.StableID, "--human-domain", w.person.Domain).answer(t, "conversation_id", "delivered_at", "message_id", "recipient_did", "recipient_stable_id", "status")
+	inbox := run("mail", "inbox", "--team", teamID, "--human", founder.ID, "--human-domain", founder.Domain).inbox(t)
+	got := message(t, inbox, sent["message_id"].(string))
+	if got.FromAlias != "bob" || got.FromStableID != w.person.Person.StableID || got.FromDID != w.person.Person.DIDKey ||
+		got.Body != "From Bob" || got.VerificationStatus != awid.Verified {
+		t.Fatalf("the founder received %+v, want Bob's verified mail", got)
+	}
+}
+
+// On the machine they founded their domain on, the founder invites a person by
+// the ID that who shows them, into their first team, from the terminal; an
+// agent there does not get the founding's keys.
+func TestAFounderInvitesByID(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newFoundedWorld(t, ctx)
+	founder, _, run := w.mailing(t, ctx)
+	noHomeSelected(t)
+	var who, said bytes.Buffer
+	if exit := runCLI([]string{"who"}, &who, &said); exit != 0 || !strings.Contains(who.String(), "Your ID is "+founder.ID+", at "+w.domain+".") ||
+		!strings.Contains(who.String(), "  "+founder.ID+" --human-domain "+w.domain+"\n") {
+		t.Fatalf("who the founder is: %d, %s%s", exit, who.String(), said.String())
+	}
+	if shown := run("who").answer(t, "domain", "id"); shown["id"] != founder.ID || shown["domain"] != w.domain {
+		t.Fatalf("who the founder is, to a program: %v", shown)
+	}
+
+	invite := []string{"team", "invite", w.person.Person.StableID, "--human-domain", w.person.Domain, "--name", "bob"}
+	atTerminal := personAt
+	personAt = func(p *personSelection) { p.Terminal = func() error { return errors.New("no terminal here") } }
+	refused := run(invite...)
+	personAt = atTerminal
+	if refused.exit == 0 || !strings.Contains(string(refused.stdout), "no terminal here") {
+		t.Fatalf("an invitation from no terminal: exit %d, %s", refused.exit, refused.stdout)
+	}
+	if elsewhere := run(append(invite, "--team", "crew:elsewhere.example")...); elsewhere.exit == 0 {
+		t.Fatalf("an invitation into another domain's team: %s", elsewhere.stdout)
+	}
+	if invited := run(invite...); invited.exit != 0 || !strings.Contains(string(invited.stdout), `"team_id":"main:`+w.domain+`"`) {
+		t.Fatalf("the invitation: exit %d, %s %s", invited.exit, invited.stdout, invited.stderr)
+	}
+}
+
+// mailing binds the founding's admin team to the stack's service from the
+// founder home and connects its founder to it through their selected custody.
+// run runs a command line as a person: the founder's keychain is never asked.
+func (w foundedWorld) mailing(t *testing.T, ctx context.Context) (founder personlocal.Selection, teamID string, run func(args ...string) commandRun) {
+	t.Helper()
 	resolver := w.stack.TXTResolver()
-	founder, _ := selectedFounder(t, w)
-	teamID := awid.BuildTeamID(w.domain, "admin")
+	founder, _ = selectedFounder(t, w)
+	teamID = awid.BuildTeamID(w.domain, "admin")
 	base := w.stack.ServerURL
 	authority := founderTeamAuthority(w.home, resolver)
 
@@ -379,18 +469,6 @@ func TestFounderHomeBindsItsAdminTeamAndItsPeopleMail(t *testing.T) {
 		t.Fatalf("the founder home grew a copy of the admin key: %v", err)
 	}
 
-	invited, err := inviteToTeam(ctx, teamInviteRequest{
-		Recipient: w.person.Person.StableID, HumanDomain: w.person.Domain, Team: teamID, Name: "bob",
-	}, resolver, founderTeamController(w.home, resolver))
-	if err != nil {
-		t.Fatalf("invite: %v", err)
-	}
-	if _, err := executeTeamJoin(ctx, personTerminal(w.person), invited.Invitation, resolver); err != nil {
-		t.Fatalf("Bob joins: %v", err)
-	}
-	if _, err := executePersonConnect(ctx, personTerminal(w.person), base, teamID, resolver); err != nil {
-		t.Fatalf("Bob connects: %v", err)
-	}
 	if _, err := executePersonConnect(ctx, noKeychain(t, founder.ID, founder.Domain, &bytes.Buffer{}), base, teamID, resolver); err != nil {
 		t.Fatalf("the founder connects through her selected custody: %v", err)
 	}
@@ -415,19 +493,57 @@ func TestFounderHomeBindsItsAdminTeamAndItsPeopleMail(t *testing.T) {
 	t.Setenv(standinghome.EnvVar, "")
 	t.Setenv("AWEB_IDENTITY_HOME", "")
 	t.Chdir(canonicalDir(t))
-	run := func(args ...string) commandRun {
+	run = func(args ...string) commandRun {
 		var stdout, stderr bytes.Buffer
 		exit := runCLI(append(args, "--json"), &stdout, &stderr)
 		return commandRun{stdout: stdout.Bytes(), stderr: stderr.Bytes(), exit: exit}
 	}
+	return founder, teamID, run
+}
 
-	sent := run("mail", "send", "--to", "founder", "--subject", "Hello", "--body", "From Bob", "--team", teamID,
-		"--human", w.person.Person.StableID, "--human-domain", w.person.Domain).answer(t, "conversation_id", "delivered_at", "message_id", "recipient_did", "recipient_stable_id", "status")
-	inbox := run("mail", "inbox", "--team", teamID, "--human", founder.ID, "--human-domain", founder.Domain).inbox(t)
-	got := message(t, inbox, sent["message_id"].(string))
-	if got.FromAlias != "bob" || got.FromStableID != w.person.Person.StableID || got.FromDID != w.person.Person.DIDKey ||
-		got.Body != "From Bob" || got.VerificationStatus != awid.Verified {
-		t.Fatalf("the founder received %+v, want Bob's verified mail", got)
+// The signed-in person's events go on over what passes: their sign-in in use
+// by another command when a stream ends, and a registry that cannot be
+// reached. No passphrase is asked for.
+func TestASignedInPersonsEventsOutliveWhatPasses(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	var w foundedWorld
+	var backend string
+	passes := func(undo func()) { time.AfterFunc(3*time.Second, undo) }
+	opens, origin := eventsBefore(t, &backend, "/api", func(open int64, rw http.ResponseWriter, r *http.Request) {
+		eventsServe(t, rw, eventsConnected, eventsMail(fmt.Sprintf("m-%d", open), "hello"))
+		switch open {
+		case 1:
+			lock, err := awconfig.TryLockExclusive(filepath.Join(w.home, "founder.lock"))
+			for deadline := time.Now().Add(5 * time.Second); err != nil && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+				lock, err = awconfig.TryLockExclusive(filepath.Join(w.home, "founder.lock"))
+			}
+			if err != nil {
+				t.Errorf("the sign-in is held while its stream is open: %v", err)
+				return
+			}
+			passes(func() { _ = lock.Close() })
+		case 2:
+			networkDown.Store(true)
+			passes(func() { networkDown.Store(false) })
+		default:
+			<-r.Context().Done()
+		}
+	})
+	t.Cleanup(func() { networkDown.Store(false) })
+	w = newFoundedWorld(t, ctx, "AW_COMMAND_SERVER_PUBLIC_ORIGIN="+strings.Replace(origin, "127.0.0.1", "localhost", 1))
+	backend = strings.TrimSuffix(w.stack.ServerListenerURL, "/api")
+	founder, teamID, run := w.mailing(t, ctx)
+
+	out := run("events", "stream", "--timeout", "25", "--team", teamID, "--human", founder.ID, "--human-domain", founder.Domain)
+	var mails []any
+	for _, event := range eventLines(string(out.stdout)) {
+		if event["type"] == string(awid.AgentEventActionableMail) {
+			mails = append(mails, event["message_id"])
+		}
+	}
+	if out.exit != 0 || !slices.Equal(mails, []any{"m-1", "m-2", "m-3"}) || opens.Load() != 3 {
+		t.Fatalf("exit %d, %d streams, mails %v: %s %s", out.exit, opens.Load(), mails, out.stdout, out.stderr)
 	}
 }
 

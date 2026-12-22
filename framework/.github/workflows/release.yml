@@ -81,6 +81,9 @@ jobs:
           # is not needed for tests.
           (cd packages/desktop && ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci)
           npm test -- --test-shard=${{ matrix.shard }}/6
+        env:
+          # Partial-cache mechanics never skip here (test/helpers/partial-git.mjs).
+          OATS_TEST_PARTIAL_GIT_REQUIRED: "1"
 
   build-and-test:
     runs-on: ubuntu-24.04

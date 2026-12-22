@@ -6,12 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
@@ -84,8 +84,7 @@ func signedTeamClient(ctx context.Context, home standinghome.Home, team string, 
 // selection the request is signed with: its kept team statement, and its ID
 // statement when its identity's registry is not the team's.
 func ordinaryStandingSource(home standinghome.Home, signed standinghome.SignedService) *teamStandingSource {
-	identity := newKeptIDStatementSource(home, signed, identityPinResolver)
-	return &teamStandingSource{home: home, signed: signed, cached: signed.Membership.Standing, identity: identity}
+	return selectedMemberStanding(home, signed, identityPinResolver)
 }
 
 // identityPinResolver reads the _awid record that allows the identity's pin
@@ -96,8 +95,13 @@ var identityPinResolver awid.TXTResolver = &awid.NetTXTResolver{}
 // (cli/go/cmd/aw/helpers.go newSelectionRegistryResolver), trusting only the
 // home's pinned registry: no command-line or environment registry is trusted.
 // An addressed identity pins its own domain to the registry; an addressless
-// one keeps aw's hard pin.
+// one keeps aw's hard pin. The pin is the only registry that stands in for a
+// domain whose record names none, so the frozen registry is refused here as
+// wherever it is named.
 func pinnedRegistryResolver(c *aweb.Client, registryURL, address string) (*awid.RegistryResolver, error) {
+	if registrysel.Frozen(registryURL) {
+		return nil, &registrysel.FrozenRegistryError{Origin: registryURL}
+	}
 	resolver := awid.NewRegistryResolver(c.Client.HTTPClient(), nil)
 	if err := resolver.TrustRegistryOrigin(registryURL); err != nil {
 		return nil, err
@@ -116,46 +120,7 @@ func pinnedRegistryResolver(c *aweb.Client, registryURL, address string) (*awid.
 
 // recheckTeamKey is the client's one network check; a variable so a test can
 // count it.
-var recheckTeamKey = recheckUnconfirmedTeamKey
-
-// recheckUnconfirmedTeamKey is aw's (cli/go/cmd/aw/team_key_confirmation.go):
-// a membership whose team key is not yet confirmed for this certificate's key
-// is checked at the registry, here the home's pinned registry, before the
-// certificate is used, and the evidence is recorded under the standing
-// home's lock.
-func recheckUnconfirmedTeamKey(ctx context.Context, home standinghome.Home, membership *awconfig.TeamMembership, registryURL string, cert *awid.TeamCertificate) error {
-	if membership.TeamKey == nil {
-		return nil
-	}
-	if membership.TeamKey.State == awid.TeamKeyConfirmed && membership.TeamKey.DIDKey == cert.TeamDIDKey {
-		return nil
-	}
-	registry := awid.NewAWIDRegistryClient(nil, nil)
-	if err := registry.Resolver.TrustRegistryOrigin(registryURL); err != nil {
-		return err
-	}
-	observation, err := registry.CheckTeamCertificateCurrentKey(ctx, awid.CurrentTeamCertificateCheck{
-		RegistryURL: registryURL, Certificate: cert,
-	})
-	if err != nil {
-		return err
-	}
-	if observation.Evidence.State == awid.TeamKeyUnconfirmed && membership.TeamKey.DIDKey == cert.TeamDIDKey {
-		return nil
-	}
-	// teams.yaml is written, so under the standing home's lock, which every
-	// writer of the home holds exclusively (docs/design/aweb-cli.md §3.1);
-	// aw's update rechecks the membership and certificate under it.
-	lock, err := awconfig.TryLockExistingExclusive(filepath.Join(home.Root, standinghome.MarkerFile))
-	if err != nil {
-		return fmt.Errorf("lock %s: %w", filepath.ToSlash(home.Root), err)
-	}
-	defer lock.Close()
-	return awconfig.RecordTeamKeyEvidence(awconfig.TeamKeyEvidenceUpdate{
-		IdentityHome: home.Root, TeamID: cert.Team, CertificateID: cert.CertificateID,
-		Evidence: observation.Evidence,
-	})
-}
+var recheckTeamKey = recheckStandingTeamKey
 
 // afterBindingRead runs once the home's locked reading has returned; a test
 // sets it to change the home there.
@@ -221,10 +186,17 @@ func configureStandingClient(c *aweb.Client, signed standinghome.SignedService, 
 		}
 	}
 
+	return configureSenderResolution(c, pins, pinPath, service, identity.Address)
+}
+
+// configureSenderResolution sets how c verifies the senders it presents: the
+// trust pins, and aw's resolver chain with the home's pinned registries.
+// Members and grant seats resolve senders the same way.
+func configureSenderResolution(c *aweb.Client, pins *awid.PinStore, pinPath string, service standinghome.Service, address string) error {
 	c.SetPinStore(pins, pinPath)
 	c.SetPinStorePersister(compareAndSetPinStore)
 
-	registry, err := pinnedRegistryResolver(c, service.IdentityRegistry, identity.Address)
+	registry, err := pinnedRegistryResolver(c, service.IdentityRegistry, address)
 	if err != nil {
 		return err
 	}
@@ -235,10 +207,15 @@ func configureStandingClient(c *aweb.Client, signed standinghome.SignedService, 
 	if err != nil {
 		return err
 	}
+	// A received sender's presented ID chain names a domain whose own _awid
+	// record may select another registry (aweb-adyx.43.2); that record is
+	// read here, never through the team's pin.
+	teamRegistry.DNSResolver = identityPinResolver
 	c.SetResolver(&awid.ChainResolver{
 		DeliveryTeamRegistry: teamRegistry,
 		DIDKey:               &awid.DIDKeyResolver{},
 		Registry:             registry,
+		External:             &awid.StrictFederationExternalResolver{},
 		Pin:                  &awid.PinResolver{Store: pins},
 		Team:                 &awid.TeamRosterResolver{Client: c.Client, TeamID: service.Team},
 	})
