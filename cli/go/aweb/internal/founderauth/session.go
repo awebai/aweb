@@ -549,7 +549,7 @@ func (p *Profile) accept(answer sessionAnswer) error {
 			return refusal("person_binding_conflict", "The service named a person it holds with no valid identity; nothing was selected.")
 		}
 		if p.state.Person != nil && (p.state.Person.ID != answer.Person.ID || p.state.Person.Custody != CustodyService) {
-			return refusal("person_binding_conflict", "This session now names another person than its original sign-in; nothing was replaced.")
+			return refusal("person_binding_conflict", "This session now names another person than the one who signed in; nothing was replaced.")
 		}
 	} else if answer.Person != nil && (answer.Person.ID != p.state.ID || answer.Person.Key != p.state.Key) {
 		return refusal("person_binding_conflict", "This session names another identity; email access cannot recover its missing signing key. Restore the original custody.")

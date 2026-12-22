@@ -93,7 +93,7 @@ func OpenHeld(selection personlocal.Selection, resolver awid.TXTResolver) (*Prof
 	}
 	if held.ID != selection.ID || p.state.IssuerDomain != selection.Domain {
 		p.Close()
-		return nil, refusal("selected_person_mismatch", "The original sign-in home names another person; select the requested person's original custody.")
+		return nil, refusal("selected_person_mismatch", "This machine is signed in as another person; nothing was selected. Sign in as the person you asked for.")
 	}
 	return p, nil
 }
