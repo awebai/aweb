@@ -1924,7 +1924,7 @@ oats session attach --home /abs/home --detach-key 'C-\'
   Whatever the claims, input is typed only when the harness says that it
   waits for a message: never over a prompt, a question or a menu, never
   during a turn, and never where that cannot be told, which is every harness
-  but Claude Code ([Input](desktop-cli-api.md#input)).
+  but Claude Code and agy, whose screen is read ([Input](desktop-cli-api.md#input)).
 
   Before Enter, a size-based floor (200 ms plus 3 ms per KiB) and read-only
   settling polls share one **monotonic 2-second observation budget**, starting

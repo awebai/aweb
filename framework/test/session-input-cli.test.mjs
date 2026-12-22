@@ -134,10 +134,18 @@ test("session input types nothing where it cannot tell whether a prompt is open"
   writeClaudeStatus(fx.claude, 123, { since: null });
   refused();
   writeClaudeStatus(fx.claude, 123);
-  for (const harness of ["codex", "pi", undefined]) {
-    writeFileSync(join(fx.home, "instance.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(fx.home, "instance.json"), "utf8")), harness }));
-    refused();
-  }
+});
+
+// Only Claude Code says when it waits for a message (and agy's screen, its own test's): a home on any
+// other harness is refused before tmux is asked anything, and is told why and what to do.
+for (const harness of ["codex", "pi", undefined]) test(`session input types nothing into an agent on ${harness ?? "no named harness"}`, (t) => {
+  const fx = fixture(t);
+  writeFileSync(join(fx.home, "instance.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(fx.home, "instance.json"), "utf8")), harness }));
+  const { error } = JSON.parse(fx.run("y").stdout);
+  assert.equal(error?.code, FAILED);
+  assert.match(error.message, /does not say when it waits for a message, and an Enter would answer any prompt it shows\. Type in its terminal yourself \(oats session attach --home .+\); nothing was sent$/);
+  if (harness) assert.match(error.message, new RegExp(`its harness, ${harness},`));
+  assert.deepEqual(fx.calls(), []);
 });
 
 for (const [status, code] of [["waiting", PROMPT], ["busy", FAILED], ["new-in-some-version", FAILED]]) test(`session input sends no Enter when the harness is ${status} after its paste`, (t) => {

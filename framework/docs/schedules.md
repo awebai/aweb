@@ -1304,8 +1304,8 @@ more than that:
 - **Every input holds for a prompt on the screen, claim or no claim.** A
   scheduled wake, `oats session input` and the aweb host wake broker, joined
   teams included, type only when the harness says that it waits for a message
-  ([Input](desktop-cli-api.md#input)). Only Claude Code says so: a wake never
-  reaches an agent on pi or Codex on a tmux home.
+  ([Input](desktop-cli-api.md#input)). Only Claude Code says so, and agy's
+  screen: a wake never reaches an agent on pi or Codex on a tmux home.
 
 ## Wake at spawn
 

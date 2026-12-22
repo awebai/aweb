@@ -8578,8 +8578,10 @@ is refused, with nothing typed: no paste and no Enter.
 - It is working: `E_SESSION_INPUT_FAILED`. A prompt can open at any moment
   of a turn. Send the input again when the turn ends.
 - It cannot be told: `E_SESSION_INPUT_FAILED`. Claude Code says what it is
-  doing in `sessions/<pid>.json` of its configuration folder. **No other
-  harness says, so an input to an agent on pi or Codex is always refused.**
+  doing in `sessions/<pid>.json` of its configuration folder, and an agy
+  home's screen is read instead. **No other harness says, so an input to an
+  agent on pi or Codex is always refused,** before tmux is asked anything,
+  with the reason and the way to reach the agent: type in its terminal.
 
 The harness is asked again right before the Enter. A prompt that opened since
 the paste gets no Enter (`E_SESSION_PROMPT_OPEN`), nor does a turn

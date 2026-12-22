@@ -54,7 +54,7 @@ import { sameDirectory, unconfirmedRemount } from "../packages/record/lib/direct
 import { noteRuntimeName } from "./deprecation.mjs";
 import { RETIRE_DELETE_BRANCH_REFUSED, SAME_WORK_OPTION_RENAMED } from "./command-flags.mjs";
 import { attachSessionTarget, requireDetachKey } from "./session-viewer.mjs";
-import { harnessPrompt } from "./harness-prompt.mjs";
+import { harnessPrompt, nothingTells } from "./harness-prompt.mjs";
 import { AGENT_PANE_OPTION, inspectSessionTarget, inputSessionTarget, resolveAgentPane } from "./session-input.mjs";
 import { RETIRE_HOOK_WARNING_KIND, appendEvent, incarnationOf, recordStartBoundary, retireRefusedReason } from "./instance-events.mjs";
 import { killGroup } from "./process-group.mjs";
@@ -7711,6 +7711,9 @@ export function inputInstanceSession(home, text) {
   if (!s.target) throw oatsError("E_SESSION_NOT_RUNNING", "instance was not launched");
   const name = basename(s.home), lock = inputLock(s.home);
   const notSent = (why) => oatsError("E_SESSION_INPUT_FAILED", `cannot submit session input: ${why}; nothing was sent`);
+  // An agy home is told by its screen (below); any other only by its harness's own word.
+  const untold = s.meta?.harness === "antigravity" ? null : nothingTells(s.meta?.harness);
+  if (untold) throw notSent(`${untold}. ${isFrameworkPair() ? "Type in the agent's own terminal" : `Type in its terminal yourself (oats session attach --home ${shellWord(s.home)})`}`);
   const busy = (why, { found }) => notSent(found === "running"
     ? `another input to ${name} was still being sent after ${INPUT_LOCK_WAIT_MS / 1000} s (${why}, the lock ${lock}); send it again`
     : `the input lock of ${name}, ${lock}, could not be taken (${why}); ${stuckLockRemedy(lock, found, "oats session input")}`);
