@@ -605,8 +605,29 @@ class Walk:
         for name in (".env", "aweb.sql", "standing.pem", "smtp-username", "smtp-password",
                      "issued.json", "key-holder.tar"):  # fmt: skip
             attempt(lambda name=name: (self.server / name).unlink(missing_ok=True))
+        attempt(self.gone)
         if failures:
             raise failures[0]
+
+    def gone(self):
+        """Read back that the walk's containers, network and project volumes
+        are absent. Removal exits nonzero for what was already gone, so its
+        exit status says nothing; this says what remains, by kind only."""
+        reads = {
+            "containers": ["ps", "-a", "-q", *(f"--filter=name=^{n}$" for n in (PERSON, BOB, MAIL, RESOLVER))],
+            "network": ["network", "ls", "-q", f"--filter=name=^{NAME}$"],
+            "volumes": ["volume", "ls", "-q", f"--filter=label=com.docker.compose.project={NAME}"],
+        }  # fmt: skip
+        remaining = []
+        for kind, argv in reads.items():
+            read = subprocess.run(["docker", *argv], text=True, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL)  # fmt: skip
+            if read.returncode or read.stdout.strip():
+                remaining.append(kind)
+        if remaining:
+            raise RuntimeError(
+                "walk resources remain or cannot be read: " + ", ".join(remaining)
+            )
 
 
 def main():
