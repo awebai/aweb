@@ -71,6 +71,10 @@ func (h *hostedIssuer) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.Unmarshal(raw, &body)
 		h.scopes = body.Scopes
+		// The fixture issues one attempt ID at a time: a new start is a
+		// new attempt, pending until its code is entered
+		// (aweb-expert-reviewer's return of PR 564, 368ee168).
+		h.completed = false
 		reply(http.StatusAccepted, map[string]any{"attempt_id": hostedIssuerAttempt, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": h.world.Domain})
 	case "GET /api/v1/cli/sign-in/attempts/" + hostedIssuerAttempt:
 		// A sign-in reopened before its code was taken asks after its
