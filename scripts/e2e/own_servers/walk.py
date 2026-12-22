@@ -59,6 +59,14 @@ def say(text):
     print(text, flush=True)
 
 
+def docker_read(*argv):
+    """A Docker listing's words, or None when it cannot be read. Its output
+    is never printed."""
+    read = subprocess.run(["docker", *argv], text=True, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL)  # fmt: skip
+    return None if read.returncode else read.stdout.split()
+
+
 def label(argv):
     """ARGV's first words, up to three, stopping at the first that is not a
     plain word: a script, a path with spaces, a value."""
@@ -598,6 +606,8 @@ class Walk:
             )  # fmt: skip
             (self.out / "services.log").write_text(logs.stdout)
 
+        mounted = []  # the volumes the walk's containers mount, or None: unread
+        attempt(lambda: mounted.append(self.mounted_volumes()))
         attempt(services_log)
         attempt(lambda: docker("compose", "down", "-v"))
         attempt(lambda: docker("rm", "-f", "-v", PERSON, BOB, MAIL, RESOLVER))
@@ -605,25 +615,54 @@ class Walk:
         for name in (".env", "aweb.sql", "standing.pem", "smtp-username", "smtp-password",
                      "issued.json", "key-holder.tar"):  # fmt: skip
             attempt(lambda name=name: (self.server / name).unlink(missing_ok=True))
-        attempt(self.gone)
+        attempt(lambda: self.gone(mounted[0] if mounted else None))
         if failures:
             raise failures[0]
 
-    def gone(self):
-        """Read back that the walk's containers, network and project volumes
-        are absent. Removal exits nonzero for what was already gone, so its
-        exit status says nothing; this says what remains, by kind only."""
-        reads = {
-            "containers": ["ps", "-a", "-q", *(f"--filter=name=^{n}$" for n in (PERSON, BOB, MAIL, RESOLVER))],
-            "network": ["network", "ls", "-q", f"--filter=name=^{NAME}$"],
-            "volumes": ["volume", "ls", "-q", f"--filter=label=com.docker.compose.project={NAME}"],
-        }  # fmt: skip
-        remaining = []
-        for kind, argv in reads.items():
-            read = subprocess.run(["docker", *argv], text=True, stdout=subprocess.PIPE,
-                                  stderr=subprocess.DEVNULL)  # fmt: skip
-            if read.returncode or read.stdout.strip():
-                remaining.append(kind)
+    def walk_containers(self):
+        """The ids of the walk's containers, its four by exact name and every
+        one of its compose project, or None when Docker cannot be read."""
+        ids = set()
+        for scope in ([f"--filter=name=^{n}$" for n in (PERSON, BOB, MAIL, RESOLVER)],
+                      [f"--filter=label=com.docker.compose.project={NAME}"]):  # fmt: skip
+            read = docker_read("ps", "-a", "-q", "--no-trunc", *scope)
+            if read is None:
+                return None
+            ids.update(read)
+        return ids
+
+    def mounted_volumes(self):
+        """Before removal: every volume the walk's containers mount, named or
+        anonymous, by its exact name. Absent containers mount nothing; a read
+        that fails leaves the inventory, and so the cleanup, unverified."""
+        ids = self.walk_containers()
+        if ids is None:
+            raise RuntimeError("the walk's volumes cannot be inventoried")
+        if not ids:
+            return set()
+        names = docker_read("inspect", "--format",
+                            '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}}', *sorted(ids))  # fmt: skip
+        if names is None:
+            raise RuntimeError("the walk's volumes cannot be inventoried")
+        return set(names)
+
+    def gone(self, mounted):
+        """Read back that the walk's containers (its four, and its compose
+        project's), its network, its project's volumes and every volume its
+        containers mounted are absent. Removal exits nonzero for what was
+        already gone, so its exit status says nothing; this says what
+        remains, by kind only. No inventory leaves the cleanup unverified."""
+        remaining = [] if mounted is not None else ["volume inventory"]
+        if self.walk_containers() != set():
+            remaining.append("containers")
+        if docker_read("network", "ls", "-q", f"--filter=name=^{NAME}$") != []:
+            remaining.append("network")
+        labelled = docker_read(
+            "volume", "ls", "-q", f"--filter=label=com.docker.compose.project={NAME}"
+        )
+        listed = docker_read("volume", "ls", "-q")
+        if labelled != [] or listed is None or set(listed) & (mounted or set()):
+            remaining.append("volumes")
         if remaining:
             raise RuntimeError(
                 "walk resources remain or cannot be read: " + ", ".join(remaining)
