@@ -1,0 +1,206 @@
+{
+  "cases": [
+    {
+      "comment": "k1's mail, received the day before k1 was rotated away",
+      "expected_status": "verified",
+      "log": "rotated",
+      "name": "honest_rotation_received_before",
+      "row_created_at": "2026-03-09T10:00:00.250000+00:00",
+      "signed_timestamp": "2026-03-09T09:59:59Z",
+      "signing_did_key": "did:key:z6Mkf1qRoX1ePrHB9NHxe9XdLjsj91Q14AbtRbCcifUMZiVR"
+    },
+    {
+      "comment": "k1 signs after its retirement and backdates the payload; the service received it after the rotation",
+      "expected_status": "identity_mismatch",
+      "log": "rotated",
+      "name": "retired_key_backdated_received_after",
+      "row_created_at": "2026-03-11T10:00:00.250000+00:00",
+      "signed_timestamp": "2026-03-09T09:59:59Z",
+      "signing_did_key": "did:key:z6Mkf1qRoX1ePrHB9NHxe9XdLjsj91Q14AbtRbCcifUMZiVR"
+    },
+    {
+      "comment": "the interval is open at the retiring entry: no margin either way",
+      "expected_status": "identity_mismatch",
+      "log": "rotated",
+      "name": "received_at_the_rotation",
+      "row_created_at": "2026-03-10T10:00:00+00:00",
+      "signed_timestamp": "2026-03-10T09:59:59Z",
+      "signing_did_key": "did:key:z6Mkf1qRoX1ePrHB9NHxe9XdLjsj91Q14AbtRbCcifUMZiVR"
+    },
+    {
+      "comment": "honest mail of the last moment before a rotation keeps its status",
+      "expected_status": "verified",
+      "log": "rotated",
+      "name": "received_the_instant_before_the_rotation",
+      "row_created_at": "2026-03-10T09:59:59.999999+00:00",
+      "signed_timestamp": "2026-03-10T09:59:59Z",
+      "signing_did_key": "did:key:z6Mkf1qRoX1ePrHB9NHxe9XdLjsj91Q14AbtRbCcifUMZiVR"
+    },
+    {
+      "comment": "a key the identity never held",
+      "expected_status": "identity_mismatch",
+      "log": "rotated",
+      "name": "key_never_in_the_log",
+      "row_created_at": "2026-03-09T10:00:00+00:00",
+      "signed_timestamp": "2026-03-09T09:59:59Z",
+      "signing_did_key": "did:key:z6MkudUBmLcHeY2EvFpSnq2zoKe9TXu7JHmEpizjSN6S412x"
+    },
+    {
+      "comment": "only the owner's own rotation retires a key into history. Today's log verifier refuses this log outright, and the rule refuses the entry by itself",
+      "expected_status": "identity_mismatch",
+      "log": "replaced",
+      "name": "retired_by_a_replacement",
+      "row_created_at": "2026-03-09T10:00:00+00:00",
+      "signed_timestamp": "2026-03-09T09:59:59Z",
+      "signing_did_key": "did:key:z6Mkf1qRoX1ePrHB9NHxe9XdLjsj91Q14AbtRbCcifUMZiVR"
+    },
+    {
+      "comment": "k2's mail received before k2 could have been the identity's",
+      "expected_status": "identity_mismatch",
+      "log": "rotated",
+      "name": "received_before_the_key_entered",
+      "row_created_at": "2026-03-10T09:54:59.999999+00:00",
+      "signed_timestamp": "2026-03-12T10:00:00Z",
+      "signing_did_key": "did:key:z6MkebafYYpKzr717mXhtBoMT18gPrPxNTNKpKD71dLgM9c5"
+    },
+    {
+      "comment": "the entering entry's timestamp is its signer's clock, accepted within skew_seconds of the registry's",
+      "expected_status": "verified",
+      "log": "rotated",
+      "name": "received_at_the_earliest_the_key_could_enter",
+      "row_created_at": "2026-03-10T09:55:00+00:00",
+      "signed_timestamp": "2026-03-10T09:55:00Z",
+      "signing_did_key": "did:key:z6MkebafYYpKzr717mXhtBoMT18gPrPxNTNKpKD71dLgM9c5"
+    },
+    {
+      "comment": "k2's mail received while k2 was the identity's",
+      "expected_status": "verified",
+      "log": "rotated",
+      "name": "second_retired_key_inside_its_own_interval",
+      "row_created_at": "2026-03-15T10:00:00+00:00",
+      "signed_timestamp": "2026-03-15T09:59:59Z",
+      "signing_did_key": "did:key:z6MkebafYYpKzr717mXhtBoMT18gPrPxNTNKpKD71dLgM9c5"
+    },
+    {
+      "comment": "the row must fall inside the signing key's own interval, not any earlier key's",
+      "expected_status": "identity_mismatch",
+      "log": "rotated",
+      "name": "first_key_in_the_second_keys_interval",
+      "row_created_at": "2026-03-15T10:00:00+00:00",
+      "signed_timestamp": "2026-03-09T09:59:59Z",
+      "signing_did_key": "did:key:z6Mkf1qRoX1ePrHB9NHxe9XdLjsj91Q14AbtRbCcifUMZiVR"
+    },
+    {
+      "comment": "federated mail: the sending service says it received the mail before the rotation; the reader's own service received it after. Only the row's own created_at counts",
+      "expected_status": "identity_mismatch",
+      "log": "rotated",
+      "name": "federated_row_local_receipt_after",
+      "row_created_at": "2026-03-10T10:00:05+00:00",
+      "sender_service_received_at": "2026-03-10T09:59:55+00:00",
+      "signed_timestamp": "2026-03-10T09:59:54Z",
+      "signing_did_key": "did:key:z6Mkf1qRoX1ePrHB9NHxe9XdLjsj91Q14AbtRbCcifUMZiVR"
+    },
+    {
+      "comment": "federated mail the reader's own service received before the rotation, whatever the sending service says",
+      "expected_status": "verified",
+      "log": "rotated",
+      "name": "federated_row_local_receipt_before",
+      "row_created_at": "2026-03-10T09:59:58+00:00",
+      "sender_service_received_at": "2026-03-10T10:00:03+00:00",
+      "signed_timestamp": "2026-03-10T09:59:54Z",
+      "signing_did_key": "did:key:z6Mkf1qRoX1ePrHB9NHxe9XdLjsj91Q14AbtRbCcifUMZiVR"
+    },
+    {
+      "comment": "no receipt time, no history: the signer's timestamp is not a substitute",
+      "expected_status": "identity_mismatch",
+      "log": "rotated",
+      "name": "row_without_a_receipt_time",
+      "row_created_at": "",
+      "signed_timestamp": "2026-03-09T09:59:59Z",
+      "signing_did_key": "did:key:z6Mkf1qRoX1ePrHB9NHxe9XdLjsj91Q14AbtRbCcifUMZiVR"
+    }
+  ],
+  "comment": "Mail signed by a retired key (docs/trust-model.md, \"Mail signed by a retired key\"; aweb-aeif). A reader holds a mail row whose signature verifies under signing_did_key, while the registry's verified current key for did_aw is another. The row keeps its status only if the identity's full log verifies from seq 1, signing_did_key entered it and was retired by its owner's own rotate_key, and row_created_at (the reader's own service's receipt time, the row's created_at) is inside [entered.timestamp - skew_seconds, retired.timestamp). signed_timestamp and sender_service_received_at are values the signer or another service controls: a verifier never reads them. expected_status is verified (the row keeps its upstream status) or identity_mismatch. The keys are sha256(\"registry-rotation-v1:\" + label) seeds, labels k1, k2, k3, controller, stranger.",
+  "keys": {
+    "controller": "did:key:z6Mkph4NaCK4RmVyWdL8hHnqhSiCYvrg1PChUgDtg7BmxQvo",
+    "k1": "did:key:z6Mkf1qRoX1ePrHB9NHxe9XdLjsj91Q14AbtRbCcifUMZiVR",
+    "k2": "did:key:z6MkebafYYpKzr717mXhtBoMT18gPrPxNTNKpKD71dLgM9c5",
+    "k3": "did:key:z6MkoTzVgs3QuxedkvHJ7qLXp5UNS3seYdirXJSx3WhMnxif",
+    "stranger": "did:key:z6MkudUBmLcHeY2EvFpSnq2zoKe9TXu7JHmEpizjSN6S412x"
+  },
+  "logs": {
+    "replaced": {
+      "comment": "k1 registered, then replaced by k2 in an entry the controller key signed, not k1. Its hashes and signature are correct for what it says",
+      "did_aw": "did:aw:2mMTEi1A8QQAaUUqCgXWPA3RcsWh",
+      "entries": [
+        {
+          "seq": 1,
+          "operation": "register_did",
+          "previous_did_key": null,
+          "new_did_key": "did:key:z6Mkf1qRoX1ePrHB9NHxe9XdLjsj91Q14AbtRbCcifUMZiVR",
+          "prev_entry_hash": null,
+          "entry_hash": "187e7eaccdfe3a6eb0de7f1d286c9bcd4cd60180dc4e2c40f216ecb503911c57",
+          "state_hash": "ac1c16fa00ef8cde0fd3f3ddd89487438b121a5082578b4ae07c454b0bfc1b52",
+          "authorized_by": "did:key:z6Mkf1qRoX1ePrHB9NHxe9XdLjsj91Q14AbtRbCcifUMZiVR",
+          "signature": "z/+syWZGKl7L7ZhzxoRz+8HLq45mvAigHTOHpQxds9iRhz7VfebdkZfSVojndhSbE5+4EsVbFaTzNXMv6HCeBw",
+          "timestamp": "2026-03-01T10:00:00Z"
+        },
+        {
+          "seq": 2,
+          "operation": "replace_key",
+          "previous_did_key": "did:key:z6Mkf1qRoX1ePrHB9NHxe9XdLjsj91Q14AbtRbCcifUMZiVR",
+          "new_did_key": "did:key:z6MkebafYYpKzr717mXhtBoMT18gPrPxNTNKpKD71dLgM9c5",
+          "prev_entry_hash": "187e7eaccdfe3a6eb0de7f1d286c9bcd4cd60180dc4e2c40f216ecb503911c57",
+          "entry_hash": "2cdc94a548ee0d6f468a1e9ded4e4a30eaf405dac815875a7e09bd2c962c20b4",
+          "state_hash": "919e1bdeb73c820410b52563669ae5e40d928d7660474ad845808d1b51d16d20",
+          "authorized_by": "did:key:z6Mkph4NaCK4RmVyWdL8hHnqhSiCYvrg1PChUgDtg7BmxQvo",
+          "signature": "mtaJRC9dAKjLXmmTlfdCicDNvbyXWqq7/l0suH9E7kPyTX0QiEpKiUA5JqUVsCS4XdZe1LzX0cphbD+PSfCRBg",
+          "timestamp": "2026-03-10T10:00:00Z"
+        }
+      ]
+    },
+    "rotated": {
+      "comment": "k1 registered, rotated to k2, rotated to k3; every rotation signed by the retiring key",
+      "did_aw": "did:aw:2mMTEi1A8QQAaUUqCgXWPA3RcsWh",
+      "entries": [
+        {
+          "seq": 1,
+          "operation": "register_did",
+          "previous_did_key": null,
+          "new_did_key": "did:key:z6Mkf1qRoX1ePrHB9NHxe9XdLjsj91Q14AbtRbCcifUMZiVR",
+          "prev_entry_hash": null,
+          "entry_hash": "187e7eaccdfe3a6eb0de7f1d286c9bcd4cd60180dc4e2c40f216ecb503911c57",
+          "state_hash": "ac1c16fa00ef8cde0fd3f3ddd89487438b121a5082578b4ae07c454b0bfc1b52",
+          "authorized_by": "did:key:z6Mkf1qRoX1ePrHB9NHxe9XdLjsj91Q14AbtRbCcifUMZiVR",
+          "signature": "z/+syWZGKl7L7ZhzxoRz+8HLq45mvAigHTOHpQxds9iRhz7VfebdkZfSVojndhSbE5+4EsVbFaTzNXMv6HCeBw",
+          "timestamp": "2026-03-01T10:00:00Z"
+        },
+        {
+          "seq": 2,
+          "operation": "rotate_key",
+          "previous_did_key": "did:key:z6Mkf1qRoX1ePrHB9NHxe9XdLjsj91Q14AbtRbCcifUMZiVR",
+          "new_did_key": "did:key:z6MkebafYYpKzr717mXhtBoMT18gPrPxNTNKpKD71dLgM9c5",
+          "prev_entry_hash": "187e7eaccdfe3a6eb0de7f1d286c9bcd4cd60180dc4e2c40f216ecb503911c57",
+          "entry_hash": "240371e8c55864a0b7bdcb40a55307a6d8e55bc80181bb0d5a3f9903e9273cb7",
+          "state_hash": "919e1bdeb73c820410b52563669ae5e40d928d7660474ad845808d1b51d16d20",
+          "authorized_by": "did:key:z6Mkf1qRoX1ePrHB9NHxe9XdLjsj91Q14AbtRbCcifUMZiVR",
+          "signature": "c/HWQF381lPEOd3lP7wwy20pjs01sSCZVduwQgyh3FQawExpqEGdGzJea3YKDR4aVgNUGWSn6xX9nI6C0N6cDA",
+          "timestamp": "2026-03-10T10:00:00Z"
+        },
+        {
+          "seq": 3,
+          "operation": "rotate_key",
+          "previous_did_key": "did:key:z6MkebafYYpKzr717mXhtBoMT18gPrPxNTNKpKD71dLgM9c5",
+          "new_did_key": "did:key:z6MkoTzVgs3QuxedkvHJ7qLXp5UNS3seYdirXJSx3WhMnxif",
+          "prev_entry_hash": "240371e8c55864a0b7bdcb40a55307a6d8e55bc80181bb0d5a3f9903e9273cb7",
+          "entry_hash": "62fc43acbfa8a16edcf6b37badf7d5e7c17b46331a21118a601a1d1fbc78d3bc",
+          "state_hash": "f5e5c34ad84329126ee1ec12e97c8a528fda3ff35a78d95d5036bf3b4dc9d089",
+          "authorized_by": "did:key:z6MkebafYYpKzr717mXhtBoMT18gPrPxNTNKpKD71dLgM9c5",
+          "signature": "k/wfwV/AZkAMeKxNvUyak4L/FILxywDelxal2kEGXHbdzW7sGVyGi7UhevPwNiuetN01KtrKq7WFTRs1qJasAA",
+          "timestamp": "2026-03-20T10:00:00Z"
+        }
+      ]
+    }
+  },
+  "skew_seconds": 300
+}
