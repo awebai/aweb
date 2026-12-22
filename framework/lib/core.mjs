@@ -178,7 +178,7 @@ export { LAYERS, officialCapabilityAliases, officialCatalogFile, officialPackage
 export { DEFAULT_TMUX_SESSION, IDENTITY_LAUNCH_ENV, LAUNCH_RECIPE_VERSION, deferredRetireResultPath, isCapturedHome, legacyCapturedHomes, legacyLocalAgents, listInstances, parseLaunchCommand, readHomeRecord, recordedKernelBin, redactLaunchCommand, redactLaunchRecipe, retireClaimPath, retirePendingMarkerPath, servedIdentityLine, servedIdentityOf, upgradeHomeMeta, upgradeLaunchRecipe } from "./instance-listing.mjs";
 export { findRetirementBaseline, inspectInstanceSession, retirementBaselinePath } from "./session-inspect.mjs";
 export { RESERVED, assertSafeConfigKey, enclosingInstanceHome, findInstanceHomes, listAgents, logicalCwd, parseYamlFlat, soulHarnessField, stripInternalAnnotations, withConfigFile } from "./soul-listing.mjs";
-export { NO_AGENTS_YET, canonicalAgentsRoot, ensureRoot, findRoot, workspaceOf } from "./agents-root.mjs";
+export { canonicalAgentsRoot, ensureRoot, findRoot, workspaceOf } from "./agents-root.mjs";
 export { canonicalDeploymentPath } from "./deployment-path.mjs";
 export { OATS_VERSION, PKG_ROOT } from "./version.mjs";
 export { instanceSoulDir, kernelBin, lifecycleHookEnv, stableSoulId, teamEnv } from "./hook-env.mjs";
@@ -212,19 +212,24 @@ export function readableInstanceHomes(root) {
   return { code: "home-readable", homes, fix,
     message: `${homes.length} instance home${homes.length === 1 ? " can" : "s can"} be read by other users on this machine (${homes.length === 1 ? "it holds" : "they hold"} identity keys, TASK.md and transcripts); fix: ${fix}` };
 }
-/** The tmux session of the agents an organisation's directory holds. */
-const ORGANISATION_TMUX_SESSION = "aweb-agents";
+/** The tmux session of the agents an organisation's directory holds: `aweb-agents-` and 8 hex of the
+ *  SHA-256 of the directory's real path. Its agents' names are the directory's own, so two directories
+ *  on one machine, each with its `aweb-agent-1`, need a session each (aweb-aehu). */
+function organisationTmuxSession(organisation) {
+  return `aweb-agents-${createHash("sha256").update(realpathSync(organisation)).digest("hex").slice(0, 8)}`;
+}
 /**
  * The tmux session a NEW tmux launch opens its window in (0.31): the caller's, else the deployment's
  * oats-local.yaml `session.tmuxSession`, else OATS_TMUX_SESSION, else PI_AGENTS_TMUX_SESSION, else
  * oats-agents, read from `env` at call time. A launched home keeps the session it recorded: session
- * start/restart never read this. In an organisation's directory it is ORGANISATION_TMUX_SESSION,
- * whatever the environment says: aweb's agents share no session with OATS's, whose shell this may be.
+ * start/restart never read this. In an organisation's directory it is that directory's own
+ * (organisationTmuxSession), whatever the environment says: aweb's agents share no session with
+ * OATS's, whose shell this may be, nor with another organisation directory's.
  */
 export function sessionDefaults(dir, { tmuxSession } = {}, env = process.env) {
   let local = null;
   try { local = loadLocal(dir); } catch (e) { if (e?.code !== "E_LOCAL_MISSING") throw e; }
-  if (local?.local?.organisation) return { tmuxSession: tmuxSession || ORGANISATION_TMUX_SESSION };
+  if (local?.local?.organisation) return { tmuxSession: tmuxSession || organisationTmuxSession(local.local.organisation) };
   const declared = local?.local?.session ?? {};
   return { tmuxSession: tmuxSession || declared.tmuxSession || env.OATS_TMUX_SESSION || env.PI_AGENTS_TMUX_SESSION || "oats-agents" };
 }

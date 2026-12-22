@@ -51,8 +51,8 @@ func (c *hostedCloud) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method + " " + r.URL.Path {
 	case "POST /api/v1/cli/sign-in/start":
-		reply(202, map[string]any{"attempt_id": "AbCdefghijklmnop_QRSTUVWXYZ0123-4", "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": "aweb.ai"})
-	case "GET /api/v1/cli/sign-in/attempts/AbCdefghijklmnop_QRSTUVWXYZ0123-4":
+		reply(202, map[string]any{"attempt_id": hostedIssuerAttempt, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": "aweb.ai"})
+	case "GET /api/v1/cli/sign-in/attempts/" + hostedIssuerAttempt:
 		// A join rerun before its code was taken asks after its attempt.
 		reply(200, map[string]any{"state": "pending", "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339)})
 	case "POST /api/v1/cli/sign-in/complete":
@@ -159,7 +159,7 @@ func TestHostedJoinInstallsThroughTheSelectedCustodyItSignedWith(t *testing.T) {
 	atTerminal(t, nil)
 	// The first-run analysis, J31 and J32: said once, with the command, and
 	// no code in the words.
-	if err := root.Execute(); err == nil || out.String() != "You were not let in to "+teamID+".\n"+teamID+" already has a member named taken. Run the same join again with another name, in place of NAME:\n\n  aweb team join --name NAME\n" || strings.Contains(errOut.String(), "already has") {
+	if err := root.Execute(); err == nil || out.String() != "You were not let in to "+teamID+".\n"+teamID+" already has a member named taken. Run the same join again with --name and another name in place of that one, and paste the same invitation.\n" || strings.Contains(errOut.String(), "already has") {
 		t.Fatalf("joining under a taken name: %v\nOUT %q\nERR %q", err, out.String(), errOut.String())
 	}
 	// Where the invitation gives the name, another cannot be given.
@@ -177,7 +177,9 @@ func TestHostedJoinInstallsThroughTheSelectedCustodyItSignedWith(t *testing.T) {
 	errOut.Reset()
 	root = newRootCommand(&out, &errOut)
 	root.SetIn(strings.NewReader(token + "\n12345678\n"))
-	root.SetArgs([]string{"team", "join", "--address", cert.Alias + "@example.test", "--json"})
+	// The same join as the refused one, with only the name changed, as J32
+	// says, goes through.
+	root.SetArgs([]string{"team", "join", "--address", cert.Alias + "@example.test", "--name", cert.Alias, "--json"})
 	atTerminal(t, nil)
 	if err := root.Execute(); err != nil {
 		t.Fatalf("the hosted join: %v\n%s%s", err, out.String(), errOut.String())

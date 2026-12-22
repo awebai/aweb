@@ -87,6 +87,24 @@ def _consumer(names: str | Iterable[str], *root_markers: str) -> ConsumerSpec:
 SERVER_CONSUMER = PurePosixPath("server/tests/test_identity_conformance_vectors.py")
 GO_CONSUMER = PurePosixPath("cli/go/internal/conformance/conformance_test.go")
 ROOT_CONSUMERS = {
+    PurePosixPath("cli/go/aweb/awid/cross_registry_send_test.go"): _consumer(
+        "identity-log-v1.json",
+        'loadFederationVector(t, "identity-log-v1.json"',
+    ),
+    PurePosixPath("cli/go/aweb/awid/no_default_registry_test.go"): _consumer(
+        "dns-txt-v1.json",
+        'filepath.Join("..", "..", "..", "..", "docs", "vectors", "dns-txt-v1.json")',
+    ),
+    PurePosixPath("cli/go/aweb/cmd/aweb/mail_parent_registry_test.go"): _consumer(
+        "id-certificates-v1.json",
+        '"../../../../../docs/vectors/id-certificates-v1.json"',
+    ),
+    PurePosixPath(
+        "packages/channel-core/test/received_sender_registry.test.ts"
+    ): _consumer(
+        "id-certificates-v1.json",
+        '"../../../docs/vectors/id-certificates-v1.json"',
+    ),
     PurePosixPath("cli/go/aweb/internal/agentinvitation/requests_test.go"): _consumer(
         "id-certificates-v1.json",
         'filepath.Join("..", "..", "..", "..", "..", "docs", "vectors", "id-certificates-v1.json")',
@@ -854,6 +872,10 @@ NON_CONSUMING_CODE_REFERENCES = {
     PurePosixPath("cli/go/aweb/internal/releasepair/doc.go"): (
         "docs/vectors/framework-bundle-digest-v1.json",
     ),
+    # The CI selector's test names the vector as a path that selects suites; it reads no vector.
+    PurePosixPath("scripts/test_ci_select.py"): (
+        "docs/vectors/framework-bundle-digest-v1.json",
+    ),
     PurePosixPath("awid/src/awid/external_authority.py"): (
         "federation-origin-ip-v1.json",
     ),
@@ -1159,6 +1181,17 @@ def check(
                 failures.append(
                     f"{reference_guard} omits classified vector reference guard: {marker}"
                 )
+        # The classification covers only the vectors its markers name: any
+        # other public vector the file mentions is unclassified.
+        declared = frozenset(PurePosixPath(marker).name for marker in markers)
+        extra = sorted(
+            name for name in public_vectors if name in source and name not in declared
+        )
+        if extra:
+            failures.append(
+                f"unclassified public-vector code reference in {reference_guard}: "
+                f"{', '.join(extra)}"
+            )
 
     for package_guard, markers in PACKAGE_GUARDS.items():
         if package_guard not in tracked_set:
@@ -1382,6 +1415,19 @@ def self_test(root: Path) -> None:
             unclassified_consumer: b'Path("docs/vectors/identity-log-v1.json").read_text()\n'
         },
         expected="unclassified public-vector code reference",
+    )
+    # A non-consuming file keeps its declared mention and reads another vector:
+    # the declaration covers only the names its markers give.
+    selector_test = PurePosixPath("scripts/test_ci_select.py")
+    _expect_mutation(
+        "second vector in a non-consuming file",
+        root,
+        tracked,
+        overrides={
+            selector_test: read_bytes(root, selector_test)
+            + b'\nPath("docs/vectors/dns-txt-v1.json").read_text()\n'
+        },
+        expected=f"unclassified public-vector code reference in {selector_test}: dns-txt-v1.json",
     )
     a2a_consumer = PurePosixPath("cli/go/internal/a2agw/gateway_rpc_test.go")
     a2a_mirror = PurePosixPath("cli/go/internal/a2agw/testdata/a2a-v1.json")

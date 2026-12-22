@@ -288,9 +288,17 @@ The operator's replace operation handles this:
 5. Issue a new team certificate for the new `did:key` (team controller
    authority)
 
-The replacement is recorded in `replacement_announcements` with the
-namespace controller's signature.  Recipients can distinguish this from
-a key rotation (which would be signed by the old identity key).
+The namespace controller signs a replacement announcement over the
+address, the controller's `did:key`, the old `did:aw`, the new `did:key` and
+a timestamp. The replacement key gives it to its service with
+`POST /v1/contacts/replacement-announcements`. The service keeps it only when
+the address now resolves to that key under that controller, the signature
+verifies and the timestamp is within seven days. It then returns the
+announcement as `replacement_announcement` on the new key's messages at that
+address. A recipient's client checks it again against the address's
+controller, as named by its `_awid` record, and against its pin for the old
+`did:aw`, so it can tell a replacement from a key rotation (which the old
+identity key would sign).
 
 A hosted operator may provide this operation for custodial identities and
 hosted addresses it manages. A BYOT address still requires the customer's

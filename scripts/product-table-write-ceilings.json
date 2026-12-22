@@ -149,6 +149,7 @@
     "awid/tests/test_standing_feed_migration.py": 3,
     "key-holder/tests/attestation_inventory_migration.py": 2,
     "server/tests/test_chat_participant_state_migration.py": 2,
+    "server/tests/test_id_revocation_feed_migration.py": 1,
     "server/tests/test_native_migrations.py": 4
   },
   "nonliteral_files": {

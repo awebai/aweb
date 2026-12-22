@@ -609,10 +609,18 @@ func postConnect(ctx context.Context, base string, signingKey ed25519.PrivateKey
 // attachConnectIDStanding gives client's connect the holder's ID statement
 // alone when identity's registry is not teamRegistry; with the same registry
 // it attaches nothing and makes no request.
+//
+// A seat that carries its machine's statement waits for the wake service to
+// keep one before it connects without (awaitMachineStatement).
 func attachConnectIDStanding(ctx context.Context, client *awid.Client, identity awid.IDStatementSource, teamRegistry string) error {
-	if _, required, err := identity.Statement(ctx, teamRegistry); err != nil {
+	_, required, err := identity.Statement(ctx, teamRegistry)
+	if err != nil {
 		return err
-	} else if required {
+	}
+	if source, ok := identity.(*idStatementSource); ok && !required {
+		required = source.awaitMachineStatement(ctx, teamRegistry, os.Stderr)
+	}
+	if required {
 		client.SetConnectIDStandingSource(connectIDStanding{identity: identity, teamRegistry: teamRegistry})
 	}
 	return nil

@@ -170,7 +170,7 @@ jobs:
           [[ "$version" == *-rc.* ]] && prerelease=(--prerelease)
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
             --title "aweb $version" "${prerelease[@]}" \
-            --notes "The aweb client $version for macOS (Apple silicon) and Linux (x86-64 and arm64). Install it as docs/native-aweb-install.md says." \
+            --notes "The aweb client $version for macOS (Apple silicon) and Linux (x86-64 and arm64). Install it as this page says: https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/docs/native-aweb-install.md" \
             release/*
       - name: Read the draft back
         env:

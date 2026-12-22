@@ -26,8 +26,12 @@ export function findRoot(cwd = process.cwd()) {
   }
 }
 
-/** How a person starts their organisation's first agent (the first-run analysis, T4c). */
-export const NO_AGENTS_YET = "To start your first one, run:\n\n  aweb spawn aweb-agent";
+/**
+ * Where a person learns how to start their organisation's first agent (the first-run analysis, T4c): which
+ * soul a team offers is in aweb-org.yaml, which status reads (lib/first-agent.mjs); this module, which
+ * every read loads, does not parse it.
+ */
+const NO_AGENTS_YET = "To see how to start the first one, run:\n\n  aweb status";
 
 /** The canonical deployment root — where instance homes belong. */
 export function canonicalAgentsRoot(root) { return canonicalDeploymentPath(root); }

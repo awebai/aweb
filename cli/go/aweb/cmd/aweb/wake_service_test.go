@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -253,12 +255,17 @@ func TestAddingTheMachineStartsItsWakeService(t *testing.T) {
 	person := noKeychain(t, selection.ID, selection.Domain, &bytes.Buffer{})
 	person.Terminal = func() error { return nil }
 	person.Confirm = func(string) (bool, error) { return true, nil }
+	ticks := 0
+	tick := func(context.Context) (machineTickOutput, error) {
+		ticks++
+		return machineTickOutput{Reason: "run aweb machine add in your organization's directory to run its automations here"}, nil
+	}
 	add := func(service func() (wakeservice.Service, error)) (string, error) {
 		var out bytes.Buffer
 		cmd := newMachineCommand()
 		cmd.SetContext(ctx)
 		cmd.SetOut(&out)
-		err := runMachineAdd(cmd, person, selection.Registry, w.stack.TXTResolver(), service)
+		err := runMachineAdd(cmd, person, selection.Registry, w.stack.TXTResolver(), service, tick)
 		return out.String(), err
 	}
 
@@ -274,8 +281,8 @@ func TestAddingTheMachineStartsItsWakeService(t *testing.T) {
 	out, err := add(func() (wakeservice.Service, error) { return wakeservice.Service{}, cannot })
 	notDone(t, err, "wake_service_failed", "This machine is added, but aweb could not set up its background service on it.\n"+
 		"the service cannot start here\nWhen that is fixed, run:\n\n  aweb wake service install")
-	if out != "" {
-		t.Fatalf("a service that cannot start printed %q", out)
+	if out != "" || ticks != 0 {
+		t.Fatalf("a service that cannot start printed %q, %d timers", out, ticks)
 	}
 	out, err = add(func() (wakeservice.Service, error) {
 		return wakeservice.Service{}, refuse("wake_service_proof", "the proof failed")
@@ -303,8 +310,8 @@ func TestAddingTheMachineStartsItsWakeService(t *testing.T) {
 	for _, service := range []func() (wakeservice.Service, error){nowhere, notRunning} {
 		out, err := add(service)
 		notDone(t, err, wakeservice.CodeUnsupported, unsupported)
-		if out != "" {
-			t.Fatalf("a machine without the service printed %q", out)
+		if out != "" || ticks != 0 {
+			t.Fatalf("a machine without the service printed %q, %d timers", out, ticks)
 		}
 	}
 	var not *refusal
@@ -314,18 +321,45 @@ func TestAddingTheMachineStartsItsWakeService(t *testing.T) {
 	}
 
 	const added = "This machine is already added: the agents it runs answer to you. aweb runs in the background on it, so mail reaches your agents.\n" +
+		"Run aweb machine add in your organization's directory to run its automations here.\n" +
 		"Next, in your organization's directory, start an agent:\n\n  aweb spawn aweb-agent\n"
 	service := take("darwin")
 	selected := func() (wakeservice.Service, error) { return service, nil }
 	out, err = add(selected)
-	if err != nil || out != added {
-		t.Fatalf("add: %q, %v", out, err)
+	if err != nil || out != added || ticks != 1 {
+		t.Fatalf("add: %q, %v, %d timers", out, err, ticks)
 	}
 	keepsTheStandard(t, out)
 	managerCalls(t)
 	out, err = add(selected)
-	if calls := managerCalls(t); err != nil || out != added || len(calls) != 0 {
+	if calls := managerCalls(t); err != nil || out != added || len(calls) != 0 || ticks != 2 {
 		t.Fatalf("add again: %q, %v, calls %q", out, err, calls)
+	}
+
+	// A machine whose framework cannot run, with no node on PATH, is added and
+	// its service runs: the timer is a warning, as the service is where it
+	// cannot run.
+	fullPath := os.Getenv("PATH")
+	t.Setenv("PATH", pathWithoutNode(t, filepath.SplitList(fullPath)[0]))
+	tick = hostMachineTick
+	out, err = add(selected)
+	if err != nil || !strings.Contains(out, "already added") ||
+		!strings.Contains(out, "\nWarning: the organization's automations cannot run here: the framework bundle failed its proof at step interpreter: no node on PATH") {
+		t.Fatalf("a machine with no node: %q, %v", out, err)
+	}
+
+	// A timer that the framework fails to install leaves the machine added and
+	// its service running, and the add fails in one refusal that says so, with
+	// the cause's code. (The PATH restored, the service is installed again
+	// with it.)
+	t.Setenv("PATH", fullPath)
+	failed := &refusal{code: "machine_tick", message: "launchctl bootstrap failed", exit: 1}
+	tick = func(context.Context) (machineTickOutput, error) { return machineTickOutput{}, failed }
+	out, err = add(selected)
+	var refused *refusal
+	if !errors.As(err, &refused) || refused.code != "machine_tick" || refused.exit != 1 || out != "" ||
+		refused.message != "This machine is already added and aweb runs in the background on it, but the timer that runs the organization's automations was not installed: launchctl bootstrap failed. Once that is fixed, run aweb machine add again to install it." {
+		t.Fatalf("a timer that cannot be installed: %q, %v", out, err)
 	}
 }
 
@@ -375,6 +409,84 @@ func TestRemovingTheWakeServiceNeedsLaunchdsAnswer(t *testing.T) {
 	}
 	if removed, err := service.Remove(ctx); err != nil || !removed {
 		t.Fatalf("remove once launchd answers: %t, %v", removed, err)
+	}
+}
+
+// pathWithoutNode is a PATH of first, then the shell tools the stand-in
+// managers use, and no node.
+func pathWithoutNode(t *testing.T, first string) string {
+	t.Helper()
+	tools := canonicalDir(t)
+	for _, name := range []string{"sh", "sed", "mkdir", "cat", "kill", "sleep", "nohup", "rm", "xargs", "ln", "printf", "echo", "touch"} {
+		found, err := exec.LookPath(name)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if err := os.Symlink(found, filepath.Join(tools, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := first + string(filepath.ListSeparator) + tools
+	if found, err := lookPathIn("node", path); err == nil {
+		t.Fatalf("node is still on the PATH, at %s", found)
+	}
+	return path
+}
+
+func lookPathIn(name, path string) (string, error) {
+	for _, dir := range filepath.SplitList(path) {
+		candidate := filepath.Join(dir, name)
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+			return candidate, nil
+		}
+	}
+	return "", exec.ErrNotFound
+}
+
+// Removing the wake service on a host whose framework cannot run, with no
+// node on PATH, removes the service and warns that the timer of the
+// organisation's automations was not checked. A timer the framework fails to
+// remove fails the command after the service is gone.
+func TestRemovingTheWakeServiceWhereTheFrameworkCannotRun(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	take := wakeServiceWorld(t, ctx)
+	t.Setenv("HOME", canonicalDir(t))
+	remove := func(service wakeservice.Service, tick func(context.Context) (bool, error), args ...string) (string, error) {
+		var out bytes.Buffer
+		cmd := newWakeServiceCommand()
+		cmd.Flags().Bool("json", false, "")
+		if err := cmd.ParseFlags(args); err != nil {
+			t.Fatal(err)
+		}
+		cmd.SetContext(ctx)
+		cmd.SetOut(&out)
+		err := runWakeServiceRemove(cmd, service, tick)
+		return out.String(), err
+	}
+
+	service := take("darwin")
+	if started, _, err := service.Install(ctx); err != nil || !started {
+		t.Fatalf("install: %t, %v", started, err)
+	}
+	t.Setenv("PATH", pathWithoutNode(t, filepath.SplitList(os.Getenv("PATH"))[0]))
+	out, err := remove(service, removeHostMachineTick)
+	if err != nil || !strings.HasPrefix(out, "The wake service is removed.\nWarning: the timer of the organization's automations was not checked: ") {
+		t.Fatalf("no node: %q, %v", out, err)
+	}
+	if _, err := os.Stat(service.UnitPath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the service's unit is still there: %v", err)
+	}
+	out, err = remove(service, removeHostMachineTick, "--json")
+	var answer wakeServiceRemoveOutput
+	if err != nil || json.Unmarshal([]byte(out), &answer) != nil || answer.Removed || answer.TickRemoved || len(answer.Warnings) != 1 {
+		t.Fatalf("no node, --json: %q, %v", out, err)
+	}
+
+	failed := &refusal{code: "machine_tick", message: "the timer that runs the organization's automations: launchctl bootout failed", exit: 1}
+	out, err = remove(service, func(context.Context) (bool, error) { return false, failed })
+	if !errors.Is(err, failed) || out != "There is no wake service to remove.\n" {
+		t.Fatalf("a timer that cannot be removed: %q, %v", out, err)
 	}
 }
 
