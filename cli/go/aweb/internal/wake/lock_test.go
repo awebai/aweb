@@ -17,18 +17,23 @@ const lockHolderPathEnv = "AW_WAKE_TEST_LOCK_HOLDER_PATH"
 
 // TestLockHolderProcess is the body of the child process the lock tests
 // start: it takes the daemon lock, says so, and holds it until its stdin
-// closes or it is killed.
+// closes or it is killed. It keeps the lock reachable until then: a lock
+// dropped on the floor is closed by its file's finalizer at the next
+// collection, which lets a second start take it while this one says it holds
+// it, as TestLockHeldByALiveProcessRefusesNamingItsPID once saw on CI.
 func TestLockHolderProcess(t *testing.T) {
 	path := os.Getenv(lockHolderPathEnv)
 	if path == "" {
 		return
 	}
-	if _, err := AcquireLock(path); err != nil {
+	lock, err := AcquireLock(path)
+	if err != nil {
 		fmt.Printf("refused: %v\n", err)
 		os.Exit(1)
 	}
 	fmt.Println("held")
 	_, _ = io.Copy(io.Discard, os.Stdin)
+	_ = lock.Release()
 	os.Exit(0)
 }
 
