@@ -17,6 +17,7 @@ from aweb.agent_wake import AgentWakeHub
 from aweb.message_draft import MAX_DRAFT_STEP_CHARS, MAX_DRAFT_TEXT_BYTES
 from test_coordination_state_http import request_as
 from test_dashboard_privacy import TEAM, privacy_app  # noqa: F401  (fixture)
+from test_inbox_page_reads import _encrypted_mail
 from test_messages_http import _signed_team_headers
 
 
@@ -423,3 +424,35 @@ async def test_a_sender_is_bounded_across_its_mails(draft_app, monkeypatch):
     assert held.status_code == 429, held.text
     theirs = await _draft(env, sender="bob", message_id=str(uuid4()), **payload)
     assert theirs.status_code == 202, theirs.text
+
+
+@pytest.mark.asyncio
+async def test_a_thread_that_holds_an_encrypted_mail_has_no_drafts(draft_app):
+    env = draft_app
+    asked = await _mail(env, sender="bob", to="alice")
+    conversation_id = asked["conversation_id"]
+    sealed = await _encrypted_mail(env, conversation_id)
+    # A plaintext mail in the thread does not make the thread plain.
+    plain = await _mail(
+        env, sender="bob", to="alice", body="and this?", conversation_id=conversation_id
+    )
+
+    async with _events(env, "bob") as bob_next:
+        for in_reply_to in (plain["message_id"], str(sealed)):
+            response = await _draft(
+                env,
+                sender="alice",
+                conversation_id=conversation_id,
+                message_id=str(uuid4()),
+                in_reply_to=in_reply_to,
+                seq=1,
+                text="server-readable",
+            )
+            assert response.status_code == 409, response.text
+            assert (
+                response.json()["detail"]
+                == "An encrypted conversation has no live drafts"
+            )
+        # Nothing was forwarded to the other participant.
+        with pytest.raises(TimeoutError):
+            await bob_next("message_draft", timeout=0.5)
