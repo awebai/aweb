@@ -45,6 +45,8 @@ IMAGE_SHA256 = "ce8aacfc51dca2628edf87901336f21d0443bb9961d8523e727f33d76c2c77e2
 
 UNIT = "ai.aweb.standing-wake.service"
 HARNESSES = ("claude", "codex", "pi", "opencode")
+# opencode alone, without the background service it would otherwise leave running for the user.
+STARTS = {"opencode": "opencode --standalone"}
 # How long each harness runs before the walk looks at what it did to itself.
 START_SECONDS = 45
 REACHES = (
@@ -360,7 +362,7 @@ class Walk:
                 'cd "$(runuser -u agent -- mktemp -d)" && touch /tmp/started && '
                 f"(sleep {START_SECONDS + 5} | runuser -u agent -- env -i HOME=/home/agent TERM=xterm-256color "
                 "PATH=/home/agent/.local/bin:/usr/local/bin:/usr/bin:/bin "
-                f"script -qec 'timeout {START_SECONDS} {name}' /dev/null >/dev/null 2>&1 || true) && "
+                f"script -qec 'timeout {START_SECONDS} {STARTS.get(name, name)}' /dev/null >/dev/null 2>&1 || true) && "
                 "echo 'what it wrote in the home of agent:' && "
                 "find /home/agent -maxdepth 3 -newer /tmp/started | head -40"
             )

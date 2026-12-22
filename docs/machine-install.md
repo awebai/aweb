@@ -80,8 +80,8 @@ This prints five versions, the ones in the table.
 The script stops here. The server has no login of yours yet, for aweb or for
 any of the four agents, and it is not in your organization.
 
-Give opencode a provider key of your own before you start it. Started without
-one, it may not refuse, and run on a hosted model of opencode's own.
+Give opencode a provider key of your own before you start it. With no key it
+does not refuse: it works on a free hosted model of opencode's own.
 
 Become the agent user with `sudo -iu agent`. From there the server is like any
 computer with aweb installed: [Install aweb](native-aweb-install.md) shows,
