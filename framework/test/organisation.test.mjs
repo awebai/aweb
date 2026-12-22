@@ -148,6 +148,33 @@ test("packages are locked by the start that needs them, and default capabilities
   assert.equal(org.spawn("acme.pkg/keeper", "--team", "product").error, undefined);
 });
 
+test("a package of an organisation's directory is pinned to a commit: a tag is refused, and two fresh machines run the same content after it moves (aweb-adyx.56)", (t) => {
+  const keeper = { keeper: { soul: { messaging: "none" } } };
+  const pkg = packageRepo({ souls: keeper }); t.after(pkg.cleanup);
+  const definition = (pin) => `organization: acme.example\nrepositories: []\npackages: { acme.pkg: "${pin}" }\nteams:\n  product: { souls: [acme.pkg/keeper] }\n`;
+  const lockedCommit = (org) => JSON.parse(readFileSync(join(org.dir, "oats-lock.json"), "utf8")).packages["acme.pkg"].commit;
+
+  // A tag, or a catalog version, can move: the definition that names one is refused before anything is locked.
+  for (const pin of [`${pkg.ref}@v1.0.0`, "v1.0.0"]) {
+    const org = organisation(t, definition(pin));
+    const { error } = org.spawn("acme.pkg/keeper", "--team", "product");
+    assert.equal(error?.code, "E_ORG_INVALID", `${pin}: ${JSON.stringify(error)}`);
+    assert.match(error.message, /full commit/, pin);
+    assert.equal(existsSync(join(org.dir, "oats-lock.json")), false, pin);
+  }
+
+  // Pinned to a commit, one fresh machine before the tag moves and one after lock the same commit.
+  const pinned = definition(`${pkg.ref}@${pkg.commit1}`);
+  const before = organisation(t, pinned);
+  assert.equal(before.spawn("acme.pkg/keeper", "--team", "product").error, undefined);
+  assert.equal(lockedCommit(before), pkg.commit1);
+  const moved = pkg.release("1.0.0", keeper, { force: true });
+  assert.notEqual(moved, pkg.commit1);
+  const after = organisation(t, pinned);
+  assert.equal(after.spawn("acme.pkg/keeper", "--team", "product").error, undefined);
+  assert.equal(lockedCommit(after), pkg.commit1);
+});
+
 test("every start takes the messaging that comes with aweb, which the file neither names nor changes", (t) => {
   const org = organisation(t);
   const souls = repository(org.base, "souls", { souls: ["helper"], messaging: true });
