@@ -579,11 +579,10 @@ Its limits:
 
 An app that shows a person their mail keeps a copy of it, and shows that
 copy. `aweb mail sync` (this fork) keeps the copy current with one process, in
-the place of one command for each read and each send. It is beside the
-service's passive stream of mail changes ("Passive participant mail
-changes", below), and does not use it: that stream gives a client hints and
-leaves every read to it, and `aweb mail sync` follows `aweb events stream`
-and does the reads and the sends itself:
+the place of one command for each read and each send. It follows `aweb events
+stream` and does the reads and the sends itself. The service's passive stream
+of mail changes ("Passive participant mail changes", below) it follows only
+for what no event says: an agent's resolve and reopen of a thread.
 
 ```text
 aweb mail sync --json --team T --human DID --human-domain D [--since CURSOR] [--keepalive] [--local-drafts]
@@ -617,6 +616,21 @@ sends plaintext only, as a person does.
    request. The `thread` line comes first when the mail starts a thread that
    was not printed yet. A catch-up comes again after the service was not
    reached, and each one ends with a new `synced` line.
+5. Beside the event stream, a resolve or reopen of a thread, by its agent or
+   by the person, which no event says (a thread-state notice is never
+   unread): the notice's `mail` line, and then the thread's `thread` line,
+   which here also has `thread`, the thread's state as
+   `aweb mail threads --state --json` prints it (`resolved`, `resolved_by`,
+   `questions`, `parent_conversation_id`, `parent_source_id`,
+   `parent_check`, …). The process follows the person's passive stream of
+   mail changes for this. A hint of a mail that was printed, that the event
+   stream said, or that the process sent is dropped; any other waits up to
+   300 ms for the event stream, and only then is the mail read. Only a
+   verified resolve or reopen notice (the signed act, and the body
+   `Resolved.` or `Reopened.`) is printed, and only for it is the thread read.
+   That stream renews at each deadline, and one that fails opens again after
+   1 s, twice as long each time, up to 1 minute: the rest goes on without it.
+   A catch-up's thread lines have no `thread`.
 
 A program takes a `mail` line as "this is the mail now", by `message_id`, and a
 `thread` line the same way by `conversation_id`. It never removes a mail or a
@@ -652,6 +666,7 @@ line with `result`, `message_id` and, when it is known, `conversation_id`.
 | `unknown_outcome` | The service did not answer: the mail may be sent. The command never sends it again; the next catch-up shows whether it is there. A send with a `message_id` may be sent again under the same `message_id` (`result` `unknown`). |
 | `message_id_conflict` | Another message has the send's `message_id` (`result` `conflict`). Nothing was sent. |
 | `read_failed` | No `id`: a read failed. The command tries again by itself. |
+| `notices_stopped` | No `id`: the service refused the passive stream of mail changes for good (401, 403, 404, or closed for the person's authority). A resolve or reopen of an agent now comes only with a catch-up; everything else goes on. |
 
 **What it asks the service** (counted in the command's own test, with 2
 threads, and by hand with 50):
@@ -660,10 +675,11 @@ threads, and by hand with 50):
 |---|---|
 | A first start with N threads | 1 list, N thread reads, 1 stream (50 threads: 52) |
 | A later start with the cursor, nothing new in the last 2 minutes | 1 list, 1 thread read, 1 stream |
-| A mail comes in | 1, and 1 more when its thread is new |
+| A mail comes in | 1, and 1 more when its thread is new. The passive stream's hint reads nothing when the event stream says the mail within 300 ms |
+| A resolve or reopen | 1 for the mail, 1 list of the newest 20 threads, the thread whole (and the thread of each parent above it) |
 | A send into a printed thread | 1 for the send, 1 for the mail's line |
 | A send that starts a thread | 4 |
-| An hour with no mail | 1 for each stream that the service ends (12 where a stream lasts 5 minutes) |
+| An hour with no mail | 1 for each stream that the service ends (12 where a stream lasts 5 minutes), and 12 for the passive stream |
 
 Every read and every send goes on the stream's own connection where the
 service speaks HTTP/2. A new process also asks once which compression the

@@ -32,6 +32,9 @@ import (
 //   - a catch-up reads the list of threads, newest activity first, and then
 //     only the threads that changed since the cursor that the program gave;
 //   - one event stream says that a mail came in, and one read brings it;
+//   - a resolve or reopen, which no event says, comes on the person's passive
+//     stream of mail changes, and only it is read from there
+//     (mail_sync_notices.go);
 //   - a send into a thread that the process has listed is one request, on the
 //     connection of the open stream where the service speaks HTTP/2;
 //   - nothing is asked on a timer. A catch-up runs at the start, when the
@@ -91,7 +94,9 @@ func newMailSyncCmd() *cobra.Command {
 			"that it reads and a mail line for each of its mails; then a synced line with a\n" +
 			"cursor; then every line of `aweb events stream --json`, and the mail line of\n" +
 			"each mail that comes in. With --since CURSOR, the cursor of the newest synced\n" +
-			"line, a catch-up prints only the mails that are newer.\n\n" +
+			"line, a catch-up prints only the mails that are newer. A resolve or reopen of a\n" +
+			"thread, which no event says, prints its mail line and then the thread's line\n" +
+			"with the thread's state (thread), from the person's passive mail changes.\n\n" +
 			"In: {\"op\":\"send\",\"id\":ID,\"to\":NAME,\"subject\":TEXT,\"body\":TEXT} starts a thread,\n" +
 			"{\"op\":\"send\",\"id\":ID,\"conversation_id\":C,\"body\":TEXT} continues one, and\n" +
 			"{\"op\":\"sync\"} asks for a catch-up now. Each send is answered with a sent line\n" +
@@ -227,7 +232,12 @@ type mailSync struct {
 	encrypted map[string]bool
 	seen      map[string]struct{}
 	seenOrder []string
-	outErr    error
+	// expected are the mails that will be printed without the notice
+	// follower: the event stream said that they wait, or this process sent
+	// them. The oldest is forgotten first.
+	expected      map[string]struct{}
+	expectedOrder []string
+	outErr        error
 }
 
 func runMailSync(cmd *cobra.Command, since string) error {
@@ -258,6 +268,7 @@ func runMailSync(cmd *cobra.Command, since string) error {
 		cancel: cancel, done: ctx.Done(),
 		arrived: make(chan syncArrival, 256), asked: make(chan struct{}, 1),
 		threads: map[string]awid.ConversationItem{}, encrypted: map[string]bool{}, seen: map[string]struct{}{},
+		expected: map[string]struct{}{},
 	}
 	return s.run(ctx, cmd.InOrStdin(), since, keepalive, localDrafts)
 }
@@ -309,6 +320,19 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 
 	first := s.catchUp(ctx, m)
 	m.Close()
+
+	// The notice follower, after the first catch-up as the event stream: an
+	// agent's resolve or reopen comes on no event (mail_sync_notices.go).
+	follow, stopFollowing := context.WithCancel(ctx)
+	followed := make(chan struct{})
+	go func() {
+		defer close(followed)
+		s.followNotices(follow, personNotices{s})
+	}()
+	defer func() {
+		stopFollowing()
+		<-followed
+	}()
 
 	// Live, after the first catch-up, done or failed: a catch-up that keeps
 	// failing does not keep a mail that comes in from the program.
@@ -483,6 +507,7 @@ func (s *mailSync) eventPrinted(ev *awid.AgentEvent) {
 		CreatedAt string `json:"created_at"`
 	}
 	_ = json.Unmarshal(ev.Raw, &raw)
+	s.expect(strings.TrimSpace(ev.MessageID))
 	select {
 	case s.arrived <- syncArrival{messageID: strings.TrimSpace(ev.MessageID), createdAt: syncTime(raw.CreatedAt)}:
 	case <-s.done:
@@ -724,6 +749,37 @@ func (s *mailSync) printed(messageID string) bool {
 	return seen
 }
 
+// expect remembers a mail that will be printed without the notice follower.
+func (s *mailSync) expect(messageID string) {
+	if messageID == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.expected == nil {
+		s.expected = map[string]struct{}{}
+	}
+	if _, known := s.expected[messageID]; known {
+		return
+	}
+	if len(s.expectedOrder) >= mailSyncSeenLimit {
+		delete(s.expected, s.expectedOrder[0])
+		s.expectedOrder = s.expectedOrder[1:]
+	}
+	s.expected[messageID] = struct{}{}
+	s.expectedOrder = append(s.expectedOrder, messageID)
+}
+
+// known says whether the mail messageID is printed, or will be printed
+// without the notice follower.
+func (s *mailSync) known(messageID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, seen := s.seen[messageID]
+	_, expected := s.expected[messageID]
+	return seen || expected
+}
+
 // readLines reads the lines in and gives each send to sends, which it closes
 // when stdin ends.
 func (s *mailSync) readLines(ctx context.Context, in io.Reader, sends chan<- syncOp) {
@@ -890,6 +946,7 @@ func (s *mailSync) send(ctx context.Context, op syncOp) {
 		}
 		return
 	}
+	s.expect(strings.TrimSpace(resp.MessageID))
 	conversationID := strings.TrimSpace(resp.ConversationID)
 	if conversationID == "" {
 		conversationID = req.ConversationID
