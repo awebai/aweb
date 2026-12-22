@@ -816,6 +816,10 @@ type ConversationItem struct {
 	// Nil says to read the thread: the service gave none, or
 	// ConversationListParams.StateEvidence did not ask for it.
 	StateEvidence *[]InboxMessage `json:"state_evidence,omitempty"`
+	// ThreadLines is the newest quiet line of each key whose newest line
+	// holds, checked like StateEvidence (docs/mail-and-chat.md, "Thread
+	// lines"). Nil: read the thread for them.
+	ThreadLines *[]InboxMessage `json:"thread_lines,omitempty"`
 }
 
 // ConversationParticipant is one participant of a conversation: its identity
@@ -836,6 +840,10 @@ type ParticipantRef struct {
 type ConversationsResponse struct {
 	Conversations []ConversationItem `json:"conversations"`
 	NextCursor    string             `json:"next_cursor,omitempty"`
+	// QuietLinesExcluded says the service left quiet thread lines out of
+	// unread_count and the last line, so a reader does not subtract them
+	// again.
+	QuietLinesExcluded bool `json:"quiet_lines_excluded,omitempty"`
 }
 
 type ConversationListParams struct {
@@ -880,21 +888,23 @@ func (c *Client) ListConversationsWithParams(ctx context.Context, params Convers
 	}
 	for i := range out.Conversations {
 		item := &out.Conversations[i]
-		if item.StateEvidence == nil {
-			continue
-		}
-		if !params.StateEvidence {
-			item.StateEvidence = nil
-			continue
-		}
-		evidence := &InboxResponse{Messages: *item.StateEvidence}
-		c.markAuthenticatedSenderMessages(evidence)
-		if _, err := c.normalizeMailRows(ctx, evidence, "", true); err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
+		for _, mails := range []**[]InboxMessage{&item.StateEvidence, &item.ThreadLines} {
+			if *mails == nil {
+				continue
 			}
-			// Evidence that cannot be checked is none: the thread is read.
-			item.StateEvidence = nil
+			if !params.StateEvidence {
+				*mails = nil
+				continue
+			}
+			evidence := &InboxResponse{Messages: **mails}
+			c.markAuthenticatedSenderMessages(evidence)
+			if _, err := c.normalizeMailRows(ctx, evidence, "", true); err != nil {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				// Evidence that cannot be checked is none: the thread is read.
+				*mails = nil
+			}
 		}
 	}
 	return &out, nil

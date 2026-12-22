@@ -145,8 +145,8 @@ def _thread_act(value: Any) -> dict[str, Any] | None:
     return value if valid else None
 
 
-def _signed_mail(row) -> _Mail | None:
-    """The typed fields of a plain mail whose own signature covers this row."""
+def signed_fields(row) -> dict[str, Any] | None:
+    """The fields of a plain mail's canonical payload, when its own signature covers this row."""
     payload, signature = row["signed_payload"], row["signature"]
     if row["content_mode"] != ContentMode.PLAINTEXT or not payload or not signature:
         return None
@@ -158,25 +158,36 @@ def _signed_mail(row) -> _Mail | None:
             return None
     except (ValueError, RecursionError):
         return None
+    from_did = fields.get("from_did")
+    if (
+        fields.get("type") != "mail"
+        or fields.get("message_id") != str(row["message_id"])
+        or fields.get("conversation_id") != str(row["conversation_id"])
+        or not isinstance(from_did, str)
+        or verify_signature(from_did, payload.encode("utf-8"), signature)
+        != VerifyResult.VERIFIED
+    ):
+        return None
+    return fields
+
+
+def _signed_mail(row) -> _Mail | None:
+    """The typed fields of a plain mail whose own signature covers this row."""
+    fields = signed_fields(row)
+    if fields is None:
+        return None
 
     def text(name: str) -> str:
         value = fields.get(name)
         return value if isinstance(value, str) else ""
 
-    if (
-        text("type") != "mail"
-        or text("message_id") != str(row["message_id"])
-        or text("conversation_id") != str(row["conversation_id"])
-        or verify_signature(text("from_did"), payload.encode("utf-8"), signature)
-        != VerifyResult.VERIFIED
-    ):
-        return None
     return _Mail(
         message_id=row["message_id"],
         position=(row["created_at"], row["message_id"]),
         sender=_Party(text("from_did"), text("from_stable_id")),
         recipient=_Party(text("to_did"), text("to_stable_id")),
-        act=_thread_act(fields.get("thread_act")),
+        # A mail that also carries thread_line carries neither.
+        act=None if "thread_line" in fields else _thread_act(fields.get("thread_act")),
     )
 
 
