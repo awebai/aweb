@@ -4,14 +4,14 @@ import "../scripts/test-file-tmpdir.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { CLI, git, v2Deployment, writeFixtureExecutable } from "./helpers/v2-deployment.mjs";
 import { waitUntil } from "./helpers/host-fixture.mjs";
 import { packageRepo } from "./helpers/package-repo.mjs";
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
 import { isDeepStrictEqual } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
@@ -398,6 +398,245 @@ process.stdin.on('data', keys => {
   assert.equal(existsSync(join(org.dir, "oats-local.yaml")), false);
   t.diagnostic("machine-configured fixture wrote one reply and retained its executable and policy through restart and stop/start");
   t.diagnostic("explicit reset restored interactive argv across restart; bare reset restored the PATH executable");
+});
+
+test("aweb starts opencode only with a named model and its provider's credential, confined to that provider, and types to it only while it shows that model", { timeout: 150_000 }, async (t) => {
+  const org = organisation(t);
+  const souls = repository(org.base, "souls", { souls: ["helper"] });
+  org.write(`organization: acme.example\nrepositories: [${souls.ref}]\nteams:\n  product: { souls: [helper] }\n`);
+  // This provider stand-in has no network or mail backend. It draws opencode 2.6.7's input box and
+  // the row under it that names the model a message goes to, and as opencode does it starts on its
+  // own default model and shows the configured one a moment later: a message is recorded with the
+  // model shown when it was submitted. It takes a bracketed paste as one message, and a complete
+  // reply is an outbox entry. While the file \`other\` exists it shows its default model.
+  const started = join(org.base, "opencode-started.jsonl");
+  const other = join(org.base, "opencode-other-model"), drawn = join(org.base, "opencode-drawn"), themed = join(org.base, "opencode-other-colour");
+  const opencode = writeFixtureExecutable(org.base, join(org.base, "opencode"), `#!${process.execPath}
+const fs = require('node:fs');
+const { createHash } = require('node:crypto');
+const argv = process.argv.slice(2);
+const start = { pid: process.pid, cwd: process.cwd(), argv, config: process.env.OPENCODE_CONFIG_CONTENT ?? null,
+  credentials: Object.fromEntries(Object.keys(process.env).filter(name => /^OPENCODE_.*_API_KEY$/.test(name)).sort().map(name => [name, createHash('sha256').update(process.env[name]).digest('hex')])) };
+fs.appendFileSync(${JSON.stringify(started)}, JSON.stringify(start) + '\\n');
+const publish = (path, text) => { fs.writeFileSync(path + '.tmp', text); fs.renameSync(path + '.tmp', path); };
+const config = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT ?? '{}');
+const [provider, ...rest] = String(config.model ?? '').split('/');
+const named = config.provider?.[provider];
+const configured = (named?.models?.[rest.join('/')]?.name ?? 'Fixture Model') + ' ' + (named?.name ?? 'Fixture Provider');
+let draft = '', pasting = false, applied = false, sent = 0, last;
+const shown = () => applied && !fs.existsSync(${JSON.stringify(other)}) ? configured : 'Big Pickle OpenCode';
+const draw = () => {
+  // The placeholder in opencode's own colour; what is typed, in the box's.
+  const box = draft.includes('\\n') ? '[Pasted ~' + draft.split('\\n').length + ' lines]' : draft || (sent ? '' : (fs.existsSync(${JSON.stringify(themed)}) ? '\\x1b[38;5;244m' : '\\x1b[38;2;128;128;128m') + 'Ask anything… "Fix a TODO in the codebase"' + '\\x1b[38;2;255;255;255m');
+  last = shown();
+  process.stdout.write('\\x1b[2J\\x1b[H' + ['fixture opencode', '', '  ┃', '  ┃  ' + box, '  ┃', '  ┃  Build · ' + last, '  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀', '  shift+tab agents  ctrl+p commands'].join('\\r\\n'));
+  publish(${JSON.stringify(drawn)}, last);
+};
+process.stdout.write('\\x1b[?2004h');
+draw();
+setTimeout(() => { applied = true; draw(); }, 700);
+setInterval(() => { if (shown() !== last) draw(); }, 25);
+process.stdin.setRawMode(true);
+process.stdin.resume();
+process.stdin.on('data', keys => {
+  let text = keys.toString();
+  while (text) {
+    const mark = pasting ? '\\x1b[201~' : '\\x1b[200~', at = text.indexOf(mark);
+    const piece = at < 0 ? text : text.slice(0, at);
+    text = at < 0 ? '' : text.slice(at + mark.length);
+    for (const key of piece) {
+      if (pasting) draft += key === '\\r' ? '\\n' : key;
+      else if (key !== '\\r') draft += key;
+      else {
+        const messages = fs.existsSync('messages.json') ? JSON.parse(fs.readFileSync('messages.json', 'utf8')) : [];
+        messages.push({ model: shown(), text: draft });
+        sent++;
+        publish('messages.json', JSON.stringify(messages));
+        if (draft.startsWith('Fixture mail is waiting.')) publish('outbox.json', JSON.stringify([{ replyTo: 'fixture-mail-1' }]));
+        draft = '';
+      }
+    }
+    if (at >= 0) pasting = !pasting;
+  }
+  draw();
+});
+`);
+  const env = { ...org.env, PATH: `${org.base}:${org.env.PATH}` };
+  function run(...args) {
+    const r = spawnSync(process.execPath, [LAUNCHER, ...args, "--json"], { cwd: org.dir, env, encoding: "utf8", timeout: 45_000 });
+    assert.ifError(r.error);
+    return JSON.parse(r.stdout.trim().split("\n").at(-1));
+  }
+  function succeeded(...args) {
+    const answer = run(...args);
+    assert.equal(answer.ok, true, JSON.stringify(answer));
+    return answer.result;
+  }
+  const spawnArgs = ["spawn", "helper", "--team", "product", "--harness", "opencode"];
+  const instances = join(org.dir, "agents", "helper", "instances");
+  const made = () => existsSync(instances) ? readdirSync(instances).filter((name) => !name.startsWith(".")) : [];
+  const starts = () => existsSync(started) ? readFileSync(started, "utf8").trim().split("\n").map((line) => JSON.parse(line)) : [];
+  async function waitFor(what, ready) {
+    const deadline = Date.now() + 5_000;
+    while (!ready()) {
+      assert.ok(Date.now() < deadline, `${what} did not happen`);
+      await delay(25);
+    }
+  }
+
+  // No model: opencode would choose a provider itself. Refused before a home or a process exists.
+  for (const extra of [[], ["--model", "fixture-model"]]) {
+    const { error } = run(...spawnArgs, "--name", "unnamed", ...extra);
+    assert.equal(error?.code, extra.length ? "E_MODEL_UNKNOWN" : "E_OPENCODE_MODEL_REQUIRED", JSON.stringify(error));
+  }
+  // A model, and no credential for its provider: refused the same way, in words that say what to do.
+  const model = "anthropic/fixture-model";
+  const { error: bare } = run(...spawnArgs, "--name", "bare", "--model", model);
+  assert.equal(bare?.code, "E_OPENCODE_CREDENTIAL_MISSING", JSON.stringify(bare));
+  assert.match(bare.message, /no API key for anthropic, the provider of the model anthropic\/fixture-model, so nothing was started/);
+  assert.ok(bare.message.includes(` add this line to ${join(env.OATS_HOME_DIR, "config", "launch-configs.yaml")} `), bare.message);
+  assert.match(bare.message, /OPENCODE_ANTHROPIC_API_KEY: \{ fromFile: /);
+  const { error: unlaunched } = run(...spawnArgs, "--name", "bare", "--model", model, "--no-launch");
+  assert.equal(unlaunched?.code, "E_OPENCODE_CREDENTIAL_MISSING");
+  assert.deepEqual(made(), []);
+  assert.deepEqual(starts(), [], "a refused opencode start ran nothing");
+  t.diagnostic("with no model, and with a model and no credential, nothing was made and the fixture never ran");
+
+  // The delivered token, named by the machine's launch configuration.
+  const key = join(org.base, "opencode-token");
+  writeFileSync(key, "fixture-provider-key\n", { mode: 0o600 });
+  const machine = join(env.OATS_HOME_DIR, "config", "launch-configs.yaml");
+  mkdirSync(join(machine, ".."), { recursive: true });
+  writeFileSync(machine, JSON.stringify({ "launch-configs": {
+    "fixture-opencode": { harness: "opencode", model, env: { OPENCODE_ANTHROPIC_API_KEY: { fromFile: key } }, default: true },
+  } }));
+  const pointer = "Read TASK.md in this directory first: it is your briefing and your task.";
+  const config = (provider, id) => ({ model: `${provider}/${id}`, enabled_providers: [provider],
+    provider: { [provider]: { name: provider, options: { apiKey: `{env:OPENCODE_${provider.toUpperCase()}_API_KEY}` }, models: { [id]: { name: id } } } } });
+  const messages = (home) => existsSync(join(home, "messages.json")) ? JSON.parse(readFileSync(join(home, "messages.json"), "utf8")) : [];
+  const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  const home = succeeded(...spawnArgs, "--name", "worker", "--no-launch").home;
+  assert.deepEqual(starts(), []);
+  // The start returns once opencode showed the configured model and the task pointer was typed:
+  // typed any earlier, it would have gone to the model opencode starts on.
+  succeeded("start", "worker");
+  const [first] = starts();
+  assert.equal(first.cwd, realpathSync(home));
+  assert.deepEqual(first.argv, ["--standalone"], "no prompt on the command line: opencode sends one before its configured model applies");
+  assert.deepEqual(JSON.parse(first.config), config("anthropic", "fixture-model"));
+  const digest = (text) => createHash("sha256").update(text).digest("hex");
+  assert.deepEqual(first.credentials, { OPENCODE_ANTHROPIC_API_KEY: digest("fixture-provider-key") });
+  // What the wake broker asks before it types: nothing is waiting on a person.
+  const state = () => succeeded("session", "inspect", "--home", home).state;
+  assert.notEqual(state(), "blocked");
+  await waitFor("the task pointer", () => messages(home).length === 1);
+  assert.deepEqual(messages(home), [{ model: "fixture-model anthropic", text: pointer }]);
+  const recorded = readFileSync(join(home, "instance.json"), "utf8");
+  assert.equal(recorded.includes("fixture-provider-key"), false, "the home records the reference, never the key");
+  assert.equal(JSON.parse(recorded).harness, "opencode");
+
+  // A wake: the broker's one call, a multi-line paste and one Enter, is one message.
+  const mail = join(org.base, "mail.txt");
+  const text = "Fixture mail is waiting.\nfrom: fixture\n\nAnswer it.";
+  writeFileSync(mail, text);
+  assert.equal(succeeded("session", "input", "--home", home, "--text-file", mail).submitted, true);
+  await waitFor("the reply", () => existsSync(join(home, "outbox.json")));
+  assert.deepEqual(messages(home).slice(1), [{ model: "fixture-model anthropic", text }]);
+  assert.deepEqual(JSON.parse(readFileSync(join(home, "outbox.json"), "utf8")), [{ replyTo: "fixture-mail-1" }]);
+  t.diagnostic("the fixture started confined to its model's provider with the delivered key, got its task on that model, took the mail as one message and wrote one reply");
+
+  // opencode on another model (a person chose one in its interface, say): a wake is not typed.
+  writeFileSync(other, "");
+  await waitFor("the other model on screen", () => readFileSync(drawn, "utf8") === "Big Pickle OpenCode");
+  // The broker's own question says so first: it sends nothing to a blocked session, keeps the
+  // mail unread and offers it again (cli/go/aweb/internal/wake TestBundledBusyMailRecoversAtIdle),
+  // and its status names a session waiting on a person.
+  assert.equal(state(), "blocked");
+  const { error: elsewhere } = run("session", "input", "--home", home, "--text-file", mail);
+  assert.equal(elsewhere?.code, "E_SESSION_PROMPT_OPEN", JSON.stringify(elsewhere));
+  assert.match(elsewhere.message, /opencode shows "Big Pickle OpenCode" under its input box, where this agent's model is "fixture-model anthropic", so nothing was sent/);
+  assert.equal(messages(home).length, 2);
+  rmSync(other);
+  await waitFor("the configured model on screen", () => readFileSync(drawn, "utf8") === "fixture-model anthropic");
+  assert.notEqual(state(), "blocked");
+  assert.equal(succeeded("session", "input", "--home", home, "--text-file", mail).submitted, true);
+  await waitFor("the second mail", () => messages(home).length === 3);
+
+  // A person's draft in the input box: a wake would be joined to it and sent with it.
+  const pane = JSON.parse(readFileSync(join(home, "instance.json"), "utf8")).tmux, at = `=${pane.session}:=${pane.window}`;
+  const tmux = (...args) => execFileSync("tmux", ["-u", "-S", pane.socket, ...args], { encoding: "utf8" });
+  // (It begins as opencode's placeholder does: its colour, not its words, says it is a person's.)
+  const draft = 'Ask anything… "half a thought"';
+  tmux("send-keys", "-t", at, "-l", draft);
+  await waitFor("the draft on screen", () => tmux("capture-pane", "-p", "-t", at).includes(draft));
+  const { error: drafted } = run("session", "input", "--home", home, "--text-file", mail);
+  assert.equal(drafted?.code, "E_SESSION_PROMPT_OPEN", JSON.stringify(drafted));
+  assert.match(drafted.message, /opencode's input box shows its "Ask anything…" words in a colour that is not the one opencode 2\.6\.7 draws them in, so they cannot be told from words a person typed, so nothing was sent\..*if a person typed those words, send or clear them/);
+  assert.equal(state(), "blocked");
+  assert.equal(messages(home).length, 3);
+  tmux("send-keys", "-t", at, "Enter");
+  await waitFor("the draft sent by its author", () => messages(home).length === 4);
+
+  // A model of another provider on a later start: the key this agent has is anthropic's, and is
+  // given to no other provider. Nothing is stopped and nothing runs.
+  succeeded("stop", "worker");
+  const { error: crossed } = run("start", "worker", "--model", "openrouter/fixture-model");
+  assert.equal(crossed?.code, "E_OPENCODE_CREDENTIAL_MISSING", JSON.stringify(crossed));
+  assert.match(crossed.message, /no API key for openrouter.*It has anthropic's \(OPENCODE_ANTHROPIC_API_KEY\), which is given to no other provider/);
+  assert.equal(starts().length, 1);
+  // Another model of the same provider starts; and that other provider's own key lets its model start.
+  succeeded("start", "worker", "--model", "anthropic/fixture-model-b", "--yolo");
+  const second = starts()[1];
+  assert.deepEqual(second.argv, ["--standalone", "--auto"]);
+  assert.deepEqual(JSON.parse(second.config), config("anthropic", "fixture-model-b"));
+  await waitFor("the second start's task pointer", () => messages(home).length === 5);
+  assert.deepEqual(messages(home)[4], { model: "fixture-model-b anthropic", text: pointer });
+  succeeded("stop", "worker");
+  const routerKey = join(org.base, "openrouter-token");
+  writeFileSync(routerKey, "fixture-router-key\n", { mode: 0o600 });
+  writeFileSync(machine, JSON.stringify({ "launch-configs": {
+    "fixture-opencode": { harness: "opencode", model, env: { OPENCODE_ANTHROPIC_API_KEY: { fromFile: key }, OPENCODE_OPENROUTER_API_KEY: { fromFile: routerKey } }, default: true },
+  } }));
+  succeeded("start", "worker", "--launch-config", "fixture-opencode", "--model", "openrouter/fixture-model");
+  const third = starts()[2];
+  assert.deepEqual(JSON.parse(third.config), config("openrouter", "fixture-model"));
+  assert.deepEqual(third.credentials, { OPENCODE_ANTHROPIC_API_KEY: digest("fixture-provider-key"), OPENCODE_OPENROUTER_API_KEY: digest("fixture-router-key") });
+  await waitFor("the third start's task pointer", () => messages(home).length === 6);
+  assert.deepEqual(messages(home)[5], { model: "fixture-model openrouter", text: pointer });
+  succeeded("stop", "worker");
+
+  // An opencode that never shows the agent's model (the last start's): nothing is typed, it is
+  // stopped, and the refusal says what it showed and what to do.
+  writeFileSync(other, "");
+  const { error: stuck } = run("start", "worker");
+  assert.equal(stuck?.code, "E_SPAWN_INCOMPLETE", JSON.stringify(stuck));
+  assert.match(stuck.message, /opencode showed "Big Pickle OpenCode" under its input box and never "fixture-model openrouter", this agent's model, so its task was not typed and opencode was stopped/);
+  assert.match(stuck.message, /aweb start worker/);
+  assert.equal(starts().length, 4);
+  await waitFor("the stopped opencode", () => !alive(starts()[3].pid));
+  assert.equal(messages(home).length, 6, "nothing was typed into it");
+  rmSync(other);
+  // An opencode that draws its placeholder in another colour (a theme, a terminal): an empty box
+  // cannot be told from typed words, so nothing is typed, and the refusal says the likely cause.
+  writeFileSync(themed, "");
+  const { error: coloured } = run("start", "worker");
+  assert.equal(coloured?.code, "E_SPAWN_INCOMPLETE", JSON.stringify(coloured));
+  assert.match(coloured.message, /opencode started on this agent's model, but opencode's input box shows its "Ask anything…" words in a colour that is not the one opencode 2\.6\.7 draws them in.*its task was not typed and opencode was stopped\. The likely cause is an opencode theme, or a terminal setting.*aweb start worker/);
+  assert.equal(starts().length, 5);
+  await waitFor("the stopped themed opencode", () => !alive(starts()[4].pid));
+  assert.equal(messages(home).length, 6, "nothing was typed into it");
+  rmSync(themed);
+  succeeded("start", "worker");
+  await waitFor("the task pointer of the start after the refused one", () => messages(home).length === 7);
+  succeeded("stop", "worker");
+
+  // The key of the agent's provider gone from the machine: the next start is refused, and nothing
+  // runs. The other provider's key, still there, does not stand in for it.
+  writeFileSync(routerKey, "\n");
+  const { error: emptied } = run("start", "worker");
+  assert.equal(emptied?.code, "E_OPENCODE_CREDENTIAL_MISSING");
+  assert.ok(emptied.message.includes(`The key file ${routerKey} is empty: put openrouter's API key in it`), emptied.message);
+  assert.equal(starts().length, 6);
 });
 
 test("aweb spawns and stops a soul that declares Antigravity", { timeout: 60_000 }, async (t) => {

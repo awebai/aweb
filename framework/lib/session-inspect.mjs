@@ -9,6 +9,8 @@ import { isAbsolute, join, resolve, basename } from "node:path";
 import { RETIRE_BASELINE_VERSION, findRetirementBaseline, instancesRetirementRoot, isPlainObject, legacyRetirementBaselinePath, readJsonOrUndefined, receiptHomeIdentity, receiptRecordsHome, retirementBaselinePath } from "./session-receipt.mjs";
 import { inspectSessionTarget, visibleScreen } from "./session-input.mjs";
 import { antigravityInspectState, antigravityScreenReading } from "./antigravity-screen.mjs";
+import { opencodeInspectState } from "./opencode-screen.mjs";
+import { parseLaunchCommand } from "./instance-listing.mjs";
 import { liveWaiting } from "./instance-events.mjs";
 import { oatsError, herdrInstanceRemoved } from "./errors.mjs";
 import { HOST_STOP_REASON, lostReasonOf } from "./session-end.mjs";
@@ -297,16 +299,27 @@ export function inspectInstanceSession(home, { io, absentMeta, screen = false } 
   // above a footer agy is not known to draw, a screen with no input line, or one that cannot be
   // read, as before. Every other caller (`oats status`, the stop and retire
   // plans, whose revisions hash `state`, an upgrade, a scheduled wake) reads `unknown`, as before.
-  if (screen && onScreen && running) {
+  // An opencode home's is `blocked` while its screen would refuse an input (another model under its
+  // input box, or text in the box: opencodeInspectState), so that a wake is held, not tried.
+  const opencode = s.meta?.harness === "opencode";
+  if (screen && (onScreen || opencode) && running) {
     let shown = null;
-    try { shown = visibleScreen(s.target, observed.paneId, io); } catch { /* unread: the state stays unknown */ }
-    if (shown !== null) observed = { ...observed, state: antigravityInspectState(antigravityScreenReading(shown)) };
+    try { shown = visibleScreen(s.target, observed.paneId, io, { styled: opencode }); } catch { /* unread: the state stays unknown */ }
+    const state = shown === null ? null : opencode ? opencodeInspectState(shown, opencodeModelOf(s.meta)) : antigravityInspectState(antigravityScreenReading(shown));
+    if (state !== null) observed = { ...observed, state };
   }
   return { home: s.home, ...observed, running, waitingOnYou: running ? liveWaiting(s.home) : null, wakeHold };
 }
 /** Whether a home's session is read from its screen: an agy home (harness `antigravity`) on tmux,
  *  whose dialogs raise no claim (upstream Antigravity design, section 2). A home on
  *  a session provider, launched or planned, is the provider's to read. */
+/** The model an opencode home's session runs on, from its recorded launch command; "" if unread. */
+function opencodeModelOf(meta) {
+  try {
+    const { tokens, modelIndex } = parseLaunchCommand(meta.command);
+    return modelIndex >= 0 ? tokens[modelIndex].value : "";
+  } catch { return ""; }
+}
 function onScreenHome(s) { return s.meta?.harness === "antigravity" && !s.session && !s.planned; }
 /** Whether an observed session runs a harness: present, and neither a
  *  fallback shell nor a dead pane. Only such a session can be waiting on a human. */

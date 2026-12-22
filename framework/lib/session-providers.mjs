@@ -186,6 +186,9 @@ export function selectSessionBackend(name, capabilities, harness, nothing = "not
     throw Object.assign(oatsError("E_BACKEND_UNKNOWN", safeText(`unknown session backend ${JSON.stringify(name)}: ${broken ? `capability ${broken.capability} declares it malformed: ${broken.message} (at ${broken.pointer})` : "no capability of this instance declares it as a session provider"}; the backends available here: ${available.join(", ")}; ${nothing}`, 2000)), { details: { backend: String(name).slice(0, 80), available } });
   }
   const [match] = matches;
+  // opencode is typed to only while its screen names the agent's model (lib/opencode-screen.mjs),
+  // and the kernel reads no provider's screen: it runs in tmux only, whatever a provider lists.
+  if (harness === "opencode") throw Object.assign(oatsError("E_BACKEND_HARNESS", `opencode runs in tmux only, not on session backend ${name} (${match.capability}): leave out --backend; ${nothing}`), { details: { backend: name, capability: match.capability, harness, harnesses: match.harnesses } });
   const provider = sessionProvidersOf((capabilities || []).find((c) => c.id === match.capability).manifest).providers[name];
   const wire = wireRefusal(match.capability, provider);
   if (wire) throw Object.assign(oatsError(wire.code, `${wire.message}; ${nothing}`), { details: wire.details });

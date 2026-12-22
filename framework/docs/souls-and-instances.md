@@ -290,6 +290,116 @@ operator to submit and ends that wake. Start after a lost
 session opens a fresh conversation. Transcript capture from `agy` is unavailable.
 The launch and input rules come from the [upstream OATS Antigravity adapter](https://github.com/oats-project/oats/blob/47917be0cbb25935fec2957cf1835d3d8bbeb2b3/docs/design/2026-12-08-antigravity-harness.md).
 
+### opencode
+
+Select it with `aweb spawn <soul> --team <team> --harness opencode --model
+<provider>/<model>`, or set `launch.harness: opencode` in the soul. This is
+opencode 2 (checked against 2.6.7, the GitHub release); opencode 1, the
+`opencode-ai` package on npm, is not supported. The launcher looks up
+`opencode` on the pane's `PATH` or uses the configured `executable`, and
+starts its terminal interface in the agent's home with a server of its own
+(`--standalone`): `opencode run` answers once and exits, so it could not be
+woken, and the OS user's shared background service has another environment.
+
+opencode with no credential does not stop: it works on a free hosted model
+of its own (seen on 2.6.7). So an opencode start has two requirements,
+checked before anything is made or started:
+
+- **A model that names its provider:** `--model <provider>/<model>`, such as
+  `anthropic/claude-haiku-4-5`, on the command, in the launch configuration
+  or in the soul (`opencode models` lists them). A bare model id names no
+  provider. Without a model the start is refused with
+  `E_OPENCODE_MODEL_REQUIRED`. The provider's id is lower-case letters,
+  digits and single dashes (`anthropic`, `google-vertex`); a model whose
+  provider is written otherwise (`wafer.ai/…`, `vendor_eu/…`) is refused
+  with `E_MODEL_UNKNOWN`, because its key's name could not be told from
+  another provider's.
+- **That provider's own API key,** in the launch's environment under a name
+  that carries the provider's id: `OPENCODE_<PROVIDER>_API_KEY`, the id in
+  capitals with every other character an underscore
+  (`OPENCODE_ANTHROPIC_API_KEY`, `OPENCODE_GOOGLE_VERTEX_API_KEY`). Without
+  it, or with an empty one, the start is refused with
+  `E_OPENCODE_CREDENTIAL_MISSING`, which names the file and the line to add.
+  A key is its provider's: a provider's own variable, such as
+  `ANTHROPIC_API_KEY`, does not count, and neither does another provider's
+  key.
+
+Give the key through the
+[machine launch configurations](configuration.md#this-machines-launch-configurations),
+by reference, so that no file of the organisation or of the agent holds it:
+
+```yaml
+launch-configs:
+  opencode:
+    harness: opencode
+    model: anthropic/claude-haiku-4-5
+    default: true
+    env:
+      OPENCODE_ANTHROPIC_API_KEY: { fromFile: /srv/oats-team/team/login/opencode-token }
+```
+
+On a server, `oats harness token set opencode --server <id>` puts the key in
+that file ([harness credentials](servers.md#harness-credentials)). Starting
+with a model of another provider, `aweb start <agent> --model
+<provider>/<model>`, is refused until the launch configuration has that
+provider's key under its own name; another model of the same provider
+starts. opencode runs in tmux only: `--backend <session provider>` with it
+is refused (`E_BACKEND_HARNESS`).
+
+Every opencode start sets `OPENCODE_CONFIG_CONTENT` for its pane: the model,
+only that model's provider enabled, that provider's variable as its key,
+and the provider and the model named by their ids, so that opencode's screen
+shows `<model id> <provider id>` under its input box. opencode's terminal
+interface takes no model on its command line, so the `--model` the recorded
+command shows is not in what runs. A launch configuration or a capability
+that sets `OPENCODE_CONFIG_CONTENT` itself is refused
+(`E_LAUNCH_ENV_CONFLICT`). With a wrong key opencode fails on that provider
+and answers from no other. An opencode configuration file of the OS user
+(`~/.config/opencode/`) or in the agent's home can enable other providers
+again: that file is the person's own to set, and a new machine has none. A
+model id the provider does not list is sent to that provider as written.
+
+**A message is typed only while opencode shows the agent's model.** opencode
+starts on a default model of its own and applies the configured one a moment
+later, and a prompt given on its command line is sent before that (seen on
+2.6.7). So the launcher gives it none, and refuses a launch configuration's `args`
+or a capability's launch arguments that carry one (`--prompt`, `-p`:
+`E_LAUNCH_ARG_CONFLICT`). It waits, for up to 30 seconds, until
+the row under opencode's input box names the agent's model, and then types
+the pointer to `TASK.md`. If that row never names it, nothing is typed,
+opencode is stopped, and the start fails (`E_SPAWN_INCOMPLETE`) saying what
+opencode showed; start the agent again. Mail and chat reach opencode as they
+reach Codex: the wake broker pastes the message into its terminal and presses
+Enter once, and opencode takes a paste of several lines as one message. The
+screen is read first. When the row names another model (someone chose one in
+opencode's interface, say), or the input box holds text (a person's draft),
+the input is refused with `E_SESSION_PROMPT_OPEN` and nothing is typed; and
+Enter is pressed only once the box shows the paste. An empty box before the
+first message shows opencode's own words (`Ask anything…`), in grey: the
+colour is read, so the same words typed by a person are a draft, and where
+the colour cannot be read or is another one the box is taken to hold a
+draft. An opencode theme, or a terminal that changes opencode's colours,
+therefore stops every start and every wake: the refusal says so, and the
+remedy is to remove the theme from the agent user's opencode configuration. While the screen is so,
+`oats session inspect` answers `state: blocked` for the agent. The wake
+broker sends nothing to a blocked session: the mail stays unread, is offered
+again, and is delivered once the screen takes input; `aweb wake status`
+reports `session_waiting` for the agent's home meanwhile.
+
+What is read of the screen is opencode 2.6.7's. A machine that installs
+another opencode version needs the captured screens retaken on it
+(`test/helpers/opencode-screens/`) and the opencode tests run against them;
+on a layout the launcher does not recognise it types nothing and refuses.
+
+Limits: a provider whose id is not lower-case letters, digits and single
+dashes cannot be used yet (of opencode's catalogue, `wafer.ai`); opencode
+runs in tmux only; and what is read of its screen is 2.6.7's.
+
+opencode reads the agent's `AGENTS.md` and `.agents/skills` from its home.
+`yolo` is opencode's `--auto`, which approves what its configuration does
+not deny. Start after a lost session opens a fresh conversation. Its turns
+are not reported, and its transcripts are not captured.
+
 ### Unattended launches: folder trust
 
 Claude Code and Codex ask before they work in a folder they have not seen, and

@@ -8,7 +8,7 @@ import { TOP_LEVEL_THREADS_FEATURE } from "./top-level-threads.mjs";
 import { THREAD_TIE_FEATURE } from "./thread-tie.mjs";
 
 /** The harnesses the kernel can select and advertise without loading the launcher. */
-export const LAUNCH_HARNESSES = Object.freeze(["pi", "claude", "codex", "antigravity"]);
+export const LAUNCH_HARNESSES = Object.freeze(["pi", "claude", "codex", "antigravity", "opencode"]);
 
 /** `oats spawn --task-file -` reads the task from standard input: how a routed spawn's task reaches
  *  its host (lib/servers.mjs routeCommand); a host that does not list this gets it as an argument. */

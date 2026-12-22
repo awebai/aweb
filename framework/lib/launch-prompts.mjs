@@ -4,6 +4,7 @@ import { performance } from "node:perf_hooks";
 import { DEV_CHANNEL_ENTRIES, FLAG_IGNORED_ENTRIES, devChannelEntriesFor, matchDevChannelEntry, matchFlagIgnoredEntry, devChannelDifference, normalizeScreen, showsClaudeSession } from "./launch-prompt-fixtures.mjs";
 import { hasClaudeQuestionMarker } from "./launch-prompt-completion.mjs";
 import { antigravitySessionScreen, antigravityTrustDifference, hasAntigravityDialog, matchAntigravityTrust } from "./antigravity-screen.mjs";
+import { opencodeModelRow, opencodeReady, opencodeShown } from "./opencode-screen.mjs";
 
 const LIMIT = 30000;
 const INTERVAL = 100;
@@ -35,7 +36,9 @@ const wait = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 
  *    well), `question` (blocked), `clean` (counts toward the settle window) or `unknown` (blocks
  *    once it has held still for the settle window);
  *  - `difference(text)`: what a blocked screen differed in from the nearest entry;
- *  - `sessionShown(text)`: whether a blocked screen showed Claude's running session (a hint only).
+ *  - `sessionShown(text)`: whether a blocked screen showed Claude's running session (a hint only);
+ *  - `waitsOut`: before any Enter, an unknown screen that holds still is waited out to the bound,
+ *    never a verdict at the settle window (opencode's: its first screen is one, and may hold).
  *  Claude's development-channel confirmation is the default (claudeDevChannelScreens). */
 function claudeDevChannelScreens({ channel, entries, flagIgnoredEntries }) {
   const confirmations = devChannelEntriesFor(entries, channel);
@@ -74,6 +77,24 @@ export function antigravityTrustScreens({ workspace }) {
     unanswered: text => antigravitySessionScreen(text) ? { status: "completed", reason: "recognized launch boundary", signatureId: SESSION, recognition: "session-screen" } : null,
     answered: text => antigravitySessionScreen(text) ? "complete" : hasAntigravityDialog(text) ? "question" : "unknown",
     difference: text => antigravityTrustDifference(text, { workspace }),
+    sessionShown: () => false,
+  };
+}
+/** opencode's (harness `opencode`): it asks nothing at start, so no entry and no key. Its start
+ *  ends well, with no key, on the screen that waits for a first message on `model`
+ *  (lib/opencode-screen.mjs opencodeReady). Every opencode starts on a default model of its own and
+ *  shows the configured one a moment later: that screen is waited out to the bound (`waitsOut`),
+ *  and a start that never shows the configured model ends blocked, saying what it showed. The
+ *  caller types the task only after a completed start (core.mjs opencodeTask). */
+export function opencodeReadyScreens({ model }) {
+  return {
+    answerClass: "opencodeReady",
+    waitsOut: true,
+    match: () => null,
+    confirmationShown: () => false,
+    unanswered: text => opencodeReady(text, model) ? { status: "completed", reason: "recognized launch boundary", signatureId: "opencode-ready", recognition: "session-screen" } : null,
+    answered: () => "unknown",
+    difference: text => ({ nearest: "opencode-ready", firstDifference: { index: 0, expected: opencodeShown(model), found: opencodeModelRow(text) ?? "" } }),
     sessionShown: () => false,
   };
 }
@@ -255,7 +276,7 @@ export function createLaunchPromptController({ home, startId, channel, transport
           // A screen still being painted keeps changing; an unknown one that
           // holds still for the settle window is a miss, and blocks without any key.
           unknown = screen;
-          if (pending?.reading === reading && now() - pending.at >= SETTLE) return blocked(screen, "blocked: unexpected prompt", true);
+          if (!screens.waitsOut && pending?.reading === reading && now() - pending.at >= SETTLE) return blocked(screen, "blocked: unexpected prompt", true);
           if (pending?.reading !== reading) pending = { reading, at: now() };
           sleep(Math.min(INTERVAL, remaining()));
           continue;
@@ -295,7 +316,9 @@ export function createLaunchPromptController({ home, startId, channel, transport
       }
       throw new Error("observation timeout");
     } catch (error) {
-      if (error?.message !== "observation timeout") return finish("blocked", "blocked: launch observation failed");
+      // A capture the bound cut short (its tmux call is given the time left, and is killed at it)
+      // is the bound reached, not a failed observation.
+      if (error?.message !== "observation timeout" && now() < deadline) return finish("blocked", "blocked: launch observation failed");
       // After the Enter, no complete clean window by the bound: an observation timeout, with the one
       // Enter recorded in the answers.
       if (submitted()) return last ? blocked(last, OBSERVATION_TIMEOUT) : finish("blocked", OBSERVATION_TIMEOUT);

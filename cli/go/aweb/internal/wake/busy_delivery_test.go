@@ -22,11 +22,17 @@ import (
 // This runs the real bundled child with a local self-custodial team identity;
 // OATS input/inspect and the self-hosted post office are external test boundaries.
 // It does not establish what a live Codex/Pi process consumed in that incident.
+//
+// The blocked case is a session that must not be typed into while it shows
+// what it shows (an agy dialog; an opencode screen that names another model
+// than the agent's): no input is sent, the mail is neither marked delivered
+// nor acknowledged, and it is delivered once the session is idle again.
 func TestBundledBusyMailRecoversAtIdle(t *testing.T) {
-	for _, initiallyBusy := range []bool{false, true} {
+	for _, waiting := range []string{"", "working", "blocked"} {
+		initiallyBusy := waiting != ""
 		name := "already-idle"
 		if initiallyBusy {
-			name = "busy-then-idle"
+			name = waiting + "-then-idle"
 		}
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
@@ -36,7 +42,7 @@ func TestBundledBusyMailRecoversAtIdle(t *testing.T) {
 			}
 			busyPath := filepath.Join(root, "busy")
 			if initiallyBusy {
-				if err := os.WriteFile(busyPath, []byte("busy"), 0600); err != nil {
+				if err := os.WriteFile(busyPath, []byte(waiting), 0600); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -44,7 +50,7 @@ func TestBundledBusyMailRecoversAtIdle(t *testing.T) {
 			inputPath := filepath.Join(root, "inputs")
 			oats := filepath.Join(root, "oats")
 			script := "#!/bin/sh\n" +
-				"if [ \"$1 $2\" = \"session inspect\" ]; then state=idle; [ ! -f " + shellQuoteForTest(busyPath) + " ] || state=working; printf '{\"ok\":true,\"result\":{\"present\":true,\"state\":\"%s\"}}' \"$state\"; exit 0; fi\n" +
+				"if [ \"$1 $2\" = \"session inspect\" ]; then state=idle; [ ! -f " + shellQuoteForTest(busyPath) + " ] || state=$(cat " + shellQuoteForTest(busyPath) + "); printf '{\"ok\":true,\"result\":{\"present\":true,\"state\":\"%s\"}}' \"$state\"; exit 0; fi\n" +
 				"if [ \"$1 $2\" = \"session input\" ]; then if [ -f " + shellQuoteForTest(busyPath) + " ]; then cat >> " + shellQuoteForTest(inputPath) + "; else tee -a " + shellQuoteForTest(inputPath) + " >> " + shellQuoteForTest(consumedPath) + "; fi; printf '{\"ok\":true,\"result\":{\"submitted\":true}}'; exit 0; fi\nexit 1\n"
 			if err := os.WriteFile(oats, []byte(script), 0755); err != nil {
 				t.Fatal(err)
@@ -78,6 +84,14 @@ func TestBundledBusyMailRecoversAtIdle(t *testing.T) {
 				waitForStatus(t, child, func(st ChannelCoreStatus) bool {
 					return st.TraceStage == "lane_job_completed" || st.TraceStage == "lane_job_failed"
 				})
+				if waiting == "blocked" {
+					if data, err := os.ReadFile(inputPath); err == nil && len(data) != 0 {
+						t.Fatalf("input was sent to a blocked session: %s", data)
+					}
+				}
+				if acks.Load() != 0 {
+					t.Fatal("mail acknowledged before the session took it")
+				}
 				if err := os.Remove(busyPath); err != nil {
 					t.Fatal(err)
 				}

@@ -136,7 +136,7 @@ const AWEB_USAGE = {
     "      Start an agent in a team. The team's souls are in aweb-org.yaml.",
     "      --team <team>       the team it joins",
     "      --permanent <name>  run a declared permanent agent in this team (requires --team; no --name)",
-    "      --harness <name>    what runs it: claude, codex, pi or antigravity (agy)",
+    "      --harness <name>    what runs it: claude, codex, pi, antigravity (agy) or opencode",
     "      --launch-config <name>  use a named launch configuration from the machine",
     "      --model <model>     the model it uses",
     "      --name <name>       what it is called; otherwise the soul's name and a number",
@@ -3993,7 +3993,7 @@ async function sessionCmd(home = flag("home")) {
       const file = flag("file");
       if (!file || file === true) throw Object.assign(new Error("session upload needs --file <local path>"), { code: "E_BAD_ARGS" });
       result = uploadAttachment({ file, home: home === true ? undefined : home });
-    } else throw Object.assign(new Error(usageOf("usage: oats session inspect|input|attach|start|restart|receive|upload --home /absolute/home [--text-file path] [--detach-key key] [--no-status-line] [--model id] [--launch-config name|none | --reselect-launch] [--harness pi|claude|codex|antigravity] [--yolo|--no-yolo] [--stop-grace seconds] [--name file] [--file path] [--json]")), { code: "E_BAD_ARGS" });
+    } else throw Object.assign(new Error(usageOf("usage: oats session inspect|input|attach|start|restart|receive|upload --home /absolute/home [--text-file path] [--detach-key key] [--no-status-line] [--model id] [--launch-config name|none | --reselect-launch] [--harness pi|claude|codex|antigravity|opencode] [--yolo|--no-yolo] [--stop-grace seconds] [--name file] [--file path] [--json]")), { code: "E_BAD_ARGS" });
     if (JSON_MODE) jsonOk(result);
     else {
       console.log(cmd === "start" ? `${result.instance}: started` : JSON.stringify(result, null, 2));
@@ -5682,7 +5682,7 @@ Usage:
                                             commit observed by spawn (#445)
                                             directory: owned home/work, config context may
                                             be non-Git; rejects --work-dir and --branch
-      [--harness pi|claude|codex|antigravity] [--launch-config <name>|none]  explicit launch selection;
+      [--harness pi|claude|codex|antigravity|opencode] [--launch-config <name>|none]  explicit launch selection;
                                             otherwise oats-local.yaml souls.launch.<soul>,
                                             then souls.launch."*", then the soul's launch:, then pi;
                                             a harness uses its host default configuration if set;
@@ -5834,7 +5834,7 @@ Usage:
                                             where there is none / it is <label>
   oats soul teams <soul>|'*' [--dir <d>]    which teams a soul may join here, its default, and
       [--max-age <s>] [--json]              why (the workspace's souls: and local teams)
-  oats soul launch set <soul>|'*' (--launch-config <name>|none | --harness pi|claude|codex|antigravity [--model <id>])
+  oats soul launch set <soul>|'*' (--launch-config <name>|none | --harness pi|claude|codex|antigravity|opencode [--model <id>])
       [--plan] [--dir <d>] [--json]         pin a soul's launch on this machine: writes its key
                                             (its bare name, or <package>/<soul>; '*' = every soul
                                             without an entry) in oats-local.yaml souls.launch.

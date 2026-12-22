@@ -172,7 +172,7 @@ harness inputs are opaque provider API keys.
 | Claude | inference-only setup-token | `CLAUDE_CODE_OAUTH_TOKEN` with `fromFile` | Created on the person's machine; revoke by signing the session out in claude.ai settings |
 | Codex | non-refreshing OpenAI API key | `OPENAI_API_KEY` with `fromFile` | Obtain and revoke on the provider's key page |
 | pi | non-refreshing provider API key | the provider's env variable, such as `ANTHROPIC_API_KEY`, with `fromFile` | Provider-specific key page |
-| opencode | opaque provider API key | provider binding must be configured separately; OATS does not choose one | Provider-specific key page |
+| opencode | API key of the provider the agent's model names | `OPENCODE_<PROVIDER>_API_KEY` with `fromFile` (`OPENCODE_ANTHROPIC_API_KEY`): the provider of the agent's model, `<provider>/<model>` ([opencode](souls-and-instances.md#opencode)) | Provider-specific key page |
 
 OATS runs no harness login for this stdin path. Claude interactive capture
 is unavailable. Codex ChatGPT sign-in and pi OAuth are refused: their credentials

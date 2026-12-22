@@ -24,7 +24,7 @@
  * soul.yaml (flat key: value):
  *   name, description, kind (persistent|local), type (optional agent-type/family, targeted by config),
  *   repo (path rel. to workspace or absolute),
- *   work (worktree|checkout|attached|workspace|directory), harness (pi|claude|codex|antigravity), model (pi model pattern, optional)
+ *   work (worktree|checkout|attached|workspace|directory), harness (pi|claude|codex|antigravity|opencode), model (pi model pattern, optional)
  *   (attached as soul default is for service agents — spawn must supply workDir)
  */
 import { isDeepStrictEqual } from "node:util";
@@ -35,7 +35,8 @@ import { assertHostRunAdmission } from "./host-run-admission.mjs";
 import { isLaunchEnvReference, referenceSource, referenceValue, fileReferenceRemedy, launchEnvHandoff, LAUNCH_ENV_HANDOFF } from "./launch-env.mjs";
 import { canonicalHomePath, realPathOrNearest } from "./real-path.mjs";
 import { LAUNCH_HARNESSES } from "./kernel-features.mjs";
-import { antigravityPromptAdvice, antigravityTrustScreens, createLaunchPromptController, neverSettled } from "./launch-prompts.mjs";
+import { antigravityPromptAdvice, antigravityTrustScreens, createLaunchPromptController, neverSettled, opencodeReadyScreens } from "./launch-prompts.mjs";
+import { opencodeDraft, opencodeModelRow, opencodePlaceholderUnread, opencodeShown, opencodeShowsPaste, opencodeTakesInput } from "./opencode-screen.mjs";
 import { antigravityScreenReading, antigravityTakesInput, readAntigravityPaste } from "./antigravity-screen.mjs";
 import { retainLaunchPromptFrame } from "./launch-prompt-evidence.mjs";
 import { launchChannel, STANDING_PLUGIN, claudeVersionOf, CLAUDE_SESSION_HINT } from "./launch-prompt-fixtures.mjs";
@@ -504,8 +505,9 @@ function devChannelStatement(harness, command) {
   const channel = launchDevelopmentChannel(harness, command);
   return channel === null ? null : channel === STANDING_PLUGIN ? STANDING_CHANNEL_STATEMENT : DEV_CHANNEL_STATEMENT;
 }
-// Antigravity may show a workspace-trust prompt on any local pane launch.
-const promptEngaged = (harness, channel) => harness === "antigravity" || channel !== null;
+// Antigravity may show a workspace-trust prompt on any local pane launch. opencode's start is
+// watched until it shows the launch's model: its task is typed only then (opencodeTask).
+const promptEngaged = (harness, channel) => harness === "antigravity" || harness === "opencode" || channel !== null;
 /** A start that does not engage the confirmation still records that, so the
  *  record always describes the last start. */
 const notEngaged = startId => ({ status: "not-engaged", startId, at: new Date().toISOString() });
@@ -541,13 +543,78 @@ function promptController(home, startId, { harness, channel, command }, io, expe
   const antigravity = harness === "antigravity";
   const profile = antigravity
     ? { screens: antigravityTrustScreens({ workspace: home }) }
+    : harness === "opencode" ? { screens: opencodeReadyScreens({ model: opencodeCommandModel(command) }) }
     : { channel, ...claudeVersionOf(describeLaunchCommand(command).executable) };
   return createLaunchPromptController({ home: realPathOrNearest(home), startId, ...profile, expectedHomeIdentity,
     transport: launchPromptTransport(io, { preserveTrailingSpaces: antigravity }),
     audit: data => appendEvent(home, { kind: "launch-prompt", data }), retainFrame: retainLaunchPromptFrame,
     ...(io?.now ? { now: io.now } : {}), ...(io?.sleep ? { sleep: io.sleep } : {}) });
 }
+/** The model an opencode launch command runs on (`<provider>/<model>`): what its screen must show. */
+function opencodeCommandModel(command) {
+  const { tokens, modelIndex } = parseLaunchCommand(command);
+  return modelIndex >= 0 ? tokens[modelIndex].value : "";
+}
+/** The task of an opencode start, typed once opencode waits on the launch's model, by the path a
+ *  wake takes (inputSessionTarget, with the same screen check: opencodeScreenRefusal). opencode
+ *  takes no task at start: a prompt on its command line is sent before the configured model
+ *  applies, to the model opencode starts on (seen on 2.6.7). `observed` is the start's
+ *  launch-prompt result (opencodeReadyScreens). A start that never showed the model, or whose
+ *  task could not be typed, ends blocked with opencode stopped: a pane left on another model
+ *  would take the next wake. Other harnesses' results pass through. */
+function opencodeTask(observed, { harness, home, instance, target, command, io }) {
+  if (harness !== "opencode") return observed;
+  let result = observed;
+  if (result.status === "completed") {
+    const model = opencodeCommandModel(command);
+    try { inputSessionTarget(target, TASK_PROMPT.opencode, io, { styled: true, screen: (shown, after) => opencodeScreenRefusal(home, instance, shown, model, after) }); }
+    catch (e) { result = { ...observed, status: "blocked", reason: `blocked: task not typed (${isKernelCode(e?.code) ? e.code : "input failed"}${e?.details?.screen === "placeholder-colour" ? `: ${OPENCODE_COLOUR_REASON}` : ""})`, differed: { nearest: "opencode-ready", firstDifference: { index: 0, expected: opencodeShown(model), found: "" } } }; }
+  }
+  if (result.status === "completed") return result;
+  try { tmuxOn(target.socket, ["kill-window", "-t", target.windowId], io); } catch { /* already gone */ }
+  return result;
+}
+/** The screen check of an input to an opencode home (inputInstanceSession, opencodeTask), made
+ *  twice (lib/opencode-screen.mjs). `shown` is the pane's visible screen (null when unread).
+ *  - Before any key: the row under opencode's input box names the agent's model, and the box is
+ *    empty. On another model the message would go to that model; text in the box would be joined
+ *    to the input and sent with it. Refused E_SESSION_PROMPT_OPEN, nothing typed.
+ *  - Just before Enter (`pasted`): the box shows the paste, on that model. Otherwise no Enter:
+ *    E_SESSION_INPUT_FAILED, with `details.unsubmitted` when the box holds text. */
+const OPENCODE_COLOUR_REASON = "placeholder colour not recognized";
+const OPENCODE_COLOUR_UNREAD = `opencode's input box shows its "Ask anything…" words in a colour that is not the one opencode 2.6.7 draws them in, so they cannot be told from words a person typed`;
+const OPENCODE_COLOUR_CAUSE = "The likely cause is an opencode theme, or a terminal setting, that changes opencode's colours: an empty box is known by the grey of those words. Remove the theme from the agent user's opencode configuration (~/.config/opencode), or report the terminal this runs in";
+function opencodeScreenRefusal(home, name, shown, model, { pasted } = {}) {
+  // (aweb has no attach command: its words name the agent's own terminal, as its other refusals do.)
+  const terminal = isFrameworkPair() ? "the agent's own terminal" : `the agent's terminal (oats session attach --home ${shellWord(home)})`;
+  if (typeof pasted === "string") {
+    if (opencodeShowsPaste(shown, model, pasted)) return;
+    throw Object.assign(oatsError("E_SESSION_INPUT_FAILED", `${name}: opencode's input box did not show the input after it was pasted, on this agent's model ("${opencodeShown(model)}"), so it was not sent. Look at ${terminal}: send or clear what its input box holds, then send the input again`),
+      { details: { screen: opencodeModelRow(shown) === null ? "unrecognized" : "unconfirmed", ...(opencodeDraft(shown) ? { unsubmitted: true } : {}) } });
+  }
+  if (opencodeTakesInput(shown, model)) return;
+  const row = opencodeModelRow(shown);
+  // The placeholder's words in a colour that is not opencode's own: the likely cause is said.
+  if (row === opencodeShown(model) && opencodePlaceholderUnread(shown)) throw Object.assign(oatsError("E_SESSION_PROMPT_OPEN", `${name}: ${OPENCODE_COLOUR_UNREAD}, so nothing was sent. Look at ${terminal}: if the box is empty, opencode's colours are changed there (see below); if a person typed those words, send or clear them. Then send the input again. ${OPENCODE_COLOUR_CAUSE}`), { details: { screen: "placeholder-colour" } });
+  if (row === opencodeShown(model)) throw Object.assign(oatsError("E_SESSION_PROMPT_OPEN", `${name}: opencode's input box holds text, and an input would be joined to it and sent with it, so nothing was sent. Send or clear it in ${terminal}, then send the input again`), { details: { screen: "draft" } });
+  const seen = row === null ? "opencode's screen does not show its input box and the model under it" : `opencode shows "${row}" under its input box`;
+  throw Object.assign(oatsError("E_SESSION_PROMPT_OPEN", `${name}: ${seen}, where this agent's model is "${opencodeShown(model)}", so nothing was sent: a message goes to the model opencode shows. Look at ${terminal}: close what is open there, or choose the agent's model again, or restart the agent; then send the input again`),
+    { details: { screen: row === null ? "unrecognized" : "other-model" } });
+}
 function retainedPromptError(home, instance, target, parentLineageCommitted, launchPrompts, harness) {
+  if (harness === "opencode") {
+    const name = instance ?? basename(home), found = launchPrompts.differed?.firstDifference;
+    const again = isFrameworkPair() ? `aweb start ${name}` : `oats session start --home ${shellWord(home)}`;
+    if (String(launchPrompts.reason).includes(OPENCODE_COLOUR_REASON)) return Object.assign(oatsError("E_SPAWN_INCOMPLETE", `${name}: opencode started on this agent's model, but ${OPENCODE_COLOUR_UNREAD}, so its task was not typed and opencode was stopped. ${OPENCODE_COLOUR_CAUSE}; then start it again: ${again}`), {
+      instance, home, launched: false,
+      details: { retained: true, unconfirmed: true, instance, home, launched: false, target, parentLineageCommitted, launchPrompts },
+    });
+    const what = found?.found ? `opencode showed "${found.found}" under its input box and never "${found.expected}", this agent's model` : `opencode did not come to wait for a message on "${found?.expected ?? "this agent's model"}" (${launchPrompts.reason})`;
+    return Object.assign(oatsError("E_SPAWN_INCOMPLETE", `${name}: ${what}, so its task was not typed and opencode was stopped: a message typed there would have gone to another model. Start it again: ${isFrameworkPair() ? `aweb start ${name}` : `oats session start --home ${shellWord(home)}`}. If it says this again, run opencode in a terminal and see what it shows`), {
+      instance, home, launched: false,
+      details: { retained: true, unconfirmed: true, instance, home, launched: false, target, parentLineageCommitted, launchPrompts },
+    });
+  }
   const hint = launchPrompts.claudeSessionShown ? ` ${CLAUDE_SESSION_HINT}` : "";
   // A screen that never settled established no prompt: nothing to read and answer.
   const enterSent = launchPrompts.answers?.some((a) => a.status === "submitted");
@@ -2660,6 +2727,9 @@ export function legacyClaudeConfigRefusal(contextDir) {
  * codex: translate openai/openai-codex entries to native ids, otherwise use its default.
  * antigravity: agy's own bare ids (`agy models`) pass; another provider's "provider/id" is no agy
  * id, so nothing usable → "" (agy's default).
+ * opencode: the first "provider/id" entry, without its thinking suffix: the provider is part of
+ * an opencode model, so a bare id names none → "" (which an opencode launch refuses:
+ * opencodeLaunchRefusal).
  * Probe failures: first entry wins (pi errors loudly at launch). */
 /** instance.json `modelFrom` (feature desktop-facts): where the model a home runs came from — "soul" (the
  *  soul's preference), "spawn" / "start" (an explicit --model then), "launch-config", "harness-default" (the
@@ -2693,6 +2763,13 @@ export function resolveModelPreference(model, harness = "pi") {
       if (!bare.includes("/")) return bare;
     }
     return ""; // agy's account default rather than another provider's id
+  }
+  if (harness === "opencode") {
+    for (const pref of prefs) {
+      const bare = pref.replace(/:[a-z]+$/i, "");
+      if (OPENCODE_MODEL.test(bare)) return bare;
+    }
+    return ""; // no provider named: never a provider opencode picks by itself
   }
   if (harness === "claude") {
     // Claude accepts its aliases and bare claude-* ids — NOT pi-style
@@ -2872,8 +2949,8 @@ const LAUNCH_PROMPT = { kind: "task-file", file: "TASK.md" };
  *  readable by every local user). Codex reads the file with a tool. */
 export const CODEX_TASK_PROMPT = "Read TASK.md in this directory first: it is your briefing and your task.";
 /** The prompt each harness gets, so the task's text never travels in argv: Claude Code inlines an
- *  `@file` mention; codex and agy are pointed at the file. pi takes `@TASK.md` among its own arguments. */
-const TASK_PROMPT = Object.freeze({ claude: "@TASK.md", codex: CODEX_TASK_PROMPT, antigravity: CODEX_TASK_PROMPT });
+ *  `@file` mention; codex, agy and opencode are pointed at the file. pi takes `@TASK.md` among its own arguments. */
+const TASK_PROMPT = Object.freeze({ claude: "@TASK.md", codex: CODEX_TASK_PROMPT, antigravity: CODEX_TASK_PROMPT, opencode: CODEX_TASK_PROMPT });
 /** The prompt a resumed session gets in place of the task prompt (feature session-resume, R1): without
  *  it, a harness cut off mid-turn would sit idle until someone types. It states only what holds for
  *  every instance a resume brings back. */
@@ -2936,6 +3013,71 @@ function claudeLoginCredential({ harness, launch, configEnv = {}, hooksEnv = {} 
     ? { code: "E_CLAUDE_LOGIN_CREDENTIAL", message: `Claude has a /login credential at ${join(dir, ".credentials.json")} alongside the token OATS sets. Remove that /login credential before starting. Use oats harness token set claude to provision an inference-only token.` }
     : null;
 }
+/** An opencode model the kernel runs: `<provider>/<model>`, the provider's id in lower-case
+ *  letters, digits and single dashes. Each such id has a key variable no other id has
+ *  (opencodeCredentialEnv): `vendor_eu`, `vendor.eu` and `Vendor-EU` would share `vendor-eu`'s, and
+ *  with it its key. */
+const OPENCODE_MODEL = /^[a-z0-9]+(?:-[a-z0-9]+)*\/.+$/;
+const opencodeProviderIdRefused = (model) => {
+  const provider = model.slice(0, model.indexOf("/"));
+  return `the provider ${provider} (model ${model}) cannot be used with opencode here yet; nothing was started. An opencode agent's API key is kept under a name made from its provider's id, and that name is one provider's alone only for ids of lower-case letters, digits and single dashes (anthropic, google-vertex): ${provider}'s would be shared with another id's, and with it the key. Use a model of a provider whose id is written so (\`opencode models\` lists them)`;
+};
+/** For a model preference no entry of which opencode can run: the refusal for its first entry
+ *  that names a provider opencode cannot use here (opencodeProviderIdRefused), or null when it
+ *  has none (bare ids, then: the caller's own words). An entry that is usable is never refused
+ *  for another one's provider: this is asked only when none is. */
+function opencodeShutOut(preference, harness) {
+  if (harness !== "opencode") return null;
+  for (const entry of String(preference ?? "").split(",")) {
+    const bare = entry.trim().replace(/:[a-z]+$/i, "");
+    if (/^[^/]+\/.+$/.test(bare) && !OPENCODE_MODEL.test(bare)) return opencodeProviderIdRefused(bare);
+  }
+  return null;
+}
+/** opencode's option that gives it a prompt at start, if `words` has one: `--prompt`, `-p`, with
+ *  `=value` or in a cluster of short options (`-cp`). Returned without its value. */
+function opencodePromptArg(words) {
+  for (const word of words) {
+    const option = String(word).split("=")[0];
+    if (option === "--prompt" || /^-[A-Za-z]*p[A-Za-z]*$/.test(option)) return option;
+  }
+  return null;
+}
+/** A capability's launch arguments as words (the grammar of a launch command); as written, split
+ *  at spaces, when they do not parse. */
+function opencodeHookWords(hookArgs) {
+  if (!String(hookArgs || "").trim()) return [];
+  try { return parseLaunchCommand(`harness ${hookArgs}`).tokens.slice(1).map((t) => t.value ?? t.text); } catch { return String(hookArgs).trim().split(/\s+/); }
+}
+const opencodePromptRefused = (option, where) => `${option} in ${where} would give opencode a prompt at start, and opencode sends a prompt given at start before its model applies, to a model of its own choosing; nothing was started. Remove it: the agent's task is typed once opencode shows the agent's model`;
+/** What an opencode launch must have before anything starts, since opencode itself refuses
+ *  nothing (opencodeProviderEnv): a model that names its provider, and that provider's own
+ *  credential in the launch's environment (opencodeCredentialEnv), with a value. Another
+ *  provider's key is not it: a start on a model of another provider is refused, never given the
+ *  key the launch has. `configEnv` values are literals or references, read from `env` as the
+ *  launch reads them; never printed. Each refusal says the one thing to do next, to a person who
+ *  has not met launch configurations. */
+function opencodeLaunchRefusal({ harness, model, configEnv = {}, hooksEnv = {}, args = [], hookArgs = "", env = process.env }) {
+  if (harness !== "opencode") return null;
+  const prompt = opencodePromptArg([...args, ...opencodeHookWords(hookArgs)]);
+  if (prompt) return { code: "E_LAUNCH_ARG_CONFLICT", message: opencodePromptRefused(prompt, args.some((a) => opencodePromptArg([a])) ? "the launch configuration's args" : "a capability's launch arguments") };
+  if (Object.hasOwn(configEnv, OPENCODE_CONFIG_ENV) || Object.hasOwn(hooksEnv, OPENCODE_CONFIG_ENV)) return { code: "E_LAUNCH_ENV_CONFLICT", message: `${OPENCODE_CONFIG_ENV} is set by every opencode launch, which confines opencode to its model's provider, and cannot be set by a launch configuration or a capability; put opencode's settings in its own configuration file; nothing was started` };
+  if (!model) return { code: "E_OPENCODE_MODEL_REQUIRED", message: opencodeModelRequired() };
+  if (!OPENCODE_MODEL.test(model)) return { code: "E_MODEL_UNKNOWN", message: opencodeProviderIdRefused(model) };
+  const provider = model.slice(0, model.indexOf("/")), name = opencodeCredentialEnv(provider);
+  const set = Object.hasOwn(hooksEnv, name) ? hooksEnv[name] : configEnv[name];
+  const value = typeof set === "string" ? set : isLaunchEnvReference(set) ? referenceValue(set, env) : undefined;
+  if (typeof value === "string" && value.trim()) return null;
+  const why = `opencode has no API key for ${provider}, the provider of the model ${model}, so nothing was started: it is never started on another provider.`;
+  // A key that is named and empty: the one thing to do is to fill what is named.
+  if (set?.fromFile !== undefined) return { code: "E_OPENCODE_CREDENTIAL_MISSING", message: `${why} The key file ${set.fromFile} is empty: put ${provider}'s API key in it, on one line, and run this again` };
+  if (set !== undefined) return { code: "E_OPENCODE_CREDENTIAL_MISSING", message: `${why} ${name} is set, and empty${set?.fromEnv !== undefined ? ` (it is read from ${set.fromEnv})` : ""}: give it ${provider}'s API key and run this again` };
+  // The keys the launch does have are other providers': said, so that a model changed to another
+  // provider's is understood.
+  const others = [...new Set([...Object.keys(configEnv), ...Object.keys(hooksEnv)])].filter((n) => n !== name && OPENCODE_CREDENTIAL.test(n)).sort();
+  const has = others.length ? ` It has ${others.map((n) => `${OPENCODE_CREDENTIAL.exec(n)[1].toLowerCase().replace(/_/g, "-")}'s (${n})`).join(" and ")}, which ${others.length > 1 ? "are" : "is"} given to no other provider.` : "";
+  return { code: "E_OPENCODE_CREDENTIAL_MISSING", message: `${why}${has} Put ${provider}'s API key, on one line, in a file only you can read, add this line to ${machineLaunchConfigsFile()} with that file's path in it, and run this again: launch-configs: { opencode: { harness: opencode, default: true, env: { ${name}: { fromFile: /absolute/path/to/the/key } } } }` };
+}
 /** The selection a start makes: which configuration (explicit name, "none",
  *  a frozen recipe's, or the soul's default), and from it the harness and
  *  model. A named configuration is a unit: an explicit harness that disagrees
@@ -2981,14 +3123,14 @@ export function resolveLaunchSelection({ launchConfigs = {}, agent, frozen, sele
     model = ""; modelSource = "native default (explicit)";
   } else if (explicit) {
     model = resolveModelPreference(String(selection.model), harness); modelSource = "explicit";
-    if (!model) bad("E_MODEL_UNKNOWN", `model preference ${JSON.stringify(selection.model)} has no entry usable by harness ${harness}; give a ${harness} model id`);
+    if (!model) bad("E_MODEL_UNKNOWN", opencodeShutOut(selection.model, harness) || `model preference ${JSON.stringify(selection.model)} has no entry usable by harness ${harness}; give a ${harness} model id`);
   } else if (config?.model) {
     model = config.frozen ? config.model : resolveModelPreference(config.model, harness); modelSource = config.frozen ? "recorded" : `launch-config ${config.name}`;
-    if (!model) bad("E_MODEL_UNKNOWN", `launch configuration ${config.name} names model ${JSON.stringify(config.model)}, which has no entry usable by harness ${harness}`);
+    if (!model) bad("E_MODEL_UNKNOWN", opencodeShutOut(config.model, harness) || `launch configuration ${config.name} names model ${JSON.stringify(config.model)}, which has no entry usable by harness ${harness}`);
   } else if (preference && preference.harness === harness) {
     // A preference is a unit: its model, or the harness's own — never a lower layer's.
     model = preference.model ? resolveModelPreference(preference.model, harness) : ""; modelSource = model ? `${preference.from} preference` : "native default";
-    if (preference.model && !model) bad("E_MODEL_UNKNOWN", `the ${preference.from} launch preference names model ${JSON.stringify(preference.model)}, which has no entry usable by harness ${harness}`);
+    if (preference.model && !model) bad("E_MODEL_UNKNOWN", opencodeShutOut(preference.model, harness) || `the ${preference.from} launch preference names model ${JSON.stringify(preference.model)}, which has no entry usable by harness ${harness}`);
   } else if (frozen) {
     if (frozen.harness === harness) { model = frozen.model || ""; modelSource = model ? "recorded" : "native default"; }
     else { model = ""; modelSource = "native default (harness changed)"; }
@@ -2996,11 +3138,14 @@ export function resolveLaunchSelection({ launchConfigs = {}, agent, frozen, sele
     // A soul's model preference belongs to the soul's harness; a bare alias
     // is no proof it fits another one. Nothing is passed across.
     model = ""; modelSource = "native default (harness differs from the soul's)";
-  } else { model = resolveModelPreference(agent?.model || "", harness); modelSource = model ? "soul default" : "native default"; }
+  } else {
+    model = resolveModelPreference(agent?.model || "", harness); modelSource = model ? "soul default" : "native default";
+    if (!model && opencodeShutOut(agent?.model, harness)) bad("E_MODEL_UNKNOWN", opencodeShutOut(agent.model, harness));
+  }
   // The harness default's model is the last fallback: below every layer that names one, above the harness's own.
   if (harnessDefault?.model && !model && !nativeDefault) {
     model = resolveModelPreference(harnessDefault.model, harness); modelSource = `launch-config ${harnessDefault.name}`;
-    if (!model) bad("E_MODEL_UNKNOWN", `launch configuration ${harnessDefault.name} (the ${harness} default) names model ${JSON.stringify(harnessDefault.model)}, which has no entry usable by harness ${harness}`);
+    if (!model) bad("E_MODEL_UNKNOWN", opencodeShutOut(harnessDefault.model, harness) || `launch configuration ${harnessDefault.name} (the ${harness} default) names model ${JSON.stringify(harnessDefault.model)}, which has no entry usable by harness ${harness}`);
   }
   if (harnessDefault) config = harnessDefault;
   return { config, harness, model, modelSource, configuredYolo: config?.yolo };
@@ -3149,17 +3294,57 @@ function shimPathPrefix(tokens, binary, home) {
  *  shim first): its value is this host's, so only the execution carries it. The user's login shell,
  *  which Codex runs tool commands through, may still put its own profile entries ahead of it. */
 const CODEX_TOOL_PATH = `-c "shell_environment_policy.set.PATH=\\"$PATH\\""`;
-/** The binary and its arguments as the execution runs them. */
-function executionArgv(tokens, binary, harness) {
-  const texts = tokens.slice(binary).map((t) => t.text);
+/** The one variable an opencode launch takes its credential under: the key of the provider its
+ *  model names, set by the launch configuration (a `fromFile` of the delivered opencode token,
+ *  docs/servers.md) or by a capability. Never a provider's own variable (ANTHROPIC_API_KEY, …):
+ *  which one a provider reads is opencode's catalogue's to say, and the kernel keeps no copy of it. */
+/** The variable that holds `provider`'s API key for an opencode launch: the provider's id in it
+ *  (`OPENCODE_ANTHROPIC_API_KEY`), so that a key is its provider's and is given to no other. */
+const opencodeCredentialEnv = (provider) => `OPENCODE_${provider.toUpperCase().replace(/[^A-Z0-9]/g, "_")}_API_KEY`;
+const OPENCODE_CREDENTIAL = /^OPENCODE_([A-Z0-9_]+)_API_KEY$/;
+/** opencode's inline configuration, which every opencode launch sets (opencodeProviderEnv). */
+const OPENCODE_CONFIG_ENV = "OPENCODE_CONFIG_CONTENT";
+const opencodeModelRequired = () => "opencode must be told which model to use, so nothing was started: left to itself it chooses a provider, and with no key that is a free hosted one nobody chose. Add --model <provider>/<model> to this command (--model anthropic/claude-haiku-4-5, say; opencode models lists them)";
+/** opencode with no credential runs on its own free hosted models, and with
+ *  `enabled_providers` naming one provider offers no other's (both seen on opencode 2.6.7:
+ *  `opencode models --standalone`, and a wrong key fails on that provider). So the pane confines
+ *  it to the one provider its model names, whose key is the launch's credential, read by opencode
+ *  from its environment (`{env:…}`: the value is in no argument and no file). The model goes the
+ *  same way, as opencode's terminal interface takes none on its command line. Derived from the
+ *  `--model` the command carries, so a start with another model is confined to that model's
+ *  provider: execution only, like the shim's PATH; the persisted bytes never carry it. It goes
+ *  last in the prefix. An opencode configuration file of the OS user or in the agent's home can
+ *  widen it again (seen on 2.6.7): that file is the person's own to set. */
+function opencodeProviderEnv(tokens, modelIndex, harness) {
+  if (harness !== "opencode") return [];
+  return [`${OPENCODE_CONFIG_ENV}=${shq(opencodeProviderConfig(modelIndex >= 0 ? tokens[modelIndex].value : ""))}`];
+}
+/** The inline configuration of an opencode launch on `model` (opencodeProviderEnv). A model that
+ *  names no provider is never run. The provider and the model are named by their ids, so that
+ *  opencode's screen says which they are in words the kernel can read (lib/opencode-screen.mjs). */
+function opencodeProviderConfig(model) {
+  if (model && model.includes("/") && !OPENCODE_MODEL.test(model)) throw oatsError("E_MODEL_UNKNOWN", opencodeProviderIdRefused(model));
+  if (!model || !resolveModelPreference(model, "opencode")) throw oatsError("E_OPENCODE_MODEL_REQUIRED", opencodeModelRequired());
+  const provider = model.slice(0, model.indexOf("/"));
+  const id = model.slice(provider.length + 1);
+  return JSON.stringify({ model, enabled_providers: [provider], provider: { [provider]: { name: provider, options: { apiKey: `{env:${opencodeCredentialEnv(provider)}}` }, models: { [id]: { name: id } } } } });
+}
+/** The binary and its arguments as the execution runs them. opencode's `--model` pair is left
+ *  out: its model is in its inline configuration (opencodeProviderEnv). */
+function executionArgv(tokens, binary, harness, modelIndex) {
+  const run = harness === "opencode" && modelIndex >= 0 ? tokens.filter((_, k) => k !== modelIndex && k !== modelIndex - 1) : tokens;
+  const texts = run.slice(binary).map((t) => t.text);
+  // The last word on it, whatever recorded the command: no opencode is run with a prompt.
+  const prompt = harness === "opencode" ? opencodePromptArg(run.slice(binary + 1).map((t) => t.value ?? t.text)) : null;
+  if (prompt) throw oatsError("E_LAUNCH_ARG_CONFLICT", opencodePromptRefused(prompt, "its launch command"));
   if (harness === "codex") texts.splice(1, 0, CODEX_TOOL_PATH);
   return texts;
 }
 /** The persisted launch command as a shell runs it: the same command, with the home's kernel shim
  *  first on PATH. The persisted bytes never carry it (they stay a shape parseLaunchCommand reads). */
 export function launchShellCommand(command, home, harness) {
-  const { tokens, binary } = parseLaunchCommand(command);
-  return [...shimPathPrefix(tokens, binary, home), ...executionArgv(tokens, binary, harness)].join(" ");
+  const { tokens, binary, modelIndex } = parseLaunchCommand(command);
+  return [...shimPathPrefix(tokens, binary, home), ...opencodeProviderEnv(tokens, modelIndex, harness), ...executionArgv(tokens, binary, harness, modelIndex)].join(" ");
 }
 
 /** The deployment directory a home belongs to: the one its spawn recorded, else the nearest
@@ -3245,6 +3430,17 @@ function trustAgentHome({ harness, home, launch, launchConfig }) {
  *  answered by the launch-prompt controller (lib/antigravity-screen.mjs), never by a flag or a
  *  write to agy's settings.
  *
+ *  opencode (2.x) starts as its terminal interface in the home, which is what a wake types into
+ *  (`opencode run` answers once and exits), with a server of its own (`--standalone`): by default
+ *  it would use the OS user's shared background service, which has another environment. It reads
+ *  the home's AGENTS.md and .agents/skills itself, and takes yolo as `--auto` (approve what its
+ *  configuration does not deny). It is given no prompt at start: opencode sends one before its
+ *  configured model applies. The task pointer is typed once its screen shows the launch's model
+ *  (opencodeTask), and so is every later input (opencodeScreenRefusal).
+ *  The command carries `--model <provider>/<model>` as every harness's does; what runs carries it
+ *  in opencode's inline configuration instead (executionArgv, opencodeProviderEnv). An opencode
+ *  launch always names a model and has that provider's credential (opencodeLaunchRefusal).
+ *
  *  `resume` ({ sessionId, prompt }, feature session-resume): the same launch continuing the harness's
  *  own conversation. Claude takes `--resume <id>` among its own options, before contributed ones, and
  *  the prompt after `--` in place of the task; pi takes `--session <id>`, and the prompt as the
@@ -3283,6 +3479,10 @@ export function renderLaunchRecipe(recipe, { home, instance, redact = false, tru
     // A lost agy session starts fresh (resume-unproven): no resume selector is ever asked for.
     if (resume) throw new Error("renderLaunchRecipe: antigravity has no resume rendering");
     cmdline = `${shq(executable)}${model ? ` --model ${shq(model)}` : ""}${yolo ? " --dangerously-skip-permissions" : ""} -i ${shq(TASK_PROMPT.antigravity)}${tail}`;
+  } else if (harness === "opencode") {
+    // A lost opencode session starts fresh (resume-unproven): no resume selector is ever asked for.
+    if (resume) throw new Error("renderLaunchRecipe: opencode has no resume rendering");
+    cmdline = `${shq(executable)} --standalone${model ? ` --model ${shq(model)}` : ""}${yolo ? " --auto" : ""}${tail}`;
   } else {
     // Decision 13: pi starts NORMALLY — its own skill discovery (~/.pi/agent/skills,
     // .agents/skills up the tree, so the instance's copied capability skills are
@@ -3312,15 +3512,15 @@ const nativeRecorded = (harness) => NATIVE_RECORD_HARNESSES.includes(harness);
  * signal), which the start's exit marker (.oats-start-exited) reads as a harness that exited, never
  * one to relaunch, so the race cannot cause a spurious resume. No home file tells the two apart. */
 function nativeRecordCommand(command, home, harness, { start, scope } = {}) {
-  const { tokens, binary } = parseLaunchCommand(command);
+  const { tokens, binary, modelIndex } = parseLaunchCommand(command);
   const args = tokens.slice(binary + 1).map(t => t.value ?? t.text);
   const recorder = join(PKG_ROOT, "packages", "record", "bin", "record-native-start.mjs");
   // A harness whose transcripts the recorder doesn't know (agy keeps its own under the user's
   // ~/.gemini) runs with no native start: nothing of it is captured, and nothing is refused.
   const id = nativeRecorded(harness) ? start ?? prepareNativeStart(home, harness) : null;
-  const inner = `${id ? `${shq(process.execPath)} ${shq(recorder)} ${shq(home)} ${shq(id)} ${shq(harness)} ${shq(JSON.stringify(args))} && ` : ""}exec ${executionArgv(tokens, binary, harness).join(" ")}`;
+  const inner = `${id ? `${shq(process.execPath)} ${shq(recorder)} ${shq(home)} ${shq(id)} ${shq(harness)} ${shq(JSON.stringify(args))} && ` : ""}exec ${executionArgv(tokens, binary, harness, modelIndex).join(" ")}`;
   const wrapper = scope ? agentScopeArgv(scope, agentScopeUnit({ home })).map(shq) : [];
-  return `${[...shimPathPrefix(tokens, binary, home), ...wrapper].join(" ")} /bin/sh -c ${shq(inner)}`;
+  return `${[...shimPathPrefix(tokens, binary, home), ...opencodeProviderEnv(tokens, modelIndex, harness), ...wrapper].join(" ")} /bin/sh -c ${shq(inner)}`;
 }
 /** The agent's scope of the launch of `command` in a pane with `pane`'s environment (paneEnvironment)
  *  → agentScope's answer. The values the probe gets for SCOPE_ENV_NAMES are the ones systemd-run
@@ -3512,6 +3712,8 @@ export function planLaunch({ home, instance, meta, contextDir, agentLike, select
   else if (!owned.length) problems.push({ check: "environment", ok: true, detail: `${Object.keys(configEnv).length} value(s), references resolved on the execution host at start` });
   const login = sessionProvider ? null : claudeLoginCredential({ harness, configEnv, hooksEnv: hooks.env, launch: launchEnvironment({ configEnv, capabilities: { env: hooks.env }, removed: removedEnv, env, pane: launchEnv.pane, cwd: home }) });
   if (login?.code) fail("credentials", login.code, login.message);
+  const opencode = opencodeLaunchRefusal({ harness, model, configEnv, hooksEnv: hooks.env, args: config?.args, hookArgs: hooks.launch?.[harness], env });
+  if (opencode) fail("credentials", opencode.code, opencode.message);
   problems.push({ check: "model", ok: true, detail: model ? `${model} (${modelSource})` : `native default (${modelSource})` });
   // Harness package requirements: the captured providers' (bindings united
   // with contributions, by id, current manifest, captured settings for
@@ -4652,6 +4854,11 @@ function* spawnBody(root, agent, o = {}) {
   const selectorPending = !Object.hasOwn(launchConfig?.env || {}, "CLAUDE_CONFIG_DIR") && resolvedCfg.capabilities.some((cap) => cap.environment?.includes("CLAUDE_CONFIG_DIR") && (cap.hooks?.spawn || cap.hooks?.launch));
   const loginPreflight = selectorPending || provider ? null : claudeLoginCredential({ harness, configEnv: launchConfig?.env, launch: launchEnvOn(expectedEnv.pane, preflightRemoved) });
   if (loginPreflight?.code) throw oatsError(loginPreflight.code, loginPreflight.message);
+  // (A capability whose hook supplies the credential has not run yet; its final check remains below.)
+  const credentialEnv = harness === "opencode" && model ? opencodeCredentialEnv(model.slice(0, model.indexOf("/"))) : null;
+  const credentialPending = credentialEnv !== null && !Object.hasOwn(launchConfig?.env || {}, credentialEnv) && resolvedCfg.capabilities.some((cap) => cap.environment?.includes(credentialEnv) && (cap.hooks?.spawn || cap.hooks?.launch));
+  const opencodePreflight = opencodeLaunchRefusal({ harness, model, configEnv: launchConfig?.env, hooksEnv: credentialPending ? { [credentialEnv]: "pending" } : {}, args: launchConfig?.args });
+  if (opencodePreflight) throw oatsError(opencodePreflight.code, opencodePreflight.message);
   // A configuration's executable answers the package probe (without one the
   // context-selected name does, as before: its remedies name that command),
   // under the environment the launch will have (launchEffectiveEnv: the
@@ -5788,6 +5995,11 @@ ${task.trim() ? `\n## Task\n\n${task.trim()}\n` : "\nNo task was provided at spa
               oatsComposed: "skills via .agents/skills; instructions via AGENTS.md; task via initial prompt (-i)",
               ambient: ["user-global skills (~/.agents/skills, ~/.gemini/config/skills) and agy's built-ins", "the user's agy settings, trusted workspaces, conversations and sign-in (~/.gemini/antigravity-cli)"],
               why: yolo ? "agy keeps the user's native configuration, with its permission prompts skipped by the OATS yolo setting." : "agy keeps the user's native configuration and agent mode, including its permission dialogs.",
+            } : harness === "opencode" ? {
+              oatsComposed: "skills via .agents/skills; instructions via AGENTS.md; task typed once opencode shows the launch's model; model and its provider's key via OPENCODE_CONFIG_CONTENT",
+              curtailed: ["every provider but the model's own (enabled_providers), unless the user's or the home's own opencode configuration enables one", "the user's shared opencode background service (--standalone)"],
+              ambient: ["user and ancestor instructions (AGENTS.md, CLAUDE.md)", "user, project and ancestor skills", "the user's and the project's opencode configuration, agents, plugins and MCP servers"],
+              why: yolo ? "opencode keeps the user's native configuration, with what it does not deny approved by the OATS yolo setting (--auto)." : "opencode keeps the user's native configuration and permission rules; only its providers are confined, to the one the launch's model names.",
             } : {
               oatsComposed: "skills via --skill <instance-home>/.agents/skills; instructions via --append-system-prompt",
               curtailed: ["user skills", "project and ancestor skills", "package skills", "ambient AGENTS.md/CLAUDE.md discovery", "ambient prompt templates"],
@@ -5874,6 +6086,8 @@ ${task.trim() ? `\n## Task\n\n${task.trim()}\n` : "\nNo task was provided at spa
       const pane = paneEnvironment(socket, session, undefined, home);
       const login = claudeLoginCredential({ harness, configEnv: recipe.env, hooksEnv: hookRes.env, launch: launchEnvironment({ configEnv: recipe.env, capabilities: { env: hookRes.env }, removed: removedEnv, env: process.env, pane, cwd: home }) });
       if (login?.code) throw oatsError(login.code, login.message);
+      const opencode = opencodeLaunchRefusal({ harness, model: recipe.model, configEnv: recipe.env, hooksEnv: hookRes.env, args: recipe.args, hookArgs: hookRes.launch?.[harness] });
+      if (opencode) throw oatsError(opencode.code, opencode.message);
       const actualEnv = launchEnvOn(pane, removedEnv);
       // The harness looked up again on that PATH. Not there: refused, and the spawn is compensated.
       // Found elsewhere than the preflight found it: the launch runs that one.
@@ -5964,7 +6178,7 @@ ${task.trim() ? `\n## Task\n\n${task.trim()}\n` : "\nNo task was provided at spa
       try { prepareAgentWindow(socket, windowId); }
       catch (e) { throw launchFailed("set-option", "the new window's options were refused", e); }
       if (controller) {
-        promptResult = controller.observeNew(promptTarget);
+        promptResult = opencodeTask(controller.observeNew(promptTarget), { harness, home, instance, target: promptTarget, command: cmdline });
         if (promptResult.status === "flag-ignored") warnings.splice(0, warnings.length, ...flagIgnoredWarnings(warnings));
         meta.launchPrompts = promptResult.status === "flag-ignored" ? channelsUnavailable(promptStartId, promptResult) : promptResult;
         meta.launchPromptTarget = promptTarget;
@@ -7719,8 +7933,9 @@ export function inputInstanceSession(home, text) {
       let permission = null;
       try { permission = permissionClaim(s.home); } catch (e) { if (isKernelCode(e?.code) || isDefect(e)) throw e; }
       if (permission) throw oatsError("E_SESSION_PROMPT_OPEN", `${name} has a permission prompt open (the ${permission.producer} claim): an input's Enter would answer it, so nothing was sent. ${isFrameworkPair() ? "Answer it in the agent's own terminal, then send the input again." : `Answer it in the agent's terminal (oats session attach --home ${shellWord(s.home)}) or in your client's own prompt card, then send the input again. If no prompt is on its screen (a dialog that was refused leaves its claim), send a prompt in that terminal or clear the claim: oats instance waiting clear --producer ${permission.producer} --home ${shellWord(s.home)}`}`);
-      const screen = s.meta?.harness === "antigravity" ? (shown, after) => antigravityScreenRefusal(s.home, name, shown, after) : undefined;
-      try { return { home: s.home, ...inputSessionTarget(s.target, text, undefined, { unsubmitted: unsubmittedPaste(s.home), screen }) }; }
+      const screen = s.meta?.harness === "antigravity" ? (shown, after) => antigravityScreenRefusal(s.home, name, shown, after)
+        : s.meta?.harness === "opencode" ? (shown, after) => opencodeScreenRefusal(s.home, name, shown, opencodeCommandModel(s.meta.command), after) : undefined;
+      try { return { home: s.home, ...inputSessionTarget(s.target, text, undefined, { unsubmitted: unsubmittedPaste(s.home), screen, styled: s.meta?.harness === "opencode" }) }; }
       catch (e) {
         if (e?.code === "E_SESSION_PROMPT_OPEN" || e?.code === "E_SESSION_INPUT_FAILED") throw e;
         throw oatsError("E_SESSION_INPUT_FAILED", `cannot submit session input: ${e.message}`);
@@ -8322,11 +8537,11 @@ export function preWorkspaceHome(home, what) {
  *  transcript of this incarnation whose cwd is the home, in the locations its native-record receipts
  *  name (packages/record lib/last-conversation.mjs), `since` its recorded `createdAt` (a reused name
  *  reuses the path). → { harness, sessionId } or { harness, reason, warning? }: no conversation (R2)
- *  is the ordinary fresh start on TASK.md. Codex and agy are never resumed until a signed-in host
+ *  is the ordinary fresh start on TASK.md. Codex, agy and opencode are never resumed until a signed-in host
  *  proves it end to end (`resume-unproven`). A lookup that fails is a fresh start too, and says why. */
 export function resumeConversation(home, meta) {
   const harness = meta.launch?.harness ?? meta.harness;
-  if (harness === "codex" || harness === "antigravity") return { harness, reason: FRESH_REASON.RESUME_UNPROVEN };
+  if (harness === "codex" || harness === "antigravity" || harness === "opencode") return { harness, reason: FRESH_REASON.RESUME_UNPROVEN };
   let found;
   try { found = lastConversation(home, { harness, since: meta.createdAt }); }
   catch (e) { return { harness, reason: FRESH_REASON.NO_CONVERSATION, warning: `the last conversation of ${meta.instance} could not be looked up (${e?.message ?? e}): it starts a fresh conversation on TASK.md` }; }
@@ -8852,6 +9067,8 @@ function startSession(home, o) {
     const configEnv = Object.fromEntries(Object.entries(r.env || {}).map(([name, value]) => [name, typeof value === "string" ? value : paneEnv.find((ref) => ref.target === name)?.value]));
     const login = claudeLoginCredential({ harness: launchPlan?.harness || harness, configEnv, hooksEnv: r.hooks?.env, launch: launchEnvironment({ configEnv, capabilities: { env: r.hooks?.env }, removed, env: o.env || process.env, pane, cwd: realHome }) });
     if (login?.code) throw oatsError(login.code, login.message);
+    const opencode = opencodeLaunchRefusal({ harness: launchPlan?.harness || harness, model, configEnv, hooksEnv: r.hooks?.env, args: r.args, hookArgs: r.hooks?.launch?.[launchPlan?.harness || harness] });
+    if (opencode) throw oatsError(opencode.code, opencode.message);
   };
   loginOn(retained ? () => paneEnvironment(target.socket, target.session, o.io, realHome) : () => expectedPaneEnvironment(tmuxSessionPlan, planSession, o.io, realHome));
   noteReplacedExecutable();
@@ -9012,7 +9229,7 @@ function startSession(home, o) {
       catch (e) { envHandoff?.remove(); throw launchFailure(e); }
       if (recordedSocket && recordedSocket !== socket) moved = sessionMovedWarning(meta.instance, recordedSocket, socket);
     }
-    if (launchController) launchPrompts = inPlace ? launchController.observeRespawn(launchPromptTarget, beforeRespawn) : launchController.observeNew(launchPromptTarget);
+    if (launchController) launchPrompts = opencodeTask(inPlace ? launchController.observeRespawn(launchPromptTarget, beforeRespawn) : launchController.observeNew(launchPromptTarget), { harness: launchHarness, home: realHome, instance: meta.instance, target: launchPromptTarget, command, io: o.io });
     if (launchPrompts?.status === "flag-ignored") { launchPrompts = channelsUnavailable(id, launchPrompts); warnings = flagIgnoredWarnings(warnings); }
   } catch (error) {
     if (!promptDispatched) throw error;
