@@ -1,0 +1,1 @@
+- `aweb machine add` on a machine another sign-in here added now also says how to make it yours: `aweb machine remove` (which stops their agents), then add it again, beside the command that switches to them (aweb-aehn).

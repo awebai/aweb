@@ -309,17 +309,18 @@ func addedMachine(ctx context.Context, root, personID string, resolver awid.TXTR
 // machineNotYours refuses a machine whose person is adderID to personID. It
 // names both by the email a person knows them by, when a sign-in on this
 // computer holds the ID (founderauth.SignIns, or the selected person), and
-// gives the exact command that switches to the person who added it. The
-// IDs follow as a trailing detail (aweb-adyx.11.20).
+// gives the exact command that switches to the person who added it, and the
+// one that removes the machine so that the person signed in can add it
+// (aweb-aehn). The IDs follow as a trailing detail (aweb-adyx.11.20).
 func machineNotYours(adderID, personID string) *refusal {
 	detail := fmt.Sprintf("Detail: added by %s; you are %s", adderID, personID)
-	you := "you"
+	you, asYou := "you", "yourself"
 	if name := signInName(personID); name != "" {
-		you = name
+		you, asYou = name, "as "+name
 	}
 	if adder, ok := signInFor(adderID); ok {
-		return refuse("machine_not_yours", "This machine was added by %s, not by the sign-in you are using now (%s).\nTo carry on as %s, run:\n\n  %s\n\n%s",
-			adder.Name(), you, adder.Name(), adder.SelectCommand(), detail)
+		return refuse("machine_not_yours", "This machine was added by %s, not by the sign-in you are using now (%s).\nTo carry on as %s, run:\n\n  %s\n\nTo use it %s instead, remove it from this computer first: every agent started on it stops, %s's included.\n\n  aweb machine remove\n\n%s",
+			adder.Name(), you, adder.Name(), adder.SelectCommand(), asYou, adder.Name(), detail)
 	}
 	return refuse("machine_not_yours", "This machine was added by another person, who is not signed in on this computer, so it cannot be added as %s.\n%s\n%s", you, moveOrRemove, detail)
 }
