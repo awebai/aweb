@@ -9,6 +9,10 @@ from enum import Enum, auto
 # ASCII digits only: Python's \d also matches other scripts' digits, which
 # strptime would accept and other verifiers refuse.
 _UTC_SECONDS = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+# The ID tree's wire time (docs/id-certificates.md; its vectors' effective_from).
+_UTC_MICROSECONDS = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z"
+)
 
 
 def parse_utc_seconds(value: object) -> datetime:
@@ -19,6 +23,16 @@ def parse_utc_seconds(value: object) -> datetime:
     if not isinstance(value, str) or not _UTC_SECONDS.fullmatch(value):
         raise ValueError("timestamp must be RFC 3339 UTC with Z and second precision")
     return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+
+
+def parse_utc_microseconds(value: object) -> datetime:
+    """Parse ``YYYY-MM-DDTHH:MM:SS.ffffffZ``, the ID tree's wire time, naming a
+    real calendar instant. Raises ValueError for anything else."""
+    if not isinstance(value, str) or not _UTC_MICROSECONDS.fullmatch(value):
+        raise ValueError("time must be RFC 3339 UTC with Z and microsecond precision")
+    return datetime.strptime(value, "%Y-%m-%dT%H:%M:%S.%fZ").replace(
+        tzinfo=timezone.utc
+    )
 
 
 class ZonedTimestampProfile(Enum):

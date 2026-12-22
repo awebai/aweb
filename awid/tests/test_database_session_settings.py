@@ -109,6 +109,11 @@ def test_pooler_mode_disables_the_statement_cache_and_bounds_the_pool(monkeypatc
 async def test_required_settings_accept_direct_postgres(monkeypatch, test_db_factory):
     db = await test_db_factory.create_db(suffix="awid_session_direct")
     _configure(monkeypatch, db.config.get_dsn(), pooler=False, require=True)
+    # The verifier holds the entire pool concurrently. With two connections
+    # it still exercises concurrent sampling without reserving the service's
+    # default twenty slots on the shared test host.
+    monkeypatch.setenv("AWID_DATABASE_MIN_CONNECTIONS", "1")
+    monkeypatch.setenv("AWID_DATABASE_MAX_CONNECTIONS", "2")
     infra = AwidDatabaseInfra(schema="awid")
     await infra.initialize(run_migrations=True)
     try:

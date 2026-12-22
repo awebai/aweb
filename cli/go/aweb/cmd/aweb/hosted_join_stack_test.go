@@ -49,8 +49,8 @@ func (c *hostedCloud) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method + " " + r.URL.Path {
 	case "POST /api/v1/cli/sign-in/start":
-		reply(202, map[string]any{"attempt_id": "AbCdefghijklmnop_QRSTUVWXYZ0123-4", "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": "aweb.ai"})
-	case "GET /api/v1/cli/sign-in/attempts/AbCdefghijklmnop_QRSTUVWXYZ0123-4":
+		reply(202, map[string]any{"attempt_id": hostedIssuerAttempt, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": "aweb.ai"})
+	case "GET /api/v1/cli/sign-in/attempts/" + hostedIssuerAttempt:
 		// A join rerun before its code was taken asks after its attempt.
 		reply(200, map[string]any{"state": "pending", "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339)})
 	case "POST /api/v1/cli/sign-in/complete":

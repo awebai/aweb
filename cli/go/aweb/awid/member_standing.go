@@ -167,11 +167,28 @@ func (c *Client) refreshMemberStanding(req *http.Request, resp *http.Response) (
 		return false, nil
 	}
 	switch refusal.Detail.Code {
-	case "standing_required", "standing_invalid", "standing_denied":
+	case "standing_required", "standing_invalid":
 		source.Renew()
+		return true, nil
+	case "standing_denied":
+		source.Renew()
+		if reconnector, ok := source.(MemberStandingReconnector); ok {
+			reconnector.ReconnectForStanding(req.Context())
+		}
 		return true, nil
 	}
 	return false, nil
+}
+
+// MemberStandingReconnector is a source that can connect its holder to the
+// service again, once, when the service refused a request standing_denied:
+// a connection made without the holder's ID statement records no ID handle,
+// and every later request of that connection is denied until it connects
+// again (aweb-adyx.43.3.1). The source decides whether that applies and
+// reports whether it connected; the request is retried once either way, as
+// for any standing refusal, and the server still decides.
+type MemberStandingReconnector interface {
+	ReconnectForStanding(context.Context) bool
 }
 
 // IDStatementSource is shared with the cross-issuer holder. The ordinary

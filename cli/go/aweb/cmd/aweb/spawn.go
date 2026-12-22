@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os/exec"
 	"path/filepath"
@@ -143,6 +144,13 @@ func dispatchFrameworkCommand(root *cobra.Command, args []string) (int, bool, er
 		return 1, true, usage("--team before %s is aweb's own flag, which %s does not read; give the framework's flags after %s", verb, verb, verb)
 	}
 	frameworkArgs := args[index+1:]
+	// Outside an organization's directory aweb answers status itself.
+	if verb == "status" && statusHereIsOurs(frameworkArgs, globals) {
+		if err := runStatusAnywhere(root, globals.json || slices.Contains(frameworkArgs, "--json")); err != nil {
+			return 1, true, err
+		}
+		return 0, true, nil
+	}
 	var owner *permanentForegroundStartup
 	if globals.identityHome != nil {
 		if (verb != "retire" && (verb != "spawn" || !slices.Contains(frameworkArgs, "--permanent"))) ||
@@ -154,6 +162,14 @@ func dispatchFrameworkCommand(root *cobra.Command, args []string) (int, bool, er
 			return 1, true, usage("--identity-home must be an absolute standing home path")
 		}
 		owner = &permanentForegroundStartup{Verb: verb, Target: frameworkArgs[0], Home: *globals.identityHome}
+	}
+	if owner == nil {
+		// An agent started on a machine since removed: aweb says so before
+		// the framework, which knows nothing of machines (aweb-aehv).
+		asJSON := globals.json || slices.Contains(frameworkArgs, "--json")
+		if exit, handled, err := beforeFrameworkVerb(context.Background(), verb, frameworkArgs, asJSON, root.OutOrStdout(), root.ErrOrStderr()); err != nil || handled {
+			return exit, true, err
+		}
 	}
 	if globals.json {
 		frameworkArgs = withFrameworkJSON(verb, frameworkArgs)

@@ -131,7 +131,10 @@ under `~/.config/aw/memberships`. A preview makes neither check.
 
 The agents of an organisation's directory are its own `agents/`, whatever
 `agents/` is nearer or above and whatever `PI_AGENTS_ROOT` says, and their tmux
-session is `aweb-agents`. `aweb spawn`, `status`, `stop`, `start` and `retire`
+session is the directory's own: `aweb-agents-` and the first 8 hex digits of
+the SHA-256 of the directory's real path. Two organisations' directories on one
+machine can each have an `aweb-agent-1`. An agent keeps the session it was
+started in. `aweb spawn`, `status`, `stop`, `start` and `retire`
 act on those alone, on this machine. They refuse a directory whose nearest
 file is an `oats-local.yaml`, or that has neither (`E_LOCAL_MISSING`), and
 `--server` (`E_BAD_ARGS`). `stop`, `start` and `retire` refuse an agent whose

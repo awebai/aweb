@@ -15,7 +15,7 @@ import unittest
 import urllib.parse
 import importlib.util
 
-from fixture_repo import run_fixture
+from fixture_repo import candidate_stage_selection, run_fixture
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location(
@@ -416,8 +416,7 @@ class UserPathsAdmission(unittest.TestCase):
                 )
                 + "\n"
             )
-            gate = (ROOT / "scripts/candidate-docker-gate.sh").read_text()
-            lookup = gate[gate.index("recorded() {") : gate.index("run_candidate() {")]
+            lookup = candidate_stage_selection(ROOT)
             result = subprocess.run(
                 ["bash", "-ec", lookup + "\nexit 99"],
                 env=dict(
