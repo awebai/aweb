@@ -65,7 +65,7 @@ async function readerOf(t) {
   const stream = spawn(WORLD.client, ["--identity-home", WORLD.asker, "events", "stream", "--json"], { env: CLIENT_ENV, stdio: ["ignore", "pipe", "pipe"] });
   t.after(() => stream.kill("SIGTERM"));
   let errors = "", connected = false;
-  const drafts = [], changed = new EventEmitter();
+  const drafts = [], fromHelper = [], changed = new EventEmitter();
   stream.stderr.on("data", (chunk) => { errors += chunk; });
   createInterface({ input: stream.stdout }).on("line", (line) => {
     let event;
@@ -75,11 +75,16 @@ async function readerOf(t) {
       const { conversation_id, message_id, in_reply_to, seq, kind, text, final } = event;
       drafts.push({ conversation_id, message_id, in_reply_to, seq, kind, text: text ?? "", final: final === true });
     }
+    // A mail or chat of the helper's that reaches the asker.
+    if (["actionable_mail", "actionable_chat", "mail_message", "chat_message"].includes(event.type) && event.from_alias === WORLD.alias) fromHelper.push({ type: event.type, message_id: event.message_id });
     changed.emit("change");
   });
   await until(changed, () => connected, `connected line on the asker's event stream (${errors.trim()})`);
   return {
     drafts: (conversationId) => drafts.filter((d) => d.conversation_id === conversationId),
+    allDrafts: () => drafts.slice(),
+    fromHelper: () => fromHelper.slice(),
+    changed,
     async settle(conversationId, inReplyTo) {
       const barrier = randomUUID();
       client(WORLD.seat, ["mail", "draft", "--conversation-id", conversationId, "--message-id", barrier, "--in-reply-to", inReplyTo, "--seq", "1", "--kind", "text", "--body", "barrier", "--final"]);
@@ -166,6 +171,7 @@ test("a mail is answered by the turn's text: drafts while it is written, the thi
   assert.ok(mails[0].read_at, "the helper marked the mail read");
   assert.notEqual(mails[1].message_id, id);
   assert.equal(mails[2].message_id, id);
+  await until(reader.changed, () => reader.fromHelper().some((e) => e.message_id === id), "the reply on the asker's event stream");
   assert.doesNotMatch(JSON.stringify([drafts, mails]), /subagent/, "a subagent's text is not the agent's reply");
 });
 
@@ -222,7 +228,11 @@ test("a plaintext mail in a thread that holds an encrypted one gets no drafts ei
 });
 
 test("the first task, a chat and a typed line are turns whose text reaches nobody; turns keep their order", async (t) => {
+  const reader = await readerOf(t);
+  await reader.settleElsewhere();
+  const draftsBefore = reader.allDrafts().length, fromHelperBefore = reader.fromHelper().length;
   const chat = JSON.parse(asker("chat", "send-and-leave", WORLD.alias, "Are you there?", "--json"));
+  assert.match(chat.message_id ?? "", UUID_RE, JSON.stringify(chat));
   const r = await bridge(t, { prompt: "Read TASK.md and start.", typed: "status?\n", turns: [[START, text(0, "Started.")], [START, text(0, "I answer with the client.")], [START, text(0, "Fine.")]] });
   assert.equal(r.status, 0, r.shown);
   assert.equal(r.given.length, 3, r.shown);
@@ -231,7 +241,11 @@ test("the first task, a chat and a typed line are turns whose text reaches nobod
   assert.ok(r.given.slice(1).includes("status?"), JSON.stringify(r.given));
   assert.match(chatTurn, /^<channel source="aweb" type="chat" [^>]*session_id="[^"]+"[^>]*>\nAre you there\?\n<\/channel>$/);
   assert.match(r.shown, /Started\./, "the terminal shows what Claude writes");
-  // The chat was marked read by the helper, and nothing of the turns reached the asker.
+  // The chat was marked read by the helper.
   const pending = JSON.parse(client(WORLD.seat, ["chat", "pending", "--json"]));
-  assert.ok(!JSON.stringify(pending).includes(chat.message_id ?? "no message id"), JSON.stringify(pending));
+  assert.ok(!JSON.stringify(pending).includes(chat.message_id), JSON.stringify(pending));
+  // Nothing of the turns reached the asker: no draft, and no mail or chat of the helper's.
+  await reader.settleElsewhere();
+  assert.deepEqual(reader.allDrafts().slice(draftsBefore), [], r.shown);
+  assert.deepEqual(reader.fromHelper().slice(fromHelperBefore), [], r.shown);
 });
