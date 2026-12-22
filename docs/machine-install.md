@@ -24,8 +24,8 @@ On the server, run this one command. It downloads the script, checks it, and
 runs it as root only if the check passes:
 
 ```sh
-curl -fsSLo aweb-machine.sh https://raw.githubusercontent.com/awebai/aweb/cb02fd4058dc0ae0229f001d31eae35571957d65/scripts/aweb-machine.sh &&
-  echo "12d08d41c22dfd8b0a3c754c55e8660f0a78380f277793e9a0ec2cc896ccd25c  aweb-machine.sh" | sha256sum -c &&
+curl -fsSLo aweb-machine.sh https://raw.githubusercontent.com/awebai/aweb/5a61b95c8be3a1ffe25f632271724b5977ce48d6/scripts/aweb-machine.sh &&
+  echo "ca660c2c31dfd23b4e32b1a650d952c22b61bbb7d0536f7fec153bd92819cbf6  aweb-machine.sh" | sha256sum -c &&
   sudo bash aweb-machine.sh
 ```
 
@@ -57,6 +57,8 @@ It also:
 Node.js and the four agents go in `/opt/aweb-machine`, owned by root, with
 their commands in `/usr/local/bin`. aweb goes in the home of `agent`.
 
+The script opens no port, and changes no firewall or SSH setting.
+
 Codex, pi and opencode are open source. Claude Code is Anthropic's, and you
 use it under
 [Anthropic's terms](https://code.claude.com/docs/en/legal-and-compliance).
@@ -78,12 +80,22 @@ This prints five versions, the ones in the table.
 The script stops here. The server has no login of yours yet, for aweb or for
 any of the four agents, and it is not in your organization.
 
+Give opencode a provider key of your own before you start it. Started without
+one, it may not refuse, and run on a hosted model of opencode's own.
+
 Become the agent user with `sudo -iu agent`. From there the server is like any
 computer with aweb installed: [Install aweb](native-aweb-install.md) shows,
 from its step 4, how to sign in and add a machine. Sign in to each of the four
 that you will use as its own guide says.
 
 ## Later: newer versions
+
+The four stay at the versions in the table until you change them. Codex, pi
+and opencode tell you when a newer version exists and install nothing by
+themselves. Claude Code would install its own updates, so the script tells it
+not to, with Anthropic's own setting for that, in a file of its own:
+`/etc/claude-code/managed-settings.d/aweb-machine.json`. `claude update` still
+works when you run it yourself.
 
 A newer script names newer versions. Run it as in step 1. It installs them
 beside the old ones in `/opt/aweb-machine` and points the commands at the new.

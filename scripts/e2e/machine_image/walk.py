@@ -44,6 +44,9 @@ IMAGE_URL = "https://cloud-images.ubuntu.com/releases/24.04/release-20261213/ubu
 IMAGE_SHA256 = "ce8aacfc51dca2628edf87901336f21d0443bb9961d8523e727f33d76c2c77e2"
 
 UNIT = "ai.aweb.standing-wake.service"
+HARNESSES = ("claude", "codex", "pi", "opencode")
+# How long each harness runs before the walk looks at what it did to itself.
+START_SECONDS = 45
 REACHES = (
     "http://archive.ubuntu.com/ubuntu/dists/noble/InRelease",
     "https://nodejs.org/dist/index.json",
@@ -60,6 +63,7 @@ for path in /opt/aweb-machine /usr/local/bin /var/lib/systemd/linger /home/agent
   echo "== $path"
   if [ -e "$path" ]; then find "$path" -maxdepth 2 -printf '%M %u %s %T@ %p %l\n' | sort -k5; else echo absent; fi
 done
+echo "== /etc/claude-code"; find /etc/claude-code -printf '%M %u %s %T@ %p\n' 2>/dev/null | sort -k5 || true
 echo "== /etc/apt/apt.conf.d"; ls /etc/apt/apt.conf.d
 echo "== /var/tmp"; ls /var/tmp | grep aweb-machine || echo "no download left"
 apt-config dump | grep -E '^APT::Periodic::(Update-Package-Lists|Unattended-Upgrade) ' || echo "no periodic updates"
@@ -302,6 +306,7 @@ class Walk:
                 f"{name} {pin(f'{name}_VERSION')} did not print its version"
             )
         self.installed()
+        self.started(block("sudo -iu agent"))
 
         say("\n== The script again: it changes nothing, and says so")
         state = self.root(STATE)
@@ -342,6 +347,31 @@ class Walk:
             "dpkg-query -W -f='${Status}\n' unattended-upgrades | grep -qx 'install ok installed'"
         )
         assert "ActiveState=active" in self.root(STATE)
+        policy = json.loads(
+            self.root("cat /etc/claude-code/managed-settings.d/aweb-machine.json")
+        )
+        assert policy == {"env": {"DISABLE_AUTOUPDATER": "1"}}, policy
+
+    def started(self, check):
+        """Each harness, started as agent with no login and left running a while: it has not replaced
+        itself. It gets a terminal and no input, nothing of the walk's environment, and an empty directory."""
+        for name in HARNESSES:
+            self.root(
+                'cd "$(runuser -u agent -- mktemp -d)" && touch /tmp/started && '
+                f"(sleep {START_SECONDS + 5} | runuser -u agent -- env -i HOME=/home/agent TERM=xterm-256color "
+                "PATH=/home/agent/.local/bin:/usr/local/bin:/usr/bin:/bin "
+                f"script -qec 'timeout {START_SECONDS} {name}' /dev/null >/dev/null 2>&1 || true) && "
+                "echo 'what it wrote in the home of agent:' && "
+                "find /home/agent -maxdepth 3 -newer /tmp/started | head -40"
+            )
+            where = self.person(f"sudo -iu agent sh -c 'command -v {name}'").strip()
+            assert where == f"/usr/local/bin/{name}", f"{name} is now {where}"
+        versions = self.person(check)
+        for name in HARNESSES:
+            version = pin(f"{name.upper()}_VERSION")
+            assert version in versions, (
+                f"{name} no longer prints {version} after it ran"
+            )
 
     # -- the end
 
