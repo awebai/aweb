@@ -640,16 +640,23 @@ refused before any send, exit 2, and nothing is sent, in any thread:
 | `parent: ` | `parent_line_by_hand` | `--parent` |
 | `state: working` | `working_line_by_hand` | `aweb mail state working --conversation-id <id>`, and the stream bridge for a turn on the person's mail |
 | `state: read` | `read_line_by_hand` | the stream bridge, and nobody else |
+| `agent: ` | `agent_line_by_hand` | `aweb spawn --for-thread <id> --doing "<what it does>"`, when it starts the agent; a thread's own agent is never an agent line of it |
+| `starting: ` | `starting_line_by_hand` | `aweb spawn --for-thread <id> --thread-title "<title>"`, when it starts the agent |
 
 Only the first line counts: to send such text as an ordinary message, put any other first line
-before it. The other lines (`thinking: `, `points: `, `title: `, `moved: `, `dropped: `,
+before it. An agent line is refused also with its second line `task: <slug>`, and also with the
+stream bridge's mark. Spawn sends its own agent or starting line with `mail send` inside the
+same process, with that exact line in the command's context: no flag and no environment of a
+command can give that, so an agent's own `mail send` of the same line is refused ([An agent
+tied to a thread](#an-agent-tied-to-a-thread)). The other lines (`thinking: `, `points: `,
+`title: `, `moved: `, `dropped: `,
 `view:`, a waiting or an idle line) are not this check's. The person's mail is a message and is
 never refused, nor is the mail of an agent that `aweb who` names as its own person. With
 `AWEB_STREAM_BRIDGE=1` in its environment the client sends `state: working` and `state: read`;
 the stream bridge sets it for its own sends of those two lines alone. It is a guard against an
 agent writing those lines by mistake, not a control: anyone who can run the client can set it,
 and a reader trusts a state line by its signature and sender, never by this variable. It lets no
-task or parent line through.
+task, parent, agent or starting line through.
 
 Only an agent sets a parent. Before any mail goes out, `--parent` checks the
 agent's own identity, once for the command: a person, or an agent that the
@@ -961,6 +968,42 @@ first. When it is set, keep the mail visible and withhold actions that depend
 on the thread's state. `aweb mail threads --state --json` answers the same
 state for each thread. Thread actions in encrypted conversations are
 currently refused before sending.
+
+### An agent tied to a thread
+
+`aweb spawn <soul> ... --for-thread <conversation_id>` ties the new agent to a thread of the
+person's, with exactly one of:
+
+- **`--thread-title "<title>"`** [`--for-task <slug>`]**:** the agent opens its own thread
+  with the person under that one. Its task gets a `## Parent thread` block first, with the
+  title and the `--parent` command, and once the spawn succeeded the client sends the
+  starting line into the thread, `starting: <name> | <title>`. With `--for-task`, the block
+  names the Task too, and its command opens the thread with `--parent <conversation_id>
+  --task <slug>`, so the thread has its task line from the start.
+- **`--doing "<what it does there>"` [`--for-task <slug>`]:** the agent works for the thread and
+  opens none (a developer, a reviewer, a helper). Its task is handed on as it was given, and
+  once the spawn succeeded the client sends the agent line into the thread, `agent: <name> |
+  <doing>`, with a second line `task: <slug>` for `--for-task`.
+
+The title and what the agent does are trimmed, made one line, and cut at 60 characters.
+`--for-task` is a Task's slug (lowercase letters, digits and dashes, at most 64; not `none`).
+With `--thread-title` it goes into the agent's task, not into the framework's record: the
+client hands the framework the title tie without it. Each other mix, and any of the three
+without `--for-thread`, is a usage error (exit 2), before the framework runs. A spawn that fails sends nothing;
+`--preview` shows the line and sends nothing; a line that cannot be sent is a warning, and the
+agent stays spawned. Only spawn sends these two lines: the same body from an agent's `mail
+send`, `reply` or `ask` is refused (`agent_line_by_hand`, `starting_line_by_hand`, in
+"Lines that a command writes"). `--json` answers `{spawn, for_thread, title, starting_line,
+starting_sent}`, or, with `--doing`, `{spawn, for_thread, doing, task, agent_line,
+agent_sent}` (`task` is `null` with no `--for-task`).
+
+The framework records the tie in the agent's own record, the `instance.json` of its home,
+as `forThread`: `{conversationId, opensThread, title, doing, task}`. Only the spawn writes it,
+and it is kept for the agent's whole life, across stop, start and refresh; an agent spawned
+with no `--for-thread` has none. `aweb status --json` gives each instance `forThread` (or
+`null`) and `liveState`, one of `working`, `idle`, `stopped` and `failed`, or `null` when
+it cannot be told (`framework/docs/desktop-cli-api.md`). The app reads them on its own machine: the service
+has no place for them. Code: `cli/go/aweb/cmd/aweb/spawn_for_thread.go`.
 
 ### A resolve while its matter is open
 
