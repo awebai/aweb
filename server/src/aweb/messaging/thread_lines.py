@@ -44,7 +44,9 @@ def _text(value: Any, limit: int) -> bool:
         and value != ""
         and value == value.strip()
         and len(value) <= limit
-        and not any(ord(c) < 0x20 or 0x7F <= ord(c) < 0xA0 or c in "  " for c in value)
+        and not any(
+            ord(c) < 0x20 or 0x7F <= ord(c) < 0xA0 or c in "\u2028\u2029" for c in value
+        )
     )
 
 
@@ -99,7 +101,7 @@ def thread_line_key(fields: dict[str, Any]) -> str | None:
     elif key == "agent":
         valid = (
             names in ({"key", "value", "agent"}, {"key", "value", "agent", "task"})
-            and _text(value, _TEXT)
+            and _text(value, _TITLE)
             and _slug(line["agent"])
             and (
                 "task" not in names or (_slug(line["task"]) and line["task"] != "none")

@@ -55,9 +55,6 @@ type SendMessageRequest struct {
 	// ThreadAct is what the mail does in its thread; only a plain mail that
 	// this client signs carries one.
 	ThreadAct *ThreadAct `json:"-"`
-	// ThreadLine is a fact of the thread the mail states; the same rule.
-	// The body's first line says it (ThreadLine.BodyLine).
-	ThreadLine *ThreadLine `json:"-"`
 
 	NewConversation bool `json:"new_conversation,omitempty"`
 
@@ -203,10 +200,6 @@ func (c *Client) sendMessage(ctx context.Context, req *SendMessageRequest, ident
 	if payload.ThreadAct != nil && (!payload.ThreadAct.Valid() || payload.EncryptE2EE || !c.canSignMessages()) {
 		return nil, errors.New("aweb: a thread act is sent only in a plain mail this identity signs; nothing was sent")
 	}
-	if payload.ThreadLine != nil && (payload.ThreadAct != nil || !payload.ThreadLine.Valid() || !payload.ThreadLine.AgreesWithBody(payload.Body) ||
-		payload.EncryptE2EE || !c.canSignMessages()) {
-		return nil, errors.New("aweb: a thread line is sent only in a plain mail this identity signs, with no thread act, and with the body saying it; nothing was sent")
-	}
 	// A chosen message ID is for a mail that replaces its live drafts: a
 	// plain mail that this identity signs. Anything else would send the mail
 	// under another ID, and the drafts would stay.
@@ -254,7 +247,6 @@ func (c *Client) sendMessage(ctx context.Context, req *SendMessageRequest, ident
 		Body:                          payload.Body,
 		ConversationID:                strings.TrimSpace(payload.ConversationID),
 		ThreadAct:                     payload.ThreadAct,
-		ThreadLine:                    payload.ThreadLine,
 		ChosenMessageID:               chosenMessageID,
 		RequireRecipientBinding:       strings.TrimSpace(payload.ToAddress) != "" && c.requireRecipientBinding,
 		AllowStoredRouteGlobalBinding: initialConversationID != "" && !payload.NewConversation,
