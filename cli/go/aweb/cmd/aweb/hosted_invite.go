@@ -11,6 +11,7 @@ import (
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/agentinvitation"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 )
 
@@ -213,13 +214,28 @@ func sameFixedName(requested string, hint *string) bool {
 func formatHostedInvite(v any) string {
 	out := v.(hostedInviteOutput)
 	var b strings.Builder
-	fmt.Fprintf(&b, "Invited %s to %s at %s (until %s)\n", out.Address, out.TeamID, out.Service, out.ExpiresAt)
+	// The first-run analysis, J29: the whole hand-off the invited person
+	// needs, in the order they do it.
+	until := out.ExpiresAt
+	if at, err := time.Parse(time.RFC3339, out.ExpiresAt); err == nil {
+		until = at.Local().Format("Mon 2 Jan 15:04 MST")
+	}
+	fmt.Fprintf(&b, "Invited %s to %s, until %s.\n", out.Address, out.TeamID, until)
 	if out.AliasHint != "" {
-		fmt.Fprintf(&b, "  name in the team: %s\n", out.AliasHint)
+		fmt.Fprintf(&b, "Their name in the team: %s\n", out.AliasHint)
 	}
 	if out.Replaced {
-		b.WriteString("  the invitation they had before no longer works\n")
+		b.WriteString("The invitation they had before no longer works.\n")
 	}
-	fmt.Fprintf(&b, "Send this invitation to them privately; they join with `aweb team join`:\n%s\n", out.Invitation)
+	fmt.Fprintf(&b, "Send them this, privately; the invitation works only for %s:\n\n", out.Address)
+	// Each command is shell-safe for the address (an address that starts
+	// with a hyphen follows --), and they switch to the invited person, as
+	// signing in alone can leave another in use and a bare join joins as
+	// whoever is in use (aweb-expert-reviewer's return of PR 565, item 1).
+	b.WriteString("  1. Install aweb.\n")
+	fmt.Fprintf(&b, "  2. Run: %s\n", personlocal.AuthCommand("login", out.Address))
+	fmt.Fprintf(&b, "  3. Run: %s\n", personlocal.AuthCommand("select", out.Address))
+	b.WriteString("  4. Run: aweb team join\n     and paste this invitation when it asks:\n\n")
+	fmt.Fprintf(&b, "%s\n", out.Invitation)
 	return b.String()
 }

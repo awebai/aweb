@@ -251,7 +251,10 @@ is the last actual message activity, not a conversation settings change.
 the whole thread, excluding the authenticated identity's own sends. Listing
 never changes `read_at`. Existing participant arrays and previews remain
 available. `participants` lists the thread's participant labels from its
-participant records, in `participant_details` order.
+participant records, in `participant_details` order. Over HTTP each mail item
+also has `state_evidence`: the stored signed mails that hold the thread's
+state ("A thread's state in the list", below). MCP `list_threads` leaves it
+out, because its reader verifies no signature.
 
 `participant_details` binds each participant's display metadata to its identity:
 `{participant_ref: {kind: "native", did: "did:aw:…"}, alias, address}`.
@@ -538,6 +541,12 @@ draft that waits.
 A draft exists only in a plaintext conversation, so the server has read its
 text. The reply that replaces drafts is therefore never encrypted:
 `aweb mail reply --draft-message-id` refuses `--e2ee` before any request.
+`aweb mail draft` sends no draft into a conversation that does not read as
+plaintext. It reads the conversation's stored rows, as `mail send` does for a
+continuation, before the first draft of each message ID. When the conversation
+is end-to-end encrypted, or its encryption cannot be read, it sends nothing.
+It says why once, and with `--stdin` it drops that message ID's later drafts
+without another word.
 
 ### Parent threads
 
@@ -997,7 +1006,9 @@ line stale: the matter is open again.
 at most 120 characters: else `dropped_reason_invalid`, before anything is read. When the
 line's send fails, no resolve is sent. The app checks the person's resolve, and the client
 does not: a resolve with `--human` is not checked here, and takes no `--dropped` (a person's
-mail that starts with `dropped: ` is a message). A thread between two agents is not checked.
+mail that starts with `dropped: ` is a message). A thread between two agents is not checked,
+and neither is a thread whose person the client cannot tell (`aweb who` names none and the
+thread holds no verified question): the check lets the resolve through there.
 
 **The dropped line.** A mail of an agent whose body, after any white space at its start,
 begins with `dropped: `. The reason is the rest of the first line, with the white space at
@@ -1035,6 +1046,62 @@ app's tests both read.
 - **Done.** An item is open when it has no `done`, or when the value of `done`, with the
   white space at both ends taken off, is `false` in any letter case (`false`, `False`,
   `" false "`). Any other value, also `done` with no value, is done.
+
+### A thread's state in the list
+
+A list of threads can tell each thread's state from one read. Each mail item
+of `GET /v1/conversations` has `state_evidence`: the stored mails that hold
+the thread's state, in the thread's order, each as the message read returns
+it, with its `signed_payload` and `signature` as they were stored. There are
+at most three. The service decides nothing. It points at:
+
+- the thread's current question, the last ask that counted;
+- the mail that closed it: the choice, the withdrawal, the `answered_by` act
+  with the words it names, the person's words for a v1 question, or the
+  person's resolve that dropped it;
+- the resolve that holds, while the thread is resolved; and, when no question
+  was ever asked, the thread's first mail, which shows the pair that the
+  resolve stands on.
+
+The service chooses them as mail is stored, by the rules above, from the
+typed fields of each signed payload whose own signature verifies. It never
+reads a body. `state_evidence` is `[]` for a thread with no act that counts,
+and `null` when the service cannot point: the thread holds encrypted mail,
+the state would need more than three mails, or the row is a chat or a mail
+with no conversation.
+
+The reader verifies each mail as it verifies received mail and works the
+state out by the same rules as from a whole read. It takes the result only
+when every carried mail counts in it. In every other case it reads the
+thread, as before: `state_evidence` is absent or `null`, a mail's status is
+not `verified` or `verified_custodial`, or a carried act does not count. So a
+forged or altered mail, or a wrong pointer, can only cost a read: it never
+gives a state. The state from the list has the thread's current question
+only; earlier questions are in the thread.
+
+The signatures prove that each carried mail is genuine. They do not prove
+that the service pointed at the newest acts: a service that leaves out a
+later question or resolve shows an older state until the thread is opened,
+and opening the thread is the authoritative read. A client never takes the
+list's state for proof.
+
+Two limits follow from what the service can see, as instances of this. It points by signatures
+alone, so a mail that every reader's check refuses for another reason (a key
+that its sender no longer has) is still pointed at, and that row is read from
+its thread. And the reader checks only the carried mails: an older act whose
+status is unsettled leaves a whole read unknown from there, while the list
+still tells the state that the newer mails give. A command that acts on a
+thread (`ask`, `answer`, `answered`, `withdraw`, `resolve`, `reopen`) always
+reads the whole thread first.
+
+The pointers are kept per conversation
+(`conversations.state_question_message_id`, `state_answer_message_id`,
+`state_resolve_message_id`, `state_opaque`). A mail stored behind a later
+one, by receipt time, makes the service choose them again from the whole
+thread. Existing threads are filled in batches before the service is ready.
+The vector `docs/vectors/thread-state-evidence-v1.json` gives, for each
+thread of `thread-act-v2.json`, what the service carries and whether the
+reader can tell the state from it.
 
 ### Inbox and read state
 

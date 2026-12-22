@@ -810,6 +810,12 @@ type ConversationItem struct {
 	LastMessageFrom    string `json:"last_message_from,omitempty"`
 	LastMessagePreview string `json:"last_message_preview,omitempty"`
 	UnreadCount        int    `json:"unread_count,omitempty"`
+	// StateEvidence is the stored signed mails that hold a mail thread's
+	// state, in the thread's order, each with the status this client's own
+	// check gave it (docs/mail-and-chat.md, "A thread's state in the list").
+	// Nil says to read the thread: the service gave none, or
+	// ConversationListParams.StateEvidence did not ask for it.
+	StateEvidence *[]InboxMessage `json:"state_evidence,omitempty"`
 }
 
 // ConversationParticipant is one participant of a conversation: its identity
@@ -838,6 +844,9 @@ type ConversationListParams struct {
 	ConversationType   string
 	ParticipantDID     string
 	ParticipantAddress string
+	// StateEvidence keeps each mail thread's state evidence and checks it
+	// as received mail is checked.
+	StateEvidence bool
 }
 
 func (c *Client) ListConversations(ctx context.Context, limit int) (*ConversationsResponse, error) {
@@ -868,6 +877,25 @@ func (c *Client) ListConversationsWithParams(ctx context.Context, params Convers
 	var out ConversationsResponse
 	if err := c.Get(ctx, path, &out); err != nil {
 		return nil, err
+	}
+	for i := range out.Conversations {
+		item := &out.Conversations[i]
+		if item.StateEvidence == nil {
+			continue
+		}
+		if !params.StateEvidence {
+			item.StateEvidence = nil
+			continue
+		}
+		evidence := &InboxResponse{Messages: *item.StateEvidence}
+		c.markAuthenticatedSenderMessages(evidence)
+		if _, err := c.normalizeMailRows(ctx, evidence, "", true); err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			// Evidence that cannot be checked is none: the thread is read.
+			item.StateEvidence = nil
+		}
 	}
 	return &out, nil
 }

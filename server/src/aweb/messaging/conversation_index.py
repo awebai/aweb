@@ -112,6 +112,8 @@ WITH candidates AS (
 SELECT p.*, (SELECT count(*) > $6::int FROM boundary) AS has_more,
        mail.message_id, mail.first_message_id, mail.status, mail.subject, mail.title,
        mail.from_address, mail.to_alias, mail.to_did,
+       mail.state_question_message_id, mail.state_answer_message_id,
+       mail.state_resolve_message_id, mail.state_opaque,
        COALESCE(mail.from_alias, chat.from_alias) AS from_alias,
        COALESCE(mail.from_did, chat.from_did) AS from_did,
        COALESCE(mail.preview, chat.preview) AS preview,
@@ -124,6 +126,8 @@ LEFT JOIN LATERAL (
            newest.to_alias, newest.to_did, newest.subject,
            LEFT(COALESCE(newest.body, ''), 100) AS preview,
            first.message_id AS first_message_id,
+           c.state_question_message_id, c.state_answer_message_id,
+           c.state_resolve_message_id, c.state_opaque,
            CASE WHEN first.content_mode = 'encrypted_v2' THEN '' ELSE first.subject END AS title,
            CASE WHEN p.kind = 'mail' THEN own.unread_count
                 WHEN newest.to_did = ANY($1::text[]) AND newest.from_did <> ALL($1::text[])

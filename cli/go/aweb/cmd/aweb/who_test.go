@@ -80,7 +80,14 @@ type awebRun struct {
 // pointed at server, so any request it makes is counted.
 func runAweb(t *testing.T, ctx context.Context, bin, dir, serverURL string, env []string, args ...string) awebRun {
 	t.Helper()
+	return runAwebWithInput(t, ctx, bin, dir, serverURL, env, "", args...)
+}
+
+// runAwebWithInput is runAweb with input on standard input.
+func runAwebWithInput(t *testing.T, ctx context.Context, bin, dir, serverURL string, env []string, input string, args ...string) awebRun {
+	t.Helper()
 	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Stdin = strings.NewReader(input)
 	cmd.Dir = dir
 	cmd.Env = append(callerEnvironment(),
 		"HOME="+dir, "USERPROFILE="+dir, "XDG_CONFIG_HOME="+dir, "XDG_STATE_HOME="+dir, "APPDATA="+dir,

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -208,8 +209,11 @@ func TestTheWakeServiceRefuses(t *testing.T) {
 	}
 	mac := service
 	mac.GOOS = "darwin"
-	if _, _, err := mac.Install(ctx); !errors.As(err, &refused) || refused.Code != wakeservice.CodeUnsupervised {
-		t.Fatalf("a broker the manager does not run: %v", err)
+	if _, _, err := mac.Install(ctx); !errors.As(err, &refused) || refused.Code != wakeservice.CodeUnsupervised ||
+		!regexp.MustCompile(`^aweb is already running in a terminal on this machine \(process (\d+)\)\. Stop it \(press Ctrl-C in that terminal, or run kill \d+\), then run:\n\n  aweb wake service install$`).MatchString(refused.Message) {
+		t.Fatalf("a broker the manager does not run (the first-run analysis, J22): %v", err)
+	} else {
+		keepsTheStandard(t, refused.Message)
 	}
 
 	// launchd and systemd know the service by the person, whatever HOME is.
@@ -229,13 +233,19 @@ func TestTheWakeServiceRefuses(t *testing.T) {
 			if _, err := hostWakeService(); !errors.As(err, &not) || not.code != code {
 				t.Fatalf("with %s: %v", name, err)
 			}
+			// The first-run analysis, J24.
+			if want := "This must be run in a terminal of your own, not inside an agent session (" + name + " is set). Open a terminal and run the same command there."; code == "wake_service_inside_instance" && not.message != want {
+				t.Fatalf("with %s: %q, want %q", name, not.message, want)
+			}
 		})
 	}
 }
 
-// Adding the machine starts its wake service and says so in one line; adding
-// it again does nothing and says nothing more. A service that cannot start
-// leaves the machine added, and says both.
+// Adding the machine starts its wake service, and says the machine is added
+// only then, with what to type next; adding it again starts nothing and says
+// the same. A service that cannot run or start leaves the machine added, and
+// the command says "added, but", why and what to run, and exits 1 (the
+// first-run analysis, T4a, J19, J20, J21).
 func TestAddingTheMachineStartsItsWakeService(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
@@ -248,7 +258,7 @@ func TestAddingTheMachineStartsItsWakeService(t *testing.T) {
 	ticks := 0
 	tick := func(context.Context) (machineTickOutput, error) {
 		ticks++
-		return machineTickOutput{Reason: "run aweb machine add in your organisation's directory to run its automations here"}, nil
+		return machineTickOutput{Reason: "run aweb machine add in your organization's directory to run its automations here"}, nil
 	}
 	add := func(service func() (wakeservice.Service, error)) (string, error) {
 		var out bytes.Buffer
@@ -259,26 +269,34 @@ func TestAddingTheMachineStartsItsWakeService(t *testing.T) {
 		return out.String(), err
 	}
 
-	// The machine is added and the service is not started: the command says
-	// both in its one refusal, never a success line alone, and fails, so a
-	// rerun starts the service (aweb-adyx.11.19, item 2, from the customer
-	// walk).
+	notDone := func(t *testing.T, err error, code, want string) {
+		t.Helper()
+		var not *refusal
+		if !errors.As(err, &not) || not.exit != 1 || not.code != code || not.message != want {
+			t.Fatalf("said %v, want exit 1, %s:\n%s", err, code, want)
+		}
+		keepsTheStandard(t, not.message)
+	}
 	cannot := errors.New("the service cannot start here")
 	out, err := add(func() (wakeservice.Service, error) { return wakeservice.Service{}, cannot })
-	if !errors.Is(err, cannot) || out != "" || ticks != 0 ||
-		err.Error() != "This machine is yours, but its wake service did not start: the service cannot start here. Once that is fixed, run aweb machine add again to start it." {
-		t.Fatalf("a service that cannot start: %q, %v, %d timers", out, err, ticks)
+	notDone(t, err, "wake_service_failed", "This machine is added, but aweb could not set up its background service on it.\n"+
+		"the service cannot start here\nWhen that is fixed, run this in your organization's directory to finish adding the machine:\n\n  aweb machine add")
+	if out != "" || ticks != 0 {
+		t.Fatalf("a service that cannot start printed %q, %d timers", out, ticks)
 	}
 	out, err = add(func() (wakeservice.Service, error) {
 		return wakeservice.Service{}, refuse("wake_service_proof", "the proof failed")
 	})
-	var refused *refusal
-	if !errors.As(err, &refused) || refused.code != "wake_service_proof" || refused.exit != 2 || out != "" ||
-		refused.message != "This machine is already yours, but its wake service did not start: the proof failed. Once that is fixed, run aweb machine add again to start it." {
-		t.Fatalf("a refused service: %q, %v", out, err)
+	// A refused service keeps its code (aweb-adyx.11.19, item 2); the step
+	// ran and failed, so the exit is 1.
+	notDone(t, err, "wake_service_proof", "This machine is already added, but aweb could not set up its background service on it.\n"+
+		"the proof failed\nWhen that is fixed, run this in your organization's directory to finish adding the machine:\n\n  aweb machine add")
+	if out != "" {
+		t.Fatalf("a refused service printed %q", out)
 	}
 
-	// A machine that cannot have the service is added all the same.
+	// A machine that cannot have the service is added all the same, and is
+	// told how to run aweb by hand.
 	nowhere := func() (wakeservice.Service, error) {
 		service, err := bareWakeService()
 		service.GOOS = "plan9"
@@ -287,23 +305,48 @@ func TestAddingTheMachineStartsItsWakeService(t *testing.T) {
 	noSystemd := take("linux")
 	noSystemd.Systemd = filepath.Join(t.TempDir(), "none")
 	notRunning := func() (wakeservice.Service, error) { return noSystemd, nil }
-	for _, service := range []func() (wakeservice.Service, error){hostWakeService, nowhere, notRunning} {
-		if out, err := add(service); err != nil || strings.Count(out, "\nWarning: ") != 1 || strings.Contains(out, "The wake service now runs") ||
-			!strings.HasSuffix(out, "The timer that runs the organisation's automations is not installed either.\n") || ticks != 0 {
-			t.Fatalf("a machine without the service: %q, %v, %d timers", out, err, ticks)
+	const unsupported = "This machine is already added, but aweb could not set up its background service on it.\n" +
+		"This machine has neither launchd nor systemd, so aweb cannot keep itself running in the background. Run this in a terminal of your own and leave it open, with the full path of your Node.js in place of NODE:\n\n  aweb wake run --framework-node NODE"
+	for _, service := range []func() (wakeservice.Service, error){nowhere, notRunning} {
+		out, err := add(service)
+		notDone(t, err, wakeservice.CodeUnsupported, unsupported)
+		if out != "" || ticks != 0 {
+			t.Fatalf("a machine without the service printed %q, %d timers", out, ticks)
 		}
 	}
+	var not *refusal
+	if _, err := add(hostWakeService); !errors.As(err, &not) || not.exit != 1 || not.code != codeWakeServiceHome ||
+		!strings.HasPrefix(not.message, "This machine is already added, but aweb could not set up its background service on it") || !strings.HasSuffix(not.message, "\n  aweb machine add") {
+		t.Fatalf("under another HOME: %v", err)
+	}
 
+	// A service that is installed and does not start says why, and its own
+	// step, aweb wake service install, would start it without the timer:
+	// the step machine add prints is machine add again, which the next add
+	// below follows, and that add installs the timer (aweb-expert-reviewer's
+	// return of PR 562, round 3).
+	_, err = add(func() (wakeservice.Service, error) {
+		return wakeservice.Service{}, refuse(wakeservice.CodeNotRunning, "aweb's background service is installed but did not start. To see why, read its log. When that is fixed, run:\n\n  aweb wake service install")
+	})
+	notDone(t, err, wakeservice.CodeNotRunning, "This machine is already added, but aweb could not set up its background service on it.\n"+
+		"aweb's background service is installed but did not start. To see why, read its log. When that is fixed, run this in your organization's directory to finish adding the machine:\n\n  aweb machine add")
+	if ticks != 0 {
+		t.Fatalf("a service that did not start installed %d timers", ticks)
+	}
+
+	const added = "This machine is already added: the agents it runs answer to you. aweb runs in the background on it, so mail reaches your agents.\n" +
+		"Run aweb machine add in your organization's directory to run its automations here.\n" +
+		"Next, in your organization's directory, start an agent:\n\n  aweb spawn aweb-agent\n"
 	service := take("darwin")
 	selected := func() (wakeservice.Service, error) { return service, nil }
 	out, err = add(selected)
-	if err != nil || !strings.Contains(out, "already yours") || strings.Count(out, "The wake service now runs") != 1 || strings.Count(out, "\n") != 3 ||
-		!strings.HasSuffix(out, "Run aweb machine add in your organisation's directory to run its automations here.\n") || ticks != 1 {
+	if err != nil || out != added || ticks != 1 {
 		t.Fatalf("add: %q, %v, %d timers", out, err, ticks)
 	}
+	keepsTheStandard(t, out)
 	managerCalls(t)
 	out, err = add(selected)
-	if calls := managerCalls(t); err != nil || strings.Count(out, "\n") != 2 || len(calls) != 0 || ticks != 2 {
+	if calls := managerCalls(t); err != nil || out != added || len(calls) != 0 || ticks != 2 {
 		t.Fatalf("add again: %q, %v, calls %q", out, err, calls)
 	}
 
@@ -314,9 +357,8 @@ func TestAddingTheMachineStartsItsWakeService(t *testing.T) {
 	t.Setenv("PATH", pathWithoutNode(t, filepath.SplitList(fullPath)[0]))
 	tick = hostMachineTick
 	out, err = add(selected)
-	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
-	if err != nil || !strings.Contains(out, "already yours") ||
-		!strings.HasPrefix(lines[len(lines)-1], "Warning: the organisation's automations cannot run here: the framework bundle failed its proof at step interpreter: no node on PATH") {
+	if err != nil || !strings.Contains(out, "already added") ||
+		!strings.Contains(out, "\nWarning: the organization's automations cannot run here: the framework bundle failed its proof at step interpreter: no node on PATH") {
 		t.Fatalf("a machine with no node: %q, %v", out, err)
 	}
 
@@ -328,10 +370,30 @@ func TestAddingTheMachineStartsItsWakeService(t *testing.T) {
 	failed := &refusal{code: "machine_tick", message: "launchctl bootstrap failed", exit: 1}
 	tick = func(context.Context) (machineTickOutput, error) { return machineTickOutput{}, failed }
 	out, err = add(selected)
+	var refused *refusal
 	if !errors.As(err, &refused) || refused.code != "machine_tick" || refused.exit != 1 || out != "" ||
-		refused.message != "This machine is already yours and its wake service runs, but the timer of the organisation's automations was not installed: launchctl bootstrap failed. Once that is fixed, run aweb machine add again to install it." {
+		refused.message != "This machine is already added and aweb runs in the background on it, but the timer that runs the organization's automations was not installed: launchctl bootstrap failed. Once that is fixed, run aweb machine add again to install it." {
 		t.Fatalf("a timer that cannot be installed: %q, %v", out, err)
 	}
+}
+
+// A service the manager starts but whose broker never runs says so, where
+// its log is and what to run once fixed (the first-run analysis, J23).
+func TestAWakeServiceThatDoesNotStartSaysWhereToLook(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	take := wakeServiceWorld(t, ctx)
+	t.Setenv("HOME", canonicalDir(t))
+	service := take("darwin")
+	service.Broker = func() (wakeservice.Daemon, error) { return wakeservice.Daemon{}, nil }
+	var refused *wakeservice.Error
+	_, _, err := service.Install(ctx)
+	want := "aweb's background service is installed but did not start. To see why, read its log in "
+	if !errors.As(err, &refused) || refused.Code != wakeservice.CodeNotRunning || !strings.HasPrefix(refused.Message, want) ||
+		!strings.HasSuffix(refused.Message, ". When that is fixed, run:\n\n  aweb wake service install") {
+		t.Fatalf("said %v, want it to start %q", err, want)
+	}
+	keepsTheStandard(t, refused.Message)
 }
 
 // A launchd query that fails, other than launchd's "no such job", leaves the
@@ -423,7 +485,7 @@ func TestRemovingTheWakeServiceWhereTheFrameworkCannotRun(t *testing.T) {
 	}
 	t.Setenv("PATH", pathWithoutNode(t, filepath.SplitList(os.Getenv("PATH"))[0]))
 	out, err := remove(service, removeHostMachineTick)
-	if err != nil || !strings.HasPrefix(out, "The wake service is removed.\nWarning: the timer of the organisation's automations was not checked: ") {
+	if err != nil || !strings.HasPrefix(out, "The wake service is removed.\nWarning: the timer of the organization's automations was not checked: ") {
 		t.Fatalf("no node: %q, %v", out, err)
 	}
 	if _, err := os.Stat(service.UnitPath()); !errors.Is(err, os.ErrNotExist) {
@@ -435,7 +497,7 @@ func TestRemovingTheWakeServiceWhereTheFrameworkCannotRun(t *testing.T) {
 		t.Fatalf("no node, --json: %q, %v", out, err)
 	}
 
-	failed := &refusal{code: "machine_tick", message: "the timer that runs the organisation's automations: launchctl bootout failed", exit: 1}
+	failed := &refusal{code: "machine_tick", message: "the timer that runs the organization's automations: launchctl bootout failed", exit: 1}
 	out, err = remove(service, func(context.Context) (bool, error) { return false, failed })
 	if !errors.Is(err, failed) || out != "There is no wake service to remove.\n" {
 		t.Fatalf("a timer that cannot be removed: %q, %v", out, err)
@@ -457,7 +519,8 @@ func TestARefusedNodeIsNotFixedByInstallingAwebAgain(t *testing.T) {
 	}
 	bundle := framework
 	bundle.Launcher = filepath.Join(t.TempDir(), "aweb-framework")
-	if _, err := wakeServiceOf(bin, bundle); err == nil || !strings.HasSuffix(err.Error(), "install aweb again") {
+	if _, err := wakeServiceOf(bin, bundle); err == nil || !strings.HasPrefix(err.Error(), "aweb's installed files did not pass their check (") ||
+		!strings.HasSuffix(err.Error(), "Install aweb again, the way you installed it first.") || strings.Contains(err.Error(), "bundle") {
 		t.Fatalf("a refused bundle: %v", err)
 	}
 }

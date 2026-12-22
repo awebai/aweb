@@ -93,7 +93,7 @@ func newMailShowCmd() *cobra.Command {
 					}
 					return json.NewEncoder(cmd.OutOrStdout()).Encode(export)
 				}
-				return printOutput(cmd, resp, formatMailExactMessage)
+				return printOutput(cmd, resp, func(v any) string { return formatMailShowResponse(v.(*awid.InboxResponse), "", mailSelectionOf(cmd)) })
 			}
 			resp, state, notice, err := showConversation(ctx, c, conversationID, limit, newest)
 			if err != nil {
@@ -117,7 +117,7 @@ func newMailShowCmd() *cobra.Command {
 			return printOutput(cmd, mailThreadAnswer{resp, state}, func(any) string {
 				visible := *resp
 				visible.Messages = filterVisibleMessages(resp.Messages, isLine)
-				return formatMailShowResponse(&visible, notice) + formatThreadState(state)
+				return formatMailShowResponse(&visible, notice, mailSelectionOf(cmd)) + formatThreadState(state)
 			})
 		},
 	}
