@@ -109,12 +109,12 @@ func TestAddingTheMachineInItsOrganisationRunsTheOrganisationsAutomations(t *tes
 	ctx := t.Context()
 
 	elsewhere, err := installMachineTick(ctx, c.framework, canonicalDir(t))
-	if err != nil || elsewhere.Installed || elsewhere.lines() != "Run aweb machine add in your organisation's directory to run its automations here.\n" {
+	if err != nil || elsewhere.Installed || elsewhere.lines() != "Run aweb machine add in your organization's directory to run its automations here.\n" {
 		t.Fatalf("outside an organisation: %+v, %v", elsewhere, err)
 	}
 	personal := organisationDirectory(t, "organization: github.com/acme/org\n")
 	unnamed, err := installMachineTick(ctx, c.framework, personal)
-	if err != nil || unnamed.Installed || !strings.HasSuffix(unnamed.Reason, "; run aweb machine add in your organisation's directory to run its automations here") {
+	if err != nil || unnamed.Installed || !strings.HasSuffix(unnamed.Reason, "; run aweb machine add in your organization's directory to run its automations here") {
 		t.Fatalf("a directory that names no machine: %+v, %v", unnamed, err)
 	}
 	if _, err := os.Stat(unit); !errors.Is(err, os.ErrNotExist) || len(registered(t)) != 0 {
@@ -130,7 +130,7 @@ func TestAddingTheMachineInItsOrganisationRunsTheOrganisationsAutomations(t *tes
 	if err != nil || !ticked.Installed || ticked.Directory != org || ticked.Machine != "product/build-1" || len(ticked.Warnings) != 0 {
 		t.Fatalf("in the organisation's directory: %+v, %v", ticked, err)
 	}
-	if ticked.lines() != "The automations of the organisation in "+org+" now run here, as product/build-1.\n" {
+	if ticked.lines() != "The automations of the organization in "+org+" now run here, as product/build-1.\n" {
 		t.Fatalf("what the add says: %q", ticked.lines())
 	}
 	content, err := os.ReadFile(command)

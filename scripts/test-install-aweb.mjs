@@ -13,7 +13,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -143,7 +143,10 @@ let homes = 0;
 function install({ url, version = VERSION, env = {}, path = process.env.PATH, files = {}, installer = INSTALLER } = {}) {
   const home = join(root, `home-${++homes}`);
   mkdirSync(home, { mode: 0o700 });
-  for (const [name, content] of Object.entries(files)) writeFileSync(join(home, name), content);
+  for (const [name, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(home, name)), { recursive: true });
+    writeFileSync(join(home, name), content);
+  }
   const variables = { HOME: home, PATH: `${nodeBin}:${path}`, CURL_CA_BUNDLE: ca, ...env };
   if (url !== undefined) variables.AWEB_RELEASE_BASE_URL = url;
   // null: no AWEB_VERSION at all.
@@ -172,6 +175,39 @@ test('the release for this platform is downloaded, verified and installed, and a
     env: { HOME: first.home, PATH: `${nodeBin}:${process.env.PATH}`, CURL_CA_BUNDLE: ca, AWEB_RELEASE_BASE_URL: url, AWEB_VERSION: VERSION } });
   assert.equal(again.status, 0, again.stderr);
   assert.equal(readlinkSync(first.link), join(first.release, 'aweb'));
+});
+
+// The wake service's unit, where this platform's manager reads it
+// (internal/wakeservice Host.UnitPath), and the line aweb writes into it.
+const WAKE_UNIT = process.platform === 'darwin' ? 'Library/LaunchAgents/ai.aweb.standing-wake.plist' : '.config/systemd/user/ai.aweb.standing-wake.service';
+const OWNED = '<!-- Written by aweb wake service install; rerun it to update this unit, and aweb wake service remove to remove it. -->\n';
+
+// An upgrade reruns the owned wake service from the new release, so the
+// service runs the new release and today's Node.js (aweb-aeih,
+// docs/design/aweb-cli.md section 2.8.1, Upgrades). Without an owned unit,
+// including a unit aweb did not write, it changes nothing.
+test('an install touches no wake service unless aweb wrote one', () => {
+  const url = release('no-wake');
+  for (const files of [{}, { [WAKE_UNIT]: 'someone else\'s unit\n' }]) {
+    const run = install({ url, files });
+    assert.equal(run.status, 0, run.stderr);
+    assert.doesNotMatch(run.stdout + run.stderr, /wake service/);
+  }
+});
+
+// Where the rerun is refused (here: HOME is not the person's own, which the
+// wake service refuses), the install says the service still runs the
+// previous release, prints the one command that updates it, and fails: the
+// upgrade is not finished.
+test('an upgrade reruns the owned wake service, and says so when that is refused', () => {
+  const url = release('owned-wake');
+  const run = install({ url, files: { [WAKE_UNIT]: OWNED } });
+  assert.equal(run.status, 1, `${run.stdout}${run.stderr}`);
+  assert.match(run.stdout, new RegExp(`aweb ${VERSION.replaceAll('.', '\\.')} is installed`));
+  assert.match(run.stdout, /Updating the wake service/);
+  assert.match(run.stderr, /wake_service_home|your own HOME/);
+  assert.match(run.stderr, new RegExp(`the wake service still runs the previous version of aweb\\. Run this in your own terminal:\\n  ${join(run.home, '.local', 'bin', 'aweb').replaceAll('.', '\\.')} wake service install`));
+  assert.equal(realpathSync(run.link), join(run.release, 'aweb'));
 });
 
 test('a release without its checksums, or whose files do not match them, is refused before anything is installed', () => {

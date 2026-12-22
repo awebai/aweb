@@ -20,9 +20,12 @@ souls it has and what each soul can do.
 The first-line conventions in this document apply only to mail whose
 signature verifies and whose sender is the conversation's agent
 participant. This rule applies to `parent:`, `view:`, `thinking:`,
-`state:`, `starting:`, `title:` and `moved:`. An app shows mail as an
-ordinary message when either check fails. It cannot change the thread's
-title, parent, view, work state or move target on the strength of that mail.
+`points:`, `state:`, `starting:`, `agent:`, `task:`, `title:`, `moved:` and
+`dropped:`. An app shows mail as an ordinary message when either check
+fails. It cannot change the thread's title, parent, view, points, work
+state, agents, Task or move target on the strength of that mail.
+The one exception is the person's rename: a verified mail of the person
+whose whole body, trimmed, is one `title: ` line ("The quiet lines").
 
 ## A thread
 
@@ -128,16 +131,79 @@ What an app does with it:
 
 The organisation chooses which threads are on top.
 
+## Who may hold a top-level thread
+
+Which agents may hold a top-level thread with the person (a thread with no
+parent) is a fact of their soul, in its `soul.yaml`:
+
+```yaml
+threads: { topLevel: true }
+```
+
+It is a boolean: `true`, the soul's agents may hold one; `false`, they may
+not. A soul without the key says nothing: not known, never `false`. Any other
+value, and any other key under `threads:`, is refused as every bad soul key
+is ([souls-and-instances.md](souls-and-instances.md)). Each team has at least
+one soul with `true`: its coordinator.
+
+- **What a client reads.** An agent's row of `aweb status --json` has
+  `topLevelThreads`, `true` or `false`, when the agent's soul has the key:
+  the value of the soul as it was spawned
+  ([the row](desktop-cli-api.md#row-top-level-threads)). The row has no
+  `topLevelThreads` when the soul has no key, and for an agent spawned before
+  aweb knew the key: not known, never `false`, and the client decides by its
+  own rule. The text of `aweb status` does not show
+  it.
+- **What `aweb org check` says.** After the file is valid, it reads the souls
+  each team offers, from this host's cache only: it reaches no remote, changes
+  nothing in the cache, and reads each repository at the head this host last
+  read. It warns, and does not fail, for each team of `aweb-org.yaml` that
+  lists souls and none of them with `threads.topLevel: true`:
+  `Warning: team <team>: no soul may hold top-level threads.` A team that
+  lists no soul gets no warning. When a team may take a soul from a repository
+  or a package this host has not read (a start of an agent here reads it), the
+  check says `Not checked: whether team <team> has a soul that may hold
+  top-level threads: this host has not read <what>.`, and exits 0. Under
+  `--json`, `warnings` holds each warning, and `top_level_threads` the read:
+  `{"teams": [{"team", "topLevelThreads", "unread"}]}`, where
+  `topLevelThreads` is `null` and `unread` names what was not read for a team
+  that is not known, or `{"teams": null, "error": {"code", "message"}}` when
+  the souls could not be read at all.
+- **Nothing enforces it.** The field only says the fact: an app uses it to
+  decide where a thread goes, and no client refuses a thread by it.
+- **The thread an agent works for.** `oats spawn --for-thread
+  <conversation_id>` with `--thread-title <title>` (the agent opens its own
+  thread under that one) or `--doing <what it does there>` (it opens none,
+  and `--for-task <slug>` may name its Task) records the tie in the agent's
+  home, for its whole life. An `aweb status --json` row says it as
+  `forThread`, and the agent's state at that read as `liveState`
+  (`working`, `idle`, `stopped`, `failed`, or `null` for not known), so an
+  app can draw the agent in that thread's panel
+  ([the rows](desktop-cli-api.md#row-for-thread)).
+
+## A points update
+
+A points update is a mail of the agent in the thread whose body, after any
+white space at its start, begins with the eight characters `points: `
+(lowercase, a colon, one space). Every line after the first is the thread's
+list of points, as the app draws it. What the list holds is the app's: this
+page fixes only the key. It is never a message of the thread, never its last
+line, and it never marks the thread unread. The newest update with a list
+holds. A line break is LF; CRLF counts as LF.
+
 ## The quiet lines: a thread's state, a thread that starts, a thread's title
 
-Three more mails with a marked first line, like the parent line. Each is a
+More mails with a marked first line, like the parent line. Each is a
 mail in a thread's conversation whose body, after any white space at its
 start, begins with its key (lowercase, a colon, one space). Every line after
-the first is dropped. It is never a message of the thread, never its last
+the first is dropped, but for the one second line that `state: ` and
+`agent: ` name below: a reader that knows only the first line still reads
+the line. It is never a message of the thread, never its last
 line, and it never marks the thread unread. The newest line of its key
 holds. It folds no thinking lines and ends no wait. A line break is LF; CRLF
 counts as LF. An app that does not draw one shows it as a message, so an
-agent sends one only where its app draws it.
+agent sends one only where its app draws it. The person's one-line
+`title: ` rename does not close an open question.
 
 **`state: `** After the verification and participant checks, read one
 word after the key, `working`, `waiting` or `idle`. Drop a line with a
@@ -148,6 +214,21 @@ or nothing. A thinking line and a live draft are signs of `working` too.
 The app decides how long it shows that state. An agent message clears
 `working` and leaves `waiting` as it is.
 
+A waiting line names what it waits for in its second line. That line, with
+the white space at both ends taken off, is `on: ` and one thing:
+
+| The second line | What the thread waits for | The ID's form |
+| --- | --- | --- |
+| `on: thread:<conversation_id>` | another thread | a lowercase UUID |
+| `on: agent:<name>` | an agent that has the work | `^[a-z0-9][a-z0-9-]{0,63}$` |
+| `on: task:<slug>` | a Task | `^[a-z0-9][a-z0-9-]{0,63}$`, never `none` |
+
+A second line that is missing, of another form, or `on: task:none` names
+nothing: the line is still a waiting line, with its note. The wait ends
+when the thing that it names ends. A thread never waits for the person
+with a line: an open question says that. `working` and `idle` have no
+second line.
+
 **`starting: `** Check the agent participant of the parent conversation.
 After the key comes `<the new agent's name> | <title>`. Split at the first
 ` | `, with each
@@ -157,9 +238,31 @@ the parent with that title and "Starting", until a thread of that agent with
 that parent exists or the app ends its starting display.
 
 **`title: `** After the key comes the new title. Trim it and cut it to
-60 characters. Drop an empty title. The newest line from the verified
-agent participant sets the app's display title. The mail subject stays
-the one set by the first message.
+60 characters. Drop an empty title. The newest line sets the app's display
+title: a line of the verified agent participant, or the person's rename, a
+verified mail of the person whose whole body, trimmed, is that one line,
+which the person's app sends. The mail subject stays the one set by the
+first message. A rename by the person is an act: the agent does not answer
+it.
+
+**`agent: `** An agent that works for the thread and opens no thread of its
+own (a developer, a reviewer, a helper). After the key comes
+`<the agent's name> | <what it does there>`. Split at the first ` | `, with
+each part trimmed, what it does cut at 60 characters. A line with no ` | `,
+an empty name or nothing that it does is dropped. Its second line is
+optional: with the white space at both ends taken off, `task: ` and the slug
+of the agent's Task (`^[a-z0-9][a-z0-9-]{0,63}$`). The thread's own agent is
+never an agent line of it. Each name's newest line holds.
+
+**`task: `** The Task of the thread. After the key comes a Task's slug
+(`^[a-z0-9][a-z0-9-]{0,63}$`) or `none`, which says that the thread has no
+Task. Any other value is dropped. The newest line holds.
+
+**`dropped: `** The thread's matter was dropped, and why. After the key
+comes the reason: the rest of the first line, trimmed, cut at 120
+characters. A line with no reason is dropped. The newest line holds. An
+agent sends it before it resolves a thread whose work is not done; a message
+of the person after it makes it stale, and the matter is open again.
 
 ## A thread that moved
 

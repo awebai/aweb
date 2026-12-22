@@ -84,8 +84,10 @@ the signed-timestamp age limit. An encrypted envelope carries its own
 `expires_at`, at most five minutes after it was made: an exact encrypted retry
 after that is refused with 422 `request_invalid` ("encrypted envelope expired"). A
 changed artifact under an id already stored is refused with 409
-("message_id already exists for a different signed message"; a federated
-send's reason is `federation_message_replay_conflict`) once it passes the
+("message_id already exists for a different signed message"; for a federated
+send the recipient's service refuses with the reason
+`federation_message_replay_conflict`, which the sender's service relays in
+its own 409 detail) once it passes the
 freshness and admission checks; a stale changed artifact can be refused with
 422 first.
 
@@ -128,7 +130,7 @@ settled by the read of the message by its ID (`GET /v1/messages/{id}`).
 |---|---|---|
 | `sent` | The service stored the mail now, or answered an exact retry with its stored result. | 0 |
 | `sent_before` | The ID is taken, or the service refused the send, and the read by ID shows this mail: the same sender, conversation and body, and for a thread act the same act (for a question, the same choices and version). For a new thread: the same sender, recipient, subject and body. Nothing was sent again. | 0 |
-| `sent_before_body_not_compared` | As `sent_before`, but the stored mail is encrypted: its sender and its conversation (or recipient) are compared, its body is not. | 0 |
+| `sent_before_body_not_compared` | As `sent_before`, but the stored mail is encrypted and this client cannot open its own copy of it (its encryption key is no longer in this home): its sender and its conversation (or recipient) are compared, its body is not. One line on stderr says so, and why. | 0 |
 | `conflict` | Another message has the ID: another sender, conversation, recipient, subject, body or act. Nothing was sent. Code `message_id_conflict`. Send this mail under a new ID. | 2 |
 | `unknown` | The outcome cannot be told: no answer, a 5xx, or a 409 for the ID whose read fails, is missing (404) or does not verify. Code `unknown_outcome`. Run the same command again under the same ID. | 75 |
 
@@ -142,8 +144,9 @@ none for a new thread. A `conflict` or an `unknown` also has `error` (`code`,
 chooses the ID, and the answer has no `result`.
 
 - **A refusal is read once.** Only the 409 "message_id already exists for a
-  different signed message" (`federation_message_replay_conflict` for a
-  federated send) is about the ID. Every other refusal (a 4xx answer, such as
+  different signed message" (for a federated send, the 409 "Federated mail
+  delivery to ORIGIN failed: federation_message_replay_conflict" that the
+  sender's service relays) is about the ID. Every other refusal (a 4xx answer, such as
   a 403 when the recipient no longer admits the sender, a 409
   `conversation_exists` or "The stored chat participants differ") says nothing
   about an earlier send under the same ID: the service checks admission
@@ -156,7 +159,9 @@ chooses the ID, and the answer has no `result`.
 - **A retry in the same second** says `sent`: the signed timestamp has whole seconds, so it is the same signed bytes, which the service answers with the first send's stored result. It is still one message.
 - **Encrypted mail.** Each attempt is a fresh envelope, so a retry after the
   first envelope's `expires_at` is a fresh artifact under the same ID, settled
-  the same way.
+  the same way. The sender's envelope wraps its key for the sender too, so the
+  client opens the stored mail and compares the subject and body as for
+  plaintext: another body is a `conflict`.
 - **A person as the sender** (`--human ID --human-domain DOMAIN` on `mail
   send` and `mail answer`) is the same. The stored mail of a
   person names its sender by the person's stable ID; the signed payload names
@@ -246,7 +251,10 @@ is the last actual message activity, not a conversation settings change.
 the whole thread, excluding the authenticated identity's own sends. Listing
 never changes `read_at`. Existing participant arrays and previews remain
 available. `participants` lists the thread's participant labels from its
-participant records, in `participant_details` order.
+participant records, in `participant_details` order. Over HTTP each mail item
+also has `state_evidence`: the stored signed mails that hold the thread's
+state ("A thread's state in the list", below). MCP `list_threads` leaves it
+out, because its reader verifies no signature.
 
 `participant_details` binds each participant's display metadata to its identity:
 `{participant_ref: {kind: "native", did: "did:aw:…"}, alias, address}`.
@@ -533,6 +541,12 @@ draft that waits.
 A draft exists only in a plaintext conversation, so the server has read its
 text. The reply that replaces drafts is therefore never encrypted:
 `aweb mail reply --draft-message-id` refuses `--e2ee` before any request.
+`aweb mail draft` sends no draft into a conversation that does not read as
+plaintext. It reads the conversation's stored rows, as `mail send` does for a
+continuation, before the first draft of each message ID. When the conversation
+is end-to-end encrypted, or its encryption cannot be read, it sends nothing.
+It says why once, and with `--stdin` it drops that message ID's later drafts
+without another word.
 
 ### Parent threads
 
@@ -767,6 +781,62 @@ on the thread's state. `aweb mail threads --state --json` answers the same
 state for each thread. Thread actions in encrypted conversations are
 currently refused before sending.
 
+### A thread's state in the list
+
+A list of threads can tell each thread's state from one read. Each mail item
+of `GET /v1/conversations` has `state_evidence`: the stored mails that hold
+the thread's state, in the thread's order, each as the message read returns
+it, with its `signed_payload` and `signature` as they were stored. There are
+at most three. The service decides nothing. It points at:
+
+- the thread's current question, the last ask that counted;
+- the mail that closed it: the choice, the withdrawal, the `answered_by` act
+  with the words it names, the person's words for a v1 question, or the
+  person's resolve that dropped it;
+- the resolve that holds, while the thread is resolved; and, when no question
+  was ever asked, the thread's first mail, which shows the pair that the
+  resolve stands on.
+
+The service chooses them as mail is stored, by the rules above, from the
+typed fields of each signed payload whose own signature verifies. It never
+reads a body. `state_evidence` is `[]` for a thread with no act that counts,
+and `null` when the service cannot point: the thread holds encrypted mail,
+the state would need more than three mails, or the row is a chat or a mail
+with no conversation.
+
+The reader verifies each mail as it verifies received mail and works the
+state out by the same rules as from a whole read. It takes the result only
+when every carried mail counts in it. In every other case it reads the
+thread, as before: `state_evidence` is absent or `null`, a mail's status is
+not `verified` or `verified_custodial`, or a carried act does not count. So a
+forged or altered mail, or a wrong pointer, can only cost a read: it never
+gives a state. The state from the list has the thread's current question
+only; earlier questions are in the thread.
+
+The signatures prove that each carried mail is genuine. They do not prove
+that the service pointed at the newest acts: a service that leaves out a
+later question or resolve shows an older state until the thread is opened,
+and opening the thread is the authoritative read. A client never takes the
+list's state for proof.
+
+Two limits follow from what the service can see, as instances of this. It points by signatures
+alone, so a mail that every reader's check refuses for another reason (a key
+that its sender no longer has) is still pointed at, and that row is read from
+its thread. And the reader checks only the carried mails: an older act whose
+status is unsettled leaves a whole read unknown from there, while the list
+still tells the state that the newer mails give. A command that acts on a
+thread (`ask`, `answer`, `answered`, `withdraw`, `resolve`, `reopen`) always
+reads the whole thread first.
+
+The pointers are kept per conversation
+(`conversations.state_question_message_id`, `state_answer_message_id`,
+`state_resolve_message_id`, `state_opaque`). A mail stored behind a later
+one, by receipt time, makes the service choose them again from the whole
+thread. Existing threads are filled in batches before the service is ready.
+The vector `docs/vectors/thread-state-evidence-v1.json` gives, for each
+thread of `thread-act-v2.json`, what the service carries and whether the
+reader can tell the state from it.
+
 ### Inbox and read state
 
 Read unread mail:
@@ -885,7 +955,7 @@ an agent.
 
 ### A program's copy of a person's mail
 
-`aweb mail sync --json --team T --human DID --human-domain D [--since CURSOR]`
+`aweb mail sync --json --team T --human DID --human-domain D [--since CURSOR] [--keepalive]`
 runs one program stream for the retained signed-in person and their connected
 team. It uses the passive participant mail-change watch above and its verified
 reads. Custody reopens for signatures, and the process refuses a change of
@@ -895,7 +965,8 @@ Stdout is JSON lines. A `ready` line names the team and format version `v: 1`.
 A `mail` line carries a verified conversation message under `mail`, without
 signed payload, signature, or encrypted envelope. Apply each row by
 `message_id` so replay is safe. A `withheld` line names a message that cannot
-be verified or read, by `message_id` and `conversation_id`, with no content.
+be verified or read, by `message_id`, `conversation_id` and the service's
+`created_at`, with no content.
 Its `code` says why: a decryption error (`encryption_key_missing`, which
 restoring the identity's encryption keys can fix, or `decrypt_failed`), or the
 message's verification status (`failed`, `identity_mismatch`, `unverified`,
@@ -904,18 +975,49 @@ without `--since`) evaluates it again, so a restored key recovers it. A
 message whose verification evidence is temporarily unreadable is not reported;
 the sync retries it, waiting longer after each attempt, up to a minute.
 Ignore any line type you do not know: later versions may add some within
-`v: 1`. A `synced` line carries a cursor after the
+`v: 1`.
+
+A `thread` line carries a thread's row under `thread`, as `aweb mail threads
+--json` lists it, for a program's list of threads: its `conversation_id`,
+`status`, participants, `first_message_id`, `last_message_at` and
+`unread_count`. It leaves out what the service says of the thread's mails and
+nobody checked: the preview, the last sender and the subject. It has a `title`
+only when this process holds the thread's first mail verified; with none, keep
+the title you have. The process prints the person's threads after `ready`, and
+a thread's line before the first `mail` or `withheld` line of a thread it has
+not printed. Each list after the first reads the threads newest mail first,
+down to the newest mail of the list before, and prints those whose row
+changed; a row that changed with no new mail is printed when it is next read. Apply each by `conversation_id`: a later line replaces an earlier
+one. A list of threads that cannot be read is an `error` line with code
+`read_failed` and no `id`; the mail lines go on.
+
+A `synced` line carries a cursor after the
 preceding mail rows have been written to the program. Store it with those
 rows, then pass it as `--since` to resume for the same person, issuer, team
 and service. A reset starts one authorized history read and can safely
 repeat if interrupted.
 
-Stdin accepts a JSON line for each send.
+With `--keepalive`, the process prints `{"type":"keepalive"}` when it hears
+the server (a change, or the stream's heartbeat) and has printed no line for
+25 seconds, as `aweb events stream --json --keepalive` does. A program that
+reads no line for much longer knows that the process or its connection is
+stuck, and can start it again from its last cursor.
+
+Stdin accepts a JSON line for each send, and `{"op":"sync"}` to ask for a
+catch-up now.
 
 ```json
 {"op":"send","id":"1","to":"NAME","subject":"TITLE","body":"TEXT"}
 {"op":"send","id":"2","conversation_id":"C","body":"TEXT"}
+{"op":"sync"}
 ```
+
+The change watch already brings every mail, so a catch-up reads only the
+list of threads again, with the same checks of the selected person,
+membership and service as a send. It prints a `thread` line for each thread
+whose row changed, then repeats the last `synced` line. Before the first
+`synced` line it repeats none; a list that cannot be read is an `error` line
+with code `read_failed` and no `synced` line. A `sync` op has no other field.
 
 The process replies with `sent` and the exact `id`, `message_id`, and
 `conversation_id`, or with `error`, `id` when available, and `code`.
@@ -923,6 +1025,15 @@ The process replies with `sent` and the exact `id`, `message_id`, and
 `refused` reports a service refusal, and `unknown_outcome` means the service
 did not confirm delivery. Read the current conversation before retrying an
 uncertain send. A line is limited to 256 KiB and an ID to 64 bytes.
+
+A send may choose the mail's message ID with `"message_id":"UUID"`, a
+lowercase UUID. Given again under that ID it never makes a second mail (see
+"A send that never makes a second message"): its `sent` line has a `result` of
+`sent`, `sent_before` or `sent_before_body_not_compared`, with the
+conversation the mail is in. Another mail under the ID is an `error` with code
+`message_id_conflict` and `result: conflict`; an outcome that cannot be told is
+`unknown_outcome` with `result: unknown`. Both carry the `message_id`, and the
+`conversation_id` when it is known.
 Stable-ID recipients use the verified sending-team binding from direct mail
 send. The process sends plaintext and refuses continuations where plaintext
 mode cannot be established. Stdin EOF and SIGTERM end the process.

@@ -700,7 +700,7 @@ func TestPersonInboxContinuesAsThePerson(t *testing.T) {
 		HasMore:    true,
 		NextCursor: "c2",
 	}
-	got := formatMailInbox(page, inboxContinuation{human: "did:aw:person", humanDomain: "person.example", showAll: true, limit: 1})
+	got := formatMailInbox(page, inboxContinuation{mailSelection: mailSelection{human: "did:aw:person", humanDomain: "person.example"}, showAll: true, limit: 1})
 	want := "Continue with: aweb mail inbox --human did:aw:person --human-domain person.example --show-all --limit 1 --cursor c2\n"
 	if !strings.HasSuffix(got, want) {
 		t.Fatalf("inbox page ends %q, want %q", got, want)

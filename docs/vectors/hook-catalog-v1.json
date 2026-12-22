@@ -1,6 +1,6 @@
 {
   "name": "hook-catalog-v1",
-  "status": "frozen (aweb-acgh.16.1); from the first deployment any payload change is a new catalog version (decision 93)",
+  "status": "frozen (aweb-acgh.16.1); from the first deployment any payload change is a new catalog version (decision 93). Amended in place before any deployment (aweb-aeir): refusal codes run_expired, run_withdrawn and member_removed. From this amendment on, Logs is upgraded with or before Secrets.",
   "catalog": {
     "id": "aweb.hooks",
     "version": 1
@@ -371,7 +371,10 @@
             "audit_target_unavailable",
             "audit_delivery_stalled",
             "runner_unavailable",
-            "job_not_allowed"
+            "job_not_allowed",
+            "run_expired",
+            "run_withdrawn",
+            "member_removed"
           ],
           "required": false
         },

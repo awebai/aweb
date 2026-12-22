@@ -303,8 +303,8 @@ func (check *parentCheckState) text() string {
 	return fmt.Sprintf("Parent line %s could not be verified now (%s), so the parent may be out of date.\n", termtext.Line(check.MessageID), termtext.Line(check.Status))
 }
 
-// checkParentLine checks one parent line. Tests give the answers.
-var checkParentLine = verifiedParentAgent
+// parentLineCheck checks one parent line's sender (verifiedParentAgent).
+type parentLineCheck func(ctx context.Context, c messaging, message awid.InboxMessage, sender, other string) parentProof
 
 // verifiedParentAgent checks that the thread's own agent sent a parent line.
 func verifiedParentAgent(ctx context.Context, c messaging, message awid.InboxMessage, sender, other string) parentProof {
@@ -394,6 +394,12 @@ func parentAgentIdentity(who whoAnswer, sender string) bool {
 // state names the line (parent_check) until a verified line after it sets or
 // clears the parent. Only a verified line is a line: any other stays mail.
 func foldThreadParents(ctx context.Context, c messaging, id string, rows []awid.InboxMessage, indexed *awid.ConversationItem, state *threadState) {
+	foldParentLines(ctx, c, id, rows, indexed, state, verifiedParentAgent)
+}
+
+// foldParentLines is foldThreadParents over what check answers for each
+// line's sender: the fold itself reads no evidence.
+func foldParentLines(ctx context.Context, c messaging, id string, rows []awid.InboxMessage, indexed *awid.ConversationItem, state *threadState, check parentLineCheck) {
 	self := c.identity().id()
 	pair := nativeThreadPair(indexed, id, self)
 	checked := map[threadIdentity]parentProof{}
@@ -429,7 +435,7 @@ func foldThreadParents(ctx context.Context, c messaging, id string, rows []awid.
 		key := threadIdentity{row.FromDID, row.FromStableID}
 		proof, known := checked[key]
 		if !known {
-			proof = checkParentLine(ctx, c, row, sender, other)
+			proof = check(ctx, c, row, sender, other)
 			checked[key] = proof
 		}
 		valid := value == "none" || conversationUUID.MatchString(value)
