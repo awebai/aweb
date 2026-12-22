@@ -1,0 +1,222 @@
+From e2804c9ca56383de214794f61676d2e96815b114 Mon Sep 17 00:00:00 2001
+From: Juan Reyero <juan@juanreyero.com>
+Date: Sat, 12 Dec 2026 12:03:19 -0700
+Subject: [PATCH] Publish the verified registry pin with permanent-run grant
+ seats
+
+The grant-backed worker landing uses the existing standing grant registry file. Reuse its exclusive writer and its bounded reader under the grant-home lock, including replay after publication of the pin and before grant.yaml. Refuse crossed pins without any replacement mint.
+---
+ cli/go/aweb/cmd/aweb/permanent_run_grant.go   |  2 +-
+ cli/go/aweb/cmd/aweb/permanent_run_intent.go  | 33 ++++++++++++++++---
+ cli/go/aweb/cmd/aweb/permanent_run_test.go    | 31 ++++++++++++++++-
+ .../aweb/internal/standinghome/grant_seat.go  | 32 ++++++++++--------
+ 4 files changed, 79 insertions(+), 19 deletions(-)
+
+diff --git a/cli/go/aweb/cmd/aweb/permanent_run_grant.go b/cli/go/aweb/cmd/aweb/permanent_run_grant.go
+index 6911e3797..b8a9cf3bf 100644
+--- a/cli/go/aweb/cmd/aweb/permanent_run_grant.go
++++ b/cli/go/aweb/cmd/aweb/permanent_run_grant.go
+@@ -152,7 +152,7 @@ func (o permanentRunOwner) mint(ctx context.Context, req permanentRunMint) (perm
+ 		return permanentRunResult{}, permanentRunPending(err)
+ 	}
+ 	crashtest.Checkpoint("permanent-run-before-seat", intent.path)
+-	if err := intent.completeSeat(key, &state); err != nil {
++	if err := intent.completeSeat(key, signed.Registry, &state); err != nil {
+ 		return permanentRunResult{}, permanentRunPending(err)
+ 	}
+ 	return permanentRunResult{
+diff --git a/cli/go/aweb/cmd/aweb/permanent_run_intent.go b/cli/go/aweb/cmd/aweb/permanent_run_intent.go
+index 1fdc47ffa..703ab1552 100644
+--- a/cli/go/aweb/cmd/aweb/permanent_run_intent.go
++++ b/cli/go/aweb/cmd/aweb/permanent_run_intent.go
+@@ -15,6 +15,7 @@ import (
+ 	aweb "github.com/awebai/aw/aweb"
+ 	"github.com/awebai/aw/aweb/awconfig"
+ 	"github.com/awebai/aw/aweb/awid"
++	"github.com/awebai/aw/aweb/internal/crashtest"
+ 	"github.com/awebai/aw/aweb/internal/pathpreflight"
+ 	"github.com/awebai/aw/aweb/internal/standinghome"
+ )
+@@ -173,11 +174,22 @@ func (i *permanentRunIntent) sessionKey() (ed25519.PrivateKey, error) {
+ 	}
+ 	for _, entry := range entries {
+ 		switch entry.Name() {
+-		case standinghome.MarkerFile, standinghome.GrantSigningKeyFile, standinghome.GrantFile:
++		case standinghome.MarkerFile, standinghome.GrantSigningKeyFile, standinghome.GrantFile, standinghome.GrantRegistryFile:
+ 		default:
+ 			return nil, refuse("permanent_grant_home_conflict", "The fixed grant home contains unrelated material.")
+ 		}
+ 	}
++	pin, err := standinghome.ReadGrantRegistry(seat, i.Binding.TeamID)
++	if err == nil {
++		if i.Phase != runMinted {
++			return nil, refuse("permanent_grant_home_conflict", "The fixed grant home already contains another mint’s registry pin.")
++		}
++		if pin != i.Binding.RegistryURL {
++			return nil, refuse("permanent_grant_registry_mismatch", "The grant home holds a registry pin that does not match this minted run.")
++		}
++	} else if !errors.Is(err, os.ErrNotExist) {
++		return nil, err
++	}
+ 	path := awconfig.GrantHomeSigningKeyPath(seat)
+ 	key, err := awid.LoadSigningKey(path)
+ 	if err == nil {
+@@ -209,7 +221,7 @@ func (i *permanentRunIntent) sessionKey() (ed25519.PrivateKey, error) {
+ 	return private, nil
+ }
+ 
+-func (i *permanentRunIntent) completeSeat(key ed25519.PrivateKey, state *awconfig.GrantHome) error {
++func (i *permanentRunIntent) completeSeat(key ed25519.PrivateKey, registry string, state *awconfig.GrantHome) error {
+ 	seat := i.grantHome()
+ 	lock, err := awconfig.TryLockExistingExclusive(filepath.Join(seat, standinghome.MarkerFile))
+ 	if err != nil {
+@@ -223,16 +235,29 @@ func (i *permanentRunIntent) completeSeat(key ed25519.PrivateKey, state *awconfi
+ 	if !current.Equal(key) {
+ 		return refuse("permanent_grant_home_conflict", "The run's staged session key changed.")
+ 	}
++	pin, pinErr := standinghome.ReadGrantRegistry(seat, state.TeamID)
++	if pinErr == nil && pin != registry {
++		return refuse("permanent_grant_registry_mismatch", "The grant home's registry pin differs from the resident's verified registry.")
++	}
++	if pinErr != nil && !errors.Is(pinErr, os.ErrNotExist) {
++		return pinErr
++	}
+ 	existing, err := awconfig.LoadGrantHome(seat)
+ 	if err == nil {
+-		if !reflect.DeepEqual(existing, state) {
+-			return refuse("permanent_grant_home_conflict", "The grant home holds different grant state.")
++		if pinErr != nil || !reflect.DeepEqual(existing, state) {
++			return refuse("permanent_grant_home_conflict", "The published grant home differs from the run's grant or registry.")
+ 		}
+ 		return nil
+ 	}
+ 	if !errors.Is(err, os.ErrNotExist) {
+ 		return err
+ 	}
++	if pinErr != nil {
++		if err := standinghome.WriteGrantRegistry(seat, registry); err != nil {
++			return err
++		}
++	}
++	crashtest.Checkpoint("permanent-run-pin-written", i.path)
+ 	return awconfig.SaveGrantHomeTo(awconfig.GrantHomeStatePath(seat), state)
+ }
+ 
+diff --git a/cli/go/aweb/cmd/aweb/permanent_run_test.go b/cli/go/aweb/cmd/aweb/permanent_run_test.go
+index 285f18988..1c937521f 100644
+--- a/cli/go/aweb/cmd/aweb/permanent_run_test.go
++++ b/cli/go/aweb/cmd/aweb/permanent_run_test.go
+@@ -118,6 +118,9 @@ func TestPermanentRunLifecycle(t *testing.T) {
+ 			!reflect.DeepEqual(result.Scopes, []string{"mail.read", "mail.send", "events.read"}) {
+ 			t.Fatalf("mint result %+v", result)
+ 		}
++		if _, err := standinghome.LoadGrantSeat(resolvedSeat(t, result.GrantHome), binding.TeamID); err != nil {
++			t.Fatalf("load the actual minted seat through the worker loader: %v", err)
++		}
+ 		return result
+ 	}
+ 	release := func(run permanentRunMint, id string) (permanentRunResult, error) {
+@@ -299,13 +302,19 @@ func TestPermanentRunLifecycle(t *testing.T) {
+ 		publish(true, commit, row)
+ 		run := makeRun(t, 8)
+ 		run.GrantHome = run.grantHome()
+-		permanentRunCrashAt(t, w, selection, "mint", "permanent-run-before-seat", run)
++		permanentRunCrashAt(t, w, selection, "mint", "permanent-run-pin-written", run)
+ 		exact, err := lockPermanentRun(home, run.permanentRunRequest, false)
+ 		if err != nil {
+ 			t.Fatal(err)
+ 		}
+ 		grantID := exact.GrantID
+ 		exact.close()
++		if pin, err := standinghome.ReadGrantRegistry(run.GrantHome, binding.TeamID); err != nil || pin != binding.RegistryURL {
++			t.Fatalf("the interrupted publication lost its checked pin: %s (%v)", pin, err)
++		}
++		if _, err := os.Stat(awconfig.GrantHomeStatePath(run.GrantHome)); !errors.Is(err, os.ErrNotExist) {
++			t.Fatalf("grant.yaml should not yet be published: %v", err)
++		}
+ 		if got := mint(t, run); got.GrantID != grantID {
+ 			t.Fatalf("reopen minted %s in place of %s", got.GrantID, grantID)
+ 		}
+@@ -314,6 +323,26 @@ func TestPermanentRunLifecycle(t *testing.T) {
+ 		}
+ 	})
+ 
++	t.Run("crossed worker registry refuses replay and keeps the exact release", func(t *testing.T) {
++		run := makeRun(t, 10)
++		run.GrantHome = run.grantHome()
++		permanentRunCrashAt(t, w, selection, "mint", "permanent-run-pin-written", run)
++		path := filepath.Join(run.GrantHome, standinghome.GrantRegistryFile)
++		conflicting := []byte(`{"registry_url":"https://other-registry.test"}`)
++		if err := os.WriteFile(path, conflicting, 0o600); err != nil {
++			t.Fatal(err)
++		}
++		before := len(grants(t))
++		_, err := lifecycle.mint(ctx, run)
++		assertRefuses(t, err, "permanent_grant_registry_mismatch")
++		if raw, err := os.ReadFile(path); err != nil || !bytes.Equal(raw, conflicting) || len(grants(t)) != before {
++			t.Fatalf("crossed pin was changed or replay minted again: %v", err)
++		}
++		if result, err := release(run, ""); err != nil || result.Status != "revoked" {
++			t.Fatalf("release with a crossed worker pin %+v: %v", result, err)
++		}
++	})
++
+ 	t.Run("revoked owner membership refuses mint", func(t *testing.T) {
+ 		err := w.registry.RevokeCertificate(ctx, w.stack.RegistryURL, w.domain, w.team, ownerSigned.Certificate.CertificateID, w.teamKey)
+ 		if err != nil {
+diff --git a/cli/go/aweb/internal/standinghome/grant_seat.go b/cli/go/aweb/internal/standinghome/grant_seat.go
+index 2bd8413c5..23caa5c36 100644
+--- a/cli/go/aweb/internal/standinghome/grant_seat.go
++++ b/cli/go/aweb/internal/standinghome/grant_seat.go
+@@ -81,29 +81,35 @@ func LoadGrantSeat(home Home, team string) (GrantSeat, error) {
+ 	if base != grant.AwebURL {
+ 		return GrantSeat{}, fmt.Errorf("the service binding of %s: grant.yaml aweb_url is not stored exactly as its canonical base", filepath.ToSlash(home.Root))
+ 	}
+-	data, err := readRecord(filepath.Join(home.Root, GrantRegistryFile), maxGrantRegistryBytes)
++	registry, err := ReadGrantRegistry(home.Root, grantTeam)
+ 	if errors.Is(err, fs.ErrNotExist) {
+ 		return GrantSeat{}, fmt.Errorf("%s has no %s; mint a new grant from the resident's standing home", filepath.ToSlash(home.Root), GrantRegistryFile)
+ 	}
+ 	if err != nil {
+-		return GrantSeat{}, fmt.Errorf("read the registry pin of %s (%s): %w", filepath.ToSlash(home.Root), GrantRegistryFile, err)
++		return GrantSeat{}, err
++	}
++	return GrantSeat{
++		Grant:      grant,
++		SessionKey: sessionKey,
++		Service:    Service{Base: base, Audience: audience, Registry: registry, IdentityRegistry: registry, Team: grantTeam, Alias: grant.Subject.Alias},
++	}, nil
++}
++
++// ReadGrantRegistry reads the registry pin of a worker home before or after
++// grant.yaml was published. The caller holds that home's lock.
++func ReadGrantRegistry(root, team string) (string, error) {
++	data, err := readRecord(filepath.Join(root, GrantRegistryFile), maxGrantRegistryBytes)
++	if err != nil {
++		return "", fmt.Errorf("read the registry pin of %s (%s): %w", filepath.ToSlash(root), GrantRegistryFile, err)
+ 	}
+ 	var pin grantRegistry
+ 	decoder := json.NewDecoder(bytes.NewReader(data))
+ 	decoder.DisallowUnknownFields()
+ 	if err := decoder.Decode(&pin); err != nil {
+-		return GrantSeat{}, fmt.Errorf("read the registry pin of %s (%s): %w", filepath.ToSlash(home.Root), GrantRegistryFile, err)
++		return "", fmt.Errorf("read the registry pin of %s (%s): %w", filepath.ToSlash(root), GrantRegistryFile, err)
+ 	}
+ 	if err := decoder.Decode(new(json.RawMessage)); err != io.EOF {
+-		return GrantSeat{}, fmt.Errorf("%s must hold one registry pin record; mint a new grant from the resident's standing home", GrantRegistryFile)
++		return "", fmt.Errorf("%s must hold one registry pin record; mint a new grant from the resident's standing home", GrantRegistryFile)
+ 	}
+-	registry, err := pinnedRegistry(home, grantTeam, pin.RegistryURL)
+-	if err != nil {
+-		return GrantSeat{}, err
+-	}
+-	return GrantSeat{
+-		Grant:      grant,
+-		SessionKey: sessionKey,
+-		Service:    Service{Base: base, Audience: audience, Registry: registry, IdentityRegistry: registry, Team: grantTeam, Alias: grant.Subject.Alias},
+-	}, nil
++	return pinnedRegistry(Home{Root: root}, team, pin.RegistryURL)
+ }
+-- 
+2.54.0 (Apple Git-157)
+

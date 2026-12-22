@@ -1,0 +1,1 @@
+{"Replace": {"@INSTANCE_ROOT@/work/server/.venv/aegi16-pair/cli/go/aweb/cmd/aweb/main.go": "@INSTANCE_ROOT@/work/server/.venv/aegi16-pair/.aegi16-fixtures/main-with-owner.go", "@INSTANCE_ROOT@/work/server/.venv/aegi16-pair/cli/go/aweb/cmd/aweb/permanent_run_fixture_adapter.go": "@INSTANCE_ROOT@/ref/aweb-aegi.16/permanent_run_fixture_adapter.go"}}

@@ -1,0 +1,64 @@
+diff --git a/cli/go/aweb/cmd/aweb/permanent_run_test.go b/cli/go/aweb/cmd/aweb/permanent_run_test.go
+index 1c937521f..9cf80b8e0 100644
+--- a/cli/go/aweb/cmd/aweb/permanent_run_test.go
++++ b/cli/go/aweb/cmd/aweb/permanent_run_test.go
+@@ -343,6 +343,50 @@ func TestPermanentRunLifecycle(t *testing.T) {
+ 		}
+ 	})
+ 
++	t.Run("worker mailbox after initial mint and retry", func(t *testing.T) {
++		_, _, sender := member(t, ctx, w, "readback-sender")
++		sent, err := sender.SendMessage(ctx, &awid.SendMessageRequest{
++			ToAlias: "keeper", Subject: "Native lifecycle grant", Body: "Exact mail under the run grant",
++		})
++		if err != nil {
++			t.Fatal(err)
++		}
++		run := makeRun(t, 900)
++		defer func() {
++			if _, err := release(run, ""); err != nil {
++				t.Errorf("release disposable run: %v", err)
++			}
++		}()
++		binary, err := os.Executable()
++		if err != nil {
++			t.Fatal(err)
++		}
++		first := mint(t, run)
++		check := func(step string) {
++			t.Helper()
++			reply := runAweb(t, ctx, binary, canonicalDir(t), "http://127.0.0.1:9",
++				[]string{clientZoneEnv + "=" + w.stack.zoneAddress()},
++				"--identity-home", first.GrantHome, "--team", w.teamID, "mail", "inbox", "--show-all", "--json")
++			var inbox awid.InboxResponse
++			requireMailCLIAnswer(t, step, reply, &inbox)
++			got := message(t, inbox, sent.MessageID)
++			if got.Body != "Exact mail under the run grant" || got.ToStableID != agent.id ||
++				got.ConversationID != sent.ConversationID || got.VerificationStatus != awid.Verified {
++				t.Fatalf("worker did not verify the exact resident mail: %+v", got)
++			}
++		}
++		check("initial minted worker inbox")
++		retried := mint(t, run)
++		if retried.GrantID != first.GrantID || retried.RunID != first.RunID || retried.GrantHome != first.GrantHome {
++			t.Fatal("replayed mint changed the run or grant")
++		}
++		check("retried mint worker inbox")
++	})
++
++	t.Run("external custody with the verified never grant", func(t *testing.T) {
++		checkPermanentExternalFixture(t, w, selection, binding, makeRun(t, 901))
++	})
++
+ 	t.Run("revoked owner membership refuses mint", func(t *testing.T) {
+ 		err := w.registry.RevokeCertificate(ctx, w.stack.RegistryURL, w.domain, w.team, ownerSigned.Certificate.CertificateID, w.teamKey)
+ 		if err != nil {
+@@ -388,7 +432,7 @@ func permanentTestResident(t *testing.T, w *teamWorld, agent idHolder, name stri
+ 		t.Fatal(err)
+ 	}
+ 	home := boundMemberWithoutStanding(t, w, name, agent.key, cert, w.stack.ServerURL)
+-	writeIdentity(t, home.Root, awconfig.WorktreeIdentity{DID: agent.didKey, StableID: agent.id, Address: address, RegistryURL: pin})
++	writeIdentity(t, home.Root, awconfig.WorktreeIdentity{DID: agent.didKey, StableID: agent.id, Address: address, RegistryURL: pin, RegistryStatus: "registered", IdentityScope: awid.IdentityModeGlobal, Custody: awid.CustodySelf})
+ 	if err := awconfig.SaveInstalledIDChain(home.Root, agent.chain); err != nil {
+ 		t.Fatal(err)
+ 	}

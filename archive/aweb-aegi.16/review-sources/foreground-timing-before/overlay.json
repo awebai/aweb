@@ -1,0 +1,9 @@
+{
+  "Replace": {
+    "@INSTANCE_ROOT@/work/server/.venv/aegi16-foreground-owner/cli/go/aweb/cmd/aweb/permanent_foreground_owner.go": "@INSTANCE_ROOT@/ref/aweb-aegi.16/foreground-timing-before/permanent_foreground_owner.go",
+    "@INSTANCE_ROOT@/work/server/.venv/aegi16-foreground-owner/cli/go/aweb/cmd/aweb/permanent_run.go": "@INSTANCE_ROOT@/ref/aweb-aegi.16/foreground-timing-before/permanent_run.go",
+    "@INSTANCE_ROOT@/work/server/.venv/aegi16-foreground-owner/cli/go/aweb/cmd/aweb/permanent_run_grant.go": "@INSTANCE_ROOT@/ref/aweb-aegi.16/foreground-timing-before/permanent_run_grant.go",
+    "@INSTANCE_ROOT@/work/server/.venv/aegi16-foreground-owner/cli/go/aweb/internal/personlocal/person.go": "@INSTANCE_ROOT@/ref/aweb-aegi.16/foreground-timing-before/person.go",
+    "@INSTANCE_ROOT@/work/server/.venv/aegi16-foreground-owner/cli/go/aweb/cmd/aweb/permanent_run_test.go": "@INSTANCE_ROOT@/ref/aweb-aegi.16/foreground-timing-before/permanent_run_test.go"
+  }
+}

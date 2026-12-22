@@ -1,0 +1,73 @@
+From f196d2596bbff7cdd6db628b7d39b422e6a82d24 Mon Sep 17 00:00:00 2001
+From: Juan Reyero <juan@juanreyero.com>
+Date: Sat, 12 Dec 2026 13:10:09 -0700
+Subject: [PATCH] Read the tagged fixture context when the owner is resolved
+
+Goal 1, aweb-aegi.16. Physical prepare on the e4314ac4 standing comparison panicked before verification in both layouts. The tagged adapter is attached before Cobra execution, when the root has no default context. Resolve the protected owner with the command's context at lookup. The live tagged broker callbacks retain their supplied contexts.
+---
+ .../aweb/cmd/aweb/permanent_run_fixture_adapter.go | 14 ++++++++------
+ 1 file changed, 8 insertions(+), 6 deletions(-)
+
+diff --git a/cli/go/aweb/cmd/aweb/permanent_run_fixture_adapter.go b/cli/go/aweb/cmd/aweb/permanent_run_fixture_adapter.go
+index 055ebb446..9f447ac02 100644
+--- a/cli/go/aweb/cmd/aweb/permanent_run_fixture_adapter.go
++++ b/cli/go/aweb/cmd/aweb/permanent_run_fixture_adapter.go
+@@ -49,7 +49,9 @@ func attachPermanentRunFixture(root *cobra.Command, args []string) error {
+ 	if active && (config.CustodySocket == "" || config.CustodyServiceID == "" || config.CustodyServiceURL == "") {
+ 		return errors.New("the private fixture owner selection has no verified custody endpoint")
+ 	}
+-	owner, err := config.selectedOwner(root.Context(), args[2] != "release")
++	// Cobra supplies its default context when the command executes, after
++	// the fixture has been attached.
++	owner, err := config.selectedOwner(root.Context, args[2] != "release")
+ 	if err != nil {
+ 		return err
+ 	}
+@@ -70,7 +72,7 @@ func newPermanentFixtureWakeCheck(file *os.File) (func(context.Context, permanen
+ 		return nil, err
+ 	}
+ 	return func(ctx context.Context, target permanentRunWakeTarget) (standinghome.GrantSeat, error) {
+-		owner, err := config.selectedOwner(ctx, true)
++		owner, err := config.selectedOwner(func() context.Context { return ctx }, true)
+ 		if err != nil {
+ 			return standinghome.GrantSeat{}, err
+ 		}
+@@ -115,7 +117,7 @@ func readPermanentFixtureOwner(file *os.File) (permanentFixtureOwner, error) {
+ 	return config, nil
+ }
+ 
+-func (config permanentFixtureOwner) selectedOwner(ctx context.Context, checkStanding bool) (permanentRunOwner, error) {
++func (config permanentFixtureOwner) selectedOwner(lookupContext func() context.Context, checkStanding bool) (permanentRunOwner, error) {
+ 	home, err := standinghome.Resolve("", &config.StandingHome)
+ 	if err != nil {
+ 		return permanentRunOwner{}, err
+@@ -143,7 +145,7 @@ func (config permanentFixtureOwner) selectedOwner(ctx context.Context, checkStan
+ 				return permanentResidentSelection{}, errors.New("the protected fixture does not own this resident and team")
+ 			}
+ 			if checkStanding {
+-				if _, err := resolvePermanentResident(ctx, protectedLookup, want, config.OwnerDID, resolver); err != nil {
++				if _, err := resolvePermanentResident(lookupContext(), protectedLookup, want, config.OwnerDID, resolver); err != nil {
+ 					return permanentResidentSelection{}, err
+ 				}
+ 			}
+@@ -165,7 +167,7 @@ func newPermanentFixtureWakeOutcomeCheck(file *os.File) (func(context.Context, p
+ 		return nil, err
+ 	}
+ 	return func(ctx context.Context, target permanentRunWakeTarget) error {
+-		owner, err := config.selectedOwner(ctx, true)
++		owner, err := config.selectedOwner(func() context.Context { return ctx }, true)
+ 		if err != nil {
+ 			return err
+ 		}
+@@ -182,7 +184,7 @@ func newPermanentFixtureWakeMintReconcile(file *os.File) (func(context.Context,
+ 		return nil, err
+ 	}
+ 	return func(ctx context.Context, req permanentRunMint) (permanentWakeMintResolution, error) {
+-		owner, err := config.selectedOwner(ctx, true)
++		owner, err := config.selectedOwner(func() context.Context { return ctx }, true)
+ 		if err != nil {
+ 			return permanentWakeMintResolution{Status: "pending", RunID: req.RunID}, err
+ 		}
+-- 
+2.54.0 (Apple Git-157)
+

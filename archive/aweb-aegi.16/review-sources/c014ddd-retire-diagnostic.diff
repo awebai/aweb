@@ -1,0 +1,16 @@
+--- @INSTANCE_ROOT@/work/server/.venv/aegi16-c014ddd.wS1c483q/harness/aegi14-declared-conversation_test.go	2026-12-12 12:24:50
++++ @INSTANCE_ROOT@/work/server/.venv/aegi16-c014ddd.wS1c483q/diagnostic/aegi14-declared-conversation_test.go	2026-12-12 12:25:51
+@@ -145,9 +145,11 @@
+ 				Retired string
+ 			}
+ 		}
+-		requireMailCLIAnswer(t, "framework retires the exact run",
+-			call(t, "retire", run.instance, "--json"), &answer)
++		raw := call(t, "retire", run.instance, "--json")
++		requireMailCLIAnswer(t, "framework retires the exact run", raw, &answer)
+ 		released := p.readGrant(t, run.grant.GrantID)
++		_, homeErr := os.Stat(run.home)
++		t.Logf("retire diagnostic instance=%s exit=%d grant=%s status=%q revoked_at=%q home_err=%v response=%s stderr=%s", run.instance, raw.exit, run.grant.GrantID, released.Status, released.RevokedAt, homeErr, raw.stdout, raw.stderr)
+ 		if !answer.OK || answer.Result.Retired != run.instance ||
+ 			released.Status != "revoked" || released.RevokedAt == "" {
+ 			t.Fatal("framework retirement did not stop the named run and revoke its exact grant")

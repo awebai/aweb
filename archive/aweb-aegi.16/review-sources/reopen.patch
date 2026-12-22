@@ -1,0 +1,33 @@
+From 10b6a561e0e44bf35869ad0bf75795e569e972d4 Mon Sep 17 00:00:00 2001
+From: Juan Reyero <juan@juanreyero.com>
+Date: Sat, 12 Dec 2026 12:12:07 -0700
+Subject: [PATCH] Keep permanent-run recovery state in the existing resident
+ grant directory
+
+The protected owner and custody helper reopen standing homes between operations. Store the private run intent under the existing allowed grants directory so those fresh processes can recover or release the exact run.
+---
+ cli/go/aweb/cmd/aweb/permanent_run_intent.go | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/cli/go/aweb/cmd/aweb/permanent_run_intent.go b/cli/go/aweb/cmd/aweb/permanent_run_intent.go
+index 703ab1552..0d099d394 100644
+--- a/cli/go/aweb/cmd/aweb/permanent_run_intent.go
++++ b/cli/go/aweb/cmd/aweb/permanent_run_intent.go
+@@ -44,12 +44,12 @@ type permanentRunIntent struct {
+ // The run lock serializes dispatch and release for this UUID. It is separate
+ // from the standing home's credential lock, which isn't held across I/O.
+ func lockPermanentRun(home standinghome.Home, req permanentRunRequest, create bool) (*permanentRunIntent, error) {
+-	dir := filepath.Join(home.Root, "permanent-runs")
++	dir := filepath.Join(home.Root, grantsDir, "permanent-runs")
+ 	if err := pathpreflight.RejectSymlinkedExistingComponents(dir, "permanent run intent directory", pathpreflight.AllowTempAmbientSymlinkPrefix()); err != nil {
+ 		return nil, err
+ 	}
+ 	if create {
+-		if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
++		if err := os.MkdirAll(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+ 			return nil, err
+ 		}
+ 	}
+-- 
+2.54.0 (Apple Git-157)
+

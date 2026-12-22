@@ -1,0 +1,145 @@
+From 4f634e9f1e5e76ab89cccf562a55c04e59292df4 Mon Sep 17 00:00:00 2001
+From: Juan Reyero <juan@juanreyero.com>
+Date: Sat, 12 Dec 2026 12:44:01 -0700
+Subject: [PATCH] Authorize exact permanent wake outcome replay after
+ revocation
+
+Goal 1, aweb-aegi.16. Automatic wake retirement must recover a broker-owned historical result even when the exact grant has already been revoked. Reuse the protected run intent and resident service binding checked by release. Keep the outcome check separate from live worker-seat admission and keep the original release request unchanged.
+---
+ .../cmd/aweb/permanent_run_fixture_adapter.go | 17 +++++++
+ cli/go/aweb/cmd/aweb/permanent_run_test.go    | 48 ++++++++++++++++---
+ .../cmd/aweb/permanent_run_wake_outcome.go    | 35 ++++++++++++++
+ 3 files changed, 94 insertions(+), 6 deletions(-)
+ create mode 100644 cli/go/aweb/cmd/aweb/permanent_run_wake_outcome.go
+
+diff --git a/cli/go/aweb/cmd/aweb/permanent_run_fixture_adapter.go b/cli/go/aweb/cmd/aweb/permanent_run_fixture_adapter.go
+index 3bfb7119f..b1a5291d0 100644
+--- a/cli/go/aweb/cmd/aweb/permanent_run_fixture_adapter.go
++++ b/cli/go/aweb/cmd/aweb/permanent_run_fixture_adapter.go
+@@ -155,3 +155,20 @@ func (config permanentFixtureOwner) selectedOwner(ctx context.Context, checkStan
+ 	}
+ 	return owner, nil
+ }
++
++// newPermanentFixtureWakeOutcomeCheck builds the owner check for broker
++// outcome replay. The caller supplies the same protected fixture selection as
++// for admission. No grant seat or signing key is returned.
++func newPermanentFixtureWakeOutcomeCheck(file *os.File) (func(context.Context, permanentRunWakeTarget) error, error) {
++	config, err := readPermanentFixtureOwner(file)
++	if err != nil {
++		return nil, err
++	}
++	return func(ctx context.Context, target permanentRunWakeTarget) error {
++		owner, err := config.selectedOwner(ctx, true)
++		if err != nil {
++			return err
++		}
++		return owner.checkWakeOutcomeReplay(target)
++	}, nil
++}
+diff --git a/cli/go/aweb/cmd/aweb/permanent_run_test.go b/cli/go/aweb/cmd/aweb/permanent_run_test.go
+index f35ced5c7..7ebe92cb1 100644
+--- a/cli/go/aweb/cmd/aweb/permanent_run_test.go
++++ b/cli/go/aweb/cmd/aweb/permanent_run_test.go
+@@ -207,15 +207,51 @@ func testPermanentRun(t *testing.T, wakeOnly bool) {
+ 			t.Fatal(err)
+ 		}
+ 
+-		// Revoke remotely while the local intent still says minted.
+-		if err := resident.RevokeIdentityGrant(ctx, first.GrantID); err != nil {
+-			t.Fatal(err)
++		// Lose the exact release reply after the service confirms revocation
++		// and before the owner records that outcome locally.
++		releaseFirst := permanentRunRelease{permanentRunRequest: first.permanentRunRequest, GrantID: first.GrantID}
++		permanentRunCrashAt(t, w, selection, "release", "permanent-run-revoke-confirmed", releaseFirst)
++		commit, err := resident.IdentityGrantStatus(ctx, first.GrantID)
++		if err != nil || commit.RevokedAt == "" {
++			t.Fatalf("the exact grant was not revoked before the lost reply: %+v (%v)", commit, err)
+ 		}
+ 		_, err = reopened.checkWakeTarget(ctx, first)
+ 		assertRefuses(t, err, "permanent_grant_inactive")
+-		released, err := reopened.release(ctx, permanentRunRelease{permanentRunRequest: first.permanentRunRequest, GrantID: first.GrantID})
+-		if err != nil || released.Status != "revoked" || released.GrantID != first.GrantID {
+-			t.Fatalf("exact release of the checked run: %+v (%v)", released, err)
++
++		// Unmount the disposable worker seat. Outcome replay uses the
++		// retained resident authority regardless of this path's contents.
++		if err := os.Rename(first.GrantHome, filepath.Join(canonicalDir(t), "released-worker")); err != nil {
++			t.Fatal(err)
++		}
++		ownerAfterRevoke := permanentRunOwner{resolver: resolver, actorDID: owner.id, lookup: lifecycle.lookup}
++		if err := ownerAfterRevoke.checkWakeOutcomeReplay(first); err != nil {
++			t.Fatalf("authorize replay after remote revocation: %v", err)
++		}
++		crossed = first
++		crossed.GrantID = neighbor.GrantID
++		assertRefuses(t, ownerAfterRevoke.checkWakeOutcomeReplay(crossed), "permanent_grant_mismatch")
++		crossed = first
++		crossed.RunID = neighbor.RunID
++		assertRefuses(t, ownerAfterRevoke.checkWakeOutcomeReplay(crossed), "permanent_run_mismatch")
++		crossed = first
++		crossed.Binding.OwnerDID = other.id
++		assertRefuses(t, ownerAfterRevoke.checkWakeOutcomeReplay(crossed), "permanent_owner_mismatch")
++		crossed = first
++		crossed.GrantHome = neighbor.GrantHome
++		assertRefuses(t, ownerAfterRevoke.checkWakeOutcomeReplay(crossed), "permanent_wake_target_mismatch")
++		assertRefuses(t, (permanentRunOwner{}).checkWakeOutcomeReplay(first), "permanent_owner_unavailable")
++		for range 2 {
++			released, err := ownerAfterRevoke.release(ctx, releaseFirst)
++			if err != nil || released.Status != "revoked" || released.RunID != first.RunID || released.GrantID != first.GrantID {
++				t.Fatalf("replay exact release: %+v (%v)", released, err)
++			}
++			if err := ownerAfterRevoke.checkWakeOutcomeReplay(first); err != nil {
++				t.Fatalf("authorize replay of the locally closed run: %v", err)
++			}
++		}
++		after, err := resident.IdentityGrantStatus(ctx, first.GrantID)
++		if err != nil || after.RevokedAt != commit.RevokedAt {
++			t.Fatalf("release replay changed the service revocation: %+v (%v)", after, err)
+ 		}
+ 		_, err = reopened.checkWakeTarget(ctx, first)
+ 		assertRefuses(t, err, "permanent_wake_run_unavailable")
+diff --git a/cli/go/aweb/cmd/aweb/permanent_run_wake_outcome.go b/cli/go/aweb/cmd/aweb/permanent_run_wake_outcome.go
+new file mode 100644
+index 000000000..daf2b3a5a
+--- /dev/null
++++ b/cli/go/aweb/cmd/aweb/permanent_run_wake_outcome.go
+@@ -0,0 +1,35 @@
++package main
++
++import "github.com/awebai/aw/aweb/internal/standinghome"
++
++// checkWakeOutcomeReplay authorizes the broker to replay its independently
++// verified terminal result for the exact retained grant. It cannot establish
++// whether a receiver was admitted or joined.
++func (o permanentRunOwner) checkWakeOutcomeReplay(target permanentRunWakeTarget) error {
++	if err := target.validate(); err != nil {
++		return err
++	}
++	if target.GrantHome != target.grantHome() || !permanentRunUUID.MatchString(target.GrantID) {
++		return refuse("permanent_wake_target_mismatch", "Permanent wake requires the run's fixed grant home and exact canonical grant ID.")
++	}
++	selection, err := o.selected(target.Binding)
++	if err != nil {
++		return err
++	}
++	intent, err := lockPermanentRun(selection.Home, target.permanentRunRequest, false)
++	if err != nil {
++		return err
++	}
++	defer intent.close()
++	if intent.Phase != runMinted && intent.Phase != runRevoked {
++		return refuse("permanent_wake_run_unavailable", "The exact permanent run has no retained committed grant.")
++	}
++	if intent.GrantID != target.GrantID {
++		return wrongPermanentGrant()
++	}
++	signed, err := standinghome.LoadSignedService(selection.Home, intent.Binding.TeamID)
++	if err != nil {
++		return err
++	}
++	return checkPermanentResident(signed, intent.Binding)
++}
+-- 
+2.54.0 (Apple Git-157)
+

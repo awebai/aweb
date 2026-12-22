@@ -1,0 +1,349 @@
+From e305920907c92e032c5afd9bdf6342e142c57125 Mon Sep 17 00:00:00 2001
+From: Juan Reyero <juan@juanreyero.com>
+Date: Sat, 12 Dec 2026 15:52:24 -0700
+Subject: [PATCH] Verify explicitly selected permanent foreground owners
+
+The ordinary verified caller cannot provide a protected resident selection at prepare. Supply the invocation-scoped native owner from existing selected-person custody and the exact explicitly selected resident. Keep grant effects with the verified native owner, recheck the person at use, and require the selected resident helper for mint readiness.
+
+Authority: 2bf9c59f and f3004ac5.
+---
+ .../cmd/aweb/permanent_foreground_owner.go    | 118 ++++++++++++++++++
+ .../aweb/permanent_foreground_owner_test.go   | 104 +++++++++++++++
+ cli/go/aweb/cmd/aweb/permanent_run.go         |  13 ++
+ cli/go/aweb/cmd/aweb/permanent_run_grant.go   |  25 ++++
+ 4 files changed, 260 insertions(+)
+ create mode 100644 cli/go/aweb/cmd/aweb/permanent_foreground_owner.go
+ create mode 100644 cli/go/aweb/cmd/aweb/permanent_foreground_owner_test.go
+
+diff --git a/cli/go/aweb/cmd/aweb/permanent_foreground_owner.go b/cli/go/aweb/cmd/aweb/permanent_foreground_owner.go
+new file mode 100644
+index 0000000000..bc5f6ae6ec
+--- /dev/null
++++ b/cli/go/aweb/cmd/aweb/permanent_foreground_owner.go
+@@ -0,0 +1,118 @@
++package main
++
++import (
++	"context"
++	"fmt"
++	"path/filepath"
++
++	"github.com/awebai/aw/aweb/awid"
++	"github.com/awebai/aw/aweb/internal/founderauth"
++	"github.com/awebai/aw/aweb/internal/localcustody"
++	"github.com/awebai/aw/aweb/internal/personlocal"
++	"github.com/awebai/aw/aweb/internal/standinghome"
++)
++
++type permanentForegroundCustody func(context.Context, standinghome.Home, standinghome.SignedService) (socket, serviceID string, err error)
++
++// newPermanentForegroundOwner receives the native launcher's deliberate
++// resident selection. The launcher keeps it for one verified invocation.
++// Reopening the retained person is independent of reopening that home.
++func newPermanentForegroundOwner(home standinghome.Home, custody permanentForegroundCustody) (func(context.Context, string) (permanentRunOwner, error), error) {
++	if home.Source != standinghome.SourceFlag || home.State != standinghome.StateStanding {
++		return nil, refuse("permanent_resident_unavailable", "Select the permanent resident's own standing home explicitly.")
++	}
++	actor, err := personlocal.Selected()
++	if err != nil {
++		return nil, err
++	}
++	checkActor := func() error {
++		current, err := personlocal.Selected()
++		if err != nil {
++			return err
++		}
++		if current != actor {
++			return refuse("permanent_owner_mismatch", "The selected person changed during this permanent run invocation.")
++		}
++		return nil
++	}
++	resolver := &awid.NetTXTResolver{}
++	return func(ctx context.Context, operation string) (permanentRunOwner, error) {
++		switch operation {
++		case "prepare", "mint":
++			if custody == nil {
++				return permanentRunOwner{}, refuse("permanent_custody_unavailable", "The native owner has no verified resident custody provider.")
++			}
++		case "release":
++		default:
++			return permanentRunOwner{}, usage("unknown permanent run operation")
++		}
++		if err := checkActor(); err != nil {
++			return permanentRunOwner{}, err
++		}
++		currentHome, err := standinghome.Resolve("", &home.Root)
++		if err != nil {
++			return permanentRunOwner{}, err
++		}
++		if currentHome != home {
++			return permanentRunOwner{}, refuse("permanent_resident_unavailable", "The selected resident's standing home is no longer available.")
++		}
++		if err := localcustody.Check(home.Root, true); err != nil {
++			return permanentRunOwner{}, err
++		}
++		signer, err := founderauth.OpenSelectedPerson(ctx, actor.ID, actor.Domain)
++		if err != nil {
++			return permanentRunOwner{}, err
++		}
++		defer signer.Close()
++		person, err := loadHumanParent(actor.Domain, actor.ID)
++		if err != nil {
++			return permanentRunOwner{}, err
++		}
++		if signer.DIDKey != person.record.DIDKey || filepath.Clean(signer.RecordDir) != filepath.Clean(person.dir) ||
++			!awid.SameRegistryOrigin(person.record.RegistryURL, signer.Registry) ||
++			!awid.SameRegistryOrigin(actor.Registry, signer.Registry) {
++			return permanentRunOwner{}, refuse("permanent_owner_mismatch", "The selected person's custody and registered local record differ.")
++		}
++		if err := checkPersonCurrent(ctx, resolver, actor.Domain, signer.Registry, person); err != nil {
++			return permanentRunOwner{}, err
++		}
++		if err := checkActor(); err != nil {
++			return permanentRunOwner{}, err
++		}
++		return permanentRunOwner{
++			resolver: resolver, actorDID: actor.ID, foregroundCustody: custody, confirmActor: checkActor,
++			lookup: func(resident, team string) (permanentResidentSelection, error) {
++				key := permanentResidentKey{identity: resident, team: team}
++				lookup := func(want permanentResidentKey) (permanentResidentLocator, bool) {
++					return permanentResidentLocator{home: currentHome, owner: actor.ID}, want == key
++				}
++				signed, err := resolvePermanentResident(ctx, lookup, key, actor.ID, resolver)
++				if err != nil {
++					return permanentResidentSelection{}, err
++				}
++				member, err := readPersonMembership(person, signed.Team)
++				if err != nil {
++					return permanentResidentSelection{}, err
++				}
++				if !awid.SameRegistryOrigin(member.pin, signed.Registry) {
++					return permanentResidentSelection{}, refuse("permanent_owner_membership_mismatch", "The person and resident memberships pin different team registries.")
++				}
++				if operation == "release" {
++					// Prepare and mint check this certificate in currentResident.
++					registry := awid.NewAWIDRegistryClient(nil, resolver)
++					if err := registry.TrustRegistryOrigin(signed.Registry); err != nil {
++						return permanentResidentSelection{}, err
++					}
++					check := awid.CurrentTeamCertificateCheck{RegistryURL: signed.Registry, Certificate: member.cert}
++					if err := registry.CheckCurrentTeamCertificate(ctx, check); err != nil {
++						return permanentResidentSelection{}, fmt.Errorf("verify the selected person's current membership: %w", err)
++					}
++				}
++				if err := checkActor(); err != nil {
++					return permanentResidentSelection{}, err
++				}
++				return permanentResidentSelection{Home: currentHome, OwnerDID: actor.ID, OwnerCertificate: member.cert}, nil
++			},
++		}, nil
++	}, nil
++}
+diff --git a/cli/go/aweb/cmd/aweb/permanent_foreground_owner_test.go b/cli/go/aweb/cmd/aweb/permanent_foreground_owner_test.go
+new file mode 100644
+index 0000000000..c7e15d3f84
+--- /dev/null
++++ b/cli/go/aweb/cmd/aweb/permanent_foreground_owner_test.go
+@@ -0,0 +1,104 @@
++package main
++
++import (
++	"context"
++	"errors"
++	"net"
++	"path/filepath"
++	"strings"
++	"testing"
++
++	"github.com/awebai/aw/aweb/awid"
++	"github.com/awebai/aw/aweb/internal/personlocal"
++	"github.com/awebai/aw/aweb/internal/standinghome"
++)
++
++func TestPermanentForegroundOwnerRequiresIndependentSelections(t *testing.T) {
++	t.Setenv("HOME", canonicalDir(t))
++	root := filepath.Join(canonicalDir(t), "resident")
++	if err := standinghome.WriteMarker(root); err != nil {
++		t.Fatal(err)
++	}
++	home, err := standinghome.Resolve("", &root)
++	if err != nil || home.State != standinghome.StateStanding {
++		t.Fatalf("explicit standing home: %#v, %v", home, err)
++	}
++
++	ambient := home
++	ambient.Source = standinghome.SourceEnvironment
++	if _, err := newPermanentForegroundOwner(ambient, nil); err == nil || !strings.Contains(err.Error(), "Select the permanent resident") {
++		t.Fatalf("ambient resident selection returned %v", err)
++	}
++	worker := home
++	worker.State = standinghome.StateGrantSeat
++	if _, err := newPermanentForegroundOwner(worker, nil); err == nil || !strings.Contains(err.Error(), "Select the permanent resident") {
++		t.Fatalf("worker seat selection returned %v", err)
++	}
++	if _, err := newPermanentForegroundOwner(home, nil); !errors.Is(err, personlocal.ErrNoSelection) {
++		t.Fatalf("no selected person returned %v", err)
++	}
++
++	actor := personlocal.Selection{
++		Version: 1, Kind: "founder", Home: canonicalDir(t), Domain: "owner.test",
++		Registry: "https://registry.test", ID: "did:aw:3zNBZY6N2VcnyrbCk5EdUZj4DQcW",
++	}
++	if err := personlocal.Select(actor); err != nil {
++		t.Fatal(err)
++	}
++	withoutCustody, err := newPermanentForegroundOwner(home, nil)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if _, err := withoutCustody(t.Context(), "mint"); err == nil || !strings.Contains(err.Error(), "no verified resident custody provider") {
++		t.Fatalf("mint without custody returned %v", err)
++	}
++	openOwner, err := newPermanentForegroundOwner(home, func(context.Context, standinghome.Home, standinghome.SignedService) (string, string, error) {
++		t.Fatal("a changed selection must refuse before opening the custody provider")
++		return "", "", nil
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++
++	changed := actor
++	changed.Home = canonicalDir(t)
++	if err := personlocal.Choose(changed); err != nil {
++		t.Fatal(err)
++	}
++	for _, operation := range []string{"prepare", "mint", "release"} {
++		if _, err := openOwner(t.Context(), operation); err == nil || !strings.Contains(err.Error(), "selected person changed") {
++			t.Fatalf("%s after changed selection returned %v", operation, err)
++		}
++	}
++}
++
++func TestPermanentForegroundOwnerOpensCurrentSelectedPerson(t *testing.T) {
++	world := newFoundedWorld(t, t.Context())
++	previousResolver := net.DefaultResolver
++	net.DefaultResolver = zoneResolver(world.stack.zoneAddress())
++	t.Cleanup(func() { net.DefaultResolver = previousResolver })
++	actor, err := personlocal.Selected()
++	if err != nil {
++		t.Fatal(err)
++	}
++	root := filepath.Join(canonicalDir(t), "resident")
++	if err := standinghome.WriteMarker(root); err != nil {
++		t.Fatal(err)
++	}
++	home, err := standinghome.Resolve("", &root)
++	if err != nil {
++		t.Fatal(err)
++	}
++	openOwner, err := newPermanentForegroundOwner(home, nil)
++	if err != nil {
++		t.Fatal(err)
++	}
++	owner, err := openOwner(t.Context(), "release")
++	if err != nil || owner.actorDID != actor.ID {
++		t.Fatalf("release owner=%s, want the selected founder %s: %v", owner.actorDID, actor.ID, err)
++	}
++	// Opening the current founder never makes an empty resident home eligible.
++	if _, err := owner.lookup(actor.ID, awid.BuildTeamID(world.domain, "main")); err == nil {
++		t.Fatal("the founder's selection substituted for a resident with no standing")
++	}
++}
+diff --git a/cli/go/aweb/cmd/aweb/permanent_run.go b/cli/go/aweb/cmd/aweb/permanent_run.go
+index 69db80b013..2f614c300f 100644
+--- a/cli/go/aweb/cmd/aweb/permanent_run.go
++++ b/cli/go/aweb/cmd/aweb/permanent_run.go
+@@ -41,6 +41,16 @@ type permanentRunOwner struct {
+ 	resolver awid.TXTResolver
+ 	actorDID string
+ 	lookup   func(residentDID, teamID string) (permanentResidentSelection, error)
++
++	foregroundCustody permanentForegroundCustody
++	confirmActor      func() error
++}
++
++func (o permanentRunOwner) recheckActor() error {
++	if o.confirmActor == nil {
++		return nil
++	}
++	return o.confirmActor()
+ }
+ 
+ func (o permanentRunOwner) selected(binding permanentRunBinding) (permanentResidentSelection, error) {
+@@ -76,6 +86,9 @@ func (o permanentRunOwner) prepare(ctx context.Context, declaration permanentRun
+ 	if err != nil {
+ 		return permanentRunBinding{}, err
+ 	}
++	if err := o.recheckActor(); err != nil {
++		return permanentRunBinding{}, err
++	}
+ 	binding.ServiceURL = signed.Base
+ 	return binding, nil
+ }
+diff --git a/cli/go/aweb/cmd/aweb/permanent_run_grant.go b/cli/go/aweb/cmd/aweb/permanent_run_grant.go
+index d3505c331b..80840f6366 100644
+--- a/cli/go/aweb/cmd/aweb/permanent_run_grant.go
++++ b/cli/go/aweb/cmd/aweb/permanent_run_grant.go
+@@ -66,6 +66,19 @@ func (o permanentRunOwner) mint(ctx context.Context, req permanentRunMint) (perm
+ 	if err != nil {
+ 		return permanentRunResult{}, err
+ 	}
++	if o.foregroundCustody != nil {
++		if err := o.recheckActor(); err != nil {
++			return permanentRunResult{}, err
++		}
++		socket, serviceID, err := o.foregroundCustody(ctx, selection.Home, signed)
++		if err != nil {
++			return permanentRunResult{}, err
++		}
++		if socket == "" || serviceID == "" {
++			return permanentRunResult{}, refuse("permanent_custody_unavailable", "The selected resident's custody provider returned no verified endpoint.")
++		}
++		selection.CustodySocket, selection.CustodyServiceID, selection.CustodyServiceURL = socket, serviceID, signed.Base
++	}
+ 	if err := checkPermanentCustody(ctx, selection, signed); err != nil {
+ 		return permanentRunResult{}, err
+ 	}
+@@ -83,6 +96,9 @@ func (o permanentRunOwner) mint(ctx context.Context, req permanentRunMint) (perm
+ 		if err := o.requireApplied(ctx, req.Binding); err != nil {
+ 			return permanentRunResult{}, err
+ 		}
++		if err := o.recheckActor(); err != nil {
++			return permanentRunResult{}, err
++		}
+ 		// The phase is committed before dispatch. A retry in runPending can
+ 		// read back this effect, but can't create a second grant after a
+ 		// release has revoked the first one.
+@@ -129,6 +145,9 @@ func (o permanentRunOwner) mint(ctx context.Context, req permanentRunMint) (perm
+ 	if err := provePermanentCustody(ctx, selection, signed, intent, key, checked.GrantID); err != nil {
+ 		return permanentRunResult{}, permanentRunPending(err)
+ 	}
++	if err := o.recheckActor(); err != nil {
++		return permanentRunResult{}, permanentRunPending(err)
++	}
+ 	binding := req.Binding
+ 	state := awconfig.GrantHome{
+ 		Version: awconfig.GrantHomeSchemaVersion, GrantID: checked.GrantID, TeamID: binding.TeamID,
+@@ -178,6 +197,9 @@ func (o permanentRunOwner) release(ctx context.Context, req permanentRunRelease)
+ 	if req.GrantID != "" && intent.GrantID != "" && req.GrantID != intent.GrantID {
+ 		return permanentRunResult{}, wrongPermanentGrant()
+ 	}
++	if err := o.recheckActor(); err != nil {
++		return permanentRunResult{}, err
++	}
+ 	switch intent.Phase {
+ 	case "":
+ 		return permanentRunResult{}, missingPermanentRun()
+@@ -210,6 +232,9 @@ func (o permanentRunOwner) release(ctx context.Context, req permanentRunRelease)
+ 		return permanentRunResult{}, wrongPermanentGrant()
+ 	}
+ 	if view.RevokedAt == "" {
++		if err := o.recheckActor(); err != nil {
++			return permanentRunResult{}, err
++		}
+ 		outcome, _, err := requestGrantRevocation(ctx, client, view.GrantID, intent.Binding.TeamID)
+ 		if outcome != revocationConfirmed {
+ 			return permanentRunResult{}, permanentRunPending(err)
+-- 
+2.54.0 (Apple Git-157)
+

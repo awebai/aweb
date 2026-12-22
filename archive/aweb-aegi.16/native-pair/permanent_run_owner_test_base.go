@@ -1,0 +1,565 @@
+//go:build unix
+
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	aweb "github.com/awebai/aw/aweb"
+	"github.com/awebai/aw/aweb/awconfig"
+	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/standinghome"
+	"github.com/awebai/aw/aweb/internal/standingregistry"
+)
+
+func TestPermanentRunLifecycle(t *testing.T) {
+	t.Setenv("HOME", canonicalDir(t))
+	ctx := t.Context()
+	w := newPermanentTestTeam(t)
+	resolver := w.stack.TXTResolver()
+	ownerHome, ownerKey, _ := registeredMember(t, ctx, w, "owner", "human")
+	ownerSigned, err := standinghome.LoadSignedService(ownerHome, w.teamID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := idHolder{id: ownerSigned.Identity.StableID, didKey: didOf(ownerKey), key: ownerKey, chain: ownerSigned.Chain}
+	issuer := seatBindingMembershipWorld{
+		person:  personWorld{Resolver: resolver},
+		binding: seatBinding{Issuer: seatBindingIssuer{RegistryURL: w.stack.RegistryURL, Domain: w.domain}},
+	}
+	agent := issuer.registeredUnder(t, ctx, owner)
+	other := issuer.registeredUnder(t, ctx, owner)
+	home := permanentTestResident(t, w, agent, "keeper")
+	otherHome := permanentTestResident(t, w, other, "other")
+	selection := permanentResidentSelection{Home: home, OwnerDID: owner.id, OwnerCertificate: ownerSigned.Certificate}
+	lifecycle := permanentRunOwner{resolver: resolver, actorDID: owner.id, lookup: func(id, team string) (permanentResidentSelection, error) {
+		if id == agent.id && team == w.teamID {
+			return selection, nil
+		}
+		return permanentResidentSelection{}, fmt.Errorf("no protected selection for %s in %s", id, team)
+	}}
+	declaration := permanentRunDeclaration{Organization: w.domain, TeamID: w.teamID, Name: "keeper", Soul: "keeper", OwnerDID: owner.id}
+	commit := strings.Repeat("1", 40)
+	publish := func(replace bool, revision string, rows ...any) {
+		t.Helper()
+		if rows == nil {
+			rows = []any{}
+		}
+		record := map[string]any{
+			"v": 1, "domain": w.domain, "issuer": w.stack.RegistryURL, "definition_commit": revision,
+			"every_agent_answers_to_a_person": true, "admin_team_id": w.teamID,
+			"teams": []any{map[string]any{"team_id": w.teamID, "machine_ids": []any{}, "operations": []any{}, "permanent_agents": rows}},
+		}
+		signed, err := awid.SignOrganisationRecord(record, w.domain, w.stack.RegistryURL, w.namespaceKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		write := w.registry.CreateOrganisationRecordAt
+		if replace {
+			write = w.registry.ReplaceOrganisationRecordAt
+		}
+		if _, err := write(ctx, w.stack.RegistryURL, w.domain, signed, w.namespaceKey); err != nil {
+			t.Fatal(err)
+		}
+	}
+	row := map[string]any{"did_aw": agent.id, "owner_did_aw": owner.id}
+	publish(false, commit, row)
+	var prepared struct {
+		Binding permanentRunBinding `json:"binding"`
+	}
+	if err := invokePermanentRun(ctx, lifecycle, "prepare", declaration, &prepared); err != nil {
+		t.Fatal(err)
+	}
+	binding := prepared.Binding
+	if binding.ResidentDID != agent.id || binding.DefinitionCommit != commit || binding.RegistryURL != w.stack.RegistryURL ||
+		binding.Address != w.domain+"/keeper" || binding.ServiceURL != w.stack.ServerURL || binding.permanentRunDeclaration != declaration {
+		t.Fatalf("prepare %+v", binding)
+	}
+	resident, _, err := signedTeamClient(ctx, home, w.teamID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grants := func(t *testing.T) []aweb.IdentityGrantView {
+		t.Helper()
+		listed, err := resident.ListIdentityGrants(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return listed.Grants
+	}
+	makeRun := func(t *testing.T, n int) permanentRunMint {
+		return permanentRunMint{
+			permanentRunRequest: permanentRunRequest{
+				Binding: binding, RunID: fmt.Sprintf("95f3eec0-9b4e-4874-ae72-%012d", n), RuntimeHome: canonicalDir(t),
+			},
+		}
+	}
+	mint := func(t *testing.T, run permanentRunMint) permanentRunResult {
+		t.Helper()
+		run.GrantHome = run.grantHome()
+		var result permanentRunResult
+		if err := invokePermanentRun(ctx, lifecycle, "mint", run, &result); err != nil {
+			t.Fatal(err)
+		}
+		if result.Status != "ready" || result.RunID != run.RunID || result.GrantHome != run.GrantHome ||
+			!reflect.DeepEqual(result.Scopes, []string{"mail.read", "mail.send", "events.read"}) {
+			t.Fatalf("mint result %+v", result)
+		}
+		if _, err := standinghome.LoadGrantSeat(resolvedSeat(t, result.GrantHome), binding.TeamID); err != nil {
+			t.Fatalf("load the actual minted seat through the worker loader: %v", err)
+		}
+		return result
+	}
+	release := func(run permanentRunMint, id string) (permanentRunResult, error) {
+		return lifecycle.release(ctx, permanentRunRelease{permanentRunRequest: run.permanentRunRequest, GrantID: id})
+	}
+	assertRefuses := func(t *testing.T, err error, code string) {
+		t.Helper()
+		if got := refusalCode(err); got != code {
+			t.Fatalf("want %s, got %q (%v)", code, got, err)
+		}
+	}
+
+	t.Run("declared and selected authority cannot be swapped", func(t *testing.T) {
+		wrongOwner := declaration
+		wrongOwner.OwnerDID = other.id
+		_, err := lifecycle.prepare(ctx, wrongOwner)
+		assertRefuses(t, err, "permanent_declaration_mismatch")
+		wrongAgent := declaration
+		wrongAgent.Name = "other"
+		_, err = lifecycle.prepare(ctx, wrongAgent)
+		assertRefuses(t, err, "permanent_declaration_mismatch")
+		wrongTeam := declaration
+		wrongTeam.TeamID = awid.BuildTeamID(w.domain, "other")
+		_, err = lifecycle.prepare(ctx, wrongTeam)
+		assertRefuses(t, err, "permanent_declaration_mismatch")
+
+		crossed := lifecycle
+		crossed.actorDID = other.id
+		_, err = crossed.prepare(ctx, declaration)
+		assertRefuses(t, err, "permanent_owner_mismatch")
+		crossed.actorDID = owner.id
+		crossed.lookup = func(string, string) (permanentResidentSelection, error) {
+			selected := selection
+			selected.Home = otherHome
+			return selected, nil
+		}
+		_, err = crossed.prepare(ctx, declaration)
+		assertRefuses(t, err, "permanent_resident_mismatch")
+
+		run := makeRun(t, 1)
+		run.GrantHome = run.grantHome()
+		publish(true, strings.Repeat("2", 40), row)
+		_, err = lifecycle.mint(ctx, run)
+		assertRefuses(t, err, "permanent_declaration_changed")
+		publish(true, commit, row)
+		if got := grants(t); len(got) != 0 {
+			t.Fatalf("authority refusals minted %d grants", len(got))
+		}
+	})
+
+	t.Run("concurrent attempts keep one grant per durable run", func(t *testing.T) {
+		run := makeRun(t, 2)
+		run.GrantHome = run.grantHome()
+		var errs [2]error
+		var ready [2]permanentRunResult
+		start := make(chan struct{})
+		var group sync.WaitGroup
+		for index := range errs {
+			group.Go(func() {
+				<-start
+				ready[index], errs[index] = lifecycle.mint(ctx, run)
+			})
+		}
+		close(start)
+		group.Wait()
+		if errs[0] != nil && errs[1] != nil {
+			t.Fatalf("no successful start: %v", errs)
+		}
+		for _, err := range errs {
+			if err != nil && !errors.Is(err, awconfig.ErrLockUnavailable) {
+				t.Fatalf("unrelated concurrent refusal: %v", err)
+			}
+		}
+		replayed := mint(t, run)
+		for i, result := range ready {
+			if errs[i] == nil && replayed.GrantID != result.GrantID {
+				t.Fatalf("same run changed grant: %v vs %v", replayed, result)
+			}
+		}
+		if all := grants(t); len(all) != 1 || all[0].GrantID != replayed.GrantID {
+			t.Fatalf("concurrent mint left %d grants, want exactly one", len(all))
+		}
+		crossed := run
+		crossed.RunID = makeRun(t, 3).RunID
+		_, err := lifecycle.mint(ctx, crossed)
+		assertRefuses(t, err, "permanent_grant_home_conflict")
+		if _, err := release(crossed, replayed.GrantID); refusalCode(err) != "permanent_run_missing" {
+			t.Fatalf("release by another run: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(run.grantHome(), "signing.key")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("resident key path exists in the worker: %v", err)
+		}
+	})
+
+	t.Run("before dispatch, lost mint reply, and release after withdrawal", func(t *testing.T) {
+		before := makeRun(t, 4)
+		before.GrantHome = before.grantHome()
+		permanentRunCrashAt(t, w, selection, "mint", "permanent-run-key-staged", before)
+		if result, err := release(before, ""); err != nil || result.Status != "absent" || result.RunID != before.RunID {
+			t.Fatalf("release before dispatch %+v: %v", result, err)
+		}
+		_, err := lifecycle.mint(ctx, before)
+		assertRefuses(t, err, "permanent_run_closed")
+
+		pending := makeRun(t, 5)
+		pending.GrantHome = pending.grantHome()
+		permanentRunCrashAt(t, w, selection, "mint", "permanent-run-before-mint", pending)
+		_, err = lifecycle.mint(ctx, pending)
+		assertRefuses(t, err, "permanent_run_pending")
+		_, err = release(pending, "")
+		assertRefuses(t, err, "permanent_run_pending")
+		if all := grants(t); len(all) != 1 {
+			t.Fatalf("an inconclusive lookup created an extra grant: %d grants", len(all))
+		}
+
+		lost := makeRun(t, 6)
+		lost.GrantHome = lost.grantHome()
+		permanentRunCrashAt(t, w, selection, "mint", "permanent-run-mint-confirmed", lost)
+		var committed aweb.IdentityGrantView
+		for _, view := range grants(t) {
+			if view.Label == lost.RunID {
+				committed = view
+			}
+		}
+		if committed.GrantID == "" {
+			t.Fatal("the original mint was not committed")
+		}
+		if _, err := os.Lstat(awconfig.GrantHomeStatePath(lost.GrantHome)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the crash occurred after the grant was made available: %v", err)
+		}
+		recovered := mint(t, lost)
+		if recovered.GrantID != committed.GrantID || mint(t, lost).GrantID != committed.GrantID {
+			t.Fatal("mint recovery or replay replaced the original grant")
+		}
+		all := grants(t)
+		if len(all) != 2 {
+			t.Fatalf("mint recovery left %d grants, want the two exact runs", len(all))
+		}
+		var neighbor string
+		for _, view := range all {
+			if view.GrantID != recovered.GrantID {
+				neighbor = view.GrantID
+			}
+		}
+		unacknowledged := makeRun(t, 7)
+		unacknowledged.GrantHome = unacknowledged.grantHome()
+		permanentRunCrashAt(t, w, selection, "mint", "permanent-run-mint-confirmed", unacknowledged)
+		var unacknowledgedID string
+		for _, view := range grants(t) {
+			if view.Label == unacknowledged.RunID {
+				unacknowledgedID = view.GrantID
+			}
+		}
+		if unacknowledgedID == "" {
+			t.Fatal("the unacknowledged mint was not committed")
+		}
+		publish(true, strings.Repeat("3", 40))
+		_, err = lifecycle.mint(ctx, lost)
+		assertRefuses(t, err, "permanent_declaration_mismatch")
+		_, err = release(lost, neighbor)
+		assertRefuses(t, err, "permanent_grant_mismatch")
+		if result, err := release(unacknowledged, ""); err != nil || result.Status != "revoked" || result.GrantID != unacknowledgedID {
+			t.Fatalf("release recovered the wrong unacknowledged grant after withdrawal %+v: %v", result, err)
+		}
+		permanentRunCrashAt(t, w, selection, "release", "permanent-run-revoke-confirmed", permanentRunRelease{permanentRunRequest: lost.permanentRunRequest})
+		if result, err := release(lost, ""); err != nil || result.Status != "revoked" || result.GrantID != committed.GrantID {
+			t.Fatalf("release after withdrawal %+v: %v", result, err)
+		}
+		if result, err := release(lost, committed.GrantID); err != nil || result.Status != "revoked" || result.GrantID != committed.GrantID {
+			t.Fatalf("release replay %+v: %v", result, err)
+		}
+		for _, view := range grants(t) {
+			if (view.GrantID == recovered.GrantID || view.GrantID == unacknowledgedID) != (view.RevokedAt != "") {
+				t.Fatalf("revocation crossed the run boundary: grant %s status %s", view.GrantID, view.Status)
+			}
+		}
+	})
+	t.Run("reopen from a committed intent before worker state", func(t *testing.T) {
+		publish(true, commit, row)
+		run := makeRun(t, 8)
+		run.GrantHome = run.grantHome()
+		permanentRunCrashAt(t, w, selection, "mint", "permanent-run-pin-written", run)
+		exact, err := lockPermanentRun(home, run.permanentRunRequest, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		grantID := exact.GrantID
+		exact.close()
+		if pin, err := standinghome.ReadGrantRegistry(run.GrantHome, binding.TeamID); err != nil || pin != binding.RegistryURL {
+			t.Fatalf("the interrupted publication lost its checked pin: %s (%v)", pin, err)
+		}
+		if _, err := os.Stat(awconfig.GrantHomeStatePath(run.GrantHome)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("grant.yaml should not yet be published: %v", err)
+		}
+		if got := mint(t, run); got.GrantID != grantID {
+			t.Fatalf("reopen minted %s in place of %s", got.GrantID, grantID)
+		}
+		if result, err := release(run, grantID); err != nil || result.Status != "revoked" {
+			t.Fatalf("release reopened run %+v: %v", result, err)
+		}
+	})
+
+	t.Run("crossed worker registry refuses replay and keeps the exact release", func(t *testing.T) {
+		run := makeRun(t, 10)
+		run.GrantHome = run.grantHome()
+		permanentRunCrashAt(t, w, selection, "mint", "permanent-run-pin-written", run)
+		path := filepath.Join(run.GrantHome, standinghome.GrantRegistryFile)
+		conflicting := []byte(`{"registry_url":"https://other-registry.test"}`)
+		if err := os.WriteFile(path, conflicting, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		before := len(grants(t))
+		_, err := lifecycle.mint(ctx, run)
+		assertRefuses(t, err, "permanent_grant_registry_mismatch")
+		if raw, err := os.ReadFile(path); err != nil || !bytes.Equal(raw, conflicting) || len(grants(t)) != before {
+			t.Fatalf("crossed pin was changed or replay minted again: %v", err)
+		}
+		if result, err := release(run, ""); err != nil || result.Status != "revoked" {
+			t.Fatalf("release with a crossed worker pin %+v: %v", result, err)
+		}
+	})
+
+	t.Run("worker mailbox after initial mint and retry", func(t *testing.T) {
+		_, _, sender := member(t, ctx, w, "readback-sender")
+		sent, err := sender.SendMessage(ctx, &awid.SendMessageRequest{
+			ToAlias: "keeper", Subject: "Native lifecycle grant", Body: "Exact mail under the run grant",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		run := makeRun(t, 900)
+		defer func() {
+			if _, err := release(run, ""); err != nil {
+				t.Errorf("release disposable run: %v", err)
+			}
+		}()
+		binary, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		first := mint(t, run)
+		check := func(step string) {
+			t.Helper()
+			reply := runAweb(t, ctx, binary, canonicalDir(t), "http://127.0.0.1:9",
+				[]string{clientZoneEnv + "=" + w.stack.zoneAddress()},
+				"--identity-home", first.GrantHome, "--team", w.teamID, "mail", "inbox", "--show-all", "--json")
+			var inbox awid.InboxResponse
+			requireMailCLIAnswer(t, step, reply, &inbox)
+			got := message(t, inbox, sent.MessageID)
+			if got.Body != "Exact mail under the run grant" || got.ToStableID != agent.id ||
+				got.ConversationID != sent.ConversationID || got.VerificationStatus != awid.Verified {
+				t.Fatalf("worker did not verify the exact resident mail: %+v", got)
+			}
+		}
+		check("initial minted worker inbox")
+		retried := mint(t, run)
+		if retried.GrantID != first.GrantID || retried.RunID != first.RunID || retried.GrantHome != first.GrantHome {
+			t.Fatal("replayed mint changed the run or grant")
+		}
+		check("retried mint worker inbox")
+	})
+
+	t.Run("external custody with the verified never grant", func(t *testing.T) {
+		checkPermanentExternalFixture(t, w, selection, binding, makeRun(t, 901))
+	})
+
+	t.Run("fresh owner restart after declaration withdrawal", func(t *testing.T) {
+		checkPermanentOwnerRestartComposition(t, w, selection, binding, makeRun(t, 902), makeRun(t, 903), makeRun(t, 904), func() {
+			publish(true, strings.Repeat("4", 40))
+		})
+	})
+
+	t.Run("revoked owner membership refuses mint", func(t *testing.T) {
+		err := w.registry.RevokeCertificate(ctx, w.stack.RegistryURL, w.domain, w.team, ownerSigned.Certificate.CertificateID, w.teamKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		run := makeRun(t, 9)
+		run.GrantHome = run.grantHome()
+		before := len(grants(t))
+		if _, err := lifecycle.mint(ctx, run); err == nil {
+			t.Fatal("a revoked owner membership passed the mint check")
+		}
+		if got := len(grants(t)); got != before {
+			t.Fatalf("owner revocation still minted a grant: %d to %d", before, got)
+		}
+	})
+}
+
+func invokePermanentRun(ctx context.Context, owner permanentRunOwner, op string, request, result any) error {
+	raw, err := json.Marshal(request)
+	if err != nil {
+		return err
+	}
+	var output bytes.Buffer
+	if err := owner.run(ctx, op, bytes.NewReader(raw), &output); err != nil {
+		return err
+	}
+	return json.Unmarshal(output.Bytes(), result)
+}
+
+func permanentTestResident(t *testing.T, w *teamWorld, agent idHolder, name string) standinghome.Home {
+	t.Helper()
+	ctx := t.Context()
+	pin, domain := w.stack.RegistryURL, w.domain
+	address := domain + "/" + name
+	if _, err := w.registry.RegisterAddressAt(ctx, pin, domain, name, agent.id, agent.didKey, w.namespaceKey); err != nil {
+		t.Fatal(err)
+	}
+	issuer := teamMembershipIssuer{TeamID: w.teamID, Key: w.teamKey, Registry: w.registry, RegistryURL: pin}
+	cert, err := issuer.issue(ctx, awid.TeamCertificateFields{
+		MemberDIDAW: agent.id, MemberDIDKey: agent.didKey, MemberAddress: address, Alias: name, IdentityScope: awid.IdentityModeGlobal,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := boundMemberWithoutStanding(t, w, name, agent.key, cert, w.stack.ServerURL)
+	writeIdentity(t, home.Root, awconfig.WorktreeIdentity{DID: agent.didKey, StableID: agent.id, Address: address, RegistryURL: pin, RegistryStatus: "registered", IdentityScope: awid.IdentityModeGlobal, Custody: awid.CustodySelf})
+	if err := awconfig.SaveInstalledIDChain(home.Root, agent.chain); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executeWorkspaceConnect(ctx, home, w.stack.ServerURL, w.teamID, w.stack.TXTResolver()); err != nil {
+		t.Fatal(err)
+	}
+	return home
+}
+
+func newPermanentTestTeam(t *testing.T) *teamWorld {
+	t.Helper()
+	ctx := t.Context()
+	domain, namespaceKey, teamKey := freshDomain(t), newKey(t), newKey(t)
+	path := filepath.Join(canonicalDir(t), "awid-record.txt")
+	stack := startRealStack(t, ctx, domain, didOf(namespaceKey), "",
+		"AW_COMMAND_DNS_RECORD_FILE="+path, "AW_COMMAND_STANDING=true",
+		"AW_COMMAND_SERVER_HOST=localhost", "AW_COMMAND_SERVER_MOUNT=/api",
+		"AW_COMMAND_SERVER_REGISTRY=team", "AW_COMMAND_TEAM_REGISTRY_DOMAIN="+freshDomain(t),
+		"AW_COMMAND_TEAM_REGISTRY_CONTROLLER="+didOf(newKey(t)))
+	stack.RegistryURL = stack.TeamRegistryURL
+	trustStackRegistry(t, stack)
+	published := publishedRecordStack{realStack: stack, domain: domain, file: path}
+	published.publish(t, ctx, "awid=v1; controller="+didOf(namespaceKey)+"; registry="+stack.RegistryURL+";")
+	registry := awid.NewAWIDRegistryClient(stack.RegistryHTTPClient(t), stack.TXTResolver())
+	if err := registry.TrustRegistryOrigin(stack.RegistryURL); err != nil {
+		t.Fatal(err)
+	}
+	_, origin, err := awid.CanonicalTeamServerURL(stack.ServerURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registry.RegisterNamespaceWithDeliveryOriginAt(ctx, stack.RegistryURL, domain, didOf(namespaceKey), namespaceKey, origin); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := standingregistry.CreateTeam(ctx, stack.TXTResolver(), stack.RegistryURL, domain, "crew", "Crew", didOf(teamKey), namespaceKey); err != nil {
+		t.Fatal(err)
+	}
+	teamID := awid.BuildTeamID(domain, "crew")
+	world := &teamWorld{stack: stack, registry: registry, domain: domain, team: "crew", teamID: teamID, teamKey: teamKey, namespaceKey: namespaceKey}
+	registerTeamService(t, stack.ServerURL, teamID, teamKey)
+	world.publishServer(t, ctx, stack.ServerURL)
+	return world
+}
+
+type permanentCrashRequest struct {
+	Zone, Operation string
+	Selection       permanentResidentSelection
+	Request         json.RawMessage
+}
+
+func permanentRunCrashAt(t *testing.T, w *teamWorld, selection permanentResidentSelection, op, point string, req any) {
+	t.Helper()
+	raw, err := json.Marshal(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input, err := json.Marshal(permanentCrashRequest{Zone: w.stack.zoneAddress(), Operation: op, Selection: selection, Request: raw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready, notice, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ready.Close()
+	defer notice.Close()
+	control, hold, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer control.Close()
+	defer hold.Close()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestPermanentRunCrashChild$")
+	cmd.Env = append(os.Environ(),
+		"AWEB_TEST_PERMANENT_RUN_CHILD=1",
+		"AWEB_INTERNAL_ROTATION_CRASH_TEST_PROTOCOL=aweb-internal-rotation-crash-test-v1",
+		"AWEB_INTERNAL_ROTATION_CRASH_TEST_POINT="+point,
+		"AWEB_INTERNAL_ROTATION_CRASH_TEST_READY_FD=3",
+		"AWEB_INTERNAL_ROTATION_CRASH_TEST_CONTROL_FD=4")
+	cmd.ExtraFiles = []*os.File{notice, control}
+	cmd.Stdin = bytes.NewReader(input)
+	var output bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &output, &output
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	notice.Close()
+	control.Close()
+	reached, readErr := bufio.NewReader(ready).ReadString('\n')
+	killErr := cmd.Process.Kill()
+	waitErr := cmd.Wait()
+	if readErr != nil || strings.TrimSpace(reached) != point || killErr != nil || waitErr == nil {
+		t.Fatalf("child did not crash at %s: notice %q, read %v, kill %v, wait %v, output %s", point, reached, readErr, killErr, waitErr, output.String())
+	}
+}
+
+func TestPermanentRunCrashChild(t *testing.T) {
+	if os.Getenv("AWEB_TEST_PERMANENT_RUN_CHILD") != "1" {
+		t.Skip("subprocess for the permanent run crash test")
+	}
+	var request permanentCrashRequest
+	if err := json.NewDecoder(os.Stdin).Decode(&request); err != nil {
+		t.Fatal(err)
+	}
+	actor := permanentRunOwner{
+		resolver: &awid.NetTXTResolver{Resolver: zoneResolver(request.Zone)},
+		actorDID: request.Selection.OwnerDID,
+		lookup:   func(string, string) (permanentResidentSelection, error) { return request.Selection, nil },
+	}
+	root := newRootCommand(os.Stdout, os.Stderr)
+	id, _, err := root.Find([]string{"id"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id.AddCommand(newPermanentRunCommand(actor))
+	root.SetIn(bytes.NewReader(request.Request))
+	root.SetArgs([]string{"id", "permanent-run", request.Operation, "--request-json", "-", "--json"})
+	if err := root.ExecuteContext(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}

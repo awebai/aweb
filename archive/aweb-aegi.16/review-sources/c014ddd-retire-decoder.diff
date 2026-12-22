@@ -1,0 +1,23 @@
+--- @INSTANCE_ROOT@/work/server/.venv/aegi16-c014ddd.wS1c483q/harness/aegi14-declared-conversation_test.go	2026-12-12 12:24:50
++++ @INSTANCE_ROOT@/work/server/.venv/aegi16-c014ddd.wS1c483q/corrected-decoder/aegi14-declared-conversation_test.go	2026-12-12 12:26:27
+@@ -140,17 +140,13 @@
+ 	retire := func(run launchedRun) {
+ 		t.Helper()
+ 		var answer struct {
+-			OK     bool
+-			Result struct {
+-				Retired string
+-			}
++			Retired string
+ 		}
+ 		requireMailCLIAnswer(t, "framework retires the exact run",
+ 			call(t, "retire", run.instance, "--json"), &answer)
+ 		released := p.readGrant(t, run.grant.GrantID)
+-		if !answer.OK || answer.Result.Retired != run.instance ||
+-			released.Status != "revoked" || released.RevokedAt == "" {
+-			t.Fatal("framework retirement did not stop the named run and revoke its exact grant")
++		if answer.Retired != run.instance || released.Status != "revoked" || released.RevokedAt == "" {
++			t.Fatalf("framework retirement did not stop the named run and revoke its exact grant: retired=%q status=%q", answer.Retired, released.Status)
+ 		}
+ 		delete(running, run.instance)
+ 		if _, err := os.Stat(run.home); !os.IsNotExist(err) {

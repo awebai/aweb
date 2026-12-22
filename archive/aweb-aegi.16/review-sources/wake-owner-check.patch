@@ -1,0 +1,347 @@
+From f409713fed36961bded1a07216862ef28f6b6750 Mon Sep 17 00:00:00 2001
+From: Juan Reyero <juan@juanreyero.com>
+Date: Sat, 12 Dec 2026 12:36:15 -0700
+Subject: [PATCH] Verify the committed permanent run for disposable wake
+
+Goal 1, aweb-aegi.16. The automatic mail wake UX requires the native owner to check the exact run before the broker grants receive readiness or restores it. Reuse the protected mint/release intent, standing service checks, worker seat reader and existing grant status. Return the checked worker snapshot to the internal SSE opener. Reuse the explicit fixture descriptor without authorizing any normal startup path.
+---
+ .../cmd/aweb/permanent_run_fixture_adapter.go | 80 ++++++++++++-----
+ cli/go/aweb/cmd/aweb/permanent_run_test.go    | 86 ++++++++++++++++++
+ cli/go/aweb/cmd/aweb/permanent_run_wake.go    | 89 +++++++++++++++++++
+ 3 files changed, 233 insertions(+), 22 deletions(-)
+ create mode 100644 cli/go/aweb/cmd/aweb/permanent_run_wake.go
+
+diff --git a/cli/go/aweb/cmd/aweb/permanent_run_fixture_adapter.go b/cli/go/aweb/cmd/aweb/permanent_run_fixture_adapter.go
+index d6be3c903..3bfb7119f 100644
+--- a/cli/go/aweb/cmd/aweb/permanent_run_fixture_adapter.go
++++ b/cli/go/aweb/cmd/aweb/permanent_run_fixture_adapter.go
+@@ -38,49 +38,90 @@ func attachPermanentRunFixture(root *cobra.Command, args []string) error {
+ 		return nil
+ 	}
+ 	file := os.NewFile(3, "owner fixture")
++	if file != nil {
++		defer file.Close()
++	}
++	config, err := readPermanentFixtureOwner(file)
++	if err != nil {
++		return err
++	}
++	active := args[2] == "mint" || args[2] == "prepare"
++	if active && (config.CustodySocket == "" || config.CustodyServiceID == "" || config.CustodyServiceURL == "") {
++		return errors.New("the private fixture owner selection has no verified custody endpoint")
++	}
++	owner, err := config.selectedOwner(root.Context(), args[2] != "release")
++	if err != nil {
++		return err
++	}
++	id, _, err := root.Find([]string{"id"})
++	if err != nil {
++		return err
++	}
++	id.AddCommand(newPermanentRunCommand(owner))
++	return nil
++}
++
++// newPermanentFixtureWakeCheck is used by the disposable broker. Each broker
++// process must start with the host's explicitly selected owner descriptor;
++// the callback reopens and verifies the selection on each call.
++func newPermanentFixtureWakeCheck(file *os.File) (func(context.Context, permanentRunWakeTarget) (standinghome.GrantSeat, error), error) {
++	config, err := readPermanentFixtureOwner(file)
++	if err != nil {
++		return nil, err
++	}
++	return func(ctx context.Context, target permanentRunWakeTarget) (standinghome.GrantSeat, error) {
++		owner, err := config.selectedOwner(ctx, true)
++		if err != nil {
++			return standinghome.GrantSeat{}, err
++		}
++		return owner.checkWakeTarget(ctx, target)
++	}, nil
++}
++
++func readPermanentFixtureOwner(file *os.File) (permanentFixtureOwner, error) {
+ 	if file == nil {
+-		return errors.New("the private fixture owner descriptor is unavailable")
++		return permanentFixtureOwner{}, errors.New("the private fixture owner descriptor is unavailable")
+ 	}
+-	defer file.Close()
+ 	info, err := file.Stat()
+ 	if err != nil {
+-		return errors.New("the private fixture owner descriptor is unavailable")
++		return permanentFixtureOwner{}, errors.New("the private fixture owner descriptor is unavailable")
+ 	}
+ 	stat, ok := info.Sys().(*syscall.Stat_t)
+ 	if !ok || stat.Uid != uint32(os.Geteuid()) || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 ||
+ 		info.Size() <= 0 || info.Size() > seatBindingInputMaxBytes {
+-		return errors.New("the private fixture owner descriptor must carry one protected regular file")
++		return permanentFixtureOwner{}, errors.New("the private fixture owner descriptor must carry one protected regular file")
+ 	}
+ 	raw, err := io.ReadAll(io.NewSectionReader(file, 0, info.Size()))
+ 	if err != nil {
+-		return errors.New("the private fixture owner descriptor could not be read")
++		return permanentFixtureOwner{}, errors.New("the private fixture owner descriptor could not be read")
+ 	}
+ 	value, err := parseSeatBindingObject(raw, "the private fixture owner selection")
+ 	if err != nil {
+-		return err
++		return permanentFixtureOwner{}, err
+ 	}
+ 	if err := closedMembers(value, "the private fixture owner selection", "version", "zone", "resident_did_aw", "team_id",
+ 		"owner_did_aw", "standing_home", "owner_certificate", "custody_socket", "custody_service_id", "custody_service_url"); err != nil {
+-		return err
++		return permanentFixtureOwner{}, err
+ 	}
+ 	var config permanentFixtureOwner
+ 	if err := json.NewDecoder(bytes.NewReader(raw)).Decode(&config); err != nil {
+-		return err
++		return permanentFixtureOwner{}, err
+ 	}
+ 	host, _, err := net.SplitHostPort(config.Zone)
+ 	if err != nil || !net.ParseIP(host).IsLoopback() || config.Version != 1 ||
+ 		!awid.RegisteredIDValid(config.ResidentDID) || !awid.RegisteredIDValid(config.OwnerDID) || config.OwnerCertificate == nil {
+-		return errors.New("the private fixture owner selection is incomplete")
+-	}
+-	if active := args[2] == "mint" || args[2] == "prepare"; active && (config.CustodySocket == "" || config.CustodyServiceID == "" || config.CustodyServiceURL == "") {
+-		return errors.New("the private fixture owner selection has no verified custody endpoint")
++		return permanentFixtureOwner{}, errors.New("the private fixture owner selection is incomplete")
+ 	}
++	return config, nil
++}
++
++func (config permanentFixtureOwner) selectedOwner(ctx context.Context, checkStanding bool) (permanentRunOwner, error) {
+ 	home, err := standinghome.Resolve("", &config.StandingHome)
+ 	if err != nil {
+-		return err
++		return permanentRunOwner{}, err
+ 	}
+ 	if home.State != standinghome.StateStanding {
+-		return errors.New("the private fixture has no selected resident standing home")
++		return permanentRunOwner{}, errors.New("the private fixture has no selected resident standing home")
+ 	}
+ 	resolver := &awid.NetTXTResolver{Resolver: &net.Resolver{
+ 		PreferGo: true,
+@@ -101,8 +142,8 @@ func attachPermanentRunFixture(root *cobra.Command, args []string) error {
+ 			if want != key {
+ 				return permanentResidentSelection{}, errors.New("the protected fixture does not own this resident and team")
+ 			}
+-			if args[2] != "release" {
+-				if _, err := resolvePermanentResident(root.Context(), protectedLookup, want, config.OwnerDID, resolver); err != nil {
++			if checkStanding {
++				if _, err := resolvePermanentResident(ctx, protectedLookup, want, config.OwnerDID, resolver); err != nil {
+ 					return permanentResidentSelection{}, err
+ 				}
+ 			}
+@@ -112,10 +153,5 @@ func attachPermanentRunFixture(root *cobra.Command, args []string) error {
+ 			}, nil
+ 		},
+ 	}
+-	id, _, err := root.Find([]string{"id"})
+-	if err != nil {
+-		return err
+-	}
+-	id.AddCommand(newPermanentRunCommand(owner))
+-	return nil
++	return owner, nil
+ }
+diff --git a/cli/go/aweb/cmd/aweb/permanent_run_test.go b/cli/go/aweb/cmd/aweb/permanent_run_test.go
+index 1c937521f..bafacf22a 100644
+--- a/cli/go/aweb/cmd/aweb/permanent_run_test.go
++++ b/cli/go/aweb/cmd/aweb/permanent_run_test.go
+@@ -315,6 +315,9 @@ func TestPermanentRunLifecycle(t *testing.T) {
+ 		if _, err := os.Stat(awconfig.GrantHomeStatePath(run.GrantHome)); !errors.Is(err, os.ErrNotExist) {
+ 			t.Fatalf("grant.yaml should not yet be published: %v", err)
+ 		}
++		target := permanentRunWakeTarget{permanentRunRequest: run.permanentRunRequest, GrantHome: run.GrantHome, GrantID: grantID}
++		_, err = lifecycle.checkWakeTarget(ctx, target)
++		assertRefuses(t, err, "permanent_wake_seat_unavailable")
+ 		if got := mint(t, run); got.GrantID != grantID {
+ 			t.Fatalf("reopen minted %s in place of %s", got.GrantID, grantID)
+ 		}
+@@ -343,6 +346,89 @@ func TestPermanentRunLifecycle(t *testing.T) {
+ 		}
+ 	})
+ 
++	t.Run("wake requires the exact committed live run", func(t *testing.T) {
++		targetFor := func(n int) permanentRunWakeTarget {
++			run := makeRun(t, n)
++			return permanentRunWakeTarget{
++				permanentRunRequest: run.permanentRunRequest, GrantHome: run.grantHome(),
++				GrantID: mint(t, run).GrantID,
++			}
++		}
++		first, neighbor := targetFor(11), targetFor(12)
++		// Reconstruct the protected owner from its original selection. The
++		// checker must read the run again without mint-time memory.
++		reopened := permanentRunOwner{resolver: resolver, actorDID: owner.id, lookup: lifecycle.lookup}
++		checkSeat := func(target permanentRunWakeTarget) standinghome.GrantSeat {
++			t.Helper()
++			seat, err := reopened.checkWakeTarget(ctx, target)
++			if err != nil {
++				t.Fatal(err)
++			}
++			if seat.Grant.GrantID != target.GrantID || seat.Service.Base != binding.ServiceURL ||
++				seat.Service.Registry != binding.RegistryURL || seat.Grant.Subject.DIDAW != binding.ResidentDID {
++				t.Fatal("the checked seat differs from its run")
++			}
++			return seat
++		}
++		firstSeat, neighborSeat := checkSeat(first), checkSeat(neighbor)
++		if firstSeat.SessionKey.Equal(neighborSeat.SessionKey) {
++			t.Fatal("independent runs share a worker key")
++		}
++		before := len(grants(t))
++		_, err := (permanentRunOwner{}).checkWakeTarget(ctx, first)
++		assertRefuses(t, err, "permanent_owner_unavailable")
++
++		crossed := first
++		crossed.GrantHome = neighbor.GrantHome
++		_, err = reopened.checkWakeTarget(ctx, crossed)
++		assertRefuses(t, err, "permanent_wake_target_mismatch")
++		crossed = first
++		crossed.GrantID = neighbor.GrantID
++		_, err = reopened.checkWakeTarget(ctx, crossed)
++		assertRefuses(t, err, "permanent_grant_mismatch")
++		crossed = first
++		crossed.RunID = neighbor.RunID
++		_, err = reopened.checkWakeTarget(ctx, crossed)
++		assertRefuses(t, err, "permanent_run_mismatch")
++		crossed = first
++		crossed.Binding.OwnerDID = other.id
++		_, err = reopened.checkWakeTarget(ctx, crossed)
++		assertRefuses(t, err, "permanent_owner_mismatch")
++		crossed = first
++		crossed.Binding.ServiceURL += "/other"
++		_, err = reopened.checkWakeTarget(ctx, crossed)
++		assertRefuses(t, err, "permanent_run_mismatch")
++
++		// Replace only the disposable first worker's key. A genuine neighbor
++		// key cannot authorize the recorded grant on its own.
++		keyPath := awconfig.GrantHomeSigningKeyPath(first.GrantHome)
++		if err := awid.SaveSigningKey(keyPath, neighborSeat.SessionKey); err != nil {
++			t.Fatal(err)
++		}
++		_, err = reopened.checkWakeTarget(ctx, first)
++		assertRefuses(t, err, "permanent_grant_mismatch")
++		if err := awid.SaveSigningKey(keyPath, firstSeat.SessionKey); err != nil {
++			t.Fatal(err)
++		}
++
++		// Revoke remotely while the local intent still says minted.
++		if err := resident.RevokeIdentityGrant(ctx, first.GrantID); err != nil {
++			t.Fatal(err)
++		}
++		_, err = reopened.checkWakeTarget(ctx, first)
++		assertRefuses(t, err, "permanent_grant_inactive")
++		released, err := reopened.release(ctx, permanentRunRelease{permanentRunRequest: first.permanentRunRequest, GrantID: first.GrantID})
++		if err != nil || released.Status != "revoked" || released.GrantID != first.GrantID {
++			t.Fatalf("exact release of the checked run: %+v (%v)", released, err)
++		}
++		_, err = reopened.checkWakeTarget(ctx, first)
++		assertRefuses(t, err, "permanent_wake_run_unavailable")
++		checkSeat(neighbor)
++		if got := len(grants(t)); got != before {
++			t.Fatalf("wake checks changed the number of grants: %d to %d", before, got)
++		}
++	})
++
+ 	t.Run("revoked owner membership refuses mint", func(t *testing.T) {
+ 		err := w.registry.RevokeCertificate(ctx, w.stack.RegistryURL, w.domain, w.team, ownerSigned.Certificate.CertificateID, w.teamKey)
+ 		if err != nil {
+diff --git a/cli/go/aweb/cmd/aweb/permanent_run_wake.go b/cli/go/aweb/cmd/aweb/permanent_run_wake.go
+new file mode 100644
+index 000000000..23c576e1f
+--- /dev/null
++++ b/cli/go/aweb/cmd/aweb/permanent_run_wake.go
+@@ -0,0 +1,89 @@
++package main
++
++import (
++	"context"
++	"crypto/ed25519"
++	"fmt"
++	"slices"
++
++	"github.com/awebai/aw/aweb/awid"
++	"github.com/awebai/aw/aweb/internal/standinghome"
++)
++
++// permanentRunWakeTarget comes from the kernel's protected capability receipt.
++// The receiver registration only locates that receipt.
++type permanentRunWakeTarget struct {
++	permanentRunRequest
++	GrantHome string
++	GrantID   string
++}
++
++// checkWakeTarget verifies the committed run and returns the checked worker
++// seat. The broker must open scoped SSE with this snapshot so a subsequent
++// disk read cannot substitute a different session between check and use.
++func (o permanentRunOwner) checkWakeTarget(ctx context.Context, target permanentRunWakeTarget) (standinghome.GrantSeat, error) {
++	if err := target.validate(); err != nil {
++		return standinghome.GrantSeat{}, err
++	}
++	if target.GrantHome != target.grantHome() || !permanentRunUUID.MatchString(target.GrantID) {
++		return standinghome.GrantSeat{}, refuse("permanent_wake_target_mismatch", "Permanent wake requires the run's fixed grant home and exact canonical grant ID.")
++	}
++	binding := target.Binding
++	selection, err := o.selected(binding)
++	if err != nil {
++		return standinghome.GrantSeat{}, err
++	}
++	intent, err := lockPermanentRun(selection.Home, target.permanentRunRequest, false)
++	if err != nil {
++		return standinghome.GrantSeat{}, err
++	}
++	defer intent.close()
++	if intent.Phase != runMinted {
++		return standinghome.GrantSeat{}, refuse("permanent_wake_run_unavailable", "The exact permanent run has no live committed grant intent.")
++	}
++	if intent.GrantID != target.GrantID {
++		return standinghome.GrantSeat{}, wrongPermanentGrant()
++	}
++
++	var seat standinghome.GrantSeat
++	home, err := standinghome.Resolve("", &target.GrantHome)
++	if err == nil {
++		seat, err = standinghome.LoadGrantSeat(home, binding.TeamID)
++	}
++	if err != nil {
++		return standinghome.GrantSeat{}, fmt.Errorf("%w: %w", refuse("permanent_wake_seat_unavailable", "The fixed worker seat has no complete grant evidence."), err)
++	}
++	grant := seat.Grant
++	if grant.GrantID != target.GrantID || grant.TeamID != binding.TeamID ||
++		grant.Subject.DIDAW != binding.ResidentDID || grant.Subject.Address != binding.Address ||
++		seat.Service.Base != binding.ServiceURL || seat.Service.Registry != binding.RegistryURL ||
++		awid.ComputeDIDKey(seat.SessionKey.Public().(ed25519.PublicKey)) != intent.SessionDID ||
++		!slices.Equal(grant.Scopes, permanentWorkerScopes) || grant.ExpiresAt != "never" {
++		return standinghome.GrantSeat{}, wrongPermanentGrant()
++	}
++
++	client, signed, teamKey, err := o.currentResident(ctx, selection, binding)
++	if err != nil {
++		return standinghome.GrantSeat{}, err
++	}
++	if grant.Subject.DIDKey != signed.Certificate.MemberDIDKey || grant.TeamDIDKey != teamKey ||
++		intent.IssuerCertificateID != signed.Certificate.CertificateID {
++		return standinghome.GrantSeat{}, wrongPermanentGrant()
++	}
++	checked, err := client.IdentityGrantStatus(ctx, target.GrantID)
++	if err != nil {
++		return standinghome.GrantSeat{}, fmt.Errorf("%w: %w", refuse("permanent_wake_status_unavailable", "The exact grant's live status could not be verified."), err)
++	}
++	if err := intent.checkGrant(checked); err != nil || checked.Label != intent.RunID {
++		return standinghome.GrantSeat{}, wrongPermanentGrant()
++	}
++	if checked.EffectiveStatus != "active" {
++		return standinghome.GrantSeat{}, refuse("permanent_grant_inactive", "Grant %s is %s.", checked.GrantID, checked.EffectiveStatus)
++	}
++	if err := withHomeLock(selection.Home, func() error {
++		return requireSelectedResident(selection.Home, signed, "the wake receiver was not authorized")
++	}); err != nil {
++		return standinghome.GrantSeat{}, err
++	}
++	return seat, nil
++}
+-- 
+2.54.0 (Apple Git-157)
+
