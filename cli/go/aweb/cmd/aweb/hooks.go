@@ -203,7 +203,11 @@ func runHookOwnerAct(cmd *cobra.Command, act, appID, bindingID string, yes bool,
 	verb := strings.TrimPrefix(act, "hook-binding.")
 	var result hookBinding
 	body := map[string]string{"act": base64.StdEncoding.EncodeToString(signing), "signature": signature}
-	if err := client.Post(ctx, "/v1/apps/hook-bindings/"+url.PathEscape(binding.BindingID)+"/"+verb, body, &result); err != nil {
+	// The owner's time reading and confirming the act is not the server's:
+	// the delivery has a budget of its own.
+	post, cancelPost := context.WithTimeout(commandContext(cmd), awid.APITimeout())
+	defer cancelPost()
+	if err := client.Post(post, "/v1/apps/hook-bindings/"+url.PathEscape(binding.BindingID)+"/"+verb, body, &result); err != nil {
 		return fmt.Errorf("%s hook binding: %w", verb, err)
 	}
 	return printOutput(cmd, result, func(value any) string {
@@ -248,7 +252,7 @@ func loadOwnerTeamKey(ctx context.Context, home standinghome.Home, teamID, found
 		return teamController{}, nil, err
 	}
 	if isAwebHostedNamespace(domain) {
-		return teamController{}, nil, withErrorCode("owner_key_required", fmt.Errorf("team %s is hosted: the hosted service holds its controller key, and this client does not sign owner acts through it", teamID))
+		return teamController{}, nil, withErrorCode("owner_key_required", fmt.Errorf("team %s is hosted: the hosted service holds its controller key, so this client cannot sign owner acts for it. A hosted team's owner signs them through the hosted service", teamID))
 	}
 	source := homeTeamController(home, "", operation, teamServiceResolver)
 	if strings.TrimSpace(founderHome) != "" {
@@ -256,7 +260,7 @@ func loadOwnerTeamKey(ctx context.Context, home standinghome.Home, teamID, found
 	}
 	controller, _, release, err := source(ctx, domain, name)
 	if errors.Is(err, os.ErrNotExist) {
-		return teamController{}, nil, withErrorCode("owner_key_required", fmt.Errorf("only the owner of team %s can sign this; its controller key is not held here: %w", teamID, err))
+		return teamController{}, nil, withErrorCode("owner_key_required", fmt.Errorf("only the owner of team %s can sign this, and its controller key is not held in this home. Run it from the owner's home, which holds the team key, or pass --founder-home HOME for the key an own-domain founding retained", teamID))
 	}
 	if err != nil {
 		return teamController{}, nil, err
