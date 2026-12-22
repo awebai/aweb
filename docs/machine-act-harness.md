@@ -65,13 +65,19 @@ unknown field, or a missing one, is refused `act_malformed`.
 | `codex` | `chatgpt-device` | `codex login --device-auth` | closed |
 | `claude` | `claudeai` | `claude auth login --claudeai` | a pipe, for the typed line |
 | `claude` | `console` | `claude auth login --console` | a pipe, for the typed line |
+| `pi` | `chatgpt-device` | `pi auth login openai-codex --no-browser` | a pseudo-terminal, 200 columns wide, that nothing is written to |
 
 | `harness` | Status command (exit 0: signed in) | Sign-out command |
 |---|---|---|
 | `codex` | `codex login status` | `codex logout` |
 | `claude` | `claude auth status` | `claude auth logout` |
+| `pi` | `pi auth check --provider openai-codex` | `pi auth logout openai-codex` |
 
-No entry runs `claude setup-token`. A command runs in the home of the
+No entry runs `claude setup-token`, or a command of pi's that prints a
+credential, and pi has no entry for an Anthropic account. A command under a
+pseudo-terminal prints through it, so its lines end in CR LF and may hold
+escape sequences: they are carried as the bytes they are, and a page shows
+them as text. A command runs in the home of the
 service's own user with `HOME`, `USER` and `PATH` and nothing else. Its
 standard output and standard error are one text, in the order written.
 

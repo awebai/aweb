@@ -74,7 +74,8 @@ type harnessCommands struct {
 
 // harnessSignIns is the closed list of the sign-ins a machine runs. An act
 // names a harness and a method of it, and never a command. No entry runs
-// `claude setup-token`, whose product is a token on a screen.
+// `claude setup-token`, whose product is a token on a screen, or a command
+// of pi's that prints a credential.
 var harnessSignIns = map[string]harnessCommands{
 	"codex": {
 		methods: map[string]harnessMethod{"chatgpt-device": {command: []string{"codex", "login", "--device-auth"}}},
@@ -88,6 +89,15 @@ var harnessSignIns = map[string]harnessCommands{
 		},
 		status: []string{"claude", "auth", "status"},
 		logout: []string{"claude", "auth", "logout"},
+	},
+	// pi signs in to a ChatGPT account only, by device code, and only under
+	// a terminal. It asks nothing and is typed nothing.
+	"pi": {
+		methods: map[string]harnessMethod{
+			"chatgpt-device": {command: []string{"pi", "auth", "login", "openai-codex", "--no-browser"}, terminal: true},
+		},
+		status: []string{"pi", "auth", "check", "--provider", "openai-codex"},
+		logout: []string{"pi", "auth", "logout", "openai-codex"},
 	},
 }
 

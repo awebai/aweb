@@ -1,0 +1,1 @@
+- pi can be signed in to a ChatGPT account from its owner's page: the machine runs `pi auth login openai-codex --no-browser` under a pseudo-terminal and carries what it prints.
