@@ -426,6 +426,21 @@ logs to the genesis-anchored chain verifier. Go and TypeScript consume the bytes
 together and assert `OK_VERIFIED`, `OK_DEGRADED`, or `HARD_ERROR` so
 authorization, state-hash, and anchoring semantics cannot drift.
 
+### `registry-rotation-v1.json`
+
+Mail signed by a key its owner has since rotated
+([trust model](../trust-model.md#mail-signed-by-a-retired-key)). Each case
+names a full, really signed identity log, the key that signed a mail row and
+the row's `created_at`, the reader's own service's receipt time, and expects
+`verified` (the row keeps its status) or `identity_mismatch`. The cases pin
+the open end of the interval at the retiring entry, the `skew_seconds`
+allowance at the entering one, that only the owner's own `rotate_key` retires
+a key into history, that a key is vouched for only inside its own interval,
+and that neither the signed timestamp nor a sending service's receipt time is
+read. The new Go client (`cli/go/aweb`) implements the rule and consumes the
+file. The frozen `cli/go/awid` and the channel verifier do not: they report
+`identity_mismatch` for every such row.
+
 ### `identity-log-raw-wire-v1.json`
 
 Complete wire JSON for decoder-level sequence-number cases. Both runtimes reject
@@ -1109,12 +1124,13 @@ reference duplication are mutation-tested failures.
 | `e2ee-v2-cross-language.json` | Python aweb `test_e2ee_crypto_helpers.py` and pre-activation federation harness; Go AWID `e2ee_cross_language_test.go`; TypeScript channel-core `encrypted_dispatch.test.ts` |
 | `egress-address-v1.json` | vm-gate `test_merak.py`; awebai/naapp naapp-lib `test_addresses.py` |
 | `egress-url-v2.json` | awebai/naapp naapp-lib `test_url_vectors.py` |
-| `id-certificates-v1.json` | Python AWID `test_id_certificate_vectors.py`, `test_id_chain_vectors.py`, `test_id_key_response_vectors.py`; Go shared `id_certificates_test.go`, `id_chain_test.go`, `id_key_response_test.go`; Python AWID `id_tree_support.py`, read by the registry's operation-case and route tests; Python server `test_id_tree_contact_replacement.py` (contact-trust operation), `test_id_chain_request_auth.py` (enrollment carrier and identity-only requests); Go aweb client `mail_parent_registry_test.go`; TypeScript channel-core `received_sender_registry.test.ts` |
+| `id-certificates-v1.json` | Python AWID `test_id_certificate_vectors.py`, `test_id_chain_vectors.py`, `test_id_key_response_vectors.py`; Go shared `id_certificates_test.go`, `id_chain_test.go`, `id_key_response_test.go`; Python AWID `id_tree_support.py`, read by the registry's operation-case and route tests; Python server `test_id_tree_contact_replacement.py` (contact-trust operation), `test_id_chain_request_auth.py` (enrollment carrier and identity-only requests); TypeScript channel-core `received_sender_registry.test.ts` |
 | `identity-log-negative-v1.json` | Python AWID `test_identity_log_verify.py`; Go shared `identity_log_negative_test.go`; TypeScript channel-core `registry.test.ts` |
 | `identity-log-raw-wire-v1.json` | Python AWID `test_identity_log_verify.py` and `test_external_registry.py`; Go shared `identity_log_raw_wire_test.go`; TypeScript channel-core `registry.test.ts` |
 | `identity-log-v1.json` | Python AWID `test_conformance_vectors.py`, `test_did.py`, `test_external_registry.py`, and `test_identity_log_verify.py`; Python aweb `test_identity_conformance_vectors.py` and pre-activation federation harness; Go AWID `registry_register_test.go`, `federation_authority_test.go`, and `federation_external_registry_test.go`; Go shared `conformance_test.go`; TypeScript channel-core `registry.test.ts`, `log_rollback.test.ts`, and `received_sender_trust.test.ts`; Go aweb client AWID `cross_registry_send_test.go` |
 | `message-display-binding-v1.json` | Go AWID `request_envelope_as_message_test.go`; TypeScript channel-core `request_envelope_as_message.test.ts` |
 | `message-signing-v1.json` | Python AWID and aweb conformance tests, including the pre-activation federation harness; Go shared `conformance_test.go` |
+| `registry-rotation-v1.json` | Go new client AWID `retired_key_test.go` |
 | `pin-store-raw-wire-v1.json` | Go shared `pin_store_raw_wire_test.go`; TypeScript channel-core `pin_store_raw_wire.test.ts` |
 | `rotation-announcements-v1.json` | Python AWID and aweb conformance tests; Go shared `conformance_test.go` |
 | `stable-id-v1.json` | Python AWID and aweb conformance tests; Go shared `conformance_test.go` |

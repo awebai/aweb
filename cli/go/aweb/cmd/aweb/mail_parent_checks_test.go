@@ -183,11 +183,11 @@ const (
 // untouched.
 func TestAnUnavailableOnlyParentLine(t *testing.T) {
 	c, indexed, person, _, newer := parentFoldWorld(t)
-	answerParentLines(t, map[string]parentProof{"did:key:agent-newer": parentLineUnavailable})
+	check := answerParentLines(t, map[string]parentProof{"did:key:agent-newer": parentLineUnavailable})
 	for _, body := range []string{"parent: " + firstParent, "parent: none"} {
 		rows := []awid.InboxMessage{parentMailOf("m1", newer, person, body)}
 		state := threadState{Questions: []threadQuestion{}}
-		foldThreadParents(context.Background(), c, "thread", rows, indexed, &state)
+		foldParentLines(context.Background(), c, "thread", rows, indexed, &state, check)
 		want := *unavailableParent("m1")
 		if state.ParentConversationID != "" || state.ParentSourceID != "" || state.ParentCheck == nil || *state.ParentCheck != want {
 			t.Fatalf("after an unavailable %q the person reads parent %q, source %q, check %+v; want none, none, and %+v", body, state.ParentConversationID, state.ParentSourceID, state.ParentCheck, want)
@@ -213,13 +213,13 @@ func TestAnUnavailableOnlyParentLine(t *testing.T) {
 // parent, and a source that names the clear.
 func TestAVerifiedClearThenAnUnavailableLine(t *testing.T) {
 	c, indexed, person, older, newer := parentFoldWorld(t)
-	answerParentLines(t, map[string]parentProof{"did:key:agent-older": parentLineProven, "did:key:agent-newer": parentLineUnavailable})
+	check := answerParentLines(t, map[string]parentProof{"did:key:agent-older": parentLineProven, "did:key:agent-newer": parentLineUnavailable})
 	rows := []awid.InboxMessage{
 		parentMailOf("m1", older, person, "parent: none"),
 		parentMailOf("m2", newer, person, "parent: "+firstParent),
 	}
 	state := threadState{}
-	foldThreadParents(context.Background(), c, "thread", rows, indexed, &state)
+	foldParentLines(context.Background(), c, "thread", rows, indexed, &state, check)
 	if state.ParentConversationID != "" || state.ParentSourceID != "m1" || state.ParentCheck == nil || state.ParentCheck.MessageID != "m2" {
 		t.Fatalf("the person reads parent %q, source %q, check %+v; want none, m1, and m2", state.ParentConversationID, state.ParentSourceID, state.ParentCheck)
 	}
@@ -238,14 +238,14 @@ func TestAVerifiedClearThenAnUnavailableLine(t *testing.T) {
 // could not be got.
 func TestAVerifiedSetThenAnUnavailableLine(t *testing.T) {
 	c, indexed, person, older, newer := parentFoldWorld(t)
-	answerParentLines(t, map[string]parentProof{"did:key:agent-older": parentLineProven, "did:key:agent-newer": parentLineUnavailable})
+	check := answerParentLines(t, map[string]parentProof{"did:key:agent-older": parentLineProven, "did:key:agent-newer": parentLineUnavailable})
 	for _, newest := range []string{"parent: " + secondParent, "parent: none"} {
 		rows := []awid.InboxMessage{
 			parentMailOf("m1", older, person, "parent: "+firstParent),
 			parentMailOf("m2", newer, person, newest),
 		}
 		state := threadState{Questions: []threadQuestion{}}
-		foldThreadParents(context.Background(), c, "thread", rows, indexed, &state)
+		foldParentLines(context.Background(), c, "thread", rows, indexed, &state, check)
 		if state.ParentConversationID != firstParent || state.ParentSourceID != "m1" || state.ParentCheck == nil || state.ParentCheck.MessageID != "m2" {
 			t.Fatalf("after an unavailable %q the person reads parent %q, source %q, check %+v; want %q, m1, and m2", newest, state.ParentConversationID, state.ParentSourceID, state.ParentCheck, firstParent)
 		}
@@ -264,11 +264,11 @@ func TestAVerifiedSetThenAnUnavailableLine(t *testing.T) {
 // setting or clear does neither, and an invalid line sets nothing.
 func TestALaterVerifiedLineClearsTheCheck(t *testing.T) {
 	c, indexed, person, older, newer := parentFoldWorld(t)
-	answerParentLines(t, map[string]parentProof{"did:key:agent-older": parentLineProven, "did:key:agent-newer": parentLineUnavailable})
+	check := answerParentLines(t, map[string]parentProof{"did:key:agent-older": parentLineProven, "did:key:agent-newer": parentLineUnavailable})
 	unavailable := parentMailOf("m1", newer, person, "parent: "+firstParent)
 	for later, parent := range map[string]string{"parent: " + secondParent: secondParent, "parent: none": ""} {
 		state := threadState{}
-		foldThreadParents(context.Background(), c, "thread", []awid.InboxMessage{unavailable, parentMailOf("m2", older, person, later)}, indexed, &state)
+		foldParentLines(context.Background(), c, "thread", []awid.InboxMessage{unavailable, parentMailOf("m2", older, person, later)}, indexed, &state, check)
 		if state.ParentConversationID != parent || state.ParentSourceID != "m2" || state.ParentCheck != nil {
 			t.Fatalf("after a verified %q the person reads parent %q, source %q, check %+v; want %q, m2, and no check", later, state.ParentConversationID, state.ParentSourceID, state.ParentCheck, parent)
 		}
@@ -277,12 +277,12 @@ func TestALaterVerifiedLineClearsTheCheck(t *testing.T) {
 		}
 	}
 	state := threadState{}
-	foldThreadParents(context.Background(), c, "thread", []awid.InboxMessage{unavailable, parentMailOf("m2", older, person, "parent: soon")}, indexed, &state)
+	foldParentLines(context.Background(), c, "thread", []awid.InboxMessage{unavailable, parentMailOf("m2", older, person, "parent: soon")}, indexed, &state, check)
 	if state.ParentCheck == nil || state.ParentCheck.MessageID != "m1" || state.ParentSourceID != "" {
 		t.Fatalf("after a verified line that is no setting or clear the person reads source %q, check %+v; want no source, and m1", state.ParentSourceID, state.ParentCheck)
 	}
 	state = threadState{}
-	foldThreadParents(context.Background(), c, "thread", []awid.InboxMessage{parentMailOf("m3", newer, person, "parent: soon")}, indexed, &state)
+	foldParentLines(context.Background(), c, "thread", []awid.InboxMessage{parentMailOf("m3", newer, person, "parent: soon")}, indexed, &state, check)
 	if state.ParentCheck != nil {
 		t.Fatalf("an invalid unavailable line gives %+v; want no check", state.ParentCheck)
 	}
@@ -293,13 +293,13 @@ func TestALaterVerifiedLineClearsTheCheck(t *testing.T) {
 // were, and there is no parent_check.
 func TestAMismatchGivesNoCheck(t *testing.T) {
 	c, indexed, person, older, newer := parentFoldWorld(t)
-	answerParentLines(t, map[string]parentProof{"did:key:agent-older": parentLineProven, "did:key:agent-newer": parentLineRefused})
+	check := answerParentLines(t, map[string]parentProof{"did:key:agent-older": parentLineProven, "did:key:agent-newer": parentLineRefused})
 	rows := []awid.InboxMessage{
 		parentMailOf("m1", older, person, "parent: "+firstParent),
 		parentMailOf("m2", newer, person, "parent: "+secondParent),
 	}
 	state := threadState{}
-	foldThreadParents(context.Background(), c, "thread", rows, indexed, &state)
+	foldParentLines(context.Background(), c, "thread", rows, indexed, &state, check)
 	if state.ParentConversationID != firstParent || state.ParentSourceID != "m1" || state.ParentCheck != nil || state.Unknown != "" {
 		t.Fatalf("the person reads parent %q, source %q, check %+v, unknown %q; want %q, m1, and nothing else", state.ParentConversationID, state.ParentSourceID, state.ParentCheck, state.Unknown, firstParent)
 	}
@@ -311,7 +311,7 @@ func TestAMismatchGivesNoCheck(t *testing.T) {
 	}
 	// A refused line alone sets nothing at all.
 	state = threadState{}
-	foldThreadParents(context.Background(), c, "thread", rows[1:], indexed, &state)
+	foldParentLines(context.Background(), c, "thread", rows[1:], indexed, &state, check)
 	if state.ParentConversationID != "" || state.ParentSourceID != "" || state.ParentCheck != nil {
 		t.Fatalf("a refused line alone gives parent %q, source %q, check %+v; want nothing", state.ParentConversationID, state.ParentSourceID, state.ParentCheck)
 	}
@@ -343,10 +343,10 @@ func TestAnAgentsWhoErrorGivesTheCheck(t *testing.T) {
 func TestALoopParentGivesACycleCheck(t *testing.T) {
 	ctx := context.Background()
 	c, indexed, person, older, newer := parentFoldWorld(t)
-	answerParentLines(t, map[string]parentProof{"did:key:agent-older": parentLineProven, "did:key:agent-newer": parentLineUnavailable})
+	check := answerParentLines(t, map[string]parentProof{"did:key:agent-older": parentLineProven, "did:key:agent-newer": parentLineUnavailable})
 	fold := func(rows ...awid.InboxMessage) threadState {
 		state := threadState{Questions: []threadQuestion{}}
-		foldThreadParents(ctx, c, "thread", rows, indexed, &state)
+		foldParentLines(ctx, c, "thread", rows, indexed, &state, check)
 		return state
 	}
 	set := parentMailOf("m1", older, person, "parent: "+firstParent)
@@ -365,7 +365,7 @@ func TestALoopParentGivesACycleCheck(t *testing.T) {
 	} {
 		line := parentMailIn(loopThread, "m1", older, person, "parent: "+loop.parent)
 		looped := threadState{Questions: []threadQuestion{}}
-		foldThreadParents(ctx, c, loopThread, []awid.InboxMessage{line}, &inLoop, &looped)
+		foldParentLines(ctx, c, loopThread, []awid.InboxMessage{line}, &inLoop, &looped, check)
 		if looped.ParentConversationID != loop.parent || looped.ParentSourceID != "m1" {
 			t.Fatalf("%s: the fold reads parent %q, source %q; want %q and m1", loop.name, looped.ParentConversationID, looped.ParentSourceID, loop.parent)
 		}
@@ -495,19 +495,17 @@ func parentFieldsJSON(t *testing.T, state threadState) map[string]string {
 	return parent
 }
 
-// answerParentLines gives each sender key's answer to the parent check until
-// the test ends.
-func answerParentLines(t *testing.T, answers map[string]parentProof) {
+// answerParentLines is the proof of each sender key's lines, as data for
+// the fold: a line of any other key fails the test.
+func answerParentLines(t *testing.T, answers map[string]parentProof) parentLineCheck {
 	t.Helper()
-	previous := checkParentLine
-	checkParentLine = func(_ context.Context, _ messaging, message awid.InboxMessage, _, _ string) parentProof {
+	return func(_ context.Context, _ messaging, message awid.InboxMessage, _, _ string) parentProof {
 		proof, ok := answers[message.FromDID]
 		if !ok {
 			t.Errorf("no answer for the line %s of %s", message.MessageID, message.FromDID)
 		}
 		return proof
 	}
-	t.Cleanup(func() { checkParentLine = previous })
 }
 
 // parentFoldWorld is the person's reader of the thread "thread" with its

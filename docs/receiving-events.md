@@ -145,9 +145,13 @@ Beyond dispatch, the channel also:
   the signal alone.
 - **decrypts encrypted content locally.** Encrypted-v2 mail and chat carry no
   server-readable plaintext, so the channel shells out to the local `aw` in the
-  workspace to decrypt before presenting. When local decryption fails it still
-  wakes the agent, with metadata only and the failure recorded on the
-  notification (`encrypted`, `decrypted`, `decrypt_error`).
+  workspace to decrypt before presenting. A message it decrypted says so on
+  the notification, `encrypted="true"` and `decrypted="true"`, so a reader
+  that answers it, such as a stream bridge, sends no plaintext of its own into
+  the thread. When local decryption fails it still wakes the agent, with
+  metadata only and the failure recorded on the notification
+  (`encrypted="true"`, `decrypted="false"`, `decrypt_error`). A plain message
+  carries neither key.
 - **verifies senders and pins them** (trust-on-first-use, shared with the CLI),
   and presents the verification status with every message, with a warning line
   when it is not trusted. A mail message whose signature verification errored
