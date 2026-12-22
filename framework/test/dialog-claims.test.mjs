@@ -59,6 +59,7 @@ console.log(text);
 process.exit(JSON.parse(text).exit ?? 0);
 `;
 const fx = v2Deployment({
+  runtimeDir: true,
   souls: { both: { soul: { capabilities: { "test.claims": { from: "here" }, "test.spawnonly": { from: "here" } } } },
     unaware: { soul: { capabilities: { "test.unaware": { from: "here" } } } },
     dev: { soul: { capabilities: { "oats.core": { from: "here" } } } },

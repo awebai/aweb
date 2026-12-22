@@ -71,6 +71,7 @@ writeFileSync(join(earlier, "bin", "oats-core.mjs"), current.replace(READS_VARIA
 // A provider command that answers the two paths the kernel handed it.
 const show = `console.log(JSON.stringify({ schemaVersion: 1, ok: true, result: { node: process.env.OATS_NODE_BIN ?? null, cli: process.env.OATS_CLI_BIN ?? null } }));\n`;
 const fx = v2Deployment({
+  runtimeDir: true,
   souls: { dev: { soul: { capabilities: { "oats.core": { from: "here" }, "test.paths": { from: "here" } } } } },
   capabilityDirs: { "oats-core": earlier },
   capabilities: { "test.paths": { manifest: { command: "paths", commands: { show: "show.mjs" } }, files: { "show.mjs": show } } },
