@@ -330,7 +330,8 @@ type frameworkAnswer struct {
 	OK     bool            `json:"ok"`
 	Result json.RawMessage `json:"result"`
 	Error  *struct {
-		Code string `json:"code"`
+		Code    string `json:"code"`
+		Message string `json:"message"`
 	} `json:"error"`
 }
 
@@ -345,6 +346,9 @@ func (m *machineActs) runFramework(ctx context.Context, args ...string) framewor
 	if err != nil || json.Unmarshal(stdout, &answer) != nil {
 		m.logf("machine act: the framework's %s gave no answer (exit %d): %v %s", args[0], exit, err, strings.TrimSpace(string(stderr)))
 		return frameworkAnswer{}
+	}
+	if answer.Error != nil {
+		m.logf("machine act: the framework's %s refused %s: %s", args[0], answer.Error.Code, answer.Error.Message)
 	}
 	return answer
 }
@@ -420,6 +424,7 @@ func (m *machineActs) teamLabel(ctx context.Context, teamID string) (string, boo
 			return team.Name, true
 		}
 	}
+	m.logf("machine act: %s in %s declares no team %s", orgDefinitionFile, m.directory, teamID)
 	return "", false
 }
 
