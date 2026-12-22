@@ -1732,6 +1732,9 @@ func (e *APIError) responseText() string {
 	if len(metadata) > 0 {
 		suffix = " (" + strings.Join(metadata, ", ") + ")"
 	}
+	if sentence := refusalSentence(e.StatusCode, e.Body); sentence != "" {
+		return sentence + " (" + strings.Join(append([]string{fmt.Sprintf("http %d", e.StatusCode)}, metadata...), ", ") + ")"
+	}
 	if e.responseSummary != "" {
 		return fmt.Sprintf("aweb: http %d%s: %s", e.StatusCode, suffix, e.responseSummary)
 	}
