@@ -8,25 +8,25 @@
     {
       "name": "client_mail_minimal",
       "kind": "mail",
-      "signer": "cli/go/awid/signing.go CanonicalJSON and channel-core/src/identity/signing.ts canonicalJSON, optional fields empty",
+      "signer": "cli/go/awid/signing.go CanonicalJSON and packages/channel-core/src/identity/signing.ts canonicalJSON, optional fields empty",
       "claims": ["body", "from", "from_did", "subject", "timestamp", "to", "to_did", "type"]
     },
     {
       "name": "client_mail_full",
       "kind": "mail",
-      "signer": "cli/go/awid/signing.go CanonicalJSON and channel-core/src/identity/signing.ts canonicalJSON, optional fields set",
+      "signer": "cli/go/awid/signing.go CanonicalJSON and packages/channel-core/src/identity/signing.ts canonicalJSON, optional fields set",
       "claims": ["body", "conversation_id", "from", "from_did", "from_stable_id", "message_id", "subject", "timestamp", "to", "to_did", "to_stable_id", "type"]
     },
     {
       "name": "client_chat_minimal",
       "kind": "chat",
-      "signer": "cli/go/awid/signing.go CanonicalJSON and channel-core/src/identity/signing.ts canonicalJSON, optional fields empty",
+      "signer": "cli/go/awid/signing.go CanonicalJSON and packages/channel-core/src/identity/signing.ts canonicalJSON, optional fields empty",
       "claims": ["body", "from", "from_did", "subject", "timestamp", "to", "to_did", "type"]
     },
     {
       "name": "client_chat_full",
       "kind": "chat",
-      "signer": "cli/go/awid/signing.go CanonicalJSON and channel-core/src/identity/signing.ts canonicalJSON, optional fields set",
+      "signer": "cli/go/awid/signing.go CanonicalJSON and packages/channel-core/src/identity/signing.ts canonicalJSON, optional fields set",
       "claims": ["body", "conversation_id", "from", "from_did", "from_stable_id", "message_id", "subject", "timestamp", "to", "to_did", "to_stable_id", "type"]
     },
     {

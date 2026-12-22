@@ -559,8 +559,10 @@ test("a killed fetch's shallow.lock (older than the longest fetch) is removed un
     const r = await observeRemote(f.bare, { cacheDir: f.cacheDir, at: f.commit, session });
     assert.equal(r.commit, f.commit);
     assert.equal(existsSync(lock), false, "the stale lock is gone");
-    assert.equal(session.notices.length, 1);
+    // An older git (#389) also says, once, that this cache it starts fetches whole trees.
+    assert.equal(session.notices.length, PARTIAL_GIT ? 1 : 2);
     assert.match(session.notices[0], /^removed a stale git lock .*shallow\.lock \(left by a git process that was killed mid-write\)$/);
+    assert.deepEqual(session.notices.slice(1), PARTIAL_GIT ? [] : [olderGitNotice()]);
   } finally { await session.close(); }
   // Only a lock git names is ever removed: fetchRemoteTree's blob fetch (no shallow update) never meets this one,
   // copies the tree, and leaves it alone.
@@ -589,7 +591,8 @@ test("a young git lock (it may be an older oats's live fetch) is never removed: 
     assert.ok(e.message.includes(e.details.lock) && e.details.lock.endsWith("/shallow.lock"), e.message);
     assert.match(e.message, /is still held by another git process, or left by one that died; it is safe to remove once no oats or git process is running$/);
     assert.equal(existsSync(lock), true, "never deleted");
-    assert.deepEqual(session.notices, []);
+    // An older git (#389) has recorded whole-tree fetches for the cache before the lock stopped the fetch.
+    assert.deepEqual(session.notices, PARTIAL_GIT ? [] : [olderGitNotice()]);
   } finally { await session.close(); }
 });
 

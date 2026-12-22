@@ -132,6 +132,11 @@ jobs:
 
       - name: Unit and integration tests
         run: npm test -- --test-shard=${{ matrix.shard }}/4
+        env:
+          # The tests of partial-cache mechanics run here and never skip: a runner whose git is older than
+          # 2.45 fails them (framework/test/helpers/partial-git.mjs, framework/test/partial-git-required.test.mjs).
+          # Only this workflow sets it; stock Ubuntu's git 2.43 elsewhere skips them, naming why (aweb-aehw).
+          OATS_TEST_PARTIAL_GIT_REQUIRED: "1"
 
   # The short checks, one after another in one job: GitHub runs twenty of the organisation's jobs
   # at once. Their order matters: each step's comment says what it must run before. A failed check
