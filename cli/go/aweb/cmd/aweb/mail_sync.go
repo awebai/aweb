@@ -92,6 +92,8 @@ type mailSync struct {
 	output  sync.Mutex
 	encoder *json.Encoder
 	outErr  error
+	// cursor is the cursor of the last synced line, empty before the first.
+	cursor string
 	// keepalive is --keepalive; last is when the last line was written.
 	keepalive bool
 	last      time.Time
@@ -284,7 +286,7 @@ func (s *mailSync) run(ctx context.Context, input io.Reader, since string) error
 			if err := check(); err != nil {
 				return err
 			}
-			return s.emit(mailSyncLine{Type: "synced", Cursor: mailSyncCursor(scope, cursor)})
+			return s.synced(mailSyncCursor(scope, cursor))
 		}, heard)
 	}()
 	ops := make(chan mailSyncOp)
@@ -297,7 +299,11 @@ loop:
 			break loop
 		case op, ok := <-ops:
 			if ok {
-				if err := s.send(ctx, op); err == nil {
+				act := s.send
+				if op.Op == "sync" {
+					act = s.catchUp
+				}
+				if err := act(ctx, op); err == nil {
 					continue
 				}
 			}
@@ -435,6 +441,67 @@ func (s *mailSync) beforeMail(ctx context.Context, r mailSyncThreadLister, row a
 	return nil
 }
 
+// synced prints a synced line and remembers its cursor.
+func (s *mailSync) synced(cursor string) error {
+	s.output.Lock()
+	defer s.output.Unlock()
+	s.cursor = cursor
+	return s.write(mailSyncLine{Type: "synced", Cursor: cursor})
+}
+
+// catchUp answers {"op":"sync"}, a program's ask for a catch-up now. The
+// change watch already brings every mail, so what a program can lack is a
+// thread's row as it is now: the process lists the threads again, with this
+// act's own client and the binding check of a send, and then repeats the
+// last synced line. Before the first synced line it repeats none: the watch
+// prints that one when the first read is whole. A list that cannot be read
+// is an error line with code read_failed, and no synced line.
+func (s *mailSync) catchUp(ctx context.Context, _ mailSyncOp) error {
+	s.listing.Lock()
+	defer s.listing.Unlock()
+	s.custody.Lock()
+	defer s.custody.Unlock()
+	err := s.checkBinding()
+	if err == nil {
+		var m messaging
+		if m, err = s.open(ctx); err == nil {
+			err = s.listThreadsLocked(ctx, m)
+			m.Close()
+		}
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		return s.readFailed(err)
+	}
+	s.output.Lock()
+	defer s.output.Unlock()
+	if s.cursor == "" {
+		return s.outErr
+	}
+	return s.write(mailSyncLine{Type: "synced", Cursor: s.cursor})
+}
+
+// open is the person's messaging client for one act of the process, a send or
+// a catch-up, refused when the selected membership or service is no longer
+// the one that the process started with. The caller holds custody and closes
+// the client.
+func (s *mailSync) open(ctx context.Context) (messaging, error) {
+	m, err := personMessaging(ctx, s.person, s.membership.teamID, s.operation)
+	if err != nil {
+		return messaging{}, err
+	}
+	if m.Service.Team != s.membership.teamID || m.Service.Base != s.membership.awebURL ||
+		m.Service.Registry != s.membership.pin || m.Service.IdentityRegistry != s.membership.identityRegistry ||
+		m.standing.signed.Certificate.CertificateID != s.membership.cert.CertificateID {
+		m.Close()
+		return messaging{}, refuse("selected_person_mismatch", "the selected membership or service changed; start mail sync again")
+	}
+	m.person.told = true
+	return m, nil
+}
+
 // readFailed prints the error line of a read of the person's threads that
 // failed. It has no id: it answers no line in.
 func (s *mailSync) readFailed(err error) error {
@@ -498,7 +565,7 @@ func (s *mailSync) readOps(ctx context.Context, input io.Reader, ops chan<- mail
 				if len(op.ID) > mailSyncMaxID {
 					op.ID = ""
 				}
-				if s.emit(mailSyncLine{Type: "error", ID: op.ID, Code: "bad_line", Message: "expected a bounded send with its ID, body, either recipient and subject or a conversation ID, and any message_id a lowercase UUID"}) != nil {
+				if s.emit(mailSyncLine{Type: "error", ID: op.ID, Code: "bad_line", Message: "expected {\"op\":\"sync\"}, or a bounded send with its ID, body, either recipient and subject or a conversation ID, and any message_id a lowercase UUID"}) != nil {
 					stop()
 					return
 				}
@@ -520,6 +587,9 @@ func (s *mailSync) readOps(ctx context.Context, input io.Reader, ops chan<- mail
 }
 
 func (op mailSyncOp) valid() bool {
+	if op.Op == "sync" {
+		return op == mailSyncOp{Op: "sync"}
+	}
 	newThread := strings.TrimSpace(op.To) != ""
 	return op.Op == "send" && strings.TrimSpace(op.ID) != "" && len(op.ID) <= mailSyncMaxID && op.Body != "" &&
 		(op.MessageID == "" || conversationUUID.MatchString(op.MessageID)) &&
@@ -547,17 +617,11 @@ func (s *mailSync) send(ctx context.Context, op mailSyncOp) error {
 	if err != nil {
 		return failure("bad_line", err)
 	}
-	m, err := personMessaging(ctx, s.person, s.membership.teamID, s.operation)
+	m, err := s.open(ctx)
 	if err != nil {
 		return failure("not_sent", err)
 	}
 	defer m.Close()
-	if m.Service.Team != s.membership.teamID || m.Service.Base != s.membership.awebURL ||
-		m.Service.Registry != s.membership.pin || m.Service.IdentityRegistry != s.membership.identityRegistry ||
-		m.standing.signed.Certificate.CertificateID != s.membership.cert.CertificateID {
-		return failure("not_sent", refuse("selected_person_mismatch", "the selected membership or service changed; start mail sync again"))
-	}
-	m.person.told = true
 	m.describeMail(target, op.Subject, op.Body)
 	req := &awid.SendMessageRequest{Subject: op.Subject, Body: op.Body, Priority: awid.PriorityNormal}
 	chooseMessageID(req, op.MessageID)

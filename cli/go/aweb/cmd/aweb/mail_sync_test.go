@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -222,22 +224,45 @@ func TestMailSyncWatchesAndSendsWithTheRetainedPerson(t *testing.T) {
 	// it, its line says sent_before, in the thread of the first send; another
 	// mail under it is a conflict; an ID in another form is refused unsent.
 	chosen := newMessageID(t)
+	// From here every line read is noted: the mails printed, and for each
+	// whether a synced line followed it, which is the watch done with it.
+	printedMail, settled, lastSynced := map[string]bool{}, map[string]bool{}, ""
+	read := func() mailSyncLine {
+		t.Helper()
+		select {
+		case line, ok := <-lines:
+			if !ok {
+				t.Fatal("mail sync closed before the expected line")
+			}
+			switch {
+			case line.Mail != nil:
+				printedMail[line.Mail.MessageID] = true
+			case line.Type == "synced":
+				lastSynced = line.Cursor
+				for id := range printedMail {
+					settled[id] = true
+				}
+			}
+			return line
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		return mailSyncLine{}
+	}
+	settle := func(messageID string) {
+		t.Helper()
+		for !settled[messageID] {
+			read()
+		}
+	}
 	answer := func(op mailSyncOp) mailSyncLine {
 		t.Helper()
 		if err := enc.Encode(op); err != nil {
 			t.Fatal(err)
 		}
 		for {
-			select {
-			case line, ok := <-lines:
-				if !ok {
-					t.Fatal("mail sync closed before the send was answered")
-				}
-				if line.ID == op.ID {
-					return line
-				}
-			case <-ctx.Done():
-				t.Fatal(ctx.Err())
+			if line := read(); line.ID == op.ID {
+				return line
 			}
 		}
 	}
@@ -260,6 +285,62 @@ func TestMailSyncWatchesAndSendsWithTheRetainedPerson(t *testing.T) {
 	if other.Type != "error" || other.Code != messageIDConflictCode || other.Result != resultConflict || other.MessageID != chosen {
 		t.Fatalf("another mail under the message_id: %+v", other)
 	}
+	settle(chosen)
+
+	// {"op":"sync"} asks for a catch-up now: a thread line for each thread
+	// whose row changed since its line, and then the last synced line again.
+	// A mail in a thread that is printed already prints no thread line, so
+	// one more mail there changes that thread's row.
+	more := answer(mailSyncOp{Op: "send", ID: "more", ConversationID: first.ConversationID, Body: "Changes the row"})
+	if more.Type != "sent" {
+		t.Fatalf("the send that changes the thread's row: %+v", more)
+	}
+	settle(more.MessageID)
+	quiet := lastSynced
+	// The watch may print a synced line of its own at any time, so a
+	// catch-up is read up to the answer of a send given after it: the
+	// process answers its lines in order.
+	marks := 0
+	catchUp := func() (printed []mailSyncLine) {
+		t.Helper()
+		if _, err := io.WriteString(write, `{"op":"sync"}`+"\n"); err != nil {
+			t.Fatal(err)
+		}
+		marks++
+		mark := mailSyncOp{Op: "send", ID: "mark" + strconv.Itoa(marks), To: notInTeam, Subject: "Mark", Body: "Not sent"}
+		if err := enc.Encode(mark); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			line := read()
+			if line.ID == mark.ID {
+				return printed
+			}
+			printed = append(printed, line)
+		}
+	}
+	// What a catch-up printed, less the watch's own synced lines at the same
+	// cursor: its thread lines, and last its synced line at that cursor.
+	isSynced := func(line mailSyncLine) bool { return line == mailSyncLine{Type: "synced", Cursor: quiet} }
+	threadsOf := func(printed []mailSyncLine) []mailSyncLine {
+		t.Helper()
+		if len(printed) == 0 || !isSynced(printed[len(printed)-1]) {
+			t.Fatalf("a catch-up printed %+v, want a synced line at %q last", printed, quiet)
+		}
+		return slices.DeleteFunc(slices.Clone(printed), isSynced)
+	}
+	changed := threadsOf(catchUp())
+	if len(changed) != 1 || changed[0].Type != "thread" || changed[0].Thread.ConversationID != first.ConversationID ||
+		changed[0].Thread.Title != "Selected person sync" || changed[0].Thread.LastMessageAt == thread.LastMessageAt {
+		t.Fatalf("a catch-up after one thread changed printed %+v, want that thread's line", changed)
+	}
+	if changed := threadsOf(catchUp()); len(changed) != 0 {
+		t.Fatalf("a catch-up after nothing changed printed %+v", changed)
+	}
+	// A sync op has no other field.
+	if line := answer(mailSyncOp{Op: "sync", ID: "extra"}); line.Type != "error" || line.Code != "bad_line" {
+		t.Fatalf("a sync op with an id: %+v", line)
+	}
 	finish(write, done)
 
 	historyReads := countMailSyncHistoryReads(t, receipts)
@@ -267,6 +348,7 @@ func TestMailSyncWatchesAndSendsWithTheRetainedPerson(t *testing.T) {
 	rowFor(lines, first.MessageID)
 	rowFor(lines, second.MessageID)
 	rowFor(lines, chosen)
+	rowFor(lines, more.MessageID)
 	recovered := await(lines, func(line mailSyncLine) bool { return line.Type == "synced" })
 	scope := mailSyncCursorScope(founder.ID, founder.Domain, team, w.stack.ServerURL)
 	if parsed := parseMailSyncCursor(recovered.Cursor, scope); parsed == "" {
@@ -275,7 +357,7 @@ func TestMailSyncWatchesAndSendsWithTheRetainedPerson(t *testing.T) {
 	finish(write, done)
 	// A resume reads the list of threads once, and no thread's history.
 	if got := countMailSyncHistoryReads(t, receipts) - historyReads; got != 1 {
-		t.Fatalf("resume with three changes made %d list and history requests, want the one list read", got)
+		t.Fatalf("resume with four changes made %d list and history requests, want the one list read", got)
 	}
 
 	write, lines, done = start(recovered.Cursor, "--keepalive")
@@ -305,13 +387,13 @@ func TestMailSyncWatchesAndSendsWithTheRetainedPerson(t *testing.T) {
 	}
 	// With --keepalive, an idle sync that hears the server's heartbeat says
 	// so, with a line that is only its type.
-	quiet := time.Now()
+	silent := time.Now()
 	select {
 	case line := <-lines:
 		if line != (mailSyncLine{Type: "keepalive"}) {
 			t.Fatalf("an idle sync with --keepalive printed %+v", line)
 		}
-		if silence := time.Since(quiet); silence < eventsKeepaliveEvery-5*time.Second {
+		if silence := time.Since(silent); silence < eventsKeepaliveEvery-5*time.Second {
 			t.Fatalf("a keepalive line came after only %s of silence", silence)
 		}
 	case <-ctx.Done():

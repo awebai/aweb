@@ -933,12 +933,21 @@ the server (a change, or the stream's heartbeat) and has printed no line for
 reads no line for much longer knows that the process or its connection is
 stuck, and can start it again from its last cursor.
 
-Stdin accepts a JSON line for each send.
+Stdin accepts a JSON line for each send, and `{"op":"sync"}` to ask for a
+catch-up now.
 
 ```json
 {"op":"send","id":"1","to":"NAME","subject":"TITLE","body":"TEXT"}
 {"op":"send","id":"2","conversation_id":"C","body":"TEXT"}
+{"op":"sync"}
 ```
+
+The change watch already brings every mail, so a catch-up reads only the
+list of threads again, with the same checks of the selected person,
+membership and service as a send. It prints a `thread` line for each thread
+whose row changed, then repeats the last `synced` line. Before the first
+`synced` line it repeats none; a list that cannot be read is an `error` line
+with code `read_failed` and no `synced` line. A `sync` op has no other field.
 
 The process replies with `sent` and the exact `id`, `message_id`, and
 `conversation_id`, or with `error`, `id` when available, and `code`.
