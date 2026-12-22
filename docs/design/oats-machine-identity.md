@@ -139,6 +139,42 @@ agent signs for it (spec §13).
 The lane adds no wire element: the request, certificate and registration are
 the contract's own (:1202-1262, awid-sot.md:1297-1305).
 
+### 3.2.1 A machine the service rents
+
+A machine the service creates for a person, and holds root on, is added with
+nobody at its terminal (aweb-aein.4, Protocol's ruling of 22 December 2026).
+Steps 1 to 6 are unchanged; only step 4's human check differs.
+
+- **What replaces the fingerprint.** The fingerprint read on the machine's
+  terminal stops a key substituted between the machine and the person. For a
+  machine the service made, that check cannot protect against the service. So
+  the service places a one-time secret on the machine, and the machine
+  presents its key with it, once. This proves the key came from the machine
+  the service made, and nothing more: **for a rented machine, the person
+  trusts the service for which key is that machine's.** The replacement holds
+  for rented machines only.
+- **The instruction** binds the account, the session that asked for the
+  machine and the service's machine id. The service keeps the secret only as
+  its digest, with one use and an expiry.
+- **The recipient is fixed at the single presentation.** The person's
+  instruction comes before any key exists, so the invitation's recipient, the
+  machine's did:aw and key, is set when the machine presents them with the
+  secret. Any other key afterwards is refused.
+- **The signer** runs step 4's checks in full: the request is signed by the
+  recipient key, and the registry shows that did:aw under exactly that key. A
+  person whose key the service holds is signed for by its custody (§3.2); a
+  person who holds their key signs on their own computer (§3.1), where the
+  machine's key reaches them through the service, under the same stated
+  trust.
+- **The machine** takes the secret from root on standard input, at first
+  boot, before the user its agents run as has run anything else: `aweb
+  machine add --enrolment-stdin`. It keeps the secret nowhere, and reads its
+  installed chain back to the person the invitation named before it says it
+  is added.
+- **Nothing marks the certificate.** A rented machine's ID certificate and
+  registration are any machine's. That the service rents it is the service's
+  own record.
+
 ### 3.3 A permanent agent takes the same exchange
 
 A permanent agent is "declared ahead by a team, with a name" (spec :604). It
