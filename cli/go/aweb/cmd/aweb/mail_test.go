@@ -642,8 +642,10 @@ func TestMailInboxListsAndAcknowledgesWhatItShows(t *testing.T) {
 	}
 }
 
-// mail show's text ends with aw's reply hint, naming this client's mail reply,
-// which the hint's command line runs.
+// mail show's text ends with aw's reply hint, naming this client's mail reply
+// with the mailbox selection show was given, and the hint's command line, run
+// as printed from another directory, replies from that mailbox
+// (aweb-expert-reviewer's return of PR 565, item 2).
 func TestMailShowTextNamesHowToReply(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
@@ -657,11 +659,15 @@ func TestMailShowTextNamesHowToReply(t *testing.T) {
 	}
 	show := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
 		"--identity-home", alice.Root, "--team", w.teamID, "mail", "show", "--message-id", sent.MessageID)
-	if show.exit != 0 || !strings.Contains(string(show.stdout), "To reply: aweb mail reply <message-id> --body-file <file>") {
-		t.Fatalf("mail show text: exit %d; stdout=%s", show.exit, show.stdout)
+	hint := "  aweb mail reply --team " + shellQuoteIfNeeded(w.teamID) + " --identity-home " + shellQuoteIfNeeded(alice.Root) + " " + sent.MessageID + " --body-file FILE"
+	if show.exit != 0 || !strings.Contains(string(show.stdout), "\n"+hint+"\n") {
+		t.Fatalf("mail show text: exit %d; stdout=%s\nwant the line %q", show.exit, show.stdout, hint)
 	}
-	reply := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
-		"--identity-home", alice.Root, "--team", w.teamID, "mail", "reply", sent.MessageID, "--body-file", bodyFile(t, "thanks"), "--json")
+	words, err := shellWords(strings.Replace(strings.TrimPrefix(hint, "  aweb "), "FILE", shellQuoteIfNeeded(bodyFile(t, "thanks")), 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil, append(words, "--json")...)
 	if reply.exit != 0 {
 		t.Fatalf("the hinted command: exit %d; stdout=%s stderr=%s", reply.exit, reply.stdout, reply.stderr)
 	}
