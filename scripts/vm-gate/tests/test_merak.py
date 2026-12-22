@@ -1,6 +1,5 @@
 import fcntl
 import hashlib
-from io import StringIO
 import ipaddress
 import json
 import os
@@ -10,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from vm_gate.cli import main, parser
+from vm_gate.cli import parser
 from vm_gate.config import select_target
 from vm_gate.errors import Refused
 from vm_gate.merak import endpoint, requested_slot, run_guest, validate_memory_class
@@ -115,6 +114,7 @@ class MerakTests(unittest.TestCase):
                     }
                 },
                 args=SimpleNamespace(merak_slot=1, merak_memory_class=name),
+                command="make test-one-package",
                 run_id="vm-" + "a" * 32,
                 directory=None,
             )
@@ -132,27 +132,36 @@ class MerakTests(unittest.TestCase):
             {"memory_classes": {"image-journey": "whole-host"}}, "image-journey", None
         )
 
-    def test_cli_refuses_a_slot_for_full_and_journey_gates(self):
-        argv = [
-            "run",
-            "--repo",
-            ".",
-            "--sha",
-            "a" * 40,
-            "--merak-slot",
-            "1",
-            "--merak-memory-class",
-            "package",
-        ]
-        for selection in (
-            [],
-            ["--stages", "integration"],
-            ["--stages", "installed-journeys"],
+    def test_direct_guest_admission_refuses_a_slot_for_full_and_journey_gates(self):
+        config = {
+            "merak": {
+                "base_sha256": "a" * 64,
+                "launcher_image_id": "sha256:" + "b" * 64,
+                "memory_classes": {"package": "bounded"},
+                "slots": {"1": {"cpus": 4, "memory_mib": 14336}},
+            }
+        }
+        for stages, command in (
+            (None, "make candidate-gate"),
+            ("integration", "make candidate-gate"),
+            ("installed-journeys", "make candidate-gate"),
         ):
-            with self.subTest(selection=selection), patch("vm_gate.cli.os.umask"):
-                out = StringIO()
-                self.assertEqual(main(argv + selection, out=out), Refused.exit_code)
-                self.assertIn("the whole host", json.loads(out.getvalue())["error"])
+            runtime = SimpleNamespace(
+                config=config,
+                args=SimpleNamespace(
+                    merak_slot=1, merak_memory_class="package", stages=stages
+                ),
+                command=command,
+                run_id="vm-" + "a" * 32,
+                directory=None,
+            )
+            with (
+                self.subTest(stages=stages),
+                patch("vm_gate.merak.subprocess.Popen") as create,
+                self.assertRaisesRegex(Refused, "the whole host"),
+            ):
+                run_guest(runtime, Mock())
+            create.assert_not_called()
 
     def test_capacity_refusal_does_not_reconcile_against_a_live_neighbor(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -187,6 +196,7 @@ class MerakTests(unittest.TestCase):
                 run_id=run,
                 directory=root,
                 source={"sha": "a" * 40},
+                command="make test-one-package",
                 args=SimpleNamespace(
                     action="run", merak_slot=2, merak_memory_class="package", timeout=60
                 ),

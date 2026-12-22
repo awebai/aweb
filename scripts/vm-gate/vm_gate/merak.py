@@ -9,6 +9,7 @@ import shlex
 import subprocess
 import time
 
+from .aweb import INSTALLED
 from .config import child_environment
 from .errors import Infrastructure, Refused
 from .expiry import CompletionBudget
@@ -160,12 +161,9 @@ def judge_harness_closure(request, summary, closure):
 
 def run_guest(runtime, remote):
     cfg, run, directory = runtime.config, runtime.run_id, runtime.directory
-    settings = cfg.get("merak") or {}
-    number = getattr(runtime.args, "merak_slot", None)
+    slot = admit_slot(cfg, runtime.args, getattr(runtime, "command", None))
     memory_class = getattr(runtime.args, "merak_memory_class", None)
-    validate_memory_class(settings, memory_class, number)
     host, base, launcher = endpoint(cfg)
-    slot = requested_slot(settings, number)
     manifest_bytes = Path(cfg["execution_manifest"]).read_bytes()
     manifest_hash = hashlib.sha256(manifest_bytes).hexdigest()
     delta = Path(cfg["merak"]["package_delta"]).read_bytes()
@@ -406,6 +404,25 @@ def run_guest(runtime, remote):
                 summary["total_seconds"] = summary["finished"] - summary["created"]
                 write_summary(directory, summary)
     return summary
+
+
+def admit_slot(config, args, command=None):
+    """Validate the shared-host request before reading the guest manifest."""
+    settings = config.get("merak") or {}
+    number = getattr(args, "merak_slot", None)
+    if number is not None:
+        if getattr(args, "project", None) or getattr(args, "receipt", None):
+            raise Refused("a Merak project gate requires the whole host")
+        stages = getattr(args, "stages", None)
+        focused = getattr(args, "command", None) or command
+        if getattr(args, "intent", None) == "train" or (
+            not stages and focused in (None, "", "make candidate-gate")
+        ):
+            raise Refused("the full candidate gate requires the whole host")
+        if {INSTALLED, "integration"}.intersection((stages or "").split()):
+            raise Refused("candidate journey stages require the whole host")
+    validate_memory_class(settings, getattr(args, "merak_memory_class", None), number)
+    return requested_slot(settings, number)
 
 
 def validate_memory_class(config, name, number):

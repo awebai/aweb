@@ -3,6 +3,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from vm_gate.errors import Refused
 from vm_gate.runtime import Runtime
 from vm_gate.provider import Provider
 from test_lifecycle import Backend
@@ -123,6 +124,28 @@ class RuntimeTests(GitFixture, unittest.TestCase):
             executor_factory=FakeRemote,
         )
 
+    def test_merak_slot_admission_precedes_the_merak_manifest(self):
+        self.args.type = None
+        self.args.target = "merak"
+        self.args.merak_slot = 1
+        self.config["merak"] = {
+            "manifest": str(self.root / "absent-merak-manifest.json"),
+            "memory_classes": {"package": "bounded"},
+            "slots": {"1": {"cpus": 4, "memory_mib": 14336}},
+        }
+        for name, stages, reason in (
+            (None, "unit", "requires a Merak memory class"),
+            ("package", "integration", "stages require the whole host"),
+            ("package", "unit", "snapshot manifest is unavailable"),
+        ):
+            self.args.merak_memory_class = name
+            self.args.stages = stages
+            with (
+                self.subTest(name=name, stages=stages),
+                self.assertRaisesRegex(Refused, reason),
+            ):
+                self.runtime()
+
     def test_failure_rows_and_logs_survive_vm_deletion_and_exit_is_preserved(self):
         runtime = self.runtime()
         with patch.object(runtime, "_key"):
@@ -137,13 +160,17 @@ class RuntimeTests(GitFixture, unittest.TestCase):
             self.assertEqual(Path(row[5]).read_text(), f"failure evidence for {row[1]}")
         summary = ledger.parent / "gate-logs/unit-evidence-run/summary.tsv"
         self.assertEqual(
-            summary.read_text(), "unit/test-server\tFAILED\ttest-egress/test-server/suite.log\t2s\n"
+            summary.read_text(),
+            "unit/test-server\tFAILED\ttest-egress/test-server/suite.log\t2s\n",
         )
         self.assertEqual(self.backend.items, [])
 
     def test_conflicting_nested_log_blocks_ledger_import(self):
         ledger = Path(self.config["ledger"])
-        log = ledger.parent / "gate-logs/unit-evidence-run/test-egress/test-server/suite.log"
+        log = (
+            ledger.parent
+            / "gate-logs/unit-evidence-run/test-egress/test-server/suite.log"
+        )
         log.parent.mkdir(parents=True)
         log.write_bytes(b"original")
         runtime = self.runtime()

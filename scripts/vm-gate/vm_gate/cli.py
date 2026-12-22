@@ -89,12 +89,6 @@ def main(argv=None, *, factory=None, out=None):
                 raise Refused(
                     "--merak-slot selects a bounded branch run, not a project gate"
                 )
-            if args.intent == "train" or not (args.command or args.stages):
-                raise Refused("the full candidate gate requires the whole host")
-            if {aweb.INSTALLED, "integration"}.intersection(
-                (args.stages or "").split()
-            ):
-                raise Refused("candidate journey stages require the whole host")
         if (
             args.action == "run"
             and args.merak_memory_class is not None
@@ -170,6 +164,10 @@ def main(argv=None, *, factory=None, out=None):
                     raise Refused("--merak-slot requires the Merak target")
                 if args.merak_memory_class is not None and args.target != "merak":
                     raise Refused("--merak-memory-class requires the Merak target")
+                if args.target == "merak":
+                    from .merak import admit_slot
+
+                    admit_slot(config, args)
                 select_manifest(config, args.target)
                 if args.timeout <= 0:
                     raise Refused("timeout must be positive")
