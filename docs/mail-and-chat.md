@@ -651,7 +651,8 @@ about that parent's links.
 The [thread rules](../framework/docs/aweb-threads.md) define mails whose body, after any white
 space at its start, begins with a key, a colon and one space: `parent: `, `thinking: `,
 `points: `, `state: `, `starting: `, `title: `, `moved: `, `agent: `, `task: ` and
-`dropped: ` (the one list is `threadLineKeys` in `cli/go/aweb/cmd/aweb/mail_lines.go`). Such a
+`dropped: `, or with the view's first line, `view:` and the end of the line (the one list is
+`threadLineKeys` in `cli/go/aweb/cmd/aweb/mail_lines.go`). Such a
 mail is a line only when it counts as one (`lineCounts`, by the test that the state and dropped
 lines are read by, `agentLineCounts`): it is verified (`verified` or `verified_custodial`, its
 signature covers its body), and it is the mail of the thread's agent to the person, by the
