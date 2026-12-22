@@ -342,7 +342,11 @@ func TestTheOwnerActivatesAndRevokesHookBindingsOnTheRealServer(t *testing.T) {
 
 	// A member without the team key is refused before anything is fetched or signed.
 	seen := len(origin.requests())
-	refused(run(other, "hooks", "activate", "fixture", registration.BindingID, "--yes"), "owner_key_required")
+	keyless := run(other, "hooks", "activate", "fixture", registration.BindingID, "--yes")
+	refused(keyless, "owner_key_required")
+	if next := "Run it from the owner's home, which holds the team key, or pass --founder-home HOME for the key an own-domain founding retained"; !strings.Contains(string(keyless.stderr), next) {
+		t.Fatalf("the refusal does not say what to do next:\n%s", keyless.stderr)
+	}
 	if len(origin.requests()) != seen || state("registration") != "pending" {
 		t.Fatal("a member without the team key reached the origin or changed the binding")
 	}

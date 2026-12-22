@@ -12,7 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
-	"strings"
+	"slices"
 	"testing"
 	"time"
 
@@ -256,9 +256,45 @@ func TestOwnerActsRefuseAHostedTeam(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, _, err := loadOwnerTeamKey(context.Background(), home, awid.BuildTeamID(domain, "crew"), "", "hooks activate")
-		if errorCodeOf(err) != "owner_key_required" || !strings.Contains(err.Error(), "is hosted") {
+		want := "team crew:" + domain + " is hosted: the hosted service holds its controller key, so this client cannot sign owner acts for it. A hosted team's owner signs them through the hosted service"
+		if errorCodeOf(err) != "owner_key_required" || err.Error() != want {
 			t.Fatalf("hosted team at %s: %v (code %q)", domain, err, errorCodeOf(err))
 		}
+	}
+}
+
+// With --founder-home the owner signs with the key an own-domain founding's
+// home retained, at the founding's pin, and the key is wiped on release; the
+// same home without it holds no key for the team.
+func TestOwnerActsSignWithTheKeyAFoundingRetained(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	f := newFoundedWorld(t, ctx)
+	previous := teamServiceResolver
+	teamServiceResolver = f.stack.TXTResolver()
+	t.Cleanup(func() { teamServiceResolver = previous })
+	home := standinghome.Home{Root: t.TempDir()}
+	teamID := awid.BuildTeamID(f.domain, "admin")
+	owner, release, err := loadOwnerTeamKey(ctx, home, teamID, f.home, "hooks activate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	team, err := owner.registry.GetTeam(ctx, owner.pin, f.domain, "admin", owner.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if owner.pin != f.pin || team.TeamDIDKey != didOf(owner.key) {
+		t.Fatalf("the founding's key %s at %s; the team's is %s at %s", didOf(owner.key), owner.pin, team.TeamDIDKey, f.pin)
+	}
+	key := owner.key
+	release()
+	if !slices.Equal(key, make(ed25519.PrivateKey, len(key))) {
+		t.Fatal("the founding's key was not wiped on release")
+	}
+	_, _, err = loadOwnerTeamKey(ctx, home, teamID, "", "hooks activate")
+	want := "only the owner of team " + teamID + " can sign this, and its controller key is not held in this home. Run it from the owner's home, which holds the team key, or pass --founder-home HOME for the key an own-domain founding retained"
+	if errorCodeOf(err) != "owner_key_required" || err.Error() != want {
+		t.Fatalf("a home without the team key: %v (code %q)", err, errorCodeOf(err))
 	}
 }
 
