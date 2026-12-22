@@ -84,8 +84,10 @@ the signed-timestamp age limit. An encrypted envelope carries its own
 `expires_at`, at most five minutes after it was made: an exact encrypted retry
 after that is refused with 422 `request_invalid` ("encrypted envelope expired"). A
 changed artifact under an id already stored is refused with 409
-("message_id already exists for a different signed message"; a federated
-send's reason is `federation_message_replay_conflict`) once it passes the
+("message_id already exists for a different signed message"; for a federated
+send the recipient's service refuses with the reason
+`federation_message_replay_conflict`, which the sender's service relays in
+its own 409 detail) once it passes the
 freshness and admission checks; a stale changed artifact can be refused with
 422 first.
 
@@ -128,7 +130,7 @@ settled by the read of the message by its ID (`GET /v1/messages/{id}`).
 |---|---|---|
 | `sent` | The service stored the mail now, or answered an exact retry with its stored result. | 0 |
 | `sent_before` | The ID is taken, or the service refused the send, and the read by ID shows this mail: the same sender, conversation and body, and for a thread act the same act (for a question, the same choices and version). For a new thread: the same sender, recipient, subject and body. Nothing was sent again. | 0 |
-| `sent_before_body_not_compared` | As `sent_before`, but the stored mail is encrypted: its sender and its conversation (or recipient) are compared, its body is not. | 0 |
+| `sent_before_body_not_compared` | As `sent_before`, but the stored mail is encrypted and this client cannot open its own copy of it (its encryption key is no longer in this home): its sender and its conversation (or recipient) are compared, its body is not. | 0 |
 | `conflict` | Another message has the ID: another sender, conversation, recipient, subject, body or act. Nothing was sent. Code `message_id_conflict`. Send this mail under a new ID. | 2 |
 | `unknown` | The outcome cannot be told: no answer, a 5xx, or a 409 for the ID whose read fails, is missing (404) or does not verify. Code `unknown_outcome`. Run the same command again under the same ID. | 75 |
 
@@ -142,8 +144,9 @@ none for a new thread. A `conflict` or an `unknown` also has `error` (`code`,
 chooses the ID, and the answer has no `result`.
 
 - **A refusal is read once.** Only the 409 "message_id already exists for a
-  different signed message" (`federation_message_replay_conflict` for a
-  federated send) is about the ID. Every other refusal (a 4xx answer, such as
+  different signed message" (for a federated send, the 409 "Federated mail
+  delivery to ORIGIN failed: federation_message_replay_conflict" that the
+  sender's service relays) is about the ID. Every other refusal (a 4xx answer, such as
   a 403 when the recipient no longer admits the sender, a 409
   `conversation_exists` or "The stored chat participants differ") says nothing
   about an earlier send under the same ID: the service checks admission
@@ -156,7 +159,9 @@ chooses the ID, and the answer has no `result`.
 - **A retry in the same second** says `sent`: the signed timestamp has whole seconds, so it is the same signed bytes, which the service answers with the first send's stored result. It is still one message.
 - **Encrypted mail.** Each attempt is a fresh envelope, so a retry after the
   first envelope's `expires_at` is a fresh artifact under the same ID, settled
-  the same way.
+  the same way. The sender's envelope wraps its key for the sender too, so the
+  client opens the stored mail and compares the subject and body as for
+  plaintext: another body is a `conflict`.
 - **A person as the sender** (`--human ID --human-domain DOMAIN` on `mail
   send` and `mail answer`) is the same. The stored mail of a
   person names its sender by the person's stable ID; the signed payload names

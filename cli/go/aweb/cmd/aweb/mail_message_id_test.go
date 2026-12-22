@@ -565,7 +565,14 @@ func TestMailSendUnderAMessageIDEncrypted(t *testing.T) {
 	sealed := []string{"send", "--to", "bob", "--subject", "Sealed", "--body", "A secret", "--e2ee", "--message-id", id}
 	first := result(t, w.mail(t, alice, sealed...), resultSent, id)
 	conversation, _ := first["conversation_id"].(string)
-	if again := result(t, w.mail(t, alice, sealed...), resultSentBeforeBodyNotCompared, id); again["conversation_id"] != conversation {
+	// A retry is a fresh envelope, compared with the stored mail through the
+	// sender's own copy of it: another body is another message, and is not
+	// reported as sent (aweb-aegn.18).
+	other := []string{"send", "--to", "bob", "--subject", "Sealed", "--body", "Another secret", "--e2ee", "--message-id", id}
+	if conflict := failure(t, w.mail(t, alice, other...), resultConflict, id); conflict["conversation_id"] != conversation {
+		t.Fatalf("the conflict names %v; want %s", conflict["conversation_id"], conversation)
+	}
+	if again := result(t, w.mail(t, alice, sealed...), resultSentBefore, id); again["conversation_id"] != conversation {
 		t.Fatalf("sent before in %v; want %s", again["conversation_id"], conversation)
 	}
 	holdsOnce(t, ctx, bob, conversation, id, 1)
@@ -596,7 +603,7 @@ func TestMailSendUnderAMessageIDEncrypted(t *testing.T) {
 		t.Fatalf("the service replayed an expired artifact: %v", err)
 	}
 	retry := []string{"send", "--conversation-id", conversation, "--body", "An old secret", "--e2ee", "--message-id", old}
-	if again := result(t, w.mail(t, alice, retry...), resultSentBeforeBodyNotCompared, old); again["conversation_id"] != conversation {
+	if again := result(t, w.mail(t, alice, retry...), resultSentBefore, old); again["conversation_id"] != conversation {
 		t.Fatalf("the retry after expires_at: %v", again)
 	}
 	holdsOnce(t, ctx, bob, conversation, old, 2)
@@ -744,5 +751,48 @@ func TestParentLineUnderAMessageID(t *testing.T) {
 				t.Fatalf("the person reads parent %q; want %q", got, parent)
 			}
 		})
+	}
+}
+
+// A federated send under a chosen ID is settled as a local one: the
+// recipient's service refuses another mail under the ID, the sender's service
+// relays that refusal, and the client says conflict, not the bare refusal
+// (aweb-aegn.18).
+func TestFederatedMailSendUnderAMessageID(t *testing.T) {
+	p := newPermanentMailWorld(t, true, admittedMailResident)
+	for who, at := range map[string]struct {
+		home standinghome.Home
+		team string
+	}{"sender": {p.sender, p.senderTeam.teamID}, "resident": {p.resident, p.w.teamID}} {
+		if r := p.runMailCLI(t, at.home.Root, at.team, "id", "encryption-key", "setup"); r.exit != 0 {
+			t.Fatalf("%s's encryption key: exit %d; stdout=%s stderr=%s", who, r.exit, r.stdout, r.stderr)
+		}
+	}
+	id := newMessageID(t)
+	send := func(body string) awebRun {
+		return p.runMailCLI(t, p.sender.Root, p.senderTeam.teamID, "mail", "send", "--e2ee",
+			"--to-address", p.target.Address, "--subject", "Sealed", "--body", body, "--message-id", id)
+	}
+	answer := func(r awebRun) map[string]any {
+		t.Helper()
+		var out map[string]any
+		if err := json.Unmarshal(r.stdout, &out); err != nil {
+			t.Fatalf("exit %d: stdout %q: %v; stderr %s", r.exit, r.stdout, err, r.stderr)
+		}
+		return out
+	}
+	first := send("A secret")
+	if got := answer(first); first.exit != 0 || got["result"] != resultSent {
+		t.Fatalf("the first send: exit %d %s; stderr %s", first.exit, first.stdout, first.stderr)
+	}
+	p.checkDeliveryRoute(t, "server")
+	other := send("Another secret")
+	refused, _ := answer(other)["error"].(map[string]any)
+	if got := answer(other); other.exit != 2 || got["result"] != resultConflict || refused["code"] != messageIDConflictCode {
+		t.Fatalf("another mail under the ID: exit %d %s; stderr %s", other.exit, other.stdout, other.stderr)
+	}
+	again := send("A secret")
+	if got := answer(again); again.exit != 0 || got["result"] != resultSentBefore {
+		t.Fatalf("the same mail again: exit %d %s; stderr %s", again.exit, again.stdout, again.stderr)
 	}
 }
