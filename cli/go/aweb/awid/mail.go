@@ -882,7 +882,10 @@ type InboxParams struct {
 type MailConversationParams struct {
 	ConversationID string
 	Limit          int
-	// Cursor is a previous page's NextCursor.
+	// Order is "asc", oldest first, or "desc", newest first. Empty is the
+	// service's own order, oldest first.
+	Order string
+	// Cursor is a previous page's NextCursor, of the same order.
 	Cursor string
 	// KeepUndecryptable is as for InboxParams.
 	KeepUndecryptable bool
@@ -901,6 +904,10 @@ func (c *Client) MailConversationWithParams(ctx context.Context, p MailConversat
 	sep := "?"
 	if p.Limit > 0 {
 		path += sep + "limit=" + itoa(p.Limit)
+		sep = "&"
+	}
+	if order := strings.TrimSpace(p.Order); order != "" {
+		path += sep + "order=" + urlQueryEscape(order)
 		sep = "&"
 	}
 	if cursor := strings.TrimSpace(p.Cursor); cursor != "" {
