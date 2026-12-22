@@ -51,7 +51,7 @@ func TestJoiningConnects(t *testing.T) {
 	noHomeSelected(t)
 	retry := "aweb team connect --team " + w.op.teamID + " --human " + w.person.Person.StableID + " --human-domain " + w.person.Domain
 	if connectJoined(ctx, person, "https://other.example/api", w.op.teamID, resolver, &errOut) ||
-		!strings.HasPrefix(errOut.String(), "You are in "+w.op.teamID+", but this computer could not connect to its service.\nDetail: ") ||
+		!strings.HasPrefix(errOut.String(), "You are in "+w.op.teamID+", but this machine could not connect to its service.\nDetail: ") ||
 		!strings.HasSuffix(errOut.String(), "\nTo try again, run:\n\n  "+retry+"\n") {
 		t.Fatalf("another service than the team's: %s\nwant the command %q", errOut.String(), retry)
 	}

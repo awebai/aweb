@@ -35,7 +35,7 @@ func connectJoined(ctx context.Context, p *personSelection, service, teamID stri
 	var none *teamServerRecordMissing
 	if !errors.As(err, &none) {
 		// The first-run analysis, J15: what could not happen, then the cause.
-		fmt.Fprintf(errOut, "You are in %s, but this computer could not connect to its service.\nDetail: %v\n%s", teamID, err, connectAgain(p, teamID))
+		fmt.Fprintf(errOut, "You are in %s, but this machine could not connect to its service.\nDetail: %v\n%s", teamID, err, connectAgain(p, teamID))
 	}
 	return false
 }
