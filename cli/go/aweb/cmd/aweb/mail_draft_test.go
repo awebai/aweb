@@ -57,13 +57,55 @@ func (r *reported) String() string {
 // the words of its report: a test waits for them to know its lines are read.
 const notADraft, notADraftReport = "not json\n", "a line is not a draft"
 
-// await waits for an event of the code under test, for a limit.
-func await(t *testing.T, event <-chan struct{}, what string) {
+// draftPipe is the input of one sendDraftLines under test, and the limit of
+// the test's waits: a test that ends, or an event that never comes, ends the
+// context and closes the input, so the command, a held send and a writer
+// that waits all return.
+func draftPipe(t *testing.T) (context.Context, *io.PipeReader, *io.PipeWriter) {
 	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	reader, writer := io.Pipe()
+	stop := context.AfterFunc(ctx, func() {
+		_ = writer.Close()
+		_ = reader.Close()
+	})
+	t.Cleanup(func() {
+		cancel()
+		stop()
+		_ = writer.Close()
+		_ = reader.Close()
+	})
+	return ctx, reader, writer
+}
+
+// await waits for an event of the code under test, until ctx ends.
+func await(t *testing.T, ctx context.Context, event <-chan struct{}, what string) {
+	t.Helper()
+	if !came(ctx, event) {
+		t.Fatalf("%s: %v", what, ctx.Err())
+	}
+}
+
+// came says whether event came before ctx ended.
+func came(ctx context.Context, event <-chan struct{}) bool {
 	select {
 	case <-event:
-	case <-time.After(30 * time.Second):
-		t.Fatalf("%s: not in 30 s", what)
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// ended is the command's result, or the failure of one that did not end.
+func ended(t *testing.T, ctx context.Context, done <-chan error) {
+	t.Helper()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatalf("the command did not end: %v", ctx.Err())
 	}
 }
 
@@ -92,17 +134,19 @@ func draftKindJSON(t *testing.T, messageID string, seq int, kind, text string, f
 func TestSendDraftLinesSendsEachLineUntilTheInputEnds(t *testing.T) {
 	t.Parallel()
 	// One line at a time: each line is sent before the next one arrives.
-	reader, writer := io.Pipe()
+	ctx, reader, writer := draftPipe(t)
 	firstSent := make(chan struct{})
 	go func() {
 		defer writer.Close()
 		_, _ = writer.Write([]byte(draftJSON(t, mail1, 1, "He", false)))
-		<-firstSent
+		if !came(ctx, firstSent) {
+			return
+		}
 		_, _ = writer.Write([]byte("\n" + draftJSON(t, mail1, 2, "Hello", true)))
 	}()
 	var sent []awid.MessageDraft
 	var errOut bytes.Buffer
-	err := sendDraftLines(context.Background(), reader, &errOut, 0, func(_ context.Context, draft awid.MessageDraft) error {
+	err := sendDraftLines(ctx, reader, &errOut, 0, func(_ context.Context, draft awid.MessageDraft) error {
 		if sent = append(sent, draft); len(sent) == 1 {
 			close(firstSent)
 		}
@@ -123,7 +167,7 @@ func TestSendDraftLinesSendsEachLineUntilTheInputEnds(t *testing.T) {
 // waits: the reader gets the newest text, and the final draft is never lost.
 func TestSendDraftLinesKeepsOnlyTheNewestWaitingDraftOfEachMail(t *testing.T) {
 	t.Parallel()
-	reader, writer := io.Pipe()
+	ctx, reader, writer := draftPipe(t)
 	firstStarted := make(chan struct{})
 	release := make(chan struct{})
 	var mu sync.Mutex
@@ -132,10 +176,10 @@ func TestSendDraftLinesKeepsOnlyTheNewestWaitingDraftOfEachMail(t *testing.T) {
 	read := reportOf(notADraftReport)
 	done := make(chan error, 1)
 	go func() {
-		done <- sendDraftLines(context.Background(), reader, read, 0, func(_ context.Context, draft awid.MessageDraft) error {
+		done <- sendDraftLines(ctx, reader, read, 0, func(_ context.Context, draft awid.MessageDraft) error {
 			once.Do(func() {
 				close(firstStarted)
-				<-release
+				came(ctx, release)
 			})
 			mu.Lock()
 			sent = append(sent, draft)
@@ -144,17 +188,15 @@ func TestSendDraftLinesKeepsOnlyTheNewestWaitingDraftOfEachMail(t *testing.T) {
 		})
 	}()
 	_, _ = writer.Write([]byte(draftJSON(t, mail1, 1, "a", false)))
-	<-firstStarted
+	await(t, ctx, firstStarted, "the first send starts")
 	for seq := 2; seq <= 5; seq++ {
 		_, _ = writer.Write([]byte(draftJSON(t, mail1, seq, strings.Repeat("a", seq), seq == 5)))
 	}
 	_, _ = writer.Write([]byte(draftJSON(t, mail2, 1, "other", false) + notADraft))
 	writer.Close()
-	await(t, read.seen, "the lines are read while the first send is still held")
+	await(t, ctx, read.seen, "the lines are read while the first send is still held")
 	close(release)
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
+	ended(t, ctx, done)
 	got := make([][2]any, 0, len(sent))
 	for _, draft := range sent {
 		got = append(got, [2]any{draft.MessageID, draft.Seq})
@@ -179,7 +221,7 @@ func TestSendDraftLinesKeepsOnlyTheNewestWaitingDraftOfEachMail(t *testing.T) {
 // lines.
 func TestSendDraftLinesAStatusThatWaitsNeverReplacesTheAnswersText(t *testing.T) {
 	t.Parallel()
-	reader, writer := io.Pipe()
+	ctx, reader, writer := draftPipe(t)
 	firstStarted := make(chan struct{})
 	release := make(chan struct{})
 	var mu sync.Mutex
@@ -188,10 +230,10 @@ func TestSendDraftLinesAStatusThatWaitsNeverReplacesTheAnswersText(t *testing.T)
 	read := reportOf(notADraftReport)
 	done := make(chan error, 1)
 	go func() {
-		done <- sendDraftLines(context.Background(), reader, read, 0, func(_ context.Context, draft awid.MessageDraft) error {
+		done <- sendDraftLines(ctx, reader, read, 0, func(_ context.Context, draft awid.MessageDraft) error {
 			once.Do(func() {
 				close(firstStarted)
-				<-release
+				came(ctx, release)
 			})
 			mu.Lock()
 			sent = append(sent, draft)
@@ -200,7 +242,7 @@ func TestSendDraftLinesAStatusThatWaitsNeverReplacesTheAnswersText(t *testing.T)
 		})
 	}()
 	_, _ = writer.Write([]byte(draftKindJSON(t, mail1, 1, "received", "", false)))
-	<-firstStarted
+	await(t, ctx, firstStarted, "the first send starts")
 	for _, line := range []string{
 		draftKindJSON(t, mail1, 2, "text", "I look at", false),
 		draftKindJSON(t, mail1, 3, "text", "I look at the file.", false),
@@ -213,11 +255,9 @@ func TestSendDraftLinesAStatusThatWaitsNeverReplacesTheAnswersText(t *testing.T)
 		_, _ = writer.Write([]byte(line))
 	}
 	writer.Close()
-	await(t, read.seen, "the lines are read while the first send is still held")
+	await(t, ctx, read.seen, "the lines are read while the first send is still held")
 	close(release)
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
+	ended(t, ctx, done)
 	got := make([][3]any, 0, len(sent))
 	for _, draft := range sent {
 		got = append(got, [3]any{draft.MessageID, draft.Seq, draft.Kind})
@@ -240,7 +280,7 @@ func TestSendDraftLinesAStatusThatWaitsNeverReplacesTheAnswersText(t *testing.T)
 // replaces a valid draft of the same mail that waits.
 func TestSendDraftLinesReportsAnInvalidLineAndKeepsTheDraftThatWaits(t *testing.T) {
 	t.Parallel()
-	reader, writer := io.Pipe()
+	ctx, reader, writer := draftPipe(t)
 	firstStarted := make(chan struct{})
 	release := make(chan struct{})
 	var mu sync.Mutex
@@ -249,10 +289,10 @@ func TestSendDraftLinesReportsAnInvalidLineAndKeepsTheDraftThatWaits(t *testing.
 	errOut := reportOf("draft 8 of message m-1")
 	done := make(chan error, 1)
 	go func() {
-		done <- sendDraftLines(context.Background(), reader, errOut, 0, func(_ context.Context, draft awid.MessageDraft) error {
+		done <- sendDraftLines(ctx, reader, errOut, 0, func(_ context.Context, draft awid.MessageDraft) error {
 			once.Do(func() {
 				close(firstStarted)
-				<-release
+				came(ctx, release)
 			})
 			mu.Lock()
 			sent = append(sent, draft)
@@ -261,7 +301,7 @@ func TestSendDraftLinesReportsAnInvalidLineAndKeepsTheDraftThatWaits(t *testing.
 		})
 	}()
 	_, _ = writer.Write([]byte(draftKindJSON(t, mail1, 1, "received", "", false)))
-	<-firstStarted
+	await(t, ctx, firstStarted, "the first send starts")
 	for _, line := range []string{
 		draftKindJSON(t, mail1, 2, "text", "So far", false),
 		draftKindJSON(t, mail1, 3, "step", "Read the file", false),
@@ -274,11 +314,9 @@ func TestSendDraftLinesReportsAnInvalidLineAndKeepsTheDraftThatWaits(t *testing.
 		_, _ = writer.Write([]byte(line))
 	}
 	writer.Close()
-	await(t, errOut.seen, "the lines are read while the first send is still held")
+	await(t, ctx, errOut.seen, "the lines are read while the first send is still held")
 	close(release)
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
+	ended(t, ctx, done)
 	got := make([][2]any, 0, len(sent))
 	for _, draft := range sent {
 		got = append(got, [2]any{draft.Seq, draft.Kind})
@@ -302,18 +340,20 @@ func TestSendDraftLinesReportsAnInvalidLineAndKeepsTheDraftThatWaits(t *testing.
 
 func TestSendDraftLinesReportsABadLineAndAFailedSendAndGoesOn(t *testing.T) {
 	t.Parallel()
-	reader, writer := io.Pipe()
+	ctx, reader, writer := draftPipe(t)
 	refused := make(chan struct{})
 	go func() {
 		defer writer.Close()
 		_, _ = writer.Write([]byte("not json\n" + `{"message_id":"m-0","sequence":1}` + "\n" + draftJSON(t, mail1, 1, "refused", false)))
 		// The next line arrives after the send before it failed.
-		<-refused
+		if !came(ctx, refused) {
+			return
+		}
 		_, _ = writer.Write([]byte(draftJSON(t, mail2, 1, "taken", false)))
 	}()
 	var errOut bytes.Buffer
 	var sent []string
-	err := sendDraftLines(context.Background(), reader, &errOut, 0, func(_ context.Context, draft awid.MessageDraft) error {
+	err := sendDraftLines(ctx, reader, &errOut, 0, func(_ context.Context, draft awid.MessageDraft) error {
 		if draft.MessageID == mail1 {
 			close(refused)
 			return errors.New("503 Live drafts are not available now")
