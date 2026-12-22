@@ -575,9 +575,17 @@ func (r *RegistryResolver) seedCheckpoint(registryURL, stableID string, checkpoi
 }
 
 func (r *RegistryResolver) verifyStableIdentityViaFullLog(ctx context.Context, registryURL, stableID, currentDIDKey string) *StableIdentityVerification {
+	_, result := r.verifiedDIDLog(ctx, registryURL, stableID, currentDIDKey)
+	return result
+}
+
+// verifiedDIDLog reads stableID's full log at registryURL and verifies it from
+// genesis, to currentDIDKey and against the checkpoint. The entries are the
+// verified log only when the outcome is StableIdentityVerified.
+func (r *RegistryResolver) verifiedDIDLog(ctx context.Context, registryURL, stableID, currentDIDKey string) ([]DidKeyEvidence, *StableIdentityVerification) {
 	entries, err := r.fetchDIDLog(ctx, registryURL, stableID)
 	if err != nil {
-		return &StableIdentityVerification{
+		return nil, &StableIdentityVerification{
 			Outcome:       StableIdentityDegraded,
 			CurrentDIDKey: currentDIDKey,
 			Error:         err.Error(),
@@ -585,21 +593,21 @@ func (r *RegistryResolver) verifyStableIdentityViaFullLog(ctx context.Context, r
 	}
 	head, err := VerifyDidLogEntries(stableID, entries, r.now())
 	if err != nil {
-		return &StableIdentityVerification{
+		return nil, &StableIdentityVerification{
 			Outcome:       StableIdentityHardError,
 			CurrentDIDKey: currentDIDKey,
 			Error:         err.Error(),
 		}
 	}
 	if head == nil {
-		return &StableIdentityVerification{
+		return nil, &StableIdentityVerification{
 			Outcome:       StableIdentityDegraded,
 			CurrentDIDKey: currentDIDKey,
 			Error:         "missing verified audit log head",
 		}
 	}
 	if strings.TrimSpace(head.CurrentDIDKey) != strings.TrimSpace(currentDIDKey) {
-		return &StableIdentityVerification{
+		return nil, &StableIdentityVerification{
 			Outcome:       StableIdentityHardError,
 			CurrentDIDKey: currentDIDKey,
 			Error:         "audit log current did:key mismatch",
@@ -615,14 +623,14 @@ func (r *RegistryResolver) verifyStableIdentityViaFullLog(ctx context.Context, r
 	r.mu.Unlock()
 	if checkpoint != nil {
 		if head.Seq < checkpoint.Seq {
-			return &StableIdentityVerification{
+			return nil, &StableIdentityVerification{
 				Outcome:       StableIdentityHardError,
 				CurrentDIDKey: currentDIDKey,
 				Error:         "audit log behind verified checkpoint",
 			}
 		}
 		if !didLogContainsEntry(entries, checkpoint.Seq, checkpoint.EntryHash) {
-			return &StableIdentityVerification{
+			return nil, &StableIdentityVerification{
 				Outcome:       StableIdentityHardError,
 				CurrentDIDKey: currentDIDKey,
 				Error:         "audit log does not extend verified checkpoint",
@@ -632,7 +640,7 @@ func (r *RegistryResolver) verifyStableIdentityViaFullLog(ctx context.Context, r
 	r.mu.Lock()
 	r.headCache[headCacheKey(registryURL, stableID)] = head
 	r.mu.Unlock()
-	return &StableIdentityVerification{
+	return entries, &StableIdentityVerification{
 		Outcome:       StableIdentityVerified,
 		CurrentDIDKey: currentDIDKey,
 		VerifiedHead:  head,

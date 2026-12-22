@@ -222,6 +222,7 @@ func TestRegistryConformanceVectors(t *testing.T) {
 				vector.TrustAddress,
 				vector.FromDID,
 				vector.FromStableID,
+				"",
 			)
 			gotStatus, gotConfirmed := evidence.status, evidence.currentKeyConfirmed
 			if gotStatus != VerificationStatus(vector.ExpectedStatus) {
