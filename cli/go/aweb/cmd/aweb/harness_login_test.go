@@ -24,7 +24,9 @@ const (
 
 // standInLogins is the sign-ins of a machine whose closed list holds the
 // stand-in program in place of a harness: "standin" reads a typed line,
-// "device" prints and waits, "environment" prints what it was run with.
+// "device" prints and waits, "environment" prints what it was run with,
+// and "terminal" refuses to run without a terminal, which only the entry of
+// that name gives it.
 func standInLogins(t *testing.T) *harnessLogins {
 	t.Helper()
 	program, err := filepath.Abs(filepath.Join("testdata", "harness-standin", "standin.sh"))
@@ -37,8 +39,11 @@ func standInLogins(t *testing.T) *harnessLogins {
 			status:  []string{program, "status"}, logout: []string{program, "logout"},
 		}
 	}
+	terminal := commands("terminal", false)
+	terminal.methods["account"] = harnessMethod{command: []string{program, "terminal"}, terminal: true}
 	logins := newHarnessLogins(map[string]harnessCommands{
 		"standin": commands("signin", true), "device": commands("waits", false), "environment": commands("environment", false),
+		"terminal": terminal, "noterminal": commands("terminal", false),
 	}, canonicalDir(t), time.Now)
 	t.Cleanup(logins.stop)
 	return logins
@@ -315,5 +320,26 @@ func TestAHarnessOutputIsReadByACursorAndBounded(t *testing.T) {
 	from, text, end := output.read(4)
 	if from != 10 || end != 10+harnessOutputKept || len(text) != harnessOutputKept || text[0] != 'x' {
 		t.Fatalf("beyond its bound the oldest bytes go, and the answer says so: from %d, %d bytes, end %d", from, len(text), end)
+	}
+}
+
+func TestAHarnessSignInThatNeedsATerminalIsGivenOne(t *testing.T) {
+	logins := standInLogins(t)
+	// The command as every other entry runs it: it refuses.
+	without := loginStarted(t, logins, "noterminal", false)
+	loginEnded(t, without)
+	if state, _ := without.standing(); state != awid.HarnessLoginEndedFailed || loginText(without) != "STANDIN-NOTTY requires an interactive terminal\n" {
+		t.Fatalf("without a terminal the stand-in is %s, %q", state, loginText(without))
+	}
+	// Under an entry that asks for a pseudo-terminal it runs, 200 columns
+	// wide, and what it prints is carried byte for byte: the terminal's line
+	// ends and the escape sequence are text, and nothing reads them.
+	login := loginStarted(t, logins, "terminal", false)
+	_, err := logins.input(loginOwner, login.id, []byte("line"))
+	loginRefused(t, err, awid.MachineActMethodUnsupported, "a line for a command under a pseudo-terminal")
+	loginEnded(t, login)
+	want := "STANDIN-TTY 200 columns\r\nSTANDIN-ESC \x1b[31mred\x1b[0m\r\n"
+	if state, _ := login.standing(); state != awid.HarnessLoginEndedOK || loginText(login) != want {
+		t.Fatalf("under a pseudo-terminal the stand-in is %s, %q, want %q", state, loginText(login), want)
 	}
 }

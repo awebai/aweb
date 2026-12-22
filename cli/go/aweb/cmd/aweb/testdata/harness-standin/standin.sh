@@ -22,6 +22,17 @@ waits)
 environment)
 	echo "STANDIN-ENV home=$HOME user=$USER path=${PATH:+set} planted=${AWEB_STANDIN_PLANTED:-none} pwd=$(pwd -P)"
 	exit 0 ;;
+terminal)
+	# Refuses to run without a terminal, as some sign-in commands do, and
+	# prints an escape sequence.
+	if [ ! -t 0 ] || [ ! -t 1 ]; then
+		echo "STANDIN-NOTTY requires an interactive terminal" >&2
+		exit 1
+	fi
+	set -- $(/bin/stty size)
+	echo "STANDIN-TTY $2 columns"
+	printf 'STANDIN-ESC \033[31mred\033[0m\n'
+	exit 0 ;;
 status)
 	if [ -f "$signed" ]; then echo "STANDIN-STATUS logged in"; exit 0; fi
 	echo "STANDIN-STATUS not logged in"

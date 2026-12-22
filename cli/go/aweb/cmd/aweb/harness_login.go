@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/creack/pty"
+
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/strictjson"
 )
@@ -36,6 +38,9 @@ const (
 	harnessOutputKept = awid.MachineActTextMax
 	// harnessCommandLimit bounds a harness's status or sign-out command.
 	harnessCommandLimit = time.Minute
+	// A command given a pseudo-terminal sees one of this size: wide, so that
+	// a link it prints is not wrapped.
+	harnessTerminalRows, harnessTerminalColumns = 50, 200
 	// harnessStopGrace is how long a command asked to end is waited for.
 	harnessStopGrace = 5 * time.Second
 	// harnessStatusKept is how long a harness's status is answered again
@@ -49,10 +54,14 @@ const (
 
 // harnessMethod is one way of signing a harness in: the exact command, and
 // whether its standard input is a pipe its owner's typed line is written to.
-// A command that takes no line has its standard input closed.
+// A command that takes no line has its standard input closed. A command
+// that refuses to run without a terminal is given a pseudo-terminal, which
+// nothing is written to: what it prints there is carried byte for byte, as
+// any other command's text.
 type harnessMethod struct {
-	command []string
-	typed   bool
+	command  []string
+	typed    bool
+	terminal bool
 }
 
 // harnessCommands is a harness's own commands for signing in, by method,
@@ -135,6 +144,10 @@ type harnessLogin struct {
 	pid    int
 	output harnessOutput
 	typed  io.WriteCloser
+	// terminal is the pseudo-terminal of a command that was given one, and
+	// printed is closed once all the command printed there has been read.
+	terminal *os.File
+	printed  chan struct{}
 	// end asks the command to end; done is closed once it has ended and the
 	// harness's status was asked.
 	end  context.CancelFunc
@@ -145,6 +158,51 @@ type harnessLogin struct {
 	signedIn  *bool
 	cancelled bool
 	stopped   bool
+}
+
+// launch starts the sign-in's command: with a pseudo-terminal of
+// harnessTerminalColumns columns that nothing is written to, when its way
+// asks for one, and otherwise with its two outputs as one text and its
+// standard input a pipe for the typed line, or closed.
+func (l *harnessLogin) launch(command *exec.Cmd, way harnessMethod) error {
+	if way.terminal {
+		terminal, err := pty.StartWithSize(command, &pty.Winsize{Rows: harnessTerminalRows, Cols: harnessTerminalColumns})
+		if err != nil {
+			return err
+		}
+		l.terminal, l.printed = terminal, make(chan struct{})
+		go func() {
+			defer close(l.printed)
+			_, _ = io.Copy(&l.output, terminal)
+		}()
+		return nil
+	}
+	command.Stdout, command.Stderr = &l.output, &l.output
+	if way.typed {
+		typed, err := command.StdinPipe()
+		if err != nil {
+			return err
+		}
+		l.typed = typed
+	}
+	return command.Start()
+}
+
+// ended closes what the sign-in's command was given, once the command has
+// ended. All a command printed to a pseudo-terminal has been read by then,
+// unless something it left behind still holds the terminal after the grace.
+func (l *harnessLogin) ended() {
+	if l.typed != nil {
+		_ = l.typed.Close()
+	}
+	if l.terminal != nil {
+		select {
+		case <-l.printed:
+		case <-time.After(harnessStopGrace):
+		}
+		_ = l.terminal.Close()
+		<-l.printed
+	}
 }
 
 // standing is the sign-in's state and, once its command has ended, whether
@@ -297,16 +355,7 @@ func (l *harnessLogins) start(ctx context.Context, owner, harness, method string
 		end: end, done: make(chan struct{}), state: awid.HarnessLoginRunning,
 	}
 	command := l.command(running, way.command)
-	command.Stdout, command.Stderr = &login.output, &login.output
-	if way.typed {
-		typed, err := command.StdinPipe()
-		if err != nil {
-			end()
-			return nil, harnessFailure(machineActNotLaunched)
-		}
-		login.typed = typed
-	}
-	if err := command.Start(); err != nil {
+	if err := login.launch(command, way); err != nil {
 		end()
 		return nil, harnessFailure(machineActNotLaunched)
 	}
@@ -340,9 +389,7 @@ func (l *harnessLogins) wait(login *harnessLogin, command *exec.Cmd, started tim
 	defer close(login.done)
 	err := command.Wait()
 	login.end()
-	if login.typed != nil {
-		_ = login.typed.Close()
-	}
+	login.ended()
 	login.mu.Lock()
 	stopped, cancelled := login.stopped, login.cancelled
 	login.mu.Unlock()
