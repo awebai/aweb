@@ -232,7 +232,9 @@ class Walk:
         """Paste a text into the person's shell on the server: its exit and output, kept in OUT."""
         self.step += 1
         say(f"$ {script.strip()[:400]}")
-        done = self.ssh("bash -euc " + shlex.quote(script), minutes * 60)
+        # Ubuntu's bash reads /etc/bash.bashrc when sshd starts it, and that file does not hold under
+        # -u: the strictness starts with the text, not with the shell.
+        done = self.ssh("bash -c " + shlex.quote("set -eu\n" + script), minutes * 60)
         (self.out / f"{self.step:02d}.txt").write_text(
             f"$ {script}\nexit {done.returncode}\n{done.stdout}"
         )
@@ -247,7 +249,7 @@ class Walk:
         return output
 
     def root(self, script):
-        return self.person("sudo bash -euc " + shlex.quote(script))
+        return self.person("sudo bash -c " + shlex.quote("set -eu\n" + script))
 
     def restart(self):
         before = self.person("cat /proc/sys/kernel/random/boot_id")
