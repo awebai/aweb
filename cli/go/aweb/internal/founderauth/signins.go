@@ -66,10 +66,20 @@ func readSignIn(home string) (personlocal.Selection, bool) {
 	var s state
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
-	if decoder.Decode(&s) != nil || s.Version != 1 || !s.Registered || s.Subject != nil || s.Address == "" || s.ID == "" || s.IssuerDomain == "" {
+	if decoder.Decode(&s) != nil || s.Version != 1 || s.Subject != nil || s.Address == "" || s.ID == "" || s.IssuerDomain == "" {
 		return personlocal.Selection{}, false
 	}
-	return personlocal.Selection{Version: 1, Kind: "hosted", ID: s.ID, Home: home, Domain: s.IssuerDomain, Origin: s.Origin, Address: s.Address, Registry: s.Registry}, true
+	// A person whose key the service holds signs in without registering a
+	// key of this machine: the sign-in names them (aweb-aeie).
+	held := s.Person != nil && s.Person.Custody == CustodyService && s.Person.ID != ""
+	if !s.Registered && !held {
+		return personlocal.Selection{}, false
+	}
+	id := s.ID
+	if held {
+		id = s.Person.ID
+	}
+	return personlocal.Selection{Version: 1, Kind: "hosted", ID: id, Home: home, Domain: s.IssuerDomain, Origin: s.Origin, Address: s.Address, Registry: s.Registry}, true
 }
 
 // SessionStateOf says what the sign-in kept in home lets its person do, as

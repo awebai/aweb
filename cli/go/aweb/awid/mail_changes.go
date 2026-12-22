@@ -35,6 +35,13 @@ type MailChange struct {
 // OpenMailChanges opens the optional participant stream using this client's
 // selected service and standing credential, resuming after an opaque cursor.
 func (c *Client) OpenMailChanges(ctx context.Context, deadline time.Time, after string) (*SSEStream, error) {
+	return c.openMailChanges(ctx, deadline, after, nil)
+}
+
+// openMailChanges is OpenMailChanges with heard called after every read of
+// the connection that returned bytes: a change, or the server's heartbeat
+// comment, which never becomes an event.
+func (c *Client) openMailChanges(ctx context.Context, deadline time.Time, after string, heard func()) (*SSEStream, error) {
 	path := "/v1/messages/changes?deadline=" + urlQueryEscape(deadline.UTC().Format(time.RFC3339)) +
 		"&after=" + urlQueryEscape(after)
 	resp, err := c.openStream(ctx, path)
@@ -44,7 +51,7 @@ func (c *Client) OpenMailChanges(ctx context.Context, deadline time.Time, after 
 	return NewSSEStream(struct {
 		io.Reader
 		io.Closer
-	}{io.LimitReader(resp.Body, mailChangeBytes), resp.Body}), nil
+	}{io.LimitReader(&observedBody{ReadCloser: resp.Body, onRead: heard}, mailChangeBytes), resp.Body}), nil
 }
 
 // WatchMailChanges keeps one selected person's local copy current using the
@@ -64,7 +71,11 @@ func (c *Client) OpenMailChanges(ctx context.Context, deadline time.Time, after 
 // cannot stop the mail after it. A row whose verification is only stale for
 // now (VerificationStale: the evidence could not be read) is not applied, and
 // the watch retries it, waiting longer after each attempt that moved nothing.
-func (c *Client) WatchMailChanges(ctx context.Context, after string, apply func(context.Context, InboxMessage) error, checkpoint func(cursor string, incomplete bool) error) error {
+//
+// heard, when it is not nil, is called on the watch's goroutine after every
+// read of the stream that returned bytes, the server's heartbeat included: a
+// caller that reports liveness learns from it that the server is there.
+func (c *Client) WatchMailChanges(ctx context.Context, after string, apply func(context.Context, InboxMessage) error, checkpoint func(cursor string, incomplete bool) error, heard func()) error {
 	// Keep an overlap cache for this selected scope even across renewals.
 	// The caller's idempotent commit remains authoritative after eviction
 	// or a process restart.
@@ -90,7 +101,7 @@ func (c *Client) WatchMailChanges(ctx context.Context, after string, apply func(
 			return err
 		}
 		before := after
-		opened, planned, err := c.watchMailChangesOnce(ctx, &after, applyRecent, checkpoint)
+		opened, planned, err := c.watchMailChangesOnce(ctx, &after, applyRecent, checkpoint, heard)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -133,6 +144,7 @@ func (c *Client) watchMailChangesOnce(
 	after *string,
 	apply func(context.Context, InboxMessage) error,
 	checkpoint func(string, bool) error,
+	heard func(),
 ) (opened, planned bool, err error) {
 	deadline := time.Now().Add(mailChangeLifetime)
 	generation, cancel := context.WithDeadline(ctx, deadline)
@@ -140,7 +152,7 @@ func (c *Client) watchMailChangesOnce(
 	defer func() {
 		planned = ctx.Err() == nil && (errors.Is(err, io.EOF) || errors.Is(generation.Err(), context.DeadlineExceeded))
 	}()
-	opened, err = c.watchMailGeneration(generation, after, apply, checkpoint)
+	opened, err = c.watchMailGeneration(generation, after, apply, checkpoint, heard)
 	return opened, false, err
 }
 
@@ -149,9 +161,10 @@ func (c *Client) watchMailGeneration(
 	after *string,
 	apply func(context.Context, InboxMessage) error,
 	checkpoint func(string, bool) error,
+	heard func(),
 ) (bool, error) {
 	deadline, _ := generation.Deadline()
-	stream, err := c.OpenMailChanges(generation, deadline, *after)
+	stream, err := c.openMailChanges(generation, deadline, *after, heard)
 	if err != nil {
 		return false, err
 	}
