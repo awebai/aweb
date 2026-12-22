@@ -1277,7 +1277,7 @@ workspace whose activity is within the presence TTL (30 minutes by default,
 configured by `AWEB_PRESENCE_TTL_SECONDS`). Activity is the newest workspace
 `last_seen_at`, Redis heartbeat timestamp, or currently valid grant-liveness
 timestamp. For lifecycle planning and cleanup only, a workspace with no
-observed contact uses its `created_at` as the cutoff timestamp. Embedded callers pass their
+observed contact uses its `created_at` as the cutoff timestamp. That refusal (`local_workspace_still_active`) names in its detail `stale_after`, when the workspace becomes releasable: the activity it compared plus the presence TTL, an ISO 8601 UTC time (aweb-aehv). Embedded callers pass their
 selected registry client explicitly to the lifecycle planner and cascade.
 Before a remote membership revocation,
 the host checks the workspace with the shared planner and preserves its

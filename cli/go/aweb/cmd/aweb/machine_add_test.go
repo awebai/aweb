@@ -90,10 +90,13 @@ func TestAFounderAddsTheirMachine(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := executeMachineAdd(ctx, other, selection.Registry, resolver); !errors.As(err, &not) || not.code != "machine_not_yours" ||
-		!strings.HasPrefix(not.message, "This machine was added by another person, who is not signed in on this computer") ||
+		!strings.HasPrefix(not.message, "This machine was added by another person, who is not signed in on this machine") ||
 		!strings.Contains(not.message, "\n"+moveOrRemove+"\nDetail: ") ||
 		!strings.Contains(not.message, "\nDetail: added by "+selection.ID+"; you are "+w.person.Person.StableID) {
 		t.Fatalf("an add once nobody here holds the adder's ID: %v", err)
+	}
+	if strings.Contains(not.message, "computer") {
+		t.Fatalf("the refusal says computer, not the spec's machine:\n%s", not.message)
 	}
 	if _, err := os.Stat(root); err != nil {
 		t.Fatal(err)
@@ -304,9 +307,12 @@ func TestAMachineAddedByAnotherSignInSaysHowToMakeItYours(t *testing.T) {
 	if !errors.As(err, &not) || not.code != "machine_not_yours" {
 		t.Fatalf("bob adds alice's machine: %v", err)
 	}
-	want := "To use it as bob@example.test instead, remove it from this computer first: every agent started on it stops working, alice@example.test's included.\n\n  aweb machine remove\n"
+	want := "To use it as bob@example.test instead, remove it first: every agent started on it stops working, alice@example.test's included.\n\n  aweb machine remove\n"
 	if !strings.Contains(not.message, want) {
 		t.Fatalf("the refusal does not say how bob makes the machine his:\n%s", not.message)
+	}
+	if strings.Contains(not.message, "computer") {
+		t.Fatalf("the refusal says computer, not the spec's machine:\n%s", not.message)
 	}
 	removed, err := executeMachineRemove(ctx, machineRemover{Terminal: func() error { return nil }, Confirm: func(string) (bool, error) { return true, nil }}, resolver)
 	if err != nil || removed.Status != "removed" {
