@@ -679,6 +679,12 @@ cutoff decide which IDs are affected, and the certificates end in the same
 transaction as the IDs' own (aweb-adyx.51). A key-only certificate of a key no
 affected ID ever held keeps its standing.
 
+An ended certificate is not revoked, so its status still reads active and a
+team-key rotation may name it among the members it keeps. Its replacement
+under the new key carries the ending: the registry signs no standing for it,
+whether it names a did:aw or only a key. A rotation never brings back a
+standing a revocation ended.
+
 Org/team membership removal is a separate act: it ends that org's owner/role
 authority immediately under the host's transaction and never revokes a human
 ID shared with other orgs. Domain-ID offboarding is signed with
