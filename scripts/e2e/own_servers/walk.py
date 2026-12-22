@@ -50,23 +50,47 @@ BOB_ADDRESS = "bob@example.com"
 MAILPIT = mailpit_api(DOMAIN)
 
 
-# Where the walk is, in words that carry no secret and no output: the last
-# section heading, and the last command as a quiet label or its first words.
+# Where the walk is, in fixed words of this file only, never output or a
+# script: the last section() heading, and the last step's label.
 WHERE = {"section": "", "step": ""}
 
 
 def say(text):
-    if text.startswith("\n== "):
-        WHERE["section"] = text[4:]
     print(text, flush=True)
 
 
-def run(*argv, check=True, quiet=None, **kw):
+def label(argv):
+    """ARGV's first words, up to three, stopping at the first that is not a
+    plain word: a script, a path with spaces, a value."""
+    words = []
+    for arg in map(str, argv[:3]):
+        if not re.fullmatch(r"[A-Za-z][\w.:-]{0,39}", arg):
+            break
+        words.append(arg)
+    return " ".join(words)
+
+
+def section(heading):
+    WHERE["section"] = heading
+    say(f"\n== {heading}")
+
+
+def screened(out, failed, phase):
+    """OUT/screened-failure.json, safe to collect where the log is not:
+    the phase, the exception's type, walk.py's line numbers and WHERE."""
+    lines = [f.lineno for f in traceback.extract_tb(failed.__traceback__)
+             if f.filename == __file__]  # fmt: skip
+    record = {"phase": phase, "type": type(failed).__name__, "walk_lines": lines}
+    (out / "screened-failure.json").write_text(json.dumps({**record, **WHERE}) + "\n")
+
+
+def run(*argv, check=True, quiet=None, step=None, **kw):
     """Run ARGV and return its output. With QUIET, a label, neither the
     command nor its output is printed, even on failure: only the label and
     the exit status, for a call that carries or answers a secret (a code, an
-    invitation, a password)."""
-    WHERE["step"] = f"({quiet})" if quiet else " ".join(map(str, argv[:3]))
+    invitation, a password). STEP labels a call whose arguments are a
+    script; any other is labelled by its first plain words, at most three."""
+    WHERE["step"] = f"({quiet})" if quiet else step or label(argv)
     say(f"+ ({quiet})" if quiet else "+ " + " ".join(map(str, argv))[:300])
     done = subprocess.run(
         list(map(str, argv)),
@@ -112,7 +136,8 @@ class Walk:
         for placeholder, value in values.items():
             assert placeholder in text, (placeholder, containing)
             text = text.replace(placeholder, value)
-        return run("bash", "-euc", text, cwd=self.server, env=self.env, quiet=quiet)
+        return run("bash", "-euc", text, cwd=self.server, env=self.env, quiet=quiet,
+                   step=f"guide block: {containing}")  # fmt: skip
 
     def with_people(self):
         """The guide's settings now name docker-compose.people.yml; the walk's
@@ -180,6 +205,9 @@ class Walk:
     def at_terminal(self, command, at, who=PERSON, rules=(), quiet=None):
         """COMMAND at a real terminal; its output. With QUIET, a label, only
         the label and the exit status are printed, even on failure."""
+        WHERE["step"] = (
+            f"({quiet})" if quiet else "terminal: " + " ".join(command.split()[:2])
+        )
         say(f"$ ({quiet})" if quiet else f"$ {command}")
         answer = terminal(
             ["docker", "exec", "-it", "-w", at, who, "bash", "-lc", command],
@@ -374,7 +402,7 @@ class Walk:
         invitation = re.search(r"aw_id_invite_v1_[A-Za-z0-9_-]+", invited)
         assert invitation, "aweb id invite printed no invitation"
 
-        say("\n== Bob, on his own computer")
+        section("Bob, on his own computer")
         self.start_person(BOB)
         enrolled = self.bob(
             block("aweb id enroll").strip(),
@@ -477,13 +505,13 @@ class Walk:
         self.certificates()
         run("docker", "network", "create", "--subnet", SUBNET, NAME)
         self.names()
-        say("\n== 2. Start the services")
+        section("2. Start the services")
         self.guide("cat > .env")
         self.guide("docker compose up --build -d")
         self.start_person()
-        say("\n== 3. Check them")
+        section("3. Check them")
         self.healthy()
-        say("\n== 4. Make your organization")
+        section("4. Make your organization")
         prepared = self.founder(block("org prepare").strip())
         value = re.search(r"awid=v1;[^\n\"]*", prepared)
         assert value and f"registry=https://registry.{DOMAIN}" in value[0], prepared
@@ -493,7 +521,7 @@ class Walk:
         self.founder(block("machine add", "own-domain-install.md").strip())
         self.founder("aweb who")
         self.founder("aweb mail inbox")
-        say("\n== A restart, as when the machine restarts")
+        section("A restart, as when the machine restarts")
         key = self.compose(
             "exec", "-T", "awid", "sha256sum", "/run/registry-key/standing.pem"
         )
@@ -507,14 +535,14 @@ class Walk:
             == key
         )
         self.founder("aweb mail inbox")
-        say("\n== Keep a copy of the server")
+        section("Keep a copy of the server")
         self.guide("pg_dump")
         dump = (self.server / "aweb.sql").read_text()
         assert DOMAIN in dump and "CREATE SCHEMA awid" in dump, (
             "the dump lacks the organization"
         )
         assert "PRIVATE KEY" in (self.server / "standing.pem").read_text()
-        say("\n== If you lose the server")
+        section("If you lose the server")
         self.compose("down", "-v")
         self.guide("psql")
         self.healthy()
@@ -524,7 +552,7 @@ class Walk:
         assert restored == key, "the registry's key is not the one restored"
         self.founder("aweb who")
         self.founder("aweb mail inbox")
-        say("\n== Give your people IDs")
+        section("Give your people IDs")
         self.people()
         say("\nWALKED")
 
@@ -549,17 +577,17 @@ def main():
     try:
         walk.walk()
     except BaseException as failed:
-        # A screened account of the failure, safe to collect where the log is
-        # not: walk.py's line numbers, the exception's type, and WHERE.
-        lines = [f.lineno for f in traceback.extract_tb(failed.__traceback__)
-                 if f.filename == __file__]  # fmt: skip
-        (out / "screened-failure.json").write_text(
-            json.dumps({"type": type(failed).__name__, "walk_lines": lines, **WHERE})
-            + "\n"
-        )
+        screened(out, failed, "walk")
+        try:
+            walk.remove()
+        except BaseException as cleanup:  # the walk's failure is the one kept
+            say(f"cleanup also failed: {type(cleanup).__name__}")
         raise
-    finally:
+    try:
         walk.remove()
+    except BaseException as failed:
+        screened(out, failed, "cleanup")
+        raise
 
 
 if __name__ == "__main__":
