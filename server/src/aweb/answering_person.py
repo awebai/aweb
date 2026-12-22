@@ -26,6 +26,7 @@ from dataclasses import dataclass
 
 from fastapi import HTTPException
 
+from aweb.application_state import application_registry_client
 from aweb.awid_error_handling import AWID_DEPENDENCY_ERRORS
 from aweb.team_registry import revoked_certificates
 from aweb.team_scope import member_team_scope
@@ -126,7 +127,6 @@ async def require_answering_person(
     request,
     db,
     *,
-    registry_client,
     team_id: str,
     did_key: str,
     certificate_id: str,
@@ -135,7 +135,8 @@ async def require_answering_person(
     """Refuse an ordinary request whose member answers to a removed person.
 
     ``db`` is the aweb database manager. A row with no recorded person, whose
-    request carries no verified chain naming one, is admitted as before.
+    request carries no verified chain naming one, is admitted as before,
+    with no registry read.
     """
     row = await db.fetch_one(
         """
@@ -152,7 +153,11 @@ async def require_answering_person(
     human = nearest_human(
         getattr(request.state, "id_chain_result", None), member_did_aw=member_did_aw
     )
-    if human is not None and human != row["answers_to_did_aw"]:
+    resolves = human is not None and human != row["answers_to_did_aw"]
+    if not resolves and not depends_on:
+        return
+    registry_client = application_registry_client(request.app.state)
+    if resolves:
         person = await resolve_answering_person(
             registry_client, team_id=team_id, did_aw=human
         )

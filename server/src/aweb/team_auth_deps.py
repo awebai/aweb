@@ -886,7 +886,6 @@ async def verify_request_certificate(
         await require_answering_person(
             request,
             _aweb_db(db),
-            registry_client=application_registry_client(request.app.state),
             team_id=cert_info["team_id"],
             did_key=did_key,
             certificate_id=cert_info["certificate_id"],
