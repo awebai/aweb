@@ -1176,6 +1176,10 @@ func TestMailE2EEConversationReplyLearnsLocalOnlySenderKey(t *testing.T) {
 				t.Fatal(err)
 			}
 			_ = json.NewEncoder(w).Encode(SendMessageResponse{MessageID: posted.MessageID, ConversationID: posted.ConversationID, Status: "delivered"})
+		case "/v1/agents/by-did/" + remote.did:
+			// The remote peer is no member of this team: its key is learned
+			// from the verified envelope, not the team's agent list.
+			http.Error(w, `{"detail":{"code":"member_not_found"}}`, http.StatusNotFound)
 		default:
 			t.Fatalf("unexpected path=%s", r.URL.Path)
 		}
