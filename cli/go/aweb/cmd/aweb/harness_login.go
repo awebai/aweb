@@ -1,0 +1,480 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"os/user"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/strictjson"
+)
+
+// A machine's owner signs a harness in on it by having the machine run the
+// harness's own sign-in command (docs/machine-act.md; aweb-aein.12). The
+// machine carries the command's text and, where the command asks, one typed
+// line. It reads nothing in that text, and opens no file of the harness: it
+// knows that the command runs, that it ended with exit 0 or otherwise, and
+// what the harness's own status command then exits with.
+
+const (
+	// harnessLoginLimit is how long a sign-in command may run before it is
+	// stopped: the life Codex gives its device code.
+	harnessLoginLimit = 15 * time.Minute
+	// harnessLoginKept is how long an ended sign-in and its text are kept.
+	harnessLoginKept = 5 * time.Minute
+	// harnessOutputKept is how much of a command's text is kept: beyond it
+	// the oldest bytes go.
+	harnessOutputKept = awid.MachineActTextMax
+	// harnessCommandLimit bounds a harness's status or sign-out command.
+	harnessCommandLimit = time.Minute
+	// harnessStopGrace is how long a command asked to end is waited for.
+	harnessStopGrace = 5 * time.Second
+	// harnessStatusKept is how long a harness's status is answered again
+	// without its status command being run again.
+	harnessStatusKept = time.Second
+
+	// harnessUnanswered is the code of a failure: a harness's status or
+	// sign-out command could not be run, or did not end.
+	harnessUnanswered = "harness_unanswered"
+)
+
+// harnessMethod is one way of signing a harness in: the exact command, and
+// whether its standard input is a pipe its owner's typed line is written to.
+// A command that takes no line has its standard input closed.
+type harnessMethod struct {
+	command []string
+	typed   bool
+}
+
+// harnessCommands is a harness's own commands for signing in, by method,
+// for saying whether it is signed in, by its exit, and for signing out.
+type harnessCommands struct {
+	methods map[string]harnessMethod
+	status  []string
+	logout  []string
+}
+
+// harnessSignIns is the closed list of the sign-ins a machine runs. An act
+// names a harness and a method of it, and never a command. No entry runs
+// `claude setup-token`, whose product is a token on a screen.
+var harnessSignIns = map[string]harnessCommands{
+	"codex": {
+		methods: map[string]harnessMethod{"chatgpt-device": {command: []string{"codex", "login", "--device-auth"}}},
+		status:  []string{"codex", "login", "status"},
+		logout:  []string{"codex", "logout"},
+	},
+	"claude": {
+		methods: map[string]harnessMethod{
+			"claudeai": {command: []string{"claude", "auth", "login", "--claudeai"}, typed: true},
+			"console":  {command: []string{"claude", "auth", "login", "--console"}, typed: true},
+		},
+		status: []string{"claude", "auth", "status"},
+		logout: []string{"claude", "auth", "logout"},
+	},
+}
+
+// harnessFailure is a harness act that failed, by its code: the machine
+// tried, and its harness did not answer. Any other error of a harness act
+// is a refusal, with nothing run.
+type harnessFailure string
+
+func (f harnessFailure) Error() string { return string(f) }
+
+// harnessOutput is the text of one command: append-only, read by a byte
+// offset, and held in memory only. It keeps the last harnessOutputKept
+// bytes.
+type harnessOutput struct {
+	mu   sync.Mutex
+	kept []byte
+	end  int64
+}
+
+func (o *harnessOutput) Write(p []byte) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.kept = append(o.kept, p...)
+	if over := len(o.kept) - harnessOutputKept; over > 0 {
+		o.kept = append([]byte{}, o.kept[over:]...)
+	}
+	o.end += int64(len(p))
+	return len(p), nil
+}
+
+// read is the bytes after the offset after: the offset of the first byte
+// returned, which is later than after when the oldest bytes went, the bytes,
+// and the offset of the end.
+func (o *harnessOutput) read(after int64) (int64, []byte, int64) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	from := max(min(max(after, 0), o.end), o.end-int64(len(o.kept)))
+	return from, append([]byte{}, o.kept[int64(len(o.kept))-(o.end-from):]...), o.end
+}
+
+// wipe drops the text.
+func (o *harnessOutput) wipe() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	clear(o.kept)
+	o.kept = nil
+}
+
+// harnessLogin is one sign-in: a running command, or one that ended and is
+// not yet forgotten.
+type harnessLogin struct {
+	id, owner, harness string
+	// pid is the command this machine started, which is what it stops.
+	pid    int
+	output harnessOutput
+	typed  io.WriteCloser
+	// end asks the command to end; done is closed once it has ended and the
+	// harness's status was asked.
+	end  context.CancelFunc
+	done chan struct{}
+
+	mu        sync.Mutex
+	state     string
+	signedIn  *bool
+	cancelled bool
+	stopped   bool
+}
+
+// standing is the sign-in's state and, once its command has ended, whether
+// the harness's own status command says it is signed in.
+func (l *harnessLogin) standing() (string, *bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.state, l.signedIn
+}
+
+// harnessLogins is the sign-ins of one machine: at most one for each
+// harness, in memory only.
+type harnessLogins struct {
+	commands    map[string]harnessCommands
+	home        string
+	limit, kept time.Duration
+	now         func() time.Time
+	// after runs f once d has passed.
+	after func(d time.Duration, f func())
+
+	mu      sync.Mutex
+	current map[string]*harnessLogin
+	status  map[string]harnessStatus
+}
+
+// harnessStatus is what a harness's status command last said, and when.
+type harnessStatus struct {
+	signedIn bool
+	at       time.Time
+}
+
+// newHarnessLogins is the sign-ins of a machine that runs commands, in the
+// directory home, which is also their HOME.
+func newHarnessLogins(commands map[string]harnessCommands, home string, now func() time.Time) *harnessLogins {
+	return &harnessLogins{
+		commands: commands, home: home, limit: harnessLoginLimit, kept: harnessLoginKept, now: now,
+		after:   func(d time.Duration, f func()) { time.AfterFunc(d, f) },
+		current: map[string]*harnessLogin{}, status: map[string]harnessStatus{},
+	}
+}
+
+// command is a harness's command as this machine runs it: as the service's
+// own user, in that user's home, with HOME, USER and PATH and nothing else.
+func (l *harnessLogins) command(ctx context.Context, argv []string) *exec.Cmd {
+	command := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	command.Dir = l.home
+	command.Env = []string{"HOME=" + l.home, "PATH=" + os.Getenv("PATH")}
+	if current, err := user.Current(); err == nil {
+		command.Env = append(command.Env, "USER="+current.Username)
+	}
+	// The command is asked to end by its own PID, and what it leaves
+	// holding its output is not waited for beyond the grace.
+	command.Cancel = func() error { return command.Process.Signal(syscall.SIGTERM) }
+	command.WaitDelay = harnessStopGrace
+	return command
+}
+
+// run runs a harness's status or sign-out command to its end, and returns
+// what it printed and whether it exited 0.
+func (l *harnessLogins) run(ctx context.Context, argv []string) ([]byte, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, harnessCommandLimit)
+	defer cancel()
+	var output harnessOutput
+	command := l.command(ctx, argv)
+	command.Stdout, command.Stderr = &output, &output
+	err := command.Run()
+	var exited *exec.ExitError
+	if (err != nil && !errors.As(err, &exited)) || ctx.Err() != nil {
+		return nil, false, harnessFailure(harnessUnanswered)
+	}
+	_, text, _ := output.read(0)
+	return text, err == nil, nil
+}
+
+// asked runs harness's status command, and keeps what it said. The caller
+// holds l.mu.
+func (l *harnessLogins) asked(ctx context.Context, harness string) (bool, error) {
+	_, signedIn, err := l.run(ctx, l.commands[harness].status)
+	if err != nil {
+		delete(l.status, harness)
+		return false, err
+	}
+	l.status[harness] = harnessStatus{signedIn: signedIn, at: l.now()}
+	return signedIn, nil
+}
+
+// signedIn is the state of harness: a sign-in of it runs, or what its own
+// status command says. Asked again within harnessStatusKept, it gives the
+// last answer and does not run the command again.
+func (l *harnessLogins) signedIn(ctx context.Context, harness string) (string, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if _, listed := l.commands[harness]; !listed {
+		return "", strictjson.Refuse(awid.MachineActHarnessUnsupported, "harness")
+	}
+	if login := l.current[harness]; login != nil {
+		if state, _ := login.standing(); state == awid.HarnessLoginRunning {
+			return awid.HarnessSigningIn, nil
+		}
+	}
+	last, kept := l.status[harness]
+	signedIn := last.signedIn
+	if since := l.now().Sub(last.at); !kept || since < 0 || since >= harnessStatusKept {
+		var err error
+		if signedIn, err = l.asked(ctx, harness); err != nil {
+			return "", err
+		}
+	}
+	if signedIn {
+		return awid.HarnessSignedIn, nil
+	}
+	return awid.HarnessNotSignedIn, nil
+}
+
+// start starts owner's sign-in of harness by method. It refuses while a
+// sign-in of that harness runs, and, unless replace, when the harness says
+// it is signed in already: a harness may sign out before it signs in.
+func (l *harnessLogins) start(ctx context.Context, owner, harness, method string, replace bool) (*harnessLogin, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	commands, listed := l.commands[harness]
+	if !listed {
+		return nil, strictjson.Refuse(awid.MachineActHarnessUnsupported, "harness")
+	}
+	way, listed := commands.methods[method]
+	if !listed {
+		return nil, strictjson.Refuse(awid.MachineActMethodUnsupported, "method")
+	}
+	if last := l.current[harness]; last != nil {
+		if state, _ := last.standing(); state == awid.HarnessLoginRunning {
+			return nil, strictjson.Refuse(awid.MachineActLoginInProgress, "a sign-in of %s runs", harness)
+		}
+	}
+	if !replace {
+		signedIn, err := l.asked(ctx, harness)
+		if err != nil {
+			return nil, err
+		}
+		if signedIn {
+			return nil, strictjson.Refuse(awid.MachineActAlreadySignedIn, "%s is signed in", harness)
+		}
+	}
+	id := make([]byte, 16)
+	if _, err := rand.Read(id); err != nil {
+		return nil, err
+	}
+	running, end := context.WithCancel(context.Background())
+	login := &harnessLogin{
+		id: base64.RawURLEncoding.EncodeToString(id), owner: owner, harness: harness,
+		end: end, done: make(chan struct{}), state: awid.HarnessLoginRunning,
+	}
+	command := l.command(running, way.command)
+	command.Stdout, command.Stderr = &login.output, &login.output
+	if way.typed {
+		typed, err := command.StdinPipe()
+		if err != nil {
+			end()
+			return nil, harnessFailure(machineActNotLaunched)
+		}
+		login.typed = typed
+	}
+	if err := command.Start(); err != nil {
+		end()
+		return nil, harnessFailure(machineActNotLaunched)
+	}
+	login.pid = command.Process.Pid
+	// The sign-in may change what the harness's status says, and takes the
+	// place of an ended one.
+	delete(l.status, harness)
+	if last := l.current[harness]; last != nil {
+		last.output.wipe()
+	}
+	l.current[harness] = login
+	started := l.now()
+	l.after(l.limit, func() { l.stopAtLimit(login) })
+	go l.wait(login, command, started)
+	return login, nil
+}
+
+// stopAtLimit stops a sign-in command that still runs at its limit.
+func (l *harnessLogins) stopAtLimit(login *harnessLogin) {
+	login.mu.Lock()
+	login.stopped = login.state == awid.HarnessLoginRunning
+	login.mu.Unlock()
+	login.end()
+}
+
+// wait waits for a sign-in's command to end, asks the harness's own status
+// command what came of it, and has the sign-in forgotten: at once when it
+// was stopped at its limit, and otherwise harnessLoginKept later, or at its
+// limit if that is sooner.
+func (l *harnessLogins) wait(login *harnessLogin, command *exec.Cmd, started time.Time) {
+	defer close(login.done)
+	err := command.Wait()
+	login.end()
+	if login.typed != nil {
+		_ = login.typed.Close()
+	}
+	login.mu.Lock()
+	stopped, cancelled := login.stopped, login.cancelled
+	login.mu.Unlock()
+	if stopped {
+		l.forget(login)
+		return
+	}
+	l.mu.Lock()
+	signedIn, asked := l.asked(context.Background(), login.harness)
+	l.mu.Unlock()
+	login.mu.Lock()
+	switch {
+	case cancelled:
+		login.state = awid.HarnessLoginCancelled
+	case err == nil:
+		login.state = awid.HarnessLoginEndedOK
+	default:
+		login.state = awid.HarnessLoginEndedFailed
+	}
+	if asked == nil {
+		login.signedIn = &signedIn
+	}
+	login.mu.Unlock()
+	l.after(min(l.kept, max(l.limit-l.now().Sub(started), 0)), func() { l.forget(login) })
+}
+
+// forget drops a sign-in and its text.
+func (l *harnessLogins) forget(login *harnessLogin) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	login.output.wipe()
+	if l.current[login.harness] == login {
+		delete(l.current, login.harness)
+	}
+}
+
+// find is owner's sign-in id, while the machine remembers it.
+func (l *harnessLogins) find(owner, id string) (*harnessLogin, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, login := range l.current {
+		if login.id == id && login.owner == owner {
+			return login, nil
+		}
+	}
+	return nil, strictjson.Refuse(awid.MachineActLoginUnknown, "login_id")
+}
+
+// running is owner's sign-in id, whose command still runs.
+func (l *harnessLogins) running(owner, id string) (*harnessLogin, error) {
+	login, err := l.find(owner, id)
+	if err != nil {
+		return nil, err
+	}
+	if state, _ := login.standing(); state != awid.HarnessLoginRunning {
+		return nil, strictjson.Refuse(awid.MachineActLoginEnded, "the sign-in has ended")
+	}
+	return login, nil
+}
+
+// input writes line and a newline to the standard input of the command of
+// owner's sign-in id, and nowhere else, and wipes line.
+func (l *harnessLogins) input(owner, id string, line []byte) (*harnessLogin, error) {
+	defer clear(line)
+	login, err := l.running(owner, id)
+	if err != nil {
+		return nil, err
+	}
+	if login.typed == nil {
+		return nil, strictjson.Refuse(awid.MachineActMethodUnsupported, "this sign-in takes no typed line")
+	}
+	typed := append(bytes.Clone(line), '\n')
+	defer clear(typed)
+	if _, err := login.typed.Write(typed); err != nil {
+		// The command ended, or closed its input, as the line arrived.
+		return nil, strictjson.Refuse(awid.MachineActLoginEnded, "the sign-in command takes no more input")
+	}
+	return login, nil
+}
+
+// cancel ends the command of owner's sign-in id, by the PID that was
+// started, and returns once it has ended.
+func (l *harnessLogins) cancel(owner, id string) (*harnessLogin, error) {
+	login, err := l.running(owner, id)
+	if err != nil {
+		return nil, err
+	}
+	login.mu.Lock()
+	login.cancelled = true
+	login.mu.Unlock()
+	login.end()
+	<-login.done
+	return login, nil
+}
+
+// logout runs harness's own sign-out command, and returns whether it exited
+// 0 and what it printed.
+func (l *harnessLogins) logout(ctx context.Context, harness string) (string, []byte, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	commands, listed := l.commands[harness]
+	if !listed {
+		return "", nil, strictjson.Refuse(awid.MachineActHarnessUnsupported, "harness")
+	}
+	if running := l.current[harness]; running != nil {
+		if state, _ := running.standing(); state == awid.HarnessLoginRunning {
+			return "", nil, strictjson.Refuse(awid.MachineActLoginInProgress, "a sign-in of %s runs", harness)
+		}
+	}
+	text, ok, err := l.run(ctx, commands.logout)
+	// The sign-out may change what the harness's status says.
+	delete(l.status, harness)
+	if err != nil {
+		return "", nil, err
+	}
+	if ok {
+		return awid.HarnessLoginEndedOK, text, nil
+	}
+	return awid.HarnessLoginEndedFailed, text, nil
+}
+
+// stop ends every sign-in command this machine started and still runs, and
+// waits for each to have ended: a service that stops leaves none behind.
+func (l *harnessLogins) stop() {
+	l.mu.Lock()
+	var running []*harnessLogin
+	for _, login := range l.current {
+		running = append(running, login)
+	}
+	l.mu.Unlock()
+	for _, login := range running {
+		login.end()
+		<-login.done
+	}
+}
