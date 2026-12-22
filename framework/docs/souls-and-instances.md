@@ -308,11 +308,15 @@ checked before anything is made or started:
   or in the soul (`opencode models` lists them). A bare model id names no
   provider. Without a model the start is refused with
   `E_OPENCODE_MODEL_REQUIRED`.
-- **That provider's API key,** in the launch's environment as
-  `OPENCODE_PROVIDER_API_KEY`. Without it, or with an empty one, the start
-  is refused with `E_OPENCODE_CREDENTIAL_MISSING`, which names the file and
-  the line to add. A provider's own variable, such as `ANTHROPIC_API_KEY`,
-  does not count.
+- **That provider's own API key,** in the launch's environment under a name
+  that carries the provider's id: `OPENCODE_<PROVIDER>_API_KEY`, the id in
+  capitals with every other character an underscore
+  (`OPENCODE_ANTHROPIC_API_KEY`, `OPENCODE_GOOGLE_VERTEX_API_KEY`). Without
+  it, or with an empty one, the start is refused with
+  `E_OPENCODE_CREDENTIAL_MISSING`, which names the file and the line to add.
+  A key is its provider's: a provider's own variable, such as
+  `ANTHROPIC_API_KEY`, does not count, and neither does another provider's
+  key.
 
 Give the key through the
 [machine launch configurations](configuration.md#this-machines-launch-configurations),
@@ -325,16 +329,19 @@ launch-configs:
     model: anthropic/claude-haiku-4-5
     default: true
     env:
-      OPENCODE_PROVIDER_API_KEY: { fromFile: /srv/oats-team/team/login/opencode-token }
+      OPENCODE_ANTHROPIC_API_KEY: { fromFile: /srv/oats-team/team/login/opencode-token }
 ```
 
 On a server, `oats harness token set opencode --server <id>` puts the key in
 that file ([harness credentials](servers.md#harness-credentials)). Starting
-with another model, `aweb start <agent> --model <provider>/<model>`, needs
-that provider's key in the same variable.
+with a model of another provider, `aweb start <agent> --model
+<provider>/<model>`, is refused until the launch configuration has that
+provider's key under its own name; another model of the same provider
+starts. opencode runs in tmux only: `--backend <session provider>` with it
+is refused (`E_BACKEND_HARNESS`).
 
 Every opencode start sets `OPENCODE_CONFIG_CONTENT` for its pane: the model,
-only that model's provider enabled, `OPENCODE_PROVIDER_API_KEY` as its key,
+only that model's provider enabled, that provider's variable as its key,
 and the provider and the model named by their ids, so that opencode's screen
 shows `<model id> <provider id>` under its input box. opencode's terminal
 interface takes no model on its command line, so the `--model` the recorded
@@ -356,9 +363,19 @@ opencode is stopped, and the start fails (`E_SPAWN_INCOMPLETE`) saying what
 opencode showed; start the agent again. Mail and chat reach opencode as they
 reach Codex: the wake broker pastes the message into its terminal and presses
 Enter once, and opencode takes a paste of several lines as one message. The
-same row is read first: when it names another model (someone chose one in
-opencode's interface, say), the input is refused with
-`E_SESSION_PROMPT_OPEN` and nothing is typed.
+screen is read first. When the row names another model (someone chose one in
+opencode's interface, say), or the input box holds text (a person's draft),
+the input is refused with `E_SESSION_PROMPT_OPEN` and nothing is typed; and
+Enter is pressed only once the box shows the paste. While the screen is so,
+`oats session inspect` answers `state: blocked` for the agent. The wake
+broker sends nothing to a blocked session: the mail stays unread, is offered
+again, and is delivered once the screen takes input; `aweb wake status`
+reports `session_waiting` for the agent's home meanwhile.
+
+What is read of the screen is opencode 2.6.7's. A machine that installs
+another opencode version needs the captured screens retaken on it
+(`test/helpers/opencode-screens/`) and the opencode tests run against them;
+on a layout the launcher does not recognise it types nothing and refuses.
 
 opencode reads the agent's `AGENTS.md` and `.agents/skills` from its home.
 `yolo` is opencode's `--auto`, which approves what its configuration does

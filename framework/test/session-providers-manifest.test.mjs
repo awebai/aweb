@@ -109,6 +109,12 @@ test("selectSessionBackend: tmux is the kernel's; a provider is resolved among t
   assert.deepEqual([selected.backend, selected.capability, selected.provider.harnesses], ["fake", "acme.fake", ["claude"]]);
   assert.equal(selectSessionBackend("both", caps, "pi").capability, "acme.fake");
   assert.throws(() => selectSessionBackend("fake", caps, "pi"), (e) => e.code === "E_BACKEND_HARNESS" && /does not run the pi harness; it runs claude; nothing was created/.test(e.message));
+  // opencode runs in tmux only, whatever a provider lists: the kernel types to it only while its
+  // screen names the agent's model, and it reads no provider's screen.
+  const lists = [{ id: "acme.fake", manifest: manifest({ fake: fakeProvider({ harnesses: ["claude", "opencode"] }) }) }];
+  assert.throws(() => selectSessionBackend("fake", lists, "opencode"), (e) => e.code === "E_BACKEND_HARNESS" && /opencode runs in tmux only.*nothing was created/.test(e.message));
+  assert.deepEqual(selectSessionBackend("tmux", lists, "opencode"), { backend: "tmux" });
+  assert.equal(selectSessionBackend("fake", lists, "claude").backend, "fake");
   assert.throws(() => selectSessionBackend("nope", caps, "claude"), (e) => e.code === "E_BACKEND_UNKNOWN" && JSON.stringify(e.details) === JSON.stringify({ backend: "nope", available: ["tmux", "both", "fake"] }));
   assert.throws(() => selectSessionBackend("fake", [], "claude"), (e) => e.code === "E_BACKEND_UNKNOWN" && JSON.stringify(e.details.available) === JSON.stringify(["tmux"]));
   // A malformed declaration cannot be selected, and the refusal says what is wrong with it.

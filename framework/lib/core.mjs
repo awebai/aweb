@@ -36,7 +36,7 @@ import { isLaunchEnvReference, referenceSource, referenceValue, fileReferenceRem
 import { canonicalHomePath, realPathOrNearest } from "./real-path.mjs";
 import { LAUNCH_HARNESSES } from "./kernel-features.mjs";
 import { antigravityPromptAdvice, antigravityTrustScreens, createLaunchPromptController, neverSettled, opencodeReadyScreens } from "./launch-prompts.mjs";
-import { opencodeModelRow, opencodeShown, opencodeTakesInput } from "./opencode-screen.mjs";
+import { opencodeDraft, opencodeModelRow, opencodeShown, opencodeShowsPaste, opencodeTakesInput } from "./opencode-screen.mjs";
 import { antigravityScreenReading, antigravityTakesInput, readAntigravityPaste } from "./antigravity-screen.mjs";
 import { retainLaunchPromptFrame } from "./launch-prompt-evidence.mjs";
 import { launchChannel, STANDING_PLUGIN, claudeVersionOf, CLAUDE_SESSION_HINT } from "./launch-prompt-fixtures.mjs";
@@ -564,7 +564,7 @@ function opencodeTask(observed, { harness, home, instance, target, command, io }
   let result = observed;
   if (result.status === "completed") {
     const model = opencodeCommandModel(command);
-    try { inputSessionTarget(target, TASK_PROMPT.opencode, io, { screen: (shown) => opencodeScreenRefusal(home, instance, shown, model) }); }
+    try { inputSessionTarget(target, TASK_PROMPT.opencode, io, { screen: (shown, after) => opencodeScreenRefusal(home, instance, shown, model, after) }); }
     catch (e) { result = { ...observed, status: "blocked", reason: `blocked: task not typed (${isKernelCode(e?.code) ? e.code : "input failed"})`, differed: { nearest: "opencode-ready", firstDifference: { index: 0, expected: opencodeShown(model), found: "" } } }; }
   }
   if (result.status === "completed") return result;
@@ -572,14 +572,25 @@ function opencodeTask(observed, { harness, home, instance, target, command, io }
   return result;
 }
 /** The screen check of an input to an opencode home (inputInstanceSession, opencodeTask), made
- *  before any key and again before Enter: the row under opencode's input box names the agent's
- *  model (lib/opencode-screen.mjs). On any other screen nothing is typed: the message would go to
- *  the model shown. `shown` is the pane's visible screen (null when it could not be read). */
-function opencodeScreenRefusal(home, name, shown, model) {
+ *  twice (lib/opencode-screen.mjs). `shown` is the pane's visible screen (null when unread).
+ *  - Before any key: the row under opencode's input box names the agent's model, and the box is
+ *    empty. On another model the message would go to that model; text in the box would be joined
+ *    to the input and sent with it. Refused E_SESSION_PROMPT_OPEN, nothing typed.
+ *  - Just before Enter (`pasted`): the box shows the paste, on that model. Otherwise no Enter:
+ *    E_SESSION_INPUT_FAILED, with `details.unsubmitted` when the box holds text. */
+function opencodeScreenRefusal(home, name, shown, model, { pasted } = {}) {
+  // (aweb has no attach command: its words name the agent's own terminal, as its other refusals do.)
+  const terminal = isFrameworkPair() ? "the agent's own terminal" : `the agent's terminal (oats session attach --home ${shellWord(home)})`;
+  if (typeof pasted === "string") {
+    if (opencodeShowsPaste(shown, model, pasted)) return;
+    throw Object.assign(oatsError("E_SESSION_INPUT_FAILED", `${name}: opencode's input box did not show the input after it was pasted, on this agent's model ("${opencodeShown(model)}"), so it was not sent. Look at ${terminal}: send or clear what its input box holds, then send the input again`),
+      { details: { screen: opencodeModelRow(shown) === null ? "unrecognized" : "unconfirmed", ...(opencodeDraft(shown) ? { unsubmitted: true } : {}) } });
+  }
   if (opencodeTakesInput(shown, model)) return;
   const row = opencodeModelRow(shown);
+  if (row === opencodeShown(model)) throw Object.assign(oatsError("E_SESSION_PROMPT_OPEN", `${name}: opencode's input box holds text, and an input would be joined to it and sent with it, so nothing was sent. Send or clear it in ${terminal}, then send the input again`), { details: { screen: "draft" } });
   const seen = row === null ? "opencode's screen does not show its input box and the model under it" : `opencode shows "${row}" under its input box`;
-  throw Object.assign(oatsError("E_SESSION_PROMPT_OPEN", `${name}: ${seen}, where this agent's model is "${opencodeShown(model)}", so nothing was sent: a message goes to the model opencode shows. Look at the agent's terminal (${isFrameworkPair() ? `aweb attach ${name}` : `oats session attach --home ${shellWord(home)}`}): close what is open there, or choose the agent's model again, or restart the agent; then send the input again`),
+  throw Object.assign(oatsError("E_SESSION_PROMPT_OPEN", `${name}: ${seen}, where this agent's model is "${opencodeShown(model)}", so nothing was sent: a message goes to the model opencode shows. Look at ${terminal}: close what is open there, or choose the agent's model again, or restart the agent; then send the input again`),
     { details: { screen: row === null ? "unrecognized" : "other-model" } });
 }
 function retainedPromptError(home, instance, target, parentLineageCommitted, launchPrompts, harness) {
@@ -2990,23 +3001,29 @@ function claudeLoginCredential({ harness, launch, configEnv = {}, hooksEnv = {} 
     : null;
 }
 /** What an opencode launch must have before anything starts, since opencode itself refuses
- *  nothing (opencodeProviderEnv): a model that names its provider, and that provider's credential
- *  in the launch's environment under OPENCODE_CREDENTIAL_ENV, with a value. `configEnv` values
- *  are literals or references, read from `env` as the launch reads them; never printed. Each
- *  refusal says the one thing to do next, to a person who has not met launch configurations. */
+ *  nothing (opencodeProviderEnv): a model that names its provider, and that provider's own
+ *  credential in the launch's environment (opencodeCredentialEnv), with a value. Another
+ *  provider's key is not it: a start on a model of another provider is refused, never given the
+ *  key the launch has. `configEnv` values are literals or references, read from `env` as the
+ *  launch reads them; never printed. Each refusal says the one thing to do next, to a person who
+ *  has not met launch configurations. */
 function opencodeLaunchRefusal({ harness, model, configEnv = {}, hooksEnv = {}, env = process.env }) {
   if (harness !== "opencode") return null;
   if (Object.hasOwn(configEnv, OPENCODE_CONFIG_ENV) || Object.hasOwn(hooksEnv, OPENCODE_CONFIG_ENV)) return { code: "E_LAUNCH_ENV_CONFLICT", message: `${OPENCODE_CONFIG_ENV} is set by every opencode launch, which confines opencode to its model's provider, and cannot be set by a launch configuration or a capability; put opencode's settings in its own configuration file; nothing was started` };
   if (!model) return { code: "E_OPENCODE_MODEL_REQUIRED", message: opencodeModelRequired() };
-  const set = Object.hasOwn(hooksEnv, OPENCODE_CREDENTIAL_ENV) ? hooksEnv[OPENCODE_CREDENTIAL_ENV] : configEnv[OPENCODE_CREDENTIAL_ENV];
+  const provider = model.slice(0, model.indexOf("/")), name = opencodeCredentialEnv(provider);
+  const set = Object.hasOwn(hooksEnv, name) ? hooksEnv[name] : configEnv[name];
   const value = typeof set === "string" ? set : isLaunchEnvReference(set) ? referenceValue(set, env) : undefined;
   if (typeof value === "string" && value.trim()) return null;
-  const provider = model.slice(0, model.indexOf("/"));
   const why = `opencode has no API key for ${provider}, the provider of the model ${model}, so nothing was started: it is never started on another provider.`;
   // A key that is named and empty: the one thing to do is to fill what is named.
   if (set?.fromFile !== undefined) return { code: "E_OPENCODE_CREDENTIAL_MISSING", message: `${why} The key file ${set.fromFile} is empty: put ${provider}'s API key in it, on one line, and run this again` };
-  if (set !== undefined) return { code: "E_OPENCODE_CREDENTIAL_MISSING", message: `${why} ${OPENCODE_CREDENTIAL_ENV} is set, and empty${set?.fromEnv !== undefined ? ` (it is read from ${set.fromEnv})` : ""}: give it ${provider}'s API key and run this again` };
-  return { code: "E_OPENCODE_CREDENTIAL_MISSING", message: `${why} Put ${provider}'s API key, on one line, in a file only you can read, add this line to ${machineLaunchConfigsFile()} with that file's path in it, and run this again: launch-configs: { opencode: { harness: opencode, default: true, env: { ${OPENCODE_CREDENTIAL_ENV}: { fromFile: /absolute/path/to/the/key } } } }` };
+  if (set !== undefined) return { code: "E_OPENCODE_CREDENTIAL_MISSING", message: `${why} ${name} is set, and empty${set?.fromEnv !== undefined ? ` (it is read from ${set.fromEnv})` : ""}: give it ${provider}'s API key and run this again` };
+  // The keys the launch does have are other providers': said, so that a model changed to another
+  // provider's is understood.
+  const others = [...new Set([...Object.keys(configEnv), ...Object.keys(hooksEnv)])].filter((n) => n !== name && OPENCODE_CREDENTIAL.test(n)).sort();
+  const has = others.length ? ` It has ${others.map((n) => `${OPENCODE_CREDENTIAL.exec(n)[1].toLowerCase().replace(/_/g, "-")}'s (${n})`).join(" and ")}, which ${others.length > 1 ? "are" : "is"} given to no other provider.` : "";
+  return { code: "E_OPENCODE_CREDENTIAL_MISSING", message: `${why}${has} Put ${provider}'s API key, on one line, in a file only you can read, add this line to ${machineLaunchConfigsFile()} with that file's path in it, and run this again: launch-configs: { opencode: { harness: opencode, default: true, env: { ${name}: { fromFile: /absolute/path/to/the/key } } } }` };
 }
 /** The selection a start makes: which configuration (explicit name, "none",
  *  a frozen recipe's, or the soul's default), and from it the harness and
@@ -3225,7 +3242,10 @@ const CODEX_TOOL_PATH = `-c "shell_environment_policy.set.PATH=\\"$PATH\\""`;
  *  model names, set by the launch configuration (a `fromFile` of the delivered opencode token,
  *  docs/servers.md) or by a capability. Never a provider's own variable (ANTHROPIC_API_KEY, …):
  *  which one a provider reads is opencode's catalogue's to say, and the kernel keeps no copy of it. */
-const OPENCODE_CREDENTIAL_ENV = "OPENCODE_PROVIDER_API_KEY";
+/** The variable that holds `provider`'s API key for an opencode launch: the provider's id in it
+ *  (`OPENCODE_ANTHROPIC_API_KEY`), so that a key is its provider's and is given to no other. */
+const opencodeCredentialEnv = (provider) => `OPENCODE_${provider.toUpperCase().replace(/[^A-Z0-9]/g, "_")}_API_KEY`;
+const OPENCODE_CREDENTIAL = /^OPENCODE_([A-Z0-9_]+)_API_KEY$/;
 /** opencode's inline configuration, which every opencode launch sets (opencodeProviderEnv). */
 const OPENCODE_CONFIG_ENV = "OPENCODE_CONFIG_CONTENT";
 const opencodeModelRequired = () => "opencode must be told which model to use, so nothing was started: left to itself it chooses a provider, and with no key that is a free hosted one nobody chose. Add --model <provider>/<model> to this command (--model anthropic/claude-haiku-4-5, say; opencode models lists them)";
@@ -3250,7 +3270,7 @@ function opencodeProviderConfig(model) {
   if (!model || !resolveModelPreference(model, "opencode")) throw oatsError("E_OPENCODE_MODEL_REQUIRED", opencodeModelRequired());
   const provider = model.slice(0, model.indexOf("/"));
   const id = model.slice(provider.length + 1);
-  return JSON.stringify({ model, enabled_providers: [provider], provider: { [provider]: { name: provider, options: { apiKey: `{env:${OPENCODE_CREDENTIAL_ENV}}` }, models: { [id]: { name: id } } } } });
+  return JSON.stringify({ model, enabled_providers: [provider], provider: { [provider]: { name: provider, options: { apiKey: `{env:${opencodeCredentialEnv(provider)}}` }, models: { [id]: { name: id } } } } });
 }
 /** The binary and its arguments as the execution runs them. opencode's `--model` pair is left
  *  out: its model is in its inline configuration (opencodeProviderEnv). */
@@ -3868,8 +3888,6 @@ function providerLaunchInput({ home, instance, recipe, env: hostEnv, removed = [
       env.push({ name, value: resolved, source: "launch-config-reference", secret: true });
     }
   }
-  // A provider's opencode is confined as a window's is (opencodeProviderEnv).
-  if (recipe.harness === "opencode") env.push({ name: OPENCODE_CONFIG_ENV, value: opencodeProviderConfig(recipe.model), source: "kernel" });
   // A capability's launch arguments are a string in the grammar a launch command is written in:
   // read as the words a window's shell would hand the harness (the stand-in binary is never sent).
   const hookArgs = recipe.hooks?.launch?.[recipe.harness] || "";
@@ -4774,8 +4792,9 @@ function* spawnBody(root, agent, o = {}) {
   const loginPreflight = selectorPending || provider ? null : claudeLoginCredential({ harness, configEnv: launchConfig?.env, launch: launchEnvOn(expectedEnv.pane, preflightRemoved) });
   if (loginPreflight?.code) throw oatsError(loginPreflight.code, loginPreflight.message);
   // (A capability whose hook supplies the credential has not run yet; its final check remains below.)
-  const credentialPending = !Object.hasOwn(launchConfig?.env || {}, OPENCODE_CREDENTIAL_ENV) && resolvedCfg.capabilities.some((cap) => cap.environment?.includes(OPENCODE_CREDENTIAL_ENV) && (cap.hooks?.spawn || cap.hooks?.launch));
-  const opencodePreflight = opencodeLaunchRefusal({ harness, model, configEnv: launchConfig?.env, hooksEnv: credentialPending ? { [OPENCODE_CREDENTIAL_ENV]: "pending" } : {} });
+  const credentialEnv = harness === "opencode" && model ? opencodeCredentialEnv(model.slice(0, model.indexOf("/"))) : null;
+  const credentialPending = credentialEnv !== null && !Object.hasOwn(launchConfig?.env || {}, credentialEnv) && resolvedCfg.capabilities.some((cap) => cap.environment?.includes(credentialEnv) && (cap.hooks?.spawn || cap.hooks?.launch));
+  const opencodePreflight = opencodeLaunchRefusal({ harness, model, configEnv: launchConfig?.env, hooksEnv: credentialPending ? { [credentialEnv]: "pending" } : {} });
   if (opencodePreflight) throw oatsError(opencodePreflight.code, opencodePreflight.message);
   // A configuration's executable answers the package probe (without one the
   // context-selected name does, as before: its remedies name that command),
@@ -7843,7 +7862,7 @@ export function inputInstanceSession(home, text) {
       try { permission = permissionClaim(s.home); } catch (e) { if (isKernelCode(e?.code) || isDefect(e)) throw e; }
       if (permission) throw oatsError("E_SESSION_PROMPT_OPEN", `${name} has a permission prompt open (the ${permission.producer} claim): an input's Enter would answer it, so nothing was sent. ${isFrameworkPair() ? "Answer it in the agent's own terminal, then send the input again." : `Answer it in the agent's terminal (oats session attach --home ${shellWord(s.home)}) or in your client's own prompt card, then send the input again. If no prompt is on its screen (a dialog that was refused leaves its claim), send a prompt in that terminal or clear the claim: oats instance waiting clear --producer ${permission.producer} --home ${shellWord(s.home)}`}`);
       const screen = s.meta?.harness === "antigravity" ? (shown, after) => antigravityScreenRefusal(s.home, name, shown, after)
-        : s.meta?.harness === "opencode" ? (shown) => opencodeScreenRefusal(s.home, name, shown, opencodeCommandModel(s.meta.command)) : undefined;
+        : s.meta?.harness === "opencode" ? (shown, after) => opencodeScreenRefusal(s.home, name, shown, opencodeCommandModel(s.meta.command), after) : undefined;
       try { return { home: s.home, ...inputSessionTarget(s.target, text, undefined, { unsubmitted: unsubmittedPaste(s.home), screen }) }; }
       catch (e) {
         if (e?.code === "E_SESSION_PROMPT_OPEN" || e?.code === "E_SESSION_INPUT_FAILED") throw e;

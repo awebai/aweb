@@ -38,11 +38,39 @@ export function opencodeShown(model) {
   const at = String(model).indexOf("/");
   return `${model.slice(at + 1)} ${model.slice(0, at)}`;
 }
-/** Whether a message typed now goes to `model`: the row names it. */
-export const opencodeTakesInput = (text, model) => opencodeModelRow(text) === opencodeShown(model);
+/** Whether the box holds nothing a person or a paste put there: no text, or opencode's placeholder. */
+const empty = (box) => box.rows.length === 0 || (box.rows.length === 1 && PLACEHOLDER.test(box.rows[0]));
+/** Whether opencode's input box holds text (a person's draft, or a paste not yet sent). */
+export function opencodeDraft(text) {
+  const box = inputBox(text);
+  return box !== null && !empty(box);
+}
+/** Whether a message typed now goes to `model`, alone: the row names it and the box is empty.
+ *  Text already in the box would be joined to the input and submitted with it. */
+export function opencodeTakesInput(text, model) {
+  const box = inputBox(text);
+  return box !== null && box.shown === opencodeShown(model) && empty(box);
+}
 /** Whether opencode has started and waits for its first message on `model`: the row names it, and
- *  the box above it is empty (it shows opencode's placeholder). */
+ *  the box above it shows opencode's placeholder. */
 export function opencodeReady(text, model) {
   const box = inputBox(text);
   return box?.shown === opencodeShown(model) && box.rows.length === 1 && PLACEHOLDER.test(box.rows[0]);
+}
+/** Whether the box shows `pasted`, and nothing else, on `model`: what must be seen before the Enter
+ *  that sends it. opencode shows a short paste as its words (wrapped to the box) and a longer one
+ *  as its count of lines, `[Pasted ~5 lines]`. */
+export function opencodeShowsPaste(text, model, pasted) {
+  const box = inputBox(text);
+  if (box === null || box.shown !== opencodeShown(model) || empty(box)) return false;
+  const squeeze = (s) => s.replace(/\s+/g, "");
+  if (squeeze(box.rows.join("")) === squeeze(pasted)) return true;
+  return box.rows.length === 1 && box.rows[0] === `[Pasted ~${pasted.split("\n").length} lines]`;
+}
+/** `oats session inspect`'s `state` for an opencode home, from its screen: `blocked` while an
+ *  input would be refused for what a person can see and change there (the row names another model,
+ *  or the box holds text); otherwise null, and the state stays what it was. */
+export function opencodeInspectState(text, model) {
+  const box = inputBox(text);
+  return box !== null && (box.shown !== opencodeShown(model) || !empty(box)) ? "blocked" : null;
 }
