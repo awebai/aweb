@@ -15,60 +15,84 @@ import (
 // A machine nobody has sat at has no organisation's directory, and its
 // owner's first start needs one (aweb-aein.27). The machine makes the one
 // aweb team join leaves a person: in the home, named after the organisation,
-// with the team offering the soul that ships with aweb. It is made once: a
-// definition already there, the person's own included, is left exactly as it
-// is, and a directory of another organisation is never used.
+// with the team offering the soul that ships with aweb. A later start in
+// another team adds that team, while the file is still exactly what the
+// machine wrote. A file the person has changed, by a character or by order
+// alone, is theirs: it is never touched, and a team it does not list is
+// refused in words that name the file and the team. A directory of another
+// organisation is never used.
 func TestAMachineMakesTheDirectoryItsOwnersAgentsStartIn(t *testing.T) {
 	home := canonicalDir(t)
 	t.Setenv("HOME", home)
 	want := filepath.Join(home, "acme")
 	file := filepath.Join(want, orgDefinitionFile)
+	refused := func(teamID, code string) string {
+		t.Helper()
+		var not *refusal
+		if directory, own, err := machineStartDirectory(teamID); !errors.As(err, &not) || not.code != code || own || directory != "" {
+			t.Fatalf("%s: %q, %v, %v; want the refusal %s", teamID, directory, own, err, code)
+		}
+		return not.message
+	}
+	holds := func(what string, want []byte) {
+		t.Helper()
+		if held, err := os.ReadFile(file); err != nil || !bytes.Equal(held, want) {
+			t.Fatalf("%s: the file is %q, %v; want %q", what, held, err, want)
+		}
+	}
 
 	for _, teamID := range []string{"admin:acme.example", "Work_1:acme.example", "work", "work:"} {
-		var not *refusal
-		if directory, made, err := machineStartDirectory(teamID); !errors.As(err, &not) || not.code != codeMachineStartDirectory || made {
-			t.Fatalf("%s: %q, %v, %v", teamID, directory, made, err)
-		}
+		refused(teamID, codeMachineStartDirectory)
 	}
 	if _, err := os.Lstat(want); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("a refused team left %s: %v", want, err)
 	}
 
-	directory, made, err := machineStartDirectory("work:acme.example")
-	if err != nil || !made || directory != want {
-		t.Fatalf("the first start: %q, %v, %v; want %s made", directory, made, err, want)
+	one := orgcreate.TeamsDefinition("acme", "acme.example", "work")
+	if !bytes.Equal(one, orgcreate.TeamDefinition("acme", "acme.example", "work")) {
+		t.Fatalf("one team's definition is not team join's: %q", one)
 	}
-	written, err := os.ReadFile(file)
-	if err != nil || !bytes.Equal(written, orgcreate.TeamDefinition("acme", "acme.example", "work")) {
-		t.Fatalf("the definition it made: %s, %v", written, err)
+	for range 2 {
+		if directory, own, err := machineStartDirectory("work:acme.example"); err != nil || !own || directory != want {
+			t.Fatalf("the first team: %q, %v, %v; want %s, its own", directory, own, err, want)
+		}
+		holds("the first team", one)
 	}
-	if within, err := withinOrganisation(directory); err != nil || !within {
-		t.Fatalf("%s is not an organisation's directory: %v", directory, err)
+	if within, err := withinOrganisation(want); err != nil || !within {
+		t.Fatalf("%s is not an organisation's directory: %v", want, err)
 	}
 
-	// Again, and for another team of the organisation, it is the same
-	// directory, and the file is not touched: what its teams offer is the
-	// file's to say.
-	for _, teamID := range []string{"work:acme.example", "ops:acme.example"} {
-		if directory, made, err := machineStartDirectory(teamID); err != nil || made || directory != want {
-			t.Fatalf("%s again: %q, %v, %v", teamID, directory, made, err)
+	// Another team of the organisation is added to the machine's own file.
+	two := orgcreate.TeamsDefinition("acme", "acme.example", "work", "ops")
+	for _, teamID := range []string{"ops:acme.example", "work:acme.example"} {
+		if directory, own, err := machineStartDirectory(teamID); err != nil || !own || directory != want {
+			t.Fatalf("%s: %q, %v, %v", teamID, directory, own, err)
 		}
+		holds(teamID, two)
 	}
-	// The person's own definition there is theirs.
-	theirs := append(bytes.Clone(written), []byte("  ops: {souls: [aweb-agent]}\n")...)
-	if err := os.WriteFile(file, theirs, 0o644); err != nil {
-		t.Fatal(err)
+
+	// The person's file: one character changed, and the same lines in
+	// another order. A team it lists starts there; one it does not is
+	// refused, and the file stays as it is.
+	reordered := bytes.Replace(two, []byte("  work: {souls: [aweb-agent]}\n  ops: {souls: [aweb-agent]}\n"), []byte("  ops: {souls: [aweb-agent]}\n  work: {souls: [aweb-agent]}\n"), 1)
+	changed := bytes.Replace(two, []byte("# acme\n"), []byte("# Acme\n"), 1)
+	if bytes.Equal(reordered, two) || bytes.Equal(changed, two) {
+		t.Fatal("the test's edits changed nothing")
 	}
-	if directory, made, err := machineStartDirectory("work:acme.example"); err != nil || made || directory != want {
-		t.Fatalf("over the person's definition: %q, %v, %v", directory, made, err)
-	}
-	// Another organisation whose name begins the same never starts here.
-	var not *refusal
-	if directory, made, err := machineStartDirectory("work:acme.other.example"); !errors.As(err, &not) || not.code != codeMachineStartDirectory || made {
-		t.Fatalf("another organisation: %q, %v, %v", directory, made, err)
-	}
-	if left, err := os.ReadFile(file); err != nil || !bytes.Equal(left, theirs) {
-		t.Fatalf("the person's definition was changed: %s, %v", left, err)
+	for _, theirs := range [][]byte{changed, reordered} {
+		if err := os.WriteFile(file, theirs, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if directory, own, err := machineStartDirectory("ops:acme.example"); err != nil || own || directory != want {
+			t.Fatalf("a team the person's file lists: %q, %v, %v", directory, own, err)
+		}
+		said := refused("qa:acme.example", codeDefinitionTeamUnlisted)
+		if !strings.Contains(said, file) || !strings.Contains(said, "qa") {
+			t.Fatalf("the refusal names neither the file nor the team: %s", said)
+		}
+		// Another organisation whose name begins the same never starts here.
+		refused("work:acme.other.example", codeMachineStartDirectory)
+		holds("the person's file", theirs)
 	}
 }
 
