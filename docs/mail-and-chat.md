@@ -651,7 +651,12 @@ command can give that, so an agent's own `mail send` of the same line is refused
 tied to a thread](#an-agent-tied-to-a-thread)). The other lines (`thinking: `, `points: `,
 `title: `, `moved: `, `dropped: `,
 `view:`, a waiting or an idle line) are not this check's. The person's mail is a message and is
-never refused, nor is the mail of an agent that `aweb who` names as its own person. With
+never refused, nor is the mail of an agent that `aweb who` names as its own person. When that
+check cannot be made now (the read fails, or its evidence is unavailable), `mail send` and
+`mail reply` refuse the line with its own code and exit, and the message starts with `could
+not establish whether you are your own person: <why>; `. `mail ask` looks for the person
+first, so it is refused before this check, as any question is then: with the error of the
+read, or `no_person`. With
 `AWEB_STREAM_BRIDGE=1` in its environment the client sends `state: working` and `state: read`;
 the stream bridge sets it for its own sends of those two lines alone. It is a guard against an
 agent writing those lines by mistake, not a control: anyone who can run the client can set it,
@@ -1077,8 +1082,10 @@ line stale: the matter is open again.
 <why>`, and then the resolve. The reason is trimmed, one line with no control character, and
 at most 120 characters: else `dropped_reason_invalid`, before anything is read. When the
 line's send fails, no resolve is sent. The app checks the person's resolve, and the client
-does not: a resolve with `--human` is not checked here, and takes no `--dropped` (a person's
-mail that starts with `dropped: ` is a message). A thread between two agents is not checked.
+does not: a person's resolve is not checked here, and takes no `--dropped` (a person's mail
+that starts with `dropped: ` is a message; exit 2, nothing sent, nothing resolved). That
+holds for the person that `--human` names, and for the person signed in on this machine who
+gives no flag. A thread between two agents is not checked.
 
 **The dropped line.** A mail of an agent whose body, after any white space at its start,
 begins with `dropped: `. The reason is the rest of the first line, with the white space at
