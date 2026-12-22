@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -39,30 +40,15 @@ func (p *orgPlan) resolvePermanentAgent(ctx context.Context, resolver awid.TXTRe
 	if address.Domain != domain || address.Name != agent.Name || !awid.RegisteredIDValid(address.DIDAW) {
 		return orgPermanentIdentity{}, refuse("agent_identity_conflict", "The registry returned a different address or invalid identity for %s.", agent.Address)
 	}
-	key, err := p.client.ResolveKeyAtOnce(ctx, p.registryURL, address.DIDAW)
-	if err != nil {
-		return orgPermanentIdentity{}, fmt.Errorf("locate the issuer of %s: %w", agent.Address, err)
-	}
-	if key.DIDAW != address.DIDAW || key.CurrentDIDKey != address.CurrentDIDKey {
-		return orgPermanentIdentity{}, refuse("agent_identity_conflict", "The address and current key of %s disagree.", agent.Address)
-	}
-	enrollment := key.IDTreeEnrollmentOf(address.DIDAW, address.CurrentDIDKey, time.Now())
-	if enrollment.Domain == nil {
-		return orgPermanentIdentity{}, agentUnsigned(agent, address.DIDAW)
-	}
-	issuer := *enrollment.Domain
-	authority, err := awid.DiscoverAuthoritativeRegistry(ctx, resolver, issuer)
-	if err != nil {
-		return orgPermanentIdentity{}, fmt.Errorf("find the identity issuer of %s: %w", agent.Address, err)
-	}
-	client, err := registrysel.Client(resolver, authority.RegistryURL)
+	checked, inTree, err := registeredIDChain(ctx, resolver, p.client, p.registryURL, address)
 	if err != nil {
 		return orgPermanentIdentity{}, err
 	}
-	status := idexchange.StatusFor(client, issuer, authority)
-	resolved := orgPermanentIdentity{agent: awid.IDChainSubject{ID: address.DIDAW, DIDKey: address.CurrentDIDKey}}
-	evidence := status.IDChainEvidence(ctx, nil, resolved.agent, issuer)
-	verdict := awid.CheckIDChain(nil, resolved.agent, evidence, issuer)
+	if !inTree {
+		return orgPermanentIdentity{}, agentUnsigned(agent, address.DIDAW)
+	}
+	issuer, evidence, verdict := checked.issuer, checked.evidence, checked.verdict
+	resolved := orgPermanentIdentity{agent: checked.subject}
 	if verdict.IdentityValid == nil {
 		return orgPermanentIdentity{}, refuse("agent_identity_unverified", "Could not verify the current identity of %s (%s).", agent.Address, verdict.Refusal)
 	}
@@ -110,24 +96,84 @@ func (p *orgPlan) agentUnresolved(domain string, agent orgPermanentAgent) error 
 	if err != nil {
 		return err
 	}
-	return refuse("agent_unresolved", said+" Create the agent in a new directory DIR of its own with aweb --identity-home DIR id create --name %s --domain %s --founder-home '%s', or take it out of aweb-org.yaml.",
-		agent.Address, p.registryURL, agent.Name, domain, home)
+	// The founding's home is named only where it is on this machine: an
+	// admin who did not found the organisation has none.
+	founder, which := "--founder-home "+shellQuote(home), ""
+	if _, err := os.Stat(home); err != nil {
+		founder, which = "--founder-home DIR", fmt.Sprintf(", where the last DIR is the founder home that holds %s's controller", domain)
+	}
+	return refuse("agent_unresolved", said+" Create the agent in a new directory DIR of its own with aweb --identity-home DIR id create --name %s --domain %s %s%s, or take it out of aweb-org.yaml.",
+		agent.Address, p.registryURL, agent.Name, domain, founder, which)
+}
+
+// checkedIDChain is the current ID chain of a registered identity, checked at
+// the issuer its key record enrols it under.
+type checkedIDChain struct {
+	subject  awid.IDChainSubject
+	issuer   string
+	evidence *awid.IDChainEvidence
+	verdict  awid.IDChainVerdict
+}
+
+// registeredIDChain checks the ID chain of the identity address names, read at
+// registryURL. inTree is false when its key record names no identity issuer:
+// nobody has signed for it.
+func registeredIDChain(ctx context.Context, resolver awid.TXTResolver, client *awid.RegistryClient, registryURL string, address *awid.RegistryAddress) (checked checkedIDChain, inTree bool, err error) {
+	who := address.Domain + "/" + address.Name
+	key, err := client.ResolveKeyAtOnce(ctx, registryURL, address.DIDAW)
+	if err != nil {
+		return checkedIDChain{}, false, fmt.Errorf("locate the issuer of %s: %w", who, err)
+	}
+	if key.DIDAW != address.DIDAW || key.CurrentDIDKey != address.CurrentDIDKey {
+		return checkedIDChain{}, false, refuse("agent_identity_conflict", "The address and current key of %s disagree.", who)
+	}
+	enrollment := key.IDTreeEnrollmentOf(address.DIDAW, address.CurrentDIDKey, time.Now())
+	if enrollment.Domain == nil {
+		return checkedIDChain{}, false, nil
+	}
+	issuer := *enrollment.Domain
+	authority, err := awid.DiscoverAuthoritativeRegistry(ctx, resolver, issuer)
+	if err != nil {
+		return checkedIDChain{}, false, fmt.Errorf("find the identity issuer of %s: %w", who, err)
+	}
+	if authority.RegistryURL == "" {
+		// A record that names no registry leaves the one the address was
+		// read from, as registrysel.DomainRegistry reads it.
+		authority.RegistryURL = registryURL
+	}
+	issuerClient, err := registrysel.Client(resolver, authority.RegistryURL)
+	if err != nil {
+		return checkedIDChain{}, false, err
+	}
+	subject := awid.IDChainSubject{ID: address.DIDAW, DIDKey: address.CurrentDIDKey}
+	evidence := idexchange.StatusFor(issuerClient, issuer, authority).IDChainEvidence(ctx, nil, subject, issuer)
+	return checkedIDChain{subject: subject, issuer: issuer, evidence: evidence, verdict: awid.CheckIDChain(nil, subject, evidence, issuer)}, true, nil
 }
 
 // agentUnsigned refuses a declared permanent agent that is in no identity
-// tree: nobody has signed for it. It names the command its declared owner
-// starts with, filled in for the person in use here when they are that owner.
+// tree: nobody has signed for it.
 func agentUnsigned(agent orgPermanentAgent, id string) error {
 	const said = "The address registry supplied no identity issuer candidate for %s."
 	if agent.Owner == nil {
 		return refuse("agent_identity_unverified", said, agent.Address)
 	}
-	domain, which := "OWNER-DOMAIN", ", where OWNER-DOMAIN is the domain of the owner's ID"
-	if selected, err := personlocal.Selected(); err == nil && selected.ID == *agent.Owner {
-		domain, which = selected.Domain, ""
+	return refuse("agent_identity_unverified", said+" Its owner has not signed for it yet. The owner starts with %s.",
+		agent.Address, ownerInvite(*agent.Owner, id, agent.Name))
+}
+
+// ownerInvite is the command a person starts with to sign for the registered
+// agent id, filled in for the person in use here when they are owner, or when
+// no owner is named.
+func ownerInvite(owner, id, name string) string {
+	human, domain, which := owner, "OWNER-DOMAIN", ", where OWNER-DOMAIN is the domain of the owner's ID"
+	selected, err := personlocal.Selected()
+	switch {
+	case err == nil && (owner == "" || selected.ID == owner):
+		human, domain, which = selected.ID, selected.Domain, ""
+	case owner == "":
+		human, which = "OWNER-ID", ", where OWNER-ID and OWNER-DOMAIN are the did:aw and the domain of the person who answers for it"
 	}
-	return refuse("agent_identity_unverified", said+" Its owner has not signed for it yet. The owner starts with aweb id child invite --human %s --human-domain %s --kind agent --subject-id %s --recipient %s%s.",
-		agent.Address, *agent.Owner, domain, id, agent.Name, which)
+	return fmt.Sprintf("aweb id child invite --human %s --human-domain %s --kind agent --subject-id %s --recipient %s%s", human, domain, id, name, which)
 }
 
 type ownerIdentityStatusError struct {
