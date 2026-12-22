@@ -24,8 +24,8 @@ On the server, run this one command. It downloads the script, checks it, and
 runs it as root only if the check passes:
 
 ```sh
-curl -fsSLo aweb-machine.sh https://raw.githubusercontent.com/awebai/aweb/eda0295d2a6077ed8802ccde69ba353204e35fc8/scripts/aweb-machine.sh &&
-  echo "b59f14f11de9cd56a2ef78e1519a96b17d4f4bf96178ef8494ff21417098981b  aweb-machine.sh" | sha256sum -c &&
+curl -fsSLo aweb-machine.sh https://raw.githubusercontent.com/awebai/aweb/31cecadc6f8bc8a65211a11b9b4ba0a0348b96a4/scripts/aweb-machine.sh &&
+  echo "45fcc1ed2d9f53419ee894fed7e3a6ed14849d1e45a3e7f2e2e5be9e3620ecd3  aweb-machine.sh" | sha256sum -c &&
   sudo bash aweb-machine.sh
 ```
 
@@ -56,7 +56,8 @@ It also:
   starts when you add the machine.
 
 Node.js and the four agents go in `/opt/aweb-machine`, owned by root, with
-their commands in `/usr/local/bin`. aweb goes in the home of `agent`.
+their commands in `/usr/local/bin`. aweb goes in the home of `agent`, and one
+line at the top of that user's `.bashrc` lets a command run over SSH find it.
 
 The script opens no port, and changes no firewall or SSH setting.
 
