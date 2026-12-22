@@ -230,8 +230,8 @@ func TestHostedInviteMintsAsTheFoundersAdminMembership(t *testing.T) {
 		t.Fatalf("an invite to a service the team does not name: %v, %d requests reached it", err, strays)
 	}
 	base = elsewhere
-	if mints != 18 {
-		t.Fatalf("the service saw %d mints for thirteen invites, five of them replacing", mints)
+	if mints != 20 {
+		t.Fatalf("the service saw %d mints for fifteen invites, five of them replacing", mints)
 	}
 }
 

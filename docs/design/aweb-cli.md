@@ -2362,7 +2362,11 @@ answer alone the client mints once more with `"replace": true`, which revokes
 the outstanding one, and says that the earlier invitation no longer works
 (`replaced: true`). One already accepted is refused
 (`invitation_already_accepted`) and stays. One another admin made is refused
-as outstanding again, and stays too.
+as outstanding again, and stays too. Any other refusal is its code; when its body
+also carries the service's sentence (`message`) and the page to act on
+(`page`), such as `needs_business` on Free's fourth person (HTTP 402), the
+client prints the sentence as written, and the page after it unless the
+sentence holds it (aweb-aehl).
 
 An own-domain founding's admin team is invited into from its founder home:
 `aweb team invite <did:aw> --human-domain D --name A --team admin:<domain>
