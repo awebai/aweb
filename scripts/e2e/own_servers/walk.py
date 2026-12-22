@@ -52,7 +52,7 @@ MAILPIT = mailpit_api(DOMAIN)
 
 # Where the walk is, in fixed words of this file only, never output or a
 # script: the last section() heading, and the last step's label.
-WHERE = {"section": "", "step": ""}
+WHERE = {"section": "", "step": "", "terminal": None}
 
 
 def say(text):
@@ -65,6 +65,25 @@ def docker_read(*argv):
     read = subprocess.run(["docker", *argv], text=True, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL)  # fmt: skip
     return None if read.returncode else read.stdout.split()
+
+
+def terminal_outcome(answer):
+    """A failed terminal call in fixed words: its exit status, the names of
+    the walk's rules whose prompts came, in order, and its error's kind. An
+    error's own text may carry output, so only its kind is kept."""
+    error, kinds = answer["error"] or "", []
+    for start, kind in (
+        ("terminal deadline; remote", "deadline"),
+        ("terminal deadline; an answer", "answer too late"),
+        ("terminal output limit", "output limit"),
+    ):  # fmt: skip
+        if error.startswith(start):
+            kinds.append(kind)
+    if error and not kinds:
+        kinds.append("raised")  # the child's failure, or a rule's answer raised
+    if "a secret answer echoed" in error:
+        kinds.append("secret echoed")
+    return {"exit": answer["exit"], "prompts": list(answer["prompts"]), "error": kinds}
 
 
 def label(argv):
@@ -254,6 +273,9 @@ class Walk:
         if quiet:
             say(f"exit {answer['exit']}")
             if answer["exit"] != 0 or answer["error"]:
+                # A nested call (a rule reading Mailpit) may have set the step.
+                WHERE["step"] = f"({quiet})"
+                WHERE["terminal"] = terminal_outcome(answer)
                 raise SystemExit(f"{quiet}: exit {answer['exit']}")
             return answer["stdout"]
         say(json.dumps(answer, indent=1).replace("\\n", "\n"))
