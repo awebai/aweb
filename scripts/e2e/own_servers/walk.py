@@ -144,6 +144,7 @@ class Walk:
         self.pair, self.out = pair, out
         self.server = ROOT / "server"
         self.passphrase = secrets.token_hex(16)
+        self.volumes_before = None  # the daemon's volumes as the walk began
         # The environment's COMPOSE_FILE replaces the .env file's, so it repeats it.
         self.env = {
             **os.environ,
@@ -527,6 +528,11 @@ class Walk:
         assert certificate[1] in removed, removed
 
     def walk(self):
+        # Every volume the walk makes is new against this, whatever made it
+        # and whether or not anything still mounts it at teardown.
+        self.volumes_before = docker_read("volume", "ls", "-q")
+        if self.volumes_before is None:
+            raise SystemExit("Docker's volumes cannot be listed")
         self.certificates()
         run("docker", "network", "create", "--subnet", SUBNET, NAME)
         self.names()
@@ -612,6 +618,7 @@ class Walk:
         attempt(lambda: docker("compose", "down", "-v"))
         attempt(lambda: docker("rm", "-f", "-v", PERSON, BOB, MAIL, RESOLVER))
         attempt(lambda: docker("network", "rm", NAME))
+        attempt(self.remove_made_volumes)
         for name in (".env", "aweb.sql", "standing.pem", "smtp-username", "smtp-password",
                      "issued.json", "key-holder.tar"):  # fmt: skip
             attempt(lambda name=name: (self.server / name).unlink(missing_ok=True))
@@ -646,10 +653,26 @@ class Walk:
             raise RuntimeError("the walk's volumes cannot be inventoried")
         return set(names)
 
+    def remove_made_volumes(self):
+        """Remove the volumes made since the walk began that nothing removed:
+        an image's anonymous volume left by a compose down without -v, as the
+        walk's restart does. The walk runs on a daemon of its own."""
+        if self.volumes_before is None:
+            return
+        listed = docker_read("volume", "ls", "-q")
+        if listed is None:
+            raise RuntimeError("Docker's volumes cannot be listed")
+        made = sorted(set(listed) - set(self.volumes_before))
+        if made:
+            note(f"+ docker volume rm ({len(made)} made by the walk)")
+            subprocess.run(["docker", "volume", "rm", *made], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL)  # fmt: skip
+
     def gone(self, mounted):
         """Read back that the walk's containers (its four, and its compose
         project's), its network, its project's volumes and every volume its
-        containers mounted are absent. Removal exits nonzero for what was
+        containers mounted, and every volume made since the walk began, are
+        absent. Removal exits nonzero for what was
         already gone, so its exit status says nothing; this says what
         remains, by kind only. No inventory leaves the cleanup unverified."""
         remaining = [] if mounted is not None else ["volume inventory"]
@@ -661,7 +684,12 @@ class Walk:
             "volume", "ls", "-q", f"--filter=label=com.docker.compose.project={NAME}"
         )
         listed = docker_read("volume", "ls", "-q")
-        if labelled != [] or listed is None or set(listed) & (mounted or set()):
+        made = (
+            set()
+            if listed is None or self.volumes_before is None
+            else set(listed) - set(self.volumes_before)
+        )
+        if labelled != [] or listed is None or set(listed) & (mounted or set()) or made:
             remaining.append("volumes")
         if remaining:
             raise RuntimeError(
