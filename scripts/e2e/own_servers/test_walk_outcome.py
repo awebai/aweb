@@ -59,6 +59,33 @@ class StandingDetail(unittest.TestCase):
         self.assertEqual(outcome["details"], [])
         self.assertNotIn("no server writes", repr(outcome))
 
+    def test_an_allowlisted_phrase_outside_a_standing_sentence_is_not_kept(self):
+        out = (
+            "Note (team statement: standing is ahead of the applied feed): unrelated.\n"
+        )
+        outcome = walk.terminal_outcome(failed(out))
+        self.assertEqual(outcome["reasons"], [])
+        self.assertEqual(outcome["details"], [])
+
+    def test_a_parenthesis_inside_the_detail_s_remainder_is_not_read(self):
+        out = UNAVAILABLE.format(
+            "team statement: feed range is malformed: "
+            "x (ID statement: standing is ahead of the applied feed) y"
+        )
+        self.assertEqual(
+            walk.terminal_outcome(failed(out))["details"],
+            ["team statement: feed range is malformed"],
+        )
+
+    def test_a_standing_sentence_after_the_cli_s_prefix_keeps_its_detail(self):
+        out = "aweb: Error: " + UNAVAILABLE.format(
+            "team statement: standing is ahead of the applied feed"
+        )
+        self.assertEqual(
+            walk.terminal_outcome(failed(out))["details"],
+            ["team statement: standing is ahead of the applied feed"],
+        )
+
     def test_a_success_like_output_has_no_details(self):
         self.assertEqual(walk.terminal_outcome(failed("ok\n", exit=0))["details"], [])
 

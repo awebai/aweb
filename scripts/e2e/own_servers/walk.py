@@ -174,20 +174,32 @@ STANDING_DETAILS = (
     "no live connect recorded this identity's standing handle",
     "a cross-issuer connect carries an array of one ID statement",
 )
+
+# A detail is read only where the server puts it: at the opening parenthesis
+# of a recognized standing sentence (STANDING, with its line-start and CLI
+# prefix match; server/src/aweb/standing_admission.py:96-140). It ends at its
+# first fixed phrase, and parentheses later in that sentence are never read.
 STANDING_DETAIL = re.compile(
-    r"\((?:(team|ID) statement: )?("
+    r"(?:(team|ID) statement: )?("
     + "|".join(map(re.escape, sorted(STANDING_DETAILS, key=len, reverse=True)))
     + r")(?=[):])"
 )
 
 
 def standing_details(out):
-    """The closed-list detail phrases of OUT's standing refusals, in order."""
+    """The closed-list detail phrase of each standing refusal in OUT, once each."""
     found = []
-    for role, phrase in STANDING_DETAIL.findall(out):
-        kept = f"{role} statement: {phrase}" if role else phrase
-        if kept not in found:
-            found.append(kept)
+    for start, _code in STANDING:
+        for sentence in start.finditer(out):
+            if not sentence.group(0).endswith("("):
+                continue
+            detail = STANDING_DETAIL.match(out, sentence.end())
+            if detail is None:
+                continue
+            role, phrase = detail.groups()
+            kept = f"{role} statement: {phrase}" if role else phrase
+            if kept not in found:
+                found.append(kept)
     return found
 
 
