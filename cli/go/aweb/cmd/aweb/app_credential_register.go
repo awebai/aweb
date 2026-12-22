@@ -56,7 +56,7 @@ func newAppCredentialRegisterCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			export, err := registerHolderCredential(cmd, p, appHome, args[0], role)
+			export, noticeContact, err := registerHolderCredential(cmd, p, appHome, args[0], role)
 			if err != nil {
 				var refusal *handoff.Error
 				if errors.As(err, &refusal) {
@@ -84,8 +84,11 @@ func newAppCredentialRegisterCmd() *cobra.Command {
 			if file == "FILE" {
 				fmt.Fprintln(cmd.ErrOrStderr(), "Save the export above to a file, FILE below.")
 			}
-			fmt.Fprintf(cmd.ErrOrStderr(), "Next, the team owner runs, in the home that installed the app:\n  aweb app role designate %s --role %s --principal %s --credential %s --notice-contact CONTACT\n",
-				args[0], export.Role, export.Principal, file)
+			next := fmt.Sprintf("aweb app role designate %s --role %s --principal %s --credential %s", args[0], export.Role, export.Principal, file)
+			if noticeContact {
+				next += " --notice-contact CONTACT"
+			}
+			fmt.Fprintf(cmd.ErrOrStderr(), "Next, the team owner runs, in the home that installed the app:\n  %s\n", next)
 			return nil
 		},
 	}
@@ -117,38 +120,39 @@ func holderAppHome(named string) (standinghome.Home, error) {
 }
 
 // registerHolderCredential runs a credential handoff as the person p for the
-// role roleName of the app installed in appHome, and returns its export.
-func registerHolderCredential(cmd *cobra.Command, p *personSelection, appHome, appName, roleName string) (*holderCredentialExport, error) {
+// role roleName of the app installed in appHome, and returns its export and
+// whether the role's designation names a notice contact.
+func registerHolderCredential(cmd *cobra.Command, p *personSelection, appHome, appName, roleName string) (*holderCredentialExport, bool, error) {
 	home, err := holderAppHome(appHome)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	app, err := installedHolderApp(home, appName, reservedRootCommandNames(cmd.Root()))
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	role, err := app.role(roleName)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	m, err := personMessaging(commandContext(cmd), p, selectedTeam(cmd), cmd.CommandPath())
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer m.Close()
 	signed := m.standing.signed
 	if signed.Chain == nil {
-		return nil, withErrorCode("id_chain_required", fmt.Errorf("%s has no installed ID chain on this machine, so it cannot show that it is a human", signed.Identity.StableID))
+		return nil, false, withErrorCode("id_chain_required", fmt.Errorf("%s has no installed ID chain on this machine, so it cannot show that it is a human", signed.Identity.StableID))
 	}
 	certificate, err := awid.EncodeTeamCertificateHeader(signed.Certificate)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	ctx, cancel := context.WithTimeout(commandContext(cmd), awid.APITimeout())
 	installationID, err := app.installation(ctx, m.Client, signed.Service.Team)
 	cancel()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	scope := handoff.Scope{InstallationID: installationID, Role: role.Name, Principal: signed.Identity.StableID}
 	ctx, cancel = context.WithTimeout(commandContext(cmd), handoffLifetime)
@@ -162,14 +166,14 @@ func registerHolderCredential(cmd *cobra.Command, p *personSelection, appHome, a
 		HTTP:    &http.Client{Timeout: awid.APITimeout(), Transport: awid.NewAPITransport()},
 	})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	return &holderCredentialExport{
 		V: 1, Type: holderExportType, AppID: app.AppID, OwnerActsOrigin: app.HumanOrigin,
 		InstallationID: installationID, TeamID: signed.Service.Team, Role: role.Name, Principal: scope.Principal,
 		Credential:  awid.HumanCredential{CredentialID: credential.CredentialID, PublicKey: credential.PublicKey, RPID: credential.RPID},
 		Certificate: certificate, IDChain: signed.Chain,
-	}, nil
+	}, humanRoleActRequest{Role: role}.declaresNoticeContact(), nil
 }
 
 // personAppSigner sends a request to an app origin signed with team-auth v2
