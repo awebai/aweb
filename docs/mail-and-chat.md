@@ -551,10 +551,13 @@ cannot stop a client from sending the text, which reaches the server in the
 refused request. Keeping it off the wire is the client's job.
 `aweb mail draft` sends no draft into a conversation that does not read as
 plaintext. It reads the conversation's stored rows, as `mail send` does for a
-continuation, before the first draft of each message ID. When the conversation
-is end-to-end encrypted, or its encryption cannot be read, it sends nothing.
-It says why once, and with `--stdin` it drops that message ID's later drafts
-without another word.
+continuation, before the first draft of each conversation and message ID.
+When the conversation is end-to-end encrypted, or its encryption cannot be
+read, it sends nothing. When an encrypted mail arrives later, the server
+refuses the next draft; the client then reads the conversation again and
+stops that mail's drafts. Either way it says why once, and with `--stdin` it
+drops that mail's later drafts without another word. Drafts sent before the
+encrypted mail arrived were plaintext to the server, and cannot be recalled.
 
 #### The local path, a stopgap
 

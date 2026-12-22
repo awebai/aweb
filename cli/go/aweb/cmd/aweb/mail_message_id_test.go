@@ -60,7 +60,8 @@ func TestMessageIDInAnotherFormIsRefusedBeforeAnyRequest(t *testing.T) {
 
 // idProxy stands before the service, at its public origin. It passes every
 // request on, and can lose the answer of a send, leave a send unanswered,
-// fail the read of a message by its ID, or answer a send itself.
+// fail the read of a message by its ID, answer a send itself, or say that a
+// conversation holds more mails than its page.
 type idProxy struct {
 	// mount is the service's path prefix, and backend its listener.
 	mount, backend string
@@ -75,6 +76,9 @@ type idProxy struct {
 	// refusalStatus (409 when it is 0).
 	refusal       string
 	refusalStatus int
+	// long answers each read of a conversation as one that holds more mails
+	// than the page has, as the service answers for a thread of more than 500.
+	long bool
 	// sends are the bodies of the sends that reached the proxy.
 	sends [][]byte
 }
@@ -100,6 +104,7 @@ func (p *idProxy) serve(w http.ResponseWriter, r *http.Request) {
 	read := r.Method == http.MethodGet && idProxyRead.MatchString(path)
 	p.mu.Lock()
 	lose, unanswered, failReads, refusal, refusalStatus := false, p.unanswered, p.failReads, p.refusal, p.refusalStatus
+	long := p.long && r.Method == http.MethodGet && strings.HasPrefix(path, "/v1/messages/conversations/")
 	if send {
 		p.sends = append(p.sends, plainBody(r, body))
 		if p.lose > 0 && !unanswered && refusal == "" {
@@ -135,6 +140,10 @@ func (p *idProxy) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	request.Header = r.Header.Clone()
+	if long {
+		// The transport's own compression, which it undoes.
+		request.Header.Del("Accept-Encoding")
+	}
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
@@ -145,6 +154,18 @@ func (p *idProxy) serve(w http.ResponseWriter, r *http.Request) {
 		// The service stored the mail; its answer is lost on the way back.
 		_, _ = io.Copy(io.Discard, response.Body)
 		hangUp()
+		return
+	}
+	if long {
+		var page map[string]any
+		if err := json.NewDecoder(response.Body).Decode(&page); err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		page["has_more"] = true
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(response.StatusCode)
+		_ = json.NewEncoder(w).Encode(page)
 		return
 	}
 	for name, values := range response.Header {
