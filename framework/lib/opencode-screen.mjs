@@ -64,6 +64,12 @@ export function opencodeShown(model) {
 /** Whether the box holds nothing a person or a paste put there: no text, or opencode's placeholder
  *  in its own colour. */
 const empty = (box) => box.rows.length === 0 || (box.placeholder && box.placeholderColour);
+/** Whether the box shows opencode's placeholder words in a colour that is not known as its own:
+ *  read as a draft, and most likely an opencode theme or a terminal that changes its colours. */
+export function opencodePlaceholderUnread(text) {
+  const box = inputBox(text);
+  return box !== null && box.placeholder && !box.placeholderColour;
+}
 /** Whether opencode's input box holds text (a person's draft, or a paste not yet sent). */
 export function opencodeDraft(text) {
   const box = inputBox(text);

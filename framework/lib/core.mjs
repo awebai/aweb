@@ -36,7 +36,7 @@ import { isLaunchEnvReference, referenceSource, referenceValue, fileReferenceRem
 import { canonicalHomePath, realPathOrNearest } from "./real-path.mjs";
 import { LAUNCH_HARNESSES } from "./kernel-features.mjs";
 import { antigravityPromptAdvice, antigravityTrustScreens, createLaunchPromptController, neverSettled, opencodeReadyScreens } from "./launch-prompts.mjs";
-import { opencodeDraft, opencodeModelRow, opencodeShown, opencodeShowsPaste, opencodeTakesInput } from "./opencode-screen.mjs";
+import { opencodeDraft, opencodeModelRow, opencodePlaceholderUnread, opencodeShown, opencodeShowsPaste, opencodeTakesInput } from "./opencode-screen.mjs";
 import { antigravityScreenReading, antigravityTakesInput, readAntigravityPaste } from "./antigravity-screen.mjs";
 import { retainLaunchPromptFrame } from "./launch-prompt-evidence.mjs";
 import { launchChannel, STANDING_PLUGIN, claudeVersionOf, CLAUDE_SESSION_HINT } from "./launch-prompt-fixtures.mjs";
@@ -568,7 +568,7 @@ function opencodeTask(observed, { harness, home, instance, target, command, io }
   if (result.status === "completed") {
     const model = opencodeCommandModel(command);
     try { inputSessionTarget(target, TASK_PROMPT.opencode, io, { styled: true, screen: (shown, after) => opencodeScreenRefusal(home, instance, shown, model, after) }); }
-    catch (e) { result = { ...observed, status: "blocked", reason: `blocked: task not typed (${isKernelCode(e?.code) ? e.code : "input failed"})`, differed: { nearest: "opencode-ready", firstDifference: { index: 0, expected: opencodeShown(model), found: "" } } }; }
+    catch (e) { result = { ...observed, status: "blocked", reason: `blocked: task not typed (${isKernelCode(e?.code) ? e.code : "input failed"}${e?.details?.screen === "placeholder-colour" ? `: ${OPENCODE_COLOUR_REASON}` : ""})`, differed: { nearest: "opencode-ready", firstDifference: { index: 0, expected: opencodeShown(model), found: "" } } }; }
   }
   if (result.status === "completed") return result;
   try { tmuxOn(target.socket, ["kill-window", "-t", target.windowId], io); } catch { /* already gone */ }
@@ -581,6 +581,9 @@ function opencodeTask(observed, { harness, home, instance, target, command, io }
  *    to the input and sent with it. Refused E_SESSION_PROMPT_OPEN, nothing typed.
  *  - Just before Enter (`pasted`): the box shows the paste, on that model. Otherwise no Enter:
  *    E_SESSION_INPUT_FAILED, with `details.unsubmitted` when the box holds text. */
+const OPENCODE_COLOUR_REASON = "placeholder colour not recognized";
+const OPENCODE_COLOUR_UNREAD = `opencode's input box shows its "Ask anything…" words in a colour that is not the one opencode 2.6.7 draws them in, so they cannot be told from words a person typed`;
+const OPENCODE_COLOUR_CAUSE = "The likely cause is an opencode theme, or a terminal setting, that changes opencode's colours: an empty box is known by the grey of those words. Remove the theme from the agent user's opencode configuration (~/.config/opencode), or report the terminal this runs in";
 function opencodeScreenRefusal(home, name, shown, model, { pasted } = {}) {
   // (aweb has no attach command: its words name the agent's own terminal, as its other refusals do.)
   const terminal = isFrameworkPair() ? "the agent's own terminal" : `the agent's terminal (oats session attach --home ${shellWord(home)})`;
@@ -591,6 +594,8 @@ function opencodeScreenRefusal(home, name, shown, model, { pasted } = {}) {
   }
   if (opencodeTakesInput(shown, model)) return;
   const row = opencodeModelRow(shown);
+  // The placeholder's words in a colour that is not opencode's own: the likely cause is said.
+  if (row === opencodeShown(model) && opencodePlaceholderUnread(shown)) throw Object.assign(oatsError("E_SESSION_PROMPT_OPEN", `${name}: ${OPENCODE_COLOUR_UNREAD}, so nothing was sent. Look at ${terminal}: if the box is empty, opencode's colours are changed there (see below); if a person typed those words, send or clear them. Then send the input again. ${OPENCODE_COLOUR_CAUSE}`), { details: { screen: "placeholder-colour" } });
   if (row === opencodeShown(model)) throw Object.assign(oatsError("E_SESSION_PROMPT_OPEN", `${name}: opencode's input box holds text, and an input would be joined to it and sent with it, so nothing was sent. Send or clear it in ${terminal}, then send the input again`), { details: { screen: "draft" } });
   const seen = row === null ? "opencode's screen does not show its input box and the model under it" : `opencode shows "${row}" under its input box`;
   throw Object.assign(oatsError("E_SESSION_PROMPT_OPEN", `${name}: ${seen}, where this agent's model is "${opencodeShown(model)}", so nothing was sent: a message goes to the model opencode shows. Look at ${terminal}: close what is open there, or choose the agent's model again, or restart the agent; then send the input again`),
@@ -599,6 +604,11 @@ function opencodeScreenRefusal(home, name, shown, model, { pasted } = {}) {
 function retainedPromptError(home, instance, target, parentLineageCommitted, launchPrompts, harness) {
   if (harness === "opencode") {
     const name = instance ?? basename(home), found = launchPrompts.differed?.firstDifference;
+    const again = isFrameworkPair() ? `aweb start ${name}` : `oats session start --home ${shellWord(home)}`;
+    if (String(launchPrompts.reason).includes(OPENCODE_COLOUR_REASON)) return Object.assign(oatsError("E_SPAWN_INCOMPLETE", `${name}: opencode started on this agent's model, but ${OPENCODE_COLOUR_UNREAD}, so its task was not typed and opencode was stopped. ${OPENCODE_COLOUR_CAUSE}; then start it again: ${again}`), {
+      instance, home, launched: false,
+      details: { retained: true, unconfirmed: true, instance, home, launched: false, target, parentLineageCommitted, launchPrompts },
+    });
     const what = found?.found ? `opencode showed "${found.found}" under its input box and never "${found.expected}", this agent's model` : `opencode did not come to wait for a message on "${found?.expected ?? "this agent's model"}" (${launchPrompts.reason})`;
     return Object.assign(oatsError("E_SPAWN_INCOMPLETE", `${name}: ${what}, so its task was not typed and opencode was stopped: a message typed there would have gone to another model. Start it again: ${isFrameworkPair() ? `aweb start ${name}` : `oats session start --home ${shellWord(home)}`}. If it says this again, run opencode in a terminal and see what it shows`), {
       instance, home, launched: false,

@@ -378,7 +378,9 @@ Enter is pressed only once the box shows the paste. An empty box before the
 first message shows opencode's own words (`Ask anything…`), in grey: the
 colour is read, so the same words typed by a person are a draft, and where
 the colour cannot be read or is another one the box is taken to hold a
-draft. While the screen is so,
+draft. An opencode theme, or a terminal that changes opencode's colours,
+therefore stops every start and every wake: the refusal says so, and the
+remedy is to remove the theme from the agent user's opencode configuration. While the screen is so,
 `oats session inspect` answers `state: blocked` for the agent. The wake
 broker sends nothing to a blocked session: the mail stays unread, is offered
 again, and is delivered once the screen takes input; `aweb wake status`

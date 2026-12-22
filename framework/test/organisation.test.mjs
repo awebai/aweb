@@ -410,7 +410,7 @@ test("aweb starts opencode only with a named model and its provider's credential
   // model shown when it was submitted. It takes a bracketed paste as one message, and a complete
   // reply is an outbox entry. While the file \`other\` exists it shows its default model.
   const started = join(org.base, "opencode-started.jsonl");
-  const other = join(org.base, "opencode-other-model"), drawn = join(org.base, "opencode-drawn");
+  const other = join(org.base, "opencode-other-model"), drawn = join(org.base, "opencode-drawn"), themed = join(org.base, "opencode-other-colour");
   const opencode = writeFixtureExecutable(org.base, join(org.base, "opencode"), `#!${process.execPath}
 const fs = require('node:fs');
 const { createHash } = require('node:crypto');
@@ -427,7 +427,7 @@ let draft = '', pasting = false, applied = false, sent = 0, last;
 const shown = () => applied && !fs.existsSync(${JSON.stringify(other)}) ? configured : 'Big Pickle OpenCode';
 const draw = () => {
   // The placeholder in opencode's own colour; what is typed, in the box's.
-  const box = draft.includes('\\n') ? '[Pasted ~' + draft.split('\\n').length + ' lines]' : draft || (sent ? '' : '\\x1b[38;2;128;128;128mAsk anything… "Fix a TODO in the codebase"\\x1b[38;2;255;255;255m');
+  const box = draft.includes('\\n') ? '[Pasted ~' + draft.split('\\n').length + ' lines]' : draft || (sent ? '' : (fs.existsSync(${JSON.stringify(themed)}) ? '\\x1b[38;5;244m' : '\\x1b[38;2;128;128;128m') + 'Ask anything… "Fix a TODO in the codebase"' + '\\x1b[38;2;255;255;255m');
   last = shown();
   process.stdout.write('\\x1b[2J\\x1b[H' + ['fixture opencode', '', '  ┃', '  ┃  ' + box, '  ┃', '  ┃  Build · ' + last, '  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀', '  shift+tab agents  ctrl+p commands'].join('\\r\\n'));
   publish(${JSON.stringify(drawn)}, last);
@@ -571,7 +571,7 @@ process.stdin.on('data', keys => {
   await waitFor("the draft on screen", () => tmux("capture-pane", "-p", "-t", at).includes(draft));
   const { error: drafted } = run("session", "input", "--home", home, "--text-file", mail);
   assert.equal(drafted?.code, "E_SESSION_PROMPT_OPEN", JSON.stringify(drafted));
-  assert.match(drafted.message, /opencode's input box holds text, and an input would be joined to it and sent with it, so nothing was sent/);
+  assert.match(drafted.message, /opencode's input box shows its "Ask anything…" words in a colour that is not the one opencode 2\.6\.7 draws them in, so they cannot be told from words a person typed, so nothing was sent\..*if a person typed those words, send or clear them/);
   assert.equal(state(), "blocked");
   assert.equal(messages(home).length, 3);
   tmux("send-keys", "-t", at, "Enter");
@@ -616,6 +616,16 @@ process.stdin.on('data', keys => {
   await waitFor("the stopped opencode", () => !alive(starts()[3].pid));
   assert.equal(messages(home).length, 6, "nothing was typed into it");
   rmSync(other);
+  // An opencode that draws its placeholder in another colour (a theme, a terminal): an empty box
+  // cannot be told from typed words, so nothing is typed, and the refusal says the likely cause.
+  writeFileSync(themed, "");
+  const { error: coloured } = run("start", "worker");
+  assert.equal(coloured?.code, "E_SPAWN_INCOMPLETE", JSON.stringify(coloured));
+  assert.match(coloured.message, /opencode started on this agent's model, but opencode's input box shows its "Ask anything…" words in a colour that is not the one opencode 2\.6\.7 draws them in.*its task was not typed and opencode was stopped\. The likely cause is an opencode theme, or a terminal setting.*aweb start worker/);
+  assert.equal(starts().length, 5);
+  await waitFor("the stopped themed opencode", () => !alive(starts()[4].pid));
+  assert.equal(messages(home).length, 6, "nothing was typed into it");
+  rmSync(themed);
   succeeded("start", "worker");
   await waitFor("the task pointer of the start after the refused one", () => messages(home).length === 7);
   succeeded("stop", "worker");
@@ -626,7 +636,7 @@ process.stdin.on('data', keys => {
   const { error: emptied } = run("start", "worker");
   assert.equal(emptied?.code, "E_OPENCODE_CREDENTIAL_MISSING");
   assert.ok(emptied.message.includes(`The key file ${routerKey} is empty: put openrouter's API key in it`), emptied.message);
-  assert.equal(starts().length, 5);
+  assert.equal(starts().length, 6);
 });
 
 test("aweb spawns and stops a soul that declares Antigravity", { timeout: 60_000 }, async (t) => {
