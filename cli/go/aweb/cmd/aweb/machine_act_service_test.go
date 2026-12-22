@@ -63,6 +63,31 @@ func TestTheActServiceRecordIsWrittenOnceAndOnlyForHTTPS(t *testing.T) {
 	if err != nil || replaced.ServiceURL != "https://other.example.org" {
 		t.Fatalf("replace by name: %+v, %v", replaced, err)
 	}
+
+	// A machine nobody has been at has a service and no directory yet: the
+	// record holds the service alone, and the directory is set later with no
+	// replacement. Writing the service alone again never takes a directory
+	// away.
+	fresh := canonicalDir(t)
+	alone, err := writeActService(fresh, "https://example.org", "", false)
+	if err != nil || alone.ServiceURL != "https://example.org" || alone.Directory != "" {
+		t.Fatalf("a service alone: %+v, %v", alone, err)
+	}
+	if record, err := readActService(fresh); err != nil || record == nil || *record != alone {
+		t.Fatalf("read back %+v, %v", record, err)
+	}
+	set, err := writeActService(fresh, "https://example.org", directory, false)
+	if err != nil || set.Directory != directory {
+		t.Fatalf("its directory, set later: %+v, %v", set, err)
+	}
+	if again, err := writeActService(fresh, "https://example.org", "", false); err != nil || again != set {
+		t.Fatalf("the service alone again: %+v, %v", again, err)
+	}
+	other := canonicalDir(t)
+	writeFileMode(t, filepath.Join(other, orgDefinitionFile), "organization: other.example\n", 0o644)
+	if _, err := writeActService(fresh, "https://example.org", other, false); err == nil {
+		t.Fatal("another directory was written over the first")
+	}
 }
 
 // actRelay is a stand-in for the service that carries acts, which is not in
@@ -334,8 +359,13 @@ func TestRecordingTheSignInsServiceAsTheMachinesActService(t *testing.T) {
 	if err := os.Mkdir(sub, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if out := recordSignInActService(root, "https://app.example.org", canonicalDir(t)); out.ActService != "" || !strings.Contains(out.ActServiceNote, "aweb machine act-service https://app.example.org") {
+	// Outside an organisation's directory the service is recorded alone, and
+	// the person is told the command that sets the directory.
+	if out := recordSignInActService(root, "https://app.example.org", canonicalDir(t)); out.ActService != "https://app.example.org" || !strings.Contains(out.ActServiceNote, "aweb machine act-service https://app.example.org") {
 		t.Fatalf("outside an organisation's directory: %+v", out)
+	}
+	if record, err := readActService(root); err != nil || record == nil || record.Directory != "" {
+		t.Fatalf("recorded %+v, %v", record, err)
 	}
 	if out := recordSignInActService(root, "https://app.example.org", sub); out.ActService != "https://app.example.org" || out.ActServiceNote != "" {
 		t.Fatalf("in an organisation's directory: %+v", out)
@@ -346,5 +376,38 @@ func TestRecordingTheSignInsServiceAsTheMachinesActService(t *testing.T) {
 	// Another sign-in's service is not written over the first.
 	if out := recordSignInActService(root, "https://other.example.org", sub); out.ActService != "https://app.example.org" || !strings.Contains(out.ActServiceNote, "--replace") {
 		t.Fatalf("with a record there: %+v", out)
+	}
+}
+
+// A machine whose record names a service and no directory asks that service
+// and answers: a start is refused for the want of a directory, and the status
+// says how to set one.
+func TestAMachineWithAServiceAndNoDirectoryAsksAndAnswers(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newActWorld(t, ctx)
+	relay := newActRelay(t, w.machineKeyDID)
+	if _, err := writeActService(w.machine.Root, relay.server.URL, "", false); err != nil {
+		t.Fatal(err)
+	}
+	loop, state := w.loop(w.machine.Root)
+	act := w.start(nil)
+	relay.set(func(r *actRelay) { r.acts = []signedMachineAct{w.signed(w.ownerKey, act)} })
+	if wait := loop.round(ctx); wait != 0 {
+		t.Fatalf("with an answer to give, asks again after %s", wait)
+	}
+	loop.round(ctx)
+	if _, given := relay.calls(); len(given) != 1 || given[0].RequestID != act["request_id"] || given[0].Outcome != awid.MachineActRefused || given[0].Code != awid.MachineActNoOrganizationDirectory {
+		t.Fatalf("gave %+v", given)
+	}
+	if ran := w.runs(); ran != nil {
+		t.Fatalf("ran %q", ran)
+	}
+	if state.Service != relay.server.URL || state.Directory != "" || state.None != "" {
+		t.Fatalf("its status is %+v", state)
+	}
+	want := "It takes this machine's owner's requests from " + relay.server.URL + ". It has no organization's directory yet, so it starts no agent. To set one, in your organization's directory run: aweb machine act-service " + relay.server.URL + "\n"
+	if said := machineActsLines(state); said != want {
+		t.Fatalf("the status says %q", said)
 	}
 }

@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -62,6 +64,9 @@ type machineActs struct {
 	now       func() time.Time
 	logf      func(string, ...any)
 	keys      map[string]machineActOwnerKey
+	// described is what the framework last said the machine runs and
+	// offers, by owner.
+	described map[string]machineDescribed
 }
 
 type machineActOwnerKey struct {
@@ -81,10 +86,22 @@ type seenMachineAct struct {
 }
 
 // machineActRuns is what each act of the closed list runs, once every check
-// has passed. It returns the outcome, and the code of a refusal or failure.
-var machineActRuns = map[string]func(*machineActs, context.Context, *awid.MachineAct) (string, string){
-	"agent.start": (*machineActs).startAgent,
-	"agent.stop":  (*machineActs).stopAgent,
+// has passed. It returns the answer's outcome and what goes with it; the
+// machine fills in which act it answers, and signs.
+var machineActRuns = map[string]func(*machineActs, context.Context, *awid.MachineAct) awid.MachineActAnswer{
+	"agent.start": func(m *machineActs, ctx context.Context, act *awid.MachineAct) awid.MachineActAnswer {
+		return ran(m.startAgent(ctx, act))
+	},
+	"agent.stop": func(m *machineActs, ctx context.Context, act *awid.MachineAct) awid.MachineActAnswer {
+		return ran(m.stopAgent(ctx, act))
+	},
+	"machine.describe": (*machineActs).describe,
+}
+
+// ran is the answer of an act with an outcome and, for a refusal or a
+// failure, its code.
+func ran(outcome, code string) awid.MachineActAnswer {
+	return awid.MachineActAnswer{Outcome: outcome, Code: code}
 }
 
 // answer checks signed, runs it when every check passes and it was not seen
@@ -97,14 +114,15 @@ func (m *machineActs) answer(ctx context.Context, signed signedMachineAct) (_ si
 		return signedAnswer{}, false, err
 	}
 	signing := []byte(awid.MachineActPrefix + signed.Act)
-	answer := awid.MachineActAnswer{ActSHA256: awid.MachineActSHA256(signing), Machine: self.id}
-	sign := func(outcome, code string) (signedAnswer, error) {
-		answer.Outcome, answer.Code, answer.AnsweredAt = outcome, code, m.now().UTC().Format("2006-01-02T15:04:05Z")
+	requestID, digest := "", awid.MachineActSHA256(signing)
+	sign := func(answer awid.MachineActAnswer) (signedAnswer, error) {
+		answer.RequestID, answer.ActSHA256, answer.Machine = requestID, digest, self.id
+		answer.AnsweredAt = m.now().UTC().Format("2006-01-02T15:04:05Z")
 		text, signature, err := awid.SignMachineActAnswer(self.key, answer)
 		return signedAnswer{Answer: text, Signature: signature}, err
 	}
 	refuse := func(code string) (signedAnswer, bool, error) {
-		refused, err := sign(awid.MachineActRefused, code)
+		refused, err := sign(ran(awid.MachineActRefused, code))
 		return refused, false, err
 	}
 	// The act's own shape, before anything else is read.
@@ -112,7 +130,7 @@ func (m *machineActs) answer(ctx context.Context, signed signedMachineAct) (_ si
 	if err != nil {
 		return refuse(strictjson.Code(err))
 	}
-	answer.RequestID = act.RequestID
+	requestID = act.RequestID
 	if act.Machine != self.id {
 		return refuse(awid.MachineActNotThisMachine)
 	}
@@ -149,18 +167,18 @@ func (m *machineActs) answer(ctx context.Context, signed signedMachineAct) (_ si
 			return *record.Answer, true, nil
 		}
 		// Seen, and never answered: its run was interrupted.
-		kept, err := m.keep(act, record, sign, awid.MachineActFailed, machineActInterrupted)
+		kept, err := m.keep(act, record, sign, ran(awid.MachineActFailed, machineActInterrupted))
 		return kept, false, err
 	}
-	outcome, code := machineActRuns[act.Act](m, ctx, act)
-	m.logf("machine act %s: %s %s %s", act.RequestID, act.Act, outcome, code)
-	kept, err := m.keep(act, record, sign, outcome, code)
+	result := machineActRuns[act.Act](m, ctx, act)
+	m.logf("machine act %s: %s %s %s", act.RequestID, act.Act, result.Outcome, result.Code)
+	kept, err := m.keep(act, record, sign, result)
 	return kept, false, err
 }
 
 // keep signs the answer to act and keeps it in the act's record.
-func (m *machineActs) keep(act *awid.MachineAct, record seenMachineAct, sign func(string, string) (signedAnswer, error), outcome, code string) (signedAnswer, error) {
-	answer, err := sign(outcome, code)
+func (m *machineActs) keep(act *awid.MachineAct, record seenMachineAct, sign func(awid.MachineActAnswer) (signedAnswer, error), result awid.MachineActAnswer) (signedAnswer, error) {
+	answer, err := sign(result)
 	if err != nil {
 		return signedAnswer{}, err
 	}
@@ -330,7 +348,8 @@ type frameworkAnswer struct {
 	OK     bool            `json:"ok"`
 	Result json.RawMessage `json:"result"`
 	Error  *struct {
-		Code string `json:"code"`
+		Code    string `json:"code"`
+		Message string `json:"message"`
 	} `json:"error"`
 }
 
@@ -345,6 +364,9 @@ func (m *machineActs) runFramework(ctx context.Context, args ...string) framewor
 	if err != nil || json.Unmarshal(stdout, &answer) != nil {
 		m.logf("machine act: the framework's %s gave no answer (exit %d): %v %s", args[0], exit, err, strings.TrimSpace(string(stderr)))
 		return frameworkAnswer{}
+	}
+	if answer.Error != nil {
+		m.logf("machine act: the framework's %s refused %s: %s", args[0], answer.Error.Code, answer.Error.Message)
 	}
 	return answer
 }
@@ -369,10 +391,9 @@ type agentHere struct {
 	} `json:"capabilityMeta"`
 }
 
-// agent is the agent called name in the organisation's directory, if the
-// framework's status lists one; ok is false when the status could not be
-// read.
-func (m *machineActs) agent(ctx context.Context, name string) (found *agentHere, ok bool) {
+// agents is every agent the framework's status lists in the organisation's
+// directory; ok is false when the status could not be read.
+func (m *machineActs) agents(ctx context.Context) (found []agentHere, ok bool) {
 	ctx, cancel := context.WithTimeout(ctx, machineActRunLimit)
 	defer cancel()
 	stdout, _, _, err := captureFramework(ctx, m.framework, m.directory, nil, "status", "--json")
@@ -392,13 +413,20 @@ func (m *machineActs) agent(ctx context.Context, name string) (found *agentHere,
 		return nil, status.Error.Code == "E_NO_DEPLOYMENT"
 	}
 	for _, agent := range status.Agents {
-		for _, instance := range agent.Instances {
-			if instance.Instance == name {
-				return &instance, true
-			}
+		found = append(found, agent.Instances...)
+	}
+	return found, true
+}
+
+// agent is the agent called name there, if the status lists one.
+func (m *machineActs) agent(ctx context.Context, name string) (found *agentHere, ok bool) {
+	agents, ok := m.agents(ctx)
+	for _, agent := range agents {
+		if agent.Instance == name {
+			return &agent, ok
 		}
 	}
-	return nil, true
+	return nil, ok
 }
 
 // teamLabel is the framework's name, in the organisation's directory, for
@@ -420,6 +448,7 @@ func (m *machineActs) teamLabel(ctx context.Context, teamID string) (string, boo
 			return team.Name, true
 		}
 	}
+	m.logf("machine act: %s in %s declares no team %s", orgDefinitionFile, m.directory, teamID)
 	return "", false
 }
 
@@ -439,6 +468,9 @@ var machineActStartRefusals = map[string]string{
 // takes over a home another machine, team, soul or harness holds.
 func (m *machineActs) startAgent(ctx context.Context, act *awid.MachineAct) (string, string) {
 	name, soul, harness, teamID := act.String("name"), act.String("soul"), act.String("harness"), act.String("team_id")
+	if m.directory == "" {
+		return awid.MachineActRefused, awid.MachineActNoOrganizationDirectory
+	}
 	label, ok := m.teamLabel(ctx, teamID)
 	if !ok {
 		return awid.MachineActRefused, awid.MachineActTeamNotAllowed
@@ -483,6 +515,9 @@ func (m *machineActs) startAgent(ctx context.Context, act *awid.MachineAct) (str
 // this machine started it in that team and it runs.
 func (m *machineActs) stopAgent(ctx context.Context, act *awid.MachineAct) (string, string) {
 	name, teamID := act.String("name"), act.String("team_id")
+	if m.directory == "" {
+		return awid.MachineActRefused, awid.MachineActNoOrganizationDirectory
+	}
 	if _, ok := m.teamLabel(ctx, teamID); !ok {
 		return awid.MachineActRefused, awid.MachineActTeamNotAllowed
 	}
@@ -536,4 +571,131 @@ func failedBy(code string) (string, string) {
 		return awid.MachineActFailed, machineActUnanswered
 	}
 	return awid.MachineActFailed, code
+}
+
+// machineDescribed is what the framework said the machine runs and offers,
+// as a describe's body or the code of why there is none, and when it said so.
+type machineDescribed struct {
+	body []byte
+	code string
+	at   time.Time
+}
+
+// machineDescribeEvery is how often, at most, a describe reads the framework
+// for one owner: sooner, it seals what was last read.
+const machineDescribeEvery = time.Second
+
+// describe answers what the machine runs and offers, sealed to the act's
+// reply_key and bound to this act. It reads the framework and runs nothing.
+func (m *machineActs) describe(ctx context.Context, act *awid.MachineAct) awid.MachineActAnswer {
+	replyKey, err := act.ReplyKey()
+	if err != nil {
+		return ran(awid.MachineActRefused, awid.MachineActMalformed)
+	}
+	last, read := m.described[act.Owner]
+	if !read || m.now().Sub(last.at) >= machineDescribeEvery {
+		last = machineDescribed{at: m.now()}
+		last.body, last.code = m.description(ctx, act.Machine)
+		if m.described == nil {
+			m.described = map[string]machineDescribed{}
+		}
+		m.described[act.Owner] = last
+	}
+	if last.code != "" {
+		return ran(awid.MachineActFailed, last.code)
+	}
+	sealed, err := awid.SealMachineAct(replyKey, awid.MachineActSeal{ToPage: true, Machine: act.Machine, Owner: act.Owner, Act: act.Act, RequestID: act.RequestID}, last.body)
+	if err != nil {
+		return ran(awid.MachineActRefused, strictjson.Code(err))
+	}
+	return awid.MachineActAnswer{Outcome: awid.MachineActAnswered, Sealed: sealed}
+}
+
+// description is the body of a describe, as canonical JSON: the agents this
+// machine started in the organisation's directory, and the souls the
+// framework offers there, each with the harnesses it can start. Or the code
+// of why it cannot be given: what could not be read is never an empty list.
+func (m *machineActs) description(ctx context.Context, machine string) ([]byte, string) {
+	body := map[string]any{"agents": []any{}, "souls": []any{}}
+	if m.directory == "" {
+		body["reason"] = awid.MachineActNoOrganizationDirectory
+	} else {
+		found, ok := m.agents(ctx)
+		if !ok {
+			return nil, awid.MachineActStatusUnavailable
+		}
+		agents := []any{}
+		for _, agent := range found {
+			binding := agent.CapabilityMeta.Messaging.Binding
+			if binding.Issuer.ID != machine {
+				continue
+			}
+			if agent.Running == nil {
+				return nil, awid.MachineActStatusUnavailable
+			}
+			agents = append(agents, map[string]any{"name": agent.Instance, "soul": agent.Soul, "harness": agent.Harness, "team_id": binding.Team.ID, "running": *agent.Running})
+		}
+		souls, ok := m.souls(ctx)
+		if !ok {
+			return nil, awid.MachineActStatusUnavailable
+		}
+		body["agents"], body["souls"] = agents, souls
+	}
+	text, err := strictjson.Canonical(body)
+	if err != nil {
+		m.logf("machine act: what the framework lists cannot be described: %v", err)
+		return nil, awid.MachineActStatusUnavailable
+	}
+	if len(text) > awid.MachineActSealedMax {
+		return nil, awid.MachineActTooLarge
+	}
+	return text, ""
+}
+
+// souls is the souls the framework offers in the organisation's directory,
+// by name, each with the teams that offer it there and the harness it
+// declares, when the framework here knows that harness: so none is offered
+// that a start would refuse as unsupported.
+func (m *machineActs) souls(ctx context.Context) ([]any, bool) {
+	ctx, cancel := context.WithTimeout(ctx, machineActRunLimit)
+	defer cancel()
+	var kernel struct {
+		Harnesses []string `json:"harnesses"`
+	}
+	stdout, _, _, err := captureFramework(ctx, m.framework, m.directory, nil, "--version", "--json")
+	if err != nil || json.Unmarshal(stdout, &kernel) != nil {
+		return nil, false
+	}
+	var offered struct {
+		Souls []struct {
+			Name  string `json:"name"`
+			Teams []struct {
+				Team string `json:"team"`
+			} `json:"teams"`
+			Launch struct {
+				Effective struct {
+					Harness string `json:"harness"`
+				} `json:"effective"`
+			} `json:"launch"`
+		} `json:"souls"`
+	}
+	listed := m.runFramework(ctx, "souls", "--json")
+	if !listed.OK || json.Unmarshal(listed.Result, &offered) != nil {
+		return nil, false
+	}
+	sort.Slice(offered.Souls, func(i, j int) bool { return offered.Souls[i].Name < offered.Souls[j].Name })
+	souls := []any{}
+	for _, soul := range offered.Souls {
+		harnesses := []any{}
+		if slices.Contains(kernel.Harnesses, soul.Launch.Effective.Harness) {
+			harnesses = append(harnesses, soul.Launch.Effective.Harness)
+		}
+		teams := []any{}
+		for _, team := range soul.Teams {
+			teams = append(teams, team.Team)
+		}
+		sort.Slice(teams, func(i, j int) bool { return teams[i].(string) < teams[j].(string) })
+		souls = append(souls, map[string]any{"soul": soul.Name, "harnesses": harnesses, "team_ids": teams})
+	}
+	return souls, true
 }
