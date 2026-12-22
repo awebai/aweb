@@ -50,6 +50,17 @@ func machineActStop() map[string]any {
 
 // machineActWith is act with key set to value, or without key when value is
 // nil.
+// machineActReplyKeyText is an X25519 public key as an act carries it.
+const machineActReplyKeyText = "jkx0xYHzpBDYFNb6G8v9YU/AJF1JGhD/8035WWfkaAQ"
+
+func machineActDescribe() map[string]any {
+	act := machineActStop()
+	delete(act, "team_id")
+	delete(act, "name")
+	act["act"], act["reply_key"] = "machine.describe", machineActReplyKeyText
+	return act
+}
+
 func machineActWith(act map[string]any, key string, value any) map[string]any {
 	if value == nil {
 		delete(act, key)
@@ -64,6 +75,9 @@ func machineActWith(act map[string]any, key string, value any) map[string]any {
 func machineActMalformed() map[string]map[string]any {
 	return map[string]map[string]any{
 		"unknown_act":              machineActWith(machineActStart(), "act", "agent.restart"),
+		"describe_without_a_key":   machineActWith(machineActDescribe(), "reply_key", nil),
+		"describe_with_a_team":     machineActWith(machineActDescribe(), "team_id", "product:example.com"),
+		"describe_a_padded_key":    machineActWith(machineActDescribe(), "reply_key", machineActReplyKeyText+"="),
 		"a_sign_in_act_not_built":  machineActWith(machineActStop(), "act", "harness.logout"),
 		"wrong_version":            machineActWith(machineActStart(), "v", int64(2)),
 		"wrong_type":               machineActWith(machineActStart(), "type", "aweb.owner-act"),
@@ -107,7 +121,7 @@ func buildMachineActVector(t *testing.T) map[string]any {
 	for _, c := range []struct {
 		name string
 		act  map[string]any
-	}{{"agent_start", machineActStart()}, {"agent_stop", machineActStop()}} {
+	}{{"agent_start", machineActStart()}, {"agent_stop", machineActStop()}, {"machine_describe", machineActDescribe()}} {
 		signing, signature, err := SignMachineAct(ownerKey(machineActOwnerSeed), c.act)
 		if err != nil {
 			t.Fatal(err)
@@ -157,10 +171,20 @@ func buildMachineActVector(t *testing.T) map[string]any {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The sealed text is of a seal's shape only: machine-act-seal-v1.json
+	// has the seal itself.
+	sealed, sealedSignature, err := SignMachineActAnswer(ownerKey(machineActMachineSeed), MachineActAnswer{
+		RequestID: machineActRequest, ActSHA256: MachineActSHA256(signing), Machine: machineActMachine,
+		Outcome: MachineActAnswered, Sealed: base64.RawStdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 60)), AnsweredAt: machineActNow,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	return map[string]any{
-		"list_prefix": MachineActListPrefix,
-		"list":        map[string]any{"statement": list, "signature_b64": listSignature, "machine_key_did": ownerDID(machineActMachineSeed)},
-		"name":        "machine-act-v1", "status": "experimental",
+		"sealed_answer": map[string]any{"answer": sealed, "signature_b64": sealedSignature, "machine_key_did": ownerDID(machineActMachineSeed)},
+		"list_prefix":   MachineActListPrefix,
+		"list":          map[string]any{"statement": list, "signature_b64": listSignature, "machine_key_did": ownerDID(machineActMachineSeed)},
+		"name":          "machine-act-v1", "status": "experimental",
 		"scheme":         "Ed25519 over the prefix followed by the canonical JSON; signatures are unpadded standard base64",
 		"act_prefix":     MachineActPrefix,
 		"answer_prefix":  MachineActAnswerPrefix,
@@ -252,7 +276,7 @@ func TestMachineActVectorCases(t *testing.T) {
 	if err := json.Unmarshal(data, &vector); err != nil {
 		t.Fatal(err)
 	}
-	if len(vector.Positive) != 2 || len(vector.Negative) < len(machineActMalformed())+5 {
+	if len(vector.Positive) != 3 || len(vector.Negative) < len(machineActMalformed())+5 {
 		t.Fatalf("the vector has %d positive and %d negative cases", len(vector.Positive), len(vector.Negative))
 	}
 	read := func(c vectorCase) (*MachineAct, error) {
@@ -272,8 +296,13 @@ func TestMachineActVectorCases(t *testing.T) {
 			t.Fatalf("%s: %v", c.Name, err)
 		}
 		if act.SHA256 != c.SHA256 || act.Act != c.Act["act"] || act.Machine != machineActMachine || act.Owner != machineActOwner ||
-			act.RequestID != machineActRequest || act.String("name") != "dev-1" || act.String("team_id") != "product:example.com" {
+			act.RequestID != machineActRequest {
 			t.Fatalf("%s read as %+v", c.Name, act)
+		}
+		for name, value := range c.Act {
+			if text, ok := value.(string); ok && act.String(name) != text {
+				t.Fatalf("%s: its %s read as %q, want %q", c.Name, name, act.String(name), text)
+			}
 		}
 	}
 	for _, c := range vector.Negative {
@@ -406,6 +435,75 @@ func TestMachineActAnswerIsReadOnlyUnderTheMachinesKey(t *testing.T) {
 	} {
 		if _, _, err := SignMachineActAnswer(key, bad); err == nil {
 			t.Fatalf("signed %s", name)
+		}
+	}
+}
+
+// An answer to a read carries its body sealed, and only such an answer does.
+func TestMachineActAnswerCarriesASealedBodyOnlyWhenAnswered(t *testing.T) {
+	key := ownerKey(machineActMachineSeed)
+	did := ComputeDIDKey(key.Public().(ed25519.PublicKey))
+	sealed := base64.RawStdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 60))
+	given := MachineActAnswer{RequestID: machineActRequest, ActSHA256: MachineActSHA256([]byte("act")), Machine: machineActMachine, Outcome: MachineActAnswered, Sealed: sealed, AnsweredAt: machineActNow}
+	text, signature, err := SignMachineActAnswer(key, given)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if read, err := VerifyMachineActAnswer(text, signature, did); err != nil || *read != given {
+		t.Fatalf("read %+v, %v", read, err)
+	}
+	// Answered with nothing sealed is an answer too.
+	bare := given
+	bare.Sealed = ""
+	if _, _, err := SignMachineActAnswer(key, bare); err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(*MachineActAnswer){
+		"sealed with started":   func(a *MachineActAnswer) { a.Outcome = MachineActStarted },
+		"sealed with a refusal": func(a *MachineActAnswer) { a.Outcome, a.Code = MachineActRefused, MachineActExpired },
+		"answered with a code":  func(a *MachineActAnswer) { a.Code = MachineActExpired },
+		"padded":                func(a *MachineActAnswer) { a.Sealed = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 61)) },
+		"the URL alphabet": func(a *MachineActAnswer) {
+			a.Sealed = base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{255}, 60))
+		},
+		"shorter than a seal": func(a *MachineActAnswer) {
+			a.Sealed = base64.RawStdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 47))
+		},
+		"longer than a sealed 64K": func(a *MachineActAnswer) {
+			a.Sealed = base64.RawStdEncoding.EncodeToString(bytes.Repeat([]byte{7}, MachineActSealedMax+49))
+		},
+	} {
+		changed := given
+		change(&changed)
+		if _, _, err := SignMachineActAnswer(key, changed); err == nil {
+			t.Errorf("%s: signed", name)
+		}
+	}
+}
+
+// machine.describe carries the key its answer is sealed to, and no team.
+func TestMachineDescribeCarriesAReplyKeyAndNoTeam(t *testing.T) {
+	signing, _, err := SignMachineAct(ownerKey(machineActOwnerSeed), machineActDescribe())
+	if err != nil {
+		t.Fatal(err)
+	}
+	act, err := ReadMachineAct(signing)
+	if err != nil || act.Act != "machine.describe" {
+		t.Fatalf("read %+v, %v", act, err)
+	}
+	if key, err := act.ReplyKey(); err != nil || len(key) != 32 {
+		t.Fatalf("its reply key: %d bytes, %v", len(key), err)
+	}
+	for name, act := range map[string]map[string]any{
+		"no reply_key":        machineActWith(machineActDescribe(), "reply_key", nil),
+		"a team":              machineActWith(machineActDescribe(), "team_id", "product:example.com"),
+		"a padded key":        machineActWith(machineActDescribe(), "reply_key", machineActReplyKeyText+"="),
+		"a short key":         machineActWith(machineActDescribe(), "reply_key", machineActReplyKeyText[:42]),
+		"a key of loose bits": machineActWith(machineActDescribe(), "reply_key", machineActReplyKeyText[:42]+"R"),
+		"a start with a key":  machineActWith(machineActStart(), "reply_key", machineActReplyKeyText),
+	} {
+		if _, _, err := SignMachineAct(ownerKey(machineActOwnerSeed), act); strictjson.Code(err) != MachineActMalformed {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 }

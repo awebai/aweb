@@ -7,9 +7,11 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -191,6 +193,52 @@ func TestAnOwnersActsRunTheRealFramework(t *testing.T) {
 		is("a start of the stopped agent", start("rev-2", "reviewer", "claude"), awid.MachineActFailed, "E_RUNTIME_ENDPOINT_UNKNOWN")
 		is("its name for another harness", start("rev-2", "reviewer", "codex"), awid.MachineActRefused, awid.MachineActNameTaken)
 		is("a stop of a stopped agent", stopAgent("rev-2"), awid.MachineActRefused, awid.MachineActNotRunning)
+
+		// A describe reads the framework and changes nothing: every file of
+		// every home is as it was.
+		homes := func() map[string]string {
+			t.Helper()
+			files := map[string]string{}
+			err := filepath.WalkDir(filepath.Join(w.directory, "agents"), func(path string, entry os.DirEntry, err error) error {
+				if err != nil {
+					return err
+				}
+				info, err := entry.Info()
+				if err != nil {
+					return err
+				}
+				files[path] = fmt.Sprintf("%s %d %s", info.Mode(), info.Size(), info.ModTime().Format(time.RFC3339Nano))
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return files
+		}
+		before := homes()
+		answer, described := a.describes(ctx)
+		is("a describe", answer, awid.MachineActAnswered, "")
+		agents := []any{map[string]any{"name": "rev-2", "soul": "reviewer", "harness": "claude", "team_id": a.team(), "running": false}}
+		if !reflect.DeepEqual(described["agents"], agents) {
+			t.Fatalf("described the agents %v, want %v", described["agents"], agents)
+		}
+		// The organisation's own soul, in the team that offers it, among the
+		// souls the framework's packages bring.
+		offered := false
+		for _, soul := range described["souls"].([]any) {
+			offered = offered || reflect.DeepEqual(soul, map[string]any{"soul": "reviewer", "harnesses": []any{"claude"}, "team_ids": []any{a.team()}})
+		}
+		if !offered {
+			t.Fatalf("described the souls %v, without reviewer in %s", described["souls"], a.team())
+		}
+		if after := homes(); !reflect.DeepEqual(after, before) {
+			for path, was := range before {
+				if after[path] != was {
+					t.Errorf("%s was %s and is %s", path, was, after[path])
+				}
+			}
+			t.Fatalf("a describe changed the homes: %d files before, %d after", len(before), len(after))
+		}
 		return
 	}
 

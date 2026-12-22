@@ -47,7 +47,9 @@ const (
 )
 
 // actService is the record: the service's origin, and the organisation's
-// directory the machine runs its owner's acts in.
+// directory the machine runs its owner's acts in. A machine nobody has been
+// at has a service and no directory yet: it asks and answers, and starts no
+// agent.
 type actService struct {
 	Version    int    `json:"version"`
 	ServiceURL string `json:"service_url"`
@@ -65,35 +67,44 @@ func readActService(root string) (*actService, error) {
 		return nil, err
 	}
 	var record actService
-	if err := json.Unmarshal(data, &record); err != nil || record.Version != 1 || record.ServiceURL == "" || record.Directory == "" {
+	if err := json.Unmarshal(data, &record); err != nil || record.Version != 1 || record.ServiceURL == "" {
 		return nil, fmt.Errorf("%s is not a record of this machine's act service", filepath.Join(root, standinghome.ActServiceFile))
 	}
 	return &record, nil
 }
 
 // writeActService is the one writer of the record. url is an https origin
-// (http for a loopback host, as a team's server URL), and dir is in an
-// organisation's directory, whose root it records. A record that names
-// another service or directory is replaced only when replace says so.
+// (http for a loopback host, as a team's server URL). dir, when given, is in
+// an organisation's directory, whose root it records; with none the service
+// is recorded alone, and a directory already recorded for it stays. A record
+// that names another service, or another directory, is replaced only when
+// replace says so.
 func writeActService(root, url, dir string, replace bool) (actService, error) {
 	canonical, origin, err := awid.CanonicalTeamServerURL(url)
 	if err != nil || canonical != origin || canonical != url {
 		return actService{}, refuse(codeActServiceInvalid, "the service is an https origin, as https://app.example.org, with no path: %q is not", url)
 	}
-	directory, in := organizationDirectoryOf(dir)
-	if _, err := os.Stat(filepath.Join(directory, orgDefinitionFile)); !in || err != nil {
-		return actService{}, refuse(codeActServiceDirectory, "%s is not in an organization's directory: run this where its %s is", dir, orgDefinitionFile)
+	record := actService{Version: 1, ServiceURL: origin}
+	if dir != "" {
+		directory, in := organizationDirectoryOf(dir)
+		if _, err := os.Stat(filepath.Join(directory, orgDefinitionFile)); !in || err != nil {
+			return actService{}, refuse(codeActServiceDirectory, "%s is not in an organization's directory: run this where its %s is", dir, orgDefinitionFile)
+		}
+		record.Directory = directory
 	}
-	record := actService{Version: 1, ServiceURL: origin, Directory: directory}
 	existing, err := readActService(root)
 	if err != nil && !replace {
 		return actService{}, err
 	}
-	if existing != nil && *existing == record {
-		return record, nil
+	if existing != nil && existing.ServiceURL == record.ServiceURL && (record.Directory == "" || record.Directory == existing.Directory) {
+		return *existing, nil
 	}
-	if existing != nil && !replace {
-		return actService{}, refuse(codeActServiceSet, "this machine already takes its owner's requests from %s, for the organization in %s; to change that, run again with --replace", existing.ServiceURL, existing.Directory)
+	if existing != nil && !replace && (existing.ServiceURL != record.ServiceURL || existing.Directory != "") {
+		where := ""
+		if existing.Directory != "" {
+			where = ", for the organization in " + existing.Directory
+		}
+		return actService{}, refuse(codeActServiceSet, "this machine already takes its owner's requests from %s%s; to change that, run again with --replace", existing.ServiceURL, where)
 	}
 	data, err := json.Marshal(record)
 	if err != nil {
@@ -121,17 +132,23 @@ func (o machineActServiceOutput) lines() string {
 }
 
 // recordSignInActService records origin, the service of the sign-in that
-// added the machine in root, as its act service for the organisation's
-// directory dir is in. It never replaces a record, and a machine added
-// outside an organisation's directory has none until its person sets one.
+// added the machine in root, as its act service, for the organisation's
+// directory dir is in when it is in one. It never replaces a record, and it
+// says what is left for the person to do.
 func recordSignInActService(root, origin, dir string) machineActServiceOutput {
-	record, err := writeActService(root, origin, dir, false)
-	if err == nil {
-		return machineActServiceOutput{ActService: record.ServiceURL}
-	}
 	set := "aweb machine act-service " + origin
+	if _, in := organizationDirectoryOf(dir); !in {
+		dir = ""
+	}
+	record, err := writeActService(root, origin, dir, false)
 	var refused *refusal
-	if errors.As(err, &refused) && refused.code == codeActServiceSet {
+	switch {
+	case err == nil && record.Directory == "":
+		return machineActServiceOutput{ActService: record.ServiceURL,
+			ActServiceNote: "It starts no agent for them yet: it has no organization's directory. In your organization's directory, run:\n\n  " + set + "\n"}
+	case err == nil:
+		return machineActServiceOutput{ActService: record.ServiceURL}
+	case errors.As(err, &refused) && refused.code == codeActServiceSet:
 		if existing, readErr := readActService(root); readErr == nil && existing != nil {
 			return machineActServiceOutput{ActService: existing.ServiceURL,
 				ActServiceNote: "It was set to take your requests from there before. To take them from " + origin + " instead, in your organization's directory run:\n\n  " + set + " --replace\n"}
@@ -221,6 +238,8 @@ func (l *machineActLoop) say(state wake.MachineActsStatus) {
 		l.logf("machine acts: asks no service: %s", state.None)
 	case state.LastError != "":
 		l.logf("machine acts: %s", state.LastError)
+	case state.Directory == "":
+		l.logf("machine acts: asks %s, with no organization's directory yet", state.Service)
 	default:
 		l.logf("machine acts: asks %s, for the organization in %s", state.Service, state.Directory)
 	}
@@ -356,6 +375,9 @@ func machineActsLines(acts *wake.MachineActsStatus) string {
 		return "It takes no requests for this machine: " + acts.None + ".\n"
 	}
 	text := "It takes this machine's owner's requests from " + acts.Service + ", for the organization in " + acts.Directory + ".\n"
+	if acts.Directory == "" {
+		text = "It takes this machine's owner's requests from " + acts.Service + ". It has no organization's directory yet, so it starts no agent. To set one, in your organization's directory run: aweb machine act-service " + acts.Service + "\n"
+	}
 	if acts.LastError != "" {
 		text += "Its last error asking for them, at " + acts.LastErrorAt.Format(time.RFC3339) + ": " + acts.LastError + "\n"
 	}

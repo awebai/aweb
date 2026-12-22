@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"regexp"
 	"time"
@@ -43,7 +44,10 @@ const (
 	MachineActSoulUnknown         = "soul_unknown"
 	MachineActAlreadyRunning      = "already_running"
 	MachineActNameTaken           = "name_taken"
-	MachineActNotRunning          = "not_running"
+	// A machine whose record names no organisation's directory yet runs no
+	// agent.
+	MachineActNoOrganizationDirectory = "no_organization_directory"
+	MachineActNotRunning              = "not_running"
 )
 
 // The outcomes of an agent act.
@@ -52,6 +56,16 @@ const (
 	MachineActStopped = "stopped"
 	MachineActRefused = "refused"
 	MachineActFailed  = "failed"
+	// MachineActAnswered is the outcome of an act that asks: its answer is
+	// the body, sealed to the act's reply_key.
+	MachineActAnswered = "answered"
+)
+
+// The codes of a describe that failed: the framework's status could not be
+// read, which is not "no agents", or the body is more than an answer holds.
+const (
+	MachineActStatusUnavailable = "status_unavailable"
+	MachineActTooLarge          = "too_large"
 )
 
 var (
@@ -60,6 +74,9 @@ var (
 	machineActSoul    = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}(/[a-z0-9][a-z0-9._-]{0,63})?$`)
 	machineActHarness = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 	machineActName    = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$`)
+	// machineActReplyKey is an X25519 public key: 32 bytes in unpadded
+	// standard base64.
+	machineActReplyKey = regexp.MustCompile(`^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]$`)
 	// A refusal carries one of the codes above; a failure may carry the framework's own code, as it gives it.
 	machineActCode = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,63}$`)
 )
@@ -82,6 +99,12 @@ var machineActs = map[string]ownerSubject{
 		fields:   map[string]ownerField{"team_id": ownerString(ownerTeamID), "name": ownerString(machineActName)},
 		required: []string{"team_id", "name"},
 	},
+	// What the machine runs and offers, for its owner's page: a read, with
+	// no team to act in, answered sealed to reply_key.
+	"machine.describe": {
+		fields:   map[string]ownerField{"reply_key": ownerString(machineActReplyKey)},
+		required: []string{"reply_key"},
+	},
 }
 
 // MachineAct is an act whose shape has been read. Nothing in it is authority
@@ -103,6 +126,15 @@ type MachineAct struct {
 func (a *MachineAct) String(name string) string {
 	value, _ := a.Fields[name].(string)
 	return value
+}
+
+// ReplyKey is the X25519 public key the act's answer is sealed to.
+func (a *MachineAct) ReplyKey() ([]byte, error) {
+	key, err := base64.RawStdEncoding.Strict().DecodeString(a.String("reply_key"))
+	if err != nil || len(key) != 32 {
+		return nil, strictjson.Refuse(MachineActMalformed, "reply_key")
+	}
+	return key, nil
 }
 
 // ExpiresAt is when the act ends.
@@ -248,12 +280,32 @@ type MachineActAnswer struct {
 	Outcome    string
 	Code       string
 	AnsweredAt string
+	// Sealed is the body of an answered act, sealed to the act's reply_key
+	// (SealMachineAct): the signature covers the ciphertext.
+	Sealed string
+}
+
+// MachineActSealedMax is the most a sealed body holds before it is sealed.
+const MachineActSealedMax = 64 << 10
+
+// validMachineActSealed reports whether sealed has a seal's shape: unpadded
+// standard base64 of a sender's key, a tag and at most MachineActSealedMax
+// bytes.
+func validMachineActSealed(sealed string) bool {
+	if len(sealed) > base64.RawStdEncoding.EncodedLen(MachineActSealedMax+machineActSealOverhead) {
+		return false
+	}
+	raw, err := base64.RawStdEncoding.Strict().DecodeString(sealed)
+	return err == nil && len(raw) >= machineActSealOverhead
 }
 
 func (a MachineActAnswer) fields() (map[string]any, error) {
 	coded := a.Outcome == MachineActRefused || a.Outcome == MachineActFailed
-	if !coded && a.Outcome != MachineActStarted && a.Outcome != MachineActStopped {
+	if !coded && a.Outcome != MachineActStarted && a.Outcome != MachineActStopped && a.Outcome != MachineActAnswered {
 		return nil, strictjson.Refuse("invalid_value", "outcome")
+	}
+	if a.Sealed != "" && (a.Outcome != MachineActAnswered || !validMachineActSealed(a.Sealed)) {
+		return nil, strictjson.Refuse("invalid_value", "sealed")
 	}
 	if coded != (a.Code != "") || (coded && !machineActCode.MatchString(a.Code)) {
 		return nil, strictjson.Refuse("invalid_value", "code")
@@ -268,6 +320,9 @@ func (a MachineActAnswer) fields() (map[string]any, error) {
 	}
 	if coded {
 		f["code"] = a.Code
+	}
+	if a.Sealed != "" {
+		f["sealed"] = a.Sealed
 	}
 	return f, nil
 }
@@ -296,13 +351,13 @@ func VerifyMachineActAnswer(text, signature, machineDIDKey string) (*MachineActA
 	if err != nil {
 		return nil, err
 	}
-	if err := ownerKeys(f, "", []string{"v", "act_sha256", "machine", "outcome", "answered_at"}, []string{"request_id", "code"}); err != nil {
+	if err := ownerKeys(f, "", []string{"v", "act_sha256", "machine", "outcome", "answered_at"}, []string{"request_id", "code", "sealed"}); err != nil {
 		return nil, err
 	}
 	text1 := func(name string) string { s, _ := f[name].(string); return s }
 	answer := MachineActAnswer{
 		RequestID: text1("request_id"), ActSHA256: text1("act_sha256"), Machine: text1("machine"),
-		Outcome: text1("outcome"), Code: text1("code"), AnsweredAt: text1("answered_at"),
+		Outcome: text1("outcome"), Code: text1("code"), AnsweredAt: text1("answered_at"), Sealed: text1("sealed"),
 	}
 	again, err := answer.fields()
 	if err != nil {
