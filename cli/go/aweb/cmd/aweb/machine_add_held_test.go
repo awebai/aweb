@@ -9,12 +9,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/founderauth"
 	"github.com/awebai/aw/aweb/internal/personlocal"
@@ -29,12 +31,15 @@ import (
 // stack registry itself. The wire is the one agreed with the service
 // (machine/prepare, machine/issue).
 type heldPersonService struct {
-	t        *testing.T
-	person   personWorld
-	origin   string
-	resolver awid.TXTResolver
-	mu       sync.Mutex
-	scopes   []any
+	t      *testing.T
+	person personWorld
+	// invitations and issuance are the service's own records.
+	invitations awconfig.IDInvitationFileStore
+	issuance    awconfig.IDIssuanceFileStore
+	origin      string
+	resolver    awid.TXTResolver
+	mu          sync.Mutex
+	scopes      []any
 	// invitation, request and approved are the one machine request of the
 	// session, as the service keeps it.
 	invitation string
@@ -49,15 +54,28 @@ type heldPersonService struct {
 
 const heldApproveURL = "https://dashboard.example.test/machines/approve/7f3a"
 
-func (h *heldPersonService) signer() issuerSelection {
-	p := &personSelection{ID: h.person.Person.StableID, Domain: h.person.Domain, Show: io.Discard,
-		Keychain: h.person.Keychain,
-		Prompt:   func(string) ([]byte, error) { return []byte(personPassphrase), nil },
-		Terminal: func() error { return nil },
-		// The person's click in the browser.
-		Confirm: func(string) (bool, error) { return true, nil },
+func (h *heldPersonService) parent() map[string]any {
+	return map[string]any{"kind": "identity", "id": h.person.Person.StableID}
+}
+
+// approve signs the machine's request as the person, with the service's copy
+// of their key, as aweb's own approval does (approveIDChild): the person's
+// chain read and checked current first, then the certificate.
+func (h *heldPersonService) approve(ctx context.Context) ([]byte, error) {
+	person, err := loadHumanParent(h.person.Domain, h.person.Person.StableID)
+	if err != nil {
+		return nil, err
 	}
-	return issuerSelection{Person: p}
+	status, err := pinnedStatus(ctx, h.resolver, h.person.Domain, h.person.Person.RegistryURL)
+	if err != nil {
+		return nil, err
+	}
+	subject := awid.IDChainSubject{ID: h.person.Person.StableID, DIDKey: h.person.Person.DIDKey}
+	evidence := status.IDChainEvidence(ctx, person.chain, subject, h.person.Domain)
+	sign := awid.HumanSigner(h.person.Keychain, h.person.Person.StableID, "the service signs the machine", func(string) ([]byte, error) { return []byte(personPassphrase), nil })
+	// The person's click in the browser is the approval.
+	return awid.ApproveIDChildRequest(h.invitations, h.issuance, h.request, awid.IDHumanApproval{Interactive: true, Confirmed: true},
+		person.chain["certificates"].([]any), evidence, sign, time.Now())
 }
 
 func (h *heldPersonService) serve(w http.ResponseWriter, r *http.Request) {
@@ -99,13 +117,19 @@ func (h *heldPersonService) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.Unmarshal(raw, &body)
 		if h.invitation == "" {
-			made, err := executeIDChildInvite(r.Context(), h.signer(), idChildInviteRequest{Kind: "agent", Recipient: body.ID, SubjectID: body.ID, SubjectKey: body.Key, Expires: time.Hour, Resolver: h.resolver})
+			id, err := awid.GenerateUUID4()
 			if err != nil {
-				h.t.Errorf("the service invites the machine: %v", err)
-				reply(http.StatusConflict, map[string]any{"code": "invitation_subject_mismatch"})
+				h.t.Error(err)
+				reply(http.StatusInternalServerError, nil)
 				return
 			}
-			h.invitation, h.key = made.InvitationID, body.Key
+			if err := h.invitations.PutInvitation(&awid.IDInvitation{InvitationID: id, Mode: awid.IDInvitationSelfCustodial, Parent: h.parent(), Domain: h.person.Domain,
+				Kind: "agent", Recipient: body.ID, ExpiresAt: time.Now().Add(time.Hour).UTC().Format("2006-01-02T15:04:05Z"), Subject: &awid.IDInvitationSubject{ID: body.ID, Key: body.Key}}); err != nil {
+				h.t.Errorf("the service invites the machine: %v", err)
+				reply(http.StatusInternalServerError, nil)
+				return
+			}
+			h.invitation, h.key = id, body.Key
 		}
 		reply(http.StatusOK, map[string]any{"invitation": map[string]any{
 			"invitation_id": h.invitation, "parent": map[string]any{"kind": "identity", "id": h.person.Person.StableID},
@@ -122,13 +146,13 @@ func (h *heldPersonService) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if h.request == "" {
-			received, err := executeIDChildReceive(r.Context(), h.signer(), request, h.resolver)
+			received, err := awid.ReceiveIDChildRequest(h.invitations, h.parent(), request)
 			if err != nil {
 				h.t.Errorf("the service receives the machine's request: %v", err)
 				reply(http.StatusConflict, map[string]any{"code": "invitation_subject_mismatch"})
 				return
 			}
-			h.request = received.RequestID
+			h.request = received.Request.RequestID
 		}
 		pending()
 	case "GET " + sessionPath + "/machine/issue":
@@ -139,7 +163,7 @@ func (h *heldPersonService) serve(w http.ResponseWriter, r *http.Request) {
 			pending()
 			return
 		}
-		response, _, err := approveIDChild(r.Context(), h.signer(), h.request, h.resolver, nil)
+		response, err := h.approve(r.Context())
 		if err != nil {
 			h.t.Errorf("the service signs the machine: %v", err)
 			reply(http.StatusConflict, map[string]any{"code": "approval_refused"})
@@ -157,25 +181,49 @@ func (h *heldPersonService) serve(w http.ResponseWriter, r *http.Request) {
 // whose key the service holds, and returns the selection it leaves.
 func signInHeld(t *testing.T, ctx context.Context, h *heldPersonService) personlocal.Selection {
 	t.Helper()
+	// A newcomer's machine has nobody signed in yet; the world's founder is
+	// forgotten here, so the sign-in selects the held person.
+	selected, err := awconfig.PathInUserState("selected-person", "selected.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(selected); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
 	peer := httptest.NewServer(http.HandlerFunc(h.serve))
 	t.Cleanup(peer.Close)
 	h.origin = peer.URL
-	p, err := founderauth.Open(founderauth.Options{Origin: peer.URL, Address: "bea@example.test", Home: filepath.Join(canonicalDir(t), "sign-in"),
+	h.invitations = awconfig.IDInvitationFileStore{Dir: filepath.Join(canonicalDir(t), "service-invitations")}
+	h.issuance = awconfig.IDIssuanceFileStore{Dir: filepath.Join(canonicalDir(t), "service-issuance")}
+	p, err := founderauth.Open(founderauth.Options{Origin: peer.URL, Address: "bea@example.test",
 		Registry: h.person.Person.RegistryURL, IssuerDomain: h.person.Domain, Resolver: h.resolver, Client: peer.Client()})
 	if err != nil {
 		t.Fatalf("open the sign-in: %v", err)
 	}
-	defer p.Close()
 	if err := p.LoginSession(ctx, func(context.Context) (string, error) { return "68195342", nil }); err != nil {
 		t.Fatalf("the sign-in of a person whose key the service holds: %v", err)
 	}
 	signedIn, err := p.Finish(ctx, nil)
+	p.Close()
 	if err != nil || signedIn.Status != "registered" || signedIn.ID != h.person.Person.StableID {
 		t.Fatalf("finish the sign-in: %+v, %v", signedIn, err)
 	}
 	selection, err := personlocal.Selected()
 	if err != nil || selection.ID != h.person.Person.StableID || selection.Domain != h.person.Domain {
 		t.Fatalf("the selection a held sign-in leaves: %+v, %v", selection, err)
+	}
+	// aweb auth list names the held person, not this sign-in's own key.
+	listed, err := founderauth.SignIns()
+	if err != nil || len(listed) != 1 || listed[0] != selection {
+		t.Fatalf("the sign-ins kept here: %+v, %v; want %+v", listed, err, selection)
+	}
+	// What would sign as the person here says the service holds the key.
+	var refused *founderauth.Error
+	if signer, err := founderauth.OpenSelectedPerson(ctx, selection.ID, selection.Domain); !errors.As(err, &refused) || refused.Code != "service_custody" {
+		if signer.Close != nil {
+			signer.Close()
+		}
+		t.Fatalf("open the held person's custody here: %v", err)
 	}
 	return selection
 }

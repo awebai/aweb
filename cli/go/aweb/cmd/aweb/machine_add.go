@@ -52,9 +52,21 @@ func newMachineCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			resolver := &awid.NetTXTResolver{}
+			// A person whose key the service holds approves this machine in
+			// the browser, and the service signs (aweb-aeie); one whose key is
+			// here signs for it here.
+			if held, err := founderauth.OpenHeld(selection, resolver); err == nil {
+				held.Close()
+				return runMachineAddWith(cmd, func(ctx context.Context) (machineAddOutput, error) {
+					return executeHeldMachineAdd(ctx, selection, resolver, cmd.ErrOrStderr(), heldMachinePoll)
+				}, hostWakeService, hostMachineTick)
+			} else if !founderauth.IsNotHeld(err) {
+				return err
+			}
 			person := &personSelection{ID: selection.ID, Domain: selection.Domain, Address: selection.Address, Confirm: awid.TerminalConfirmPrompt(), Show: cmd.ErrOrStderr()}
 			personAt(person)
-			return runMachineAdd(cmd, person, selection.Registry, &awid.NetTXTResolver{}, hostWakeService, hostMachineTick)
+			return runMachineAdd(cmd, person, selection.Registry, resolver, hostWakeService, hostMachineTick)
 		},
 	})
 	machine.AddCommand(newMachineRemoveCommand())
@@ -69,7 +81,15 @@ func newMachineCommand() *cobra.Command {
 // service or timer fails says both, and the next add tries again. A machine
 // whose framework cannot run (no node on PATH) is added with a warning.
 func runMachineAdd(cmd *cobra.Command, person *personSelection, registry string, resolver awid.TXTResolver, service func() (wakeservice.Service, error), tick func(context.Context) (machineTickOutput, error)) error {
-	out, err := executeMachineAdd(cmd.Context(), person, registry, resolver)
+	return runMachineAddWith(cmd, func(ctx context.Context) (machineAddOutput, error) {
+		return executeMachineAdd(ctx, person, registry, resolver)
+	}, service, tick)
+}
+
+// runMachineAddWith is runMachineAdd with the add itself given: the person
+// signs here, or the service signs for a person whose key it holds.
+func runMachineAddWith(cmd *cobra.Command, add func(context.Context) (machineAddOutput, error), service func() (wakeservice.Service, error), tick func(context.Context) (machineTickOutput, error)) error {
+	out, err := add(cmd.Context())
 	if err != nil {
 		return err
 	}
