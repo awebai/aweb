@@ -922,6 +922,26 @@ test("aweb's commands give a person aweb's own usage", async (t) => {
   }
 });
 
+// Our rules tell an agent to read --help, never to guess a flag: aweb spawn --help lists the options of a start
+// that they name, and how the four of a thread go together (the client checks them: spawn_for_thread.go).
+test("aweb spawn --help lists the start options", async (t) => {
+  const w = await beside(t);
+  const r = spawnSync(process.execPath, [LAUNCHER, "spawn", "--help"], { cwd: w.dir, env: w.fx.env, encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  const lines = r.stdout.split("\n");
+  for (const line of [
+    "      --parent <agent>    start it as that agent's child: aweb stop <agent> stops it too; without it, it is top-level",
+    '      --task-file <file>  its task, read from a file, in place of "<task>"',
+    "      --preview           say what the start would do; it starts nothing and writes nothing",
+    "      --repo <clone>      the clone its work tree is made from, for work in another repository",
+    "      --base <branch>     the branch or commit its work tree starts from",
+    "      --for-thread <conversation_id>  the thread it works for, with exactly one of the next two:",
+    "      --thread-title <title>  it opens its own thread under that thread, with this title",
+    "      --doing <what>      it opens no thread; what it does for that thread",
+    "      --for-task <slug>   with --doing only: the Task it does",
+  ]) assert.ok(lines.includes(line), `aweb spawn --help lacks the line ${JSON.stringify(line)}:\n${r.stdout}`);
+});
+
 // aweb org check's read of the souls (lib/org-souls.mjs, feature top-level-threads): from this host's cache only,
 // and a team that may take a soul from a place not read there is not known, never false.
 test("org-souls says from this host's cache whether each team has a soul that may hold top-level threads", (t) => {
