@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"os/user"
@@ -50,6 +51,9 @@ const (
 	// harnessUnanswered is the code of a failure: a harness's status or
 	// sign-out command could not be run, or did not end.
 	harnessUnanswered = "harness_unanswered"
+	// harnessNotInstalled is the code of a failure: the harness's command
+	// is not on this machine, as the wake service finds commands.
+	harnessNotInstalled = "harness_not_installed"
 )
 
 // harnessMethod is one way of signing a harness in: the exact command, and
@@ -289,6 +293,12 @@ func (l *harnessLogins) command(ctx context.Context, argv []string) *exec.Cmd {
 	return command
 }
 
+// notInstalled reports whether a command did not start because it is not
+// on this machine: not on the service's PATH, or not at its path.
+func notInstalled(err error) bool {
+	return errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist)
+}
+
 // run runs a harness's status or sign-out command to its end, and returns
 // what it printed and whether it exited 0.
 func (l *harnessLogins) run(ctx context.Context, argv []string) ([]byte, bool, error) {
@@ -299,7 +309,10 @@ func (l *harnessLogins) run(ctx context.Context, argv []string) ([]byte, bool, e
 	command.Stdout, command.Stderr = &output, &output
 	err := command.Run()
 	var exited *exec.ExitError
-	if (err != nil && !errors.As(err, &exited)) || ctx.Err() != nil {
+	switch {
+	case notInstalled(err):
+		return nil, false, harnessFailure(harnessNotInstalled)
+	case (err != nil && !errors.As(err, &exited)) || ctx.Err() != nil:
 		return nil, false, harnessFailure(harnessUnanswered)
 	}
 	_, text, _ := output.read(0)
@@ -392,6 +405,9 @@ func (l *harnessLogins) start(ctx context.Context, owner, harness, method string
 	command := l.command(running, way.command)
 	if err := login.launch(command, way); err != nil {
 		end()
+		if notInstalled(err) {
+			return nil, harnessFailure(harnessNotInstalled)
+		}
 		return nil, harnessFailure(machineActNotLaunched)
 	}
 	login.pid = command.Process.Pid

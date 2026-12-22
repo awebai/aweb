@@ -46,9 +46,18 @@ func standInLogins(t *testing.T) *harnessLogins {
 	terminal.methods["account"] = harnessMethod{command: []string{program, "terminal"}, terminal: true}
 	held := commands("waits", false)
 	held.status = []string{program, "held"}
+	// A harness that is not on this machine, as a listed harness is named:
+	// by its command's name alone. And one whose command is there and
+	// cannot be run.
+	absent := harnessCommands{
+		methods: map[string]harnessMethod{"account": {command: []string{"aweb-standin-absent-harness", "login"}}},
+		status:  []string{"aweb-standin-absent-harness", "status"}, logout: []string{"aweb-standin-absent-harness", "logout"},
+	}
+	broken := commands("waits", false)
+	broken.methods["account"] = harnessMethod{command: []string{filepath.Join(filepath.Dir(program), "not-a-program"), "login"}}
 	logins := newHarnessLogins(map[string]harnessCommands{
 		"standin": commands("signin", true), "device": commands("waits", false), "environment": commands("environment", false),
-		"terminal": terminal, "noterminal": commands("terminal", false), "held": held,
+		"terminal": terminal, "noterminal": commands("terminal", false), "held": held, "absent": absent, "broken": broken,
 	}, canonicalDir(t), time.Now)
 	t.Cleanup(logins.stop)
 	return logins
@@ -436,4 +445,30 @@ func TestAHarnessSignInThatNeedsATerminalIsGivenOne(t *testing.T) {
 	if state, _ := login.standing(); state != awid.HarnessLoginEndedOK || loginText(login) != want {
 		t.Fatalf("under a pseudo-terminal the stand-in is %s, %q, want %q", state, loginText(login), want)
 	}
+}
+
+// TestAHarnessThatIsNotInstalledIsSaidToBe: a sign-in, a status or a
+// sign-out of a listed harness whose command is not on this machine fails
+// as that, and not as a command that could not be started or did not
+// answer, so that its owner reads that the harness is not installed.
+func TestAHarnessThatIsNotInstalledIsSaidToBe(t *testing.T) {
+	logins := standInLogins(t)
+	failed := func(err error, code, what string) {
+		t.Helper()
+		var failure harnessFailure
+		if !errors.As(err, &failure) || string(failure) != code {
+			t.Fatalf("%s: %v, want the failure %s", what, err, code)
+		}
+	}
+	_, err := logins.start(t.Context(), loginOwner, "absent", "account", true)
+	failed(err, harnessNotInstalled, "a sign-in of a harness that is not installed")
+	_, err = logins.start(t.Context(), loginOwner, "absent", "account", false)
+	failed(err, harnessNotInstalled, "a sign-in that first asks the status of a harness that is not installed")
+	_, err = logins.signedIn(t.Context(), "absent")
+	failed(err, harnessNotInstalled, "the status of a harness that is not installed")
+	_, _, err = logins.logout(t.Context(), "absent")
+	failed(err, harnessNotInstalled, "the sign-out of a harness that is not installed")
+	// A command that is there and cannot be run is another failure.
+	_, err = logins.start(t.Context(), loginOwner, "broken", "account", true)
+	failed(err, machineActNotLaunched, "a sign-in whose command cannot be run")
 }

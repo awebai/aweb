@@ -130,9 +130,16 @@ Refusals beside those of every act, each with nothing run:
 `method_unsupported`, `login_in_progress`, `login_unknown`, `login_ended`,
 `already_signed_in`, `seal_key_unavailable`, `seal_key_stale`,
 `seal_invalid`. A failure is
-`not_launched` (the sign-in command could not be started) or
-`harness_unanswered` (the status or sign-out command could not be run, or
-did not end in a minute).
+`harness_not_installed` (the harness's command is not on this machine, for
+a sign-in, a status or a sign-out: the page says that the harness is not
+installed here), `not_launched` (the sign-in command is there and could not
+be started) or `harness_unanswered` (the status or sign-out command could
+not be run, or did not end in a minute).
+
+The wake service finds a harness's command on its own unit's `PATH`.
+`aweb wake service install`, which `aweb machine add` runs, puts there the
+directory of each listed harness it finds, and names each one it does not
+find.
 
 ## The seal
 
