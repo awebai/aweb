@@ -259,6 +259,20 @@ if ! present opencode; then
 fi
 link opencode "$PREFIX/opencode-$OPENCODE_VERSION/opencode"
 
+# Claude Code is the one of the four that installs its own updates in the
+# background. Newer versions come with a newer script instead, so it is told
+# not to, with Anthropic's setting for that (DISABLE_AUTOUPDATER,
+# https://code.claude.com/docs/en/setup) in a managed-settings file of this
+# script's own (https://code.claude.com/docs/en/managed-settings). Nothing
+# else of Claude Code is set, and `claude update` still works.
+policy=/etc/claude-code/managed-settings.d/aweb-machine.json
+setting='{"env": {"DISABLE_AUTOUPDATER": "1"}}'
+if [ "$(cat "$policy" 2>/dev/null || true)" != "$setting" ]; then
+  mkdir -p "$(dirname "$policy")"
+  echo "$setting" > "$policy"
+  did "Told Claude Code not to update itself, in $policy."
+fi
+
 # 5. aweb, in the agent's own home, as the agent: nothing of this script's
 # environment reaches it.
 as_agent() {
