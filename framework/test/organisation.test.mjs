@@ -140,7 +140,7 @@ test("packages are locked by the start that needs them, and default capabilities
   const pkg = packageRepo({ souls: { keeper: { soul: { messaging: "none" } } } }); t.after(pkg.cleanup);
   const org = organisation(t);
   const souls = repository(org.base, "souls", { souls: ["helper"], capabilities: ["notes"] });
-  org.write(`organization: acme.example\nrepositories: [${souls.ref}]\npackages: { acme.pkg: "${pkg.ref}@v1.0.0" }\ndefaults: { capabilities: [notes, acme-tool] }\nteams:\n  product: { souls: [helper, acme.pkg/keeper] }\n`);
+  org.write(`organization: acme.example\nrepositories: [${souls.ref}]\npackages: { acme.pkg: "${pkg.ref}@${pkg.commit1}" }\ndefaults: { capabilities: [notes, acme-tool] }\nteams:\n  product: { souls: [helper, acme.pkg/keeper] }\n`);
   const { meta, error } = org.spawn("helper", "--team", "product");
   assert.equal(error, undefined, JSON.stringify(error));
   assert.deepEqual(Object.keys(meta.modules).sort(), ["acme-tool", "notes"]);
@@ -185,7 +185,7 @@ test("every start takes the messaging that comes with aweb, which the file neith
   assert.match(error.message, /start it with aweb spawn/);
   assert.equal(existsSync(join(org.dir, "agents", "helper", "instances", "helper-1")), false);
   assert.equal(JSON.parse(readFileSync(join(org.dir, "oats-lock.json"), "utf8")).packages["oats.framework"].commit, org.pair.commit);
-  org.write(`${text}packages: { oats.framework: v1.0.0 }\n`);
+  org.write(`${text}packages: { oats.framework: "git:github.com/awebai/aweb@${"0".repeat(40)}" }\n`);
   assert.match(org.spawn("helper", "--team", "product").error.message, /oats\.framework comes with aweb/);
 });
 
