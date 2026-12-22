@@ -83,6 +83,7 @@ from aweb.service_errors import (
     IdentityBindingCode,
     IdentityBindingError,
 )
+from aweb.answering_person import require_answering_person
 from aweb.config import require_member_standing
 from aweb.standing_admission import (
     admit_member_standing,
@@ -880,6 +881,17 @@ async def verify_request_certificate(
     # The standing value the member signed, for an act that consumes it
     # outside ordinary admission (cross-issuer connect records its handle).
     cert_info["signed_standing"] = envelope.payload.get("standing")
+    if not live:
+        # A removed person's agents stop being accepted (aweb-aegm.24).
+        await require_answering_person(
+            request,
+            _aweb_db(db),
+            registry_client=application_registry_client(request.app.state),
+            team_id=cert_info["team_id"],
+            did_key=did_key,
+            certificate_id=cert_info["certificate_id"],
+            member_did_aw=binding.did_aw,
+        )
     if live:
         cert_info["live_authority"] = LiveAuthority(
             team_id=cert_info["team_id"],

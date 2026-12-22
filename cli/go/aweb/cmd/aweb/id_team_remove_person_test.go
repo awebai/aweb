@@ -19,9 +19,10 @@ import (
 // the registry cannot attribute it: the removal lists it, with the
 // teammate's, and says it is partial.
 //
-// The seat is still admitted after the removal: that is the gap
-// aweb-aegm.24 closes on the server. When it lands this test fails at the
-// seat, and its last check is inverted to require the seat refused.
+// The seat answers to the removed person, so it is refused with them: the
+// service recorded the person's team certificate on the seat's row at its
+// live connect, and refuses the seat once that certificate is revoked
+// (aweb-aegm.24).
 func TestRemovingAPersonStopsTheirAgents(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
@@ -77,18 +78,34 @@ func TestRemovingAPersonStopsTheirAgents(t *testing.T) {
 	if run := ordinary(w.agent); run.exit != 0 {
 		t.Fatalf("the teammate after the removal: exit %d %s %s", run.exit, run.stdout, run.stderr)
 	}
-	// aweb-aegm.24: until the server records the seat's nearest human, the
-	// seat of a removed person is still admitted.
-	if run := ordinary(seat.Root); run.exit != 0 {
-		t.Fatalf("the seat is refused: aweb-aegm.24 has landed, so require it here: exit %d %s %s", run.exit, run.stdout, run.stderr)
+	// The seat's own certificate stands; the service reads the person's from
+	// the team's revocation list, within that list's window.
+	if refused := awaitRefusedWithin(t, ctx, w.op.stack.revocationWindow()+5*time.Second, func() commandRun { return ordinary(seat.Root) }); !strings.Contains(refused, personRemovedRefusal) {
+		t.Fatalf("the removed person's seat is refused, but not for its person: %s", refused)
 	}
+}
+
+// personRemovedRefusal is the service's answer to an agent whose person was
+// removed from the team.
+const personRemovedRefusal = "The person this agent answers to is no longer a member of this team"
+
+// revocationWindow is the longest the service's cached revocation list may
+// take to show a revocation.
+func (s realStack) revocationWindow() time.Duration {
+	return time.Duration(s.RevocationWindowSeconds) * time.Second
 }
 
 // awaitRefused runs request until it fails, within a bound, and returns what
 // it said.
 func awaitRefused(t *testing.T, ctx context.Context, request func() commandRun) string {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	return awaitRefusedWithin(t, ctx, 20*time.Second, request)
+}
+
+// awaitRefusedWithin is awaitRefused with its bound given.
+func awaitRefusedWithin(t *testing.T, ctx context.Context, limit time.Duration, request func() commandRun) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
