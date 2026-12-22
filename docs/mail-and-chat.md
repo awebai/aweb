@@ -788,11 +788,13 @@ field reads the line from the body as before.
 | `{"key":"title","value":"…"}` | 1 to 60 characters | `title: <value>` |
 | `{"key":"moved","value":"<id>"}` | a lowercase conversation UUID | `moved: <id>` |
 | `{"key":"dropped","value":"…"}` | 1 to 120 characters | `dropped: <value>` |
-| `{"key":"task","value":"<name>"}`, `{"key":"agent","value":"<name>"}` | a name: `[a-z0-9][a-z0-9-]{0,63}` | `task: <name>`, `agent: <name>` |
+| `{"key":"task","value":"<name>"}` | a name: `[a-z0-9][a-z0-9-]{0,63}` | `task: <name>` |
+| `{"key":"agent","value":"…","agent":"<name>","task":"<name>"}` | what the agent does, 1 to 120 characters, required; the agent's name; `task` optional, a name, never `none` | `agent: <name> \| <value>`, then `task: <task>` as the second line; a value may contain ` \| `, since a reader takes the field and never splits the body |
 | `{"key":"points"}`, `{"key":"view"}` | no value: the body carries the points or the view | `points: …`, `view:` |
 | `{"key":"starting","value":"…","agent":"<name>"}` | a title of 1 to 60 characters, and the new agent's name | `starting: <agent> \| <title>` |
 | `{"key":"thinking","value":"…"}` | 1 to 120 characters | `thinking: <value>` |
 
+The body line is for display: a reader that knows the field reads the field.
 Every text value is one line, with no white space at either end and no
 control character; lengths count code points. `note` is absent when empty,
 and so is `on`. Only points and view have no value; any other key without

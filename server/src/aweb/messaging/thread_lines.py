@@ -96,6 +96,15 @@ def thread_line_key(fields: dict[str, Any]) -> str | None:
             and _text(value, _TITLE)
             and _slug(line["agent"])
         )
+    elif key == "agent":
+        valid = (
+            names in ({"key", "value", "agent"}, {"key", "value", "agent", "task"})
+            and _text(value, _TEXT)
+            and _slug(line["agent"])
+            and (
+                "task" not in names or (_slug(line["task"]) and line["task"] != "none")
+            )
+        )
     elif key in KEYS:
         valid = names == {"key", "value"} and (
             _text(value, _TITLE)
@@ -103,7 +112,7 @@ def thread_line_key(fields: dict[str, Any]) -> str | None:
             else _uuid(value)
             if key == "moved"
             else _slug(value)
-            if key in ("task", "agent")
+            if key == "task"
             else _text(value, _TEXT)
         )
     else:

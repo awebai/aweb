@@ -612,7 +612,8 @@ Plain mails between an agent and its person whose signed payload carries a
 `thread_line`, each signed by its sender's key: one of each key and form,
 the person's rename, lines whose body says something else, and fields that
 are no line (an unknown key, another spelling, an extra or misplaced field,
-`on` with another state or `task:none`, an empty note, a value on points or
+`on` with another state or `task:none`, an agent line with no value or the
+name alone, an agent's `task:none`, a task field on another key, an empty note, a value on points or
 none on title, an over-long or untrimmed title, a parent in capitals, a name
 that is no name, a control character, a line with an act, a line that is no
 object). Each gives the line a reader reads, whether the body says it, and

@@ -56,8 +56,11 @@ type ThreadLine struct {
 	// On is what a waiting state waits on: thread:<id>, agent:<name> or
 	// task:<name>.
 	On string
-	// Agent is the name of the agent that a starting line starts.
+	// Agent is the name of the agent that a starting line starts, or that
+	// an agent line ties to the thread.
 	Agent string
+	// Task is the task an agent line's agent works on; optional.
+	Task string
 }
 
 // LineValue is a thread line's value.
@@ -98,7 +101,10 @@ func (l ThreadLine) fields() (map[string]any, bool) {
 	if (l.Note != "" || l.On != "") && l.Key != LineState {
 		return nil, false
 	}
-	if l.Agent != "" && l.Key != LineStarting {
+	if l.Agent != "" && l.Key != LineStarting && l.Key != LineAgent {
+		return nil, false
+	}
+	if l.Task != "" && l.Key != LineAgent {
 		return nil, false
 	}
 	switch l.Key {
@@ -138,8 +144,18 @@ func (l ThreadLine) fields() (map[string]any, bool) {
 		return fields, lineUUID.MatchString(value)
 	case LineDropped, LineThinking:
 		return fields, lineText(value, maxLineTextRunes)
-	case LineTask, LineAgent:
+	case LineTask:
 		return fields, lineSlug.MatchString(value)
+	case LineAgent:
+		// What the agent does, its name, and the task it works on.
+		fields["agent"] = l.Agent
+		if l.Task != "" {
+			if !lineSlug.MatchString(l.Task) || l.Task == "none" {
+				return nil, false
+			}
+			fields["task"] = l.Task
+		}
+		return fields, lineText(value, maxLineTextRunes) && lineSlug.MatchString(l.Agent)
 	case LineStarting:
 		fields["agent"] = l.Agent
 		return fields, lineText(value, maxLineTitleRunes) && lineSlug.MatchString(l.Agent)
@@ -180,6 +196,8 @@ func (l *ThreadLine) UnmarshalJSON(raw []byte) error {
 			line.On = text
 		case "agent":
 			line.Agent = text
+		case "task":
+			line.Task = text
 		}
 	}
 	*l = line
@@ -229,8 +247,11 @@ func (m InboxMessage) CarriesThreadLine() bool {
 
 // BodyLine is the first line of the body that says this line in words, as
 // its sender writes it: the key, a colon and its value. A waiting state that
-// waits on something has a second line, "on: " and what it waits on. Points
-// and a view begin their body with it, and their sender writes the rest.
+// waits on something has a second line, "on: " and what it waits on, and an
+// agent line with a task has "task: " and the task. Points and a view begin
+// their body with it, and their sender writes the rest. The body is for
+// display: a reader takes the field and never splits the body, so a value
+// may contain " | ".
 func (l ThreadLine) BodyLine() string {
 	value := ""
 	if l.Value != nil {
@@ -256,6 +277,12 @@ func (l ThreadLine) BodyLine() string {
 		return line
 	case LineStarting:
 		return "starting: " + l.Agent + " | " + value
+	case LineAgent:
+		line := "agent: " + l.Agent + " | " + value
+		if l.Task != "" {
+			line += "\ntask: " + l.Task
+		}
+		return line
 	}
 	return l.Key + ": " + value
 }
