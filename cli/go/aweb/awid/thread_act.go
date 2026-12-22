@@ -115,7 +115,8 @@ type SignedThreadAct struct {
 // to say.
 func (m InboxMessage) ThreadAct() *SignedThreadAct {
 	fields := m.signedMailFields()
-	if fields == nil {
+	// A mail that also carries thread_line carries neither.
+	if fields == nil || fields["thread_line"] != nil {
 		return nil
 	}
 	signed := &SignedThreadAct{
