@@ -482,8 +482,13 @@ func TestMailSyncPrintsAnAgentsResolveAndReopenAtOnce(t *testing.T) {
 	// Every hint has had its hold.
 	time.Sleep(time.Second + time.Duration(ordinary)*mailSyncNoticeHold)
 	asked := proxy.since(mark, seatKey)
-	t.Logf("%d ordinary mails of the agent asked the service %d times for the person:\n%s", ordinary, len(asked), counted(asked))
-	if reads := countOf(asked, "GET /api/v1/messages/{id}"); reads != ordinary {
+	// The event stream's arrival reads each mail once, to print its body
+	// (printMail), as before the follower. Every read past those is the
+	// follower's.
+	reads := countOf(asked, "GET /api/v1/messages/{id}")
+	t.Logf("%d ordinary mails of the agent: the event stream read each once to print it, and the follower read %d more; all that the person asked:\n%s",
+		ordinary, reads-ordinary, counted(asked))
+	if reads != ordinary {
 		t.Fatalf("%d ordinary mails were read %d times; want once each, by the event stream, and no read of the follower", ordinary, reads)
 	}
 	if states := countOf(asked, "GET /api/v1/messages/conversations/{id}"); states != 0 {
@@ -493,7 +498,7 @@ func TestMailSyncPrintsAnAgentsResolveAndReopenAtOnce(t *testing.T) {
 	// The thread as the person's own client folds it.
 	threadOf := func() map[string]any {
 		t.Helper()
-		out := run(append([]string{"mail", "threads", "--state", "--json"}, asFounder...)...)
+		out := run(append([]string{"mail", "threads", "--state"}, asFounder...)...)
 		var page struct {
 			Conversations []map[string]any `json:"conversations"`
 		}
