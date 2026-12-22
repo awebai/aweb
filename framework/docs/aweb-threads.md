@@ -23,6 +23,8 @@ participant. This rule applies to `parent:`, `view:`, `thinking:`,
 `state:`, `starting:`, `title:` and `moved:`. An app shows mail as an
 ordinary message when either check fails. It cannot change the thread's
 title, parent, view, work state or move target on the strength of that mail.
+The one exception is the person's rename: a verified mail of the person
+whose whole body, trimmed, is one `title: ` line ("The quiet lines").
 
 ## A thread
 
@@ -137,7 +139,8 @@ the first is dropped. It is never a message of the thread, never its last
 line, and it never marks the thread unread. The newest line of its key
 holds. It folds no thinking lines and ends no wait. A line break is LF; CRLF
 counts as LF. An app that does not draw one shows it as a message, so an
-agent sends one only where its app draws it.
+agent sends one only where its app draws it. The person's one-line
+`title: ` rename does not close an open question.
 
 **`state: `** After the verification and participant checks, read one
 word after the key, `working`, `waiting` or `idle`. Drop a line with a
@@ -157,9 +160,12 @@ the parent with that title and "Starting", until a thread of that agent with
 that parent exists or the app ends its starting display.
 
 **`title: `** After the key comes the new title. Trim it and cut it to
-60 characters. Drop an empty title. The newest line from the verified
-agent participant sets the app's display title. The mail subject stays
-the one set by the first message.
+60 characters. Drop an empty title. The newest line sets the app's display
+title: a line of the verified agent participant, or the person's rename, a
+verified mail of the person whose whole body, trimmed, is that one line,
+which the person's app sends. The mail subject stays the one set by the
+first message. A rename by the person is an act: the agent does not answer
+it.
 
 ## A thread that moved
 
