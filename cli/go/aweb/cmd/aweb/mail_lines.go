@@ -44,6 +44,41 @@ func threadLineKey(body string) string {
 	return ""
 }
 
+// isPersonRename reports whether a person's mail body is a rename: its whole
+// body, with the white space at both ends taken off, is one "title: " line
+// ("Three quiet lines", "A thread's title"). A person's mail with more lines
+// is a message, so a person who writes "title: " and more loses nothing.
+func isPersonRename(body string) bool {
+	trimmed := strings.TrimSpace(strings.ReplaceAll(body, "\r\n", "\n"))
+	return strings.HasPrefix(trimmed, "title: ") && !strings.Contains(trimmed, "\n")
+}
+
+// isPersonRecipient reports whether msg is addressed to the person.
+func isPersonRecipient(msg awid.InboxMessage, personID string) bool {
+	if personID == "" {
+		return false
+	}
+	if msg.ToStableID == personID || msg.ToDID == personID {
+		return true
+	}
+	_, recipient := msg.SignedMailParties()
+	return recipient != "" && recipient == personID
+}
+
+// personInThread reports whether the person sent or received any mail of
+// messages, which are one thread's.
+func personInThread(messages []awid.InboxMessage, personID string) bool {
+	if personID == "" {
+		return false
+	}
+	for _, msg := range messages {
+		if isPersonSender(msg, personID) || isPersonRecipient(msg, personID) {
+			return true
+		}
+	}
+	return false
+}
+
 // hasAnyThreadLine reports whether any readable message in messages looks
 // like a line. Callers use it to skip resolving the person's identity when a
 // thread or an inbox holds no line at all.
