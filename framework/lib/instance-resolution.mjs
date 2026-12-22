@@ -207,6 +207,19 @@ function unconfirmedMembersText(unconfirmed) {
   return `; ${count} not listed: ${rows.join("; ")}${fixes.length ? `. To fix it, ${fixes.join("; ")}` : ""}`;
 }
 
+/** The discovery's problems with a soul.yaml of the soul `name` names (its last part: `odd` of `ws/odd`):
+ *  a soul whose soul.yaml is not valid is not listed, so E_SOUL_UNKNOWN says which file and which key. */
+function invalidSoulProblems(discovery, name) {
+  const soul = String(name).split("/").pop();
+  const file = new RegExp(`(?:^|[/:])souls/${soul.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/soul\\.yaml(?:#|$)`);
+  return (discovery.problems || []).filter((p) => typeof p?.path === "string" && file.test(p.path))
+    .map((p) => ({ path: p.path, message: p.message, ...(p.repoKey ? { repoKey: p.repoKey } : {}), ...(p.package ? { package: p.package } : {}) }));
+}
+function invalidSoulText(invalid) {
+  if (!invalid.length) return "";
+  return `; a soul.yaml of that name is not valid, so its soul is not listed: ${invalid.map((p) => `${p.path}: ${p.message}`).join("; ")}`;
+}
+
 /** Find the soul named `name` in a discovery: confirmed members, external souls and package
  *  souls. A bare name must be unique across all three (else E_SOUL_AMBIGUOUS naming each
  *  qualified form); `<repo>/<soul>` names a member (its key, a key suffix or its member name)
@@ -216,7 +229,8 @@ export function findSoulEntry(discovery, name) {
   if (hits.length === 0) {
     const standaloneOwn = discovery.standalone === true ? discovery.key : null;
     const unconfirmed = (discovery.members || []).filter((m) => !m.confirmed && m.key !== standaloneOwn).map((m) => ({ key: m.key, reason: m.reason ?? null, detail: m.detail ?? null }));
-    throw err("E_SOUL_UNKNOWN", `no soul ${JSON.stringify(name)} among the confirmed members, external souls or package souls of this workspace${unconfirmedMembersText(unconfirmed)}`, { name, members: (discovery.members || []).filter((m) => m.confirmed).map((m) => m.key), packages: [...new Set((discovery.packageSouls || []).map((s) => s.package))].sort(), ...(unconfirmed.length ? { unconfirmed } : {}) });
+    const invalid = invalidSoulProblems(discovery, name);
+    throw err("E_SOUL_UNKNOWN", `no soul ${JSON.stringify(name)} among the confirmed members, external souls or package souls of this workspace${invalidSoulText(invalid)}${unconfirmedMembersText(unconfirmed)}`, { name, members: (discovery.members || []).filter((m) => m.confirmed).map((m) => m.key), packages: [...new Set((discovery.packageSouls || []).map((s) => s.package))].sort(), ...(unconfirmed.length ? { unconfirmed } : {}), ...(invalid.length ? { invalid } : {}) });
   }
   if (hits.length > 1) {
     const qualified = hits.map(qualifiedSoulName);
