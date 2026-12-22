@@ -21,6 +21,10 @@ const BRIDGE = join(CAPABILITY, "bin", "claude-stream.mjs");
 const LAUNCHER = join(CAPABILITY, "bin", "claude-stream");
 const MAIL = "11111111-1111-4111-8111-111111111111";
 const THREAD = "22222222-2222-4222-8222-222222222222";
+/** The two marks that the seat's channel writes on an end-to-end encrypted mail or chat message that it
+ *  decrypted (packages/channel-core/src/channel.ts; its test encrypted_dispatch.test.ts holds them). One
+ *  that it could not decrypt has `decrypted: "false"`, and a plain one has neither. */
+const DECRYPTED = { encrypted: "true", decrypted: "true" };
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 /** The `--settings` that the bridge gives Claude in the home `home`: the mail-waits hook, written
  *  out here so that a change of it is seen (`more`: the settings before it). */
@@ -154,13 +158,15 @@ test("an awakening is one turn: its metadata as attributes the sender cannot add
 test("the turn's text answers a mail that was read; drafts need a plain conversation", () => {
   const mail = (meta) => ({ kind: "mail", content: "", meta: { message_id: MAIL, conversation_id: THREAD, ...meta } });
   assert.deepEqual(replyTarget(mail({})), { messageId: MAIL, conversationId: THREAD });
-  assert.deepEqual(replyTarget(mail({ encrypted: "true" })), { messageId: MAIL, conversationId: null });
+  assert.deepEqual(replyTarget(mail(DECRYPTED)), { messageId: MAIL, conversationId: null }, "a decrypted mail is answered, with no drafts");
   assert.deepEqual(replyTarget(mail({ conversation_id: "" })), { messageId: MAIL, conversationId: null });
   assert.equal(replyTarget(mail({ decrypted: "false" })), null);
   assert.equal(replyTarget(mail({ content_withheld: "true" })), null);
   assert.equal(replyTarget({ kind: "chat", content: "", meta: { message_id: MAIL, session_id: "s" } }), null);
   assert.deepEqual(markReadArgs(mail({})), ["mail", "ack", "--", MAIL]);
   assert.deepEqual(markReadArgs({ kind: "chat", content: "", meta: { message_id: MAIL, session_id: "s" } }), ["chat", "read", "--session-id=s", `--message-id=${MAIL}`]);
+  assert.deepEqual(markReadArgs(mail(DECRYPTED)), ["mail", "ack", "--", MAIL], "a decrypted mail is marked read");
+  assert.deepEqual(markReadArgs({ kind: "chat", content: "", meta: { message_id: MAIL, session_id: "s", ...DECRYPTED } }), ["chat", "read", "--session-id=s", `--message-id=${MAIL}`]);
   assert.equal(markReadArgs(mail({ decrypted: "false" })), null);
   assert.equal(markReadArgs({ kind: "control", content: "pause", meta: {} }), null);
 });
@@ -541,7 +547,7 @@ test("the answer so far is sent before a step: a text draft that waits never com
 
 test("a step is a draft: a mail that takes no drafts and a turn that answers no mail show none", async (t) => {
   const work = [START, calls(0, "Bash", "toolu_a"), called("toolu_a", "Bash", { command: "a", description: "Check it" }), { wait: 80 }, result("toolu_a"), START, text(0, "Yes.")];
-  const encrypted = await bridge(t, { awakenings: [mail({ encrypted: "true", decrypted: "true" })], turns: [work] });
+  const encrypted = await bridge(t, { awakenings: [mail(DECRYPTED)], turns: [work] });
   assert.equal(encrypted.status, 0, encrypted.shown);
   assert.deepEqual(encrypted.drafts, []);
   assert.equal(encrypted.client.at(-1).body, "Yes.\n");
@@ -602,7 +608,7 @@ test("a `received` mark whose mail takes no drafts is ended, and an encrypted ma
   ended(quiet.drafts);
   assert.deepEqual(quiet.client.map((c) => c.args.slice(0, 2)), [["mail", "ack"]]);
 
-  const encrypted = await bridge(t, { awakenings: [{ ...EVENT, encrypted: true }, mail({ encrypted: "true", decrypted: "true" })], turns: [[START, text(0, "Yes.")]] });
+  const encrypted = await bridge(t, { awakenings: [{ ...EVENT, encrypted: true }, mail(DECRYPTED)], turns: [[START, text(0, "Yes.")]] });
   assert.deepEqual(encrypted.drafts, []);
   assert.equal(encrypted.client.at(-1).body, "Yes.\n");
 });
@@ -690,13 +696,27 @@ test("a mail of the person with no thread (an act of the person, a system messag
   assert.deepEqual(replies(desk), [[MAIL, "The whole reply, again.\n"]], desk.shown);
 });
 
-test("an encrypted mail is answered with no drafts, under a chosen message ID of its own", async (t) => {
-  const r = await bridge(t, { awakenings: [mail({ encrypted: "true", decrypted: "true" })], turns: [[START, text(0, "Yes.")]] });
-  assert.deepEqual(r.drafts, []);
-  const id = r.client[1].args.at(-1);
+test("a mail that the channel decrypted gets no draft of any kind, and its reply goes under its chosen message ID alone", async (t) => {
+  // The mail's metadata, whole, as `aweb channel stdio` writes it. `turn` shows every kind of draft.
+  const meta = { type: "mail", from: "acme.com/joan", message_id: MAIL, conversation_id: THREAD, trust_status: "verified", ...FROM_PERSON, subject: "A sum", sent_at: "2026-12-22T08:00:00.000Z" };
+  const turn = [START, THINKS, { wait: 150 }, thought("A sum."), { wait: 150 }, THOUGHT, text(1, "thinking: I add\n"), { wait: 150 },
+    calls(2, "Bash", "toolu_a"), called("toolu_a", "Bash", { command: "a", description: "Check it" }), { wait: 150 }, result("toolu_a"), START, text(0, "Yes."), { wait: 150 }];
+  const run = (encrypted, marks) => bridge(t, { env: { AWEB_STREAM_MODEL_THINKING: "on" }, turns: [turn],
+    awakenings: [{ ...EVENT, encrypted }, { kind: "mail", content: "Is it 4?", deliveryIntent: "wake", meta: { ...meta, ...marks } }] });
+
+  const r = await run(true, DECRYPTED);
+  assert.equal(r.status, 0, r.shown);
+  assert.deepEqual([r.drafts, r.draftArgs], [[], []], "no draft, and no client that would send one");
+  const id = r.client.at(-1).args.at(-1);
   assert.match(id, UUID_RE);
   assert.deepEqual(r.client.map((c) => c.args.filter((a) => !a.includes("/"))), [["mail", "ack", "--", MAIL], ["mail", "reply", MAIL, "--body-file", "--message-id", id]]);
-  assert.equal(r.client[1].body, "Yes.\n");
+  assert.equal(r.client.at(-1).body, "Yes.\n");
+
+  // The same turn on the same mail with no marks: it is a plain mail, and each kind of draft goes.
+  const plain = await run(false, {});
+  assert.equal(plain.status, 0, plain.shown);
+  assert.deepEqual([...new Set(plain.drafts.map((d) => d.kind))], ["received", "thinking_started", "model_thinking", "thinking", "step", "text"]);
+  assert.ok(replyRuns(plain).at(-1).args.includes("--draft-message-id"));
 });
 
 const replyRuns = (r) => r.client.filter((c) => c.args[1] === "reply");
@@ -1330,7 +1350,7 @@ test("an act of the person, an agent's mail, a chat and an encrypted mail of the
       mail({ ...FROM_PERSON, message_id: nth(2) }, "Reopened."),
       mail({ ...FROM_PERSON, message_id: nth(3) }, "title: The count beside Home"),
       mail({ message_id: nth(4), verified: "true", responsibility: said(PERSON, "agent") }, "An agent's question?"),
-      mail({ ...FROM_PERSON, message_id: nth(5), encrypted: "true" }, "A secret matter."),
+      mail({ ...FROM_PERSON, message_id: nth(5), ...DECRYPTED }, "A secret matter."),
       { kind: "chat", content: "Are you there?", deliveryIntent: "wake", meta: { from: "acme.com/joan", message_id: nth(6), session_id: "s-1", ...FROM_PERSON } },
     ],
     turns: [[START, text(0, "[no reply]")], [START, text(0, "[no reply]")], [START, text(0, "[no reply]")], [START, text(0, "Yes.")], [START, text(0, "Done.")], [START, text(0, "I answer with the client.")]],
@@ -1514,7 +1534,7 @@ test("an act of the person is `Resolved.`, `Reopened.` or one `title: ` line; a 
   assert.equal(threadOfTurn(mail(FROM_PERSON, "Resolved."), PERSON), null, "an act");
   assert.equal(threadOfTurn(mail(FROM_PERSON, "Can you fix it?"), ""), null, "the person is not known");
   assert.equal(threadOfTurn(mail({ verified: "true", responsibility: said(PERSON, "agent") }, "Can you fix it?"), PERSON), null, "an agent");
-  assert.equal(threadOfTurn(mail({ ...FROM_PERSON, encrypted: "true" }, "Can you fix it?"), PERSON), null, "an encrypted conversation");
+  assert.equal(threadOfTurn(mail({ ...FROM_PERSON, ...DECRYPTED }, "Can you fix it?"), PERSON), null, "an encrypted conversation");
   assert.equal(threadOfTurn(mail({ ...FROM_PERSON, decrypted: "false" }, ""), PERSON), null, "a mail that could not be read");
   assert.equal(threadOfTurn({ kind: "chat", content: "Hi", meta: { message_id: MAIL, session_id: "s", ...FROM_PERSON } }, PERSON), null, "a chat");
   assert.equal(threadOfTurn(undefined, PERSON), null, "a typed line or a notice");

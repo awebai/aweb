@@ -12158,6 +12158,7 @@ async function dispatchMailEvent(options, dispatched, event, log) {
     }
     const transport = { message_id: msg.message_id };
     if (conversationID) transport.conversation_id = conversationID;
+    const encrypted = isEncryptedMessage(msg);
     emitTrace(options, "decrypt_started", messageEvent, "mail");
     const decrypt = await resolveMailForDelivery(options, msg);
     emitTrace(options, "decrypt_completed", messageEvent, "mail");
@@ -12198,6 +12199,7 @@ async function dispatchMailEvent(options, dispatched, event, log) {
     if (msg.subject) meta.subject = msg.subject;
     if (msg.priority && msg.priority !== "normal") meta.priority = msg.priority;
     Object.assign(meta, sentAtMetadata(msg.created_at));
+    if (encrypted) Object.assign(meta, { encrypted: "true", decrypted: "true" });
     Object.assign(meta, senderMembershipMetadata(msg.sender_membership));
     emitTrace(options, "notification_started", messageEvent, "mail");
     await deliverAwakening(options, presentMessageAwakening({
@@ -12263,6 +12265,7 @@ async function dispatchChatEvent(options, dispatched, event) {
     }
     const transport = { session_id: event.session_id, message_id: msg.message_id };
     if (conversationID) transport.conversation_id = conversationID;
+    const encrypted = isEncryptedMessage(msg);
     emitTrace(options, "decrypt_started", messageEvent, lane);
     const decrypt = await resolveChatForDelivery(options, event.session_id, msg);
     emitTrace(options, "decrypt_completed", messageEvent, lane);
@@ -12302,6 +12305,7 @@ async function dispatchChatEvent(options, dispatched, event) {
     if (event.sender_waiting) meta.sender_waiting = "true";
     if (msg.sender_leaving) meta.sender_leaving = "true";
     Object.assign(meta, sentAtMetadata(msg.timestamp));
+    if (encrypted) Object.assign(meta, { encrypted: "true", decrypted: "true" });
     Object.assign(meta, senderMembershipMetadata(msg.sender_membership));
     emitTrace(options, "notification_started", messageEvent, lane);
     await deliverAwakening(options, presentMessageAwakening({

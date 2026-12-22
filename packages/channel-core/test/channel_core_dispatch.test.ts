@@ -2726,6 +2726,9 @@ describe("channel-core dispatchAgentEvent", () => {
       trust_status: "pin_conflict",
       verified: "false",
     });
+    // A plain mail says nothing of encryption.
+    expect(awakenings[0].meta).not.toHaveProperty("encrypted");
+    expect(awakenings[0].meta).not.toHaveProperty("decrypted");
     const rendered = formatAwakeningForAgent(awakenings[0]);
     expect(rendered).toContain("two pin records conflict");
     expect(rendered).toContain("migration was refused");
