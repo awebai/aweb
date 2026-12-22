@@ -282,6 +282,20 @@ not establish that a peer exists or is in a roster. Access derives only from
 the authenticated participant, never a caller-supplied human or team selector.
 Session grants require `mail.read` for this mail-only summary.
 
+`GET /v1/conversations/{id}` returns one item of that list, the same item
+the list gives the caller for it, by its conversation ID, chat session ID or
+legacy message ID (a legacy mail is its own single-mail item). It carries
+`state_evidence` and `thread_lines` as the list does. Access is participant
+only, as for the list: an unknown ID, an ID the caller is no participant of,
+and a malformed ID all get the same 404 with
+`{"detail": {"code": "conversation_not_found"}}`, and team visibility gives
+nothing. A session grant needs `mail.read` for a mail or legacy item and
+`chat.read` for a chat item, checked after the participant check; a grant
+without that scope gets the same 404, never a 403 that would say the item
+exists. The read is keyed: the caller's participant row and the thread's
+first and newest mail, whatever the thread's length. It never marks mail
+read. The aweb client's `GetConversation` reads it.
+
 Reading the thread or a single message is read-only. An authorized client
 acknowledges only actually displayed incoming message IDs through the existing
 `POST /v1/messages/{message_id}/ack`. Reply uses `conversation_id` continuation;

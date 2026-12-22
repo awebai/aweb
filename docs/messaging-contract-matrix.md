@@ -174,6 +174,7 @@ Cover these cases for mail and chat wherever the operation exists:
 | `/v1/usage` | Dashboard JWT required; existing aggregate counts only. |
 | `/v1/messages/inbox`, `/v1/messages/{id}` | Authenticated recipient inbox; exact reads match sender or recipient DID. Unrelated exact IDs return the same 404 as absent IDs. |
 | `/v1/conversations` | Mail sender/recipient or stored participant match; chat participant join precedes content/metadata aggregation. |
+| `/v1/conversations/{id}` | The caller's own participant row (mail, chat) or sender/recipient match (legacy) before any content; unknown, not a participant and missing grant scope answer the same 404. |
 | `/v1/chat/pending`, `/v1/chat/sessions` | Authenticated participant DID scopes session selection. |
 | `/v1/chat/sessions/{id}/messages`, `/stream` | Session participant authority checked before history or stream content. |
 | `/v1/events/stream` | Authenticated agent identity; mail snapshot by recipient DID and chat snapshot by participant. |
