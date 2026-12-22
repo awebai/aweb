@@ -2,7 +2,7 @@
 
 import asyncio
 from types import SimpleNamespace
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from redis.exceptions import ConnectionError
@@ -18,6 +18,7 @@ from aweb.messaging.mail_storage import (
     MailSender,
     MailStorageInput,
     PlaintextMailContent,
+    _person_actor,
     store_mail,
 )
 from aweb.recipient_changes import read_change_heads, read_recipient_changes
@@ -323,37 +324,35 @@ async def _passive_changes(env, positions, message_id):
     ]
 
 
+class _Rows:
+    """A database that answers every read with the given rows."""
+
+    def __init__(self, rows):
+        self.rows = rows
+        self.reads = 0
+
+    async def fetch_all(self, query, *args):
+        self.reads += 1
+        return self.rows
+
+
 @pytest.mark.asyncio
-async def test_no_change_when_the_person_has_two_current_actors_in_the_team(
-    privacy_app,
-):
-    env = privacy_app
-    person = await admit_privacy_actor(env, "bob", kind=IdentityKind.HUMAN)
-    conversation = await _thread_with_person(env, person)
-    positions = await read_change_heads(env.db, [did_wake_key(person.stable_id)])
-    # A second current human row in the team carries the person's verified ID:
-    # which actor is meant cannot be told, so no change names either.
-    carol = env.actors["carol"].id
-    await env.db.execute(
-        """
-        UPDATE {{tables.agents}}
-        SET agent_type = 'human', human_verified_key = did_key,
-            did_aw = $2, did_aw_verified_key = did_key
-        WHERE agent_id = $1
-        """,
-        carol,
-        person.stable_id,
-    )
-    ambiguous = await _store_with_no_recipient_actor(
-        env, conversation, person.stable_id
-    )
-    assert await _passive_changes(env, positions, ambiguous) == []
-    # Control: with the second row retired, the same mail names the person.
-    await env.db.execute(
-        "UPDATE {{tables.agents}} SET deleted_at = now() WHERE agent_id = $1", carol
-    )
-    single = await _store_with_no_recipient_actor(env, conversation, person.stable_id)
-    assert await _passive_changes(env, positions, single) == [person.id]
+async def test_no_actor_when_the_person_has_two_current_rows_in_the_team():
+    # Admission builds one live row for a person in a team, so two rows of
+    # one verified stable ID cannot be built through the product here. If
+    # they exist, which actor is meant cannot be told: no change names
+    # either.
+    one, two = uuid4(), uuid4()
+    person = "did:aw:2PersonWithTwoRows"
+    found = await _person_actor(_Rows([{"agent_id": one}]), team_id=TEAM, did=person)
+    assert found == str(one)
+    two_rows = _Rows([{"agent_id": one}, {"agent_id": two}])
+    assert await _person_actor(two_rows, team_id=TEAM, did=person) is None
+    assert await _person_actor(_Rows([]), team_id=TEAM, did=person) is None
+    # A recipient that is no stable ID is never looked up.
+    key = _Rows([{"agent_id": one}])
+    assert await _person_actor(key, team_id=TEAM, did="did:key:z6MkAgent") is None
+    assert key.reads == 0
 
 
 @pytest.mark.asyncio
