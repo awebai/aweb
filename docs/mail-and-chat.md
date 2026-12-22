@@ -802,7 +802,13 @@ forged or altered mail, or a wrong pointer, can only cost a read: it never
 gives a state. The state from the list has the thread's current question
 only; earlier questions are in the thread.
 
-Two limits follow from what the service can see. It points by signatures
+The signatures prove that each carried mail is genuine. They do not prove
+that the service pointed at the newest acts: a service that leaves out a
+later question or resolve shows an older state until the thread is opened,
+and opening the thread is the authoritative read. A client never takes the
+list's state for proof.
+
+Two limits follow from what the service can see, as instances of this. It points by signatures
 alone, so a mail that every reader's check refuses for another reason (a key
 that its sender no longer has) is still pointed at, and that row is read from
 its thread. And the reader checks only the carried mails: an older act whose
