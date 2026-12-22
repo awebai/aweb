@@ -70,10 +70,55 @@ def docker_read(*argv):
     return None if read.returncode else read.stdout.split()
 
 
-# The CLI's and servers' JSON refusal words ("reason": "standing_denied"):
-# protocol vocabulary, never a value, so a failure record may keep them.
-REASON = re.compile(r'"(?:reason|code|error)"\s*:\s*"([a-z][a-z0-9_]{0,39})"')
-HTTP = re.compile(r"\bhttp ([1-5]\d\d)\b")  # the CLI's "aweb: http 403 ..."
+# The CLI's and servers' refusal words a failure record may keep: only
+# these, matched whole, as the value of a JSON "reason" or "code"; any other
+# value, however it is spelled, stays out.
+REASONS = frozenset(
+    (
+        "address_evidence_unavailable",
+        "admin_required",
+        "authority_unavailable",
+        "awid_team_controller_mismatch",
+        "awid_team_not_found",
+        "certificate_already_registered",
+        "certificate_revoked",
+        "custodian_not_registered",
+        "database_unavailable",
+        "dns_unavailable",
+        "grant_expired",
+        "grant_freshness_unavailable",
+        "grant_issuer_revoked",
+        "grant_revoked",
+        "grant_subject_inactive",
+        "identity_key_changed",
+        "invalid_controller_signature",
+        "invalid_controller_timestamp",
+        "invalid_member_did",
+        "issued_at_in_future",
+        "member_certificate_not_active",
+        "member_not_found",
+        "registry_response_unusable",
+        "request_invalid",
+        "sender_current_key_mismatch",
+        "sender_identity_not_found",
+        "service_url_mismatch",
+        "standing_denied",
+        "standing_invalid",
+        "standing_required",
+        "standing_unavailable",
+        "team_key_not_current",
+        "validation_error",
+    )
+)
+REASON = re.compile(r'"(?:reason|code|error)"\s*:\s*"([a-z][a-z0-9_]{0,59})"')
+# The CLI's status lines (APIError.responseText), at a line's start or after
+# the words its caller wraps them in: "aweb: http 403 ..." and "aweb: service
+# temporarily unavailable (http 503 ...".
+HTTP = re.compile(
+    r"^(?:[A-Za-z][\w -]*: )*aweb: "
+    r"(?:http |service temporarily unavailable \(http )([1-5]\d\d)\b",
+    re.MULTILINE,
+)
 
 
 def terminal_outcome(answer):
@@ -98,7 +143,7 @@ def terminal_outcome(answer):
     out = answer.get("stdout") or ""
     return {"exit": answer["exit"], "prompts": list(answer["prompts"]), "error": kinds,
             "http": sorted({int(n) for n in HTTP.findall(out)}),
-            "reasons": sorted(set(REASON.findall(out)))}  # fmt: skip
+            "reasons": sorted(set(REASON.findall(out)) & REASONS)}  # fmt: skip
 
 
 def label(argv):
