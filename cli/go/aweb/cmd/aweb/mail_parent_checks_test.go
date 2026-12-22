@@ -195,9 +195,6 @@ func TestAnUnavailableOnlyParentLine(t *testing.T) {
 		if state.Unknown != "" || unknownThread(state) != nil {
 			t.Fatalf("an unavailable parent line made the thread unknown: %q", state.Unknown)
 		}
-		if visible := visibleParentMail(rows, state.parentLines); len(visible) != 1 {
-			t.Fatal("the unavailable line was taken out of the mail")
-		}
 		// The one place of the fields' names and shape in the tests.
 		fields := parentFieldsJSON(t, state)
 		if fields["parent_check"] != `{"message_id":"m1","status":"unavailable"}` || fields["parent_source_id"] != "" || fields["parent_conversation_id"] != "" {
@@ -226,9 +223,6 @@ func TestAVerifiedClearThenAnUnavailableLine(t *testing.T) {
 	fields := parentFieldsJSON(t, state)
 	if fields["parent_source_id"] != `"m1"` || fields["parent_check"] != `{"message_id":"m2","status":"unavailable"}` || fields["parent_conversation_id"] != "" {
 		t.Fatalf("the JSON state's parent fields are %v", fields)
-	}
-	if visible := visibleParentMail(rows, state.parentLines); len(visible) != 1 || visible[0].MessageID != "m2" {
-		t.Fatalf("the mail shown is %d rows; want only m2, the unavailable line", len(visible))
 	}
 }
 
@@ -305,9 +299,6 @@ func TestAMismatchGivesNoCheck(t *testing.T) {
 	}
 	if fields := parentFieldsJSON(t, state); fields["parent_check"] != "" {
 		t.Fatalf("a refused line printed parent_check %s", fields["parent_check"])
-	}
-	if visible := visibleParentMail(rows, state.parentLines); len(visible) != 1 || visible[0].MessageID != "m2" {
-		t.Fatalf("the mail shown is %d rows; want only m2, the refused line", len(visible))
 	}
 	// A refused line alone sets nothing at all.
 	state = threadState{}

@@ -551,7 +551,9 @@ ID to check before sending again.
 
 Only a verified agent participant's mail can set or clear a parent. The newest
 valid parent line wins. Ordinary text from a person and unverified mail stay
-visible. Text views and local unread counts omit verified parent lines.
+visible. In a thread with the person, text views and local unread counts omit
+the thread's agent's verified parent line, as every line ("Lines are not
+messages", below); between two agents it is shown and counted.
 The JSON message history retains the original mail, and
 `mail show --json` and `mail threads --state --json` expose the parent ID in
 `thread.parent_conversation_id`. Opening a parent still requires the usual
@@ -593,7 +595,8 @@ state: `mail show --json`, `mail threads --state --json`, and the answers of
 questions are untouched, and ask, answer, resolve and reopen work as
 before. A definite answer that the sender or the responsible person is not
 the thread's (a mismatch) is a refusal, never `parent_check`: that line is
-ordinary mail. Only a verified line sets the parent or is hidden as a line.
+ordinary mail. Only a verified line sets the parent or is hidden as a line
+("Lines are not messages").
 The client keeps no parent between commands: an older verified parent holds
 only when its line can be verified in the same command. When the evidence of
 every line of the thread cannot be got, the thread reads as having no parent,
@@ -642,6 +645,46 @@ line whose evidence could not be got stays the check instead). The text says
 so in one line. A thread that only points into a loop keeps its parent. When a
 parent thread is private to other participants, the client has no evidence
 about that parent's links.
+
+### Lines are not messages
+
+The [thread rules](../framework/docs/aweb-threads.md) define mails whose body, after any white
+space at its start, begins with a key, a colon and one space: `parent: `, `thinking: `,
+`points: `, `state: `, `starting: `, `title: `, `moved: `, `agent: `, `task: ` and
+`dropped: ` (the one list is `threadLineKeys` in `cli/go/aweb/cmd/aweb/mail_lines.go`). Such a
+mail is a line only when it counts as one (`lineCounts`, by the test that the state and dropped
+lines are read by, `agentLineCounts`): it is verified (`verified` or `verified_custodial`, its
+signature covers its body), and it is the mail of the thread's agent to the person, by the
+thread's pair, or the person's rename: a verified mail of the person whose whole body, trimmed,
+is one `title: ` line. Any other mail that starts with a key is a message, shown and counted:
+the person's other mail, a mail that is not verified (a service that changed a stored body, a
+key that no longer checks), and a mail of a third sender in a thread that the person is in. The
+client fails visible: when the person, the pair or a check cannot be had, the mail is shown.
+Between two agents every mail is a message, also one that starts with a key.
+
+A line is left out of the text of `mail show`, `mail inbox` and `mail threads`, out of every
+unread count (`mail inbox --count-only`, `unread_count` of `mail threads`), and is never a
+thread's last line. `--json` of `mail show` and `mail inbox` keeps every mail. `mail inbox`,
+which marks what it shows read, marks read only the mails that it showed and the mails that
+counted as lines, so it never marks a mail read unseen. For a question, a line is no words:
+`aweb mail answered --by` refuses the person's verified rename as a line, and reads a mail that
+only starts with a key as words.
+
+`mail inbox --count-only` walks the unread inbox as the service stores it, with no identity
+check, so a row there can only look like a line. It takes a row out of the count only after the
+reader's own copy of that mail, read with its identity checked, counts as a line
+(`cli/go/aweb/cmd/aweb/mail_line_rows.go`): one checked read of the thread's newest 100 mails
+for each thread that has such a row, and for the person's count one read of the conversation
+index for the thread's pair; a row that the newest 100 do not hold is read exactly (at most
+4), and else the thread is read whole, once. A row whose check cannot be read stays counted.
+
+Plain `aweb mail threads` (without `--state`) reads a thread whole only when it has unread
+mail or its last mail looks like a parent line, and takes that thread's lines out of its
+unread count and last line; a thread with no unread mail whose last mail is another line keeps
+that line as its preview. `mail threads --state` reads every thread whole. `aweb mail threads
+--rows-only` reads no thread: it gives the service's rows as they are, whose unread counts and
+last lines include an agent's lines; its JSON says `"rows_only": true`, its text ends with a
+line that says so, and it is refused with `--state`.
 
 ### The state of a thread
 
