@@ -534,6 +534,10 @@ func TestOrgCreateSaysHowToSwitchSignIn(t *testing.T) {
 			[]string{"org", "create", "acme", "--service", "https://other.example.test", "--registry", "https://registry.other.test", "--auth-home", "/tmp/a home"},
 			"--service names another sign-in than the one in use. Run the same command without it, or switch to that sign-in with this, with its email address in place of EMAIL:\n\n  aweb auth select --service https://other.example.test --registry https://registry.other.test --auth-home '/tmp/a home' EMAIL" +
 				"\n\nIf you have not signed in with it on this machine, run:\n\n  aweb auth login --service https://other.example.test --registry https://registry.other.test --auth-home '/tmp/a home' EMAIL\n"},
+		"an empty sign-in home": {personlocal.Selection{Version: 1, Kind: "hosted", ID: "did:aw:example", Domain: "hosted.example", Registry: "https://registry.example.test", Origin: "https://cloud.example.test", Address: "alice@example.test"},
+			[]string{"org", "create", "acme", "--service", "https://other.example.test", "--auth-home", ""},
+			"--service names another sign-in than the one in use. Run the same command without it, or switch to that sign-in with this, with its email address in place of EMAIL:\n\n  aweb auth select --service https://other.example.test --auth-home '' EMAIL" +
+				"\n\nIf you have not signed in with it on this machine, run:\n\n  aweb auth login --service https://other.example.test --auth-home '' EMAIL\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("HOME", canonicalDir(t))
