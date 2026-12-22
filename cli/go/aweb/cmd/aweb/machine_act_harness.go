@@ -161,7 +161,12 @@ func (m *machineActs) harnessLoginStatus(ctx context.Context, act *awid.MachineA
 	if err != nil {
 		return awid.MachineActAnswer{}, err
 	}
-	after, _ := act.Fields["after"].(int64)
+	// The act's reader has checked it; an offset of another kind is
+	// refused, never read as 0, since the answer's seal binds it.
+	after, integer := act.Fields["after"].(int64)
+	if !integer {
+		return awid.MachineActAnswer{}, strictjson.Refuse(awid.MachineActMalformed, "after")
+	}
 	return harnessLoginTold(act, key, login, after, &after)
 }
 

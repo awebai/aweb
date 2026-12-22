@@ -4,7 +4,10 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"fmt"
+	"os"
 	"os/user"
 	"path/filepath"
 	"reflect"
@@ -42,9 +45,20 @@ func standInLogins(t *testing.T) *harnessLogins {
 	}
 	terminal := commands("terminal", false)
 	terminal.methods["account"] = harnessMethod{command: []string{program, "terminal"}, terminal: true}
+	held := commands("waits", false)
+	held.status = []string{program, "held"}
+	// A harness that is not on this machine, as a listed harness is named:
+	// by its command's name alone. And one whose command is there and
+	// cannot be run.
+	absent := harnessCommands{
+		methods: map[string]harnessMethod{"account": {command: []string{"aweb-standin-absent-harness", "login"}}},
+		status:  []string{"aweb-standin-absent-harness", "status"}, logout: []string{"aweb-standin-absent-harness", "logout"},
+	}
+	broken := commands("waits", false)
+	broken.methods["account"] = harnessMethod{command: []string{filepath.Join(filepath.Dir(program), "not-a-program"), "login"}}
 	logins := newHarnessLogins(map[string]harnessCommands{
 		"standin": commands("signin", true), "device": commands("waits", false), "environment": commands("environment", false),
-		"terminal": terminal, "noterminal": commands("terminal", false),
+		"terminal": terminal, "noterminal": commands("terminal", false), "held": held, "absent": absent, "broken": broken,
 	}, canonicalDir(t), time.Now)
 	t.Cleanup(logins.stop)
 	return logins
@@ -185,21 +199,110 @@ func TestAHarnessSignInIsCancelledByItsPID(t *testing.T) {
 	loginStarted(t, logins, "device", false)
 }
 
-func TestAHarnessSignInIsStoppedAtItsLimitAndForgotten(t *testing.T) {
+// TestAHarnessSignInIsStoppedAtItsLimit: a sign-in command that still runs
+// at its limit is ended by its PID and its text is gone at once. The
+// sign-in itself is remembered a while longer, as stopped, so that its
+// owner reads that it ran out of time and not that it never was.
+func TestAHarnessSignInIsStoppedAtItsLimit(t *testing.T) {
 	logins := standInLogins(t)
-	logins.limit = 300 * time.Millisecond
-	login := loginStarted(t, logins, "device", false)
-	if processGone(login.pid) {
-		t.Fatal("the command is not running")
+	type later struct {
+		after time.Duration
+		run   func()
 	}
+	var waiting []later
+	logins.after = func(d time.Duration, f func()) { waiting = append(waiting, later{d, f}) }
+	login := loginStarted(t, logins, "device", false)
+	if processGone(login.pid) || len(waiting) != 1 || waiting[0].after != harnessLoginLimit {
+		t.Fatalf("the command is not running, or is not to be stopped after %s: %+v", harnessLoginLimit, waiting)
+	}
+	waiting[0].run()
 	loginEnded(t, login)
 	if !processGone(login.pid) {
 		t.Fatalf("the command started as PID %d still runs after its limit", login.pid)
 	}
-	_, err := logins.find(loginOwner, login.id)
-	loginRefused(t, err, awid.MachineActLoginUnknown, "a sign-in stopped at its limit")
 	if text := loginText(login); text != "" {
-		t.Fatalf("the text of a forgotten sign-in is kept: %q", text)
+		t.Fatalf("the text of a sign-in stopped at its limit is kept: %q", text)
+	}
+	kept, err := logins.find(loginOwner, login.id)
+	if err != nil {
+		t.Fatalf("a sign-in stopped at its limit: %v", err)
+	}
+	if state, signedIn := kept.standing(); state != awid.HarnessLoginStopped || signedIn == nil || *signedIn {
+		t.Fatalf("a sign-in stopped at its limit is %s, %v", state, signedIn)
+	}
+	_, err = logins.input(loginOwner, login.id, []byte("line"))
+	loginRefused(t, err, awid.MachineActLoginEnded, "a line for a stopped sign-in")
+	// The harness is free for another sign-in meanwhile, and the stopped
+	// one is forgotten after the time an ended one is kept.
+	if len(waiting) != 2 || waiting[1].after != harnessLoginKept {
+		t.Fatalf("a stopped sign-in is forgotten after %s: %+v", harnessLoginKept, waiting)
+	}
+	waiting[1].run()
+	_, err = logins.find(loginOwner, login.id)
+	loginRefused(t, err, awid.MachineActLoginUnknown, "a forgotten sign-in")
+}
+
+// TestAHarnessCommandThatHangsHoldsNoOtherHarness: while one harness's
+// status command does not answer, another harness's sign-in is read and
+// cancelled as ever.
+func TestAHarnessCommandThatHangsHoldsNoOtherHarness(t *testing.T) {
+	logins := standInLogins(t)
+	gate := filepath.Join(logins.home, ".standin-gate")
+	if err := syscall.Mkfifo(gate, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	login := loginStarted(t, logins, "device", false)
+	asked := make(chan string, 1)
+	go func() {
+		state, _ := logins.signedIn(context.Background(), "held")
+		asked <- state
+	}()
+	// The gate opens for writing once the status command waits at it.
+	opened := make(chan *os.File, 1)
+	go func() {
+		file, err := os.OpenFile(gate, os.O_WRONLY, 0)
+		if err != nil {
+			t.Error(err)
+		}
+		opened <- file
+	}()
+	var held *os.File
+	select {
+	case held = <-opened:
+		defer held.Close()
+	case <-time.After(loginTestLimit):
+		t.Fatal("the status command did not reach its gate")
+	}
+	done := make(chan error, 1)
+	go func() {
+		if state, err := logins.signedIn(context.Background(), "device"); state != awid.HarnessSigningIn || err != nil {
+			done <- fmt.Errorf("the other harness is %s, %v", state, err)
+			return
+		}
+		_, err := logins.cancel(loginOwner, login.id)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(loginTestLimit):
+		t.Fatal("a status command that hangs held another harness's sign-in")
+	}
+	if state, _ := login.standing(); state != awid.HarnessLoginCancelled || !processGone(login.pid) {
+		t.Fatalf("the other harness's sign-in is %s", state)
+	}
+	if _, err := held.WriteString("released\n"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case state := <-asked:
+		if state != awid.HarnessNotSignedIn {
+			t.Fatalf("the held harness is %q", state)
+		}
+	case <-time.After(loginTestLimit):
+		t.Fatal("the released status command did not answer")
 	}
 }
 
@@ -343,6 +446,32 @@ func TestAHarnessSignInThatNeedsATerminalIsGivenOne(t *testing.T) {
 	if state, _ := login.standing(); state != awid.HarnessLoginEndedOK || loginText(login) != want {
 		t.Fatalf("under a pseudo-terminal the stand-in is %s, %q, want %q", state, loginText(login), want)
 	}
+}
+
+// TestAHarnessThatIsNotInstalledIsSaidToBe: a sign-in, a status or a
+// sign-out of a listed harness whose command is not on this machine fails
+// as that, and not as a command that could not be started or did not
+// answer, so that its owner reads that the harness is not installed.
+func TestAHarnessThatIsNotInstalledIsSaidToBe(t *testing.T) {
+	logins := standInLogins(t)
+	failed := func(err error, code, what string) {
+		t.Helper()
+		var failure harnessFailure
+		if !errors.As(err, &failure) || string(failure) != code {
+			t.Fatalf("%s: %v, want the failure %s", what, err, code)
+		}
+	}
+	_, err := logins.start(t.Context(), loginOwner, "absent", "account", true)
+	failed(err, harnessNotInstalled, "a sign-in of a harness that is not installed")
+	_, err = logins.start(t.Context(), loginOwner, "absent", "account", false)
+	failed(err, harnessNotInstalled, "a sign-in that first asks the status of a harness that is not installed")
+	_, err = logins.signedIn(t.Context(), "absent")
+	failed(err, harnessNotInstalled, "the status of a harness that is not installed")
+	_, _, err = logins.logout(t.Context(), "absent")
+	failed(err, harnessNotInstalled, "the sign-out of a harness that is not installed")
+	// A command that is there and cannot be run is another failure.
+	_, err = logins.start(t.Context(), loginOwner, "broken", "account", true)
+	failed(err, machineActNotLaunched, "a sign-in whose command cannot be run")
 }
 
 // TestTheSignInsAMachineRunsAreAClosedList: the commands a machine runs to

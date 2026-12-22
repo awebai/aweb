@@ -380,8 +380,8 @@ func TestRecordingTheSignInsServiceAsTheMachinesActService(t *testing.T) {
 }
 
 // A machine whose record names a service and no directory asks that service
-// and answers: a start is refused for the want of a directory, and the status
-// says how to set one.
+// and answers. Its owner's first start makes the directory, which the record
+// then names, and the status says the definition there is the machine's own.
 func TestAMachineWithAServiceAndNoDirectoryAsksAndAnswers(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
@@ -391,23 +391,46 @@ func TestAMachineWithAServiceAndNoDirectoryAsksAndAnswers(t *testing.T) {
 		t.Fatal(err)
 	}
 	loop, state := w.loop(w.machine.Root)
-	act := w.start(nil)
-	relay.set(func(r *actRelay) { r.acts = []signedMachineAct{w.signed(w.ownerKey, act)} })
+	stop := w.stop(nil)
+	relay.set(func(r *actRelay) { r.acts = []signedMachineAct{w.signed(w.ownerKey, stop)} })
 	if wait := loop.round(ctx); wait != 0 {
 		t.Fatalf("with an answer to give, asks again after %s", wait)
-	}
-	loop.round(ctx)
-	if _, given := relay.calls(); len(given) != 1 || given[0].RequestID != act["request_id"] || given[0].Outcome != awid.MachineActRefused || given[0].Code != awid.MachineActNoOrganizationDirectory {
-		t.Fatalf("gave %+v", given)
-	}
-	if ran := w.runs(); ran != nil {
-		t.Fatalf("ran %q", ran)
 	}
 	if state.Service != relay.server.URL || state.Directory != "" || state.None != "" {
 		t.Fatalf("its status is %+v", state)
 	}
-	want := "It takes this machine's owner's requests from " + relay.server.URL + ". It has no organization's directory yet, so it starts no agent. To set one, in your organization's directory run: aweb machine act-service " + relay.server.URL + "\n"
+	want := "It takes this machine's owner's requests from " + relay.server.URL + ". It has no organization's directory yet: it makes one in your home when you first start an agent on it. To use your own instead, in your organization's directory run: aweb machine act-service " + relay.server.URL + "\n"
 	if said := machineActsLines(state); said != want {
 		t.Fatalf("the status says %q", said)
+	}
+
+	start := w.start(nil)
+	relay.set(func(r *actRelay) { r.acts = []signedMachineAct{w.signed(w.ownerKey, start)} })
+	loop.round(ctx)
+	loop.round(ctx)
+	// Answers are given in no promised order: each is found by its act.
+	_, given := relay.calls()
+	by := map[string]awid.MachineActAnswer{}
+	for _, answer := range given {
+		by[answer.RequestID] = answer
+	}
+	if len(given) != 2 || by[stop["request_id"].(string)].Code != awid.MachineActNoOrganizationDirectory || by[start["request_id"].(string)].Outcome != awid.MachineActStarted {
+		t.Fatalf("gave %+v", given)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	label, _, _ := strings.Cut(w.world.op.domain, ".")
+	made := filepath.Join(home, label)
+	if ran := w.runs(); len(ran) != 1 || !strings.HasPrefix(ran[0], made+": spawn developer ") {
+		t.Fatalf("ran %q, want a spawn in %s", ran, made)
+	}
+	if record, err := readActService(w.machine.Root); err != nil || record == nil || record.Directory != made {
+		t.Fatalf("the record is %+v, %v", record, err)
+	}
+	loop.round(ctx)
+	if state.Directory != made || !state.OwnDefinition || !strings.Contains(machineActsLines(state), "one this machine made itself") {
+		t.Fatalf("its status is %+v: %q", state, machineActsLines(state))
 	}
 }

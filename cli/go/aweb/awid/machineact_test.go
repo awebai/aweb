@@ -171,8 +171,8 @@ func buildMachineActVector(t *testing.T) map[string]any {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The sealed text is of a seal's shape only: machine-act-seal-v1.json
-	// has the seal itself.
+	// The sealed text is of a seal's shape only: the seal's own vector has
+	// the seal itself.
 	sealed, sealedSignature, err := SignMachineActAnswer(ownerKey(machineActMachineSeed), MachineActAnswer{
 		RequestID: machineActRequest, ActSHA256: MachineActSHA256(signing), Machine: machineActMachine,
 		Outcome: MachineActAnswered, Sealed: base64.RawStdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 60)), AnsweredAt: machineActNow,

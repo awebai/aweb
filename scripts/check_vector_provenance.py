@@ -311,6 +311,13 @@ ROOT_CONSUMERS = {
         ("awid-controller-request-v2.json", "id-certificates-v1.json"),
         'filepath.Join("..", "..", "..", "docs", "vectors", "awid-controller-request-v2.json")',
     ),
+    PurePosixPath("cli/go/aweb/awid/machineact_test.go"): _consumer(
+        "machine-act-v1.json", '"../../../../docs/vectors/machine-act-v1.json"'
+    ),
+    PurePosixPath("cli/go/aweb/awid/machineact_seal_test.go"): _consumer(
+        "machine-act-seal-v1.json",
+        '"../../../../docs/vectors/machine-act-seal-v1.json"',
+    ),
     PurePosixPath("cli/go/aweb/awid/thread_act_test.go"): _consumer(
         ("thread-act-v1.json", "thread-act-v2.json"),
         '"../../../../docs/vectors/thread-act-v1.json"',
@@ -318,6 +325,13 @@ ROOT_CONSUMERS = {
     ),
     PurePosixPath("cli/go/aweb/cmd/aweb/mail_question_test.go"): _consumer(
         "thread-act-v2.json", '"../../../../../docs/vectors/thread-act-v2.json"'
+    ),
+    PurePosixPath("cli/go/aweb/awid/thread_line_test.go"): _consumer(
+        "thread-line-v1.json", '"../../../../docs/vectors/thread-line-v1.json"'
+    ),
+    PurePosixPath("server/tests/test_thread_lines.py"): _consumer(
+        "thread-line-v1.json",
+        '"docs" / "vectors" / "thread-line-v1.json"',
     ),
     PurePosixPath("cli/go/aweb/cmd/aweb/mail_state_evidence_test.go"): _consumer(
         ("thread-act-v2.json", "thread-state-evidence-v1.json"),

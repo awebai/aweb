@@ -89,10 +89,17 @@ An input for a method whose standard input is closed is refused
 - One sign-in for each harness at a time. A start, or a sign-out, while one
   runs is refused `login_in_progress`.
 - A command still running 15 minutes after its start is stopped, by the
-  process id that was started, and the sign-in is forgotten at once.
-- An ended sign-in and its text are forgotten 5 minutes after the end, or
-  15 minutes after the start if that is sooner, or when a new sign-in of
-  that harness starts. After that its `login_id` is refused `login_unknown`.
+  process id that was started, and its text is gone at once. The sign-in
+  is then `stopped`: it ran out of time, and can be started again.
+- No text outlives those 15 minutes: that of a sign-in that ended sooner is
+  gone then too.
+- A sign-in that has ended, however it ended, is forgotten 5 minutes after
+  the end, or when a new sign-in of that harness starts. After that its
+  `login_id` is refused `login_unknown`.
+- Each harness's commands run one at a time. A harness whose command does
+  not answer holds no other harness's sign-in; a status or sign-out command
+  that has not answered in a minute is ended, and the act fails
+  `harness_unanswered`.
 - An input or a cancel for a sign-in whose command has ended is refused
   `login_ended`.
 - The machine keeps the last 64 KiB of a command's text.
@@ -112,7 +119,8 @@ The machine's signed answer to an act it carried out has the outcome
 | `from`, `end` | with `sealed`, except logout | the offsets of the first byte returned and of the end of all the command has printed |
 
 - `state` of a sign-in: `running`, `ended_ok` (exit 0), `ended_failed`
-  (any other end), `cancelled`.
+  (any other end), `cancelled`, `stopped` (ended by the machine at 15
+  minutes; its answer carries no text).
 - `state` of a harness (status by `harness`): `signed_in`, `not_signed_in`,
   `login_running`. This answer carries no text.
 - Start returns the text from offset 0. Status returns the text after
@@ -128,9 +136,16 @@ Refusals beside those of every act, each with nothing run:
 `method_unsupported`, `login_in_progress`, `login_unknown`, `login_ended`,
 `already_signed_in`, `seal_key_unavailable`, `seal_key_stale`,
 `seal_invalid`. A failure is
-`not_launched` (the sign-in command could not be started) or
-`harness_unanswered` (the status or sign-out command could not be run, or
-did not end in a minute).
+`harness_not_installed` (the harness's command is not on this machine, for
+a sign-in, a status or a sign-out: the page says that the harness is not
+installed here), `not_launched` (the sign-in command is there and could not
+be started) or `harness_unanswered` (the status or sign-out command could
+not be run, or did not end in a minute).
+
+The wake service finds a harness's command on its own unit's `PATH`.
+`aweb wake service install`, which `aweb machine add` runs, puts there the
+directory of each listed harness it finds, and names each one it does not
+find.
 
 ## The seal
 

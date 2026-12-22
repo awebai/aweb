@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdh"
 	"crypto/ed25519"
@@ -11,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/awebai/aw/aweb/awconfig"
+	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/strictjson"
 	"os"
 	"path/filepath"
@@ -98,8 +100,9 @@ func newActWorld(t *testing.T, ctx context.Context) *actWorld {
 	w.answer("souls.json", map[string]any{"schemaVersion": 1, "ok": true, "result": map[string]any{"souls": []any{
 		map[string]any{"name": "developer", "launch": map[string]any{"effective": map[string]any{"harness": "codex"}},
 			"teams": []any{map[string]any{"label": "crew", "team": world.op.teamID}, map[string]any{"label": "main", "team": "main:" + person.Domain}}},
-		map[string]any{"name": "reviewer", "launch": map[string]any{"effective": map[string]any{"harness": "claude"}}, "teams": []any{}},
-		map[string]any{"name": "oddity", "launch": map[string]any{"effective": map[string]any{"harness": "abacus"}}},
+		map[string]any{"name": "reviewer", "launch": map[string]any{"effective": map[string]any{"harness": "claude"}}, "teams": []any{map[string]any{"label": "crew", "team": world.op.teamID}}},
+		map[string]any{"name": "oddity", "launch": map[string]any{"effective": map[string]any{"harness": "abacus"}}, "teams": []any{map[string]any{"label": "crew", "team": world.op.teamID}}},
+		map[string]any{"name": "nobodys", "launch": map[string]any{"effective": map[string]any{"harness": "codex"}}, "teams": []any{}},
 	}}})
 	w.answer("version.json", map[string]any{"schemaVersion": 1, "harnesses": []any{"pi", "claude", "codex"}})
 	w.answer("spawn.json", map[string]any{"schemaVersion": 1, "ok": true, "result": map[string]any{"instance": "dev-1", "launched": true}})
@@ -611,11 +614,12 @@ func TestAMachineDescribesWhatItRunsAndOffers(t *testing.T) {
 			map[string]any{"name": "dev-1", "soul": "developer", "harness": "codex", "team_id": w.team(), "running": true},
 			map[string]any{"name": "dev-2", "soul": "developer", "harness": "codex", "team_id": w.team(), "running": false},
 		},
-		// A soul's harness the framework here does not know is not offered.
+		// A soul's harness the framework here does not know is not offered,
+		// and a soul no team offers is not listed.
 		"souls": []any{
 			map[string]any{"soul": "developer", "harnesses": []any{"codex"}, "team_ids": []any{w.team(), "main:" + w.person.Domain}},
-			map[string]any{"soul": "oddity", "harnesses": []any{}, "team_ids": []any{}},
-			map[string]any{"soul": "reviewer", "harnesses": []any{"claude"}, "team_ids": []any{}},
+			map[string]any{"soul": "oddity", "harnesses": []any{}, "team_ids": []any{w.team()}},
+			map[string]any{"soul": "reviewer", "harnesses": []any{"claude"}, "team_ids": []any{w.team()}},
 		},
 	}
 	if !reflect.DeepEqual(described, want) {
@@ -657,9 +661,10 @@ func TestAMachineDescribesWhatItRunsAndOffers(t *testing.T) {
 	}
 }
 
-// A machine whose record names no organisation's directory yet runs no
-// agent: a start and a stop are refused once every other check has passed,
-// and kept as any act is, and a describe says why it lists nothing.
+// A machine whose record names no organisation's directory yet has no agent:
+// a stop is refused once every other check has passed, and kept as any act
+// is, and a describe says why it lists nothing. (A start makes the directory:
+// TestAMachineMakesTheDirectoryItsOwnersFirstStartRunsIn.)
 func TestAMachineWithNoOrganisationDirectoryRunsNoAgent(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
@@ -667,19 +672,18 @@ func TestAMachineWithNoOrganisationDirectoryRunsNoAgent(t *testing.T) {
 	w.acts.directory = ""
 	w.reads()
 
-	start := w.signed(w.ownerKey, w.start(nil))
-	refused := w.asks(ctx, start)
+	stop := w.signed(w.ownerKey, w.stop(nil))
+	refused := w.asks(ctx, stop)
 	w.refused(refused, awid.MachineActNoOrganizationDirectory)
-	if again := w.asks(ctx, start); again != refused {
+	if again := w.asks(ctx, stop); again != refused {
 		t.Fatalf("the same act again answered %+v, first %+v", again, refused)
 	}
-	w.refused(w.asks(ctx, w.signed(w.ownerKey, w.stop(nil))), awid.MachineActNoOrganizationDirectory)
 	// Every other check comes first.
 	_, forger, err := awid.GenerateKeypair()
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.refused(w.asks(ctx, w.signed(forger, w.start(nil))), awid.MachineActSignatureInvalid)
+	w.refused(w.asks(ctx, w.signed(forger, w.stop(nil))), awid.MachineActSignatureInvalid)
 
 	answer, described := w.describes(ctx)
 	if answer.Outcome != awid.MachineActAnswered || !reflect.DeepEqual(described, map[string]any{"agents": []any{}, "souls": []any{}, "reason": awid.MachineActNoOrganizationDirectory}) {
@@ -756,6 +760,12 @@ func TestAMachineStartsNothingForAnOwnerWhoseIDIsRevoked(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	w := newActWorld(t, ctx)
+	clock := time.Now()
+	w.acts.now = func() time.Time { return clock }
+	// The owner's key is read, and kept for its minute.
+	w.status(w.here("dev-1", "developer", "codex", w.team(), true))
+	w.did(w.asks(ctx, w.signed(w.ownerKey, w.stop(nil))), awid.MachineActStopped, "stop dev-1 --json")
+
 	dir, err := awconfig.HumanRecordDir(w.world.op.domain, w.person.Person.StableID)
 	if err != nil {
 		t.Fatal(err)
@@ -773,6 +783,8 @@ func TestAMachineStartsNothingForAnOwnerWhoseIDIsRevoked(t *testing.T) {
 	if err != nil || status.Status != "active" {
 		t.Fatalf("the certificate's own status: %+v, %v", status, err)
 	}
+	// Within that minute a start still reads the owner's standing anew.
+	w.status()
 	answer := w.asks(ctx, w.signed(w.ownerKey, w.start(nil)))
 	if answer.Outcome != awid.MachineActRefused || answer.Code != awid.MachineActTeamNotAllowed || answer.Check != machineActOwnerNotCurrent {
 		t.Fatalf("answered %+v", answer)
@@ -780,4 +792,86 @@ func TestAMachineStartsNothingForAnOwnerWhoseIDIsRevoked(t *testing.T) {
 	if ran := w.runs(); ran != nil {
 		t.Fatalf("ran %q", ran)
 	}
+	// Past it, no act of a revoked owner's passes: not a stop, not a read.
+	clock = clock.Add(machineActOwnerKeyKept + time.Second)
+	w.status(w.here("dev-1", "developer", "codex", w.team(), true))
+	w.reads()
+	w.refused(w.asks(ctx, w.signed(w.ownerKey, w.stop(nil))), awid.MachineActOwnerKeyUnavailable)
+	if answer, _ := w.describes(ctx); answer.Outcome != awid.MachineActRefused || answer.Code != awid.MachineActOwnerKeyUnavailable || w.reads() != 0 {
+		t.Fatalf("a revoked owner's describe answered %+v", answer)
+	}
+	w.refused(w.asks(ctx, w.signed(w.ownerKey, w.start(nil))), awid.MachineActOwnerKeyUnavailable)
+}
+
+// A machine nobody has sat at has no organisation's directory. Its owner's
+// first start for a team makes one, in the home, with the definition a join
+// leaves a person, and the agent starts there; the machine's record of it is
+// written. A definition that is there and is the person's own is never
+// changed: a team it does not list is refused, and nothing runs.
+func TestAMachineMakesTheDirectoryItsOwnersFirstStartRunsIn(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	userHome := func(t *testing.T) string {
+		t.Helper()
+		home, err := os.UserHomeDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return home
+	}
+
+	t.Run("no directory yet", func(t *testing.T) {
+		w := newActWorld(t, ctx)
+		home := userHome(t)
+		label, _, _ := strings.Cut(w.world.op.domain, ".")
+		made := filepath.Join(home, label)
+		var recorded []string
+		w.acts.directory, w.acts.record = "", func(directory string) error { recorded = append(recorded, directory); return nil }
+		// A stop has nothing to stop, and makes nothing.
+		w.refused(w.asks(ctx, w.signed(w.ownerKey, w.stop(nil))), awid.MachineActNoOrganizationDirectory)
+		if _, err := os.Stat(made); !os.IsNotExist(err) {
+			t.Fatalf("a stop made %s: %v", made, err)
+		}
+		// Nor does a start whose owner is not proved a member.
+		unproved := w.signed(w.ownerKey, w.start(nil))
+		unproved.Membership = ""
+		w.refused(w.asks(ctx, unproved), awid.MachineActTeamNotAllowed)
+		if _, err := os.Stat(made); !os.IsNotExist(err) {
+			t.Fatalf("an unproved start made %s: %v", made, err)
+		}
+
+		act := w.start(nil)
+		w.did(w.asks(ctx, w.signed(w.ownerKey, act)), awid.MachineActStarted,
+			"spawn developer --name dev-1 --harness codex --team crew --idempotency-key "+act["request_id"].(string)+" --json")
+		if w.acts.directory != made || len(recorded) != 1 || recorded[0] != made {
+			t.Fatalf("it runs in %s and recorded %q, want %s", w.acts.directory, recorded, made)
+		}
+		definition, err := os.ReadFile(filepath.Join(made, orgDefinitionFile))
+		if err != nil || !bytes.Equal(definition, orgcreate.TeamsDefinition(label, w.world.op.domain, "crew")) || !machineMadeDefinition(made) {
+			t.Fatalf("its definition: %v\n%s", err, definition)
+		}
+		// The next start runs in the same place, and records nothing new.
+		w.status(w.here("dev-1", "developer", "codex", w.team(), false))
+		w.did(w.asks(ctx, w.signed(w.ownerKey, w.start(nil))), awid.MachineActStarted, "start dev-1 --json")
+		if len(recorded) != 1 {
+			t.Fatalf("recorded %q", recorded)
+		}
+	})
+
+	t.Run("the person's own definition there", func(t *testing.T) {
+		w := newActWorld(t, ctx)
+		home := userHome(t)
+		label, _, _ := strings.Cut(w.world.op.domain, ".")
+		own := filepath.Join(home, label)
+		theirs := "organization: " + w.world.op.domain + "\nteams:\n  sales: {souls: [seller]}\n"
+		if err := os.MkdirAll(own, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeFileMode(t, filepath.Join(own, orgDefinitionFile), theirs, 0o644)
+		w.acts.directory, w.acts.record = "", func(string) error { t.Fatal("recorded a directory"); return nil }
+		w.refused(w.asks(ctx, w.signed(w.ownerKey, w.start(nil))), codeDefinitionTeamUnlisted)
+		if held, err := os.ReadFile(filepath.Join(own, orgDefinitionFile)); err != nil || string(held) != theirs || machineMadeDefinition(own) {
+			t.Fatalf("the person's definition is now %q, %v", held, err)
+		}
+	})
 }

@@ -27,6 +27,7 @@ const (
 	HarnessLoginEndedOK     = "ended_ok"
 	HarnessLoginEndedFailed = "ended_failed"
 	HarnessLoginCancelled   = "cancelled"
+	HarnessLoginStopped     = "stopped"
 )
 
 // The states of a harness, by its own status command.
@@ -89,7 +90,7 @@ var machineActChecks = map[string]func(map[string]any) error{
 
 var (
 	harnessStates = []string{
-		HarnessLoginRunning, HarnessLoginEndedOK, HarnessLoginEndedFailed, HarnessLoginCancelled,
+		HarnessLoginRunning, HarnessLoginEndedOK, HarnessLoginEndedFailed, HarnessLoginCancelled, HarnessLoginStopped,
 		HarnessSignedIn, HarnessNotSignedIn, HarnessSigningIn,
 	}
 	// harnessAnswerKeys are the fields only a harness act's answer has.

@@ -47,6 +47,9 @@ type MachineActsStatus struct {
 	// directory it runs the acts in.
 	Service   string `json:"service,omitempty"`
 	Directory string `json:"directory,omitempty"`
+	// OwnDefinition says the organisation's definition in Directory is one
+	// the machine made itself, for its owner's starts.
+	OwnDefinition bool `json:"own_definition,omitempty"`
 	// None says why it asks no service, when it asks none.
 	None string `json:"none,omitempty"`
 	// LastError is the last failure it logged, and LastErrorAt when.
