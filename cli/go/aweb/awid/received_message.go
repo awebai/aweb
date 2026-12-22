@@ -29,6 +29,8 @@ type receivedMessage struct {
 	toAlias    string
 	priority   MessagePriority
 	timestamp  string
+	// receivedAt is a mail row's own created_at, the service's receipt time.
+	receivedAt string
 	// authenticatedSenderRead is a read through the server-authorized sender
 	// view: the reader may be the message's author.
 	authenticatedSenderRead bool
@@ -318,7 +320,7 @@ func (c *Client) bindAndNormaliseReceived(ctx context.Context, r *receivedMessag
 		r.status, r.isContact = c.NormalizeReceivedSender(ctx, r.status, ReceivedSender{
 			Address: r.fromAddress, Alias: r.trustAlias, DID: r.fromDID, StableID: r.fromStableID,
 			Membership: r.senderMembership, Rotation: r.rotationAnnouncement, Replacement: r.replacementAnnouncement,
-			IsContact: r.isContact, Binding: &binding, IDChain: r.idChain,
+			IsContact: r.isContact, Binding: &binding, IDChain: r.idChain, ReceivedAt: r.receivedAt,
 		})
 	}
 }
