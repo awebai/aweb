@@ -885,7 +885,7 @@ an agent.
 
 ### A program's copy of a person's mail
 
-`aweb mail sync --json --team T --human DID --human-domain D [--since CURSOR]`
+`aweb mail sync --json --team T --human DID --human-domain D [--since CURSOR] [--keepalive]`
 runs one program stream for the retained signed-in person and their connected
 team. It uses the passive participant mail-change watch above and its verified
 reads. Custody reopens for signatures, and the process refuses a change of
@@ -910,6 +910,12 @@ preceding mail rows have been written to the program. Store it with those
 rows, then pass it as `--since` to resume for the same person, issuer, team
 and service. A reset starts one authorized history read and can safely
 repeat if interrupted.
+
+With `--keepalive`, the process prints `{"type":"keepalive"}` when it hears
+the server (a change, or the stream's heartbeat) and has printed no line for
+25 seconds, as `aweb events stream --json --keepalive` does. A program that
+reads no line for much longer knows that the process or its connection is
+stuck, and can start it again from its last cursor.
 
 Stdin accepts a JSON line for each send.
 

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
@@ -71,6 +72,7 @@ func newMailSyncCmd() *cobra.Command {
 	}
 	addPersonFlags(cmd, &human, &humanDomain, "Sync")
 	cmd.Flags().StringVar(&since, "since", "", "Resume from an earlier synced cursor for this person, team and service")
+	cmd.Flags().Bool("keepalive", false, "Print {\"type\":\"keepalive\"} when the server is heard and no line was printed for "+eventsKeepaliveEvery.String())
 	return cmd
 }
 
@@ -84,6 +86,9 @@ type mailSync struct {
 	output  sync.Mutex
 	encoder *json.Encoder
 	outErr  error
+	// keepalive is --keepalive; last is when the last line was written.
+	keepalive bool
+	last      time.Time
 }
 
 func runMailSync(cmd *cobra.Command, since string) error {
@@ -124,6 +129,7 @@ func runMailSync(cmd *cobra.Command, since string) error {
 		person: person, selected: selected, membership: member,
 		operation: cmd.CommandPath(), encoder: json.NewEncoder(cmd.OutOrStdout()),
 	}
+	s.keepalive, _ = cmd.Flags().GetBool("keepalive")
 	custody, err := openPersonCustody(ctx, person)
 	if err != nil {
 		return err
@@ -207,6 +213,12 @@ func (s *mailSync) run(ctx context.Context, input io.Reader, since string) error
 	if err := s.emit(mailSyncLine{Type: "ready", V: 1, Team: s.membership.teamID}); err != nil {
 		return err
 	}
+	// With --keepalive, every read of the stream is the server heard: a
+	// change, or its heartbeat.
+	var heard func()
+	if s.keepalive {
+		heard = s.heard
+	}
 	watchDone := make(chan error, 1)
 	go func() {
 		watchDone <- watch.Client.Client.WatchMailChanges(ctx, after, func(_ context.Context, row awid.InboxMessage) error {
@@ -232,7 +244,7 @@ func (s *mailSync) run(ctx context.Context, input io.Reader, since string) error
 				return err
 			}
 			return s.emit(mailSyncLine{Type: "synced", Cursor: mailSyncCursor(scope, cursor)})
-		})
+		}, heard)
 	}()
 	ops := make(chan mailSyncOp)
 	go s.readOps(ctx, input, ops, cancel)
@@ -296,9 +308,21 @@ func (s *mailSync) emit(line mailSyncLine) error {
 
 func (s *mailSync) write(line mailSyncLine) error {
 	if s.outErr == nil {
+		s.last = time.Now()
 		s.outErr = s.encoder.Encode(line)
 	}
 	return s.outErr
+}
+
+// heard writes a keepalive line when the server is heard and no line was
+// written for eventsKeepaliveEvery, as `events stream --json --keepalive`
+// does: a program that reads no line for longer knows the process is stuck.
+func (s *mailSync) heard() {
+	s.output.Lock()
+	defer s.output.Unlock()
+	if time.Since(s.last) >= eventsKeepaliveEvery {
+		_ = s.write(mailSyncLine{Type: "keepalive"})
+	}
 }
 
 func (s *mailSync) readOps(ctx context.Context, input io.Reader, ops chan<- mailSyncOp, stop context.CancelFunc) {

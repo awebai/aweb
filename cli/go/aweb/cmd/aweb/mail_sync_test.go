@@ -60,7 +60,7 @@ func TestMailSyncWatchesAndSendsWithTheRetainedPerson(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	start := func(since string) (*io.PipeWriter, <-chan mailSyncLine, <-chan error) {
+	start := func(since string, flags ...string) (*io.PipeWriter, <-chan mailSyncLine, <-chan error) {
 		t.Helper()
 		in, write := io.Pipe()
 		out, publish := io.Pipe()
@@ -72,7 +72,7 @@ func TestMailSyncWatchesAndSendsWithTheRetainedPerson(t *testing.T) {
 		if since != "" {
 			args = append(args, "--since", since)
 		}
-		root.SetArgs(args)
+		root.SetArgs(append(args, flags...))
 		go func() {
 			err := root.ExecuteContext(ctx)
 			_ = publish.Close()
@@ -261,7 +261,7 @@ func TestMailSyncWatchesAndSendsWithTheRetainedPerson(t *testing.T) {
 		t.Fatalf("resume with three changes made %d historical page requests, want 0", got)
 	}
 
-	write, lines, done = start(recovered.Cursor)
+	write, lines, done = start(recovered.Cursor, "--keepalive")
 	if ready := await(lines, func(line mailSyncLine) bool { return line.Type == "ready" }); ready.Type != "ready" {
 		t.Fatalf("unexpected ready: %+v", ready)
 	}
@@ -269,6 +269,20 @@ func TestMailSyncWatchesAndSendsWithTheRetainedPerson(t *testing.T) {
 	case line := <-lines:
 		if line.Type != "synced" || line.Cursor != recovered.Cursor {
 			t.Fatalf("idle resume replayed history or changed its cursor: %+v", line)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	// With --keepalive, an idle sync that hears the server's heartbeat says
+	// so, with a line that is only its type.
+	quiet := time.Now()
+	select {
+	case line := <-lines:
+		if line != (mailSyncLine{Type: "keepalive"}) {
+			t.Fatalf("an idle sync with --keepalive printed %+v", line)
+		}
+		if silence := time.Since(quiet); silence < eventsKeepaliveEvery-5*time.Second {
+			t.Fatalf("a keepalive line came after only %s of silence", silence)
 		}
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
