@@ -28,6 +28,7 @@ from aweb.messaging.message_replay import (
     replay_artifact,
 )
 from aweb.messaging.sender_address import sender_address_for_storage
+from aweb.messaging.thread_evidence import record_thread_evidence
 from aweb.messaging.thread_notices import is_thread_state_notice
 from aweb.recipient_changes import (
     ChangeTarget,
@@ -308,6 +309,17 @@ async def store_mail(db, *, message: MailStorageInput) -> StoredMail:
     )
     if not row:
         raise ServiceError("Failed to create message")
+    await record_thread_evidence(
+        aweb_db,
+        {
+            "message_id": row["message_id"],
+            "conversation_id": conversation_id,
+            "created_at": row["created_at"],
+            "content_mode": message.content.mode,
+            "signature": message.attestation.signature,
+            "signed_payload": message.attestation.signed_payload,
+        },
+    )
 
     changes: list[ChangeTarget] = []
     if conversation_id is not None and message.local_team_id:

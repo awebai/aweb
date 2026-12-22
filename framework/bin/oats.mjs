@@ -3414,8 +3414,17 @@ async function spawnCmd() {
   }
   if (isFrameworkPair()) {
     for (const w of personsWarnings(r.warnings)) console.log(`Warning: ${terminalText(w)}`);
-    if (r.launched) console.log(`${r.instance} is running. To talk to it:\n\n  ${r.attach}\n\nTo leave it running, press Ctrl-b, then d.`);
-    else console.log(`${r.instance} is ready. To start it: aweb start ${r.instance}`);
+    // The first-run analysis, T4f: how to talk to it, and how to message it
+    // by the name it was given, both as commands to paste.
+    // The command names the team the agent was started in, which its home
+    // records, since a bare alias is looked up in the person's active team
+    // (aweb-expert-reviewer's return of PR 565, item 3).
+    let team;
+    try { team = JSON.parse(readFileSync(join(r.home, "instance.json"), "utf8")).defaultTeam?.team; } catch { team = undefined; }
+    const to = `${typeof team === "string" && team ? `--team ${/^[A-Za-z0-9._:@-]+$/.test(team) ? team : shellQuote(team)} ` : ""}--to ${shellQuote(r.instance)}`;
+    const message = `To message it from here, run:\n\n  aweb mail send ${to} --subject Hello --body "What can you do?"`;
+    if (r.launched) console.log(`${r.instance} is running. To talk to it, run:\n\n  ${r.attach}\n\n(To leave it running, press Ctrl-b, then d.)\n${message}`);
+    else console.log(`${r.instance} is ready but not running. To start it, run:\n\n  aweb start ${r.instance}`);
     return;
   }
   console.log(`Spawned ${r.instance} (${r.work}${r.branch ? `, branch ${r.branch}` : ""})${r.launched ? (r.session ? ` — ${r.backend} session` : ` — tmux window "${r.tmux.window}"`) : " — not launched"}`);
