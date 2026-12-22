@@ -577,12 +577,21 @@ func sendThreadActWithLines(ctx context.Context, c messaging, req *awid.SendMess
 	if err := newThreadAnswered(req, resp); err != nil {
 		return threadActAnswer{}, err
 	}
-	answer := threadActAnswer{MessageID: resp.MessageID, ConversationID: resp.ConversationID, Result: resp.Result, LinesSent: linesSent}
+	answer := sentAnswer(ctx, c, resp)
+	answer.LinesSent = linesSent
+	return answer, nil
+}
+
+// sentAnswer answers for a mail that was sent into a thread, with the thread
+// as it is then.
+func sentAnswer(ctx context.Context, c messaging, resp *awid.SendMessageResponse) threadActAnswer {
+	answer := threadActAnswer{MessageID: resp.MessageID, ConversationID: resp.ConversationID, Result: resp.Result}
+	var err error
 	if _, answer.Thread, err = readThread(ctx, c, resp.ConversationID, nil); err != nil {
 		// It was sent, whatever it now is.
 		answer.Thread = threadState{Questions: []threadQuestion{}, Unknown: err.Error()}
 	}
-	return answer, nil
+	return answer
 }
 
 // threadMail is the mail an act is, in the thread messages are of.
@@ -1121,7 +1130,8 @@ func newMailResolveCmd(reopen bool) *cobra.Command {
 		"the app's pin shows that is not done (open_points). When the matter was\n" +
 		"dropped, --dropped \"<why>\" first sends the line `dropped: <why>`, and then\n" +
 		"resolves. A `dropped: ` or `moved: ` line of the thread's agent that is newer\n" +
-		"than the person's newest message lets the resolve pass too."
+		"than the person's newest message lets the resolve pass too.\n" +
+		"On a thread that is resolved already, --dropped sends the line and no resolve."
 	if reopen {
 		use, short, long, act, body = "reopen", "Reopen a resolved thread", "", awid.ThreadReopen, "Reopened."
 	}
@@ -1176,10 +1186,22 @@ func newMailResolveCmd(reopen bool) *cobra.Command {
 				return refuse("thread_participants_unknown", "the two participants in this thread could not be established for this identity; nothing was sent")
 			}
 			if state.Resolved != reopen {
+				if droppedSet {
+					// A thread resolved over open work with no line gets its line
+					// this way; there is nothing more to resolve.
+					resp, err := sendThreadLine(ctx, cmd, c, conversationID, droppedLinePrefix+reason)
+					if err != nil {
+						return fmt.Errorf("the dropped line was not sent; the thread was resolved already: %w", err)
+					}
+					return printOutput(cmd, sentAnswer(ctx, c, resp), formatDroppedOnResolved)
+				}
 				return printOutput(cmd, threadActAnswer{ConversationID: conversationID, Thread: state}, formatThreadAct)
 			}
 			if !reopen {
-				sendLine := func(body string) error { return sendThreadLine(ctx, cmd, c, conversationID, body) }
+				sendLine := func(body string) error {
+					_, err := sendThreadLine(ctx, cmd, c, conversationID, body)
+					return err
+				}
 				check := func() error {
 					return checkResolveMatter(ctx, c, conversationID, messages, state, c.threadPersonID(ctx))
 				}

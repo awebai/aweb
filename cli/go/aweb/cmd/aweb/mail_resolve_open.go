@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/spf13/cobra"
 )
 
@@ -415,21 +416,28 @@ func beforeResolve(reason string, sendLine func(body string) error, check func()
 	return nil
 }
 
+// formatDroppedOnResolved is the text of a dropped line that was sent into a
+// thread that is resolved already.
+func formatDroppedOnResolved(v any) string {
+	answer := v.(threadActAnswer)
+	return fmt.Sprintf("Sent dropped line in conversation %s (message_id=%s); the thread stays resolved.\n", termtext.Line(answer.ConversationID), termtext.Line(answer.MessageID)) +
+		formatThreadState(answer.Thread)
+}
+
 // sendThreadLine sends body, a quiet line, into the conversation, as `mail
 // state` sends its line (continueMailConversation): a line in an encrypted
 // conversation is encrypted. An error means the line may not have been sent.
-func sendThreadLine(ctx context.Context, cmd *cobra.Command, c messaging, conversationID, body string) error {
+func sendThreadLine(ctx context.Context, cmd *cobra.Command, c messaging, conversationID, body string) (*awid.SendMessageResponse, error) {
 	req := &awid.SendMessageRequest{Body: body, Priority: awid.PriorityNormal, ConversationID: conversationID}
 	encrypt, inherited, err := continueMailConversation(ctx, cmd, c, req, awid.E2EEInherit)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if encrypt {
 		if err := c.prepareToEncrypt(ctx); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	req.EncryptE2EE, req.E2EEInherited = encrypt, inherited
-	_, err = c.SendMessageByIdentity(ctx, req)
-	return err
+	return c.SendMessageByIdentity(ctx, req)
 }
