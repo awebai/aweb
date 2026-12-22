@@ -228,6 +228,9 @@ func TestFirstRunRefusalsInWords(t *testing.T) {
 // word for the computer an agent runs on is "machine", which stays.
 var retiredWords = regexp.MustCompile(`(?i)\b(namespaces?|workspaces?|instances?|operators?|deployments?|fleets?|seats?|standing|oats|controllers?|retained|original|custody|bundles?|brokers?|holders?|protected homes?|organisations?)\b|did:aw:|did:key:|\.aweb-`)
 
+// pathInText is an absolute path in a message.
+var pathInText = regexp.MustCompile(`/[^\s()]+`)
+
 // keepsTheStandard checks a message a person reads against the message
 // standard (the first-run analysis, section 3): no retired word or did
 // (rules 1, 4 and 8), no error code at the head of a line (rule 7), no
@@ -240,7 +243,9 @@ func keepsTheStandard(t *testing.T, text string) {
 		if strings.HasPrefix(line, "Detail:") {
 			continue
 		}
-		if word := retiredWords.FindString(line); word != "" {
+		// A path is named in full when the next step needs it (rule 2),
+		// whatever its file is called.
+		if word := retiredWords.FindString(pathInText.ReplaceAllString(line, "PATH")); word != "" {
 			t.Errorf("%q says %q", line, word)
 		}
 		if code := regexp.MustCompile(`^[a-z]+_[a-z_]+: `).FindString(line); code != "" {
