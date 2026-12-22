@@ -162,9 +162,9 @@ func (m *machineActs) answer(ctx context.Context, signed signedMachineAct) (_ si
 	if err := act.CheckWindow(m.now()); err != nil {
 		return refuse(strictjson.Code(err))
 	}
-	ownerKey, err := m.ownerKey(ctx, self.record.RegistryURL, act.Owner)
+	ownerKey, err := m.ownerKey(ctx, self, chain.Leaf().Domain(), act.Owner)
 	if err != nil {
-		m.logf("machine act %s: the owner's key could not be read: %v", act.RequestID, err)
+		m.logf("machine act %s: its owner has no key this machine can hold them to: %v", act.RequestID, err)
 		return refuse(awid.MachineActOwnerKeyUnavailable)
 	}
 	if err := act.VerifySignature(ownerKey, signed.Signature); err != nil {
@@ -203,22 +203,41 @@ func (m *machineActs) keep(act *awid.MachineAct, record seenMachineAct, sign fun
 	return answer, m.write(act.RequestID, record)
 }
 
-// ownerKey is the current key of the owner id, read at the machine's
-// registry, or one read there less than machineActOwnerKeyKept ago.
-func (m *machineActs) ownerKey(ctx context.Context, registryURL, id string) (string, error) {
+// ownerKey is the current key of the machine's owner, id, read at the
+// machine's registry and kept for machineActOwnerKeyKept. It is a key only
+// of an owner who is still valid, over a machine that still is: the status
+// of the machine's own chain, read with it, must hold the owner a current
+// person at that key and the machine a valid agent under them. A revoked
+// owner, or a revoked machine, has no key here.
+func (m *machineActs) ownerKey(ctx context.Context, self *standingIdentity, domain, id string) (string, error) {
 	if kept, ok := m.keys[id]; ok && m.now().Sub(kept.readAt) < machineActOwnerKeyKept {
 		return kept.didKey, nil
 	}
-	client, err := registrysel.Client(m.resolver, registryURL)
+	client, err := registrysel.Client(m.resolver, self.record.RegistryURL)
 	if err != nil {
 		return "", err
 	}
-	resolution, err := client.ResolveKeyAt(ctx, registryURL, id)
+	resolution, err := client.ResolveKeyAt(ctx, self.record.RegistryURL, id)
 	if err != nil {
 		return "", err
 	}
 	if resolution.CurrentDIDKey == "" {
 		return "", fmt.Errorf("the registry names no current key for %s", id)
+	}
+	issuer := seatBindingIssuer{IdentityHome: m.home.Root, ID: self.id, Domain: domain, RegistryURL: self.record.RegistryURL, DIDKey: self.record.DID}
+	machine, err := readBoundMachine(issuer, id)
+	if err != nil {
+		return "", err
+	}
+	status, err := readSeatStatus(ctx, issuer, machine.self.chain, machine.subject(), m.resolver)
+	if err != nil {
+		return "", err
+	}
+	if _, err := checkSeatBindingPerson(domain, id, resolution.CurrentDIDKey, status); err != nil {
+		return "", err
+	}
+	if _, err := machine.check(issuer, id, status); err != nil {
+		return "", err
 	}
 	if m.keys == nil {
 		m.keys = map[string]machineActOwnerKey{}

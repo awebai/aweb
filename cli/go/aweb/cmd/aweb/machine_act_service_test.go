@@ -408,9 +408,13 @@ func TestAMachineWithAServiceAndNoDirectoryAsksAndAnswers(t *testing.T) {
 	relay.set(func(r *actRelay) { r.acts = []signedMachineAct{w.signed(w.ownerKey, start)} })
 	loop.round(ctx)
 	loop.round(ctx)
+	// Answers are given in no promised order: each is found by its act.
 	_, given := relay.calls()
-	if len(given) != 2 || given[0].RequestID != stop["request_id"] || given[0].Code != awid.MachineActNoOrganizationDirectory ||
-		given[1].RequestID != start["request_id"] || given[1].Outcome != awid.MachineActStarted {
+	by := map[string]awid.MachineActAnswer{}
+	for _, answer := range given {
+		by[answer.RequestID] = answer
+	}
+	if len(given) != 2 || by[stop["request_id"].(string)].Code != awid.MachineActNoOrganizationDirectory || by[start["request_id"].(string)].Outcome != awid.MachineActStarted {
 		t.Fatalf("gave %+v", given)
 	}
 	home, err := os.UserHomeDir()

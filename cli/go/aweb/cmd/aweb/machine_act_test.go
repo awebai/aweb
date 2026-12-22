@@ -760,6 +760,12 @@ func TestAMachineStartsNothingForAnOwnerWhoseIDIsRevoked(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	w := newActWorld(t, ctx)
+	clock := time.Now()
+	w.acts.now = func() time.Time { return clock }
+	// The owner's key is read, and kept for its minute.
+	w.status(w.here("dev-1", "developer", "codex", w.team(), true))
+	w.did(w.asks(ctx, w.signed(w.ownerKey, w.stop(nil))), awid.MachineActStopped, "stop dev-1 --json")
+
 	dir, err := awconfig.HumanRecordDir(w.world.op.domain, w.person.Person.StableID)
 	if err != nil {
 		t.Fatal(err)
@@ -777,6 +783,8 @@ func TestAMachineStartsNothingForAnOwnerWhoseIDIsRevoked(t *testing.T) {
 	if err != nil || status.Status != "active" {
 		t.Fatalf("the certificate's own status: %+v, %v", status, err)
 	}
+	// Within that minute a start still reads the owner's standing anew.
+	w.status()
 	answer := w.asks(ctx, w.signed(w.ownerKey, w.start(nil)))
 	if answer.Outcome != awid.MachineActRefused || answer.Code != awid.MachineActTeamNotAllowed || answer.Check != machineActOwnerNotCurrent {
 		t.Fatalf("answered %+v", answer)
@@ -784,6 +792,15 @@ func TestAMachineStartsNothingForAnOwnerWhoseIDIsRevoked(t *testing.T) {
 	if ran := w.runs(); ran != nil {
 		t.Fatalf("ran %q", ran)
 	}
+	// Past it, no act of a revoked owner's passes: not a stop, not a read.
+	clock = clock.Add(machineActOwnerKeyKept + time.Second)
+	w.status(w.here("dev-1", "developer", "codex", w.team(), true))
+	w.reads()
+	w.refused(w.asks(ctx, w.signed(w.ownerKey, w.stop(nil))), awid.MachineActOwnerKeyUnavailable)
+	if answer, _ := w.describes(ctx); answer.Outcome != awid.MachineActRefused || answer.Code != awid.MachineActOwnerKeyUnavailable || w.reads() != 0 {
+		t.Fatalf("a revoked owner's describe answered %+v", answer)
+	}
+	w.refused(w.asks(ctx, w.signed(w.ownerKey, w.start(nil))), awid.MachineActOwnerKeyUnavailable)
 }
 
 // A machine nobody has sat at has no organisation's directory. Its owner's

@@ -74,8 +74,11 @@ The machine makes them in this order, and stops at the first that fails:
 2. `machine` is this machine: `not_this_machine`.
 3. `owner` is the parent in the machine's installed chain: `not_the_owner`.
 4. The time is within the act's window: `expired`.
-5. The owner's current key is read at the owner's registry, cached for at most
-   60 seconds: `owner_key_unavailable` when it cannot be read.
+5. The owner's current key is read at the machine's registry, with the status
+   of the machine's own chain: the owner is a valid person at that key, and
+   the machine a valid agent under them. Both are kept for at most 60 seconds.
+   `owner_key_unavailable` when they cannot be read, or when the owner's ID or
+   the machine's is revoked: no act of a revoked owner runs.
 6. The signature verifies under that key: `signature_invalid`.
 7. The `request_id` is new. The machine keeps one record for each
    `request_id` it has seen, on disk, until 90 seconds after the act expires.
