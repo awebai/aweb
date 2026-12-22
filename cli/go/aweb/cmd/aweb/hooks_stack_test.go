@@ -6,7 +6,6 @@ import (
 	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -428,5 +427,10 @@ func TestTheOwnerActivatesAndRevokesHookBindingsOnTheRealServer(t *testing.T) {
 
 	// A binding that is no longer live is not signed for again.
 	refused(run(owner, "hooks", "revoke", "fixture", production.BindingID, "--yes"), "binding_not_live")
-	refused(run(owner, "hooks", "activate", "fixture", fmt.Sprintf("%s0", production.BindingID[:len(production.BindingID)-1]), "--yes"), "binding_not_found")
+	// An ID that differs from the binding's in its last character names none.
+	absent := production.BindingID[:len(production.BindingID)-1] + "0"
+	if absent == production.BindingID {
+		absent = production.BindingID[:len(production.BindingID)-1] + "1"
+	}
+	refused(run(owner, "hooks", "activate", "fixture", absent, "--yes"), "binding_not_found")
 }
