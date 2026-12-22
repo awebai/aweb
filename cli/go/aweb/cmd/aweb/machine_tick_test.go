@@ -109,12 +109,12 @@ func TestAddingTheMachineInItsOrganisationRunsTheOrganisationsAutomations(t *tes
 	ctx := t.Context()
 
 	elsewhere, err := installMachineTick(ctx, c.framework, canonicalDir(t))
-	if err != nil || elsewhere.Installed || elsewhere.lines() != "Run aweb machine add in your organisation's directory to run its automations here.\n" {
+	if err != nil || elsewhere.Installed || elsewhere.lines() != "Run aweb machine add in your organization's directory to run its automations here.\n" {
 		t.Fatalf("outside an organisation: %+v, %v", elsewhere, err)
 	}
 	personal := organisationDirectory(t, "organization: github.com/acme/org\n")
 	unnamed, err := installMachineTick(ctx, c.framework, personal)
-	if err != nil || unnamed.Installed || !strings.HasSuffix(unnamed.Reason, "; run aweb machine add in your organisation's directory to run its automations here") {
+	if err != nil || unnamed.Installed || !strings.HasSuffix(unnamed.Reason, "; run aweb machine add in your organization's directory to run its automations here") {
 		t.Fatalf("a directory that names no machine: %+v, %v", unnamed, err)
 	}
 	if _, err := os.Stat(unit); !errors.Is(err, os.ErrNotExist) || len(registered(t)) != 0 {

@@ -78,6 +78,11 @@ type Host struct {
 // SystemdRuns is Host.Systemd on every machine (sd_booted(3)).
 const SystemdRuns = "/run/systemd/system"
 
+// RerunInstall ends a refusal whose way on is to install the service again:
+// the step for `aweb wake service install`, which a command that installs
+// it as one of its steps replaces with its own (aweb machine add).
+const RerunInstall = "run:\n\n  aweb wake service install"
+
 // Daemon is the broker that answers now.
 type Daemon struct {
 	Running bool   `json:"running"`
@@ -181,7 +186,7 @@ func (s Service) Install(ctx context.Context) (started bool, warnings []string, 
 		return false, nil, err
 	}
 	if broker.Running && broker.PID != pid {
-		return false, nil, fail(CodeUnsupervised, "aweb is already running in a terminal on this machine (process %d). Stop it (press Ctrl-C in that terminal, or run kill %d), then run:\n\n  aweb wake service install", broker.PID, broker.PID)
+		return false, nil, fail(CodeUnsupervised, "aweb is already running in a terminal on this machine (process %d). Stop it (press Ctrl-C in that terminal, or run kill %d), then %s", broker.PID, broker.PID, RerunInstall)
 	}
 	warnings = s.warnings(ctx)
 	if installed == text && s.runs(broker, pid) {
@@ -208,7 +213,7 @@ func (s Service) Install(ctx context.Context) (started bool, warnings []string, 
 			return true, warnings, nil
 		}
 		if time.Now().After(until) {
-			return false, nil, fail(CodeNotRunning, "aweb's background service is installed but did not start. To see why, %s. When that is fixed, run:\n\n  aweb wake service install", s.logStep())
+			return false, nil, fail(CodeNotRunning, "aweb's background service is installed but did not start. To see why, %s. When that is fixed, %s", s.logStep(), RerunInstall)
 		}
 		if err := pause(ctx); err != nil {
 			return false, nil, err

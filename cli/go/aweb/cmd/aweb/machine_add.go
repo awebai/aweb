@@ -149,6 +149,13 @@ func (w wrapped) Unwrap() error { return w.err }
 // run once it is fixed, unless the cause gives its own; exit 1, as a step
 // that ran and failed (the first-run analysis, T4a and P5). --json keeps
 // the cause's code.
+//
+// The command that finishes the add is the add itself, in the
+// organization's directory: it starts the service and then installs the
+// timer of the organization's automations, which aweb wake service install
+// does not (aweb-expert-reviewer's return of PR 562, round 3). A cause whose
+// own step is that install gets this one in its place; one that says to run
+// aweb by hand, with no service manager, keeps its step.
 func serviceNotRunning(added string, err error) error {
 	code, cause := "wake_service_failed", err.Error()
 	var not *refusal
@@ -158,12 +165,21 @@ func serviceNotRunning(added string, err error) error {
 	// What the refusal shows is that the background service could not be
 	// set up; whether mail reaches the agents another way (an aweb run by
 	// hand) it does not know (aweb-expert-reviewer's return of PR 562, 3).
-	text := added + ", but aweb could not set up its background service on it.\n" + cause
-	if !strings.Contains(cause, "\n  aweb ") {
-		text += "\nWhen that is fixed, run:\n\n  aweb wake service install"
+	text := added + ", but aweb could not set up its background service on it.\n"
+	switch {
+	case strings.HasSuffix(cause, wakeservice.RerunInstall):
+		text += strings.TrimSuffix(cause, wakeservice.RerunInstall) + finishAdd
+	case strings.Contains(cause, "\n  aweb "):
+		text += cause
+	default:
+		text += cause + "\nWhen that is fixed, " + finishAdd
 	}
 	return &refusal{code: code, message: text, exit: 1}
 }
+
+// finishAdd is the step that finishes a machine add whose service did not
+// run.
+const finishAdd = "run this in your organization's directory to finish adding the machine:\n\n  aweb machine add"
 
 // machineAtAnotherRegistry refuses a machine whose ID is registered at
 // another registry than the person in use (the first-run analysis, J17). A
