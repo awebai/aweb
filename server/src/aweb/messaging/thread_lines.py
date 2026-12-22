@@ -1,0 +1,210 @@
+"""The typed thread_line field of a mail, and when the service counts it as quiet.
+
+A thread line states one fact of a thread beside the mail's body
+(docs/mail-and-chat.md, "Thread lines"). The service never reads the body:
+it reads the signed field. A line from the thread's agent to its person, or
+the person's rename, is a quiet line: it does not enter unread, it is not
+the thread's last line and it wakes nobody. The reader checks the same rule
+again and shows any line that fails it as an ordinary message, so the
+service can only change a count that the reader can recheck.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+from uuid import UUID
+
+from aweb.human_kind import human_predicate_sql
+
+_UUID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+_SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
+_STATES = {"working", "waiting", "idle"}
+_TITLE, _TEXT = 60, 120
+
+# The keys whose newest line holds: the service keeps a pointer to each.
+# starting and thinking are quiet only.
+POINTED_KEYS = (
+    "parent",
+    "state",
+    "title",
+    "moved",
+    "dropped",
+    "task",
+    "agent",
+    "points",
+    "view",
+)
+KEYS = (*POINTED_KEYS, "starting", "thinking")
+
+
+def _text(value: Any, limit: int) -> bool:
+    return (
+        isinstance(value, str)
+        and value != ""
+        and value == value.strip()
+        and len(value) <= limit
+        and not any(ord(c) < 0x20 or 0x7F <= ord(c) < 0xA0 or c in "  " for c in value)
+    )
+
+
+def _uuid(value: Any) -> bool:
+    return isinstance(value, str) and _UUID.fullmatch(value) is not None
+
+
+def _slug(value: Any) -> bool:
+    return isinstance(value, str) and _SLUG.fullmatch(value) is not None
+
+
+def _on(value: Any) -> bool:
+    if not isinstance(value, str) or ":" not in value:
+        return False
+    kind, name = value.split(":", 1)
+    if kind == "thread":
+        return _uuid(name)
+    if kind == "agent":
+        return _slug(name)
+    return kind == "task" and _slug(name) and name != "none"
+
+
+def thread_line_key(fields: dict[str, Any]) -> str | None:
+    """The key of the line a canonical signed payload carries, or None.
+
+    None: no field, a key this service does not know, a line that says more
+    or less than its grammar, or a mail that also carries thread_act.
+    """
+    line = fields.get("thread_line")
+    if not isinstance(line, dict) or "thread_act" in fields:
+        return None
+    key, names = line.get("key"), set(line)
+    value = line.get("value")
+    if key in ("points", "view"):
+        valid = names == {"key"}
+    elif key == "parent":
+        valid = names == {"key", "value"} and (value is None or _uuid(value))
+    elif key == "state":
+        valid = (
+            "value" in names
+            and names <= {"key", "value", "note", "on"}
+            and value in _STATES
+            and ("note" not in names or _text(line["note"], _TEXT))
+            and ("on" not in names or (value == "waiting" and _on(line["on"])))
+        )
+    elif key == "starting":
+        valid = (
+            names == {"key", "value", "agent"}
+            and _text(value, _TITLE)
+            and _slug(line["agent"])
+        )
+    elif key in KEYS:
+        valid = names == {"key", "value"} and (
+            _text(value, _TITLE)
+            if key == "title"
+            else _uuid(value)
+            if key == "moved"
+            else _slug(value)
+            if key in ("task", "agent")
+            else _text(value, _TEXT)
+        )
+    else:
+        valid = False
+    return key if valid else None
+
+
+async def quiet_line_key(
+    db,
+    *,
+    fields: dict[str, Any] | None,
+    conversation_id: UUID | None,
+    sender_did: str,
+    recipient_did: str,
+) -> str | None:
+    """The line's key when the service counts the mail as quiet, else None.
+
+    fields are the payload of a plain mail whose own signature verified
+    (thread_evidence.signed_fields). The rule of docs/mail-and-chat.md,
+    "Thread lines": the conversation has exactly two native participants,
+    the sender and the recipient; the sender is an agent and the recipient a
+    person, or, for a title only, the other way round. Kind is read from the
+    participants' current local identities; one that cannot be read is no
+    agent and no person, and the mail is ordinary.
+    """
+    if fields is None or conversation_id is None:
+        return None
+    key = thread_line_key(fields)
+    if key is None:
+        return None
+    if (fields.get("from_stable_id") or fields.get("from_did")) != sender_did:
+        return None
+    participants = await db.fetch_all(
+        f"""
+        SELECT cp.did,
+               BOOL_OR({human_predicate_sql("a")}) AS human,
+               BOOL_OR(a.agent_id IS NOT NULL AND NOT {human_predicate_sql("a")}) AS agent
+        FROM {{{{tables.conversation_participants}}}} cp
+        LEFT JOIN {{{{tables.agents}}}} a
+          ON a.deleted_at IS NULL AND (a.did_aw = cp.did OR a.did_key = cp.did)
+        WHERE cp.conversation_id = $1
+        GROUP BY cp.did
+        """,
+        conversation_id,
+    )
+    kinds = {row["did"]: row for row in participants}
+    if set(kinds) != {sender_did, recipient_did} or sender_did == recipient_did:
+        return None
+    sender, recipient = kinds[sender_did], kinds[recipient_did]
+    if sender["agent"] and not sender["human"] and recipient["human"]:
+        return key
+    if key == "title" and sender["human"] and recipient["agent"]:
+        return key
+    return None
+
+
+async def record_thread_line(db, *, conversation_id, key, message_id, created_at):
+    """Point at this line when it is its key's newest in the thread."""
+    if key not in POINTED_KEYS:
+        return
+    await db.execute(
+        """
+        INSERT INTO {{tables.conversation_thread_lines}}
+            (conversation_id, key, message_id, created_at)
+        VALUES ($1, $2, $3, $4)
+        ON CONFLICT (conversation_id, key) DO UPDATE
+        SET message_id = EXCLUDED.message_id, created_at = EXCLUDED.created_at
+        WHERE (EXCLUDED.created_at, EXCLUDED.message_id)
+              > ({{tables.conversation_thread_lines}}.created_at,
+                 {{tables.conversation_thread_lines}}.message_id)
+        """,
+        conversation_id,
+        key,
+        message_id,
+        created_at,
+    )
+
+
+async def thread_line_rows(db, threads) -> dict[UUID, list[Any]]:
+    """The stored rows of each thread's pointed lines, in the thread's order.
+
+    threads are page rows with their thread_line_ids; nothing is read when
+    no thread has a line.
+    """
+    found: dict[UUID, list[Any]] = {thread["row_id"]: [] for thread in threads}
+    ids = [line for thread in threads for line in thread["thread_line_ids"] or []]
+    if not ids:
+        return found
+    rows = await db.fetch_all(
+        """
+        SELECT m.team_id, m.message_id, m.from_agent_id, m.from_alias, m.from_address,
+               m.to_alias, m.subject, m.body, m.priority, m.read_at, m.created_at,
+               m.from_did, m.to_did, m.signature, m.signed_payload, m.id_chain,
+               m.conversation_id, m.content_mode, m.message_version, m.encrypted_envelope
+        FROM {{tables.messages}} m
+        WHERE m.message_id = ANY($1::uuid[]) AND m.conversation_id = ANY($2::uuid[])
+        ORDER BY m.created_at, m.message_id
+        """,
+        ids,
+        list(found),
+    )
+    for row in rows:
+        found[row["conversation_id"]].append(row)
+    return found

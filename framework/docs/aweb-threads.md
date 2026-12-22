@@ -24,6 +24,12 @@ participant. This rule applies to `parent:`, `view:`, `thinking:`,
 ordinary message when either check fails. It cannot change the thread's
 title, parent, view, work state or move target on the strength of that mail.
 
+A mail may also carry its line as a typed signed field, `thread_line`
+([mail and chat, "Thread lines"](../../docs/mail-and-chat.md#thread-lines)).
+When the field is present it is authoritative and must match the body line:
+a mail whose field and body disagree, or whose field is no line, is an
+ordinary message, whatever its body says.
+
 ## A thread
 
 A thread is one aweb mail conversation between a person and one agent. Its
