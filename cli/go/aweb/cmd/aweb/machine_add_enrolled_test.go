@@ -49,6 +49,9 @@ type machineEnrolmentService struct {
 	recipient string
 	// expired makes a pending answer one whose time has run out.
 	expired bool
+	// never makes every answer pending, each with a later time than the
+	// last.
+	never bool
 }
 
 func newMachineEnrolmentService(t *testing.T, w foundedWorld) (*machineEnrolmentService, string) {
@@ -128,7 +131,7 @@ func (s *machineEnrolmentService) serve(w http.ResponseWriter, r *http.Request) 
 			reply(http.StatusConflict, map[string]any{"code": "invitation_subject_mismatch"})
 			return
 		}
-		if len(s.requests) <= s.waits || s.expired {
+		if len(s.requests) <= s.waits || s.expired || s.never {
 			expires := time.Now().Add(time.Hour)
 			if s.expired {
 				expires = time.Now().Add(-time.Second)
@@ -182,7 +185,7 @@ func TestARentedMachineIsAddedWithNobodyAtItsTerminal(t *testing.T) {
 	s, document := newMachineEnrolmentService(t, w)
 	s.waits = 2
 
-	out, err := executeEnrolledMachineAdd(ctx, strings.NewReader(document), resolver, 10*time.Millisecond)
+	out, err := executeEnrolledMachineAdd(ctx, strings.NewReader(document), resolver, 10*time.Millisecond, time.Minute)
 	if err != nil || out.Status != "added" || out.HumanID != w.person.Person.StableID {
 		t.Fatalf("add a rented machine: %+v, %v", out, err)
 	}
@@ -229,7 +232,7 @@ func TestARentedMachineIsAddedWithNobodyAtItsTerminal(t *testing.T) {
 	// was stopped before the record was written writes it then.
 	addedAgain := func(what string) {
 		t.Helper()
-		again, err := executeEnrolledMachineAdd(ctx, strings.NewReader(document), resolver, 10*time.Millisecond)
+		again, err := executeEnrolledMachineAdd(ctx, strings.NewReader(document), resolver, 10*time.Millisecond, time.Minute)
 		if err != nil || again.Status != "already_added" || again.ID != out.ID || again.HumanID != out.HumanID || again.ActService != fed.Service || len(s.presented) != 1 {
 			t.Fatalf("%s: add again: %+v, %v (presented %d times)", what, again, err, len(s.presented))
 		}
@@ -255,17 +258,90 @@ func TestARentedMachineIsAddedWithNobodyAtItsTerminal(t *testing.T) {
 
 	// A machine set to take its owner's requests from another service is
 	// left so, and the add says it.
-	if _, err := writeActService(root, "https://elsewhere.example", "", true); err != nil {
-		t.Fatal(err)
-	}
-	var not *refusal
-	if again, err := executeEnrolledMachineAdd(ctx, strings.NewReader(document), resolver, 10*time.Millisecond); !errors.As(err, &not) || not.code != codeActServiceSet || len(s.presented) != 1 {
-		t.Fatalf("with another service recorded: %+v, %v (presented %d times)", again, err, len(s.presented))
-	}
-	if record, err := readActService(root); err != nil || record == nil || record.ServiceURL != "https://elsewhere.example" {
-		t.Fatalf("the other service's record was changed: %+v, %v", record, err)
+	// So is one fed, once added, an enrolment that names another service:
+	// the document sets the service only where none is set. The refusal
+	// names both, and the command its owner would change it with.
+	elsewhere := strings.Replace(document, fed.Service, "https://elsewhere.example", 1)
+	for _, c := range []struct{ what, document, set, named string }{
+		{"with another service recorded", document, "https://elsewhere.example", fed.Service},
+		{"fed another service", elsewhere, fed.Service, "https://elsewhere.example"},
+	} {
+		if _, err := writeActService(root, c.set, "", true); err != nil {
+			t.Fatal(err)
+		}
+		var not *refusal
+		again, err := executeEnrolledMachineAdd(ctx, strings.NewReader(c.document), resolver, 10*time.Millisecond, time.Minute)
+		if !errors.As(err, &not) || not.code != codeActServiceSet || len(s.presented) != 1 {
+			t.Fatalf("%s: %+v, %v (presented %d times)", c.what, again, err, len(s.presented))
+		}
+		for _, want := range []string{c.set, c.named, "aweb machine act-service " + c.named + " --replace"} {
+			if !strings.Contains(not.message, want) {
+				t.Fatalf("%s: the refusal does not say %q: %s", c.what, want, not.message)
+			}
+		}
+		if record, err := readActService(root); err != nil || record == nil || record.ServiceURL != c.set {
+			t.Fatalf("%s: the record was changed: %+v, %v", c.what, record, err)
+		}
 	}
 	keptNowhere(t)
+}
+
+// The enrolment names its service by an https origin and nothing more. Any
+// other is refused before the machine's key is made or anything is sent:
+// the secret would go where the document says. http is taken for a loopback
+// host alone, as for a team's server, which is how these tests' service is
+// reached.
+func TestAnEnrolmentNamesItsServiceByAnHTTPSOrigin(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newFoundedWorld(t, ctx)
+	s, document := newMachineEnrolmentService(t, w)
+	root, err := machineHomePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, service := range []string{
+		"http://rented.example.test",
+		"http://rented.example.test:443",
+		"http://127.0.0.1.rented.example.test",
+		"http://localhost.rented.example.test",
+		"https://rented.example.test/",
+		"https://rented.example.test/api",
+		"https://rented.example.test:443",
+		"https://rented.example.test:",
+		"https://owner@rented.example.test",
+		"https://owner:word@rented.example.test",
+		"https://rented.example.test@elsewhere.example.test",
+		"https://rented.example.test?to=elsewhere",
+		"https://rented.example.test#elsewhere",
+		"https://rented.example.test;elsewhere",
+		"https://RENTED.example.test",
+		"https://203.0.113.5",
+		"https://",
+		"//rented.example.test",
+		"rented.example.test",
+		" https://rented.example.test",
+		"",
+	} {
+		fed, err := json.Marshal(map[string]any{"service_url": service, "registry_url": w.person.Person.RegistryURL, "secret": enrolmentSecret})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var not *refusal
+		if out, err := executeEnrolledMachineAdd(ctx, bytes.NewReader(fed), w.stack.TXTResolver(), 10*time.Millisecond, time.Minute); !errors.As(err, &not) || not.code != "enrolment_malformed" {
+			t.Fatalf("%q: %+v, %v; want enrolment_malformed", service, out, err)
+		}
+		if strings.Contains(not.message, enrolmentSecret) || (service != "" && strings.Contains(not.message, service)) {
+			t.Fatalf("%q: the refusal repeats what was read: %s", service, not.message)
+		}
+	}
+	if _, err := os.Lstat(root); !errors.Is(err, fs.ErrNotExist) || len(s.presented) != 0 || len(s.requests) != 0 {
+		t.Fatalf("a refused enrolment made the machine's home (%v) or was sent (%d, %d)", err, len(s.presented), len(s.requests))
+	}
+	// The same document with the service's own origin is taken.
+	if out, err := executeEnrolledMachineAdd(ctx, strings.NewReader(document), w.stack.TXTResolver(), 10*time.Millisecond, time.Minute); err != nil || out.Status != "added" {
+		t.Fatalf("the service's own origin: %+v, %v", out, err)
+	}
 }
 
 // What a run that failed says never holds the secret, whatever the service
@@ -304,6 +380,10 @@ func TestAFailedEnrolmentNeverShowsOrKeepsTheSecret(t *testing.T) {
 			s.expired = true
 			return document
 		}},
+		{"the service answers pending for ever, each time with a later time", "enrolment_timed_out", func(s *machineEnrolmentService, document string) string {
+			s.never = true
+			return document
+		}},
 		{"the enrolment has a value more", "enrolment_malformed", func(s *machineEnrolmentService, document string) string {
 			return strings.Replace(document, "{", `{"note":"`+enrolmentSecret+`",`, 1)
 		}},
@@ -322,7 +402,13 @@ func TestAFailedEnrolmentNeverShowsOrKeepsTheSecret(t *testing.T) {
 			defer cancel()
 			w := newFoundedWorld(t, ctx)
 			s, document := newMachineEnrolmentService(t, w)
-			out, err := executeEnrolledMachineAdd(ctx, strings.NewReader(c.arrange(s, document)), w.stack.TXTResolver(), 10*time.Millisecond)
+			// The machine's own bound on the wait: long, except where the
+			// service never signs.
+			life := time.Minute
+			if c.code == "enrolment_timed_out" {
+				life = 100 * time.Millisecond
+			}
+			out, err := executeEnrolledMachineAdd(ctx, strings.NewReader(c.arrange(s, document)), w.stack.TXTResolver(), 10*time.Millisecond, life)
 			var not *refusal
 			if !errors.As(err, &not) || not.code != c.code {
 				t.Fatalf("got %+v, %v; want the refusal %s", out, err, c.code)
@@ -342,6 +428,9 @@ func TestAFailedEnrolmentNeverShowsOrKeepsTheSecret(t *testing.T) {
 			keptNowhere(t)
 			if s.held.approvals != 0 {
 				t.Fatalf("the custody signed %d times", s.held.approvals)
+			}
+			if s.never && len(s.requests) < 2 {
+				t.Fatalf("the machine asked %d times before its own time ran out, want more than once", len(s.requests))
 			}
 			root, err := machineHomePath()
 			if err != nil {
