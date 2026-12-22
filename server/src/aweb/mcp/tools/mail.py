@@ -89,7 +89,7 @@ async def list_threads(
         return json.dumps({"error": exc.detail})
     # The evidence is for a reader that verifies signatures; this one does not.
     return response.model_dump_json(
-        exclude={"conversations": {"__all__": {"state_evidence"}}}
+        exclude={"conversations": {"__all__": {"state_evidence", "thread_lines"}}}
     )
 
 
