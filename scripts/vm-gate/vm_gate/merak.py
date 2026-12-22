@@ -9,7 +9,7 @@ import shlex
 import subprocess
 import time
 
-from .aweb import INSTALLED
+from .aweb import INSTALLED, invocation_stages
 from .config import child_environment
 from .errors import Infrastructure, Refused
 from .expiry import CompletionBudget
@@ -415,13 +415,16 @@ def admit_slot(config, args, command=None):
             raise Refused("a Merak project gate requires the whole host")
         stages = getattr(args, "stages", None)
         invocation = command if command is not None else getattr(args, "command", None)
+        resolved_stages = invocation_stages(invocation)
         if (
             getattr(args, "intent", None) == "train"
-            or invocation == "make candidate-gate"
+            or resolved_stages == ()
             or (not stages and not invocation)
         ):
             raise Refused("the full candidate gate requires the whole host")
-        if {INSTALLED, "integration"}.intersection((stages or "").split()):
+        requested_stages = set((stages or "").split())
+        requested_stages.update(resolved_stages or ())
+        if {INSTALLED, "integration"} & requested_stages:
             raise Refused("candidate journey stages require the whole host")
     validate_memory_class(settings, getattr(args, "merak_memory_class", None), number)
     return requested_slot(settings, number)

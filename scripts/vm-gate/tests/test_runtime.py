@@ -3,6 +3,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from vm_gate import aweb
 from vm_gate.errors import Refused
 from vm_gate.runtime import Runtime
 from vm_gate.provider import Provider
@@ -112,12 +113,12 @@ class RuntimeTests(GitFixture, unittest.TestCase):
         self.provider = Provider(self.backend, sleep=lambda _: None)
         self.args = SimpleNamespace(type="ccx33", timeout=60, stages="unit")
 
-    def runtime(self):
+    def runtime(self, command="false"):
         return Runtime(
             config=self.config,
             directory=self.directory,
             source=self.source,
-            command="false",
+            command=command,
             args=self.args,
             run_id="run",
             provider_factory=lambda _: self.provider,
@@ -133,18 +134,42 @@ class RuntimeTests(GitFixture, unittest.TestCase):
             "memory_classes": {"package": "bounded"},
             "slots": {"1": {"cpus": 4, "memory_mib": 14336}},
         }
-        for name, stages, reason in (
-            (None, "unit", "requires a Merak memory class"),
-            ("package", "integration", "stages require the whole host"),
-            ("package", "unit", "snapshot manifest is unavailable"),
+        for name, stages, command, reason in (
+            (None, "unit", "false", "requires a Merak memory class"),
+            ("package", "integration", "false", "stages require the whole host"),
+            ("package", "unit", aweb.command(), "full candidate gate"),
+            (
+                "package",
+                "unit",
+                aweb.command(stages="integration"),
+                "stages require the whole host",
+            ),
+            (
+                "package",
+                None,
+                aweb.command(stages=aweb.INSTALLED, named=(aweb.INSTALLED,)),
+                "stages require the whole host",
+            ),
+            (
+                "package",
+                "unit",
+                aweb.command(stages="unit"),
+                "snapshot manifest is unavailable",
+            ),
+            (
+                "package",
+                None,
+                "make test-integration-package",
+                "snapshot manifest is unavailable",
+            ),
         ):
             self.args.merak_memory_class = name
             self.args.stages = stages
             with (
-                self.subTest(name=name, stages=stages),
+                self.subTest(name=name, stages=stages, command=command),
                 self.assertRaisesRegex(Refused, reason),
             ):
-                self.runtime()
+                self.runtime(command)
 
     def test_failure_rows_and_logs_survive_vm_deletion_and_exit_is_preserved(self):
         runtime = self.runtime()

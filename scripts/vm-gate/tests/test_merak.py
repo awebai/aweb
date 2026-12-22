@@ -13,7 +13,7 @@ from vm_gate.cli import parser
 from vm_gate.config import select_target
 from vm_gate.errors import Refused
 from vm_gate.merak import endpoint, requested_slot, run_guest, validate_memory_class
-from vm_gate import merak_egress, merak_host
+from vm_gate import aweb, merak_egress, merak_host
 
 # RFC 7526 deprecated the 6to4 relay anycast prefix. The Merak operator
 # separately denies the entire prefix in addition to the federation ranges.
@@ -141,19 +141,25 @@ class MerakTests(unittest.TestCase):
                 "slots": {"1": {"cpus": 4, "memory_mib": 14336}},
             }
         }
+        full = aweb.command()
+        integration = aweb.command(stages="integration")
+        installed = aweb.command(stages=aweb.INSTALLED, named=(aweb.INSTALLED,))
+        single_case = aweb.one_case(
+            installed, "ox", lambda _: 'REQUIRED_CASES = ["ox"]'
+        )
         for stages, command, reason in (
-            (None, "make candidate-gate", "full candidate gate"),
-            ("unit", "make candidate-gate", "full candidate gate"),
+            (None, full, "full candidate gate"),
+            ("unit", full, "full candidate gate"),
+            ("integration", integration, "candidate journey stages"),
+            (aweb.INSTALLED, installed, "candidate journey stages"),
+            ("unit", integration, "candidate journey stages"),
+            (None, installed, "candidate journey stages"),
             (
-                "integration",
-                "AWEB_CANDIDATE_STAGES=integration make candidate-gate",
+                "unit",
+                aweb.command(stages="unit integration"),
                 "candidate journey stages",
             ),
-            (
-                "installed-journeys",
-                "AWEB_CANDIDATE_STAGES=installed-journeys make candidate-gate",
-                "candidate journey stages",
-            ),
+            (None, single_case, "candidate journey stages"),
         ):
             runtime = SimpleNamespace(
                 config=config,
@@ -168,12 +174,11 @@ class MerakTests(unittest.TestCase):
                 directory=None,
             )
             with (
-                self.subTest(stages=stages),
-                patch("vm_gate.merak.subprocess.Popen") as create,
+                self.subTest(stages=stages, command=command),
+                patch("vm_gate.merak.endpoint", side_effect=AssertionError("admitted")),
                 self.assertRaisesRegex(Refused, reason),
             ):
                 run_guest(runtime, Mock())
-            create.assert_not_called()
 
     def test_capacity_refusal_does_not_reconcile_against_a_live_neighbor(self):
         with tempfile.TemporaryDirectory() as tmp:
