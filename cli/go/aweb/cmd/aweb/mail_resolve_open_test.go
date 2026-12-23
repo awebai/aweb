@@ -372,6 +372,18 @@ func TestWalkChildren(t *testing.T) {
 	}
 }
 
+// A reason is the agent's: it is refused for a person, also for one that no
+// flag names, who is known only from the client that acts for them.
+func TestCheckDroppedSender(t *testing.T) {
+	if err := checkDroppedSender(messaging{}); err != nil {
+		t.Fatalf("an agent's reason: %v", err)
+	}
+	var r *refusal
+	if err := checkDroppedSender(messaging{person: &humanSigningSession{}}); !errors.As(err, &r) || r.code != "error" || r.exit != 2 || r.message != droppedByPerson().message {
+		t.Fatalf("a person's reason: %v", err)
+	}
+}
+
 // --dropped sends the line first, and a line that was not sent stops the
 // resolve; with no reason, the matter is checked and no line is sent.
 func TestBeforeResolve(t *testing.T) {

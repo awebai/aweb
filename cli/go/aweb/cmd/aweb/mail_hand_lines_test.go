@@ -116,8 +116,25 @@ func TestHandLineCheck(t *testing.T) {
 	if err := handLineCheck("task: x", thread, person, false, who(nil)); err != nil {
 		t.Fatalf("the person's own mail: %v", err)
 	}
-	if err := handLineCheck("state: read", thread, person, false, who(errors.New("the registry did not answer"))); !errors.As(err, &r) || r.code != codeReadLineByHand {
-		t.Fatalf("a read of who that fails: %v", err)
+	// A read of who that fails, and an answer that cannot tell now, refuse with
+	// the line's own code, exit and message, and say first why the check of the
+	// person could not be made.
+	unavailable := func() (whoAnswer, error) {
+		return whoAnswer{IDChainResult: awid.IDChainResult{Outcome: string(awid.IDChainOutcomeUnavailable), Reason: "evidence_unavailable"}}, nil
+	}
+	plain := handLineRefusal("state: read", thread, false)
+	for why, who := range map[string]func() (whoAnswer, error){
+		"the registry did not answer":      who(errors.New("the registry did not answer")),
+		"unavailable evidence_unavailable": unavailable,
+	} {
+		want := "could not establish whether you are your own person: " + why + "; " + plain.message
+		if err := handLineCheck("state: read", thread, person, false, who); !errors.As(err, &r) || r.code != codeReadLineByHand || r.exit != plain.exit || r.message != want {
+			t.Fatalf("a check that could not be made: %+v; want %q", err, want)
+		}
+	}
+	// A definite answer adds nothing.
+	if err := handLineCheck("state: read", thread, "did:aw:agent", false, who(nil)); !errors.As(err, &r) || r.message != plain.message {
+		t.Fatalf("an agent's read line: %v; want %q", err, plain.message)
 	}
 	if err := handLineCheck("state: read", thread, "did:aw:agent", true, who(nil)); err != nil {
 		t.Fatalf("the bridge's read line: %v", err)
