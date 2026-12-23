@@ -394,7 +394,7 @@ func readThreads(ctx context.Context, c messaging, page *awid.ConversationsRespo
 				item.Thread = state
 				knownParents[conversation.ConversationID] = state.ParentConversationID
 				if hasAnyThreadLine(messages) {
-					applyVisibleThreadSummary(&item.ConversationItem, messages, threadLines(c.threadPersonID(ctx), state.partyPair(), reader), reader)
+					applyVisibleThreadSummary(&item.ConversationItem, messages, threadLines(c.threadPersonID(ctx), state.partyPair(), reader), reader, page.QuietLinesExcluded)
 				}
 			}
 		}

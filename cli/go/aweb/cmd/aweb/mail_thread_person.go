@@ -114,13 +114,21 @@ func (m messaging) threadPersonID(ctx context.Context) string {
 // (isLine: lineCounts). Only incoming unread lines (not sent by reader) are
 // subtracted from item.UnreadCount, because the server's unread_count counts
 // only incoming unread mail.
-func applyVisibleThreadSummary(item *awid.ConversationItem, messages []awid.InboxMessage, isLine func(awid.InboxMessage) bool, reader threadIdentity) {
+//
+// quietExcluded is the list's quiet_lines_excluded: the service already left
+// a line sent with the typed field (lineTyped) out of the unread count, so it
+// is not taken out again; it still leaves the last line (docs/mail-and-chat.md,
+// Thread lines).
+func applyVisibleThreadSummary(item *awid.ConversationItem, messages []awid.InboxMessage, isLine func(awid.InboxMessage) bool, reader threadIdentity, quietExcluded bool) {
 	if len(messages) == 0 {
 		return
 	}
 	unreadHidden := 0
 	for _, msg := range messages {
 		if msg.ReadAt == nil && !isMessageFrom(msg, reader) && isLine(msg) {
+			if _, source := typedThreadLine(msg); quietExcluded && source == lineTyped {
+				continue
+			}
 			unreadHidden++
 		}
 	}

@@ -257,7 +257,7 @@ func TestParentLineHiddenFromReaders(t *testing.T) {
 		UnreadCount:        3,
 	}
 	read := []awid.InboxMessage{agentMsg, agentParent, agentBadParent}
-	applyVisibleThreadSummary(&item, read, threadLines(personID, pair, person), person)
+	applyVisibleThreadSummary(&item, read, threadLines(personID, pair, person), person, false)
 	if item.UnreadCount != 1 {
 		t.Fatalf("UnreadCount for person = %d, want 1", item.UnreadCount)
 	}
@@ -276,7 +276,7 @@ func TestParentLineHiddenFromReaders(t *testing.T) {
 		UnreadCount:        1,
 	}
 	read = []awid.InboxMessage{agentParent, personUnread}
-	applyVisibleThreadSummary(&agentItem, read, threadLines(personID, pair, agent), agent)
+	applyVisibleThreadSummary(&agentItem, read, threadLines(personID, pair, agent), agent, false)
 	if agentItem.UnreadCount != 1 {
 		t.Fatalf("agent's own outgoing parent line lowered UnreadCount to %d, want 1", agentItem.UnreadCount)
 	}

@@ -317,7 +317,7 @@ func TestThreadSummariesWalkMatchesWholeReads(t *testing.T) {
 		c := messaging{Client: &aweb.Client{Client: raw}, personCache: &personIDCache{done: true, id: person}}
 		c.Client.SetStableID(reader)
 		whole, walked := f.rows(), f.rows()
-		adjustByWholeReads(ctx, c, rowsToAdjust(&whole))
+		adjustByWholeReads(ctx, c, rowsToAdjust(&whole), whole.QuietLinesExcluded)
 		wholeRequests := f.take()
 		adjustVisibleThreadSummaries(ctx, c, &walked)
 		walkRequests := f.take()
