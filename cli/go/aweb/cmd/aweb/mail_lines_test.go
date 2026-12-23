@@ -282,7 +282,7 @@ func TestEveryLineHiddenFromReaders(t *testing.T) {
 		// The person reads with no pair: no line is the person's own.
 		t.Fatalf("the person's read with no pair keeps %d of %d; want all", len(got), len(all))
 	}
-	show := formatMailShowResponse(&awid.InboxResponse{Messages: visible}, "")
+	show := formatMailShowResponse(&awid.InboxResponse{Messages: visible}, "", mailSelection{})
 	inbox := formatMailInbox(&awid.InboxResponse{Messages: visible}, inboxContinuation{limit: 50})
 	for _, text := range []string{show, inbox} {
 		for _, line := range everyLine(testParentUUID1) {
@@ -732,7 +732,7 @@ func TestLinesAreNotMessages(t *testing.T) {
 	}
 	inboxText := h.personText("inbox").ok(t)
 	hidden(inboxText)
-	if !strings.Contains(inboxText, "MAILS: 3") {
+	if !strings.Contains(inboxText, "3 new messages:") {
 		t.Fatalf("the inbox text does not list 3 mails:\n%s", inboxText)
 	}
 

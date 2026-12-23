@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 
 	aweb "github.com/awebai/aw/aweb"
@@ -228,7 +229,7 @@ func newMailSendCmd() *cobra.Command {
 				if targetKind == "conversation" {
 					return fmt.Sprintf("Sent mail in conversation %s (message_id=%s)\n", targetValue, resp.MessageID)
 				}
-				return fmt.Sprintf("Started a new thread with %s: \"%s\" (conversation_id=%s, message_id=%s)\n", termtext.Line(recipientLabel), termtext.Line(strings.TrimSpace(f.subject)), resp.ConversationID, resp.MessageID)
+				return newThreadText(recipientLabel, f.subject, resp.ConversationID, resp.MessageID, mailSelectionOf(cmd))
 			})
 		},
 	}
@@ -247,6 +248,29 @@ func newMailSendCmd() *cobra.Command {
 	addMessageIDFlag(cmd, &f.messageID)
 	addPersonFlags(cmd, &f.human, &f.humanDomain, "Send")
 	return cmd
+}
+
+// newThreadText is newThreadSent, but for an agent (AWEB_STANDING_CLIENT is set
+// in its shell), in this fork: its answer comes to it as mail in its session,
+// and `mail inbox` would mark that mail read before it comes. So an agent is
+// told only that the thread is started.
+func newThreadText(recipient, subject, conversationID, messageID string, selection mailSelection) string {
+	if os.Getenv("AWEB_STANDING_CLIENT") == "" {
+		return newThreadSent(recipient, subject, conversationID, messageID, selection)
+	}
+	return fmt.Sprintf("Started a new thread with %s: \"%s\" (conversation_id=%s, message_id=%s)\n",
+		termtext.Line(recipient), termtext.Line(strings.TrimSpace(subject)), conversationID, messageID)
+}
+
+// newThreadSent is what a new thread's send says (the first-run analysis,
+// J35): to whom it went, where the answer comes and how to read it, and the
+// ids on a trailing Detail line; --json has them as fields. The inbox
+// command repeats the mailbox selection the send was made with, as the
+// answer comes to that mailbox (aweb-expert-reviewer's second return of
+// PR 565, item 2).
+func newThreadSent(recipient, subject, conversationID, messageID string, selection mailSelection) string {
+	return fmt.Sprintf("Sent to %s: \"%s\". The answer comes by mail; read it with:\n\n  aweb mail inbox%s\n\nDetail: conversation_id=%s, message_id=%s\n",
+		termtext.Line(recipient), termtext.Line(strings.TrimSpace(subject)), selection.flags(), conversationID, messageID)
 }
 
 // mailSendAnswer is `mail send --json`'s answer: the service's answer to the
