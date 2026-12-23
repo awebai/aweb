@@ -562,8 +562,8 @@ func TestSendDraftLinesReadsTheConversationOnceAndResendsOnlyWhatTheGateLetThrou
 		posts      map[int]int
 		why        string
 	}{
-		{name: "plaintext", rows: `{"messages":[{"message_version":1}]}`, status: http.StatusOK, posts: map[int]int{1: 2, 2: 2}},
-		{name: "encrypted", rows: `{"messages":[{"message_version":1},{"content_mode":"encrypted_v2"}]}`, status: http.StatusOK, posts: map[int]int{}, why: "the conversation is end-to-end encrypted"},
+		{name: "plaintext", rows: `{"encrypted":false,"messages":[{"message_version":1}]}`, status: http.StatusOK, posts: map[int]int{1: 2, 2: 2}},
+		{name: "encrypted", rows: `{"encrypted":true,"messages":[{"message_version":1}]}`, status: http.StatusOK, posts: map[int]int{}, why: "the conversation is end-to-end encrypted"},
 		{name: "unreadable", rows: `{"detail":"Forbidden"}`, status: http.StatusForbidden, posts: map[int]int{}, why: "could not be read"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
