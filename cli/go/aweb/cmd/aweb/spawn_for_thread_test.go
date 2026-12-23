@@ -4,29 +4,21 @@ package main
 
 import (
 	"bytes"
-<<<<<<< HEAD
 	"context"
 	"encoding/json"
 	"errors"
 	"os"
-=======
-	"encoding/json"
->>>>>>> origin/one-organisation
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
-<<<<<<< HEAD
 
 	"github.com/awebai/aw/aweb/internal/frameworkbundle/frameworktest"
-=======
->>>>>>> origin/one-organisation
 )
 
 const testParentConvID = "0d3f6c1e-8a57-4b0e-9a36-5f2f1f0c7b12"
 
-<<<<<<< HEAD
 func fakeSpawnOats(t *testing.T, body string) (oats, taskCopyPath string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -212,8 +204,6 @@ echo '{"ok":true,"result":{"agent":"weasley"}}'
 	})
 }
 
-=======
->>>>>>> origin/one-organisation
 func TestSpawnForThreadRejectsInvalidUUIDMissingTitleUnknownFlagAndTruncatesTitle(t *testing.T) {
 	var out, errOut bytes.Buffer
 	code := runCLI([]string{"spawn", "weasley", "--for-thread", "not-a-uuid", "--thread-title", "Valid title"}, &out, &errOut)
@@ -317,7 +307,6 @@ console.log(JSON.stringify({ values: row.values, switches: row.switches, arity: 
 		t.Fatalf("spawnArityFlags drifted from framework/lib/command-flags.mjs:\ngot  = %v\nwant = %v", spawnArityFlags, fw.Arity)
 	}
 }
-<<<<<<< HEAD
 
 // spawnArgsCapture is a fake framework that writes each argument of its
 // spawn on a line of argsPath, and answers with instance.
@@ -627,5 +616,3 @@ echo '{"ok":true,"result":{"instance":"weasley-fix","agent":"weasley","home":"/h
 		})
 	}
 }
-=======
->>>>>>> origin/one-organisation
