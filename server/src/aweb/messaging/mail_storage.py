@@ -354,11 +354,7 @@ async def store_mail(db, *, message: MailStorageInput) -> StoredMail:
     )
 
     changes: list[ChangeTarget] = []
-<<<<<<< HEAD
-    if conversation_id is not None and message.local_team_id:
-=======
     if message.local_team_id:
->>>>>>> origin/one-organisation
         # Alias and ID routes to a person store no recipient actor. The
         # person's passive change still names their one current actor in
         # this team, so their participant stream hears an agent's mail and
