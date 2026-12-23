@@ -516,16 +516,32 @@ func (s *mailSync) beforeMail(ctx context.Context, r mailSyncThreadLister, row a
 	return nil
 }
 
-// synced prints a synced line and remembers its cursor. While a state is
-// owed it holds the cursor (payOwed) and prints the line with no cursor: the
-// program has the mail, and keeps the cursor that it has.
+// synced prints a synced line and remembers its cursor, after the state
+// lines of the owed states that it reads now (payOwedLocked). While a state
+// is still owed it holds the cursor and prints the line with no cursor: the
+// program has the mail, and keeps the cursor that it has. It holds listing
+// from the reads to the last line, so a catch-up comes before or after all
+// of it.
 func (s *mailSync) synced(ctx context.Context, cursor string) error {
-	owed, err := s.payOwed(ctx, cursor)
-	if err != nil {
-		return err
+	s.listing.Lock()
+	defer s.listing.Unlock()
+	paid := s.payOwedLocked(ctx)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	owed := len(s.stateOwed) > 0
+	if owed {
+		s.held = cursor
+	} else {
+		s.held = ""
 	}
 	s.output.Lock()
 	defer s.output.Unlock()
+	for _, item := range paid {
+		if err := s.write(mailSyncThreadStateLine{Type: "thread", Thread: item}); err != nil {
+			return err
+		}
+	}
 	if owed {
 		return s.write(mailSyncLine{Type: "synced"})
 	}
@@ -545,13 +561,14 @@ func (s *mailSync) catchUp(ctx context.Context, _ mailSyncOp) error {
 	defer s.listing.Unlock()
 	s.custody.Lock()
 	defer s.custody.Unlock()
+	var paid []mailThreadItem
 	err := s.checkBinding()
 	if err == nil {
 		var m messaging
 		if m, err = s.open(ctx); err == nil {
 			err = s.listThreadsLocked(ctx, m)
 			if err == nil {
-				err = s.owedStatesLocked(ctx, m)
+				paid = s.owedStatesLocked(ctx, m)
 			}
 			m.Close()
 		}
@@ -570,6 +587,11 @@ func (s *mailSync) catchUp(ctx context.Context, _ mailSyncOp) error {
 	}
 	s.output.Lock()
 	defer s.output.Unlock()
+	for _, item := range paid {
+		if err := s.write(mailSyncThreadStateLine{Type: "thread", Thread: item}); err != nil {
+			return err
+		}
+	}
 	if owed {
 		return s.write(mailSyncLine{Type: "synced"})
 	}

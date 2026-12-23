@@ -85,46 +85,30 @@ func (s *mailSync) owe(conversationID string) {
 	}
 }
 
-// payOwed reads the owed states again, before the watch's checkpoint cursor
-// is printed, as one act of the process with the binding check of a send,
-// and gives up those owed for longer than mailSyncOwedFor. While a state is
-// still owed it holds cursor, under the same lock as the owed states, and
-// says so. A read that cannot start keeps them owed.
-func (s *mailSync) payOwed(ctx context.Context, cursor string) (bool, error) {
-	s.listing.Lock()
-	defer s.listing.Unlock()
+// payOwedLocked reads the owed states again, before the watch prints a
+// synced line, as one act of the process with the binding check of a send,
+// and gives up those owed for longer than mailSyncOwedFor. It gives the
+// state lines to print, which the caller prints after it: custody is held
+// only for the reads, never while a line waits for the output. A read that
+// cannot start keeps them owed. The caller holds listing.
+func (s *mailSync) payOwedLocked(ctx context.Context) []mailThreadItem {
 	if len(s.stateOwed) == 0 {
-		s.held = ""
-		return false, nil
+		return nil
 	}
+	var paid []mailThreadItem
 	s.custody.Lock()
 	err := s.checkBinding()
 	var m messaging
 	if err == nil {
 		m, err = s.open(ctx)
 	}
-	var printErr error
 	if err == nil {
-		// Its reads say their failures on stderr; what it returns is the
-		// failure of a line.
-		printErr = s.owedStatesLocked(ctx, m)
+		paid = s.owedStatesLocked(ctx, m)
 		m.Close()
 	}
 	s.custody.Unlock()
-	if ctx.Err() != nil {
-		return true, ctx.Err()
-	}
-	if printErr != nil {
-		return true, printErr
-	}
 	s.giveUpOwedLocked()
-	owed := len(s.stateOwed) > 0
-	if owed {
-		s.held = cursor
-	} else {
-		s.held = ""
-	}
-	return owed, nil
+	return paid
 }
 
 // giveUpOwedLocked forgets each state owed for longer than mailSyncOwedFor,
@@ -139,20 +123,21 @@ func (s *mailSync) giveUpOwedLocked() {
 	}
 }
 
-// owedStatesLocked prints the state line of each thread whose state a
-// resolve or reopen could not print, and forgets each that it printed. One
-// that it cannot read now stays owed, and is said on stderr. The caller holds
-// listing and custody, and m is the act's client.
-func (s *mailSync) owedStatesLocked(ctx context.Context, m messaging) error {
+// owedStatesLocked reads the state of each thread whose state a resolve or
+// reopen could not print, gives each that it read, to be printed, and forgets
+// it. One that it cannot read now stays owed, and is said on stderr. The
+// caller holds listing and custody, and m is the act's client.
+func (s *mailSync) owedStatesLocked(ctx context.Context, m messaging) []mailThreadItem {
 	owed := make([]string, 0, len(s.stateOwed))
 	for conversationID := range s.stateOwed {
 		owed = append(owed, conversationID)
 	}
 	slices.Sort(owed)
+	var paid []mailThreadItem
 	for _, conversationID := range owed {
 		item, found, err := s.noticeThreadLocked(ctx, m, conversationID)
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return paid
 		}
 		if err != nil || !found {
 			reason := fmt.Sprintf("it is not among the newest %d", mailSyncLookupPage)
@@ -163,11 +148,9 @@ func (s *mailSync) owedStatesLocked(ctx context.Context, m messaging) error {
 			continue
 		}
 		delete(s.stateOwed, conversationID)
-		if err := s.emit(mailSyncThreadStateLine{Type: "thread", Thread: item}); err != nil {
-			return err
-		}
+		paid = append(paid, item)
 	}
-	return nil
+	return paid
 }
 
 // noticeThread reads the newest threads for the row of conversationID, or
