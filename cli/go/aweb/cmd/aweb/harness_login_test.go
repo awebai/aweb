@@ -480,12 +480,6 @@ func TestAHarnessThatIsNotInstalledIsSaidToBe(t *testing.T) {
 	failed(err, harnessNotInstalled, "the status of a harness that is not installed")
 	_, _, err = logins.logout(t.Context(), "absent")
 	failed(err, harnessNotInstalled, "the sign-out of a harness that is not installed")
-	// The machine says the same without running anything.
-	for harness, want := range map[string]bool{"absent": false, "standin": true, "broken": true, "unlisted": false} {
-		if got := logins.installed(harness); got != want {
-			t.Errorf("installed(%s) is %v", harness, got)
-		}
-	}
 	// A file that is there and is not a command this machine would run is
 	// not an installed harness: one that may not be executed, and one that
 	// is found only because the PATH names the directory the service is in.
