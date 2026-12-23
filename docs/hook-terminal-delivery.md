@@ -515,6 +515,13 @@ It meets each condition with this reach:
   pattern, as the others are. naapp's strict reader
   (`aweb_naapp.hooks.catalog`) loads this file and gives every case its
   expected result.
+- naapp's byte-identical copies (the packaged naapp-lib catalog and naapp's
+  `docs/vectors` copy) follow at one naapp commit, at its next pin move to an
+  awid-service release that contains this commit; owner aweb-aeka. Until
+  then no build can emit the field: the only producer is Secrets, in naapp,
+  which reads the same packaged catalog as Logs, and Logs refuses the field.
+  Secrets is not built or released with the field before both copies are at
+  that one commit.
 
 This delta updates the public catalog and its byte-identical packaged copy,
 adds positive and single-fault payload cases for the new act and exact core
