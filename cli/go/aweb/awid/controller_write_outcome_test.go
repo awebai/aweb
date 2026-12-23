@@ -43,12 +43,29 @@ func TestControllerWriteIsPossiblyAppliedOnlyWhenTheRegistryReceivedItAndDidNotA
 		if !errors.As(err, &unknown) {
 			t.Fatalf("err=%v, want OutcomeUnknownError", err)
 		}
-		want := "The registry may have applied this team delete; check its state (for example `aw id team members`) before retrying."
+		want := "The registry may have applied this team delete; check its state before retrying: reading a team's registry record is not available in aweb yet."
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("err=%q does not say %q", err, want)
 		}
 		if calls.Load() != 1 {
 			t.Fatalf("calls=%d, want the one write and no replay", calls.Load())
+		}
+	})
+
+	t.Run("lost answer to a write that aweb cannot read yet", func(t *testing.T) {
+		var calls atomic.Int32
+		server := httptest.NewServer(dropAfterReading(&calls))
+		t.Cleanup(server.Close)
+		client := NewAWIDRegistryClient(server.Client(), nil)
+		routeUntrustedRegistriesToInjectedClient(client)
+		err := client.DeleteNamespaceAt(context.Background(), server.URL, "acme.com", controllerKey, "")
+		var unknown *OutcomeUnknownError
+		if !errors.As(err, &unknown) {
+			t.Fatalf("err=%v, want OutcomeUnknownError", err)
+		}
+		want := "The registry may have applied this namespace delete; check its state before retrying: reading a namespace is not available in aweb yet."
+		if !strings.HasSuffix(err.Error(), want) {
+			t.Fatalf("err=%q does not end %q", err, want)
 		}
 	})
 

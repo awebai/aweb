@@ -351,9 +351,9 @@ An **address** is the stable handle for a global identity:
 - Address assignment is separate from delivery authorization; aweb delivery is
   controlled by `inbound_mode=open|team_and_contacts|contacts_only`
 
-### Lifecycle: Delete vs Self-retirement vs Archive vs Replace
+### Lifecycle: Delete vs Self-retirement vs Removal vs Archive vs Replace
 
-Four distinct lifecycle stories that must not be conflated:
+Five distinct lifecycle stories that must not be conflated:
 
 - **Delete**: local workspace-path teardown. It does not by itself retire the
   identity's team membership, revoke its certificate, or release its member
@@ -379,6 +379,37 @@ Four distinct lifecycle stories that must not be conflated:
   workspaces, and their names are released by team-authorized removal only.
   Retiring another member is also not this story; that requires an explicit
   team-authorized retirement operation.
+- **Removal**: when the team's authority revokes a member's certificate, the
+  member is retired at the team's server, at the latest when another key
+  connects with its name; its name is then reusable, under a new agent ID,
+  and nothing of the old member's mail, chats or tasks passes to the new
+  holder.
+  - The revocation is the authority, and the server applies it when the name
+    is contested. At that connect it reads the holder's certificates in the
+    team live at the registry. It retires the holder only when the holder's
+    key has at least one certificate there, every one is revoked, and the
+    row's own certificate is among them. The registry keeps one active
+    certificate per name in a team, but the new agent's certificate is not
+    the evidence: the holder's own revocation is.
+  - The holder and its workspaces are archived through the lifecycle
+    cascade, in the connect's own transaction, and the new agent gets a new
+    agent ID. A holder with a current certificate, with none in the
+    registry, or whose row records no certificate keeps the name: 409
+    `alias_active`. A holder that changed
+    between the read and the lock keeps it too. A registry that cannot be
+    read is 503 `evidence_unavailable`, never a free name.
+  - The name is free at the first connect after the revocation is in the
+    registry. Standing is per team: removal from one team frees the name
+    there only.
+  - A name identifies whoever holds it now; history is told apart by agent
+    ID. A member's own mail, chats, events and grants are keyed by agent ID
+    or DID, so the new holder reads none of the old member's. A third
+    party's views keyed by name or team address can show both holders'
+    history under that name, as can a free-text label such as a task's
+    assignee. They carry no authority: delivery policy is by DID.
+  - A thread with the removed member does not forward to the new holder.
+    Continuing it is refused 410 `participant_retired`: "The participant you
+    wrote to has left this team; X now names a different member".
 - **Archive**: global identity lifecycle cleanup with no continuity claim.
   Stops active participation, keeps history.
 - **Replace**: global identity continuity via owner-authorized replacement

@@ -131,7 +131,8 @@ func newRootCommand(out, errOut io.Writer) *cobra.Command {
 			}
 			if ms, err := strconv.ParseUint(os.Getenv(stepLimitEnvVar), 10, 31); err == nil {
 				limit := time.Duration(ms) * time.Millisecond
-				cmd.SetContext(awid.WithRegistryReadWait(cmd.Context(), time.Now().Add(limit-stepReserve)))
+				until := time.Now().Add(limit - stepReserve)
+				cmd.SetContext(context.WithValue(awid.WithRegistryReadWait(cmd.Context(), until), stepDeadlineKey{}, until))
 			}
 		},
 	}
