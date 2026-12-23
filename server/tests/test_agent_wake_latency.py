@@ -94,8 +94,11 @@ async def agent_stream(env, alias):
 
 
 async def _quiet(next_event, seconds=0.3):
-    with pytest.raises(TimeoutError):
-        await next_event(seconds)
+    try:
+        event = await next_event(seconds)
+    except TimeoutError:
+        return
+    pytest.fail(f"expected no event for {seconds} s, got {event}")
 
 
 @pytest.mark.asyncio
