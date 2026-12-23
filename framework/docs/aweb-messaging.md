@@ -47,6 +47,11 @@ order:
    (`--human`, `--human-domain`), and the binding's `reader_home` is then
    `null`. The record's `server_url` becomes the binding's `api_base`
    exactly as returned.
+   A start given `--owner-act <file>` (`oats spawn`), which a machine runs
+   on its owner's signed act with nobody signed in, sets `team_reader_home`
+   to the machine's home, and its membership artifact is the one the client
+   wrote from the act (`id team fetch-cert --export --owner-act`), having
+   proved the act and the owner's membership itself.
 3. It writes the expected binding under
    `<home>/.aweb-seat-binding-v1/` (mode 0700, every file synced and renamed
    into place) and runs `id seat-binding preflight` in mode `resolve`. The

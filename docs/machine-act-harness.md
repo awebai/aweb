@@ -88,9 +88,11 @@ An input for a method whose standard input is closed is refused
 
 - One sign-in for each harness at a time. A start, or a sign-out, while one
   runs is refused `login_in_progress`.
-- A command still running 15 minutes after its start is stopped, by the
-  process id that was started, and its text is gone at once. The sign-in
-  is then `stopped`: it ran out of time, and can be started again.
+- A command still running 15 minutes after its start is stopped. From that
+  moment the sign-in is `stopped`, its text is gone and it takes no line,
+  however long its command takes to end, and nothing the command prints
+  afterwards is kept. It ran out of time, and can be started again once its
+  command has ended: until then a start is refused `login_in_progress`.
 - No text outlives those 15 minutes: that of a sign-in that ended sooner is
   gone then too.
 - A sign-in that has ended, however it ended, is forgotten 5 minutes after
@@ -100,6 +102,14 @@ An input for a method whose standard input is closed is refused
   not answer holds no other harness's sign-in; a status or sign-out command
   that has not answered in a minute is ended, and the act fails
   `harness_unanswered`.
+- A sign-in's command leads a process group of its own. A cancel, the
+  limit and a wake service that stops end that group, by the process id
+  that was started: the command and what it started, since an installed
+  command may be a wrapper, and nothing the machine did not start. The
+  group is asked to end, ended five seconds later if it has not, and seen
+  to be gone before a cancel is answered. This holds on macOS and Linux,
+  where the wake service is installed. A machine on Windows ends the
+  command alone, at once, and not what the command started.
 - An input or a cancel for a sign-in whose command has ended is refused
   `login_ended`.
 - The machine keeps the last 64 KiB of a command's text.
@@ -179,6 +189,9 @@ the text at another offset.
   ([e2e-messaging-contract.md](e2e-messaging-contract.md)). A page checks
   that assertion, read at the registry for this act, before it seals. The
   plaintext is the typed line alone, with no newline.
+- The seal binds the act's `request_id`, so whoever seals a typed line
+  makes that act's `request_id` first: a service that signs an input for a
+  person whose key it holds takes the `request_id` from the page.
 - A machine has that key from its creation, and one made before machines
   had one is given it by its act loop
   ([identity.md](identity.md)). Until the key's assertion is published the

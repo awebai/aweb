@@ -156,27 +156,10 @@ func (m *machineActs) answer(ctx context.Context, signed signedMachineAct) (_ si
 		return refuse(strictjson.Code(err))
 	}
 	requestID = act.RequestID
-	if act.Machine != self.id {
-		return refuse(awid.MachineActNotThisMachine)
-	}
-	chain, err := awid.IDChainFromBundle(self.chain)
-	if err != nil {
+	if code, err := m.proved(ctx, self, act, signed.Signature); err != nil {
 		return signedAnswer{}, false, err
-	}
-	// The person in the machine's own installed certificate: its parent.
-	if parent := chain.Leaf().Parent(); chain.Leaf().ID() != self.id || parent.Kind() != awid.IDParentKindIdentity || parent.ID() != act.Owner {
-		return refuse(awid.MachineActNotTheOwner)
-	}
-	if err := act.CheckWindow(m.now()); err != nil {
-		return refuse(strictjson.Code(err))
-	}
-	ownerKey, err := m.ownerKey(ctx, self, chain.Leaf().Domain(), act.Owner)
-	if err != nil {
-		m.logf("machine act %s: its owner has no key this machine can hold them to: %v", act.RequestID, err)
-		return refuse(awid.MachineActOwnerKeyUnavailable)
-	}
-	if err := act.VerifySignature(ownerKey, signed.Signature); err != nil {
-		return refuse(strictjson.Code(err))
+	} else if code != "" {
+		return refuse(code)
 	}
 
 	// The act is its owner's. From here it is run at most once.
@@ -199,6 +182,37 @@ func (m *machineActs) answer(ctx context.Context, signed signedMachineAct) (_ si
 	m.logf("machine act %s: %s %s %s %s", act.RequestID, act.Act, result.Outcome, result.Code, result.Check)
 	kept, err := m.keep(act, record, sign, result)
 	return kept, false, err
+}
+
+// proved makes the checks that prove act its owner's instruction to this
+// machine, now, and returns the code of the first that fails: it names this
+// machine; its owner is the parent in the machine's own installed
+// certificate; the time is within its window; and its signature verifies
+// under the owner's current key, of an owner and a machine still valid.
+func (m *machineActs) proved(ctx context.Context, self *standingIdentity, act *awid.MachineAct, signature string) (string, error) {
+	if act.Machine != self.id {
+		return awid.MachineActNotThisMachine, nil
+	}
+	chain, err := awid.IDChainFromBundle(self.chain)
+	if err != nil {
+		return "", err
+	}
+	// The person in the machine's own installed certificate: its parent.
+	if parent := chain.Leaf().Parent(); chain.Leaf().ID() != self.id || parent.Kind() != awid.IDParentKindIdentity || parent.ID() != act.Owner {
+		return awid.MachineActNotTheOwner, nil
+	}
+	if err := act.CheckWindow(m.now()); err != nil {
+		return strictjson.Code(err), nil
+	}
+	ownerKey, err := m.ownerKey(ctx, self, chain.Leaf().Domain(), act.Owner)
+	if err != nil {
+		m.logf("machine act %s: its owner has no key this machine can hold them to: %v", act.RequestID, err)
+		return awid.MachineActOwnerKeyUnavailable, nil
+	}
+	if err := act.VerifySignature(ownerKey, signature); err != nil {
+		return strictjson.Code(err), nil
+	}
+	return "", nil
 }
 
 // keep signs the answer to act and keeps it in the act's record.
@@ -520,7 +534,15 @@ func (m *machineActs) startAgent(ctx context.Context, act *awid.MachineAct, give
 	if code := m.startDirectory(act); code != "" {
 		return ran(awid.MachineActRefused, code)
 	}
-	return ran(m.startMembersAgent(ctx, act))
+	// The framework's start asks this client who the person is: the act is
+	// handed to it in a file of the machine's own, for the run alone.
+	handed, err := m.hand(act, given)
+	if err != nil {
+		m.logf("machine act %s: the act could not be handed to the start: %v", act.RequestID, err)
+		return ran(awid.MachineActFailed, machineActNotLaunched)
+	}
+	defer os.Remove(handed)
+	return ran(m.startMembersAgent(ctx, act, handed))
 }
 
 // startDirectory settles the directory a proved member's start runs in, and
@@ -590,7 +612,7 @@ func machineMadeDefinition(directory string) bool {
 
 // startMembersAgent starts the agent of an act whose owner is proved a
 // member of its team.
-func (m *machineActs) startMembersAgent(ctx context.Context, act *awid.MachineAct) (string, string) {
+func (m *machineActs) startMembersAgent(ctx context.Context, act *awid.MachineAct, handed string) (string, string) {
 	name, soul, harness, teamID := act.String("name"), act.String("soul"), act.String("harness"), act.String("team_id")
 	label, ok := m.teamLabel(ctx, teamID)
 	if !ok {
@@ -605,7 +627,7 @@ func (m *machineActs) startMembersAgent(ctx context.Context, act *awid.MachineAc
 	case existing == nil:
 		// The request_id is the framework's idempotency key: a spawn
 		// interrupted before its answer is not made twice.
-		started = m.runFramework(ctx, "spawn", soul, "--name", name, "--harness", harness, "--team", label, "--idempotency-key", act.RequestID, "--json")
+		started = m.runFramework(ctx, "spawn", soul, "--name", name, "--harness", harness, "--team", label, "--idempotency-key", act.RequestID, "--owner-act", handed, "--json")
 	case existing.CapabilityMeta.Messaging.Binding.Issuer.ID != act.Machine || existing.CapabilityMeta.Messaging.Binding.Team.ID != teamID ||
 		existing.Soul != soul[strings.LastIndex(soul, "/")+1:] || existing.Harness != harness:
 		return awid.MachineActRefused, awid.MachineActNameTaken
