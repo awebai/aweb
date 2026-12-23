@@ -28,6 +28,11 @@ const bases = [];
 const base = (prefix) => { const b = fixtureBase(prefix); bases.push(b); return b; };
 test.after(() => { for (const b of bases) rmSync(b, { recursive: true, force: true }); });
 const endLeftover = (pid) => { if (pid) { try { process.kill(pid, "SIGKILL"); } catch { /* gone */ } } };
+// A sleep left working in "$1", not this process's child: the subshell is reparented when sh exits.
+// $! is known before the subshell has entered "$1", so sh waits (at most 10 s) until it runs sleep,
+// which it execs after the cd: a scan run straight after finds it, however loaded the host.
+const LEAVE_SLEEP = `(cd "$1" && exec sleep 600) >/dev/null 2>&1 & p=$!; i=0; until [ "$(ps -o comm= -p $p 2>/dev/null)" = sleep ] || [ $i -ge 1000 ]; do sleep 0.01; i=$((i+1)); done; echo $p`;
+const leaveSleep = (cwd) => Number(execFileSync("sh", ["-c", LEAVE_SLEEP, "sh", cwd], { encoding: "utf8" }).trim());
 
 test("#816 fixtureBase: under a long TMPDIR the base is a short /tmp directory, realpath'd once", () => {
   const long = realpathSync(mkdtempSync(join(tmpdir(), "oats-a-temporary-directory-longer-than-twenty-")));
@@ -124,7 +129,7 @@ test("#816 assertNoFixtureProcesses: fails naming a process left working in the 
   mkdirSync(join(b, "work"));
   assertNoFixtureProcesses(b);
   // Not this process's child: the scan, as the kernel's own, leaves out its caller and its children.
-  const pid = Number(execFileSync("sh", ["-c", `(cd "$1" && exec sleep 600) >/dev/null 2>&1 & echo $!`, "sh", join(b, "work")], { encoding: "utf8" }).trim());
+  const pid = leaveSleep(join(b, "work"));
   try {
     assert.throws(() => assertNoFixtureProcesses(b, { settleMs: 200 }), (e) => e.message.includes(`pid ${pid} sleep`) && e.message.includes(b));
   } finally { process.kill(pid, "SIGKILL"); }
@@ -133,7 +138,7 @@ test("#816 assertNoFixtureProcesses: fails naming a process left working in the 
 
 test("#816 assertNoFixtureProcesses: works whatever PATH the test gives the kernel, one without lsof included", () => {
   const b = base("oats-q-");
-  const pid = Number(execFileSync("sh", ["-c", `(cd "$1" && exec sleep 600) >/dev/null 2>&1 & echo $!`, "sh", b], { encoding: "utf8" }).trim());
+  const pid = leaveSleep(b);
   const saved = process.env.PATH;
   process.env.PATH = join(b, "no-tools");
   try {
@@ -168,7 +173,7 @@ test("#816 v2Deployment: its base, its children's environment and its in-process
       assert.deepEqual(seen, { proxy: undefined, global: "/dev/null", first: join(fx.base, "fixture-bin") });
       assert.equal(process.env.HTTPS_PROXY, "http://proxy.invalid", "restored afterwards");
     } finally { if (saved === undefined) delete process.env.HTTPS_PROXY; else process.env.HTTPS_PROXY = saved; }
-    leftover = Number(execFileSync("sh", ["-c", `(cd "$1" && exec sleep 600) >/dev/null 2>&1 & echo $!`, "sh", fx.dep], { encoding: "utf8" }).trim());
+    leftover = leaveSleep(fx.dep);
     assert.throws(() => fx.cleanup(), (e) => e.message.includes(`pid ${leftover} sleep`));
     assert.equal(existsSync(fx.base), false, "the base is removed even when the check fails");
   } finally {
@@ -193,7 +198,7 @@ import { writeFileSync } from "node:fs";
 import { v2Deployment } from ${JSON.stringify(V2_DEPLOYMENT)};
 const record = (seen) => writeFileSync(${JSON.stringify(record)}, JSON.stringify(seen));
 // A process left working in \`cwd\`, not the test's child: the leftover check finds it.
-const leaveSleep = (cwd) => Number(execFileSync("sh", ["-c", '(cd "$1" && exec sleep 600) >/dev/null 2>&1 & echo $!', "sh", cwd], { encoding: "utf8" }).trim());
+const leaveSleep = (cwd) => Number(execFileSync("sh", ["-c", ${JSON.stringify(LEAVE_SLEEP)}, "sh", cwd], { encoding: "utf8" }).trim());
 test("nested", ${JSON.stringify(options)}, ${body});
 `);
   const env = { ...process.env };
