@@ -353,10 +353,20 @@ func (l *harnessLogins) command(ctx context.Context, argv []string) *exec.Cmd {
 	return command
 }
 
-// notInstalled reports whether a command did not start because it is not
-// on this machine: not on the service's PATH, or not at its path.
-func notInstalled(err error) bool {
-	return errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist)
+// harnessInstalled reports whether the command named name is on this
+// machine as its wake service would run it: on the service's PATH, or at
+// its path. Nothing is run. It is the one way this machine tells that a
+// harness is not installed, for a sign-in and for what it says it can start.
+func harnessInstalled(name string) bool {
+	_, err := exec.LookPath(name)
+	return !errors.Is(err, exec.ErrNotFound) && !errors.Is(err, fs.ErrNotExist)
+}
+
+// installed reports whether harness is one this machine signs in and its
+// command is on the machine.
+func (l *harnessLogins) installed(harness string) bool {
+	commands, listed := l.commands[harness]
+	return listed && harnessInstalled(commands.status[0])
 }
 
 // run runs a harness's status or sign-out command to its end, and returns
@@ -364,14 +374,15 @@ func notInstalled(err error) bool {
 func (l *harnessLogins) run(ctx context.Context, argv []string) ([]byte, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, harnessCommandLimit)
 	defer cancel()
+	if !harnessInstalled(argv[0]) {
+		return nil, false, harnessFailure(harnessNotInstalled)
+	}
 	var output harnessOutput
 	command := l.command(ctx, argv)
 	command.Stdout, command.Stderr = &output, &output
 	err := command.Run()
 	var exited *exec.ExitError
 	switch {
-	case notInstalled(err):
-		return nil, false, harnessFailure(harnessNotInstalled)
 	case (err != nil && !errors.As(err, &exited)) || ctx.Err() != nil:
 		return nil, false, harnessFailure(harnessUnanswered)
 	}
@@ -453,6 +464,9 @@ func (l *harnessLogins) start(ctx context.Context, owner, harness, method string
 			return nil, strictjson.Refuse(awid.MachineActAlreadySignedIn, "%s is signed in", harness)
 		}
 	}
+	if !harnessInstalled(way.command[0]) {
+		return nil, harnessFailure(harnessNotInstalled)
+	}
 	id := make([]byte, 16)
 	if _, err := rand.Read(id); err != nil {
 		return nil, err
@@ -470,9 +484,6 @@ func (l *harnessLogins) start(ctx context.Context, owner, harness, method string
 	command.Cancel = func() error { return login.signal(command, syscall.SIGTERM) }
 	if err := login.launch(command, way); err != nil {
 		end()
-		if notInstalled(err) {
-			return nil, harnessFailure(harnessNotInstalled)
-		}
 		return nil, harnessFailure(machineActNotLaunched)
 	}
 	login.pid = command.Process.Pid

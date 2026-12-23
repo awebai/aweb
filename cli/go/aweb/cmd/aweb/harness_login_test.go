@@ -478,6 +478,12 @@ func TestAHarnessThatIsNotInstalledIsSaidToBe(t *testing.T) {
 	failed(err, harnessNotInstalled, "the status of a harness that is not installed")
 	_, _, err = logins.logout(t.Context(), "absent")
 	failed(err, harnessNotInstalled, "the sign-out of a harness that is not installed")
+	// The machine says the same without running anything.
+	for harness, want := range map[string]bool{"absent": false, "standin": true, "broken": true, "unlisted": false} {
+		if got := logins.installed(harness); got != want {
+			t.Errorf("installed(%s) is %v", harness, got)
+		}
+	}
 	// A command that is there and cannot be run is another failure.
 	_, err = logins.start(t.Context(), loginOwner, "broken", "account", true)
 	failed(err, machineActNotLaunched, "a sign-in whose command cannot be run")
