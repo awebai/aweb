@@ -120,6 +120,52 @@ func LoadSignedService(home Home, team string) (SignedService, error) {
 	return readService(home, team, true)
 }
 
+// SignedIdentity is a home's own signing identity, for a request that
+// carries no team.
+type SignedIdentity struct {
+	SigningKey ed25519.PrivateKey
+	Identity   *awconfig.WorktreeIdentity
+}
+
+// LoadSignedIdentity reads the home's key and identity record for an
+// identity-only request (team-auth-envelope-v2.md, Identity-only requests),
+// in one locked reading as readService takes its own: no membership,
+// certificate, chain or service is read. An identity record for another key
+// than the home's is refused, as LoadSignedService refuses it.
+func LoadSignedIdentity(home Home) (SignedIdentity, error) {
+	if home.State != StateStanding {
+		return SignedIdentity{}, fmt.Errorf("no standing identity at %s", filepath.ToSlash(home.Root))
+	}
+	lock, err := lockHomeShared(home)
+	if err != nil {
+		return SignedIdentity{}, err
+	}
+	defer lock.Close()
+	before, err := publishedCredentials(home)
+	if err != nil {
+		return SignedIdentity{}, err
+	}
+	key, err := awid.LoadSigningKey(filepath.Join(home.Root, "signing.key"))
+	if err != nil {
+		return SignedIdentity{}, fmt.Errorf("load signing key: %w", err)
+	}
+	identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(home.Root, "identity.yaml"))
+	if err != nil {
+		return SignedIdentity{}, fmt.Errorf("read the identity of %s: %w", filepath.ToSlash(home.Root), err)
+	}
+	if strings.TrimSpace(identity.DID) != awid.ComputeDIDKey(key.Public().(ed25519.PublicKey)) {
+		return SignedIdentity{}, fmt.Errorf("the identity recorded in %s is for another key than this home's signing key", filepath.ToSlash(home.Root))
+	}
+	after, err := publishedCredentials(home)
+	if err != nil {
+		return SignedIdentity{}, err
+	}
+	if after.State.Current != before.State.Current {
+		return SignedIdentity{}, fmt.Errorf("the identity of %s changed while it was read; run the command again", filepath.ToSlash(home.Root))
+	}
+	return SignedIdentity{SigningKey: key, Identity: identity}, nil
+}
+
 // readService is LoadService's and LoadSignedService's one locked reading.
 func readService(home Home, team string, signed bool) (SignedService, error) {
 	if home.State != StateStanding {

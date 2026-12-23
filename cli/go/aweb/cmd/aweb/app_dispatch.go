@@ -393,6 +393,22 @@ func executeInstalledApp(home standinghome.Home, team string, reserved map[strin
 		}
 		return result, true, nil
 	}
+	if spec.Auth == "identity" {
+		// An identity tool carries the home's identity and nothing else: no
+		// team certificate, grant, ID chain or standing (aweb-aeiz item 4).
+		identity, err := standinghome.LoadSignedIdentity(home)
+		if err != nil {
+			return nil, true, err
+		}
+		if err := signIdentityRequestHeaders(headers, spec.Method, parsedURL, identity, spec.Body, time.Now().UTC().Format(time.RFC3339)); err != nil {
+			return nil, true, err
+		}
+		result, err := executeUnsignedManifestRequest(spec.Method, parsedURL, spec.Body, headers)
+		if err != nil {
+			return nil, true, err
+		}
+		return result, true, nil
+	}
 	signed, err := standinghome.LoadSignedService(home, team)
 	if err != nil {
 		return nil, true, err
@@ -443,6 +459,33 @@ func signResidentRequestHeaders(headers http.Header, method string, parsedURL *u
 	headers.Set("X-AWEB-Timestamp", timestamp)
 	headers.Set("X-AWEB-Signed-Payload", base64.RawURLEncoding.EncodeToString([]byte(canonical)))
 	headers.Set("X-AWEB-DID-AW", strings.TrimSpace(signed.Identity.StableID))
+	if len(bodyBytes) > 0 && strings.TrimSpace(headers.Get("Content-Type")) == "" {
+		headers.Set("Content-Type", "application/json")
+	}
+	return nil
+}
+
+// signIdentityRequestHeaders signs an identity tool's request with the
+// identity-only team-auth v2 envelope (team-auth-envelope-v2.md,
+// Identity-only requests), as the aweb client signs a request it makes with
+// no team certificate (awid Client.signRequest): the did_aw claim in place of
+// team_id, the identity's did:aw or "" for a local identity, and
+// X-AWEB-DID-AW only for a did:aw. No other credential is attached.
+func signIdentityRequestHeaders(headers http.Header, method string, parsedURL *url.URL, signed standinghome.SignedIdentity, bodyBytes []byte, timestamp string) error {
+	if len(signed.SigningKey) != ed25519.PrivateKeySize || signed.Identity == nil {
+		return fmt.Errorf("the resident's signing identity is required")
+	}
+	didAW := strings.TrimSpace(signed.Identity.StableID)
+	didKey, signature, canonical, err := awid.SignRequestCredential(signed.SigningKey, method, parsedURL, "did_aw", didAW, timestamp, bodyBytes, nil)
+	if err != nil {
+		return err
+	}
+	headers.Set("Authorization", fmt.Sprintf("DIDKey %s %s", didKey, signature))
+	headers.Set("X-AWEB-Timestamp", timestamp)
+	headers.Set("X-AWEB-Signed-Payload", base64.RawURLEncoding.EncodeToString([]byte(canonical)))
+	if didAW != "" {
+		headers.Set("X-AWEB-DID-AW", didAW)
+	}
 	if len(bodyBytes) > 0 && strings.TrimSpace(headers.Get("Content-Type")) == "" {
 		headers.Set("Content-Type", "application/json")
 	}
