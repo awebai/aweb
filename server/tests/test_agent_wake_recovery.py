@@ -93,12 +93,28 @@ async def test_lost_publication_is_recovered_by_the_counter_reconcile(
     assert event["message_id"] == message_id
 
 
+def _lag_opening_mail_read(monkeypatch, seconds):
+    """A loaded host: the stream's opening read of mail starts late."""
+    read = events_routes._current_actionable_mail
+    lagged = []
+
+    async def lagging(*args, **kwargs):
+        if not lagged:
+            lagged.append(True)
+            await asyncio.sleep(seconds)
+        return await read(*args, **kwargs)
+
+    monkeypatch.setattr(events_routes, "_current_actionable_mail", lagging)
+
+
 @pytest.mark.asyncio
+@pytest.mark.parametrize("opening_lag", [0.0, 0.5])
 async def test_reconcile_without_a_moved_counter_reads_nothing(
-    privacy_app, monkeypatch
+    privacy_app, monkeypatch, opening_lag
 ):  # noqa: F811
     env = privacy_app
     monkeypatch.setattr(events_routes, "EVENTS_RECONCILE_INTERVAL", 0.2)
+    _lag_opening_mail_read(monkeypatch, opening_lag)
     hub = AgentWakeHub(env.redis)
     await hub.start()
     env.app.state.agent_wake_hub = hub
