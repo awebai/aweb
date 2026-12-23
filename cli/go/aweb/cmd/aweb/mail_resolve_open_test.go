@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-<<<<<<< HEAD
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -16,13 +15,6 @@ import (
 	"time"
 
 	aweb "github.com/awebai/aw/aweb"
-=======
-	"reflect"
-	"strings"
-	"testing"
-	"time"
-
->>>>>>> origin/one-organisation
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
@@ -418,7 +410,6 @@ func TestBeforeResolve(t *testing.T) {
 	}
 }
 
-<<<<<<< HEAD
 // The text of --dropped on a thread that is resolved already says that the
 // line was sent and that the thread stays resolved.
 func TestFormatDroppedOnResolved(t *testing.T) {
@@ -481,17 +472,11 @@ func TestCheckResolveMatterLeavesOtherThreadsAlone(t *testing.T) {
 	}
 }
 
-=======
->>>>>>> origin/one-organisation
 // The thread state's dropped field: the agent's newest dropped line, or null.
 func TestThreadStateDropped(t *testing.T) {
 	person, agent, other, binding := stateWorld()
 	field := func(rows []awid.InboxMessage, reader threadIdentity) string {
-<<<<<<< HEAD
 		state := threadStateOfForPerson("thread", rows, binding, person.stableID)
-=======
-		state := threadStateOf("thread", rows, binding)
->>>>>>> origin/one-organisation
 		foldThreadDropped("thread", rows, person.stableID, reader, &state)
 		raw, err := json.Marshal(state)
 		if err != nil {
@@ -531,18 +516,11 @@ func TestThreadStateDropped(t *testing.T) {
 }
 
 // On the real service: a resolve over open children, then over open points,
-<<<<<<< HEAD
 // is refused and sends nothing; --dropped sends its line and then resolves,
 // and on a thread that is resolved already it sends its line alone; a message
 // of the person makes that line stale, and a moved line lets the resolve pass;
 // a thread with a Task is checked for children only; the person's own resolve
 // is not checked by the client (the app checks it).
-=======
-// is refused and sends nothing; --dropped sends its line and then resolves; a
-// message of the person makes that line stale, and a moved line lets the
-// resolve pass; a thread with a Task is checked for children only; the
-// person's own resolve is not checked by the client (the app checks it).
->>>>>>> origin/one-organisation
 func TestResolveWhileItsMatterIsOpenOnTheService(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
@@ -607,7 +585,6 @@ func TestResolveWhileItsMatterIsOpenOnTheService(t *testing.T) {
 		t.Fatalf("the person reads dropped %+v; want %+v", got, dropped.Thread.Dropped)
 	}
 
-<<<<<<< HEAD
 	// On the resolved thread: a bare resolve sends nothing; --dropped sends its
 	// line, one time, and no second resolve.
 	agent("resolve", parent).thread(t)
@@ -630,8 +607,6 @@ func TestResolveWhileItsMatterIsOpenOnTheService(t *testing.T) {
 		}
 	}
 
-=======
->>>>>>> origin/one-organisation
 	// A message of the person makes the line stale; a newer moved line lets
 	// the resolve pass.
 	person("reopen", parent).thread(t)
@@ -653,24 +628,14 @@ func TestResolveWhileItsMatterIsOpenOnTheService(t *testing.T) {
 		t.Fatalf("a thread with a Task and open points: %+v", got)
 	}
 
-<<<<<<< HEAD
 	// The person resolves over open points, and has no --dropped, also when the
 	// thread is resolved already.
-=======
-	// The person resolves over open points, and has no --dropped.
->>>>>>> origin/one-organisation
 	header := agent("send", "--to-did", to, "--subject", "The header", "--body", "<p>One to go.</p><items boxes><item>One</item></items>").thread(t).ConversationID
 	agent("resolve", header).refused(t, codeOpenPoints)
 	person("resolve", header, "--dropped", "Not needed.").refused(t, "error")
 	if got := person("resolve", header).thread(t); !got.Thread.Resolved {
 		t.Fatalf("the person's resolve: %+v", got)
 	}
-<<<<<<< HEAD
-	before = messageCount(header)
-	person("resolve", header, "--dropped", "Not needed.").refused(t, "error")
-	if got := messageCount(header); got != before {
-		t.Fatalf("a refused --dropped of the person sent mail: %d messages, before %d", got, before)
-=======
 
 	// A thread between two agents is not checked: the person has no mail in
 	// it, so an agent resolves it over open points, as a released client does.
@@ -680,6 +645,10 @@ func TestResolveWhileItsMatterIsOpenOnTheService(t *testing.T) {
 	between := agent("send", "--to", "peer", "--subject", "The footer", "--body", "<p>One to go.</p><items boxes><item>One</item></items>").thread(t).ConversationID
 	if got := agent("resolve", between).thread(t); !got.Thread.Resolved {
 		t.Fatalf("a thread between two agents with an open point: %+v", got)
->>>>>>> origin/one-organisation
+	}
+	before = messageCount(header)
+	person("resolve", header, "--dropped", "Not needed.").refused(t, "error")
+	if got := messageCount(header); got != before {
+		t.Fatalf("a refused --dropped of the person sent mail: %d messages, before %d", got, before)
 	}
 }
