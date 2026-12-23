@@ -27,6 +27,23 @@ type orgClient struct {
 
 func newOrgClient(t *testing.T) orgClient {
 	t.Helper()
+	release, framework := repositoryFrameworkIn(t)
+	return orgClient{aweb: buildBoundAweb(t, t.Context(), release, framework.Binding),
+		path: filepath.Dir(framework.Node), dir: canonicalDir(t), framework: framework}
+}
+
+// repositoryFramework is this repository's framework, installed as a
+// release with its own node.
+func repositoryFramework(t *testing.T) frameworkbundle.Framework {
+	t.Helper()
+	_, framework := repositoryFrameworkIn(t)
+	return framework
+}
+
+// repositoryFrameworkIn is repositoryFramework and the release directory it
+// is installed in.
+func repositoryFrameworkIn(t *testing.T) (string, frameworkbundle.Framework) {
+	t.Helper()
 	release := frameworktest.Dir(t)
 	root := filepath.Join(release, "framework")
 	source, err := filepath.Abs("../../../../../framework")
@@ -54,10 +71,8 @@ func newOrgClient(t *testing.T) orgClient {
 	if err != nil {
 		t.Fatal(err)
 	}
-	framework := frameworkbundle.Framework{Binding: frameworktest.Binding(digest),
+	return release, frameworkbundle.Framework{Binding: frameworktest.Binding(digest),
 		Launcher: filepath.Join(root, frameworkbundle.LauncherName), Node: frameworktest.Node(t, release)}
-	return orgClient{aweb: buildBoundAweb(t, t.Context(), release, framework.Binding),
-		path: filepath.Dir(framework.Node), dir: canonicalDir(t), framework: framework}
 }
 
 func copyTree(t *testing.T, from, to string) {
@@ -222,9 +237,14 @@ func TestOrgCheckWarnsForATeamNoSoulOfWhichMayHoldTopLevelThreads(t *testing.T) 
 	gitIn(seed, "add", "-A")
 	gitIn(seed, "commit", "-qm", "souls")
 	gitIn(seed, "push", "-q", bare, "HEAD:main")
+<<<<<<< HEAD
 	definition := "organization: acme.com\nrepositories: [file://" + bare + "]\nteams:\n  admin: {}\n" +
 		"  product: { souls: [souls/helper] }\n  coordination: { souls: [souls/helper, souls/coord] }\n  quiet: {}\n"
 	c.write(t, "aweb-org.yaml", definition)
+=======
+	c.write(t, "aweb-org.yaml", "organization: acme.com\nrepositories: [file://"+bare+"]\nteams:\n  admin: {}\n"+
+		"  product: { souls: [souls/helper] }\n  coordination: { souls: [souls/helper, souls/coord] }\n  quiet: {}\n")
+>>>>>>> origin/one-organisation
 	env := []string{"PATH=" + c.path + string(os.PathListSeparator) + filepath.Dir(gitPath), "HOME=" + filepath.Join(base, "home"),
 		"OATS_REMOTE_CACHE=" + filepath.Join(base, "cache"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
 
@@ -236,6 +256,7 @@ func TestOrgCheckWarnsForATeamNoSoulOfWhichMayHoldTopLevelThreads(t *testing.T) 
 		t.Fatalf("not read yet: exit %d, %q, %q", code, out, errOut)
 	}
 
+<<<<<<< HEAD
 	// The same for the warm coordinator that a team names.
 	teams := "organization: acme.com\nrepositories: [file://" + bare + "]\nteams:\n  admin: {}\n  coordination: { souls: [souls/helper, souls/coord], warm-coordinator: %s }\n"
 	c.write(t, "aweb-org.yaml", fmt.Sprintf(teams, "souls/coord"))
@@ -245,6 +266,8 @@ func TestOrgCheckWarnsForATeamNoSoulOfWhichMayHoldTopLevelThreads(t *testing.T) 
 	}
 	c.write(t, "aweb-org.yaml", definition)
 
+=======
+>>>>>>> origin/one-organisation
 	// A read of the souls by the framework, online, as a start makes.
 	reader := exec.CommandContext(t.Context(), c.framework.Node, c.framework.Launcher, "souls", "--json")
 	reader.Dir, reader.Env = c.dir, env
@@ -262,6 +285,7 @@ func TestOrgCheckWarnsForATeamNoSoulOfWhichMayHoldTopLevelThreads(t *testing.T) 
 		!strings.Contains(out, `"top_level_threads":{"teams":[{"team":"product","topLevelThreads":false},{"team":"coordination","topLevelThreads":true}]}`) {
 		t.Fatalf("read --json: exit %d, %q, %q", code, out, errOut)
 	}
+<<<<<<< HEAD
 
 	// A warm coordinator is a soul of the team, and one that may hold
 	// top-level threads.
@@ -294,4 +318,6 @@ func TestOrgCheckWarnsForATeamNoSoulOfWhichMayHoldTopLevelThreads(t *testing.T) 
 	if code != 2 || !strings.HasPrefix(out, "aweb-org.yaml:5  ") || !strings.Contains(out, "souls/nobody") {
 		t.Fatalf("a warm coordinator that is no soul of the team: exit %d, %q", code, out)
 	}
+=======
+>>>>>>> origin/one-organisation
 }

@@ -11503,7 +11503,10 @@ async function dispatchMailEvent(options, dispatched, event, log) {
     };
     if (msg.subject) meta.subject = msg.subject;
     if (msg.priority && msg.priority !== "normal") meta.priority = msg.priority;
+<<<<<<< HEAD
     Object.assign(meta, sentAtMetadata(msg.created_at));
+=======
+>>>>>>> origin/one-organisation
     if (encrypted) Object.assign(meta, { encrypted: "true", decrypted: "true" });
     Object.assign(meta, senderMembershipMetadata(msg.sender_membership));
     emitTrace(options, "notification_started", messageEvent, "mail");
@@ -11609,7 +11612,10 @@ async function dispatchChatEvent(options, dispatched, event) {
     };
     if (event.sender_waiting) meta.sender_waiting = "true";
     if (msg.sender_leaving) meta.sender_leaving = "true";
+<<<<<<< HEAD
     Object.assign(meta, sentAtMetadata(msg.timestamp));
+=======
+>>>>>>> origin/one-organisation
     if (encrypted) Object.assign(meta, { encrypted: "true", decrypted: "true" });
     Object.assign(meta, senderMembershipMetadata(msg.sender_membership));
     emitTrace(options, "notification_started", messageEvent, lane);

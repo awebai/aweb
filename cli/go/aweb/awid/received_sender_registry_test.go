@@ -189,6 +189,30 @@ func TestAnAddresslessSenderIsCheckedAtTheRegistryTheirChainSelects(t *testing.T
 		}
 	})
 
+	// The selection rests on evidence independent of the registry: the
+	// domain's _awid record names the controller whose key must have signed
+	// the namespace the chain hangs from (aweb-adyx.43.7). A record naming
+	// another controller decides nothing, even when the registry it names
+	// serves status that would verify the chain: no key is read there and
+	// the team's registry is not asked.
+	t.Run("a record whose controller did not sign the chain decides nothing", func(t *testing.T) {
+		other := "awid=v1; controller=did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK; registry=" + senderSelectedURL + ";"
+		w := newSenderRegistryWorld(t, other)
+		w.selected.status = w.status
+		if url, _, decided := w.client.senderChainRegistry(context.Background(), w.chain, senderTeamURL, nil, w.sender); decided {
+			t.Fatalf("a record naming another controller selected %q", url)
+		}
+		if got := w.normalize(t); got != VerificationStale {
+			t.Fatalf("status %s, want %s", got, VerificationStale)
+		}
+		if asked := strings.Join(w.selected.requests(), ","); strings.Contains(asked, "/key") {
+			t.Fatalf("the key was read on another controller's record: %s", asked)
+		}
+		if n := len(w.team.requests()); n != 0 {
+			t.Fatalf("the team's registry was asked %v", w.team.requests())
+		}
+	})
+
 	t.Run("a chain for another key selects nothing", func(t *testing.T) {
 		w := newSenderRegistryWorld(t, record)
 		w.selected.status = w.status

@@ -428,14 +428,19 @@ def _workspace_delete_refusal_detail(
     identity_id,
     identity_scope: str | None,
     recommended_next_step: str,
+    stale_after: datetime | None = None,
 ):
-    return {
+    detail = {
         "code": code,
         "workspace_id": workspace_id,
         "identity_id": str(identity_id) if identity_id is not None else None,
         "identity_scope": identity_scope or "unknown",
         "recommended_next_step": recommended_next_step,
     }
+    if stale_after is not None:
+        # When the workspace becomes releasable, in UTC (aweb-aehv).
+        detail["stale_after"] = stale_after.astimezone(timezone.utc).isoformat()
+    return detail
 
 
 @router.delete("/{workspace_id}", response_model=DeleteWorkspaceResponse)
@@ -620,6 +625,7 @@ async def delete_workspace(
                 identity_id=existing.get("agent_id"),
                 identity_scope=agent_identity_scope,
                 recommended_next_step=error.message,
+                stale_after=error.stale_after,
             ),
         )
     if cascade_result.post_commit_status == "failed":

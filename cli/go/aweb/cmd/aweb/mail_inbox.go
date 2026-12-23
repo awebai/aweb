@@ -91,7 +91,11 @@ func countUnreadMail(ctx context.Context, c messaging, personID func() string) (
 	var conversations []string
 	_, err := walkUnreadRows(ctx, c.Client, 0, func(msg awid.InboxMessage) bool {
 		count++
+<<<<<<< HEAD
 		if awid.StoredRowEncrypted(msg.ContentMode, msg.MessageVersion, msg.Encrypted) || threadLineKey(msg.Body) == "" || personID == nil {
+=======
+		if awid.StoredRowEncrypted(msg.ContentMode, msg.MessageVersion, msg.Encrypted) || rowLineKey(msg) == "" || personID == nil {
+>>>>>>> origin/one-organisation
 			return true
 		}
 		if !resolved {
@@ -181,10 +185,12 @@ func listMailInbox(ctx context.Context, cmd *cobra.Command, showAll bool, limit 
 	if err != nil {
 		return err
 	}
-	continuation := inboxContinuation{showAll: showAll, limit: limit}
-	if flag := cmd.Flag("team"); flag != nil {
-		continuation.team = flag.Value.String()
+	continuation := inboxContinuation{mailSelection: mailSelectionOf(cmd), showAll: showAll, limit: limit}
+	personID := ""
+	if hasAnyThreadLine(resp.Messages) {
+		personID = c.threadPersonID(ctx)
 	}
+<<<<<<< HEAD
 	if flag := cmd.Flag("identity-home"); flag != nil {
 		continuation.identityHome = flag.Value.String()
 	}
@@ -195,6 +201,8 @@ func listMailInbox(ctx context.Context, cmd *cobra.Command, showAll bool, limit 
 	if hasAnyThreadLine(resp.Messages) {
 		personID = c.threadPersonID(ctx)
 	}
+=======
+>>>>>>> origin/one-organisation
 	// The mails of the page that count as lines (lineCounts), each by the
 	// pair of its own thread.
 	lines := map[string]bool{}

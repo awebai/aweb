@@ -204,8 +204,13 @@ see the [official catalog](official-catalog.md) for current pins.
 | `settings-set` | `oats settings set <capability> <key> <value>` and `oats settings unset <capability> <key>`: one host setting recorded in the deployment's `oats-local.yaml` by the kernel's own writer and the resolver's own checks, answering `{capability, key, previous, value, effective, changed, file}` ([`oats settings`](#oats-settings)). An operator's command: `E_SETTINGS_OPERATOR_ONLY` inside an instance. Absent: no such command (`E_UNKNOWN_COMMAND`), and a host setting is a hand edit | |
 | `hook-receipt` | a capability's spawn hook may publish its receipt while it runs (`"spawnReceipt": true` in its manifest): frames on fd 3, each acknowledged on fd 4 once it is durably in the home's marker; see [capabilities.md](capabilities.md#commands-and-hooks). A capability that needs it sets its `compatibility.oats` floor to the first kernel that lists it |
 | `spawn-team` | `oats spawn <soul> --team <label>`: one of the soul's teams chosen for the start, its default and only team, bound by the confirmed decision (`effective.team`) and by an idempotency key ([A start's chosen team](workspaces.md#a-souls-default-team-and-its-teams)); `teamChoiceLost` on `oats inspect --home` and the readiness item `team-choice-lost` when the chosen team is no longer offered. Gate on the probe: an older kernel refuses `--team`. A routed spawn with `--team` needs the host's feature (`E_REMOTE_INCOMPATIBLE`, nothing sent) | |
+<<<<<<< HEAD
 | `top-level-threads` | a soul's `threads: { topLevel: true \| false }` ([souls-and-instances.md](souls-and-instances.md)): whether an agent of it may hold top-level threads with the person; a soul without the key says nothing (not known). Recorded in the home at spawn only when the soul has the key; `oats instance upgrade --members` writes the soul's value whenever the record is not it, or takes the record away when the soul has no key (its plan's `topLevelThreads: {from, to}`, null for no record); `topLevelThreads`, the record, on an `oats status --json` instance row, absent for a home without a record ([the row](#row-top-level-threads)); `topLevelThreads`, the soul's value, on an `oats souls --json` soul row whose soul has the key. Gate on the probe: an older kernel refuses the key and its rows have no `topLevelThreads` | |
 | `thread-tie` | an agent tied to the thread it works for, and its live state on a status row. `oats spawn --for-thread <conversation_id>` with `--thread-title <title>` (the agent opens its own thread under that one) or `--doing <what it does there>` (it works for that thread and opens none), and with `--doing` only `--for-task <slug>`, records the tie in the home, kept for the agent's life ([A spawn tied to a thread](#a-spawn-tied-to-a-thread)); `forThread`, the checked record or `null`, and `liveState` (`working`, `idle`, `stopped`, `failed`, or `null` for not known) on every `oats status --json` instance row ([the rows](#row-for-thread)). A spawn in an organisation's directory also records `teamTopLevelThreads`, the souls of the agent's team that say `threads.topLevel: true`, and `oats instance upgrade --members` writes it again when it changed (its plan's `teamTopLevelThreads: {from, to}`). Gate on the probe: an older kernel refuses the four flags (`E_BAD_ARGS`) and its rows have neither key. A routed spawn with one of them needs the host's feature (`E_REMOTE_INCOMPATIBLE`, nothing sent) | |
+=======
+| `top-level-threads` | a soul's `threads: { topLevel: true \| false }` ([souls-and-instances.md](souls-and-instances.md)): whether an agent of it may hold top-level threads with the person; a soul without the key says nothing (not known). Recorded in the home at spawn only when the soul has the key; `topLevelThreads`, the record, on an `oats status --json` instance row, absent for a home without a record ([the row](#row-top-level-threads)); `topLevelThreads`, the soul's value, on an `oats souls --json` soul row whose soul has the key. Gate on the probe: an older kernel refuses the key and its rows have no `topLevelThreads` | |
+| `thread-tie` | an agent tied to the thread it works for, and its live state on a status row. `oats spawn --for-thread <conversation_id>` with `--thread-title <title>` (the agent opens its own thread under that one) or `--doing <what it does there>` (it works for that thread and opens none), and with `--doing` only `--for-task <slug>`, records the tie in the home, kept for the agent's life ([A spawn tied to a thread](#a-spawn-tied-to-a-thread)); `forThread`, the checked record or `null`, and `liveState` (`working`, `idle`, `stopped`, `failed`, or `null` for not known) on every `oats status --json` instance row ([the rows](#row-for-thread)). Gate on the probe: an older kernel refuses the four flags (`E_BAD_ARGS`) and its rows have neither key. A routed spawn with one of them needs the host's feature (`E_REMOTE_INCOMPATIBLE`, nothing sent) | |
+>>>>>>> origin/one-organisation
 
 Payload-only integers, never in the probe: `onboardApi: 2`, `syncApi: 1`,
 `workspaceStatusApi: 1`, `capabilitiesApi: 1`, the `oats souls` document's
@@ -3780,9 +3785,14 @@ by schedule X").
 ### A spawn tied to a thread
 
 From feature `thread-tie`, a spawn may tie the new agent to a thread of the
+<<<<<<< HEAD
 person's: the thread it works for. `aweb spawn` hands the flags over; the
 mail lines that go with a tie (`starting:`, `agent:`) are the aweb client's,
 never the kernel's ([aweb-threads.md](aweb-threads.md)).
+=======
+person's: the thread it works for. Any mail line that goes with a tie is the
+aweb client's, never the kernel's ([aweb-threads.md](aweb-threads.md)).
+>>>>>>> origin/one-organisation
 
 - `--for-thread <conversation_id>`: the thread, a lowercase UUID as aweb
   prints it (8-4-4-4-12 hexadecimal digits).
@@ -3802,9 +3812,12 @@ cut at 60 Unicode code points, and trimmed again. The home records the tie in
 "forThread": {"conversationId": "<uuid>", "opensThread": false, "title": null, "doing": "<what>", "task": "<slug>" | null}
 ```
 
+<<<<<<< HEAD
 The spawn hooks run before that record is written, and get it as
 `OATS_FOR_THREAD` ([capabilities.md](capabilities.md#commands-and-hooks)).
 
+=======
+>>>>>>> origin/one-organisation
 A home spawned without `--for-thread` has no key. Only the spawn writes it:
 a stop, a start and `oats instance upgrade` (`--members` and `--undo`
 included) keep it as it is. `--preview` checks the flags and records
@@ -3837,12 +3850,21 @@ organisation's directory also records `teamTopLevelThreads` in
 them does. The agent's team is its start's team (`defaultTeam`). There is no
 key outside an organisation's directory, for a team that `aweb-org.yaml`
 does not list, and when a soul the team offers could not be read on this
+<<<<<<< HEAD
 host (a list read in part would be a guess). `oats instance upgrade
 --members` (`aweb refresh`) writes the list again whenever it is not what
 the file and the souls say now, also when nothing else moved, and takes it
 away when the team is no longer listed; when a soul of the team cannot be
 read, it keeps the record as it is ([upgrading.md](upgrading.md)). The aweb
 client reads it beside `topLevelThreads`
+=======
+host (a list read in part would be a guess). Only the spawn writes it:
+`oats instance upgrade --members` (`aweb refresh`) leaves it as it is, and
+a home spawned before the record has none. The aweb client reads it beside
+`topLevelThreads`, and refuses a new thread with the person that names no
+parent (`thread_needs_parent`) for an agent whose record says `false` while
+this list names a soul
+>>>>>>> origin/one-organisation
 ([Who may hold a top-level thread](aweb-threads.md#who-may-hold-a-top-level-thread)).
 No status row carries it.
 
@@ -4453,6 +4475,7 @@ its absence.
   hold top-level threads with the person (`threads: { topLevel: true }`) or
   may not (`false`): the home's record in `instance.json`, `true` or `false`.
   The kernel writes it at spawn, from the soul spawned, only when that soul's
+<<<<<<< HEAD
   file has `threads.topLevel`; `oats instance upgrade --members`
   (`aweb refresh`) writes the value of the soul the home then records
   whenever the record is not it, also when the soul did not move, and takes
@@ -4466,6 +4489,17 @@ its absence.
   `aweb mail ask --subject` with no `--parent`: `thread_needs_parent`) for
   an agent whose record says `false` while its team has a soul that says
   `true`, which it reads from the home's `teamTopLevelThreads`
+=======
+  file has `threads.topLevel`. A home without the record (a soul with no
+  `threads.topLevel`, or a home spawned before the feature), or whose record
+  is not a boolean, has no `topLevelThreads` key on its row: not known, which
+  a client must not read as `false`. The kernel enforces nothing with it.
+  The aweb client refuses a new thread with the person that names no parent
+  (`aweb mail send --to <the person> --subject` or `aweb mail ask --subject`
+  with no `--parent`: `thread_needs_parent`) for an agent whose record says
+  `false` while its team has a soul that says `true`, which it reads from
+  the home's `teamTopLevelThreads`
+>>>>>>> origin/one-organisation
   ([A spawn tied to a thread](#a-spawn-tied-to-a-thread)). The text rows do
   not show it.
 - <a id="row-for-thread"></a>**`forThread`** (feature `thread-tie`): the

@@ -9,7 +9,10 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+<<<<<<< HEAD
 	"path"
+=======
+>>>>>>> origin/one-organisation
 	"path/filepath"
 	"sort"
 	"strings"
@@ -32,18 +35,25 @@ const (
 	codeOpenAgents                  = "open_agents"
 	codeAgentsCheckUnavailable      = "agents_check_unavailable"
 	agentLinePrefix                 = "agent: "
+<<<<<<< HEAD
 	taskLinePrefix                  = "task: "
+=======
+>>>>>>> origin/one-organisation
 	agentRecordFile                 = "instance.json"
 	agentSeatDir                    = ".aweb-standing-seat"
 	maxAgentLineDoingRunes          = maxStartingTitleRunes
 	liveStateWorking, liveStateIdle = "working", "idle"
+<<<<<<< HEAD
 	liveStateStopped                = "stopped"
 	liveStateFailed                 = "failed"
+=======
+>>>>>>> origin/one-organisation
 )
 
 // agentRecord is what the client reads of an agent's own record: the
 // instance.json of the home that its seat is in.
 type agentRecord struct {
+<<<<<<< HEAD
 	Instance string `json:"instance"`
 	// Agent is the name of the agent's soul.
 	Agent     string `json:"agent"`
@@ -68,6 +78,13 @@ type agentRecord struct {
 	DefaultTeam struct {
 		Label string `json:"label"`
 	} `json:"defaultTeam"`
+=======
+	Instance  string `json:"instance"`
+	Home      string `json:"home"`
+	Workspace struct {
+		Deployment string `json:"deployment"`
+	} `json:"workspace"`
+>>>>>>> origin/one-organisation
 	// TopLevelThreads is the soul's `threads.topLevel`, recorded only when
 	// the soul has the key: nil is not known, never false.
 	TopLevelThreads *bool `json:"topLevelThreads"`
@@ -103,6 +120,7 @@ func agentRecordOf(home standinghome.Home) (*agentRecord, error) {
 	return &record, nil
 }
 
+<<<<<<< HEAD
 // isOf tells whether the agent is of soul, as the organisation's file names
 // it: <soul>, or <repository>/<soul>.
 func (r *agentRecord) isOf(soul string) bool {
@@ -113,6 +131,8 @@ func (r *agentRecord) isOf(soul string) bool {
 	return soul == qualified || soul == path.Base(qualified)
 }
 
+=======
+>>>>>>> origin/one-organisation
 // coordinators is the souls that the agent must ask for a parent, or nil
 // when its new threads with the person need none: only a soul that says
 // `threads: { topLevel: false }`, in a team that has a soul that holds
@@ -266,6 +286,7 @@ type statusRow struct {
 	ForThread *struct {
 		ConversationID string `json:"conversationId"`
 	} `json:"forThread"`
+<<<<<<< HEAD
 	// Retire and RetirePending are there while a retire of the agent runs, or
 	// is owed.
 	Retire        json.RawMessage `json:"retire"`
@@ -280,6 +301,8 @@ type statusRow struct {
 func (r statusRow) retiring() bool {
 	there := func(raw json.RawMessage) bool { return len(raw) > 0 && string(raw) != "null" }
 	return there(r.Retire) || there(r.RetirePending)
+=======
+>>>>>>> origin/one-organisation
 }
 
 // tiedAgentsIn is the agents of rows that work for conversationID now (live
@@ -382,6 +405,7 @@ func tiedAgentsOf(ctx context.Context, home standinghome.Home, conversationID st
 	if err != nil || record == nil || strings.TrimSpace(record.Workspace.Deployment) == "" {
 		return nil, err
 	}
+<<<<<<< HEAD
 	rows, err := agentsNow(ctx, record.Workspace.Deployment)
 	if err != nil {
 		return nil, &refusal{code: codeAgentsCheckUnavailable, exit: exitParentCheckUnavailable,
@@ -393,12 +417,15 @@ func tiedAgentsOf(ctx context.Context, home standinghome.Home, conversationID st
 // agentsNow is the rows of the agents of the organisation folder deployment,
 // as `aweb status` reads them. Its error says on one line why there are none.
 func agentsNow(ctx context.Context, deployment string) ([]statusRow, error) {
+=======
+>>>>>>> origin/one-organisation
 	read := readStatusRows
 	if read == nil {
 		read = frameworkStatusRows
 	}
 	readCtx, cancel := context.WithTimeout(ctx, agentsCheckTimeout)
 	defer cancel()
+<<<<<<< HEAD
 	rows, err := read(readCtx, deployment)
 	if err != nil {
 		if errors.Is(readCtx.Err(), context.DeadlineExceeded) {
@@ -407,6 +434,18 @@ func agentsNow(ctx context.Context, deployment string) ([]statusRow, error) {
 		return nil, errors.New(oneLineError(err))
 	}
 	return rows, nil
+=======
+	rows, err := read(readCtx, record.Workspace.Deployment)
+	if err != nil {
+		why := oneLineError(err)
+		if errors.Is(readCtx.Err(), context.DeadlineExceeded) {
+			why = fmt.Sprintf("the framework's status did not answer within %s", agentsCheckTimeout)
+		}
+		return nil, &refusal{code: codeAgentsCheckUnavailable, exit: exitParentCheckUnavailable,
+			message: "the agents that work for this thread could not be read now (" + why + "), so nothing was resolved; run the command again"}
+	}
+	return tiedAgentsIn(rows, conversationID, record.Instance), nil
+>>>>>>> origin/one-organisation
 }
 
 // openAgentsRefusal refuses a resolve while agents work for the thread, and

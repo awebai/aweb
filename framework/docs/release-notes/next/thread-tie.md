@@ -1,14 +1,22 @@
 ## Added
 
 - **An agent tied to the thread it works for, and its live state (feature
+<<<<<<< HEAD
   `thread-tie`).** `oats spawn --for-thread <conversation_id>` (which
   `aweb spawn` hands over) takes exactly one of `--thread-title <title>` (the
+=======
+  `thread-tie`).** `oats spawn --for-thread <conversation_id>` takes exactly one of `--thread-title <title>` (the
+>>>>>>> origin/one-organisation
   agent opens its own thread under that one) and `--doing <what it does
   there>` (it opens none), and, with `--doing` only, `--for-task <slug>`. The
   spawn records the tie in the home, `instance.json` `forThread`:
   `{conversationId, opensThread, title, doing, task}`, the title and the
   doing trimmed, with white space made one space, and cut at 60 characters.
+<<<<<<< HEAD
   A stop, a start and `oats instance upgrade` keep it as it is; `--preview`
+=======
+  A stop and a start keep it as it is; `--preview`
+>>>>>>> origin/one-organisation
   records nothing. A flag that is wrong is refused `E_BAD_ARGS` before
   anything is read or written, each case in its own words
   ([A spawn tied to a thread](../desktop-cli-api.md#a-spawn-tied-to-a-thread)).
@@ -32,6 +40,7 @@
   `teamTopLevelThreads`: the sorted names of the souls its team offers whose
   `threads.topLevel` is `true`, `[]` for none). There is no record outside an
   organisation's directory, for a team `aweb-org.yaml` does not list, or when
+<<<<<<< HEAD
   a soul the team offers could not be read on this host. The aweb client
   reads it beside `topLevelThreads`, and refuses a new thread with the person
   that names no parent (`thread_needs_parent`) for an agent whose soul says
@@ -47,3 +56,10 @@
   `team's top-level threads: <from> → <to>`. When a soul the team may offer
   cannot be read on this host, the record stays as it is; an undo restores
   the previous home's ([upgrading.md](../upgrading.md)).
+=======
+  a soul the team offers could not be read on this host; only the spawn
+  writes it. The aweb client reads it beside `topLevelThreads`, and refuses
+  a new thread with the person that names no parent (`thread_needs_parent`)
+  for an agent whose soul says `false` while its team has a soul that says
+  `true` ([aweb-threads.md](../aweb-threads.md#who-may-hold-a-top-level-thread)).
+>>>>>>> origin/one-organisation

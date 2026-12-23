@@ -712,9 +712,27 @@ func TestMailSyncWithholdsAMailThatCannotBeVerified(t *testing.T) {
 		return found
 	}
 
+<<<<<<< HEAD
 	first := startMailSync(t, asFounder...)
 	first.until("synced line", lineIs("synced"))
 	first.until("open stream", lineIs("connected"))
+=======
+	bad := sent("bad", marker)
+	withheld := await(isWithheld(bad.MessageID))
+	if withheld.ConversationID != bad.ConversationID || withheld.Code != string(awid.Failed) || withheld.Mail != nil {
+		t.Fatalf("the unverifiable mail was reported as %+v", withheld)
+	}
+	if at, err := time.Parse(time.RFC3339Nano, withheld.CreatedAt); err != nil || at.IsZero() {
+		t.Fatalf("the withheld line's created_at is %q: %v", withheld.CreatedAt, err)
+	}
+	good := sent("good", "After the unverifiable one")
+	row := await(isMail(good.MessageID)).Mail
+	if row.VerificationStatus != awid.Verified || row.Body != "After the unverifiable one" {
+		t.Fatalf("the next mail arrived as %+v", row)
+	}
+	await(func(line mailSyncLine) bool { return line.Type == "synced" })
+	finish()
+>>>>>>> origin/one-organisation
 
 	bad, badThread := bobStarts("Changed in transit", marker)
 	live := first.until("withheld line", func(line map[string]any) bool {

@@ -10,7 +10,7 @@ the namespace root may revoke; only the root may name an earlier cutoff.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from datetime import datetime
+from datetime import datetime, timezone
 
 from awid_service.id_tree_clock import Clock, serialization_time
 from awid_service.id_tree_gate import (
@@ -23,6 +23,10 @@ from awid_service.id_tree_gate import (
 )
 from awid_service.id_status import verify_parent_chain
 from awid_service.namespace_epochs import latest_domain_event
+from awid_service.standing_feed import (
+    StandingFeedUnavailableError,
+    append_invalidations,
+)
 
 SELF = "self"
 PARENT = "parent"
@@ -133,6 +137,8 @@ async def revoke_identity(
                 subject_id,
                 cutoff,
             )
+            # An earlier cutoff can reach humans registered since it.
+            await end_affected_standing(tx, subject_id, cutoff)
             return _revocation(subject["revoked_at"], cutoff)
 
         await tx.execute(
@@ -146,6 +152,7 @@ async def revoke_identity(
             cutoff,
             signer,
         )
+        await end_affected_standing(tx, subject_id, cutoff)
     return _revocation(now, cutoff)
 
 
@@ -165,6 +172,115 @@ async def _actor(tx, root, subject_id, parent_did, keys, signer) -> str:
     if root is None:
         raise IdentityTreeRefusal("evidence_unavailable", 503)
     raise IdentityTreeRefusal("revocation_forbidden", 403)
+
+
+# Which current IDs a revocation breaks (docs/id-certificates.md:656-662). A
+# node carries the time from which it is invalid. An agent edge needs a
+# currently valid parent, so an agent child inherits its parent's time. A
+# human edge checks its issuer at the child's registration: a human
+# registered before that time survives and stops the walk; one registered at
+# or after it was never valid ('-infinity'), and nor is anything under it.
+# end_affected_standing walks this rule down from a revoked ID;
+# revoked_through_chain applies it up an ID's current chain. Keep them alike.
+# The same statement ends the live team certificates this registry holds for
+# each affected ID (member_did_aw): a service admits a same-registry member on
+# its team statement alone (docs/awid-sot.md:1470-1477).
+_END_AFFECTED = """
+WITH RECURSIVE affected(id, invalid_from) AS (
+    SELECT $1::text, $2::timestamptz
+    UNION
+    SELECT c.id,
+           CASE WHEN c.kind = 'agent' THEN a.invalid_from
+                ELSE '-infinity'::timestamptz END
+    FROM {{tables.id_certificates}} c
+    JOIN affected a ON c.parent_id = a.id
+    WHERE c.superseded_at IS NULL AND c.parent_kind = 'identity'
+      AND (c.kind = 'agent' OR c.registered_at >= a.invalid_from)
+),
+ids AS (SELECT DISTINCT id FROM affected),
+ended_ids AS (
+    UPDATE {{tables.id_certificates}} c
+    SET standing_handle_ended = TRUE
+    FROM ids a
+    WHERE c.id = a.id AND c.superseded_at IS NULL
+      AND NOT c.standing_handle_ended
+    RETURNING c.standing_handle
+),
+ended_members AS (
+    UPDATE {{tables.team_certificates}} t
+    SET standing_handle_ended = TRUE
+    FROM ids a
+    WHERE t.member_did_aw = a.id AND t.revoked_at IS NULL
+      AND NOT t.standing_handle_ended AND t.standing_handle IS NOT NULL
+    RETURNING t.standing_handle
+),
+held_keys AS (
+    SELECT l.new_did_key AS did_key
+    FROM {{tables.did_aw_log}} l JOIN ids a ON l.did_aw = a.id
+    UNION
+    SELECT l.previous_did_key
+    FROM {{tables.did_aw_log}} l JOIN ids a ON l.did_aw = a.id
+    WHERE l.previous_did_key IS NOT NULL
+),
+ended_key_members AS (
+    UPDATE {{tables.team_certificates}} t
+    SET standing_handle_ended = TRUE
+    FROM held_keys k
+    WHERE t.member_did_key = k.did_key
+      AND (t.member_did_aw IS NULL OR t.member_did_aw = '')
+      AND t.revoked_at IS NULL AND NOT t.standing_handle_ended
+      AND t.standing_handle IS NOT NULL
+    RETURNING t.standing_handle
+)
+SELECT standing_handle FROM ended_ids
+UNION ALL
+SELECT standing_handle FROM ended_members
+UNION ALL
+SELECT standing_handle FROM ended_key_members
+"""
+
+
+async def end_affected_standing(tx, subject_id: str, cutoff: datetime) -> None:
+    """End the handles of ``subject_id`` and of the current IDs its cutoff breaks.
+
+    The walk follows the current parent index from the subject, and the
+    handles are appended after the caller's locks, in its transaction
+    (docs/awid-sot.md, the commit rule). Handles already ended are not
+    appended again. Besides each affected ID's own certificate and the team
+    certificates bound to it by member_did_aw, it ends the live key-only team
+    certificates (no member_did_aw) of every key in that ID's did:aw log
+    (aweb-adyx.51; docs/id-certificates.md, "Revocation authority and
+    cascade").
+    """
+    ended = await tx.fetch_all(_END_AFFECTED, subject_id, cutoff)
+    try:
+        await append_invalidations(tx, [row["standing_handle"] for row in ended])
+    except StandingFeedUnavailableError as exc:
+        raise IdentityTreeRefusal("evidence_unavailable", 503) from exc
+
+
+def revoked_through_chain(path: list[dict]) -> bool:
+    """Whether a revoked ancestor breaks the ID at ``path[0]``.
+
+    ``path`` is the ID's current chain from the ID up, each entry with
+    ``kind``, ``registered_at`` and the identity's ``effective_from`` when it
+    is revoked. The ID's own revocation is not considered here.
+    """
+    invalid_from = None
+    for parent, child in zip(reversed(path[1:]), reversed(path[:-1]), strict=True):
+        cutoff = parent["effective_from"]
+        if cutoff is not None:
+            invalid_from = cutoff if invalid_from is None else min(invalid_from, cutoff)
+        if invalid_from is None or child["kind"] == "agent":
+            continue
+        # A human child: never valid if registered at or after the time,
+        # otherwise it survives and its own chain starts clean.
+        invalid_from = (
+            datetime.min.replace(tzinfo=timezone.utc)
+            if child["registered_at"] >= invalid_from
+            else None
+        )
+    return invalid_from is not None
 
 
 def _revocation(revoked_at: datetime, effective_from: datetime) -> dict:

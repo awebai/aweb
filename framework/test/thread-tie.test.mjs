@@ -7,14 +7,22 @@ import "../scripts/test-file-tmpdir.mjs";
 // - spawn: `--for-thread <uuid>` with `--thread-title` or `--doing` (and `--for-task` with `--doing` only)
 //   records `forThread` in instance.json, normalized; each wrong use is refused E_BAD_ARGS in its own
 //   words before anything is written; a preview records nothing; a home spawned without it has no key;
+<<<<<<< HEAD
 // - the record is kept across a stop and a start, an `instance upgrade --members` and its undo;
+=======
+// - the record is kept across a stop and a start;
+>>>>>>> origin/one-organisation
 // - status: every row has `forThread`, the checked record or null (a home with none, a record of any
 //   other shape); and `liveState`: working, idle, stopped, failed (a start that failed to launch, a
 //   quarantined home) or null (not known), the failed start's record removed by the next start that
 //   succeeds, and never written by a refusal that tried nothing;
 // - an organisation's spawn records `teamTopLevelThreads`, the sorted souls of the agent's team that say
+<<<<<<< HEAD
 //   `threads.topLevel: true` (`[]` for none), and `instance upgrade --members` writes it again when it
 //   changed (its plan's `teamTopLevelThreads: {from, to}`).
+=======
+//   `threads.topLevel: true` (`[]` for none).
+>>>>>>> origin/one-organisation
 import test from "node:test";
 import assert from "node:assert/strict";
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -22,11 +30,15 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
 import { CLI, git, v2Deployment } from "./helpers/v2-deployment.mjs";
+<<<<<<< HEAD
 import { briefingCore } from "./helpers/briefing-core.mjs";
 import { LOST, providerDeployment } from "./helpers/session-provider-fixture.mjs";
 import { contentDigest } from "../lib/remote.mjs";
 import { writeLock } from "../lib/packages.mjs";
 import { planUpgrade, applyUpgrade } from "../lib/instance-upgrade.mjs";
+=======
+import { LOST, providerDeployment } from "./helpers/session-provider-fixture.mjs";
+>>>>>>> origin/one-organisation
 import { startInstanceSession, stopInstanceSession } from "../lib/core.mjs";
 import { KERNEL_FEATURES } from "../lib/kernel-features.mjs";
 import { COMMAND_FLAGS } from "../lib/command-flags.mjs";
@@ -163,6 +175,10 @@ test("the souls of a team that may hold top-level threads, from a discovery", ()
   assert.equal(sameTeamTopLevelThreads(["a", "b"], ["a", "b"]), true);
 });
 
+<<<<<<< HEAD
+=======
+
+>>>>>>> origin/one-organisation
 test("spawn records the tie, both forms; refuses each wrong use before anything is written; a preview records nothing; status says the record", (t) => {
   const fx = v2Deployment({ t, souls: { dev: {} } });
   const spawn = (...flags) => fx.cli(["spawn", "dev", "--no-launch", "--json", ...flags]).json();
@@ -231,6 +247,7 @@ test("spawn records the tie, both forms; refuses each wrong use before anything 
 
 const LIVE = Object.freeze({ present: true, state: "unknown", running: true });
 
+<<<<<<< HEAD
 test("a spawn hook gets the tie as the record will hold it, and no hook an inherited one", (t) => {
   const probe = `import { existsSync, writeFileSync } from "node:fs";
 const home = process.env.OATS_INSTANCE_HOME;
@@ -251,6 +268,8 @@ console.log("{}");`;
   assert.equal(seen("untied", [], { OATS_FOR_THREAD: JSON.stringify(tied.tie) }).tie, null);
 });
 
+=======
+>>>>>>> origin/one-organisation
 test("live state: working, idle, stopped, failed and not known; a failed start's record goes with the next start; the tie survives a stop and a start", async (t) => {
   const fx = providerDeployment(t);
   const spawned = fx.cli(["spawn", "dev", "--name", "tied", "--backend", "fake", "--launch-config", "claude", "--for-thread", THREAD, "--doing", "The fix", "--json"]).json();
@@ -326,6 +345,7 @@ test("live state of a home that never launched is stopped, and of a quarantined 
   assert.deepEqual([unreadable.running, unreadable.liveState, unreadable.forThread], [null, null, null]);
 });
 
+<<<<<<< HEAD
 const CORE_PACKAGE = {
   "core-package/oats-package.json": { json: { package: "acme.core", version: "1.0.0", capabilities: ["capabilities/oats.core"] } },
   "core-package/capabilities/oats.core/oats.json": { json: { capability: "oats.core", ...briefingCore()["oats.core"].manifest, description: "Fixture core: the work briefing alone" } },
@@ -358,6 +378,37 @@ test("instance upgrade --members and its undo keep the tie as it is", async (t) 
   await upgrade({ undo: true }, "undo");
   assert.deepEqual(metaOf(home).forThread, tie, "kept by the undo");
   assert.deepEqual(rowOf(fx, "seat").forThread, tie);
+=======
+test("an organisation's spawn records the souls of its team that may hold top-level threads", (t) => {
+  const fx = v2Deployment({ t });
+  fx.env.OATS_PACKAGE_CATALOG = pairCatalog(fx.base);
+  const dir = join(fx.base, "acme");
+  mkdirSync(dir);
+  const souls = repository(fx.base, "souls", {
+    souls: ["helper"],
+    files: { "souls/coord/soul.yaml": soulFile("coord", true), "souls/coord/AGENTS.md": "# coord\n", "souls/plain/soul.yaml": soulFile("plain", false), "souls/plain/AGENTS.md": "# plain\n", "souls/lead/soul.yaml": soulFile("lead"), "souls/lead/AGENTS.md": "# lead\n" },
+  });
+  const orgFile = (product) => writeFileSync(join(dir, "aweb-org.yaml"), `organization: acme.example\nrepositories: [${souls.ref}]\nteams:\n  admin: {}\n  product: { souls: [${product.join(", ")}] }\n  quiet: { souls: [helper, plain] }\n`);
+  orgFile(["helper", "coord", "lead"]);
+  const cli = (...args) => {
+    const r = spawnSync(process.execPath, [CLI, ...args, "--json"], { cwd: dir, env: fx.env, encoding: "utf8" });
+    return JSON.parse(r.stdout.trim().split("\n").pop());
+  };
+  const spawn = (soul, team, ...rest) => {
+    const answer = cli("spawn", soul, "--team", team, "--no-launch", "--harness", "claude", ...rest);
+    assert.equal(answer.ok, true, JSON.stringify(answer));
+    return answer.result;
+  };
+  const product = spawn("helper", "product", "--for-thread", THREAD, "--thread-title", "Product work");
+  assert.deepEqual(metaOf(product.home).teamTopLevelThreads, ["coord"]);
+  assert.equal(metaOf(product.home).topLevelThreads, undefined, "helper's soul has no key");
+  assert.deepEqual(metaOf(product.home).forThread, { conversationId: THREAD, opensThread: true, title: "Product work", doing: null, task: null });
+  const quiet = spawn("plain", "quiet");
+  assert.deepEqual(metaOf(quiet.home).teamTopLevelThreads, [], "a team with no soul that says true");
+  assert.equal(metaOf(quiet.home).topLevelThreads, false);
+  const statusRow = JSON.parse(spawnSync(process.execPath, [CLI, "status", "--json"], { cwd: dir, env: fx.env, encoding: "utf8" }).stdout).agents.flatMap((a) => a.instances).find((i) => i.home === product.home);
+  assert.equal(Object.hasOwn(statusRow, "teamTopLevelThreads"), false, "not on a row");
+>>>>>>> origin/one-organisation
 });
 
 // ------------------------------------------------------------------- an organisation's directory
@@ -395,6 +446,7 @@ function pairCatalog(base) {
   return file;
 }
 const soulFile = (name, topLevel) => `schemaVersion: 2\nname: ${name}\ndescription: ${name}.\nwork: directory\nmessaging: none\n${topLevel === undefined ? "" : `threads: { topLevel: ${topLevel} }\n`}`;
+<<<<<<< HEAD
 
 test("an organisation's spawn records the souls of its team that may hold top-level threads; a refresh writes them again when they changed", (t) => {
   const fx = v2Deployment({ t });
@@ -455,3 +507,5 @@ test("an organisation's spawn records the souls of its team that may hold top-le
   const back = cli("instance", "upgrade", quiet.instance, "--members", "--plan");
   assert.deepEqual(back.result.teamTopLevelThreads, { from: null, to: [] });
 });
+=======
+>>>>>>> origin/one-organisation

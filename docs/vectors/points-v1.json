@@ -954,6 +954,7 @@
       }
     },
     {
+<<<<<<< HEAD
       "name": "a list after a look card is read",
       "rule": "kit-part",
       "mails": [
@@ -1081,6 +1082,8 @@
       }
     },
     {
+=======
+>>>>>>> origin/one-organisation
       "name": "a long-form message holds no list",
       "rule": "long-form",
       "mails": [

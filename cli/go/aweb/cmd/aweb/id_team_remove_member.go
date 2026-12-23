@@ -27,6 +27,14 @@ import (
 type teamRemoveMemberRequest struct {
 	Team, Namespace, CertificateID string
 	Registry                       string
+	// Member is team remove's person, by name or address, found in the
+	// team's roster (memberNamed); a CertificateID with it binds the choice.
+	// Only a person is removed this way.
+	Member string
+	// personOnly is team remove: the member is found by Member (with
+	// CertificateID binding it) and must be a person, never an agent,
+	// a machine or a local member alone.
+	personOnly bool
 	// agentLeaving is an agent's own leave: its one certificate, which no
 	// other member answers to.
 	agentLeaving bool
@@ -99,7 +107,7 @@ func removeTeamMember(ctx context.Context, request teamRemoveMemberRequest, sour
 	if domain == "" {
 		return teamRemoveMemberOutput{}, fmt.Errorf("--namespace is required")
 	}
-	if certificateID == "" {
+	if certificateID == "" && !request.personOnly {
 		return teamRemoveMemberOutput{}, fmt.Errorf("--cert-id is required")
 	}
 	teamID := awid.BuildTeamID(domain, team)
@@ -114,6 +122,9 @@ func removeTeamMember(ctx context.Context, request teamRemoveMemberRequest, sour
 	// The whole roster, revoked certificates included: a rerun after a
 	// failed revocation finds the removed person and finishes.
 	roster, err := controller.registry.ListCertificates(ctx, controller.pin, domain, team, false, controller.key)
+	if status, ok := awid.HTTPStatusCode(err); ok && status == http.StatusForbidden && request.personOnly {
+		return teamRemoveMemberOutput{}, fmt.Errorf("the team's members could not be listed, so %s cannot be found: only the team's key lists them: %w", strings.TrimSpace(request.Member), err)
+	}
 	if status, ok := awid.HTTPStatusCode(err); ok && status == http.StatusForbidden {
 		// The registry reads a team-key-signed roster for the team's key
 		// alone: with another key, its own refusal of the revocation says so.
@@ -125,6 +136,13 @@ func removeTeamMember(ctx context.Context, request teamRemoveMemberRequest, sour
 	if err != nil {
 		return teamRemoveMemberOutput{}, fmt.Errorf("list the team's members: %w", err)
 	}
+	if request.personOnly {
+		member, err := memberNamed(roster, request.Member, certificateID)
+		if err != nil {
+			return teamRemoveMemberOutput{}, err
+		}
+		certificateID = member.CertificateID
+	}
 	var plan personRemoval
 	person := false
 	for _, member := range roster {
@@ -134,6 +152,17 @@ func removeTeamMember(ctx context.Context, request teamRemoveMemberRequest, sour
 			}
 		}
 	}
+	again := "run the same command again to finish the removal"
+	if request.personOnly {
+		who := strings.TrimSpace(request.Member)
+		// team remove takes out a person, never an agent or machine alone;
+		// and its continuation names the certificate, as the name could
+		// come to mean someone else.
+		if !person {
+			return teamRemoveMemberOutput{}, usage("%s is not a person in the team: certificate %s is an agent, a machine or a local member; to remove it alone, run aweb id team remove-member --cert-id %s", who, certificateID, certificateID)
+		}
+		again = fmt.Sprintf("run the same command again with --cert-id %s to finish the removal", certificateID)
+	}
 	status, err := revokeTeamCertificate(ctx, controller.registry, controller.pin, domain, team, certificateID, controller.key)
 	if err != nil {
 		return teamRemoveMemberOutput{}, err
@@ -142,7 +171,7 @@ func removeTeamMember(ctx context.Context, request teamRemoveMemberRequest, sour
 	for _, agent := range plan.agents {
 		agentStatus, err := revokeTeamCertificate(ctx, controller.registry, controller.pin, domain, team, agent.CertificateID, controller.key)
 		if err != nil {
-			return out, fmt.Errorf("the person's certificate is %s, but their member %s (%s) is still in the team: %w; run the same command again to finish the removal", status, agent.Alias, agent.CertificateID, err)
+			return out, fmt.Errorf("the person's certificate is %s, but their member %s (%s) is still in the team: %w; %s", status, agent.Alias, agent.CertificateID, err, again)
 		}
 		out.Agents = append(out.Agents, teamRemovedMember{Alias: agent.Alias, CertificateID: agent.CertificateID, Status: agentStatus})
 	}
@@ -163,9 +192,18 @@ func formatTeamRemoveMember(v any) string {
 		sb.WriteString(fmt.Sprintf("Also %s, as it answers to this person: %s (%s)\n", agent.Status, agent.Alias, agent.CertificateID))
 	}
 	if len(out.Unattributed) > 0 {
-		sb.WriteString("Not attributable from the registry; revoke by --cert-id if they are this person's:\n")
+		// Each comes with the whole exact-certificate command: the team
+		// is this removal's, and the authority the one used here. The
+		// service refuses an agent whose verified chain answers to the
+		// removed person (aweb-adyx.43.16, answering_person.py) once the
+		// team's revocations it caches show the removal, so such a member
+		// is no longer accepted though its certificate stands; one
+		// that answers to nobody removed, such as a teammate's, still is.
+		sb.WriteString("These members' certificates stay active, as the registry does not tie them to this person. Any of them that answers to this person is no longer accepted by the team: its requests are refused once the team's service sees the removal. Once you have confirmed one is theirs, remove it from the same home, with the --founder-home or --registry you gave here, if any:\n")
+		namespace, team, _ := awid.ParseTeamID(out.TeamID)
 		for _, member := range out.Unattributed {
 			sb.WriteString(fmt.Sprintf("  %s (%s): %s\n", member.Alias, member.CertificateID, member.Reason))
+			sb.WriteString(fmt.Sprintf("    aweb id team remove-member --team %s --namespace %s --cert-id %s\n", team, namespace, member.CertificateID))
 		}
 	}
 	if out.Removal != "" {

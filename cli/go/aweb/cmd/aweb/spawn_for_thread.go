@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+<<<<<<< HEAD
 	"errors"
+=======
+>>>>>>> origin/one-organisation
 	"fmt"
 	"io"
 	"os"
@@ -16,11 +19,14 @@ import (
 const startingLinePrefix = "starting: "
 const maxStartingTitleRunes = 60
 
+<<<<<<< HEAD
 // codeThreadLineNotSent is the code of the spawn's warning that its agent or
 // starting line did not go into the thread (threadLineWarning). It refuses
 // nothing: the agent is spawned, its tie is recorded, and the spawn exits 0.
 const codeThreadLineNotSent = "thread_line_not_sent"
 
+=======
+>>>>>>> origin/one-organisation
 // spawnValueFlags, spawnSwitchFlags, and spawnArityFlags mirror the `spawn` row
 // of framework/lib/command-flags.mjs and are pinned against it by
 // TestSpawnForThreadFlagsMatchFrameworkCommandFlags.
@@ -67,10 +73,14 @@ func defaultSendStartingLine(_ context.Context, conversationID, body string) err
 		if msg == "" {
 			msg = strings.TrimSpace(out.String())
 		}
+<<<<<<< HEAD
 		if msg == "" {
 			msg = fmt.Sprintf("mail send ended with exit %d and gave no reason", code)
 		}
 		return errors.New(msg)
+=======
+		return fmt.Errorf("send the line to %s: %s", conversationID, msg)
+>>>>>>> origin/one-organisation
 	}
 	return nil
 }
@@ -375,6 +385,7 @@ type spawnJSONResult struct {
 	Instance string `json:"instance"`
 	Agent    string `json:"agent"`
 	Home     string `json:"home"`
+<<<<<<< HEAD
 	// Launched is false for an agent that the spawn made and did not start
 	// (--no-launch), and nil when the framework did not say.
 	Launched *bool `json:"launched"`
@@ -404,6 +415,8 @@ func threadLineWarning(spawned spawnJSONResult, conversationID, kind, why string
 	}
 	return &spawnWarning{Code: codeThreadLineNotSent, Message: fmt.Sprintf("%s %s, and its tie to thread %s holds, but its %s was not sent there: %s",
 		name, state, conversationID, kind, strings.Join(strings.Fields(why), " "))}
+=======
+>>>>>>> origin/one-organisation
 }
 
 // tieArgs are the framework's flags of the tie, which it records in the
@@ -571,9 +584,15 @@ func runSpawnForThread(ctx context.Context, out, errOut io.Writer, p forThreadPa
 	}
 
 	line := ""
+<<<<<<< HEAD
 	var warning *spawnWarning
 	if instanceName == "" {
 		warning = threadLineWarning(spawned, p.conversationID, kind, "the spawn's answer does not name the agent")
+=======
+	sent := false
+	if instanceName == "" {
+		fmt.Fprintf(errOut, "warning: spawn succeeded without an instance name; no %s was sent to %s\n", kind, p.conversationID)
+>>>>>>> origin/one-organisation
 	} else {
 		line = p.threadLine(instanceName)
 		sender := sendStartingLine
@@ -581,6 +600,7 @@ func runSpawnForThread(ctx context.Context, out, errOut io.Writer, p forThreadPa
 			sender = defaultSendStartingLine
 		}
 		if sendErr := sender(ctx, p.conversationID, line); sendErr != nil {
+<<<<<<< HEAD
 			warning = threadLineWarning(spawned, p.conversationID, kind, sendErr.Error())
 		}
 	}
@@ -588,6 +608,13 @@ func runSpawnForThread(ctx context.Context, out, errOut io.Writer, p forThreadPa
 	if warning != nil {
 		fmt.Fprintf(errOut, "warning: %s: %s\n", warning.Code, warning.Message)
 	}
+=======
+			fmt.Fprintf(errOut, "warning: spawned %s, but could not send the %s: %v\n", instanceName, kind, sendErr)
+		} else {
+			sent = true
+		}
+	}
+>>>>>>> origin/one-organisation
 
 	if p.jsonOutput {
 		answer := map[string]any{"spawn": env.Result, "for_thread": p.conversationID}
@@ -596,9 +623,12 @@ func runSpawnForThread(ctx context.Context, out, errOut io.Writer, p forThreadPa
 		} else {
 			answer["title"], answer["starting_line"], answer["starting_sent"] = p.title, line, sent
 		}
+<<<<<<< HEAD
 		if warning != nil {
 			answer["warning"] = warning
 		}
+=======
+>>>>>>> origin/one-organisation
 		return json.NewEncoder(out).Encode(answer)
 	}
 	fmt.Fprintf(out, "spawned %s (%s)\n", instanceName, spawned.Home)

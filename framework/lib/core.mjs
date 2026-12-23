@@ -216,19 +216,24 @@ export function readableInstanceHomes(root) {
   return { code: "home-readable", homes, fix,
     message: `${homes.length} instance home${homes.length === 1 ? " can" : "s can"} be read by other users on this machine (${homes.length === 1 ? "it holds" : "they hold"} identity keys, TASK.md and transcripts); fix: ${fix}` };
 }
-/** The tmux session of the agents an organisation's directory holds. */
-const ORGANISATION_TMUX_SESSION = "aweb-agents";
+/** The tmux session of the agents an organisation's directory holds: `aweb-agents-` and 8 hex of the
+ *  SHA-256 of the directory's real path. Its agents' names are the directory's own, so two directories
+ *  on one machine, each with its `aweb-agent-1`, need a session each (aweb-aehu). */
+function organisationTmuxSession(organisation) {
+  return `aweb-agents-${createHash("sha256").update(realpathSync(organisation)).digest("hex").slice(0, 8)}`;
+}
 /**
  * The tmux session a NEW tmux launch opens its window in (0.31): the caller's, else the deployment's
  * oats-local.yaml `session.tmuxSession`, else OATS_TMUX_SESSION, else PI_AGENTS_TMUX_SESSION, else
  * oats-agents, read from `env` at call time. A launched home keeps the session it recorded: session
- * start/restart never read this. In an organisation's directory it is ORGANISATION_TMUX_SESSION,
- * whatever the environment says: aweb's agents share no session with OATS's, whose shell this may be.
+ * start/restart never read this. In an organisation's directory it is that directory's own
+ * (organisationTmuxSession), whatever the environment says: aweb's agents share no session with
+ * OATS's, whose shell this may be, nor with another organisation directory's.
  */
 export function sessionDefaults(dir, { tmuxSession } = {}, env = process.env) {
   let local = null;
   try { local = loadLocal(dir); } catch (e) { if (e?.code !== "E_LOCAL_MISSING") throw e; }
-  if (local?.local?.organisation) return { tmuxSession: tmuxSession || ORGANISATION_TMUX_SESSION };
+  if (local?.local?.organisation) return { tmuxSession: tmuxSession || organisationTmuxSession(local.local.organisation) };
   const declared = local?.local?.session ?? {};
   return { tmuxSession: tmuxSession || declared.tmuxSession || env.OATS_TMUX_SESSION || env.PI_AGENTS_TMUX_SESSION || "oats-agents" };
 }
@@ -5731,7 +5736,11 @@ ${task.trim() ? `\n## Task\n\n${task.trim()}\n` : "\nNo task was provided at spa
       policy: { childSpawns: ownChildPolicy },
       // Feature top-level-threads: the spawned soul's `threads.topLevel`, true or false, only when its file
       // has the key (lib/top-level-threads.mjs): with none, no record, which reads as not known. Status rows
+<<<<<<< HEAD
       // say it, and `instance upgrade --members` keeps it the soul's.
+=======
+      // say it.
+>>>>>>> origin/one-organisation
       ...(declaredTopLevelThreads(o.prepared?.soulEntry?.definition) !== null ? { topLevelThreads: declaredTopLevelThreads(o.prepared.soulEntry.definition) } : {}),
       // The souls of the agent's team that may hold top-level threads, sorted, when its organisation's file
       // lists that team and every soul the team offers was read (lib/team-souls.mjs); no key otherwise. The

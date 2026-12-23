@@ -112,12 +112,25 @@ func newMailReplyCmd() *cobra.Command {
 			// A reply takes its encryption from its conversation, as mail send
 			// --conversation-id does: a plaintext mail in a conversation that
 			// holds an encrypted one is answered encrypted.
+<<<<<<< HEAD
 			// An encrypted source says it by itself, with no read.
 			var decision awid.ContinuationDecision
 			if awid.StoredRowEncrypted(source.ContentMode, source.MessageVersion, source.Encrypted) {
 				decision = mailContinuation(cmd, c.Client, awid.ConversationEncryptionReading{State: awid.ConversationEncrypted}, choice)
 			} else if decision, err = mailContinuationIn(ctx, cmd, c, conversationID, choice); err != nil {
 				return fmt.Errorf("%w; nothing was sent", err)
+=======
+			encryption := awid.ConversationEncryptionReading{State: awid.ConversationEncrypted}
+			if !awid.StoredRowEncrypted(source.ContentMode, source.MessageVersion, source.Encrypted) {
+				encryption, err = c.MailConversationEncryption(ctx, conversationID)
+				if err != nil {
+					return fmt.Errorf("reading whether the conversation is end-to-end encrypted: %w; nothing was sent", err)
+				}
+			}
+			decision, err := mailContinuation(cmd, c.Client, encryption, choice)
+			if err != nil {
+				return err
+>>>>>>> origin/one-organisation
 			}
 			if draftMessageID != "" && decision.Encrypt {
 				return errors.New(draftsWerePlaintext)
@@ -138,6 +151,9 @@ func newMailReplyCmd() *cobra.Command {
 				MessageID: draftMessageID,
 			}
 			chooseMessageID(req, messageIDChosen)
+			if !decision.Encrypt && c.SignsThreadLines() {
+				req.ThreadLine = readReceipt(text, source.MessageID)
+			}
 			if decision.Encrypt && source.Encrypted != nil {
 				if source.MessageID != messageID {
 					return fmt.Errorf("reply source does not match requested message %s", messageID)
@@ -157,6 +173,7 @@ func newMailReplyCmd() *cobra.Command {
 			}
 			// As in aw, a failed acknowledgement does not fail a sent reply.
 			_, _ = c.AckMessage(ctx, messageID)
+			warnBodyNotCompared(cmd, resp)
 			return printOutput(cmd, resp, func(any) string {
 				if line := sentBeforeLine(resp); line != "" {
 					return line
@@ -194,13 +211,22 @@ func e2eeFlagChoice(cmd *cobra.Command, e2ee, plaintext bool) awid.E2EEChoice {
 }
 
 // mailContinuation is aw's (cli/go/cmd/aw/mail.go:567-576): the one
-// continuation rule, with its notice on stderr.
-func mailContinuation(cmd *cobra.Command, c *aweb.Client, conversation awid.ConversationEncryptionReading, choice awid.E2EEChoice) awid.ContinuationDecision {
-	decision := awid.ContinuationEncryption(conversation, choice, c.Client.E2EESendUnavailable())
+// continuation rule, with its notice on stderr. A mail never falls back to
+// plaintext in a conversation known to be end-to-end encrypted
+// (docs/mail-and-chat.md, Wake, fetch, and reply): where the sender cannot
+// encrypt, the mail is refused, unless --plaintext asks for server-readable
+// text. Only a conversation whose encryption cannot be told is sent
+// plaintext with a notice.
+func mailContinuation(cmd *cobra.Command, c *aweb.Client, conversation awid.ConversationEncryptionReading, choice awid.E2EEChoice) (awid.ContinuationDecision, error) {
+	cannotEncrypt := c.Client.E2EESendUnavailable()
+	if conversation.State == awid.ConversationEncrypted && choice == awid.E2EEInherit && cannotEncrypt != "" {
+		return awid.ContinuationDecision{}, refuse("encrypted_conversation_needs_key", "this conversation is end-to-end encrypted, and %s, so this mail cannot be encrypted; nothing was sent. --plaintext sends server-readable text into it on purpose", cannotEncrypt)
+	}
+	decision := awid.ContinuationEncryption(conversation, choice, cannotEncrypt)
 	if decision.Notice != "" {
 		fmt.Fprintf(cmd.ErrOrStderr(), "Note: %s\n", decision.Notice)
 	}
-	return decision
+	return decision, nil
 }
 
 // mailContinuationIn is mailContinuation for a mail into the conversation

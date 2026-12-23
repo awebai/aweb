@@ -3,16 +3,25 @@
 package main
 
 import (
+<<<<<<< HEAD
 	"bytes"
 	"context"
 	"encoding/json"
 	"reflect"
 	"strings"
+=======
+	"context"
+	"encoding/json"
+	"reflect"
+>>>>>>> origin/one-organisation
 	"testing"
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
+<<<<<<< HEAD
 	"github.com/awebai/aw/aweb/internal/frameworkbundle/frameworktest"
+=======
+>>>>>>> origin/one-organisation
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
@@ -21,8 +30,12 @@ import (
 // sent and no thread opened; such a line later in a body goes; the person's
 // own goes. Spawn's own send of each line still goes (defaultSendStartingLine),
 // with no flag and no environment of its own, and the same line by hand from
+<<<<<<< HEAD
 // the same agent is refused after it. A spawn by an agent that is not in the
 // thread succeeds, and says that the service refused its line.
+=======
+// the same agent is refused after it.
+>>>>>>> origin/one-organisation
 func TestAgentAndStartingLinesOnTheService(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
@@ -80,6 +93,7 @@ func TestAgentAndStartingLinesOnTheService(t *testing.T) {
 	w.person("send", "--conversation-id", thread, "--body", "agent: anything | x").thread(t)
 	w.person("send", "--conversation-id", thread, "--body", "starting: anything | x").thread(t)
 
+<<<<<<< HEAD
 	// Spawn's own send, as the seat's agent runs it: the identity from the
 	// environment, the framework a stub, the line sent by the default sender
 	// (the test stack's DNS is the commands' until the test ends).
@@ -116,6 +130,22 @@ func TestAgentAndStartingLinesOnTheService(t *testing.T) {
 	startingLine := "starting: luna-threads | Threads in aweb"
 	if titled["starting_sent"] != true || titled["starting_line"] != startingLine {
 		t.Fatalf("spawn --thread-title: %v", titled)
+=======
+	// Spawn's own send of each line (defaultSendStartingLine), as the seat's
+	// agent runs it: the identity from the environment, the line sent by
+	// `mail send` in this process with the line in its context. The spawn
+	// around it, which needs the framework, is not run here.
+	t.Setenv(standinghome.EnvVar, seat.Root)
+	agentLine := formatAgentLine("weasley-fix", "The fix of the count", "task-d13-28")
+	startingLine := formatStartingLine("luna-threads", "Threads in aweb")
+	if agentLine != "agent: weasley-fix | The fix of the count\ntask: task-d13-28" || startingLine != "starting: luna-threads | Threads in aweb" {
+		t.Fatalf("the lines: %q, %q", agentLine, startingLine)
+	}
+	for _, line := range []string{agentLine, startingLine} {
+		if err := defaultSendStartingLine(ctx, thread, line); err != nil {
+			t.Fatalf("spawn's own send of %q: %v", line, err)
+		}
+>>>>>>> origin/one-organisation
 	}
 	got := bodies()
 	if !reflect.DeepEqual(got[len(got)-2:], []string{agentLine, startingLine}) {
@@ -124,6 +154,7 @@ func TestAgentAndStartingLinesOnTheService(t *testing.T) {
 	// The same lines by hand from the same agent, after spawn sent them.
 	agent("send", "--conversation-id", thread, "--body", agentLine).refused(t, codeAgentLineByHand)
 	agent("send", "--conversation-id", thread, "--body", startingLine).refused(t, codeStartingLineByHand)
+<<<<<<< HEAD
 
 	// The starter is not in the thread: the service refuses its line, with
 	// either option, and the spawn succeeds and says so.
@@ -147,4 +178,6 @@ func TestAgentAndStartingLinesOnTheService(t *testing.T) {
 	if after := len(bodies()); after != before {
 		t.Fatalf("a line from outside the thread was sent: %d mails, had %d", after, before)
 	}
+=======
+>>>>>>> origin/one-organisation
 }

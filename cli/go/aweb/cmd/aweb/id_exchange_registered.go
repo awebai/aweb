@@ -59,7 +59,14 @@ func importRegisteredSubject(ctx context.Context, home standinghome.Home, r *req
 		}
 	}
 	invitationID := outgoing.InvitationID
-	receipt, err := registry.RegisterIDCertificateAt(ctx, registryURL, chain, signer, nil, &invitationID)
+	// A move registers at the head it replaces; a retry sends the same bytes,
+	// which the registry answers with the first receipt (id-certificates.md
+	// "A byte-identical retry").
+	var expectedHead *string
+	if replaces := outgoing.ReplacesCertificateID; replaces != "" {
+		expectedHead = &replaces
+	}
+	receipt, err := registry.RegisterIDCertificateAt(ctx, registryURL, chain, signer, expectedHead, &invitationID)
 	if err != nil {
 		return idParentImportOutput{}, fmt.Errorf("register the certificate of %s (run import again to retry): %w", r.id, err)
 	}

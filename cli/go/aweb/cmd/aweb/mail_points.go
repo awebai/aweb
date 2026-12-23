@@ -22,8 +22,12 @@ import (
 // count characters (a tag's or an attribute's name) count UTF-16 units. Both
 // read the whole body: the app's 20,000-character cut is for drawing only.
 
+<<<<<<< HEAD
 // threadPoint is one point of a list with boxes (the app's document
 // docs/mail-forms-v1.md of github.com/awebai/aweb-ui, branch reyero, "The
+=======
+// threadPoint is one point of a list with boxes (reyero.app-threads, "The
+>>>>>>> origin/one-organisation
 // points of a thread"): its name, and whether it is done.
 type threadPoint struct {
 	Name string
@@ -59,7 +63,11 @@ func utf16Len(s string) int {
 // body does not start with a tag.
 var kitBlockStart = map[string]bool{
 	"items": true, "card": true, "row": true, "timeline": true,
+<<<<<<< HEAD
 	"callout": true, "chart": true, "diagram": true, "look": true, "table": true,
+=======
+	"callout": true, "chart": true, "diagram": true, "table": true,
+>>>>>>> origin/one-organisation
 }
 
 // kitPartOf is the part of text that the app reads as kit: the whole text
@@ -189,10 +197,17 @@ var (
 	kitRawTextDrop  = setOf("script", "style", "iframe", "noscript", "template", "xmp", "noembed", "noframes")
 	kitDropContent  = setOf("script", "style", "iframe", "object", "svg", "math", "noscript", "template", "xmp", "noembed", "noframes", "plaintext")
 	kitVoidTags     = setOf("br", "hr", "img", "area", "base", "basefont", "bgsound", "col", "embed", "frame", "image", "input", "keygen", "link", "meta", "param", "source", "track", "wbr")
+<<<<<<< HEAD
 	kitClosesP      = setOf("p", "h3", "h4", "pre", "blockquote", "hr", "ul", "ol", "li", "table", "details", "card", "row", "stat", "items", "item", "timeline", "at", "callout", "chart", "diagram", "look", "div", "section", "article", "header", "footer", "h1", "h2")
 	kitPStops       = setOf("table", "td", "th", "card", "callout", "details")
 	kitLiStops      = setOf("ul", "ol", "table", "td", "th", "card", "callout")
 	kitItemStops    = setOf("items", "card", "table", "look")
+=======
+	kitClosesP      = setOf("p", "h3", "h4", "pre", "blockquote", "hr", "ul", "ol", "li", "table", "details", "card", "row", "stat", "items", "item", "timeline", "at", "callout", "chart", "diagram", "div", "section", "article", "header", "footer", "h1", "h2")
+	kitPStops       = setOf("table", "td", "th", "card", "callout", "details")
+	kitLiStops      = setOf("ul", "ol", "table", "td", "th", "card", "callout")
+	kitItemStops    = setOf("items", "card", "table")
+>>>>>>> origin/one-organisation
 	kitAtStops      = setOf("timeline", "card", "table")
 	kitDiagramStops = setOf("diagram")
 	kitChartStops   = setOf("chart")

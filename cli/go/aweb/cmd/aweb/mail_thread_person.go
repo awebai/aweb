@@ -77,6 +77,7 @@ func filterVisibleMessages(messages []awid.InboxMessage, isLine func(awid.InboxM
 	return out
 }
 
+<<<<<<< HEAD
 // setPersonID seeds the cached person ID when a command already resolved it
 // (for example, mail ask after executeWho).
 func (m messaging) setPersonID(id string) {
@@ -86,6 +87,8 @@ func (m messaging) setPersonID(id string) {
 	}
 }
 
+=======
+>>>>>>> origin/one-organisation
 // threadPersonID returns the stable ID (or DID) of the person associated with
 // this messaging client, or "" when none can be established. The result is
 // cached for the lifetime of m so executeWho runs at most once per command.
@@ -113,14 +116,30 @@ func (m messaging) threadPersonID(ctx context.Context) string {
 // message summary when its full message list holds mails that count as lines
 // (isLine: lineCounts). Only incoming unread lines (not sent by reader) are
 // subtracted from item.UnreadCount, because the server's unread_count counts
+<<<<<<< HEAD
 // only incoming unread mail.
 func applyVisibleThreadSummary(item *awid.ConversationItem, messages []awid.InboxMessage, isLine func(awid.InboxMessage) bool, reader threadIdentity) {
+=======
+// only incoming unread mail. quietExcluded is the list's
+// quiet_lines_excluded: the service already left its quiet lines, the
+// typed ones, out of unread_count, so only a line read from the body is
+// subtracted. A typed line that the service counted after all (its rule
+// found no person and agent in the thread) stays counted: a count may be
+// high, never low.
+func applyVisibleThreadSummary(item *awid.ConversationItem, messages []awid.InboxMessage, isLine func(awid.InboxMessage) bool, reader threadIdentity, quietExcluded bool) {
+>>>>>>> origin/one-organisation
 	if len(messages) == 0 {
 		return
 	}
 	unreadHidden := 0
 	for _, msg := range messages {
 		if msg.ReadAt == nil && !isMessageFrom(msg, reader) && isLine(msg) {
+<<<<<<< HEAD
+=======
+			if _, source := typedThreadLine(msg); quietExcluded && source == lineTyped {
+				continue
+			}
+>>>>>>> origin/one-organisation
 			unreadHidden++
 		}
 	}

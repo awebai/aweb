@@ -46,12 +46,16 @@ func newMailSendCmd() *cobra.Command {
 			"of --parent: in a new thread, a parent line opens it and the task line comes before the\n" +
 			"mail, and with no parent the mail opens it and the task line follows; in a thread that\n" +
 			"exists the lines come before the mail, and with --conversation-id and no body they go\n" +
+<<<<<<< HEAD
 			"alone. --json names the lines that went in lines_sent.\n\n" +
 			"An agent's body that is a waiting line (state: waiting) must name what the thread\n" +
 			"waits for, as aweb mail state waiting --on does, or it is refused and nothing is sent.\n" +
 			"An agent's body whose first line is a task line (task: ), a parent line (parent: ),\n" +
 			"state: working or state: read is refused, and nothing is sent: --task and --parent send\n" +
 			"the first two, aweb mail state working the third, and the stream bridge alone the last.",
+=======
+			"alone. --json names the lines that went in lines_sent.",
+>>>>>>> origin/one-organisation
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) != 0 {
 				return errors.New("mail send takes no arguments; name the recipient with --to, --to-did or --to-address")
@@ -141,9 +145,12 @@ func newMailSendCmd() *cobra.Command {
 				return err
 			}
 			defer c.Close()
+<<<<<<< HEAD
 			if parent != "" && c.person != nil {
 				return usage("--parent is only for an agent's identity")
 			}
+=======
+>>>>>>> origin/one-organisation
 			if task != "" && c.person != nil {
 				return usage("--task is only for an agent's identity")
 			}
@@ -159,9 +166,12 @@ func newMailSendCmd() *cobra.Command {
 			if err := checkMailStateLine(ctx, c, text, into); err != nil {
 				return err
 			}
+<<<<<<< HEAD
 			// The send is a write that comes after reads: the question whether
 			// the service takes gzip is asked beside them, not after them.
 			c.WarmRequestCompression(ctx)
+=======
+>>>>>>> origin/one-organisation
 			c.describeMail(targetValue, f.subject, text)
 			req := &awid.SendMessageRequest{
 				Subject:        f.subject,
@@ -184,6 +194,14 @@ func newMailSendCmd() *cobra.Command {
 			switch targetKind {
 			case "conversation":
 				if encrypt, inherited, err = continueMailConversation(ctx, cmd, c, req, choice); err != nil {
+<<<<<<< HEAD
+=======
+					return err
+				}
+			case "alias":
+				confirmed, err := confirmTeamAlias(ctx, c, targetValue, !encrypt)
+				if err != nil {
+>>>>>>> origin/one-organisation
 					return err
 				}
 			default:
@@ -193,6 +211,16 @@ func newMailSendCmd() *cobra.Command {
 				// A new thread with the person has its parent from its
 				// first mail, when the agent's record says so
 				// (docs/mail-and-chat.md, "A new thread with the person").
+				if err := checkNewThreadParent(c, parent, func() (bool, error) {
+					return newThreadIsWithPerson(ctx, c, req)
+				}); err != nil {
+					return err
+				}
+			}
+			// A new thread with the person has its parent from its first
+			// mail, when the agent's record says so (docs/mail-and-chat.md,
+			// "A new thread with the person").
+			if targetKind != "conversation" {
 				if err := checkNewThreadParent(c, parent, func() (bool, error) {
 					return newThreadIsWithPerson(ctx, c, req)
 				}); err != nil {
@@ -220,6 +248,10 @@ func newMailSendCmd() *cobra.Command {
 			if err := newThreadAnswered(req, resp); err != nil {
 				return err
 			}
+<<<<<<< HEAD
+=======
+			warnBodyNotCompared(cmd, resp)
+>>>>>>> origin/one-organisation
 			return printOutput(cmd, mailSendAnswer{SendMessageResponse: resp, LinesSent: linesSent}, func(any) string {
 				if line := sentBeforeLine(resp); line != "" {
 					return line
@@ -227,7 +259,7 @@ func newMailSendCmd() *cobra.Command {
 				if targetKind == "conversation" {
 					return fmt.Sprintf("Sent mail in conversation %s (message_id=%s)\n", targetValue, resp.MessageID)
 				}
-				return fmt.Sprintf("Started a new thread with %s: \"%s\" (conversation_id=%s, message_id=%s)\n", termtext.Line(recipientLabel), termtext.Line(strings.TrimSpace(f.subject)), resp.ConversationID, resp.MessageID)
+				return newThreadSent(recipientLabel, f.subject, resp.ConversationID, resp.MessageID, mailSelectionOf(cmd))
 			})
 		},
 	}
@@ -241,7 +273,11 @@ func newMailSendCmd() *cobra.Command {
 	cmd.Flags().StringVar(&f.parent, "parent", "", "Parent conversation ID, or none to clear")
 	cmd.Flags().StringVar(&f.task, "task", "", "The thread's Task: its slug, or none (sends the thread's task line)")
 	cmd.Flags().StringVar(&f.conversationID, "conversation-id", "", "Existing mail conversation to continue (no recipient or --subject)")
+<<<<<<< HEAD
 	cmd.Flags().BoolVar(&f.plaintext, "plaintext", false, "Send explicit server-readable plaintext mail (the default for a new conversation; --conversation-id inherits its conversation's encryption, and is plaintext when this identity cannot encrypt, or, with a notice, when that encryption cannot be read)")
+=======
+	cmd.Flags().BoolVar(&f.plaintext, "plaintext", false, "Send explicit server-readable plaintext mail (the default for a new conversation; --conversation-id inherits its conversation's encryption, is plaintext, with a notice, when that cannot be read, and is refused when the conversation is encrypted and this identity cannot encrypt)")
+>>>>>>> origin/one-organisation
 	cmd.Flags().BoolVar(&f.e2ee, "e2ee", false, "Send E2E encrypted mail; fails closed if encryption keys are missing")
 	addMessageIDFlag(cmd, &f.messageID)
 	addPersonFlags(cmd, &f.human, &f.humanDomain, "Send")
@@ -258,6 +294,7 @@ type mailSendAnswer struct {
 
 // continueMailConversation is how a mail that continues req's conversation
 // is sent: whether it is encrypted, and whether that was inherited from the
+<<<<<<< HEAD
 // conversation, as choice asks (mailContinuationIn). `mail send
 // --conversation-id` and `mail state` send by it.
 func continueMailConversation(ctx context.Context, cmd *cobra.Command, c messaging, req *awid.SendMessageRequest, choice awid.E2EEChoice) (encrypt, inherited bool, err error) {
@@ -327,6 +364,22 @@ func nameMailRecipient(ctx context.Context, c messaging, req *awid.SendMessageRe
 	return kind, value, nil
 }
 
+=======
+// conversation, as choice asks. `mail send --conversation-id` and `mail
+// state` send by it.
+func continueMailConversation(ctx context.Context, cmd *cobra.Command, c messaging, req *awid.SendMessageRequest, choice awid.E2EEChoice) (encrypt, inherited bool, err error) {
+	conversation, err := c.MailConversationEncryption(ctx, req.ConversationID)
+	if err != nil {
+		return false, false, fmt.Errorf("reading whether the conversation is end-to-end encrypted: %w", err)
+	}
+	decision, err := mailContinuation(cmd, c.Client, conversation, choice)
+	if err != nil {
+		return false, false, err
+	}
+	return decision.Encrypt, decision.Inherited, nil
+}
+
+>>>>>>> origin/one-organisation
 // resolveMailTarget is aw's (cli/go/cmd/aw/mail.go:518-556): exactly one of
 // the recipient flags, or a conversation, with --to read as a DID, an address
 // or an alias by its form.
@@ -433,7 +486,7 @@ func confirmTeamAlias(ctx context.Context, c messaging, target string, useLiveRo
 	}
 	agent, found, err := clientAgentForAlias(ctx, c.Client, target)
 	if err != nil {
-		return confirmedTeamAlias{}, recipientLookupError(target, "agent list", err)
+		return confirmedTeamAlias{}, recipientLookupError(c, target, "agent list", err)
 	}
 	if found {
 		recipient, err := agentListRecipient(target, agent)
@@ -448,7 +501,7 @@ func confirmTeamAlias(ctx context.Context, c messaging, target string, useLiveRo
 	}
 	live, liveFound, err := resolveLiveTeamMemberAliasTarget(ctx, c, target)
 	if err != nil {
-		return confirmedTeamAlias{}, recipientLookupError(target, "live roster", err)
+		return confirmedTeamAlias{}, recipientLookupError(c, target, "live roster", err)
 	}
 	if liveFound {
 		if _, value := live.identityTarget(); strings.TrimSpace(value) != "" {
@@ -473,10 +526,47 @@ func clientAgentForAlias(ctx context.Context, c *aweb.Client, targetAlias string
 	return c.Client.TeamMemberByAlias(ctx, targetAlias)
 }
 
-// recipientLookupError is aw's (cli/go/cmd/aw/helpers.go:596-598).
-func recipientLookupError(alias, source string, err error) error {
+// recipientLookupError is aw's (cli/go/cmd/aw/helpers.go:596-598), except
+// when the sender's own membership was removed: then no retry and no other
+// spelling of the recipient can help (aweb-aejm).
+func recipientLookupError(c messaging, alias, source string, err error) error {
+	if ownCertificateRevoked(err) {
+		return removedSenderError{team: c.Service.Team, person: c.person != nil, err: err}
+	}
 	return fmt.Errorf("cannot confirm recipient %q: %s lookup failed: %w; retry or use the recipient's full address or DID", alias, source, err)
 }
+
+// ownCertificateRevoked reports whether err is the team's registry refusing
+// the sender's own member standing because the team revoked the sender's
+// certificate: the sender was removed from the team.
+func ownCertificateRevoked(err error) bool {
+	var standing *awid.MemberStandingError
+	var registry *awid.RegistryError
+	return errors.As(err, &standing) && errors.As(standing.Err, &registry) &&
+		registry.StatusCode == http.StatusConflict && strings.TrimSpace(registry.Detail) == "Certificate has been revoked"
+}
+
+// removedSenderError says that the sender is no longer a member of the
+// team, and what can be done, in place of the registry's answer, which it
+// keeps as its cause.
+type removedSenderError struct {
+	team   string
+	person bool
+	err    error
+}
+
+func (e removedSenderError) Error() string {
+	team := "the team"
+	if strings.TrimSpace(e.team) != "" {
+		team = "the team " + e.team
+	}
+	if e.person {
+		return "You were removed from " + team + ", so nothing can be sent as its member. To take part in it again, ask one of its admins to invite you back."
+	}
+	return "This agent was removed from " + team + ", so nothing can be sent as its member. To take part in it again, one of the team's admins must add it back."
+}
+
+func (e removedSenderError) Unwrap() error { return e.err }
 
 // liveTeamMemberAliasTarget is aw's (cli/go/cmd/aw/helpers.go:622-640).
 type liveTeamMemberAliasTarget struct {
@@ -595,4 +685,15 @@ func httpErrorReason(err error) string {
 		return ""
 	}
 	return strings.TrimSpace(envelope.Reason)
+}
+
+// newThreadSent is what a new thread's send says (the first-run analysis,
+// J35): to whom it went, where the answer comes and how to read it, and the
+// ids on a trailing Detail line; --json has them as fields. The inbox
+// command repeats the mailbox selection the send was made with, as the
+// answer comes to that mailbox (aweb-expert-reviewer's second return of
+// PR 565, item 2).
+func newThreadSent(recipient, subject, conversationID, messageID string, selection mailSelection) string {
+	return fmt.Sprintf("Sent to %s: \"%s\". The answer comes by mail; read it with:\n\n  aweb mail inbox%s\n\nDetail: conversation_id=%s, message_id=%s\n",
+		termtext.Line(recipient), termtext.Line(strings.TrimSpace(subject)), selection.flags(), conversationID, messageID)
 }

@@ -1,13 +1,9 @@
-# The framework's pull-request CI (framework/.github/workflows/pull-request.yml),
-# run from aweb's root: GitHub reads workflows only here. It runs that file's
-# steps, in fewer jobs: GitHub runs twenty of the organisation's jobs at once,
-# and a landing's framework and client checks must fit in them together. Two
-# things are aweb's own: `changes`, which decides whether a branch needs
-# the other jobs, and the private framework bundle's packager, launcher and
-# development pair builder tests (docs/design/aweb-cli.md section 2.8.1).
+# Run the framework suites from aweb's root, including the private bundle
+# packager, launcher and development pair builder.
 name: Framework CI
 
 on:
+<<<<<<< HEAD
   # A branch is checked by its pull request; a push runs only on one-organisation, so one
   # commit is not queued twice (push and pull_request).
   push:
@@ -22,6 +18,8 @@ on:
       - "scripts/install-aweb.sh"
       - "scripts/test-build-aweb-dev-pair.mjs"
   pull_request:
+=======
+>>>>>>> origin/one-organisation
   workflow_dispatch:
 
 permissions:
@@ -30,8 +28,7 @@ permissions:
   actions: read
 
 concurrency:
-  # A branch's newer push cancels its older run. A run in progress on one-organisation finishes:
-  # it is the check of what landed; of the runs waiting behind it, GitHub keeps the newest.
+  # Keep an in-progress run on one-organisation.
   group: framework-ci-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/one-organisation' && github.ref != 'refs/heads/agents/elderwand-aweb-defaults-stream' }}
 
@@ -132,6 +129,11 @@ jobs:
 
       - name: Unit and integration tests
         run: npm test -- --test-shard=${{ matrix.shard }}/4
+        env:
+          # The tests of partial-cache mechanics run here and never skip: a runner whose git is older than
+          # 2.45 fails them (framework/test/helpers/partial-git.mjs, framework/test/partial-git-required.test.mjs).
+          # Only this workflow sets it; stock Ubuntu's git 2.43 elsewhere skips them, naming why (aweb-aehw).
+          OATS_TEST_PARTIAL_GIT_REQUIRED: "1"
 
   # The short checks, one after another in one job: GitHub runs twenty of the organisation's jobs
   # at once. Their order matters: each step's comment says what it must run before. A failed check

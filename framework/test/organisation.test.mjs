@@ -3,7 +3,8 @@ import "../scripts/test-file-tmpdir.mjs";
 // Real git remotes and the real CLI; the directory holds nothing but the file.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -141,7 +142,7 @@ test("packages are locked by the start that needs them, and default capabilities
   const pkg = packageRepo({ souls: { keeper: { soul: { messaging: "none" } } } }); t.after(pkg.cleanup);
   const org = organisation(t);
   const souls = repository(org.base, "souls", { souls: ["helper"], capabilities: ["notes"] });
-  org.write(`organization: acme.example\nrepositories: [${souls.ref}]\npackages: { acme.pkg: "${pkg.ref}@v1.0.0" }\ndefaults: { capabilities: [notes, acme-tool] }\nteams:\n  product: { souls: [helper, acme.pkg/keeper] }\n`);
+  org.write(`organization: acme.example\nrepositories: [${souls.ref}]\npackages: { acme.pkg: "${pkg.ref}@${pkg.commit1}" }\ndefaults: { capabilities: [notes, acme-tool] }\nteams:\n  product: { souls: [helper, acme.pkg/keeper] }\n`);
   const { meta, error } = org.spawn("helper", "--team", "product");
   assert.equal(error, undefined, JSON.stringify(error));
   assert.deepEqual(Object.keys(meta.modules).sort(), ["acme-tool", "notes"]);
@@ -149,6 +150,7 @@ test("packages are locked by the start that needs them, and default capabilities
   assert.equal(org.spawn("acme.pkg/keeper", "--team", "product").error, undefined);
 });
 
+<<<<<<< HEAD
 test("the file's session reader reaches aweb.memory, which a soul with knowledge: none takes", (t) => {
   const org = organisation(t);
   const reader = join(org.base, "reader.mjs");
@@ -169,6 +171,33 @@ test("the file's session reader reaches aweb.memory, which a soul with knowledge
   assert.equal(quiet.error, undefined, JSON.stringify(quiet.error));
   assert.deepEqual(Object.keys(quiet.meta.modules), ["aweb.memory"]);
   assert.doesNotMatch(readFileSync(join(quiet.home, "TASK.md"), "utf8"), /Memory:/);
+=======
+test("a package of an organisation's directory is pinned to a commit: a tag is refused, and two fresh machines run the same content after it moves (aweb-adyx.56)", (t) => {
+  const keeper = { keeper: { soul: { messaging: "none" } } };
+  const pkg = packageRepo({ souls: keeper }); t.after(pkg.cleanup);
+  const definition = (pin) => `organization: acme.example\nrepositories: []\npackages: { acme.pkg: "${pin}" }\nteams:\n  product: { souls: [acme.pkg/keeper] }\n`;
+  const lockedCommit = (org) => JSON.parse(readFileSync(join(org.dir, "oats-lock.json"), "utf8")).packages["acme.pkg"].commit;
+
+  // A tag, or a catalog version, can move: the definition that names one is refused before anything is locked.
+  for (const pin of [`${pkg.ref}@v1.0.0`, "v1.0.0"]) {
+    const org = organisation(t, definition(pin));
+    const { error } = org.spawn("acme.pkg/keeper", "--team", "product");
+    assert.equal(error?.code, "E_ORG_INVALID", `${pin}: ${JSON.stringify(error)}`);
+    assert.match(error.message, /full commit/, pin);
+    assert.equal(existsSync(join(org.dir, "oats-lock.json")), false, pin);
+  }
+
+  // Pinned to a commit, one fresh machine before the tag moves and one after lock the same commit.
+  const pinned = definition(`${pkg.ref}@${pkg.commit1}`);
+  const before = organisation(t, pinned);
+  assert.equal(before.spawn("acme.pkg/keeper", "--team", "product").error, undefined);
+  assert.equal(lockedCommit(before), pkg.commit1);
+  const moved = pkg.release("1.0.0", keeper, { force: true });
+  assert.notEqual(moved, pkg.commit1);
+  const after = organisation(t, pinned);
+  assert.equal(after.spawn("acme.pkg/keeper", "--team", "product").error, undefined);
+  assert.equal(lockedCommit(after), pkg.commit1);
+>>>>>>> origin/one-organisation
 });
 
 test("every start takes the messaging that comes with aweb, which the file neither names nor changes", (t) => {
@@ -181,7 +210,7 @@ test("every start takes the messaging that comes with aweb, which the file neith
   assert.match(error.message, /start it with aweb spawn/);
   assert.equal(existsSync(join(org.dir, "agents", "helper", "instances", "helper-1")), false);
   assert.equal(JSON.parse(readFileSync(join(org.dir, "oats-lock.json"), "utf8")).packages["oats.framework"].commit, org.pair.commit);
-  org.write(`${text}packages: { oats.framework: v1.0.0 }\n`);
+  org.write(`${text}packages: { oats.framework: "git:github.com/awebai/aweb@${"0".repeat(40)}" }\n`);
   assert.match(org.spawn("helper", "--team", "product").error.message, /oats\.framework comes with aweb/);
 });
 
@@ -838,8 +867,71 @@ test("aweb's agents have a tmux session of their own, whatever OATS's is", async
   const theirs = JSON.parse(readFileSync(join(w.theirs, "instance.json"), "utf8")).tmux.session;
   const { result, error } = spawnHelper(w, { env: { OATS_TMUX_SESSION: theirs, PI_AGENTS_TMUX_SESSION: theirs } });
   assert.equal(error, undefined, JSON.stringify(error));
-  assert.equal(JSON.parse(readFileSync(join(result.home, "instance.json"), "utf8")).tmux.session, "aweb-agents");
-  assert.notEqual(theirs, "aweb-agents");
+  const ours = `aweb-agents-${createHash("sha256").update(realpathSync(w.dir)).digest("hex").slice(0, 8)}`;
+  assert.equal(JSON.parse(readFileSync(join(result.home, "instance.json"), "utf8")).tmux.session, ours);
+  assert.notEqual(theirs, ours);
+});
+
+test("two organisations' directories on one machine each start their default-named agent, and a wake reaches the second's (aweb-aehu)", { timeout: 90_000 }, async (t) => {
+  const org = organisation(t);
+  const souls = repository(org.base, "souls", { souls: ["helper"], files: {
+    "souls/helper/soul.yaml": "schemaVersion: 2\nname: helper\ndescription: Test soul.\nwork: directory\nmessaging: none\nlaunch:\n  harness: antigravity\n  model: fixture-model\n",
+  } });
+  // A stand-in Antigravity: its trust question, then an input line; each line submitted is kept in its home.
+  writeFixtureExecutable(org.base, join(org.base, "agy"), `#!${process.execPath}
+const fs = require('node:fs');
+const draw = (text) => process.stdout.write('\\x1b[2J\\x1b[H' + text);
+const rule = '─'.repeat(40);
+const drawInput = (draft = '') => draw([rule, '> ' + draft, rule, '? for shortcuts'].join('\\n'));
+const home = process.env.OATS_INSTANCE_HOME, columns = process.stdout.columns - 3, rows = [];
+for (let offset = 0; offset < home.length; offset += columns) rows.push(home.slice(offset, offset + columns));
+draw(['Accessing workspace:', '', ...rows, '', 'Do you trust the contents of this project?',
+  'Antigravity CLI requires permission to read, edit, and execute files here.',
+  '> Yes, I trust this folder', '  No, exit', '  ↑/↓ Navigate · enter Confirm'].join('\\n'));
+let trusted = false, draft = '';
+process.stdin.setRawMode(true);
+process.stdin.resume();
+process.stdin.on('data', (keys) => {
+  for (const key of keys.toString()) {
+    if (key !== '\\r') { draft += key; continue; }
+    if (trusted) fs.appendFileSync('agy-submitted', JSON.stringify(draft) + '\\n');
+    trusted = true;
+    draft = '';
+  }
+  if (trusted) drawInput(draft);
+});
+`);
+  const env = { ...org.env, PATH: `${org.base}:${org.env.PATH}` };
+  const run = (cwd, ...args) => {
+    const r = spawnSync(process.execPath, [LAUNCHER, ...args], { cwd, env, encoding: "utf8", timeout: 45_000 });
+    assert.ifError(r.error);
+    return r;
+  };
+  const dirs = ["first", "second"].map((name) => {
+    const dir = join(org.base, name);
+    mkdirSync(dir);
+    writeFileSync(join(dir, "aweb-org.yaml"), `organization: ${name}.example\nrepositories: [${souls.ref}]\nteams:\n  product: { souls: [helper] }\n`);
+    return dir;
+  });
+  const homes = dirs.map((dir) => {
+    const started = run(dir, "spawn", "helper", "--team", "product", "--json");
+    assert.equal(started.status, 0, started.stdout + started.stderr);
+    return JSON.parse(started.stdout.trim().split("\n").at(-1)).result.home;
+  });
+  assert.deepEqual(homes, dirs.map((dir) => join(dir, "agents", "helper", "instances", "helper-1")));
+  const sessions = homes.map((home) => JSON.parse(readFileSync(join(home, "instance.json"), "utf8")).tmux.session);
+  for (const session of sessions) assert.match(session, /^aweb-agents-[0-9a-f]{8}$/);
+  assert.notEqual(sessions[0], sessions[1]);
+
+  // A wake for the second directory's helper-1, as the broker sends it: by home, from anywhere.
+  const mail = join(org.base, "wake.txt");
+  writeFileSync(mail, "Mail for the second organisation.");
+  const input = run(org.base, "session", "input", "--home", homes[1], "--text-file", mail, "--json");
+  assert.equal(input.status, 0, input.stdout + input.stderr);
+  assert.equal(JSON.parse(input.stdout).result.submitted, true);
+  await waitUntil(() => existsSync(join(homes[1], "agy-submitted")), "the second helper-1 to submit the wake");
+  assert.equal(readFileSync(join(homes[1], "agy-submitted"), "utf8"), `${JSON.stringify("Mail for the second organisation.")}\n`);
+  assert.equal(existsSync(join(homes[0], "agy-submitted")), false);
 });
 
 test("an agent whose spawn failed, and whose clean-up did too, reads FAILED, is not started, and is retired as both say", (t) => {
@@ -894,7 +986,8 @@ test("each start records with Claude that its agent's own folder is trusted, and
 test("spawn and status say nothing that means something only to OATS", async (t) => {
   const w = await beside(t);
   const run = (...args) => { const r = spawnSync(process.execPath, [LAUNCHER, ...args], { cwd: w.dir, env: w.fx.env, encoding: "utf8" }); assert.equal(r.status, 0, r.stderr); return r.stdout; };
-  assert.equal(run("spawn", "helper", "--team", "product", "--no-launch"), "helper-1 is ready. To start it: aweb start helper-1\n");
+  // The first-run analysis, T4f: each line ends in a command to paste.
+  assert.equal(run("spawn", "helper", "--team", "product", "--no-launch"), "helper-1 is ready but not running. To start it, run:\n\n  aweb start helper-1\n");
   assert.equal(run("status"), "  helper\n      helper in souls.\n      • helper-1  idle\n");
   const said = run("spawn", "helper", "--team", "product");
   const home = join(w.dir, "agents", "helper", "instances", "helper-2");
@@ -903,7 +996,7 @@ test("spawn and status say nothing that means something only to OATS", async (t)
   // inert harness finish before the fixture takes down tmux.
   await waitUntil(() => readStartExited(home) !== null, "the spawned fixture harness to exit");
   assert.deepEqual(readStartExited(home), { startId, status: 0 });
-  assert.equal(said, `helper-2 is running. To talk to it:\n\n  tmux -S ${tmux.socket} attach -t ${tmux.session}\n\nTo leave it running, press Ctrl-b, then d.\n`);
+  assert.equal(said, `helper-2 is running. To talk to it, run:\n\n  tmux -S ${tmux.socket} attach -t ${tmux.session}\n\n(To leave it running, press Ctrl-b, then d.)\nTo message it from here, run:\n\n  aweb mail send --team product:acme.example --to helper-2 --subject Hello --body "What can you do?"\n`);
 });
 
 test("a start that loads aweb's channel, as each does, tells its person nothing of it", async (t) => {
@@ -944,6 +1037,7 @@ test("aweb's commands give a person aweb's own usage", async (t) => {
   }
 });
 
+<<<<<<< HEAD
 // Our rules tell an agent to read --help, never to guess a flag: aweb spawn --help lists the options of a start
 // that they name, and how the four of a thread go together (the client checks them: spawn_for_thread.go).
 test("aweb spawn --help lists the start options", async (t) => {
@@ -964,6 +1058,8 @@ test("aweb spawn --help lists the start options", async (t) => {
   ]) assert.ok(lines.includes(line), `aweb spawn --help lacks the line ${JSON.stringify(line)}:\n${r.stdout}`);
 });
 
+=======
+>>>>>>> origin/one-organisation
 // aweb org check's read of the souls (lib/org-souls.mjs, feature top-level-threads): from this host's cache only,
 // and a team that may take a soul from a place not read there is not known, never false.
 test("org-souls says from this host's cache whether each team has a soul that may hold top-level threads", (t) => {
@@ -994,6 +1090,7 @@ test("org-souls says from this host's cache whether each team has a soul that ma
   const synced = listing();
   assert.deepEqual(read(), { teams: [{ team: "main", topLevelThreads: true }, { team: "product", topLevelThreads: false }, { team: "coordination", topLevelThreads: true }] });
   assert.equal(listing(), synced, "the read changes nothing under the cache root");
+<<<<<<< HEAD
   // The soul of a team's warm coordinator is answered for alone: it holds top-level threads, or it does not.
   const file = (body) => org.write(`organization: acme.example\nrepositories: [${souls.ref}]\n${body}`);
   file(teams.replace("souls: [helper, coord]", "souls: [helper, coord], warm-coordinator: coord").replace("souls: [aweb-agent]", "souls: [aweb-agent], warm-coordinator: aweb-agent"));
@@ -1001,6 +1098,8 @@ test("org-souls says from this host's cache whether each team has a soul that ma
     { team: "coordination", topLevelThreads: true, warmCoordinator: { soul: "coord", topLevelThreads: true } }] });
   file(teams.replace("souls: [helper, coord]", "souls: [helper, coord], warm-coordinator: helper"));
   assert.deepEqual(read().teams[2], { team: "coordination", topLevelThreads: true, warmCoordinator: { soul: "helper", topLevelThreads: false } });
+=======
+>>>>>>> origin/one-organisation
   // A team's own repository this host has not read: that team is not known; the others still are.
   const later = repository(org.base, "later", { souls: ["other"] });
   org.write(`organization: acme.example\nrepositories: [${souls.ref}]\n${teams.replace("product: { souls: [helper] }", `product: { repositories: [${later.ref}], souls: [helper] }`)}`);
@@ -1008,6 +1107,7 @@ test("org-souls says from this host's cache whether each team has a soul that ma
   assert.deepEqual(after.teams.map((row) => [row.team, row.topLevelThreads]), [["main", true], ["product", null], ["coordination", true]]);
   assert.equal(after.teams[1].unread.length, 1);
   assert.ok(after.teams[1].unread[0].startsWith(`${later.key} (`), after.teams[1].unread[0]);
+<<<<<<< HEAD
   // Nor is a warm coordinator known whose soul may come from there and was read nowhere else.
   const warmOf = (soul, listed) => {
     file(teams.replace("product: { souls: [helper] }", `product: { repositories: [${later.ref}], souls: [${listed}], warm-coordinator: ${soul} }`));
@@ -1019,6 +1119,8 @@ test("org-souls says from this host's cache whether each team has a soul that ma
   assert.deepEqual(warmOf("souls/coord", "souls/coord"), { soul: "souls/coord", topLevelThreads: true });
   assert.deepEqual(warmOf("souls/helper", "souls/helper"), { soul: "souls/helper", topLevelThreads: false });
   assert.deepEqual(warmOf("helper", "helper"), { soul: "helper", topLevelThreads: false });
+=======
+>>>>>>> origin/one-organisation
   // A directory that cannot be discovered says why, and no team.
   writeFileSync(join(org.dir, "oats-local.yaml"), "schemaVersion: 2\n");
   const refused = read();

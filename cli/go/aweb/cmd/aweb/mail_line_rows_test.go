@@ -1,6 +1,7 @@
 package main
 
 import (
+<<<<<<< HEAD
 	"context"
 	"encoding/json"
 	"errors"
@@ -142,6 +143,13 @@ func useCheckedCopies(t *testing.T, reads *lineReads, copies []awid.InboxMessage
 	}
 }
 
+=======
+	"testing"
+
+	"github.com/awebai/aw/aweb/awid"
+)
+
+>>>>>>> origin/one-organisation
 // mailIn is plainMailOf in conversation.
 func mailIn(conversation, id string, from, to threadIdentity, body string) awid.InboxMessage {
 	payload := awid.CanonicalJSON(&awid.MessageEnvelope{
@@ -189,6 +197,7 @@ func TestLineClassOfARow(t *testing.T) {
 	}
 }
 
+<<<<<<< HEAD
 // inbox --count-only counts each unread row, and takes a row out only when
 // the reader's checked copy of its mail counts as a line: a row whose copy
 // does not verify, a third sender's line in the person's thread, a row whose
@@ -409,6 +418,12 @@ func TestInboxPageLinesByEachThreadsPair(t *testing.T) {
 // in the thread never names the person for hiding, as an agent's mail can ask
 // another agent, whose read would then hide the asker's line
 // (moody-aweb-pr-62). Plain `mail threads` reads no thread then.
+=======
+// When the client cannot establish the person, nothing is hidden: a question
+// in the thread never names the person for hiding, as an agent's mail can ask
+// another agent, whose read would then hide the asker's line
+// (moody-aweb-pr-62).
+>>>>>>> origin/one-organisation
 func TestAQuestionNeverNamesThePersonForHiding(t *testing.T) {
 	a := threadIdentity{"did:key:a", "did:aw:a"}
 	b := threadIdentity{"did:key:b", "did:aw:b"}
@@ -423,6 +438,7 @@ func TestAQuestionNeverNamesThePersonForHiding(t *testing.T) {
 		t.Fatalf("%d of 2 mails shown; want both", len(got))
 	}
 	item := awid.ConversationItem{ConversationID: "thread", UnreadCount: 2, LastMessagePreview: line.Body}
+<<<<<<< HEAD
 	applyVisibleThreadSummary(&item, all, threadLines("", pair, b), b)
 	if item.UnreadCount != 2 || item.LastMessagePreview != line.Body {
 		t.Fatalf("the summary: unread %d, last %q; want 2 and the line", item.UnreadCount, item.LastMessagePreview)
@@ -433,4 +449,10 @@ func TestAQuestionNeverNamesThePersonForHiding(t *testing.T) {
 	if got := resp.Conversations[0]; got.UnreadCount != 2 || got.LastMessagePreview != line.Body || reads.inbox+reads.index+reads.newest+reads.exact+reads.whole != 0 {
 		t.Fatalf("plain threads: %+v after the reads %+v; want the row as the service gave it, and no read", got, reads)
 	}
+=======
+	applyVisibleThreadSummary(&item, all, threadLines("", pair, b), b, false)
+	if item.UnreadCount != 2 || item.LastMessagePreview != line.Body {
+		t.Fatalf("the summary: unread %d, last %q; want 2 and the line", item.UnreadCount, item.LastMessagePreview)
+	}
+>>>>>>> origin/one-organisation
 }

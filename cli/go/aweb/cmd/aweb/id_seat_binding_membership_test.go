@@ -35,8 +35,12 @@ func newSeatBindingMembershipWorld(t *testing.T, ctx context.Context) seatBindin
 }
 
 // newSeatBindingMembershipWorldWith is newSeatBindingMembershipWorld with the
+<<<<<<< HEAD
 // stack's further settings env (AW_COMMAND_STANDING=true: the registry's
 // standing feed, which a member's mail needs).
+=======
+// stack's further settings env.
+>>>>>>> origin/one-organisation
 func newSeatBindingMembershipWorldWith(t *testing.T, ctx context.Context, env ...string) seatBindingMembershipWorld {
 	t.Helper()
 	t.Setenv("HOME", canonicalDir(t))

@@ -12,6 +12,7 @@
   `yolo: true` or the permissions the agent needs. The reader sees early only
   what Claude's API streams: the text after a tool call arrives in one piece.
   Every other launch is unchanged
+<<<<<<< HEAD
   ([aweb.messaging](../aweb-messaging.md#the-stream-form)). Where the service
   has no live drafts, `AWEB_STREAM_DRAFTS: local` in the launch
   configuration's `env` hands the drafts to the event streams of the same user
@@ -27,3 +28,6 @@
   `env` also shows the model's thinking text, as `model_thinking` drafts; it
   is off by default, because the model's service then holds the answer's
   first words for about one second.
+=======
+  ([aweb.messaging](../aweb-messaging.md#the-stream-form)).
+>>>>>>> origin/one-organisation

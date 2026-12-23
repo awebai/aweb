@@ -15,8 +15,12 @@ import (
 	"github.com/spf13/cobra"
 )
 
+<<<<<<< HEAD
 // A thread's state line (the app's document docs/mail-forms-v1.md of
 // github.com/awebai/aweb-ui, branch reyero, "Three quiet lines, v1", "A
+=======
+// A thread's state line (reyero.app-threads, "Three quiet lines, v1", "A
+>>>>>>> origin/one-organisation
 // thread's state"): an agent's mail whose body is `state: ` and one word,
 // working, waiting, idle or read, and then a note. working says that the agent
 // works on the thread's matter now: the stream bridge sends it while a turn
@@ -177,7 +181,11 @@ func foldThreadStateLine(conversationID string, rows []awid.InboxMessage, person
 			continue
 		}
 		word, note, on, ok := stateLineOf(row.Body)
+<<<<<<< HEAD
 		if !ok || (word != "waiting" && word != "idle") {
+=======
+		if !ok || (word != "waiting" && word != "idle") || rowLineKey(row) != "state" {
+>>>>>>> origin/one-organisation
 			continue
 		}
 		if row.VerificationStatus == awid.VerificationStale {
@@ -551,7 +559,10 @@ func newMailStateCmd() *cobra.Command {
 			}, teamMemberStableID(c)); err != nil {
 				return err
 			}
+<<<<<<< HEAD
 			c.WarmRequestCompression(ctx)
+=======
+>>>>>>> origin/one-organisation
 			req := &awid.SendMessageRequest{Body: line.body, Priority: awid.PriorityNormal, ConversationID: id}
 			encrypt, inherited, err := continueMailConversation(ctx, cmd, c, req, awid.E2EEInherit)
 			if err != nil {

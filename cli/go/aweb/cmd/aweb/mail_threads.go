@@ -64,7 +64,30 @@ func newMailThreadsCmd() *cobra.Command {
 					states[thread.ConversationID] = thread.Thread
 				}
 			} else {
+<<<<<<< HEAD
 				adjustVisibleThreadSummaries(ctx, c, resp)
+=======
+				// A thread with unread mail, or whose last mail looks like a
+				// parent line, is read whole, and its lines (lineCounts) leave
+				// its unread count and its last line; a thread with no unread
+				// mail whose last mail is another line keeps that line as its
+				// preview here. The cheap list is --rows-only.
+				reader := c.identity()
+				for i := range resp.Conversations {
+					item := &resp.Conversations[i]
+					_, previewIsParent := parentLine(item.LastMessagePreview)
+					if item.ConversationID == "" || (!previewIsParent && item.UnreadCount == 0) {
+						continue
+					}
+					rows, state, err := readThread(ctx, c, item.ConversationID, item)
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					if err == nil && hasAnyThreadLine(rows) {
+						applyVisibleThreadSummary(item, rows, threadLines(c.threadPersonID(ctx), state.partyPair(), reader), reader, resp.QuietLinesExcluded)
+					}
+				}
+>>>>>>> origin/one-organisation
 			}
 			if flag := cmd.Flag("json"); flag != nil && flag.Value.String() == "true" {
 				return printOutput(cmd, resp, formatMailThreads)
@@ -75,11 +98,30 @@ func newMailThreadsCmd() *cobra.Command {
 	cmd.Flags().IntVar(&limit, "limit", 50, "Max threads per page")
 	cmd.Flags().StringVar(&cursor, "cursor", "", "Continue from next_cursor in a previous threads response")
 	cmd.Flags().BoolVar(&withState, "state", false, "Say what each thread's questions have come to, which reads the whole of each")
+<<<<<<< HEAD
 	cmd.Flags().BoolVar(&rowsOnly, "rows-only", false, "Give the service's rows and read no thread: unread counts and last lines then include an agent's lines (thinking:, points: ...); --json says \"rows_only\": true")
+=======
+	cmd.Flags().BoolVar(&rowsOnly, "rows-only", false, "Give the service's rows and read no thread: unread counts and last lines then include an agent's lines sent without the typed field (thinking:, points: ...); --json says \"rows_only\": true")
+>>>>>>> origin/one-organisation
 	addPersonFlags(cmd, &human, &humanDomain, "List")
 	return cmd
 }
 
+<<<<<<< HEAD
+=======
+// mailThreadRows is the JSON of `mail threads --rows-only`: the service's
+// rows as they are, and a mark that says so. Its unread counts and last lines
+// count and show an agent's lines sent without the typed field, which plain
+// `mail threads` leaves out; the service leaves out the typed ones itself.
+type mailThreadRows struct {
+	*awid.ConversationsResponse
+	RowsOnly bool `json:"rows_only"`
+}
+
+// rowsOnlyNote ends the text of `mail threads --rows-only`.
+const rowsOnlyNote = "\nThe service's rows (--rows-only): unread counts and last lines include an agent's lines sent without the typed field.\n"
+
+>>>>>>> origin/one-organisation
 // listMailThreads is one page of the mail threads, as the service lists them,
 // with the title of an encrypted thread read from its first message. It reads
 // no thread whole.
@@ -96,6 +138,7 @@ func listMailThreads(ctx context.Context, c messaging, limit int, cursor string)
 	return resp, nil
 }
 
+<<<<<<< HEAD
 // mailThreadRows is the JSON of `mail threads --rows-only`: the service's
 // rows as they are, and a mark that says so. Its unread counts and last lines
 // count and show an agent's lines, which plain `mail threads` leaves out.
@@ -107,6 +150,8 @@ type mailThreadRows struct {
 // rowsOnlyNote ends the text of `mail threads --rows-only`.
 const rowsOnlyNote = "\nThe service's rows (--rows-only): unread counts and last lines include an agent's lines.\n"
 
+=======
+>>>>>>> origin/one-organisation
 // readEncryptedThreadTitles is aw's (cli/go/cmd/aw/mail.go): an end-to-end
 // encrypted first message's subject, read from that message. A title whose
 // message cannot be read, is not this thread's first message, or failed

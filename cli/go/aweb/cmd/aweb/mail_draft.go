@@ -365,6 +365,7 @@ func sendDraftLines(ctx context.Context, in io.Reader, errOut io.Writer, interva
 			}
 			err := send(ctx, draft)
 			lastEnded = time.Now()
+<<<<<<< HEAD
 			if wait, again := draftResendAfter(err, draft, interval); again {
 				// A newer line of the same slot says it better: it goes next.
 				mu.Lock()
@@ -375,6 +376,8 @@ func sendDraftLines(ctx context.Context, in io.Reader, errOut io.Writer, interva
 					lastEnded = time.Now()
 				}
 			}
+=======
+>>>>>>> origin/one-organisation
 			if err != nil && ctx.Err() == nil && !errors.Is(err, errDraftWithheld) {
 				fmt.Fprintf(errOut, "aweb mail draft: draft %d of message %s: %v\n", draft.Seq, draft.MessageID, err)
 			}

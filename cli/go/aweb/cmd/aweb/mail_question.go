@@ -394,7 +394,11 @@ func readThreads(ctx context.Context, c messaging, page *awid.ConversationsRespo
 				item.Thread = state
 				knownParents[conversation.ConversationID] = state.ParentConversationID
 				if hasAnyThreadLine(messages) {
+<<<<<<< HEAD
 					applyVisibleThreadSummary(&item.ConversationItem, messages, threadLines(c.threadPersonID(ctx), state.partyPair(), reader), reader)
+=======
+					applyVisibleThreadSummary(&item.ConversationItem, messages, threadLines(c.threadPersonID(ctx), state.partyPair(), reader), reader, page.QuietLinesExcluded)
+>>>>>>> origin/one-organisation
 				}
 			}
 		}
@@ -417,6 +421,7 @@ func readThread(ctx context.Context, c messaging, conversationID string, indexed
 	}
 	messages, err := readConversation(ctx, c, conversationID)
 	if err != nil {
+<<<<<<< HEAD
 		if errors.Is(err, errInvalidContinuation) {
 			return nil, threadState{}, err
 		}
@@ -425,6 +430,13 @@ func readThread(ctx context.Context, c messaging, conversationID string, indexed
 			return nil, threadState{}, &plainRefusal{text: detail.Error(), err: err}
 		}
 		return nil, threadState{}, mailShowConversationError(err, conversationID)
+=======
+		if code, _ := awid.HTTPStatusCode(err); code == http.StatusNotFound {
+			detail := mailShowConversationError(err, conversationID)
+			return nil, threadState{}, &plainRefusal{text: detail.Error(), err: err}
+		}
+		return nil, threadState{}, err
+>>>>>>> origin/one-organisation
 	}
 	self := c.identity().id()
 	if indexed == nil {
@@ -444,8 +456,11 @@ func readThread(ctx context.Context, c messaging, conversationID string, indexed
 	return messages, state, nil
 }
 
+<<<<<<< HEAD
 var errInvalidContinuation = errors.New("mail conversation: invalid continuation")
 
+=======
+>>>>>>> origin/one-organisation
 // readConversation is the whole mail of a conversation, in the server's
 // order, with the service's own error when a read fails. It marks nothing
 // read.
@@ -463,7 +478,11 @@ func readConversation(ctx context.Context, c messaging, conversationID string) (
 		}
 		cursor = strings.TrimSpace(page.NextCursor)
 		if cursor == "" || seen[cursor] {
+<<<<<<< HEAD
 			return nil, errInvalidContinuation
+=======
+			return nil, errors.New("mail conversation: invalid continuation")
+>>>>>>> origin/one-organisation
 		}
 		seen[cursor] = true
 	}
@@ -577,6 +596,7 @@ func sendThreadActWithLines(ctx context.Context, c messaging, req *awid.SendMess
 	if err := newThreadAnswered(req, resp); err != nil {
 		return threadActAnswer{}, err
 	}
+<<<<<<< HEAD
 	answer := sentAnswer(ctx, c, resp)
 	answer.LinesSent = linesSent
 	return answer, nil
@@ -587,6 +607,9 @@ func sendThreadActWithLines(ctx context.Context, c messaging, req *awid.SendMess
 func sentAnswer(ctx context.Context, c messaging, resp *awid.SendMessageResponse) threadActAnswer {
 	answer := threadActAnswer{MessageID: resp.MessageID, ConversationID: resp.ConversationID, Result: resp.Result}
 	var err error
+=======
+	answer := threadActAnswer{MessageID: resp.MessageID, ConversationID: resp.ConversationID, Result: resp.Result, LinesSent: linesSent}
+>>>>>>> origin/one-organisation
 	if _, answer.Thread, err = readThread(ctx, c, resp.ConversationID, nil); err != nil {
 		// It was sent, whatever it now is.
 		answer.Thread = threadState{Questions: []threadQuestion{}, Unknown: err.Error()}
@@ -641,10 +664,14 @@ func newMailAskCmd() *cobra.Command {
 			"line of --parent: in a new thread, a parent line opens it and the task line comes before\n" +
 			"the question, and with no parent the question opens it and the task line follows; in a\n" +
 			"thread that exists the lines come before the question. --json names the lines that went\n" +
+<<<<<<< HEAD
 			"in lines_sent.\n\n" +
 			"A question whose first line is a task line (task: ), a parent line (parent: ),\n" +
 			"state: working or state: read is refused, and nothing is sent: --task and --parent send\n" +
 			"the first two, aweb mail state working the third, and the stream bridge alone the last.",
+=======
+			"in lines_sent.",
+>>>>>>> origin/one-organisation
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			messageID, err := chosenMessageID(cmd, chosenID)
@@ -698,7 +725,10 @@ func newMailAskCmd() *cobra.Command {
 			if who.Outcome != "nearest_human" || who.HumanID == nil {
 				return refuse("no_person", "the person you answer to could not be established (%s), so the question was not sent", who.Reason)
 			}
+<<<<<<< HEAD
 			c.setPersonID(*who.HumanID)
+=======
+>>>>>>> origin/one-organisation
 			into := conversationID
 			if into == "" {
 				into = unknownConversation
@@ -1130,8 +1160,12 @@ func newMailResolveCmd(reopen bool) *cobra.Command {
 		"the app's pin shows that is not done (open_points). When the matter was\n" +
 		"dropped, --dropped \"<why>\" first sends the line `dropped: <why>`, and then\n" +
 		"resolves. A `dropped: ` or `moved: ` line of the thread's agent that is newer\n" +
+<<<<<<< HEAD
 		"than the person's newest message lets the resolve pass too.\n" +
 		"On a thread that is resolved already, --dropped sends the line and no resolve."
+=======
+		"than the person's newest message lets the resolve pass too."
+>>>>>>> origin/one-organisation
 	if reopen {
 		use, short, long, act, body = "reopen", "Reopen a resolved thread", "", awid.ThreadReopen, "Reopened."
 	}
@@ -1198,10 +1232,14 @@ func newMailResolveCmd(reopen bool) *cobra.Command {
 				return printOutput(cmd, threadActAnswer{ConversationID: conversationID, Thread: state}, formatThreadAct)
 			}
 			if !reopen {
+<<<<<<< HEAD
 				sendLine := func(body string) error {
 					_, err := sendThreadLine(ctx, cmd, c, conversationID, body)
 					return err
 				}
+=======
+				sendLine := func(body string) error { return sendThreadLine(ctx, cmd, c, conversationID, body) }
+>>>>>>> origin/one-organisation
 				check := func() error {
 					return checkResolveMatter(ctx, c, conversationID, messages, state, c.threadPersonID(ctx))
 				}

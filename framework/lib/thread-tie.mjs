@@ -1,6 +1,10 @@
 /** lib/thread-tie.mjs — feature thread-tie: an agent tied to the thread that it works for.
  *
+<<<<<<< HEAD
  *  `oats spawn … --for-thread <conversation_id>` (which `aweb spawn` hands over) ties the new agent to a
+=======
+ *  `oats spawn … --for-thread <conversation_id>` ties the new agent to a
+>>>>>>> origin/one-organisation
  *  thread of the person's, with exactly one of `--thread-title <title>` (the agent opens its own thread
  *  under that one) or `--doing <what it does there>` (it works for that thread and opens none), and,
  *  with `--doing` only, `--for-task <slug>` (the Task it does). The spawn records the tie in the new
@@ -11,10 +15,17 @@
  *
  *  `opensThread` true with a title (and no doing, no task); false with a doing (and no title). A home
  *  spawned without `--for-thread` has no key. Only the spawn writes it, and it is kept for the agent's
+<<<<<<< HEAD
  *  whole life: a stop, a start and `oats instance upgrade` carry the record as it is. An `oats status
  *  --json` instance row says it as `forThread`, read and checked here: a record that is not of this shape
  *  reads null, as does a home with none (lib/instance-listing.mjs). The text of status does not show it.
  *  The mail lines that go with a tie (`starting:`, `agent:`) are the aweb client's, never the kernel's.
+=======
+ *  whole life: a stop and a start carry the record as it is. An `oats status
+ *  --json` instance row says it as `forThread`, read and checked here: a record that is not of this shape
+ *  reads null, as does a home with none (lib/instance-listing.mjs). The text of status does not show it.
+ *  Any mail line that goes with a tie is the aweb client's, never the kernel's.
+>>>>>>> origin/one-organisation
  *  Dependency-free: status loads it. */
 export const THREAD_TIE_FEATURE = "thread-tie";
 

@@ -186,7 +186,7 @@ presented as shipped.
   digest-pin, and grants read surface.
 - [Typed controller signing](controller-signing-sdk.md) — the
   `awid.controller_signing` SDK an organisation's key holder signs through.
-- [Page format](page-format.md) — the frozen `aweb.page/1` page snapshot
+- [Page format](https://github.com/awebai/naapp/blob/main/docs/page-format.md) — the frozen `aweb.page/1` page snapshot
   format, its validator and conformance vectors.
 - [Page actions, decisions and approvals](page-actions.md) — specified
   experimental contract for page actions, proposal digests and approval

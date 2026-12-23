@@ -8,6 +8,7 @@
 name: Channel core
 
 on:
+<<<<<<< HEAD
   push:
     branches: [one-organisation, agents/elderwand-aweb-defaults-stream]
     paths:
@@ -32,6 +33,8 @@ on:
       - "scripts/check-aweb-channel-stdio-bundle.sh"
       - "scripts/check-wake-channel-core-bundle.sh"
       - ".github/workflows/channel-core.yml"
+=======
+>>>>>>> origin/one-organisation
   workflow_dispatch:
 
 permissions:

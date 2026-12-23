@@ -427,6 +427,7 @@ func TestFounderHomeBindsItsAdminTeamAndItsPeopleMail(t *testing.T) {
 	if got := run("mail", "resolve", thread, "--team", teamID).thread(t); !got.Thread.Resolved || got.Thread.Dropped != nil {
 		t.Fatalf("the signed-in person's resolve: %+v", got)
 	}
+<<<<<<< HEAD
 
 	// The same reason on the thread that is resolved now is refused first too:
 	// an agent's would send its line there.
@@ -439,6 +440,8 @@ func TestFounderHomeBindsItsAdminTeamAndItsPeopleMail(t *testing.T) {
 	if shown := run("mail", "show", "--conversation-id", thread, "--team", teamID).thread(t); len(shown.Messages) != before || !shown.Thread.Resolved || shown.Thread.Dropped != nil {
 		t.Fatalf("the resolved thread after the refusal: %d messages, before %d: %+v", len(shown.Messages), before, shown)
 	}
+=======
+>>>>>>> origin/one-organisation
 }
 
 // On the machine they founded their domain on, the founder invites a person by

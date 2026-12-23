@@ -1,4 +1,4 @@
-"""Acquire one disposable KVM guest through the Merak host's exclusive slot."""
+"""Acquire a disposable KVM guest on Merak."""
 
 import json
 import os
@@ -9,10 +9,12 @@ import shlex
 import subprocess
 import time
 
+from .aweb import INSTALLED, invocation_stages
 from .config import child_environment
 from .errors import Infrastructure, Refused
 from .expiry import CompletionBudget
 from .lifecycle import execute_guest, write_summary
+from .merak_host import SlotRefused, slot_limits
 from .signals import handling
 from .source import verify_train_main
 from .transport import Transport
@@ -159,6 +161,8 @@ def judge_harness_closure(request, summary, closure):
 
 def run_guest(runtime, remote):
     cfg, run, directory = runtime.config, runtime.run_id, runtime.directory
+    slot = admit_slot(cfg, runtime.args, getattr(runtime, "command", None))
+    memory_class = getattr(runtime.args, "merak_memory_class", None)
     host, base, launcher = endpoint(cfg)
     manifest_bytes = Path(cfg["execution_manifest"]).read_bytes()
     manifest_hash = hashlib.sha256(manifest_bytes).hexdigest()
@@ -212,6 +216,8 @@ def run_guest(runtime, remote):
             },
         },
     }
+    if slot is not None:
+        spec["slot"] = slot
     validator = cfg["merak"].get("cloud_init_validator_image_id")
     if validator:
         validate_cloud_config(host, validator, spec["seed"], directory)
@@ -222,6 +228,8 @@ def run_guest(runtime, remote):
         else None
     )
     if request:
+        if slot is not None:
+            raise Refused("Merak harness requires the whole host")
         spec["cleanup_seconds"] = budget.steps["cleanup"]
         if request["slot_seconds"] <= spec["cleanup_seconds"]:
             raise Refused(
@@ -252,6 +260,10 @@ def run_guest(runtime, remote):
         "infrastructure": "infrastructure",
         "state": "queued",
     }
+    if slot is not None:
+        summary["requested_slot"] = slot
+    if memory_class is not None:
+        summary["memory_class"] = memory_class
     if request:
         summary.update(
             sha=request["sha"],
@@ -269,6 +281,7 @@ def run_guest(runtime, remote):
             stderr=errors,
             env=child_environment(),
         )
+        preallocation_refusal = False
         try:
             proc.stdin.write(json.dumps(spec) + "\n")
             proc.stdin.flush()
@@ -276,12 +289,29 @@ def run_guest(runtime, remote):
             if not line:
                 raise Infrastructure("Merak host did not return a guest admission")
             admission = json.loads(line)
+            if (
+                slot is not None
+                and admission.get("run") == run
+                and admission.get("before_allocation") is True
+                and admission.get("ready") is not True
+                and admission.get("refused")
+            ):
+                preallocation_refusal = True
+                raise Refused(admission["refused"])
             if request and admission.get("run") == run and admission.get("refused"):
                 raise Refused(admission["refused"])
             if (
                 admission.get("ready") is not True
                 or admission.get("run") != run
                 or admission.get("base") != base
+                or (
+                    slot is not None
+                    and (
+                        admission.get("slot") != slot["number"]
+                        or admission.get("guest")
+                        != {"cpus": slot["cpus"], "memory_mib": slot["memory_mib"]}
+                    )
+                )
                 or not re.fullmatch(r"[a-f0-9]{64}", admission.get("container", ""))
                 or not re.fullmatch(r"[a-f0-9]{64}", admission.get("network_id", ""))
                 or admission.get("egress", {}).get("present") is not True
@@ -354,41 +384,10 @@ def run_guest(runtime, remote):
                 proc.stdout.close()
                 # Re-read the persisted host receipt over an independent pinned connection.
                 try:
-                    rc = subprocess.run(
-                        [
-                            *host_ssh(),
-                            host,
-                            command + " --reconcile " + shlex.quote(run),
-                        ],
-                        env=child_environment(),
-                        text=True,
-                        capture_output=True,
-                        timeout=140,
-                        check=True,
-                    )
-                    closure = json.loads(rc.stdout)
-                    if (
-                        closure.get("run_id") != run
-                        or closure.get("exact_ids_absent") is not True
-                        or closure.get("labels_absent") is not True
-                        or closure.get("guest_disk_and_checkout_absent") is not True
-                    ):
-                        raise Infrastructure("Merak closure lacks resource absence")
-                    admitted = summary.get("admission", {}).get("container")
-                    if admitted and admitted not in closure["container_ids"]:
-                        raise Infrastructure(
-                            "Merak closure lacks admitted container ID"
-                        )
-                    network = summary.get("admission", {}).get("network_id")
-                    if network and network not in closure.get(
-                        "removed_network_ids", []
-                    ):
-                        raise Infrastructure("Merak closure lacks admitted network ID")
-                    if closure.get("egress", {}).get("present") is not False:
-                        raise Infrastructure("Merak closure lacks firewall removal")
-                    summary.update(state="closed", cleanup=closure)
-                    if request:
-                        judge_harness_closure(request, summary, closure)
+                    if preallocation_refusal:
+                        summary.update(state="closed", admission_refused=True)
+                    else:
+                        reconcile_guest(host, command, run, summary, request)
                 except (
                     ValueError,
                     OSError,
@@ -405,3 +404,93 @@ def run_guest(runtime, remote):
                 summary["total_seconds"] = summary["finished"] - summary["created"]
                 write_summary(directory, summary)
     return summary
+
+
+def admit_slot(config, args, command=None):
+    """Validate the shared-host request before reading the guest manifest."""
+    settings = config.get("merak") or {}
+    number = getattr(args, "merak_slot", None)
+    if number is not None:
+        if getattr(args, "project", None) or getattr(args, "receipt", None):
+            raise Refused("a Merak project gate requires the whole host")
+        stages = getattr(args, "stages", None)
+        invocation = command if command is not None else getattr(args, "command", None)
+        resolved_stages = invocation_stages(invocation)
+        if (
+            getattr(args, "intent", None) == "train"
+            or resolved_stages == ()
+            or (not stages and not invocation)
+        ):
+            raise Refused("the full candidate gate requires the whole host")
+        requested_stages = set((stages or "").split())
+        requested_stages.update(resolved_stages or ())
+        if {INSTALLED, "integration"} & requested_stages:
+            raise Refused("candidate journey stages require the whole host")
+    validate_memory_class(settings, getattr(args, "merak_memory_class", None), number)
+    return requested_slot(settings, number)
+
+
+def validate_memory_class(config, name, number):
+    if name is None:
+        if number is not None:
+            raise Refused("a bounded slot requires a Merak memory class")
+        return
+    classes = config.get("memory_classes")
+    mode = (
+        classes.get(name)
+        if isinstance(classes, dict) and isinstance(name, str)
+        else None
+    )
+    if mode not in ("bounded", "whole-host"):
+        raise Refused("unknown Merak memory class or invalid memory policy")
+    if number is not None and mode == "whole-host":
+        raise Refused("this Merak memory class requires the whole host")
+
+
+def requested_slot(config, number):
+    if number is None:
+        return None
+    slots = config.get("slots")
+    limits = slots.get(str(number)) if isinstance(slots, dict) else None
+    if not isinstance(limits, dict) or set(limits) != {"cpus", "memory_mib"}:
+        raise Refused("Merak slot needs configured CPU and memory limits")
+    slot = {"number": number, **limits}
+    try:
+        slot_limits(slot)
+    except SlotRefused as exc:
+        raise Refused(str(exc)) from None
+    return slot
+
+
+def reconcile_guest(host, command, run, summary, request):
+    rc = subprocess.run(
+        [
+            *host_ssh(),
+            host,
+            command + " --reconcile " + shlex.quote(run),
+        ],
+        env=child_environment(),
+        text=True,
+        capture_output=True,
+        timeout=140,
+        check=True,
+    )
+    closure = json.loads(rc.stdout)
+    if (
+        closure.get("run_id") != run
+        or closure.get("exact_ids_absent") is not True
+        or closure.get("labels_absent") is not True
+        or closure.get("guest_disk_and_checkout_absent") is not True
+    ):
+        raise Infrastructure("Merak closure lacks resource absence")
+    admitted = summary.get("admission", {}).get("container")
+    if admitted and admitted not in closure["container_ids"]:
+        raise Infrastructure("Merak closure lacks admitted container ID")
+    network = summary.get("admission", {}).get("network_id")
+    if network and network not in closure.get("removed_network_ids", []):
+        raise Infrastructure("Merak closure lacks admitted network ID")
+    if closure.get("egress", {}).get("present") is not False:
+        raise Infrastructure("Merak closure lacks firewall removal")
+    summary.update(state="closed", cleanup=closure)
+    if request:
+        judge_harness_closure(request, summary, closure)

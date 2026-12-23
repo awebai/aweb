@@ -457,6 +457,42 @@ members, so an admin team with no declared permanent agents is well formed.
 `aw org check`, `plan` and `apply` enforce the configured person rule from the
 definition, and the service's creation lanes enforce the applied rule.
 
+The record names the commit, never the repository. A Git object ID is a
+digest of its content, so `definition_commit` authenticates the definition
+wherever it is fetched from, provided the reader resolves objects without
+replace refs or grafts. A reader MUST read with `--no-replace-objects` (or
+the equivalent), or a crafted clone can show another tree under the same
+commit ID. The location is supplied by the reader's own means, and the
+record never vouches for it:
+
+| Reader | Where the location comes from today |
+|---|---|
+| An admin, or anyone working in a clone | The clone the command runs in |
+| A member who joins a team | Nowhere. `aweb team join` writes a fresh `aweb-org.yaml` from the team's name (cli/go/aweb/cmd/aweb/join_start.go:31-66, internal/orgcreate/orgcreate.go:460-467), with no remote and no history, so the member reads only the registry record until it is given a clone |
+| A machine a hosting service provisions | The hosting service supplies it by its own means |
+| A self-hosted organisation | Its own tooling |
+
+The location needs no signature. Whatever supplies it, the reader checks out
+exactly `definition_commit`, never a branch's latest state, and refuses when
+the commit is absent: it neither falls back to another commit nor runs
+without a definition. A wrong location therefore fails closed.
+framework/lib/org-automations.mjs:33-46 is that reader: it requires a full
+commit ID, fetches once when the commit is missing, and refuses
+`E_ORG_APPLIED_UNAVAILABLE` when the commit, its `aweb-org.yaml`, or the
+organisation it names does not match.
+
+When `definition_commit` is `null`, there is no definition to fetch. The
+registry's record is the effective organisation for what the record holds,
+and every reader that needs the file refuses: `aweb org` reads of the applied
+definition (`definition_commit_unavailable`, cli/go/aweb/cmd/aweb/org_applied.go:60-62),
+permanent agents (`permanent_definition_unavailable`, permanent_run.go:131-133)
+and automations (org-automations.mjs:34). Permanent agents and automations
+therefore do not run for an organisation whose record has no commit.
+
+`definition_commit` pins the definition file only. What that file names keeps
+its own rule in framework/docs/workspaces.md: a member repository runs at its
+latest default-branch state, and a package at the commit its lock records.
+
 `operations` contains the operation names assigned to that team in the
 applied definition. The array is empty when the team has no explicit
 assignments. Names have lowercase ASCII segments separated by dots, each
@@ -1472,7 +1508,9 @@ on ends. This includes its membership and the identity evidence bound to it
 at live connect. Revoking the identity or any ancestor in its verified chain,
 replacing the identity's bound key, or reassigning its bound address ends the
 affected credentials' standing. The registry uses indexed bindings from the
-subject identity and its affected descendants to find those credentials.
+subject identity and its affected descendants to find those credentials:
+team certificates bound by member_did_aw, and key-only team certificates whose
+key is in an affected ID's did:aw log ([ID certificates](id-certificates.md#revocation-authority-and-cascade)).
 A change reads the affected bindings and appends their handles, without
 scanning unrelated team rosters or members.
 

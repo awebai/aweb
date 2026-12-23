@@ -335,7 +335,11 @@ func stateWorld() (person, agent, other threadIdentity, binding [2]string) {
 // foldState is the thread state of rows, with the state line folded, as
 // reader reads it knowing personID.
 func foldState(rows []awid.InboxMessage, binding [2]string, personID string, reader threadIdentity) threadState {
+<<<<<<< HEAD
 	state := threadStateOfForPerson("thread", rows, binding, personID)
+=======
+	state := threadStateOf("thread", rows, binding)
+>>>>>>> origin/one-organisation
 	foldThreadStateLine("thread", rows, personID, reader, &state)
 	return state
 }
@@ -589,9 +593,13 @@ func TestMailStateOnTheService(t *testing.T) {
 	viaReply := h.agent("reply", words, "--body", "state: waiting\non: agent:nobody-here").thread(t).MessageID
 	onAgentAgain := threadStateLine{Word: "waiting", MessageID: viaReply, On: &waitOn{Kind: "agent", ID: "nobody-here"}}
 	read(onAgentAgain)
+<<<<<<< HEAD
 	// A body that is no state line is not checked; a working line by hand is
 	// refused (mail_hand_lines.go).
 	h.agent("send", "--conversation-id", thread, "--body", "state: working").refused(t, codeWorkingLineByHand)
+=======
+	// A body that is no state line is a message.
+>>>>>>> origin/one-organisation
 	h.agent("reply", words, "--body", "State: waiting").thread(t)
 	// The person's mail is a message: never refused, never the state.
 	onIt := h.agent("send", "--conversation-id", thread, "--body", "On it.").thread(t).MessageID
@@ -702,6 +710,7 @@ func TestThreadStateLineUnavailable(t *testing.T) {
 
 // A mail whose body is a waiting line by the wire passes mail state's own
 // checks, or is refused with their codes; any other body is not checked.
+<<<<<<< HEAD
 func TestMailStateLineRefusal(t *testing.T) {
 	ctx := context.Background()
 	const other = "1a1a1a1a-2222-4333-8444-555555555555"
@@ -816,3 +825,5 @@ func TestMailStateLineRefusal(t *testing.T) {
 		t.Errorf("a wait on its sender with who unreadable: %v", err)
 	}
 }
+=======
+>>>>>>> origin/one-organisation

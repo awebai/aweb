@@ -394,6 +394,7 @@ What the bridge does with each thing that arrives:
   ([Live drafts of a mail](../../docs/mail-and-chat.md), at most one each
   100 ms). When the turn ends it sends the text as one signed mail, under the
   drafts' message ID (`aweb mail reply --draft-message-id`). The mail is
+<<<<<<< HEAD
   marked read when Claude takes it: Claude echoes each message that it takes
   (`--replay-user-messages`, with the message's `uuid`), and the bridge's turn
   starts there.
@@ -529,6 +530,12 @@ What the bridge does with each thing that arrives:
   their results, the bridge sends `thinking_started` again: the model thinks
   about them. A step leaves the answer so far as it is. A subagent's own
   calls are not steps.
+=======
+  marked read when Claude takes it.
+- **A line that starts with `thinking: `** is a thinking line. It is a draft
+  of the kind `thinking` at once, and a mail of its own when the line is
+  whole. It is not part of the reply.
+>>>>>>> origin/one-organisation
 - **`[no reply]`**, alone, sends nothing.
 - **Anything else** (a chat, a control signal, a notice, the first task, a
   line typed into the terminal, which is also what `session input` types) is
@@ -541,6 +548,7 @@ turn, the text as Claude writes it, and each mail that was sent.
 Its limits:
 
 - The reader sees early what Claude's API streams: an answer's text. The text
+<<<<<<< HEAD
   after a tool call arrives in one piece. Until then the reader has the
   step, and then `thinking_started`.
 - Before an answer has text, the reader sees the newest of the agent's own
@@ -871,6 +879,17 @@ no text of the model's reasoning. Any other value, or `on`
 with a `--settings` of the launch's own, is refused before Claude starts
 (set `showThinkingSummaries` in that `--settings` instead).
 
+=======
+  after a tool call arrives in one piece.
+- An encrypted conversation has no drafts: its reply is sent as one mail.
+- A reply that the client could not send is kept in the home
+  (`.aweb-stream/unsent/<message id>.md`), and the agent is told to send it.
+- Turns run one at a time, in the order in which they arrived. A mail does
+  not interrupt a turn.
+- The service must know live drafts. Where it does not, each draft is
+  refused, and the reply still arrives as one mail.
+
+>>>>>>> origin/one-organisation
 ## Retire
 
 Explicit retirement of a local seat ends its membership and releases its
@@ -921,6 +940,12 @@ seat identity home.
   team's registry shows revoked, from an earlier retire, leaves nothing to
   release. Any other answer keeps the home (`seat_admission_unsettled`), and
   the next retire asks again.
+  One such answer never changes: the founder home signed the seat's
+  certificate and kept it, but its one request to the team's registry never
+  arrived. The founder home never sends a kept certificate again, so the
+  request answers `pending` on every retire, and the home is kept each time.
+  The seat is no member of the team: the registry holds no certificate of
+  it. No command of this release settles that home.
 - A step that fails keeps the home, and the next retire goes on:
   `seat_wake_registered`, `seat_member`, or `seat_workspace_unsettled`.
   `seat_member` also reports a missing controller selector and names the

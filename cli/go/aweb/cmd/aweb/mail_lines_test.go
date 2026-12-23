@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+<<<<<<< HEAD
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +15,13 @@ import (
 	"time"
 
 	aweb "github.com/awebai/aw/aweb"
+=======
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+>>>>>>> origin/one-organisation
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
@@ -39,10 +47,124 @@ func plainMailOf(id string, from, to threadIdentity, body string) awid.InboxMess
 	}
 }
 
+<<<<<<< HEAD
+=======
+// helperWorld is personAndHelper's world, with each side's commands also in
+// text, as a reader sees them.
+type helperWorld struct {
+	w                     personTeamWorld
+	agent, person         func(...string) commandRun
+	agentText, personText func(...string) commandRun
+	// newAgent joins one more agent of the person to the team, under the
+	// same machine, and gives its mail command, in JSON and in text.
+	newAgent func(name string) (mail, mailText func(...string) commandRun)
+	// newSeat is newAgent with the agent's seat as an agent's own:
+	// <instance home>/.aweb-standing-seat, so that its record can be written
+	// beside it (writeAgentRecord).
+	newSeat func(name string) (seat standinghome.Home, mail func(...string) commandRun)
+}
+
+func newHelperWorld(t *testing.T, ctx context.Context) helperWorld {
+	t.Helper()
+	w := newPersonTeamWorld(t, ctx).connected(t, ctx)
+	prompts := new(int)
+	w.asPerson(t, prompts)
+	t.Chdir(canonicalDir(t))
+	machine, machineID, _ := w.person.machineUnderPerson(t, ctx)
+	seat := w.person.seatUnderMachine(t, ctx, machine, machineID)
+	joined(t, ctx, w.op, seat, "helper")
+	resolver := w.op.stack.TXTResolver()
+	text := func(args ...string) commandRun {
+		var stdout, stderr bytes.Buffer
+		exit := runCLI(args, &stdout, &stderr)
+		return commandRun{stdout: stdout.Bytes(), stderr: stderr.Bytes(), exit: exit}
+	}
+	mailOf := func(seat standinghome.Home) func(...string) commandRun {
+		return func(args ...string) commandRun {
+			return runCommandLine(t, resolver, seat.Root, append([]string{"mail"}, args...)...)
+		}
+	}
+	mailTextOf := func(seat standinghome.Home) func(...string) commandRun {
+		return func(args ...string) commandRun {
+			t.Helper()
+			previous := teamServiceResolver
+			teamServiceResolver = resolver
+			defer func() { teamServiceResolver = previous }()
+			return text(append([]string{"--identity-home", seat.Root, "mail"}, args...)...)
+		}
+	}
+	return helperWorld{
+		w:     w,
+		agent: mailOf(seat),
+		newAgent: func(name string) (func(...string) commandRun, func(...string) commandRun) {
+			t.Helper()
+			other := w.person.seatUnderMachine(t, ctx, machine, machineID)
+			joined(t, ctx, w.op, other, name)
+			return mailOf(other), mailTextOf(other)
+		},
+		newSeat: func(name string) (standinghome.Home, func(...string) commandRun) {
+			t.Helper()
+			other := w.person.seatUnderMachineAt(t, ctx, machine, machineID, filepath.Join(canonicalDir(t), name, agentSeatDir))
+			joined(t, ctx, w.op, other, name)
+			return other, mailOf(other)
+		},
+		// The person's commands find the test stack's registry through its
+		// DNS too: the person's read of a parent line checks the agent's ID
+		// against the registry of the agent's domain (verifiedParentAgent).
+		person: func(args ...string) commandRun {
+			defer withTeamServiceResolver(resolver)()
+			return w.personRun(t, prompts, append([]string{"mail"}, args...)...)
+		},
+		agentText: mailTextOf(seat),
+		personText: func(args ...string) commandRun {
+			t.Helper()
+			defer withTeamServiceResolver(resolver)()
+			return text(append(append([]string{"mail"}, args...), "--human", w.person.Person.StableID, "--human-domain", w.person.Domain)...)
+		},
+	}
+}
+
+// withTeamServiceResolver makes resolver the DNS of the commands that run
+// until the function it gives back is called.
+func withTeamServiceResolver(resolver awid.TXTResolver) func() {
+	previous := teamServiceResolver
+	teamServiceResolver = resolver
+	return func() { teamServiceResolver = previous }
+}
+
+func (r commandRun) ok(t *testing.T) string {
+	t.Helper()
+	if r.exit != 0 {
+		t.Fatalf("exit %d: %s %s", r.exit, r.stdout, r.stderr)
+	}
+	return string(r.stdout)
+}
+
+// threadItem is a thread of `mail threads --state --json`.
+func threadItem(t *testing.T, run commandRun, conversation string) mailThreadItem {
+	t.Helper()
+	var page mailThreadsAnswer
+	if run.exit != 0 || json.Unmarshal(run.stdout, &page) != nil {
+		t.Fatalf("threads: exit %d: %s %s", run.exit, run.stdout, run.stderr)
+	}
+	for _, item := range page.Conversations {
+		if item.ConversationID == conversation {
+			return item
+		}
+	}
+	t.Fatalf("thread %s is not listed: %s", conversation, run.stdout)
+	return mailThreadItem{}
+}
+
+>>>>>>> origin/one-organisation
 // One line of each key, as an agent writes it.
 func everyLine(conversation string) []string {
 	return []string{
 		"parent: " + conversation,
+<<<<<<< HEAD
+=======
+		"view:\ngoal: Fix the unread count\nTwo of three steps are done.",
+>>>>>>> origin/one-organisation
 		"thinking: Let me look at the thread.",
 		"points: Two to go\n<items boxes>\n  <item>One</item>\n  <item done>Two</item>\n</items>",
 		"state: waiting for the review\non: task:fix-the-count",
@@ -67,6 +189,16 @@ func TestThreadLineKey(t *testing.T) {
 		"agent: scratch-b | Review":                "agent",
 		"task: task-d13-21":                        "task",
 		"dropped: Another fix was chosen.":         "dropped",
+<<<<<<< HEAD
+=======
+		"view:\ngoal: Ship it":                     "view",
+		"view:\r\nThe body.":                       "view",
+		"view:":                                    "view",
+		"view: on the same line":                   "",
+		"view:no space":                            "",
+		"View:\nA capital":                         "",
+		"views:\nmore letters":                     "",
+>>>>>>> origin/one-organisation
 		" \r\n\tthinking: after white space":       "thinking",
 		"thinking: ":                               "thinking",
 		"thinking:no space":                        "",
@@ -253,6 +385,7 @@ func TestThreadStateReadsLines(t *testing.T) {
 	})
 }
 
+<<<<<<< HEAD
 // Every reader leaves out each line as it leaves out the parent line: the text
 // of show and inbox, the unread counts, and a thread's last line.
 func TestEveryLineHiddenFromReaders(t *testing.T) {
@@ -436,6 +569,8 @@ func (r commandRun) ok(t *testing.T) string {
 	return string(r.stdout)
 }
 
+=======
+>>>>>>> origin/one-organisation
 func countOnly(t *testing.T, run commandRun) int {
 	t.Helper()
 	var out struct {
@@ -447,6 +582,7 @@ func countOnly(t *testing.T, run commandRun) int {
 	return out.UnreadCount
 }
 
+<<<<<<< HEAD
 // threadItem is a thread of `mail threads --state --json`.
 func threadItem(t *testing.T, run commandRun, conversation string) mailThreadItem {
 	t.Helper()
@@ -668,6 +804,8 @@ func explainPersonParent(t *testing.T, h helperWorld, conversation string, read 
 	t.Logf("a minute later the person reads the parent of %s as %q (unknown %q)", conversation, again.Thread.ParentConversationID, again.Thread.Unknown)
 }
 
+=======
+>>>>>>> origin/one-organisation
 // Scenario 8 of scripts/thread-scenarios.sh: an agent's lines are no messages
 // for a reader: not in the text of show, inbox and threads, not in any unread
 // count, and never a thread's last line; --json keeps them. The person's own
@@ -732,7 +870,11 @@ func TestLinesAreNotMessages(t *testing.T) {
 	}
 	inboxText := h.personText("inbox").ok(t)
 	hidden(inboxText)
+<<<<<<< HEAD
 	if !strings.Contains(inboxText, "MAILS: 3") {
+=======
+	if !strings.Contains(inboxText, "3 new messages:") {
+>>>>>>> origin/one-organisation
 		t.Fatalf("the inbox text does not list 3 mails:\n%s", inboxText)
 	}
 
@@ -750,6 +892,7 @@ func TestLinesAreNotMessages(t *testing.T) {
 	}
 }
 
+<<<<<<< HEAD
 // The person's side of a thread that `mail ask --subject --parent` opened:
 // its parent, its open question, and one unread mail, the question.
 func TestPersonReadsAThreadAskedWithAParent(t *testing.T) {
@@ -806,6 +949,8 @@ func TestOpenQuestionOutlivesARestart(t *testing.T) {
 	}
 }
 
+=======
+>>>>>>> origin/one-organisation
 // The person renames a thread while a question of the agent is open in it.
 // The rename is a line in the text and the unread count, and an act: it does
 // not close the question, from either side, and it is not words that the
@@ -895,6 +1040,7 @@ func TestLinesBetweenTwoAgentsAreMessages(t *testing.T) {
 	}
 	shown(peerText("inbox").ok(t))
 }
+<<<<<<< HEAD
 
 // Plain `mail threads` reads a thread only when it has unread mail or its
 // preview looks like a parent line, as before the other lines were hidden: a
@@ -990,3 +1136,5 @@ func TestTheTextNamesAThreadsParentOnce(t *testing.T) {
 		t.Fatalf("the text names the parent %d times; want once, first:\n%s", got, shown)
 	}
 }
+=======
+>>>>>>> origin/one-organisation

@@ -894,6 +894,18 @@ def check_machine_added(answer: dict, person: str) -> None:
         )
 
 
+def check_machine_added_unmanaged(exit_code: int, answer: dict, code: str) -> None:
+    """`aweb machine add` where the background service cannot run (aweb machine_add.go serviceNotRunning): the
+    machine is added and the command exits 1, its --json error envelope carrying CODE. Anything else, another
+    code or exit included, is a failure."""
+    error = answer.get("error") if isinstance(answer, dict) else None
+    error = error if isinstance(error, dict) else {}
+    if exit_code != 1 or set(answer) != {"error"} or error.get("code") != code:
+        raise Unexpected(
+            f"machine add exited {exit_code}, answered {answer}; expected exit 1 with {code}"
+        )
+
+
 def seat_row(created: dict, admission: dict, alias: str) -> dict:
     """The main team's unrevoked certificate row for the agent ALIAS that ADMISSION admitted: a local member, by its
     key."""
@@ -3204,12 +3216,17 @@ class Journey:
         name: str = "machine-add",
         home: str = "/w/user",
         cwd: str = "/w/cwd",
+        unmanaged: str | None = None,
     ) -> None:
         """The person signed in as HOME (the founder unless named) adds the computer they are on, answering one
-        question at their terminal."""
+        question at their terminal. Both persons here are own-domain founders, whom the question calls "you"
+        (aweb machine_add.go). The machine is added only once its background service runs (exit 0 and the added
+        document); where it cannot run (UNMANAGED, the refusal's code: this HOME is not the user's own, or no
+        service manager), the machine is added all the same and the command exits 1 with that code, so the add
+        is confirmed by the machine's own ID being in HOME. Any other failure stops the journey."""
         question = (
-            f"Add this machine to your id {founder}? The agents it runs will be yours, and Claude will trust their "
-            "folders. [y/N] "
+            "Add this machine, so the agents on it act for you? aweb will also run in the background so mail "
+            "reaches them, and Claude Code will trust their folders. [y/N] "
         )
         added = self.at_terminal(
             name,
@@ -3227,8 +3244,22 @@ class Journey:
                 "--json",
             ],
             [("add", re.escape(question), "y")],
+            succeed=unmanaged is None,
         )
-        check_machine_added(self.terminal_answer(name, added), founder)
+        if unmanaged is None:
+            check_machine_added(self.terminal_answer(name, added), founder)
+            return
+        check_machine_added_unmanaged(
+            added["exit"], self.terminal_answer(name, added), unmanaged
+        )
+        identity = f"{home}/.config/aw/machine/identity.yaml"
+        held = self.call(
+            f"{name}-identity", ["docker", "exec", self.cli, "test", "-s", identity]
+        )
+        if held.returncode != 0:
+            raise Unexpected(
+                f"{name}: machine add refused with {unmanaged}, and no machine ID is at {identity}"
+            )
 
     def join_second(self, first: dict) -> None:
         """The second organisation invites the first's founder into its main team, who joins with no terminal."""
@@ -3561,7 +3592,15 @@ class Journey:
         self.start_founder_wake()
         # O6: the colleague adds their computer and starts an agent there, from the directory the join left them;
         # the founder's key holder lets it into main.
-        self.add_own_machine(bob, "o6-machine-add", COLLEAGUE_HOME, COLLEAGUE_START)
+        # Under the colleague's HOME, not this user's own, the background service cannot be set up
+        # (aweb wake_service.go codeWakeServiceHome): the machine is added and the add exits 1 with that code.
+        self.add_own_machine(
+            bob,
+            "o6-machine-add",
+            COLLEAGUE_HOME,
+            COLLEAGUE_START,
+            unmanaged="wake_service_home",
+        )
         start = self.fs / COLLEAGUE_START.removeprefix("/w/")
         before = self.agent_homes(start)
         result = self.spawn(
