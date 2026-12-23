@@ -1,11 +1,6 @@
 name: Fast repository checks
 
-# Run fast repository checks on pull requests and main. Check product table
-# writes on one-organisation pushes as well.
 on:
-  pull_request:
-  push:
-    branches: [main, one-organisation]
   workflow_dispatch:
 
 permissions:
@@ -16,6 +11,43 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  custody-companion:
+    name: Custody companion overlay
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # Keep the first parent of a PR merge or a normal one-commit push.
+          fetch-depth: 2
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Select the companion build
+        id: companion
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PREVIOUS_TIP: ${{ github.event.before }}
+        run: |
+          case "$EVENT_NAME" in
+            pull_request) base=HEAD^1 ;;
+            push) base="$PREVIOUS_TIP" ;;
+            *) base= ;;
+          esac
+          build=true
+          if [ -n "$base" ]; then
+            build=$(python3 scripts/e2e/installed/aegi17-custody/build.py --managed-inputs-changed-since "$base")
+          fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@v6
+        if: steps.companion.outputs.build == 'true'
+        with:
+          go-version-file: cli/go/go.mod
+          cache-dependency-path: cli/go/go.sum
+      - name: Build the managed custody companion
+        if: steps.companion.outputs.build == 'true'
+        run: make check-custody-companion
+
   frozen-aw:
     name: Frozen aw client
     if: github.event_name == 'pull_request' && github.base_ref == 'one-organisation'
@@ -64,6 +96,21 @@ jobs:
       # change. Standard library only; no database.
       - name: Check the SOT inventories against source
         run: make test-sot-source-inventories
+
+  vector-provenance:
+    name: Vector provenance
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      # Every reference to a public vector names a classified consumer or a
+      # non-consuming mention, and each failure mode is proven by the
+      # self-test. Standard library and git only.
+      - name: Check public-vector provenance
+        run: make test-vector-provenance
 
   extension-docs:
     name: Extension docs

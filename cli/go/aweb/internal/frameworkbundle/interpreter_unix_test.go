@@ -149,37 +149,135 @@ func TestCheckNodeProbeIsBoundedWhenADescendantHoldsTheAnswer(t *testing.T) {
 	}
 }
 
-// A pinned interpreter whose path now resolves elsewhere is retargeted, and is
-// refused before it runs.
-func TestCheckNodeRefusesARetargetedPath(t *testing.T) {
-	dir := canonicalTempDir(t)
-	first := filepath.Join(dir, "first")
-	second := filepath.Join(dir, "second")
-	for _, d := range []string{first, second} {
-		if err := os.Mkdir(d, 0o755); err != nil {
+// mkdirs makes each directory with mode 0755.
+func mkdirs(t *testing.T, dirs ...string) {
+	t.Helper()
+	for _, d := range dirs {
+		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	pinned := fakeNode(t, first, "v22.13.0")
-	if _, err := CheckNode(pinned); err != nil {
-		t.Fatalf("the pinned interpreter before the retarget: %v", err)
-	}
-	ran := filepath.Join(dir, "ran")
-	other := filepath.Join(second, "node")
-	if err := os.WriteFile(other, []byte("#!/bin/sh\ntouch '"+ran+"'\necho v22.13.0\n"), 0o755); err != nil {
+}
+
+// relink points link at target, as a package manager's upgrade moves it.
+func relink(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.Remove(link); err != nil && !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
 	}
-	if err := os.Remove(pinned); err != nil {
+	if err := os.Symlink(target, link); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(other, pinned); err != nil {
+}
+
+// The pinned interpreter is where node was found on PATH, such as Homebrew's
+// /opt/homebrew/bin/node, a link its owner moves to each new version
+// (aweb-aeih). Each check resolves it again and admits the version it now
+// names, so an upgrade that removes the old version keeps the service
+// running; the interpreter checked and run is the resolved one.
+func TestCheckNodeFollowsALinkItsOwnerRetargets(t *testing.T) {
+	dir := canonicalTempDir(t)
+	first, second, bin := filepath.Join(dir, "Cellar", "node", "22.13.0", "bin"), filepath.Join(dir, "Cellar", "node", "24.11.0", "bin"), filepath.Join(dir, "bin")
+	mkdirs(t, first, second, bin)
+	pinned := filepath.Join(bin, "node")
+	relink(t, "../Cellar/node/22.13.0/bin/node", pinned)
+	old := fakeNode(t, first, "v22.13.0")
+	got, err := CheckNode(pinned)
+	if err != nil {
+		t.Fatalf("the pinned link before the upgrade: %v", err)
+	}
+	if got.Path != old || got.Version != "22.13.0" {
+		t.Fatalf("before the upgrade: %+v, want %s", got, old)
+	}
+	upgraded := fakeNode(t, second, "v24.11.0")
+	relink(t, "../Cellar/node/24.11.0/bin/node", pinned)
+	if err := os.RemoveAll(filepath.Join(dir, "Cellar", "node", "22.13.0")); err != nil {
 		t.Fatal(err)
 	}
-	_, err := CheckNode(pinned)
-	wantRefusal(t, err, StepInterpreter, "is not its canonical path")
-	if _, statErr := os.Stat(ran); statErr == nil {
-		t.Fatal("the retargeted interpreter ran")
+	got, err = CheckNode(pinned)
+	if err != nil {
+		t.Fatalf("the pinned link after the upgrade removed the old version: %v", err)
 	}
+	if got.Path != upgraded || got.Version != "24.11.0" {
+		t.Fatalf("after the upgrade: %+v, want %s", got, upgraded)
+	}
+}
+
+// A linked directory on the way, as fnm's default alias is, is followed the
+// same way, and the interpreter is admitted at its real path.
+func TestCheckNodeFollowsALinkedDirectory(t *testing.T) {
+	dir := canonicalTempDir(t)
+	installation := filepath.Join(dir, "node-versions", "v22.13.0", "installation")
+	mkdirs(t, filepath.Join(installation, "bin"), filepath.Join(dir, "aliases"))
+	real := fakeNode(t, filepath.Join(installation, "bin"), "v22.13.0")
+	relink(t, installation, filepath.Join(dir, "aliases", "default"))
+	got, err := CheckNode(filepath.Join(dir, "aliases", "default", "bin", "node"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Path != real {
+		t.Fatalf("path %q, want %q", got.Path, real)
+	}
+}
+
+// Each link on the way is only as safe as the directory that holds it and
+// those above it: another user who can write there can retarget the link.
+// The refusal names the link and the directory.
+func TestCheckNodeRefusesALinkInADirectoryAnotherUserCanChange(t *testing.T) {
+	dir := canonicalTempDir(t)
+	real, shared := filepath.Join(dir, "real"), filepath.Join(dir, "shared")
+	mkdirs(t, real, shared)
+	fakeNode(t, real, "v22.13.0")
+	link := filepath.Join(shared, "node")
+	relink(t, filepath.Join(real, "node"), link)
+	chmod(t, shared, 0o777)
+	_, err := CheckNode(link)
+	wantRefusal(t, err, StepInterpreter, shared+" is writable by another user")
+	if !strings.Contains(err.Error(), link) {
+		t.Fatalf("the refusal does not name the link %s: %v", link, err)
+	}
+}
+
+// A link to nothing, as an upgrade that removed a version without moving the
+// link leaves it, is refused naming both.
+func TestCheckNodeRefusesADanglingLink(t *testing.T) {
+	dir := canonicalTempDir(t)
+	link := filepath.Join(dir, "node")
+	gone := filepath.Join(dir, "gone", "node")
+	relink(t, gone, link)
+	_, err := CheckNode(link)
+	wantRefusal(t, err, StepInterpreter, gone+", which does not exist")
+	if !strings.Contains(err.Error(), link) {
+		t.Fatalf("the refusal does not name the link %s: %v", link, err)
+	}
+}
+
+// A loop of links, or a chain longer than any manager makes, is refused.
+func TestCheckNodeRefusesALoopOfLinks(t *testing.T) {
+	dir := canonicalTempDir(t)
+	a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
+	relink(t, b, a)
+	relink(t, a, b)
+	_, err := CheckNode(a)
+	wantRefusal(t, err, StepInterpreter, "links")
+}
+
+// A retarget to an unsupported version is refused as any unsupported
+// interpreter is, and does not run past its version probe.
+func TestCheckNodeRefusesAnUnsupportedVersionAfterARetarget(t *testing.T) {
+	dir := canonicalTempDir(t)
+	good, old := filepath.Join(dir, "good"), filepath.Join(dir, "old")
+	mkdirs(t, good, old)
+	fakeNode(t, good, "v22.13.0")
+	fakeNode(t, old, "v20.1.0")
+	link := filepath.Join(dir, "node")
+	relink(t, filepath.Join(good, "node"), link)
+	if _, err := CheckNode(link); err != nil {
+		t.Fatal(err)
+	}
+	relink(t, filepath.Join(old, "node"), link)
+	_, err := CheckNode(link)
+	wantRefusal(t, err, StepInterpreter, ReasonNodeUnsupported)
 }
 
 // An admissible replacement at the same canonical path, as an upgrade by its

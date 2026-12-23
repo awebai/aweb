@@ -61,6 +61,7 @@ help:
 	@echo "  test-pi-extension Run pi-extension tests"
 	@echo "  test-pi-standing Run the standing Pi edition's tests"
 	@echo "  check-aw-frozen Check frozen aw paths in HEAD against the landing base (override with AW_FROZEN_BASE)"
+	@echo "  check-custody-companion Build the managed custody companion for native and linux/amd64"
 	@echo "  test-sot-source-inventories Verify canonical SOT tables and REST routers against source"
 	@echo "  test-vector-provenance Enforce root-only public conformance vectors and consumer paths"
 	@echo "  test-federation-error-reference Verify generated stable error/status/retryability reference"
@@ -209,6 +210,20 @@ test-identity-primitives:
 test-vector-provenance:
 	python3 scripts/check_vector_provenance.py
 	python3 scripts/check_vector_provenance.py --self-test
+
+.PHONY: check-custody-companion
+check-custody-companion:
+	@set -eu; \
+	tmp="$$(mktemp -d "$${TMPDIR:-/tmp}/aweb-custody-check.XXXXXX")"; \
+	trap 'rm -r "$$tmp"' EXIT; \
+	native_os="$$(go env GOHOSTOS)"; native_arch="$$(go env GOHOSTARCH)"; \
+	builder=scripts/e2e/installed/aegi17-custody/build.py; \
+	printf 'Build custody companion for %s/%s\n' "$$native_os" "$$native_arch"; \
+	GOOS="$$native_os" GOARCH="$$native_arch" python3 "$$builder" --managed-helper "$$tmp/native"; \
+	if [ "$$native_os/$$native_arch" != linux/amd64 ]; then \
+		printf 'Build custody companion for linux/amd64\n'; \
+		GOOS=linux GOARCH=amd64 python3 "$$builder" --managed-helper "$$tmp/linux-amd64"; \
+	fi
 
 # The public support/error table is generated from the canonical code source and
 # cross-checked against the selected-policy vector. The focused suite proves

@@ -340,6 +340,13 @@ func TestCrossRegistryRefusesBeforeSendWhenNoRegistryHoldsAddress(t *testing.T) 
 		!strings.Contains(msg, "Nothing was sent") {
 		t.Fatalf("error = %q, want address, only the authoritative registry, and Nothing was sent", msg)
 	}
+	// A person has no address outside the teams that admit them (spec
+	// Appendix F): the refusal says so, and how to write to them instead
+	// (walk 0.1.4; Protocol 8ac4283a).
+	if !strings.HasPrefix(msg, `No one has the address "alpha.example.com/nobody" (asked: `) ||
+		!strings.HasSuffix(msg, "). A person has no address outside the teams that admit them: to write to them, be in a team with them (aweb team invite). Nothing was sent") {
+		t.Fatalf("error = %q, want the words for an address no one has", msg)
+	}
 }
 
 func TestCrossRegistryRefusesBeforeSendWhenExternalKeyMismatches(t *testing.T) {

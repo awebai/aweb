@@ -168,6 +168,9 @@ func executeAgentInvite(ctx context.Context, p *personSelection, req agentInvite
 	}
 	fields := reply.Fields()
 	if reply.Kind() == awid.AgentInvitationReplyCodeOnly {
+		if text := serviceRefusalText(answer.Body()); text != "" {
+			return none, refuse(fields.Code, "%s", text)
+		}
 		return none, refuse(fields.Code, "the service refused the agent invitation (HTTP %d)", fields.HTTPStatus)
 	}
 	token, ok := reply.MintToken()

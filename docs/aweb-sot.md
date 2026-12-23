@@ -301,6 +301,37 @@ own registry and apply its deny. The seat's next ordinary request refuses.
 A same-issuer ordinary request carries the team statement in a one-element
 array.
 
+#### A removed person's agents
+
+Removing a person from a team revokes their certificate, and their agents
+stop being accepted by the team. A local agent's team certificate names no
+person, so the service keeps the link itself. At live `/v1/connect`, when the
+member's verified ID chain names a nearest human other than the member, the
+service reads the team's certificates and records on the member's row that
+person and their active certificate in the team. A row whose recorded person
+is not the one its chain names resolves the same way, once, at its next
+ordinary request: this covers rows connected before the link was recorded.
+The link is recorded only from a verified chain, and a connect that names no
+person leaves it in place.
+
+- A person whose certificates in the team are all revoked refuses the
+  connect.
+- A person who never held a certificate in the team records no certificate,
+  and the agent is admitted as before.
+- Every ordinary request of a row with a recorded certificate checks it in
+  the team's cached revocation list, the read and bound the member's own
+  certificate has without member standing, and with member standing on or
+  off. A removal reaches a connected agent at its next request within 60
+  seconds, 120 at worst. A stream already open ends by its 300-second limit
+  and cannot be opened again.
+- The refusal is 403 `standing_denied`, "The person this agent answers to is
+  no longer a member of this team", distinct from the member's own
+  revocation. A revocation list that cannot be read past its outage grace is
+  a 503, never an admission.
+
+A revoked ID of the person needs no link: the member's chain no longer
+verifies.
+
 ### Alias vs Address
 
 An **alias** is the routing name for a local identity:
@@ -788,6 +819,9 @@ authority remains the ordered SQL itself; this SOT does not duplicate that DDL.
 - `recipient_changes`
 - `chat_participant_state`
 - `chat_listener_horizons`
+- `replacement_announcements`
+- `mail_thread_state_backfill`
+- `conversation_thread_lines`
 <!-- END SOURCE INVENTORY: aweb-tables -->
 
 `maintenance_leases` holds one row per periodic
@@ -821,6 +855,12 @@ write so that reads take a page of rows instead of counting history:
 - `mail_summary_backfill` records the single bounded backfill of the mail
   activity and unread state for rows that existed before migration 009;
   readiness waits until its phase is `done`.
+- `mail_thread_state_backfill` records the single bounded backfill of each mail
+  thread's state pointers (migration 023) for threads stored before it;
+  readiness waits until it is `done`.
+- `conversation_thread_lines` points, per mail thread and line key, at the
+  newest quiet thread line of the keys whose newest line holds (migration
+  024; [Thread lines](mail-and-chat.md#thread-lines)).
 - `recipient_change_heads` keeps each recipient's last change sequence number.
 - `recipient_changes` records each recipient's committed changes (mail, chat,
   reads, sessions, control signals, app events and subscriptions, and passive
@@ -1202,10 +1242,12 @@ transient `did:key`.
 | `POST /v1/agents/{alias}/replace-key` | Compare-and-swap a local identity key and append the audit record; auth is a request signature by the team's controller `did:key`, not member team-cert auth |
 | `POST /v1/agents/{alias}/control` | Control signals |
 | `GET /v1/conversations` | List conversations visible to the authenticated identity across mail and chat. Auth: MessagingAuth (identity-scoped, not team-scoped). |
+| `GET /v1/conversations/{id}` | One item of that list by conversation, chat session or legacy message ID; the same 404 `conversation_not_found` for unknown, not a participant, or a grant without the item's read scope. Auth: MessagingAuth (identity-scoped). |
 | `GET /v1/contacts` | List contacts |
 | `POST /v1/contacts` | Add an identity-bound contact after strict resolution |
 | `POST /v1/contacts/{contact_id}/bind` | Bind an inert contact or explicitly accept a controller-proved reassignment |
 | `DELETE /v1/contacts/{id}` | Remove contact; deletion does not transfer its trust binding |
+| `POST /v1/contacts/replacement-announcements` | The replacement key gives its service the namespace controller's replacement announcement; the service returns it as `replacement_announcement` on that key's messages at the address (docs/trust-model.md, "Identity Key Loss") |
 
 `POST /v1/agents/suggest-alias-prefix` uses the normal team-certificate
 auth for coordination routes. The request body is empty (`{}`). On
@@ -1275,7 +1317,7 @@ workspace whose activity is within the presence TTL (30 minutes by default,
 configured by `AWEB_PRESENCE_TTL_SECONDS`). Activity is the newest workspace
 `last_seen_at`, Redis heartbeat timestamp, or currently valid grant-liveness
 timestamp. For lifecycle planning and cleanup only, a workspace with no
-observed contact uses its `created_at` as the cutoff timestamp. Embedded callers pass their
+observed contact uses its `created_at` as the cutoff timestamp. That refusal (`local_workspace_still_active`) names in its detail `stale_after`, when the workspace becomes releasable: the activity it compared plus the presence TTL, an ISO 8601 UTC time (aweb-aehv). Embedded callers pass their
 selected registry client explicitly to the lifecycle planner and cascade.
 Before a remote membership revocation,
 the host checks the workspace with the shared planner and preserves its

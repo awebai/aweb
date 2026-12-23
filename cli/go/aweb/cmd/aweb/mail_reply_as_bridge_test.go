@@ -62,9 +62,7 @@ func TestTheBridgesReplyStaysOneMailWhenItsConversationTurnsEncryptedBetweenTwoT
 // A seat with no encryption key, as an agent's seat has none, answers in a
 // conversation that is too long to tell whether it is encrypted (a long
 // thread with a person). Its reply, under the drafts' ID, and its thinking
-// line are sent, in plaintext: never refused. The seat can send nothing but
-// plaintext, so the client does not ask how the conversation is encrypted,
-// and has no notice that it could not tell.
+// line are sent, in plaintext, with the notice on stderr: never refused.
 func TestTheBridgesReplyInALongConversationIsSentInPlaintext(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
@@ -80,12 +78,9 @@ func TestTheBridgesReplyInALongConversationIsSentInPlaintext(t *testing.T) {
 	line := w.mail(t, alice, "reply", question.MessageID, "--body-file", bodyFile(t, "thinking: I look."))
 	reply := w.mail(t, alice, bridgeReply(question.MessageID, bodyFile(t, "the answer"), id)...)
 	for _, run := range []commandRun{line, reply} {
-		if run.exit != 0 || strings.Contains(string(run.stderr), "end-to-end encrypted") {
+		if run.exit != 0 || !strings.Contains(string(run.stderr), "cannot tell whether this conversation is end-to-end encrypted") {
 			t.Fatalf("exit %d; stdout=%s stderr=%s", run.exit, run.stdout, run.stderr)
 		}
-	}
-	if reads := w.proxy.readsOfEncryption(); reads != 0 {
-		t.Fatalf("the conversation's encryption was read %d times", reads)
 	}
 	result(t, reply, awid.SendResultSent, id)
 	for messageID, body := range map[string]string{decodeSend(t, awebRun(line)).MessageID: "thinking: I look.", id: "the answer"} {

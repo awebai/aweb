@@ -562,7 +562,7 @@ func TestSendDraftLinesReadsTheConversationOnceAndResendsOnlyWhatTheGateLetThrou
 		posts      map[int]int
 		why        string
 	}{
-		{name: "plaintext", rows: `{"messages":[{"message_version":1}]}`, status: http.StatusOK, posts: map[int]int{1: 2, 2: 2}},
+		{name: "plaintext", rows: `{"messages":[{"message_version":1}],"encrypted":false}`, status: http.StatusOK, posts: map[int]int{1: 2, 2: 2}},
 		{name: "encrypted", rows: `{"messages":[{"message_version":1},{"content_mode":"encrypted_v2"}]}`, status: http.StatusOK, posts: map[int]int{}, why: "the conversation is end-to-end encrypted"},
 		{name: "unreadable", rows: `{"detail":"Forbidden"}`, status: http.StatusForbidden, posts: map[int]int{}, why: "could not be read"},
 	} {
@@ -642,5 +642,31 @@ func TestDraftResendAfterReadsRetryAfterBelowItsCap(t *testing.T) {
 	}
 	if _, again := draftResendAfter(&awid.APIError{StatusCode: http.StatusTooManyRequests, RetryAfter: "1"}, awid.MessageDraft{}, interval); again {
 		t.Error("a draft that is neither final nor a step is resent")
+	}
+}
+
+// A conversation whose encryption cannot be read (a server that predates the
+// `encrypted` field and answers a full plaintext page, or a failed read)
+// takes no draft: the gate says why once, sends nothing, and withholds that
+// mail's later drafts.
+func TestPlaintextDraftsWithholdsWhenTheEncryptionCannotBeRead(t *testing.T) {
+	reads, sends := 0, 0
+	gate := plaintextDrafts(
+		func(context.Context, string) (awid.ConversationEncryptionReading, error) {
+			reads++
+			return awid.ConversationEncryptionReading{State: awid.ConversationEncryptionUnknown, Reason: "the 500 messages the server returns are plaintext and the rest cannot be read"}, nil
+		},
+		func(context.Context, awid.MessageDraft) error { sends++; return nil },
+	)
+	draft := awid.MessageDraft{ConversationID: "c1", MessageID: mail1}
+	err := gate(context.Background(), draft)
+	if err == nil || !strings.Contains(err.Error(), "could not be read") || !strings.Contains(err.Error(), "the rest cannot be read") {
+		t.Fatalf("first draft: err=%v, want the gate's refusal with the reason", err)
+	}
+	if err := gate(context.Background(), draft); !errors.Is(err, errDraftWithheld) {
+		t.Fatalf("later draft: err=%v, want errDraftWithheld", err)
+	}
+	if sends != 0 || reads != 1 {
+		t.Fatalf("sends=%d reads=%d, want 0 and 1", sends, reads)
 	}
 }

@@ -144,6 +144,10 @@ type (
 	syncMailLine struct {
 		Type string            `json:"type"`
 		Mail awid.InboxMessage `json:"mail"`
+		// ThreadLine is the mail's typed thread line, beside it, when its
+		// signed payload carries one that is a line (merge of
+		// one-organisation: a56ecef0ba, #695, docs/mail-and-chat.md).
+		ThreadLine *awid.ThreadLine `json:"thread_line,omitempty"`
 	}
 	// syncWithheldLine stands in the place of the mail line of a mail that
 	// cannot be verified or read: nothing of its content, its subject or its
@@ -1057,9 +1061,23 @@ func (s *mailSync) deliver(mail awid.InboxMessage) bool {
 		return s.emit(syncWithheldLine{Type: "withheld", MessageID: mail.MessageID, ConversationID: mail.ConversationID, CreatedAt: mail.CreatedAt, Code: code})
 	}
 	// The line leaves out what repeats the mail for a verifier: the signed
-	// payload, the signature and the encrypted envelope.
+	// payload, the signature and the encrypted envelope. Its typed thread
+	// line is read before that (syncedThreadLine).
+	line := syncMailLine{Type: "mail", ThreadLine: syncedThreadLine(mail)}
 	mail.SignedPayload, mail.Signature, mail.Encrypted = "", "", nil
-	return s.emit(syncMailLine{Type: "mail", Mail: mail})
+	line.Mail = mail
+	return s.emit(line)
+}
+
+// syncedThreadLine is the typed line of a verified mail for its sync line,
+// read before the line drops the mail's signed payload, or nil.
+func syncedThreadLine(row awid.InboxMessage) *awid.ThreadLine {
+	line, source := typedThreadLine(row)
+	if source != lineTyped {
+		return nil
+	}
+	typed := line.ThreadLine
+	return &typed
 }
 
 // remember remembers that the process printed the line of mail, and holds it

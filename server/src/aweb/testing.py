@@ -58,6 +58,7 @@ async def running_server(
     domain_verifier: DomainVerifier | None = None,
     domain_registry_resolver: DomainRegistryResolver | None = None,
     public_origin: str = SERVER_URL,
+    max_connections: int = 5,
 ) -> AsyncIterator[Server]:
     """This server, with its migrations applied, on the empty database at ``database_url``.
     Its AWID client reaches AWID through ``awid_transport`` and looks up `_awid`
@@ -70,7 +71,7 @@ async def running_server(
         build_database_config(
             connection_string=database_url,
             min_connections=1,
-            max_connections=5,
+            max_connections=max_connections,
             server_settings={"application_name": "aweb_testing_running_server"},
         )
     )
@@ -90,5 +91,7 @@ async def running_server(
                 app=app, db=infra, transport=ServiceTransport(app), url=public_origin
             )
     finally:
-        await infra.close()
-        await pool.close()
+        try:
+            await infra.close()
+        finally:
+            await pool.close()

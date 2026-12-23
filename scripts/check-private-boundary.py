@@ -117,11 +117,27 @@ HOSTED_ENDPOINT_BASELINE = {
     "/api/v1/organisations/member-invitations/{invite_id}",
     "/api/v1/cli/sessions/{session_id}/team-invitations/inspect",
     "/api/v1/cli/sessions/{session_id}/team-invitations/accept",
+    # A person whose key the service holds adds their machine (aweb-aeie,
+    # Fable 17ba48d1, P0; docs/design/oats-machine-identity.md §3.2, custody
+    # §3.4's second exception). Deliberate public operator interface, agreed
+    # with the service (dashboard-ui 26c991aa): the signed-in session asks
+    # for the invitation and gives the machine's request; the answer is the
+    # contract's own certificate response, registered by the machine at the
+    # registry. No hosted account schema crosses.
+    "/api/v1/cli/sessions/{session_id}/machine/prepare",
+    "/api/v1/cli/sessions/{session_id}/machine/issue",
     "/api/v1/teams/byoidt/projection-delete",
     # Public sibling-team creation (aweb-abkh.2): selected member certificate
     # authorizes a hosted service request; response is an ordinary invite plus
     # public team identifiers. No hosted account schema or private source paths.
     "/api/v1/teams/sibling",
+    # The old key stops a pending replacement of its ID (aweb-aegm.25.3;
+    # lookup aweb-fable d290c49d under Juan's aegm.25 delegation 639332c7;
+    # docs/design/aweb-cli.md, aweb auth cancel-replacement). Deliberate public
+    # operator interface: the requests carry the old key's signed envelope
+    # and the old and new did:aw, never hosted account schemas.
+    "/api/v1/person-replacements/lookup",
+    "/api/v1/person-replacements/{instruction}/cancel",
     "/api/v1/workspaces/init",
     # Found only once the scan covered the whole corpus rather than CLI Go
     # source. The first derivation missed these: byoidt/import sits inside the

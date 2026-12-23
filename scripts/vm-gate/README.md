@@ -412,15 +412,69 @@ OS package comparison. Each Merak receipt carries both file digests, the
 observed Python binary hash and the package comparison itself. Build the launcher from `scripts/vm-gate/merak`
 with a digest-pinned Debian base supplied as the `BASE` build argument.
 
-The guest's size is measured, not configured. When it admits a run, the host
-script reads its own CPU count and memory: the guest gets every CPU, and the
-host keeps an eighth of its memory (at least 2 GiB) plus QEMU's own 4 GiB. The
-admission record carries the guest size. Inside the guest each gate measures
-its own Docker engine (`vm_gate/budget.py`), so nothing names a machine or
-assumes a size.
+The separate Ubuntu guest-base recipe takes its OS package input from
+[`merak/guest-os-packages.txt`](merak/guest-os-packages.txt). Copy the list
+from the reviewed source revision beside the guest recipe's `bootstrap.sh`.
+Use the list for the initial Ubuntu package installation in that Bash script
+and retain the separate pinned Docker package installation.
+
+```bash
+mapfile -t guest_os_packages < "$(dirname -- "${BASH_SOURCE[0]}")/guest-os-packages.txt"
+apt-get update -qq
+apt-get install -y -qq "${guest_os_packages[@]}"
+```
+
+The list includes `g++` for Framework CI's native dependencies and `unzip`
+for the scripts suite's npm publisher. During base preparation, verify both
+commands on `PATH` and record their versions. Capture the new disk's actual
+`dpkg` inventory and observed tool records in its manifest. Compare the
+inventory, including resolved dependencies, to the reference manifest and
+record the comparison digest in `package_delta_sha256`. Activate the reviewed
+raw disk digest, manifest and package comparison together.
+
+Whole-host runs get the measured CPUs and memory the host can spare. The
+host keeps an eighth of its memory (at least 2 GiB), and each running QEMU
+reserves another 4 GiB beyond its guest memory. Whole-host runs, including
+the scale harness, hold the existing exclusive lock.
+
+Package branch runs can select a bounded slot with `vm-gate run --target merak
+--merak-slot 1 --merak-memory-class package ...`. The operator's
+`merak.memory_classes` object maps workload classes to `bounded` or
+`whole-host`, for example `{"package": "bounded", "image-journey": "whole-host"}`.
+Launchers declare their workload class, including when they call `Runtime`
+directly. A slot request needs an explicit `bounded` class. Use the exclusive
+whole-host path for jobs that build a candidate image and drive a journey.
+With no slot requested, whole-host admission works without a class. An
+explicit class is recorded in the controller summary.
+
+The operator's `merak.slots` object defines the available slots (positive
+integer keys written as strings) and their limits. For example, a three-slot
+package profile for the 12-CPU, 62.1 GiB Merak host is:
+
+```json
+{
+  "1": {"cpus": 4, "memory_mib": 14336},
+  "2": {"cpus": 4, "memory_mib": 14336},
+  "3": {"cpus": 4, "memory_mib": 14336}
+}
+```
+
+The host refuses a busy slot or any allocation that would exceed measured
+CPU or memory capacity after counting active guests, each launcher's
+overhead and the host memory reserve. A slot stays locked until its own
+teardown, and the host holds a shared lock to exclude whole-host runs.
+An interrupted controller's recorded allocation remains until its exact
+run is reconciled, even if its slot leaves the configured profile. Drain
+and reconcile bounded runs before switching all bound-slot launchers to
+this version. Older helpers only count reservations for slots 1 and 2, so
+upgrade them before starting any guest in a higher-numbered slot. The
+admission record names the slot and size. The
+bounded receipt also records launcher cgroup CPU time, throttling, peak
+memory and peak overlay allocation. Continue to preflight staging and
+disk space per run.
 
 Place the verified disk at `~/.local/share/aweb-gates/base/<sha256>.raw` with
-mode 0444. Merak holds one slot from admission through cleanup. Each invocation
+mode 0444. Each invocation
 boots a new writable overlay and NoCloud seed under
 `~/.local/share/aweb-gates/runs/<run-id>`. The controller reaches the guest SSH listener through the launcher container’s
 loopback interface using the pinned host connection. The controller checks both SSH pins and runs the shared Linux

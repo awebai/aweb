@@ -188,7 +188,7 @@ for (const ending of ["timeout", "abort"]) {
 }
 
 
-test("an already-ended session refuses before probing and preserves both pins", { skip: skipPartialMechanics }, async () => {
+test("an already-ended session refuses before probing and preserves both pins", async () => {
   const f = await fixture(), before = snapshot(f.dir);
   const session = createReadSession({ deadline: Date.now() - 1 });
   let probes = 0;

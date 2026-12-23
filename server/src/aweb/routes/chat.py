@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 
+from aweb.messaging.replacement_announcements import announcements_by_message
 from aweb.messaging.kinds import ContentMode
 
 from aweb.messaging.chat_models import CreateSessionRequest as CreateSessionRequest
@@ -605,18 +606,35 @@ async def history(
     attachment_refs = await attachment_references_by_message(
         db, "chat", [m["message_id"] for m in messages]
     )
-    history_items: list[dict[str, Any]] = []
-    for msg in messages:
-        from_did = (msg.get("from_did") or "").strip()
-        from_address = (
+    from_addresses = {
+        msg["message_id"]: (
             stored_sender_address(
                 msg.get("from_address"),
                 routable_chat_address(
-                    identity_map.get(from_did, {}), auth.team_id, msg["from_alias"]
+                    identity_map.get((msg.get("from_did") or "").strip(), {}),
+                    auth.team_id,
+                    msg["from_alias"],
                 ),
             )
             or ""
         )
+        for msg in messages
+    }
+    replacements = await announcements_by_message(
+        db,
+        (
+            (
+                msg["message_id"],
+                from_addresses[msg["message_id"]],
+                msg.get("signed_payload"),
+            )
+            for msg in messages
+        ),
+    )
+    history_items: list[dict[str, Any]] = []
+    for msg in messages:
+        from_did = (msg.get("from_did") or "").strip()
+        from_address = from_addresses[msg["message_id"]]
         history_items.append(
             {
                 "attachment_refs": attachment_refs[str(msg["message_id"])],
@@ -642,6 +660,7 @@ async def history(
                 "signature": msg.get("signature"),
                 "signed_payload": msg.get("signed_payload"),
                 "id_chain": stored_id_chain(msg.get("id_chain")),
+                "replacement_announcement": replacements.get(msg["message_id"]),
                 **verified_signed_recipient_fields(
                     {**msg, "conversation_id": str(session_uuid)}
                 ),
@@ -979,21 +998,39 @@ async def _sse_events(
                         db,
                         [dict(r, team_id=delivery_team_id) for r in new_msgs],
                     )
-                    numbered_frames: list[tuple[int, str]] = []
-                    for row in new_msgs:
-                        is_hang_on = bool(row["hang_on"])
-                        from_did = (row.get("from_did") or "").strip()
-                        from_address = (
+                    from_addresses = {
+                        str(row["message_id"]): (
                             stored_sender_address(
                                 row.get("from_address"),
                                 routable_chat_address(
-                                    identity_map.get(from_did, {}),
+                                    identity_map.get(
+                                        (row.get("from_did") or "").strip(), {}
+                                    ),
                                     viewer_team_id,
                                     row["from_alias"],
                                 ),
                             )
                             or ""
                         )
+                        for row in new_msgs
+                    }
+                    # One lookup for the page, not one per event.
+                    replacements = await announcements_by_message(
+                        db,
+                        (
+                            (
+                                str(row["message_id"]),
+                                from_addresses[str(row["message_id"])],
+                                row.get("signed_payload"),
+                            )
+                            for row in new_msgs
+                        ),
+                    )
+                    numbered_frames: list[tuple[int, str]] = []
+                    for row in new_msgs:
+                        is_hang_on = bool(row["hang_on"])
+                        from_did = (row.get("from_did") or "").strip()
+                        from_address = from_addresses[str(row["message_id"])]
                         payload = {
                             "sender_membership": memberships[
                                 (
@@ -1034,6 +1071,9 @@ async def _sse_events(
                             "signature": row.get("signature"),
                             "signed_payload": row.get("signed_payload"),
                             "id_chain": stored_id_chain(row.get("id_chain")),
+                            "replacement_announcement": replacements.get(
+                                str(row["message_id"])
+                            ),
                             **verified_signed_recipient_fields(
                                 {**row, "conversation_id": session_id_str}
                             ),

@@ -83,6 +83,7 @@ from aweb.service_errors import (
     IdentityBindingCode,
     IdentityBindingError,
 )
+from aweb.answering_person import require_answering_person
 from aweb.config import require_member_standing
 from aweb.standing_admission import (
     admit_member_standing,
@@ -522,6 +523,21 @@ async def resolve_team_membership(
     # A stored accepted key is attribution, not a substitute for that proof.
     if not verified_team_did_key:
         raise CurrentMembershipRequired()
+
+    if cert_info.get("live_authority") is None:
+        # A removed person's agents stop being accepted (aweb-aegm.24). The
+        # person is on the member row this request already read.
+        if request is not None:
+            await require_answering_person(
+                request,
+                db,
+                row=row,
+                certificate_id=presented_certificate_id,
+                member_did_aw=cert_info.get("verified_member_did_aw") or "",
+            )
+        elif row["answers_to_certificate_id"]:
+            # Without a request there is no registry to ask about the person.
+            raise CurrentMembershipRequired()
 
     if not isinstance(binding, IdentityBinding):
         binding = IdentityBinding()
@@ -969,6 +985,13 @@ def _reusable_identity(row, cert_info: dict, admitted) -> dict | None:
     if admitted.identity is not None:
         covering.add(admitted.identity.statement.issuer)
     if has_facts and row["standing_identity_issuer"] not in covering:
+        return None
+    # A local seat's chain is committed only by its nearest registered
+    # identity's ID statement. Its team statement attests its team certificate,
+    # which a revocation of that identity, such as its machine's, does not end:
+    # the certificate names no did:aw to bind it by. Without an admitted ID
+    # statement, the chain keeps its live check (aweb-aehq).
+    if not did_aw and row["standing_id_chain"] and admitted.identity is None:
         return None
     return {
         "did_aw": did_aw,
