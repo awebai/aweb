@@ -1,0 +1,207 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/awebai/aw/aweb/awid"
+)
+
+// An agent's mail whose first line is a line that a command writes is
+// refused with the command to use; only the first line counts, the other
+// lines are not this check's, and the bridge's own state lines go (its mark
+// lets no task, parent, agent or starting line through).
+func TestHandLineRefusal(t *testing.T) {
+	const thread = "1a1a1a1a-2222-4333-8444-555555555555"
+	refused := []struct{ body, code, way string }{
+		{"task: task-d13-28", codeTaskLineByHand, "--conversation-id " + thread + " --task <slug|none>"},
+		{"task: none", codeTaskLineByHand, "--task"},
+		{"task: Not A Slug", codeTaskLineByHand, "--task"},
+		{"  \n\ttask: task-d13-28\nmore", codeTaskLineByHand, "--task"},
+		{"task: x\r\n", codeTaskLineByHand, "--task"},
+		{"parent: " + thread, codeParentLineByHand, "--parent"},
+		{"parent: none", codeParentLineByHand, "--conversation-id " + thread + " --parent <conversation_id|none>"},
+		{"\nparent: junk", codeParentLineByHand, "--parent"},
+		{"state: working", codeWorkingLineByHand, "aweb mail state working --conversation-id " + thread},
+		{"state: working on the fix", codeWorkingLineByHand, "aweb mail state working"},
+		{"  state: working\r\n", codeWorkingLineByHand, "aweb mail state working"},
+		{"state: read", codeReadLineByHand, "the stream bridge sends"},
+		{"state: read\nmore", codeReadLineByHand, "the stream bridge sends"},
+	}
+	for _, tc := range refused {
+		err := handLineRefusal(tc.body, thread, false)
+		if err == nil || err.code != tc.code || err.exit != 2 {
+			t.Errorf("%q: %v; want %s, exit 2", tc.body, err, tc.code)
+			continue
+		}
+		if !strings.Contains(err.message, tc.way) || !strings.HasSuffix(err.message, "nothing was sent") {
+			t.Errorf("%q: the refusal names no way: %s", tc.body, err.message)
+		}
+		if strings.Contains(err.message, streamBridgeEnv) {
+			t.Errorf("%q: the refusal names the bridge's mark: %s", tc.body, err.message)
+		}
+	}
+	// A new thread has no ID yet: the way says where it goes.
+	if err := handLineRefusal("task: x", unknownConversation, false); err == nil || !strings.Contains(err.message, "--conversation-id <conversation_id> --task") {
+		t.Errorf("a new thread's task line: %v", err)
+	}
+	passes := []string{
+		"thinking: I look at the branch", "points: Two to go\n<items boxes><item>One</item></items>",
+		"title: Threads in aweb", "moved: " + thread, "dropped: " + thread,
+		"state: waiting for the review\non: task:fix-the-count", "state: idle", "state: workingly", "state:working",
+		"Task: the fix", "The task: the fix", "tasks: two", "Parent: the thread", "State: working", "State: read",
+		"My answer.\ntask: x", "My answer.\nstate: working", "",
+		"My answer.\nagent: weasley-fix | The fix", "The fix is in.\nstarting: luna-threads | Threads",
+		"Agent: weasley-fix | The fix", "agents: two", "agent:weasley-fix", "The agent: weasley-fix",
+		"Starting: luna-threads | Threads", "starting:luna-threads", "Starting tomorrow: the fix",
+	}
+	for _, body := range passes {
+		if err := handLineRefusal(body, thread, false); err != nil {
+			t.Errorf("%q: %v", body, err)
+		}
+	}
+	// The bridge sends its own working and read lines; it writes no task or
+	// parent line.
+	for _, body := range []string{"state: working", "state: read"} {
+		if err := handLineRefusal(body, thread, true); err != nil {
+			t.Errorf("the bridge's %q: %v", body, err)
+		}
+	}
+	for _, body := range []string{"task: x", "parent: none"} {
+		if err := handLineRefusal(body, thread, true); err == nil {
+			t.Errorf("the bridge's mark let %q through", body)
+		}
+	}
+}
+
+// The decision reads who only for a body that it would refuse: a mail of the
+// agent's own person is a message, and a read that fails refuses.
+func TestHandLineCheck(t *testing.T) {
+	const thread = "1a1a1a1a-2222-4333-8444-555555555555"
+	person := "did:aw:person"
+	calls := 0
+	who := func(err error) func() (whoAnswer, error) {
+		return func() (whoAnswer, error) {
+			calls++
+			return whoAnswer{IDChainResult: awid.IDChainResult{Outcome: string(awid.IDChainOutcomeNearestHuman), HumanID: &person}}, err
+		}
+	}
+	if err := handLineCheck("The fix is in review.", thread, "did:aw:agent", false, who(nil)); err != nil || calls != 0 {
+		t.Fatalf("a message: %v, who read %d times", err, calls)
+	}
+	var r *refusal
+	if err := handLineCheck("task: x", thread, "did:aw:agent", false, who(nil)); !errors.As(err, &r) || r.code != codeTaskLineByHand || calls != 1 {
+		t.Fatalf("an agent's task line: %v, who read %d times", err, calls)
+	}
+	if err := handLineCheck("task: x", thread, person, false, who(nil)); err != nil {
+		t.Fatalf("the person's own mail: %v", err)
+	}
+	if err := handLineCheck("state: read", thread, person, false, who(errors.New("the registry did not answer"))); !errors.As(err, &r) || r.code != codeReadLineByHand {
+		t.Fatalf("a read of who that fails: %v", err)
+	}
+	if err := handLineCheck("state: read", thread, "did:aw:agent", true, who(nil)); err != nil {
+		t.Fatalf("the bridge's read line: %v", err)
+	}
+}
+
+func TestTaskFlag(t *testing.T) {
+	for raw, want := range map[string]string{"task-d13-28": "task-d13-28", " none ": "none", "a": "a", strings.Repeat("a", 64): strings.Repeat("a", 64)} {
+		if got, err := taskFlag(raw); err != nil || got != want {
+			t.Errorf("%q: %q, %v; want %q", raw, got, err, want)
+		}
+	}
+	for _, raw := range []string{"", " ", "-task", "Task", "task_1", "task d13", strings.Repeat("a", 65), "None", "task\nx"} {
+		var r *refusal
+		if _, err := taskFlag(raw); !errors.As(err, &r) || r.code != codeTaskInvalid || r.exit != 2 || !strings.Contains(r.message, "nothing was sent") {
+			t.Errorf("%q: %v; want %s, exit 2", raw, err, codeTaskInvalid)
+		}
+	}
+}
+
+// The task line's ID is the parent line's rule with the name "task":
+// Python's str(uuid.uuid5(uuid.UUID(message_id), "task")).
+func TestTaskLineMessageID(t *testing.T) {
+	if got := taskLineMessageID("6f1c2a52-3b5e-4c1d-9a7e-0d2f4b8c1e93"); got != "769b40c7-c110-5915-9921-c38157fd21c3" {
+		t.Fatalf("taskLineMessageID = %s", got)
+	}
+	if taskLineMessageID("not-a-uuid") != "" {
+		t.Fatal("an ID that is no UUID derives one")
+	}
+}
+
+// asOlderClient makes the commands that run until the function that it gives
+// back is called send a line by hand, as a client before the check did.
+func asOlderClient() func() {
+	refuseHandLines = false
+	return func() { refuseHandLines = true }
+}
+
+// On the real service: a wrong slug, and an agent's mail whose first line is
+// a line that a command writes, are refused in send, reply and ask, with
+// nothing sent and no thread opened; only the first line counts; the person's
+// words are never refused; the stream bridge's own working and read lines go.
+func TestHandLinesOnTheService(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	w := newTaskWorld(t, ctx)
+	agent, person := w.agent, w.person
+	thread := agent("send", "--to-did", w.to, "--subject", "Lines", "--body", "Hello.").thread(t).ConversationID
+	words := person("send", "--conversation-id", thread, "--body", "Where is it?").thread(t).MessageID
+	threads := func() int {
+		t.Helper()
+		var page awid.ConversationsResponse
+		if r := agent("threads", "--limit", "100"); r.exit != 0 || json.Unmarshal(r.stdout, &page) != nil {
+			t.Fatalf("threads: exit %d: %s", r.exit, r.stdout)
+		}
+		return len(page.Conversations)
+	}
+	nThreads, before := threads(), len(w.bodies(t, thread))
+
+	// A wrong slug reads nothing: it is refused first.
+	agent("send", "--conversation-id", thread, "--task", "Task 1").refused(t, codeTaskInvalid)
+	agent("send", "--to-did", w.to, "--subject", "Bad", "--body", "x", "--task", "-x").refused(t, codeTaskInvalid)
+	agent("ask", "--conversation-id", thread, "--body", "x", "--choice", "A", "--task", "x_y").refused(t, codeTaskInvalid)
+	for _, tc := range []struct{ body, code string }{
+		{"task: task-d13-28", codeTaskLineByHand},
+		{"  task: none\nmore", codeTaskLineByHand},
+		{"parent: " + thread, codeParentLineByHand},
+		{"state: working", codeWorkingLineByHand},
+		{"state: working on the fix", codeWorkingLineByHand},
+		{"state: read", codeReadLineByHand},
+	} {
+		agent("send", "--conversation-id", thread, "--body", tc.body).refused(t, tc.code)
+		agent("reply", words, "--body", tc.body).refused(t, tc.code)
+	}
+	agent("ask", "--conversation-id", thread, "--body", "parent: none", "--choice", "A").refused(t, codeParentLineByHand)
+	agent("ask", "--subject", "Lines", "--body", "task: task-d13-28", "--choice", "A").refused(t, codeTaskLineByHand)
+	agent("send", "--to-did", w.to, "--subject", "Lines", "--body", "state: read").refused(t, codeReadLineByHand)
+	if after := len(w.bodies(t, thread)); after != before {
+		t.Fatalf("a refused line sent mail: %d mails, had %d", after, before)
+	}
+	if after := threads(); after != nThreads {
+		t.Fatalf("a refused line opened a thread: %d threads, had %d", after, nThreads)
+	}
+
+	// Only the first line counts, and the other lines are not this check's:
+	// the same text after any other first line is a message.
+	agent("reply", words, "--body", "The fix is in.\ntask: task-d13-28").thread(t)
+	// The person's words are a message: never refused.
+	person("send", "--conversation-id", thread, "--body", "task: anything").thread(t)
+	person("send", "--conversation-id", thread, "--body", "state: working").thread(t)
+
+	// The stream bridge's own working and read lines go; its mark lets no
+	// task or parent line through.
+	t.Setenv(streamBridgeEnv, "1")
+	agent("send", "--conversation-id", thread, "--body", "state: working").thread(t)
+	agent("reply", words, "--body", "state: read").thread(t)
+	if got := w.bodies(t, thread); !reflect.DeepEqual(got[len(got)-2:], []string{"state: working", "state: read"}) {
+		t.Fatalf("the thread ends %q", got)
+	}
+	agent("send", "--conversation-id", thread, "--body", "task: task-d13-28").refused(t, codeTaskLineByHand)
+	agent("reply", words, "--body", "parent: none").refused(t, codeParentLineByHand)
+}

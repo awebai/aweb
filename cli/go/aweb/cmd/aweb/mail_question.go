@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -678,6 +679,13 @@ func newMailAskCmd() *cobra.Command {
 			}
 			if who.Outcome != "nearest_human" || who.HumanID == nil {
 				return refuse("no_person", "the person you answer to could not be established (%s), so the question was not sent", who.Reason)
+			}
+			into := conversationID
+			if into == "" {
+				into = unknownConversation
+			}
+			if err := handLineCheck(text, into, c.identity().id(), os.Getenv(streamBridgeEnv) == "1", func() (whoAnswer, error) { return who, nil }); err != nil {
+				return err
 			}
 			var messages []awid.InboxMessage
 			if conversationID != "" {
