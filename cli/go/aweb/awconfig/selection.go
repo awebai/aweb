@@ -94,7 +94,7 @@ func ResolveWorkspace(opts ResolveOptions) (*Selection, error) {
 			if identityErr == nil {
 				return finalizeStandaloneIdentitySelection(workingDir, identityHome, opts.ExternalIdentityHome, identity)
 			}
-			return nil, errors.New("current directory is not initialized for aw; run `aw init` here or start with `aw run <provider>` in a TTY")
+			return nil, errors.New("current directory is not initialized for aweb; join your team here with an invitation (`aweb team join`)")
 		}
 		return nil, fmt.Errorf("invalid worktree workspace: %w", err)
 	}
@@ -188,7 +188,7 @@ func decideWorkspaceSelection(facts workspaceSelectionFacts) (workspaceSelection
 	}
 	if membership == nil || strings.TrimSpace(membership.TeamID) == "" {
 		if facts.TeamState != nil && strings.TrimSpace(facts.TeamState.ActiveTeam) != "" {
-			return workspaceSelectionVerdict{}, fmt.Errorf("active team %q is not in memberships; run aw id team switch <valid-team>", facts.TeamState.ActiveTeam)
+			return workspaceSelectionVerdict{}, fmt.Errorf("active team %q is not in memberships; name one of this home's teams with --team NAME:DOMAIN", facts.TeamState.ActiveTeam)
 		}
 		return workspaceSelectionVerdict{}, errors.New("worktree workspace binding is missing active_team membership")
 	}
