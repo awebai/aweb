@@ -2,13 +2,8 @@
  *  may hold top-level threads with the person (`threads.topLevel: true`), from one discovery of the
  *  organisation's directory (its aweb-org.yaml as the workspace value, lib/organisation.mjs), and what of it
  *  was not read. `aweb org check` reads it from this host's cache (lib/org-souls.mjs); a spawn records the
-<<<<<<< HEAD
  *  agent's team's (`teamTopLevelThreads` in instance.json), and `oats instance upgrade --members`
  *  (`aweb refresh`) writes it again whenever it changed (lib/instance-upgrade.mjs).
-=======
- *  agent's team's (`teamTopLevelThreads` in instance.json). Only the spawn writes it: `oats instance
- *  upgrade --members` (`aweb refresh`) leaves it as it is.
->>>>>>> origin/one-organisation
  *
  *  The aweb client reads `teamTopLevelThreads` beside `topLevelThreads` from the agent's own instance.json:
  *  it refuses a new thread with the person that names no parent only for an agent whose soul says `false`
@@ -19,14 +14,10 @@ import { memberNameOf, teamKeyOf } from "./teams.mjs";
 import { soulHoldsTopLevelThreads } from "./top-level-threads.mjs";
 
 /** For each team but ADMIN that offers a soul, in the order of the workspace's `souls:`:
-<<<<<<< HEAD
  *  `{ holders: Set<soul name>, unread: Set<what was not read>, offers: Map<key, what is known of it> }`,
  *  each offer (`<repository name | package id>/<soul>`) with `{ holds }`, whether its soul, which was read, holds
  *  top-level threads, `{ unread }`, the place it may come from that was not read, or `{}`, a place that was read
  *  and has no such soul. A soul of the team that was read and
-=======
- *  `{ holders: Set<soul name>, unread: Set<what was not read> }`. A soul of the team that was read and
->>>>>>> origin/one-organisation
  *  says `threads.topLevel: true` is a holder; a place a soul of the team may come from that was not read
  *  (a member not confirmed, or one with a soul skipped; a package the lock does not hold, or one with a
  *  soul skipped) is named in `unread`, as "<repository key> (<reason>)" or "package <id> (<reason>)". */
@@ -48,19 +39,12 @@ export function teamSouls(discovery) {
     const from = key.slice(0, key.lastIndexOf("/"));
     for (const team of offer?.teams || []) {
       if (team === ADMIN) continue;
-<<<<<<< HEAD
       const row = answer.get(team) ?? { holders: new Set(), unread: new Set(), offers: new Map() };
-=======
-      const row = answer.get(team) ?? { holders: new Set(), unread: new Set() };
->>>>>>> origin/one-organisation
       answer.set(team, row);
       const soul = found.get(key);
       if (soul && soulHoldsTopLevelThreads(soul.definition)) row.holders.add(soul.name);
       else if (!soul && unreadFrom.has(from)) row.unread.add(unreadFrom.get(from));
-<<<<<<< HEAD
       row.offers.set(key, soul ? { holds: soulHoldsTopLevelThreads(soul.definition) } : unreadFrom.has(from) ? { unread: unreadFrom.get(from) } : {});
-=======
->>>>>>> origin/one-organisation
     }
   }
   return answer;
