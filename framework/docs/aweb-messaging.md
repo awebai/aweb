@@ -303,7 +303,7 @@ A native refusal is reported with its own code (`seat_binding_input`,
 `seat_binding_mismatch`, `seat_binding_unavailable`; a connect whose machine
 keeps no ID statement by the step's deadline is `machine_statement_missing`,
 which names `aweb wake service status` and `aweb wake service install`; one
-whose kept statement could not be checked by then is
+whose kept statement was not verified by then is
 `machine_statement_unverified`). The capability's own
 codes are:
 - `seat_settings_incomplete`, `seat_settings_not_host`,

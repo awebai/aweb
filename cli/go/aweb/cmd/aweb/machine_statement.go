@@ -157,11 +157,11 @@ func machineStatementMissing() error {
 }
 
 // machineStatementUnverified is the refusal when the machine keeps a
-// statement that could not be checked by the step's deadline: the reads its
-// check needs (its domain's _awid record, its registry's key) did not
-// answer in time. The wake service is not the cause.
+// statement that was not verified by the step's deadline. It says no more
+// than that: the check may have waited on its reads, or found the
+// statement unusable. The wake service renews it.
 func machineStatementUnverified() error {
-	return withErrorCode("machine_statement_unverified", errors.New("This machine keeps an ID statement, but it could not be checked in the time the agent's start has: its registry did not answer in time. Start the agent again."))
+	return withErrorCode("machine_statement_unverified", errors.New("This machine keeps an ID statement, but it could not be verified before the agent's start had to stop. Its wake service renews it: check that the wake service is running (aweb wake service status), then start the agent again."))
 }
 
 // machineStatementLate is the refusal of a wait cut at its step's deadline:
@@ -208,10 +208,9 @@ func (s *idStatementSource) awaitMachineStatement(ctx context.Context, teamRegis
 		check, cancel = context.WithDeadline(ctx, step)
 		defer cancel()
 	}
-	late := func() bool { return cut && !time.Now().Before(deadline) }
 	fmt.Fprintln(show, "Waiting for this machine's ID statement, which its wake service keeps.")
 	for {
-		if late() {
+		if cut && !time.Now().Before(deadline) {
 			return false, machineStatementLate()
 		}
 		select {
@@ -224,13 +223,17 @@ func (s *idStatementSource) awaitMachineStatement(ctx context.Context, teamRegis
 		s.mu.Lock()
 		_, kept, _ := s.machineStatement(check)
 		s.mu.Unlock()
-		if late() {
+		// One reading of the clock decides what this poll's answer allows:
+		// cut, an expired wait always refuses, and only the ordinary wait
+		// connects without a statement.
+		expired := !time.Now().Before(deadline)
+		if expired && cut {
 			return false, machineStatementLate()
 		}
 		if kept {
 			return true, nil
 		}
-		if !time.Now().Before(deadline) {
+		if expired {
 			fmt.Fprintln(show, "This machine keeps no ID statement, so the agent connects without one: where the team's service checks member standing, it refuses the agent's requests until the machine keeps one, and the agent then connects again by itself. Check that the wake service is running (aweb wake service status).")
 			return false, nil
 		}

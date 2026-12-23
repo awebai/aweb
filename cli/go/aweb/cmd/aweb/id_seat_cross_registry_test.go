@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -344,10 +346,80 @@ func TestASeatsGuardedConnectRefusesAStatementItCannotCheckByItsDeadline(t *test
 	if err := json.Unmarshal(run.stdout, &out); err != nil || run.exit == 0 {
 		t.Fatalf("connect after %s: exit %d; %s %s", took, run.exit, run.stdout, run.stderr)
 	}
-	if out.Error.Code != "machine_statement_unverified" || out.Error.Message != "This machine keeps an ID statement, but it could not be checked in the time the agent's start has: its registry did not answer in time. Start the agent again." {
+	if out.Error.Code != "machine_statement_unverified" || out.Error.Message != unverifiedStatement {
 		t.Fatalf("connect refused %+v", out.Error)
 	}
 	if took > 30*time.Second {
+		t.Fatalf("connect took %s, past its step's limit", took)
+	}
+	if connects := cross.serverReceipts(t, http.MethodPost, "/api/v1/connect"); len(connects) != before {
+		t.Fatalf("the service received a connect: %+v", connects[before:])
+	}
+}
+
+// unverifiedStatement is the refusal of a statement the machine keeps that
+// was not verified by the step's deadline, whatever kept it from verifying.
+const unverifiedStatement = "This machine keeps an ID statement, but it could not be verified before the agent's start had to stop. Its wake service renews it: check that the wake service is running (aweb wake service status), then start the agent again."
+
+// A statement record the machine keeps whose statement is unusable is
+// refused in the same words by the step's deadline, with the registry
+// answering every read: the refusal claims no cause it cannot know, and
+// the connect never reaches the service (review round 3 of aweb-aejk).
+func TestASeatsGuardedConnectRefusesAnUnusableStatementByItsDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	w, cross := newSplitSeatWorld(t, ctx, "AWEB_MEMBER_STANDING=true")
+	previous := machineStatementHome
+	machineStatementHome = func() (string, error) { return w.machine.Root, nil }
+	t.Cleanup(func() { machineStatementHome = previous })
+	previousPin := identityPinResolver
+	identityPinResolver = cross.stack.TXTResolver()
+	t.Cleanup(func() { identityPinResolver = previousPin })
+
+	binding, key, receipt, admitted := w.admittedByGuard(t, "61728394-a5b6-4c7d-8e8f-900112233445")
+	seat := binding["seat_home"].(string)
+	certificateID := admitted["admission"].(map[string]any)["certificate_id"].(string)
+	if run := w.guardedFetch(t, seat, certificateID, w.fetchEffect(t, binding, key, receipt, admitted)); run.exit != 0 {
+		t.Fatalf("fetch: exit %d; %s", run.exit, run.stdout)
+	}
+	// The machine keeps its statement, and then its statement is not one.
+	if _, err := keepMachineStatement(ctx, w.machine.Root, cross.stack.TXTResolver()); err != nil {
+		t.Fatalf("the machine keeps its statement: %v", err)
+	}
+	path := filepath.Join(w.machine.Root, standinghome.MachineStatementFile)
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, err := standinghome.ReadMachineStatement(w.machine.Root)
+	if err != nil || kept == nil {
+		t.Fatalf("the kept statement: %+v, %v", kept, err)
+	}
+	kept.Statement = json.RawMessage(`{"unusable":true}`)
+	raw, err := json.Marshal(kept)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, info.Mode().Perm()); err != nil {
+		t.Fatal(err)
+	}
+
+	file := w.connectEffect(t, binding, key, receipt, admitted, w.binding.Team.APIBase)
+	before := len(cross.serverReceipts(t, http.MethodPost, "/api/v1/connect"))
+	t.Setenv(stepLimitEnvVar, "25000")
+	started := time.Now()
+	run := w.guardedConnect(t, seat, w.binding.Team.APIBase, file)
+	took := time.Since(started)
+	var out struct {
+		Error struct{ Code, Message string } `json:"error"`
+	}
+	if err := json.Unmarshal(run.stdout, &out); err != nil || run.exit == 0 {
+		t.Fatalf("connect after %s: exit %d; %s %s", took, run.exit, run.stdout, run.stderr)
+	}
+	if out.Error.Code != "machine_statement_unverified" || out.Error.Message != unverifiedStatement {
+		t.Fatalf("connect refused %+v", out.Error)
+	}
+	if took > 25*time.Second {
 		t.Fatalf("connect took %s, past its step's limit", took)
 	}
 	if connects := cross.serverReceipts(t, http.MethodPost, "/api/v1/connect"); len(connects) != before {
