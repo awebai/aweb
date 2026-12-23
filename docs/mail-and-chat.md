@@ -418,8 +418,9 @@ metadata, and `encrypted`:
 `encrypted` is true when any mail of the conversation is end-to-end encrypted,
 whichever page is returned and however long the conversation is: the same
 test the server applies to a live draft. A client decides from it whether to
-encrypt a continuation and whether to send a draft. A server without the field
-predates it; read the returned page then.
+encrypt a continuation and whether to send a draft, so it needs only one row:
+`aweb` asks `?order=desc&limit=1`. A server without the field predates it;
+`aweb` then asks for the latest 500 and reads that page.
 
 To open the recent end of a long conversation, request `?order=desc&limit=50`.
 Use its `next_cursor` with `order=desc` to load older history. Save its
