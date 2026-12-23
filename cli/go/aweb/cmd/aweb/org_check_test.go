@@ -237,14 +237,9 @@ func TestOrgCheckWarnsForATeamNoSoulOfWhichMayHoldTopLevelThreads(t *testing.T) 
 	gitIn(seed, "add", "-A")
 	gitIn(seed, "commit", "-qm", "souls")
 	gitIn(seed, "push", "-q", bare, "HEAD:main")
-<<<<<<< HEAD
 	definition := "organization: acme.com\nrepositories: [file://" + bare + "]\nteams:\n  admin: {}\n" +
 		"  product: { souls: [souls/helper] }\n  coordination: { souls: [souls/helper, souls/coord] }\n  quiet: {}\n"
 	c.write(t, "aweb-org.yaml", definition)
-=======
-	c.write(t, "aweb-org.yaml", "organization: acme.com\nrepositories: [file://"+bare+"]\nteams:\n  admin: {}\n"+
-		"  product: { souls: [souls/helper] }\n  coordination: { souls: [souls/helper, souls/coord] }\n  quiet: {}\n")
->>>>>>> origin/one-organisation
 	env := []string{"PATH=" + c.path + string(os.PathListSeparator) + filepath.Dir(gitPath), "HOME=" + filepath.Join(base, "home"),
 		"OATS_REMOTE_CACHE=" + filepath.Join(base, "cache"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
 
@@ -256,7 +251,6 @@ func TestOrgCheckWarnsForATeamNoSoulOfWhichMayHoldTopLevelThreads(t *testing.T) 
 		t.Fatalf("not read yet: exit %d, %q, %q", code, out, errOut)
 	}
 
-<<<<<<< HEAD
 	// The same for the warm coordinator that a team names.
 	teams := "organization: acme.com\nrepositories: [file://" + bare + "]\nteams:\n  admin: {}\n  coordination: { souls: [souls/helper, souls/coord], warm-coordinator: %s }\n"
 	c.write(t, "aweb-org.yaml", fmt.Sprintf(teams, "souls/coord"))
@@ -266,8 +260,6 @@ func TestOrgCheckWarnsForATeamNoSoulOfWhichMayHoldTopLevelThreads(t *testing.T) 
 	}
 	c.write(t, "aweb-org.yaml", definition)
 
-=======
->>>>>>> origin/one-organisation
 	// A read of the souls by the framework, online, as a start makes.
 	reader := exec.CommandContext(t.Context(), c.framework.Node, c.framework.Launcher, "souls", "--json")
 	reader.Dir, reader.Env = c.dir, env
@@ -285,7 +277,6 @@ func TestOrgCheckWarnsForATeamNoSoulOfWhichMayHoldTopLevelThreads(t *testing.T) 
 		!strings.Contains(out, `"top_level_threads":{"teams":[{"team":"product","topLevelThreads":false},{"team":"coordination","topLevelThreads":true}]}`) {
 		t.Fatalf("read --json: exit %d, %q, %q", code, out, errOut)
 	}
-<<<<<<< HEAD
 
 	// A warm coordinator is a soul of the team, and one that may hold
 	// top-level threads.
@@ -318,6 +309,4 @@ func TestOrgCheckWarnsForATeamNoSoulOfWhichMayHoldTopLevelThreads(t *testing.T) 
 	if code != 2 || !strings.HasPrefix(out, "aweb-org.yaml:5  ") || !strings.Contains(out, "souls/nobody") {
 		t.Fatalf("a warm coordinator that is no soul of the team: exit %d, %q", code, out)
 	}
-=======
->>>>>>> origin/one-organisation
 }
