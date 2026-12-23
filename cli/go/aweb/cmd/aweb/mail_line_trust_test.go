@@ -94,22 +94,14 @@ func TestOnlyALineThatCountsIsHidden(t *testing.T) {
 	// The inbox shows the changed mail and marks it read; it marks the line
 	// read as a line. A page of one, the newest mail, marks only it.
 	page := h.personText("inbox", "--limit", "1").ok(t)
-<<<<<<< HEAD
-	if !strings.Contains(page, "state: working") || !strings.Contains(page, "MAILS: 1") {
-=======
 	if !strings.Contains(page, "state: working") || !strings.Contains(page, "1 new message:") {
->>>>>>> origin/one-organisation
 		t.Fatalf("the inbox page of one: want the changed mail:\n%s", page)
 	}
 	if got := countOnly(t, h.person("inbox", "--count-only")); got != 1 {
 		t.Fatalf("the person's unread mail after the page of one: %d; want 1, the first message", got)
 	}
 	inboxText := h.personText("inbox").ok(t)
-<<<<<<< HEAD
-	if strings.Contains(inboxText, "Let me look.") || !strings.Contains(inboxText, "The first message.") || !strings.Contains(inboxText, "MAILS: 1") {
-=======
 	if strings.Contains(inboxText, "Let me look.") || !strings.Contains(inboxText, "The first message.") || !strings.Contains(inboxText, "1 new message:") {
->>>>>>> origin/one-organisation
 		t.Fatalf("the inbox text: want the first message, and not the line:\n%s", inboxText)
 	}
 	if got := countOnly(t, h.person("inbox", "--count-only")); got != 0 {
