@@ -19,7 +19,6 @@ from redis.asyncio import Redis
 
 from aweb.agent_wake import AgentWakeHub, AgentWakePublisher
 from aweb.attachments import AttachmentBackend
-from aweb.config import require_member_standing
 from aweb.db import DatabaseInfrastructure
 from aweb.federation.activation import (
     FederationAuthorityActivation,
@@ -232,10 +231,9 @@ async def start_native_resources(
             await start_agent_wakes(api_app, redis)
             resources.agent_wake_publisher = api_app.state.agent_wake_publisher
             resources.agent_wake_hub = api_app.state.agent_wake_hub
-            if require_member_standing():
-                authority = MailChangeReadBudget()
-                api_app.state.mail_change_authority = authority
-                cleanup.push_async_callback(authority.close)
+            authority = MailChangeReadBudget()
+            api_app.state.mail_change_authority = authority
+            cleanup.push_async_callback(authority.close)
             resources._stage = ResourceStartupStage.MCP
             resources.mcp_app = mcp_factory(resources)
             if not isinstance(resources.mcp_app, ManagedMCPApp):

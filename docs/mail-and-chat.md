@@ -1381,7 +1381,9 @@ message, using the admitted identity rather than a display alias.
 
 ### Passive participant mail changes
 
-A client acting for a current standing person can opt in to
+A client acting for a current team person, admitted by the team-certificate
+check in force (its standing statement after the cutover, the per-request
+check before it), can opt in to
 `GET /v1/messages/changes?deadline=<RFC3339>&after=<cursor>` at the selected
 team's service. It uses the exact admitted and published team certificate.
 The connection announces `ready` after its listener and authority checks.
