@@ -308,10 +308,8 @@ test("a hosted seat a machine started on its owner's act: its own record says wh
   } } : nativeSuccess(argv);
   const admission = { team_id: binding.team.id, registry_url: "https://registry.example", member_did_key: MEMBER, certificate_id: CERTIFICATE, certificate_sha256: "0".repeat(64) };
 
-  // Not admitted: no member to remove, and the home goes.
-  const refused = retire(h, asked, { env, answer: says({ status: "not_admitted", code: "name_taken" }) });
-  assert.deepEqual([refused.ran, refused.meta], [[outcome], { retired: true }]);
   // Admitted: the member its record names leaves through the team's service.
+  writeFileSync(invitation, "the invitation the start wrote");
   const member = retire(h, asked, { env, answer: says({ status: "admitted", admission }) });
   assert.deepEqual([member.ran, member.meta], [[outcome, leave], { retired: true }]);
   // A record that cannot say, or an answer that is not this attempt's, keeps the home.
@@ -323,6 +321,14 @@ test("a hosted seat a machine started on its owner's act: its own record says wh
   const held = retire(h, asked, { env, answer: () => ({ status: 1, json: { error: { code: "seat_binding_unavailable", message: "the seat home is held" } } }) });
   assert.equal(held.meta.reason, "seat_admission_unsettled");
   assert.match(held.warning, /the seat home is held.*home is kept/);
+  // None of those touched the invitation the start wrote for the seat.
+  assert.equal(existsSync(invitation), true);
+  // Not admitted: no member to remove, the home goes, and that invitation with it.
+  const refused = retire(h, asked, { env, answer: says({ status: "not_admitted", code: "name_taken" }) });
+  assert.deepEqual([refused.ran, refused.meta], [[outcome], { retired: true }]);
+  assert.equal(existsSync(invitation), false);
+  // One whose invitation is already gone retires the same.
+  assert.deepEqual(retire(h, asked, { env, answer: says({ status: "not_admitted" }) }).meta, { retired: true });
   // A hosted seat no act started is asked nothing, as before.
   const ordinary = retire(h, asked, { env: { OATS_SETTINGS: "{}" } });
   assert.deepEqual([ordinary.ran, ordinary.meta], [[], { retired: false, reason: "seat_admission_unsettled" }]);

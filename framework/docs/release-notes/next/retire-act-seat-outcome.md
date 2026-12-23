@@ -7,7 +7,8 @@
   home (`seat_admission_unsettled`), and the owner's next start of that
   name was refused `E_INSTANCE_NAME_TAKEN`. Retire now asks the seat's own
   record whether it was admitted (`aweb id team accept-invitation
-  --outcome`, which sends nothing): `not_admitted` removes the home;
+  --outcome`, which sends nothing): `not_admitted` removes the home, and
+  the invitation file the start wrote for the seat;
   `admitted` releases the member through the team's service; anything else
   keeps the home as before. A seat that no act started, and every team that
   is not hosted, retire exactly as before. Needs a client that has

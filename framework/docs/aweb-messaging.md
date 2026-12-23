@@ -461,8 +461,10 @@ seat identity home.
   `aweb id team accept-invitation --outcome`, on the start's own intent,
   which reads the record and sends nothing. `not_admitted` (the seat kept no
   request, or the service refused the one it sent) leaves no member to
-  release: retire is done and the kernel removes the home, so the owner's
-  next start of that name is a new one. `admitted` names the member, which
+  release: retire removes the invitation file the start wrote for the seat
+  (the path its pinned intent names, outside the home), retire is done and
+  the kernel removes the home, so the owner's next start of that name is a
+  new one. `admitted` names the member, which
   is released as above. `unknown`, an answer that is not this attempt's, or
   no answer keeps the home (`seat_admission_unsettled`). A hosted seat that
   no act started is asked nothing and keeps its home, as before.
