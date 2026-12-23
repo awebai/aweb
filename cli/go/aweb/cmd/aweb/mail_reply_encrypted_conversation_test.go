@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
 // A reply takes its encryption from its conversation, as `mail send
@@ -120,5 +123,87 @@ func TestMailReplyReadsTheWholeConversationsEncryption(t *testing.T) {
 	}
 	if got := received(t, ctx, bob, decodeSend(t, sealed).MessageID); got.ContentMode != awid.ContentModeEncryptedV2 || got.Body != "sealed reply" {
 		t.Fatalf("the reply in a conversation whose encrypted mail is older than the latest 500 reached bob as %+v", got)
+	}
+}
+
+// A seat with no active encryption key cannot encrypt, so in a conversation
+// that holds an encrypted mail its reply, its `send --conversation-id` and its
+// state line are refused, rather than falling back to plaintext (docs/mail-and-chat.md, "the
+// reply fails rather than falling back to plaintext"): nothing is sent, and
+// the refusal says why and that --plaintext sends server-readable text. With
+// --plaintext the mail goes, plaintext. In a plaintext conversation it goes,
+// with no notice.
+func TestASeatWithNoEncryptionKeyIsRefusedInAnEncryptedConversation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	bin := buildAweb(t, ctx)
+	w := newTeamWorld(t, ctx)
+	alice, _, _ := keyedMember(t, ctx, w, "alice")
+	_, _, bob := keyedMember(t, ctx, w, "bob")
+	run := func(args ...string) awebRun {
+		t.Helper()
+		full := append([]string{"--identity-home", alice.Root, "--team", w.teamID, "mail"}, append(args, "--json")...)
+		return runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil, full...)
+	}
+	sealed, err := bob.SendMessage(ctx, &awid.SendMessageRequest{ToAlias: "alice", Subject: "sealed", Body: "secret", EncryptE2EE: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := bob.SendMessage(ctx, &awid.SendMessageRequest{ConversationID: sealed.ConversationID, Body: "and this?", Priority: awid.PriorityNormal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	open, err := bob.SendMessage(ctx, &awid.SendMessageRequest{ToAlias: "alice", Subject: "open", Body: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Alice keeps her old key, so she still opens the sealed mail, and has
+	// none active to encrypt with.
+	keyring := filepath.Join(alice.Root, standinghome.KeyringFile)
+	state, err := awconfig.LoadEncryptionKeyStateFrom(keyring)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.ActiveKeyID = ""
+	if err := awconfig.SaveEncryptionKeyStateTo(keyring, state); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, args := range [][]string{
+		{"reply", plain.MessageID, "--body-file", bodyFile(t, "refused")},
+		{"reply", sealed.MessageID, "--body-file", bodyFile(t, "refused")},
+		{"send", "--conversation-id", sealed.ConversationID, "--body-file", bodyFile(t, "refused")},
+		{"state", "working", "--conversation-id", sealed.ConversationID},
+	} {
+		r := run(args...)
+		if r.exit == 0 || !strings.Contains(string(r.stdout), `"code":"encrypted_conversation_needs_key"`) ||
+			!strings.Contains(string(r.stdout), "this conversation is end-to-end encrypted, and this identity has no local encryption key") ||
+			!strings.Contains(string(r.stdout), "--plaintext sends server-readable text into it on purpose") {
+			t.Fatalf("%v: exit %d; stdout=%s stderr=%s", args, r.exit, r.stdout, r.stderr)
+		}
+	}
+	page, err := bob.MailConversationWithParams(ctx, awid.MailConversationParams{ConversationID: sealed.ConversationID, Limit: 10})
+	if err != nil || len(page.Messages) != 2 {
+		t.Fatalf("a refused mail reached the conversation: %d mails, %v", len(page.Messages), err)
+	}
+
+	for _, c := range []struct {
+		args []string
+		body string
+	}{
+		{[]string{"reply", plain.MessageID, "--plaintext", "--body-file", bodyFile(t, "readable, on purpose")}, "readable, on purpose"},
+		{[]string{"send", "--conversation-id", sealed.ConversationID, "--plaintext", "--body-file", bodyFile(t, "this too")}, "this too"},
+		{[]string{"reply", open.MessageID, "--body-file", bodyFile(t, "hello back")}, "hello back"},
+	} {
+		r := run(c.args...)
+		if r.exit != 0 {
+			t.Fatalf("%v: exit %d; stdout=%s stderr=%s", c.args, r.exit, r.stdout, r.stderr)
+		}
+		if c.body == "hello back" && strings.Contains(string(r.stderr), "Note:") {
+			t.Fatalf("a reply in a plaintext conversation has a notice: %s", r.stderr)
+		}
+		if got := received(t, ctx, bob, decodeSend(t, r).MessageID); got.ContentMode == awid.ContentModeEncryptedV2 || got.Body != c.body {
+			t.Fatalf("%v reached bob as %+v", c.args, got)
+		}
 	}
 }
