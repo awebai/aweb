@@ -85,3 +85,17 @@ func heldTeams(home string) ([]HeldTeam, error) {
 	}
 	return teams, nil
 }
+
+// FoundedMainTeam is the main team of the completed founding in home, the
+// team a founder's commands act on when no team is named. It takes no
+// founder lock and opens no key; a home that holds no main team's key
+// answers "".
+func FoundedMainTeam(home string) (string, error) {
+	teams, err := heldTeams(home)
+	for _, team := range teams {
+		if _, name, _ := awid.ParseTeamID(team.TeamID); name == MainTeam {
+			return team.TeamID, nil
+		}
+	}
+	return "", err
+}
