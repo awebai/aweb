@@ -108,9 +108,18 @@ An input for a method whose standard input is closed is refused
   that arrives after the command has ended is refused `login_ended`, even
   if a status still says `running` for the moment the machine takes to ask
   the harness what came of it.
+- A group is signalled only while the command that leads it has ended or
+  runs and has not yet been collected by the machine, so that the group's
+  id cannot have become another process's: the machine sees the command's
+  end first, ends what is left of the group, and only then collects the
+  command. After that no group is signalled.
+- The text is gone at the 15-minute limit also when the command had ended
+  by itself a moment before and the machine was still asking the harness
+  what came of it; the sign-in keeps its own outcome.
 - The group is a guarantee on macOS and Linux, where the wake service is
-  installed. A machine on Windows ends the command alone, at once, and not
-  what the command started.
+  installed. A machine on Windows, or one that cannot see a command's end
+  before collecting it, ends the command alone and not what the command
+  started, and says so in the wake service's log.
 - An input or a cancel for a sign-in whose command has ended is refused
   `login_ended`.
 - The machine keeps the last 64 KiB of a command's text.

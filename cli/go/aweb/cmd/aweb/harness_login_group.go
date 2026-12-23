@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build linux || darwin
 
 package main
 
@@ -17,14 +17,16 @@ func ownProcessGroup(command *exec.Cmd, terminal bool) {
 	}
 }
 
-// signalStarted signals the process group this machine started as command:
-// the command and what it started, and nothing else.
-func signalStarted(command *exec.Cmd, signal syscall.Signal) error {
+// signalGroup signals the process group this machine started as command:
+// the command and what it started. It is only for harnessLogin.signal,
+// which sends it while the command has not been collected, so that the
+// group's id is still this machine's.
+func signalGroup(command *exec.Cmd, signal syscall.Signal) error {
 	return syscall.Kill(-command.Process.Pid, signal)
 }
 
 // startedGone reports whether nothing is left of the process group this
-// machine started as command.
+// machine started as command. It sends no signal.
 func startedGone(command *exec.Cmd) bool {
 	return errors.Is(syscall.Kill(-command.Process.Pid, 0), syscall.ESRCH)
 }

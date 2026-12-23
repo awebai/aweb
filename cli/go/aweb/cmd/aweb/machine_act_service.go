@@ -342,7 +342,7 @@ func (l *machineActLoop) round(ctx context.Context) time.Duration {
 		if err != nil {
 			return failed(err)
 		}
-		l.logins = newHarnessLogins(harnessSignIns, userHome, l.now)
+		l.logins = newHarnessLogins(harnessSignIns, userHome, l.now, l.logf)
 	}
 	if l.acts == nil || l.acts.directory != record.Directory {
 		service := record.ServiceURL
