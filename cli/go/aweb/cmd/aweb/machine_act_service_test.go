@@ -3,13 +3,20 @@
 package main
 
 import (
+	"cmp"
 	"context"
+	"crypto/ecdh"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -105,6 +112,9 @@ type actRelay struct {
 	confirm bool
 	again   int
 	fail    int
+	// never are request_ids whose answers it does not confirm: what it
+	// could not handle now.
+	never map[string]bool
 	// What it was given.
 	statements []awid.MachineActList
 	answers    [][]awid.MachineActAnswer
@@ -126,8 +136,15 @@ func (r *actRelay) serve(w http.ResponseWriter, req *http.Request) {
 		Signature string         `json:"signature"`
 		Answers   []signedAnswer `json:"answers"`
 	}
-	if req.Method != http.MethodPost || req.URL.Path != machineActsPath || json.NewDecoder(req.Body).Decode(&body) != nil {
+	sent, err := io.ReadAll(req.Body)
+	if err != nil || req.Method != http.MethodPost || req.URL.Path != machineActsPath || json.Unmarshal(sent, &body) != nil {
 		http.Error(w, `{"error":{"code":"bad_request"}}`, http.StatusBadRequest)
+		return
+	}
+	// The contract's bound of one call, which a service refuses past.
+	if len(sent) > awid.MachineActCallMaxBytes || len(body.Answers) > awid.MachineActCallMaxAnswers {
+		r.t.Errorf("a call of %d bytes with %d answers is over the bound", len(sent), len(body.Answers))
+		http.Error(w, `{"code":"too_large"}`, http.StatusRequestEntityTooLarge)
 		return
 	}
 	list, err := awid.VerifyMachineActList(body.Statement, body.Signature, r.machineKeyDID)
@@ -145,7 +162,7 @@ func (r *actRelay) serve(w http.ResponseWriter, req *http.Request) {
 			continue
 		}
 		given = append(given, *answer)
-		if r.confirm && answer.RequestID != "" {
+		if r.confirm && answer.RequestID != "" && !r.never[answer.RequestID] {
 			confirmed = append(confirmed, answer.RequestID)
 		}
 	}
@@ -432,5 +449,125 @@ func TestAMachineWithAServiceAndNoDirectoryAsksAndAnswers(t *testing.T) {
 	loop.round(ctx)
 	if state.Directory != made || !state.OwnDefinition || !strings.Contains(machineActsLines(state), "one this machine made itself") {
 		t.Fatalf("its status is %+v: %q", state, machineActsLines(state))
+	}
+}
+
+// TestAMachineGivesItsAnswersWithinTheCallsBound: one call holds at most
+// 1 MiB and 50 answers (docs/machine-act.md). A machine with more to give
+// than that gives the oldest first and the rest in the calls after, at once
+// while the service confirms what it is given and at the service's pace when
+// it confirms nothing, and an answer the service does not confirm goes
+// again without holding the others back.
+func TestAMachineGivesItsAnswersWithinTheCallsBound(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newActWorld(t, ctx)
+	relay := newActRelay(t, w.machineKeyDID)
+	if _, err := writeActService(w.machine.Root, relay.server.URL, w.acts.directory, false); err != nil {
+		t.Fatal(err)
+	}
+	loop, _ := w.loop(w.machine.Root)
+	ordered := func(given []awid.MachineActAnswer) bool {
+		return slices.IsSortedFunc(given, func(a, b awid.MachineActAnswer) int {
+			return cmp.Or(strings.Compare(a.AnsweredAt, b.AnsweredAt), strings.Compare(a.RequestID, b.RequestID))
+		})
+	}
+	round := func(what string, want time.Duration) []awid.MachineActAnswer {
+		t.Helper()
+		if wait := loop.round(ctx); wait != want {
+			t.Fatalf("%s: asks again after %s, want %s", what, wait, want)
+		}
+		_, given := relay.calls()
+		if !ordered(given) {
+			t.Fatalf("%s: gave its answers out of order", what)
+		}
+		return given
+	}
+	ids := func(given []awid.MachineActAnswer) []string {
+		out := []string{}
+		for _, answer := range given {
+			out = append(out, answer.RequestID)
+		}
+		return out
+	}
+
+	// Twenty-four describes of a machine with many agents: each answer is near
+	// the most a sealed body holds, and together they are over 1 MiB.
+	many := make([]map[string]any, 0, 400)
+	for i := 0; i < 400; i++ {
+		many = append(many, w.here(fmt.Sprintf("dev-%03d-%s", i, strings.Repeat("x", 40)), "developer", "codex", w.team(), true))
+	}
+	w.status(many...)
+	describes := []signedMachineAct{}
+	for i := 0; i < 24; i++ {
+		page, err := ecdh.X25519().GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		describes = append(describes, w.signed(w.ownerKey, w.act("machine.describe", map[string]any{"reply_key": base64.RawStdEncoding.EncodeToString(page.PublicKey().Bytes())}, nil)))
+	}
+	relay.set(func(r *actRelay) { r.acts = describes })
+	round("with twenty-four acts to answer", 0)
+	relay.set(func(r *actRelay) { r.acts = nil })
+	// The service confirms nothing: the machine gives what fits, oldest
+	// first, and waits as the service says, though more is left.
+	first := round("a call that confirmed nothing", 7*time.Second)
+	total := 0
+	for _, answer := range first {
+		if answer.Outcome != awid.MachineActAnswered || answer.Sealed == "" {
+			t.Fatalf("a describe answered %+v", answer)
+		}
+		total += len(answer.Sealed)
+	}
+	if len(first) == 0 || len(first) >= 24 || total < awid.MachineActCallMaxBytes*3/4 {
+		t.Fatalf("one call gave %d of twenty-four answers, %d bytes sealed", len(first), total)
+	}
+	if again := round("the same call again", 7*time.Second); !slices.Equal(ids(again), ids(first)) {
+		t.Fatalf("an unconfirmed call gave %v, then %v", ids(first), ids(again))
+	}
+	// It confirms: the rest follow at once, and then nothing is left.
+	relay.set(func(r *actRelay) { r.confirm = true })
+	given := map[string]bool{}
+	for _, id := range ids(round("a call the service confirmed, with more left", 0)) {
+		given[id] = true
+	}
+	rest := round("the call with the rest", 7*time.Second)
+	for _, id := range ids(rest) {
+		if given[id] {
+			t.Fatalf("a confirmed answer was given again: %s", id)
+		}
+		given[id] = true
+	}
+	if len(given) != 24 || len(round("with nothing left", 7*time.Second)) != 0 {
+		t.Fatalf("the service was given %d of twenty-four answers", len(given))
+	}
+
+	// Fifty-five small answers, one of which the service does not confirm:
+	// fifty go, then the rest with the one again, and only it after.
+	w.status()
+	stops := []signedMachineAct{}
+	for i := 0; i < 55; i++ {
+		stops = append(stops, w.signed(w.ownerKey, w.stop(nil)))
+	}
+	relay.set(func(r *actRelay) { r.acts, r.confirm = stops, false })
+	round("with fifty-five acts to answer", 0)
+	relay.set(func(r *actRelay) { r.acts = nil })
+	fifty := round("a call that confirmed nothing", 7*time.Second)
+	if len(fifty) != awid.MachineActCallMaxAnswers {
+		t.Fatalf("one call gave %d answers", len(fifty))
+	}
+	stuck := fifty[0].RequestID
+	relay.set(func(r *actRelay) { r.confirm, r.never = true, map[string]bool{stuck: true} })
+	if again := round("fifty, all but one confirmed", 0); !slices.Equal(ids(again), ids(fifty)) {
+		t.Fatalf("gave %v, then %v", ids(fifty), ids(again))
+	}
+	if six := round("the rest, with the unconfirmed one", 7*time.Second); len(six) != 6 || six[0].RequestID != stuck {
+		t.Fatalf("after fifty gave %v", ids(six))
+	}
+	if one := round("the unconfirmed one alone", 7*time.Second); len(one) != 1 || one[0].RequestID != stuck {
+		t.Fatalf("with one unconfirmed gave %v", ids(one))
+	}
+	if ran := w.runs(); ran != nil {
+		t.Fatalf("describes and refused stops ran %q", ran)
 	}
 }

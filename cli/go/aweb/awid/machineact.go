@@ -311,6 +311,14 @@ type MachineActAnswer struct {
 // MachineActSealedMax is the most a sealed body holds before it is sealed.
 const MachineActSealedMax = 64 << 10
 
+// The bound of one call a machine makes to its act service: the bytes of
+// its body as sent, and the answers it carries. The machine keeps under
+// both, and a service refuses a call over either.
+const (
+	MachineActCallMaxBytes   = 1 << 20
+	MachineActCallMaxAnswers = 50
+)
+
 // validMachineActSealed reports whether sealed has a seal's shape: unpadded
 // standard base64 of a sender's key, a tag and at most MachineActSealedMax
 // bytes.
