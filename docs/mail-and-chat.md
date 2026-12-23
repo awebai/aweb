@@ -653,6 +653,60 @@ so in one line. A thread that only points into a loop keeps its parent. When a
 parent thread is private to other participants, the client has no evidence
 about that parent's links.
 
+### The state of a thread
+
+The [thread rules](../framework/docs/aweb-threads.md#the-quiet-lines-a-threads-state-a-thread-that-starts-a-threads-title)
+define the `state: ` line, with which an agent says what is next in a thread
+with the person while no turn of its own runs, and the `dropped: ` line,
+with which it says why the thread's matter was dropped.
+
+On read, `thread.state` is
+`{"word": "waiting"|"idle", "note": ..., "message_id": ..., "on": {"kind": ..., "id": ...} | null}`:
+the newest state line of these two words that counts. `note` is absent when
+the line has none, and the field is absent when no line counts. `on` is what a
+waiting line names: its second line, with the white space at both ends taken
+off, is `on: ` and `thread:<conversation_id>`, `agent:<name>` or `task:<slug>`,
+in the forms that the thread rules give; every later line is dropped.
+`on` is `null` for `idle`, for a waiting line from before the second line, and
+for a second line that is missing, of another form, or `on: task:none`. A line counts when both
+hold:
+
+- It is verified (`verified` or `verified_custodial`), and its signature
+  binds its body, as for a parent line.
+- Its sender is a party of the thread that is not the person, and it is to
+  the other party. The person is the `human_id` of `aweb who`, read once for
+  a command when a thread holds a line, or else the one asked by a verified
+  question of the thread. Where the person or the thread's two parties
+  cannot be established, only the reader's own lines count.
+
+A `working` or `read` line, a line with another word, the person's mail and
+an act never count, and they leave the field as it is. A line whose
+verification is not settled, or failed, is not counted: the newest verified
+line before it holds.
+
+`thread.state_check` is `{"message_id": ..., "status": "unavailable"}`, in the
+shape of `parent_check`: the newest line of these two words that would count
+by what it claims is `verification_stale`, because its sender's evidence could
+not be got now (DNS, the registry's route, its refusal or its rate limit). The
+state above it may be out of date; the older verified `state` stays. A later
+verified line removes it, and it is absent when nothing is pending. A proven
+failure (`failed`, `identity_mismatch`), an unsigned mail and a legacy one are
+never a check: such a line does not count, and nothing marks it.
+
+Both fields are in every output that prints the thread state, as the parent
+fields are (`mail show --json`, `mail threads --state --json`, and the answers
+of `ask`, `answer`, `withdraw`, `resolve` and `reopen`). The text says each in
+one line: `State: waiting <note> (message <id>)`, and `State line <id> could
+not be verified now (unavailable), so the state may be out of date.`
+
+`thread.dropped` is `{"reason": ..., "message_id": ...}`, or `null`: the
+newest dropped line that counts, by the same two conditions. The reason is
+the rest of the line's first line after `dropped: `, with the white space at
+both ends taken off, cut at 120 characters; later lines are dropped, CRLF
+counts as LF, and a line with no reason is no line. The person's mail that
+starts with `dropped: ` is a message. The field is in the same outputs, and
+the text says it in one line: `Dropped: <reason> (message <id>)`.
+
 ### Questions in a thread
 
 An agent asks the person it answers to a question with up to five choices. The
