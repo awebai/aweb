@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"io"
-	"io/fs"
 	"os"
 	"os/exec"
 	"os/user"
@@ -353,13 +352,14 @@ func (l *harnessLogins) command(ctx context.Context, argv []string) *exec.Cmd {
 	return command
 }
 
-// harnessInstalled reports whether the command named name is on this
-// machine as its wake service would run it: on the service's PATH, or at
-// its path. Nothing is run. It is the one way this machine tells that a
-// harness is not installed, for a sign-in and for what it says it can start.
+// harnessInstalled reports whether the command named name is one this
+// machine's wake service would start: found as the service starts a
+// command, on its PATH or at its path, and executable. Nothing is run. It
+// is the one way this machine tells that a harness is not installed, for a
+// sign-in and for what it says it can start.
 func harnessInstalled(name string) bool {
 	_, err := exec.LookPath(name)
-	return !errors.Is(err, exec.ErrNotFound) && !errors.Is(err, fs.ErrNotExist)
+	return err == nil
 }
 
 // installed reports whether harness is one this machine signs in and its

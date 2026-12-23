@@ -63,10 +63,12 @@ func standInLogins(t *testing.T) *harnessLogins {
 		status:  []string{"aweb-standin-absent-harness", "status"}, logout: []string{"aweb-standin-absent-harness", "logout"},
 	}
 	broken := commands("waits", false)
-	broken.methods["account"] = harnessMethod{command: []string{filepath.Join(filepath.Dir(program), "not-a-program"), "login"}}
+	broken.methods["account"] = harnessMethod{command: []string{filepath.Join(filepath.Dir(program), "no-interpreter"), "login"}}
+	unrunnable := commands("waits", false)
+	unrunnable.methods["account"] = harnessMethod{command: []string{filepath.Join(filepath.Dir(program), "not-a-program"), "login"}}
 	logins := newHarnessLogins(map[string]harnessCommands{
 		"standin": commands("signin", true), "device": commands("waits", false), "environment": commands("environment", false),
-		"terminal": terminal, "noterminal": commands("terminal", false), "held": held, "absent": absent, "broken": broken,
+		"terminal": terminal, "noterminal": commands("terminal", false), "held": held, "absent": absent, "broken": broken, "unrunnable": unrunnable,
 		"forks": commands("forks", false), "forksterminal": forksTerminal, "stubborn": commands("stubborn", false), "leaves": leaves, "leavespipes": leavesPipes,
 	}, canonicalDir(t), time.Now, t.Logf)
 	t.Cleanup(logins.stop)
@@ -467,7 +469,7 @@ func TestAHarnessThatIsNotInstalledIsSaidToBe(t *testing.T) {
 		t.Helper()
 		var failure harnessFailure
 		if !errors.As(err, &failure) || string(failure) != code {
-			t.Fatalf("%s: %v, want the failure %s", what, err, code)
+			t.Errorf("%s: %v, want the failure %s", what, err, code)
 		}
 	}
 	_, err := logins.start(t.Context(), loginOwner, "absent", "account", true)
@@ -484,9 +486,24 @@ func TestAHarnessThatIsNotInstalledIsSaidToBe(t *testing.T) {
 			t.Errorf("installed(%s) is %v", harness, got)
 		}
 	}
-	// A command that is there and cannot be run is another failure.
+	// A file that is there and is not a command this machine would run is
+	// not an installed harness: one that may not be executed, and one that
+	// is found only because the PATH names the directory the service is in.
+	_, err = logins.start(t.Context(), loginOwner, "unrunnable", "account", true)
+	failed(err, harnessNotInstalled, "a sign-in whose command may not be executed")
+	here := t.TempDir()
+	if err := os.WriteFile(filepath.Join(here, "aweb-standin-here"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(here)
+	t.Setenv("PATH", ".")
+	if harnessInstalled("aweb-standin-here") {
+		t.Error("a file in the directory the service is in is said to be an installed harness")
+	}
+	// A command that is found and cannot be started is another failure:
+	// here a script whose interpreter is not on the machine.
 	_, err = logins.start(t.Context(), loginOwner, "broken", "account", true)
-	failed(err, machineActNotLaunched, "a sign-in whose command cannot be run")
+	failed(err, machineActNotLaunched, "a sign-in whose command cannot be started")
 }
 
 // loginForked starts a sign-in whose command is a wrapper, and returns it
