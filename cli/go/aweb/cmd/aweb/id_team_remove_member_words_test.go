@@ -18,7 +18,7 @@ func TestARemovalSaysWhichListedMembersTheTeamNoLongerAccepts(t *testing.T) {
 		Removal:      removalPartial,
 	})
 	for _, want := range []string{
-		"These members' certificates stay active, as the registry does not tie them to this person. Any of them that answers to this person is no longer accepted by the team: it is refused at its next request. Once you have confirmed one is theirs, remove it from the same home, with the --founder-home or --registry you gave here, if any:\n",
+		"These members' certificates stay active, as the registry does not tie them to this person. Any of them that answers to this person is no longer accepted by the team: its requests are refused once the team's service sees the removal. Once you have confirmed one is theirs, remove it from the same home, with the --founder-home or --registry you gave here, if any:\n",
 		"  aweb-agent-1 (cert-seat): a local member: its certificate names no ID\n    aweb id team remove-member --team main --namespace awebai.org --cert-id cert-seat\n",
 	} {
 		if !strings.Contains(text, want) {

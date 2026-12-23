@@ -82,20 +82,11 @@ function canonical(v) {
   return JSON.stringify(v);
 }
 
-/** What the client says on stderr when a connect waits for the ID statement its machine's wake
- *  service keeps (cli/go/aweb/cmd/aweb/machine_statement.go, awaitMachineStatement). */
-const MACHINE_STATEMENT_WAIT = "Waiting for this machine's ID statement";
-
-/** A native answer: its document and the bytes it printed, or the refusal it carried. A run ended
- *  at its limit while it waited for its machine's ID statement says what to do: the statement is
- *  kept by the machine's wake service (aweb-aejk). */
+/** A native answer: its document and the bytes it printed, or the refusal it carried. */
 function nativeAnswer(what, answer) {
   if (answer.status === 0 && answer.json && !answer.json.error) return { ok: true, json: answer.json, stdout: answer.stdout };
   const error = answer.json?.error;
   if (error?.code) return { ...refuse(error.code, `${what}: ${error.message ?? error.code}`), said: error.message ?? error.code };
-  if (answer.status === -1 && answer.stderr?.includes(MACHINE_STATEMENT_WAIT)) {
-    return refuse("seat_machine_statement_missing", `${what} was ended at its time limit while it waited for this machine's ID statement, which the machine's wake service keeps: check that the wake service is running (aweb wake service status), and if it is not installed, install it (aweb wake service install)`);
-  }
   return refuse("seat_native_unreadable", `${what} exited ${answer.status} without an answer`);
 }
 
