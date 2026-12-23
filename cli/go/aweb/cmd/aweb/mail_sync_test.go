@@ -86,15 +86,28 @@ func (p *syncProxy) mark() int {
 }
 
 // since is what was asked after mark by anyone but the signer not: the
-// requests of the process under test, and those that nobody signed.
+// requests of the process under test, and those that nobody signed. The
+// notice follower's stream is left out: it opens beside the event stream,
+// and again at each deadline (all has it).
 func (p *syncProxy) since(mark int, not string) []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	var requests []string
 	for _, asked := range p.asked[mark:] {
-		if asked.signer != not || not == "" {
+		if (asked.signer != not || not == "") && asked.request != "GET /api/v1/messages/changes" {
 			requests = append(requests, asked.request)
 		}
+	}
+	return requests
+}
+
+// all is every request after mark.
+func (p *syncProxy) all(mark int) []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var requests []string
+	for _, asked := range p.asked[mark:] {
+		requests = append(requests, asked.request)
 	}
 	return requests
 }
@@ -272,9 +285,16 @@ func mailOf(t *testing.T, lines []map[string]any, messageID string) map[string]a
 func TestMailSyncKeepsAProgramsCopyOfAPersonsMail(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
-	every, overlap := mailSyncEvery, mailSyncOverlap
+	every, overlap, hold, firstWait := mailSyncEvery, mailSyncOverlap, mailSyncNoticeHold, mailSyncNoticeFirstWait
 	mailSyncEvery = 200 * time.Millisecond
-	t.Cleanup(func() { mailSyncEvery, mailSyncOverlap = every, overlap })
+	// The counts below are of the event stream's reads: a hint of the notice
+	// follower waits for the event stream longer than the test does, and the
+	// first catch-up waits for the follower's first position, so that a slow
+	// open asks for no second catch-up.
+	mailSyncNoticeHold, mailSyncNoticeFirstWait = time.Minute, time.Minute
+	t.Cleanup(func() {
+		mailSyncEvery, mailSyncOverlap, mailSyncNoticeHold, mailSyncNoticeFirstWait = every, overlap, hold, firstWait
+	})
 
 	var backend string
 	proxy := &syncProxy{}

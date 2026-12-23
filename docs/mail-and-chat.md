@@ -615,11 +615,10 @@ Its limits:
 
 An app that shows a person their mail keeps a copy of it, and shows that
 copy. `aweb mail sync` (this fork) keeps the copy current with one process, in
-the place of one command for each read and each send. It is beside the
-service's passive stream of mail changes ("Passive participant mail
-changes", below), and does not use it: that stream gives a client hints and
-leaves every read to it, and `aweb mail sync` follows `aweb events stream`
-and does the reads and the sends itself:
+the place of one command for each read and each send. It follows `aweb events
+stream` and does the reads and the sends itself. The service's passive stream
+of mail changes ("Passive participant mail changes", below) it follows only
+for what no event says: an agent's resolve and reopen of a thread.
 
 ```text
 aweb mail sync --json --team T --human DID --human-domain D [--since CURSOR] [--keepalive] [--local-drafts]
@@ -658,6 +657,38 @@ sends plaintext only, as a person does.
    when the mail starts a thread that was not printed yet. A catch-up comes
    again after the service was not reached, and each one ends with a new
    `synced` line.
+5. Beside the event stream, a resolve or reopen of a thread, by its agent or
+   by the person, which no event says (a thread-state notice is never
+   unread): the notice's `mail` line, and then the thread's `thread` line,
+   without what nobody checked as every `thread` line (below), which here
+   also has `thread`, the thread's state as
+   `aweb mail threads --state --json` prints it (`resolved`, `resolved_by`,
+   `questions`, `parent_conversation_id`, `parent_source_id`,
+   `parent_check`, …). The process follows the person's passive stream of
+   mail changes for this. Its first stream opens before the first catch-up,
+   which waits up to 0.5 s for the stream's first position, and its hints
+   are handled after it, so a resolve while the catch-up reads is not lost.
+   A first position that comes later (a slow open, or a first open that
+   failed) asks for one more catch-up. A hint of a mail that was printed, that the event stream
+   said, or that the process sent is dropped; any other waits up to 300 ms
+   for the event stream, and only then is the mail read. Only a verified
+   resolve or reopen notice (the signed act, and the body `Resolved.` or
+   `Reopened.`) is printed, and only for it is the thread read. A notice
+   whose evidence cannot be read for now is held as every such mail (below),
+   and when its `mail` line is printed, its thread's line with `thread`
+   follows. A hint whose read fails is read again, three times in a row at
+   most: then a notice whose thread's state was not read prints its `mail`
+   line alone, and any other mail is left to a catch-up, which the process
+   asks for. A mail that this client cannot decrypt is no notice. A stream
+   that skipped changes (a `reset` after a cursor) asks for a catch-up.
+   That stream renews at each deadline, and one that fails opens again after
+   1 s, twice as long each time, up to 1 minute: the rest goes on without it.
+   One that ended by itself less than 1 s after it opened is renewed only 1 s
+   after it opened.
+   The service checks the person's membership again for each hint of that
+   stream, at most once a second in a team, so after a burst of mail in the
+   person's threads a resolve's lines come after the burst's hints, one a
+   second. A catch-up's thread lines have no `thread`.
 
 A program takes a `mail` line as "this is the mail now", by `message_id`, and a
 `thread` line the same way by `conversation_id`. It never removes a mail or a
@@ -752,6 +783,7 @@ line with `result`, `message_id` and, when it is known, `conversation_id`.
 | `unknown_outcome` | The service did not answer: the mail may be sent. The command never sends it again; the next catch-up shows whether it is there. A send with a `message_id` may be sent again under the same `message_id` (`result` `unknown`). |
 | `message_id_conflict` | Another message has the send's `message_id` (`result` `conflict`). Nothing was sent. |
 | `read_failed` | No `id`: a read failed. The command tries again by itself. |
+| `notices_stopped` | No `id`: the service refused the passive stream of mail changes for good (401, 403, 404, or closed for the person's authority). A resolve or reopen of an agent now comes only with a catch-up; everything else goes on. |
 
 **What it asks the service** (counted in the command's own test, with 2
 threads, and by hand with 50):
@@ -760,12 +792,14 @@ threads, and by hand with 50):
 |---|---|
 | A first start with N threads | 1 list, N thread reads, 1 stream (50 threads: 52) |
 | A later start with the cursor, nothing new in the last 2 minutes | 1 list, 1 thread read, 1 stream |
-| A mail comes in | 1, and 1 more when its thread is new |
+| A start whose passive stream takes its first position more than 0.5 s after it opened | 1 more catch-up: 1 list, and a read of each thread with activity in the 2 minutes before the first catch-up |
+| A mail comes in | 1, and 1 more when its thread is new. The passive stream's hint reads nothing when the event stream says the mail within 300 ms |
+| A resolve or reopen | 1 for the mail, 1 list of the newest 20 threads, the thread whole (and the thread of each parent above it) |
 | A send into a printed thread | 1 for the send, 1 for the mail's line |
 | A send that starts a thread | 4 |
 | The title of a thread whose first mail a catch-up does not read (with `--since`) | 1, once in a process |
 | A mail whose evidence cannot be read for now | 1 for each retry of it, at most 20 in one retry |
-| An hour with no mail | 1 for each stream that the service ends (12 where a stream lasts 5 minutes) |
+| An hour with no mail | 1 for each stream that the service ends (12 where a stream lasts 5 minutes), and 12 for the passive stream |
 
 Every read and every send goes on the stream's own connection where the
 service speaks HTTP/2. A new process also asks once which compression the
@@ -1502,11 +1536,17 @@ A `mail_change` frame carries the message and conversation IDs, its
 recipient key and sequence, and a cursor. The cursor authorizes no read.
 
 A hint requires the current person and team to match the original local
-actor on that stored message. Without an exact actor the stream withholds
-the hint for that side. A withheld row advances the position without
-exposing its IDs. Mail reads keep their existing participant and signature
-checks. These passive changes include a person's own sends and thread-state
-notices, which do not become ordinary agent wakes.
+actor on that stored message. A mail sent to a person by alias or stable ID
+stores no recipient actor. The person's change then names their one current
+actor in the message's team, and the stream admits it for that actor when
+the row is signed to the person's stable ID. So an agent's mail to its
+person, and the agent's signed resolve and reopen, reach the person's
+stream. With no current actor, or more than one, no change is written for
+that side, and the stream withholds the hint. A withheld row advances the
+position without exposing its IDs. Mail reads keep their existing
+participant and signature checks. These passive changes include a person's
+own sends and thread-state notices, which do not become ordinary agent
+wakes.
 
 The transaction that stores mail also stores its changes. The Redis wake
 is content-free and is sent after commit. A missed wake is recovered from
