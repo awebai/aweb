@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -217,19 +218,46 @@ func (r *syncRun) write(line string) {
 	}
 }
 
-// ends closes stdin and waits for the process to end by itself.
+// ends closes stdin and waits for the process to end by itself. Then nothing
+// that the process followed runs any more: a stream that still opens would
+// open the person's custody, and write in its folder, after the end.
 func (r *syncRun) ends() {
 	r.t.Helper()
 	_ = r.in.Close()
 	select {
 	case err := <-r.exit:
+		following := syncFollowers()
 		r.exit <- err
 		if err != nil {
 			r.t.Fatalf("mail sync ended with %v after its stdin closed", err)
 		}
+		if len(following) > 0 {
+			r.t.Fatalf("mail sync ended, and %d of its streams still run:\n%s", len(following), strings.Join(following, "\n\n"))
+		}
 	case <-time.After(30 * time.Second):
 		r.t.Fatalf("mail sync did not end after its stdin closed; its lines:\n%s\n%s", strings.Join(r.all, "\n"), r.stderr.String())
 	}
+}
+
+// syncFollowers is the stack of each goroutine of a mail sync that follows
+// the person's event stream or their notices.
+func syncFollowers() []string {
+	stacks := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(stacks, true)
+		if n < len(stacks) {
+			stacks = stacks[:n]
+			break
+		}
+		stacks = make([]byte, 2*len(stacks))
+	}
+	var following []string
+	for _, stack := range strings.Split(string(stacks), "\n\n") {
+		if strings.Contains(stack, "(*mailSync).run") && (strings.Contains(stack, ".followEvents(") || strings.Contains(stack, ".followNotices(")) {
+			following = append(following, stack)
+		}
+	}
+	return following
 }
 
 func lineIs(kind string) func(map[string]any) bool {

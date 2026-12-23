@@ -413,11 +413,22 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 	// failing does not keep a mail that comes in from the program.
 	streamEnded := make(chan error, 1)
 	go func() {
+		defer close(streamEnded)
 		streamEnded <- followEvents(ctx, eventsFollow{
 			source: s.events(), lines: s.lines, asJSON: true, keepalive: keepalive,
 			out: s.lines.out, errOut: s.errOut, name: "aweb mail sync", printed: s.eventPrinted,
 			line: syncEventLine,
 		})
+	}()
+	// Each stream that opens, opens the person's custody, which makes its
+	// folder and its lock file when they are missing. So the process returns
+	// only when the event stream has ended, as with the notice follower: else
+	// it writes there after the end. The whole process is canceled for it,
+	// and not only the stream: an event that waits for room in s.arrived,
+	// which nobody reads any more, waits for s.done.
+	defer func() {
+		s.cancel()
+		<-streamEnded
 	}()
 
 	var due <-chan time.Time
