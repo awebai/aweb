@@ -1,8 +1,9 @@
 """A TCP proxy in front of the real Redis, so a test can cut one client's link.
 
 The proxy forwards bytes unchanged. ``cut()`` closes every live connection and
-refuses new ones until ``restore()``; the Redis server and every client that
-does not go through the proxy are unaffected.
+refuses new ones until ``restore()``. ``silence()`` instead accepts new
+connections and never answers them, as a hung server does. The Redis server and
+every client that does not go through the proxy are unaffected.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ class RedisFaultProxy:
         self._writers: set[asyncio.StreamWriter] = set()
         self._tasks: set[asyncio.Task] = set()
         self.is_cut = False
+        self.is_silent = False
 
     @property
     def url(self) -> str:
@@ -51,10 +53,21 @@ class RedisFaultProxy:
 
     def restore(self) -> None:
         self.is_cut = False
+        self.is_silent = False
+
+    def silence(self) -> None:
+        """Accept new connections and never answer them: a server that hangs."""
+        self.is_silent = True
 
     async def _accept(self, client_reader, client_writer) -> None:
         if self.is_cut:
             client_writer.close()
+            return
+        if self.is_silent:
+            self._writers.add(client_writer)
+            task = asyncio.create_task(self._swallow(client_reader, client_writer))
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
             return
         try:
             upstream_reader, upstream_writer = await asyncio.open_connection(
@@ -71,6 +84,16 @@ class RedisFaultProxy:
             task = asyncio.create_task(self._pipe(source, sink))
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
+
+    async def _swallow(self, reader, writer) -> None:
+        try:
+            while await reader.read(65536):
+                pass
+        except (ConnectionError, OSError):
+            pass
+        finally:
+            writer.close()
+            self._writers.discard(writer)
 
     async def _pipe(self, reader, writer) -> None:
         try:
