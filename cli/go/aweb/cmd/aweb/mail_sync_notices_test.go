@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -132,7 +133,8 @@ func mailSyncPrintsAnAgentsResolveAndReopenAtOnce(t *testing.T, standing string)
 
 	in, write := io.Pipe()
 	out, publish := io.Pipe()
-	root := newRootCommand(publish, io.Discard)
+	errLines := make(chan string, 256)
+	root := newRootCommand(publish, mailSyncErrLines(errLines))
 	root.SetIn(in)
 	root.SetArgs(append([]string{"mail", "sync", "--json"}, asFounder...))
 	done := make(chan error, 1)
@@ -185,7 +187,7 @@ func mailSyncPrintsAnAgentsResolveAndReopenAtOnce(t *testing.T, standing string)
 	until("synced line", func(line map[string]any) bool { return line["type"] == "synced" })
 
 	// The thread as the person's own client folds it.
-	folded := func() map[string]any {
+	folded := func(conversation string) map[string]any {
 		t.Helper()
 		out := run(append([]string{"mail", "threads", "--state"}, asFounder...)...)
 		var page struct {
@@ -195,12 +197,12 @@ func mailSyncPrintsAnAgentsResolveAndReopenAtOnce(t *testing.T, standing string)
 			t.Fatalf("threads --state: exit %d: %s %s", out.exit, out.stdout, out.stderr)
 		}
 		for _, item := range page.Conversations {
-			if item["conversation_id"] == child {
+			if item["conversation_id"] == conversation {
 				state, _ := item["thread"].(map[string]any)
 				return state
 			}
 		}
-		t.Fatalf("no thread %s in threads --state", child)
+		t.Fatalf("no thread %s in threads --state", conversation)
 		return nil
 	}
 
@@ -231,7 +233,7 @@ func mailSyncPrintsAnAgentsResolveAndReopenAtOnce(t *testing.T, standing string)
 		if thread["title"] != "Review of the fix" || thread["subject"] != nil || thread["last_message_preview"] != nil || thread["last_message_from"] != nil {
 			t.Fatalf("the thread line after the %s has unchecked words, or no checked title: %v", act.verb, thread)
 		}
-		if want := folded(); !reflect.DeepEqual(state, want) {
+		if want := folded(child); !reflect.DeepEqual(state, want) {
 			t.Fatalf("the thread line after the %s has the state\n%v\nand threads --state folds\n%v", act.verb, state, want)
 		}
 	}
@@ -278,6 +280,70 @@ func mailSyncPrintsAnAgentsResolveAndReopenAtOnce(t *testing.T, standing string)
 			}
 		}
 		tc.fault.Store(false)
+	}
+
+	// A verified resolve whose thread's state cannot be read is owed: the
+	// next catch-up prints its state line before its synced line, and the
+	// one after it owes nothing.
+	owed := agent("send", "--to-did", founder.ID, "--subject", "State owed", "--body", "One more state.").thread(t)
+	until("mail line of the thread whose state is owed", func(line map[string]any) bool {
+		mail, _ := line["mail"].(map[string]any)
+		return line["type"] == "mail" && mail["message_id"] == owed.MessageID
+	})
+	proxy.unlist.Store(true)
+	resolvedOwed := agent("resolve", owed.ConversationID).thread(t)
+	read := until("mail line of the resolve whose state is not read", func(line map[string]any) bool {
+		mail, _ := line["mail"].(map[string]any)
+		return line["type"] == "mail" && mail["message_id"] == resolvedOwed.MessageID
+	})
+	for said := false; !said; {
+		select {
+		case line := <-errLines:
+			said = strings.Contains(line, owed.ConversationID) && strings.Contains(line, "it comes with the next catch-up")
+		case <-ctx.Done():
+			t.Fatalf("the sync did not say that the state is owed: %v", ctx.Err())
+		}
+	}
+	proxy.unlist.Store(false)
+	isStateOf := func(conversation string) func(map[string]any) bool {
+		return func(line map[string]any) bool {
+			thread, _ := line["thread"].(map[string]any)
+			return isThreadOf(conversation)(line) && thread["thread"] != nil
+		}
+	}
+	for _, line := range read {
+		if isStateOf(owed.ConversationID)(line) {
+			t.Fatalf("a state that was not read printed a state line: %v", read)
+		}
+	}
+	// A catch-up, and then a send whose sent line marks its end: the process
+	// acts on its input in order.
+	catchUp := func(marker string) []map[string]any {
+		t.Helper()
+		ops := "{\"op\":\"sync\"}\n{\"op\":\"send\",\"id\":\"" + marker + "\",\"conversation_id\":\"" + parent + "\",\"body\":\"After the catch-up.\"}\n"
+		if _, err := write.Write([]byte(ops)); err != nil {
+			t.Fatal(err)
+		}
+		return until("sent line after the catch-up "+marker, func(line map[string]any) bool { return line["id"] == marker })
+	}
+	read = append(read, catchUp("after-owed")...)
+	var stateLine map[string]any
+	for _, line := range read {
+		if isStateOf(owed.ConversationID)(line) {
+			stateLine = line
+		}
+	}
+	if stateLine == nil {
+		t.Fatalf("the catch-up did not print the owed state: %v", read)
+	}
+	thread, _ := stateLine["thread"].(map[string]any)
+	if state, _ := thread["thread"].(map[string]any); state["resolved"] != true || !reflect.DeepEqual(state, folded(owed.ConversationID)) {
+		t.Fatalf("the owed state line: %v; want the state that threads --state folds", thread)
+	}
+	for _, line := range catchUp("after-paid") {
+		if isStateOf(owed.ConversationID)(line) {
+			t.Fatalf("the next catch-up printed the owed state again: %v", line)
+		}
 	}
 
 	_ = write.Close()
@@ -328,12 +394,15 @@ func changeResolveSignature(value any, off bool) bool {
 // set, it takes the signature of a resolve off, so that its evidence is
 // unconfirmed: its signed act and words stay. While refuse is
 // set, it refuses the person's stream of mail changes with 403, as a service
-// that does not admit the person to it.
+// that does not admit the person to it. While unlist is set, it answers 503
+// to the sync's read of the newest threads for a notice's state (the only
+// list of mailSyncLookupPage threads).
 type mailSyncFaults struct {
 	backend string
 	tamper  atomic.Bool
 	unsign  atomic.Bool
 	refuse  atomic.Bool
+	unlist  atomic.Bool
 }
 
 func (p *mailSyncFaults) serve(t *testing.T) string {
@@ -343,6 +412,10 @@ func (p *mailSyncFaults) serve(t *testing.T) string {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = w.Write([]byte(`{"detail":"A current standing team person is required"}`))
+			return
+		}
+		if p.unlist.Load() && strings.HasSuffix(r.URL.Path, "/v1/conversations") && strings.HasPrefix(r.URL.RawQuery, "limit="+strconv.Itoa(mailSyncLookupPage)+"&") {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		request, err := http.NewRequestWithContext(r.Context(), r.Method, p.backend+r.URL.RequestURI(), r.Body)
@@ -411,8 +484,10 @@ func TestMailSyncEndsWithChangesRefusedWhenItsStreamIsRefused(t *testing.T) {
 
 	in, write := io.Pipe()
 	t.Cleanup(func() { _ = write.Close() })
-	var out bytes.Buffer
-	root := newRootCommand(&out, io.Discard)
+	// The writer holds the last line until a bad line waits behind it, which
+	// the stdin reader would print after it.
+	out := &mailSyncHeldWriter{held: make(chan struct{}), release: make(chan struct{})}
+	root := newRootCommand(out, io.Discard)
 	root.SetIn(in)
 	root.SetArgs([]string{"mail", "sync", "--json", "--team", team, "--human", founder.ID, "--human-domain", founder.Domain})
 	ended := make(chan int, 1)
@@ -420,6 +495,26 @@ func TestMailSyncEndsWithChangesRefusedWhenItsStreamIsRefused(t *testing.T) {
 		err := root.ExecuteContext(ctx)
 		ended <- reportCommandError(root, root.OutOrStdout().(*trackedWriter), err, true)
 	}()
+	select {
+	case <-out.held:
+	case <-ctx.Done():
+		t.Fatalf("mail sync wrote no changes_refused line: %v; lines:\n%s", ctx.Err(), out.String())
+	}
+	queued := make(chan error, 1)
+	go func() {
+		// The pipe returns once the reader has the line.
+		_, err := write.Write([]byte("not a line\n"))
+		queued <- err
+	}()
+	select {
+	case err := <-queued:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatalf("the reader did not take the bad line: %v", ctx.Err())
+	}
+	close(out.release)
 	var exit int
 	select {
 	case exit = <-ended:
@@ -440,4 +535,42 @@ func TestMailSyncEndsWithChangesRefusedWhenItsStreamIsRefused(t *testing.T) {
 	if !strings.Contains(lines[0], `"type":"ready"`) {
 		t.Fatalf("the first line: %s", lines[0])
 	}
+}
+
+// mailSyncErrLines is a sync's stderr that gives each line it writes on
+// lines, and drops a line that finds lines full rather than hold the sync.
+type mailSyncErrLines chan string
+
+func (lines mailSyncErrLines) Write(p []byte) (int, error) {
+	select {
+	case lines <- string(p):
+	default:
+	}
+	return len(p), nil
+}
+
+// mailSyncHeldWriter is a sync's stdout that holds its changes_refused line
+// until release is closed, and says on held that it holds it.
+type mailSyncHeldWriter struct {
+	mu       sync.Mutex
+	buf      bytes.Buffer
+	held     chan struct{}
+	release  chan struct{}
+	heldOnce sync.Once
+}
+
+func (w *mailSyncHeldWriter) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte(`"changes_refused"`)) {
+		w.heldOnce.Do(func() { close(w.held) })
+		<-w.release
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.Write(p)
+}
+
+func (w *mailSyncHeldWriter) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.String()
 }

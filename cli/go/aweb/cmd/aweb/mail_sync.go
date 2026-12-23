@@ -100,6 +100,9 @@ type mailSync struct {
 	output  sync.Mutex
 	encoder *json.Encoder
 	outErr  error
+	// ended is set when the process wrote its last line: nothing after it
+	// prints, so a program's last line is the process's last word.
+	ended bool
 	// errOut is stderr, for what a program need not read: a thread's state
 	// after a resolve or reopen that could not be read (noticeState).
 	errOut io.Writer
@@ -118,6 +121,9 @@ type mailSync struct {
 	// listedThrough is the time of the newest mail in the last list of the
 	// threads that the process read whole (listThreads).
 	listedThrough time.Time
+	// stateOwed are the threads of a resolve or reopen whose state line the
+	// process could not print (noticeState): the next catch-up reads them.
+	stateOwed map[string]struct{}
 }
 
 // mailSyncTitle is a thread's title as this process checked it: the subject
@@ -340,6 +346,9 @@ loop:
 	}
 	s.output.Lock()
 	defer s.output.Unlock()
+	// Whatever ends the process, a line that the stdin reader writes after
+	// this one is not printed.
+	defer func() { s.ended = true }()
 	if s.outErr != nil {
 		return s.outErr
 	}
@@ -356,6 +365,9 @@ loop:
 	}
 	return watchErr
 }
+
+// errMailSyncEnded refuses a line after the process's last line.
+var errMailSyncEnded = errors.New("mail sync has ended")
 
 // exitChangesRefused is the exit code of a sync whose change stream the
 // service refused for good: sysexits' EX_NOPERM, beside the EX_TEMPFAIL of
@@ -524,6 +536,9 @@ func (s *mailSync) catchUp(ctx context.Context, _ mailSyncOp) error {
 		var m messaging
 		if m, err = s.open(ctx); err == nil {
 			err = s.listThreadsLocked(ctx, m)
+			if err == nil {
+				err = s.owedStatesLocked(ctx, m)
+			}
 			m.Close()
 		}
 	}
@@ -573,6 +588,9 @@ func (s *mailSync) emit(line any) error {
 }
 
 func (s *mailSync) write(line any) error {
+	if s.ended {
+		return errMailSyncEnded
+	}
 	if s.outErr == nil {
 		s.last = time.Now()
 		s.outErr = s.encoder.Encode(line)

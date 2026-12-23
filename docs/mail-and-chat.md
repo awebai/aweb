@@ -1487,9 +1487,10 @@ threads --state --json` prints it (`resolved`, `resolved_by`, `questions`,
 the newest 20 threads for the thread's row, or takes the row that it
 printed, and then the thread whole (and the thread of each parent above
 it). A state that cannot be read after three tries, or a thread it cannot
-find, is a line on stderr, and the thread's line comes with the next list. A
-notice that fails its check is a `withheld` line, and no state line follows
-it. Other `thread` lines have no `thread`.
+find, is a line on stderr, and is owed: each catch-up (`{"op":"sync"}`)
+prints the thread's line with its state, before its `synced` line, until one
+reads it. A notice that fails its check is a `withheld` line, and no state
+line follows it. Other `thread` lines have no `thread`.
 
 The process follows the change watch and nothing else, so without it no
 mail would come. When the service refuses that stream for good (it answers
@@ -1497,7 +1498,8 @@ mail would come. When the service refuses that stream for good (it answers
 Its last line on stdout is an `error` line with code `changes_refused` and
 no `id`, with `status`, the HTTP status (401, 403 or 404), or, for a stream
 that the service closed, `reason`, the word of its close (such as
-`team_membership_not_current`):
+`team_membership_not_current`). Nothing is printed after it, not even the
+answer to an input line that was waiting:
 
 ```json
 {"type":"error","code":"changes_refused","status":403,"message":"..."}
@@ -1534,7 +1536,8 @@ catch-up now.
 The change watch already brings every mail, so a catch-up reads only the
 list of threads again, with the same checks of the selected person,
 membership and service as a send. It prints a `thread` line for each thread
-whose row changed, then repeats the last `synced` line. Before the first
+whose row changed, and the state line of each thread whose state a resolve
+or reopen owes (above), then repeats the last `synced` line. Before the first
 `synced` line it repeats none; a list that cannot be read is an `error` line
 with code `read_failed` and no `synced` line. A `sync` op has no other field.
 
