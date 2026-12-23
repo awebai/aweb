@@ -111,7 +111,15 @@ func newActWorld(t *testing.T, ctx context.Context) *actWorld {
 		map[string]any{"name": "pinned", "launch": map[string]any{"effective": map[string]any{"harness": "claude", "launchConfig": "work"}}, "teams": []any{map[string]any{"label": "crew", "team": world.op.teamID}}},
 		map[string]any{"name": "nobodys", "launch": map[string]any{"effective": map[string]any{"harness": "codex"}}, "teams": []any{}},
 	}}})
-	w.answer("version.json", map[string]any{"schemaVersion": 1, "harnesses": []any{"pi", "claude", "codex"}})
+	// The framework names each harness's command. Of these, antigravity's is
+	// not on this machine.
+	commands := canonicalDir(t)
+	for _, name := range []string{"act-test-pi", "act-test-claude", "act-test-codex"} {
+		writeFileMode(t, filepath.Join(commands, name), "#!/bin/sh\n", 0o755)
+	}
+	t.Setenv("PATH", commands+string(os.PathListSeparator)+os.Getenv("PATH"))
+	w.answer("version.json", map[string]any{"schemaVersion": 1, "harnesses": []any{"pi", "claude", "codex", "antigravity"},
+		"harnessExecutables": map[string]any{"pi": "act-test-pi", "claude": "act-test-claude", "codex": "act-test-codex", "antigravity": "act-test-absent"}})
 	w.answer("spawn.json", map[string]any{"schemaVersion": 1, "ok": true, "result": map[string]any{"instance": "dev-1", "launched": true}})
 	w.answer("start.json", map[string]any{"schemaVersion": 1, "ok": true, "result": map[string]any{"instance": "dev-1", "launched": true}})
 	w.stopped("dev-1", true)
@@ -625,9 +633,10 @@ func TestAMachineDescribesWhatItRunsAndOffers(t *testing.T) {
 		// and a soul no team offers is not listed.
 		"souls": []any{
 			// Every harness a start of the soul takes here: the soul's own
-			// first, then the framework's others in its order. A soul that
-			// names a launch configuration takes that one's alone, and one
-			// whose own harness the framework does not know takes none.
+			// first, then the framework's others in its order, each only if
+			// its command is on the machine. A soul that names a launch
+			// configuration takes that one's alone, and one whose own
+			// harness the framework does not know takes none.
 			map[string]any{"soul": "developer", "harnesses": []any{"codex", "pi", "claude"}, "team_ids": []any{w.team(), "main:" + w.person.Domain}},
 			map[string]any{"soul": "oddity", "harnesses": []any{}, "team_ids": []any{w.team()}},
 			map[string]any{"soul": "pinned", "harnesses": []any{"claude"}, "team_ids": []any{w.team()}},

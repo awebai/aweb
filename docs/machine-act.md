@@ -221,7 +221,7 @@ canonical JSON before sealing:
 ```json
 {
   "agents": [{"name": "dev-1", "soul": "developer", "harness": "codex", "team_id": "main:example.com", "running": true}],
-  "souls": [{"soul": "developer", "harnesses": ["codex"], "team_ids": ["main:example.com"]}]
+  "souls": [{"soul": "developer", "harnesses": ["codex", "claude"], "team_ids": ["main:example.com"]}]
 }
 ```
 
@@ -230,8 +230,16 @@ canonical JSON before sealing:
   applies. An empty array means none.
 - `souls` are the souls the framework offers there. `team_ids`, sorted, is
   the teams that offer the soul; a soul no team offers is not listed.
-  `harnesses` is the harness the soul declares, when the framework on the
-  machine knows it. The list is advice: `agent.start` checks again.
+  `harnesses` is every harness an `agent.start` of the soul would take on
+  this machine: the soul's own first, then the framework's others in the
+  framework's order (the list follows the framework's, and grows when it
+  does). A harness whose command is not on the machine is left out; the
+  machine looks for it as its sign-in acts do
+  ([machine-act-harness.md](machine-act-harness.md)) and runs nothing.
+  Whether a harness is signed in is `harness.login.status`'s to say, not
+  this list's. A soul that names a launch configuration is listed with that
+  configuration's harness alone, and a soul whose own harness the framework
+  does not know with none. The list is advice: `agent.start` checks again.
 - A machine with no directory answers `{"agents": [], "souls": [], "reason":
   "no_organization_directory"}`. `reason` is present only then.
 - A status that cannot be read is `failed`/`status_unavailable`, never an

@@ -804,6 +804,8 @@ func (m *machineActs) souls(ctx context.Context) ([]any, bool) {
 	defer cancel()
 	var kernel struct {
 		Harnesses []string `json:"harnesses"`
+		// The command the framework runs for each harness, by name.
+		Executables map[string]string `json:"harnessExecutables"`
 	}
 	stdout, _, _, err := captureFramework(ctx, m.framework, m.directory, nil, "--version", "--json")
 	if err != nil || json.Unmarshal(stdout, &kernel) != nil {
@@ -833,13 +835,22 @@ func (m *machineActs) souls(ctx context.Context) ([]any, bool) {
 		// Every harness a start of the soul takes here, the soul's own
 		// first: the framework starts a soul under any harness it knows
 		// (agent.start names one), but holds a soul that names a launch
-		// configuration to that configuration's.
+		// configuration to that configuration's. A harness whose command
+		// is not on this machine starts nothing, and is left out; whether
+		// its vendor is signed in is harness.login.status's to say.
 		harnesses, own := []any{}, soul.Launch.Effective
 		if slices.Contains(kernel.Harnesses, own.Harness) {
-			harnesses = append(harnesses, own.Harness)
+			offered := []string{own.Harness}
 			for _, other := range kernel.Harnesses {
 				if other != own.Harness && own.LaunchConfig == "" {
-					harnesses = append(harnesses, other)
+					offered = append(offered, other)
+				}
+			}
+			for _, harness := range offered {
+				// A named configuration runs a command of its own, which
+				// the framework checks when it starts.
+				if command := kernel.Executables[harness]; own.LaunchConfig != "" || (command != "" && harnessInstalled(command)) {
+					harnesses = append(harnesses, harness)
 				}
 			}
 		}

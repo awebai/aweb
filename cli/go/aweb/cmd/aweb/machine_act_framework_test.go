@@ -308,7 +308,15 @@ func TestAnOwnersActsRunTheRealFramework(t *testing.T) {
 		// souls the framework's packages bring.
 		offered := false
 		for _, soul := range described["souls"].([]any) {
-			offered = offered || reflect.DeepEqual(soul, map[string]any{"soul": "reviewer", "harnesses": []any{"claude", "pi", "codex", "antigravity"}, "team_ids": []any{a.team()}})
+			// The framework's own harnesses, the soul's first, whose commands
+			// are on this computer.
+			want := []any{}
+			for _, named := range [][2]string{{"claude", "claude"}, {"pi", "pi"}, {"codex", "codex"}, {"antigravity", "agy"}} {
+				if harnessInstalled(named[1]) {
+					want = append(want, named[0])
+				}
+			}
+			offered = offered || reflect.DeepEqual(soul, map[string]any{"soul": "reviewer", "harnesses": want, "team_ids": []any{a.team()}})
 		}
 		if !offered {
 			t.Fatalf("described the souls %v, without reviewer in %s", described["souls"], a.team())
