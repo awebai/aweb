@@ -1,11 +1,122 @@
 package main
 
-import "github.com/awebai/aw/aweb/awid"
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/awebai/aw/aweb/awid"
+)
+
+// An agent's `aweb mail resolve` and `aweb mail reopen` send a signed
+// thread-state notice: a mail that is never unread. It comes on the person's
+// stream of mail changes as every mail of their threads does, and `aweb mail
+// sync` prints its mail line. A thread's line carries no state, so after a
+// verified resolve or reopen notice the process prints its thread's line
+// once more, with the thread's state (`thread`, as `aweb mail threads
+// --state --json` prints it): a program's copy shows the new state at once.
+// The rest of the process does not wait on more than this one thread.
+
+const (
+	// mailSyncLookupPage is how many of the newest threads are read for the
+	// row of a resolve or reopen's thread, which just had a mail.
+	mailSyncLookupPage = 20
+	// mailSyncNoticeTries is how many times in a row the state of a resolve
+	// or reopen's thread may fail to be read before the process goes on with
+	// the notice's mail line alone.
+	mailSyncNoticeTries = 3
+)
+
+// mailSyncThreadStateLine is a thread's line with the thread's state.
+type mailSyncThreadStateLine struct {
+	Type   string         `json:"type"`
+	Thread mailThreadItem `json:"thread"`
+}
+
+// noticeState prints the line of the thread conversationID with its state,
+// after the line of a verified resolve or reopen notice of it. A state that
+// it cannot read, or a thread that it cannot find, is said on stderr: the
+// program has the notice's mail line, and the thread's line comes with the
+// next catch-up.
+func (s *mailSync) noticeState(ctx context.Context, conversationID string) error {
+	var (
+		item  mailThreadItem
+		found bool
+		err   error
+	)
+	for try := 0; try < mailSyncNoticeTries; try++ {
+		if item, found, err = s.noticeThread(ctx, conversationID); err == nil || ctx.Err() != nil {
+			break
+		}
+	}
+	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case err != nil:
+		fmt.Fprintf(s.errOut, "aweb mail sync: the state of the thread %s of a resolve or reopen was not read: %s\n", conversationID, awid.SanitizeErrorText(err.Error()))
+		return nil
+	case !found:
+		fmt.Fprintf(s.errOut, "aweb mail sync: the thread %s of a resolve or reopen is not among the newest %d; its line comes with the next catch-up\n", conversationID, mailSyncLookupPage)
+		return nil
+	}
+	return s.emit(mailSyncThreadStateLine{Type: "thread", Thread: item})
+}
+
+// noticeThread reads the newest threads for the row of conversationID, or
+// takes the row that the process printed; then the thread's state, by the
+// fold of `aweb mail threads --state` (readThreads). It is one act of the
+// process, with the binding check of a send. It remembers the row, and gives
+// it as every thread line has it (lineRow).
+func (s *mailSync) noticeThread(ctx context.Context, conversationID string) (mailThreadItem, bool, error) {
+	s.listing.Lock()
+	defer s.listing.Unlock()
+	s.custody.Lock()
+	defer s.custody.Unlock()
+	if err := s.checkBinding(); err != nil {
+		return mailThreadItem{}, false, err
+	}
+	m, err := s.open(ctx)
+	if err != nil {
+		return mailThreadItem{}, false, err
+	}
+	defer m.Close()
+	page, err := m.ListConversationsWithParams(ctx, awid.ConversationListParams{Limit: mailSyncLookupPage, ConversationType: "mail"})
+	if err != nil {
+		return mailThreadItem{}, false, err
+	}
+	row, found := awid.ConversationItem{}, false
+	for _, thread := range page.Conversations {
+		if strings.TrimSpace(thread.ConversationID) == conversationID {
+			row, found = thread, true
+			break
+		}
+	}
+	if !found {
+		row, found = s.threads[conversationID]
+	}
+	if !found {
+		return mailThreadItem{}, false, nil
+	}
+	answer, err := readThreads(ctx, m, &awid.ConversationsResponse{Conversations: []awid.ConversationItem{row}})
+	if err != nil {
+		return mailThreadItem{}, false, err
+	}
+	if len(answer.Conversations) != 1 {
+		return mailThreadItem{}, false, fmt.Errorf("the state of the thread %s was not read", conversationID)
+	}
+	item := answer.Conversations[0]
+	if item.Thread.Unknown != "" {
+		return mailThreadItem{}, false, errors.New(item.Thread.Unknown)
+	}
+	s.threads[conversationID] = row
+	item.ConversationItem = s.lineRow(item.ConversationItem)
+	return item, true, nil
+}
 
 // isThreadStateNotice says whether mail is a resolve or reopen notice of the
 // thread conversationID: a verified mail whose sender signed the act, with
-// the body that makes it a notice for the service (thread_notices.py). Any
-// other mail that the person gets comes on the event stream.
+// the body that makes it a notice for the service (thread_notices.py).
 func isThreadStateNotice(mail awid.InboxMessage, conversationID string) bool {
 	return (mail.VerificationStatus == awid.Verified || mail.VerificationStatus == awid.VerifiedCustodial) &&
 		looksLikeThreadStateNotice(mail, conversationID)

@@ -15,6 +15,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 )
 
 func TestStandingParticipantMailChanges(t *testing.T) {
@@ -373,35 +374,11 @@ func TestAgentMailByIDReachesThePersonsChangeStream(t *testing.T) {
 	defer cancel()
 	w := newFoundedWorld(t, ctx)
 	founder, team, run := w.mailing(t, ctx)
-	resolver := w.stack.TXTResolver()
 	asFounder := []string{"--team", team, "--human", founder.ID, "--human-domain", founder.Domain}
 	human := func(args ...string) commandRun {
 		return run(append(append([]string{"mail"}, args...), asFounder...)...)
 	}
-	stack := w.stack
-	stack.RegistryURL = w.pin
-	record, err := awconfig.LoadHumanRecord(founder.Domain, founder.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	person := personWorld{Stack: stack, Domain: founder.Domain, Resolver: resolver, Person: record}
-	machine, machineID, _ := person.machineUnderPerson(t, ctx)
-	seat := person.seatUnderMachine(t, ctx, machine, machineID)
-	agentCert, err := addTeamMember(ctx, teamAddMemberRequest{
-		Team: "admin", Namespace: w.domain, DID: didKeyOfHome(t, seat), Name: "helper", Local: true, Registry: w.pin,
-	}, resolver, founderTeamController(w.home, resolver))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := executeTeamFetchCert(ctx, seat, w.domain, "admin", agentCert.CertificateID, false, resolver); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := executeWorkspaceConnect(ctx, seat, w.stack.ServerURL, team, resolver); err != nil {
-		t.Fatal(err)
-	}
-	agent := func(args ...string) commandRun {
-		return run(append([]string{"--identity-home", seat.Root, "mail"}, args...)...)
-	}
+	agent := helperAgent(t, ctx, w, founder, team, run)
 
 	alice := noKeychain(t, founder.ID, founder.Domain, &bytes.Buffer{})
 	var open func(after string) *participantStream
@@ -529,4 +506,36 @@ func isLoopbackHost(host string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+// helperAgent makes the agent "helper" of the founder's team: a local seat
+// under a machine that the founder's retained custody issues. It runs a mail
+// command as that agent.
+func helperAgent(t *testing.T, ctx context.Context, w foundedWorld, founder personlocal.Selection, team string, run func(args ...string) commandRun) func(args ...string) commandRun {
+	t.Helper()
+	resolver := w.stack.TXTResolver()
+	stack := w.stack
+	stack.RegistryURL = w.pin
+	record, err := awconfig.LoadHumanRecord(founder.Domain, founder.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	person := personWorld{Stack: stack, Domain: founder.Domain, Resolver: resolver, Person: record}
+	machine, machineID, _ := person.machineUnderPerson(t, ctx)
+	seat := person.seatUnderMachine(t, ctx, machine, machineID)
+	agentCert, err := addTeamMember(ctx, teamAddMemberRequest{
+		Team: "admin", Namespace: w.domain, DID: didKeyOfHome(t, seat), Name: "helper", Local: true, Registry: w.pin,
+	}, resolver, founderTeamController(w.home, resolver))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executeTeamFetchCert(ctx, seat, w.domain, "admin", agentCert.CertificateID, false, resolver); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executeWorkspaceConnect(ctx, seat, w.stack.ServerURL, team, resolver); err != nil {
+		t.Fatal(err)
+	}
+	return func(args ...string) commandRun {
+		return run(append([]string{"--identity-home", seat.Root, "mail"}, args...)...)
+	}
 }

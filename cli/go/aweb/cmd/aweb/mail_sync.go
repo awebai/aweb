@@ -92,6 +92,9 @@ type mailSync struct {
 	output  sync.Mutex
 	encoder *json.Encoder
 	outErr  error
+	// errOut is stderr, for what a program need not read: a thread's state
+	// after a resolve or reopen that could not be read (noticeState).
+	errOut io.Writer
 	// cursor is the cursor of the last synced line, empty before the first.
 	cursor string
 	// keepalive is --keepalive; last is when the last line was written.
@@ -156,7 +159,7 @@ func runMailSync(cmd *cobra.Command, since string) error {
 	}
 	s := &mailSync{
 		person: person, selected: selected, membership: member,
-		operation: cmd.CommandPath(), encoder: json.NewEncoder(cmd.OutOrStdout()),
+		operation: cmd.CommandPath(), encoder: json.NewEncoder(cmd.OutOrStdout()), errOut: cmd.ErrOrStderr(),
 		threads: map[string]awid.ConversationItem{}, titles: map[string]mailSyncTitle{},
 	}
 	s.keepalive, _ = cmd.Flags().GetBool("keepalive")
@@ -277,8 +280,14 @@ func (s *mailSync) run(ctx context.Context, input io.Reader, since string) error
 				// is the service's, so a program can place the row in its thread.
 				return s.emit(mailSyncLine{Type: "withheld", MessageID: row.MessageID, ConversationID: row.ConversationID, CreatedAt: row.CreatedAt, Code: reason})
 			}
+			// An agent's resolve or reopen is one of these mails: after its
+			// line, its thread's line with the state (noticeState).
+			notice := isThreadStateNotice(row, row.ConversationID)
 			row.Signature, row.SignedPayload, row.Encrypted = "", "", nil
-			return s.emit(mailSyncLine{Type: "mail", Mail: &row})
+			if err := s.emit(mailSyncLine{Type: "mail", Mail: &row}); err != nil || !notice {
+				return err
+			}
+			return s.noticeState(ctx, row.ConversationID)
 		}, func(cursor string, incomplete bool) error {
 			if incomplete {
 				return nil
@@ -398,18 +407,25 @@ func (s *mailSync) listThreadsLocked(ctx context.Context, r mailSyncThreadLister
 	}
 }
 
-// threadLine prints the line of a thread and remembers its row. The line
-// leaves out what the service says of the thread's mails and nobody checked
-// (its preview, its last sender, its subject and its title), and it has a
-// title only when this process holds the thread's first mail verified: with
-// none, a program keeps the title that it has. The caller holds listing.
+// threadLine prints the line of a thread and remembers its row (lineRow).
+// The caller holds listing.
 func (s *mailSync) threadLine(thread awid.ConversationItem) error {
 	s.threads[thread.ConversationID] = thread
+	thread = s.lineRow(thread)
+	return s.emit(mailSyncLine{Type: "thread", Thread: &thread})
+}
+
+// lineRow is a thread's row as a thread line has it. The line leaves out what
+// the service says of the thread's mails and nobody checked (its preview, its
+// last sender, its subject and its title), and it has a title only when this
+// process holds the thread's first mail verified: with none, a program keeps
+// the title that it has. The caller holds listing.
+func (s *mailSync) lineRow(thread awid.ConversationItem) awid.ConversationItem {
 	thread.LastMessagePreview, thread.LastMessageFrom, thread.Subject, thread.Title = "", "", "", ""
 	if title := s.titles[thread.ConversationID]; title.firstMessageID != "" && title.firstMessageID == thread.FirstMessageID {
 		thread.Title = title.subject
 	}
-	return s.emit(mailSyncLine{Type: "thread", Thread: &thread})
+	return thread
 }
 
 // beforeMail prints what a program needs of a mail's thread before the mail's
@@ -508,13 +524,13 @@ func (s *mailSync) readFailed(err error) error {
 	return s.emit(mailSyncLine{Type: "error", Code: "read_failed", Message: awid.SanitizeErrorText(err.Error())})
 }
 
-func (s *mailSync) emit(line mailSyncLine) error {
+func (s *mailSync) emit(line any) error {
 	s.output.Lock()
 	defer s.output.Unlock()
 	return s.write(line)
 }
 
-func (s *mailSync) write(line mailSyncLine) error {
+func (s *mailSync) write(line any) error {
 	if s.outErr == nil {
 		s.last = time.Now()
 		s.outErr = s.encoder.Encode(line)

@@ -1462,6 +1462,21 @@ changed; a row that changed with no new mail is printed when it is next read. Ap
 one. A list of threads that cannot be read is an `error` line with code
 `read_failed` and no `id`; the mail lines go on.
 
+An agent's resolve or reopen of a thread, by `aweb mail resolve` or `aweb
+mail reopen`, is a signed thread-state notice, which comes on the change
+watch as every mail of the person's threads. After the `mail` line of a
+verified resolve or reopen notice (the signed act, and the body `Resolved.`
+or `Reopened.`), the process prints the thread's `thread` line again, as
+every `thread` line, with `thread` as well: the thread's state as `aweb mail
+threads --state --json` prints it (`resolved`, `resolved_by`, `questions`,
+`parent_conversation_id`, `parent_source_id`, `parent_check`, …). It reads
+the newest 20 threads for the thread's row, or takes the row that it
+printed, and then the thread whole (and the thread of each parent above
+it). A state that cannot be read after three tries, or a thread it cannot
+find, is a line on stderr, and the thread's line comes with the next list. A
+notice that fails its check is a `withheld` line, and no state line follows
+it. Other `thread` lines have no `thread`.
+
 A `synced` line carries a cursor after the
 preceding mail rows have been written to the program. Store it with those
 rows, then pass it as `--since` to resume for the same person, issuer, team
