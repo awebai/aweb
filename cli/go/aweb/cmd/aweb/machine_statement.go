@@ -140,9 +140,21 @@ func runMachineStatementKeeper(ctx context.Context, resolver awid.TXTResolver, l
 // (framework seat-start.mjs EFFECT_TIMEOUT_MS), and connect itself may wait
 // for the service after this, so the wait leaves it room to connect without
 // and say why. After a key holder's admission the step has 30 seconds
-// (FINISH_TIMEOUT_MS): the start ends this wait, and its refusal names the
-// wake service, from the line this wait prints (aweb-aejk).
+// (FINISH_TIMEOUT_MS): a step told its limit ends the wait by its own
+// deadline and refuses, as machine_statement_missing (aweb-aejk).
 var machineStatementWait, machineStatementPoll = 40 * time.Second, time.Second
+
+// stepDeadlineKey marks the context of a seat binding's step that was told
+// its limit with the time its waits end by: the limit less stepReserve
+// (main.go).
+type stepDeadlineKey struct{}
+
+// machineStatementMissing is a seat binding step's refusal when its machine
+// keeps no ID statement by the step's deadline: what keeps one, and the
+// commands to check and install it, in place of an end by the step's limit.
+func machineStatementMissing() error {
+	return withErrorCode("machine_statement_missing", errors.New("This machine keeps no ID statement yet, and the agent's start cannot wait longer for one. Its wake service keeps it: check that the wake service is running (aweb wake service status), and if it is not installed, install it (aweb wake service install)."))
+}
 
 // awaitMachineStatement is for a connect whose seat's nearest registered
 // identity is this computer's machine, at another registry than teamRegistry,
@@ -153,29 +165,42 @@ var machineStatementWait, machineStatementPoll = 40 * time.Second, time.Second
 // one is kept now. With none, the seat connects without, as before, since a
 // service that does not check member standing admits it, and show says what
 // to do. Any other seat returns false at once.
-func (s *idStatementSource) awaitMachineStatement(ctx context.Context, teamRegistry string, show io.Writer) bool {
+//
+// A seat binding's step told its limit waits only until its own deadline
+// (stepDeadlineKey) when that comes first, and then refuses with
+// machineStatementMissing: its starter would otherwise end it midway.
+func (s *idStatementSource) awaitMachineStatement(ctx context.Context, teamRegistry string, show io.Writer) (bool, error) {
 	if s.identity == nil || strings.TrimSpace(s.registry) == "" || awid.SameRegistryOrigin(s.registry, teamRegistry) {
-		return false
+		return false, nil
 	}
 	if _, _, err := s.registeredCertificate(); !errors.Is(err, standinghome.ErrRegisteredByAnother) || !s.underThisMachine() {
-		return false
+		return false, nil
+	}
+	deadline := time.Now().Add(machineStatementWait)
+	step, stepped := ctx.Value(stepDeadlineKey{}).(time.Time)
+	cut := stepped && step.Before(deadline)
+	if cut {
+		deadline = step
 	}
 	fmt.Fprintln(show, "Waiting for this machine's ID statement, which its wake service keeps.")
-	for deadline := time.Now().Add(machineStatementWait); ; {
+	for {
 		select {
 		case <-ctx.Done():
-			return false
+			return false, nil
 		case <-time.After(machineStatementPoll):
 		}
 		s.mu.Lock()
 		_, kept, _ := s.machineStatement(ctx)
 		s.mu.Unlock()
 		if kept {
-			return true
+			return true, nil
 		}
 		if !time.Now().Before(deadline) {
+			if cut {
+				return false, machineStatementMissing()
+			}
 			fmt.Fprintln(show, "This machine keeps no ID statement, so the agent connects without one: where the team's service checks member standing, it refuses the agent's requests until the machine keeps one, and the agent then connects again by itself. Check that the wake service is running (aweb wake service status).")
-			return false
+			return false, nil
 		}
 	}
 }

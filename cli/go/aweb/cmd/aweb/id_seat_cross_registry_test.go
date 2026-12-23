@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -227,5 +228,47 @@ func TestASeatStartedBeforeItsMachineKeepsAStatementConnectsWithIt(t *testing.T)
 	}
 	if run := runCommandLine(t, cross.stack.TXTResolver(), binding["seat_home"].(string), "mail", "inbox", "--team", w.binding.Team.ID); run.exit != 0 {
 		t.Fatalf("the seat started before its machine kept a statement: exit %d; %s %s", run.exit, run.stdout, run.stderr)
+	}
+}
+
+// A seat's guarded connect told its step's limit waits for its machine's ID
+// statement only until its own deadline, the limit less stepReserve, and
+// then refuses as machine_statement_missing, naming the wake service that
+// keeps the statement (aweb-aejk). Its starter would otherwise end it
+// midway, and a spawn said "seat connect exited -1 without an answer". No
+// wake service runs here, so the machine keeps no statement.
+func TestASeatsGuardedConnectWithNoMachineStatementByItsDeadlineNamesTheWakeService(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	w, cross := newSplitSeatWorld(t, ctx, "AWEB_MEMBER_STANDING=true")
+	previous := machineStatementHome
+	machineStatementHome = func() (string, error) { return w.machine.Root, nil }
+	t.Cleanup(func() { machineStatementHome = previous })
+	previousPin := identityPinResolver
+	identityPinResolver = cross.stack.TXTResolver()
+	t.Cleanup(func() { identityPinResolver = previousPin })
+
+	binding, key, receipt, admitted := w.admittedByGuard(t, "4f506172-8394-4a5b-8c6d-7e8f90011223")
+	seat := binding["seat_home"].(string)
+	certificateID := admitted["admission"].(map[string]any)["certificate_id"].(string)
+	if run := w.guardedFetch(t, seat, certificateID, w.fetchEffect(t, binding, key, receipt, admitted)); run.exit != 0 {
+		t.Fatalf("fetch: exit %d; %s", run.exit, run.stdout)
+	}
+	// A limit of 25 s leaves the wait 5 s (stepReserve is 20 s), within the 40 s
+	// machineStatementWait.
+	t.Setenv(stepLimitEnvVar, "25000")
+	started := time.Now()
+	run := w.guardedConnect(t, seat, w.binding.Team.APIBase, w.connectEffect(t, binding, key, receipt, admitted, w.binding.Team.APIBase))
+	var out struct {
+		Error struct{ Code, Message string } `json:"error"`
+	}
+	if err := json.Unmarshal(run.stdout, &out); err != nil || run.exit == 0 {
+		t.Fatalf("connect: exit %d; %s %s", run.exit, run.stdout, run.stderr)
+	}
+	if out.Error.Code != "machine_statement_missing" || out.Error.Message != "This machine keeps no ID statement yet, and the agent's start cannot wait longer for one. Its wake service keeps it: check that the wake service is running (aweb wake service status), and if it is not installed, install it (aweb wake service install)." {
+		t.Fatalf("connect refused %+v", out.Error)
+	}
+	if took := time.Since(started); took > 25*time.Second {
+		t.Fatalf("connect took %s, past its step's limit", took)
 	}
 }

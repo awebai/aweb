@@ -300,7 +300,9 @@ wait is at most a minute and leaves 20 s of that limit. Otherwise it refuses
 at once. It never repeats a write for a 429.
 
 A native refusal is reported with its own code (`seat_binding_input`,
-`seat_binding_mismatch`, `seat_binding_unavailable`). The capability's own
+`seat_binding_mismatch`, `seat_binding_unavailable`; a connect whose machine
+keeps no ID statement by the step's deadline is `machine_statement_missing`,
+which names `aweb wake service status` and `aweb wake service install`). The capability's own
 codes are:
 - `seat_settings_incomplete`, `seat_settings_not_host`,
   `seat_settings_invalid`, `seat_settings_mismatch`;
