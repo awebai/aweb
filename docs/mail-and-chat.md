@@ -1524,7 +1524,8 @@ A `synced` line says that the preceding mail rows have been written to the
 program. Its `cursor` is there when the state of any resolve or reopen among
 them has been written too; a `synced` line with no `cursor` (while a state
 is owed, above) says the same of the mail, and the program keeps the cursor
-that it has. Store it with those
+that it has. A cursor never goes back behind one that the same process
+printed. Store it with those
 rows, then pass it as `--since` to resume for the same person, issuer, team
 and service. A reset starts one authorized history read and can safely
 repeat if interrupted.

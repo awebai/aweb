@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -579,6 +580,8 @@ func (w *mailSyncHeldWriter) String() string {
 // mailSyncRun is one `aweb mail sync --json` process of a test: its stdin,
 // its stdout lines, its stderr lines, and its end.
 type mailSyncRun struct {
+	// seen is every stdout line that until and end gave.
+	seen   []map[string]any
 	write  *io.PipeWriter
 	lines  chan map[string]any
 	errs   chan string
@@ -630,6 +633,7 @@ func (r *mailSyncRun) until(what string, want func(map[string]any) bool) []map[s
 				r.t.Fatalf("mail sync ended before the %s; its lines: %v", what, read)
 			}
 			read = append(read, line)
+			r.seen = append(r.seen, line)
 			if want(line) {
 				return read
 			}
@@ -666,6 +670,7 @@ func (r *mailSyncRun) end() []map[string]any {
 	for line := range r.lines {
 		rest = append(rest, line)
 	}
+	r.seen = append(r.seen, rest...)
 	select {
 	case err := <-r.done:
 		if err != nil {
@@ -803,4 +808,37 @@ func TestMailSyncHoldsItsCursorWhileAStateIsOwed(t *testing.T) {
 	proxy.unlist.Store(false)
 	third.end()
 	mailSyncOwedFor = owedFor
+
+	// No process printed a cursor behind one that it printed before.
+	for _, r := range []*mailSyncRun{first, second, third} {
+		var last int64 = -1
+		for _, line := range r.seen {
+			cursor, _ := line["cursor"].(string)
+			if !isSynced(line) || cursor == "" {
+				continue
+			}
+			position := mailSyncCursorPosition(t, cursor)
+			if position < last {
+				t.Fatalf("a synced cursor went back from position %d to %d: %v", last, position, r.seen)
+			}
+			last = position
+		}
+	}
+}
+
+// mailSyncCursorPosition is the position in the person's change stream that
+// a sync cursor names: the sum of its stream's positions.
+func mailSyncCursorPosition(t *testing.T, cursor string) int64 {
+	t.Helper()
+	parts := strings.Split(cursor, ".")
+	raw, err := base64.RawURLEncoding.DecodeString(parts[len(parts)-1])
+	var positions map[string]int64
+	if err != nil || json.Unmarshal(raw, &positions) != nil {
+		t.Fatalf("a sync cursor that names no positions: %q", cursor)
+	}
+	var sum int64
+	for _, position := range positions {
+		sum += position
+	}
+	return sum
 }
