@@ -127,28 +127,18 @@ async def require_answering_person(
     request,
     db,
     *,
-    team_id: str,
-    did_key: str,
+    row,
     certificate_id: str,
     member_did_aw: str,
 ) -> None:
     """Refuse an ordinary request whose member answers to a removed person.
 
-    ``db`` is the aweb database manager. A row with no recorded person, whose
+    ``db`` is the aweb database manager and ``row`` the member's projection,
+    which the request has already read. A row with no recorded person, whose
     request carries no verified chain naming one, is admitted as before,
     with no registry read.
     """
-    row = await db.fetch_one(
-        """
-        SELECT agent_id, answers_to_did_aw, answers_to_certificate_id
-        FROM {{tables.agents}}
-        WHERE team_id = $1 AND did_key = $2 AND deleted_at IS NULL
-        """,
-        team_id,
-        did_key,
-    )
-    if row is None:
-        return
+    team_id = row["team_id"]
     depends_on = row["answers_to_certificate_id"]
     human = nearest_human(
         getattr(request.state, "id_chain_result", None), member_did_aw=member_did_aw

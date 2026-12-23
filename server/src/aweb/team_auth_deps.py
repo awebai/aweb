@@ -524,6 +524,17 @@ async def resolve_team_membership(
     if not verified_team_did_key:
         raise CurrentMembershipRequired()
 
+    if request is not None and cert_info.get("live_authority") is None:
+        # A removed person's agents stop being accepted (aweb-aegm.24). The
+        # person is on the member row this request already read.
+        await require_answering_person(
+            request,
+            db,
+            row=row,
+            certificate_id=presented_certificate_id,
+            member_did_aw=cert_info.get("verified_member_did_aw") or "",
+        )
+
     if not isinstance(binding, IdentityBinding):
         binding = IdentityBinding()
         if request is not None:
@@ -881,16 +892,6 @@ async def verify_request_certificate(
     # The standing value the member signed, for an act that consumes it
     # outside ordinary admission (cross-issuer connect records its handle).
     cert_info["signed_standing"] = envelope.payload.get("standing")
-    if not live:
-        # A removed person's agents stop being accepted (aweb-aegm.24).
-        await require_answering_person(
-            request,
-            _aweb_db(db),
-            team_id=cert_info["team_id"],
-            did_key=did_key,
-            certificate_id=cert_info["certificate_id"],
-            member_did_aw=binding.did_aw,
-        )
     if live:
         cert_info["live_authority"] = LiveAuthority(
             team_id=cert_info["team_id"],
