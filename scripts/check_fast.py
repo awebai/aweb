@@ -45,15 +45,14 @@ READS = {
 }
 # The client's program is built for these too, and no workflow builds it for them.
 OTHER_SYSTEMS = ("windows", "darwin")
-# Tests that take from 24 s to 137 s each, most of it waiting (TestChannelStdio: 66 s together). Each runs only when the
-# change touches one of the paths that it names, or with --slow; else it is left to the full run, by number.
+# Tests that take from 24 s to 137 s each, most of it waiting. Each runs only when the change touches one of the paths that
+# it names, or with --slow; else it is left to the full run, by number.
 SLOW = {
     "TestTheEverydayVerbsReachTheFramework": ("cmd/aweb/spawn", "cmd/aweb/framework"),
     "TestAwebJSONBeforeSpawnIsTheFrameworksToo": (
         "cmd/aweb/spawn",
         "cmd/aweb/framework",
     ),
-    "TestChannelStdio": ("cmd/aweb/channel", "internal/channelstdio"),
     "TestRefusedMessageReturnsFromFreshSnapshot": ("internal/wake/refused_snapshot",),
     "TestPersistentRefusalBacksOffAndResumeRecovers": (
         "internal/wake/refusal_backoff",

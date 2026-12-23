@@ -324,17 +324,16 @@ class TheGoPackages(unittest.TestCase):
 
 
 class TheSlowTests(unittest.TestCase):
-    CHANNEL = "TestChannelStdioSignsOnlyAsTheVerifiedTeam"
+    SNAPSHOT = "TestRefusedMessageReturnsFromFreshSnapshot"
     VERBS = "TestTheEverydayVerbsReachTheFramework"
 
     def test_a_slow_test_is_left_unless_the_change_is_about_it(self):
-        tests = [self.CHANNEL, self.VERBS, "TestQuick"]
+        tests = [self.SNAPSHOT, self.VERBS, "TestQuick"]
         client = check_fast.CLIENT
         for changed, left in {
-            "cmd/aweb/mail.go": {self.CHANNEL, self.VERBS},
-            "cmd/aweb/channel_test.go": {self.VERBS},
-            "internal/channelstdio/channel_stdio_bundle.mjs": {self.VERBS},
-            "cmd/aweb/spawn.go": {self.CHANNEL},
+            "cmd/aweb/mail.go": {self.SNAPSHOT, self.VERBS},
+            "internal/wake/refused_snapshot_test.go": {self.VERBS},
+            "cmd/aweb/spawn.go": {self.SNAPSHOT},
         }.items():
             with self.subTest(changed=changed):
                 got = check_fast.left_as_slow(tests, [f"{client}/{changed}"])
