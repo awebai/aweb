@@ -197,7 +197,9 @@ same accept sends the same bytes, and the service answers it as the first.
 The service's refusals of such an accept, as the start reports them:
 `statement_stale` (the statement was too old when it arrived: check the
 machine's clock), `not_the_bound_machine`, `invitation_expired`,
-`name_taken`, `commitment_mismatch`, `human_condition_mismatch`. In each
+`name_taken`, `seat_key_already_a_member` (the seat's key already holds an
+invitation in the team: start the agent under a new name),
+`commitment_mismatch`, `human_condition_mismatch`. In each
 the owner starts the agent again; nothing on the machine is retried.
 
 ### `agent.stop`
