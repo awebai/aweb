@@ -64,6 +64,19 @@ func isMessageFrom(msg awid.InboxMessage, id threadIdentity) bool {
 	return false
 }
 
+// filterVisibleMessages returns messages with the mails that count as lines
+// (isLine: lineCounts) left out, in their order.
+func filterVisibleMessages(messages []awid.InboxMessage, isLine func(awid.InboxMessage) bool) []awid.InboxMessage {
+	out := make([]awid.InboxMessage, 0, len(messages))
+	for _, msg := range messages {
+		if isLine(msg) {
+			continue
+		}
+		out = append(out, msg)
+	}
+	return out
+}
+
 // threadPersonID returns the stable ID (or DID) of the person associated with
 // this messaging client, or "" when none can be established. The result is
 // cached for the lifetime of m so executeWho runs at most once per command.
@@ -85,4 +98,46 @@ func (m messaging) threadPersonID(ctx context.Context) string {
 		m.personCache.id = id
 	}
 	return id
+}
+
+// applyVisibleThreadSummary adjusts a conversation's unread count and last
+// message summary when its full message list holds mails that count as lines
+// (isLine: lineCounts). Only incoming unread lines (not sent by reader) are
+// subtracted from item.UnreadCount, because the server's unread_count counts
+// only incoming unread mail.
+func applyVisibleThreadSummary(item *awid.ConversationItem, messages []awid.InboxMessage, isLine func(awid.InboxMessage) bool, reader threadIdentity) {
+	if len(messages) == 0 {
+		return
+	}
+	unreadHidden := 0
+	for _, msg := range messages {
+		if msg.ReadAt == nil && !isMessageFrom(msg, reader) && isLine(msg) {
+			unreadHidden++
+		}
+	}
+	if unreadHidden > 0 {
+		if item.UnreadCount > unreadHidden {
+			item.UnreadCount -= unreadHidden
+		} else {
+			item.UnreadCount = 0
+		}
+	}
+	if !isLine(messages[len(messages)-1]) {
+		return
+	}
+	for i := len(messages) - 1; i >= 0; i-- {
+		if isLine(messages[i]) {
+			continue
+		}
+		last := messages[i]
+		item.LastMessageAt = last.CreatedAt
+		item.LastMessageFrom = firstNonEmpty(last.FromAlias, last.FromAddress, last.FromStableID, last.FromDID)
+		if last.DecryptError != "" {
+			item.LastMessagePreview = ""
+		} else {
+			item.LastMessagePreview = strings.TrimSpace(last.Body)
+		}
+		return
+	}
+	item.LastMessagePreview = ""
 }

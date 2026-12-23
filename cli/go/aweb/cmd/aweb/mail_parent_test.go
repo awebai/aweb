@@ -115,15 +115,6 @@ func TestMailParentIsFirstAndOnlyVerifiedAgentLinesProject(t *testing.T) {
 	if len(newest) != 1 || newest[0].MessageID != historic.MessageID {
 		t.Fatal("the projected loop changed the newest signed message")
 	}
-	sender, _ := signedParentParties(last)
-	proof := map[string]verifiedParentLine{last.MessageID: {sender: sender, body: last.Body}}
-	if len(visibleParentMail([]awid.InboxMessage{last}, proof)) != 0 {
-		t.Fatal("the verified agent's parent line remained in the text view")
-	}
-	last.VerificationStatus = awid.VerificationStale
-	if len(visibleParentMail([]awid.InboxMessage{last}, proof)) != 1 {
-		t.Fatal("unverified parent-looking text disappeared even with a previous proof")
-	}
 }
 
 // A person's read of many child threads of one agent asks the registry once

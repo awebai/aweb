@@ -15,11 +15,15 @@ import (
 // none: `agent: `" and "The Task of a thread: `task: `" (added to the rule on
 // 19 December 2026, for the pins of task-d13-14). "dropped" says why a
 // thread's matter was dropped, so that a resolve passes over what is still
-// open in it (mail_resolve_open.go). A line is a mail whose body,
-// after any white space at its start, begins with its key, a colon and one
-// space. This list is the one place of them: a new line is one more key here.
+// open in it (mail_resolve_open.go). "view" is the thread's view ("The
+// view"), which an app shows at the top of the thread and never as a
+// message. A line is a mail whose body, after any white space at its start,
+// begins with its key, a colon and one space; the view's first line is
+// "view:" alone (viewLineStart). This list is the one place of them: a new
+// line is one more key here.
 var threadLineKeys = []string{
 	"parent",
+	"view",
 	"thinking",
 	"points",
 	"state",
@@ -33,15 +37,27 @@ var threadLineKeys = []string{
 
 // threadLineKey is the key of the line that body is, or "" when body is no
 // line. It looks at the wire only: whether the mail counts as a line also
-// depends on its sender (isThreadLine).
+// depends on its signature and its sender (lineCounts).
 func threadLineKey(body string) string {
 	trimmed := strings.TrimLeftFunc(body, unicode.IsSpace)
 	for _, key := range threadLineKeys {
-		if strings.HasPrefix(trimmed, key+": ") {
+		if key == "view" {
+			if viewLineStart(trimmed) {
+				return key
+			}
+		} else if strings.HasPrefix(trimmed, key+": ") {
 			return key
 		}
 	}
 	return ""
+}
+
+// viewLineStart reports whether body begins with the view's first line:
+// "view:" and then the end of the line ("The view": lowercase, a colon, then
+// the end of the line). A CRLF counts as LF.
+func viewLineStart(body string) bool {
+	rest, ok := strings.CutPrefix(body, "view:")
+	return ok && (rest == "" || strings.HasPrefix(rest, "\n") || strings.HasPrefix(rest, "\r\n"))
 }
 
 // isPersonRename reports whether a person's mail body is a rename: its whole
@@ -51,6 +67,58 @@ func threadLineKey(body string) string {
 func isPersonRename(body string) bool {
 	trimmed := strings.TrimSpace(strings.ReplaceAll(body, "\r\n", "\n"))
 	return strings.HasPrefix(trimmed, "title: ") && !strings.Contains(trimmed, "\n")
+}
+
+// lineCounts reports whether msg counts as a line of its thread: a mail that
+// a reader leaves out of its text, that no unread count counts, and that
+// `mail inbox` may mark read without showing it (Task task-hermione-100). It
+// counts only when it is verified and its signature binds its body
+// (signedParentParties), and either:
+//   - its sender is the person, and it is the person's rename
+//     (isPersonRename); or
+//   - it starts with a line's key, and it is the thread's agent's mail to the
+//     other party, the person: agentLineCounts, the test of the state and
+//     dropped folds, with pair as the thread's pair. pair is asked only then,
+//     as it can cost a read (threadPairs).
+//
+// Everything else is a message, also a mail that starts with a key: one that
+// does not verify, one of a third sender, and every mail between two agents
+// (a hidden mail that `mail inbox` marks read is a mail that an agent loses:
+// Task task-d13-21, joanreyero/aweb#25). Any other mail of the person is a
+// message too. When person is empty (the person cannot be established),
+// nothing is a line: the client fails visible. A thread act is never a line,
+// nor is a mail that cannot be read.
+func lineCounts(msg awid.InboxMessage, person string, pair func() [2]string, reader threadIdentity) bool {
+	if person == "" || threadLineKey(msg.Body) == "" {
+		return false
+	}
+	sender, recipient := signedParentParties(msg)
+	switch {
+	case sender == "":
+		return false
+	case isPersonSender(msg, person):
+		return isPersonRename(msg.Body)
+	case recipient != "" && recipient != person:
+		// Between two agents every mail is a message.
+		return false
+	}
+	thread := pair()
+	if recipient == "" && thread[0] != person && thread[1] != person {
+		return false
+	}
+	return agentLineCounts(msg, person, thread, reader)
+}
+
+// threadLines is lineCounts for the mail of one thread, whose pair is known.
+// personID is the person that the client established, and only that: a
+// question in the thread never names the person for hiding, as a mail of an
+// agent can ask another agent, and a line of the asker would then be hidden
+// from that agent (resolveThreadPersonID is for the folds of the thread's
+// state).
+func threadLines(personID string, pair [2]string, reader threadIdentity) func(awid.InboxMessage) bool {
+	return func(msg awid.InboxMessage) bool {
+		return lineCounts(msg, personID, func() [2]string { return pair }, reader)
+	}
 }
 
 // isPersonRecipient reports whether msg is addressed to the person.

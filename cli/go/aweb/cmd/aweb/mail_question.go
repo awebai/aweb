@@ -112,7 +112,26 @@ func (s *threadState) question(messageID string) *threadQuestion {
 // is messages in the server's order. A message of another conversation is
 // none of its mail, and one the server repeats counts once.
 func threadStateOf(conversationID string, messages []awid.InboxMessage, binding [2]string) threadState {
+	return threadStateOfForPerson(conversationID, messages, binding, "")
+}
+
+// threadStateOfForPerson is threadStateOf knowing personID, the person in the
+// conversation (when known), so that a person's mail starting with "parent: "
+// (or another line's key) is treated as an ordinary message rather than an
+// agent's line. It sets no parent: which parent line counts is
+// foldThreadParents' (upstream's rule), and a loop is walkThreadParents'.
+func threadStateOfForPerson(conversationID string, messages []awid.InboxMessage, binding [2]string, personID string) threadState {
 	state := threadState{Questions: []threadQuestion{}}
+	resolvedPersonID := resolveThreadPersonID(messages, personID)
+	// A mail answers no question only when it counts as a line (lineCounts):
+	// the person's verified rename, or a verified line of the thread's agent
+	// to the person, by the thread's pair so far or else the index's.
+	linePair := func() [2]string {
+		if pair := state.partyPair(); pair[0] != "" && pair[1] != "" {
+			return pair
+		}
+		return binding
+	}
 	counted := map[string]bool{}
 	// words are the thread's plain mails so far, by message ID, each with
 	// its place: what an answered_by act can name.
@@ -125,7 +144,6 @@ func threadStateOf(conversationID string, messages []awid.InboxMessage, binding 
 		}
 		act := message.ThreadAct()
 		if act == nil {
-			words[id] = placedMail{at: at, message: message}
 			if len(state.Questions) == 0 {
 				if sender, recipient := message.SignedMailParties(); sender != "" && recipient != "" && sender != recipient {
 					if binding == [2]string{sender, recipient} || binding == [2]string{recipient, sender} {
@@ -135,6 +153,19 @@ func threadStateOf(conversationID string, messages []awid.InboxMessage, binding 
 					}
 				}
 			}
+			// A line is no message: it answers no
+			// question. The person's rename is an act, so it does not close an
+			// open question either; their next real mail does (Task
+			// task-d13-21). A mail that only starts with a key is a message:
+			// the person's that cannot be checked holds the state, as any
+			// other mail of theirs does.
+			if lineCounts(message, resolvedPersonID, linePair, threadIdentity{}) {
+				counted[id] = true
+				continue
+			}
+			// The words that a v2 question's asker may close it with
+			// (aweb mail answered --by): never a line.
+			words[id] = placedMail{at: at, message: message}
 			if open := state.open(); open != nil && open.V == 1 {
 				// The person's own words answer a v1 question asked of them.
 				switch message.VerificationStatus {
@@ -347,10 +378,11 @@ type mailThreadItem struct {
 func readThreads(ctx context.Context, c messaging, page *awid.ConversationsResponse) (mailThreadsAnswer, error) {
 	knownParents := make(map[string]string)
 	answer := mailThreadsAnswer{Conversations: []mailThreadItem{}, NextCursor: page.NextCursor}
+	reader := c.identity()
 	for _, conversation := range page.Conversations {
 		item := mailThreadItem{conversation, threadState{Questions: []threadQuestion{}}}
 		if conversation.ConversationID != "" {
-			rows, state, err := readThread(ctx, c, conversation.ConversationID, &conversation)
+			messages, state, err := readThread(ctx, c, conversation.ConversationID, &conversation)
 			if ctx.Err() != nil {
 				return mailThreadsAnswer{}, ctx.Err()
 			}
@@ -359,7 +391,9 @@ func readThreads(ctx context.Context, c messaging, page *awid.ConversationsRespo
 			} else {
 				item.Thread = state
 				knownParents[conversation.ConversationID] = state.ParentConversationID
-				adjustParentThreadSummary(&item.ConversationItem, rows, state.parentLines, c.identity().id())
+				if hasAnyThreadLine(messages) {
+					applyVisibleThreadSummary(&item.ConversationItem, messages, threadLines(c.threadPersonID(ctx), state.partyPair(), reader), reader)
+				}
 			}
 		}
 		answer.Conversations = append(answer.Conversations, item)
@@ -379,26 +413,13 @@ func readThread(ctx context.Context, c messaging, conversationID string, indexed
 	if !conversationUUID.MatchString(conversationID) {
 		return nil, threadState{}, usage("%q is not a conversation ID", conversationID)
 	}
-	var messages []awid.InboxMessage
-	cursor, seen := "", map[string]bool{}
-	for {
-		page, err := c.MailConversationWithParams(ctx, awid.MailConversationParams{ConversationID: conversationID, Limit: 500, Cursor: cursor, KeepUndecryptable: true})
-		if err != nil {
-			if code, _ := awid.HTTPStatusCode(err); code == http.StatusNotFound {
-				detail := mailShowConversationError(err, conversationID)
-				return nil, threadState{}, &plainRefusal{text: detail.Error(), err: err}
-			}
-			return nil, threadState{}, err
+	messages, err := readConversation(ctx, c, conversationID)
+	if err != nil {
+		if code, _ := awid.HTTPStatusCode(err); code == http.StatusNotFound {
+			detail := mailShowConversationError(err, conversationID)
+			return nil, threadState{}, &plainRefusal{text: detail.Error(), err: err}
 		}
-		messages = append(messages, page.Messages...)
-		if !page.HasMore {
-			break
-		}
-		cursor = strings.TrimSpace(page.NextCursor)
-		if cursor == "" || seen[cursor] {
-			return nil, threadState{}, errors.New("mail conversation: invalid continuation")
-		}
-		seen[cursor] = true
+		return nil, threadState{}, err
 	}
 	self := c.identity().id()
 	if indexed == nil {
@@ -408,11 +429,37 @@ func readThread(ctx context.Context, c messaging, conversationID string, indexed
 	if hasAnyThreadLine(messages) {
 		personID = c.threadPersonID(ctx)
 	}
-	state := threadStateOf(conversationID, messages, nativeThreadPair(indexed, conversationID, self))
+	// Which parent line counts is upstream's rule (foldThreadParents: a
+	// verified line of the thread's own agent); which mails are lines, and so
+	// no messages, is ours (lineCounts).
+	state := threadStateOfForPerson(conversationID, messages, nativeThreadPair(indexed, conversationID, self), personID)
 	foldThreadParents(ctx, c, conversationID, messages, indexed, &state)
 	foldThreadStateLine(conversationID, messages, personID, c.identity(), &state)
 	foldThreadDropped(conversationID, messages, personID, c.identity(), &state)
 	return messages, state, nil
+}
+
+// readConversation is the whole mail of a conversation, in the server's
+// order, with the service's own error when a read fails. It marks nothing
+// read.
+func readConversation(ctx context.Context, c messaging, conversationID string) ([]awid.InboxMessage, error) {
+	var messages []awid.InboxMessage
+	cursor, seen := "", map[string]bool{}
+	for {
+		page, err := c.MailConversationWithParams(ctx, awid.MailConversationParams{ConversationID: conversationID, Limit: 500, Cursor: cursor, KeepUndecryptable: true})
+		if err != nil {
+			return nil, err
+		}
+		messages = append(messages, page.Messages...)
+		if !page.HasMore {
+			return messages, nil
+		}
+		cursor = strings.TrimSpace(page.NextCursor)
+		if cursor == "" || seen[cursor] {
+			return nil, errors.New("mail conversation: invalid continuation")
+		}
+		seen[cursor] = true
+	}
 }
 
 // nativeThreadPair accepts only the caller and one exact native peer from
@@ -1009,6 +1056,10 @@ func theirWords(conversationID string, messages []awid.InboxMessage, question *t
 			return awid.InboxMessage{}, refuse("not_their_words", "message %s came before the question", by)
 		case message.ThreadAct() != nil:
 			return awid.InboxMessage{}, refuse("not_their_words", "message %s is a thread act, not words", by)
+		case lineCounts(message, question.person.stableID, func() [2]string { return [2]string{question.asker.id(), question.person.id()} }, question.asker):
+			// The person's rename is a line, as in the thread's state. A mail
+			// that only starts with a key is read as words (personWords).
+			return awid.InboxMessage{}, refuse("not_their_words", "message %s is a line, not words", by)
 		}
 		if why, unchecked := personWords(message, question); unchecked {
 			return awid.InboxMessage{}, &refusal{code: "not_their_words", exit: exitUnknownOutcome, message: fmt.Sprintf("message %s: %s; nothing was sent", by, why)}
