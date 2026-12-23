@@ -492,12 +492,12 @@ It meets each condition as far as this was verified, with this reach:
   (`test_a_run_closed_before_claim_is_accepted_with_its_refusal_code`).
 
 A sixth adds the optional payload field `answering_person` to
-`post-secret-use-hook` and `post-governance-hook` (aweb-aeka; RULING-PLACEHOLDER):
+`post-secret-use-hook` and `post-governance-hook` (aweb-aeka; Protocol's ruling `b41aeb42`):
 the person who answers for a member actor, or one of three words
 ([hook events](hook-events.md#the-person-who-answers-for-a-member-actor)).
 It meets each condition with this reach:
 
-- Deployment, as verified again by seat secrets on 2026-12-23 (`f09fb8ab`):
+- Deployment, as verified again by seat secrets on 2026-12-23, after hosted 0.5.1 (`22163fe6`, `f09fb8ab`):
   the hosted names for Secrets, its console and Logs do not resolve, so there
   is no hosted Secrets or Logs. No Secrets or Logs release has been cut since
   the tags `secrets-v0.1.0` and `logs-v0.1.0`. The servers seat runs no

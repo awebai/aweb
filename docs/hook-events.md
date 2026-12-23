@@ -713,25 +713,35 @@ The conformance vector is [passkey evidence v1](vectors/passkey-evidence-v1.json
 
 ### The person who answers for a member actor
 
-A `post-secret-use-hook` or `post-governance-hook` event whose actor is a team
-member (`actor.authority_mode` is `team_cert`) may carry `answering_person`:
-who answers for the acting identity, as the registry says when the event is
-made. It is a string, and exactly one of:
+A `post-secret-use-hook` or `post-governance-hook` event may carry
+`answering_person`: who answers for the acting identity when the event is
+made. A producer writes it only when `actor.authority_mode` is `team_cert`,
+and a consumer that sees it on any other actor ignores it. It is a string,
+and exactly one of:
 
 | Value | Meaning |
 | --- | --- |
-| a canonical `did:aw` | The person the registry says answers for the acting identity. For a human member it is the member's own `did:aw`. |
+| a canonical `did:aw` | The person who answers for the acting identity. For a human member it is the member's own `did:aw`. |
 | `no_person` | The registry answers that no person stands behind this identity. |
-| `not_known` | The registry has nothing for this identity, as for an ephemeral local agent. |
+| `not_known` | Neither source below names a person, as for an ephemeral local agent that presented no ID chain. |
 | `could_not_check` | The registry could not be read when the event was made. |
 
 The three words are distinct on purpose: "no person", "not known" and "could
 not check" are never one blank. No other value validates: not a `did:key`,
-not a `member:` reference, not an empty string. The catalog checks the shape
-of a `did:aw` and cannot tell that it names a human: the producer takes the
-value from its verified reading of the registry for the request's signer,
-never from anything the caller sends, and writes a `did:aw` only for an
-identity the registry says is a person.
+not a `member:` reference, not an empty string.
+
+The producer takes the value from a verified source, and never from an
+unverified value of the caller. The sources are:
+
+- its reading of the registry for the request's signer;
+- an ID chain presented with the request and verified with the request's
+  authenticated key as the leaf ([ID certificates](id-certificates.md)). A
+  presented chain that does not verify refuses the request, so it never
+  gives a value.
+
+The catalog checks the shape of a `did:aw` and cannot tell that it names a
+human: the producer writes a `did:aw` only for an identity its source says is
+a person.
 
 The field is optional, so an event made before it stays valid, and a consumer
 reads an event without it as one that says nothing about the person; it is
