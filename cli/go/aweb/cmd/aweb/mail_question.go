@@ -497,18 +497,23 @@ type threadActAnswer struct {
 	// (mail_message_id.go).
 	Result string      `json:"result,omitempty"`
 	Thread threadState `json:"thread"`
+	// LinesSent are the lines that `mail ask` sent beside its question
+	// ("parent", "task", in the order sent; absent when none went).
+	LinesSent []string `json:"lines_sent,omitempty"`
 }
 
 // sendThreadAct sends req, which carries an act, and answers with the thread
 // as it is then.
 func sendThreadAct(ctx context.Context, c messaging, req *awid.SendMessageRequest) (threadActAnswer, error) {
-	return sendThreadActWithParent(ctx, c, req, "")
+	return sendThreadActWithLines(ctx, c, req, "", "")
 }
 
-func sendThreadActWithParent(ctx context.Context, c messaging, req *awid.SendMessageRequest, parent string) (threadActAnswer, error) {
-	resp, err := sendMailWithParent(func(req *awid.SendMessageRequest) (*awid.SendMessageResponse, error) {
+// sendThreadActWithLines is sendThreadAct with the act's parent and task
+// lines (sendMailWithLines).
+func sendThreadActWithLines(ctx context.Context, c messaging, req *awid.SendMessageRequest, parent, task string) (threadActAnswer, error) {
+	resp, linesSent, err := sendMailWithLines(func(req *awid.SendMessageRequest) (*awid.SendMessageResponse, error) {
 		return c.SendMessageByIdentity(ctx, req)
-	}, req, parent, false)
+	}, req, parent, task, false)
 	if err != nil {
 		if isChosenSendOutcome(err) {
 			return threadActAnswer{}, err
@@ -518,7 +523,7 @@ func sendThreadActWithParent(ctx context.Context, c messaging, req *awid.SendMes
 	if err := newThreadAnswered(req, resp); err != nil {
 		return threadActAnswer{}, err
 	}
-	answer := threadActAnswer{MessageID: resp.MessageID, ConversationID: resp.ConversationID, Result: resp.Result}
+	answer := threadActAnswer{MessageID: resp.MessageID, ConversationID: resp.ConversationID, Result: resp.Result, LinesSent: linesSent}
 	if _, answer.Thread, err = readThread(ctx, c, resp.ConversationID, nil); err != nil {
 		// It was sent, whatever it now is.
 		answer.Thread = threadState{Questions: []threadQuestion{}, Unknown: err.Error()}
@@ -557,7 +562,7 @@ func numberedChoices(choices []string) string {
 
 // newMailAskCmd asks the person the home's identity answers to.
 func newMailAskCmd() *cobra.Command {
-	var subject, body, bodyFile, conversationID, parent, chosenID string
+	var subject, body, bodyFile, conversationID, parent, task, chosenID string
 	var choices []string
 	cmd := &cobra.Command{
 		Use:   "ask",
@@ -568,17 +573,28 @@ func newMailAskCmd() *cobra.Command {
 			"which closes the question, or in words, which do not: when their words answer\n" +
 			"it, close it with aweb mail answered <message-id> --by <their message>; when they\n" +
 			"do not, answer what they wrote and leave the question open, or withdraw it.\n" +
-			"Either way the answer arrives as mail.",
+			"Either way the answer arrives as mail.\n\n" +
+			"--task <slug|none> sends the thread's task line beside the question, after the parent\n" +
+			"line of --parent: in a new thread, a parent line opens it and the task line comes before\n" +
+			"the question, and with no parent the question opens it and the task line follows; in a\n" +
+			"thread that exists the lines come before the question. --json names the lines that went\n" +
+			"in lines_sent.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			messageID, err := chosenMessageID(cmd, chosenID)
 			if err != nil {
 				return err
 			}
-			var parentID string
+			var parentID, taskID string
 			if cmd.Flags().Changed("parent") {
 				var err error
 				if parentID, err = parentFlag(parent); err != nil {
+					return err
+				}
+			}
+			if cmd.Flags().Changed("task") {
+				var err error
+				if taskID, err = taskFlag(task); err != nil {
 					return err
 				}
 			}
@@ -651,7 +667,7 @@ func newMailAskCmd() *cobra.Command {
 					return err
 				}
 			}
-			answer, err := sendThreadActWithParent(ctx, c, req, parentID)
+			answer, err := sendThreadActWithLines(ctx, c, req, parentID, taskID)
 			if err != nil {
 				return err
 			}
@@ -663,6 +679,7 @@ func newMailAskCmd() *cobra.Command {
 	cmd.Flags().StringVar(&body, "body", "", "The question, and what led to it (inline; prefer --body-file)")
 	cmd.Flags().StringVar(&bodyFile, "body-file", "", "Read the question from this file")
 	cmd.Flags().StringVar(&parent, "parent", "", "Parent conversation ID, or none to clear")
+	cmd.Flags().StringVar(&task, "task", "", "The thread's Task: its slug, or none (sends the thread's task line)")
 	cmd.Flags().StringArrayVar(&choices, "choice", nil, "A choice; repeat it, up to five times")
 	addMessageIDFlag(cmd, &chosenID)
 	return cmd
