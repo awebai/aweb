@@ -138,7 +138,10 @@ func newMailSendCmd() *cobra.Command {
 				if err != nil {
 					return fmt.Errorf("reading whether the conversation is end-to-end encrypted: %w", err)
 				}
-				decision := mailContinuation(cmd, c.Client, conversation, choice)
+				decision, err := mailContinuation(cmd, c.Client, conversation, choice)
+				if err != nil {
+					return err
+				}
 				encrypt, inherited = decision.Encrypt, decision.Inherited
 			case "alias":
 				confirmed, err := confirmTeamAlias(ctx, c, targetValue, !encrypt)
@@ -215,7 +218,7 @@ func newMailSendCmd() *cobra.Command {
 	cmd.Flags().StringVar(&f.priority, "priority", "normal", "Priority: low|normal|high|urgent")
 	cmd.Flags().StringVar(&f.parent, "parent", "", "Parent conversation ID, or none to clear")
 	cmd.Flags().StringVar(&f.conversationID, "conversation-id", "", "Existing mail conversation to continue (no recipient or --subject)")
-	cmd.Flags().BoolVar(&f.plaintext, "plaintext", false, "Send explicit server-readable plaintext mail (the default for a new conversation; --conversation-id inherits its conversation's encryption, and is plaintext, with a notice, when that cannot be read or this identity cannot encrypt)")
+	cmd.Flags().BoolVar(&f.plaintext, "plaintext", false, "Send explicit server-readable plaintext mail (the default for a new conversation; --conversation-id inherits its conversation's encryption, is plaintext, with a notice, when that cannot be read, and is refused when the conversation is encrypted and this identity cannot encrypt)")
 	cmd.Flags().BoolVar(&f.e2ee, "e2ee", false, "Send E2E encrypted mail; fails closed if encryption keys are missing")
 	addMessageIDFlag(cmd, &f.messageID)
 	addPersonFlags(cmd, &f.human, &f.humanDomain, "Send")
