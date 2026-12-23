@@ -10,6 +10,7 @@ import json
 from uuid import UUID
 
 from awid.registry import RegistryError
+from awid.team_certificate import TeamCertificateError, verify_team_certificate_claims
 from awid.team_ids import parse_team_id
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from starlette.responses import StreamingResponse
@@ -47,6 +48,7 @@ from aweb.team_auth_deps import get_team_identity
 router = APIRouter()
 _HEARTBEAT_SECONDS = 15
 _RETRY = {"Retry-After": "5"}
+_REFUSED = "A current standing team person is required"
 
 
 class _MailChangeDeadlineReached(Exception):
@@ -96,9 +98,12 @@ async def mail_changes(
 ):
     kind = getattr(request.state, "identity_kind", None)
     standing = getattr(request.state, "member_standing", None)
+    # The team-certificate check in force admitted this request: the standing
+    # statement after the cutover, the per-request check before it
+    # (docs/team-auth-envelope-v2.md). The mode is recorded for the stream.
+    by_standing = require_member_standing()
     if (
-        not require_member_standing()
-        or standing is None
+        (by_standing and standing is None)
         or identity.grant is not None
         or not has_verified_team_certificate(identity)
         or not identity.did_aw
@@ -108,7 +113,7 @@ async def mail_changes(
         or kind.did_aw != identity.did_aw
         or kind.did_key != identity.did_key
     ):
-        raise HTTPException(403, "A current standing team person is required")
+        raise HTTPException(403, _REFUSED)
     try:
         ends_at = datetime.fromisoformat(deadline)
         if ends_at.tzinfo is None:
@@ -126,13 +131,16 @@ async def mail_changes(
     hub = getattr(state, "agent_wake_hub", None)
     if authority is None or hub is None:
         raise HTTPException(503, "Mail change listener unavailable", headers=_RETRY)
-    _, admitted = standing
-    issuer = admitted.team.statement.issuer
-    if (
-        not issuer
-        or admitted.certificate.team_did_key != identity.verified_team_did_key
-    ):
-        raise HTTPException(403, "A current standing team person is required")
+    if by_standing:
+        _, admitted = standing
+        issuer = admitted.team.statement.issuer
+        certificate = admitted.certificate
+    else:
+        issuer, certificate = await _certificate_before_cutover(
+            request, identity, domain
+        )
+    if not issuer or certificate.team_did_key != identity.verified_team_did_key:
+        raise HTTPException(403, _REFUSED)
     expires = elapsed() + duration
     stream = _changes(
         request,
@@ -144,10 +152,39 @@ async def mail_changes(
         domain,
         team,
         issuer,
+        certificate.fingerprint,
+        by_standing,
         expires,
         after,
     )
     return _MailChangeResponse(stream, expires)
+
+
+async def _certificate_before_cutover(request, identity, domain):
+    """Before the cutover, what the standing statement supplies after it.
+
+    The registry is the one this server selects for the team's domain, never
+    a value from the request. The certificate is the one this request was
+    admitted with, checked again here for its hash.
+    """
+    try:
+        certificate = verify_team_certificate_claims(
+            request.headers.get("X-AWID-Team-Certificate") or "",
+            subject_did_key=identity.did_key,
+            team_did_key=identity.verified_team_did_key or "",
+        )
+    except TeamCertificateError:
+        raise HTTPException(403, _REFUSED) from None
+    if certificate.claims["certificate_id"] != identity.certificate_id:
+        raise HTTPException(403, _REFUSED)
+    try:
+        registry = application_registry_client(request.app.state)
+        issuer = await registry.registry_url_for_domain(domain)
+    except (RegistryError, RegistryClientUnavailable):
+        raise HTTPException(
+            503, "Mail change listener unavailable", headers=_RETRY
+        ) from None
+    return issuer, certificate
 
 
 async def _bounded_changes(stream, deadline: float):
@@ -161,16 +198,17 @@ async def _bounded_changes(stream, deadline: float):
             yield frame
 
 
-async def _fresh_status(request, authority, identity, domain, team, issuer):
+async def _fresh_status(
+    request, authority, identity, domain, team, issuer, fingerprint
+):
     try:
         registry = application_registry_client(request.app.state)
-        _, admitted = request.state.member_standing
         key = (
             issuer,
             identity.team_id,
             identity.verified_team_did_key,
             identity.certificate_id,
-            admitted.certificate.fingerprint,
+            fingerprint,
         )
 
         async def read():
@@ -194,9 +232,10 @@ async def _fresh_status(request, authority, identity, domain, team, issuer):
     return acquired_at, None
 
 
-async def _local_reason(request, db, identity):
-    # Refuse instead of entering the legacy verify path if the setting changes.
-    if not require_member_standing():
+async def _local_reason(request, db, identity, by_standing):
+    # A cutover change in either direction ends the stream: it does not go on
+    # under the other mode's evidence.
+    if require_member_standing() is not by_standing:
         return "team_membership_not_current"
     try:
         return await grant_terminal_reason(request, db, identity)
@@ -252,6 +291,8 @@ async def _changes(
     domain: str,
     team: str,
     issuer: str,
+    fingerprint: str,
+    by_standing: bool,
     ends_at: float,
     after: str,
 ):
@@ -261,7 +302,7 @@ async def _changes(
 
     async def authorized_hint(message_id=None):
         began, reason = await _fresh_status(
-            request, authority, identity, domain, team, issuer
+            request, authority, identity, domain, team, issuer, fingerprint
         )
         if reason:
             return None, reason
@@ -270,7 +311,7 @@ async def _changes(
             conversation = await _attributed_conversation(
                 db, identity, actor_id, message_id
             )
-        reason = await _local_reason(request, db, identity)
+        reason = await _local_reason(request, db, identity, by_standing)
         if reason:
             return None, reason
         if not _recent(began):
@@ -345,7 +386,7 @@ async def _changes(
                     subscription.wait(), min(_HEARTBEAT_SECONDS, remaining)
                 )
             except TimeoutError:
-                reason = await _local_reason(request, db, identity)
+                reason = await _local_reason(request, db, identity, by_standing)
                 if reason:
                     yield grant_terminal_sse(reason)
                     return
