@@ -117,7 +117,9 @@ Cover these cases for mail and chat wherever the operation exists:
    200 rows, and a maximum of 500 per page. HTTP clients may opt into `order=desc`
    and continue with `next_cursor` / `has_more`; `(created_at, message_id)` gives
    a stable exclusive boundary. `after_cursor` supports oldest-first incremental
-   polling via `after`, retaining its boundary on empty polls. Cursors never
+   polling via `after`, retaining its boundary on empty polls. Each page says
+   `encrypted`: whether any mail of the whole conversation is end-to-end
+   encrypted, the test the draft route applies. Cursors never
    authorize participation. Released CLI `show` has no paging flag and preserves
    its oldest-first window; see [the paging contract](mail-and-chat.md#participant-mail-conversation-pagination).
 4. Inbox is newest-first. The CLI defaults to 50 while the server accepts at most

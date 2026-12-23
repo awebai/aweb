@@ -17,10 +17,8 @@
  * directory cannot be discovered at all: { teams: null, error: { code, message } }.
  */
 import { discoverOrStandalone, deploymentLock } from "./member-clone.mjs";
-import { ADMIN } from "./organisation.mjs";
 import { createReadSession, remoteCacheDirOf } from "./remote.mjs";
-import { memberNameOf, teamKeyOf } from "./teams.mjs";
-import { soulHoldsTopLevelThreads } from "./top-level-threads.mjs";
+import { teamSouls } from "./team-souls.mjs";
 import { loadLocal } from "./workspace.mjs";
 
 export async function orgSouls(dir) {
@@ -40,37 +38,13 @@ export async function orgSouls(dir) {
 const unknown = (code, message) => ({ teams: null, error: { code, message } });
 
 /** Each team's answer, from the workspace's `souls:` (lib/organisation.mjs organisationWorkspace: each key
- *  `<repository name | package id>/<soul>`, with the teams that offer it) and what the discovery read. */
+ *  `<repository name | package id>/<soul>`, with the teams that offer it) and what the discovery read
+ *  (lib/team-souls.mjs teamSouls). */
 function teamsOf(discovery) {
-  const workspace = discovery.workspace;
-  const found = new Map();
-  for (const m of discovery.members || []) if (m.confirmed) for (const s of m.souls || []) found.set(teamKeyOf({ ...s, repoKey: m.key }), s);
-  for (const s of discovery.packageSouls || []) found.set(teamKeyOf(s), s);
-  // Why a place a soul may come from was not read: a member not confirmed, or one with a soul skipped; a
-  // package the lock does not hold, or one with a soul skipped.
-  const unreadFrom = new Map();
-  const skippedMembers = new Set(discovery.soulsUnread?.members || []);
-  for (const m of discovery.members || []) {
-    if (!m.confirmed) unreadFrom.set(memberNameOf(m.key), `${m.key} (${m.reason ?? "not confirmed"}${m.detail ? `: ${m.detail}` : ""})`);
-    else if (skippedMembers.has(m.key)) unreadFrom.set(memberNameOf(m.key), `${m.key} (a soul.yaml there is not valid)`);
-  }
-  for (const id of discovery.soulsUnread?.unlocked || []) unreadFrom.set(id, `package ${id} (not locked here)`);
-  for (const id of discovery.soulsUnread?.packages || []) unreadFrom.set(id, `package ${id} (not in this host's cache)`);
-  const answer = new Map();
-  for (const [key, offer] of Object.entries(workspace.souls || {})) {
-    const from = key.slice(0, key.lastIndexOf("/"));
-    for (const team of offer.teams || []) {
-      if (team === ADMIN) continue;
-      const row = answer.get(team) ?? { holds: false, unread: new Set() };
-      answer.set(team, row);
-      const soul = found.get(key);
-      if (soul && soulHoldsTopLevelThreads(soul.definition)) row.holds = true;
-      else if (!soul && unreadFrom.has(from)) row.unread.add(unreadFrom.get(from));
-    }
-  }
-  return Object.keys(workspace.teams || {}).filter((team) => answer.has(team)).map((team) => {
-    const { holds, unread } = answer.get(team);
-    if (holds) return { team, topLevelThreads: true };
+  const answer = teamSouls(discovery);
+  return Object.keys(discovery.workspace.teams || {}).filter((team) => answer.has(team)).map((team) => {
+    const { holders, unread } = answer.get(team);
+    if (holders.size) return { team, topLevelThreads: true };
     return unread.size ? { team, topLevelThreads: null, unread: [...unread].sort() } : { team, topLevelThreads: false };
   });
 }
