@@ -127,8 +127,8 @@ func TestMailReplyReadsTheWholeConversationsEncryption(t *testing.T) {
 }
 
 // A seat with no active encryption key cannot encrypt, so in a conversation
-// that holds an encrypted mail its reply and its `send --conversation-id` are
-// refused, rather than falling back to plaintext (docs/mail-and-chat.md, "the
+// that holds an encrypted mail its reply, its `send --conversation-id` and its
+// state line are refused, rather than falling back to plaintext (docs/mail-and-chat.md, "the
 // reply fails rather than falling back to plaintext"): nothing is sent, and
 // the refusal says why and that --plaintext sends server-readable text. With
 // --plaintext the mail goes, plaintext. In a plaintext conversation it goes,
@@ -173,6 +173,7 @@ func TestASeatWithNoEncryptionKeyIsRefusedInAnEncryptedConversation(t *testing.T
 		{"reply", plain.MessageID, "--body-file", bodyFile(t, "refused")},
 		{"reply", sealed.MessageID, "--body-file", bodyFile(t, "refused")},
 		{"send", "--conversation-id", sealed.ConversationID, "--body-file", bodyFile(t, "refused")},
+		{"state", "working", "--conversation-id", sealed.ConversationID},
 	} {
 		r := run(args...)
 		if r.exit == 0 || !strings.Contains(string(r.stdout), "encrypted_conversation_needs_key") || !strings.Contains(string(r.stdout), "--plaintext") {

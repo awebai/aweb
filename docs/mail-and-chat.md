@@ -336,8 +336,8 @@ a full plaintext page and older mails cannot be read), it sends plaintext with
 a notice, as `mail send --conversation-id` does; `--e2ee` requires encryption.
 
 A sender that cannot encrypt (it holds no active encryption key) is refused in
-a conversation that holds an encrypted mail, by `aweb mail reply` and `aweb
-mail send --conversation-id` alike, and nothing is sent. The refusal's code
+a conversation that holds an encrypted mail, by `aweb mail reply`, `aweb mail
+send --conversation-id` and `aweb mail state` alike, and nothing is sent. The refusal's code
 is `encrypted_conversation_needs_key` (with `--json`,
 `{"error":{"code":"encrypted_conversation_needs_key","message":…}}`), and its
 message names `--plaintext`, which sends server-readable text into the
