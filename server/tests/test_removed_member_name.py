@@ -58,6 +58,12 @@ def _certificate_id(certificate: str) -> str:
 
 async def _contender(env, *, register: bool = True):
     """Another key's connect under NAME, as (response, signing key, did, certificate)."""
+    key, did, certificate = await _certified(env, register=register)
+    return await _connect(env, key, did, certificate), key, did, certificate
+
+
+async def _certified(env, *, register: bool = True):
+    """A new key with a team certificate for NAME, as (signing key, did, certificate)."""
     key = SigningKey.generate()
     did = did_from_public_key(bytes(key.verify_key))
     fields, certificate = issue_team_certificate(
@@ -84,7 +90,7 @@ async def _contender(env, *, register: bool = True):
             identity_scope="local",
             certificate=certificate,
         )
-    return await _connect(env, key, did, certificate), key, did, certificate
+    return key, did, certificate
 
 
 async def _connect(env, key, did, certificate):
@@ -154,6 +160,36 @@ async def test_a_member_the_registry_does_not_list_keeps_its_name(env):
 
     assert response.status_code == 409 and response.json() == HELD, response.text
     kept = await _row(env, held.json()["agent_id"])
+    assert kept["status"] == "active" and kept["deleted_at"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_member_whose_row_records_no_certificate_keeps_its_name(env):
+    from aweb.routes.connect import connect_agent
+
+    _, did, certificate = await _certified(env)
+    held = await connect_agent(
+        db=env.infra.get_manager("aweb"),
+        cert_info={
+            "team_id": TEAM,
+            "alias": NAME,
+            "did_key": did,
+            "identity_scope": "local",
+        },
+        team_did_key=env.team_did,
+        hostname="",
+        workspace_path="",
+        repo_origin="",
+        human_name="",
+        agent_type="agent",
+    )
+    assert (await _row(env, held["agent_id"]))["certificate_id"] is None
+    await _revoke(env, certificate)
+
+    response, _, _, _ = await _contender(env)
+
+    assert response.status_code == 409 and response.json() == HELD, response.text
+    kept = await _row(env, held["agent_id"])
     assert kept["status"] == "active" and kept["deleted_at"] is None
 
 

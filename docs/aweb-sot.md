@@ -393,8 +393,9 @@ Five distinct lifecycle stories that must not be conflated:
     the evidence: the holder's own revocation is.
   - The holder and its workspaces are archived through the lifecycle
     cascade, in the connect's own transaction, and the new agent gets a new
-    agent ID. A holder with a current certificate, or with none in the
-    registry, keeps the name: 409 `alias_active`. A holder that changed
+    agent ID. A holder with a current certificate, with none in the
+    registry, or whose row records no certificate keeps the name: 409
+    `alias_active`. A holder that changed
     between the read and the lock keeps it too. A registry that cannot be
     read is 503 `evidence_unavailable`, never a free name.
   - The name is free at the first connect after the revocation is in the

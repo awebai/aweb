@@ -60,7 +60,8 @@ async def removed_name_holder(
 
     None when nobody else holds the name, and when its holder is not shown
     removed: a key with a certificate that is not revoked, or with none in
-    the registry, or whose row's own certificate the registry does not list.
+    the registry, or whose row records no certificate or one the registry
+    does not list.
     The certificates are read live; a registry that cannot be read is 503.
     """
     row = await db.fetch_one(
@@ -92,7 +93,7 @@ async def removed_name_holder(
     if (
         not theirs
         or any(c.revoked_at is None for c in theirs)
-        or (recorded and recorded not in {c.certificate_id for c in theirs})
+        or recorded not in {c.certificate_id for c in theirs}
     ):
         return None
     return RemovedNameHolder(row["agent_id"], row["did_key"], row["certificate_id"])
