@@ -1,9 +1,12 @@
 package awid
 
 import (
+	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -116,5 +119,28 @@ func TestThreadLineOfBody(t *testing.T) {
 		if ok != (want != nil) || (ok && !reflect.DeepEqual(got, *want)) {
 			t.Errorf("%q: %+v, %v; want %+v", body, got, ok, want)
 		}
+	}
+}
+
+// A line goes only in a plain mail: one asked for in an encrypted mail is
+// refused before any request (the client's address takes no connection), so
+// no fact of an encrypted thread reaches the service beside its ciphertext.
+func TestAThreadLineIsRefusedInAnEncryptedMail(t *testing.T) {
+	_, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := NewWithIdentity("http://127.0.0.1:1", key, ComputeDIDKey(key.Public().(ed25519.PublicKey)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, peer, _ := ed25519.GenerateKey(nil)
+	line := ThreadLine{Key: LineThinking, Value: LineValue("Reading.")}
+	_, err = client.SendMessageByIdentity(context.Background(), &SendMessageRequest{
+		ToDID: ComputeDIDKey(peer.Public().(ed25519.PublicKey)), Subject: "Sealed", Body: line.BodyLine(),
+		Priority: PriorityNormal, EncryptE2EE: true, ThreadLine: &line,
+	})
+	if err == nil || !strings.Contains(err.Error(), "a thread line is sent only in a plain mail") {
+		t.Fatalf("an encrypted mail with a line: %v; want the refusal before any request", err)
 	}
 }

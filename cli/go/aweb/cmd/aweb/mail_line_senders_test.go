@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
 // The client signs its lines as the typed field (docs/mail-and-chat.md,
@@ -81,5 +83,40 @@ func TestTheClientSignsItsLinesAndTheServiceKeepsThemQuiet(t *testing.T) {
 	state := threadItem(t, h.person("threads", "--state"), thread).Thread.State
 	if state == nil || state.Word != awid.LineWaiting || state.MessageID != waiting || state.On == nil || state.On.String() != "thread:"+other {
 		t.Fatalf("the thread's state: %+v; want the waiting line %s", state, waiting)
+	}
+}
+
+// A line into an encrypted thread goes with no field: its body, encrypted,
+// says it, and its signed payload carries no thread_line, which would be a
+// fact of the thread the service could read. The encrypted send builds its
+// own envelope (prepareE2EEMail), which carries no line.
+func TestALineInAnEncryptedThreadGoesWithoutTheField(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
+	defer cancel()
+	t.Setenv("HOME", t.TempDir())
+	w := newTeamWorld(t, ctx)
+	alice, _, _ := keyedMember(t, ctx, w, "alice")
+	bob, _, _ := keyedMember(t, ctx, w, "bob")
+	mail := func(home standinghome.Home, args ...string) commandRun {
+		t.Helper()
+		return runCommandLine(t, w.stack.TXTResolver(), home.Root, append([]string{"--team", w.teamID, "mail"}, args...)...)
+	}
+	thread := mail(alice, "send", "--to", "bob", "--subject", "Sealed", "--body", "A secret.", "--e2ee").thread(t).ConversationID
+	line := mail(alice, "send", "--conversation-id", thread, "--body", "thinking: Reading the secret.").thread(t).MessageID
+	var got *awid.InboxMessage
+	for _, msg := range mail(bob, "show", "--conversation-id", thread).thread(t).Messages {
+		if msg.MessageID == line {
+			got = &msg
+		}
+	}
+	switch {
+	case got == nil:
+		t.Fatalf("the line %s is not in the thread", line)
+	case !awid.StoredRowEncrypted(got.ContentMode, got.MessageVersion, got.Encrypted):
+		t.Fatalf("the line went plaintext: %+v", got)
+	case got.Body != "thinking: Reading the secret.":
+		t.Fatalf("the line's body: %q", got.Body)
+	case strings.Contains(got.SignedPayload, "thread_line") || got.CarriesThreadLine():
+		t.Fatalf("the encrypted line carries the field: %s", got.SignedPayload)
 	}
 }

@@ -229,7 +229,8 @@ a different state. `read` is the stream bridge's receipt for one message of
 the person's, sent as a reply to it when the turn on that message ends with
 no answer; its typed field names that message (`answers`, [mail and chat,
 "Thread lines"](../../docs/mail-and-chat.md#thread-lines)), as a mail's
-reply-to is not signed. It ends the wait for that one message: an app shows
+reply-to is not signed. An app takes it only when that message is the person's, in the same
+thread. It ends the wait for that one message: an app shows
 no waiting line under it, and folds the turn's thinking lines into one row.
 It is no state of the thread: it is never the newest state, and a `waiting`
 before it still holds. Only the bridge sends it. The rest of the line, trimmed, is the note: plain text, cut at
