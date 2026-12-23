@@ -1128,7 +1128,7 @@ func newMailResolveCmd(reopen bool) *cobra.Command {
 					return err
 				}
 				if personRequested(cmd) {
-					return usage("--dropped is a line of the thread's agent; the person resolves with no reason")
+					return droppedByPerson()
 				}
 			}
 			ctx := commandContext(cmd)
@@ -1137,6 +1137,11 @@ func newMailResolveCmd(reopen bool) *cobra.Command {
 				return err
 			}
 			defer c.Close()
+			if droppedSet {
+				if err := checkDroppedSender(c); err != nil {
+					return err
+				}
+			}
 			conversationID := strings.TrimSpace(args[0])
 			c.describeMail("conversation "+conversationID, use, body)
 			messages, state, err := readThread(ctx, c, conversationID, nil)
