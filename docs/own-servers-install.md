@@ -290,7 +290,7 @@ docker compose run --rm -T --no-deps --entrypoint tar key-holder -C /var/lib/awe
 docker compose start key-holder
 ```
 
-Keep `key-holder.tar` as you keep `standing.pem`: somewhere else, and
+Keep `key-holder.tar` as you keep the server's copy: somewhere else, and
 private.
 
 If that key is stolen, whoever holds it can make IDs under `people.acme.com`
@@ -377,37 +377,39 @@ certificate. aweb.ai's is.
 
 ## Keep a copy of the server
 
-On the server, in `aweb/server`, this writes your organization's records and
-mail to `aweb.sql`, the registry's key to `standing.pem`, and the version the
-server runs to `version`. It replaces an earlier copy only once the new one
-is complete; if any step fails, the earlier copy stays as it was:
+On the server, in `aweb/server`, this makes the directory `copy`, with your
+organization's records and mail in `aweb.sql`, the registry's key in
+`standing.pem`, and the version the server runs in `version`. The new copy
+is made beside the earlier one and takes its place only once it is
+complete; the earlier one is then kept as `copy.old`. If any step fails,
+`copy` stays as it was:
 
 ```sh
 umask 077 &&
-docker compose exec -T postgres pg_dump -U aweb aweb > aweb.sql.new &&
-grep -q '^-- PostgreSQL database dump complete' aweb.sql.new &&
-docker compose cp awid:/run/registry-key/standing.pem standing.pem.new &&
-git describe --tags --match 'own-servers-v*' --always --abbrev=40 > version.new &&
-mv aweb.sql.new aweb.sql && mv standing.pem.new standing.pem && mv version.new version
+rm -rf copy.new && mkdir copy.new &&
+docker compose exec -T postgres pg_dump -U aweb aweb > copy.new/aweb.sql &&
+grep -q '^-- PostgreSQL database dump complete' copy.new/aweb.sql &&
+docker compose cp awid:/run/registry-key/standing.pem copy.new/standing.pem &&
+git describe --tags --match 'own-servers-v*' --always --abbrev=40 > copy.new/version &&
+rm -rf copy.old && { test ! -e copy || mv copy copy.old; } && mv copy.new copy
 ```
 
-Keep these three, and `.env`, somewhere else, and private. The keys of your
+Keep `copy`, and `.env`, somewhere else, and private. The keys of your
 organization are on your own computer, and step 3 of the other guide says how
 to keep a copy.
 
 ## If you lose the server
 
 Point the two DNS records at a new server. On it, get aweb as in step 2, and
-put your copies of `.env`, `aweb.sql`, `standing.pem` and `version` in
-`aweb/server`. Do not write a new `.env`. There, run this. Its first line
-moves to the version your copy came from, because a copy only goes back into
-that version:
+put your copies of `.env` and of the directory `copy` in `aweb/server`. Do
+not write a new `.env`. There, run this. Its first line moves to the version
+your copy came from, because a copy only goes back into that version:
 
 ```sh
-git checkout "$(cat version)" &&
+git checkout "$(cat copy/version)" &&
 docker compose up -d --wait postgres &&
-docker compose exec -T postgres psql -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -U aweb aweb < aweb.sql &&
-docker compose run --rm -T --no-deps --entrypoint sh registry-key -c 'umask 077; cat > /keys/standing.pem; chown 1001:1001 /keys/standing.pem' < standing.pem &&
+docker compose exec -T postgres psql -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -U aweb aweb < copy/aweb.sql &&
+docker compose run --rm -T --no-deps --entrypoint sh registry-key -c 'umask 077; cat > /keys/standing.pem; chown 1001:1001 /keys/standing.pem' < copy/standing.pem &&
 docker compose up --build -d
 ```
 
@@ -450,19 +452,19 @@ Check the services as in [step 3](#3-check-them), including the line
 ### If the new version does not work
 
 Go back to the version you had and put your copy back. The copy you took
-before moving names that version, in `version`. On the server, in
-`aweb/server`, run this. Its first two lines check that the copy is
-complete; without it, nothing is stopped or removed:
+before moving, in `copy`, names that version in `copy/version`. On the
+server, in `aweb/server`, run this. Its first two lines check that the copy
+is complete; without it, nothing is stopped or removed:
 
 ```sh
-grep -q '^-- PostgreSQL database dump complete' aweb.sql &&
-test -s version &&
+grep -q '^-- PostgreSQL database dump complete' copy/aweb.sql &&
+test -s copy/version &&
 docker compose stop &&
-git checkout "$(cat version)" &&
+git checkout "$(cat copy/version)" &&
 docker compose up -d --wait postgres &&
 docker compose exec -T postgres dropdb -h 127.0.0.1 -U aweb --force aweb &&
 docker compose exec -T postgres createdb -h 127.0.0.1 -U aweb aweb &&
-docker compose exec -T postgres psql -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -U aweb aweb < aweb.sql &&
+docker compose exec -T postgres psql -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -U aweb aweb < copy/aweb.sql &&
 docker compose up --build -d
 ```
 

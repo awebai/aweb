@@ -31,6 +31,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -65,15 +66,21 @@ def guides(root):
 GUIDES = guides(ROOT)
 # The files a server's directory holds besides the checkout: the settings, and
 # the copies the guide makes. Moving between versions carries them.
-KEPT = (".env", "aweb.sql", "standing.pem", "version", "smtp-username",
-        "smtp-password", "issued.json", "key-holder.tar")  # fmt: skip
+KEPT = (".env", "copy", "smtp-username", "smtp-password", "issued.json",
+        "key-holder.tar")  # fmt: skip
+# The server's copy (the guide's "Keep a copy of the server"): one directory,
+# made whole beside the earlier one and renamed into place; the earlier one is
+# kept as copy.old, and a copy that failed part way leaves copy.new.
+COPY = "copy"
+COPIES = (COPY, "copy.old", "copy.new")
 # "Later: a new version" and its way back, around their git checkout lines.
 FORWARD = "git checkout NEW-TAG &&\ndocker compose up --build -d\n"
 # The line that returns a server to the version its copy came from.
-TO_COPYS_VERSION = 'git checkout "$(cat version)" &&\n'
+TO_COPYS_VERSION = 'git checkout "$(cat copy/version)" &&\n'
 # The way back first checks the copy, then stops the new version.
 CHECK_COPY = (
-    "grep -q '^-- PostgreSQL database dump complete' aweb.sql &&\ntest -s version &&\n"
+    "grep -q '^-- PostgreSQL database dump complete' copy/aweb.sql &&\n"
+    "test -s copy/version &&\n"
 )
 BACK_STOP = "docker compose stop &&\n"
 # The people's IDs (the guide's "Give your people IDs"): their domain, Bob's own
@@ -862,11 +869,11 @@ class Walk:
         self.founder("aweb mail inbox")
         section("Keep a copy of the server")
         self.guide("pg_dump")
-        dump = (self.server / "aweb.sql").read_text()
+        dump = (self.server / COPY / "aweb.sql").read_text()
         assert DOMAIN in dump and "CREATE SCHEMA awid" in dump, (
             "the dump lacks the organization"
         )
-        assert "PRIVATE KEY" in (self.server / "standing.pem").read_text()
+        assert "PRIVATE KEY" in (self.server / COPY / "standing.pem").read_text()
         section("If you lose the server")
         self.own_mounts()
         self.compose("down", "-v")
@@ -917,17 +924,23 @@ class Walk:
         """What `git checkout` does to a server's directory, done by moving to
         ROOT's: the settings and copies come along, the volumes stay."""
         for name in KEPT:
-            here = self.server / name
-            if here.exists():
-                copy_private(here, root / "server" / name)
+            here, there = self.server / name, root / "server" / name
+            if here.is_dir():
+                shutil.rmtree(there, ignore_errors=True)
+                there.mkdir(mode=0o700)
+                for file in here.iterdir():
+                    copy_private(file, there / file.name)
+                there.chmod(here.stat().st_mode & 0o777)
+            elif here.exists():
+                copy_private(here, there)
         self.at(root)
 
     def at_copys_version(self):
-        """What `git checkout "$(cat version)"` would do, read without doing
+        """What `git checkout "$(cat copy/version)"` would do, read without doing
         it: the copy's `version` must name the commit this directory is at.
         On a tagged commit it is the own-servers-v tag, whatever other tags
         the commit carries."""
-        named = (self.server / "version").read_text().strip()
+        named = (self.server / COPY / "version").read_text().strip()
         assert named, "the copy names no version"
 
         def commit(rev):
@@ -945,7 +958,7 @@ class Walk:
         """This checkout's "Later: a new version", against the version the
         server runs: the copy, the move, the checks."""
         self.guide("pg_dump", texts=new)
-        assert DOMAIN in (self.server / "aweb.sql").read_text(), (
+        assert DOMAIN in (self.server / COPY / "aweb.sql").read_text(), (
             "the copy lacks the organization"
         )
         self.at_copys_version()
@@ -1021,9 +1034,14 @@ class Walk:
         attempt(lambda: docker("network", "rm", NAME))
         attempt(self.remove_owned_volumes)
         for server in self.servers:
-            # and what a copy that failed part way leaves (the guide's *.new)
-            for name in (*KEPT, "aweb.sql.new", "standing.pem.new", "version.new"):
+            for name in (n for n in KEPT if n not in COPIES):
                 attempt(lambda path=server / name: path.unlink(missing_ok=True))
+            for name in COPIES:
+                attempt(
+                    lambda path=server / name: (
+                        shutil.rmtree(path) if path.exists() else None
+                    )
+                )
         attempt(lambda: self.gone(bool(inventoried)))
         if failures:
             raise failures[0]

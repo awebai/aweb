@@ -1,5 +1,6 @@
 """The own-servers guide's copy, upgrade and way-back blocks, run as a person
-pastes them (plain bash, no -e), with recording stand-ins for docker and git.
+pastes them (plain bash, no -e), with recording stand-ins for docker, git
+and mv.
 
 python3 -B scripts/e2e/own_servers/test_guide_blocks.py
 """
@@ -15,6 +16,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import walk  # noqa: E402
 
 DUMP = "-- PostgreSQL database dump\nCREATE SCHEMA awid;\n-- PostgreSQL database dump complete\n"
+OLD = {"aweb.sql": DUMP.replace("awid", "old"), "standing.pem": "OLDKEY\n",
+       "version": "own-servers-v1.0.0\n"}  # fmt: skip
+NEW = {"aweb.sql": DUMP, "standing.pem": "NEWKEY\n", "version": "own-servers-v9.9.9\n"}
 
 DOCKER = """#!/bin/bash
 printf 'docker %s\\n' "$*" >> "$STUB_LOG"
@@ -36,13 +40,20 @@ esac
 exit 0
 """
 
+# mv as it is, except for the one rename STUB_MV_FAIL names.
+MV = """#!/bin/bash
+printf 'mv %s\\n' "$*" >> "$STUB_LOG"
+[ "$*" = "${STUB_MV_FAIL:-}" ] && exit 1
+exec /bin/mv "$@"
+"""
+
 
 class GuideBlocks(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
         bin = self.dir / "bin"
         bin.mkdir()
-        for name, text in (("docker", DOCKER), ("git", GIT)):
+        for name, text in (("docker", DOCKER), ("git", GIT), ("mv", MV)):
             (bin / name).write_text(text)
             (bin / name).chmod(0o755)
         self.server = self.dir / "server"
@@ -61,57 +72,84 @@ class GuideBlocks(unittest.TestCase):
                               capture_output=True, text=True)  # fmt: skip
 
     def earlier_copy(self):
-        for name, text in (("aweb.sql", DUMP), ("standing.pem", "OLDKEY\n"), ("version", "own-servers-v1.0.0\n")):  # fmt: skip
-            (self.server / name).write_text(text)
+        (self.server / "copy").mkdir()
+        for name, text in OLD.items():
+            (self.server / "copy" / name).write_text(text)
 
-    def files(self):
-        """The copy a person keeps: the three published files."""
-        return {p.name: p.read_text() for p in self.server.iterdir()
-                if p.name in ("aweb.sql", "standing.pem", "version")}  # fmt: skip
+    def files(self, copy="copy"):
+        """A copy a person keeps: the directory's files."""
+        here = self.server / copy
+        return {p.name: p.read_text() for p in here.iterdir()} if here.exists() else {}
 
-    def calls(self):
-        return self.log.read_text()
+    def server_calls(self):
+        """What reached the server: docker, and git checkout."""
+        return "".join(line + "\n" for line in self.log.read_text().splitlines()
+                       if line.startswith(("docker", "git checkout")))  # fmt: skip
 
     # Keep a copy of the server
 
-    def test_a_copy_publishes_the_three_files_together(self):
+    def test_a_copy_publishes_one_generation_and_keeps_the_earlier(self):
         self.earlier_copy()
         done = self.paste("pg_dump")
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(self.files(), {"aweb.sql": DUMP, "standing.pem": "NEWKEY\n",
-                                        "version": "own-servers-v9.9.9\n"})  # fmt: skip
+        self.assertEqual(self.files(), NEW)
+        self.assertEqual(self.files("copy.old"), OLD)
+        self.assertFalse((self.server / "copy.new").exists())
+
+    def test_the_first_copy_publishes_one_generation(self):
+        done = self.paste("pg_dump")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.files(), NEW)
+        self.assertEqual(self.files("copy.old"), {})
 
     def test_a_failed_dump_fails_and_keeps_the_earlier_copy(self):
         self.earlier_copy()
-        before = self.files()
         done = self.paste("pg_dump", STUB_PG_DUMP="fail")
         self.assertNotEqual(done.returncode, 0)
-        self.assertEqual(self.files(), before)
+        self.assertEqual(self.files(), OLD)
 
     def test_an_incomplete_dump_fails_and_keeps_the_earlier_copy(self):
         self.earlier_copy()
-        before = self.files()
         done = self.paste("pg_dump", STUB_DUMP="-- PostgreSQL database dump\nCREATE")
         self.assertNotEqual(done.returncode, 0)
-        self.assertEqual(self.files(), before)
+        self.assertEqual(self.files(), OLD)
 
     def test_the_first_copy_that_fails_leaves_no_copy(self):
         done = self.paste("pg_dump", STUB_PG_DUMP="fail")
         self.assertNotEqual(done.returncode, 0)
-        self.assertEqual(self.files(), {})
+        self.assertFalse((self.server / "copy").exists())
+
+    def test_a_copy_that_fails_setting_the_earlier_aside_keeps_it_in_place(self):
+        self.earlier_copy()
+        done = self.paste("pg_dump", STUB_MV_FAIL="copy copy.old")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertEqual(self.files(), OLD)
+
+    def test_a_copy_that_fails_at_its_last_rename_leaves_no_mixed_copy(self):
+        """Gate's late-publication case: whatever `copy` holds is one whole
+        copy, the earlier one is kept, and the way back changes nothing."""
+        self.earlier_copy()
+        done = self.paste("pg_dump", STUB_MV_FAIL="copy.new copy")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn(self.files(), ({}, OLD, NEW))
+        self.assertEqual(self.files("copy.old"), OLD)
+        self.log.write_text("")
+        back = self.paste("dropdb")
+        self.assertNotEqual(back.returncode, 0)
+        self.assertEqual(self.server_calls(), "")
 
     # Later: a new version
 
     def test_a_failed_checkout_starts_nothing(self):
         done = self.paste("git checkout NEW-TAG", STUB_CHECKOUT="fail")
         self.assertNotEqual(done.returncode, 0)
-        self.assertNotIn("docker", self.calls())
+        self.assertEqual(self.server_calls(), "git checkout NEW-TAG\n")
 
     def test_the_new_version_starts_after_its_checkout(self):
         done = self.paste("git checkout NEW-TAG")
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(
-            self.calls(), "git checkout NEW-TAG\ndocker compose up --build -d\n"
+            self.server_calls(), "git checkout NEW-TAG\ndocker compose up --build -d\n"
         )
 
     # If the new version does not work
@@ -119,28 +157,32 @@ class GuideBlocks(unittest.TestCase):
     def test_going_back_without_the_copy_touches_nothing(self):
         done = self.paste("dropdb")
         self.assertNotEqual(done.returncode, 0)
-        self.assertEqual(self.calls(), "")
+        self.assertEqual(self.server_calls(), "")
 
     def test_going_back_with_an_incomplete_copy_touches_nothing(self):
         self.earlier_copy()
-        (self.server / "aweb.sql").write_text("-- PostgreSQL database dump\nCREATE")
+        (self.server / "copy" / "aweb.sql").write_text(
+            "-- PostgreSQL database dump\nCREATE"
+        )
         done = self.paste("dropdb")
         self.assertNotEqual(done.returncode, 0)
-        self.assertEqual(self.calls(), "")
+        self.assertEqual(self.server_calls(), "")
 
     def test_going_back_without_its_version_touches_nothing(self):
         self.earlier_copy()
-        (self.server / "version").unlink()
+        (self.server / "copy" / "version").unlink()
         done = self.paste("dropdb")
         self.assertNotEqual(done.returncode, 0)
-        self.assertEqual(self.calls(), "")
+        self.assertEqual(self.server_calls(), "")
 
-    def test_going_back_with_the_copy_drops_and_restores(self):
+    def test_going_back_with_the_copy_drops_and_restores_from_it(self):
         self.earlier_copy()
         done = self.paste("dropdb")
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn("dropdb", self.calls())
-        self.assertTrue(self.calls().endswith("docker compose up --build -d\n"))
+        calls = self.server_calls()
+        self.assertIn("git checkout own-servers-v1.0.0\n", calls)
+        self.assertIn("dropdb", calls)
+        self.assertTrue(calls.endswith("docker compose up --build -d\n"))
 
 
 class Move(unittest.TestCase):
