@@ -219,7 +219,13 @@ A self-contained package has an `oats.json`:
   home is **retained**, not deleted — it holds the credentials and metadata a
   retry needs, and removing it would turn a transient cleanup failure into
   permanent external residue. It is marked `.oats-rollback-incomplete.json`, so
-  `oats status` reports it as retained state rather than a live instance, and
+  `oats status` reports it as retained state rather than a live instance
+  (`rollbackIncomplete`, the marker). A marker a spawn's own rollback wrote
+  has `spawn`: `idempotencyKey`, the `--idempotency-key` the spawn was given
+  or `null`, and `launchDispatched`, whether the spawn had sent a launch to
+  tmux or a session provider, whatever came of it. A marker written
+  otherwise (a retire that did not complete, a spawn killed while it ran)
+  has no `spawn`, and says neither. And
   `oats retire <instance>` retries the cleanup — re-running the retire hooks and
   the worktree removal, verifying both, and verifying (never deleting) the
   branch: no retire deletes a branch, with one exception, a spawn killed while
