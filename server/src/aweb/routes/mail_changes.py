@@ -9,9 +9,6 @@ from datetime import datetime, timezone
 import json
 from uuid import UUID
 
-from awid.registry import RegistryError
-from awid.team_certificate import TeamCertificateError, verify_team_certificate_claims
-from awid.team_ids import parse_team_id
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from starlette.responses import StreamingResponse
 from starlette.types import Message, Send
@@ -19,7 +16,6 @@ from starlette.types import Message, Send
 from aweb.agent_wake import did_wake_key
 from aweb.application_state import (
     RegistryClientUnavailable,
-    application_registry_client,
     native_application_state,
 )
 from aweb.auth_context import TeamIdentity, has_verified_team_certificate
@@ -33,10 +29,6 @@ from aweb.grant_streams import (
 from aweb.human_kind import human_predicate_sql
 from aweb.identity_binding import IdentityProjectionField, verified_identity_field_sql
 from aweb.live_authority import elapsed
-from aweb.messaging.mail_changes import (
-    STATUS_MAX_AGE_SECONDS,
-    MailChangeReadBudget,
-)
 from aweb.recipient_changes import (
     decode_change_cursor,
     encode_change_cursor,
@@ -119,72 +111,22 @@ async def mail_changes(
         if ends_at.tzinfo is None:
             raise ValueError("deadline needs a timezone")
         actor_id = UUID(identity.agent_id)
-        domain, team = parse_team_id(identity.team_id)
     except ValueError:
         raise HTTPException(422, "Invalid mail change subscription") from None
     duration = min(
         STREAM_MAX_DURATION_SECONDS,
         (ends_at - datetime.now(timezone.utc)).total_seconds(),
     )
-    state = native_application_state(request.app.state)
-    authority = getattr(state, "mail_change_authority", None)
-    hub = getattr(state, "agent_wake_hub", None)
-    if authority is None or hub is None:
+    hub = getattr(native_application_state(request.app.state), "agent_wake_hub", None)
+    if hub is None:
         raise HTTPException(503, "Mail change listener unavailable", headers=_RETRY)
     if by_standing:
         _, admitted = standing
-        issuer = admitted.team.statement.issuer
-        certificate = admitted.certificate
-    else:
-        issuer, certificate = await _certificate_before_cutover(
-            request, identity, domain
-        )
-    if not issuer or certificate.team_did_key != identity.verified_team_did_key:
-        raise HTTPException(403, _REFUSED)
+        if admitted.certificate.team_did_key != identity.verified_team_did_key:
+            raise HTTPException(403, _REFUSED)
     expires = elapsed() + duration
-    stream = _changes(
-        request,
-        db,
-        hub,
-        authority,
-        identity,
-        actor_id,
-        domain,
-        team,
-        issuer,
-        certificate.fingerprint,
-        by_standing,
-        expires,
-        after,
-    )
+    stream = _changes(request, db, hub, identity, actor_id, by_standing, expires, after)
     return _MailChangeResponse(stream, expires)
-
-
-async def _certificate_before_cutover(request, identity, domain):
-    """Before the cutover, what the standing statement supplies after it.
-
-    The registry is the one this server selects for the team's domain, never
-    a value from the request. The certificate is the one this request was
-    admitted with, checked again here for its hash.
-    """
-    try:
-        certificate = verify_team_certificate_claims(
-            request.headers.get("X-AWID-Team-Certificate") or "",
-            subject_did_key=identity.did_key,
-            team_did_key=identity.verified_team_did_key or "",
-        )
-    except TeamCertificateError:
-        raise HTTPException(403, _REFUSED) from None
-    if certificate.claims["certificate_id"] != identity.certificate_id:
-        raise HTTPException(403, _REFUSED)
-    try:
-        registry = application_registry_client(request.app.state)
-        issuer = await registry.registry_url_for_domain(domain)
-    except (RegistryError, RegistryClientUnavailable):
-        raise HTTPException(
-            503, "Mail change listener unavailable", headers=_RETRY
-        ) from None
-    return issuer, certificate
 
 
 async def _bounded_changes(stream, deadline: float):
@@ -198,41 +140,14 @@ async def _bounded_changes(stream, deadline: float):
             yield frame
 
 
-async def _fresh_status(
-    request, authority, identity, domain, team, issuer, fingerprint
-):
-    try:
-        registry = application_registry_client(request.app.state)
-        key = (
-            issuer,
-            identity.team_id,
-            identity.verified_team_did_key,
-            identity.certificate_id,
-            fingerprint,
-        )
-
-        async def read():
-            return await registry.get_team_certificate_status_fresh(
-                domain,
-                team,
-                identity.certificate_id,
-                registry_url=issuer,
-                budgeted=True,
-            )
-
-        acquired_at, status = await authority.observe(key, read)
-    except (RegistryError, RegistryClientUnavailable, TimeoutError):
-        return None, "verification_unavailable"
-    if (
-        status is None
-        or status["status"] != "active"
-        or status["team_did_key"] != identity.verified_team_did_key
-    ):
-        return None, "team_membership_not_current"
-    return acquired_at, None
-
-
 async def _local_reason(request, db, identity, by_standing):
+    """Why the stream ends now, or None: the membership rule of a signed request.
+
+    Before the cutover that is the team's cached revocation list, as fresh as
+    any signed request has it; after it, the admitted standing statement
+    against the applied feed (docs/mail-and-chat.md, "Passive participant mail
+    changes"). Neither makes a registry read of its own for a hint.
+    """
     # A cutover change in either direction ends the stream: it does not go on
     # under the other mode's evidence.
     if require_member_standing() is not by_standing:
@@ -273,10 +188,6 @@ async def _attributed_conversation(db, identity, actor_id, message_id):
     )
 
 
-def _recent(acquired_at: float) -> bool:
-    return 0 <= elapsed() - acquired_at < STATUS_MAX_AGE_SECONDS
-
-
 def _frame(name: str, payload: dict) -> str:
     return f"event: {name}\ndata: {json.dumps(payload)}\n\n"
 
@@ -285,13 +196,8 @@ async def _changes(
     request,
     db,
     hub,
-    authority: MailChangeReadBudget,
     identity: TeamIdentity,
     actor_id: UUID,
-    domain: str,
-    team: str,
-    issuer: str,
-    fingerprint: str,
     by_standing: bool,
     ends_at: float,
     after: str,
@@ -301,11 +207,6 @@ async def _changes(
     positions = decode_change_cursor(after, [key])
 
     async def authorized_hint(message_id=None):
-        began, reason = await _fresh_status(
-            request, authority, identity, domain, team, issuer, fingerprint
-        )
-        if reason:
-            return None, reason
         conversation = None
         if message_id is not None:
             conversation = await _attributed_conversation(
@@ -314,8 +215,6 @@ async def _changes(
         reason = await _local_reason(request, db, identity, by_standing)
         if reason:
             return None, reason
-        if not _recent(began):
-            return None, "verification_unavailable"
         return conversation, None
 
     async with hub.subscribe([key], sequenced=True) as subscription:
