@@ -259,23 +259,33 @@ async def _changes(
     manager = db.get_manager("aweb")
     positions = decode_change_cursor(after, [key])
 
+    # When this stream's last fresh membership reading began. It serves every
+    # notice of the stream while it is recent, so a burst of mail is bounded
+    # by STATUS_MAX_AGE_SECONDS and not by one registry read a notice.
+    status_began = None
+
     async def authorized_hint(message_id=None):
-        began, reason = await _fresh_status(
-            request, authority, identity, domain, team, issuer
-        )
-        if reason:
-            return None, reason
-        conversation = None
-        if message_id is not None:
-            conversation = await _attributed_conversation(
-                db, identity, actor_id, message_id
-            )
-        reason = await _local_reason(request, db, identity)
-        if reason:
-            return None, reason
-        if not _recent(began):
-            return None, "verification_unavailable"
-        return conversation, None
+        nonlocal status_began
+        while True:
+            fresh = status_began is None or not _recent(status_began)
+            if fresh:
+                status_began, reason = await _fresh_status(
+                    request, authority, identity, domain, team, issuer
+                )
+                if reason:
+                    return None, reason
+            conversation = None
+            if message_id is not None:
+                conversation = await _attributed_conversation(
+                    db, identity, actor_id, message_id
+                )
+            reason = await _local_reason(request, db, identity)
+            if reason:
+                return None, reason
+            if _recent(status_began):
+                return conversation, None
+            if fresh:
+                return None, "verification_unavailable"
 
     async with hub.subscribe([key], sequenced=True) as subscription:
         _, reason = await authorized_hint()
