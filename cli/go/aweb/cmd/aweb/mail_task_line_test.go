@@ -139,7 +139,6 @@ func TestTaskLineUnderAMessageIDAndOfAQuestion(t *testing.T) {
 	}
 }
 
-<<<<<<< HEAD
 // On the real service: a wrong slug, and an agent's mail whose first line is
 // a line that a command writes, are refused in send, reply and ask, with
 // nothing sent and no thread opened; only the first line counts; the person's
@@ -151,18 +150,6 @@ func TestHandLinesOnTheService(t *testing.T) {
 	agent, person := w.agent, w.person
 	thread := agent("send", "--to-did", w.to, "--subject", "Lines", "--body", "Hello.").thread(t).ConversationID
 	words := person("send", "--conversation-id", thread, "--body", "Where is it?").thread(t).MessageID
-=======
-// On the real service: a value of --task that is no slug and not none is
-// refused before anything is read or sent, in send and in ask, and no thread
-// opens. (The fork checks this in TestHandLinesOnTheService, which comes
-// with the hand-written lines.)
-func TestTaskFlagOfAnotherFormIsRefused(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
-	defer cancel()
-	w := newTaskWorld(t, ctx)
-	agent := w.agent
-	thread := agent("send", "--to-did", w.to, "--subject", "Lines", "--body", "Hello.").thread(t).ConversationID
->>>>>>> origin/one-organisation
 	threads := func() int {
 		t.Helper()
 		var page awid.ConversationsResponse
@@ -172,7 +159,6 @@ func TestTaskFlagOfAnotherFormIsRefused(t *testing.T) {
 		return len(page.Conversations)
 	}
 	nThreads, before := threads(), len(w.bodies(t, thread))
-<<<<<<< HEAD
 
 	// A wrong slug reads nothing: it is refused first.
 	agent("send", "--conversation-id", thread, "--task", "Task 1").refused(t, codeTaskInvalid)
@@ -218,15 +204,4 @@ func TestTaskFlagOfAnotherFormIsRefused(t *testing.T) {
 	}
 	agent("send", "--conversation-id", thread, "--body", "task: task-d13-28").refused(t, codeTaskLineByHand)
 	agent("reply", words, "--body", "parent: none").refused(t, codeParentLineByHand)
-=======
-	agent("send", "--conversation-id", thread, "--task", "Task 1").refused(t, codeTaskInvalid)
-	agent("send", "--to-did", w.to, "--subject", "Bad", "--body", "x", "--task", "-x").refused(t, codeTaskInvalid)
-	agent("ask", "--conversation-id", thread, "--body", "x", "--choice", "A", "--task", "x_y").refused(t, codeTaskInvalid)
-	if after := len(w.bodies(t, thread)); after != before {
-		t.Fatalf("a refused --task sent mail: %d mails, had %d", after, before)
-	}
-	if after := threads(); after != nThreads {
-		t.Fatalf("a refused --task opened a thread: %d threads, had %d", after, nThreads)
-	}
->>>>>>> origin/one-organisation
 }
