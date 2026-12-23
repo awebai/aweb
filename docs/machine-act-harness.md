@@ -101,7 +101,9 @@ An input for a method whose standard input is closed is refused
   that was started: the command and what it started, since an installed
   command may be a wrapper, and nothing the machine did not start. The
   group is asked to end, ended five seconds later if it has not, and seen
-  to be gone before a cancel is answered.
+  to be gone before a cancel is answered. This holds on macOS and Linux,
+  where the wake service is installed. A machine on Windows ends the
+  command alone, at once, and not what the command started.
 - An input or a cancel for a sign-in whose command has ended is refused
   `login_ended`.
 - The machine keeps the last 64 KiB of a command's text.
