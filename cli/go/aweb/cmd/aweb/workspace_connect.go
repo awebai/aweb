@@ -61,7 +61,7 @@ func newWorkspaceCommand() *cobra.Command {
 }
 
 func newTeamConnectCmd() *cobra.Command {
-	var service, team, human, humanDomain, connectBinding string
+	var service, team, human, humanDomain, connectBinding, ownerAct string
 	cmd := &cobra.Command{
 		Use:   "connect",
 		Short: "Connect this home to its team's service using its team certificate",
@@ -72,7 +72,14 @@ func newTeamConnectCmd() *cobra.Command {
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if cmd.Flags().Changed("expected-binding-file") {
-				return runGuardedConnect(cmd, connectBinding, team, service)
+				err := runGuardedConnect(cmd, connectBinding, team, service)
+				if ownerAct != "" {
+					leaveConnectRefusal(ownerAct, err, teamServiceResolver)
+				}
+				return err
+			}
+			if ownerAct != "" {
+				return usage("--owner-act is the guarded connect's: it needs --expected-binding-file")
 			}
 			person, err := actingPerson(cmd)
 			if err != nil {
@@ -99,8 +106,10 @@ func newTeamConnectCmd() *cobra.Command {
 	cmd.Flags().StringVar(&service, "service", "", "The service's exact API base; the one the team's verified server record names when not given")
 	cmd.Flags().StringVar(&team, "team", "", "Canonical AWID team id; defaults to the home's active team")
 	cmd.Flags().StringVar(&connectBinding, "expected-binding-file", "", "A seat binding's connect effect: connect the activated seat to its bound team's service")
-	// The framework's flag, not a person's: it works, unlisted.
+	cmd.Flags().StringVar(&ownerAct, "owner-act", "", "The act this machine handed to the seat's start: a connect the team's server refuses because the name is held leaves its code beside it")
+	// The framework's flags, not a person's: they work, unlisted.
 	_ = cmd.Flags().MarkHidden("expected-binding-file")
+	_ = cmd.Flags().MarkHidden("owner-act")
 	addPersonFlags(cmd, &human, &humanDomain, "Connect")
 	return cmd
 }
@@ -647,6 +656,12 @@ func sendConnect(ctx context.Context, client *awid.Client, body connectRequest) 
 	}
 }
 
+// connectNameHeld is a connect the service refused because another agent of
+// the team holds the name, 409 alias_active.
+type connectNameHeld struct{ error }
+
+func (e connectNameHeld) Unwrap() error { return e.error }
+
 // tryConnect is one connect request. A refusal for standing the service cannot
 // check yet also answers how long the service asks to wait.
 func tryConnect(ctx context.Context, client *awid.Client, body connectRequest) (*connectResponse, time.Duration, error) {
@@ -666,10 +681,14 @@ func tryConnect(ctx context.Context, client *awid.Client, body connectRequest) (
 				Code string `json:"code"`
 			} `json:"detail"`
 		}
+		coded := json.Unmarshal(data, &answer) == nil
 		wait, hinted := streampolicy.RetryAfterWait(resp.Header.Get("Retry-After"), time.Now())
 		if resp.StatusCode == http.StatusServiceUnavailable && hinted && wait <= 10*time.Second &&
-			json.Unmarshal(data, &answer) == nil && answer.Detail.Code == "standing_unavailable" {
+			coded && answer.Detail.Code == "standing_unavailable" {
 			return nil, wait, refusal
+		}
+		if resp.StatusCode == http.StatusConflict && coded && answer.Detail.Code == machineActNameHeld {
+			return nil, 0, connectNameHeld{refusal}
 		}
 		return nil, 0, refusal
 	}

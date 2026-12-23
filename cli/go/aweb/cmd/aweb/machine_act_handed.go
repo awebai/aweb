@@ -112,12 +112,6 @@ func leaveSeatRefusal(ownerAct, settled string, out any, err error, resolver awi
 }
 
 func (m *machineActs) leaveSeatRefusal(ownerAct, settled string, out any, err error) {
-	own := m.handedPath(strings.TrimSuffix(filepath.Base(ownerAct), ".json"))
-	ownInfo, ownErr := os.Stat(own)
-	given, givenErr := os.Stat(ownerAct)
-	if ownErr != nil || givenErr != nil || !os.SameFile(ownInfo, given) {
-		return
-	}
 	code := ""
 	var refused *refusal
 	_, waiting := out.(hostedAcceptPending)
@@ -127,11 +121,41 @@ func (m *machineActs) leaveSeatRefusal(ownerAct, settled string, out any, err er
 	case settled == hostedOutcomeUnknown && (waiting || err != nil):
 		code = machineActSeatUnsettled
 	}
+	m.leaveCode(ownerAct, code)
+}
+
+// leaveCode leaves code beside the act in ownerAct, when that is the
+// machine's own file of an act it handed to a start, and removes what an
+// earlier step of the start left there when code is not a code.
+func (m *machineActs) leaveCode(ownerAct, code string) {
+	own := m.handedPath(strings.TrimSuffix(filepath.Base(ownerAct), ".json"))
+	ownInfo, ownErr := os.Stat(own)
+	given, givenErr := os.Stat(ownerAct)
+	if ownErr != nil || givenErr != nil || !os.SameFile(ownInfo, given) {
+		return
+	}
 	if !hostedAcceptRefusalCode.MatchString(code) {
 		_ = os.Remove(seatRefusalPath(own))
 		return
 	}
 	_ = atomicfile.Write(seatRefusalPath(own), []byte(code+"\n"), 0o600)
+}
+
+// leaveConnectRefusal is the connect of a seat whose start this machine
+// handed the act in ownerAct, which ended with err. The team's server
+// refusing the connect because another agent of the team holds the seat's
+// name, 409 alias_active, leaves machineActNameHeld. Any other end leaves
+// what the seat's accept left as it is.
+func leaveConnectRefusal(ownerAct string, err error, resolver awid.TXTResolver) {
+	if acts, actsErr := machineActsOfThisMachine(resolver); actsErr == nil {
+		acts.leaveConnectRefusal(ownerAct, err)
+	}
+}
+
+func (m *machineActs) leaveConnectRefusal(ownerAct string, err error) {
+	if held := (connectNameHeld{}); errors.As(err, &held) {
+		m.leaveCode(ownerAct, machineActNameHeld)
+	}
 }
 
 // handed reads the act in path and proves it again: path is the machine's

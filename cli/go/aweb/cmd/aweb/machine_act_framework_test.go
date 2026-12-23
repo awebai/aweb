@@ -787,3 +787,43 @@ func TestAStartThatFailedAfterItsSeatWasAdmitted(t *testing.T) {
 	}
 	f.is("a stop of "+name, f.stopAgent(name), awid.MachineActStopped, "")
 }
+
+// TestAStartUnderARemovedAgentsName: an agent of a team whose key a service
+// holds is removed for good, and its seat leaves the team at the service,
+// which revokes its certificate. The team's server still holds the agent's
+// name. A start of that name is admitted by the service, and its connect is
+// refused by the server, 409 alias_active: the seat's connect leaves that
+// code for the machine, and the machine's answer is that code, not what the
+// rollback left.
+func TestAStartUnderARemovedAgentsName(t *testing.T) {
+	f := newFrameworkActs(t)
+	ctx, w, a, service := f.ctx, f.w, f.a, f.service
+	const name = "rev-4"
+	if f.tmux == "" {
+		if out, exit, left := f.spawnOn(name); exit != 0 || left != "" {
+			t.Fatalf("a start of %s: exit %d, left %q, %s", name, exit, left, out)
+		}
+	} else {
+		f.is("a start of "+name, a.asks(ctx, f.hostedStart(name)), awid.MachineActStarted, "")
+		f.is("a stop of "+name, f.stopAgent(name), awid.MachineActStopped, "")
+	}
+	if out, errOut, exit, err := captureFramework(ctx, f.framework, w.directory, nil, "retire", name, "--json"); err != nil || exit != 0 {
+		t.Fatalf("the retire of %s: exit %d %v\n%s\n%s", name, exit, err, out, errOut)
+	}
+	if left, ok := a.acts.agent(ctx, name); !ok || left != nil {
+		t.Fatalf("after its retire the framework lists %+v (%v)", left, ok)
+	}
+	admitted := service.seats()
+	if f.tmux == "" {
+		// With no tmux the machine's own start stops at its session before
+		// any hook: the framework's spawn, to the session.
+		if out, exit, left := f.spawnOn(name); exit == 0 || !strings.Contains(string(out), `"E_REQUIRED_HOOK_FAILED"`) || left != machineActNameHeld+"\n" {
+			t.Fatalf("a start under a removed agent's name: exit %d, left %q, %s", exit, left, out)
+		}
+	} else {
+		f.is("a start under a removed agent's name", a.asks(ctx, f.hostedStart(name)), awid.MachineActFailed, machineActNameHeld)
+	}
+	if seats := service.seats(); !reflect.DeepEqual(seats, append(admitted, name)) {
+		t.Fatalf("a start under a removed agent's name: the service admitted %v", seats)
+	}
+}

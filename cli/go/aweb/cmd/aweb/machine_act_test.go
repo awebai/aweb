@@ -557,6 +557,11 @@ func TestAStartSaysWhyItsSeatWasNotAdmitted(t *testing.T) {
 	if answer := left(machineActSeatUnsettled + "\n"); answer.Outcome != awid.MachineActFailed || answer.Code != machineActSeatUnsettled {
 		t.Fatalf("a seat left unsettled: answered %+v", answer)
 	}
+	// A seat the service admitted whose connect the team's server refused
+	// because an agent of the team holds its name: the server's code.
+	if answer := left(machineActNameHeld + "\n"); answer.Outcome != awid.MachineActFailed || answer.Code != machineActNameHeld {
+		t.Fatalf("a seat whose name is held at the team's server: answered %+v", answer)
+	}
 	unexplained := func(what string, answer awid.MachineActAnswer) {
 		t.Helper()
 		if answer.Outcome != awid.MachineActFailed || answer.Code != machineActStartUnexplained {

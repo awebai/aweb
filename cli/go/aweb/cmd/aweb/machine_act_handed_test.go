@@ -7,6 +7,8 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -375,5 +377,55 @@ func TestASeatsAcceptLeavesWhyItWasNotAdmitted(t *testing.T) {
 	w.acts.leaveSeatRefusal(elsewhere, hostedOutcomeNotAdmitted, nil, refused("name_taken"))
 	if _, err := os.Stat(seatRefusalPath(elsewhere)); !os.IsNotExist(err) || left() != "" {
 		t.Fatalf("a copy of the act had a refusal left: %v %q", err, left())
+	}
+}
+
+// TestASeatsConnectLeavesThatItsNameIsHeld: the connect of a seat a machine's
+// start made, refused by the team's server because an agent of the team
+// holds the seat's name, leaves that code beside the act the machine handed
+// to the start. No other end of a connect leaves anything, or touches what
+// the seat's accept left.
+func TestASeatsConnectLeavesThatItsNameIsHeld(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	w := newHandedWorld(t, ctx, nil)
+	left := func() string {
+		t.Helper()
+		data, err := os.ReadFile(seatRefusalPath(w.path))
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	held := connectNameHeld{errors.New("POST /v1/connect returned 409")}
+	for what, err := range map[string]error{
+		"that succeeded":                     nil,
+		"the server refused otherwise":       errors.New(`POST /v1/connect returned 409: {"detail":{"code":"alias_mismatch","message":"alias_active"}}`),
+		"the server did not answer":          errors.New(`POST /v1/connect returned 503: {"detail":"down"}`),
+		"the client refused before any call": seatBindingMismatch("refused"),
+	} {
+		w.acts.leaveConnectRefusal(w.path, err)
+		if got := left(); got != "" {
+			t.Fatalf("a connect %s left %q", what, got)
+		}
+	}
+	w.acts.leaveConnectRefusal(w.path, fmt.Errorf("seat connect: %w", held))
+	if got := left(); got != machineActNameHeld+"\n" {
+		t.Fatalf("a connect refused because the name is held left %q", got)
+	}
+	if code, ok := seatLeft(w.path); !ok || code != machineActNameHeld {
+		t.Fatalf("the machine reads %q %v", code, ok)
+	}
+	// A later connect that ends otherwise leaves that as it is.
+	w.acts.leaveConnectRefusal(w.path, nil)
+	if got := left(); got != machineActNameHeld+"\n" {
+		t.Fatalf("a later connect removed what was left: %q", got)
+	}
+	// Only beside an act the machine handed: another file is not written beside.
+	other := filepath.Join(canonicalDir(t), "act.json")
+	writeFileMode(t, other, "{}", 0o600)
+	w.acts.leaveConnectRefusal(other, held)
+	if _, err := os.Lstat(seatRefusalPath(other)); !os.IsNotExist(err) {
+		t.Fatalf("a code was left beside a file that is not the machine's handed act (%v)", err)
 	}
 }

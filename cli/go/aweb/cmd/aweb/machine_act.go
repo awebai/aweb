@@ -53,6 +53,11 @@ const (
 	// The start failed with its seat's request at the team's service and no
 	// final answer to it: the seat's home is kept, and holds its name.
 	machineActSeatUnsettled = "seat_admission_unsettled"
+	// The seat's connect was refused by the team's server because an agent
+	// of the team holds its name: the server's own code. The service
+	// admitted the seat, so no member with a certificate holds the name: an
+	// agent that was removed does, and starting again cannot help.
+	machineActNameHeld = "alias_active"
 	// The start failed and nothing of it is left: starting again can work.
 	machineActStartLeftNothing = "start_left_nothing"
 	// The start failed, its seat is a member of the team, and the seat's
@@ -751,7 +756,7 @@ func (m *machineActs) startMembersAgent(ctx context.Context, act *awid.MachineAc
 		switch code, _ := seatLeft(handed); {
 		case machineActSeatRefusals[code]:
 			return awid.MachineActRefused, code
-		case code == machineActSeatUnsettled:
+		case code == machineActSeatUnsettled, code == machineActNameHeld:
 			return awid.MachineActFailed, code
 		}
 		return awid.MachineActFailed, machineActStartUnexplained
