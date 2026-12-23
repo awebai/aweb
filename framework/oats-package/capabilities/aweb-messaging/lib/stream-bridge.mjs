@@ -138,6 +138,8 @@ const WAIT_ON_FORMS = {
 };
 /** The longest text a draft carries (the server's limit, docs/mail-and-chat.md). */
 export const MAX_DRAFT_TEXT_BYTES = 32 * 1024;
+/** The client's line for a draft that the server refused because its mail is sent. */
+const LATE_DRAFT = /This mail is sent: it has no more drafts/;
 /** The shortest time between two drafts of one mail. */
 export const DRAFT_INTERVAL_MS = 100;
 /** The longest text of a `step` draft, in characters (docs/mail-and-chat.md). */
@@ -787,7 +789,11 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       if (!drafter && now() - drafterStarted >= 1000) {
         drafterStarted = now();
         const child = spawnChild(seat.client, clientArgs(draftArgs), { cwd, env, stdio: ["pipe", "ignore", "pipe"] });
-        createInterface({ input: child.stderr }).on("line", (line) => { if (line.trim()) say(`draft: ${oneLine(line)}`); });
+        createInterface({ input: child.stderr }).on("line", (line) => {
+          // A draft's message ID is its turn's own, and only that turn's reply is sent under it: a
+          // draft that the server refuses because that mail is sent came after the reply, and is done.
+          if (line.trim() && !LATE_DRAFT.test(line)) say(`draft: ${oneLine(line)}`);
+        });
         child.stdin.on("error", () => {});
         child.once("error", (error) => { say(`drafts are off: ${error.message}`); if (drafter === child) drafter = null; });
         child.once("close", () => { if (drafter === child) drafter = null; });

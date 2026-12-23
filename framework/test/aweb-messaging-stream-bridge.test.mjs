@@ -270,7 +270,10 @@ if (args[0] === "channel") {
   // plaintextDrafts): the conversation does not read as plaintext, so no draft of a message ID goes,
   // it says why one time for each ID, and it runs on.
   const gated = existsSync(dir + "/withhold-drafts"), withheld = new Set();
+  // With the file late-draft, the server refuses each final draft: its mail is sent already.
+  const late = existsSync(dir + "/late-draft");
   require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+    if (late && JSON.parse(line).final) console.error("aweb mail draft: draft " + JSON.parse(line).seq + " of message " + JSON.parse(line).message_id + ": aweb: http 409: " + JSON.stringify({ detail: "This mail is sent: it has no more drafts" }));
     if (!gated) return appendFileSync(dir + "/drafts.jsonl", line + "\\n");
     const { message_id: id, seq } = JSON.parse(line);
     if (!withheld.has(id)) console.error("aweb mail draft: draft " + seq + " of message " + id + ": no draft of message " + id + " is sent: whether the conversation is end-to-end encrypted could not be read (the 500 messages the server returns are plaintext and the rest cannot be read), and a draft is plaintext to the server");
@@ -281,7 +284,10 @@ if (args[0] === "channel") {
   appendFileSync(dir + "/client.jsonl", JSON.stringify({ home: argv[1], args, body: file < 0 ? null : readFileSync(args[file + 1], "utf8"), bridgeSend: process.env.AWEB_STREAM_BRIDGE ?? null }) + "\\n");
   const drafts = args.includes("--draft-message-id"), chosen = drafts || args.includes("--message-id");
   if (chosen && existsSync(dir + "/refuse-chosen-id")) { console.error("aweb: a message ID is chosen only for a plain mail this identity signs; nothing was sent"); process.exit(1); }
-  if (drafts && existsSync(dir + "/refuse-encrypted-reply")) { console.error("Error: Live drafts are plaintext: the server has read their text, so the reply that replaces them is not encrypted. Reply without --e2ee, or send an encrypted reply without --draft-message-id"); process.exit(1); }
+  // The reply command's refusal of the drafts' ID in a conversation that holds an encrypted mail
+  // (cli/go/aweb/cmd/aweb/mail_reply.go, draftsWerePlaintext); with encrypted-after-first-try the
+  // encrypted mail arrives after the first try was stored.
+  if (drafts && (existsSync(dir + "/refuse-encrypted-reply") || (existsSync(dir + "/encrypted-after-first-try") && existsSync(dir + "/stored.jsonl")))) { console.error("Error: Live drafts are plaintext: the server has read their text, so a reply that replaces them is not encrypted, and this reply is (by --e2ee, or because its conversation is end-to-end encrypted). Send it without --draft-message-id; nothing was sent"); process.exit(1); }
   if (args[1] === "reply" && existsSync(dir + "/fail-reply")) { console.error("aweb: the service answered 503"); process.exit(1); }
   if (args[1] === "reply" && existsSync(dir + "/fail-reply-once")) { require("node:fs").rmSync(dir + "/fail-reply-once"); console.error("aweb: the service answered 503 database_unavailable"); process.exit(1); }
   // A reply under a chosen message ID, as the service and the client settle it (stored.jsonl: the
@@ -773,7 +779,30 @@ test("where the reply command refuses the drafts' ID for a reply that would be e
   assert.deepEqual(replies.map((c) => c.args.includes("--draft-message-id")), [true, false]);
   const ids = replies.map((c) => c.args[c.args.indexOf("--message-id") + 1]);
   assert.equal(ids[1], ids[0], "the second form keeps the reply's chosen ID");
+  assert.deepEqual(r.stored.map((m) => [m.id, m.to, m.body]), [[ids[0], MAIL, "Yes.\n"]], "one mail");
+  assert.equal(r.given.length, 1, "Claude is told nothing");
   assert.ok(!existsSync(join(r.home, ".aweb-stream", "unsent")), "nothing is kept: the reply was sent");
+});
+
+test("a reply that arrived with its answer lost, in a conversation that is encrypted by its next try, stays one mail and is not kept", async (t) => {
+  // The first try is stored and unknown (exit 75). Then an encrypted mail arrives in the conversation,
+  // so the second try's drafts' ID is refused, and the reply goes under the same chosen ID alone: the
+  // client finds the first try there.
+  const r = await bridge(t, { awakenings: [mail()], turns: [[START, text(0, "Yes.")], []], files: ["unknown-after-store-once", "encrypted-after-first-try"], ackRetryMs: [50], stopAfterMs: 1500 });
+  const id = r.drafts[0].message_id;
+  assert.deepEqual(replyRuns(r).map((c) => [c.args.includes("--draft-message-id"), chosenOf(c)]), [[true, id], [true, id], [false, id]], r.shown);
+  assert.deepEqual(r.stored.map((m) => [m.id, m.body]), [[id, "Yes.\n"]], "one mail");
+  assert.match(r.shown, new RegExp(`sent the reply to ${MAIL}`));
+  assert.equal(r.given.length, 1, "Claude is told nothing");
+  assert.ok(!existsSync(join(r.home, ".aweb-stream", "unsent")), "nothing is kept");
+});
+
+test("a draft that the server refuses because its mail is sent is not reported", async (t) => {
+  const r = await bridge(t, { awakenings: [mail()], turns: [[START, text(0, "Yes.")]], files: ["late-draft"] });
+  assert.equal(r.status, 0, r.shown);
+  assert.equal(r.drafts.at(-1).final, true, "the final draft was refused");
+  assert.deepEqual(replies(r), [[MAIL, "Yes.\n"]]);
+  assert.doesNotMatch(r.shown, /draft: /);
 });
 
 test("a reply that is not sent is kept in the home, and Claude is told where it is", async (t) => {
@@ -1772,6 +1801,19 @@ test("a reply that is cut short is held, and the agent's whole answer of one ext
     assert.equal(reply.args[reply.args.indexOf("--message-id") + 1], id);
     assert.match(r.shown, /is shorter than a text that was lost before a command: it is held/);
     nothingKept(r);
+  }));
+});
+
+test("a held reply whose drafts' ID is refused, in an encrypted conversation, goes one time and leaves nothing in the home", async (t) => {
+  // The extra turn's whole answer, and `[no reply]`, which sends the held text as it is.
+  await Promise.all([[WHOLE, WHOLE], ["[no reply]", words(33, "short ")]].map(async ([said, sent]) => {
+    const r = await bridge(t, { awakenings: [mail()], turns: [OPUS_CASE, [START, text(0, said), closes(0)]], files: ["refuse-encrypted-reply"] });
+    assert.equal(r.status, 0, r.shown);
+    assert.equal(r.given.length, 2, "Claude is asked for the whole reply, and told of no reply that was not sent");
+    const id = r.drafts[0].message_id;
+    assert.deepEqual(replyRuns(r).map((c) => [c.args.includes("--draft-message-id"), chosenOf(c)]), [[true, id], [false, id]], r.shown);
+    assert.deepEqual(r.stored.map((m) => [m.id, m.body]), [[id, `${sent}\n`]], "one mail");
+    for (const dir of [unsentDir(r), cutDir(r)]) assert.deepEqual(existsSync(dir) ? readdirSync(dir) : [], [], dir);
   }));
 });
 

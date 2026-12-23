@@ -659,8 +659,18 @@ func (c *Client) targetForMailConversation(ctx context.Context, conversationID s
 				if target.err != nil {
 					return mailConversationTarget{}, target.err
 				}
+				// An encrypted continuation names a lone did:key participant
+				// that is a current local teammate by that did:key, so
+				// e2eeMailRecipient takes its key from the team's agent list
+				// (localTeammateByDIDKey), as the alias send does. Any other
+				// did:key goes on to the conversation's mails: a key learned from
+				// a verified envelope, or an address the registry resolves.
 				if preferAddress && target.kind == "did" && strings.HasPrefix(strings.TrimSpace(target.value), "did:key:") {
-					break
+					if _, teammate, err := c.localTeammateByDIDKey(ctx, strings.TrimSpace(target.value)); err != nil {
+						return mailConversationTarget{}, err
+					} else if !teammate {
+						break
+					}
 				}
 				return target, nil
 			}

@@ -166,46 +166,64 @@ func newMailDraftCmd() *cobra.Command {
 	return cmd
 }
 
-// errDraftWithheld is the answer for a later draft of a mail whose first
-// draft was refused: plaintextDrafts said why once.
+// errDraftWithheld is the answer for a later draft of a mail whose drafts
+// were refused: plaintextDrafts said why once.
 var errDraftWithheld = errors.New("draft withheld")
 
 // plaintextDrafts sends a draft only into a conversation that reads as
 // plaintext. A draft is plaintext to the server, so a conversation that is
 // end-to-end encrypted, or whose encryption cannot be read, gets none: the
 // same reading `mail send` uses for a continuation
-// (awid.Client.MailConversationEncryption), taken once for each message ID,
-// at its first draft. The refusal says so once; the later drafts of that
-// message ID are withheld (errDraftWithheld), and sendDraftLines reports
-// nothing more for them.
+// (awid.Client.MailConversationEncryption), taken once for each conversation
+// and message ID, at its first draft. An encrypted mail that arrives later
+// makes the server refuse the next draft (409); the conversation is then read
+// again, and if it no longer reads as plaintext the drafts stop there. Either
+// refusal says so once; the later drafts of that mail are withheld
+// (errDraftWithheld), and sendDraftLines reports nothing more for them.
 func plaintextDrafts(read func(context.Context, string) (awid.ConversationEncryptionReading, error), send func(context.Context, awid.MessageDraft) error) func(context.Context, awid.MessageDraft) error {
 	var mu sync.Mutex
 	plain := map[string]bool{}
-	return func(ctx context.Context, draft awid.MessageDraft) error {
+	withhold := func(draft awid.MessageDraft, key string) error {
+		reading, err := read(context.WithoutCancel(context.Background()), draft.ConversationID)
+		if err == nil && reading.State == awid.ConversationPlaintext {
+			return nil
+		}
 		mu.Lock()
-		allowed, known := plain[draft.MessageID]
+		plain[key] = false
+		mu.Unlock()
+		why := "the conversation is end-to-end encrypted"
+		switch {
+		case err != nil:
+			why = "whether the conversation is end-to-end encrypted could not be read (" + err.Error() + ")"
+		case reading.State == awid.ConversationEncryptionUnknown:
+			why = "whether the conversation is end-to-end encrypted could not be read (" + reading.Reason + ")"
+		}
+		return fmt.Errorf("no draft of message %s is sent: %s, and a draft is plaintext to the server", draft.MessageID, why)
+	}
+	return func(ctx context.Context, draft awid.MessageDraft) error {
+		key := draft.ConversationID + "\x00" + draft.MessageID
+		mu.Lock()
+		allowed, known := plain[key]
 		mu.Unlock()
 		if known && !allowed {
 			return errDraftWithheld
 		}
 		if !known {
-			reading, err := read(ctx, draft.ConversationID)
-			allowed = err == nil && reading.State == awid.ConversationPlaintext
+			if refused := withhold(draft, key); refused != nil {
+				return refused
+			}
 			mu.Lock()
-			plain[draft.MessageID] = allowed
+			plain[key] = true
 			mu.Unlock()
-			if !allowed {
-				why := "the conversation is end-to-end encrypted"
-				switch {
-				case err != nil:
-					why = "whether the conversation is end-to-end encrypted could not be read (" + err.Error() + ")"
-				case reading.State == awid.ConversationEncryptionUnknown:
-					why = "whether the conversation is end-to-end encrypted could not be read (" + reading.Reason + ")"
-				}
-				return fmt.Errorf("no draft of message %s is sent: %s, and a draft is plaintext to the server", draft.MessageID, why)
+		}
+		err := send(ctx, draft)
+		var apiErr *awid.APIError
+		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusConflict {
+			if refused := withhold(draft, key); refused != nil {
+				return refused
 			}
 		}
-		return send(ctx, draft)
+		return err
 	}
 }
 

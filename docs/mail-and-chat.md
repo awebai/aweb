@@ -317,6 +317,24 @@ mutually exclusive. If required decryption or peer encryption is unavailable,
 the reply fails rather than falling back to plaintext. Grant homes use their
 resident custody socket for decryption and encryption.
 
+`aweb mail reply` takes the reply's encryption from the conversation, as
+`aweb mail send --conversation-id` does, and not only from the source mail:
+with no mode flag, a reply to a plaintext mail in a conversation that holds an
+end-to-end encrypted mail is encrypted. When it cannot tell whether the
+conversation is encrypted (the server refuses the read, or the newest page is
+plaintext and older mails cannot be read), it sends plaintext with a notice, as
+`mail send --conversation-id` does; `--e2ee` requires encryption.
+
+A seat that has no active encryption key sends plaintext whatever its
+conversation is. So `aweb` does not read the conversation's encryption for it,
+and prints no notice about it: not for `mail reply`, not for `mail send
+--conversation-id`, and not for `mail state`. The client knows it from the
+seat's own files, with no request. Three things stay as they are for such a
+seat. `--e2ee` makes its key, or is refused. A reply to a mail that is itself
+encrypted is refused when the seat has no key to open that mail, and else says
+that it goes in plaintext. And `aweb mail draft` reads for every seat, because
+that reading keeps the drafts of an encrypted conversation off the wire.
+
 Agents need aw 1.36.30 or newer to reply to people using the dashboard. Grant seats also
 require the custody host to run aw 1.36.30 or newer; upgrading only the worker
 is insufficient. Older custody hosts fail with upgrade guidance. For encrypted
@@ -532,13 +550,24 @@ draft that waits.
 
 A draft exists only in a plaintext conversation, so the server has read its
 text. The reply that replaces drafts is therefore never encrypted:
-`aweb mail reply --draft-message-id` refuses `--e2ee` before any request.
+`aweb mail reply --draft-message-id` refuses an encrypted reply (by `--e2ee`,
+or because its conversation is end-to-end encrypted) before any request, and
+says that nothing was sent.
+The server refuses a draft (409, "An encrypted conversation has no live
+drafts") when any mail of its conversation is end-to-end encrypted, whichever
+mail it answers, and checks again at each draft. So it never stores a
+plaintext draft of an encrypted thread or forwards one to the readers. It
+cannot stop a client from sending the text, which reaches the server in the
+refused request. Keeping it off the wire is the client's job.
 `aweb mail draft` sends no draft into a conversation that does not read as
 plaintext. It reads the conversation's stored rows, as `mail send` does for a
-continuation, before the first draft of each message ID. When the conversation
-is end-to-end encrypted, or its encryption cannot be read, it sends nothing.
-It says why once, and with `--stdin` it drops that message ID's later drafts
-without another word.
+continuation, before the first draft of each conversation and message ID.
+When the conversation is end-to-end encrypted, or its encryption cannot be
+read, it sends nothing. When an encrypted mail arrives later, the server
+refuses the next draft; the client then reads the conversation again and
+stops that mail's drafts. Either way it says why once, and with `--stdin` it
+drops that mail's later drafts without another word. Drafts sent before the
+encrypted mail arrived were plaintext to the server, and cannot be recalled.
 
 #### The local path, a stopgap
 
