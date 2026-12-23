@@ -377,6 +377,30 @@ class TestResolveTeamIdentity:
         assert "FOR SHARE" not in admission[0] and "FOR UPDATE" not in admission[0]
 
     @pytest.mark.asyncio
+    async def test_a_member_answering_to_a_person_is_refused_without_a_request(
+        self, privacy_app
+    ):
+        """Without a request no registry can say the person is still a member."""
+        from aweb.member_team_key import CurrentMembershipRequired
+        from aweb.team_auth_deps import resolve_team_identity
+
+        env = privacy_app
+        member, cert_info = await _admitted_cert_info(env, alias="bob")
+        db = env.infra.get_manager("aweb")
+        assert (await resolve_team_identity(db, dict(cert_info))).agent_id == str(
+            member.id
+        )
+        await db.execute(
+            "UPDATE {{tables.agents}} SET answers_to_did_aw = $2, "
+            "answers_to_certificate_id = $3 WHERE agent_id = $1",
+            member.id,
+            "did:aw:person",
+            "person-certificate",
+        )
+        with pytest.raises(CurrentMembershipRequired):
+            await resolve_team_identity(db, dict(cert_info))
+
+    @pytest.mark.asyncio
     async def test_mounted_snapshot_reads_member_and_overlay_together(
         self, privacy_app
     ):

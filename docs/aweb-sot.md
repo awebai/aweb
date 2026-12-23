@@ -301,6 +301,37 @@ own registry and apply its deny. The seat's next ordinary request refuses.
 A same-issuer ordinary request carries the team statement in a one-element
 array.
 
+#### A removed person's agents
+
+Removing a person from a team revokes their certificate, and their agents
+stop being accepted by the team. A local agent's team certificate names no
+person, so the service keeps the link itself. At live `/v1/connect`, when the
+member's verified ID chain names a nearest human other than the member, the
+service reads the team's certificates and records on the member's row that
+person and their active certificate in the team. A row whose recorded person
+is not the one its chain names resolves the same way, once, at its next
+ordinary request: this covers rows connected before the link was recorded.
+The link is recorded only from a verified chain, and a connect that names no
+person leaves it in place.
+
+- A person whose certificates in the team are all revoked refuses the
+  connect.
+- A person who never held a certificate in the team records no certificate,
+  and the agent is admitted as before.
+- Every ordinary request of a row with a recorded certificate checks it in
+  the team's cached revocation list, the read and bound the member's own
+  certificate has without member standing, and with member standing on or
+  off. A removal reaches a connected agent at its next request within 60
+  seconds, 120 at worst. A stream already open ends by its 300-second limit
+  and cannot be opened again.
+- The refusal is 403 `standing_denied`, "The person this agent answers to is
+  no longer a member of this team", distinct from the member's own
+  revocation. A revocation list that cannot be read past its outage grace is
+  a 503, never an admission.
+
+A revoked ID of the person needs no link: the member's chain no longer
+verifies.
+
 ### Alias vs Address
 
 An **alias** is the routing name for a local identity:
