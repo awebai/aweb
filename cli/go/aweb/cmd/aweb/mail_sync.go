@@ -129,6 +129,12 @@ type mailSync struct {
 	// again, and its state with it. The catch-up that reads the last owed
 	// state prints it.
 	held string
+
+	// standing is the standing source of the last client that open made. Its
+	// verified statement starts the next client's source, so the acts of one
+	// process share a statement for its lifetime, as an agent's commands
+	// share the one in its home. Read and written with custody held.
+	standing *teamStandingSource
 }
 
 // mailSyncTitle is a thread's title as this process checked it: the subject
@@ -620,6 +626,10 @@ func (s *mailSync) open(ctx context.Context) (messaging, error) {
 		return messaging{}, refuse("selected_person_mismatch", "the selected membership or service changed; start mail sync again")
 	}
 	m.person.told = true
+	if s.standing != nil {
+		m.standing.start(s.standing.held())
+	}
+	s.standing = m.standing
 	return m, nil
 }
 
