@@ -80,7 +80,9 @@ type idProxy struct {
 	refusal       string
 	refusalStatus int
 	// long answers each read of a conversation as one that holds more mails
-	// than the page has, as the service answers for a thread of more than 500.
+	// than the page has, as the service answers for a thread of more than 500,
+	// from a server that does not say whether the conversation holds an
+	// encrypted mail.
 	long bool
 	// sends are the bodies of the sends that reached the proxy.
 	sends [][]byte
@@ -166,6 +168,9 @@ func (p *idProxy) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		page["has_more"] = true
+		// A server of before the conversation's `encrypted` field, which
+		// leaves the client its page to read.
+		delete(page, "encrypted")
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(response.StatusCode)
 		_ = json.NewEncoder(w).Encode(page)
