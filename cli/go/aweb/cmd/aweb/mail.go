@@ -117,11 +117,7 @@ func newMailShowCmd() *cobra.Command {
 			return printOutput(cmd, mailThreadAnswer{resp, state}, func(any) string {
 				visible := *resp
 				visible.Messages = filterVisibleMessages(resp.Messages, isLine)
-<<<<<<< HEAD
-				return formatMailShowResponse(&visible, notice) + formatThreadState(state)
-=======
 				return formatMailShowResponse(&visible, notice, mailSelectionOf(cmd)) + formatThreadState(state)
->>>>>>> origin/one-organisation
 			})
 		},
 	}
@@ -318,11 +314,7 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 		return messaging{}, err
 	}
 	configureE2EEForRead(c, home, keyring, keys)
-<<<<<<< HEAD
 	m := messaging{Client: c, Keys: keys, keysRead: use != keysUnused, Service: service, Home: home, personCache: &personIDCache{}, parentStatus: &parentStatus{}}
-=======
-	m := messaging{Client: c, Keys: keys, Service: service, Home: home, personCache: &personIDCache{}, parentStatus: &parentStatus{}}
->>>>>>> origin/one-organisation
 	m.maybeRenewEncryptionKey(ctx, cmd.ErrOrStderr())
 	return m, nil
 }
@@ -334,15 +326,11 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 // client's member standing source, which signs through that session.
 type messaging struct {
 	*aweb.Client
-<<<<<<< HEAD
 	Keys *standinghome.EncryptionKey
 	// keysRead says that the client holds what the seat encrypts with, or
 	// that the seat has nothing: the command read the home's keys, or the seat
 	// is a grant's, which encrypts through its resident's custody.
 	keysRead    bool
-=======
-	Keys        *standinghome.EncryptionKey
->>>>>>> origin/one-organisation
 	Service     standinghome.Service
 	Home        standinghome.Home
 	person      *humanSigningSession
