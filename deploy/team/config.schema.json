@@ -841,10 +841,7 @@
           "properties": {
             "organisation.human.add": {
               "type": "string",
-              "enum": [
-                "hardware",
-                "passkey"
-              ]
+              "enum": ["hardware", "passkey"]
             }
           }
         }

@@ -154,7 +154,7 @@ each component can restore without bringing back what was destroyed:
 
 | Component | What a restore needs | Owner and task | State |
 | --- | --- | --- | --- |
-| Secrets | Reapply the externally retained destroyed-version tombstones before serving; never resurrect a destroyed value. Custody-key rotation. | aweb-expert-secrets-root, `aweb-acyp` (after `aweb-acwd.24`) | OPEN |
+| Secrets | Restore `secrets` alone and keep the live `secretsledger`: Secrets reapplies the ledger's destroyed versions before serving, and refuses a content database older than the ledger's pruning (`secrets.maxBackupAgeSeconds`). Destroys made before the ledger's release are covered only by backup expiry. Still needed: a restore path that never rolls the ledger back, a rehearsal of it, and custody-key rotation. | aweb-expert-secrets-root, `aweb-acyp`; the bundle's ledger lands with the pin move, `aweb-aejp` | OPEN |
 | Logs | Restore `logs` alone and keep the live `logsledger`: Logs reapplies the ledger's tombstones before serving. A restore path that never rolls the ledger back. | aweb-expert-logs, `aweb-acgh.16.23` (L5) | OPEN |
 
 Logs' purge ledger is a database of its own, `logsledger`, with its own role
@@ -199,8 +199,10 @@ bundle's containers or volumes exists. It restores the files and archives,
 starts PostgreSQL alone (whose first start creates the roles and databases from
 the restored secrets) and restores each dump, then leaves the bundle stopped.
 Restored files keep their modes and belong to the operator. It restores
-`logsledger` with the rest, which rolls Logs' ledger back: acceptable only for
-disposable lab data.
+`logsledger` and `secretsledger` with the rest, which rolls both ledgers back:
+acceptable only for disposable lab data. Secrets refuses to start on a ledger
+older than its content database; here both come from the same backup, and no
+rehearsal has yet shown whether Secrets starts on that pair.
 
 ## Upgrade
 
