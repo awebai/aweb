@@ -16,6 +16,7 @@ from test_thread_state_delivery import (
     _signed_followup,
 )
 
+from aweb.messaging.conversations import create_conversation
 from aweb.messaging.mail_storage import (
     MailAttestation,
     MailRecipient,
@@ -32,6 +33,23 @@ MAIL_RELATIONS = {"messages", "mail_unread_totals"}
 
 async def _store(env, *, sender, recipient, body="Body"):
     """Store mail through the product writer, as the send route does."""
+    conversation = await create_conversation(
+        env.infra,
+        conversation_type="mail",
+        created_by_did=env.actors[sender].did,
+        initiator={
+            "did": env.actors[sender].did,
+            "alias": sender,
+            "transport_hint": "local",
+        },
+        recipients=[
+            {
+                "did": env.actors[recipient].did,
+                "alias": recipient,
+                "transport_hint": "local",
+            }
+        ],
+    )
     await store_mail(
         env.infra,
         message=MailStorageInput(
@@ -40,6 +58,7 @@ async def _store(env, *, sender, recipient, body="Body"):
             content=PlaintextMailContent(subject="Subject", body=body),
             attestation=MailAttestation(),
             priority="normal",
+            conversation_id=conversation["conversation_id"],
         ),
     )
 

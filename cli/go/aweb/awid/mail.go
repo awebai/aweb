@@ -913,27 +913,50 @@ func (c *Client) ListConversationsWithParams(ctx context.Context, params Convers
 		return nil, err
 	}
 	for i := range out.Conversations {
-		item := &out.Conversations[i]
-		for _, mails := range []**[]InboxMessage{&item.StateEvidence, &item.ThreadLines} {
-			if *mails == nil {
-				continue
-			}
-			if !params.StateEvidence {
-				*mails = nil
-				continue
-			}
-			evidence := &InboxResponse{Messages: **mails}
-			c.markAuthenticatedSenderMessages(evidence)
-			if _, err := c.normalizeMailRows(ctx, evidence, "", true); err != nil {
-				if ctx.Err() != nil {
-					return nil, ctx.Err()
-				}
-				// Evidence that cannot be checked is none: the thread is read.
-				*mails = nil
-			}
+		if err := c.checkConversationEvidence(ctx, &out.Conversations[i], params.StateEvidence); err != nil {
+			return nil, err
 		}
 	}
 	return &out, nil
+}
+
+// GetConversation is one conversation's item, as the list gives it, by its
+// conversation ID, chat session ID or legacy message ID. A caller that is no
+// participant gets the same 404 conversation_not_found as an unknown ID.
+// stateEvidence keeps the verified state evidence and thread lines.
+func (c *Client) GetConversation(ctx context.Context, id string, stateEvidence bool) (*ConversationItem, error) {
+	var out ConversationItem
+	if err := c.Get(ctx, "/v1/conversations/"+urlPathEscape(strings.TrimSpace(id)), &out); err != nil {
+		return nil, err
+	}
+	if err := c.checkConversationEvidence(ctx, &out, stateEvidence); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// checkConversationEvidence verifies an item's carried mails as received
+// mail, or drops them when not asked for.
+func (c *Client) checkConversationEvidence(ctx context.Context, item *ConversationItem, keep bool) error {
+	for _, mails := range []**[]InboxMessage{&item.StateEvidence, &item.ThreadLines} {
+		if *mails == nil {
+			continue
+		}
+		if !keep {
+			*mails = nil
+			continue
+		}
+		evidence := &InboxResponse{Messages: **mails}
+		c.markAuthenticatedSenderMessages(evidence)
+		if _, err := c.normalizeMailRows(ctx, evidence, "", true); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			// Evidence that cannot be checked is none: the thread is read.
+			*mails = nil
+		}
+	}
+	return nil
 }
 
 type InboxParams struct {
