@@ -85,14 +85,16 @@ func (s *mailSync) owe(conversationID string) {
 	}
 }
 
-// payOwed reads the owed states again, before the watch's checkpoint, as one
-// act of the process with the binding check of a send, and gives up those
-// owed for longer than mailSyncOwedFor. It says whether a state is still
-// owed. A read that cannot start keeps them owed.
-func (s *mailSync) payOwed(ctx context.Context) (bool, error) {
+// payOwed reads the owed states again, before the watch's checkpoint cursor
+// is printed, as one act of the process with the binding check of a send,
+// and gives up those owed for longer than mailSyncOwedFor. While a state is
+// still owed it holds cursor, under the same lock as the owed states, and
+// says so. A read that cannot start keeps them owed.
+func (s *mailSync) payOwed(ctx context.Context, cursor string) (bool, error) {
 	s.listing.Lock()
 	defer s.listing.Unlock()
 	if len(s.stateOwed) == 0 {
+		s.held = ""
 		return false, nil
 	}
 	s.custody.Lock()
@@ -116,7 +118,13 @@ func (s *mailSync) payOwed(ctx context.Context) (bool, error) {
 		return true, printErr
 	}
 	s.giveUpOwedLocked()
-	return len(s.stateOwed) > 0, nil
+	owed := len(s.stateOwed) > 0
+	if owed {
+		s.held = cursor
+	} else {
+		s.held = ""
+	}
+	return owed, nil
 }
 
 // giveUpOwedLocked forgets each state owed for longer than mailSyncOwedFor,

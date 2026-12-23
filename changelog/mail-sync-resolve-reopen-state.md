@@ -2,8 +2,8 @@
   with the thread's state. After the `mail` line of a verified resolve or
   reopen notice, it prints the thread's `thread` line again with `thread`,
   the state that `aweb mail threads --state --json` prints (its parent fields
-  too). While a state that it cannot read is owed, no `synced` line is
-  printed, so a start from the last cursor gets the notice again; the
+  too). While a state that it cannot read is owed, `synced` lines have no
+  `cursor`, so a start from the last cursor gets the notice again; the
   process reads it again before each `synced` line and in each catch-up,
   and gives it up after 10 minutes. A notice that fails its check stays a
   `withheld` line with no state.

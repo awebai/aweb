@@ -706,8 +706,8 @@ func TestMailSyncHoldsItsCursorWhileAStateIsOwed(t *testing.T) {
 	isSynced := func(line map[string]any) bool { return line["type"] == "synced" }
 	lastCursor := func(lines []map[string]any, cursor string) string {
 		for _, line := range lines {
-			if isSynced(line) {
-				cursor, _ = line["cursor"].(string)
+			if next, _ := line["cursor"].(string); isSynced(line) && next != "" {
+				cursor = next
 			}
 		}
 		return cursor
@@ -726,26 +726,67 @@ func TestMailSyncHoldsItsCursorWhileAStateIsOwed(t *testing.T) {
 	// Mail after it comes, and still no synced line.
 	later := agent("send", "--to-did", founder.ID, "--subject", "After the held state", "--body", "Mail goes on.").thread(t)
 	printed = append(printed, first.until("mail line after the resolve", isMail(later.MessageID))...)
-	printed = append(printed, first.end()...)
-	resolvedAt := slices.IndexFunc(printed, isMail(resolved.MessageID))
-	if at := slices.IndexFunc(printed[resolvedAt:], isSynced); at >= 0 {
-		t.Fatalf("a synced line came while the state was owed: %v", printed[resolvedAt:])
+	cursor = lastCursor(printed[:slices.IndexFunc(printed, isMail(resolved.MessageID))], cursor)
+	var ops string
+	// A catch-up while the state is owed ends as every catch-up, with a
+	// synced line, and that line has no cursor; a send after it marks its
+	// end.
+	ops = "{\"op\":\"sync\"}\n{\"op\":\"send\",\"id\":\"after-catch-up\",\"conversation_id\":\"" + later.ConversationID + "\",\"body\":\"After the catch-up.\"}\n"
+	if _, err := first.write.Write([]byte(ops)); err != nil {
+		t.Fatal(err)
 	}
-	cursor = lastCursor(printed[:resolvedAt], cursor)
-	proxy.unlist.Store(false)
+	caughtUp := first.until("sent line after the catch-up", func(line map[string]any) bool { return line["id"] == "after-catch-up" })
+	if at := slices.IndexFunc(caughtUp, isSynced); at < 0 || caughtUp[at]["cursor"] != nil {
+		t.Fatalf("the catch-up while the state was owed printed %v; want a synced line with no cursor", caughtUp)
+	}
+	printed = append(printed, caughtUp...)
+	printed = append(printed, first.end()...)
+	// The mail after the notice is caught up at once: a synced line with no
+	// cursor follows it, and no synced line while the state is owed has one.
+	resolvedAt := slices.IndexFunc(printed, isMail(resolved.MessageID))
+	laterAt := slices.IndexFunc(printed, isMail(later.MessageID))
+	if at := slices.IndexFunc(printed[laterAt:], isSynced); at < 0 {
+		t.Fatalf("no synced line after the mail that came while the state was owed: %v", printed[laterAt:])
+	}
+	for _, line := range printed[resolvedAt:] {
+		if isSynced(line) && line["cursor"] != nil {
+			t.Fatalf("a synced line with a cursor came while the state was owed: %v", printed[resolvedAt:])
+		}
+	}
 
-	// Started again from its last cursor: the resolve again with its state,
-	// and the mail after it.
+	// Started again from its last cursor, with the state still unreadable:
+	// the resolve again, the mail after it, and synced lines with no cursor
+	// at once. When the state can be read, a catch-up prints it and the
+	// newest cursor.
 	second := startMailSyncRun(t, ctx, append(asFounder, "--since", cursor)...)
 	read := second.until("mail line after the resolve, again", isMail(later.MessageID))
-	resolveAt, stateAt := slices.IndexFunc(read, isMail(resolved.MessageID)), slices.IndexFunc(read, isState(held.ConversationID))
-	if resolveAt < 0 || stateAt < resolveAt {
-		t.Fatalf("the start from the held cursor printed %v; want the resolve and then its state", read)
+	read = append(read, second.until("synced line after it", isSynced)...)
+	if slices.IndexFunc(read, isMail(resolved.MessageID)) < 0 || slices.IndexFunc(read, isState(held.ConversationID)) >= 0 {
+		t.Fatalf("the start again with the state unreadable printed %v; want the resolve again and no state", read)
+	}
+	for _, line := range read {
+		if isSynced(line) && line["cursor"] != nil {
+			t.Fatalf("a start with a state owed printed a synced line with a cursor: %v", read)
+		}
+	}
+	proxy.unlist.Store(false)
+	ops = "{\"op\":\"sync\"}\n{\"op\":\"send\",\"id\":\"after-paid\",\"conversation_id\":\"" + later.ConversationID + "\",\"body\":\"After the state.\"}\n"
+	if _, err := second.write.Write([]byte(ops)); err != nil {
+		t.Fatal(err)
+	}
+	read = second.until("sent line after the catch-up that reads the state", func(line map[string]any) bool { return line["id"] == "after-paid" })
+	stateAt := slices.IndexFunc(read, isState(held.ConversationID))
+	if stateAt < 0 {
+		t.Fatalf("the catch-up after the state could be read printed %v; want its state", read)
 	}
 	if thread, _ := read[stateAt]["thread"].(map[string]any); thread["thread"].(map[string]any)["resolved"] != true {
 		t.Fatalf("the state line after the start again: %v", thread)
 	}
-	cursor = lastCursor(second.until("synced line after it", isSynced), cursor)
+	syncedAt := slices.IndexFunc(read, isSynced)
+	if syncedAt < stateAt || read[syncedAt]["cursor"] == nil {
+		t.Fatalf("the catch-up that read the state printed %v; want its state and then a synced line with a cursor", read)
+	}
+	cursor = lastCursor(read, cursor)
 	second.end()
 
 	// A state that cannot be read for mailSyncOwedFor is given up: the

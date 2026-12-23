@@ -1487,14 +1487,16 @@ threads --state --json` prints it (`resolved`, `resolved_by`, `questions`,
 the newest 20 threads for the thread's row, or takes the row that it
 printed, and then the thread whole (and the thread of each parent above
 it). A state that cannot be read after three tries, or a thread it cannot
-find, is a line on stderr, and is owed. While a state is owed the process
-prints no `synced` line, so a program that starts again from its last
-cursor gets the notice again, and its state with it. The process reads an
-owed state again before each `synced` line it would print and in each
-catch-up (`{"op":"sync"}`), and prints the thread's line with its state when
-it reads it; the newest cursor follows. A state that it cannot read for 10
-minutes is given up, with a line on stderr: the thread's row comes with the
-next list, and the `synced` lines go on. A notice that fails its check is a
+find, is a line on stderr, and is owed. While a state is owed, every
+`synced` line (the watch's and a catch-up's) has no `cursor`: the program
+has the mail, and keeps the cursor that it has, so a program that starts
+again from it gets the notice again, and its state with it. The process
+reads an owed state again before each `synced` line and in each catch-up
+(`{"op":"sync"}`), and prints the thread's line with its state when it reads
+it; the first `synced` line after it carries the newest cursor. A state that
+it cannot read for 10 minutes is given up, with a line on stderr: the
+thread's row comes with the next list, and the next `synced` line carries
+the newest cursor. A notice that fails its check is a
 `withheld` line, and no state line follows it. Other `thread` lines have no
 `thread`.
 
@@ -1518,10 +1520,11 @@ retried by the process itself. A refusal that passes by itself, such as a
 403 or 404 for some seconds while the service is replaced, also ends the
 process with 77; the next start after it then succeeds.
 
-A `synced` line carries a cursor after the
-preceding mail rows, and the state of any resolve or reopen among them, have
-been written to the program; it can lag behind the mail while a state is
-owed (above). Store it with those
+A `synced` line says that the preceding mail rows have been written to the
+program. Its `cursor` is there when the state of any resolve or reopen among
+them has been written too; a `synced` line with no `cursor` (while a state
+is owed, above) says the same of the mail, and the program keeps the cursor
+that it has. Store it with those
 rows, then pass it as `--since` to resume for the same person, issuer, team
 and service. A reset starts one authorized history read and can safely
 repeat if interrupted.
@@ -1545,7 +1548,8 @@ The change watch already brings every mail, so a catch-up reads only the
 list of threads again, with the same checks of the selected person,
 membership and service as a send. It prints a `thread` line for each thread
 whose row changed, and the state line of each thread whose state a resolve
-or reopen owes (above), then repeats the last `synced` line. Before the first
+or reopen owes (above), then repeats the last `synced` line (with no
+`cursor` while a state is owed). Before the first
 `synced` line it repeats none; a list that cannot be read is an `error` line
 with code `read_failed` and no `synced` line. A `sync` op has no other field.
 

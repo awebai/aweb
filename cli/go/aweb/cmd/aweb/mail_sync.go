@@ -516,25 +516,19 @@ func (s *mailSync) beforeMail(ctx context.Context, r mailSyncThreadLister, row a
 	return nil
 }
 
-// synced prints a synced line and remembers its cursor, or holds the cursor
-// while a state is owed (payOwed).
+// synced prints a synced line and remembers its cursor. While a state is
+// owed it holds the cursor (payOwed) and prints the line with no cursor: the
+// program has the mail, and keeps the cursor that it has.
 func (s *mailSync) synced(ctx context.Context, cursor string) error {
-	owed, err := s.payOwed(ctx)
+	owed, err := s.payOwed(ctx, cursor)
 	if err != nil {
 		return err
 	}
-	s.listing.Lock()
-	if owed {
-		s.held = cursor
-	} else {
-		s.held = ""
-	}
-	s.listing.Unlock()
-	if owed {
-		return nil
-	}
 	s.output.Lock()
 	defer s.output.Unlock()
+	if owed {
+		return s.write(mailSyncLine{Type: "synced"})
+	}
 	s.cursor = cursor
 	return s.write(mailSyncLine{Type: "synced", Cursor: cursor})
 }
@@ -569,12 +563,16 @@ func (s *mailSync) catchUp(ctx context.Context, _ mailSyncOp) error {
 		return s.readFailed(err)
 	}
 	s.giveUpOwedLocked()
+	owed := len(s.stateOwed) > 0
 	released := ""
-	if len(s.stateOwed) == 0 {
+	if !owed {
 		released, s.held = s.held, ""
 	}
 	s.output.Lock()
 	defer s.output.Unlock()
+	if owed {
+		return s.write(mailSyncLine{Type: "synced"})
+	}
 	if released != "" {
 		s.cursor = released
 	}
