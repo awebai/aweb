@@ -117,11 +117,7 @@ export const COMMAND_FLAGS = Object.freeze([
   // and `--backend herdr` are read to be refused (E_HERDR_REMOVED), here and on the route.
   // The task is given as an argument after the soul, or with --task / --task-file (aweb product spec §9).
   // --for-thread, --thread-title, --doing and --for-task tie the agent to a thread (feature thread-tie,
-<<<<<<< HEAD
   // lib/thread-tie.mjs); the aweb client keeps a mirror of this row and hands them over.
-=======
-  // lib/thread-tie.mjs).
->>>>>>> origin/one-organisation
   { command: "spawn", operands: ["soul", "task"], required: 1,
     values: ["--agents-root", "--backend", "--base", "--branch", "--dir", "--doing", "--expect-decision", "--for-task", "--for-thread", "--harness", "--herdr-socket", "--idempotency-key", "--instance", "--launch-choice", "--launch-config", "--made-by-automation", "--max-age", "--model", "--name", "--parent", "--permanent", "--provider", "--purpose", "--relation", "--relative-root", "--relative-to", "--repo", "--runtime", "--server", "--task", "--task-file", "--team", "--thread-title", "--trigger-event", "--wake-cron", "--wake-every", "--wake-file", "--wake-json", "--wake-message", "--wake-message-file", "--wake-tz", "--work", "--work-dir"],
     arity: { "--provider": 2 },
