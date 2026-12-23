@@ -55,10 +55,40 @@ async def wake_app(privacy_app, monkeypatch):  # noqa: F811
         await publisher.close()
 
 
+STREAM_OPEN_BOUND_SECONDS = 10.0
+
+
 @asynccontextmanager
 async def agent_stream(env, alias):
-    """Open alias's event stream; yields a function returning its next event."""
+    """Open alias's event stream; yields a function returning its next event.
+
+    It yields only once the stream's opening snapshot has read every kind: a
+    write made before then is in that snapshot, so on a loaded host a test's
+    "after the stream opened" change would be read as opening state. The app
+    events are the snapshot's last read.
+    """
     actor = env.actors[alias]
+    opened = asyncio.Event()
+    read_app_events = events_routes.current_app_events_for_agent
+
+    async def reading_app_events(*args, **kwargs):
+        events = await read_app_events(*args, **kwargs)
+        if str(kwargs.get("agent_id")) == str(actor.id):
+            opened.set()
+        return events
+
+    events_routes.current_app_events_for_agent = reading_app_events
+    try:
+        async with _open_stream(env, actor) as next_event:
+            async with asyncio.timeout(STREAM_OPEN_BOUND_SECONDS):
+                await opened.wait()
+            yield next_event
+    finally:
+        events_routes.current_app_events_for_agent = read_app_events
+
+
+@asynccontextmanager
+async def _open_stream(env, actor):
     deadline = (datetime.now(timezone.utc) + timedelta(seconds=120)).isoformat()
     headers = _signed_team_headers(actor.sk, actor.did, TEAM, actor.certificate)
     async with env.client.stream(
