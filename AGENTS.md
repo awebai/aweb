@@ -27,9 +27,16 @@ not replace the full run.
 - **"This change needs the full gate" (exit 6)** says that the map cannot follow a
   changed file; the lines above it name the file. A change to the framework's
   kernel (`framework/lib/core.mjs`, `framework/bin/oats.mjs`) is always one.
-- **The full gate is the pull request's checks on GitHub, and these commands.** No
-  check on GitHub runs these tests, so run them yourself when you change the
-  part: `make test-key-holder` (PostgreSQL and Redis), `make test-mailbox-verifier`,
+- **The full gate is the runner's.** No check runs on GitHub: our workflows are
+  switched off. On Sirius, `full-run` runs the full gate for each pull request
+  that is ready (a draft gets no run), and writes the status `full-run` on the
+  head: what the workflows ran, and the suites below. Wait for it in the
+  background with `full-run wait aweb#<number>` (exit 0 passed, 1 failed, 3 no
+  run for this head, 4 the run broke, 75 not yet). On our line it takes the place
+  of "Gates" in `framework/AGENTS.md`. Its result names what it could not run
+  there. For such a part, or where no runner is, run the suite yourself when you
+  change the part:
+  `make test-key-holder` (PostgreSQL and Redis), `make test-mailbox-verifier`,
   `make test-channel`, `make test-channel-standing`, `make test-pi-extension`,
   `make test-pi-standing`, `make test-hermes-platform`,
   `make test-hermes-platform-standing`, `make test-scripts`. The fast check runs
