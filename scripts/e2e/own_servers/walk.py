@@ -33,6 +33,7 @@ import re
 import secrets
 import subprocess
 import sys
+import tempfile
 import time
 import traceback
 from pathlib import Path
@@ -67,9 +68,13 @@ GUIDES = guides(ROOT)
 KEPT = (".env", "aweb.sql", "standing.pem", "version", "smtp-username",
         "smtp-password", "issued.json", "key-holder.tar")  # fmt: skip
 # "Later: a new version" and its way back, around their git checkout lines.
-FORWARD = "git checkout NEW-TAG\ndocker compose up --build -d\n"
+FORWARD = "git checkout NEW-TAG &&\ndocker compose up --build -d\n"
 # The line that returns a server to the version its copy came from.
 TO_COPYS_VERSION = 'git checkout "$(cat version)" &&\n'
+# The way back first checks the copy, then stops the new version.
+CHECK_COPY = (
+    "grep -q '^-- PostgreSQL database dump complete' aweb.sql &&\ntest -s version &&\n"
+)
 BACK_STOP = "docker compose stop &&\n"
 # The people's IDs (the guide's "Give your people IDs"): their domain, Bob's own
 # computer, and the company's mail relay, Mailpit with the walk's certificate.
@@ -287,6 +292,24 @@ def added_without_service(answer):
         out == refusal or out.endswith("\n" + refusal)
         for refusal in ADDED_WITHOUT_SERVICE
     )
+
+
+def copy_private(source, target):
+    """SOURCE's bytes and mode at TARGET, published in one step: written to a
+    file beside TARGET that only its owner can read, given SOURCE's mode, then
+    renamed over TARGET. A .env or standing.pem is never readable by others,
+    whatever the umask, and TARGET is never half written."""
+    descriptor, temporary = tempfile.mkstemp(
+        dir=target.parent, prefix=f".{target.name}."
+    )
+    try:
+        with os.fdopen(descriptor, "wb") as out:
+            out.write(source.read_bytes())
+            os.fchmod(out.fileno(), source.stat().st_mode & 0o777)
+        os.replace(temporary, target)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
 
 
 def label(argv):
@@ -896,9 +919,7 @@ class Walk:
         for name in KEPT:
             here = self.server / name
             if here.exists():
-                there = root / "server" / name
-                there.write_bytes(here.read_bytes())
-                there.chmod(here.stat().st_mode & 0o777)
+                copy_private(here, root / "server" / name)
         self.at(root)
 
     def at_copys_version(self):
@@ -948,12 +969,13 @@ class Walk:
         upgraded = self.database()
         section("If the new version does not work")
         back = self.block("dropdb", texts=new)
-        assert back.startswith(BACK_STOP + TO_COPYS_VERSION), back
-        run("bash", "-euc", BACK_STOP.removesuffix(" &&\n"), cwd=self.server, env=self.env,
-            step="guide block: stop the new version")  # fmt: skip
+        lead = CHECK_COPY + BACK_STOP + TO_COPYS_VERSION
+        assert back.startswith(lead), back
+        run("bash", "-euc", (CHECK_COPY + BACK_STOP).removesuffix(" &&\n"), cwd=self.server,
+            env=self.env, step="guide block: check the copy, stop the new version")  # fmt: skip
         self.move(start)
         self.at_copys_version()
-        run("bash", "-euc", back.removeprefix(BACK_STOP + TO_COPYS_VERSION), cwd=self.server,
+        run("bash", "-euc", back.removeprefix(lead), cwd=self.server,
             env=self.env, step="guide block: back to the old version")  # fmt: skip
         self.healthy()
         assert self.database() == before, (
@@ -999,7 +1021,8 @@ class Walk:
         attempt(lambda: docker("network", "rm", NAME))
         attempt(self.remove_owned_volumes)
         for server in self.servers:
-            for name in KEPT:
+            # and what a copy that failed part way leaves (the guide's *.new)
+            for name in (*KEPT, "aweb.sql.new", "standing.pem.new", "version.new"):
                 attempt(lambda path=server / name: path.unlink(missing_ok=True))
         attempt(lambda: self.gone(bool(inventoried)))
         if failures:

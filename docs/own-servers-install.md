@@ -379,13 +379,16 @@ certificate. aweb.ai's is.
 
 On the server, in `aweb/server`, this writes your organization's records and
 mail to `aweb.sql`, the registry's key to `standing.pem`, and the version the
-server runs to `version`:
+server runs to `version`. It replaces an earlier copy only once the new one
+is complete; if any step fails, the earlier copy stays as it was:
 
 ```sh
-umask 077
-docker compose exec -T postgres pg_dump -U aweb aweb > aweb.sql
-docker compose cp awid:/run/registry-key/standing.pem standing.pem
-git describe --tags --match 'own-servers-v*' --always --abbrev=40 > version
+umask 077 &&
+docker compose exec -T postgres pg_dump -U aweb aweb > aweb.sql.new &&
+grep -q '^-- PostgreSQL database dump complete' aweb.sql.new &&
+docker compose cp awid:/run/registry-key/standing.pem standing.pem.new &&
+git describe --tags --match 'own-servers-v*' --always --abbrev=40 > version.new &&
+mv aweb.sql.new aweb.sql && mv standing.pem.new standing.pem && mv version.new version
 ```
 
 Keep these three, and `.env`, somewhere else, and private. The keys of your
@@ -436,7 +439,7 @@ Then move to the new version and start it. On the server, in `aweb/server`,
 with its tag in place of `NEW-TAG`:
 
 ```sh
-git checkout NEW-TAG
+git checkout NEW-TAG &&
 docker compose up --build -d
 ```
 
@@ -448,9 +451,12 @@ Check the services as in [step 3](#3-check-them), including the line
 
 Go back to the version you had and put your copy back. The copy you took
 before moving names that version, in `version`. On the server, in
-`aweb/server`:
+`aweb/server`, run this. Its first two lines check that the copy is
+complete; without it, nothing is stopped or removed:
 
 ```sh
+grep -q '^-- PostgreSQL database dump complete' aweb.sql &&
+test -s version &&
 docker compose stop &&
 git checkout "$(cat version)" &&
 docker compose up -d --wait postgres &&
