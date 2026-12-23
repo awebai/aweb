@@ -60,6 +60,9 @@ type mailSyncLine struct {
 	// resolve or reopen notice, and that its check found no contradiction
 	// (mailSyncWithheldNotice): no message, so a program draws no row for it.
 	Notice bool `json:"notice,omitempty"`
+	// Older says, on a thread_read line, that a read of the newest mail left
+	// older mail of the thread unread.
+	Older *bool `json:"older,omitempty"`
 }
 
 type mailSyncOp struct {
@@ -72,7 +75,13 @@ type mailSyncOp struct {
 	// MessageID is the mail's message ID, chosen by the program: a send
 	// given again under it never makes a second mail.
 	MessageID string `json:"message_id"`
+	// Newest is a read's number of newest mails, 1 to mailSyncReadMost.
+	Newest *int `json:"newest"`
 }
+
+// mailSyncReadMost is the most mails that a read of the newest gives: the
+// service's page of a thread's mail.
+const mailSyncReadMost = 500
 
 func newMailSyncCmd() *cobra.Command {
 	var human, humanDomain, since string
@@ -289,22 +298,13 @@ func (s *mailSync) run(ctx context.Context, input io.Reader, since string) error
 			if row.ConversationID == "" {
 				return nil
 			}
-			reason := mailSyncWithheldReason(row)
-			if err := s.beforeMail(ctx, watch.Client.Client, row, reason == ""); err != nil {
+			line, notice := mailSyncRowLine(row)
+			if err := s.beforeMail(ctx, watch.Client.Client, row, line.Type == "mail"); err != nil {
 				return err
-			}
-			if reason != "" {
-				// A mail that cannot be verified or read is reported without its
-				// content, and the sync goes on past it (aweb-aegm.13). Its time
-				// is the service's, so a program can place the row in its thread.
-				return s.emit(mailSyncLine{Type: "withheld", MessageID: row.MessageID, ConversationID: row.ConversationID, CreatedAt: row.CreatedAt, Code: reason,
-					Notice: mailSyncWithheldNotice(row, reason)})
 			}
 			// An agent's resolve or reopen is one of these mails: after its
 			// line, its thread's line with the state (noticeState).
-			notice := isThreadStateNotice(row, row.ConversationID)
-			row.Signature, row.SignedPayload, row.Encrypted = "", "", nil
-			if err := s.emit(mailSyncLine{Type: "mail", Mail: &row}); err != nil || !notice {
+			if err := s.emit(line); err != nil || !notice {
 				return err
 			}
 			return s.noticeState(ctx, row.ConversationID)
@@ -316,6 +316,10 @@ func (s *mailSync) run(ctx context.Context, input io.Reader, since string) error
 				return err
 			}
 			return s.synced(ctx, mailSyncCursor(scope, cursor))
+		}, func() error {
+			// The service could not serve the cursor: the whole history comes
+			// again, and the next synced line ends it.
+			return s.emit(mailSyncLine{Type: "replay"})
 		}, heard)
 	}()
 	ops := make(chan mailSyncOp)
@@ -329,8 +333,11 @@ loop:
 		case op, ok := <-ops:
 			if ok {
 				act := s.send
-				if op.Op == "sync" {
+				switch op.Op {
+				case "sync":
 					act = s.catchUp
+				case "read":
+					act = s.readThread
 				}
 				if err := act(ctx, op); err == nil {
 					continue
@@ -495,6 +502,11 @@ func (s *mailSync) lineRow(thread awid.ConversationItem) awid.ConversationItem {
 func (s *mailSync) beforeMail(ctx context.Context, r mailSyncThreadLister, row awid.InboxMessage, verified bool) error {
 	s.listing.Lock()
 	defer s.listing.Unlock()
+	return s.beforeMailLocked(ctx, r, row, verified)
+}
+
+// beforeMailLocked is beforeMail for a caller that holds listing.
+func (s *mailSync) beforeMailLocked(ctx context.Context, r mailSyncThreadLister, row awid.InboxMessage, verified bool) error {
 	thread, listed := s.threads[row.ConversationID]
 	learned := verified && (!listed || thread.FirstMessageID == row.MessageID) && s.titles[row.ConversationID].firstMessageID != row.MessageID
 	if learned {
@@ -625,6 +637,70 @@ func (s *mailSync) open(ctx context.Context) (messaging, error) {
 
 // readFailed prints the error line of a read of the person's threads that
 // failed. It has no id: it answers no line in.
+// mailSyncRowLine is the line of one row of the person's mail, the watch's
+// and a read's alike: a mail line without what nobody checked, or a withheld
+// line. It also says whether the mail is a verified resolve or reopen notice.
+func mailSyncRowLine(row awid.InboxMessage) (mailSyncLine, bool) {
+	if reason := mailSyncWithheldReason(row); reason != "" {
+		// A mail that cannot be verified or read is reported without its
+		// content, and the sync goes on past it (aweb-aegm.13). Its time is
+		// the service's, so a program can place the row in its thread.
+		return mailSyncLine{Type: "withheld", MessageID: row.MessageID, ConversationID: row.ConversationID, CreatedAt: row.CreatedAt, Code: reason,
+			Notice: mailSyncWithheldNotice(row, reason)}, false
+	}
+	notice := isThreadStateNotice(row, row.ConversationID)
+	row.Signature, row.SignedPayload, row.Encrypted = "", "", nil
+	return mailSyncLine{Type: "mail", Mail: &row}, notice
+}
+
+// readThread answers {"op":"read"}: the mail of one thread again, by the
+// watch's reads and checks and in its lines, oldest first, every mail or the
+// newest ones; then a thread_read line with the thread, which says whether
+// older mail was left unread. It is one act with the binding check of a
+// send. A read that fails, or a mail whose check cannot finish now, is an
+// error line read_failed with the thread, and no thread_read line.
+func (s *mailSync) readThread(ctx context.Context, op mailSyncOp) error {
+	s.listing.Lock()
+	defer s.listing.Unlock()
+	s.custody.Lock()
+	defer s.custody.Unlock()
+	failed := func(err error) error {
+		return s.emit(mailSyncLine{Type: "error", Code: "read_failed", ConversationID: op.ConversationID, Message: awid.SanitizeErrorText(err.Error())})
+	}
+	if err := s.checkBinding(); err != nil {
+		return failed(err)
+	}
+	m, err := s.open(ctx)
+	if err != nil {
+		return failed(err)
+	}
+	defer m.Close()
+	newest := 0
+	if op.Newest != nil {
+		newest = *op.Newest
+	}
+	older, incomplete, err := m.Client.Client.ReadMailThread(ctx, op.ConversationID, newest, func(ctx context.Context, row awid.InboxMessage) error {
+		line, _ := mailSyncRowLine(row)
+		if err := s.beforeMailLocked(ctx, m, row, line.Type == "mail"); err != nil {
+			return err
+		}
+		return s.emit(line)
+	})
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err == nil && incomplete {
+		err = errors.New("a mail of the thread could not be checked now")
+	}
+	if err != nil {
+		if errors.Is(err, errMailSyncEnded) {
+			return err
+		}
+		return failed(err)
+	}
+	return s.emit(mailSyncLine{Type: "thread_read", ConversationID: op.ConversationID, Older: &older})
+}
+
 func (s *mailSync) readFailed(err error) error {
 	return s.emit(mailSyncLine{Type: "error", Code: "read_failed", Message: awid.SanitizeErrorText(err.Error())})
 }
@@ -713,6 +789,11 @@ func (s *mailSync) readOps(ctx context.Context, input io.Reader, ops chan<- mail
 func (op mailSyncOp) valid() bool {
 	if op.Op == "sync" {
 		return op == mailSyncOp{Op: "sync"}
+	}
+	if op.Op == "read" {
+		return conversationUUID.MatchString(op.ConversationID) &&
+			op == mailSyncOp{Op: "read", ConversationID: op.ConversationID, Newest: op.Newest} &&
+			(op.Newest == nil || (*op.Newest >= 1 && *op.Newest <= mailSyncReadMost))
 	}
 	newThread := strings.TrimSpace(op.To) != ""
 	return op.Op == "send" && strings.TrimSpace(op.ID) != "" && len(op.ID) <= mailSyncMaxID && op.Body != "" &&

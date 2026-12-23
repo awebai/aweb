@@ -1527,8 +1527,26 @@ is owed, above) says the same of the mail, and the program keeps the cursor
 that it has. A cursor never goes back behind one that the same process
 printed. Store it with those
 rows, then pass it as `--since` to resume for the same person, issuer, team
-and service. A reset starts one authorized history read and can safely
-repeat if interrupted.
+and service.
+
+The watch goes on from its cursor with no loss: when its stream drops, the
+process opens it again from the last cursor, and every mail sent meanwhile is
+printed once. The service keeps a cursor's changes for 7 days. When it
+cannot serve the cursor (a start without `--since`, a cursor older than
+that, one of another person, team or service, or a stream the service
+reset), the process reads the person's whole mail history again, and says so
+first:
+
+```json
+{"type":"replay"}
+```
+
+The `mail` and `withheld` lines that follow include mails the program
+already has: apply them by `message_id` and count none of them as new. The
+next `synced` line ends the replay, with the new cursor. A replay while the
+process runs prints only the mails that the process has not printed, and a
+mail that arrives during it comes in it or after its `synced` line. A replay
+can safely repeat if interrupted.
 
 With `--keepalive`, the process prints `{"type":"keepalive"}` when it hears
 the server (a change, or the stream's heartbeat) and has printed no line for
@@ -1536,30 +1554,50 @@ the server (a change, or the stream's heartbeat) and has printed no line for
 reads no line for much longer knows that the process or its connection is
 stuck, and can start it again from its last cursor.
 
-Stdin accepts a JSON line for each send, and `{"op":"sync"}` to ask for a
-catch-up now.
+Stdin accepts a JSON line for each send, `{"op":"sync"}` to ask for a
+catch-up now, and `{"op":"read"}` to read one thread's mail again. The
+process acts on them in order.
 
 ```json
 {"op":"send","id":"1","to":"NAME","subject":"TITLE","body":"TEXT"}
 {"op":"send","id":"2","conversation_id":"C","body":"TEXT"}
 {"op":"sync"}
+{"op":"read","conversation_id":"C"}
+{"op":"read","conversation_id":"C","newest":200}
 ```
 
-The change watch already brings every mail, so a catch-up reads only the
+Mail lines come only from the watch, a replay and a read. The change watch
+already brings every mail, so a catch-up reads only the
 list of threads again, with the same checks of the selected person,
 membership and service as a send. It prints a `thread` line for each thread
 whose row changed, and the state line of each thread whose state a resolve
 or reopen owes (above), then repeats the last `synced` line (with no
 `cursor` while a state is owed). Before the first
 `synced` line it repeats none; a list that cannot be read is an `error` line
-with code `read_failed` and no `synced` line. A `sync` op has no other field.
+with code `read_failed` and no `synced` line; nothing is needed for mail
+after it, since the watch goes on. A `sync` op has no other field.
+
+A read prints the `mail` and `withheld` lines of thread `C`, by the watch's
+reads and checks, in the thread's order, oldest first: every mail, or with
+`newest` (1 to 500) only the newest mails. Then it ends with its own line,
+whose `older` says whether `newest` left older mail of the thread unread:
+
+```json
+{"type":"thread_read","conversation_id":"C","older":false}
+```
+
+It has the same checks of the selected person, membership and service as a
+send. A read that fails, or one with a mail whose check cannot finish now,
+is an `error` line with code `read_failed` and the `conversation_id`, and no
+`thread_read` line. A `read` op has no other field.
 
 The process replies with `sent` and the exact `id`, `message_id`, and
 `conversation_id`, or with `error`, `id` when available, and `code`.
 `bad_line` rejects invalid inputs, `not_sent` reports a local refusal,
 `refused` reports a service refusal, and `unknown_outcome` means the service
-did not confirm delivery. Read the current conversation before retrying an
-uncertain send. A line is limited to 256 KiB and an ID to 64 bytes.
+did not confirm delivery: send the same op again with the same
+`message_id`, which never makes a second mail (below); a mail that was
+stored also comes as its `mail` line on the watch. A line is limited to 256 KiB and an ID to 64 bytes.
 
 A send may choose the mail's message ID with `"message_id":"UUID"`, a
 lowercase UUID. Given again under that ID it never makes a second mail (see

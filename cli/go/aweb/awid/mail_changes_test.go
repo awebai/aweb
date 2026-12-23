@@ -43,7 +43,7 @@ func watch(t *testing.T, client *Client, opens <-chan time.Time, count int, appl
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- client.WatchMailChanges(ctx, "", apply, checkpoint, nil) }()
+	go func() { done <- client.WatchMailChanges(ctx, "", apply, checkpoint, nil, nil) }()
 	var times []time.Time
 	timeout := time.NewTimer(30 * time.Second)
 	defer timeout.Stop()

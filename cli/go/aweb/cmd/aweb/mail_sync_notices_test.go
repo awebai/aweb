@@ -405,6 +405,22 @@ type mailSyncFaults struct {
 	unsign  atomic.Bool
 	refuse  atomic.Bool
 	unlist  atomic.Bool
+	// down answers 503 to the person's stream of mail changes, while it is
+	// set; cut sets it and ends every open stream. opened counts the streams
+	// that the proxy let through.
+	down    atomic.Bool
+	opened  atomic.Int64
+	streams sync.Map
+}
+
+// cut ends every open stream of mail changes and answers 503 to the next,
+// until down is cleared: the sync's stream drops.
+func (p *mailSyncFaults) cut() {
+	p.down.Store(true)
+	p.streams.Range(func(_, cancel any) bool {
+		cancel.(context.CancelFunc)()
+		return true
+	})
 }
 
 func (p *mailSyncFaults) serve(t *testing.T) string {
@@ -415,6 +431,19 @@ func (p *mailSyncFaults) serve(t *testing.T) string {
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = w.Write([]byte(`{"detail":"A current standing team person is required"}`))
 			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/v1/messages/changes") {
+			if p.down.Load() {
+				http.Error(w, "unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			p.opened.Add(1)
+			ctx, cancel := context.WithCancel(r.Context())
+			key := new(int)
+			p.streams.Store(key, cancel)
+			defer p.streams.Delete(key)
+			defer cancel()
+			r = r.WithContext(ctx)
 		}
 		if p.unlist.Load() && strings.HasSuffix(r.URL.Path, "/v1/conversations") && strings.HasPrefix(r.URL.RawQuery, "limit="+strconv.Itoa(mailSyncLookupPage)+"&") {
 			http.Error(w, "unavailable", http.StatusServiceUnavailable)

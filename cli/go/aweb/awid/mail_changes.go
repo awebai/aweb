@@ -72,10 +72,15 @@ func (c *Client) openMailChanges(ctx context.Context, deadline time.Time, after 
 // now (VerificationStale: the evidence could not be read) is not applied, and
 // the watch retries it, waiting longer after each attempt that moved nothing.
 //
+// replay, when it is not nil, is called before the watch reads the whole
+// mail history again: the service could not serve the cursor (none, too old,
+// or reset), so every mail of the person's threads that this watch has not
+// applied comes through apply, and the next complete checkpoint ends it.
+//
 // heard, when it is not nil, is called on the watch's goroutine after every
 // read of the stream that returned bytes, the server's heartbeat included: a
 // caller that reports liveness learns from it that the server is there.
-func (c *Client) WatchMailChanges(ctx context.Context, after string, apply func(context.Context, InboxMessage) error, checkpoint func(cursor string, incomplete bool) error, heard func()) error {
+func (c *Client) WatchMailChanges(ctx context.Context, after string, apply func(context.Context, InboxMessage) error, checkpoint func(cursor string, incomplete bool) error, replay func() error, heard func()) error {
 	// Keep an overlap cache for this selected scope even across renewals.
 	// The caller's idempotent commit remains authoritative after eviction
 	// or a process restart.
@@ -101,7 +106,7 @@ func (c *Client) WatchMailChanges(ctx context.Context, after string, apply func(
 			return err
 		}
 		before := after
-		opened, planned, err := c.watchMailChangesOnce(ctx, &after, applyRecent, checkpoint, heard)
+		opened, planned, err := c.watchMailChangesOnce(ctx, &after, applyRecent, checkpoint, replay, heard)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -144,6 +149,7 @@ func (c *Client) watchMailChangesOnce(
 	after *string,
 	apply func(context.Context, InboxMessage) error,
 	checkpoint func(string, bool) error,
+	replay func() error,
 	heard func(),
 ) (opened, planned bool, err error) {
 	deadline := time.Now().Add(mailChangeLifetime)
@@ -152,7 +158,7 @@ func (c *Client) watchMailChangesOnce(
 	defer func() {
 		planned = ctx.Err() == nil && (errors.Is(err, io.EOF) || errors.Is(generation.Err(), context.DeadlineExceeded))
 	}()
-	opened, err = c.watchMailGeneration(generation, after, apply, checkpoint, heard)
+	opened, err = c.watchMailGeneration(generation, after, apply, checkpoint, replay, heard)
 	return opened, false, err
 }
 
@@ -161,6 +167,7 @@ func (c *Client) watchMailGeneration(
 	after *string,
 	apply func(context.Context, InboxMessage) error,
 	checkpoint func(string, bool) error,
+	replay func() error,
 	heard func(),
 ) (bool, error) {
 	deadline, _ := generation.Deadline()
@@ -201,6 +208,11 @@ func (c *Client) watchMailGeneration(
 			if event.Event == "reset" {
 				if err := checkpoint(*after, true); err != nil {
 					return true, &mailChangeApplyError{err}
+				}
+				if replay != nil {
+					if err := replay(); err != nil {
+						return true, &mailChangeApplyError{err}
+					}
 				}
 				incomplete, err := c.scanMailHistory(generation, apply)
 				if err != nil {
@@ -322,6 +334,34 @@ func (c *Client) scanMailThread(ctx context.Context, conversationID string, appl
 		}
 		history.Cursor = page.NextCursor
 	}
+}
+
+// ReadMailThread reads the mail of one thread again, by the reads and the
+// checks of the watch, and gives each row to apply in the thread's order,
+// oldest first: every mail, or the newest newest of them when newest is
+// above zero. older says that newest left older mail of the thread unread.
+// incomplete says that a row's check could not finish now
+// (VerificationStale): it was not applied.
+func (c *Client) ReadMailThread(ctx context.Context, conversationID string, newest int, apply func(context.Context, InboxMessage) error) (older, incomplete bool, err error) {
+	if newest <= 0 {
+		incomplete, err = c.scanMailThread(ctx, conversationID, apply)
+		return false, incomplete, err
+	}
+	page, err := c.MailConversationWithParams(ctx, MailConversationParams{ConversationID: conversationID, Limit: newest, Order: "desc", KeepUndecryptable: true})
+	if err != nil {
+		return false, true, err
+	}
+	if len(page.Messages) > newest {
+		return false, true, errors.New("aweb: mail history gave more than it was asked for")
+	}
+	for i := len(page.Messages) - 1; i >= 0; i-- {
+		missed, err := applyVerifiedMail(ctx, conversationID, page.Messages[i], apply)
+		if err != nil {
+			return false, true, err
+		}
+		incomplete = incomplete || missed
+	}
+	return page.HasMore, incomplete, nil
 }
 
 func applyVerifiedMail(ctx context.Context, conversationID string, row InboxMessage, apply func(context.Context, InboxMessage) error) (bool, error) {
