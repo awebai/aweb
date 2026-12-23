@@ -20,13 +20,6 @@ souls it has and what each soul can do.
 The first-line conventions in this document apply only to mail whose
 signature verifies and whose sender is the conversation's agent
 participant. This rule applies to `parent:`, `view:`, `thinking:`,
-<<<<<<< HEAD
-`state:`, `starting:`, `title:` and `moved:`. An app shows mail as an
-ordinary message when either check fails. It cannot change the thread's
-title, parent, view, work state or move target on the strength of that mail.
-The one exception is the person's rename: a verified mail of the person
-whose whole body, trimmed, is one `title: ` line ("The quiet lines").
-=======
 `points:`, `state:`, `starting:`, `agent:`, `task:`, `title:`, `moved:` and
 `dropped:`. An app shows mail as an ordinary message when either check
 fails. It cannot change the thread's title, parent, view, points, work
@@ -39,7 +32,6 @@ A mail may also carry its line as a typed signed field, `thread_line`
 When the field is present it is authoritative and must match the body line:
 a mail whose field and body disagree, or whose field is no line, is an
 ordinary message, whatever its body says.
->>>>>>> origin/one-organisation
 
 ## A thread
 
@@ -273,67 +265,6 @@ one soul with `true`: its coordinator.
   ([the rows](desktop-cli-api.md#row-for-thread)). The `starting:` and
   `agent:` lines that go with it are the client's.
 
-## Who may hold a top-level thread
-
-Which agents may hold a top-level thread with the person (a thread with no
-parent) is a fact of their soul, in its `soul.yaml`:
-
-```yaml
-threads: { topLevel: true }
-```
-
-It is a boolean: `true`, the soul's agents may hold one; `false`, they may
-not. A soul without the key says nothing: not known, never `false`. Any other
-value, and any other key under `threads:`, is refused as every bad soul key
-is ([souls-and-instances.md](souls-and-instances.md)). Each team has at least
-one soul with `true`: its coordinator.
-
-- **What a client reads.** An agent's row of `aweb status --json` has
-  `topLevelThreads`, `true` or `false`, when the agent's soul has the key:
-  the value of the soul as it was spawned
-  ([the row](desktop-cli-api.md#row-top-level-threads)). The row has no
-  `topLevelThreads` when the soul has no key, and for an agent spawned before
-  aweb knew the key: not known, never `false`, and the client decides by its
-  own rule. The text of `aweb status` does not show
-  it.
-- **What `aweb org check` says.** After the file is valid, it reads the souls
-  each team offers, from this host's cache only: it reaches no remote, changes
-  nothing in the cache, and reads each repository at the head this host last
-  read. It warns, and does not fail, for each team of `aweb-org.yaml` that
-  lists souls and none of them with `threads.topLevel: true`:
-  `Warning: team <team>: no soul may hold top-level threads.` A team that
-  lists no soul gets no warning. When a team may take a soul from a repository
-  or a package this host has not read (a start of an agent here reads it), the
-  check says `Not checked: whether team <team> has a soul that may hold
-  top-level threads: this host has not read <what>.`, and exits 0. Under
-  `--json`, `warnings` holds each warning, and `top_level_threads` the read:
-  `{"teams": [{"team", "topLevelThreads", "unread"}]}`, where
-  `topLevelThreads` is `null` and `unread` names what was not read for a team
-  that is not known, or `{"teams": null, "error": {"code", "message"}}` when
-  the souls could not be read at all.
-- **What the client refuses.** A spawn in an organisation's directory also
-  records in the agent's home the souls of its team that say
-  `threads.topLevel: true` (`teamTopLevelThreads`, sorted, `[]` for none)
-  ([A spawn tied to a thread](desktop-cli-api.md#a-spawn-tied-to-a-thread));
-  only the spawn writes it. The aweb client reads both records from the
-  agent's own home, and refuses a new thread with the person that names no
-  parent (`aweb mail send --to <the person> --subject` or `aweb mail ask
-  --subject`, with no `--parent`) with `thread_needs_parent` for an agent
-  whose soul says `false` while its team has a soul that says `true`: that
-  agent asks its coordinator for the parent. It refuses nothing for an agent
-  whose soul says `true` or has no key, or whose team has no soul with
-  `true`, nor where either record is missing. The kernel enforces nothing by
-  it.
-- **The thread an agent works for.** `oats spawn --for-thread
-  <conversation_id>` with `--thread-title <title>` (the agent opens its own
-  thread under that one) or `--doing <what it does there>` (it opens none,
-  and `--for-task <slug>` may name its Task) records the tie in the agent's
-  home, for its whole life. An `aweb status --json` row says it as
-  `forThread`, and the agent's state at that read as `liveState`
-  (`working`, `idle`, `stopped`, `failed`, or `null` for not known), so an
-  app can draw the agent in that thread's panel
-  ([the rows](desktop-cli-api.md#row-for-thread)).
-
 ## A points update
 
 A points update is a mail of the agent in the thread whose body, after any
@@ -356,7 +287,6 @@ line, and it never marks the thread unread. The newest line of its key
 holds. It folds no thinking lines and ends no wait, but for `state: read`
 below. A line break is LF; CRLF
 counts as LF. An app that does not draw one shows it as a message, so an
-<<<<<<< HEAD
 agent sends one only where its app draws it. In a thread that the person is
 in, the client leaves the thread's agent's verified line out of its own text
 output and unread counts, as it leaves out the parent line, and keeps it in
@@ -364,10 +294,6 @@ output and unread counts, as it leaves out the parent line, and keeps it in
 two agents every mail is a message (`docs/mail-and-chat.md`, "Lines are not
 messages"). The person's one-line `title: ` rename does not close an open
 question.
-=======
-agent sends one only where its app draws it. The person's one-line
-`title: ` rename does not close an open question.
->>>>>>> origin/one-organisation
 
 **`state: `** After the verification and participant checks, read one
 word after the key, `working`, `waiting`, `idle` or `read`. Drop a line with
@@ -416,8 +342,6 @@ verified mail of the person whose whole body, trimmed, is that one line,
 which the person's app sends. The mail subject stays the one set by the
 first message. A rename by the person is an act: the agent does not answer
 it.
-<<<<<<< HEAD
-=======
 
 **`agent: `** An agent that works for the thread and opens no thread of its
 own (a developer, a reviewer, a helper). After the key comes
@@ -437,7 +361,6 @@ comes the reason: the rest of the first line, trimmed, cut at 120
 characters. A line with no reason is dropped. The newest line holds. An
 agent sends it before it resolves a thread whose work is not done; a message
 of the person after it makes it stale, and the matter is open again.
->>>>>>> origin/one-organisation
 
 ## A thread that moved
 
