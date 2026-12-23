@@ -2,13 +2,9 @@ import "../scripts/test-file-tmpdir.mjs";
 // Feature top-level-threads (task-h13-06): a soul says whether its agents may hold top-level threads with
 // the person, `threads: { topLevel: true | false }` in its soul.yaml (lib/top-level-threads.mjs); a soul
 // without the key says nothing (not known). The kernel records the value in the home at spawn, only when
-<<<<<<< HEAD
 // the soul has the key; `oats instance upgrade --members` (`aweb refresh`) writes the soul's value whenever
 // the record is not it, or takes the record away when the soul has no key; a `status --json` instance row
 // says the record.
-=======
-// the soul has the key; a `status --json` instance row says the record.
->>>>>>> origin/one-organisation
 //
 // What is pinned here:
 // - the schema: true, false, `{}` and absent are valid; any other value, and any other key under
@@ -20,27 +16,20 @@ import "../scripts/test-file-tmpdir.mjs";
 //   spawned before the feature) or a record that is not a boolean has no `topLevelThreads` key: not known,
 //   never false; the text roster does not change;
 // - the souls answer: `topLevelThreads`, the soul's value, on a soul that has the key, absent otherwise;
-<<<<<<< HEAD
 // - upgrade --members: the record follows the moved soul (on, off, and away when the key goes), is
 //   written for a home without it when nothing else moves (a member soul and a package soul), is no change
 //   when it is right, never appears for a soul without the key, and an undo restores it, a missing record
 //   included.
-=======
->>>>>>> origin/one-organisation
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-<<<<<<< HEAD
 import { v2Deployment, git } from "./helpers/v2-deployment.mjs";
 import { packageRepo } from "./helpers/package-repo.mjs";
 import { briefingCore } from "./helpers/briefing-core.mjs";
 import { contentDigest } from "../lib/remote.mjs";
 import { writeLock } from "../lib/packages.mjs";
 import { planUpgrade, applyUpgrade } from "../lib/instance-upgrade.mjs";
-=======
-import { v2Deployment } from "./helpers/v2-deployment.mjs";
->>>>>>> origin/one-organisation
 import { validateSoul } from "../lib/workspace.mjs";
 import { KERNEL_FEATURES } from "../lib/kernel-features.mjs";
 import { TOP_LEVEL_THREADS_FEATURE, declaredTopLevelThreads, recordedTopLevelThreads, soulHoldsTopLevelThreads, topLevelThreadsRow, withTopLevelThreads } from "../lib/top-level-threads.mjs";
@@ -142,7 +131,6 @@ test("spawn records the value of a soul with the key, and nothing without it; a 
   assert.equal(text.status, 0, text.stderr);
   assert.doesNotMatch(text.stdout, /top-?level|topLevel/i);
 });
-<<<<<<< HEAD
 
 const CORE_PACKAGE = {
   "core-package/oats-package.json": { json: { package: "acme.core", version: "1.0.0", capabilities: ["capabilities/oats.core"] } },
@@ -269,5 +257,3 @@ test("instance upgrade --members: a package soul's record is its soul's at the r
   assert.equal(Object.hasOwn(quietPlan, "topLevelThreads"), false);
   assert.equal(Object.hasOwn(statusRow(fx, quiet.instance), "topLevelThreads"), false);
 });
-=======
->>>>>>> origin/one-organisation
