@@ -491,6 +491,25 @@ It meets each condition as far as this was verified, with this reach:
   acceptance of each new code is tested in naapp
   (`test_a_run_closed_before_claim_is_accepted_with_its_refusal_code`).
 
+A sixth adds the optional payload field `answering_person` to
+`post-secret-use-hook` and `post-governance-hook` (aweb-aeka; RULING-PLACEHOLDER):
+the person who answers for a member actor, or one of three words
+([hook events](hook-events.md#the-person-who-answers-for-a-member-actor)).
+It meets each condition with this reach:
+
+- Deployment: as for the fifth. A consumer that does not know the field
+  refuses an event that carries it (`unknown_field`), so the rule of the
+  fifth holds here too: Logs is upgraded with or before Secrets. If a v1
+  consumer is found that a newer Secrets can reach, stop, and the field goes
+  to the next catalog version with Juan's decision.
+- No previously accepted payload is refused: the field is optional, and the
+  two hooks' field sets and the type list only gain one entry each. No rule,
+  enum, envelope, signature format or existing case changes.
+- The catalog reader needs no change: the new type is a string with a
+  pattern, as the others are. naapp's strict reader
+  (`aweb_naapp.hooks.catalog`) loads this file and gives every case its
+  expected result.
+
 This delta updates the public catalog and its byte-identical packaged copy,
 adds positive and single-fault payload cases for the new act and exact core
 range lists, and preserves
