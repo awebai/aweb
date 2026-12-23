@@ -73,6 +73,20 @@ KEPT = (".env", "copy", "smtp-username", "smtp-password", "issued.json",
 # kept as copy.old, and a copy that failed part way leaves copy.new.
 COPY = "copy"
 COPIES = (COPY, "copy.old", "copy.new")
+# Everything the walk writes in a server directory, and removes at the end.
+GENERATED = tuple(dict.fromkeys((*KEPT, *COPIES)))
+
+
+def leftovers(server):
+    """The walk's own files that a server directory already holds: the walk
+    refuses to start over them, since its teardown removes them."""
+    return [
+        name
+        for name in GENERATED
+        if (server / name).exists() or (server / name).is_symlink()
+    ]
+
+
 # "Later: a new version" and its way back, around their git checkout lines.
 FORWARD = "git checkout NEW-TAG &&\ndocker compose up --build -d\n"
 # The line that returns a server to the version its copy came from.
@@ -922,7 +936,10 @@ class Walk:
 
     def move(self, root):
         """What `git checkout` does to a server's directory, done by moving to
-        ROOT's: the settings and copies come along, the volumes stay."""
+        ROOT's: the settings and copies come along, the volumes stay. ROOT's
+        server directory is the walk's from before the first write, so a move
+        that stops part way is cleaned up too."""
+        self.servers.add(root / "server")
         for name in KEPT:
             here, there = self.server / name, root / "server" / name
             if here.is_dir():
@@ -1033,18 +1050,22 @@ class Walk:
         attempt(lambda: docker("rm", "-f", "-v", PERSON, BOB, MAIL, RESOLVER))
         attempt(lambda: docker("network", "rm", NAME))
         attempt(self.remove_owned_volumes)
-        for server in self.servers:
-            for name in (n for n in KEPT if n not in COPIES):
-                attempt(lambda path=server / name: path.unlink(missing_ok=True))
-            for name in COPIES:
-                attempt(
-                    lambda path=server / name: (
-                        shutil.rmtree(path) if path.exists() else None
-                    )
-                )
+        self.remove_generated(attempt)
         attempt(lambda: self.gone(bool(inventoried)))
         if failures:
             raise failures[0]
+
+    def remove_generated(self, attempt):
+        """Remove what the walk wrote in each server directory it used: the
+        settings, the copies and their generations. main refused to start if
+        any of them was already there, so all of them are the walk's."""
+        for server in self.servers:
+            for name in GENERATED:
+                path = server / name
+                if path.is_dir() and not path.is_symlink():
+                    attempt(lambda path=path: shutil.rmtree(path))
+                else:
+                    attempt(lambda path=path: path.unlink(missing_ok=True))
 
     def walk_containers(self):
         """The ids of the walk's containers, its four by exact name and every
@@ -1133,8 +1154,12 @@ def main():
     if len(argv) != 2:
         raise SystemExit(__doc__)
     pair, out = (Path(a).resolve() for a in argv)
-    if (ROOT / "server" / ".env").exists():
-        raise SystemExit("server/.env exists: the walk writes its own")
+    found = leftovers(ROOT / "server")
+    if found:
+        raise SystemExit(
+            f"server/ already holds {', '.join(found)}: the walk writes and removes its own, "
+            "so move them out of server/ first"
+        )
     out.mkdir()
     walk = Walk(pair, out, start_tree(ref, out) if ref else None)
     try:

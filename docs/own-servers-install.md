@@ -381,8 +381,11 @@ On the server, in `aweb/server`, this makes the directory `copy`, with your
 organization's records and mail in `aweb.sql`, the registry's key in
 `standing.pem`, and the version the server runs in `version`. The new copy
 is made beside the earlier one and takes its place only once it is
-complete; the earlier one is then kept as `copy.old`. If any step fails,
-`copy` stays as it was:
+complete; the earlier one is then kept as `copy.old`. If a step before the
+last line fails, `copy` stays as it was. If the last line fails, the earlier
+copy may be in `copy.old` with no `copy`: run this again, or put the earlier
+one back with `mv copy.old copy`. A run that finds no `copy` leaves
+`copy.old` as it is:
 
 ```sh
 umask 077 &&
@@ -391,7 +394,7 @@ docker compose exec -T postgres pg_dump -U aweb aweb > copy.new/aweb.sql &&
 grep -q '^-- PostgreSQL database dump complete' copy.new/aweb.sql &&
 docker compose cp awid:/run/registry-key/standing.pem copy.new/standing.pem &&
 git describe --tags --match 'own-servers-v*' --always --abbrev=40 > copy.new/version &&
-rm -rf copy.old && { test ! -e copy || mv copy copy.old; } && mv copy.new copy
+{ test ! -e copy || { rm -rf copy.old && mv copy copy.old; }; } && mv copy.new copy
 ```
 
 Keep `copy`, and `.env`, somewhere else, and private. The keys of your

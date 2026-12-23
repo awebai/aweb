@@ -138,6 +138,24 @@ class GuideBlocks(unittest.TestCase):
         self.assertNotEqual(back.returncode, 0)
         self.assertEqual(self.server_calls(), "")
 
+    def test_two_failed_promotions_keep_the_earlier_copy(self):
+        """Gate's two-attempt case: a second run whose last line fails again
+        still leaves the earlier copy in copy.old; a third that succeeds
+        publishes the new one and keeps the earlier one."""
+        self.earlier_copy()
+        for _ in range(2):
+            done = self.paste("pg_dump", STUB_MV_FAIL="copy.new copy")
+            self.assertNotEqual(done.returncode, 0)
+            self.assertEqual(self.files("copy.old"), OLD)
+            self.assertIn(self.files(), ({}, NEW))
+        self.log.write_text("")
+        self.assertNotEqual(self.paste("dropdb").returncode, 0)
+        self.assertEqual(self.server_calls(), "")
+        done = self.paste("pg_dump")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.files(), NEW)
+        self.assertEqual(self.files("copy.old"), OLD)
+
     # Later: a new version
 
     def test_a_failed_checkout_starts_nothing(self):
@@ -183,6 +201,70 @@ class GuideBlocks(unittest.TestCase):
         self.assertIn("git checkout own-servers-v1.0.0\n", calls)
         self.assertIn("dropdb", calls)
         self.assertTrue(calls.endswith("docker compose up --build -d\n"))
+
+
+class Ownership(unittest.TestCase):
+    """The walk removes only what it wrote: it refuses to start over its own
+    file names, and owns a server directory before its first write there."""
+
+    def test_a_server_directory_with_an_earlier_copy_is_refused(self):
+        with tempfile.TemporaryDirectory() as root:
+            server = Path(root)
+            (server / "copy").mkdir()
+            self.assertEqual(walk.leftovers(server), ["copy"])
+            (server / "copy.old").mkdir()
+            (server / "key-holder.tar").write_text("t")
+            self.assertEqual(
+                walk.leftovers(server), ["copy", "key-holder.tar", "copy.old"]
+            )
+
+    def test_a_clean_server_directory_is_not(self):
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / "docker-compose.yml").write_text("services: {}\n")
+            self.assertEqual(walk.leftovers(Path(root)), [])
+
+    def test_a_move_that_stops_part_way_is_cleaned_up(self):
+        with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+            source, target = Path(a) / "server", Path(b) / "server"
+            (source / "copy").mkdir(parents=True)
+            target.mkdir()
+            (source / ".env").write_text("SECRET=1\n")
+            for name, text in NEW.items():
+                (source / "copy" / name).write_text(text)
+
+            class Stub:
+                server, servers = source, {source}
+
+                def at(self, root):
+                    raise AssertionError("a move that failed must not switch trees")
+
+            stub, real, calls = Stub(), walk.copy_private, []
+
+            def stop_on_the_third(src, dst):
+                calls.append(dst)
+                if len(calls) == 3:
+                    raise OSError("disk full")
+                return real(src, dst)
+
+            walk.copy_private = stop_on_the_third
+            try:
+                with self.assertRaises(OSError):
+                    walk.Walk.move(stub, Path(b))
+            finally:
+                walk.copy_private = real
+            self.assertTrue((target / ".env").exists())
+            self.assertIn(target, stub.servers)
+            failures = []
+
+            def attempt(step):
+                try:
+                    step()
+                except Exception as failed:
+                    failures.append(failed)
+
+            walk.Walk.remove_generated(stub, attempt)
+            self.assertEqual(failures, [])
+            self.assertEqual(sorted(p.name for p in target.iterdir()), [])
 
 
 class Move(unittest.TestCase):
