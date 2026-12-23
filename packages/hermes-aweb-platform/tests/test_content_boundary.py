@@ -28,6 +28,12 @@ from tools import approval, clarify_gateway  # noqa: E402
 from tools.approval_gateway_wait import _await_gateway_decision  # noqa: E402
 from tools.approval_context import set_current_session_key, reset_current_session_key  # noqa: E402
 
+# Seconds, for each wait on something that must come. It only ends a test that
+# hangs: a test that passes never waits for it. At the first approval of a
+# process, Hermes loads its plugins before it calls the notifier. With no Python
+# byte cache and a busy machine, that alone takes more than 2 seconds.
+LIMIT = 30
+
 spec = importlib.util.spec_from_file_location(
     "aweb_content_adapter", Path(__file__).resolve().parents[1] / "adapter.py"
 )
@@ -107,7 +113,7 @@ class ContentBoundaryTests(HermesTestCase):
             await self.adapter._dispatch_chat_event({"session_id": "conversation"})
         else:
             await self.adapter._dispatch_mail_event({"message_id": message_id})
-        event = await asyncio.wait_for(self.adapter.turns.get(), 2)
+        event = await asyncio.wait_for(self.adapter.turns.get(), LIMIT)
         tasks = list(self.adapter._session_tasks.values())
         if tasks:
             await asyncio.gather(*tasks)
@@ -164,7 +170,7 @@ class ContentBoundaryTests(HermesTestCase):
         )
         self.addCleanup(approval.unregister_gateway_notify, key)
         try:
-            await asyncio.wait_for(ready.wait(), 2)
+            await asyncio.wait_for(ready.wait(), LIMIT)
             question = clarify_gateway.register(
                 "content-question", key, "Pick one", ["one", "two"]
             )
@@ -198,13 +204,13 @@ class ContentBoundaryTests(HermesTestCase):
             # Neighbor: the pending approval is genuinely live and can still be
             # resolved by its local owner; the preceding messages did not do so.
             self.assertEqual(approval.resolve_gateway_approval(key, "once"), 1)
-            result = await asyncio.wait_for(pending, 2)
+            result = await asyncio.wait_for(pending, LIMIT)
             self.assertTrue(result["resolved"])
             self.assertEqual(result["choice"], "once")
         finally:
             approval.unregister_gateway_notify(key)
             clarify_gateway.clear_session(key)
-            await asyncio.wait_for(pending, 2)
+            await asyncio.wait_for(pending, LIMIT)
 
     def turn_runner(self):
         token = adapter_module._input_route.set(
@@ -265,14 +271,14 @@ class ContentBoundaryTests(HermesTestCase):
                     [],
                     "approval details leaked to the aweb sender",
                 )
-                result = await asyncio.wait_for(asyncio.shield(task), 1)
+                result = await asyncio.wait_for(asyncio.shield(task), LIMIT)
                 self.assertFalse(result.get("approved"), result)
                 self.assertIn("BLOCKED", result.get("message", ""))
                 self.assertEqual(result.get("outcome"), "notify_failed", result)
                 self.assertFalse(approval.has_blocking_approval(turn._ctx.session_key))
             finally:
                 approval.unregister_gateway_notify(turn._ctx.session_key)
-                await asyncio.wait_for(task, 2)
+                await asyncio.wait_for(task, LIMIT)
         self.assertEqual(
             adapter_logs.output,
             [
@@ -332,7 +338,7 @@ class ContentBoundaryTests(HermesTestCase):
                     [],
                     "interactive clarify leaked to the aweb sender",
                 )
-                result = await asyncio.wait_for(asyncio.shield(task), 1)
+                result = await asyncio.wait_for(asyncio.shield(task), LIMIT)
                 self.assertEqual(result["outcome"], "undelivered")
                 self.assertIsNone(
                     clarify_gateway.get_pending_for_session(
@@ -341,7 +347,7 @@ class ContentBoundaryTests(HermesTestCase):
                 )
             finally:
                 clarify_gateway.clear_session(turn._ctx.session_key)
-                await asyncio.wait_for(task, 2)
+                await asyncio.wait_for(task, LIMIT)
         self.assertEqual(
             adapter_logs.output,
             [
@@ -423,7 +429,7 @@ class ContentBoundaryTests(HermesTestCase):
                     ordinary(self.adapter, event, event.source, key, 0)
                 )
                 try:
-                    async with asyncio.timeout(3):
+                    async with asyncio.timeout(LIMIT):
                         while not marker.exists():
                             await asyncio.sleep(0.01)
                     self.assertTrue(approval.has_blocking_approval(key))
@@ -433,7 +439,7 @@ class ContentBoundaryTests(HermesTestCase):
                             approval.resolve_gateway_approval(key, "once"), 1
                         )
                         with self.assertRaises(AssertionError):
-                            await asyncio.wait_for(asyncio.shield(worker), 2)
+                            await asyncio.wait_for(asyncio.shield(worker), LIMIT)
                         self.assertEqual(
                             len(records), 1, "keep the failed disposition for diagnosis"
                         )
@@ -442,7 +448,7 @@ class ContentBoundaryTests(HermesTestCase):
                     else:
                         approval.unregister_gateway_notify(key)
                         self.assertEqual(
-                            await asyncio.wait_for(asyncio.shield(worker), 2),
+                            await asyncio.wait_for(asyncio.shield(worker), LIMIT),
                             "forwarded",
                         )
                         self.assertEqual(len(records), 1)
@@ -453,7 +459,7 @@ class ContentBoundaryTests(HermesTestCase):
                 finally:
                     approval.unregister_gateway_notify(key)
                     await asyncio.wait_for(
-                        asyncio.gather(worker, return_exceptions=True), 2
+                        asyncio.gather(worker, return_exceptions=True), LIMIT
                     )
 
     async def test_fallback_prompt_refused_but_ordinary_content_still_delivered(self):

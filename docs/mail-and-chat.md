@@ -783,7 +783,7 @@ line with `result`, `message_id` and, when it is known, `conversation_id`.
 | `unknown_outcome` | The service did not answer: the mail may be sent. The command never sends it again; the next catch-up shows whether it is there. A send with a `message_id` may be sent again under the same `message_id` (`result` `unknown`). |
 | `message_id_conflict` | Another message has the send's `message_id` (`result` `conflict`). Nothing was sent. |
 | `read_failed` | No `id`: a read failed. The command tries again by itself. |
-| `notices_stopped` | No `id`: the service refused the passive stream of mail changes for good (401, 403, 404, or closed for the person's authority). A resolve or reopen of an agent now comes only with a catch-up; everything else goes on. |
+| `notices_stopped` | No `id`: the service refused the passive stream of mail changes for good (401, 403, 404, or closed for the person's authority). A resolve or reopen of an agent now comes only with a catch-up; everything else goes on. A service that runs without `AWEB_MEMBER_STANDING` refuses it to every person (403). |
 
 **What it asks the service** (counted in the command's own test, with 2
 threads, and by hand with 50):
@@ -1542,6 +1542,13 @@ message, using the admitted identity rather than a display alias.
 A client acting for a current standing person can opt in to
 `GET /v1/messages/changes?deadline=<RFC3339>&after=<cursor>` at the selected
 team's service. It uses the exact admitted and published team certificate.
+The service gives this stream only when it runs with
+`AWEB_MEMBER_STANDING=true` ([self-hosting guide](self-hosting-guide.md)),
+which is off by default. Without it, every call gets 403 "A current standing
+team person is required", while the person's other calls work. `aweb mail
+sync` (this fork) then prints one `notices_stopped` line, and an agent's
+resolve and reopen come only with a catch-up.
+
 The connection announces `ready` after its listener and authority checks.
 A `mail_change` frame carries the message and conversation IDs, its
 recipient key and sequence, and a cursor. The cursor authorizes no read.
