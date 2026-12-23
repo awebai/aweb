@@ -236,6 +236,29 @@ func TestAnOwnersActsRunTheRealFramework(t *testing.T) {
 		// With an act its machine is running, handed over as a start hands
 		// it, the person is the act's owner: the seat is made and admitted
 		// by the team's key holder, to the session.
+		// An act that came with an invitation is a start in a team whose key
+		// a service holds: the framework has the client write that
+		// invitation for the seat, naming the act's team. One for another
+		// service than the team's is refused as that, and the spawn leaves
+		// no home behind for the name.
+		elsewhereInvited := a.signed(ownerKey, a.act("agent.start", map[string]any{"team_id": a.team(), "soul": "reviewer", "harness": "claude", "name": "rev-9"}, nil))
+		elsewhereInvited.Invitation = hostedAcceptToken(t)
+		invited, err := awid.ReadMachineAct([]byte(awid.MachineActPrefix + elsewhereInvited.Act))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, fresh, err := a.acts.see(invited); err != nil || !fresh {
+			t.Fatalf("see the act: %v %v", fresh, err)
+		}
+		invitedFile, err := a.acts.hand(invited, elsewhereInvited)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, _, exit, err = captureFramework(ctx, framework, w.directory, nil, "spawn", "reviewer", "--name", "rev-9", "--harness", "claude", "--team", "product", "--no-launch", "--owner-act", invitedFile, "--json")
+		if err != nil || exit == 0 || !strings.Contains(string(out), `"E_REQUIRED_HOOK_FAILED"`) || !strings.Contains(string(out), codeOwnerActNoInvitation+": ") ||
+			!strings.Contains(string(out), "came with no invitation to "+a.team()+" at ") || len(agents()) != 0 {
+			t.Fatalf("a spawn whose act's invitation is for another service: %d %v %s, leaving %v", exit, err, out, agents())
+		}
 		signed := a.signed(ownerKey, a.act("agent.start", map[string]any{"team_id": a.team(), "soul": "reviewer", "harness": "claude", "name": "rev-2"}, nil))
 		running, err := awid.ReadMachineAct([]byte(awid.MachineActPrefix + signed.Act))
 		if err != nil {

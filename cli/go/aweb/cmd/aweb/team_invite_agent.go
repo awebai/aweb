@@ -53,6 +53,7 @@ func newTeamInviteAgentCmd() *cobra.Command {
 			"`aweb id team accept-invitation`.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			req.Team = selectedTeam(cmd)
 			if cmd.Flags().Changed("owner-act") {
 				for _, flag := range []string{"human", "human-domain", "request", "response", "name"} {
 					if cmd.Flags().Changed(flag) {
@@ -76,7 +77,6 @@ func newTeamInviteAgentCmd() *cobra.Command {
 			if err := personAtTerminal(p); err != nil {
 				return err
 			}
-			req.Team = selectedTeam(cmd)
 			out, err := executeAgentInvite(cmd.Context(), p, req, teamServiceResolver)
 			if err != nil {
 				return err
