@@ -737,8 +737,9 @@ sends plaintext only, as a person does.
    as after an event: a `withheld` line in its place when it cannot be
    verified, and the `thread` line first only when the thread was not printed
    yet. The field itself is not in the `mail` line: the program reads the line
-   in the body, as before. On an older service the event stream brings the
-   same mail, and the hint is dropped.
+   in the body, as before. The service goes by the field alone, so a mail
+   whose body says something else than its field comes here too. On an older
+   service the event stream brings the same mail, and the hint is dropped.
 
 A program takes a `mail` line as "this is the mail now", by `message_id`, and a
 `thread` line the same way by `conversation_id`. It never removes a mail or a

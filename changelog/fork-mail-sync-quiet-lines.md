@@ -1,8 +1,9 @@
-- In this fork, `aweb mail sync` prints the quiet thread lines (an agent's
-  state, points, title or thinking, signed with `thread_line`), which no event
-  says on a service that has them. Live, they come from the person's passive
-  stream of mail changes, as a resolve does. After a time offline, the
-  catch-up reads the list of threads to its end, one request for each 100
-  threads, and then each thread whose newest quiet line is newer than the
-  cursor, or whose agent works. On a service with no thread lines nothing
-  changes.
+- In this fork, `aweb mail sync` prints the quiet lines of a thread (an agent's
+  state, points, title and thinking lines, with the signed field
+  `thread_line`), live and after a time offline. A service with thread lines
+  makes no event for them and does not move their thread in the list, so a sync
+  of before this release does not see them there: **a program that keeps a
+  person's mail needs this client before the person's agents send with it.** The
+  `mail` line of such a mail is the same as before. A start with `--since` reads
+  the whole list of threads, one request for each 100 threads. On a service with
+  no thread lines nothing changes.
