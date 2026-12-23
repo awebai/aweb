@@ -29,10 +29,17 @@ const base = (prefix) => { const b = fixtureBase(prefix); bases.push(b); return 
 test.after(() => { for (const b of bases) rmSync(b, { recursive: true, force: true }); });
 const endLeftover = (pid) => { if (pid) { try { process.kill(pid, "SIGKILL"); } catch { /* gone */ } } };
 // A sleep left working in "$1", not this process's child: the subshell is reparented when sh exits.
-// $! is known before the subshell has entered "$1", so sh waits (at most 10 s) until it runs sleep,
-// which it execs after the cd: a scan run straight after finds it, however loaded the host.
-const LEAVE_SLEEP = `(cd "$1" && exec sleep 600) >/dev/null 2>&1 & p=$!; i=0; until [ "$(ps -o comm= -p $p 2>/dev/null)" = sleep ] || [ $i -ge 1000 ]; do sleep 0.01; i=$((i+1)); done; echo $p`;
-const leaveSleep = (cwd) => Number(execFileSync("sh", ["-c", LEAVE_SLEEP, "sh", cwd], { encoding: "utf8" }).trim());
+// $! is known before the subshell has entered "$1", and sleep is exec'd after the cd, so sh prints the
+// pid only once ps names the process sleep: a scan run straight after finds it, however loaded the host.
+// A subshell that ends first (no "$1"), or is not sleep after $2 polls of 10 ms (1000 by default), is a
+// setup failure: sh kills it, says so and exits 1, which execFileSync throws, and no pid is published.
+const LEAVE_SLEEP = `d=$1; n=\${2:-1000}; (cd "$d" && exec sleep 600) >/dev/null 2>&1 & p=$!; i=0
+while [ $i -lt $n ]; do
+  case "$(ps -o stat=,comm= -p $p 2>/dev/null)" in ""|*Z*) break ;; *[[:space:]]sleep) echo $p; exit 0 ;; esac
+  sleep 0.01; i=$((i+1))
+done
+kill -9 $p 2>/dev/null; echo "the leftover sleep did not start in $d" >&2; exit 1`;
+const leaveSleep = (cwd, polls) => Number(execFileSync("sh", ["-c", LEAVE_SLEEP, "sh", cwd, ...(polls === undefined ? [] : [String(polls)])], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim());
 
 test("#816 fixtureBase: under a long TMPDIR the base is a short /tmp directory, realpath'd once", () => {
   const long = realpathSync(mkdtempSync(join(tmpdir(), "oats-a-temporary-directory-longer-than-twenty-")));
@@ -133,6 +140,17 @@ test("#816 assertNoFixtureProcesses: fails naming a process left working in the 
   try {
     assert.throws(() => assertNoFixtureProcesses(b, { settleMs: 200 }), (e) => e.message.includes(`pid ${pid} sleep`) && e.message.includes(b));
   } finally { process.kill(pid, "SIGKILL"); }
+  assertNoFixtureProcesses(b);
+});
+
+test("leaveSleep: a sleep that cannot start in its directory is a setup failure, and no pid is published", () => {
+  const b = base("oats-n-");
+  assert.throws(() => leaveSleep(join(b, "missing")), (e) => e.status === 1 && e.stdout === "" && /did not start in/.test(e.stderr));
+});
+
+test("leaveSleep: a sleep not seen running before the polls run out is a setup failure, and the child is ended", () => {
+  const b = base("oats-w-");
+  assert.throws(() => leaveSleep(b, 0), (e) => e.status === 1 && e.stdout === "" && /did not start in/.test(e.stderr));
   assertNoFixtureProcesses(b);
 });
 
