@@ -170,32 +170,33 @@ func (c *RegistryClient) controllerWrite(ctx context.Context, method, registryUR
 		// does not replay such a write, and the registry may have applied it.
 		state := controllerWriteStates[operation]
 		if state.write == "" {
-			state = controllerWriteState{write: strings.ReplaceAll(operation, "_", " "), check: "aw id show"}
+			state = controllerWriteState{write: strings.ReplaceAll(operation, "_", " "), check: "aweb who"}
 		}
 		return &OutcomeUnknownError{err: err, write: state.write, check: state.check}
 	}
 	return err
 }
 
-// controllerWriteState names a controller write to the user and a command
-// that reads the registry state it changes.
+// controllerWriteState names a controller write to the user and an aweb
+// command that reads the registry state it changes; none, where aweb has no
+// such command.
 type controllerWriteState struct {
 	write string
 	check string
 }
 
 var controllerWriteStates = map[string]controllerWriteState{
-	"create_team":             {"team create", "aw id team members"},
-	"set_team_visibility":     {"team visibility change", "aw id team members"},
-	"delete_team":             {"team delete", "aw id team members"},
-	"rotate_team_key":         {"team key rotation", "aw id team members"},
-	"register_certificate":    {"certificate registration", "aw id team members --include-revoked"},
-	"revoke_certificate":      {"certificate revocation", "aw id team members --include-revoked"},
-	"register_id_certificate": {"ID certificate registration", "aw id show"},
-	"revoke_id_certificate":   {"ID certificate revocation", "aw id show"},
-	"update_namespace":        {"namespace update", "aw id namespace <domain>"},
-	"delete_namespace":        {"namespace delete", "aw id namespace <domain>"},
-	"delete_address":          {"address delete", "aw id namespace addresses <domain>"},
+	"create_team":             {"team create", "aweb id team members"},
+	"set_team_visibility":     {"team visibility change", "aweb id team members"},
+	"delete_team":             {"team delete", "aweb id team members"},
+	"rotate_team_key":         {"team key rotation", "aweb id team members"},
+	"register_certificate":    {"certificate registration", "aweb id team members --include-revoked"},
+	"revoke_certificate":      {"certificate revocation", "aweb id team members --include-revoked"},
+	"register_id_certificate": {"ID certificate registration", "aweb who"},
+	"revoke_id_certificate":   {"ID certificate revocation", "aweb who"},
+	"update_namespace":        {"namespace update", ""},
+	"delete_namespace":        {"namespace delete", ""},
+	"delete_address":          {"address delete", ""},
 }
 
 func idBundleLeafDomain(bundle map[string]any) (string, error) {

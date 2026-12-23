@@ -687,7 +687,7 @@ func findSessionByTeamAlias(ctx context.Context, client *awid.Client, alias stri
 var ErrAmbiguousConversation = errors.New("multiple conversations match")
 
 func ambiguousConversation(target string) error {
-	return fmt.Errorf("%w %s; run `aw chat pending` to choose one", ErrAmbiguousConversation, target)
+	return fmt.Errorf("%w %s; run `aweb chat pending` to choose one", ErrAmbiguousConversation, target)
 }
 
 // sessionCandidate is one conversation a lookup may select: a pending item
