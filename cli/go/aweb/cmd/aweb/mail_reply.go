@@ -112,14 +112,13 @@ func newMailReplyCmd() *cobra.Command {
 			// A reply takes its encryption from its conversation, as mail send
 			// --conversation-id does: a plaintext mail in a conversation that
 			// holds an encrypted one is answered encrypted.
-			encryption := awid.ConversationEncryptionReading{State: awid.ConversationEncrypted}
-			if !awid.StoredRowEncrypted(source.ContentMode, source.MessageVersion, source.Encrypted) {
-				encryption, err = c.MailConversationEncryption(ctx, conversationID)
-				if err != nil {
-					return fmt.Errorf("reading whether the conversation is end-to-end encrypted: %w; nothing was sent", err)
-				}
+			// An encrypted source says it by itself, with no read.
+			var decision awid.ContinuationDecision
+			if awid.StoredRowEncrypted(source.ContentMode, source.MessageVersion, source.Encrypted) {
+				decision = mailContinuation(cmd, c.Client, awid.ConversationEncryptionReading{State: awid.ConversationEncrypted}, choice)
+			} else if decision, err = mailContinuationIn(ctx, cmd, c, conversationID, choice); err != nil {
+				return fmt.Errorf("%w; nothing was sent", err)
 			}
-			decision := mailContinuation(cmd, c.Client, encryption, choice)
 			if draftMessageID != "" && decision.Encrypt {
 				return errors.New(draftsWerePlaintext)
 			}
@@ -202,6 +201,23 @@ func mailContinuation(cmd *cobra.Command, c *aweb.Client, conversation awid.Conv
 		fmt.Fprintf(cmd.ErrOrStderr(), "Note: %s\n", decision.Notice)
 	}
 	return decision
+}
+
+// mailContinuationIn is mailContinuation for a mail into the conversation
+// conversationID, whose encryption it reads from the service: up to 500 mails.
+// A seat that cannot encrypt (messaging.cannotEncrypt) sends plaintext
+// whatever that reading says, so for it nothing is read, and no notice is
+// shown. --e2ee asks for encryption, so there nothing is skipped, and
+// prepareToEncrypt then makes the seat's key or refuses the mail.
+func mailContinuationIn(ctx context.Context, cmd *cobra.Command, c messaging, conversationID string, choice awid.E2EEChoice) (awid.ContinuationDecision, error) {
+	if choice != awid.E2EERequired && c.cannotEncrypt() {
+		return awid.ContinuationDecision{}, nil
+	}
+	conversation, err := c.MailConversationEncryption(ctx, conversationID)
+	if err != nil {
+		return awid.ContinuationDecision{}, fmt.Errorf("reading whether the conversation is end-to-end encrypted: %w", err)
+	}
+	return mailContinuation(cmd, c.Client, conversation, choice), nil
 }
 
 // resolveMailBody is aw's (cli/go/cmd/aw/mail.go:495-516): --body or a

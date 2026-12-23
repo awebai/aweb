@@ -241,7 +241,7 @@ func newMailSendCmd() *cobra.Command {
 	cmd.Flags().StringVar(&f.parent, "parent", "", "Parent conversation ID, or none to clear")
 	cmd.Flags().StringVar(&f.task, "task", "", "The thread's Task: its slug, or none (sends the thread's task line)")
 	cmd.Flags().StringVar(&f.conversationID, "conversation-id", "", "Existing mail conversation to continue (no recipient or --subject)")
-	cmd.Flags().BoolVar(&f.plaintext, "plaintext", false, "Send explicit server-readable plaintext mail (the default for a new conversation; --conversation-id inherits its conversation's encryption, and is plaintext, with a notice, when that cannot be read or this identity cannot encrypt)")
+	cmd.Flags().BoolVar(&f.plaintext, "plaintext", false, "Send explicit server-readable plaintext mail (the default for a new conversation; --conversation-id inherits its conversation's encryption, and is plaintext when this identity cannot encrypt, or, with a notice, when that encryption cannot be read)")
 	cmd.Flags().BoolVar(&f.e2ee, "e2ee", false, "Send E2E encrypted mail; fails closed if encryption keys are missing")
 	addMessageIDFlag(cmd, &f.messageID)
 	addPersonFlags(cmd, &f.human, &f.humanDomain, "Send")
@@ -258,8 +258,8 @@ type mailSendAnswer struct {
 
 // continueMailConversation is how a mail that continues req's conversation
 // is sent: whether it is encrypted, and whether that was inherited from the
-// conversation, as choice asks. `mail send --conversation-id` and `mail
-// state` send by it.
+// conversation, as choice asks (mailContinuationIn). `mail send
+// --conversation-id` and `mail state` send by it.
 func continueMailConversation(ctx context.Context, cmd *cobra.Command, c messaging, req *awid.SendMessageRequest, choice awid.E2EEChoice) (encrypt, inherited bool, err error) {
 	// With --plaintext the conversation's encryption changes one notice and
 	// nothing about how the mail is sent. So the send's own first read, who
@@ -271,12 +271,11 @@ func continueMailConversation(ctx context.Context, cmd *cobra.Command, c messagi
 	} else {
 		addressed <- nil
 	}
-	conversation, err := c.MailConversationEncryption(ctx, req.ConversationID)
+	decision, err := mailContinuationIn(ctx, cmd, c, req.ConversationID, choice)
 	addressErr := <-addressed
 	if err != nil {
-		return false, false, fmt.Errorf("reading whether the conversation is end-to-end encrypted: %w", err)
+		return false, false, err
 	}
-	decision := mailContinuation(cmd, c.Client, conversation, choice)
 	if addressErr != nil {
 		return false, false, addressErr
 	}

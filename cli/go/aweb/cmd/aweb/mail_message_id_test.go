@@ -81,6 +81,9 @@ type idProxy struct {
 	long bool
 	// sends are the bodies of the sends that reached the proxy.
 	sends [][]byte
+	// encryptionReads counts the reads that awid.MailConversationEncryption
+	// makes: a conversation's newest 500 mails.
+	encryptionReads int
 }
 
 var idProxyRead = regexp.MustCompile(`^/v1/messages/[0-9a-f-]{36}$`)
@@ -97,6 +100,16 @@ func (p *idProxy) sent() [][]byte {
 	return append([][]byte(nil), p.sends...)
 }
 
+// readsOfEncryption is how many reads of a conversation's encryption reached
+// the proxy since the last call.
+func (p *idProxy) readsOfEncryption() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	reads := p.encryptionReads
+	p.encryptionReads = 0
+	return reads
+}
+
 func (p *idProxy) serve(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	path := strings.TrimPrefix(r.URL.Path, p.mount)
@@ -105,6 +118,9 @@ func (p *idProxy) serve(w http.ResponseWriter, r *http.Request) {
 	p.mu.Lock()
 	lose, unanswered, failReads, refusal, refusalStatus := false, p.unanswered, p.failReads, p.refusal, p.refusalStatus
 	long := p.long && r.Method == http.MethodGet && strings.HasPrefix(path, "/v1/messages/conversations/")
+	if r.Method == http.MethodGet && strings.HasPrefix(path, "/v1/messages/conversations/") && r.URL.RawQuery == "order=desc&limit=500" {
+		p.encryptionReads++
+	}
 	if send {
 		p.sends = append(p.sends, plainBody(r, body))
 		if p.lose > 0 && !unanswered && refusal == "" {

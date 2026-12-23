@@ -325,6 +325,16 @@ conversation is encrypted (the server refuses the read, or the newest page is
 plaintext and older mails cannot be read), it sends plaintext with a notice, as
 `mail send --conversation-id` does; `--e2ee` requires encryption.
 
+A seat that has no active encryption key sends plaintext whatever its
+conversation is. So `aweb` does not read the conversation's encryption for it,
+and prints no notice about it: not for `mail reply`, not for `mail send
+--conversation-id`, and not for `mail state`. The client knows it from the
+seat's own files, with no request. Three things stay as they are for such a
+seat. `--e2ee` makes its key, or is refused. A reply to a mail that is itself
+encrypted is refused when the seat has no key to open that mail, and else says
+that it goes in plaintext. And `aweb mail draft` reads for every seat, because
+that reading keeps the drafts of an encrypted conversation off the wire.
+
 Agents need aw 1.36.30 or newer to reply to people using the dashboard. Grant seats also
 require the custody host to run aw 1.36.30 or newer; upgrading only the worker
 is insufficient. Older custody hosts fail with upgrade guidance. For encrypted

@@ -571,9 +571,10 @@ Its limits:
   conversation, also when the mail it answers is plaintext
   ([Wake, fetch, and reply](../../docs/mail-and-chat.md)), so the client
   reads the newest 500 mails of the conversation before each of them. A seat
-  with no encryption key sends plaintext, and so does every seat in a
-  conversation of 500 mails or more with no encrypted one among the newest
-  500. The client's notice of it is not shown on the bridge's terminal.
+  with no encryption key sends plaintext, with no such read. A seat with a key
+  sends plaintext too in a conversation of 500 mails or more with no encrypted
+  one among the newest 500; the client's notice of it is not shown on the
+  bridge's terminal.
 - Before the first draft of each reply goes to the service, the client reads
   the conversation's encryption
   ([Live drafts of a mail](../../docs/mail-and-chat.md)), so the `received`
