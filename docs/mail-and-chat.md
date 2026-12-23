@@ -444,7 +444,9 @@ whichever page is returned and however long the conversation is: the same
 test the server applies to a live draft. A client decides from it whether to
 encrypt a continuation and whether to send a draft, so it needs only one row:
 `aweb` asks `?order=desc&limit=1`. A server without the field predates it;
-`aweb` then asks for the latest 500 and reads that page.
+`aweb` then asks for the latest 500 and reads that page. A sender that cannot
+encrypt asks for the one row only: where that server's one row does not tell,
+its mail goes in plaintext.
 
 To open the recent end of a long conversation, request `?order=desc&limit=50`.
 Use its `next_cursor` with `order=desc` to load older history. Save its
@@ -651,7 +653,8 @@ copy. `aweb mail sync` (this fork) keeps the copy current with one process, in
 the place of one command for each read and each send. It follows `aweb events
 stream` and does the reads and the sends itself. The service's passive stream
 of mail changes ("Passive participant mail changes", below) it follows only
-for what no event says: an agent's resolve and reopen of a thread.
+for what no event says: an agent's resolve and reopen of a thread, and its
+quiet lines ("Thread lines", below).
 
 ```text
 aweb mail sync --json --team T --human DID --human-domain D [--since CURSOR] [--keepalive] [--local-drafts]
@@ -675,8 +678,13 @@ sends plaintext only, as a person does.
    and `encrypted_envelope`. `conversation_id` is always set; a mail of before
    conversations is not printed. Without `--since` it reads every thread
    whole. With `--since` it prints a thread line for each row of the list
-   that it reads, and the mail lines only of what is newer. A mail that cannot
-   be verified or read has a `withheld` line in the place of its `mail` line
+   that it reads, and the mail lines only of what is newer. The list has the
+   newest activity first, so its first older row ends the read. A quiet line
+   does not move its thread in the list, so on a service that has them the
+   catch-up at the start, and one after the passive stream may have missed
+   some, read the list to its end. They also read each older thread whose
+   newest quiet line is newer than the cursor, or whose agent works. A mail
+   that cannot be verified or read has a `withheld` line in the place of its `mail` line
    (below).
 3. `{"type":"synced","cursor":"…"}`: the copy is whole up to here. The cursor
    is at most 200 characters, and means something only to this command, for
@@ -703,10 +711,11 @@ sends plaintext only, as a person does.
    are handled after it, so a resolve while the catch-up reads is not lost.
    A first position that comes later (a slow open, or a first open that
    failed) asks for one more catch-up. A hint of a mail that was printed, that the event stream
-   said, or that the process sent is dropped; any other waits up to 300 ms
-   for the event stream, and only then is the mail read. Only a verified
-   resolve or reopen notice (the signed act, and the body `Resolved.` or
-   `Reopened.`) is printed, and only for it is the thread read. A notice
+   said, or that the process sent is dropped; any other waits for the event
+   stream until 300 ms after the hint came, and only then is the mail read.
+   Only a verified resolve or reopen notice (the signed act, and the body
+   `Resolved.` or `Reopened.`) and a quiet line (6) are printed, and only for
+   the notice is the thread read. A notice
    whose evidence cannot be read for now is held as every such mail (below),
    and when its `mail` line is printed, its thread's line with `thread`
    follows. A hint whose read fails is read again, three times in a row at
@@ -722,6 +731,14 @@ sends plaintext only, as a person does.
    hint of that stream, at most once a second in a team, so there, after a
    burst of mail in the person's threads, a resolve's lines come after the
    burst's hints, one a second. A catch-up's thread lines have no `thread`.
+6. From the same stream, a quiet line of a thread: a mail with the signed
+   field `thread_line`, such as an agent's state, points or thinking, which
+   no event says on a service that has these lines. Its `mail` line is printed
+   as after an event: a `withheld` line in its place when it cannot be
+   verified, and the `thread` line first only when the thread was not printed
+   yet. The field itself is not in the `mail` line: the program reads the line
+   in the body, as before. On an older service the event stream brings the
+   same mail, and the hint is dropped.
 
 A program takes a `mail` line as "this is the mail now", by `message_id`, and a
 `thread` line the same way by `conversation_id`. It never removes a mail or a
@@ -816,7 +833,7 @@ line with `result`, `message_id` and, when it is known, `conversation_id`.
 | `unknown_outcome` | The service did not answer: the mail may be sent. The command never sends it again; the next catch-up shows whether it is there. A send with a `message_id` may be sent again under the same `message_id` (`result` `unknown`). |
 | `message_id_conflict` | Another message has the send's `message_id` (`result` `conflict`). Nothing was sent. |
 | `read_failed` | No `id`: a read failed. The command tries again by itself. |
-| `notices_stopped` | No `id`: the service refused the passive stream of mail changes for good (401, 403, 404, or closed for the person's authority). A resolve or reopen of an agent now comes only with a catch-up; everything else goes on. An older service that runs without `AWEB_MEMBER_STANDING` refuses it to every person (403). |
+| `notices_stopped` | No `id`: the service refused the passive stream of mail changes for good (401, 403, 404, or closed for the person's authority). An agent's resolve, reopen and quiet lines now come only with a catch-up, and each catch-up looks for them in the whole list; everything else goes on. An older service that runs without `AWEB_MEMBER_STANDING` refuses it to every person (403). |
 
 **What it asks the service** (counted in the command's own test, with 2
 threads, and by hand with 50):
@@ -825,9 +842,11 @@ threads, and by hand with 50):
 |---|---|
 | A first start with N threads | 1 list, N thread reads, 1 stream (50 threads: 52) |
 | A later start with the cursor, nothing new in the last 2 minutes | 1 list, 1 thread read, 1 stream |
+| A catch-up that looks for quiet lines (2, above), on a service that has them | 1 list for each 100 threads, and 1 read of each older thread whose newest quiet line is newer than the cursor, or whose agent works |
 | A start whose passive stream takes its first position more than 0.5 s after it opened | 1 more catch-up: 1 list, and a read of each thread with activity in the 2 minutes before the first catch-up |
 | A mail comes in | 1, and 1 more when its thread is new. The passive stream's hint reads nothing when the event stream says the mail within 300 ms |
 | A resolve or reopen | 1 for the mail, 1 list of the newest 20 threads, the thread whole (and the thread of each parent above it) |
+| A quiet line of an agent | 1 for the mail, and 1 more when its thread is new |
 | A send into a printed thread | 1 for the send, 1 for the mail's line |
 | A send that starts a thread | 4 |
 | The title of a thread whose first mail a catch-up does not read (with `--since`) | 1, once in a process |
