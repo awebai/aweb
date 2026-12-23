@@ -78,6 +78,10 @@
       "hostOnly": true,
       "description": "Optional. Absolute path of the home authorized to read the team's signed server record; without it, the bound person reads the record as a member of the team, through their selected sign-in."
     },
+    "owner_act_file": {
+      "hostOnly": true,
+      "description": "Set only by a start a machine runs on its owner's signed act, with nobody signed in (oats spawn --owner-act): the absolute path of the act's file. For a hosted team the start gives it to the client, which proves the act and takes the invitation the service gave with it, in place of an invitation the person mints."
+    },
     "team_admission_home": {
       "hostOnly": true,
       "description": "Absolute path of the team key owner's home that admits a seat (O4); never inferred from the machine. Set one of team_admission_home, hosted_invitation_file, team_admission_handoff, team_founder_home and team_key_holder."

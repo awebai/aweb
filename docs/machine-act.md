@@ -168,10 +168,36 @@ answer. That user already holds the machine's key, so it gains nothing. The star
 from the machine's home (`team_reader_home`), since no person is there to
 read it. A `spawn` without `--owner-act` is as it was.
 
-Proved end to end for a team whose key holder admits the seat. For a team
-whose key a service holds, the seat's invitation is still minted by the
-person signed in, so such a start with nobody signed in fails at the
-framework with its refusal.
+For a team whose key a service holds, the service gives an `invitation`
+with the act, for a seat that does not exist yet. The start does not mint
+one. The machine writes that invitation for the seat (`aweb team
+invite-agent --owner-act FILE`, the act proved again, the team the act's,
+the service the invitation's own), and when the seat accepts it (`aweb id
+team accept-invitation --owner-act FILE`) the machine states, once, which
+seat it is for:
+
+```
+"aweb.machine-act-seat/1\n" + canonical JSON of
+{"v":1,"machine":…,"request_id":…,"token_sha256":…,"subject_did_key":…,"made_at":…}
+```
+
+signed with the machine's key, sent as `machine_statement` and
+`machine_signature` beside the token in the seat's accept. `token_sha256` is
+the lowercase hex SHA-256 of the invitation as the service gave it,
+`subject_did_key` the seat's key, `made_at` the time of the first accept.
+The machine signs it only for the act it is running, that act's invitation
+and that act's name. The seat is the local identity every start makes; the
+accept is otherwise the one a person-minted invitation takes, with the
+act's name as the seat's alias. Before accepting, the client holds the
+service's description of the invitation to the team, the service, this
+machine as its creator, the owner, the act and its name. A later run of the
+same accept sends the same bytes, and the service answers it as the first.
+
+The service's refusals of such an accept, as the start reports them:
+`statement_stale` (the statement was too old when it arrived: check the
+machine's clock), `not_the_bound_machine`, `invitation_expired`,
+`name_taken`, `commitment_mismatch`, `human_condition_mismatch`. In each
+the owner starts the agent again; nothing on the machine is retried.
 
 ### `agent.stop`
 
