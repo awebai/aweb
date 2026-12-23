@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -82,61 +83,10 @@ func TestMailSyncNoticeIsASignedResolveOrReopen(t *testing.T) {
 func TestMailSyncPrintsAnAgentsResolveAndReopenAtOnce(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
 	defer cancel()
-	// The proxy changes the words of a resolve in transit while tamper is
-	// set, so that its signature does not check.
-	var backend string
-	var tamper atomic.Bool
-	origin := eventsProxyServing(t, func(w http.ResponseWriter, r *http.Request) {
-		request, err := http.NewRequestWithContext(r.Context(), r.Method, backend+r.URL.RequestURI(), r.Body)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
-			return
-		}
-		request.Header = r.Header.Clone()
-		request.Header.Del("Accept-Encoding")
-		response, err := http.DefaultClient.Do(request)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
-			return
-		}
-		defer response.Body.Close()
-		for name, values := range response.Header {
-			for _, value := range values {
-				w.Header().Add(name, value)
-			}
-		}
-		if strings.HasPrefix(response.Header.Get("Content-Type"), "text/event-stream") {
-			w.WriteHeader(response.StatusCode)
-			flusher, _ := w.(http.Flusher)
-			buffer := make([]byte, 4096)
-			for {
-				n, err := response.Body.Read(buffer)
-				if n > 0 {
-					_, _ = w.Write(buffer[:n])
-					if flusher != nil {
-						flusher.Flush()
-					}
-				}
-				if err != nil {
-					return
-				}
-			}
-		}
-		body, err := io.ReadAll(response.Body)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
-			return
-		}
-		var value any
-		if tamper.Load() && json.Unmarshal(body, &value) == nil && replaceString(value, "Resolved.", "Resolved, says the wire.") {
-			body, _ = json.Marshal(value)
-		}
-		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
-		w.WriteHeader(response.StatusCode)
-		_, _ = w.Write(body)
-	})
+	proxy := &mailSyncFaults{}
+	origin := proxy.serve(t)
 	w := newFoundedWorld(t, ctx, "AW_COMMAND_SERVER_PUBLIC_ORIGIN="+strings.Replace(origin, "127.0.0.1", "localhost", 1))
-	backend = strings.TrimSuffix(w.stack.ServerListenerURL, "/api")
+	proxy.backend = strings.TrimSuffix(w.stack.ServerListenerURL, "/api")
 	founder, team, run := w.mailing(t, ctx)
 	asFounder := []string{"--team", team, "--human", founder.ID, "--human-domain", founder.Domain}
 	agent := helperAgent(t, ctx, w, founder, team, run)
@@ -250,13 +200,17 @@ func TestMailSyncPrintsAnAgentsResolveAndReopenAtOnce(t *testing.T) {
 		}
 	}
 
-	// A resolve whose words changed in transit fails its check: it is a
-	// withheld line, and the next synced line comes with no state line.
-	tamper.Store(true)
+	// A resolve whose signature changed in transit fails its check: it is a
+	// withheld line that says it is a notice, so that a program draws no row
+	// for it, and the next synced line comes with no state line.
+	proxy.tamper.Store(true)
 	resolved := agent("resolve", child).thread(t)
 	read := until("withheld line of the tampered resolve", func(line map[string]any) bool {
 		return line["type"] == "withheld" && line["message_id"] == resolved.MessageID
 	})
+	if withheld := read[len(read)-1]; withheld["notice"] != true || withheld["code"] != string(awid.Failed) {
+		t.Fatalf("the withheld line of a resolve that failed its check: %v; want notice true and code failed", withheld)
+	}
 	read = append(read, until("synced line after it", func(line map[string]any) bool { return line["type"] == "synced" })...)
 	for _, line := range read {
 		if isThreadOf(child)(line) {
@@ -268,7 +222,7 @@ func TestMailSyncPrintsAnAgentsResolveAndReopenAtOnce(t *testing.T) {
 			t.Fatalf("a resolve that failed its check printed its mail line: %v", read)
 		}
 	}
-	tamper.Store(false)
+	proxy.tamper.Store(false)
 
 	_ = write.Close()
 	select {
@@ -278,5 +232,149 @@ func TestMailSyncPrintsAnAgentsResolveAndReopenAtOnce(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
+	}
+}
+
+// flipResolveSignature changes the signature of each resolve notice in value,
+// a JSON answer, and says whether there was one.
+func flipResolveSignature(value any) bool {
+	flipped := false
+	switch node := value.(type) {
+	case map[string]any:
+		if signature, ok := node["signature"].(string); ok && node["body"] == "Resolved." && signature != "" {
+			// The first character: the last of an unpadded signature
+			// carries bits that decoding drops.
+			first := "A"
+			if strings.HasPrefix(signature, "A") {
+				first = "B"
+			}
+			node["signature"] = first + signature[1:]
+			flipped = true
+		}
+		for _, child := range node {
+			flipped = flipResolveSignature(child) || flipped
+		}
+	case []any:
+		for _, child := range node {
+			flipped = flipResolveSignature(child) || flipped
+		}
+	}
+	return flipped
+}
+
+// mailSyncFaults is a proxy in front of the real server that can change what
+// passes. While tamper is set, it changes the signature of a resolve in
+// transit, so that it does not check: its act and words stay. While refuse is
+// set, it refuses the person's stream of mail changes with 403, as a service
+// that does not admit the person to it.
+type mailSyncFaults struct {
+	backend string
+	tamper  atomic.Bool
+	refuse  atomic.Bool
+}
+
+func (p *mailSyncFaults) serve(t *testing.T) string {
+	t.Helper()
+	return eventsProxyServing(t, func(w http.ResponseWriter, r *http.Request) {
+		if p.refuse.Load() && strings.HasSuffix(r.URL.Path, "/v1/messages/changes") {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"detail":"A current standing team person is required"}`))
+			return
+		}
+		request, err := http.NewRequestWithContext(r.Context(), r.Method, p.backend+r.URL.RequestURI(), r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		request.Header = r.Header.Clone()
+		request.Header.Del("Accept-Encoding")
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer response.Body.Close()
+		for name, values := range response.Header {
+			for _, value := range values {
+				w.Header().Add(name, value)
+			}
+		}
+		if strings.HasPrefix(response.Header.Get("Content-Type"), "text/event-stream") {
+			w.WriteHeader(response.StatusCode)
+			flusher, _ := w.(http.Flusher)
+			buffer := make([]byte, 4096)
+			for {
+				n, err := response.Body.Read(buffer)
+				if n > 0 {
+					_, _ = w.Write(buffer[:n])
+					if flusher != nil {
+						flusher.Flush()
+					}
+				}
+				if err != nil {
+					return
+				}
+			}
+		}
+		body, err := io.ReadAll(response.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		var value any
+		if p.tamper.Load() && json.Unmarshal(body, &value) == nil && flipResolveSignature(value) {
+			body, _ = json.Marshal(value)
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+		w.WriteHeader(response.StatusCode)
+		_, _ = w.Write(body)
+	})
+}
+
+// Without its stream of mail changes the process would be blind to mail. A
+// service that refuses that stream for good ends it with one last error line,
+// changes_refused with the HTTP status, and exit 77, which a program tells
+// from a crash and does not start again as it is.
+func TestMailSyncEndsWithChangesRefusedWhenItsStreamIsRefused(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	proxy := &mailSyncFaults{}
+	origin := proxy.serve(t)
+	w := newFoundedWorld(t, ctx, "AW_COMMAND_SERVER_PUBLIC_ORIGIN="+strings.Replace(origin, "127.0.0.1", "localhost", 1))
+	proxy.backend = strings.TrimSuffix(w.stack.ServerListenerURL, "/api")
+	founder, team, _ := w.mailing(t, ctx)
+	proxy.refuse.Store(true)
+
+	in, write := io.Pipe()
+	t.Cleanup(func() { _ = write.Close() })
+	var out bytes.Buffer
+	root := newRootCommand(&out, io.Discard)
+	root.SetIn(in)
+	root.SetArgs([]string{"mail", "sync", "--json", "--team", team, "--human", founder.ID, "--human-domain", founder.Domain})
+	ended := make(chan int, 1)
+	go func() {
+		err := root.ExecuteContext(ctx)
+		ended <- reportCommandError(root, root.OutOrStdout().(*trackedWriter), err, true)
+	}()
+	var exit int
+	select {
+	case exit = <-ended:
+	case <-ctx.Done():
+		t.Fatalf("mail sync did not end when its stream was refused: %v; lines:\n%s", ctx.Err(), out.String())
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	var last map[string]any
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &last); err != nil {
+		t.Fatalf("the last line %q: %v", lines[len(lines)-1], err)
+	}
+	if exit != 77 {
+		t.Fatalf("mail sync exited %d; want 77; lines:\n%s", exit, out.String())
+	}
+	if last["type"] != "error" || last["code"] != "changes_refused" || last["status"] != float64(http.StatusForbidden) || last["id"] != nil {
+		t.Fatalf("the last line: %v; want an error line changes_refused with status 403 and no id", last)
+	}
+	if !strings.Contains(lines[0], `"type":"ready"`) {
+		t.Fatalf("the first line: %s", lines[0])
 	}
 }

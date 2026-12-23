@@ -3,3 +3,8 @@
   reopen notice, it prints the thread's `thread` line again with `thread`,
   the state that `aweb mail threads --state --json` prints (its parent fields
   too). A notice that fails its check stays a `withheld` line with no state.
+- `aweb mail sync` says when the service refuses its stream of mail changes
+  for good, rather than ending as if it failed: one last `error` line with
+  code `changes_refused` and the HTTP `status` (or the `reason` of a closed
+  stream), and exit code 77. A `withheld` line of a resolve or reopen notice
+  that did not check has `"notice": true`.

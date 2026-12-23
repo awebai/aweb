@@ -52,6 +52,14 @@ type mailSyncLine struct {
 	// conflict or unknown on its error line.
 	Result  string `json:"result,omitempty"`
 	Message string `json:"message,omitempty"`
+	// Status is the HTTP status of a changes_refused line; Reason, the event
+	// with which the service closed the stream when it has no status.
+	Status int    `json:"status,omitempty"`
+	Reason string `json:"reason,omitempty"`
+	// Notice says that a withheld line's row has the act and the words of a
+	// resolve or reopen notice (looksLikeThreadStateNotice): no message, so
+	// a program draws no row for it.
+	Notice bool `json:"notice,omitempty"`
 }
 
 type mailSyncOp struct {
@@ -278,7 +286,8 @@ func (s *mailSync) run(ctx context.Context, input io.Reader, since string) error
 				// A mail that cannot be verified or read is reported without its
 				// content, and the sync goes on past it (aweb-aegm.13). Its time
 				// is the service's, so a program can place the row in its thread.
-				return s.emit(mailSyncLine{Type: "withheld", MessageID: row.MessageID, ConversationID: row.ConversationID, CreatedAt: row.CreatedAt, Code: reason})
+				return s.emit(mailSyncLine{Type: "withheld", MessageID: row.MessageID, ConversationID: row.ConversationID, CreatedAt: row.CreatedAt, Code: reason,
+					Notice: looksLikeThreadStateNotice(row, row.ConversationID)})
 			}
 			// An agent's resolve or reopen is one of these mails: after its
 			// line, its thread's line with the state (noticeState).
@@ -337,7 +346,40 @@ loop:
 	if ctx.Err() != nil {
 		return nil
 	}
+	if line, refused := mailSyncChangesRefused(watchErr); refused {
+		// Without the change stream the process would be blind to mail: it
+		// ends, and says so in a way a program tells from a crash.
+		if err := s.write(line); err != nil {
+			return err
+		}
+		return &retainedResult{exit: exitChangesRefused, message: line.Message}
+	}
 	return watchErr
+}
+
+// exitChangesRefused is the exit code of a sync whose change stream the
+// service refused for good: sysexits' EX_NOPERM, beside the EX_TEMPFAIL of
+// exitUnknownOutcome. A program does not start it again as it is.
+const exitChangesRefused = 77
+
+// mailSyncChangesRefused is the last line of a sync whose change stream the
+// service refused for good, the refusals on which WatchMailChanges stops
+// rather than retries: 401, 403 or 404, or a stream that the service closed
+// for the person's authority.
+func mailSyncChangesRefused(err error) (mailSyncLine, bool) {
+	line := mailSyncLine{Type: "error", Code: "changes_refused"}
+	var api *awid.APIError
+	var closed *awid.AgentEventStreamClosedError
+	switch {
+	case errors.As(err, &api) && (api.StatusCode == http.StatusUnauthorized || api.StatusCode == http.StatusForbidden || api.StatusCode == http.StatusNotFound):
+		line.Status = api.StatusCode
+	case errors.As(err, &closed) && !closed.Retryable():
+		line.Reason = closed.Event
+	default:
+		return mailSyncLine{}, false
+	}
+	line.Message = awid.SanitizeErrorText(err.Error())
+	return line, true
 }
 
 // mailSyncWithheldReason is why a row is withheld: its decryption error code

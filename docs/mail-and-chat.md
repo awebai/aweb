@@ -1443,6 +1443,14 @@ restoring the identity's encryption keys can fix, or `decrypt_failed`), or the
 message's verification status (`failed`, `identity_mismatch`, `unverified`,
 `verified_legacy`). The sync goes on past it. A fresh history read (a sync
 without `--since`) evaluates it again, so a restored key recovers it. A
+`withheld` line has `"notice": true` when its row carries the act and the
+words of a resolve or reopen notice (a `resolve` or `reopen` thread act and
+the body `Resolved.` or `Reopened.`): it is no message, so a program counts
+it and draws no row for it. The field is the sender's claim on a row that
+did not check, not a verified fact: no reader folds a thread's state from
+it, and its thread's state line is printed only for a verified notice
+(below). All that a program leaves undrawn for it is those words. A row
+that cannot be decrypted has no readable words and never has the field. A
 message whose verification evidence is temporarily unreadable is not reported;
 the sync retries it, waiting longer after each attempt, up to a minute.
 Ignore any line type you do not know: later versions may add some within
@@ -1476,6 +1484,25 @@ it). A state that cannot be read after three tries, or a thread it cannot
 find, is a line on stderr, and the thread's line comes with the next list. A
 notice that fails its check is a `withheld` line, and no state line follows
 it. Other `thread` lines have no `thread`.
+
+The process follows the change watch and nothing else, so without it no
+mail would come. When the service refuses that stream for good (it answers
+401, 403 or 404, or closes it for the person's authority), the process ends.
+Its last line on stdout is an `error` line with code `changes_refused` and
+no `id`, with `status`, the HTTP status (401, 403 or 404), or, for a stream
+that the service closed, `reason`, the word of its close (such as
+`team_membership_not_current`):
+
+```json
+{"type":"error","code":"changes_refused","status":403,"message":"..."}
+```
+
+Its exit code is 77 (sysexits' EX_NOPERM), which no other end of the
+process has: start it again no sooner than a minute later, or when the
+person's sign-in or membership changes. Other failures of the stream are
+retried by the process itself. A refusal that passes by itself, such as a
+403 or 404 for some seconds while the service is replaced, also ends the
+process with 77; the next start after it then succeeds.
 
 A `synced` line carries a cursor after the
 preceding mail rows have been written to the program. Store it with those
