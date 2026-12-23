@@ -237,7 +237,7 @@ func TestParentLineHiddenFromReaders(t *testing.T) {
 	}
 
 	// formatMailShowResponse hides agent parent lines and keeps person's line.
-	showText := formatMailShowResponse(&awid.InboxResponse{Messages: visible}, "")
+	showText := formatMailShowResponse(&awid.InboxResponse{Messages: visible}, "", mailSelection{})
 	if !strings.Contains(showText, "(2 messages)") || strings.Contains(showText, testParentUUID1) || strings.Contains(showText, "invalid-still-hidden") || !strings.Contains(showText, testParentUUID2) {
 		t.Fatalf("unexpected mail show text:\n%s", showText)
 	}
