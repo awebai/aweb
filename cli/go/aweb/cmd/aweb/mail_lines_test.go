@@ -10,6 +10,12 @@ import (
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
+// Two conversation IDs that a test names as parents.
+const (
+	testParentUUID1 = "11111111-2222-4333-8444-555555555555"
+	testParentUUID2 = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+)
+
 // plainMailOf is a signed plain mail of a thread, as threadMailOf is an act.
 func plainMailOf(id string, from, to threadIdentity, body string) awid.InboxMessage {
 	payload := awid.CanonicalJSON(&awid.MessageEnvelope{

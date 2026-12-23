@@ -35,15 +35,10 @@ func newMailThreadsCmd() *cobra.Command {
 				return err
 			}
 			defer c.Close()
-			resp, err := c.ListConversationsWithParams(ctx, awid.ConversationListParams{
-				Limit:            limit,
-				Cursor:           strings.TrimSpace(cursor),
-				ConversationType: "mail",
-			})
+			resp, err := listMailThreads(ctx, c, limit, cursor)
 			if err != nil {
 				return err
 			}
-			readEncryptedThreadTitles(ctx, c, resp)
 			states := map[string]threadState{}
 			if withState {
 				answer, err := readThreads(ctx, c, resp)
@@ -83,6 +78,22 @@ func newMailThreadsCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&withState, "state", false, "Say what each thread's questions have come to, which reads the whole of each")
 	addPersonFlags(cmd, &human, &humanDomain, "List")
 	return cmd
+}
+
+// listMailThreads is one page of the mail threads, as the service lists them,
+// with the title of an encrypted thread read from its first message. It reads
+// no thread whole.
+func listMailThreads(ctx context.Context, c messaging, limit int, cursor string) (*awid.ConversationsResponse, error) {
+	resp, err := c.ListConversationsWithParams(ctx, awid.ConversationListParams{
+		Limit:            limit,
+		Cursor:           strings.TrimSpace(cursor),
+		ConversationType: "mail",
+	})
+	if err != nil {
+		return nil, err
+	}
+	readEncryptedThreadTitles(ctx, c, resp)
+	return resp, nil
 }
 
 // readEncryptedThreadTitles is aw's (cli/go/cmd/aw/mail.go): an end-to-end
