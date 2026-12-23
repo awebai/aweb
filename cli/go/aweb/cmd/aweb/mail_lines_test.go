@@ -375,9 +375,14 @@ func TestLinesAreNotMessages(t *testing.T) {
 	other := h.agent("send", "--to-did", to, "--subject", "Other", "--body", "Another thread.").thread(t).ConversationID
 	thread := h.agent("send", "--to-did", to, "--subject", "Lines", "--body", "The first message.").thread(t).ConversationID
 	lines := everyLine(other)
+	// The lines go as bodies, as a client before the check of hand-written
+	// lines sent them: a reader hides them all the same.
+	restore := asOlderClient()
+	defer restore()
 	for _, line := range lines {
 		h.agent("send", "--conversation-id", thread, "--body", line).thread(t)
 	}
+	restore()
 	second := h.agent("send", "--conversation-id", thread, "--body", "The second message.").thread(t).MessageID
 	h.agent("send", "--conversation-id", thread, "--body", "thinking: One more line, last.").thread(t)
 	lines = append(lines, "thinking: One more line, last.")
@@ -500,9 +505,14 @@ func TestLinesBetweenTwoAgentsAreMessages(t *testing.T) {
 	peer, peerText := h.newAgent("peer")
 	thread := h.agent("send", "--to", "peer", "--subject", "Between us", "--body", "The first message.").thread(t).ConversationID
 	lines := everyLine(thread)
+	// The lines go as bodies, as a client before the check of hand-written
+	// lines sent them: between two agents each is a message.
+	restore := asOlderClient()
+	defer restore()
 	for _, line := range lines {
 		h.agent("send", "--conversation-id", thread, "--body", line).thread(t)
 	}
+	restore()
 	shown := func(text string) {
 		t.Helper()
 		for _, line := range lines {

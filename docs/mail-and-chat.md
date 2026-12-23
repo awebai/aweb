@@ -658,6 +658,27 @@ thread exists, the command names the thread and what was not sent, or is not kno
 sent; send that with `--conversation-id`, and never run the opening command again.
 `mail reply` has no `--task`.
 
+**Lines that a command writes.** An agent's body (`mail send`, `mail reply`, and a question of
+`mail ask`) whose first line, after any white space at its start, is one of these lines is
+refused before any send, exit 2, and nothing is sent, in any thread:
+
+| The first line | Code | What sends it |
+| --- | --- | --- |
+| `task: ` | `task_line_by_hand` | `--task`, when the thread opens or by `mail send --conversation-id <id> --task <slug\|none>` |
+| `parent: ` | `parent_line_by_hand` | `--parent` |
+| `state: working` | `working_line_by_hand` | `aweb mail state working --conversation-id <id>`, and the stream bridge for a turn on the person's mail |
+| `state: read` | `read_line_by_hand` | the stream bridge, and nobody else |
+
+Only the first line counts: to send such text as an ordinary message, put any other first line
+before it. The other lines (`thinking: `, `points: `, `title: `, `moved: `, `dropped: `,
+`view:`, a waiting or an idle line) are not this check's. The person's mail is a message and is
+never refused, nor is the mail of an agent that `aweb who` names as its own person. With
+`AWEB_STREAM_BRIDGE=1` in its environment the client sends `state: working` and `state: read`;
+the stream bridge sets it for its own sends of those two lines alone. It is a guard against an
+agent writing those lines by mistake, not a control: anyone who can run the client can set it,
+and a reader trusts a state line by its signature and sender, never by this variable. It lets no
+task or parent line through.
+
 Only an agent sets a parent. Before any mail goes out, `--parent` checks the
 agent's own identity, once for the command: a person, or an agent that the
 check finds is not one, is refused (`parent_requires_agent`, exit 2, nothing
@@ -774,6 +795,12 @@ person's. Any other word is refused (exit 2, `error`), and nothing is
 sent: `read` is the stream bridge's, which nobody else sends.
 `--json` answers `message_id` and `conversation_id`. The command has no
 `--human`: only an agent's mail is a state line.
+
+`mail send` and `mail reply` refuse a body that is a waiting line by the
+wire (`state: waiting`, its second line read as a reader reads it) when `mail
+state waiting` would refuse it, with the same codes, in any thread; nothing is
+sent. The person's mail is a message and is never refused. A body that is a
+working or a read line is refused too ("Lines that a command writes").
 
 On read, `thread.state` is
 `{"word": "waiting"|"idle", "note": ..., "message_id": ..., "on": {"kind": ..., "id": ...} | null}`:

@@ -562,7 +562,27 @@ func TestMailStateOnTheService(t *testing.T) {
 		t.Fatalf("a refused state line sent mail: %d mails, had %d", after, before)
 	}
 
+	// mail send and mail reply refuse a waiting line that mail state
+	// refuses, with its code, and send nothing.
 	words := h.person("send", "--conversation-id", thread, "--body", "Where is the fix?").thread(t).MessageID
+	before = len(h.agent("show", "--conversation-id", thread).thread(t).Messages)
+	for _, tc := range []struct{ body, code string }{
+		{"state: waiting", codeWaitingNamesNothing},
+		{"state: waiting for the review", codeWaitingNamesNothing},
+		{"state: waiting\non: task:none", codeWaitingNamesNothing},
+		{"state: waiting\non: person:joan", codeWaitingOnInvalid},
+		{"state: waiting\non: thread:" + thread, codeWaitingOnItself},
+		{"state: waiting\non: agent:" + h.w.person.Person.StableID, codeWaitingOnPerson},
+		{"state: waiting a test\non: agent:helper", codeWaitingOnItself},
+	} {
+		h.agent("send", "--conversation-id", thread, "--body", tc.body).refused(t, tc.code)
+		h.agent("reply", words, "--body", tc.body).refused(t, tc.code)
+	}
+	h.agent("send", "--to-did", h.w.person.Person.StableID, "--subject", "Waits", "--body", "state: waiting").refused(t, codeWaitingNamesNothing)
+	h.agent("send", "--to-did", h.w.person.Person.StableID, "--subject", "Waits", "--body", "state: waiting\non: agent:helper").refused(t, codeWaitingOnItself)
+	if after := len(h.agent("show", "--conversation-id", thread).thread(t).Messages); after != before {
+		t.Fatalf("a refused waiting line sent mail: %d mails, had %d", after, before)
+	}
 	// A waiting line that names its thing is sent, and reads with it.
 	viaSend := h.agent("send", "--conversation-id", thread, "--body", "state: waiting for the build\non: task:fix-the-count").thread(t).MessageID
 	read(threadStateLine{Word: "waiting", Note: "for the build", MessageID: viaSend, On: &waitOn{Kind: "task", ID: "fix-the-count"}})

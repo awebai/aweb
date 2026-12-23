@@ -136,6 +136,18 @@ func newMailSendCmd() *cobra.Command {
 			if task != "" && c.person != nil {
 				return usage("--task is only for an agent's identity")
 			}
+			into := strings.TrimSpace(f.conversationID)
+			if targetKind != "conversation" {
+				into = unknownConversation
+			}
+			if !bodyless {
+				if err := checkHandLine(ctx, c, text, into); err != nil {
+					return err
+				}
+			}
+			if err := checkMailStateLine(ctx, c, text, into); err != nil {
+				return err
+			}
 			c.describeMail(targetValue, f.subject, text)
 			req := &awid.SendMessageRequest{
 				Subject:        f.subject,
