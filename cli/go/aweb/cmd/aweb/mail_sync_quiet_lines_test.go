@@ -295,3 +295,81 @@ func TestMailSyncQuietLinesOfABurstWaitOnce(t *testing.T) {
 		t.Fatalf("%d quiet lines came after %s; want one hold of %s", burst, took, hold)
 	}
 }
+
+// oldClientCursor is the cursor that the client of before the quiet lines
+// (27fc7362) wrote for this scope, after a catch-up whose newest mail was at
+// minute 41.
+const oldClientCursor = "s1.b9e091518a4a462e.hpa8qcglxc"
+
+// A sync of before the quiet lines ran beside agents that already sent them,
+// went on with its catch-ups, and is replaced by this one. The first catch-up
+// from its cursor prints each quiet line that the old one did not see, however
+// long the two ran side by side; the next start reads nothing whole again.
+func TestMailSyncStartsFromAnOldClientsCursorWithItsMissedLines(t *testing.T) {
+	scope := syncCursorScope("did:aw:person", "example.com", "admin:example.com")
+	at, ok := parseSyncCursor(oldClientCursor, scope)
+	if !ok || !at.Equal(syncTime(syncTestTime(41))) || !cursorBeforeLines(oldClientCursor) {
+		t.Fatalf("the old client's cursor reads as %s, %v", at, ok)
+	}
+	src := &quietService{threadLines: true, syncReaderFake: syncReaderFake{mails: []awid.InboxMessage{
+		syncMailAt("waits-1", quietWaits, 0, awid.Verified),
+		syncMailAt("works-1", quietWorks, 1, awid.Verified),
+		syncMailAt("still-1", quietStill, 2, awid.Verified),
+		// Half an hour before the old sync's last catch-up, and seconds.
+		quietMailAt("works-2", quietWorks, "state: waiting | the tests", 10),
+		quietMailAt("waits-2", quietWaits, "state: waiting | an answer", 40),
+		quietMailAt("waits-3", quietWaits, "points: update\n\n- [ ] The tests", 40),
+		syncMailAt("recent-1", quietRecent, 41, awid.Verified),
+	}}}
+	start := func(cursor string) (*mailSync, []string) {
+		t.Helper()
+		s, out, _ := testSync()
+		s.scope, s.linesDue = scope, true
+		if !s.takeCursor(cursor) {
+			t.Fatalf("the cursor %s is refused", cursor)
+		}
+		if err := s.catchUp(context.Background(), src); err != nil {
+			t.Fatal(err)
+		}
+		var printed []string
+		for id := range mailTexts(out) {
+			printed = append(printed, id)
+		}
+		slices.Sort(printed)
+		return s, printed
+	}
+	s, printed := start(oldClientCursor)
+	if want := []string{"recent-1", "waits-1", "waits-2", "waits-3", "works-1", "works-2"}; !slices.Equal(printed, want) {
+		t.Fatalf("the start after the old client printed the mails %v; want %v", printed, want)
+	}
+	if cursorBeforeLines(s.cursor) {
+		t.Fatalf("the new cursor %s looks like the old client's", s.cursor)
+	}
+	if _, printed = start(s.cursor); !slices.Equal(printed, []string{"recent-1", "waits-2", "waits-3"}) {
+		t.Fatalf("the next start printed the mails %v; want only those of the last minutes", printed)
+	}
+}
+
+// The unread count of a thread is of its messages alone, on a service that
+// left the quiet lines out of its count and on one that counts them: a typed
+// line is not taken off two times, and a line of an older client, which has no
+// field, is taken off here.
+func TestUnreadCountLeavesOutEachLineOnce(t *testing.T) {
+	mails := []awid.InboxMessage{
+		syncMailAt("message", quietWaits, 0, awid.Verified),
+		noticeMailOf("older-client", quietWaits, "state: working", "", awid.Verified),
+		quietMailAt("typed", quietWaits, "state: idle", 2),
+	}
+	isLine := func(mail awid.InboxMessage) bool { return rowLineKey(mail) != "" }
+	for _, tc := range []struct {
+		service       string
+		quietExcluded bool
+		counted       int
+	}{{"with thread lines", true, 2}, {"with none", false, 3}} {
+		item := awid.ConversationItem{UnreadCount: tc.counted}
+		applyVisibleThreadSummary(&item, mails, isLine, threadIdentity{}, tc.quietExcluded)
+		if item.UnreadCount != 1 {
+			t.Errorf("a service %s: %d unread; want the one message", tc.service, item.UnreadCount)
+		}
+	}
+}

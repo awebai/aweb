@@ -689,7 +689,9 @@ sends plaintext only, as a person does.
 3. `{"type":"synced","cursor":"…"}`: the copy is whole up to here. The cursor
    is at most 200 characters, and means something only to this command, for
    this person in this team. A start with the newest cursor reads again from
-   2 minutes before it, so a mail line can come two times.
+   2 minutes before it, so a mail line can come two times. After the cursor
+   of a client of before the quiet lines (6), the first catch-up also reads
+   each thread that has one whole, because that client printed none of them.
 4. Then it goes on: every line of `aweb events stream --json` as that command
    prints it (`connected`, `actionable_mail`, `message_draft`, `keepalive`,
    …), except what nobody checked of an `actionable_mail` line (below), and

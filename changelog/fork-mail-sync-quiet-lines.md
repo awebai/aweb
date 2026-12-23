@@ -5,5 +5,7 @@
   of before this release does not see them there: **a program that keeps a
   person's mail needs this client before the person's agents send with it.** The
   `mail` line of such a mail is the same as before. A start with `--since` reads
-  the whole list of threads, one request for each 100 threads. On a service with
+  the whole list of threads, one request for each 100 threads. The first
+  start after an older client prints the quiet lines that the older one missed,
+  from that client's own cursor. On a service with
   no thread lines nothing changes.

@@ -255,6 +255,9 @@ type mailSync struct {
 	// follower may have missed some (askLines). linesAlways, that every
 	// catch-up does: the follower has stopped. Both under mu.
 	linesDue, linesAlways bool
+	// beforeLines says that the program's cursor is of a client that did not
+	// know quiet lines, until a catch-up has read them.
+	beforeLines bool
 
 	arrived chan syncArrival
 	asked   chan struct{}
@@ -363,12 +366,8 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 	}
 	s.team = m.Service.Team
 	s.scope = syncCursorScope(s.person.ID, s.person.Domain, s.team)
-	if since = strings.TrimSpace(since); since != "" {
-		at, ok := parseSyncCursor(since, s.scope)
-		if !ok {
-			fmt.Fprintln(s.errOut, "aweb mail sync: --since is not a cursor of this person and team; catching up on everything")
-		}
-		s.since, s.newest = at, at
+	if since = strings.TrimSpace(since); since != "" && !s.takeCursor(since) {
+		fmt.Fprintln(s.errOut, "aweb mail sync: --since is not a cursor of this person and team; catching up on everything")
 	}
 	if !s.emit(syncReadyLine{Type: "ready", V: mailSyncVersion, Team: s.team}) {
 		m.Close()
@@ -828,7 +827,9 @@ func (s *mailSync) syncedCursor() string {
 // its points. So when lines are due, the list is read to its end, one request
 // for each mailSyncListPage threads, and each thread with news of that kind is
 // read (lineNews). Between two such catch-ups the notice follower prints the
-// lines, from where its last stream ended.
+// lines, from where its last stream ended. After a cursor of a client that did
+// not know quiet lines (cursorBeforeLines), the first catch-up reads each
+// thread that has one whole.
 func (s *mailSync) readThreads(ctx context.Context, r syncReader) (err error) {
 	s.mu.Lock()
 	lines := s.linesDue || s.linesAlways
@@ -864,13 +865,19 @@ func (s *mailSync) readThreads(ctx context.Context, r syncReader) (err error) {
 				// A legacy mail in no conversation is no thread.
 				continue
 			}
+			// A client that did not know quiet lines printed none of this
+			// thread, whatever its cursor says: the thread is read whole.
+			from := floor
+			if s.beforeLines && thread.NewestLineAt != "" {
+				from = time.Time{}
+			}
 			activity := syncTime(thread.LastMessageAt)
 			if activity.After(newest) {
 				newest = activity
 			}
 			if !floor.IsZero() && !activity.IsZero() && activity.Before(floor) {
 				older = true
-				if !lines || !lineNews(thread, floor) {
+				if !from.IsZero() && (!lines || !lineNews(thread, floor)) {
 					// Its mails are not read: its title is the one that the
 					// process checked, or none.
 					if !past && !s.threadLine(thread) {
@@ -879,7 +886,7 @@ func (s *mailSync) readThreads(ctx context.Context, r syncReader) (err error) {
 					continue
 				}
 			}
-			at, err := s.readThread(ctx, r, thread, floor)
+			at, err := s.readThread(ctx, r, thread, from)
 			if err != nil {
 				return err
 			}
@@ -892,7 +899,7 @@ func (s *mailSync) readThreads(ctx context.Context, r syncReader) (err error) {
 			break
 		}
 	}
-	s.newest = newest
+	s.newest, s.beforeLines = newest, false
 	return nil
 }
 
@@ -1472,10 +1479,31 @@ func syncSendFailure(err error) string {
 	return syncUnknownOutcome
 }
 
-// A cursor is "s1.", the scope, ".", and a time: the microseconds since 1970
+// A cursor is "s3.", the scope, ".", and a time: the microseconds since 1970
 // of the newest activity that a catch-up printed, in base 36. The scope is 16
 // hexadecimal digits of the SHA-256 of the person's ID, their domain and the
-// team, so a cursor is used only for the copy that it was made for.
+// team, so a cursor is used only for the copy that it was made for. A client
+// that did not know quiet thread lines wrote "s1.": everything up to its time
+// is in the copy but such lines (cursorBeforeLines). "s2." is upstream's.
+
+const (
+	syncCursorForm            = "s3"
+	syncCursorFormBeforeLines = "s1"
+)
+
+// takeCursor starts the process from the program's cursor since. It returns
+// false for one that is not of this person and team, and starts from nothing.
+func (s *mailSync) takeCursor(since string) bool {
+	at, ok := parseSyncCursor(since, s.scope)
+	s.since, s.newest, s.beforeLines = at, at, ok && cursorBeforeLines(since)
+	return ok
+}
+
+// cursorBeforeLines says that a client that did not know quiet thread lines
+// made cursor, which parseSyncCursor took.
+func cursorBeforeLines(cursor string) bool {
+	return strings.HasPrefix(cursor, syncCursorFormBeforeLines+".")
+}
 
 func syncCursorScope(personID, personDomain, team string) string {
 	sum := sha256.Sum256([]byte(strings.TrimSpace(personID) + "\x00" + strings.TrimSpace(personDomain) + "\x00" + strings.TrimSpace(team)))
@@ -1487,7 +1515,7 @@ func syncCursor(scope string, newest time.Time) string {
 	if !newest.IsZero() {
 		micros = newest.UnixMicro()
 	}
-	return "s1." + scope + "." + strconv.FormatInt(micros, 36)
+	return syncCursorForm + "." + scope + "." + strconv.FormatInt(micros, 36)
 }
 
 // parseSyncCursor is the time of cursor, for scope. A cursor of another
@@ -1498,7 +1526,7 @@ func parseSyncCursor(cursor, scope string) (at time.Time, ok bool) {
 		return time.Time{}, false
 	}
 	parts := strings.Split(cursor, ".")
-	if len(parts) != 3 || parts[0] != "s1" || parts[1] != scope {
+	if len(parts) != 3 || (parts[0] != syncCursorForm && parts[0] != syncCursorFormBeforeLines) || parts[1] != scope {
 		return time.Time{}, false
 	}
 	micros, err := strconv.ParseInt(parts[2], 36, 64)
