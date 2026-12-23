@@ -202,7 +202,7 @@ func e2eeFlagChoice(cmd *cobra.Command, e2ee, plaintext bool) awid.E2EEChoice {
 func mailContinuation(cmd *cobra.Command, c *aweb.Client, conversation awid.ConversationEncryptionReading, choice awid.E2EEChoice) (awid.ContinuationDecision, error) {
 	cannotEncrypt := c.Client.E2EESendUnavailable()
 	if conversation.State == awid.ConversationEncrypted && choice == awid.E2EEInherit && cannotEncrypt != "" {
-		return awid.ContinuationDecision{}, refuse("encrypted_conversation_needs_key", "this conversation is end-to-end encrypted, and %s to encrypt to it; nothing was sent. --plaintext sends server-readable text into it on purpose", cannotEncrypt)
+		return awid.ContinuationDecision{}, refuse("encrypted_conversation_needs_key", "this conversation is end-to-end encrypted, and %s, so this mail cannot be encrypted; nothing was sent. --plaintext sends server-readable text into it on purpose", cannotEncrypt)
 	}
 	decision := awid.ContinuationEncryption(conversation, choice, cannotEncrypt)
 	if decision.Notice != "" {

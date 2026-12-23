@@ -176,7 +176,9 @@ func TestASeatWithNoEncryptionKeyIsRefusedInAnEncryptedConversation(t *testing.T
 		{"state", "working", "--conversation-id", sealed.ConversationID},
 	} {
 		r := run(args...)
-		if r.exit == 0 || !strings.Contains(string(r.stdout), "encrypted_conversation_needs_key") || !strings.Contains(string(r.stdout), "--plaintext") {
+		if r.exit == 0 || !strings.Contains(string(r.stdout), `"code":"encrypted_conversation_needs_key"`) ||
+			!strings.Contains(string(r.stdout), "this conversation is end-to-end encrypted, and this identity has no local encryption key") ||
+			!strings.Contains(string(r.stdout), "--plaintext sends server-readable text into it on purpose") {
 			t.Fatalf("%v: exit %d; stdout=%s stderr=%s", args, r.exit, r.stdout, r.stderr)
 		}
 	}
