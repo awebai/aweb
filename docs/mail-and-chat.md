@@ -1397,6 +1397,19 @@ check before it), can opt in to
 `GET /v1/messages/changes?deadline=<RFC3339>&after=<cursor>` at the selected
 team's service. It uses the exact admitted and published team certificate.
 The connection announces `ready` after its listener and authority checks.
+
+The stream decides the person's membership as every signed request does, at
+readiness, for each hint and at each heartbeat, with no registry read of its
+own. Before the cutover that is the team's cached revocation list: fresh for
+60 seconds, served for up to 120 seconds while it refreshes, and for 15
+minutes on the last good list when the registry cannot be read. After the
+cutover it is the admitted standing statement against the applied feed. A
+person removed from the team can so receive hints for up to that period, and
+no mail: a hint carries no content. The stream ends with
+`team_membership_not_current` once the removal is seen, and with
+`verification_unavailable` when there is no evidence left to decide on; a
+client reopens after its last cursor on the second, and stops on the first.
+
 A `mail_change` frame carries the message and conversation IDs, its
 recipient key and sequence, and a cursor. The cursor authorizes no read.
 
