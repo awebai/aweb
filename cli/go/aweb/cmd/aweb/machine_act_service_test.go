@@ -567,7 +567,42 @@ func TestAMachineGivesItsAnswersWithinTheCallsBound(t *testing.T) {
 	if one := round("the unconfirmed one alone", 7*time.Second); len(one) != 1 || one[0].RequestID != stuck {
 		t.Fatalf("with one unconfirmed gave %v", ids(one))
 	}
+
+	// An answer the machine does not keep is given in exactly one call,
+	// confirmed or not: a refusal before the act is proved its owner's,
+	// which has the act's request_id, and the answer to bytes that are no
+	// act, which has none. Listed again, the act is answered again.
+	_, forger, err := awid.GenerateKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	forged := w.signed(forger, w.start(nil))
+	unread := signedMachineAct{Act: "not an act", Signature: forged.Signature}
+	once := func(given []awid.MachineActAnswer) (refusals, unreadable int) {
+		for _, answer := range given {
+			switch {
+			case answer.Code == awid.MachineActSignatureInvalid && answer.RequestID != "":
+				refusals++
+			case answer.Code == awid.MachineActMalformed && answer.RequestID == "":
+				unreadable++
+			case answer.RequestID != stuck:
+				t.Fatalf("gave %+v", answer)
+			}
+		}
+		return refusals, unreadable
+	}
+	for listing := 0; listing < 2; listing++ {
+		relay.set(func(r *actRelay) { r.acts = []signedMachineAct{forged, unread} })
+		round("with two acts it refuses unproved", 0)
+		relay.set(func(r *actRelay) { r.acts = nil })
+		if refusals, unreadable := once(round("the call that gives the two refusals", 7*time.Second)); refusals != 1 || unreadable != 1 {
+			t.Fatalf("listing %d: gave %d refusals with a request_id and %d without", listing, refusals, unreadable)
+		}
+		if refusals, unreadable := once(round("the call after, neither confirmed", 7*time.Second)); refusals != 0 || unreadable != 0 {
+			t.Fatalf("listing %d: an answer the machine does not keep was given again", listing)
+		}
+	}
 	if ran := w.runs(); ran != nil {
-		t.Fatalf("describes and refused stops ran %q", ran)
+		t.Fatalf("describes and refused acts ran %q", ran)
 	}
 }

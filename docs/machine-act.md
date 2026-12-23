@@ -310,10 +310,13 @@ and the service confirmed at least one of those it carried, the machine calls
 again at once; otherwise it waits as after any call. The service refuses a
 call over either bound whole, with 413 `call_too_large`, and keeps nothing
 from it. The service confirms each
-answer it carried and handled, whether or not it kept it; an answer it did
-not confirm is sent again. An answer with no `request_id` (to bytes the
-machine could not read as an act) cannot be confirmed: the machine gives it
-in one call and does not keep it.
+answer it carried and handled, whether or not it kept it; an answer the
+machine keeps and the service did not confirm is sent again. An answer the
+machine does not keep is given in exactly one call and is not sent again,
+confirmed or not: a refusal at checks 1 to 6, which is given anew only if
+the service lists the act again, and the answer to bytes the machine could
+not read as an act, which has no `request_id` and so cannot be confirmed.
+When the bound leaves such an answer out of a call, it goes in the next.
 
 ## The act service record
 
