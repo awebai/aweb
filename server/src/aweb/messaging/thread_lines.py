@@ -19,7 +19,7 @@ from aweb.human_kind import human_predicate_sql
 
 _UUID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 _SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
-_STATES = {"working", "waiting", "idle"}
+_STATES = {"working", "waiting", "idle"}  # and "read", a receipt (below)
 _TITLE, _TEXT = 60, 120
 
 # The keys whose newest line holds: the service keeps a pointer to each.
@@ -84,6 +84,10 @@ def thread_line_key(fields: dict[str, Any]) -> str | None:
         valid = names == {"key"}
     elif key == "parent":
         valid = names == {"key", "value"} and (value is None or _uuid(value))
+    elif key == "state" and value == "read":
+        # The stream bridge's receipt for one message: it names the message
+        # and says nothing more.
+        valid = names == {"key", "value", "answers"} and _uuid(line["answers"])
     elif key == "state":
         valid = (
             "value" in names
@@ -171,8 +175,23 @@ async def quiet_line_key(
     return None
 
 
+def holds(fields: dict[str, Any]) -> bool:
+    """Whether a quiet line's newest one holds for its key.
+
+    A read state is a receipt for one message, no state of the thread: it
+    is quiet, and never the line that the service points at for state.
+    """
+    line = fields.get("thread_line") or {}
+    if line.get("key") == "state" and line.get("value") == "read":
+        return False
+    return line.get("key") in POINTED_KEYS
+
+
 async def record_thread_line(db, *, conversation_id, key, message_id, created_at):
-    """Point at this line when it is its key's newest in the thread."""
+    """Point at this line when it is its key's newest in the thread.
+
+    The caller checks holds() first.
+    """
     if key not in POINTED_KEYS:
         return
     await db.execute(

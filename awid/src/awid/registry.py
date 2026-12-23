@@ -889,10 +889,6 @@ class RegistryClient:
             and canonical_server_origin(self.registry_url) == DEFAULT_AWID_REGISTRY_URL
         )
 
-    async def registry_url_for_domain(self, domain: str) -> str:
-        """The registry origin this client selects for a domain's records."""
-        return await self._registry_url_for_domain(domain)
-
     async def _registry_url_for_domain(self, domain: str) -> str:
         if self.domain_registry_resolver is not None:
             return canonical_server_origin(await self.domain_registry_resolver(domain))
