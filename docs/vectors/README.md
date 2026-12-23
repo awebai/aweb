@@ -688,6 +688,9 @@ The `aweb.hooks` catalog, version 1 (aweb-acgh.16.1; contract in
 firing class, producer kinds, audit-critical rule and precedence. It holds each
 hook's flat payload allowlist: value types with patterns and bounds, required
 fields, enums (including the 36 `post-secret-use-hook` refusal codes), the
+optional `answering_person` of a secret-use or governance event (a `did:aw`,
+`no_person`, `not_known` or `could_not_check`, with a case for each and
+refusals for any other string), the
 conditional rules, each `post-governance-hook` act's fixed direction, every
 `post-mutation-hook` type with its own fields, and the `post-command-hook`
 command classes with their local effects. Positive cases validate. Each
