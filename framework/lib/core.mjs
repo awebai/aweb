@@ -5736,11 +5736,7 @@ ${task.trim() ? `\n## Task\n\n${task.trim()}\n` : "\nNo task was provided at spa
       policy: { childSpawns: ownChildPolicy },
       // Feature top-level-threads: the spawned soul's `threads.topLevel`, true or false, only when its file
       // has the key (lib/top-level-threads.mjs): with none, no record, which reads as not known. Status rows
-<<<<<<< HEAD
       // say it, and `instance upgrade --members` keeps it the soul's.
-=======
-      // say it.
->>>>>>> origin/one-organisation
       ...(declaredTopLevelThreads(o.prepared?.soulEntry?.definition) !== null ? { topLevelThreads: declaredTopLevelThreads(o.prepared.soulEntry.definition) } : {}),
       // The souls of the agent's team that may hold top-level threads, sorted, when its organisation's file
       // lists that team and every soul the team offers was read (lib/team-souls.mjs); no key otherwise. The
