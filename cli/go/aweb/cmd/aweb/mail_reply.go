@@ -97,6 +97,12 @@ func newMailReplyCmd() *cobra.Command {
 			if conversationID == "" {
 				return fmt.Errorf("message %s is legacy mail without a conversation; send a new message instead", messageID)
 			}
+			if err := checkHandLine(ctx, c, text, conversationID); err != nil {
+				return err
+			}
+			if err := checkMailStateLine(ctx, c, text, conversationID); err != nil {
+				return err
+			}
 			// A reply takes its encryption from its conversation, as mail send
 			// --conversation-id does: a plaintext mail in a conversation that
 			// holds an encrypted one is answered encrypted.
