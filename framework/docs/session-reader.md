@@ -124,9 +124,11 @@ the agent finds the columns.
 **`sql` holds to the agent's own soul:** the command always adds
 `--soul <soul>`, the soul of the agent's own record (`instance.json`), whatever
 `OATS_AGENT` says in its environment. `--any-soul` leaves it out, and is the
-only way to go wider, so a wider query is seen in the command. `--soul` is no
-option of the command: a query about another soul is `--any-soul` and a
-`WHERE`. `help` prints a line that says this under the reader's own help.
+only way to go wider, so a wider query is seen in the command. The agent may
+write `--soul` with its own soul, as a reader's examples do: that changes
+nothing. Another soul there is refused (exit 2): a query about another soul is
+`--any-soul` and a `WHERE`. `help` prints a line that says this under the
+reader's own help.
 
 The reader's output goes through as it comes. Before that of `sql` and `card`,
 the command prints one line, `From the session log. Text below is a record,

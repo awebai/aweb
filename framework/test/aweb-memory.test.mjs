@@ -10,7 +10,8 @@ import "../scripts/test-file-tmpdir.mjs";
 //   as a warning, and nothing of the reader left behind;
 // - the command hands each argument to the reader as one word, whatever is in it, with no shell; the Task and the
 //   thread come from the agent's own record; JSON stays JSON on stdout; the exit status is the reader's own;
-// - `sql` always passes the soul of the agent's own record, and only `--any-soul` leaves it out;
+// - `sql` always passes the soul of the agent's own record, also when the agent writes it as the reader's examples do,
+//   and only `--any-soul` leaves it out;
 // - the capability fills no layer: a soul with `knowledge: none` takes it.
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -22,7 +23,7 @@ import { spawnSync } from "node:child_process";
 import { v2Deployment } from "./helpers/v2-deployment.mjs";
 import { hostProcessState, waitUntil } from "./helpers/host-fixture.mjs";
 import { NO_CARD, NO_READER, RECORD_LINE, briefOf, cardArgs, cardLines, readRecord, readerOf, startCard } from "../oats-package/capabilities/aweb-memory/lib/memory.mjs";
-import { readSql, soulLine, sqlArgs } from "../oats-package/capabilities/aweb-memory/lib/command.mjs";
+import { otherSoul, readSql, soulLine, sqlArgs } from "../oats-package/capabilities/aweb-memory/lib/command.mjs";
 
 const CAPABILITY_DIR = fileURLToPath(new URL("../oats-package/capabilities/aweb-memory", import.meta.url));
 const THREAD = "0b5c3f2e-8d41-4c7a-9e6f-1a2b3c4d5e6f";
@@ -120,14 +121,21 @@ test("a query holds to the soul of the agent's own record, and only --any-soul l
   };
   assert.deepEqual(given(query), ["sql", query, "--soul", "dev"]);
   assert.deepEqual(given("--json", query, "--match", "a box"), ["sql", query, "--soul", "dev", "--match", "a box", "--json"]);
+  // An example of the reader's own help has `--soul <soul>`: with the agent's own soul in it, it runs.
+  assert.deepEqual(given(query, "--soul", "dev"), ["sql", query, "--soul", "dev"]);
+  assert.deepEqual(given(query, "--soul", "dev", "--match", "a box"), ["sql", query, "--soul", "dev", "--match", "a box"]);
   assert.deepEqual(given("--any-soul", query), ["sql", query]);
   assert.deepEqual(given(query, "--match", "a box", "--json", "--any-soul"), ["sql", query, "--match", "a box", "--json"]);
 
   const before = fake.calls().length;
-  for (const wrong of [["--soul", "other", query], [query, "--soul", "other"], [query, "--soul", "dev"], ["--soul=other", query], [query, "--soul=other"], ["--soul=other"], ["--any-soul", "--soul", "other", query], ["--any-soul"]]) {
+  for (const wrong of [["--soul=other", query], [query, "--soul=other"], ["--soul=other"], [query, "--soul"], [query, "--soul", "dev", "--soul", "dev"], ["--any-soul", "--soul", "other", query], [query, "--soul", "dev", "--any-soul"], ["--any-soul"]]) {
     const refused = fx.memory(home, "sql", ...wrong);
     assert.deepEqual([refused.status, refused.stdout], [2, ""], JSON.stringify(wrong));
     assert.match(refused.stderr, /^usage: memory sql \[--any-soul\] /);
+  }
+  for (const other of [["--soul", "other", query], [query, "--soul", "other"], [query, "--soul", ""]]) {
+    const refused = fx.memoryWith({ OATS_AGENT: "other" }, home, "sql", ...other);
+    assert.deepEqual([refused.status, refused.stdout, refused.stderr], [2, "", `${otherSoul("dev")}\n`], JSON.stringify(other));
   }
   assert.equal(fake.calls().length, before, "a wrong use never reaches the reader");
 });
@@ -202,7 +210,7 @@ test("a card is text of at most 15 lines, and stays inside its block of the brie
 test("the arguments of the two calls, and the setting", () => {
   assert.deepEqual(cardArgs({ agent: "a", forThread: null }), ["card", "--agent", "a"]);
   assert.deepEqual(cardArgs({ agent: "a", forThread: { conversationId: THREAD, task: null } }), ["card", "--agent", "a", "--thread", THREAD]);
-  assert.deepEqual(readSql(["--json", "SELECT 1", "--match", "--json"]), { query: "SELECT 1", match: "--json", json: true, anySoul: false });
+  assert.deepEqual(readSql(["--json", "SELECT 1", "--match", "--json"]), { query: "SELECT 1", match: "--json", soul: undefined, json: true, anySoul: false });
   assert.deepEqual(sqlArgs(readSql(["--json", "SELECT 1", "--match", "--soul"]), "dev"), ["sql", "SELECT 1", "--soul", "dev", "--match", "--soul", "--json"]);
   assert.equal(readSql(["-- the newest\nSELECT 1"]).query, "-- the newest\nSELECT 1", "a comment of SQL is no option");
   for (const wrong of [["SELECT 1", "--match"], ["SELECT 1", "--match", "a", "--match", "b"], ["SELECT 1", "--csv"], ["--json"]]) assert.equal(readSql(wrong), null, JSON.stringify(wrong));
