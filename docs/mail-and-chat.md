@@ -1516,6 +1516,9 @@ AWID resolves global identity/address and membership facts. Aweb applies the
 recipient's delivery policy and stores the conversation. Same-team membership
 is normal delivery authority for `team_and_contacts`; cross-team delivery may
 require an open inbound mode or an exact active identity-bound contact.
+Same-team delivery authority reads membership through the registry's cached
+certificate standing, so a member removed in the last 60 seconds, at most 120,
+may still receive same-team mail.
 
 For a plaintext send to a concrete address, the client's configured registry
 serves its own address domain. For another domain, the client discovers the
