@@ -175,10 +175,27 @@ type harnessLogin struct {
 	end     context.CancelFunc
 	done    chan struct{}
 
-	mu        sync.Mutex
-	state     string
-	signedIn  *bool
+	mu       sync.Mutex
+	state    string
+	signedIn *bool
+	// exited is set once the command has ended, before what came of it is
+	// known: from then on the sign-in takes no line and no cancel.
+	// cancelled is set by a cancel taken before that.
+	exited    bool
 	cancelled bool
+}
+
+// takes reports whether the sign-in's command still runs and so takes a
+// line, or a cancel, which it then notes: a cancel is taken before the
+// command has ended, or not at all.
+func (l *harnessLogin) takes(cancel bool) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.state != awid.HarnessLoginRunning || l.exited {
+		return false
+	}
+	l.cancelled = l.cancelled || cancel
+	return true
 }
 
 // launch starts the sign-in's command: with a pseudo-terminal of
@@ -460,7 +477,7 @@ func (l *harnessLogins) start(ctx context.Context, owner, harness, method string
 // sign-in until the command has.
 func (l *harnessLogins) stopAtLimit(login *harnessLogin) {
 	login.mu.Lock()
-	if login.state == awid.HarnessLoginRunning {
+	if login.state == awid.HarnessLoginRunning && !login.exited {
 		login.state = awid.HarnessLoginStopped
 		login.output.wipe()
 	}
@@ -476,24 +493,26 @@ func (l *harnessLogins) stopAtLimit(login *harnessLogin) {
 func (l *harnessLogins) wait(login *harnessLogin, command *exec.Cmd, started time.Time) {
 	defer close(login.done)
 	err := command.Wait()
-	if login.running.Err() != nil {
-		// The machine ended it: whatever of its group outlived the grace is
-		// ended now, and seen to be gone, as the wake service does with a
-		// runner's (internal/wake/managed_stop.go).
-		_ = signalStarted(command, syscall.SIGKILL)
-		// A killed process cannot refuse: the limit only bounds how long
-		// its new parent takes to collect it.
-		gone := time.NewTicker(10 * time.Millisecond)
-		for limit := time.After(l.grace); !startedGone(command); {
-			select {
-			case <-gone.C:
-				continue
-			case <-limit:
-			}
-			break
+	login.mu.Lock()
+	login.exited = true
+	login.mu.Unlock()
+	// The command has ended, by itself or because the machine asked.
+	// Whatever is left of the group it led is ended now, and seen to be
+	// gone, before the sign-in is said to have ended: as the wake service
+	// does with a runner's (internal/wake/channel_core_runner.go,
+	// managed_stop.go). A killed process cannot refuse: the limit only
+	// bounds how long its new parent takes to collect it.
+	_ = signalStarted(command, syscall.SIGKILL)
+	gone := time.NewTicker(10 * time.Millisecond)
+	for limit := time.After(l.grace); !startedGone(command); {
+		select {
+		case <-gone.C:
+			continue
+		case <-limit:
 		}
-		gone.Stop()
+		break
 	}
+	gone.Stop()
 	login.end()
 	login.ended(l.grace)
 	l.busy[login.harness].Lock()
@@ -505,7 +524,9 @@ func (l *harnessLogins) wait(login *harnessLogin, command *exec.Cmd, started tim
 	case stopped:
 	case login.cancelled:
 		login.state = awid.HarnessLoginCancelled
-	case err == nil:
+	case err == nil, errors.Is(err, exec.ErrWaitDelay) && command.ProcessState.Success():
+		// The command's own exit says how it ended, also when something it
+		// started held its output past the grace.
 		login.state = awid.HarnessLoginEndedOK
 	default:
 		login.state = awid.HarnessLoginEndedFailed
@@ -542,13 +563,14 @@ func (l *harnessLogins) find(owner, id string) (*harnessLogin, error) {
 	return nil, strictjson.Refuse(awid.MachineActLoginUnknown, "login_id")
 }
 
-// running is owner's sign-in id, whose command still runs.
-func (l *harnessLogins) running(owner, id string) (*harnessLogin, error) {
+// running is owner's sign-in id, whose command still runs, and which has
+// noted the cancel if this is one.
+func (l *harnessLogins) running(owner, id string, cancel bool) (*harnessLogin, error) {
 	login, err := l.find(owner, id)
 	if err != nil {
 		return nil, err
 	}
-	if state, _ := login.standing(); state != awid.HarnessLoginRunning {
+	if !login.takes(cancel) {
 		return nil, strictjson.Refuse(awid.MachineActLoginEnded, "the sign-in has ended")
 	}
 	return login, nil
@@ -558,7 +580,7 @@ func (l *harnessLogins) running(owner, id string) (*harnessLogin, error) {
 // owner's sign-in id, and nowhere else, and wipes line.
 func (l *harnessLogins) input(owner, id string, line []byte) (*harnessLogin, error) {
 	defer clear(line)
-	login, err := l.running(owner, id)
+	login, err := l.running(owner, id, false)
 	if err != nil {
 		return nil, err
 	}
@@ -575,15 +597,13 @@ func (l *harnessLogins) input(owner, id string, line []byte) (*harnessLogin, err
 }
 
 // cancel ends the command of owner's sign-in id, by the PID that was
-// started, and returns once it has ended.
+// started, and returns once it and what it started are gone. A sign-in
+// whose command has already ended is not cancelled: it has ended.
 func (l *harnessLogins) cancel(owner, id string) (*harnessLogin, error) {
-	login, err := l.running(owner, id)
+	login, err := l.running(owner, id, true)
 	if err != nil {
 		return nil, err
 	}
-	login.mu.Lock()
-	login.cancelled = true
-	login.mu.Unlock()
 	login.end()
 	<-login.done
 	return login, nil

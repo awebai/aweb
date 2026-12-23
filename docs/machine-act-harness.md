@@ -103,13 +103,20 @@ An input for a method whose standard input is closed is refused
   that has not answered in a minute is ended, and the act fails
   `harness_unanswered`.
 - A sign-in's command leads a process group of its own. A cancel, the
-  limit and a wake service that stops end that group, by the process id
-  that was started: the command and what it started, since an installed
-  command may be a wrapper, and nothing the machine did not start. The
-  group is asked to end, ended five seconds later if it has not, and seen
-  to be gone before a cancel is answered. This holds on macOS and Linux,
-  where the wake service is installed. A machine on Windows ends the
-  command alone, at once, and not what the command started.
+  limit and a wake service that stops ask that group to end, by the process
+  id that was started: the command and what it started, since an installed
+  command may be a wrapper, and nothing the machine did not start. Five
+  seconds later it is ended if it has not.
+- Once the command has ended, by itself or because the machine asked, what
+  is left of its group is ended and seen to be gone before the sign-in is
+  said to have ended: an ended sign-in has left nothing running. A cancel
+  is taken while the command runs, and answered once the group is gone. One
+  that arrives after the command has ended is refused `login_ended`, even
+  if a status still says `running` for the moment the machine takes to ask
+  the harness what came of it.
+- The group is a guarantee on macOS and Linux, where the wake service is
+  installed. A machine on Windows ends the command alone, at once, and not
+  what the command started.
 - An input or a cancel for a sign-in whose command has ended is refused
   `login_ended`.
 - The machine keeps the last 64 KiB of a command's text.

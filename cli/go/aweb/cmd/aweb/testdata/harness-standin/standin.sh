@@ -53,6 +53,15 @@ forksterminal)
 	echo "STANDIN-DEVICE open https://vendor.example/device and enter ABC9-99A99"
 	wait
 	exit 0 ;;
+leaves)
+	# A command that starts a child and ends by itself while the child goes
+	# on, holding its output: the child does not end when a terminal's
+	# session does.
+	trap '' HUP
+	/bin/sleep 3600 &
+	echo "$!" > "$HOME/.standin-child"
+	echo "STANDIN-DONE signed in"
+	exit 0 ;;
 stubborn)
 	# Does not end when asked to: it prints once more, and goes on.
 	trap 'echo "STANDIN-LATE printed after it was asked to end"' TERM
