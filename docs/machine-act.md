@@ -313,10 +313,14 @@ start asks again.
 
 The team's service answers a seat's leave pending and completes it some
 seconds later. The framework's rollback of a failed start asks the leave
-again for up to 20 seconds, so such a start ordinarily leaves nothing and
-answers `start_left_nothing`, up to that much later. A home is kept, and
-the above applies, when the leave has not completed by then, when the
-service did not answer, or when the seat's request has no final answer.
+again: 5 seconds after a pending answer, as long as less than 20 seconds
+have passed since the first one. So such a start ordinarily leaves nothing
+and answers `start_left_nothing`. Each ask is a call of its own with its
+own limit, so the last one can begin just inside those 20 seconds and
+answer after them, and the start's answer comes as much later as the asks
+took. A home is kept, and the above applies, when the last ask did not
+answer that the seat has left (it answered pending again, was refused, or
+did not answer), or when the seat's request has no final answer.
 
 ### `agent.stop`
 
