@@ -43,7 +43,7 @@ func TestUnconfirmedTeamKeyIsKeptAsideAndRestored(t *testing.T) {
 	}
 	// Every reader of the team key sees the set-aside key and refuses, naming
 	// the registration that settles it.
-	const settle = "aw id team create --namespace acme.com --name ops"
+	const settle = "aweb id team create --namespace acme.com --name ops"
 	if exists, err := TeamKeyExists("acme.com", "ops"); !errors.Is(err, ErrTeamKeyUnconfirmed) || exists {
 		t.Fatalf("TeamKeyExists exists=%v err=%v, want ErrTeamKeyUnconfirmed", exists, err)
 	} else if !strings.Contains(err.Error(), settle) {
