@@ -250,6 +250,26 @@ async def test_invalid_prepared_revoke_does_not_send_through_a_redis_outage(peer
 
 
 @pytest.mark.asyncio
+async def test_a_fresh_revocation_read_becomes_the_cached_set(peer):
+    path = f"/v1/namespaces/{DOMAIN}/teams/{TEAM}/revocations"
+    peer.response = b'{"revocations":[{"certificate_id":"gone"}],"has_more":false}'
+    client = CachedRegistryClient(peer.origin, FakeRedis())
+    try:
+        assert await client.get_team_revocations_fresh(DOMAIN, TEAM) == {"gone"}
+        revocation_reads = [r for r in peer.requests if r[1].startswith(path)]
+        assert len(revocation_reads) == 1
+        assert await client.get_team_revocations_for_certificates(
+            DOMAIN, TEAM, ["gone", "kept"]
+        ) == {"gone"}
+        assert [r for r in peer.requests if r[1].startswith(path)] == revocation_reads
+        # A fresh read still asks the registry every time.
+        assert await client.get_team_revocations_fresh(DOMAIN, TEAM) == {"gone"}
+        assert len([r for r in peer.requests if r[1].startswith(path)]) == 2
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
 async def test_malformed_later_revocation_page_cannot_publish_partial_evidence(peer):
     path = f"/v1/namespaces/{DOMAIN}/teams/{TEAM}/revocations"
     peer.replies[("GET", path + "?limit=200")] = (

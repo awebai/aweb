@@ -28,6 +28,10 @@ from fastapi import HTTPException
 
 from aweb.application_state import application_registry_client
 from aweb.awid_error_handling import AWID_DEPENDENCY_ERRORS
+from aweb.certificate_registration import (
+    RegistrationMode,
+    configured_registration_mode,
+)
 from aweb.team_registry import revoked_certificates
 from aweb.team_scope import member_team_scope
 
@@ -93,12 +97,41 @@ def nearest_human(id_chain_result: object, *, member_did_aw: str) -> str | None:
 async def resolve_answering_person(
     registry_client, *, team_id: str, did_aw: str
 ) -> AnsweringPerson:
-    """The person's certificate in the team, from a fresh read of its certificates.
+    """The person's certificate in the team.
 
-    The most recently issued active certificate; with none active, the most
-    recently issued revoked one; with none at all, no certificate.
+    The person's active certificate, from the certificate list this request's
+    registration check has already read and cached, when the cached revocation
+    list does not name it: no registry request of its own. Otherwise a fresh
+    read of the team's certificates decides: the most recently issued active
+    certificate; with none active, the most recently issued revoked one; with
+    none at all, no certificate.
     """
     domain, name = member_team_scope(team_id)
+    try:
+        # The same list and cache entry as the registration check.
+        cached = await registry_client.list_team_certificates(
+            domain,
+            name,
+            active_only=configured_registration_mode() is RegistrationMode.NOT_REQUIRED,
+        )
+    except AWID_DEPENDENCY_ERRORS as exc:
+        logger.warning(
+            "The certificates of team %s could not be read to resolve %s",
+            team_id,
+            did_aw,
+            exc_info=True,
+        )
+        raise _unavailable() from exc
+    active = sorted(
+        (c for c in cached if c.member_did_aw == did_aw and c.revoked_at is None),
+        key=lambda c: c.issued_at,
+    )
+    if active:
+        newest = active[-1].certificate_id
+        if newest not in await revoked_certificates(
+            registry_client, team_id, certificate_ids=[newest]
+        ):
+            return AnsweringPerson(did_aw, newest)
     try:
         certificates = await registry_client.list_team_certificates_fresh(
             domain, name, active_only=False
