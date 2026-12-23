@@ -38,7 +38,7 @@ func newWakeServiceCommand() *cobra.Command {
 					if out.Started {
 						return out.lines()
 					}
-					return "The wake service is already running.\n" + out.lines()
+					return "aweb already runs in the background on this machine, so mail reaches your agents.\n" + out.lines()
 				})
 			},
 		},
@@ -82,16 +82,7 @@ func newWakeServiceCommand() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				removed, err := service.Remove(cmd.Context())
-				if err != nil {
-					return serviceRefusal(err)
-				}
-				return printOutput(cmd, map[string]bool{"removed": removed}, func(any) string {
-					if removed {
-						return "The wake service is removed.\n"
-					}
-					return "There is no wake service to remove.\n"
-				})
+				return runWakeServiceRemove(cmd, service, removeHostMachineTick)
 			},
 		},
 	)
@@ -107,7 +98,7 @@ type wakeServiceOutput struct {
 func (o wakeServiceOutput) lines() string {
 	text := ""
 	if o.Started {
-		text = "The wake service now runs on this machine, so mail reaches your agents.\n"
+		text = "aweb now runs in the background on this machine, so mail reaches your agents.\n"
 	}
 	for _, warning := range o.Warnings {
 		text += "Warning: " + warning + "\n"
@@ -130,7 +121,8 @@ func startWakeService(ctx context.Context, selected func() (wakeservice.Service,
 }
 
 // hostWakeService is the service of this release: this executable, the
-// framework beside it and the node on PATH.
+// framework beside it and the node on PATH, pinned by the path that survives
+// an upgrade of Node (pinnedHostNode).
 func hostWakeService() (wakeservice.Service, error) {
 	if err := outsideInstance(); err != nil {
 		return wakeservice.Service{}, err
@@ -145,7 +137,11 @@ func hostWakeService() (wakeservice.Service, error) {
 	if err != nil {
 		return wakeservice.Service{}, refuse(wake.CodeServicePath, "%v", err)
 	}
-	node, err := hostNode()
+	node, err := pinnedHostNode()
+	var not *refusal
+	if errors.As(err, &not) {
+		return wakeservice.Service{}, err
+	}
 	if err != nil {
 		return wakeservice.Service{}, refuse(wake.CodeServicePath, "%v", err)
 	}
@@ -156,7 +152,7 @@ func hostWakeService() (wakeservice.Service, error) {
 // wakeServiceOf is the service that runs executable's broker with
 // framework, proved, over the default store, which it makes.
 func wakeServiceOf(executable string, framework frameworkbundle.Framework) (wakeservice.Service, error) {
-	proof, node, err := framework.Prove()
+	proof, _, err := framework.Prove()
 	if err != nil {
 		// The Node.js is the machine's, not aweb's: installing aweb again
 		// cannot fix it, and the interpreter's refusal says what does.
@@ -164,7 +160,11 @@ func wakeServiceOf(executable string, framework frameworkbundle.Framework) (wake
 		if errors.As(err, &refused) && refused.Step == frameworkbundle.StepInterpreter {
 			return wakeservice.Service{}, refuse(wake.CodeServicePath, "this aweb cannot run the wake service: %v", err)
 		}
-		return wakeservice.Service{}, refuse(wake.CodeServicePath, "this aweb cannot run the wake service: %v; install aweb again", err)
+		detail := err.Error()
+		if errors.As(err, &refused) {
+			detail = refused.Detail
+		}
+		return wakeservice.Service{}, refuse(wake.CodeServicePath, "aweb's installed files did not pass their check (%s), so it cannot run in the background. Install aweb again, the way you installed it first.", detail)
 	}
 	service, err := bareWakeService()
 	if err != nil {
@@ -173,7 +173,9 @@ func wakeServiceOf(executable string, framework frameworkbundle.Framework) (wake
 	if _, err := wakeStore("", true); err != nil {
 		return wakeservice.Service{}, err
 	}
-	service.Program = []string{executable, "wake", "run", "--framework-bin", proof.Launcher, "--framework-node", node.Path}
+	// The unit carries the pinned node, not the path it resolves to today, so
+	// an upgrade that moves the link keeps the service running (aweb-aeih).
+	service.Program = []string{executable, "wake", "run", "--framework-bin", proof.Launcher, "--framework-node", framework.Node}
 	companion := filepath.Join(proof.Root, "aweb-resident-custody")
 	helper, err := os.Lstat(companion)
 	if err == nil {
@@ -246,7 +248,7 @@ func bareWakeService() (wakeservice.Service, error) {
 func outsideInstance() error {
 	for _, name := range []string{"OATS_INSTANCE_HOME", "OATS_HOME"} {
 		if os.Getenv(name) != "" {
-			return refuse("wake_service_inside_instance", "the wake service is yours to start, not an agent's (%s is set): run this in your own terminal", name)
+			return refuse("wake_service_inside_instance", "This must be run in a terminal of your own, not inside an agent session (%s is set). Open a terminal and run the same command there.", name)
 		}
 	}
 	return nil
@@ -310,4 +312,57 @@ func keyHolderLines(holder *wake.KeyHolderStatus) string {
 		fmt.Fprintf(&lines, "Its key holder's last error, at %s: %s\n", holder.LastErrorAt.Format(time.RFC3339), holder.LastError)
 	}
 	return lines.String()
+}
+
+// removeHostMachineTick removes this user's timer of organisation automations
+// when no organisation's directory is registered with it.
+func removeHostMachineTick(ctx context.Context) (bool, error) {
+	framework, err := releaseFramework()
+	if err != nil {
+		return false, refuse(codeFrameworkRefused, "%v", err)
+	}
+	return removeIdleMachineTick(ctx, framework)
+}
+
+// wakeServiceRemoveOutput is what removing the wake service did, and the
+// timer of the organisations' automations with it.
+type wakeServiceRemoveOutput struct {
+	Removed     bool     `json:"removed"`
+	TickRemoved bool     `json:"tick_removed"`
+	Warnings    []string `json:"warnings,omitempty"`
+}
+
+// runWakeServiceRemove removes service, then, with tickRemove, the timer of
+// the organisations' automations once it runs none (docs/design/aweb-cli.md
+// section 2.8.2). A host whose framework cannot run has no timer to ask about:
+// the service is removed and a warning says the timer was not checked.
+func runWakeServiceRemove(cmd *cobra.Command, service wakeservice.Service, tickRemove func(context.Context) (bool, error)) error {
+	removed, err := service.Remove(cmd.Context())
+	if err != nil {
+		return serviceRefusal(err)
+	}
+	out := wakeServiceRemoveOutput{Removed: removed}
+	said := "There is no wake service to remove.\n"
+	if removed {
+		said = "The wake service is removed.\n"
+	}
+	out.TickRemoved, err = tickRemove(cmd.Context())
+	if frameworkUnavailable(err) {
+		out.Warnings, err = []string{"the timer of the organization's automations was not checked: " + err.(*refusal).message}, nil
+	}
+	if err != nil {
+		if flag := cmd.Flag("json"); flag == nil || flag.Value.String() != "true" {
+			fmt.Fprint(cmd.OutOrStdout(), said)
+		}
+		return err
+	}
+	return printOutput(cmd, out, func(any) string {
+		if out.TickRemoved {
+			said += "The timer that ran the organization's automations is removed: no organization's directory was registered with it.\n"
+		}
+		for _, warning := range out.Warnings {
+			said += "Warning: " + warning + ".\n"
+		}
+		return said
+	})
 }

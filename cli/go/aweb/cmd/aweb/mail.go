@@ -294,7 +294,7 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 		if err != nil {
 			return messaging{}, err
 		}
-		return messaging{Client: c, Service: service, Home: home, keysRead: true, parentStatus: &parentStatus{}}, nil
+		return messaging{Client: c, Service: service, Home: home, parentStatus: &parentStatus{}}, nil
 	}
 	var keys *standinghome.EncryptionKey
 	keyring := false
@@ -314,7 +314,7 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 		return messaging{}, err
 	}
 	configureE2EEForRead(c, home, keyring, keys)
-	m := messaging{Client: c, Keys: keys, keysRead: use != keysUnused, Service: service, Home: home, personCache: &personIDCache{}, parentStatus: &parentStatus{}}
+	m := messaging{Client: c, Keys: keys, Service: service, Home: home, personCache: &personIDCache{}, parentStatus: &parentStatus{}}
 	m.maybeRenewEncryptionKey(ctx, cmd.ErrOrStderr())
 	return m, nil
 }
@@ -326,11 +326,7 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 // client's member standing source, which signs through that session.
 type messaging struct {
 	*aweb.Client
-	Keys *standinghome.EncryptionKey
-	// keysRead says that the client holds what the seat encrypts with, or
-	// that the seat has nothing: the command read the home's keys, or the seat
-	// is a grant's, which encrypts through its resident's custody.
-	keysRead    bool
+	Keys        *standinghome.EncryptionKey
 	Service     standinghome.Service
 	Home        standinghome.Home
 	person      *humanSigningSession
@@ -346,17 +342,6 @@ func (m messaging) Close() {
 	if m.person != nil {
 		m.person.close()
 	}
-}
-
-// cannotEncrypt says that this seat can encrypt no mail, so that whatever it
-// sends without --e2ee is plaintext. It is the client's own answer
-// (awid.Client.E2EESendUnavailable), which it gives from the keys and the
-// custody that it holds, with no request, and by which the continuation rule
-// (awid.ContinuationEncryption) decides too. It is false where the client
-// cannot speak for the seat, because the command read no keys (keysUnused),
-// and for a person, who is no seat.
-func (m messaging) cannotEncrypt() bool {
-	return m.keysRead && m.Client.Client.E2EESendUnavailable() != ""
 }
 
 // describeMail names, for a person, what a mail command's signatures are

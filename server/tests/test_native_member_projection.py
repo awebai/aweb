@@ -26,6 +26,8 @@ def native_json_snapshot():
         "agent_type": "agent",
         "human_verified_key": None,
         "inbound_mode": "team_and_contacts",
+        "answers_to_did_aw": None,
+        "answers_to_certificate_id": None,
     }
 
 

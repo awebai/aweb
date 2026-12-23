@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -42,7 +43,7 @@ func init() {
 	personlocal.HostedDefaults.Home = ProfileHome
 }
 
-const DefaultScope = "cli.org_create cli.person_bind cli.person_issue"
+const DefaultScope = "cli.machine_add cli.org_create cli.person_bind cli.person_issue"
 
 var uuid = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
@@ -64,6 +65,12 @@ type Options struct {
 	// Show is where a sign-in tells the person the domain their ID is under;
 	// nil is stderr.
 	Show io.Writer
+	// Again, set by a command that signs in on its way to something else,
+	// is what the person reruns in place of aweb auth login, which cannot
+	// resume it ("the same aweb join command again, with the same
+	// invitation and flags"); empty, a refusal prints this sign-in's exact
+	// login command (aweb-expert-reviewer's return of PR 564).
+	Again string
 }
 type Session struct {
 	ID            string   `json:"session_id"`
@@ -76,7 +83,15 @@ type Session struct {
 type Person struct {
 	ID  string `json:"did_aw"`
 	Key string `json:"did_key"`
+	// Custody is who holds the person's key: "service" for a person who
+	// signed up in the browser, whose key the service holds; "self", or
+	// empty from a service before aweb-aeie, for the key this sign-in bound.
+	Custody string `json:"custody,omitempty"`
 }
+
+// CustodyService marks a person whose key the service holds.
+const CustodyService = "service"
+
 type sessionAnswer struct {
 	Session Session `json:"session"`
 	Person  *Person `json:"person"`
@@ -164,42 +179,86 @@ type Error struct {
 	Status  int
 	Code    string
 	Message string
+	// Login is the exact command that signs in again as the refused
+	// request did: its email and each selector it was opened with, quoted.
+	// Empty, the refusal prints aweb auth login EMAIL.
+	Login string
+	// Again replaces the command where the sign-in runs inside another
+	// command (Options.Again).
+	Again string
 }
 
+// ErrNoTerminal is what a code reader answers when there is no terminal to
+// type the emailed code at; the sign-in turns it into its sign_in_pending
+// refusal, with its own exact command (the first-run analysis, J6).
+var ErrNoTerminal = errors.New("no terminal to type the emailed code at")
+
+// rerun is the end of a refusal whose way on is to sign in again: LEAD
+// AFTER and the exact login command, or, inside another command, LEAD and
+// what to rerun (Again).
+func rerun(login, again, lead, after string) string {
+	if again != "" {
+		return lead + " " + again + after + "."
+	}
+	if login == "" {
+		login = personlocal.AuthCommand("login", "")
+	}
+	return lead + " this" + after + ":\n\n  " + login
+}
+
+// Error says the refusal to a person: what happened and the command to type,
+// never the code, which --json carries (the first-run analysis, rule 7).
+// The service's refusals are grouped by what the person can do (J8, J9,
+// J10); the ones the analysis does not reach keep their own words.
 func (e *Error) Error() string {
 	if e.Status == 0 || e.Status == 202 {
-		return e.Code + ": " + e.Message
+		return e.Message
 	}
+	ended := "This sign-in has ended. " + rerun(e.Login, e.Again, "Run", " to start a new one")
+	elsewhere := "This email address already has an ID whose key is kept somewhere else: on another machine, or by the sign-in in your browser. Use it there; signing in here cannot make a second ID for the same address, and this cannot be changed from here yet."
 	advice := map[string]string{
-		"code_wrong":                "The code was not accepted. Run auth login ADDRESS again in this CLI and enter the current emailed code.",
-		"expired":                   "The sign-in attempt expired. Run auth login ADDRESS again in this CLI for a new bounded attempt.",
-		"consumed":                  "That sign-in session has ended. Run auth login ADDRESS again with the original protected home.",
-		"wrong_key":                 "This attempt belongs to its initiating key. Resume it from the original protected sign-in home.",
-		"throttled":                 "Sign-in is temporarily limited. Wait before retrying the same address.",
-		"session_gone":              "The session is unavailable. Run auth login ADDRESS with the original protected home.",
-		"scope_missing":             "The session lacks this operation. Run auth login ADDRESS again for the founder scopes.",
+		"code_wrong":      "That code was not accepted. A code expires after a few minutes, and a newer email replaces it. " + rerun(e.Login, e.Again, "Run", ", and enter the code from the newest email"),
+		"expired":         ended,
+		"consumed":        ended,
+		"session_gone":    ended,
+		"no_bound_person": ended,
+		// The scopes a sign-in asks for are kept with it, through a sign-out
+		// and the next sign-in (retainedScopes), so signing in again does
+		// not add the one this step needs.
+		"scope_missing":             "This sign-in does not allow this step. It allows only what was asked for when it was started, and signing in again keeps that, so this cannot be done with it from here yet.",
+		"wrong_key":                 "This sign-in was started with another key on this machine, and only that key can finish it, so this aweb cannot. Finish it where you started it.",
+		"subject_mismatch":          "This sign-in was started with another key on this machine, and only that key can finish it, so this aweb cannot. Finish it where you started it.",
+		"throttled":                 "There have been too many sign-in attempts for this address. " + rerun(e.Login, e.Again, "Wait a minute, then run", ""),
 		"not_a_person":              "A currently registered human identity is required. Restore current registration before retrying.",
 		"not_registered":            "The original human identity is not registered. Resume its original enrollment.",
-		"already_bound":             "This account already retains an identity or issued slot. Use its original protected sign-in home; mailbox access cannot replace its key.",
-		"slot_taken":                "This account retains a different issuance request. Restore the original request and key before retrying.",
-		"request_conflict":          "This account retains different original request bytes. Restore its original protected sign-in home and request; no replacement was made.",
-		"subject_mismatch":          "This account's pending invitation belongs to another key. Resume with its original protected sign-in home; mailbox access cannot replace that key.",
-		"issued_to_another_key":     "This account already has an issued identity for another key. Restore that original key and protected home; signing in again cannot issue a replacement identity.",
-		"address_issued_by_sign_in": "This address already selected the browser sign-in issuance lane. Use its existing identity and custody; this CLI cannot recover its key or replace it with a new identity.",
-		"id_bound_other":            "This identity is linked to another account. Sign in to that account or resolve its existing link.",
+		"already_bound":             elsewhere,
+		"slot_taken":                elsewhere,
+		"request_conflict":          elsewhere,
+		"issued_to_another_key":     elsewhere,
+		"address_issued_by_sign_in": elsewhere,
+		"id_bound_other":            "This ID belongs to another account. Sign in with that account's email address, in place of EMAIL:\n\n  aweb auth login EMAIL",
 		"invitation_expired":        "The original issuance invitation expired. Keep the original key and request and ask the issuer to recover the pending operation.",
 		"evidence_unavailable":      "Current registry evidence is unavailable. Retry with the same original state when the registry is available.",
-		"no_bound_person":           "The session has no current person binding. Resume auth login ADDRESS with the original key.",
 		"request_unauthenticated":   "The service could not verify this exact signed request. Check the device clock, service origin and original key before retrying.",
 		"malformed":                 "The service refused the request shape. Keep the original state and use a client version paired with this service.",
 		"scope_unknown":             "The service does not support these founder scopes. Check the selected service and client version before retrying.",
 	}
 	if message := advice[e.Code]; message != "" {
-		return e.Code + ": " + message
+		return message
 	}
-	return fmt.Sprintf("The hosted service refused this operation (HTTP %d, %s). Retain the original state and ask its operator to check this refusal.", e.Status, e.Code)
+	return fmt.Sprintf("aweb's service refused this request (HTTP %d, %s). This is not something you caused or can fix here. Run the same command again in a minute; if it is refused again, report that line.", e.Status, e.Code)
 }
 func refusal(code, message string) error { return &Error{Code: code, Message: message} }
+
+// unreachable is a request that got no answer: the command's own wait ran
+// out, or the connection failed. It keeps the transport's error.
+type unreachable struct {
+	text string
+	err  error
+}
+
+func (e *unreachable) Error() string { return e.text }
+func (e *unreachable) Unwrap() error { return e.err }
 func isCode(err error, code string) bool {
 	var refusal *Error
 	return errors.As(err, &refusal) && refusal.Code == code
@@ -369,10 +428,11 @@ func Open(o Options) (*Profile, error) {
 }
 
 // checkScopes sorts scopes in place and refuses an unsupported or repeated
-// one. cli.team_accept is requested only by team join.
+// one. cli.team_accept is requested only by team join. cli.machine_add lets
+// a person whose key the service holds add a machine (aweb-aeie).
 func checkScopes(scopes []string) error {
 	sort.Strings(scopes)
-	allowed := map[string]bool{"cli.org_create": true, "cli.person_bind": true, "cli.person_issue": true, "cli.team_accept": true}
+	allowed := map[string]bool{"cli.machine_add": true, "cli.org_create": true, "cli.person_bind": true, "cli.person_issue": true, "cli.team_accept": true}
 	for i, scope := range scopes {
 		if !allowed[scope] || (i > 0 && scope == scopes[i-1]) {
 			return fmt.Errorf("unsupported or repeated hosted CLI scope %q", scope)
@@ -402,14 +462,28 @@ func (p *Profile) loadState(raw []byte) error {
 	if err := orgcreate.CheckProtectedPath(filepath.Join(p.options.Home, "login.json"), false); err != nil {
 		return err
 	}
+	decoded, err := decodeState(raw)
+	if err != nil {
+		return err
+	}
+	p.state = decoded
+	return nil
+}
+
+// decodeState decodes a retained login.json as loadState accepts it: one
+// JSON object, with no member it does not know.
+func decodeState(raw []byte) (*state, error) {
 	if _, err := awid.DecodeJSONObject(raw); err != nil {
-		return fmt.Errorf("retained founder sign-in is malformed: %w", err)
+		return nil, fmt.Errorf("retained founder sign-in is malformed: %w", err)
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 	decoder.DisallowUnknownFields()
-	p.state = &state{}
-	return decoder.Decode(p.state)
+	s := &state{}
+	if err := decoder.Decode(s); err != nil {
+		return nil, err
+	}
+	return s, nil
 }
 func sameScopes(a, b []string) bool {
 	x := append([]string(nil), a...)
@@ -478,7 +552,12 @@ func (p *Profile) do(ctx context.Context, method, path string, body any, withID 
 	}
 	response, err := awid.DoNoRedirectWithTimeout(client, req, awid.APITimeout())
 	if err != nil {
-		return fmt.Errorf("can't reach aweb at %s; check your connection and run this again: %w", p.state.Origin, err)
+		// The command's own wait running out is not the connection's fault
+		// (the first-run analysis, T4b).
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return &unreachable{text: "This command stopped waiting before aweb answered (its --timeout ran out), so it did not finish. Run the same command again.", err: err}
+		}
+		return &unreachable{text: fmt.Sprintf("aweb could not reach %s. Check your connection, then run the same command again.\nDetail: %v", p.state.Origin, err), err: err}
 	}
 	defer response.Body.Close()
 	data, err := awid.ReadAllBounded(response.Body, awid.MaxResponseSize)
@@ -493,7 +572,7 @@ func (p *Profile) do(ctx context.Context, method, path string, body any, withID 
 		if !serviceCode.MatchString(problem.Code) {
 			problem.Code = "request_refused"
 		}
-		return &Error{Status: response.StatusCode, Code: awid.SanitizeErrorText(problem.Code)}
+		return &Error{Status: response.StatusCode, Code: awid.SanitizeErrorText(problem.Code), Login: p.login(), Again: p.options.Again}
 	}
 	if out == nil {
 		return nil
@@ -517,13 +596,42 @@ func (p *Profile) accept(answer sessionAnswer) error {
 	if anchor != "" && anchor != s.AccountID {
 		return refusal("account_binding_conflict", "The retained account changed; no identity was replaced. Resume the original account.")
 	}
-	if answer.Person != nil && (answer.Person.ID != p.state.ID || answer.Person.Key != p.state.Key) {
+	if answer.Person != nil && answer.Person.Custody == CustodyService {
+		// The account's person is one whose key the service holds: this
+		// sign-in's own key binds nothing, and the person is read at their
+		// registry before it is selected (Finish).
+		if !strings.HasPrefix(answer.Person.ID, "did:aw:") || !strings.HasPrefix(answer.Person.Key, "did:key:") {
+			return refusal("person_binding_conflict", "The service named a person it holds with no valid identity; nothing was selected.")
+		}
+		if p.state.Person != nil && (p.state.Person.ID != answer.Person.ID || p.state.Person.Custody != CustodyService) {
+			return refusal("person_binding_conflict", "This session now names another person than the one who signed in; nothing was replaced.")
+		}
+	} else if answer.Person != nil && (answer.Person.ID != p.state.ID || answer.Person.Key != p.state.Key) {
 		return refusal("person_binding_conflict", "This session names another identity; email access cannot recover its missing signing key. Restore the original custody.")
 	}
 	p.state.Session = &s
 	p.state.AccountID = s.AccountID
 	p.state.Person = answer.Person
 	return p.save()
+}
+
+// login is this sign-in's exact aweb auth login command: its email, and its
+// service, home and registry where they are not what the command assumes,
+// each quoted, so a refusal's command reopens this sign-in and no other.
+func (p *Profile) login() string {
+	return personlocal.Selection{Kind: "hosted", Address: p.state.Address, Origin: p.state.Origin, Home: p.options.Home, Registry: p.state.Registry}.Command("login")
+}
+
+// rerun ends a refusal of this sign-in with how to sign in again.
+func (p *Profile) rerun(lead, after string) string {
+	return rerun(p.login(), p.options.Again, lead, after)
+}
+
+// needsATerminal is what a sign-in says when the emailed code cannot be
+// typed where it runs (the first-run analysis, J6): one text for every way
+// there is no terminal to type it at.
+func (p *Profile) needsATerminal() error {
+	return &Error{Status: 202, Code: "sign_in_pending", Message: "aweb needs you to type the emailed code at a terminal. " + p.rerun("Open a terminal and run", "")}
 }
 
 // LoginSession proves the email account only. The caller must finish original
@@ -602,7 +710,7 @@ func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Contex
 		}
 	}
 	if readCode == nil {
-		return fmt.Errorf("the code we emailed is still to be entered; run this again in a terminal")
+		return p.needsATerminal()
 	}
 	if p.state.Subject == nil {
 		if err := p.showIssuerDomain(); err != nil {
@@ -618,17 +726,20 @@ func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Contex
 	}
 	{
 		code, err := readCode(ctx)
+		if errors.Is(err, ErrNoTerminal) {
+			return p.needsATerminal()
+		}
 		if err != nil {
 			return err
 		}
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			// A code was read after the command stopped waiting; the attempt
 			// is kept, so a rerun asks for it again.
-			return refusal("sign_in_out_of_time", "The code was entered after this command stopped waiting, so it was not sent. Run this again: it asks for the code from the email again while that code is valid, or sends a new one.")
+			return refusal("sign_in_out_of_time", "The code was entered after this command stopped waiting, so it was not sent. Signing in again asks for the code from the email again while that code is valid, or sends a new one. "+p.rerun("Run", ""))
 		}
 		code = strings.TrimSpace(code)
 		if !signInCode.MatchString(code) {
-			return fmt.Errorf("that isn't the 8-digit code from the email; run this again and enter it")
+			return refusal("sign_in_code_malformed", "That is not an 8-digit code. "+p.rerun("Check the email, then run", ""))
 		}
 		var answer sessionAnswer
 		err = p.do(ctx, http.MethodPost, "/api/v1/cli/sign-in/complete", map[string]any{"attempt_id": p.state.AttemptID, "code": code}, false, &answer)
@@ -732,7 +843,8 @@ func OpenExisting(o Options) (*Profile, error) {
 	if err != nil {
 		return nil, err
 	}
-	if o.Home == "" {
+	derived := o.Home == ""
+	if derived {
 		o.Home, err = ProfileHome(origin, o.Address)
 		if err != nil {
 			return nil, err
@@ -743,10 +855,24 @@ func OpenExisting(o Options) (*Profile, error) {
 		return nil, err
 	}
 	if err := orgcreate.CheckProtectedPath(o.Home, true); err != nil {
+		// The home made from the address is absent: nobody signed in with
+		// it here (aweb-aehv). A home named by --auth-home keeps its error.
+		if derived && errors.Is(err, fs.ErrNotExist) {
+			return nil, NotSignedInHere{Address: strings.TrimSpace(o.Address)}
+		}
 		return nil, err
 	}
 	if err := orgcreate.CheckProtectedPath(filepath.Join(o.Home, "login.json"), false); err != nil {
 		return nil, err
 	}
 	return Open(o)
+}
+
+// NotSignedInHere is OpenExisting's refusal of an address with no sign-in
+// kept on this machine: it says so, and names the command that lists the
+// people who have signed in here (aweb-aehv).
+type NotSignedInHere struct{ Address string }
+
+func (e NotSignedInHere) Error() string {
+	return "Nobody has signed in on this machine as " + e.Address + ". To see who has, run:\n\n  aweb auth list"
 }

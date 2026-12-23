@@ -41,7 +41,12 @@ class Runtime:
         self.config = dict(config)
         if command is not None:
             select_target(args, self.config)
-        select_manifest(self.config, getattr(args, "target", None))
+        target = getattr(args, "target", None)
+        if target == "merak":
+            from .merak import admit_slot
+
+            admit_slot(self.config, args, command)
+        select_manifest(self.config, target)
         self.config["server_type"] = getattr(args, "type", None)
         self.directory = Path(directory) if directory else None
         self.source = source

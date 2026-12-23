@@ -299,7 +299,7 @@ func TestEveryLineHiddenFromReaders(t *testing.T) {
 	lines := all[1 : len(all)-1]
 	item := awid.ConversationItem{ConversationID: "thread", UnreadCount: 1 + len(lines),
 		LastMessageAt: lines[len(lines)-1].CreatedAt, LastMessagePreview: lines[len(lines)-1].Body}
-	applyVisibleThreadSummary(&item, all[:len(all)-1], threadLines(person.id(), pair, person), person)
+	applyVisibleThreadSummary(&item, all[:len(all)-1], threadLines(person.id(), pair, person), person, false)
 	if item.UnreadCount != 1 || item.LastMessagePreview != "The one message." {
 		t.Fatalf("the thread's summary: unread %d, last %q; want 1, %q", item.UnreadCount, item.LastMessagePreview, "The one message.")
 	}
@@ -332,7 +332,7 @@ func TestLinesBetweenAgentsAreMessages(t *testing.T) {
 	}
 	last := all[len(all)-1]
 	item := awid.ConversationItem{ConversationID: "thread", UnreadCount: len(all), LastMessageAt: last.CreatedAt, LastMessagePreview: last.Body}
-	applyVisibleThreadSummary(&item, all, threadLines(person.id(), [2]string{agent.id(), other.id()}, other), other)
+	applyVisibleThreadSummary(&item, all, threadLines(person.id(), [2]string{agent.id(), other.id()}, other), other, false)
 	if item.UnreadCount != len(all) || item.LastMessagePreview != last.Body {
 		t.Fatalf("the thread's summary: unread %d, last %q; want %d, %q", item.UnreadCount, item.LastMessagePreview, len(all), last.Body)
 	}

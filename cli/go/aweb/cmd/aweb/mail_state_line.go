@@ -177,7 +177,7 @@ func foldThreadStateLine(conversationID string, rows []awid.InboxMessage, person
 			continue
 		}
 		word, note, on, ok := stateLineOf(row.Body)
-		if !ok || (word != "waiting" && word != "idle") {
+		if !ok || (word != "waiting" && word != "idle") || rowLineKey(row) != "state" {
 			continue
 		}
 		if row.VerificationStatus == awid.VerificationStale {

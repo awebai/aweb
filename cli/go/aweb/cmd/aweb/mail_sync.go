@@ -298,6 +298,9 @@ type mailSync struct {
 	// (firstPosition).
 	positioned   chan struct{}
 	catchUpBegan bool
+	// standing is the member standing source of the last client that open
+	// made: its verified statement starts the next client's source.
+	standing *teamStandingSource
 }
 
 // syncTitle is a thread's title as the client checked it: the subject of its
@@ -539,6 +542,16 @@ func (s *mailSync) open(ctx context.Context) (messaging, error) {
 	// own on stderr for each act.
 	m.person.told = true
 	s.shareConnections(m.Client.Client)
+	// The acts of one process share the statement that the last client
+	// verified (teamStandingSource.held, start).
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.standing != nil {
+		if held := s.standing.held(); held != nil {
+			m.standing.start(held)
+		}
+	}
+	s.standing = m.standing
 	return m, nil
 }
 

@@ -22,7 +22,9 @@ import (
 // with the person's membership (keep), so that the person's next command
 // within the statement's life asks the registry nothing: three requests less
 // in every command of a person. Keeping it is best effort: a statement that
-// could not be kept is still this command's.
+// could not be kept is still this process's, and a process that opens a
+// client for each act (mail sync) hands it from one client's source to the
+// next (held, start).
 type teamStandingSource struct {
 	mu       sync.Mutex
 	home     standinghome.Home
@@ -112,6 +114,22 @@ func (s *teamStandingSource) Statements(ctx context.Context) ([]json.RawMessage,
 		}
 	}
 	return statements, nil
+}
+
+// held is the statement this source last verified, nil after Renew.
+func (s *teamStandingSource) held() *awid.CachedMemberStanding {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cached
+}
+
+// start gives the source a statement another source of the same process
+// verified. Statements checks it against this source's own credential and
+// registry before use, and fetches when it does not serve.
+func (s *teamStandingSource) start(cached *awid.CachedMemberStanding) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cached = cached
 }
 
 func (s *teamStandingSource) Renew() {

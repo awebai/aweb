@@ -1,4 +1,4 @@
-"""Shared setup for temporary Git repositories used by host tests."""
+"""Shared setup for host test fixtures."""
 
 from pathlib import Path
 import os
@@ -37,4 +37,17 @@ def init_fixture_repo(root: Path) -> None:
         existing
         + ("\n" if existing and not existing.endswith("\n") else "")
         + "__pycache__/\n"
+    )
+
+
+def candidate_stage_selection(root: Path) -> str:
+    """Run the real ledger selection in a fixture without starting a gate."""
+    gate = (root / "scripts/candidate-docker-gate.sh").read_text()
+    recorded = gate.index("\nrecorded() {\n")
+    # recorded() is inside the export conditional. Keep both its arms and fi.
+    start = gate.rindex('\nif [[ -n "$server_image_out" ]]; then\n', 0, recorded)
+    end = gate.index("\nrun_candidate() {\n", recorded)
+    return (
+        'server_image_out=""\nLEDGER_LOGS="$(dirname "$LEDGER")/ledger-logs"\n'
+        + gate[start:end]
     )

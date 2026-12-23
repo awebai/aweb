@@ -144,8 +144,8 @@ func formatMailInbox(resp *awid.InboxResponse, continuation inboxContinuation) s
 				{name: "human", value: continuation.human},
 				{name: "human-domain", value: continuation.humanDomain},
 			} {
-				if value := strings.TrimSpace(selection.value); value != "" {
-					sb.WriteString(" --" + selection.name + " " + shellQuoteIfNeeded(value))
+				if selection.value != "" {
+					sb.WriteString(" --" + selection.name + " " + shellQuoteIfNeeded(selection.value))
 				}
 			}
 			if continuation.showAll {

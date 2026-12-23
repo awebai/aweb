@@ -1,0 +1,1 @@
+- The server never stores a mail without a conversation: `store_mail` refuses one as a server bug (every caller gives one). A person's change watch hears a mail only through its conversation, so such a mail would never reach the watch. Mails stored before conversations were required keep their empty conversation.

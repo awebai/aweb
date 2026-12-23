@@ -75,7 +75,7 @@ func isPersonRename(body string) bool {
 // nothing is a line: the client fails visible. A thread act is never a line,
 // nor is a mail that cannot be read.
 func lineCounts(msg awid.InboxMessage, person string, pair func() [2]string, reader threadIdentity) bool {
-	if person == "" || threadLineKey(msg.Body) == "" {
+	if person == "" || rowLineKey(msg) == "" {
 		return false
 	}
 	sender, recipient := signedParentParties(msg)
@@ -141,7 +141,7 @@ func hasAnyThreadLine(messages []awid.InboxMessage) bool {
 		if msg.DecryptError != "" {
 			continue
 		}
-		if threadLineKey(msg.Body) != "" {
+		if rowLineKey(msg) != "" {
 			return true
 		}
 	}

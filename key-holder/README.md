@@ -41,8 +41,32 @@ After that, a current person can use `aw id human add --issuer URL ...` without
 an approval key when no requirement is configured. Agents, unrelated keys,
 retired people and revoked people are refused on that path.
 Local retirement applies only to enrolled people. To stop a never-enrolled
-person from adding people, the operator revokes that person's ID at the registry;
-`retire-person` has no enrollment row to retire for them.
+person from adding people, the operator revokes that person's ID at the registry
+with `revoke-person` (below); `retire-person` has no enrollment row to retire for
+them.
+
+## The operator's root acts
+
+Two private operator commands act as the organisation's root at the registry.
+They run on the holder host only, with `--registry-origin` and `--origin` like
+`issue-person`; neither has an HTTP route or is part of routine signing. Each
+shows on stderr what it is about to sign and prints what it signed.
+
+- `revoke-person --person <did:aw> [--effective-from <time>]` revokes one ID
+  that the registry holds under this organisation, at its current head. An ID
+  the registry does not hold under it is refused before anything is signed.
+  Without `--effective-from` the registry's own time is the cutoff. An earlier
+  cutoff, an ISO 8601 time with its zone, also catches the people that ID
+  invited at or after it (docs/id-certificates.md, "Revocation authority and
+  cascade"); the registry refuses a future one.
+- `recover --organisation <domain>` replaces a lost or stolen organisation key.
+  Run `init --organisation <domain>` for a new holder state first, publish its
+  key in the domain's `_awid` TXT record, then run `recover` with that state:
+  the registry makes the new key the controller only while exact DNS names it.
+  Every ID registered under the old key stops verifying, a thief's and your
+  people's alike (docs/id-certificates.md, "Namespace continuity and
+  replacement"); give your people new IDs and re-add them to their teams by
+  those IDs. The old key can issue nothing more.
 
 To require approval, the operator adds the organisation's one section to the
 existing deployment.yaml:
