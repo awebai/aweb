@@ -1350,8 +1350,8 @@ reads (`TestThreadSummariesWalkMatchesWholeReads`, and on the service
 
 A caller that needs no adjusted count passes `--rows-only`: the command then lists the
 service's rows as they are, reads no thread, and its JSON says `"rows_only": true`. Its
-unread counts and last lines then count and show an agent's lines. `--rows-only` and
-`--state` cannot be used together.
+unread counts and last lines then count and show an agent's lines that were sent without
+the typed field. `--rows-only` and `--state` cannot be used together.
 
 When the list says `quiet_lines_excluded`, the service has already left the typed lines out of
 the unread counts ("Thread lines"), so the client takes out only the lines that it reads from a
