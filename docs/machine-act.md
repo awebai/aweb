@@ -316,7 +316,8 @@ machine does not keep is given in exactly one call and is not sent again,
 confirmed or not: a refusal at checks 1 to 6, which is given anew only if
 the service lists the act again, and the answer to bytes the machine could
 not read as an act, which has no `request_id` and so cannot be confirmed.
-When the bound leaves such an answer out of a call, it goes in the next.
+When the bound leaves such an answer out of a call, it waits, in its
+place by age, until a later call holds it.
 
 ## The act service record
 

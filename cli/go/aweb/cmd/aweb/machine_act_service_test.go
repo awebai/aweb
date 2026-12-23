@@ -591,8 +591,10 @@ func TestAMachineGivesItsAnswersWithinTheCallsBound(t *testing.T) {
 		}
 		return refusals, unreadable
 	}
+	// The service confirms nothing here, so neither is given again for
+	// want of a confirmation.
 	for listing := 0; listing < 2; listing++ {
-		relay.set(func(r *actRelay) { r.acts = []signedMachineAct{forged, unread} })
+		relay.set(func(r *actRelay) { r.acts, r.confirm = []signedMachineAct{forged, unread}, false })
 		round("with two acts it refuses unproved", 0)
 		relay.set(func(r *actRelay) { r.acts = nil })
 		if refusals, unreadable := once(round("the call that gives the two refusals", 7*time.Second)); refusals != 1 || unreadable != 1 {
