@@ -250,6 +250,17 @@ with what is there:
 | `seat_admission_unsettled` | the home, which holds the name: the seat's request to the service has no final answer (above) | succeeds once the service gives that request a final answer; until then the same answer |
 | `start_home_kept` | the home, which holds the name, for a reason the machine has no code for | the same answer while the reason holds; the machine's log has the framework's words |
 
+One answer of the seat's goes before these. The service admitted the seat,
+and the team's server then refused its connect because an agent of the team
+holds its name (409 `alias_active`): the seat's connect leaves that code
+beside the act, as its accept leaves a refusal's, and the start answers
+`failed`, `alias_active`. No member of the team holds the name, or the
+service would have refused the seat `name_taken`: an agent that was removed
+does, at the team's server, which does not yet give up the name of an agent
+whose membership was revoked. Starting again under that name gives the same
+answer, and nothing on the machine frees it: the name to give is another
+one. What the start left on the machine is as above, and recorded as above.
+
 A framework's code other than `E_REQUIRED_HOOK_FAILED`, with nothing left,
 is the answer as before, and so is any code when the status could not be
 read.
@@ -376,7 +387,8 @@ canonical JSON before sealing:
 the machine's own (`interrupted`, `not_launched`, `framework_unanswered`,
 `status_unavailable`, `too_large`, `start_unexplained`,
 `seat_admission_unsettled`, `start_left_nothing`, `seat_not_released`,
-`start_home_kept`) or the framework's, as it gives it, such as
+`start_home_kept`), the team's server's that the seat's connect left
+(`alias_active`), or the framework's, as it gives it, such as
 `E_SPAWN_INCOMPLETE`. An `act_malformed` answer to bytes the machine could not
 read has no `request_id`.
 

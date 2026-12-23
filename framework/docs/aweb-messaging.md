@@ -59,6 +59,10 @@ order:
    the machine's signed statement that the invitation is that seat's. The
    act's file is not part of the accept's intent, so a later run of the same
    accept is the same effect.
+   The seat's connect is given the act's file too (`team connect
+   --owner-act`), so a connect the team's server refuses because the name is
+   held leaves its code for the machine. It is not part of the connect's
+   intent either.
 3. It writes the expected binding under
    `<home>/.aweb-seat-binding-v1/` (mode 0700, every file synced and renamed
    into place) and runs `id seat-binding preflight` in mode `resolve`. The
