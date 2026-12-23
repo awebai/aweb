@@ -16,7 +16,7 @@ from uuid import uuid4
 
 import pytest
 
-from test_dashboard_privacy import TEAM, TEAM_NAME
+from test_dashboard_privacy import TEAM
 from test_dashboard_privacy import privacy_app as privacy_app
 from test_messages_http import (
     _encode_certificate,
@@ -26,12 +26,6 @@ from test_messages_http import (
 )
 
 __all__ = ["privacy_app"]
-
-RESPELLED = (
-    f"{TEAM_NAME.upper()}:{TEAM.split(':', 1)[1]}.",
-    f"{TEAM_NAME}:{TEAM.split(':', 1)[1].upper()}",
-    f"{TEAM}.",
-)
 
 
 async def _connect(env, team_id: str):
@@ -61,9 +55,20 @@ async def _connect(env, team_id: str):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("respelled", RESPELLED)
-async def test_connect_refuses_a_respelled_team_id(privacy_app, respelled):
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        pytest.param("{upper_name}:{domain}.", id="uppercase-team-trailing-dot"),
+        pytest.param("{name}:{upper_domain}", id="uppercase-domain"),
+        pytest.param("{name}:{domain}.", id="trailing-dot"),
+    ],
+)
+async def test_connect_refuses_a_respelled_team_id(privacy_app, spelling):
     env = privacy_app
+    name, domain = TEAM.split(":", 1)
+    respelled = spelling.format(
+        name=name, domain=domain, upper_name=name.upper(), upper_domain=domain.upper()
+    )
     # The neighbouring valid case: the canonical spelling connects.
     admitted, _ = await _connect(env, TEAM)
     assert admitted.status_code == 200, admitted.text

@@ -2,25 +2,30 @@
 
 The hosted service runs with AWEB_MEMBER_STANDING off. There a current team
 person is admitted by the per-request team-certificate check, as their mail
-reads are, and every hint keeps its own fresh registry read
-(docs/mail-and-chat.md, "Passive participant mail changes").
+reads are, and the stream decides membership as every signed request does:
+from the team's cached revocation list, with no registry read of its own for
+a hint (docs/mail-and-chat.md, "Passive participant mail changes"; Juan,
+23 Dec 2026).
 """
 
 import asyncio
 import base64
 from datetime import datetime, timedelta, timezone
 import json
-from types import SimpleNamespace
 
-from fastapi import HTTPException
 import pytest
 import pytest_asyncio
 
-from aweb.messaging.mail_changes import MailChangeReadBudget
 from aweb.resource_startup import start_agent_wakes, stop_agent_wakes
-from aweb.routes.mail_changes import _certificate_before_cutover, _local_reason
+from aweb.routes.mail_changes import _local_reason
+from awid import revocation_cache
 from awid.identity_observation import IdentityKind
-from awid.registry import RegistryClient
+from awid.registry import (
+    _TEAM_REVOCATIONS_CACHE_TTL_SECONDS,
+    _TEAM_REVOCATIONS_OUTAGE_GRACE_SECONDS,
+    CachedRegistryClient,
+    RegistryClient,
+)
 from messaging_actor_support import admit_privacy_actor
 from test_coordination_state_http import request_as
 from test_dashboard_privacy import TEAM, TEAM_NAME
@@ -31,25 +36,44 @@ from test_messages_http import _signed_team_headers
 __all__ = ["privacy_app"]
 
 _LIMIT = 10
+# The stream rechecks membership at its 15-second heartbeat.
+_HEARTBEAT_LIMIT = 25
+
+
+async def _drop_the_cached_list(env):
+    """Remove this module's team from the shared Redis cache, by its name."""
+    stale = [key async for key in env.redis.scan_iter(match=f"awid:*{TEAM_NAME}*")]
+    if stale:
+        await env.redis.delete(*stale)
 
 
 @pytest_asyncio.fixture
 async def stream_app(privacy_app, monkeypatch):
-    """The privacy stack with the change stream's resources, as startup
-    provides them, and member standing off."""
+    """The privacy stack with the wake hub and the Redis-cached registry
+    client, as startup provides them, and member standing off."""
     monkeypatch.delenv("AWEB_MEMBER_STANDING", raising=False)
     env = privacy_app
-    budget = MailChangeReadBudget()
-    env.app.state.mail_change_authority = budget
+    plain = env.app.state.awid_registry_client
+    cached = CachedRegistryClient(
+        registry_url="http://registry.test",
+        redis_client=env.redis,
+        transport=env.registry.transport,
+        service_token=plain.service_token,
+        domain_verifier=env.registry.namespace_authority,
+    )
+    await _drop_the_cached_list(env)
+    env.app.state.awid_registry_client = cached
     await start_agent_wakes(env.app, env.redis)
     try:
         yield env
     finally:
         await stop_agent_wakes(env.app)
-        await budget.close()
+        env.app.state.awid_registry_client = plain
+        await cached.aclose()
+        await _drop_the_cached_list(env)
 
 
-def _changes(env, alias, *, seconds=30):
+def _changes(env, alias, *, seconds=30, quiet=_LIMIT):
     actor = env.actors[alias]
     deadline = (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat()
     return env.client.stream(
@@ -60,14 +84,14 @@ def _changes(env, alias, *, seconds=30):
             **_signed_team_headers(actor.sk, actor.did, TEAM, actor.certificate),
             "Accept": "text/event-stream",
         },
-        timeout=_LIMIT,
+        timeout=quiet,
     )
 
 
-async def _next(lines):
+async def _next(lines, limit=_LIMIT):
     """The next named frame: (event, data)."""
     event = None
-    async with asyncio.timeout(_LIMIT):
+    async with asyncio.timeout(limit):
         async for line in lines:
             if line.startswith("event: "):
                 event = line[7:]
@@ -160,105 +184,141 @@ async def test_a_persons_grant_is_refused_with_member_standing_off(stream_app):
     assert refused.status_code == 403, refused.text
 
 
-def _hold_the_fresh_read(env, monkeypatch):
-    """Hold the stream's next fresh status read: (reached, release)."""
-    reached, release = asyncio.Event(), asyncio.Event()
-    budget = env.app.state.mail_change_authority
-    observe = budget.observe
+async def _ready(response):
+    assert response.status_code == 200, await response.aread()
+    lines = response.aiter_lines()
+    assert (await _next(lines))[0] == "ready"
+    assert (await _next(lines))[0] == "reset"
+    return lines
 
-    async def held(key, read):
-        reached.set()
-        await release.wait()
-        return await observe(key, read)
 
-    monkeypatch.setattr(budget, "observe", held)
-    return reached, release
+async def _next_after_cursors(lines, limit=_LIMIT):
+    while True:
+        event, data = await _next(lines, limit)
+        if event != "cursor":
+            return event, data
+
+
+async def _revoke_at_the_registry(env, person):
+    """Revoke the person's certificate at the registry, as another server or
+    the controller's own client does: this server's cached list is untouched."""
+    certificate = json.loads(base64.b64decode(person.certificate))
+    controller = RegistryClient(
+        registry_url="http://registry.test", transport=env.registry.transport
+    )
+    try:
+        await controller.revoke_team_certificate(
+            "example.test",
+            TEAM_NAME,
+            team_controller_signing_key=env.team_sk,
+            certificate_id=certificate["certificate_id"],
+        )
+    finally:
+        await controller.aclose()
+
+
+async def _age_the_cached_list(env, seconds):
+    """Make this server's cached revocation list of the team that much older,
+    through the cache's own publication."""
+    registry = env.app.state.awid_registry_client
+    key = registry._team_revocations_cache_key(
+        "example.test", TEAM_NAME, registry_url="http://registry.test"
+    )
+    entry = json.loads(await env.redis.get(key))
+    aged = {
+        "value": entry["value"],
+        "fetched_at": entry["fetched_at"] - seconds,
+        "fresh_until": entry["fresh_until"] - seconds,
+    }
+    assert await revocation_cache.publish(
+        env.redis,
+        key,
+        aged,
+        retention_seconds=_TEAM_REVOCATIONS_CACHE_TTL_SECONDS
+        + _TEAM_REVOCATIONS_OUTAGE_GRACE_SECONDS,
+    )
+
+
+def _registry_reads(env, since=0):
+    return [
+        f"{call.method} {call.url.path}"
+        for call in env.registry.transport.calls[since:]
+    ]
 
 
 @pytest.mark.asyncio
-async def test_a_revoked_certificate_is_refused_at_readiness(stream_app, monkeypatch):
-    # The certificate is revoked after the per-request check admitted the
-    # request and before the stream's own fresh read, which must refuse it.
+async def test_a_removed_person_stops_receiving_once_the_cached_list_is_refreshed(
+    stream_app,
+):
     env = stream_app
     person = await admit_privacy_actor(env, "bob", kind=IdentityKind.HUMAN)
-    certificate = json.loads(base64.b64decode(person.certificate))
-    reached, release = _hold_the_fresh_read(env, monkeypatch)
     async with _changes(env, "bob") as response:
-        assert response.status_code == 200, await response.aread()
-        await asyncio.wait_for(reached.wait(), _LIMIT)
-        controller = RegistryClient(
-            registry_url="http://registry.test", transport=env.registry.transport
-        )
-        try:
-            await controller.revoke_team_certificate(
-                "example.test",
-                TEAM_NAME,
-                team_controller_signing_key=env.team_sk,
-                certificate_id=certificate["certificate_id"],
-            )
-        finally:
-            await controller.aclose()
-        release.set()
-        event, _ = await _next(response.aiter_lines())
+        lines = await _ready(response)
+        await _revoke_at_the_registry(env, person)
+        # Inside the cache period the removal is not seen: the hint carries
+        # no content, and the mail read keeps its own check.
+        await _mail_to(env, person, "Inside the period.")
+        assert (await _next_after_cursors(lines))[0] == "mail_change"
+        # Past the period and its refresh window the list is read again
+        # before any answer, and the stream ends.
+        await _age_the_cached_list(env, 2 * _TEAM_REVOCATIONS_CACHE_TTL_SECONDS + 1)
+        await _mail_to(env, person, "Past the period.")
+        event, _ = await _next_after_cursors(lines)
     assert event == "team_membership_not_current"
+
+
+@pytest.mark.asyncio
+async def test_a_burst_of_fifty_hints_reads_the_registry_at_most_once(stream_app):
+    env = stream_app
+    person = await admit_privacy_actor(env, "bob", kind=IdentityKind.HUMAN)
+    async with _changes(env, "bob") as response:
+        lines = await _ready(response)
+        before = len(env.registry.transport.calls)
+        sent = [await _mail_to(env, person, f"Mail {n}.") for n in range(50)]
+        hints = [(await _next_after_cursors(lines))[1] for _ in sent]
+    assert [hint["message_id"] for hint in hints] == [
+        mail["message_id"] for mail in sent
+    ]
+    reads = _registry_reads(env, before)
+    assert not [read for read in reads if read.endswith("/status")], reads
+    assert len([read for read in reads if read.endswith("/revocations")]) <= 1, reads
+
+
+@pytest.mark.asyncio
+async def test_with_the_registry_down_the_last_good_list_serves_then_the_stream_ends(
+    stream_app,
+):
+    env = stream_app
+    person = await admit_privacy_actor(env, "bob", kind=IdentityKind.HUMAN)
+    async with _changes(env, "bob", quiet=_HEARTBEAT_LIMIT) as response:
+        lines = await _ready(response)
+        env.registry.transport.down = True
+        try:
+            # Too old to serve without a refresh, and the refresh fails: the
+            # last good list is used while it is inside the outage grace.
+            await _age_the_cached_list(env, 2 * _TEAM_REVOCATIONS_CACHE_TTL_SECONDS + 1)
+            await _mail_to(env, person, "Registry down.")
+            assert (await _next_after_cursors(lines))[0] == "mail_change"
+            # Past the grace there is no evidence left: the stream says to
+            # try again, never that the person was removed.
+            await _age_the_cached_list(env, _TEAM_REVOCATIONS_OUTAGE_GRACE_SECONDS)
+            event, _ = await _next_after_cursors(lines, _HEARTBEAT_LIMIT)
+        finally:
+            env.registry.transport.down = False
+    assert event == "verification_unavailable"
 
 
 @pytest.mark.asyncio
 async def test_a_cutover_change_ends_an_open_stream(stream_app, monkeypatch):
     env = stream_app
-    person = await admit_privacy_actor(env, "bob", kind=IdentityKind.HUMAN)
-    async with _changes(env, "bob") as response:
-        assert response.status_code == 200, await response.aread()
-        lines = response.aiter_lines()
-        assert (await _next(lines))[0] == "ready"
-        assert (await _next(lines))[0] == "reset"
-        # The mail is taken under the mode the stream was admitted in; the
-        # stream is held before its hint until the mode has changed.
-        reached, release = _hold_the_fresh_read(env, monkeypatch)
-        await _mail_to(env, person, "Before the change.")
-        await asyncio.wait_for(reached.wait(), _LIMIT)
+    await admit_privacy_actor(env, "bob", kind=IdentityKind.HUMAN)
+    async with _changes(env, "bob", quiet=_HEARTBEAT_LIMIT) as response:
+        lines = await _ready(response)
+        # The stream's next check, at its heartbeat, is under the other mode.
         monkeypatch.setenv("AWEB_MEMBER_STANDING", "true")
-        release.set()
-        while True:
-            event, _ = await _next(lines)
-            if event != "cursor":
-                break
+        event, _ = await _next_after_cursors(lines, _HEARTBEAT_LIMIT)
     assert event == "team_membership_not_current"
     # The other direction is the same check: a stream admitted by standing
     # ends once the switch is off, before any other evidence is read.
     monkeypatch.delenv("AWEB_MEMBER_STANDING")
     assert await _local_reason(None, None, None, True) == "team_membership_not_current"
-
-
-@pytest.mark.asyncio
-async def test_another_certificates_id_is_refused_before_ready(stream_app):
-    # The hash in the stream's authority key must be of the certificate the
-    # request was admitted with: an identity naming another certificate ID
-    # gets no stream.
-    env = stream_app
-    person = await admit_privacy_actor(env, "bob", kind=IdentityKind.HUMAN)
-    request = SimpleNamespace(
-        headers={"X-AWID-Team-Certificate": person.certificate}, app=env.app
-    )
-    certificate = json.loads(base64.b64decode(person.certificate))
-
-    def identity(certificate_id):
-        return SimpleNamespace(
-            did_key=person.did,
-            verified_team_did_key=env.team_did,
-            certificate_id=certificate_id,
-        )
-
-    issuer, checked = await _certificate_before_cutover(
-        request, identity(certificate["certificate_id"]), "example.test"
-    )
-    assert issuer == "http://registry.test"
-    assert checked.claims["certificate_id"] == certificate["certificate_id"]
-    with pytest.raises(HTTPException) as refused:
-        await _certificate_before_cutover(
-            request, identity("another-certificate"), "example.test"
-        )
-    assert (refused.value.status_code, refused.value.detail) == (
-        403,
-        "A current standing team person is required",
-    )
