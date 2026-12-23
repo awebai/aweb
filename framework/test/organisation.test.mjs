@@ -971,6 +971,17 @@ test("spawn and status say nothing that means something only to OATS", async (t)
   assert.equal(said, `helper-2 is running. To talk to it, run:\n\n  tmux -S ${tmux.socket} attach -t ${tmux.session}\n\n(To leave it running, press Ctrl-b, then d.)\nTo message it from here, run:\n\n  aweb mail send --team product:acme.example --to helper-2 --subject Hello --body "What can you do?"\n`);
 });
 
+test("a spawn that an agent runs does not tell it to mail the new agent", async (t) => {
+  const w = await beside(t);
+  const env = { ...w.fx.env, AWEB_STANDING_CLIENT: "/pinned/aweb" };
+  const r = spawnSync(process.execPath, [LAUNCHER, "spawn", "helper", "--team", "product"], { cwd: w.dir, env, encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  const home = join(w.dir, "agents", "helper", "instances", "helper-1");
+  await waitUntil(() => readStartExited(home) !== null, "the spawned fixture harness to exit");
+  const { tmux } = JSON.parse(readFileSync(join(home, "instance.json"), "utf8"));
+  assert.equal(r.stdout, `helper-1 is running. To talk to it, run:\n\n  tmux -S ${tmux.socket} attach -t ${tmux.session}\n\n(To leave it running, press Ctrl-b, then d.)\n`);
+});
+
 test("a start that loads aweb's channel, as each does, tells its person nothing of it", async (t) => {
   const org = organisation(t), bin = join(org.base, "claude-bin");
   const souls = repository(org.base, "souls", { souls: ["helper"], files: {
