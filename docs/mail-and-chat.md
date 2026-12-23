@@ -636,13 +636,24 @@ sends plaintext only, as a person does.
    `aweb mail threads --state --json` prints it (`resolved`, `resolved_by`,
    `questions`, `parent_conversation_id`, `parent_source_id`,
    `parent_check`, …). The process follows the person's passive stream of
-   mail changes for this. A hint of a mail that was printed, that the event
-   stream said, or that the process sent is dropped; any other waits up to
-   300 ms for the event stream, and only then is the mail read. Only a
-   verified resolve or reopen notice (the signed act, and the body
-   `Resolved.` or `Reopened.`) is printed, and only for it is the thread read.
+   mail changes for this. Its first stream opens before the first catch-up,
+   and its hints are handled after it, so a resolve while the catch-up reads
+   is not lost. A hint of a mail that was printed, that the event stream
+   said, or that the process sent is dropped; any other waits up to 300 ms
+   for the event stream, and only then is the mail read. Only a verified
+   resolve or reopen notice (the signed act, and the body `Resolved.` or
+   `Reopened.`) is printed, and only for it is the thread read. A notice
+   whose evidence cannot be read for now is held as every such mail (below),
+   and when its `mail` line is printed, its thread's line with `thread`
+   follows. A hint whose read fails is read again, three times in a row at
+   most: then a notice whose thread's state was not read prints its `mail`
+   line alone, and any other mail is left to a catch-up, which the process
+   asks for. A mail that this client cannot decrypt is no notice. A stream
+   that skipped changes (a `reset` after a cursor) asks for a catch-up.
    That stream renews at each deadline, and one that fails opens again after
    1 s, twice as long each time, up to 1 minute: the rest goes on without it.
+   One that ended by itself less than 1 s after it opened is renewed only 1 s
+   after it opened.
    The service checks the person's membership again for each hint of that
    stream, at most once a second in a team, so after a burst of mail in the
    person's threads a resolve's lines come after the burst's hints, one a

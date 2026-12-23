@@ -68,6 +68,11 @@ func TestMailSyncNoticeIsASignedResolveOrReopen(t *testing.T) {
 		if got := isThreadStateNotice(tc.mail, noticeThread); got != tc.want {
 			t.Errorf("%s: a notice %v; want %v", name, got, tc.want)
 		}
+		// Before the check: the act and the words, whatever the check says.
+		looks := tc.want || strings.HasPrefix(name, "an unverified") || strings.HasPrefix(name, "a resolve whose check") || strings.HasPrefix(name, "a resolve not checked")
+		if got := looksLikeThreadStateNotice(tc.mail, noticeThread); got != looks {
+			t.Errorf("%s: looks like a notice %v; want %v", name, got, looks)
+		}
 	}
 }
 
@@ -79,10 +84,13 @@ type fakeNotices struct {
 	opened   []string
 	messages map[string]awid.InboxMessage
 	failOnce map[string]bool
-	items    map[string]mailThreadItem
-	reads    []string
-	threads  []string
-	openedCh chan string
+	// failAlways and threadFails are reads that fail each time.
+	failAlways  map[string]error
+	threadFails map[string]error
+	items       map[string]mailThreadItem
+	reads       []string
+	threads     []string
+	openedCh    chan string
 }
 
 // fakeNoticeStream is one open: its refusal, or its frames, and then the end
@@ -145,6 +153,9 @@ func (f *fakeNotices) message(_ context.Context, messageID string) (awid.InboxMe
 		delete(f.failOnce, messageID)
 		return awid.InboxMessage{}, errors.New("the read did not reach the service")
 	}
+	if err := f.failAlways[messageID]; err != nil {
+		return awid.InboxMessage{}, err
+	}
 	mail, ok := f.messages[messageID]
 	if !ok {
 		return awid.InboxMessage{}, errSyncNoticeGone
@@ -156,6 +167,9 @@ func (f *fakeNotices) thread(_ context.Context, conversationID string) (mailThre
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.threads = append(f.threads, conversationID)
+	if err := f.threadFails[conversationID]; err != nil {
+		return mailThreadItem{}, false, err
+	}
 	item, ok := f.items[conversationID]
 	return item, ok, nil
 }
@@ -174,6 +188,7 @@ func noticeSync() (*mailSync, *syncBuffer, *syncBuffer) {
 		threads: map[string]awid.ConversationItem{}, encrypted: map[string]bool{}, seen: map[string]struct{}{},
 		expected: map[string]struct{}{},
 		held:     map[string]syncArrival{}, heldMore: make(chan struct{}, 1), titles: map[string]syncTitle{},
+		asked: make(chan struct{}, 1),
 	}, out, errOut
 }
 
@@ -572,4 +587,231 @@ func TestMailSyncPrintsAnAgentsResolveAndReopenAtOnce(t *testing.T) {
 		}
 	}
 	sync.ends()
+}
+
+// The second notice of the failure tests: a resolve of the parent thread.
+const noticeParentResolve = "a6666666-2222-4333-8444-555555555555"
+
+// resolvedItem is the row and state of conversation after the resolve by.
+func resolvedItem(conversation, by string) mailThreadItem {
+	return mailThreadItem{
+		ConversationItem: awid.ConversationItem{ConversationType: "mail", ConversationID: conversation},
+		Thread:           threadState{Resolved: true, ResolvedBy: by, Questions: []threadQuestion{}},
+	}
+}
+
+// replayed is the frames of one stream: ready, a reset when first, and then
+// the hints; a stream that comes again from its cursor gives them again.
+func replayed(first bool, hints ...string) fakeNoticeStream {
+	frames := []string{noticeFrame("ready", map[string]any{})}
+	if first {
+		frames = append(frames, noticeFrame("reset", map[string]any{"cursor": "c-0"}))
+	}
+	return fakeNoticeStream{frames: append(frames, hints...)}
+}
+
+func held() fakeNoticeStream {
+	return fakeNoticeStream{frames: []string{noticeFrame("ready", map[string]any{})}, hold: true}
+}
+
+func countIn(values []string, value string) int {
+	return len(slices.DeleteFunc(slices.Clone(values), func(v string) bool { return v != value }))
+}
+
+// A hint whose read keeps failing is read mailSyncNoticeTries times, from a
+// new stream each time; then the follower goes past it, asks for a catch-up,
+// and the resolve after it prints.
+func TestMailSyncNoticeFollowerGoesPastAReadThatKeepsFailing(t *testing.T) {
+	shortNoticeWaits(t, 5*time.Millisecond)
+	s, out, errOut := noticeSync()
+	hints := []string{noticeHint(noticeOrdinary, noticeParent, "c-1", 1), noticeHint(noticeResolve, noticeThread, "c-2", 2)}
+	src := &fakeNotices{
+		streams:    []fakeNoticeStream{replayed(true, hints...), replayed(false, hints...), replayed(false, hints...), held()},
+		messages:   map[string]awid.InboxMessage{noticeResolve: noticeMailOf(noticeResolve, noticeThread, "Resolved.", awid.ThreadResolve, awid.Verified)},
+		failAlways: map[string]error{noticeOrdinary: &awid.APIError{StatusCode: http.StatusInternalServerError, Body: "the read failed"}},
+		items:      map[string]mailThreadItem{noticeThread: resolvedItem(noticeThread, noticeResolve)},
+	}
+	stop, _ := follow(s, src)
+	waitFor(t, "the resolve's lines", func() bool { return len(shape(linesOf(t, out))) >= 2 })
+	stop()
+	_, reads, _ := src.asked()
+	if countIn(reads, noticeOrdinary) != mailSyncNoticeTries || countIn(reads, noticeResolve) != 1 {
+		t.Fatalf("the follower read %v; want the failing mail %d times, and then the resolve once", reads, mailSyncNoticeTries)
+	}
+	if got := shape(linesOf(t, out)); !slices.Equal(got, []string{"mail " + noticeResolve, "thread " + noticeThread}) {
+		t.Fatalf("the follower printed %v; want the resolve after the failing hint", got)
+	}
+	if len(s.asked) != 1 {
+		t.Fatal("a mail that the follower went past asked for no catch-up")
+	}
+	if said := errOut.String(); !strings.Contains(said, noticeOrdinary+" was not read 3 times; a catch-up reads it") {
+		t.Fatalf("stderr: %q", said)
+	}
+}
+
+// A notice whose thread's state is not read, also after mailSyncNoticeTries
+// tries, prints its mail line alone (a program reads the state of a thread
+// act's thread itself), and the next resolve prints.
+func TestMailSyncNoticeWithAStateNotReadPrintsItsMailLineAlone(t *testing.T) {
+	shortNoticeWaits(t, 5*time.Millisecond)
+	s, out, _ := noticeSync()
+	hints := []string{noticeHint(noticeResolve, noticeThread, "c-1", 1), noticeHint(noticeParentResolve, noticeParent, "c-2", 2)}
+	src := &fakeNotices{
+		streams: []fakeNoticeStream{replayed(true, hints...), replayed(false, hints...), replayed(false, hints...), held()},
+		messages: map[string]awid.InboxMessage{
+			noticeResolve:       noticeMailOf(noticeResolve, noticeThread, "Resolved.", awid.ThreadResolve, awid.Verified),
+			noticeParentResolve: noticeMailOf(noticeParentResolve, noticeParent, "Resolved.", awid.ThreadResolve, awid.Verified),
+		},
+		threadFails: map[string]error{noticeThread: errors.New("the conversation's signed mail does not establish its participant pair")},
+		items:       map[string]mailThreadItem{noticeParent: resolvedItem(noticeParent, noticeParentResolve)},
+	}
+	stop, _ := follow(s, src)
+	waitFor(t, "three lines", func() bool { return len(shape(linesOf(t, out))) >= 3 })
+	stop()
+	want := []string{"mail " + noticeResolve, "mail " + noticeParentResolve, "thread " + noticeParent}
+	if got := shape(linesOf(t, out)); !slices.Equal(got, want) {
+		t.Fatalf("the follower printed %v; want %v", got, want)
+	}
+	if _, _, threads := src.asked(); countIn(threads, noticeThread) != mailSyncNoticeTries {
+		t.Fatalf("the state of the thread was read %v; want %d times", threads, mailSyncNoticeTries)
+	}
+	if len(s.asked) != 0 {
+		t.Fatal("a notice whose mail line printed asked for a catch-up")
+	}
+}
+
+// A mail that this client cannot decrypt is no notice that it can print: the
+// follower goes past it at once.
+func TestMailSyncNoticeFollowerGoesPastAMailItCannotDecrypt(t *testing.T) {
+	shortNoticeWaits(t, 5*time.Millisecond)
+	s, out, _ := noticeSync()
+	src := &fakeNotices{
+		streams:    []fakeNoticeStream{{frames: replayed(true, noticeHint(noticeOrdinary, noticeParent, "c-1", 1), noticeHint(noticeResolve, noticeThread, "c-2", 2)).frames, hold: true}},
+		messages:   map[string]awid.InboxMessage{noticeResolve: noticeMailOf(noticeResolve, noticeThread, "Resolved.", awid.ThreadResolve, awid.Verified)},
+		failAlways: map[string]error{noticeOrdinary: &awid.DecryptionError{Code: "encryption_key_missing"}},
+		items:      map[string]mailThreadItem{noticeThread: resolvedItem(noticeThread, noticeResolve)},
+	}
+	stop, _ := follow(s, src)
+	waitFor(t, "the resolve's lines", func() bool { return len(shape(linesOf(t, out))) >= 2 })
+	stop()
+	opened, reads, _ := src.asked()
+	if len(opened) != 1 || !slices.Equal(reads, []string{noticeOrdinary, noticeResolve}) || len(s.asked) != 0 {
+		t.Fatalf("streams %q, reads %v, catch-ups asked %d; want one stream, one read of each, no catch-up", opened, reads, len(s.asked))
+	}
+}
+
+// A notice whose evidence cannot be read for now is held as every such mail,
+// and the resolve after it prints. When its line is printed, its thread's
+// line with the state follows.
+func TestMailSyncNoticeWhoseEvidenceIsStaleIsHeld(t *testing.T) {
+	shortNoticeWaits(t, 5*time.Millisecond)
+	s, out, _ := noticeSync()
+	src := &fakeNotices{
+		streams: []fakeNoticeStream{{frames: replayed(true, noticeHint(noticeResolve, noticeThread, "c-1", 1), noticeHint(noticeParentResolve, noticeParent, "c-2", 2)).frames, hold: true}},
+		messages: map[string]awid.InboxMessage{
+			noticeResolve:       noticeMailOf(noticeResolve, noticeThread, "Resolved.", awid.ThreadResolve, awid.VerificationStale),
+			noticeParentResolve: noticeMailOf(noticeParentResolve, noticeParent, "Resolved.", awid.ThreadResolve, awid.Verified),
+		},
+		items: map[string]mailThreadItem{
+			noticeThread: resolvedItem(noticeThread, noticeResolve), noticeParent: resolvedItem(noticeParent, noticeParentResolve),
+		},
+	}
+	stop, _ := follow(s, src)
+	waitFor(t, "the second resolve's lines", func() bool { return len(shape(linesOf(t, out))) >= 2 })
+	stop()
+	if got := shape(linesOf(t, out)); !slices.Equal(got, []string{"mail " + noticeParentResolve, "thread " + noticeParent}) {
+		t.Fatalf("the follower printed %v; want only the resolve whose evidence it read", got)
+	}
+	if !s.isHeld(noticeResolve) || s.heldNotices[noticeResolve] != noticeThread {
+		t.Fatalf("the stale notice is not held: held %v, notices %v", s.held, s.heldNotices)
+	}
+	// Its evidence is read now (retryHeld prints its mail line), and then
+	// the thread's state follows, once.
+	s.deliver(noticeMailOf(noticeResolve, noticeThread, "Resolved.", awid.ThreadResolve, awid.Verified))
+	s.heldNoticeStates(context.Background(), src)
+	s.heldNoticeStates(context.Background(), src)
+	want := []string{"mail " + noticeParentResolve, "thread " + noticeParent, "mail " + noticeResolve, "thread " + noticeThread}
+	if got := shape(linesOf(t, out)); !slices.Equal(got, want) {
+		t.Fatalf("after the evidence: %v; want %v", got, want)
+	}
+	if len(s.heldNotices) != 0 {
+		t.Fatalf("a printed notice is still remembered: %v", s.heldNotices)
+	}
+}
+
+// A reset after a cursor says that the stream skipped changes: it asks for a
+// catch-up. The first reset, with no cursor, is where the stream starts.
+func TestMailSyncNoticeResetAfterACursorAsksForACatchUp(t *testing.T) {
+	for name, tc := range map[string]struct {
+		streams []fakeNoticeStream
+		asked   int
+	}{
+		"the first reset": {[]fakeNoticeStream{{frames: replayed(true, noticeFrame("cursor", map[string]any{"cursor": "c-1"})).frames, hold: true}}, 0},
+		"a reset after a cursor": {[]fakeNoticeStream{
+			replayed(true, noticeFrame("cursor", map[string]any{"cursor": "c-1"})),
+			{frames: []string{noticeFrame("ready", map[string]any{}), noticeFrame("reset", map[string]any{"cursor": "c-9"})}, hold: true},
+		}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			shortNoticeWaits(t, 5*time.Millisecond)
+			s, _, _ := noticeSync()
+			src := &fakeNotices{streams: tc.streams, openedCh: make(chan string, 4)}
+			stop, _ := follow(s, src)
+			for range tc.streams {
+				<-src.openedCh
+			}
+			time.Sleep(50 * time.Millisecond)
+			stop()
+			if len(s.asked) != tc.asked {
+				t.Fatalf("catch-ups asked: %d; want %d", len(s.asked), tc.asked)
+			}
+		})
+	}
+}
+
+// The first stream opens before the first catch-up, and its hints wait for
+// that catch-up: a mail that it printed is then known.
+func TestMailSyncNoticeHintsWaitForTheFirstCatchUp(t *testing.T) {
+	shortNoticeWaits(t, 5*time.Millisecond)
+	s, out, _ := noticeSync()
+	caughtUp := make(chan struct{})
+	s.firstCatchUp = caughtUp
+	src := &fakeNotices{
+		openedCh: make(chan string, 1),
+		streams:  []fakeNoticeStream{{frames: replayed(true, noticeHint(noticePrinted, noticeParent, "c-1", 1), noticeHint(noticeResolve, noticeThread, "c-2", 2)).frames, hold: true}},
+		messages: map[string]awid.InboxMessage{noticeResolve: noticeMailOf(noticeResolve, noticeThread, "Resolved.", awid.ThreadResolve, awid.Verified)},
+		items:    map[string]mailThreadItem{noticeThread: resolvedItem(noticeThread, noticeResolve)},
+	}
+	stop, _ := follow(s, src)
+	<-src.openedCh
+	time.Sleep(50 * time.Millisecond)
+	if _, reads, _ := src.asked(); len(reads) != 0 || out.String() != "" {
+		t.Fatalf("before the first catch-up: reads %v, lines %q", reads, out.String())
+	}
+	// The catch-up printed one of the two.
+	s.deliver(noticeMailOf(noticePrinted, noticeParent, "Printed by the catch-up", "", awid.Verified))
+	out.mu.Lock()
+	out.buf.Reset()
+	out.mu.Unlock()
+	close(caughtUp)
+	waitFor(t, "the resolve's lines", func() bool { return len(shape(linesOf(t, out))) >= 2 })
+	stop()
+	if _, reads, _ := src.asked(); !slices.Equal(reads, []string{noticeResolve}) {
+		t.Fatalf("the follower read %v; want only the mail that the catch-up did not print", reads)
+	}
+}
+
+// A stream that ends right after it opened is opened again only
+// mailSyncRetryInitial after it began: no loop of requests.
+func TestMailSyncNoticeStreamThatEndsAtOnceIsNoLoop(t *testing.T) {
+	shortNoticeWaits(t, 5*time.Millisecond)
+	mailSyncRetryInitial = 50 * time.Millisecond
+	s, _, _ := noticeSync()
+	src := &fakeNotices{streams: []fakeNoticeStream{{frames: []string{noticeFrame("ready", map[string]any{})}}}}
+	stop, _ := follow(s, src)
+	time.Sleep(300 * time.Millisecond)
+	stop()
+	if opened, _, _ := src.asked(); len(opened) < 2 || len(opened) > 10 {
+		t.Fatalf("in 300 ms a stream that ends at once was opened %d times; want about 6", len(opened))
+	}
 }

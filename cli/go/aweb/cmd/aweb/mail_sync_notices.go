@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -33,11 +34,26 @@ import (
 //     further: the newest threads, to find its row, and the whole thread, for
 //     its state.
 //
+// It loses no resolve or reopen, and no hint stops it:
+//   - its first stream opens before the first catch-up, and its hints are
+//     handled after that catch-up: a notice stored between the catch-up's
+//     read of its thread and the stream's first position is a hint;
+//   - a stream that skipped changes (a reset after a cursor) asks for a
+//     catch-up;
+//   - a notice whose evidence cannot be read for now is held as every such
+//     mail (mailSync.hold), and when its line is printed, its thread's line
+//     with the state follows (heldNoticeStates);
+//   - a hint whose read fails is read again, by a new stream from the cursor
+//     before it, mailSyncNoticeTries times in a row; then the follower goes
+//     past it (noticeTried).
+//
 // It fails alone: the event stream and the catch-up go on as before. A stream
 // that fails opens again after mailSyncRetryInitial, twice as long each time,
-// up to mailSyncRetryMax. Only a refusal that holds (401, 403, 404, or a
-// stream that the service closed for the person's authority) stops it, with
-// one error line that has no id (syncNoticesStopped).
+// up to mailSyncRetryMax; a stream that ended by itself sooner than
+// mailSyncRetryInitial after it opened is renewed only then. Only a refusal
+// that holds (401, 403, 404, or a stream that the service closed for the
+// person's authority) stops it, with one error line that has no id
+// (syncNoticesStopped).
 
 var (
 	// mailSyncNoticeHold is the longest that a hint for a mail that the
@@ -49,6 +65,9 @@ var (
 	// mailSyncNoticeLifetime is how long one stream lives before it is
 	// renewed: the deadline that it asks the service for.
 	mailSyncNoticeLifetime = 300 * time.Second
+	// mailSyncNoticeTries is how many times in a row the read of one hint
+	// may fail before the follower goes past it.
+	mailSyncNoticeTries = 3
 )
 
 // syncNoticesStopped is the code of the error line, with no id, of a notice
@@ -82,19 +101,36 @@ type syncThreadStateLine struct {
 // errSyncNoticeGone is a mail that the service no longer gives.
 var errSyncNoticeGone = errors.New("the service did not give the mail")
 
+// noticeFollow is where the follower stands, from one stream to the next.
+type noticeFollow struct {
+	// after is the cursor after the last frame that it handled.
+	after string
+	// failing is the mail whose hint failed last, and tries how many times
+	// in a row it failed.
+	failing string
+	tries   int
+}
+
 // followNotices follows the person's participant stream until ctx ends, or
 // until a refusal that holds.
 func (s *mailSync) followNotices(ctx context.Context, src syncNoticeSource) {
-	after, wait := "", mailSyncRetryInitial
+	f, wait := &noticeFollow{}, mailSyncRetryInitial
 	for ctx.Err() == nil {
-		opened, moved, err := s.noticeStream(ctx, src, &after)
+		began := time.Now()
+		opened, moved, err := s.noticeStream(ctx, src, f)
 		if ctx.Err() != nil {
 			return
 		}
 		if err == nil {
 			// A stream that ended as streams do, at its deadline: the next
-			// one opens at once.
+			// one opens at once. One that ended sooner than
+			// mailSyncRetryInitial after it began opens again only then,
+			// so a service or a proxy that ends each stream at once makes
+			// no loop of requests (awid.WatchMailChanges waits too).
 			wait = mailSyncRetryInitial
+			if !noticeWait(ctx, mailSyncRetryInitial-time.Since(began)) {
+				return
+			}
 			continue
 		}
 		if syncNoticesRefused(err) {
@@ -106,14 +142,40 @@ func (s *mailSync) followNotices(ctx context.Context, src syncNoticeSource) {
 			wait = mailSyncRetryInitial
 		}
 		fmt.Fprintf(s.errOut, "aweb mail sync: the stream of resolves and reopens failed, and opens again in %s: %s\n", wait, syncErrorText(err))
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
+		if !noticeWait(ctx, wait) {
 			return
-		case <-timer.C:
 		}
 		wait = min(wait*2, mailSyncRetryMax)
+	}
+}
+
+// noticeWait waits for d, and says false when ctx ended first.
+func noticeWait(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return ctx.Err() == nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+// afterFirstCatchUp waits until the process's first catch-up has run, done
+// or failed: the follower's first stream opens before it, and a hint is
+// handled only after it, so that a mail that it printed is known.
+func (s *mailSync) afterFirstCatchUp(ctx context.Context) error {
+	if s.firstCatchUp == nil {
+		return nil
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-s.firstCatchUp:
+		return nil
 	}
 }
 
@@ -137,16 +199,21 @@ func syncNoticesRefused(err error) bool {
 }
 
 // syncNoticeReadError is a read for one hint that failed: the stream opens
-// again after the last hint that was handled, so this one comes again.
-type syncNoticeReadError struct{ error }
+// again after the last hint that was handled, so this one comes again. mail
+// is the notice, read and checked, when only its thread's state failed.
+type syncNoticeReadError struct {
+	error
+	mail *awid.InboxMessage
+}
 
 func (e *syncNoticeReadError) Unwrap() error { return e.error }
 
-// noticeStream follows one stream from the cursor after, which it moves past
-// each frame that it handled. It returns nil when the stream ended as streams
-// do: the service closed it, or its deadline came. opened says that the
-// stream opened; moved, that the cursor moved.
-func (s *mailSync) noticeStream(ctx context.Context, src syncNoticeSource, after *string) (opened, moved bool, err error) {
+// noticeStream follows one stream from the cursor f.after, which it moves
+// past each frame that it handled. It returns nil when the stream ended as
+// streams do: the service closed it, or its deadline came. opened says that
+// the stream opened; moved, that the cursor moved.
+func (s *mailSync) noticeStream(ctx context.Context, src syncNoticeSource, f *noticeFollow) (opened, moved bool, err error) {
+	after := &f.after
 	deadline := time.Now().Add(mailSyncNoticeLifetime)
 	stream, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
@@ -183,7 +250,10 @@ func (s *mailSync) noticeStream(ctx context.Context, src syncNoticeSource, after
 		switch frame.Event {
 		case "reset", "cursor":
 			// The follower reads no history: the catch-up does. A reset is
-			// only where the stream stands now.
+			// where the stream stands now. With no cursor that is the
+			// position before the first catch-up; after one, the stream
+			// skipped the changes after it (a gap, or a cursor older than
+			// the service keeps), and a catch-up reads what they were.
 			var position struct {
 				Cursor string `json:"cursor"`
 			}
@@ -191,6 +261,10 @@ func (s *mailSync) noticeStream(ctx context.Context, src syncNoticeSource, after
 				return opened, moved, err
 			}
 			cursor = position.Cursor
+			if frame.Event == "reset" && *after != "" {
+				fmt.Fprintln(s.errOut, "aweb mail sync: the stream of resolves and reopens skipped changes; a catch-up reads them")
+				s.ask()
+			}
 		case "mail_change":
 			var hint awid.MailChange
 			if err := parseSyncChangeFrame(frame.Data, &hint); err != nil ||
@@ -199,7 +273,10 @@ func (s *mailSync) noticeStream(ctx context.Context, src syncNoticeSource, after
 				return opened, moved, errors.New("the participant stream sent a mail change that is not one")
 			}
 			cursor = hint.Cursor
-			if err := s.notice(stream, src, hint); err != nil {
+			if err := s.afterFirstCatchUp(stream); err != nil {
+				return opened, moved, err
+			}
+			if err := s.noticeTried(stream, src, f, hint); err != nil {
 				return opened, moved, err
 			}
 		default:
@@ -226,11 +303,45 @@ func parseSyncChangeFrame(data string, out any) error {
 	return nil
 }
 
+// noticeTried handles one hint (notice). When its read fails
+// mailSyncNoticeTries times in a row, the follower goes past it: a notice
+// whose thread's state was not read prints its mail line alone (a program
+// reads the state of a thread act's thread itself); any other mail is left to
+// a catch-up, which it asks for.
+func (s *mailSync) noticeTried(ctx context.Context, src syncNoticeSource, f *noticeFollow, hint awid.MailChange) error {
+	err := s.notice(ctx, src, hint)
+	var read *syncNoticeReadError
+	if !errors.As(err, &read) {
+		if err == nil && f.failing == hint.MessageID {
+			f.failing, f.tries = "", 0
+		}
+		return err
+	}
+	if f.failing != hint.MessageID {
+		f.failing, f.tries = hint.MessageID, 0
+	}
+	if f.tries++; f.tries < mailSyncNoticeTries {
+		return err
+	}
+	f.failing, f.tries = "", 0
+	if read.mail != nil {
+		fmt.Fprintf(s.errOut, "aweb mail sync: the state of the thread %s was not read %d times; its resolve or reopen prints without it: %s\n", hint.ConversationID, mailSyncNoticeTries, syncErrorText(read.error))
+		if !s.deliver(*read.mail) {
+			return s.failed()
+		}
+		return nil
+	}
+	fmt.Fprintf(s.errOut, "aweb mail sync: the mail %s was not read %d times; a catch-up reads it: %s\n", hint.MessageID, mailSyncNoticeTries, syncErrorText(read.error))
+	s.ask()
+	return nil
+}
+
 // notice handles the hint of one mail: it prints nothing for a mail that the
 // process knows, or that is no resolve or reopen notice. For a notice, it
 // reads the thread, and then prints the notice's mail line and the thread's
 // line with its state, in that order: a program takes a thread's state for
-// the mails that it holds.
+// the mails that it holds. A notice whose evidence cannot be read for now is
+// held (holdNotice).
 func (s *mailSync) notice(ctx context.Context, src syncNoticeSource, hint awid.MailChange) error {
 	if s.known(hint.MessageID) {
 		return nil
@@ -252,33 +363,106 @@ func (s *mailSync) notice(ctx context.Context, src syncNoticeSource, hint awid.M
 		}
 	}
 	mail, err := src.message(ctx, hint.MessageID)
-	if errors.Is(err, errSyncNoticeGone) {
+	var undecryptable *awid.DecryptionError
+	switch {
+	case errors.Is(err, errSyncNoticeGone), errors.As(err, &undecryptable):
+		// Gone, or end-to-end encrypted to a key that this client does not
+		// have: no notice that the follower can print.
+		return nil
+	case err != nil:
+		return &syncNoticeReadError{error: err}
+	}
+	if !looksLikeThreadStateNotice(mail, hint.ConversationID) || s.known(hint.MessageID) {
 		return nil
 	}
-	if err != nil {
-		return &syncNoticeReadError{err}
-	}
-	if !isThreadStateNotice(mail, hint.ConversationID) || s.known(hint.MessageID) {
+	switch mail.VerificationStatus {
+	case awid.Verified, awid.VerifiedCustodial:
+	case awid.VerificationStale:
+		s.holdNotice(mail)
+		return nil
+	default:
+		// Its check failed, or it has none: no notice. A catch-up prints
+		// its withheld line.
 		return nil
 	}
 	item, found, err := src.thread(ctx, hint.ConversationID)
 	if err != nil {
-		return &syncNoticeReadError{err}
+		return &syncNoticeReadError{error: err, mail: &mail}
 	}
 	if !s.deliver(mail) {
 		return s.failed()
 	}
+	if !s.threadStateLine(hint.ConversationID, item, found) {
+		return s.failed()
+	}
+	return nil
+}
+
+// threadStateLine prints the line of a thread with its state, item, when the
+// process found its row; else it says on stderr that the next catch-up brings
+// it. It returns false when the output failed.
+func (s *mailSync) threadStateLine(conversationID string, item mailThreadItem, found bool) bool {
 	if !found {
-		fmt.Fprintf(s.errOut, "aweb mail sync: the thread %s of a resolve or reopen is not among the newest %d; its line comes with the next catch-up\n", hint.ConversationID, mailSyncLookupPage)
-		return nil
+		fmt.Fprintf(s.errOut, "aweb mail sync: the thread %s of a resolve or reopen is not among the newest %d; its line comes with the next catch-up\n", conversationID, mailSyncLookupPage)
+		return true
 	}
 	// The row as every thread line has it: no preview, sender or subject,
 	// and a title only when the client checked it (lineRow).
 	item.ConversationItem = s.lineRow(item.ConversationItem)
-	if !s.emit(syncThreadStateLine{Type: "thread", Thread: item}) {
-		return s.failed()
+	return s.emit(syncThreadStateLine{Type: "thread", Thread: item})
+}
+
+// holdNotice holds a notice whose evidence could not be read for now, as
+// every such mail (mailSync.hold): it is read again, and the cursor of a
+// synced line does not pass it. It is also remembered as a notice, so that
+// when its line is printed, its thread's line with the state follows
+// (heldNoticeStates).
+func (s *mailSync) holdNotice(mail awid.InboxMessage) {
+	s.hold(mail)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, held := s.held[mail.MessageID]; !held {
+		// Printed before, or past the limit of the held mails.
+		return
 	}
-	return nil
+	if s.heldNotices == nil {
+		s.heldNotices = map[string]string{}
+	}
+	if len(s.heldNotices) < mailSyncSeenLimit {
+		s.heldNotices[mail.MessageID] = mail.ConversationID
+	}
+}
+
+// heldNoticeStates prints, for each held notice whose line is printed now (a
+// retry of the held mails, or a catch-up, printed it), its thread's line with
+// the state, once for each thread; and it forgets every held notice that is
+// held no more. A state that it cannot read now is said on stderr: the
+// program has the notice's mail line, and reads the state itself.
+func (s *mailSync) heldNoticeStates(ctx context.Context, src syncNoticeSource) {
+	s.mu.Lock()
+	var threads []string
+	for messageID, conversationID := range s.heldNotices {
+		if _, held := s.held[messageID]; held {
+			continue
+		}
+		delete(s.heldNotices, messageID)
+		if _, printed := s.seen[messageID]; printed && !slices.Contains(threads, conversationID) {
+			threads = append(threads, conversationID)
+		}
+	}
+	s.mu.Unlock()
+	slices.Sort(threads)
+	for _, conversationID := range threads {
+		item, found, err := src.thread(ctx, conversationID)
+		if err != nil {
+			fmt.Fprintf(s.errOut, "aweb mail sync: the state of the thread %s of a resolve or reopen that waited for its evidence was not read: %s\n", conversationID, syncErrorText(err))
+			continue
+		}
+		if !s.threadStateLine(conversationID, item, found) {
+			// The output failed, and the process ends.
+			return
+		}
+	}
 }
 
 // isThreadStateNotice says whether mail is a resolve or reopen notice of the
@@ -286,7 +470,15 @@ func (s *mailSync) notice(ctx context.Context, src syncNoticeSource, hint awid.M
 // the body that makes it a notice for the service (thread_notices.py). Any
 // other mail that the person gets comes on the event stream.
 func isThreadStateNotice(mail awid.InboxMessage, conversationID string) bool {
-	if mail.ConversationID != conversationID || (mail.VerificationStatus != awid.Verified && mail.VerificationStatus != awid.VerifiedCustodial) {
+	return (mail.VerificationStatus == awid.Verified || mail.VerificationStatus == awid.VerifiedCustodial) &&
+		looksLikeThreadStateNotice(mail, conversationID)
+}
+
+// looksLikeThreadStateNotice is isThreadStateNotice before the check: the
+// act and the body of a notice of the thread conversationID, whatever its
+// verification says.
+func looksLikeThreadStateNotice(mail awid.InboxMessage, conversationID string) bool {
+	if mail.ConversationID != conversationID {
 		return false
 	}
 	act := mail.ThreadAct()

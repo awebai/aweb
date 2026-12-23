@@ -286,6 +286,12 @@ type mailSync struct {
 	// titles are the titles of threads that the client checked, by
 	// conversation (checkTitle).
 	titles map[string]syncTitle
+	// heldNotices are the held mails that are resolve or reopen notices, by
+	// message ID, with their conversation (holdNotice).
+	heldNotices map[string]string
+	// firstCatchUp is closed when the first catch-up has run, done or
+	// failed (afterFirstCatchUp).
+	firstCatchUp <-chan struct{}
 }
 
 // syncTitle is a thread's title as the client checked it: the subject of its
@@ -375,11 +381,12 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 		}
 	}()
 
-	first := s.catchUp(ctx, m)
-	m.Close()
-
-	// The notice follower, after the first catch-up as the event stream: an
-	// agent's resolve or reopen comes on no event (mail_sync_notices.go).
+	// The notice follower: an agent's resolve or reopen comes on no event
+	// (mail_sync_notices.go). Its stream opens before the first catch-up,
+	// so that a notice stored while the catch-up reads is a hint, and it
+	// handles its hints after the catch-up.
+	firstDone := make(chan struct{})
+	s.firstCatchUp = firstDone
 	follow, stopFollowing := context.WithCancel(ctx)
 	followed := make(chan struct{})
 	go func() {
@@ -390,6 +397,10 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 		stopFollowing()
 		<-followed
 	}()
+
+	first := s.catchUp(ctx, m)
+	m.Close()
+	close(firstDone)
 
 	// Live, after the first catch-up, done or failed: a catch-up that keeps
 	// failing does not keep a mail that comes in from the program.
@@ -424,6 +435,8 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 		}
 		defer m.Close()
 		after(s.catchUp(ctx, m))
+		// A held notice that the catch-up printed: its thread's state.
+		s.heldNoticeStates(ctx, personNotices{s})
 	}
 	after(first)
 	// The held mails are read again after mailSyncRetryInitial, and after
@@ -443,6 +456,8 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 		if err != nil {
 			s.readError(err)
 		}
+		// A held notice whose line is printed now: its thread's state.
+		s.heldNoticeStates(ctx, personNotices{s})
 		heldWait = nextHeldWait(heldWait, progress)
 		if s.holding() {
 			heldDue = time.After(heldWait)
