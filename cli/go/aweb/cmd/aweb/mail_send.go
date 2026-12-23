@@ -258,7 +258,7 @@ func newMailSendCmd() *cobra.Command {
 	cmd.Flags().StringVar(&f.parent, "parent", "", "Parent conversation ID, or none to clear")
 	cmd.Flags().StringVar(&f.task, "task", "", "The thread's Task: its slug, or none (sends the thread's task line)")
 	cmd.Flags().StringVar(&f.conversationID, "conversation-id", "", "Existing mail conversation to continue (no recipient or --subject)")
-	cmd.Flags().BoolVar(&f.plaintext, "plaintext", false, "Send explicit server-readable plaintext mail (the default for a new conversation; --conversation-id inherits its conversation's encryption, and is plaintext, with a notice, when that cannot be read or this identity cannot encrypt)")
+	cmd.Flags().BoolVar(&f.plaintext, "plaintext", false, "Send explicit server-readable plaintext mail (the default for a new conversation; --conversation-id inherits its conversation's encryption, is plaintext, with a notice, when that cannot be read, and is refused when the conversation is encrypted and this identity cannot encrypt)")
 	cmd.Flags().BoolVar(&f.e2ee, "e2ee", false, "Send E2E encrypted mail; fails closed if encryption keys are missing")
 	addMessageIDFlag(cmd, &f.messageID)
 	addPersonFlags(cmd, &f.human, &f.humanDomain, "Send")
@@ -282,7 +282,10 @@ func continueMailConversation(ctx context.Context, cmd *cobra.Command, c messagi
 	if err != nil {
 		return false, false, fmt.Errorf("reading whether the conversation is end-to-end encrypted: %w", err)
 	}
-	decision := mailContinuation(cmd, c.Client, conversation, choice)
+	decision, err := mailContinuation(cmd, c.Client, conversation, choice)
+	if err != nil {
+		return false, false, err
+	}
 	return decision.Encrypt, decision.Inherited, nil
 }
 
