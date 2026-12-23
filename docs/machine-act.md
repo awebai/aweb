@@ -257,26 +257,46 @@ read.
 A home is "kept" when the framework's status lists it with
 `rollbackIncomplete`: its rollback, or a retire of it, could not complete.
 The reason is the one the seat's retire gave the framework there
-(`seat_member`, `seat_admission_unsettled`). For a home its failed start
-left the machine writes a record, `<name>.json` of mode 0600 in a directory
-of its own beside the acts it has seen: the act's `request_id`, the name
-and the `binding_id` of the seat the home was made with.
+(`seat_member`, `seat_admission_unsettled`). The machine takes a kept home
+of the start's name for that start's own only on the framework's word, in
+the failed start's answer, that the run left something it could not take
+back (`details.unconfirmed`). A home of that name another start kept, which
+took the name first, is not this start's, and the answer is the framework's
+as before (`E_INSTANCE_NAME_TAKEN` is `name_taken`). For its own the machine
+writes a record, `<name>.json` of mode 0600 in a directory of its own beside
+the acts it has seen: the act's `request_id`, the name and the `binding_id`
+of the seat the home was made with.
 
-A start of a name whose home is kept first clears that home, with the
-framework's own `retire`, when all of these hold, and otherwise is
+A start of a name whose home is kept reads the framework's plan of a retire
+of that home (`retire <name> --plan --json`), which shows the home's marker
+(`facts.rollbackIncomplete`) and has a revision that binds it. It clears the
+home when all of these hold of the marker in that plan, and otherwise is
 `refused`, `name_taken`, and runs nothing:
 
 - the machine has its record of that name, and the record's `binding_id` is
-  that of the home's seat;
+  that of the marker's seat;
 - that seat is the machine's own;
-- the framework says the home never ran.
+- the marker says the home never ran, and names this name.
 
 So a home of an agent that ever ran, one a person stopped and one the
-machine has no record for are never removed by a start. When the retire
-completes the home is gone and the start goes on as a new start. When it
-cannot, nothing is removed, no start is run, and the answer is `failed`
-with the code above of what still holds the name. Nobody runs a command on
-the machine for this: the owner's next start asks again.
+machine has no record for are never removed by a start. The machine then
+applies the framework's own retire under that plan's revision, with the
+act's `request_id` as its idempotency key (`--plan-revision`,
+`--idempotency-key`). The framework reads the plan again while it holds the
+home's claim and refuses, having done nothing, when it is not the plan the
+machine read: a home that took the name since has another marker or none.
+Only the framework's receipt of that retire, for that name, revision and
+key, saying the home was removed, counts as removed: then the start goes on
+as a new start. Anything else, a refused plan, a retire that did not
+complete, an answer that is not that receipt or none, leaves the home as
+it was as far as the machine knows: no start is run, the record stays, and
+the answer is `failed` with the code above of what the status then says
+holds the name, or `framework_unanswered` when the status lists no such
+home. Nobody runs a command on the machine for this: the owner's next
+start asks again. When the team's service answers a leave pending and
+completes it some seconds later, the first start after a failure of this
+kind answers `seat_not_released` and one a few seconds later clears the
+home.
 
 ### `agent.stop`
 

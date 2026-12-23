@@ -696,17 +696,20 @@ func TestAStartThatFailedAfterItsSeatWasAdmitted(t *testing.T) {
 	service.leavePending(true)
 	fails(name, machineActSeatNotReleased)
 	kept, ok := a.acts.agent(ctx, name)
-	if !ok || kept == nil || kept.Kept == nil || heldBy(kept) != machineActSeatNotReleased {
+	if !ok || kept == nil || kept.Kept == nil || heldBy(kept.Kept) != machineActSeatNotReleased {
 		t.Fatalf("a start whose seat's leave is pending: the framework lists %+v (%v)", kept, ok)
 	}
 	if f.tmux == "" {
 		// What the machine's start does with what the framework's left.
-		if err := a.acts.keepHome("the-start", kept); err != nil {
+		if err := a.acts.keepHome("the-start", name, kept.Kept); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if !a.acts.ownFailedStart(kept, a.machineID) {
-		t.Fatalf("the home a failed start of the machine's left is not its own: %+v, record %s", kept.Kept, record)
+	// The framework's plan of a retire of the home shows the marker the
+	// status shows, which the machine checks its record against.
+	revision, marker, planned := a.acts.retirePlan(ctx, name)
+	if !planned || marker == nil || !reflect.DeepEqual(marker, kept.Kept) || !a.acts.ownFailedStart(name, marker, a.machineID) {
+		t.Fatalf("the home a failed start of the machine's left is not its own: plan %q %+v (%v), status %+v, record %s", revision, marker, planned, kept.Kept, record)
 	}
 	// A Start of that name while the leave is pending: the framework's
 	// retire, which cannot complete, and nothing else.
@@ -718,9 +721,51 @@ func TestAStartThatFailedAfterItsSeatWasAdmitted(t *testing.T) {
 	if _, err := os.Lstat(record); err != nil || !reflect.DeepEqual(service.seats(), admitted) {
 		t.Fatalf("a start over a home whose seat's leave is pending: record %v, the service admitted %v", err, service.seats())
 	}
-	// The service completes the leave: the retire clears the home, and the
-	// start goes on as new.
+	// The service completes the leave: a retire of the home would now
+	// complete.
 	service.leavePending(false)
+
+	// Another home takes the name between the machine's plan and its retire:
+	// here the same directory under the marker of another start's seat. The
+	// retire the machine applies, under the plan it read, removes nothing.
+	revision, marker, planned = a.acts.retirePlan(ctx, name)
+	if !planned || marker == nil || !a.acts.ownFailedStart(name, marker, a.machineID) {
+		t.Fatalf("the plan of the kept home: %q %+v (%v)", revision, marker, planned)
+	}
+	markerFile := filepath.Join(home(name), ".oats-rollback-incomplete.json")
+	own, err := os.ReadFile(markerFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var another map[string]any
+	if err := json.Unmarshal(own, &another); err != nil {
+		t.Fatal(err)
+	}
+	another["cleanup"].(map[string]any)["capabilityMeta"].(map[string]any)["aweb.messaging"].(map[string]any)["binding"].(map[string]any)["binding_id"] = hostedSeatUUID(t)
+	swapped, err := json.Marshal(another)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFileMode(t, markerFile, string(swapped), 0o600)
+	if a.acts.retireKept(ctx, name, revision, hostedSeatUUID(t)) {
+		t.Fatal("a retire under the plan of a home that was replaced says it removed the home")
+	}
+	if now, err := os.ReadFile(markerFile); err != nil || !bytes.Equal(now, swapped) {
+		t.Fatalf("a retire under the plan of a home that was replaced touched the home that replaced it: %v\n%s", err, now)
+	}
+	if _, err := os.Lstat(record); err != nil || !reflect.DeepEqual(service.seats(), admitted) {
+		t.Fatalf("a retire under the plan of a home that was replaced: record %v, the service admitted %v", err, service.seats())
+	}
+	// And a Start of the name over that other home is refused, and runs
+	// nothing: it is not the home the machine recorded.
+	f.is("a start over a home that replaced the machine's own", a.asks(ctx, f.hostedStart(name)), awid.MachineActRefused, awid.MachineActNameTaken)
+	if now, err := os.ReadFile(markerFile); err != nil || !bytes.Equal(now, swapped) {
+		t.Fatalf("a start over a home that replaced the machine's own touched it: %v\n%s", err, now)
+	}
+	writeFileMode(t, markerFile, string(own), 0o600)
+
+	// The machine's own kept home again: the retire clears it, and the start
+	// goes on as new.
 	answer := a.asks(ctx, f.hostedStart(name))
 	if f.tmux == "" {
 		// With no tmux the start that follows stops at its session.

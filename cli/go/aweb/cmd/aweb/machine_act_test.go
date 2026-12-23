@@ -64,6 +64,12 @@ func actFramework(t *testing.T, answers, ran string) string {
 		"  if [ -f \""+answers+"/preview-$2-$4.json\" ]; then /bin/cat \""+answers+"/preview-$2-$4.json\"; else echo '{\"schemaVersion\":1,\"ok\":true,\"result\":{}}'; fi\n"+
 		"  exit 0 ;;\n"+
 		"esac\n"+
+		// A plan of a retire changes nothing: it answers the test's plan.
+		"case \"$1 $* \" in retire*\" --plan \"*)\n"+
+		"  echo \"$(pwd -P): plan $2\" >> '"+ran+"'\n"+
+		"  [ -f '"+answers+"/retire-plan.json' ] && /bin/cat '"+answers+"/retire-plan.json'\n"+
+		"  exit 0 ;;\n"+
+		"esac\n"+
 		"case \"$1\" in\n"+
 		"org-definition) /bin/cat > /dev/null; /bin/cat '"+answers+"/org.json' ;;\n"+
 		"status) echo status >> '"+answers+"/reads'; /bin/cat '"+answers+"/status.json' ;;\n"+
@@ -187,17 +193,38 @@ func listing(instances ...map[string]any) map[string]any {
 	return map[string]any{"agents": []any{map[string]any{"name": "developer", "instances": instances}}}
 }
 
-// kept is the status row of a home the framework kept when a start or a
+// keptMarker is the framework's marker of a home it kept when a start or a
 // retire of it did not complete: its seat is machine's, under binding, the
 // seat's retire said reason, and launched is whether it ever ran.
-func kept(machine, name, binding, reason string, launched bool) map[string]any {
+func keptMarker(machine, name, binding, reason string, launched bool) map[string]any {
 	left := map[string]any{"instance": name, "cleanup": map[string]any{"version": 1, "launched": launched,
 		"capabilityMeta": map[string]any{"aweb.messaging": map[string]any{"v": 1, "binding": map[string]any{
 			"binding_id": binding, "issuer": map[string]any{"id": machine}}}}}}
 	if reason != "" {
 		left["compensationReported"] = map[string]any{"aweb.messaging": map[string]any{"retired": false, "reason": reason}}
 	}
-	return map[string]any{"instance": name, "running": false, "liveState": "failed", "rollbackIncomplete": left}
+	return left
+}
+
+// kept is the status row of such a home.
+func kept(machine, name, binding, reason string, launched bool) map[string]any {
+	return map[string]any{"instance": name, "running": false, "liveState": "failed", "rollbackIncomplete": keptMarker(machine, name, binding, reason, launched)}
+}
+
+// leaves makes the stand-in's verb fail by the framework's code, with the
+// framework's word that the run left something it could not take back.
+func (w *actWorld) leaves(verb, code string) {
+	w.t.Helper()
+	w.refuses(verb, code)
+	w.answer(verb+".json", map[string]any{"schemaVersion": 1, "ok": false, "error": map[string]any{"code": code, "message": code, "details": map[string]any{"unconfirmed": true}}})
+}
+
+// plans makes the framework's plan of a retire carry revision and marker,
+// nil for a home the framework did not keep.
+func (w *actWorld) plans(revision string, marker map[string]any) {
+	w.t.Helper()
+	w.answer("retire-plan.json", map[string]any{"schemaVersion": 1, "ok": true, "result": map[string]any{
+		"lifecycleApi": 1, "action": "retire", "planRevision": revision, "facts": map[string]any{"rollbackIncomplete": marker}}})
 }
 
 // stopped is the framework's stop receipt for name.
@@ -1084,17 +1111,23 @@ func TestAMachineMakesTheDirectoryItsOwnersFirstStartRunsIn(t *testing.T) {
 
 // TestAFailedStartSaysWhatItLeft: after a start that failed the machine
 // looks at what is there. Nothing left answers that pressing Start again can
-// work; a home the framework kept answers what holds its name, and the
-// machine records that the home is its own failed start's.
+// work; a home the framework kept, on the framework's word that this start
+// left it, answers what holds its name, and the machine records that the
+// home is its own failed start's. A home of that name another start kept is
+// never recorded.
 func TestAFailedStartSaysWhatItLeft(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	w := newActWorld(t, ctx)
+	is := func(what, outcome, code string, answer awid.MachineActAnswer) {
+		t.Helper()
+		if answer.Outcome != outcome || answer.Code != code {
+			t.Fatalf("a start that left %s: answered %+v, want %s %s", what, answer, outcome, code)
+		}
+	}
 	failed := func(what, code string, answer awid.MachineActAnswer) {
 		t.Helper()
-		if answer.Outcome != awid.MachineActFailed || answer.Code != code {
-			t.Fatalf("a start that left %s: answered %+v, want failed %s", what, answer, code)
-		}
+		is(what, awid.MachineActFailed, code, answer)
 	}
 	records := func() []string {
 		t.Helper()
@@ -1116,7 +1149,32 @@ func TestAFailedStartSaysWhatItLeft(t *testing.T) {
 	// Another code of the framework's with nothing left is given as it is.
 	w.refuses("spawn", "E_SOUL_UNREADABLE")
 	failed("nothing, by the framework's own code", "E_SOUL_UNREADABLE", w.asks(ctx, w.signed(w.ownerKey, w.start(nil))))
+
+	// A home of that name kept by another start, which took the name while
+	// this one ran: the framework says this run made nothing, and the
+	// machine records nothing as its own.
+	another := kept(w.machineID, "dev-1", "binding-of-another", "seat_member", false)
+	w.status()
+	w.refuses("spawn", "E_INSTANCE_NAME_TAKEN")
+	w.then("spawn", another)
+	is("another start's home, which took the name", awid.MachineActRefused, awid.MachineActNameTaken, w.asks(ctx, w.signed(w.ownerKey, w.start(nil))))
+	// And a failure of this start's own hook without the framework's word
+	// that it left anything, beside such a home.
+	w.status()
 	w.refuses("spawn", "E_REQUIRED_HOOK_FAILED")
+	w.then("spawn", another)
+	failed("nothing of its own, beside another's home", "E_REQUIRED_HOOK_FAILED", w.asks(ctx, w.signed(w.ownerKey, w.start(nil))))
+	// A kept home the framework lists under another name than the start's.
+	w.status()
+	w.leaves("spawn", "E_REQUIRED_HOOK_FAILED")
+	misnamed := kept(w.machineID, "dev-1", "binding-1", "seat_member", false)
+	misnamed["rollbackIncomplete"].(map[string]any)["instance"] = "dev-2"
+	w.then("spawn", misnamed)
+	failed("a home whose marker names another", "E_REQUIRED_HOOK_FAILED", w.asks(ctx, w.signed(w.ownerKey, w.start(nil))))
+	if held := records(); held != nil {
+		t.Fatalf("a home another start kept is recorded as %v", held)
+	}
+
 	for reason, code := range map[string]string{
 		"seat_member":              machineActSeatNotReleased,
 		"seat_admission_unsettled": machineActSeatUnsettled,
@@ -1124,6 +1182,7 @@ func TestAFailedStartSaysWhatItLeft(t *testing.T) {
 		"":                         machineActStartHomeKept,
 	} {
 		w.status()
+		w.leaves("spawn", "E_REQUIRED_HOOK_FAILED")
 		w.then("spawn", kept(w.machineID, "dev-1", "binding-1", reason, false))
 		act := w.start(nil)
 		failed("a home kept for "+reason, code, w.asks(ctx, w.signed(w.ownerKey, act)))
@@ -1149,13 +1208,14 @@ func TestAFailedStartSaysWhatItLeft(t *testing.T) {
 }
 
 // TestAStartClearsOnlyTheHomeItsOwnFailedStartLeft: a Start of a name held by
-// the home of a start of this machine's that did not complete runs the
-// framework's retire of it first, and goes on as new when that completes.
-// When it cannot complete nothing else is run and the answer says what holds
-// the name. A home that ever ran, one a person stopped and one the machine
-// has no record for are left alone.
+// the home of a start of this machine's that did not complete retires that
+// home first, with the framework's own retire applied under the plan the
+// machine checked the home in, and goes on as new on the receipt of that
+// retire. Anything but that receipt leaves the home, runs no start and
+// answers what holds the name. A home that ever ran, one of another start,
+// one a person stopped and one the machine has no record for are left alone.
 func TestAStartClearsOnlyTheHomeItsOwnFailedStartLeft(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	w := newActWorld(t, ctx)
 	record := filepath.Join(w.acts.keptDir(), "dev-1.json")
@@ -1163,7 +1223,7 @@ func TestAStartClearsOnlyTheHomeItsOwnFailedStartLeft(t *testing.T) {
 	fails := func(binding string) {
 		t.Helper()
 		w.status()
-		w.refuses("spawn", "E_REQUIRED_HOOK_FAILED")
+		w.leaves("spawn", "E_REQUIRED_HOOK_FAILED")
 		w.then("spawn", kept(w.machineID, "dev-1", binding, "seat_member", false))
 		if answer := w.asks(ctx, w.signed(w.ownerKey, w.start(nil))); answer.Outcome != awid.MachineActFailed || answer.Code != machineActSeatNotReleased {
 			t.Fatalf("a start that left its home: answered %+v", answer)
@@ -1176,63 +1236,141 @@ func TestAStartClearsOnlyTheHomeItsOwnFailedStartLeft(t *testing.T) {
 		w.answer("spawn.json", map[string]any{"schemaVersion": 1, "ok": true, "result": map[string]any{"launched": true}})
 		w.runs()
 	}
-	verbs := func() []string {
+	// ran is the framework's runs since the last look: each verb with its
+	// first argument, and the whole line of the retire that was applied.
+	ran := func() (verbs []string, retire string) {
 		t.Helper()
-		var ran []string
 		for _, line := range w.runs() {
 			_, args, _ := strings.Cut(line, ": ")
-			ran = append(ran, strings.SplitN(args, " ", 3)[0]+" "+strings.SplitN(args, " ", 3)[1])
+			words := strings.SplitN(args, " ", 3)
+			verbs = append(verbs, words[0]+" "+words[1])
+			if words[0] == "retire" {
+				retire = args
+			}
 		}
-		return ran
+		return verbs, retire
 	}
-	// The retire completes: the start goes on as new.
+	// receipt is the framework's receipt of a retire of dev-1 that removed
+	// its home, applied under revision and key.
+	receipt := func(revision, key string) map[string]any {
+		return map[string]any{"retired": "dev-1", "agent": "developer", "removedDir": true, "planRevision": revision, "idempotencyKey": key, "replayed": false}
+	}
+	retires := func(answer map[string]any, exit string) {
+		t.Helper()
+		w.answer("retire.json", answer)
+		writeFileMode(t, filepath.Join(w.answers, "retire.exit"), exit+"\n", 0o644)
+	}
+
+	// The retire's receipt: the start goes on as new.
 	fails("binding-1")
+	w.plans("plan-1", keptMarker(w.machineID, "dev-1", "binding-1", "seat_member", false))
+	act := w.start(nil)
+	retires(receipt("plan-1", act["request_id"].(string)), "0")
 	w.then("retire")
-	if answer := w.asks(ctx, w.signed(w.ownerKey, w.start(nil))); answer.Outcome != awid.MachineActStarted {
+	if answer := w.asks(ctx, w.signed(w.ownerKey, act)); answer.Outcome != awid.MachineActStarted {
 		t.Fatalf("a start over its own failed start's home: answered %+v", answer)
 	}
-	if ran := verbs(); !reflect.DeepEqual(ran, []string{"retire dev-1", "spawn developer"}) {
-		t.Fatalf("a start over its own failed start's home ran %q", ran)
+	verbs, retire := ran()
+	if want := "retire dev-1 --plan-revision plan-1 --idempotency-key " + act["request_id"].(string) + " --json"; !reflect.DeepEqual(verbs, []string{"plan dev-1", "retire dev-1", "spawn developer"}) || retire != want {
+		t.Fatalf("a start over its own failed start's home ran %q, its retire %q, want %q", verbs, retire, want)
 	}
 	if _, err := os.Lstat(record); !os.IsNotExist(err) {
 		t.Fatalf("the record of a home that is gone remains (%v)", err)
 	}
-	// The retire cannot complete: nothing else is run, the record stays,
-	// and the answer says what holds the name.
-	fails("binding-2")
-	w.then("retire", kept(w.machineID, "dev-1", "binding-2", "seat_admission_unsettled", false))
-	if answer := w.asks(ctx, w.signed(w.ownerKey, w.start(nil))); answer.Outcome != awid.MachineActFailed || answer.Code != machineActSeatUnsettled {
-		t.Fatalf("a start over a home whose retire cannot complete: answered %+v", answer)
-	}
-	if ran := verbs(); !reflect.DeepEqual(ran, []string{"retire dev-1"}) {
-		t.Fatalf("a start over a home whose retire cannot complete ran %q", ran)
-	}
-	if _, err := os.Lstat(record); err != nil {
-		t.Fatalf("the record of a home still kept: %v", err)
-	}
 	if err := os.Remove(filepath.Join(w.answers, "retire.then-status.json")); err != nil {
 		t.Fatal(err)
 	}
-	// Left alone, each with the machine's record of binding-2 in place:
-	alone := func(what string, row map[string]any, outcome, code string, ran []string) {
+
+	// Anything but that receipt: no start is run, the record stays, and the
+	// answer says what holds the name, or that the framework did not say.
+	fails("binding-2")
+	marker := keptMarker(w.machineID, "dev-1", "binding-2", "seat_member", false)
+	w.plans("plan-2", marker)
+	still := kept(w.machineID, "dev-1", "binding-2", "seat_admission_unsettled", false)
+	refusal := func(code string) map[string]any {
+		return map[string]any{"schemaVersion": 1, "ok": false, "error": map[string]any{"code": code, "message": code}}
+	}
+	incomplete := map[string]any{"retired": "dev-1", "removedDir": false, "rollbackIncomplete": []any{"retire hook aweb.messaging: reported incomplete cleanup (seat_member)"}, "retainedHome": "/somewhere/dev-1"}
+	for _, not := range []struct {
+		what   string
+		answer func(key string) map[string]any
+		exit   string
+		after  []map[string]any
+		code   string
+	}{
+		{"whose plan is no longer the home's", func(string) map[string]any { return refusal("E_PLAN_STALE") }, "1", []map[string]any{still}, machineActSeatUnsettled},
+		{"whose retire did not complete", func(string) map[string]any { return incomplete }, "1", []map[string]any{still}, machineActSeatUnsettled},
+		{"whose retire failed, with no home listed after", func(string) map[string]any { return refusal("E_LIFECYCLE_FAILED") }, "1", nil, machineActUnanswered},
+		{"whose retire said nothing, with no home listed after", func(string) map[string]any { return map[string]any{} }, "0", nil, machineActUnanswered},
+		{"whose retire's receipt is of another key", func(string) map[string]any { return receipt("plan-2", "another-key") }, "0", nil, machineActUnanswered},
+		{"whose retire's receipt is of another plan", func(key string) map[string]any { return receipt("plan-9", key) }, "0", nil, machineActUnanswered},
+		{"whose retire's receipt is of another name", func(key string) map[string]any {
+			other := receipt("plan-2", key)
+			other["retired"] = "dev-2"
+			return other
+		}, "0", nil, machineActUnanswered},
+		{"whose retire's receipt exits unsuccessfully", func(key string) map[string]any { return receipt("plan-2", key) }, "1", nil, machineActUnanswered},
+	} {
+		w.status(kept(w.machineID, "dev-1", "binding-2", "seat_member", false))
+		act := w.start(nil)
+		retires(not.answer(act["request_id"].(string)), not.exit)
+		w.then("retire", not.after...)
+		if answer := w.asks(ctx, w.signed(w.ownerKey, act)); answer.Outcome != awid.MachineActFailed || answer.Code != not.code {
+			t.Fatalf("a start over a home %s: answered %+v, want failed %s", not.what, answer, not.code)
+		}
+		if verbs, _ := ran(); !reflect.DeepEqual(verbs, []string{"plan dev-1", "retire dev-1"}) {
+			t.Fatalf("a start over a home %s ran %q", not.what, verbs)
+		}
+		if _, err := os.Lstat(record); err != nil {
+			t.Fatalf("a start over a home %s: its record: %v", not.what, err)
+		}
+	}
+	for _, name := range []string{"retire.then-status.json", "retire.exit"} {
+		if err := os.Remove(filepath.Join(w.answers, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	retires(receipt("plan-2", "any"), "0")
+
+	// Left alone, each with the machine's record of binding-2 in place and
+	// a retire that would answer: the plan is read, and nothing is run.
+	alone := func(what string, row map[string]any, plan func(), outcome, code string, want []string) {
 		t.Helper()
 		w.status(row)
+		plan()
 		if answer := w.asks(ctx, w.signed(w.ownerKey, w.start(nil))); answer.Outcome != outcome || answer.Code != code {
 			t.Fatalf("a start over %s: answered %+v", what, answer)
 		}
-		if got := verbs(); !reflect.DeepEqual(got, ran) {
-			t.Fatalf("a start over %s ran %q", what, got)
+		if verbs, _ := ran(); !reflect.DeepEqual(verbs, want) {
+			t.Fatalf("a start over %s ran %q", what, verbs)
 		}
 	}
-	alone("a home that ran", kept(w.machineID, "dev-1", "binding-2", "seat_member", true), awid.MachineActRefused, awid.MachineActNameTaken, nil)
-	alone("a home of another start", kept(w.machineID, "dev-1", "binding-3", "seat_member", false), awid.MachineActRefused, awid.MachineActNameTaken, nil)
-	alone("a home of another machine's seat", kept("did:aw:another", "dev-1", "binding-2", "seat_member", false), awid.MachineActRefused, awid.MachineActNameTaken, nil)
+	own := kept(w.machineID, "dev-1", "binding-2", "seat_member", false)
+	planned := func(marker map[string]any) func() { return func() { w.plans("plan-3", marker) } }
+	for what, marker := range map[string]map[string]any{
+		"a home that ran":                  keptMarker(w.machineID, "dev-1", "binding-2", "seat_member", true),
+		"a home of another start":          keptMarker(w.machineID, "dev-1", "binding-3", "seat_member", false),
+		"a home of another machine's seat": keptMarker("did:aw:another", "dev-1", "binding-2", "seat_member", false),
+		"a home whose marker names another": func() map[string]any {
+			other := keptMarker(w.machineID, "dev-1", "binding-2", "seat_member", false)
+			other["instance"] = "dev-2"
+			return other
+		}(),
+		// The status listed the machine's own kept home, and the home the
+		// plan is of is not kept: another took the name in between.
+		"a home that is no longer the kept one": nil,
+	} {
+		alone(what, own, planned(marker), awid.MachineActRefused, awid.MachineActNameTaken, []string{"plan dev-1"})
+	}
+	alone("a home whose plan cannot be read", own, func() {
+		w.answer("retire-plan.json", refusal("E_LIFECYCLE_FAILED"))
+	}, awid.MachineActRefused, awid.MachineActNameTaken, []string{"plan dev-1"})
 	// An agent a person stopped has no kept home: it is started, never
 	// retired, whatever the machine recorded of its name.
-	alone("an agent a person stopped", w.here("dev-1", "developer", "codex", w.team(), false), awid.MachineActStarted, "", []string{"start dev-1"})
+	alone("an agent a person stopped", w.here("dev-1", "developer", "codex", w.team(), false), planned(marker), awid.MachineActStarted, "", []string{"start dev-1"})
 	// And a kept home the machine has no record for.
 	if err := os.Remove(record); err != nil {
 		t.Fatal(err)
 	}
-	alone("a home it has no record for", kept(w.machineID, "dev-1", "binding-2", "seat_member", false), awid.MachineActRefused, awid.MachineActNameTaken, nil)
+	alone("a home it has no record for", own, planned(marker), awid.MachineActRefused, awid.MachineActNameTaken, []string{"plan dev-1"})
 }
