@@ -570,42 +570,134 @@ func TestCoordinatorsWarmEnsureStartsOne(t *testing.T) {
 
 // The next warm coordinator has the launch configuration that the caller was
 // started with, when the caller is of its soul and named one: the machine's
-// default comes by itself, and another soul's launch is not for it.
+// default comes by itself, and another soul's launch is not for it. The answer
+// names it, or says that the start named none.
 func TestCoordinatorsWarmStartsWithTheLaunchOfItsOwnSoul(t *testing.T) {
+	souls, tools := map[string]any{"repoKey": "github.com/acme/souls"}, map[string]any{"repoKey": "github.com/acme/tools"}
+	packaged := map[string]any{"repoKey": "github.com/acme/tools", "name": "planner", "qualifiedName": "acme.team/planner"}
 	named := map[string]any{"launchConfig": "deep"}
 	for name, test := range map[string]struct {
-		// warm is the soul that the organisation's file names, and soul, repo
+		// warm is the soul that the organisation's file names, and agent, soul
 		// and launch are of the caller's record.
-		warm, soul, repo string
-		launch           any
-		want             []string
+		warm, agent string
+		soul        map[string]any
+		launch      any
+		want        string
 	}{
-		"named":                           {"planner", "planner", "github.com/acme/souls", named, []string{"--launch-config", "deep"}},
-		"named, a soul with its repo":     {"souls/planner", "planner", "github.com/acme/souls", named, []string{"--launch-config", "deep"}},
-		"the machine's default":           {"planner", "planner", "github.com/acme/souls", map[string]any{"launchConfig": "daily", "launchConfigDefault": true}, nil},
-		"no configuration":                {"planner", "planner", "github.com/acme/souls", map[string]any{"launchConfig": nil}, nil},
-		"a record that has no launch":     {"planner", "planner", "github.com/acme/souls", nil, nil},
-		"another soul":                    {"planner", "lead", "github.com/acme/souls", named, nil},
-		"another repo's soul of one name": {"souls/planner", "planner", "github.com/acme/tools", named, nil},
+		"named":                           {"planner", "planner", souls, named, "deep"},
+		"named, a soul with its repo":     {"souls/planner", "planner", souls, named, "deep"},
+		"named, a package's soul":         {"acme.team/planner", "acme-team--planner", packaged, named, "deep"},
+		"named, a package's bare soul":    {"planner", "acme-team--planner", packaged, named, "deep"},
+		"the machine's default":           {"planner", "planner", souls, map[string]any{"launchConfig": "daily", "launchConfigDefault": true}, ""},
+		"no configuration":                {"planner", "planner", souls, map[string]any{"launchConfig": nil}, ""},
+		"a record that has no launch":     {"planner", "planner", souls, nil, ""},
+		"another soul":                    {"planner", "lead", souls, named, ""},
+		"another repo's soul of one name": {"souls/planner", "planner", tools, named, ""},
+		"another package's soul":          {"acme.other/planner", "acme-team--planner", packaged, named, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
-			for _, args := range [][]string{{"warm", "--ensure"}, {"take", "The page"}} {
+			for _, args := range [][]string{{"warm", "--ensure"}, {"take", "The page", "--json"}} {
 				o := newCoordinatorsOrg(t, test.warm)
 				caller := o.agent(t, "caller-1", true)
-				writeAgentRecord(t, filepath.Join(caller.home, agentSeatDir), map[string]any{"instance": "caller-1", "agent": test.soul, "topLevelThreads": true,
-					"workspace": map[string]any{"deployment": o.folder, "soul": map[string]any{"repoKey": test.repo}}, "defaultTeam": map[string]any{"label": "main"}, "launch": test.launch})
-				caller.says(t, args...)
+				writeAgentRecord(t, filepath.Join(caller.home, agentSeatDir), map[string]any{"instance": "caller-1", "agent": test.agent, "topLevelThreads": true,
+					"workspace": map[string]any{"deployment": o.folder, "soul": test.soul}, "defaultTeam": map[string]any{"label": "main"}, "launch": test.launch})
+				out := caller.says(t, args...)
 				spawns := o.spawns(t)
 				if len(spawns) != 1 {
 					t.Fatalf("%q: it started %q", args, spawns)
 				}
 				start := spawns[0]
-				want := append([]string{"spawn", test.warm, "--team", "main", "--name", start[5], "--task-file", start[7], "--dir", o.folder, "--json"}, test.want...)
+				want := []string{"spawn", test.warm, "--team", "main", "--name", start[5], "--task-file", start[7], "--dir", o.folder, "--json"}
+				inText, inJSON := "(idle), with no named launch configuration.\n", `"state":"idle","launch_config":null}`
+				if test.want != "" {
+					want = append(want, "--launch-config", test.want)
+					inText, inJSON = "(idle), with the launch configuration "+test.want+".\n", `"state":"idle","launch_config":"`+test.want+`"}`
+				}
 				if !reflect.DeepEqual(start, want) {
 					t.Fatalf("%q: it ran %q, want %q", args, start, want)
 				}
+				if asJSON := args[len(args)-1] == "--json"; (asJSON && !strings.Contains(out, inJSON)) || (!asJSON && !strings.HasSuffix(out, inText)) {
+					t.Fatalf("%q said %q", args, out)
+				}
+				// Only a start has a launch to name.
+				if again := caller.says(t, "warm", "--ensure", "--json"); strings.Contains(again, "launch_config") || !strings.Contains(again, `"started":false`) {
+					t.Fatalf("with one that waits: %q", again)
+				}
 			}
 		})
+	}
+}
+
+// A program that is no agent reads who is warm, for a team of the
+// organisation in a directory. It gets what an agent's own read gives, starts
+// no agent, and writes nothing in the directory.
+func TestCoordinatorsWarmOfATeamNeedsNoIdentity(t *testing.T) {
+	o := newCoordinatorsOrg(t, "planner")
+	// No identity is found: not one of this process, and none in its directory.
+	t.Setenv("AWEB_IDENTITY_HOME", filepath.Join(t.TempDir(), "none"))
+	t.Chdir(t.TempDir())
+	read := func(args ...string) (int, string, string) {
+		t.Helper()
+		var out, errOut bytes.Buffer
+		code := runCLI(append([]string{"coordinators", "warm"}, args...), &out, &errOut)
+		return code, out.String(), errOut.String()
+	}
+	of := func(team string, more ...string) []string {
+		return append([]string{"--dir", o.folder, "--team", team}, more...)
+	}
+	says := func(want string, args ...string) {
+		t.Helper()
+		if code, out, errOut := read(args...); code != 0 || out != want || errOut != "" {
+			t.Fatalf("%q: exit %d, %q, %q; want %q", args, code, out, errOut, want)
+		}
+	}
+
+	says("There is no warm coordinator.\n", of("main")...)
+	says(`{"warm":null,"why":"none"}`+"\n", of("main", "--json")...)
+	says("off: aweb-org.yaml names no warm-coordinator for team other, so none is started.\n", of("other")...)
+	says(`{"warm":null,"why":"off"}`+"\n", of("other", "--json")...)
+	if entries, err := os.ReadDir(o.folder); err != nil || len(entries) != 1 {
+		t.Fatalf("a read left %v in the organisation's directory, %v", entries, err)
+	}
+
+	agent := o.agent(t, "planner-1", true)
+	var started warmAnswer
+	agent.answers(t, &started, "warm", "--ensure")
+	for _, args := range [][]string{nil, {"--json"}} {
+		says(agent.says(t, append([]string{"warm"}, args...)...), of("main", args...)...)
+	}
+	says("The warm coordinator is "+started.Warm.Agent+" (idle).\n", of("main:acme.com")...)
+
+	// What a mistake gives, with what an agent's read would hide.
+	for name, test := range map[string]struct {
+		args []string
+		exit int
+		code string
+	}{
+		"a team that is not there": {of("mian"), 2, "team_unknown"},
+		"another organisation":     {of("main:acme.org"), 2, "team_unknown"},
+		"no team":                  {[]string{"--dir", o.folder}, 2, "error"},
+		"no directory":             {[]string{"--dir", "", "--team", "main"}, 2, "error"},
+		"no organisation's":        {[]string{"--dir", t.TempDir(), "--team", "main"}, 2, "not_in_an_organization"},
+		"a start":                  {of("main", "--ensure"), 2, "error"},
+		"an agent's identity too":  {of("main", "--identity-home", filepath.Join(agent.home, agentSeatDir)), 2, "error"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if code, out, _ := read(append(test.args, "--json")...); code != test.exit || !strings.Contains(out, `"code":"`+test.code+`"`) {
+				t.Fatalf("exit %d, %q; want exit %d with %s", code, out, test.exit, test.code)
+			}
+		})
+	}
+	// With no directory it is an agent's command, as before.
+	if code, out, _ := read("--team", "main"); code == 0 || out != "" {
+		t.Fatalf("with no --dir and no identity: exit %d, %q", code, out)
+	}
+	o.answer(t, "status-fails", true)
+	if code, out, _ := read(of("main", "--json")...); code != 75 || !strings.Contains(out, `"code":"agents_check_unavailable"`) {
+		t.Fatalf("agents that cannot be read: exit %d, %q", code, out)
+	}
+	if spawns := o.spawns(t); len(spawns) != 1 {
+		t.Fatalf("the reads started %q", spawns[1:])
 	}
 }
 
@@ -619,7 +711,7 @@ func TestCoordinatorsWarmIsTheAgentThatWaits(t *testing.T) {
 		previous := warmNameSuffix
 		t.Cleanup(func() { warmNameSuffix = previous })
 		warmNameSuffix = func() (string, error) { return "0000aa", nil }
-		if out := agent.says(t, "warm", "--ensure"); out != "Started the warm coordinator "+name+" (idle).\n" {
+		if out := agent.says(t, "warm", "--ensure"); out != "Started the warm coordinator "+name+" (idle), with no named launch configuration.\n" {
 			t.Fatalf("warm --ensure: %q", out)
 		}
 		warmNameSuffix = func() (string, error) { return "0000bb", nil }
@@ -662,7 +754,7 @@ func TestCoordinatorsWarmIsTheAgentThatWaits(t *testing.T) {
 			if out := agent.says(t, "warm"); out != test.none {
 				t.Fatalf("warm: %q; want %q", out, test.none)
 			}
-			if out := agent.says(t, "warm", "--ensure"); out != "Started the warm coordinator planner-0000bb (idle).\n"+test.earlier || len(o.spawns(t)) != 2 {
+			if out := agent.says(t, "warm", "--ensure"); out != "Started the warm coordinator planner-0000bb (idle), with no named launch configuration.\n"+test.earlier || len(o.spawns(t)) != 2 {
 				t.Fatalf("warm --ensure: %q, %d starts", out, len(o.spawns(t)))
 			}
 		})
@@ -742,7 +834,7 @@ func TestCoordinatorsWarmEnsureTriesAnotherName(t *testing.T) {
 	names := 0
 	warmNameSuffix = func() (string, error) { names++; return fmt.Sprintf("00000%d", names), nil }
 	o.answer(t, "refusals", []any{used, map[string]any{"code": "E_INSTANCE_NAME_TAKEN", "message": "taken"}})
-	if out := agent.says(t, "warm", "--ensure"); out != "Started the warm coordinator planner-000003 (idle).\n" {
+	if out := agent.says(t, "warm", "--ensure"); out != "Started the warm coordinator planner-000003 (idle), with no named launch configuration.\n" {
 		t.Fatalf("two used names: %q", out)
 	}
 	if spawns := o.spawns(t); len(spawns) != 3 || spawns[0][5] != "planner-000001" || spawns[1][5] != "planner-000002" {

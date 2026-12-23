@@ -261,7 +261,9 @@ async def privacy_stack(
                 assert server.started
                 async with httpx.AsyncClient(
                     base_url=base_url,
-                    timeout=5,
+                    # Only for an answer that never comes: on a loaded machine
+                    # one request can take longer than 5 seconds.
+                    timeout=60,
                     verify=ssl.create_default_context(cafile=str(certificates.ca_file))
                     if certificates
                     else True,

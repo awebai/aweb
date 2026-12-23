@@ -11,8 +11,12 @@ const USAGE = `usage: memory sql [--any-soul] "<SELECT ...>" [--match "<words>"]
        memory card     the sessions to start from: your soul's, your Task's, your thread's
        memory help     the reader's own help: the tables, their columns, examples`;
 
-/** The command's own line under the reader's help, which does not know who adds `--soul`. */
-export const soulLine = (soul) => `\`memory sql\` adds \`--soul ${soul}\` (your soul), and \`--any-soul\` leaves it out.`;
+/** The command's own line under the reader's help, whose examples name the reader and may have `--soul <soul>`: a shell
+ *  reads that placeholder as redirections, so the line says first to leave it out. */
+export const soulLine = (soul) => `Run an example as \`memory sql\`, and leave \`--soul\` out: it adds \`--soul ${soul}\` (your soul) by itself, and takes no other. \`--any-soul\` goes wider.`;
+
+/** Why a query with another soul in `--soul` does not run, and what does. */
+export const otherSoul = (soul) => `memory: sql holds to your own soul: leave --soul out, or write --soul ${soul}. For another soul: --any-soul, and a WHERE on the soul.`;
 
 /** The agent's home: the one that holds this copy of the module (<home>/.oats/modules/aweb.memory/lib), else the
  *  session's own, for a copy that the kernel keeps elsewhere. */
@@ -22,18 +26,20 @@ function homeHere(env) {
 }
 
 /** What `sql` was given → `{ query, match, json, anySoul }`, or null for a wrong use. The query is one argument,
- *  whatever is in it. `--soul` is a wrong use: the soul is the agent's own, or none with `--any-soul`. */
+ *  whatever is in it. `--soul`, as the reader's examples write it, says what is so already: main() takes the agent's
+ *  own soul only. With `--any-soul` it is a wrong use. */
 export function readSql(argv) {
-  let query, match, json = false, anySoul = false;
+  let query, match, soul, json = false, anySoul = false;
   for (let i = 0; i < argv.length; i++) {
     const word = argv[i];
     if (word === "--json") json = true;
     else if (word === "--any-soul") anySoul = true;
     else if (word === "--match") { if (match !== undefined || ++i >= argv.length) return null; match = argv[i]; }
+    else if (word === "--soul") { if (soul !== undefined || ++i >= argv.length) return null; soul = argv[i]; }
     else if (query !== undefined || /^--?[a-z-]+(=.*)?$/i.test(word)) return null;
     else query = word;
   }
-  return query?.trim() ? { query, match, json, anySoul } : null;
+  return query?.trim() && !(anySoul && soul !== undefined) ? { query, match, soul, json, anySoul } : null;
 }
 
 /** `sql`'s arguments as the reader takes them, for an agent of `soul`. */
@@ -52,6 +58,7 @@ export async function main(argv, { env = process.env, timeoutMs = COMMAND_TIMEOU
   const home = homeHere(env);
   let record, reader;
   try { record = readRecord(home); } catch (e) { return refuse(`memory: this is not in an agent's home (${home ?? "no home"}: ${e.code ?? e.message})`); }
+  if (query?.soul !== undefined && query.soul !== record.soul) return refuse(otherSoul(record.soul));
   try { reader = readerOf(record.settings); } catch (e) { return refuse(`memory: ${e.message}`); }
   if (!reader) { process.stdout.write(`${NO_READER}\n`); return; }
   // JSON stays JSON on stdout: there the line goes to stderr, which an agent reads as well.

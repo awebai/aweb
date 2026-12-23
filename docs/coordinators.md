@@ -15,9 +15,10 @@ channel.
 
 ## The commands
 
-Each runs from an agent's home, as that agent, and takes `--json`. `aweb --help`
-does not list the group, like the other commands that only an agent runs;
-`aweb coordinators --help` does.
+Each runs from an agent's home, as that agent, and takes `--json`. One read is
+also for a program that is no agent: `warm --dir <directory> --team <team>`.
+`aweb --help` does not list the group, like the commands that only an agent
+runs; `aweb coordinators --help` does.
 
 ### `aweb coordinators post "<line>" [--thread <conversation_id>] [--task <slug>] [--done]`
 
@@ -84,6 +85,29 @@ it stays warm. When it takes the effort, it runs `take` with its own thread with
 the person: the one where the person wrote, or the one that it opens first when
 the effort came by another coordinator's mail.
 
+#### A read by a program that is no agent
+
+`aweb coordinators warm --dir <directory> --team <team>` answers for a team of the
+organization whose directory (the one that holds `aweb-org.yaml`) is given. The
+team is its name in that file, or `<name>:<organization>`. The answer is the one
+that an agent of the team gets from `warm`, with `--json` too.
+
+- **`--dir` is a directory that the caller trusts**, as for `aweb status`. The
+  read asks the framework's `status`, which runs the session provider that an
+  agent's home in that directory records. So a program in the directory can run
+  as the caller, with the caller's environment. A program that uses this read
+  has the directory from its own settings, and never takes it from a request.
+- It reads no identity, also when one is in the environment. It starts no agent,
+  and writes nothing in the organization's directory (the framework keeps its
+  caches in the caller's home). So `--dir` is refused with `--ensure` and with
+  `--identity-home`.
+- It says the name, the soul and the state of the warm coordinator, or why there
+  is none: what `aweb status` shows to whoever runs it in that directory. It
+  shows no line of the channel. The modes of the files hold as for every read: a
+  user of the machine that may not read the store gets an error, never "none".
+- Without `--dir` the command is an agent's, and answers for the agent's own
+  team: `--team` alone changes nothing.
+
 #### With which launch it starts
 
 A soul's `launch:` holds a harness and a model only. The rest, an effort for
@@ -100,6 +124,9 @@ hands its own to the next one:
 
 - The caller's own record says what it was started with (`launch` in its
   `instance.json`).
+- The answer of a start says it: `with the launch configuration <name>`, or `with
+  no named launch configuration`, and in `--json` the started agent's
+  `launch_config`.
 - To choose the launch, start one coordinator of the soul with it: `aweb spawn
   <soul> --launch-config <name> ...`, or, for one that is stopped, `aweb start
   <agent> --launch-config <name>`. Each one that it starts, and each one after,
@@ -126,7 +153,7 @@ fails, the command says so and ends with exit 75: the line is posted, and only
 | `read` | `{"lines": [<line>], "older": n, "more": n, "unreadable": n}`: `older` lines before these are not shown, `more` new ones are left for the next read, and `unreadable` ones were skipped |
 | `holds` | `{"holds": [{"agent", "soul", "state", "lines": [<line>]}], "ended": n, "unreadable": n}` |
 | `warm` | `{"warm": {"agent", "soul", "state"}}`, or `{"warm": null, "why": "off"}` with no setting, or `{"warm": null, "why": "none"}` |
-| `warm --ensure` | the answer of `warm` with `"started": true` or `false`, and `"earlier": {"agent", "soul", "state"}` when the one started replaces an agent that is stopped or failed |
+| `warm --ensure` | the answer of `warm` with `"started": true` or `false`. With `true`, the agent also has `"launch_config"`: the name of the launch configuration that the start named, or `null` when it named none. And `"earlier": {"agent", "soul", "state"}` when the one started replaces an agent that is stopped or failed |
 | `take` | the answer of `warm --ensure` with `"posted": <line>`; when the start failed, `{"error": {"code", "message"}, "posted": <line>}` |
 
 `<line>` is a line of the file, below. `state` is the agent's `liveState` of
@@ -140,7 +167,8 @@ Nothing is written, and nothing is started, by a refused command.
 | Code | Exit | When |
 |---|---|---|
 | `not_an_agent` | 2 | the home is no agent's: there is no agent's record beside its seat |
-| `not_in_an_organization` | 2 | the agent's directory holds no `aweb-org.yaml` |
+| `not_in_an_organization` | 2 | the agent's directory, or the one of `--dir`, holds no `aweb-org.yaml` |
+| `team_unknown` | 2 | `warm --dir`, and `aweb-org.yaml` names no such team |
 | `not_a_coordinator` | 2 | `post` or `take`, and the agent's record does not say `topLevelThreads: true` |
 | `coordinator_line_invalid` | 2 | the line is empty, has a line break or a control character, or is longer than 200 characters |
 | `line_thread_invalid` | 2 | `--thread` is no lowercase conversation UUID |

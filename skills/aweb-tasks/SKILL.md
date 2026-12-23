@@ -50,7 +50,9 @@ aw task close <task-id> --reason "what landed and where validated"
 aw task dep add <task-id> <depends-on-id>     # express dependencies
 ```
 
-When creating a task: keep the scope small enough that one agent can complete it. Put what's known into the body so a teammate can pick it up without asking. If something only one agent knows is needed to finish, name them in the body.
+Before you create a task, search the team's open ones, in every epic: `aw task list --status open`, then `--status in_progress`. When one holds the work, add it there with a comment. When none does, create the new one, and name the closest one that you found in its description.
+
+Keep the scope small enough that one agent can complete it. Put what's known into the description so a teammate can pick it up without asking, and name the agent who holds a fact that is needed to finish.
 
 ## Requesting a human decision
 
