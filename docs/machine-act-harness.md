@@ -114,9 +114,21 @@ An input for a method whose standard input is closed is refused
   that arrives after the command has ended is refused `login_ended`, even
   if a status still says `running` for the moment the machine takes to ask
   the harness what came of it.
+- A group is signalled only while the command that leads it has ended or
+  runs and has not yet been collected by the machine, so that the group's
+  id cannot have become another process's: the machine sees the command's
+  end first, ends what is left of the group, and only then collects the
+  command. After that no group is signalled. The machine then looks, for
+  at most five seconds and without signalling, until no process has the
+  group's id; it does not claim to tell its own group from a later one
+  that took the same id.
+- The text is gone at the 15-minute limit also when the command had ended
+  by itself a moment before and the machine was still asking the harness
+  what came of it; the sign-in keeps its own outcome.
 - The group is a guarantee on macOS and Linux, where the wake service is
-  installed. A machine on Windows ends the command alone, at once, and not
-  what the command started.
+  installed. A machine on Windows, or one that cannot see a command's end
+  before collecting it, ends the command alone and not what the command
+  started, and says so in the wake service's log.
 - An input or a cancel for a sign-in whose command has ended is refused
   `login_ended`.
 - The machine keeps the last 64 KiB of a command's text.
@@ -153,10 +165,12 @@ Refusals beside those of every act, each with nothing run:
 `method_unsupported`, `login_in_progress`, `login_unknown`, `login_ended`,
 `already_signed_in`, `seal_key_unavailable`, `seal_key_stale`,
 `seal_invalid`. A failure is
-`harness_not_installed` (the harness's command is not on this machine, for
-a sign-in, a status or a sign-out: the page says that the harness is not
-installed here), `not_launched` (the sign-in command is there and could not
-be started) or `harness_unanswered` (the status or sign-out command could
+`harness_not_installed` (the harness's command is not one this machine
+would start, for a sign-in, a status or a sign-out: it is not on the wake
+service's PATH or at its path, or it is a file that may not be executed;
+the page says that the harness is not installed here), `not_launched` (the
+sign-in command was found and could not be started, as a script whose
+interpreter is missing) or `harness_unanswered` (the status or sign-out command could
 not be run, or did not end in a minute).
 
 The wake service finds a harness's command on its own unit's `PATH`.

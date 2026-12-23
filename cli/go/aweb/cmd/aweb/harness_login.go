@@ -7,10 +7,10 @@ import (
 	"encoding/base64"
 	"errors"
 	"io"
-	"io/fs"
 	"os"
 	"os/exec"
 	"os/user"
+	"runtime"
 	"sync"
 	"syscall"
 	"time"
@@ -183,6 +183,33 @@ type harnessLogin struct {
 	// cancelled is set by a cancel taken before that.
 	exited    bool
 	cancelled bool
+
+	// group guards collected, which is set as this machine goes on to
+	// collect the command: no process group is signalled from then on.
+	group     sync.Mutex
+	collected bool
+}
+
+// signal signals what this machine started as command: its process group,
+// while the command has not been collected and so the group's id is still
+// its own. Once it has been, or where its end could not be seen first, no
+// group is signalled: the command alone is, by its handle.
+func (l *harnessLogin) signal(command *exec.Cmd, signal syscall.Signal) error {
+	l.group.Lock()
+	defer l.group.Unlock()
+	if l.collected {
+		return signalCommand(command, signal)
+	}
+	return signalGroup(command, signal)
+}
+
+// signalCommand signals the command alone, by its handle, which refuses
+// once the command has been collected. Windows has no signal to ask with.
+func signalCommand(command *exec.Cmd, signal syscall.Signal) error {
+	if runtime.GOOS == "windows" {
+		return command.Process.Kill()
+	}
+	return command.Process.Signal(signal)
 }
 
 // takes reports whether the sign-in's command still runs and so takes a
@@ -260,6 +287,8 @@ type harnessLogins struct {
 	// grace is how long a command asked to end is waited for.
 	grace time.Duration
 	now   func() time.Time
+	// logf writes to the wake service's log.
+	logf func(string, ...any)
 	// after runs f once d has passed.
 	after func(d time.Duration, f func())
 
@@ -281,13 +310,13 @@ type harnessStatus struct {
 
 // newHarnessLogins is the sign-ins of a machine that runs commands, in the
 // directory home, which is also their HOME.
-func newHarnessLogins(commands map[string]harnessCommands, home string, now func() time.Time) *harnessLogins {
+func newHarnessLogins(commands map[string]harnessCommands, home string, now func() time.Time, logf func(string, ...any)) *harnessLogins {
 	busy := map[string]*sync.Mutex{}
 	for harness := range commands {
 		busy[harness] = &sync.Mutex{}
 	}
 	return &harnessLogins{
-		commands: commands, home: home, limit: harnessLoginLimit, kept: harnessLoginKept, grace: harnessStopGrace, now: now,
+		commands: commands, home: home, limit: harnessLoginLimit, kept: harnessLoginKept, grace: harnessStopGrace, now: now, logf: logf,
 		after: func(d time.Duration, f func()) { time.AfterFunc(d, f) },
 		busy:  busy, current: map[string]*harnessLogin{}, status: map[string]harnessStatus{},
 	}
@@ -333,10 +362,21 @@ func (l *harnessLogins) command(ctx context.Context, argv []string) *exec.Cmd {
 	return command
 }
 
-// notInstalled reports whether a command did not start because it is not
-// on this machine: not on the service's PATH, or not at its path.
-func notInstalled(err error) bool {
-	return errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist)
+// harnessInstalled reports whether the command named name is one this
+// machine's wake service would start: found as the service starts a
+// command, on its PATH or at its path, and executable. Nothing is run. It
+// is the one way this machine tells that a harness is not installed, for a
+// sign-in and for what it says it can start.
+func harnessInstalled(name string) bool {
+	_, err := exec.LookPath(name)
+	return err == nil
+}
+
+// installed reports whether harness is one this machine signs in and its
+// command is on the machine.
+func (l *harnessLogins) installed(harness string) bool {
+	commands, listed := l.commands[harness]
+	return listed && harnessInstalled(commands.status[0])
 }
 
 // run runs a harness's status or sign-out command to its end, and returns
@@ -344,14 +384,15 @@ func notInstalled(err error) bool {
 func (l *harnessLogins) run(ctx context.Context, argv []string) ([]byte, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, harnessCommandLimit)
 	defer cancel()
+	if !harnessInstalled(argv[0]) {
+		return nil, false, harnessFailure(harnessNotInstalled)
+	}
 	var output harnessOutput
 	command := l.command(ctx, argv)
 	command.Stdout, command.Stderr = &output, &output
 	err := command.Run()
 	var exited *exec.ExitError
 	switch {
-	case notInstalled(err):
-		return nil, false, harnessFailure(harnessNotInstalled)
 	case (err != nil && !errors.As(err, &exited)) || ctx.Err() != nil:
 		return nil, false, harnessFailure(harnessUnanswered)
 	}
@@ -433,6 +474,9 @@ func (l *harnessLogins) start(ctx context.Context, owner, harness, method string
 			return nil, strictjson.Refuse(awid.MachineActAlreadySignedIn, "%s is signed in", harness)
 		}
 	}
+	if !harnessInstalled(way.command[0]) {
+		return nil, harnessFailure(harnessNotInstalled)
+	}
 	id := make([]byte, 16)
 	if _, err := rand.Read(id); err != nil {
 		return nil, err
@@ -447,12 +491,9 @@ func (l *harnessLogins) start(ctx context.Context, owner, harness, method string
 	// as that group: what this machine started, and nothing else.
 	command := l.command(running, way.command)
 	ownProcessGroup(command, way.terminal)
-	command.Cancel = func() error { return signalStarted(command, syscall.SIGTERM) }
+	command.Cancel = func() error { return login.signal(command, syscall.SIGTERM) }
 	if err := login.launch(command, way); err != nil {
 		end()
-		if notInstalled(err) {
-			return nil, harnessFailure(harnessNotInstalled)
-		}
 		return nil, harnessFailure(machineActNotLaunched)
 	}
 	login.pid = command.Process.Pid
@@ -477,9 +518,11 @@ func (l *harnessLogins) start(ctx context.Context, owner, harness, method string
 // sign-in until the command has.
 func (l *harnessLogins) stopAtLimit(login *harnessLogin) {
 	login.mu.Lock()
+	// The text is gone at the limit in every case. A command that has
+	// already ended by itself keeps its own outcome.
+	login.output.wipe()
 	if login.state == awid.HarnessLoginRunning && !login.exited {
 		login.state = awid.HarnessLoginStopped
-		login.output.wipe()
 	}
 	login.mu.Unlock()
 	login.end()
@@ -492,27 +535,43 @@ func (l *harnessLogins) stopAtLimit(login *harnessLogin) {
 // limit.
 func (l *harnessLogins) wait(login *harnessLogin, command *exec.Cmd, started time.Time) {
 	defer close(login.done)
+	// The command's end is seen before the command is collected. While it
+	// is uncollected its id, which is its group's, cannot be another
+	// process's: whatever is left of the group is ended then, whether the
+	// command ended by itself or because the machine asked, and no group is
+	// signalled afterwards.
+	seen := exitSeen(command.Process.Pid)
+	login.group.Lock()
+	if seen == nil {
+		login.mu.Lock()
+		login.exited = true
+		login.mu.Unlock()
+		_ = signalGroup(command, syscall.SIGKILL)
+	} else {
+		l.logf("harness sign-in: the end of %s's command cannot be seen before it is collected, so what it started is not ended with it: %v", login.harness, seen)
+	}
+	login.collected = true
+	login.group.Unlock()
 	err := command.Wait()
 	login.mu.Lock()
 	login.exited = true
 	login.mu.Unlock()
-	// The command has ended, by itself or because the machine asked.
-	// Whatever is left of the group it led is ended now, and seen to be
-	// gone, before the sign-in is said to have ended: as the wake service
-	// does with a runner's (internal/wake/channel_core_runner.go,
-	// managed_stop.go). A killed process cannot refuse: the limit only
-	// bounds how long its new parent takes to collect it.
-	_ = signalStarted(command, syscall.SIGKILL)
-	gone := time.NewTicker(10 * time.Millisecond)
-	for limit := time.After(l.grace); !startedGone(command); {
-		select {
-		case <-gone.C:
-			continue
-		case <-limit:
+	if seen == nil {
+		// Seen to be gone, by asking and not by a signal, before the
+		// sign-in is said to have ended. A killed process cannot refuse:
+		// the limit only bounds how long its new parent takes to collect
+		// it.
+		gone := time.NewTicker(10 * time.Millisecond)
+		for limit := time.After(l.grace); !startedGone(command); {
+			select {
+			case <-gone.C:
+				continue
+			case <-limit:
+			}
+			break
 		}
-		break
+		gone.Stop()
 	}
-	gone.Stop()
 	login.end()
 	login.ended(l.grace)
 	l.busy[login.harness].Lock()
