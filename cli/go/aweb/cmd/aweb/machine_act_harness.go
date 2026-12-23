@@ -91,7 +91,7 @@ func (m *machineActs) harnessLoginInput(_ context.Context, act *awid.MachineAct)
 	if err != nil {
 		return awid.MachineActAnswer{}, err
 	}
-	login, err := m.logins.running(act.Owner, act.String("login_id"))
+	login, err := m.logins.running(act.Owner, act.String("login_id"), false)
 	if err != nil {
 		return awid.MachineActAnswer{}, err
 	}
