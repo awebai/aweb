@@ -1,11 +1,17 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
 const stateTestThread = "0f0f0f0f-1111-4222-8333-444444444444"
@@ -70,6 +76,252 @@ func TestStateLineOf(t *testing.T) {
 
 // The body that `mail state` sends, and what it refuses with exit 2: each
 // refusal with its code.
+func TestStateLineBody(t *testing.T) {
+	const other = "1a1a1a1a-2222-4333-8444-555555555555"
+	for _, tc := range []struct {
+		args []string
+		on   string
+		body string
+	}{
+		{[]string{"waiting", "for the review"}, "agent:moody-review", "state: waiting for the review\non: agent:moody-review"},
+		{[]string{"waiting", "  for the review  "}, "  agent:moody-review  ", "state: waiting for the review\non: agent:moody-review"},
+		{[]string{"waiting"}, "task:task-d13-28", "state: waiting\non: task:task-d13-28"},
+		{[]string{"waiting", "  "}, "task:task-d13-28", "state: waiting\non: task:task-d13-28"},
+		{[]string{"waiting", "for the build"}, "thread:" + other, "state: waiting for the build\non: thread:" + other},
+		{[]string{"waiting"}, "thread:" + other, "state: waiting\non: thread:" + other},
+		{[]string{"waiting", strings.Repeat("é", 120)}, "agent:a", "state: waiting " + strings.Repeat("é", 120) + "\non: agent:a"},
+		{[]string{"idle"}, "", "state: idle"},
+		{[]string{"working"}, "", "state: working"},
+	} {
+		line, err := stateLineBody(tc.args, tc.on, tc.on != "", stateTestThread)
+		if err != nil || line.body != tc.body || line.personCheck != "" {
+			t.Errorf("stateLineBody(%q, --on %q) = %+v, %v; want %q", tc.args, tc.on, line, err, tc.body)
+		}
+	}
+	for _, tc := range []struct {
+		args  []string
+		on    string
+		onSet bool
+		code  string
+	}{
+		{[]string{}, "", false, "error"},
+		// working takes no note and no --on; read is the bridge's alone.
+		{[]string{"working", "on the fix"}, "", false, "error"},
+		{[]string{"working"}, "agent:moody", true, "error"},
+		{[]string{"working"}, "", true, "error"},
+		{[]string{"read"}, "", false, "error"},
+		{[]string{"busy"}, "", false, "error"},
+		{[]string{"Waiting", "for it"}, "agent:a", true, "error"},
+		{[]string{"waiting", "for", "the review"}, "agent:a", true, "error"},
+		{[]string{"waiting", "two\nlines"}, "agent:a", true, "error"},
+		{[]string{"waiting", "two\rlines"}, "agent:a", true, "error"},
+		{[]string{"waiting", "a line\u2028separator"}, "agent:a", true, "error"},
+		{[]string{"waiting", "a \x1b[31mcolour"}, "agent:a", true, "error"},
+		{[]string{"waiting", strings.Repeat("é", 121)}, "agent:a", true, "error"},
+		{[]string{"waiting", "bad \xff byte"}, "agent:a", true, "error"},
+		{[]string{"idle", "for nothing"}, "", false, "error"},
+		// A waiting line that names nothing.
+		{[]string{"waiting"}, "", false, codeWaitingNamesNothing},
+		{[]string{"waiting", "for the review"}, "", false, codeWaitingNamesNothing},
+		{[]string{"waiting", "for the review"}, "   ", true, codeWaitingNamesNothing},
+		{[]string{"waiting", "for the review"}, "task:none", true, codeWaitingNamesNothing},
+		{[]string{"waiting"}, " task:none ", true, codeWaitingNamesNothing},
+		// A thing of another form.
+		{[]string{"waiting"}, "person:joan", true, codeWaitingOnInvalid},
+		{[]string{"waiting"}, "joan", true, codeWaitingOnInvalid},
+		{[]string{"waiting"}, "agent:", true, codeWaitingOnInvalid},
+		{[]string{"waiting"}, "agent:Moody", true, codeWaitingOnInvalid},
+		{[]string{"waiting"}, "agent:moody review", true, codeWaitingOnInvalid},
+		{[]string{"waiting"}, "agent:" + strings.Repeat("a", 65), true, codeWaitingOnInvalid},
+		{[]string{"waiting"}, "agent:did:key:z6MkA", true, codeWaitingOnInvalid},
+		{[]string{"waiting"}, "task:Task-1", true, codeWaitingOnInvalid},
+		{[]string{"waiting"}, "task:-task", true, codeWaitingOnInvalid},
+		{[]string{"waiting"}, "thread:" + strings.ToUpper(other), true, codeWaitingOnInvalid},
+		{[]string{"waiting"}, "thread:" + other + "0", true, codeWaitingOnInvalid},
+		{[]string{"waiting"}, "thread:not-a-thread", true, codeWaitingOnInvalid},
+		{[]string{"waiting"}, "Agent:moody", true, codeWaitingOnInvalid},
+		// The thread itself.
+		{[]string{"waiting", "for it"}, "thread:" + stateTestThread, true, codeWaitingOnItself},
+		// idle waits for nothing.
+		{[]string{"idle"}, "agent:moody", true, codeIdleNamesNothing},
+		{[]string{"idle"}, "", true, codeIdleNamesNothing},
+	} {
+		line, err := stateLineBody(tc.args, tc.on, tc.onSet, stateTestThread)
+		var r *refusal
+		if !errors.As(err, &r) || r.exit != 2 || r.code != tc.code || line.body != "" {
+			t.Errorf("stateLineBody(%q, --on %q) = %+v, %v; want a refusal %s with exit 2", tc.args, tc.on, line, err, tc.code)
+		}
+	}
+	// A stable ID where an agent's name goes may be the person's: only the
+	// person's ID tells, so it is left to waitsOnPerson.
+	if line, err := stateLineBody([]string{"waiting"}, "agent:did:aw:person", true, stateTestThread); err != nil || line.personCheck != "did:aw:person" || line.body != "" {
+		t.Errorf("an agent's stable ID: %+v, %v", line, err)
+	}
+	// The thread itself, whatever the case of the conversation ID as given.
+	if _, err := stateLineBody([]string{"waiting"}, "thread:"+stateTestThread, true, strings.ToUpper(stateTestThread)); !errors.As(err, new(*refusal)) || err.(*refusal).code != codeWaitingOnItself {
+		t.Errorf("the thread itself, given in capitals: %v; want %s", err, codeWaitingOnItself)
+	}
+}
+
+// The person whom a waiting line must not name comes from `aweb who`: its
+// human_id, or no person when it answers no_human. A read that fails, and an
+// answer that cannot tell, refuse with person_check_unavailable (exit 75), so
+// that --on is never sent unchecked.
+func TestStatePerson(t *testing.T) {
+	human := "did:aw:person"
+	who := func(outcome string, humanID *string) whoAnswer {
+		answer := whoAnswer{ID: "did:aw:agent"}
+		answer.Outcome, answer.HumanID, answer.Reason = outcome, humanID, "a reason"
+		return answer
+	}
+	if got, err := statePerson(who("nearest_human", &human), nil); err != nil || got != human {
+		t.Fatalf("a person: %q, %v; want %q", got, err, human)
+	}
+	if got, err := statePerson(who("no_human", nil), nil); err != nil || got != "" {
+		t.Fatalf("no person: %q, %v; want none", got, err)
+	}
+	empty := " "
+	for name, tc := range map[string]struct {
+		who whoAnswer
+		err error
+	}{
+		"the read failed":           {whoAnswer{}, errors.New("the registry could not be read")},
+		"evidence unavailable":      {who("unavailable", nil), nil},
+		"unknown":                   {who("unknown", nil), nil},
+		"a person with no ID":       {who("nearest_human", nil), nil},
+		"a person with an empty ID": {who("nearest_human", &empty), nil},
+		"an outcome nobody knows":   {who("", nil), nil},
+	} {
+		got, err := statePerson(tc.who, tc.err)
+		var r *refusal
+		if !errors.As(err, &r) || r.code != codePersonCheckUnavailable || r.exit != exitParentCheckUnavailable || got != "" {
+			t.Errorf("%s: %q, %v; want %s with exit %d", name, got, err, codePersonCheckUnavailable, exitParentCheckUnavailable)
+		}
+	}
+}
+
+// A thread never waits for the person: an agent that is the person's ID, or
+// the team's member that is the person, is refused. Another agent, a thread
+// and a Task are not asked about; an unknown person refuses nothing, and a
+// failed read of the team refuses with its error.
+func TestWaitsOnPerson(t *testing.T) {
+	ctx := context.Background()
+	members := map[string]string{"joan": "did:aw:person", "moody": "did:aw:moody"}
+	asked := 0
+	owner := func(_ context.Context, name string) (string, error) {
+		asked++
+		return members[name], nil
+	}
+	line := func(on string) stateLine {
+		t.Helper()
+		l, err := stateLineBody([]string{"waiting"}, on, true, stateTestThread)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+	refusedWith := func(err error, code string) bool {
+		var r *refusal
+		return errors.As(err, &r) && r.code == code && r.exit == 2
+	}
+	if err := waitsOnPerson(ctx, line("agent:joan"), stateTestThread, "did:aw:person", owner); !refusedWith(err, codeWaitingOnPerson) || !strings.Contains(err.Error(), "aweb mail ask --conversation-id "+stateTestThread) {
+		t.Errorf("the person's name: %v", err)
+	}
+	if err := waitsOnPerson(ctx, line("agent:did:aw:person"), stateTestThread, "did:aw:person", owner); !refusedWith(err, codeWaitingOnPerson) {
+		t.Errorf("the person's ID: %v", err)
+	}
+	if err := waitsOnPerson(ctx, line("agent:did:aw:other"), stateTestThread, "did:aw:person", owner); !refusedWith(err, codeWaitingOnInvalid) {
+		t.Errorf("another stable ID: %v", err)
+	}
+	if err := waitsOnPerson(ctx, line("agent:did:aw:person"), stateTestThread, "", owner); !refusedWith(err, codeWaitingOnInvalid) {
+		t.Errorf("a stable ID with no person known: %v", err)
+	}
+	asked = 0
+	for _, on := range []string{"agent:moody", "agent:nobody"} {
+		if err := waitsOnPerson(ctx, line(on), stateTestThread, "did:aw:person", owner); err != nil {
+			t.Errorf("%s: %v", on, err)
+		}
+	}
+	if asked != 2 {
+		t.Errorf("the team was asked %d times for two agents", asked)
+	}
+	asked = 0
+	for _, on := range []string{"task:joan", "thread:1a1a1a1a-2222-4333-8444-555555555555"} {
+		if err := waitsOnPerson(ctx, line(on), stateTestThread, "did:aw:person", owner); err != nil {
+			t.Errorf("%s: %v", on, err)
+		}
+	}
+	if err := waitsOnPerson(ctx, line("agent:joan"), stateTestThread, "", owner); err != nil {
+		t.Errorf("no person known: %v", err)
+	}
+	if asked != 0 {
+		t.Errorf("the team was asked %d times for a Task, a thread and an unknown person", asked)
+	}
+	failed := errors.New("lookup failed")
+	if err := waitsOnPerson(ctx, line("agent:joan"), stateTestThread, "did:aw:person", func(context.Context, string) (string, error) { return "", failed }); !errors.Is(err, failed) {
+		t.Errorf("a failed read of the team: %v", err)
+	}
+}
+
+// A waiting line on its own sender's name is refused before who is read: a
+// wait on yourself never ends. Another name, and no name of the sender, go on
+// to the person's check.
+func TestCheckWaitingOnItself(t *testing.T) {
+	ctx := context.Background()
+	person := "did:aw:person"
+	whoCalls := 0
+	who := func() (whoAnswer, error) {
+		whoCalls++
+		return whoAnswer{IDChainResult: awid.IDChainResult{Outcome: string(awid.IDChainOutcomeNearestHuman), HumanID: &person}}, nil
+	}
+	owner := func(context.Context, string) (string, error) { return "", nil }
+	line, err := stateLineBody([]string{"waiting", "a test"}, "agent:weasley", true, stateTestThread)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r *refusal
+	if err := checkWaitingOn(ctx, line, stateTestThread, "weasley", who, owner); !errors.As(err, &r) || r.code != codeWaitingOnItself || r.exit != 2 || whoCalls != 0 {
+		t.Errorf("a wait on its sender: %v, who read %d times", err, whoCalls)
+	}
+	for _, alias := range []string{"moody", ""} {
+		if err := checkWaitingOn(ctx, line, stateTestThread, alias, who, owner); err != nil {
+			t.Errorf("sent by %q: %v", alias, err)
+		}
+	}
+	if whoCalls != 2 {
+		t.Errorf("who was read %d times for two other senders", whoCalls)
+	}
+}
+
+// The command refuses before it reads a home or the network.
+func TestMailStateRefusesBeforeAnyRead(t *testing.T) {
+	t.Setenv(standinghome.EnvVar, "")
+	t.Setenv("AWEB_IDENTITY_HOME", "")
+	for _, tc := range []struct {
+		args []string
+		code string
+	}{
+		{[]string{"working", "--conversation-id", stateTestThread}, "error"},
+		{[]string{"read", "--conversation-id", stateTestThread}, "error"},
+		{[]string{"idle", "a note", "--conversation-id", stateTestThread}, "error"},
+		{[]string{"waiting", strings.Repeat("x", 121), "--on", "agent:a", "--conversation-id", stateTestThread}, "error"},
+		{[]string{"idle"}, "error"},
+		{[]string{"waiting", "for the review", "--on", "agent:a"}, "error"},
+		{[]string{"idle", "--conversation-id", "not-a-thread"}, "error"},
+		{[]string{"idle", "--conversation-id", "  "}, "error"},
+		{[]string{"waiting", "--conversation-id", stateTestThread}, codeWaitingNamesNothing},
+		{[]string{"waiting", "for the review", "--conversation-id", stateTestThread}, codeWaitingNamesNothing},
+		{[]string{"waiting", "--on", "person:joan", "--conversation-id", stateTestThread}, codeWaitingOnInvalid},
+		{[]string{"waiting", "--on", "thread:" + stateTestThread, "--conversation-id", stateTestThread}, codeWaitingOnItself},
+		{[]string{"idle", "--on", "agent:moody", "--conversation-id", stateTestThread}, codeIdleNamesNothing},
+	} {
+		var stdout, stderr bytes.Buffer
+		exit := runCLI(append(append([]string{"mail", "state"}, tc.args...), "--json"), &stdout, &stderr)
+		if exit != 2 || !strings.Contains(stdout.String(), `"code":"`+tc.code+`"`) {
+			t.Errorf("mail state %q: exit %d, %s %s; want exit 2 and an error envelope %s", tc.args, exit, stdout.String(), stderr.String(), tc.code)
+		}
+	}
+}
 
 // stateWorld is a thread between the person and their agent, as the agent
 // reads it, with the agent's other teammate as a third identity.
@@ -243,6 +495,87 @@ func TestTheTextNamesTheStateLine(t *testing.T) {
 	if shown := formatThreadState(foldState(rows[:1], binding, person.stableID, agent)); strings.Contains(shown, "State: ") {
 		t.Fatalf("a thread with no state line names one:\n%s", shown)
 	}
+}
+
+// On the real service: `mail state` sends the line, and both sides read it
+// as the thread's state, with what it waits for, in every output of the
+// thread state. The person's words that look like a state line are no state,
+// and a line that waits for the person is refused before any send.
+func TestMailStateOnTheService(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	h := newHelperWorld(t, ctx)
+	thread := h.agent("send", "--to-did", h.w.person.Person.StableID, "--subject", "State", "--body", "The fix is in review.").thread(t).ConversationID
+
+	sent := h.agent("state", "waiting", "for the review", "--on", "task:fix-the-count", "--conversation-id", thread)
+	if keys := sent.answer(t, "message_id", "conversation_id"); keys["conversation_id"] != thread || keys["message_id"] == "" {
+		t.Fatalf("mail state answered %s", sent.stdout)
+	}
+	waiting := threadStateLine{Word: "waiting", Note: "for the review", MessageID: sent.answer(t, "message_id", "conversation_id")["message_id"].(string), On: &waitOn{Kind: "task", ID: "fix-the-count"}}
+	read := func(want threadStateLine) {
+		t.Helper()
+		for side, run := range map[string]func(...string) commandRun{"agent": h.agent, "person": h.person} {
+			if got := run("show", "--conversation-id", thread).thread(t).Thread.State; got == nil || !reflect.DeepEqual(*got, want) {
+				t.Fatalf("the %s's show: state %+v; want %+v", side, got, want)
+			}
+			if got := threadItem(t, run("threads", "--state"), thread).Thread.State; got == nil || !reflect.DeepEqual(*got, want) {
+				t.Fatalf("the %s's threads --state: state %+v; want %+v", side, got, want)
+			}
+		}
+	}
+	read(waiting)
+	if text := h.agentText("show", "--conversation-id", thread).ok(t); !strings.Contains(text, "State: waiting for the review (on task:fix-the-count, message ") {
+		t.Fatalf("the agent's show text names no state:\n%s", text)
+	}
+	// An agent that the team does not know is asked about, and is no person.
+	agentWait := h.agent("state", "waiting", "--on", "agent:nobody-here", "--conversation-id", thread)
+	onAgent := threadStateLine{Word: "waiting", MessageID: agentWait.answer(t, "message_id", "conversation_id")["message_id"].(string), On: &waitOn{Kind: "agent", ID: "nobody-here"}}
+	read(onAgent)
+
+	// The person's words are a message, never the thread's state.
+	h.person("send", "--conversation-id", thread, "--body", "state: idle").thread(t)
+	read(onAgent)
+
+	idle := h.agent("state", "idle", "--conversation-id", thread)
+	read(threadStateLine{Word: "idle", MessageID: idle.answer(t, "message_id", "conversation_id")["message_id"].(string)})
+
+	// working says that the agent works on the thread's matter: it is sent,
+	// and the thread's state stays the newest waiting or idle line.
+	working := h.agent("state", "working", "--conversation-id", thread).answer(t, "message_id", "conversation_id")["message_id"].(string)
+	if got := message(t, awid.InboxResponse{Messages: h.agent("show", "--conversation-id", thread).thread(t).Messages}, working); got.Body != "state: working" {
+		t.Fatalf("mail state working sent %q", got.Body)
+	}
+	read(threadStateLine{Word: "idle", MessageID: idle.answer(t, "message_id", "conversation_id")["message_id"].(string)})
+
+	// read is the bridge's, working takes no note and no --on, and a refused
+	// line sends nothing.
+	before := len(h.agent("show", "--conversation-id", thread).thread(t).Messages)
+	h.agent("state", "read", "--conversation-id", thread).refused(t, "error")
+	h.agent("state", "working", "on the fix", "--conversation-id", thread).refused(t, "error")
+	h.agent("state", "working", "--on", "agent:moody", "--conversation-id", thread).refused(t, "error")
+	h.agent("state", "waiting", "--conversation-id", thread).refused(t, codeWaitingNamesNothing)
+	h.agent("state", "waiting", "--on", "task:none", "--conversation-id", thread).refused(t, codeWaitingNamesNothing)
+	h.agent("state", "waiting", "--on", "agent:"+h.w.person.Person.StableID, "--conversation-id", thread).refused(t, codeWaitingOnPerson)
+	h.agent("state", "waiting", "--on", "thread:"+thread, "--conversation-id", thread).refused(t, codeWaitingOnItself)
+	h.agent("state", "waiting", "a test", "--on", "agent:helper", "--conversation-id", thread).refused(t, codeWaitingOnItself)
+	if after := len(h.agent("show", "--conversation-id", thread).thread(t).Messages); after != before {
+		t.Fatalf("a refused state line sent mail: %d mails, had %d", after, before)
+	}
+
+	words := h.person("send", "--conversation-id", thread, "--body", "Where is the fix?").thread(t).MessageID
+	// A waiting line that names its thing is sent, and reads with it.
+	viaSend := h.agent("send", "--conversation-id", thread, "--body", "state: waiting for the build\non: task:fix-the-count").thread(t).MessageID
+	read(threadStateLine{Word: "waiting", Note: "for the build", MessageID: viaSend, On: &waitOn{Kind: "task", ID: "fix-the-count"}})
+	viaReply := h.agent("reply", words, "--body", "state: waiting\non: agent:nobody-here").thread(t).MessageID
+	onAgentAgain := threadStateLine{Word: "waiting", MessageID: viaReply, On: &waitOn{Kind: "agent", ID: "nobody-here"}}
+	read(onAgentAgain)
+	// A body that is no state line is a message.
+	h.agent("reply", words, "--body", "State: waiting").thread(t)
+	// The person's mail is a message: never refused, never the state.
+	onIt := h.agent("send", "--conversation-id", thread, "--body", "On it.").thread(t).MessageID
+	h.person("send", "--conversation-id", thread, "--body", "state: waiting").thread(t)
+	h.person("reply", onIt, "--body", "state: waiting\non: task:none").thread(t)
+	read(onAgentAgain)
 }
 
 // stateCheckField is the JSON of the thread state's state_check, or "".

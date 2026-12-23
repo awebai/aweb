@@ -134,12 +134,9 @@ func newMailSendCmd() *cobra.Command {
 			encrypt, inherited := choice == awid.E2EERequired, false
 			switch targetKind {
 			case "conversation":
-				conversation, err := c.MailConversationEncryption(ctx, req.ConversationID)
-				if err != nil {
-					return fmt.Errorf("reading whether the conversation is end-to-end encrypted: %w", err)
+				if encrypt, inherited, err = continueMailConversation(ctx, cmd, c, req, choice); err != nil {
+					return err
 				}
-				decision := mailContinuation(cmd, c.Client, conversation, choice)
-				encrypt, inherited = decision.Encrypt, decision.Inherited
 			case "alias":
 				confirmed, err := confirmTeamAlias(ctx, c, targetValue, !encrypt)
 				if err != nil {
@@ -220,6 +217,19 @@ func newMailSendCmd() *cobra.Command {
 	addMessageIDFlag(cmd, &f.messageID)
 	addPersonFlags(cmd, &f.human, &f.humanDomain, "Send")
 	return cmd
+}
+
+// continueMailConversation is how a mail that continues req's conversation
+// is sent: whether it is encrypted, and whether that was inherited from the
+// conversation, as choice asks. `mail send --conversation-id` and `mail
+// state` send by it.
+func continueMailConversation(ctx context.Context, cmd *cobra.Command, c messaging, req *awid.SendMessageRequest, choice awid.E2EEChoice) (encrypt, inherited bool, err error) {
+	conversation, err := c.MailConversationEncryption(ctx, req.ConversationID)
+	if err != nil {
+		return false, false, fmt.Errorf("reading whether the conversation is end-to-end encrypted: %w", err)
+	}
+	decision := mailContinuation(cmd, c.Client, conversation, choice)
+	return decision.Encrypt, decision.Inherited, nil
 }
 
 // resolveMailTarget is aw's (cli/go/cmd/aw/mail.go:518-556): exactly one of
