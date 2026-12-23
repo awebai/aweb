@@ -217,14 +217,22 @@ the first is dropped, but for the one second line that `state: ` and
 `agent: ` name below: a reader that knows only the first line still reads
 the line. It is never a message of the thread, never its last
 line, and it never marks the thread unread. The newest line of its key
-holds. It folds no thinking lines and ends no wait. A line break is LF; CRLF
+holds. It folds no thinking lines and ends no wait, but for `state: read`
+below. A line break is LF; CRLF
 counts as LF. An app that does not draw one shows it as a message, so an
 agent sends one only where its app draws it. The person's one-line
 `title: ` rename does not close an open question.
 
 **`state: `** After the verification and participant checks, read one
-word after the key, `working`, `waiting` or `idle`. Drop a line with a
-different state. The rest of the line, trimmed, is the note: plain text, cut at
+word after the key, `working`, `waiting`, `idle` or `read`. Drop a line with
+a different state. `read` is the stream bridge's receipt for one message of
+the person's, sent as a reply to it when the turn on that message ends with
+no answer; its typed field names that message (`answers`, [mail and chat,
+"Thread lines"](../../docs/mail-and-chat.md#thread-lines)), as a mail's
+reply-to is not signed. It ends the wait for that one message: an app shows
+no waiting line under it, and folds the turn's thinking lines into one row.
+It is no state of the thread: it is never the newest state, and a `waiting`
+before it still holds. Only the bridge sends it. The rest of the line, trimmed, is the note: plain text, cut at
 120 characters. For each thread an app shows "needs you" while a question is
 open (that needs no line, and it wins); else working, waiting with the note,
 or nothing. A thinking line and a live draft are signs of `working` too.

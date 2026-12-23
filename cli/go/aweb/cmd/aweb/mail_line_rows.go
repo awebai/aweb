@@ -49,7 +49,7 @@ const (
 // may count, after its check.
 func lineClass(msg awid.InboxMessage, personID string) mayBeLine {
 	switch {
-	case personID == "" || msg.DecryptError != "" || msg.ThreadAct() != nil || threadLineKey(msg.Body) == "":
+	case personID == "" || msg.DecryptError != "" || msg.ThreadAct() != nil || rowLineKey(msg) == "":
 		return shown
 	case isPersonSender(msg, personID):
 		if isPersonRename(msg.Body) {

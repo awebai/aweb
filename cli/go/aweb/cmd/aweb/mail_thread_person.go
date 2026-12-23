@@ -104,14 +104,22 @@ func (m messaging) threadPersonID(ctx context.Context) string {
 // message summary when its full message list holds mails that count as lines
 // (isLine: lineCounts). Only incoming unread lines (not sent by reader) are
 // subtracted from item.UnreadCount, because the server's unread_count counts
-// only incoming unread mail.
-func applyVisibleThreadSummary(item *awid.ConversationItem, messages []awid.InboxMessage, isLine func(awid.InboxMessage) bool, reader threadIdentity) {
+// only incoming unread mail. quietExcluded is the list's
+// quiet_lines_excluded: the service already left its quiet lines, the
+// typed ones, out of unread_count, so only a line read from the body is
+// subtracted. A typed line that the service counted after all (its rule
+// found no person and agent in the thread) stays counted: a count may be
+// high, never low.
+func applyVisibleThreadSummary(item *awid.ConversationItem, messages []awid.InboxMessage, isLine func(awid.InboxMessage) bool, reader threadIdentity, quietExcluded bool) {
 	if len(messages) == 0 {
 		return
 	}
 	unreadHidden := 0
 	for _, msg := range messages {
 		if msg.ReadAt == nil && !isMessageFrom(msg, reader) && isLine(msg) {
+			if _, source := typedThreadLine(msg); quietExcluded && source == lineTyped {
+				continue
+			}
 			unreadHidden++
 		}
 	}

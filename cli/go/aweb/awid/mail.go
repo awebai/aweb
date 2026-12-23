@@ -55,6 +55,12 @@ type SendMessageRequest struct {
 	// ThreadAct is what the mail does in its thread; only a plain mail that
 	// this client signs carries one.
 	ThreadAct *ThreadAct `json:"-"`
+	// ThreadLine is a fact of the thread that the mail states, under the same
+	// rule, with its body saying it (ThreadLine.BodyLine). Nil: the line that
+	// the body says (ThreadLineOfBody), when the mail is plain, this identity
+	// signs it, and it has no act. An encrypted mail carries none: its line
+	// would be a fact the service could read.
+	ThreadLine *ThreadLine `json:"-"`
 
 	NewConversation bool `json:"new_conversation,omitempty"`
 
@@ -200,6 +206,15 @@ func (c *Client) sendMessage(ctx context.Context, req *SendMessageRequest, ident
 	if payload.ThreadAct != nil && (!payload.ThreadAct.Valid() || payload.EncryptE2EE || !c.canSignMessages()) {
 		return nil, errors.New("aweb: a thread act is sent only in a plain mail this identity signs; nothing was sent")
 	}
+	signsLine := payload.ThreadAct == nil && !payload.EncryptE2EE && c.canSignMessages()
+	if payload.ThreadLine != nil && (!signsLine || !payload.ThreadLine.Valid() || !payload.ThreadLine.AgreesWithBody(payload.Body)) {
+		return nil, errors.New("aweb: a thread line is sent only in a plain mail this identity signs, with no thread act, and with the body saying it; nothing was sent")
+	}
+	if payload.ThreadLine == nil && signsLine {
+		if line, ok := ThreadLineOfBody(payload.Body); ok {
+			payload.ThreadLine = &line
+		}
+	}
 	// A chosen message ID is for a mail that replaces its live drafts: a
 	// plain mail that this identity signs. Anything else would send the mail
 	// under another ID, and the drafts would stay.
@@ -247,6 +262,7 @@ func (c *Client) sendMessage(ctx context.Context, req *SendMessageRequest, ident
 		Body:                          payload.Body,
 		ConversationID:                strings.TrimSpace(payload.ConversationID),
 		ThreadAct:                     payload.ThreadAct,
+		ThreadLine:                    payload.ThreadLine,
 		ChosenMessageID:               chosenMessageID,
 		RequireRecipientBinding:       strings.TrimSpace(payload.ToAddress) != "" && c.requireRecipientBinding,
 		AllowStoredRouteGlobalBinding: initialConversationID != "" && !payload.NewConversation,

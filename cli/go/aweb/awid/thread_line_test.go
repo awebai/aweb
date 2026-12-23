@@ -74,8 +74,47 @@ func TestThreadLineVectors(t *testing.T) {
 		if v.Agrees && !got.AgreesWithBody(got.BodyLine()) {
 			t.Errorf("%s: its own body line does not say it", v.Name)
 		}
+		// Where field and body agree, a sender reads the same line from the
+		// body, except a read state, whose message no body names.
+		if v.Agrees {
+			fromBody, ok := ThreadLineOfBody(v.Body)
+			if wantOK := !(v.Line.Key == LineState && *v.Line.Value == LineRead); ok != wantOK || (ok && !reflect.DeepEqual(fromBody, *v.Line)) {
+				t.Errorf("%s: the body gives %+v, %v", v.Name, fromBody, ok)
+			}
+		}
 	}
 	if lines == 0 {
 		t.Fatal("no lines")
+	}
+}
+
+// ThreadLineOfBody gives a line only when its own body line says it, and
+// nothing for a body that says a line the grammar refuses: the mail then goes
+// with no field, and its body is read as before.
+func TestThreadLineOfBody(t *testing.T) {
+	const thread = "0d3f6c1e-8a57-4b0e-9a36-5f2f1f0c7b12"
+	for body, want := range map[string]*ThreadLine{
+		"state: working\non: thread:" + thread:       {Key: LineState, Value: LineValue(LineWorking)},
+		"  state: waiting the deploy\r\non: task:d1": {Key: LineState, Value: LineValue(LineWaiting), Note: "the deploy", On: "task:d1"},
+		"points: <ol></ol>":                          {Key: LinePoints},
+		"points:":                                    {Key: LinePoints},
+		"parent: none\nwhy":                          {Key: LineParent},
+		"title: a: b":                                {Key: LineTitle, Value: LineValue("a: b")},
+		"state: read":                                nil,
+		"state: waiting\non: nothing":                nil,
+		"agent: weasley-fix | Fix\ntask: none":       nil,
+		"starting: weasley-fix Fix":                  nil,
+		"title:One":                                  nil,
+		"title: One ":                                nil,
+		"points:x":                                   nil,
+		"view: more":                                 nil,
+		"Hello":                                      nil,
+		"state: sleeping":                            nil,
+		"task: Not A Slug":                           nil,
+	} {
+		got, ok := ThreadLineOfBody(body)
+		if ok != (want != nil) || (ok && !reflect.DeepEqual(got, *want)) {
+			t.Errorf("%q: %+v, %v; want %+v", body, got, ok, want)
+		}
 	}
 }
