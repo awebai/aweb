@@ -34,6 +34,16 @@ test("organisation start admits from the founder home on this machine, and else 
   assert.equal(existsSync(join(state, "invitations")), false);
 });
 
+// Upstream's test (1915daa8), as it stands there, out until this line takes its rule.
+test("organisation start selects delegated admission for an own-domain team", { skip: "this line still admits from a founder home on its machine; it moves to the team's key holder in a step of its own (lib/seat-settings.mjs, admissionSettings)" }, (t) => {
+  const state = mkdtempSync(join(tmpdir(), "admission-"));
+  t.after(() => rmSync(state, { recursive: true, force: true }));
+  const founder = { founder_home: join(state, "founding") };
+  assert.deepEqual(admissionSettings(founder, state), { team_key_holder: true });
+  assert.deepEqual(admissionSettings({}, state), { team_key_holder: true });
+  assert.equal(existsSync(join(state, "invitations")), false);
+});
+
 test("organisation start selects the invitation route for a hosted team", (t) => {
   const state = mkdtempSync(join(tmpdir(), "admission-"));
   t.after(() => rmSync(state, { recursive: true, force: true }));

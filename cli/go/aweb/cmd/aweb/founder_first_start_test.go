@@ -74,6 +74,20 @@ console.log(JSON.stringify(retireSeat({ OATS_SETTINGS: JSON.stringify(settings),
 // holder on that computer too. The holder's protocol is then run with the same
 // fixture, as a start from a member's other computer takes it.
 func TestFoundersFirstOrganisationStartAdmitsFromTheFounderHome(t *testing.T) {
+	foundersFirstOrganisationStart(t, routeKeyHolder)
+}
+
+// Upstream's test (1915daa8), out until this line takes its rule: the same
+// starts, which ask the holder by themselves, and none from the founder home.
+func TestFoundersFirstOrganisationStartUsesTheHolder(t *testing.T) {
+	t.Skip("this line still admits from a founder home on its machine; it moves to the team's key holder in a step of its own (framework/lib/seat-settings.mjs, admissionSettings)")
+	foundersFirstOrganisationStart(t, routeOwnKeyHolder)
+}
+
+// foundersFirstOrganisationStart runs the holder's protocol with starts of the
+// route holder. For routeKeyHolder, one start from the founder home comes first.
+func foundersFirstOrganisationStart(t *testing.T, holder string) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	t.Setenv(standinghome.EnvVar, "")
@@ -98,9 +112,11 @@ func TestFoundersFirstOrganisationStartAdmitsFromTheFounderHome(t *testing.T) {
 		t.Fatal(err)
 	}
 	start := founderSeatStart(t, ctx, founder, team, nil)
-	here := start("founder-here", "false", routeFounderHome)
-	if !here.Result.OK || here.Receipt.Steps["connect"].State != "done" || here.Receipt.Binding["person"] != selection.ID {
-		t.Fatalf("seat admitted from the founder home: %+v", here)
+	if holder == routeKeyHolder {
+		here := start("founder-here", "false", routeFounderHome)
+		if !here.Result.OK || here.Receipt.Steps["connect"].State != "done" || here.Receipt.Binding["person"] != selection.ID {
+			t.Fatalf("seat admitted from the founder home: %+v", here)
+		}
 	}
 
 	// Keep the person's signer open across the holder's exclusive founder-home
@@ -117,18 +133,18 @@ func TestFoundersFirstOrganisationStartAdmitsFromTheFounderHome(t *testing.T) {
 	done := make(chan struct{})
 	go func() { defer close(done); newTeamKeyHolder(resolver, t.Logf).run(holderCtx) }()
 	defer func() { stop(); <-done }()
-	first := start("founder-first", "false", routeKeyHolder)
+	first := start("founder-first", "false", holder)
 	if !first.Result.OK || first.Receipt.Steps["connect"].State != "done" || first.Receipt.Binding["person"] != selection.ID {
 		t.Fatalf("first seat: %+v", first)
 	}
 	if did, _, err := signer.Sign([]byte("after the holder admitted the seat"), "check the retained founder signer"); err != nil || did != signer.DIDKey {
 		t.Fatalf("founder signer after admission: %s, %v", did, err)
 	}
-	refused := start("founder-first", "false", routeKeyHolder)
+	refused := start("founder-first", "false", holder)
 	refused.requireUnconnected(t, nameTaken)
 	stop()
 	<-done
-	waiting := start("founder-next", "true", routeKeyHolder)
+	waiting := start("founder-next", "true", holder)
 	waiting.requireUnconnected(t, codeKeyHolderWaiting)
 	if !strings.Contains(waiting.Result.Message, "Waiting for") {
 		t.Fatalf("waiting diagnostic: %s", waiting.Result.Message)
@@ -162,10 +178,12 @@ func TestFoundersFirstOrganisationStartAdmitsFromTheFounderHome(t *testing.T) {
 }
 
 // The admission route a start must take: from the founder home on this
-// computer, or by asking the team's holder (founderFirstStartScript's askHolder).
+// computer, or by asking the team's holder: because the test makes it ask
+// (founderFirstStartScript's askHolder), or by the start's own settings.
 const (
-	routeFounderHome = "founder_home"
-	routeKeyHolder   = "key_holder"
+	routeFounderHome  = "founder_home"
+	routeKeyHolder    = "key_holder"
+	routeOwnKeyHolder = "own_key_holder"
 )
 
 func founderSeatStart(t *testing.T, ctx context.Context, founder foundedWorld, team string, prepare func(*exec.Cmd, ...string)) func(string, string, string) firstFounderStart {

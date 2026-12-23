@@ -238,8 +238,8 @@ own-domain team, and the service's invitation for a hosted team. With
 `team_key_holder`, the machine requests admission for its seat, and a refusal
 or unavailable holder ends the attempt through that route. Upstream aweb
 (1915daa8) uses `team_key_holder` for every own-domain start, also on the
-founder's computer; this fork keeps the local admission there, so a start on
-the founder's computer needs no holder that answers.
+founder's computer; this fork keeps the local admission there for now, so a
+start on the founder's computer needs no holder that answers.
 
 For the first own-domain start through the key holder, founding must be complete and the ordinary
 team's service and organisation record must be published. The person running the

@@ -1176,6 +1176,34 @@ test("an own-domain founder's organisation start admits from the founder home on
   });
 });
 
+// Upstream's test (1915daa8), as it stands there, out until this line takes its rule.
+const UPSTREAMS_ADMISSION = "this line still admits from a founder home on its machine; it moves to the team's key holder in a step of its own (lib/seat-settings.mjs, admissionSettings)";
+test("an own-domain founder's first organisation start needs a reachable holder", { skip: UPSTREAMS_ADMISSION }, async (t) => {
+  await t.test("a holder's answer lets the new seat connect", (t) => {
+    const w = world(t, { organisationFounder: true, personRead: true });
+    completed(startSeat({ env: w.env, run: w.run, publish: w.publish, ...clocked() }));
+    assert.deepEqual(w.calls.map(subcommand), ORDER);
+    assert.ok(w.calls.find((argv) => argv.includes("add-member")).includes("--key-holder"));
+    assert.ok(w.calls.every((argv) => !argv.includes("--founder-home")));
+    assert.equal(w.frames.at(-1).steps.connect.state, "done");
+  });
+
+  await t.test("an absent holder leaves one admission pending and the seat disconnected", (t) => {
+    const w = world(t, { organisationFounder: true, personRead: true });
+    w.answers.admit = () => ({ status: 1, json: { error: { code: "key_holder_waiting", message: "waiting for the founder's computer" } } });
+    const answer = startSeat({ env: w.env, run: w.run, publish: w.publish, ...clocked() });
+    assert.equal(answer.code, "key_holder_waiting");
+    const calls = w.calls.filter((argv) => argv.includes("add-member"));
+    assert.ok(calls.length > 1);
+    assert.ok(calls[0].includes("--key-holder"));
+    for (const argv of calls.slice(1)) assert.deepEqual(argv, calls[0]);
+    assert.ok(w.calls.every((argv) => !argv.includes("--founder-home")));
+    const { admit, certificate, connect, wake } = w.frames.at(-1).steps;
+    assert.equal(admit.state, "intended");
+    for (const step of [certificate, connect, wake]) assert.deepEqual(step, { state: "unstarted" });
+  });
+});
+
 test("only a hand-off's admit request carries evidence", (t) => {
   const w = world(t);
   completed(startSeat({ env: w.env, run: w.run, publish: w.publish, ...clocked() }));
