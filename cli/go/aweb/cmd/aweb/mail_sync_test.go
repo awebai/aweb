@@ -440,3 +440,119 @@ func TestMailSyncCursorIsScopedToItsPersonTeamAndService(t *testing.T) {
 		}
 	}
 }
+
+// Sync sends into a conversation only when it reads as plaintext
+// (docs/mail-and-chat.md, A program's copy of a person's mail). Where its
+// encryption cannot be told, `mail reply` and `mail send --conversation-id`
+// send plaintext with a notice (TestTheBridgesReplyInALongConversationIsSentInPlaintext);
+// sync answers not_sent and sends nothing. The service here is a server of
+// before the conversation's `encrypted` field, over a thread longer than its
+// page.
+func TestMailSyncSendsNothingWhereReplyWouldSendPlaintextWithANotice(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	proxy := &idProxy{mount: "/api"}
+	origin := eventsProxyServing(t, proxy.serve)
+	w := newFoundedWorld(t, ctx, "AW_COMMAND_SERVER_PUBLIC_ORIGIN="+strings.Replace(origin, "127.0.0.1", "localhost", 1))
+	proxy.backend = strings.TrimSuffix(w.stack.ServerListenerURL, "/api")
+	founder, team, _ := w.mailing(t, ctx)
+	resolver := w.stack.TXTResolver()
+	recipient := w.person.Person
+	registry, err := registrysel.Client(resolver, recipient.RegistryURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := recipient.Domain + "/recipient"
+	if _, err := registry.RegisterAddressAt(ctx, recipient.RegistryURL, recipient.Domain, "recipient", recipient.StableID, recipient.DIDKey, w.person.NamespaceKey); err != nil {
+		t.Fatal(err)
+	}
+	admitted, err := addTeamMember(ctx, teamAddMemberRequest{
+		Namespace: w.domain, Team: "admin", Name: "recipient", Address: address, DID: recipient.DIDKey,
+		DIDAW: recipient.StableID, Global: true, Registry: w.pin,
+	}, resolver, founderTeamController(w.home, resolver))
+	if err != nil {
+		t.Fatal(err)
+	}
+	recipientSelection := personTerminal(w.person)
+	if _, err := executePersonInstallCert(ctx, recipientSelection, w.domain, "admin", admitted.CertificateID, w.pin, false, resolver); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executePersonConnect(ctx, recipientSelection, w.stack.ServerURL, team, resolver); err != nil {
+		t.Fatal(err)
+	}
+
+	in, write := io.Pipe()
+	out, publish := io.Pipe()
+	root := newRootCommand(publish, io.Discard)
+	root.SetIn(in)
+	root.SetArgs([]string{"mail", "sync", "--json", "--team", team, "--human", founder.ID, "--human-domain", founder.Domain})
+	done := make(chan error, 1)
+	go func() {
+		done <- root.ExecuteContext(ctx)
+		_ = publish.Close()
+	}()
+	lines := make(chan mailSyncLine, 16)
+	go func() {
+		defer close(lines)
+		dec := json.NewDecoder(out)
+		for {
+			var line mailSyncLine
+			if dec.Decode(&line) != nil {
+				return
+			}
+			select {
+			case lines <- line:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() { _ = write.Close(); _ = out.Close() })
+	await := func(predicate func(mailSyncLine) bool) mailSyncLine {
+		t.Helper()
+		for {
+			select {
+			case line, ok := <-lines:
+				if !ok {
+					t.Fatal("mail sync closed before the expected line")
+				}
+				if predicate(line) {
+					return line
+				}
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+		}
+	}
+	await(func(line mailSyncLine) bool { return line.Type == "synced" })
+	enc := json.NewEncoder(write)
+	if err := enc.Encode(mailSyncOp{Op: "send", ID: "first", To: recipient.StableID, Subject: "Long", Body: "The start"}); err != nil {
+		t.Fatal(err)
+	}
+	first := await(func(line mailSyncLine) bool { return line.ID == "first" })
+	if first.Type != "sent" || first.ConversationID == "" {
+		t.Fatalf("want send receipt: %+v", first)
+	}
+	await(func(line mailSyncLine) bool { return line.Mail != nil && line.Mail.MessageID == first.MessageID })
+
+	proxy.set(func(p *idProxy) { p.long = true })
+	sends := len(proxy.sent())
+	if err := enc.Encode(mailSyncOp{Op: "send", ID: "untold", ConversationID: first.ConversationID, Body: "Must not go"}); err != nil {
+		t.Fatal(err)
+	}
+	if line := await(func(line mailSyncLine) bool { return line.ID == "untold" }); line.Type != "error" || line.Code != "not_sent" || !strings.Contains(line.Message, "plaintext mode could not be verified") {
+		t.Fatalf("wanted not_sent: %+v", line)
+	}
+	if got := len(proxy.sent()); got != sends {
+		t.Fatalf("%d mails went to the service", got-sends)
+	}
+	_ = write.Close()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+}
