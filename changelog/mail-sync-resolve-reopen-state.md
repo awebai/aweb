@@ -7,4 +7,6 @@
   for good, rather than ending as if it failed: one last `error` line with
   code `changes_refused` and the HTTP `status` (or the `reason` of a closed
   stream), and exit code 77. A `withheld` line of a resolve or reopen notice
-  that did not check has `"notice": true`.
+  whose check found no contradiction (`unverified`, `verified_legacy`) has
+  `"notice": true`; one whose signature fails or whose signer is not the
+  named sender never has it.

@@ -1447,8 +1447,12 @@ message's verification status (`failed`, `identity_mismatch`, `unverified`,
 without `--since`) evaluates it again, so a restored key recovers it. A
 `withheld` line has `"notice": true` when its row carries the act and the
 words of a resolve or reopen notice (a `resolve` or `reopen` thread act and
-the body `Resolved.` or `Reopened.`): it is no message, so a program counts
-it and draws no row for it. The field is the sender's claim on a row that
+the body `Resolved.` or `Reopened.`), and its check found no contradiction
+(`unverified` or `verified_legacy`): it is no message, so a program counts
+it and draws no row for it. A row whose signature fails (`failed`) or whose
+signer is not the named sender (`identity_mismatch`) never has the field,
+and a program draws it as any withheld row: that is what a forgery in the
+person's thread looks like. The field is the sender's claim on a row that
 did not check, not a verified fact: no reader folds a thread's state from
 it, and its thread's state line is printed only for a verified notice
 (below). All that a program leaves undrawn for it is those words. A row

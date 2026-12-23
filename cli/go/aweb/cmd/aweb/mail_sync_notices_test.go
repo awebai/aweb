@@ -76,16 +76,52 @@ func TestMailSyncNoticeIsASignedResolveOrReopen(t *testing.T) {
 
 // fakeNotices is a participant stream and the reads of the follower. Each
 
+// A withheld notice says that it is one only when its check found no
+// contradiction: never when its signature fails or its signer is not the
+// sender it names, which is what a forgery looks like, and never when it
+// cannot be decrypted.
+func TestMailSyncWithheldNoticeOnlyWhereNothingContradictsIt(t *testing.T) {
+	resolve := noticeMailOf(noticeResolve, noticeThread, "Resolved.", awid.ThreadResolve, awid.Unverified)
+	ordinary := noticeMailOf(noticeOrdinary, noticeThread, "Resolved.", "", awid.Unverified)
+	for code, want := range map[string]bool{
+		string(awid.Unverified):       true,
+		string(awid.VerifiedLegacy):   true,
+		string(awid.Failed):           false,
+		string(awid.IdentityMismatch): false,
+		"encryption_key_missing":      false,
+		"decrypt_failed":              false,
+	} {
+		if got := mailSyncWithheldNotice(resolve, code); got != want {
+			t.Errorf("a resolve withheld for %s: notice %v; want %v", code, got, want)
+		}
+		if mailSyncWithheldNotice(ordinary, code) {
+			t.Errorf("the words of a resolve with no act, withheld for %s, say that they are a notice", code)
+		}
+	}
+}
+
 // An agent's resolve and reopen reach the person's copy at once: the
 // notice's mail line, and then its thread's line with the thread's state, as
 // `aweb mail threads --state --json` folds it. A notice that fails its check
 // is a withheld line, and no state line follows it.
+//
+// It holds with the service's member standing on, and with it off, as before
+// the cutover, where the service admits a team person to the stream by their
+// certificate (mail_changes_before_cutover_test.go).
 func TestMailSyncPrintsAnAgentsResolveAndReopenAtOnce(t *testing.T) {
+	for _, standing := range []string{"true", "false"} {
+		t.Run("member standing "+standing, func(t *testing.T) {
+			mailSyncPrintsAnAgentsResolveAndReopenAtOnce(t, "AWEB_MEMBER_STANDING="+standing)
+		})
+	}
+}
+
+func mailSyncPrintsAnAgentsResolveAndReopenAtOnce(t *testing.T, standing string) {
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
 	defer cancel()
 	proxy := &mailSyncFaults{}
 	origin := proxy.serve(t)
-	w := newFoundedWorld(t, ctx, "AW_COMMAND_SERVER_PUBLIC_ORIGIN="+strings.Replace(origin, "127.0.0.1", "localhost", 1))
+	w := newFoundedWorld(t, ctx, "AW_COMMAND_SERVER_PUBLIC_ORIGIN="+strings.Replace(origin, "127.0.0.1", "localhost", 1), standing)
 	proxy.backend = strings.TrimSuffix(w.stack.ServerListenerURL, "/api")
 	founder, team, run := w.mailing(t, ctx)
 	asFounder := []string{"--team", team, "--human", founder.ID, "--human-domain", founder.Domain}
@@ -200,29 +236,49 @@ func TestMailSyncPrintsAnAgentsResolveAndReopenAtOnce(t *testing.T) {
 		}
 	}
 
-	// A resolve whose signature changed in transit fails its check: it is a
-	// withheld line that says it is a notice, so that a program draws no row
-	// for it, and the next synced line comes with no state line.
-	proxy.tamper.Store(true)
-	resolved := agent("resolve", child).thread(t)
-	read := until("withheld line of the tampered resolve", func(line map[string]any) bool {
-		return line["type"] == "withheld" && line["message_id"] == resolved.MessageID
-	})
-	if withheld := read[len(read)-1]; withheld["notice"] != true || withheld["code"] != string(awid.Failed) {
-		t.Fatalf("the withheld line of a resolve that failed its check: %v; want notice true and code failed", withheld)
-	}
-	read = append(read, until("synced line after it", func(line map[string]any) bool { return line["type"] == "synced" })...)
-	for _, line := range read {
-		if isThreadOf(child)(line) {
-			if thread, _ := line["thread"].(map[string]any); thread["thread"] != nil {
-				t.Fatalf("a resolve that failed its check printed its thread's state: %v", read)
+	// A resolve that does not check is a withheld line, and the next synced
+	// line comes with no state line for it. Its withheld line says that it
+	// is a notice only when its check found no contradiction: a signature
+	// that fails is what a forgery looks like, and it is drawn as every
+	// withheld row; a signature that is missing leaves the evidence
+	// unconfirmed, and a program draws nothing for the notice.
+	for _, tc := range []struct {
+		name   string
+		fault  *atomic.Bool
+		code   awid.VerificationStatus
+		notice any
+	}{
+		{"a resolve whose signature changed in transit", &proxy.tamper, awid.Failed, nil},
+		{"a resolve whose signature was taken off in transit", &proxy.unsign, awid.Unverified, true},
+	} {
+		// A thread of its own: the agent's resolve reads its thread through
+		// the proxy too, and finds no resolve there to change.
+		own := agent("send", "--to-did", founder.ID, "--subject", "Check "+string(tc.code), "--body", "One more check.").thread(t)
+		until("mail line of the thread for "+tc.name, func(line map[string]any) bool {
+			mail, _ := line["mail"].(map[string]any)
+			return line["type"] == "mail" && mail["message_id"] == own.MessageID
+		})
+		tc.fault.Store(true)
+		resolved := agent("resolve", own.ConversationID).thread(t)
+		read := until("withheld line of "+tc.name, func(line map[string]any) bool {
+			return line["type"] == "withheld" && line["message_id"] == resolved.MessageID
+		})
+		if withheld := read[len(read)-1]; withheld["notice"] != tc.notice || withheld["code"] != string(tc.code) {
+			t.Fatalf("the withheld line of %s: %v; want code %s and notice %v", tc.name, withheld, tc.code, tc.notice)
+		}
+		read = append(read, until("synced line after it", func(line map[string]any) bool { return line["type"] == "synced" })...)
+		for _, line := range read {
+			if isThreadOf(own.ConversationID)(line) {
+				if thread, _ := line["thread"].(map[string]any); thread["thread"] != nil {
+					t.Fatalf("%s printed its thread's state: %v", tc.name, read)
+				}
+			}
+			if mail, _ := line["mail"].(map[string]any); line["type"] == "mail" && mail["message_id"] == resolved.MessageID {
+				t.Fatalf("%s printed its mail line: %v", tc.name, read)
 			}
 		}
-		if mail, _ := line["mail"].(map[string]any); line["type"] == "mail" && mail["message_id"] == resolved.MessageID {
-			t.Fatalf("a resolve that failed its check printed its mail line: %v", read)
-		}
+		tc.fault.Store(false)
 	}
-	proxy.tamper.Store(false)
 
 	_ = write.Close()
 	select {
@@ -235,9 +291,10 @@ func TestMailSyncPrintsAnAgentsResolveAndReopenAtOnce(t *testing.T) {
 	}
 }
 
-// flipResolveSignature changes the signature of each resolve notice in value,
-// a JSON answer, and says whether there was one.
-func flipResolveSignature(value any) bool {
+// changeResolveSignature changes the signature of each resolve notice in
+// value, a JSON answer, or takes it off when off is set, and says whether
+// there was one.
+func changeResolveSignature(value any, off bool) bool {
 	flipped := false
 	switch node := value.(type) {
 	case map[string]any:
@@ -249,14 +306,17 @@ func flipResolveSignature(value any) bool {
 				first = "B"
 			}
 			node["signature"] = first + signature[1:]
+			if off {
+				node["signature"] = ""
+			}
 			flipped = true
 		}
 		for _, child := range node {
-			flipped = flipResolveSignature(child) || flipped
+			flipped = changeResolveSignature(child, off) || flipped
 		}
 	case []any:
 		for _, child := range node {
-			flipped = flipResolveSignature(child) || flipped
+			flipped = changeResolveSignature(child, off) || flipped
 		}
 	}
 	return flipped
@@ -264,12 +324,15 @@ func flipResolveSignature(value any) bool {
 
 // mailSyncFaults is a proxy in front of the real server that can change what
 // passes. While tamper is set, it changes the signature of a resolve in
-// transit, so that it does not check: its act and words stay. While refuse is
+// transit, so that it does not check: its act and words stay. While unsign is
+// set, it takes the signature of a resolve off, so that its evidence is
+// unconfirmed: its signed act and words stay. While refuse is
 // set, it refuses the person's stream of mail changes with 403, as a service
 // that does not admit the person to it.
 type mailSyncFaults struct {
 	backend string
 	tamper  atomic.Bool
+	unsign  atomic.Bool
 	refuse  atomic.Bool
 }
 
@@ -323,7 +386,7 @@ func (p *mailSyncFaults) serve(t *testing.T) string {
 			return
 		}
 		var value any
-		if p.tamper.Load() && json.Unmarshal(body, &value) == nil && flipResolveSignature(value) {
+		if (p.tamper.Load() || p.unsign.Load()) && json.Unmarshal(body, &value) == nil && changeResolveSignature(value, p.unsign.Load()) {
 			body, _ = json.Marshal(value)
 		}
 		w.Header().Set("Content-Length", strconv.Itoa(len(body)))

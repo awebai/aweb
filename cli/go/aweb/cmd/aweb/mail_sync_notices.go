@@ -114,6 +114,21 @@ func (s *mailSync) noticeThread(ctx context.Context, conversationID string) (mai
 	return item, true, nil
 }
 
+// mailSyncWithheldNotice says whether a withheld row, withheld for code, is
+// a resolve or reopen notice whose check found no contradiction: its
+// evidence could not be confirmed (unverified, verified_legacy), and it has
+// the act and the words of a notice. A row whose signature fails (failed) or
+// whose signer is not the sender it names (identity_mismatch) is what a
+// forgery looks like, and a program draws it as every withheld row; a row
+// that cannot be decrypted has no words to tell.
+func mailSyncWithheldNotice(row awid.InboxMessage, code string) bool {
+	switch awid.VerificationStatus(code) {
+	case awid.Unverified, awid.VerifiedLegacy:
+		return looksLikeThreadStateNotice(row, row.ConversationID)
+	}
+	return false
+}
+
 // isThreadStateNotice says whether mail is a resolve or reopen notice of the
 // thread conversationID: a verified mail whose sender signed the act, with
 // the body that makes it a notice for the service (thread_notices.py).
