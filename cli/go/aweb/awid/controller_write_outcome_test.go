@@ -43,7 +43,7 @@ func TestControllerWriteIsPossiblyAppliedOnlyWhenTheRegistryReceivedItAndDidNotA
 		if !errors.As(err, &unknown) {
 			t.Fatalf("err=%v, want OutcomeUnknownError", err)
 		}
-		want := "The registry may have applied this team delete; check its state before retrying: `aweb id team members` shows it."
+		want := "The registry may have applied this team delete; check its state before retrying: reading a team's registry record is not available in aweb yet."
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("err=%q does not say %q", err, want)
 		}

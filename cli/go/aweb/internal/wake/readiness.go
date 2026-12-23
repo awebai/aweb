@@ -113,7 +113,7 @@ func EvaluateReadiness(input ReadinessInput) ReadinessVerdict {
 		}
 	}
 	if input.Registration == nil || row == nil {
-		return fail(ReadinessHomeNotRegistered, "Register this home with aweb wake register, then retry.")
+		return fail(ReadinessHomeNotRegistered, fmt.Sprintf("Register this home with `aweb wake register --home %s` and its runtime's delivery (--delivery and --receive-identity-json, or the whole binding with --registration-json), then retry.", input.Home))
 	}
 	out.LastInspectAt = row.LastInspectAt
 	if input.ForeignGrantHome != "" {
@@ -133,7 +133,7 @@ func EvaluateReadiness(input ReadinessInput) ReadinessVerdict {
 		return fail(ReadinessObservationInvalid, "The wake observation time is in the future or after its snapshot; check the host clock and retry.")
 	}
 	if row.Paused || row.ChannelCore.Paused || row.ChannelCore.ReadinessPaused {
-		return fail(ReadinessPaused, "Resume this home with aweb wake resume before expecting delivery.")
+		return fail(ReadinessPaused, fmt.Sprintf("Resume this home with `aweb wake resume --home %s` before expecting delivery.", input.Home))
 	}
 	if !row.ChannelCore.Running {
 		return fail(ReadinessWorkerNotRunning, "The delivery worker is not running; inspect its status and restore the wake service.")

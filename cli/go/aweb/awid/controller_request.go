@@ -170,7 +170,7 @@ func (c *RegistryClient) controllerWrite(ctx context.Context, method, registryUR
 		// does not replay such a write, and the registry may have applied it.
 		state := controllerWriteStates[operation]
 		if state.write == "" {
-			state = controllerWriteState{write: strings.ReplaceAll(operation, "_", " "), check: "`aweb who` shows the ID's state"}
+			state = controllerWriteState{write: strings.ReplaceAll(operation, "_", " "), check: "reading this registry state is not available in aweb yet"}
 		}
 		return &OutcomeUnknownError{err: err, write: state.write, check: state.check}
 	}
@@ -186,16 +186,16 @@ type controllerWriteState struct {
 }
 
 var controllerWriteStates = map[string]controllerWriteState{
-	"create_team":             {"team create", "`aweb id team members` shows it"},
-	"set_team_visibility":     {"team visibility change", "`aweb id team members` shows it"},
-	"delete_team":             {"team delete", "`aweb id team members` shows it"},
-	"rotate_team_key":         {"team key rotation", "`aweb id team members` shows it"},
-	"register_certificate":    {"certificate registration", "`aweb id team members --include-revoked` shows it"},
-	"revoke_certificate":      {"certificate revocation", "`aweb id team members --include-revoked` shows it"},
-	"register_id_certificate": {"ID certificate registration", "`aweb who` shows it"},
-	"revoke_id_certificate":   {"ID certificate revocation", "`aweb who` shows it"},
-	"update_namespace": {"namespace update", "`aweb org plan` compares the organization's record with aweb-org.yaml, and " +
-		"`aweb org set-delivery-origin` reads the current origin before it writes, so running it again is safe"},
+	"create_team":             {"team create", "reading a team's registry record is not available in aweb yet"},
+	"set_team_visibility":     {"team visibility change", "reading a team's visibility is not available in aweb yet"},
+	"delete_team":             {"team delete", "reading a team's registry record is not available in aweb yet"},
+	"rotate_team_key":         {"team key rotation", "reading a team's key is not available in aweb yet"},
+	"register_certificate":    {"certificate registration", "`aweb id team members --team-id <team:domain> --include-revoked` lists the team's certificates"},
+	"revoke_certificate":      {"certificate revocation", "`aweb id team members --team-id <team:domain> --include-revoked` lists the team's certificates"},
+	"register_id_certificate": {"ID certificate registration", "`aweb who` shows your own ID; reading another person's is not available in aweb yet"},
+	"revoke_id_certificate":   {"ID certificate revocation", "`aweb who` shows your own ID; reading another person's is not available in aweb yet"},
+	"update_namespace": {"namespace update", "`aweb org plan` compares the organization's record with aweb-org.yaml; " +
+		"reading a namespace's delivery origin is not available in aweb yet"},
 	"delete_namespace": {"namespace delete", "reading a namespace is not available in aweb yet"},
 	"delete_address":   {"address delete", "reading a namespace's addresses is not available in aweb yet"},
 }

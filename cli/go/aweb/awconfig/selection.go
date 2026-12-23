@@ -94,7 +94,7 @@ func ResolveWorkspace(opts ResolveOptions) (*Selection, error) {
 			if identityErr == nil {
 				return finalizeStandaloneIdentitySelection(workingDir, identityHome, opts.ExternalIdentityHome, identity)
 			}
-			return nil, errors.New("current directory is not initialized for aweb; run `aweb init` here")
+			return nil, errors.New("current directory is not initialized for aweb; join your team here with an invitation (`aweb team join`)")
 		}
 		return nil, fmt.Errorf("invalid worktree workspace: %w", err)
 	}

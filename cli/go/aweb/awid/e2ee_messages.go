@@ -755,7 +755,7 @@ func E2EERecipientFromEnvelopeSender(envelope *E2EEMessageEnvelope, now time.Tim
 	}
 	assertion := envelope.SenderEncryptionKey
 	if assertion == nil {
-		return E2EERecipientKey{}, fmt.Errorf("encrypted conversation does not include the sender E2E key assertion; ask the sender to upgrade aw/Pi/channel, or explicitly send a server-readable upgrade note with --plaintext")
+		return E2EERecipientKey{}, fmt.Errorf("encrypted conversation does not include the sender E2E key assertion; ask the sender to update their client so that its encrypted messages carry it, or explicitly send a server-readable upgrade note with --plaintext")
 	}
 	from := envelope.From
 	if strings.TrimSpace(from.DID) == "" {
