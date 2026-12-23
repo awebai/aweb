@@ -189,6 +189,7 @@ func machineActHarnessMalformed() map[string]map[string]any {
 		"login_status_after_below_zero": machineActWith(status(), "after", int64(-1)),
 		"login_cancel_with_a_key":       machineActWith(cancel(), "reply_key", machineActReplyKeyText),
 		"logout_with_a_name":            machineActWith(logout(), "name", "dev-1"),
+		"logout_without_a_harness":      machineActWith(machineActStop(), "act", "harness.logout"),
 		"logout_of_a_sign_in":           machineActWith(logout(), "login_id", machineActLoginText),
 		"harness_act_outside_the_list":  machineActWith(logout(), "act", "harness.login.token"),
 	}

@@ -257,6 +257,14 @@
     },
     {
       "error": "act_malformed",
+      "name": "logout_without_a_harness",
+      "now": "2026-12-22T12:01:00Z",
+      "owner_key_did": "did:key:z6MknVbixt4vJMcKzaXUWURZN8ZZ1tC1kxRFysKRFXYjQpDp",
+      "signature_b64": "s9mHwT0GVA8Yh3UE/lmWVBRZTngYi2qwS3smrrrEzo5ppBkov4jwjzlGyCnC3a6FkzSALZFwlNpE1A/mEOO1Ag",
+      "signing_bytes_b64url": "YXdlYi5tYWNoaW5lLWFjdC8xCnsiYWN0IjoiaGFybmVzcy5sb2dvdXQiLCJleHBpcmVzX2F0IjoiMjAyNi0xMi0yMlQxMjowNTowMFoiLCJpc3N1ZWRfYXQiOiIyMDI2LTEyLTIyVDEyOjAwOjAwWiIsIm1hY2hpbmUiOiJkaWQ6YXc6MkNpQkhRVFFpOUp0TkRqckJEV1d6amtTZnpzTCIsIm5hbWUiOiJkZXYtMSIsIm93bmVyIjoiZGlkOmF3OjNUZGJSaFZqWUJ6Z1JOejZEYkg5RGQySnJOWXAiLCJyZXF1ZXN0X2lkIjoiNmY5NjE5ZmYtOGI4Ni00MDExLWI0MmQtMDBjMDRmYzk2NGZmIiwidGVhbV9pZCI6InByb2R1Y3Q6ZXhhbXBsZS5jb20iLCJ0eXBlIjoiYXdlYi5tYWNoaW5lLWFjdCIsInYiOjF9"
+    },
+    {
+      "error": "act_malformed",
       "name": "machine_not_a_did_aw",
       "now": "2026-12-22T12:01:00Z",
       "owner_key_did": "did:key:z6MknVbixt4vJMcKzaXUWURZN8ZZ1tC1kxRFysKRFXYjQpDp",

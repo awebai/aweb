@@ -875,7 +875,8 @@ signed, the signature, the owner's key, the verifier's clock and the act's
 digest. Negatives are `act_malformed` for an unknown act, a harness act
 outside the list and each harness act with a field missing, of the wrong
 shape or not its own (a `replace` that is `false`, a typed line in clear, a
-status of both a sign-in and a harness or of neither), a wrong version or
+status of both a sign-in and a harness or of neither, a logout that names
+no harness), a wrong version or
 type, each missing field, a field that is not
 the act's, a `machine.describe` with no key, with a team or with a padded
 key, a machine, team, soul, harness, name or `request_id` of the wrong shape,
