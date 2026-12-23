@@ -116,6 +116,8 @@ class LifecycleError:
     code: str
     message: str
     target: str | None = None
+    # When a still-active workspace becomes releasable (aweb-aehv).
+    stale_after: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -646,6 +648,9 @@ async def _load_lifecycle_targets(
                             code=WorkspaceActivityRefusal.STILL_ACTIVE,
                             message="Workspace activity is not stale enough for lifecycle cleanup.",
                             target=workspace_id,
+                            stale_after=observation.stale_after(
+                                reserved_at=row["created_at"]
+                            ),
                         )
                     )
     return _LifecycleTargets(

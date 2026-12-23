@@ -44,6 +44,13 @@ func (c *Client) canSignMessages() bool {
 	return c != nil && (c.signingKey != nil || c.interactiveSigner != nil) && !c.disableMessageSigning
 }
 
+// SignsThreadLines reports whether this identity signs its own plain mail,
+// and so can send a thread line: a custody host signs only the fields it
+// knows, and a mail without a signature carries no field.
+func (c *Client) SignsThreadLines() bool {
+	return c.canSignMessages()
+}
+
 func (c *Client) canAttachPlainMessageSignature() bool {
 	return c.canSignMessages() || (c != nil && c.plainMessageSigner != nil && strings.TrimSpace(c.grantID) != "")
 }
@@ -70,12 +77,27 @@ func (e *RecipientResolutionError) Error() string {
 	}
 	var crossErr *CrossRegistryNotFoundError
 	if errors.As(e.Err, &crossErr) {
+		if crossErr.NotFound {
+			return NoOneHasAddressText(crossErr)
+		}
 		return fmt.Sprintf("resolve recipient %q for signed %s: %s. Nothing was sent", e.Target, msgType, crossErr.Error())
 	}
 	if code, ok := HTTPStatusCode(e.Err); ok && code == http.StatusNotFound && isRoutableAddressTarget(e.Target) {
 		return fmt.Sprintf("resolve recipient %q for signed %s: %s (%v)", e.Target, msgType, UnreachableAddressText(e.Target), e.Err)
 	}
 	return fmt.Sprintf("resolve recipient %q for signed %s: %v. Nothing was sent: a %s is signed with its recipient's key, which could not be looked up; send it again when the registry answers", e.Target, msgType, e.Err, msgType)
+}
+
+// NoOneHasAddressText is the refusal of a send to an address no registry
+// holds, with the registries asked. A person has no address outside the
+// teams that admit them (spec Appendix F), so it says how to write to one
+// instead (Protocol 8ac4283a).
+func NoOneHasAddressText(e *CrossRegistryNotFoundError) string {
+	asked := "none"
+	if len(e.Registries) > 0 {
+		asked = strings.Join(e.Registries, ", ")
+	}
+	return fmt.Sprintf("No one has the address %q (asked: %s). A person has no address outside the teams that admit them: to write to them, be in a team with them (aweb team invite). Nothing was sent", e.Address, asked)
 }
 
 // UnreachableAddressText says that an address has no registered identity and
@@ -1074,11 +1096,12 @@ func (c *Client) resolveAgentMetaFresh(ctx context.Context, address string, forc
 // then applies continuity pinning using shared resolver metadata.
 func (c *Client) NormalizeSenderTrust(ctx context.Context, status VerificationStatus, rawAddress, fromDID, fromStableID string, ra *RotationAnnouncement, repl *ReplacementAnnouncement, isContact *bool) (VerificationStatus, *bool) {
 	return checkedAsVerified(status, func(status VerificationStatus) (VerificationStatus, *bool) {
-		return c.normalizeSenderTrust(ctx, status, rawAddress, fromDID, fromStableID, ra, repl, isContact)
+		return c.normalizeSenderTrust(ctx, status, rawAddress, fromDID, fromStableID, "", ra, repl, isContact)
 	})
 }
 
-func (c *Client) normalizeSenderTrust(ctx context.Context, status VerificationStatus, rawAddress, fromDID, fromStableID string, ra *RotationAnnouncement, repl *ReplacementAnnouncement, isContact *bool) (VerificationStatus, *bool) {
+// receivedAt is a mail row's own created_at, empty for anything else.
+func (c *Client) normalizeSenderTrust(ctx context.Context, status VerificationStatus, rawAddress, fromDID, fromStableID, receivedAt string, ra *RotationAnnouncement, repl *ReplacementAnnouncement, isContact *bool) (VerificationStatus, *bool) {
 	// Mail applies recipient binding before sender continuity normalization.
 	// Never let local-sender cache reconciliation weaken that authoritative
 	// recipient mismatch to verification_stale.
@@ -1122,7 +1145,7 @@ func (c *Client) normalizeSenderTrust(ctx context.Context, status VerificationSt
 	if strings.TrimSpace(fromStableID) == "" || (meta.Resolved && meta.IdentityScope == IdentityModeLocal) {
 		isContact = nil
 	}
-	evidence := c.checkStableIdentityRegistry(ctx, status, trustAddress, fromDID, fromStableID)
+	evidence := c.checkStableIdentityRegistry(ctx, status, trustAddress, fromDID, fromStableID, receivedAt)
 	status = c.checkResolvedSenderPin(ctx, resolvedSenderPinCheck{Status: evidence.status, RawAddress: strings.TrimSpace(rawAddress), TrustAddress: trustAddress, FromDID: fromDID, FromStableID: fromStableID, Rotation: ra, Replacement: repl, Metadata: meta, Registry: evidence})
 	// The registry's verified head is recorded whatever the message's own
 	// status: it is what this client has now seen of that registry's log. An
@@ -1218,6 +1241,10 @@ type registryEvidence struct {
 	// currentKeyConfirmed: the registry's verified current key is the
 	// signing key.
 	currentKeyConfirmed bool
+	// retiredKey: the signing key is not the current one, and the registry's
+	// log shows it was the identity's when the service received the mail.
+	// Such a message never creates, moves or refreshes a pin.
+	retiredKey bool
 	// movedRegistry: the answering registry had no checkpoint for this
 	// identity while another registry has one. Across a move only the pin's
 	// key binding protects, so the pin does not follow a key change.
@@ -1229,7 +1256,7 @@ type registryEvidence struct {
 	pinAnchorSeed bool
 }
 
-func (c *Client) checkStableIdentityRegistry(ctx context.Context, status VerificationStatus, trustAddress, fromDID, fromStableID string) registryEvidence {
+func (c *Client) checkStableIdentityRegistry(ctx context.Context, status VerificationStatus, trustAddress, fromDID, fromStableID, receivedAt string) registryEvidence {
 	evidence := registryEvidence{status: status}
 	if status != Verified || strings.TrimSpace(fromStableID) == "" || strings.TrimSpace(fromDID) == "" {
 		return evidence
@@ -1266,7 +1293,19 @@ func (c *Client) checkStableIdentityRegistry(ctx context.Context, status Verific
 	case StableIdentityVerified:
 		currentDIDKey := strings.TrimSpace(result.CurrentDIDKey)
 		if currentDIDKey != "" && currentDIDKey != fromDID {
+			// A key the owner has rotated away keeps the mail the service
+			// received while it was theirs (aweb-aeif).
 			evidence.status = IdentityMismatch
+			if registry := c.addressRegistry(); registry != nil && result.RegistryURL != "" {
+				evidence.status = registry.retiredKeyStatus(ctx, result.RegistryURL, fromStableID, currentDIDKey, fromDID, receivedAt)
+			}
+			if evidence.status != Verified {
+				return evidence
+			}
+			evidence.status = status
+			evidence.retiredKey = true
+			evidence.head = result.VerifiedHead
+			evidence.registryURL = result.RegistryURL
 			return evidence
 		}
 		evidence.currentKeyConfirmed = currentDIDKey == fromDID
@@ -1335,6 +1374,9 @@ func (c *Client) checkResolvedSenderPin(ctx context.Context, check resolvedSende
 	}
 	if !meta.Resolved && meta.ResolutionError == "" {
 		return status
+	}
+	if evidence.retiredKey {
+		return c.retiredKeySenderStatus(status, trustAddress, fromStableID, meta)
 	}
 	// The address belongs to this sender when the registry confirmed the
 	// stable identity's current key, or the authority for the address named
@@ -1716,6 +1758,9 @@ func (e *APIError) responseText() string {
 	suffix := ""
 	if len(metadata) > 0 {
 		suffix = " (" + strings.Join(metadata, ", ") + ")"
+	}
+	if sentence := refusalSentence(e.StatusCode, e.Body); sentence != "" {
+		return sentence + " (" + strings.Join(append([]string{fmt.Sprintf("http %d", e.StatusCode)}, metadata...), ", ") + ")"
 	}
 	if e.responseSummary != "" {
 		return fmt.Sprintf("aweb: http %d%s: %s", e.StatusCode, suffix, e.responseSummary)

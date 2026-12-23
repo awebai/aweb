@@ -135,6 +135,8 @@ def _row(**changes):
             "",
             False,
         ),
+        # A local seat's chain at the team's own registry: its team statement
+        # does not cover the chain (aweb-aehq), so it keeps its live check.
         (
             _row(
                 standing_did_aw=None,
@@ -142,7 +144,7 @@ def _row(**changes):
                 standing_id_chain='{"certificates": []}',
             ),
             "",
-            True,
+            False,
         ),
         (_row(standing_id_chain_result=None), "did:aw:member", False),
     ],
@@ -194,6 +196,30 @@ def test_another_registrys_facts_are_reused_only_under_its_admitted_id_statement
     evidence = _reusable_identity(
         _row(standing_identity_issuer=OTHER),
         {"member_did_aw": "did:aw:member"},
+        _admitted(TEAM_ISSUER, identity_issuer),
+    )
+    assert (evidence is not None) is reusable
+
+
+@pytest.mark.parametrize(
+    ("identity_issuer", "reusable"),
+    [(TEAM_ISSUER, True), (OTHER, True), (None, False)],
+)
+def test_a_local_chain_is_reused_only_under_an_admitted_id_statement(
+    identity_issuer, reusable
+):
+    """aweb-aehq: a local seat's chain is committed by its nearest registered
+    identity's ID statement, never by its team statement alone."""
+    from aweb.team_auth_deps import _reusable_identity
+
+    evidence = _reusable_identity(
+        _row(
+            standing_did_aw=None,
+            standing_address=None,
+            standing_identity_issuer=identity_issuer or TEAM_ISSUER,
+            standing_id_chain='{"certificates": []}',
+        ),
+        {"member_did_aw": ""},
         _admitted(TEAM_ISSUER, identity_issuer),
     )
     assert (evidence is not None) is reusable

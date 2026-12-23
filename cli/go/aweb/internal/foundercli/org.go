@@ -60,6 +60,7 @@ func formatAnswer(out orgcreate.Result) string {
 		}
 		if out.KeysDirectory != "" {
 			fmt.Fprintf(&b, "Its keys are in %s. Back them up, and keep them private: whoever has them controls it.\n", out.KeysDirectory)
+			fmt.Fprintf(&b, "If the key of one of its people or agents is stolen or lost, end that ID: run aweb id revoke ITS-ID --domain %s, with that directory as --founder-home.\n", out.Domain)
 		}
 		if out.Service != "" {
 			fmt.Fprintf(&b, "Its teams are served at %s.\n", out.Service)
@@ -105,6 +106,10 @@ func WriteAnswer(cmd *cobra.Command, asJSON bool, out orgcreate.Result, err erro
 		out.Status = "failed"
 		out.Code = "founding_unavailable"
 		out.Message = err.Error()
+		var needed *signInRequired
+		if errors.Is(err, personlocal.ErrNoSelection) || errors.As(err, &needed) {
+			out.Code = "sign_in_required"
+		}
 		if errors.As(err, &refusal) {
 			out.Code = refusal.Code
 			out.Message = refusal.Message

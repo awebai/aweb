@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os/exec"
 	"path/filepath"
@@ -161,6 +162,31 @@ func dispatchFrameworkCommand(root *cobra.Command, args []string) (int, bool, er
 			return 1, true, usage("--identity-home must be an absolute standing home path")
 		}
 		owner = &permanentForegroundStartup{Verb: verb, Target: frameworkArgs[0], Home: *globals.identityHome}
+	}
+	if owner == nil {
+		// An agent started on a machine since removed: aweb says so before
+		// the framework, which knows nothing of machines (aweb-aehv).
+		asJSON := globals.json || slices.Contains(frameworkArgs, "--json")
+		if exit, handled, err := beforeFrameworkVerb(context.Background(), verb, frameworkArgs, asJSON, root.OutOrStdout(), root.ErrOrStderr()); err != nil || handled {
+			return exit, true, err
+		}
+	}
+	if verb == "spawn" {
+		parsed, err := parseForThreadArgs(frameworkArgs, globals.json)
+		if err != nil {
+			return 1, true, err
+		}
+		if parsed.present {
+			// --for-thread runs the framework itself, and does not carry a
+			// permanent spawn's foreground startup.
+			if owner != nil {
+				return 1, true, usage("--for-thread cannot be given with --identity-home before spawn")
+			}
+			if err := runSpawnForThread(root.Context(), root.OutOrStdout(), root.ErrOrStderr(), parsed); err != nil {
+				return 1, true, err
+			}
+			return 0, true, nil
+		}
 	}
 	if globals.json {
 		frameworkArgs = withFrameworkJSON(verb, frameworkArgs)

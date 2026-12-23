@@ -88,24 +88,45 @@ def standing_required() -> HTTPException:
     )
 
 
-def _invalid(detail: str) -> HTTPException:
+# The refusals' words say only what their reader can do (aweb-adyx.43.3.1):
+# a member's client renews its own statements and connects; an agent whose
+# nearest registered ID is its machine gets the ID statement from that
+# machine's wake service, never by fetching it itself.
+
+
+def _invalid(detail: str, message: str | None = None) -> HTTPException:
     return HTTPException(
         status_code=401,
         detail={
             "code": "standing_invalid",
-            "message": f"The member standing statement was not accepted ({detail}). Fetch a new one with your team certificate, then retry.",
+            "message": message
+            or f"The member standing statement was not accepted ({detail}). The member's client reads a new one from its registry and retries.",
         },
     )
 
 
-def _denied(detail: str) -> HTTPException:
+def _denied(detail: str, message: str | None = None) -> HTTPException:
     return HTTPException(
         status_code=403,
         detail={
             "code": "standing_denied",
-            "message": f"Member standing is not established here ({detail}). Run aw connect with your current team certificate, then retry.",
+            "message": message
+            or f"Member standing is not established here ({detail}). Connect to this service again with the current team certificate, then retry.",
         },
     )
+
+
+_NO_ID_STATEMENT = (
+    "This member's nearest registered ID is at another registry, so each request "
+    "also carries that ID's statement, and this one carries none. The member's "
+    "client reads it from that registry; for an agent whose nearest registered ID "
+    "is its machine, the machine's wake service keeps it (aweb wake service status)."
+)
+_NO_ID_HANDLE = (
+    "This connection was made without the member's ID statement, so it recorded "
+    "none, and requests that need one are refused. Connect again now that the "
+    "statement is available (restarting the agent does this), then retry."
+)
 
 
 def _unavailable(detail: str) -> HTTPException:
@@ -318,7 +339,8 @@ def cross_issuer_identity_registry(
 
 
 async def _cold_sync(follower: FeedFollower, deadline: float) -> None:
-    """One immediate sync for a cold view, bounded; a failure leaves the refusal."""
+    """One immediate sync, bounded, for a cold view or a warm one behind a
+    statement's cut; a failure leaves the refusal."""
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         return
@@ -347,7 +369,8 @@ async def _admit_statement(
     A cold view (docs/aweb-sot.md, "Local membership evidence for standing")
     learns its key, takes this statement's cut as its floor and reads the
     suffix through a fresh head now, within COLD_SYNC_SECONDS, rather than on
-    a later poll; what is still unverified then refuses.
+    a later poll; a warm view behind the statement's cut reads its suffix the
+    same way. What is still unverified then refuses.
     """
     follower = feeds.follower(issuer)
     if follower is None:
@@ -378,7 +401,17 @@ async def _admit_statement(
         if follower.cold():
             await _cold_sync(follower, deadline)
             now = feeds.clock()
-        view.admit(statement, now=now, generation=generation)
+        try:
+            view.admit(statement, now=now, generation=generation)
+        except StandingRefusal as ahead:
+            if ahead.reason is not StandingRefusalReason.AHEAD:
+                raise
+            # The registry has issued past this warm view's applied cut (a
+            # write just before this request): read the signed suffix now,
+            # within the same bound as a cold view, rather than on the next
+            # poll (aweb-adyx.43.1). What is still unverified then refuses.
+            await _cold_sync(follower, deadline)
+            view.admit(statement, now=feeds.clock(), generation=generation)
     except StandingRefusal as refusal:
         logger.debug("Standing admission at %s refused: %s", issuer, refusal.detail)
         if (
@@ -425,7 +458,12 @@ async def admit_member_standing(
         if not isinstance(standing, list) or len(standing) != 1:
             raise _invalid("standing must be an array of one team statement")
     elif not isinstance(standing, list) or len(standing) != 2:
-        raise _invalid("standing must be an array of the team and ID statements")
+        raise _invalid(
+            "standing must be an array of the team and ID statements",
+            _NO_ID_STATEMENT
+            if isinstance(standing, list) and len(standing) == 1
+            else None,
+        )
     team = await _admit_statement(
         feeds,
         standing[0],
@@ -437,7 +475,10 @@ async def admit_member_standing(
     identity = None
     if identity_issuer is not None:
         if not row.get("standing_id_handle"):
-            raise _denied("no live connect recorded this identity's standing handle")
+            raise _denied(
+                "no live connect recorded this identity's standing handle",
+                _NO_ID_HANDLE,
+            )
         identity = await _admit_statement(
             feeds,
             standing[1],

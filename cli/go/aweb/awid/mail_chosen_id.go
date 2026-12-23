@@ -25,7 +25,8 @@ const (
 	// and for a question the same choices.
 	SendResultSentBefore = "sent_before"
 	// SendResultSentBeforeBodyNotCompared: as SendResultSentBefore, but the
-	// stored message is encrypted, so its body was not compared.
+	// stored message is encrypted and this client cannot open its own copy
+	// of it, so its body was not compared.
 	SendResultSentBeforeBodyNotCompared = "sent_before_body_not_compared"
 )
 
@@ -71,13 +72,18 @@ type chosenMail struct {
 	messageID string
 	// newThread: the mail starts a thread, whose conversation a retry does
 	// not know; its recipient and subject are compared instead.
-	newThread                     bool
-	fromDID, fromStableID         string
-	to, toDID, toStableID         string
-	conversationID                string
-	subject, body                 string
-	act                           string // the signed thread_act, as signed; "" for none
-	encrypted                     bool
+	newThread             bool
+	fromDID, fromStableID string
+	to, toDID, toStableID string
+	conversationID        string
+	subject, body         string
+	act                   string // the signed thread_act, as signed; "" for none
+	line                  string // the signed thread_line, as signed; "" for none
+	encrypted             bool
+	// opened: an encrypted stored mail whose subject and body this client
+	// read from its own copy of it; unopened says why it could not.
+	opened                        bool
+	unopened                      string
 	createdAt                     string
 	recipientDID, recipientStable string
 }
@@ -100,6 +106,7 @@ func plainChosenMail(signedPayload string, newThread bool) (chosenMail, bool) {
 		subject:        fields.text("subject"),
 		body:           fields.text("body"),
 		act:            string(fields["thread_act"]),
+		line:           string(fields["thread_line"]),
 	}, true
 }
 
@@ -164,7 +171,8 @@ func sameParty(aDID, aStable, bDID, bStable string) bool {
 
 // differs names what differs between the mail this client would send and
 // the stored one, "" for nothing that is compared. The body (and so the
-// subject and the act) of an encrypted stored mail is not compared.
+// subject) of an encrypted stored mail that this client cannot open is not
+// compared.
 func (ours chosenMail) differs(stored chosenMail) string {
 	switch {
 	case !sameParty(ours.fromDID, ours.fromStableID, stored.fromDID, stored.fromStableID):
@@ -173,12 +181,14 @@ func (ours chosenMail) differs(stored chosenMail) string {
 		return "conversation"
 	case ours.newThread && !sameRecipient(ours, stored):
 		return "recipient"
-	case stored.encrypted:
+	case stored.encrypted && !stored.opened:
 		return ""
 	case ours.newThread && ours.subject != stored.subject:
 		return "subject"
 	case ours.act != stored.act:
 		return "act"
+	case ours.line != stored.line:
+		return "line"
 	case ours.body != stored.body:
 		return "body"
 	}
@@ -198,15 +208,18 @@ func sameRecipient(a, b chosenMail) bool {
 // isMessageIDTaken reports whether err is the service's refusal of a message
 // ID that is taken by a different artifact (message_replay.py), and not
 // another refusal with the same status: conversation_exists, or a chat's
-// stored participants.
+// stored participants. For a federated send the recipient's service refuses,
+// and the sender's service relays that refusal as its own fixed words around
+// the federation reason (federation/mail.py FederatedMailDeliveryError).
 func isMessageIDTaken(err error) bool {
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusConflict {
 		return false
 	}
-	code, text := responseDetail(apiErr.Body)
-	return code == "federation_message_replay_conflict" ||
-		strings.HasPrefix(strings.TrimSpace(text), "message_id already exists for a different signed message")
+	_, text := responseDetail(apiErr.Body)
+	text = strings.TrimSpace(text)
+	return strings.HasPrefix(text, "message_id already exists for a different signed message") ||
+		(strings.HasPrefix(text, "Federated mail delivery to ") && strings.HasSuffix(text, " failed: federation_message_replay_conflict"))
 }
 
 // sendOutcomeUnknown reports whether a send that failed with err may have
@@ -281,15 +294,29 @@ func (c *Client) readChosenMail(ctx context.Context, id string) (chosenMail, err
 	if !ok {
 		return chosenMail{}, errors.New("the stored message's signature cannot be checked")
 	}
+	// The sender's envelope wraps its key for the sender too: this client
+	// reads what it stored, and a retry is compared with it (aweb-aegn.18).
+	if stored.encrypted {
+		plain, err := c.DecryptE2EEEnvelopeWithContext(ctx, row.Encrypted)
+		switch {
+		case err != nil:
+			stored.unopened = err.Error()
+		case plain.MessageID != id || plain.ConversationID != stored.conversationID:
+			stored.unopened = "its content names another message"
+		default:
+			stored.subject, stored.body, stored.opened = plain.Subject, plain.Body, true
+		}
+	}
 	return stored, nil
 }
 
 // sentBefore is the answer for the message id that the read showed stored:
 // sent before, and with its body not compared when the stored message is
-// encrypted. It has no status: the service gave none for this send.
+// encrypted and this client could not open it. It has no status: the service
+// gave none for this send.
 func sentBefore(id string, stored chosenMail) *SendMessageResponse {
 	result := SendResultSentBefore
-	if stored.encrypted {
+	if stored.encrypted && !stored.opened {
 		result = SendResultSentBeforeBodyNotCompared
 	}
 	return &SendMessageResponse{
@@ -299,6 +326,7 @@ func sentBefore(id string, stored chosenMail) *SendMessageResponse {
 		RecipientDID:      stored.recipientDID,
 		RecipientStableID: stored.recipientStable,
 		Result:            result,
+		BodyNotCompared:   stored.unopened,
 	}
 }
 

@@ -37,7 +37,12 @@ function manager() {
   };
   return { exec, calls, loaded: () => loaded };
 }
+// The unit that is installed: the plist on macOS, the timer under systemd.
 const unitFile = () => { const p = hostUnitPaths(); return p.plist ?? p.timer; };
+// The file that names the command the timer runs: the plist itself on macOS;
+// under systemd the service the timer starts, whose ExecStart is the command
+// (lib/schedule-host.mjs renderSystemdUnits).
+const commandFile = () => { const p = hostUnitPaths(); return p.plist ?? p.service; };
 
 let n = 0;
 /** An organisation's checkout: its origin, aweb-org.yaml and, unless `local` is null, aweb-local.yaml. */
@@ -73,7 +78,7 @@ test("machine add registers only an organisation's directory that names this mac
   const unnamed = organisation("organization: github.com/acme/org\n");
   const said = T.tickOrganisation(unnamed, { exec: m.exec });
   assert.equal(said.machine, null);
-  assert.match(said.reason, /machine: names this machine as <team>\/<machine>.*; run aweb machine add in your organisation's directory/);
+  assert.match(said.reason, /machine: names this machine as <team>\/<machine>.*; run aweb machine add in your organization's directory/);
   assert.deepEqual(m.calls, [], "nothing asked the OS");
   assert.equal(existsSync(unitFile()), false);
   assert.deepEqual(readRegistry().workspaces, []);
@@ -85,7 +90,7 @@ test("machine add registers only an organisation's directory that names this mac
   assert.equal(added.machine, "product/build-1");
   assert.deepEqual(readRegistry().workspaces, [org]);
   assert.equal(m.loaded(), true);
-  assert.match(readFileSync(unitFile(), "utf8"), /bin\/oats\.mjs/, "outside the native pair the unit runs bin/oats.mjs");
+  assert.match(readFileSync(commandFile(), "utf8"), /bin\/oats\.mjs/, "outside the native pair the unit runs bin/oats.mjs");
 
   // The timer stays while a directory is registered.
   assert.deepEqual(T.removeIdleTick({ exec: m.exec }), { removed: false, directories: [org] });
@@ -125,7 +130,7 @@ test("under the native pair the unit runs the pair's launcher", () => {
   const m = manager();
   const org = organisation(NAMED);
   T.tickOrganisation(org, { exec: m.exec });
-  const unit = readFileSync(unitFile(), "utf8");
+  const unit = readFileSync(commandFile(), "utf8");
   assert.match(unit, /aweb-framework/);
   assert.doesNotMatch(unit, /bin\/oats\.mjs/);
   unregisterWorkspace(org);

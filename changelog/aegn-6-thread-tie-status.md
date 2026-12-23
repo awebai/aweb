@@ -1,0 +1,1 @@
+- An agent can be tied to the thread it works for. `oats spawn --for-thread <id>` with `--thread-title <title>` or `--doing "<what>"` [`--for-task <slug>`] records the tie in the agent's `instance.json` as `forThread`, and every `aweb status --json` instance row shows it, with the agent's `liveState` (`working`, `idle`, `stopped`, `failed`, or `null` for not known).

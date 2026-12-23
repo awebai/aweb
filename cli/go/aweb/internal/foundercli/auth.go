@@ -25,6 +25,17 @@ func AddAuthFlags(cmd *cobra.Command) {
 	cmd.Flags().String("auth-home", "", "Where this machine keeps your email sign-in (default: one for each service and email)")
 	cmd.Flags().String("registry", "", "The registry that holds your ID, when it is not the one the service names")
 }
+
+// errSelectedFounder is a hosted command's refusal of an own-domain founder
+// in use: it needs a sign-in with an email address.
+var errSelectedFounder = errors.New("the selected own-domain person has no hosted login session; its key and membership are unchanged")
+
+// selectionConflict is a sign-in flag that names another sign-in than the
+// one in use. Its text is for commands that take ADDRESS.
+type selectionConflict struct{ flag, text string }
+
+func (e *selectionConflict) Error() string { return e.text }
+
 func authOptions(cmd *cobra.Command, address string) (founderauth.Options, error) {
 	get := func(flag string) string { s, _ := cmd.Flags().GetString(flag); return s }
 	o := founderauth.Options{Origin: get("service"), Address: address, Home: get("auth-home"), Registry: get("registry"), Show: cmd.ErrOrStderr()}
@@ -36,18 +47,18 @@ func authOptions(cmd *cobra.Command, address string) (founderauth.Options, error
 		return o, err
 	}
 	if s.Kind != "hosted" {
-		return o, fmt.Errorf("the selected own-domain person has no hosted login session; its key and membership are unchanged")
+		return o, errSelectedFounder
 	}
 	if cmd.Flags().Changed("service") && !awid.SameRegistryOrigin(o.Origin, s.Origin) {
-		return o, fmt.Errorf("the selected sign-in belongs to another service; supply its ADDRESS explicitly")
+		return o, &selectionConflict{flag: "service", text: "the selected sign-in belongs to another service; supply its ADDRESS explicitly"}
 	}
 	if cmd.Flags().Changed("registry") && !awid.SameRegistryOrigin(o.Registry, s.Registry) {
-		return o, fmt.Errorf("the selected sign-in has another registry pin; supply its ADDRESS explicitly")
+		return o, &selectionConflict{flag: "registry", text: "the selected sign-in has another registry pin; supply its ADDRESS explicitly"}
 	}
 	if cmd.Flags().Changed("auth-home") {
 		home, err := filepath.Abs(o.Home)
 		if err != nil || home != s.Home {
-			return o, fmt.Errorf("the selected sign-in has another protected home; supply its ADDRESS explicitly")
+			return o, &selectionConflict{flag: "auth-home", text: "the selected sign-in has another protected home; supply its ADDRESS explicitly"}
 		}
 	}
 	o.Origin, o.Address, o.Home, o.Registry, o.IssuerDomain = s.Origin, s.Address, s.Home, s.Registry, s.Domain
@@ -60,10 +71,18 @@ func codeReader(cmd *cobra.Command, address string) func(context.Context) (strin
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "Enter the 8-digit code we emailed to %s: ", address); err != nil {
+		// The first-run analysis, J3: what was sent, and that typing does
+		// not show at a terminal.
+		file, ok := input.(*os.File)
+		atTerminal := ok && term.IsTerminal(int(file.Fd()))
+		prompt := fmt.Sprintf("We emailed an 8-digit code to %s. Type it here: ", address)
+		if atTerminal {
+			prompt = fmt.Sprintf("We emailed an 8-digit code to %s. Type it here (it does not show as you type): ", address)
+		}
+		if _, err := fmt.Fprint(cmd.ErrOrStderr(), prompt); err != nil {
 			return "", err
 		}
-		if file, ok := input.(*os.File); ok && term.IsTerminal(int(file.Fd())) {
+		if atTerminal {
 			raw, err := term.ReadPassword(int(file.Fd()))
 			fmt.Fprintln(cmd.ErrOrStderr())
 			if err != nil {
@@ -74,7 +93,7 @@ func codeReader(cmd *cobra.Command, address string) func(context.Context) (strin
 		}
 		line, err := reader.ReadString('\n')
 		if err != nil && !(err == io.EOF && line != "") {
-			return "", &founderauth.Error{Status: 202, Code: "sign_in_pending", Message: "The code we emailed is still to be entered; run this again and enter it."}
+			return "", founderauth.ErrNoTerminal
 		}
 		return strings.TrimSpace(line), nil
 	}
@@ -139,6 +158,14 @@ func writeAuth(cmd *cobra.Command, address string, result founderauth.IdentityRe
 	}
 	return err
 }
+
+// afterSignIn is the next step after an email sign-in that became the one
+// in use (the first-run analysis, J5): make an organization, or join the one
+// they were invited to. A sign-in that another one outranks says how to
+// switch instead, in its advisory.
+const afterSignIn = "Next, make your organization. In a new, empty directory, run this with a short name such as acme in place of NAME:\n\n  aweb org create NAME\n\n" +
+	"If you were invited to one instead, run:\n\n  aweb team join\n"
+
 func runEmailLogin(cmd *cobra.Command, address string, resolver awid.TXTResolver) error {
 	options, err := authOptions(cmd, address)
 	if err != nil {
@@ -163,10 +190,16 @@ func runEmailLogin(cmd *cobra.Command, address string, resolver awid.TXTResolver
 	if err := p.LoginSession(ctx, codeReader(cmd, options.Address)); err != nil {
 		return writeAuth(cmd, options.Address, result, err)
 	}
-	result, err = p.WaitEnrollment(ctx, func() {
+	result, err = p.Finish(ctx, func() {
 		fmt.Fprintln(cmd.ErrOrStderr(), "Setting up your ID…")
 	})
-	return writeAuth(cmd, options.Address, result, err)
+	if err := writeAuth(cmd, options.Address, result, err); err != nil {
+		return err
+	}
+	if asJSON, _ := cmd.Root().PersistentFlags().GetBool("json"); !asJSON && result.Selection == nil {
+		fmt.Fprint(cmd.OutOrStdout(), afterSignIn)
+	}
+	return nil
 }
 func runAuthStatus(cmd *cobra.Command, address string, resolver awid.TXTResolver) error {
 	if address == "" {

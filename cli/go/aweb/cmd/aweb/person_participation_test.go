@@ -261,7 +261,7 @@ var personCommands = map[string][]string{
 // anything is read; a complete selection then needs a person at a real
 // terminal, outside an agent runtime.
 func TestPersonSelectorGuards(t *testing.T) {
-	const agentRuntimeRefusal = "refuses inside an agent runtime (OATS_INSTANCE_HOME is set)"
+	const agentRuntimeRefusal = "you are inside an agent session (OATS_INSTANCE_HOME is set)"
 	t.Setenv("HOME", canonicalDir(t))
 	decoy := filepath.Join(canonicalDir(t), "decoy")
 	if err := standinghome.WriteMarker(decoy); err != nil {
@@ -700,7 +700,7 @@ func TestPersonInboxContinuesAsThePerson(t *testing.T) {
 		HasMore:    true,
 		NextCursor: "c2",
 	}
-	got := formatMailInbox(page, inboxContinuation{human: "did:aw:person", humanDomain: "person.example", showAll: true, limit: 1})
+	got := formatMailInbox(page, inboxContinuation{mailSelection: mailSelection{human: "did:aw:person", humanDomain: "person.example"}, showAll: true, limit: 1})
 	want := "Continue with: aweb mail inbox --human did:aw:person --human-domain person.example --show-all --limit 1 --cursor c2\n"
 	if !strings.HasSuffix(got, want) {
 		t.Fatalf("inbox page ends %q, want %q", got, want)

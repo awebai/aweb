@@ -19,7 +19,9 @@ import (
 //
 // For a person (sign set), the certificate's member key signs the fetch
 // through the person's command-scoped signing session, and the evidence is
-// kept for that command only: a person has no home to keep it in.
+// kept for that process only: a person has no home to keep it in. A process
+// that opens a client for each act (mail sync) hands it from one client's
+// source to the next (held, start).
 type teamStandingSource struct {
 	mu       sync.Mutex
 	home     standinghome.Home
@@ -106,6 +108,22 @@ func (s *teamStandingSource) Statements(ctx context.Context) ([]json.RawMessage,
 		}
 	}
 	return statements, nil
+}
+
+// held is the statement this source last verified, nil after Renew.
+func (s *teamStandingSource) held() *awid.CachedMemberStanding {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cached
+}
+
+// start gives the source a statement another source of the same process
+// verified. Statements checks it against this source's own credential and
+// registry before use, and fetches when it does not serve.
+func (s *teamStandingSource) start(cached *awid.CachedMemberStanding) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cached = cached
 }
 
 func (s *teamStandingSource) Renew() {

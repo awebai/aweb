@@ -52,9 +52,21 @@ func newMachineCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			resolver := &awid.NetTXTResolver{}
+			// A person whose key the service holds approves this machine in
+			// the browser, and the service signs (aweb-aeie); one whose key is
+			// here signs for it here.
+			if held, err := founderauth.OpenHeld(selection, resolver); err == nil {
+				held.Close()
+				return runMachineAddWith(cmd, func(ctx context.Context) (machineAddOutput, error) {
+					return executeHeldMachineAdd(ctx, selection, resolver, cmd.ErrOrStderr(), heldMachinePoll)
+				}, hostWakeService, hostMachineTick)
+			} else if !founderauth.IsNotHeld(err) {
+				return err
+			}
 			person := &personSelection{ID: selection.ID, Domain: selection.Domain, Address: selection.Address, Confirm: awid.TerminalConfirmPrompt(), Show: cmd.ErrOrStderr()}
 			personAt(person)
-			return runMachineAdd(cmd, person, selection.Registry, &awid.NetTXTResolver{}, hostWakeService, hostMachineTick)
+			return runMachineAdd(cmd, person, selection.Registry, resolver, hostWakeService, hostMachineTick)
 		},
 	})
 	machine.AddCommand(newMachineRemoveCommand())
@@ -64,41 +76,52 @@ func newMachineCommand() *cobra.Command {
 
 // runMachineAdd adds this machine, then installs and starts the wake service
 // given names, then tick: the timer that runs the automations of the
-// organisation whose directory the add runs in. A machine that cannot have the
-// service is added with a warning, and installs no timer either. One whose
-// service or timer fails says both, and the next add tries again. A machine
-// whose framework cannot run (no node on PATH) is added with a warning.
+// organisation whose directory the add runs in. It says the machine is added
+// only with the service running, and what to do next (the first-run
+// analysis, T4a and J19). A machine whose service cannot run, or fails to
+// start, stays added: the command says so first, then why and what to run,
+// and exits 1; the next add tries the service again, and installs the timer
+// once the service runs. One whose timer is not installed says so, and the
+// next add tries again. A machine whose framework cannot run (no node on
+// PATH) is added with a warning.
 func runMachineAdd(cmd *cobra.Command, person *personSelection, registry string, resolver awid.TXTResolver, service func() (wakeservice.Service, error), tick func(context.Context) (machineTickOutput, error)) error {
-	out, err := executeMachineAdd(cmd.Context(), person, registry, resolver)
+	return runMachineAddWith(cmd, func(ctx context.Context) (machineAddOutput, error) {
+		return executeMachineAdd(ctx, person, registry, resolver)
+	}, service, tick)
+}
+
+// runMachineAddWith is runMachineAdd with the add itself given: the person
+// signs here, or the service signs for a person whose key it holds.
+func runMachineAddWith(cmd *cobra.Command, add func(context.Context) (machineAddOutput, error), service func() (wakeservice.Service, error), tick func(context.Context) (machineTickOutput, error)) error {
+	out, err := add(cmd.Context())
 	if err != nil {
 		return err
 	}
-	added, yours := "This machine is yours: the agents it runs answer to you.\n", "This machine is yours"
+	added := "This machine is added"
 	if out.Status == "already_added" {
-		added, yours = "This machine is already yours.\n", "This machine is already yours"
+		added = "This machine is already added"
 	}
 	started, err := startWakeService(cmd.Context(), service)
-	var not *refusal
-	ticked := machineTickOutput{Reason: "the timer that runs the organisation's automations is not installed either"}
-	if errors.As(err, &not) && (not.code == wakeservice.CodeUnsupported || not.code == codeWakeServiceHome) {
-		started, err = wakeServiceOutput{Warnings: []string{not.message + "."}}, nil
-	} else if err != nil {
-		// The machine is added and its service is not running: one refusal
-		// says both, and the command fails, so a rerun starts the service.
-		return addNotFinished(serviceNotStarted, yours, err)
-	} else {
-		ticked, err = tick(cmd.Context())
-		if frameworkUnavailable(err) {
-			ticked, err = machineTickOutput{Warnings: []string{"the organisation's automations cannot run here: " + err.(*refusal).message}}, nil
-		}
-		if err != nil {
-			// The service runs and the timer is not installed: one refusal
-			// says so, and a rerun installs the timer.
-			return addNotFinished(timerNotInstalled, yours, err)
-		}
+	if err != nil {
+		return serviceNotRunning(added, err)
+	}
+	ticked, err := tick(cmd.Context())
+	if frameworkUnavailable(err) {
+		ticked, err = machineTickOutput{Warnings: []string{"the organization's automations cannot run here: " + err.(*refusal).message}}, nil
+	}
+	if err != nil {
+		// The service runs and the timer is not installed: one refusal
+		// says so, and a rerun installs the timer.
+		return addNotFinished(timerNotInstalled, added, err)
 	}
 	out.WakeService, out.Tick = started, ticked
-	return printOutput(cmd, out, func(any) string { return added + started.lines() + ticked.lines() })
+	return printOutput(cmd, out, func(any) string {
+		text := added + ": the agents it runs answer to you. aweb runs in the background on it, so mail reaches your agents.\n"
+		for _, warning := range started.Warnings {
+			text += "Warning: " + warning + "\n"
+		}
+		return text + ticked.lines() + "Next, in your organization's directory, start an agent:\n\n  aweb spawn aweb-agent\n"
+	})
 }
 
 // hostMachineTick installs the timer of this release for the organisation's
@@ -115,19 +138,16 @@ func hostMachineTick(ctx context.Context) (machineTickOutput, error) {
 	return installMachineTick(ctx, framework, dir)
 }
 
-// The refusals of a machine add whose machine is added and whose wake
-// service did not start, or started while the timer of the organisation's
+// timerNotInstalled is the refusal of a machine add whose machine is added
+// and whose wake service runs, while the timer of the organisation's
 // automations was not installed.
-const (
-	serviceNotStarted = "%s, but its wake service did not start: %w. Once that is fixed, run aweb machine add again to start it."
-	timerNotInstalled = "%s and its wake service runs, but the timer of the organisation's automations was not installed: %w. Once that is fixed, run aweb machine add again to install it."
-)
+const timerNotInstalled = "%s and aweb runs in the background on it, but the timer that runs the organization's automations was not installed: %w. Once that is fixed, run aweb machine add again to install it."
 
 // addNotFinished is the refusal, in format, of a machine add whose machine is
-// added, as yours says, and which did not finish, for cause. A refused cause
+// added, as added says, and which did not finish, for cause. A refused cause
 // keeps its code and exit.
-func addNotFinished(format, yours string, cause error) error {
-	err := fmt.Errorf(format, yours, wrapped{cause})
+func addNotFinished(format, added string, cause error) error {
+	err := fmt.Errorf(format, added, wrapped{cause})
 	var refused *refusal
 	if errors.As(cause, &refused) {
 		again := *refused
@@ -143,6 +163,76 @@ type wrapped struct{ err error }
 
 func (w wrapped) Error() string { return strings.TrimSuffix(w.err.Error(), ".") }
 func (w wrapped) Unwrap() error { return w.err }
+
+// serviceNotRunning is machine add's answer when the machine is added and
+// its wake service does not run: "Done, but", the cause, and the command to
+// run once it is fixed, unless the cause gives its own; exit 1, as a step
+// that ran and failed (the first-run analysis, T4a and P5). --json keeps
+// the cause's code.
+//
+// The command that finishes the add is the add itself, in the
+// organization's directory: it starts the service and then installs the
+// timer of the organization's automations, which aweb wake service install
+// does not (aweb-expert-reviewer's return of PR 562, round 3). A cause whose
+// own step is that install gets this one in its place; one that says to run
+// aweb by hand, with no service manager, keeps its step.
+func serviceNotRunning(added string, err error) error {
+	code, cause := "wake_service_failed", err.Error()
+	var not *refusal
+	if errors.As(err, &not) {
+		code, cause = not.code, not.message
+	}
+	// What the refusal shows is that the background service could not be
+	// set up; whether mail reaches the agents another way (an aweb run by
+	// hand) it does not know (aweb-expert-reviewer's return of PR 562, 3).
+	text := added + ", but aweb could not set up its background service on it.\n"
+	switch {
+	case strings.HasSuffix(cause, wakeservice.RerunInstall):
+		text += strings.TrimSuffix(cause, wakeservice.RerunInstall) + finishAdd
+	case strings.Contains(cause, "\n  aweb "):
+		text += cause
+	default:
+		text += cause + "\nWhen that is fixed, " + finishAdd
+	}
+	return &refusal{code: code, message: text, exit: 1}
+}
+
+// finishAdd is the step that finishes a machine add whose service did not
+// run.
+const finishAdd = "run this in your organization's directory to finish adding the machine:\n\n  aweb machine add"
+
+// machineAtAnotherRegistry refuses a machine whose ID is registered at
+// another registry than the person in use (the first-run analysis, J17). A
+// sign-in alone does not change who is in use, so the way on is to switch:
+// to the saved sign-in whose ID is at the machine's registry, by its exact
+// select command, or else to sign in with one, then add the machine
+// (aweb-expert-reviewer's return of PR 562, item 2). The registry says
+// where the machine is registered, not who should own it, so with several
+// such sign-ins each is offered and the person chooses (the second return).
+func machineAtAnotherRegistry(machineRegistry, personRegistry string) error {
+	text := fmt.Sprintf("This machine's ID is registered at %s, and the ID of the person in use here at %s, so it cannot be added for them.", machineRegistry, personRegistry)
+	var there []personlocal.Selection
+	if saved, err := founderauth.SignIns(); err == nil {
+		for _, s := range saved {
+			if awid.SameRegistryOrigin(s.Registry, machineRegistry) {
+				there = append(there, s)
+			}
+		}
+	}
+	switch len(there) {
+	case 0:
+	case 1:
+		return refuse("machine_registry", "%s It can be added for %s, whose ID is registered there. To switch to them and add it, run:\n\n  %s\n  aweb machine add", text, there[0].Name(), there[0].SelectCommand())
+	default:
+		names, commands := make([]string, len(there)), make([]string, len(there))
+		for i, s := range there {
+			names[i], commands[i] = s.Name(), "  "+s.SelectCommand()
+		}
+		return refuse("machine_registry", "%s It can be added for any of these, whose IDs are registered there: %s. Choose who should own it, and switch to them with their line:\n\n%s\n\nThen add it:\n\n  aweb machine add", text, strings.Join(names, ", "), strings.Join(commands, "\n"))
+	}
+	return refuse("machine_registry", "%s To add it, sign in with the email address whose ID is registered there, in place of EMAIL, switch to it, and add the machine:\n\n  %s\n  %s\n  aweb machine add", text,
+		personlocal.AuthCommand("login", "", "--registry", machineRegistry), personlocal.AuthCommand("select", "", "--registry", machineRegistry))
+}
 
 // executeMachineAdd gives this machine its identity, registered at registry,
 // and the person's signature for it: the machine's own `id create
@@ -190,10 +280,10 @@ func executeMachineAdd(ctx context.Context, person *personSelection, registry st
 	confirm.Show = io.Discard
 	name := person.Address
 	if name == "" {
-		name = "your id " + person.ID
+		name = "you"
 	}
 	confirm.Confirm = func(string) (bool, error) {
-		return person.Confirm(fmt.Sprintf("Add this machine to %s? The agents it runs will be yours, and Claude will trust their folders. [y/N] ", name))
+		return person.Confirm(fmt.Sprintf("Add this machine, so the agents on it act for %s? aweb will also run in the background so mail reaches them, and Claude Code will trust their folders. [y/N] ", name))
 	}
 	response, read, err := approveIDChild(ctx, issuerSelection{Person: &confirm}, requestID, resolver, nil)
 	if err != nil {
@@ -262,7 +352,7 @@ func machineIdentity(ctx context.Context, root, registry string, resolver awid.T
 	identity, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(root, "identity.yaml"))
 	if err == nil {
 		if !awid.SameRegistryOrigin(registry, identity.RegistryURL) {
-			return "", "", refuse("machine_registry", "this machine's id is at the registry %s, not yours, %s", identity.RegistryURL, registry)
+			return "", "", machineAtAnotherRegistry(identity.RegistryURL, registry)
 		}
 		return identity.StableID, identity.DID, nil
 	}
@@ -309,25 +399,26 @@ func addedMachine(ctx context.Context, root, personID string, resolver awid.TXTR
 // machineNotYours refuses a machine whose person is adderID to personID. It
 // names both by the email a person knows them by, when a sign-in on this
 // computer holds the ID (founderauth.SignIns, or the selected person), and
-// gives the exact command that switches to the person who added it. The
-// IDs follow as a trailing detail (aweb-adyx.11.20).
+// gives the exact command that switches to the person who added it, and the
+// one that removes the machine so that the person signed in can add it
+// (aweb-aehn). The IDs follow as a trailing detail (aweb-adyx.11.20).
 func machineNotYours(adderID, personID string) *refusal {
 	detail := fmt.Sprintf("Detail: added by %s; you are %s", adderID, personID)
-	you := "you"
+	you, asYou := "you", "yourself"
 	if name := signInName(personID); name != "" {
-		you = name
+		you, asYou = name, "as "+name
 	}
 	if adder, ok := signInFor(adderID); ok {
-		return refuse("machine_not_yours", "This machine was added by %s, not by the sign-in you are using now (%s).\nTo carry on as %s, run:\n\n  %s\n\n%s",
-			adder.Name(), you, adder.Name(), adder.SelectCommand(), detail)
+		return refuse("machine_not_yours", "This machine was added by %s, not by the sign-in you are using now (%s).\nTo carry on as %s, run:\n\n  %s\n\nTo use it %s instead, remove it first: every agent started on it stops working, %s's included.\n\n  aweb machine remove\n\n%s",
+			adder.Name(), you, adder.Name(), adder.SelectCommand(), asYou, adder.Name(), detail)
 	}
-	return refuse("machine_not_yours", "This machine was added by another person, who is not signed in on this computer, so it cannot be added as %s.\n%s\n%s", you, moveOrRemove, detail)
+	return refuse("machine_not_yours", "This machine was added by another person, who is not signed in on this machine, so it cannot be added as %s.\n%s\n%s", you, moveOrRemove, detail)
 }
 
 // moveOrRemove is how a person chooses, for a machine another ID added:
 // the same person with a new ID moves it, another person removes it
 // (aweb-aegm.25.2).
-const moveOrRemove = "If that was you, under an ID you have replaced, move it to you:\n\n  aweb machine re-parent\n\nIf it was another person, remove it from this computer:\n\n  aweb machine remove\n"
+const moveOrRemove = "If that was you, under an ID you have replaced, move it to you:\n\n  aweb machine re-parent\n\nIf it was another person, remove it:\n\n  aweb machine remove\n"
 
 // signInFor is the sign-in on this computer whose person is id: the selected
 // person, or one of the email sign-ins kept here.

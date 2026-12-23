@@ -2,11 +2,14 @@ package foundercli
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"path/filepath"
 	"time"
 
 	"github.com/awebai/aw/aweb/internal/founderauth"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
+	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/spf13/cobra"
 )
 
@@ -41,7 +44,12 @@ func RunHostedCreate(cmd *cobra.Command, slug string, connect func(ctx context.C
 	}
 	o, err := authOptions(cmd, "")
 	if err != nil {
-		return write(&founderauth.Error{Code: "sign_in_required", Message: err.Error() + ". Run auth login ADDRESS or auth select ADDRESS for the original hosted person."})
+		// Nobody signed in is told so once, with the command to type;
+		// --json still names sign_in_required (the first-run analysis, J2).
+		if errors.Is(err, personlocal.ErrNoSelection) {
+			return write(err)
+		}
+		return write(&signInRequired{text: hostedSignInNeeded(cmd, err)})
 	}
 	p, err := founderauth.OpenExisting(o)
 	if err != nil {
@@ -59,4 +67,47 @@ func RunHostedCreate(cmd *cobra.Command, slug string, connect func(ctx context.C
 		result.Connected = connect(ctx, result.FounderID, domain, result.MainTeamID)
 	}
 	return write(err)
+}
+
+// signInRequired is a refusal of the person in use, said without its code;
+// --json names sign_in_required.
+type signInRequired struct{ text string }
+
+func (e *signInRequired) Error() string { return e.text }
+
+// hostedSignInNeeded is what org create says when the person in use cannot
+// make an organization here, with the command that switches to one who can
+// (aweb-expert-reviewer's return of PR 560, item 3; the first-run analysis,
+// J2). org create takes no email address, so the command is auth select,
+// or auth login when that sign-in is not on this machine.
+//
+// The commands keep every sign-in flag given, together and shell-quoted
+// (aweb-expert-reviewer's second return of PR 560), so they name the
+// sign-in the flags name.
+func hostedSignInNeeded(cmd *cobra.Command, err error) string {
+	var selectors []string
+	for _, flag := range []string{"service", "registry", "auth-home"} {
+		if cmd.Flags().Changed(flag) {
+			value, _ := cmd.Flags().GetString(flag)
+			// An empty --auth-home is the default profile home to auth
+			// login and select too, so only a given one is made absolute
+			// (aweb-expert-reviewer's third return of PR 560).
+			if flag == "auth-home" && value != "" {
+				if home, err := filepath.Abs(value); err == nil {
+					value = home
+				}
+			}
+			selectors = append(selectors, "--"+flag, value)
+		}
+	}
+	commands := "\n\n  " + personlocal.AuthCommand("select", "", selectors...) +
+		"\n\nIf you have not signed in with it on this machine, run:\n\n  " + personlocal.AuthCommand("login", "", selectors...)
+	var conflict *selectionConflict
+	switch {
+	case errors.Is(err, errSelectedFounder):
+		return "You are acting as the founder of your own domain, and making an organization here needs the sign-in with your email address. To use it, run this, with your email address in place of EMAIL:" + commands
+	case errors.As(err, &conflict):
+		return fmt.Sprintf("--%s names another sign-in than the one in use. Run the same command without it, or switch to that sign-in with this, with its email address in place of EMAIL:", conflict.flag) + commands
+	}
+	return err.Error()
 }

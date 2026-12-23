@@ -31,6 +31,7 @@ const (
 	exitUnknownOutcome               = 75 // sysexits' EX_TEMPFAIL, as parent_check_unavailable
 	messageIDFlagUsage               = "Choose this mail's message ID (a lowercase UUID): run again under the same ID, it never makes a second message, and --json's result says what is true"
 	parentLineMessageIDNamespaceName = "parent"
+	taskLineMessageIDNamespaceName   = "task"
 )
 
 // addMessageIDFlag adds --message-id to a command that sends one mail.
@@ -69,11 +70,24 @@ func chooseMessageID(req *awid.SendMessageRequest, messageID string) {
 // fixed, so a retry of the command writes no second parent line either.
 // Python: str(uuid.uuid5(uuid.UUID(message_id), "parent")).
 func parentLineMessageID(messageID string) string {
+	return lineMessageID(messageID, parentLineMessageIDNamespaceName)
+}
+
+// taskLineMessageID is the message ID of the task line that a send with
+// --task writes beside the mail messageID, by parentLineMessageID's rule with
+// the name "task". Python: str(uuid.uuid5(uuid.UUID(message_id), "task")).
+func taskLineMessageID(messageID string) string {
+	return lineMessageID(messageID, taskLineMessageIDNamespaceName)
+}
+
+// lineMessageID is the name-based UUID (RFC 9562, version 5, SHA-1) of name
+// in the namespace messageID, or "" when messageID is no UUID.
+func lineMessageID(messageID, name string) string {
 	raw, err := hex.DecodeString(strings.ReplaceAll(messageID, "-", ""))
 	if err != nil || len(raw) != 16 {
 		return ""
 	}
-	sum := sha1.Sum(append(raw, parentLineMessageIDNamespaceName...))
+	sum := sha1.Sum(append(raw, name...))
 	id := sum[:16]
 	id[6] = (id[6] & 0x0f) | 0x50
 	id[8] = (id[8] & 0x3f) | 0x80
@@ -97,6 +111,16 @@ func sentBeforeLine(resp *awid.SendMessageResponse) string {
 		return fmt.Sprintf("Sent before: encrypted message %s is in conversation %s already, from you (its body was not compared); nothing was sent again.\n", termtext.Line(resp.MessageID), termtext.Line(resp.ConversationID))
 	}
 	return ""
+}
+
+// warnBodyNotCompared says on stderr, in one line, that the body of a mail
+// sent before was not compared with this one, and why: the result alone, on
+// stdout, exits 0.
+func warnBodyNotCompared(cmd *cobra.Command, resp *awid.SendMessageResponse) {
+	if resp != nil && resp.Result == resultSentBeforeBodyNotCompared {
+		fmt.Fprintf(cmd.ErrOrStderr(), "The body of encrypted message %s was not compared with this one: this home cannot open its own copy of it (%s).\n",
+			termtext.Line(resp.MessageID), termtext.Line(resp.BodyNotCompared))
+	}
 }
 
 // sendOutcome is the result of a send that is not a mail: another message

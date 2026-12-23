@@ -162,7 +162,11 @@ func TestInstalledPairRunsTheOrganisationsSchedule(t *testing.T) {
 			t.Errorf("remove the stand-in harness: %v", err)
 		}
 	})
-	_, werr := created.WriteString("#!/bin/sh\nprintf '%s\\n%s\\n' \"$PWD\" \"${OATS_INSTANCE_HOME:-}\" > " + markers + "/started-$$\nprintf '> '\nsleep 20\n")
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, werr := created.WriteString(standInClaude(node, markers))
 	if cerr := created.Close(); werr != nil || cerr != nil {
 		t.Fatalf("write the stand-in harness: %v %v", werr, cerr)
 	}
@@ -352,6 +356,8 @@ func TestInstalledPairRunsTheOrganisationsSchedule(t *testing.T) {
 		receipt["cache_at_failure"] = cacheInventory(remotes)
 		calls, _ := os.ReadFile(gitCalls)
 		receipt["git_calls"] = screenGitCalls(string(calls), caches, map[string]string{world.tagCommit: "tag"})
+		marked, _ := os.ReadDir(markers)
+		receipt["harness_markers"] = len(marked)
 		receipt["tick_journal"] = map[string]any{"since": registered.Format(time.RFC3339), "ticks": screenJournal(journal, "product~nightly"), "error": failureClassOf(err)}
 		manager, err := bounded(30*time.Second, "systemctl", "--user", "show-environment")
 		receipt["unit_environment"] = map[string]any{"mirror": mirrorPresence(manager, world.mirror), "error": failureClassOf(err)}
@@ -409,4 +415,33 @@ func TestInstalledPairRunsTheOrganisationsSchedule(t *testing.T) {
 		}
 	}
 	witnessed = true
+}
+
+// standInClaude is the stand-in harness: it leaves its marker (the directory it
+// started in and the instance home it was given), then does what Claude does
+// for a start the framework watches. Launched with the development-channel
+// flag, it draws the confirmation for the channel it was given, and on Enter
+// a session screen; the kernel answers that confirmation and completes the
+// start only on it (framework/lib/launch-prompts.mjs claudeDevChannelScreens).
+// A bare prompt, which is all it drew before, holds still as an unexpected
+// screen and ends the start E_SPAWN_INCOMPLETE. The confirmation is the
+// framework's own synthetic one (framework/test/launch-prompt-integration.test.mjs
+// confirm-stub).
+func standInClaude(node, markers string) string {
+	return "#!" + node + `
+const fs = require('fs');
+fs.writeFileSync(` + strconv.Quote(markers) + ` + '/started-' + process.pid, (process.env.PWD || process.cwd()) + '\n' + (process.env.OATS_INSTANCE_HOME || '') + '\n');
+setTimeout(() => process.exit(0), 20000);
+const flag = process.argv.indexOf('--dangerously-load-development-channels');
+if (flag < 0) { process.stdout.write('> '); return; }
+const paragraphs = ['WARNING: Loading development channels',
+  '--dangerously-load-development-channels is for local channel development only. Do not use this option to run channels you have downloaded off the internet.',
+  'Please use --channels to run a list of approved channels.', 'Channels: ' + process.argv[flag + 1],
+  '\u276f 1. I am using this for local development', '  2. Exit', 'Enter to confirm \u00b7 Esc to cancel'];
+const cols = process.stdout.columns || 80;
+const wrap = p => { const rows = []; let row = ''; for (const w of p.split(' ')) { if (row && row.length + 1 + w.length > cols - 2) { rows.push('  ' + row); row = w; } else row += (row ? ' ' : '') + w; } rows.push('  ' + row); return rows; };
+process.stdout.write(['\u2500'.repeat(cols), ...paragraphs.flatMap(p => [...wrap(p), ''])].join('\n'));
+process.stdin.setRawMode(true); process.stdin.resume();
+process.stdin.on('data', d => { if (d.includes(13)) process.stdout.write('\x1b[2J\x1b[Hsession ready\n> '); });
+`
 }

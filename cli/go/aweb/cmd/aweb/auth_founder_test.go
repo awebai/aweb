@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/founderauth"
 )
 
 // This executes the real detached native command route against a signature-
@@ -39,7 +40,7 @@ func TestFounderEmailLoginRoutesWithoutDashboardOrTerminal(t *testing.T) {
 			starts, completes, prepares := 0, 0, 0
 			var origin, originalKey string
 			sessionBody := func() map[string]any {
-				return map[string]any{"session": map[string]any{"session_id": session, "account_id": "c520bcc9-7fdb-4407-ab8e-465cb2b07058", "scopes": []string{"cli.org_create", "cli.person_bind", "cli.person_issue"}, "audience": origin, "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339), "idle_expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}, "person": nil}
+				return map[string]any{"session": map[string]any{"session_id": session, "account_id": "c520bcc9-7fdb-4407-ab8e-465cb2b07058", "scopes": strings.Fields(founderauth.DefaultScope), "audience": origin, "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339), "idle_expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}, "person": nil}
 			}
 			peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				fixtureMu.Lock()
@@ -139,7 +140,7 @@ func TestFounderEmailLoginRoutesWithoutDashboardOrTerminal(t *testing.T) {
 				return result, raw, errOut.String()
 			}
 			first, raw, stderr := run("")
-			if first["status"] != "pending" || first["code"] != "sign_in_pending" || !strings.Contains(stderr, "8-digit code we emailed") {
+			if first["status"] != "pending" || first["code"] != "sign_in_pending" || !strings.Contains(stderr, "We emailed an 8-digit code to") {
 				t.Fatalf("first sign-in: %s %s", raw, stderr)
 			}
 			second, raw, _ := run(inputCode + "\n")
