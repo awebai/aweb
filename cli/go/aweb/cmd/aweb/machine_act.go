@@ -809,7 +809,8 @@ func (m *machineActs) souls(ctx context.Context) ([]any, bool) {
 			} `json:"teams"`
 			Launch struct {
 				Effective struct {
-					Harness string `json:"harness"`
+					Harness      string `json:"harness"`
+					LaunchConfig string `json:"launchConfig"`
 				} `json:"effective"`
 			} `json:"launch"`
 		} `json:"souls"`
@@ -821,9 +822,18 @@ func (m *machineActs) souls(ctx context.Context) ([]any, bool) {
 	sort.Slice(offered.Souls, func(i, j int) bool { return offered.Souls[i].Name < offered.Souls[j].Name })
 	souls := []any{}
 	for _, soul := range offered.Souls {
-		harnesses := []any{}
-		if slices.Contains(kernel.Harnesses, soul.Launch.Effective.Harness) {
-			harnesses = append(harnesses, soul.Launch.Effective.Harness)
+		// Every harness a start of the soul takes here, the soul's own
+		// first: the framework starts a soul under any harness it knows
+		// (agent.start names one), but holds a soul that names a launch
+		// configuration to that configuration's.
+		harnesses, own := []any{}, soul.Launch.Effective
+		if slices.Contains(kernel.Harnesses, own.Harness) {
+			harnesses = append(harnesses, own.Harness)
+			for _, other := range kernel.Harnesses {
+				if other != own.Harness && own.LaunchConfig == "" {
+					harnesses = append(harnesses, other)
+				}
+			}
 		}
 		// A soul no team offers cannot be started: it is not listed.
 		if len(soul.Teams) == 0 {

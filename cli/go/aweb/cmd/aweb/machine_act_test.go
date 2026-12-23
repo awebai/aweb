@@ -108,6 +108,7 @@ func newActWorld(t *testing.T, ctx context.Context) *actWorld {
 			"teams": []any{map[string]any{"label": "crew", "team": world.op.teamID}, map[string]any{"label": "main", "team": "main:" + person.Domain}}},
 		map[string]any{"name": "reviewer", "launch": map[string]any{"effective": map[string]any{"harness": "claude"}}, "teams": []any{map[string]any{"label": "crew", "team": world.op.teamID}}},
 		map[string]any{"name": "oddity", "launch": map[string]any{"effective": map[string]any{"harness": "abacus"}}, "teams": []any{map[string]any{"label": "crew", "team": world.op.teamID}}},
+		map[string]any{"name": "pinned", "launch": map[string]any{"effective": map[string]any{"harness": "claude", "launchConfig": "work"}}, "teams": []any{map[string]any{"label": "crew", "team": world.op.teamID}}},
 		map[string]any{"name": "nobodys", "launch": map[string]any{"effective": map[string]any{"harness": "codex"}}, "teams": []any{}},
 	}}})
 	w.answer("version.json", map[string]any{"schemaVersion": 1, "harnesses": []any{"pi", "claude", "codex"}})
@@ -623,9 +624,14 @@ func TestAMachineDescribesWhatItRunsAndOffers(t *testing.T) {
 		// A soul's harness the framework here does not know is not offered,
 		// and a soul no team offers is not listed.
 		"souls": []any{
-			map[string]any{"soul": "developer", "harnesses": []any{"codex"}, "team_ids": []any{w.team(), "main:" + w.person.Domain}},
+			// Every harness a start of the soul takes here: the soul's own
+			// first, then the framework's others in its order. A soul that
+			// names a launch configuration takes that one's alone, and one
+			// whose own harness the framework does not know takes none.
+			map[string]any{"soul": "developer", "harnesses": []any{"codex", "pi", "claude"}, "team_ids": []any{w.team(), "main:" + w.person.Domain}},
 			map[string]any{"soul": "oddity", "harnesses": []any{}, "team_ids": []any{w.team()}},
-			map[string]any{"soul": "reviewer", "harnesses": []any{"claude"}, "team_ids": []any{w.team()}},
+			map[string]any{"soul": "pinned", "harnesses": []any{"claude"}, "team_ids": []any{w.team()}},
+			map[string]any{"soul": "reviewer", "harnesses": []any{"claude", "pi", "codex"}, "team_ids": []any{w.team()}},
 		},
 	}
 	if !reflect.DeepEqual(described, want) {
