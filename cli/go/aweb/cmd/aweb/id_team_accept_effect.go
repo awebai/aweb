@@ -153,7 +153,13 @@ func newTeamAcceptInvitationCmd() *cobra.Command {
 		}
 		out, err := executeHostedAccept(cmd.Context(), home, e, ownerAct, teamServiceResolver)
 		if ownerAct != "" {
-			leaveSeatRefusal(ownerAct, out, err, teamServiceResolver)
+			// What the machine may say of this accept is what the seat's
+			// record has settled, which is what its retire will be told.
+			settled := hostedOutcomeUnknown
+			if read, readErr := readHostedAcceptOutcome(home, e); readErr == nil {
+				settled = read.Status
+			}
+			leaveSeatRefusal(ownerAct, settled, out, err, teamServiceResolver)
 		}
 		if err != nil {
 			if errors.Is(err, awconfig.ErrLockUnavailable) {

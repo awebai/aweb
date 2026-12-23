@@ -196,35 +196,102 @@ same accept sends the same bytes, and the service answers it as the first.
 
 #### Why a seat was not admitted
 
-When the service does not admit the seat, the seat's accept leaves the
-service's code for the machine: one line, the code, in a file beside the act
+When the service does not admit the seat, the seat's accept leaves a code
+for the machine: one line, the code, in a file of mode 0600 beside the act
 the machine handed to the start, in the same directory of the machine's own.
-The machine reads it only when the framework's start has failed, and removes
-it with the act. A code in this list is the answer's: `refused`, with that
-code. Anything else in the file is `failed`, `start_unexplained`: the machine
-passes on no text it does not know. With no file, the failure is the
-framework's own code, as before.
+The machine reads it only when the framework's start has failed, as its own
+private regular file and never through a link, and removes it with the act.
+A code in the list below is the answer's: `refused`, with that code.
+Anything else there is `failed`, `start_unexplained`: the machine passes on
+no text it does not know. With no file, the failure is the framework's own
+code, as before.
 
-A seat that was not admitted leaves no home on the machine: the framework's
-rollback asks the seat's own record whether it was admitted (`aweb id team
-accept-invitation --outcome`, which sends nothing) and removes the home when
-it was not. So the owner's next start of that name is a new start, with a new
-seat, a new key and the invitation the service gives with it. Nothing on the
-machine is retried.
+The accept leaves a refusal's code only when the seat's own record has
+settled that the seat was not admitted: no request was kept, and so none
+sent, or the service refused the first send of it. A seat that was not
+admitted leaves no home on the machine: the framework's rollback asks the
+same record (`aweb id team accept-invitation --outcome`, which sends
+nothing) and removes the home, with the invitation written for it. So the
+owner's next start of that name is a new start, with a new seat, a new key
+and the invitation the service gives with it. Nothing on the machine is
+retried.
+
+A request that was sent and has no final answer settles nothing: the
+service answered it with a wait and the start gave up, or the same request
+sent again was refused, which says nothing of what the first send did. The
+start then answers `failed`, `seat_admission_unsettled`, whatever code the
+last answer carried. The seat's home is kept, as the framework keeps it,
+and holds its name on this machine: a start of that name is `name_taken`
+until the home is retired.
 
 | `code` | The service's reason | Starting again |
 | --- | --- | --- |
 | `invitation_expired` | the invitation expired before the seat accepted it | can succeed as it is |
-| `evidence_unavailable` | the service could not read what it checks the seat against, and the start gave up waiting | can succeed as it is |
+| `evidence_unavailable` | the service could not read what it checks the invitation against, and no accept was sent | can succeed as it is |
 | `statement_stale` | the machine's statement was too old when it arrived | can succeed once the machine's clock is right |
 | `invitation_revoked`, `invitation_unknown`, `invitation_already_accepted` | the invitation given with the act is not one the service takes | can succeed: the next start comes with its own invitation |
 | `seat_key_already_a_member` | the seat's key already holds an invitation in the team | can succeed: the next start makes a new seat, with a new key |
 | `name_taken` | the team already has a member of this name | the same answer while that member holds the name: start the agent under another name |
-| `not_the_bound_machine` | the service does not hold the invitation for this machine and this act, under the machine's current key | the same answer unless what the service holds of the machine has changed |
-| `human_condition_mismatch`, `commitment_mismatch` | the owner or the seat is not the one the invitation was made for | the same answer unless what the service holds of them has changed |
+| `not_the_bound_machine` | the machine's statement is not under the key the registry shows now for the invitation's machine, or names another machine or act | the same answer unless what the registry shows of the machine has changed, as after its key was rotated |
+| `human_condition_mismatch` | the seat's nearest person, as the registry shows now, is not the act's owner | the same answer unless what the registry shows of the machine's person has changed |
+| `commitment_mismatch` | the seat the client built is not the one the invitation was made for | the same answer: a defect of the client, to report |
 | `team_not_in_service_custody` | the service does not hold the team's key | the same answer: the holder of the team's key admits its seats |
 | `malformed`, `request_unauthenticated`, `possession_unproved` | the service could not accept what the seat's client sent it | the same answer: a defect of the client, to report |
-| `admission_refused` | the client's own code, not the service's: the service answered the seat's admission as refused, and gave no code | the same answer |
+| `admission_refused` | the client's own code, not the service's: the service answered the seat's admission as refused, and the client does not pass its reason on | a new start is a new invitation and a new admission: the same answer while its cause holds |
+
+### `agent.stop`
+
+The agent of that name that this machine started in that team is stopped
+through the framework's `stop`; the outcome is `stopped`. None of that name,
+one already stopped, one this machine did not start, or one of another team:
+`not_running`. A team the directory's definition does not list:
+`team_not_allowed`. A machine with no directory: `no_organization_directory`.
+
+### `machine.describe`
+
+A read. It passes every check and the seen store as the others do: the page
+asks with a new `request_id` each time. The outcome is `answered`, and the
+answer's `sealed` is the body, sealed to `reply_key` and bound to this act
+(`SealMachineAct` in `cli/go/aweb/awid/machineact_seal.go`, vector
+`docs/vectors/machine-act-seal-v1.json`: to the page, this machine, this
+owner, act `machine.describe`, this `request_id`). The body,
+canonical JSON before sealing:
+
+```json
+{
+  "agents": [{"name": "dev-1", "soul": "developer", "harness": "codex", "team_id": "main:example.com", "running": true}],
+  "souls": [{"soul": "developer", "harnesses": ["codex", "claude"], "team_ids": ["main:example.com"]}]
+}
+```
+
+- `agents` are the agents the framework's status lists in the machine's
+  directory whose seat this machine issued: the same test `agent.stop`
+  applies. An empty array means none.
+- `souls` are the souls the framework offers there. `team_ids`, sorted, is
+  the teams that offer the soul; a soul no team offers is not listed.
+  `harnesses` is every harness an `agent.start` of the soul would take on
+  this machine: the soul's own first, then the framework's others in the
+  framework's order (the list follows the framework's, and grows when it
+  does). The framework decides each: the machine asks it for its preview of
+  the spawn a start would make (`spawn SOUL --harness HARNESS --preview`),
+  which makes nothing, and lists the harness only when the preview takes
+  it. So a harness is left out when the command the framework would run for
+  it is not there, by the machine's launch configurations where they name
+  one, and when the soul names a launch configuration of another harness.
+  Only the framework's refusal of the launch leaves a harness out: a
+  preview that does not answer, or fails for another reason, makes the
+  whole describe `failed`/`status_unavailable`, never a shorter list.
+  Whether a harness is signed in is `harness.login.status`'s to say, not
+  this list's. A soul whose own harness the framework does not know is
+  listed with none. The list is advice: `agent.start` checks again.
+- A machine with no directory answers `{"agents": [], "souls": [], "reason":
+  "no_organization_directory"}`. `reason` is present only then.
+- A status that cannot be read is `failed`/`status_unavailable`, never an
+  empty list. A body over 64 KiB is `failed`/`too_large`, and nothing partial
+  is given.
+- The machine reads the framework at most once a second for one owner, and
+  seals what it last read to each act's own key. A describe runs nothing and
+  changes nothing.
 
 ## The answer
 
@@ -239,7 +306,8 @@ machine is retried.
 
 `code` and `check` match `^[A-Za-z][A-Za-z0-9_]{0,63}$`. A failure's code is
 the machine's own (`interrupted`, `not_launched`, `framework_unanswered`,
-`status_unavailable`, `too_large`, `start_unexplained`) or the framework's, as it gives it, such as
+`status_unavailable`, `too_large`, `start_unexplained`,
+`seat_admission_unsettled`) or the framework's, as it gives it, such as
 `E_SPAWN_INCOMPLETE`. An `act_malformed` answer to bytes the machine could not
 read has no `request_id`.
 

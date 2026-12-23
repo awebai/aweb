@@ -46,8 +46,8 @@ type hostedSeatService struct {
 	admit    func(ctx context.Context, seatKey, name string) (*awid.TeamCertificate, error)
 	given    map[string]*hostedSeatInvitation
 	admitted []string
-	// refusal, when set, is what the next accept is answered with.
-	refusal *hostedSeatRefusal
+	// refusals are what the next accepts are answered with, in order.
+	refusals []hostedSeatRefusal
 }
 
 type hostedSeatRefusal struct {
@@ -55,11 +55,12 @@ type hostedSeatRefusal struct {
 	code   string
 }
 
-// refuses has the service refuse the next accept with code.
+// refuses has the service refuse one more accept with code, after those it
+// already has to refuse.
 func (s *hostedSeatService) refuses(status int, code string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.refusal = &hostedSeatRefusal{status, code}
+	s.refusals = append(s.refusals, hostedSeatRefusal{status, code})
 }
 
 // hostedSeatInvitation is one invitation given with an act: for that act
@@ -223,8 +224,9 @@ func (s *hostedSeatService) accept(ctx context.Context, body map[string]any) (in
 	if name != invitation.name {
 		return refusedSeat(http.StatusConflict, "commitment_mismatch")
 	}
-	if refusal := s.refusal; refusal != nil {
-		s.refusal = nil
+	if len(s.refusals) != 0 {
+		refusal := s.refusals[0]
+		s.refusals = s.refusals[1:]
 		return refusedSeat(refusal.status, refusal.code)
 	}
 	if invitation.seat != "" {

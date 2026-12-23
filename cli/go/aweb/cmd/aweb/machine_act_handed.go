@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/awebai/aw/aweb/awconfig"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -85,34 +84,34 @@ func leftSeatRefusal(handed string) bool {
 	return err == nil
 }
 
-// seatRefusal is the code the start left, when what it left is exactly one
-// code a start's answer carries.
-func seatRefusal(handed string) (string, bool) {
-	file, err := os.Open(seatRefusalPath(handed))
-	if err != nil {
-		return "", false
-	}
-	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, 128))
+// seatLeft is the code the start left, when what it left is exactly one
+// code and a newline: read as the machine's own private file, never through
+// a link and never from anything but a regular file, so nothing left there
+// can hold the act's answer up.
+func seatLeft(handed string) (string, bool) {
+	data, err := readSeatBindingPrivateFileBytes(seatRefusalPath(handed), 128)
 	code, ended := strings.CutSuffix(string(data), "\n")
-	if info, statErr := file.Stat(); err != nil || statErr != nil || !info.Mode().IsRegular() || !ended || !machineActSeatRefusals[code] {
+	if err != nil || !ended || !hostedAcceptRefusalCode.MatchString(code) {
 		return "", false
 	}
 	return code, true
 }
 
 // leaveSeatRefusal is the accept of a seat whose start this machine handed
-// the act in ownerAct: when the seat was not admitted and the service or the
-// seat's record says why, that code is left beside the act; an accept still
-// waiting for the service's evidence leaves evidence_unavailable; any other
-// end leaves nothing, and removes what an earlier run of the accept left.
-func leaveSeatRefusal(ownerAct string, out any, err error, resolver awid.TXTResolver) {
+// the act in ownerAct, which ended with out and err and left the seat's
+// record saying settled. A seat its record says was not admitted leaves the
+// code of why, when the service or the record gave one. A seat whose record
+// cannot say, as one whose request was sent and whose last answer is a wait
+// or a refusal of a later send, leaves machineActSeatUnsettled: its home is
+// kept. Any other end leaves nothing, and removes what an earlier run of the
+// accept left.
+func leaveSeatRefusal(ownerAct, settled string, out any, err error, resolver awid.TXTResolver) {
 	if acts, actsErr := machineActsOfThisMachine(resolver); actsErr == nil {
-		acts.leaveSeatRefusal(ownerAct, out, err)
+		acts.leaveSeatRefusal(ownerAct, settled, out, err)
 	}
 }
 
-func (m *machineActs) leaveSeatRefusal(ownerAct string, out any, err error) {
+func (m *machineActs) leaveSeatRefusal(ownerAct, settled string, out any, err error) {
 	own := m.handedPath(strings.TrimSuffix(filepath.Base(ownerAct), ".json"))
 	ownInfo, ownErr := os.Stat(own)
 	given, givenErr := os.Stat(ownerAct)
@@ -121,10 +120,12 @@ func (m *machineActs) leaveSeatRefusal(ownerAct string, out any, err error) {
 	}
 	code := ""
 	var refused *refusal
-	if pending, waiting := out.(hostedAcceptPending); errors.As(err, &refused) {
+	_, waiting := out.(hostedAcceptPending)
+	switch {
+	case settled == hostedOutcomeNotAdmitted && errors.As(err, &refused):
 		code = refused.notAdmitted
-	} else if waiting && pending.Reason == "unavailable" {
-		code = "evidence_unavailable"
+	case settled == hostedOutcomeUnknown && (waiting || err != nil):
+		code = machineActSeatUnsettled
 	}
 	if !hostedAcceptRefusalCode.MatchString(code) {
 		_ = os.Remove(seatRefusalPath(own))

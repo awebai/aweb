@@ -50,6 +50,9 @@ const (
 	// The start failed and what it left to say why is not a code the
 	// machine passes on.
 	machineActStartUnexplained = "start_unexplained"
+	// The start failed with its seat's request at the team's service and no
+	// final answer to it: the seat's home is kept, and holds its name.
+	machineActSeatUnsettled = "seat_admission_unsettled"
 )
 
 // machineActSeatRefusals are the codes of why a team's service did not admit
@@ -63,8 +66,8 @@ var machineActSeatRefusals = map[string]bool{
 	"evidence_unavailable": true,
 	// What the service could not accept of what this client sent.
 	"malformed": true, "request_unauthenticated": true, "possession_unproved": true,
-	// The client's own: the service answered the seat's admission as refused,
-	// with no code (seatAdmissionRefused).
+	// The client's own: the service answered the seat's admission as refused
+	// (seatAdmissionRefused); its reason is not passed on.
 	seatAdmissionRefused: true,
 }
 
@@ -667,8 +670,11 @@ func (m *machineActs) startMembersAgent(ctx context.Context, act *awid.MachineAc
 	case started.Error != nil && existing == nil && leftSeatRefusal(handed):
 		// The seat's accept said why it was not admitted: that code, when
 		// it is one a start's answer carries, and nothing else it left.
-		if code, ok := seatRefusal(handed); ok {
+		switch code, _ := seatLeft(handed); {
+		case machineActSeatRefusals[code]:
 			return awid.MachineActRefused, code
+		case code == machineActSeatUnsettled:
+			return awid.MachineActFailed, code
 		}
 		return awid.MachineActFailed, machineActStartUnexplained
 	case started.Error != nil:

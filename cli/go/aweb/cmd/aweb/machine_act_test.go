@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -73,8 +74,9 @@ func actFramework(t *testing.T, answers, ran string) string {
 		"  for arg in \"$@\"; do\n"+
 		"    if [ -n \"$handed\" ]; then /bin/cp \"$arg\" '"+answers+"/handed.json'; /bin/ls -l \"$arg\" | /usr/bin/cut -c1-10 > '"+answers+"/handed.mode'\n"+
 		// What a seat's accept leaves beside the act it was handed, when
-		// the test has it refused: answers/seat-refusal, byte for byte.
-		"      [ -f '"+answers+"/seat-refusal' ] && /bin/cp '"+answers+"/seat-refusal' \"${arg%.json}.refused\"\n"+
+		// the test has it refused: answers/seat-refusal, as it is, whatever
+		// kind of entry it is.
+		"      if [ -e '"+answers+"/seat-refusal' ] || [ -L '"+answers+"/seat-refusal' ]; then /bin/cp -R -P -p '"+answers+"/seat-refusal' \"${arg%.json}.refused\"; fi\n"+
 		"      arg=HANDED; handed=; fi\n"+
 		"    [ \"$arg\" = --owner-act ] && handed=1\n"+
 		"    line=\"$line $arg\"\n"+
@@ -464,29 +466,75 @@ func TestAStartSaysWhyItsSeatWasNotAdmitted(t *testing.T) {
 	defer cancel()
 	w := newActWorld(t, ctx)
 	w.refuses("spawn", "E_REQUIRED_HOOK_FAILED")
-	left := func(what string) awid.MachineActAnswer {
+	entry := filepath.Join(w.answers, "seat-refusal")
+	// started is a start whose seat's accept left what put puts at entry.
+	started := func(put func()) awid.MachineActAnswer {
 		t.Helper()
-		writeFileMode(t, filepath.Join(w.answers, "seat-refusal"), what, 0o600)
-		answer := w.asks(ctx, w.signed(w.ownerKey, w.start(nil)))
+		if err := os.RemoveAll(entry); err != nil {
+			t.Fatal(err)
+		}
+		put()
+		done := make(chan awid.MachineActAnswer, 1)
+		go func() { done <- w.asks(ctx, w.signed(w.ownerKey, w.start(nil))) }()
+		var answer awid.MachineActAnswer
+		select {
+		case answer = <-done:
+		case <-time.After(time.Minute):
+			t.Fatal("the machine's answer waits on what the start left")
+		}
 		if remaining, err := os.ReadDir(w.acts.handedDir()); err != nil || len(remaining) != 0 {
 			t.Fatalf("after the start the machine's handed acts hold %v (%v)", remaining, err)
 		}
 		return answer
+	}
+	left := func(what string) awid.MachineActAnswer {
+		t.Helper()
+		return started(func() { writeFileMode(t, entry, what, 0o600) })
 	}
 	for code := range machineActSeatRefusals {
 		if answer := left(code + "\n"); answer.Outcome != awid.MachineActRefused || answer.Code != code {
 			t.Fatalf("a seat refused %s: answered %+v", code, answer)
 		}
 	}
-	for _, other := range []string{"", "\n", "possession_unproved\n", "name_taken\ninvitation_expired\n", "name_taken and more\n", " name_taken\n", "NAME_TAKEN\n", "name_taken\n\n", strings.Repeat("a", 4096)} {
-		if answer := left(other); answer.Outcome != awid.MachineActFailed || answer.Code != machineActStartUnexplained {
-			t.Fatalf("a start that left %q: answered %+v", other, answer)
+	// A seat whose request has no final answer: the machine's own code,
+	// whose home is kept.
+	if answer := left(machineActSeatUnsettled + "\n"); answer.Outcome != awid.MachineActFailed || answer.Code != machineActSeatUnsettled {
+		t.Fatalf("a seat left unsettled: answered %+v", answer)
+	}
+	unexplained := func(what string, answer awid.MachineActAnswer) {
+		t.Helper()
+		if answer.Outcome != awid.MachineActFailed || answer.Code != machineActStartUnexplained {
+			t.Fatalf("a start that left %s: answered %+v", what, answer)
 		}
 	}
-	// A start that left nothing fails by the framework's code, as before.
-	if err := os.Remove(filepath.Join(w.answers, "seat-refusal")); err != nil {
+	for _, other := range []string{"", "\n", "some_new_code\n", "name_taken\ninvitation_expired\n", "name_taken and more\n", " name_taken\n", "NAME_TAKEN\n", "name_taken\n\n", strings.Repeat("a", 4096)} {
+		unexplained(fmt.Sprintf("%q", other), left(other))
+	}
+	// What is not the machine's own private regular file is not read: a
+	// code anyone else can write, a link to one, a directory, and a pipe
+	// nobody writes to, which holds nothing up.
+	valid := filepath.Join(canonicalDir(t), "code")
+	writeFileMode(t, valid, "name_taken\n", 0o600)
+	unexplained("a code others can write", started(func() { writeFileMode(t, entry, "name_taken\n", 0o644) }))
+	unexplained("a link to a code", started(func() {
+		if err := os.Symlink(valid, entry); err != nil {
+			t.Fatal(err)
+		}
+	}))
+	unexplained("a directory", started(func() {
+		if err := os.Mkdir(entry, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}))
+	unexplained("a pipe", started(func() {
+		if err := syscall.Mkfifo(entry, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}))
+	if err := os.RemoveAll(entry); err != nil {
 		t.Fatal(err)
 	}
+	// A start that left nothing fails by the framework's code, as before.
 	if answer := w.asks(ctx, w.signed(w.ownerKey, w.start(nil))); answer.Outcome != awid.MachineActFailed || answer.Code != "E_REQUIRED_HOOK_FAILED" {
 		t.Fatalf("a start that left nothing: answered %+v", answer)
 	}

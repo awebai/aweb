@@ -504,9 +504,10 @@ func TestAnOwnersActsRunTheRealFramework(t *testing.T) {
 // key a service holds, whose seat that service does not admit. The seat's
 // accept leaves the service's code for the machine, which answers refused
 // with it; the start leaves no home, and the owner's next start of that name
-// is a new one, which the service admits. In a world of its own: a start
-// reads the registry some eight times, and the registry counts an address's
-// reads by the minute.
+// is a new one, which the service admits. A seat whose request has no final
+// answer keeps its home, and the machine says that. In a world of its own: a
+// start reads the registry some eight times, and the registry counts an
+// address's reads by the minute.
 func TestAStartWhoseSeatIsNotAdmittedLeavesItsNameFree(t *testing.T) {
 	f := newFrameworkActs(t)
 	ctx, w, a, service, agents := f.ctx, f.w, f.a, f.service, f.agents
@@ -569,6 +570,11 @@ func TestAStartWhoseSeatIsNotAdmittedLeavesItsNameFree(t *testing.T) {
 		if handed, err := os.ReadDir(a.acts.handedDir()); err != nil || (f.tmux != "" && len(handed) != 0) {
 			t.Fatalf("a seat refused %s: the machine still holds %v (%v)", code, handed, err)
 		}
+		// The invitation the start wrote for the seat, outside its home, went
+		// with the home.
+		if written, err := os.ReadDir(filepath.Join(filepath.Dir(a.acts.home.Root), "invitations")); err != nil || len(written) != 0 {
+			t.Fatalf("a seat refused %s: the invitations written for seats are %v (%v)", code, written, err)
+		}
 
 		// The owner's next start of that name.
 		if f.tmux == "" {
@@ -593,5 +599,30 @@ func TestAStartWhoseSeatIsNotAdmittedLeavesItsNameFree(t *testing.T) {
 		if f.tmux != "" {
 			f.is("a stop of "+name, f.stopAgent(name), awid.MachineActStopped, "")
 		}
+	}
+
+	// A seat whose accept the service answered with a wait, and then, the
+	// same request sent again, with a refusal. A refusal of a later send is
+	// no word on what the first did, so the seat's record cannot say whether
+	// it was admitted: the home is kept, as the framework keeps it, and the
+	// machine says so. It never says the code: that would promise a name
+	// that is free.
+	const name = "rev-6"
+	admitted := service.seats()
+	service.refuses(http.StatusServiceUnavailable, "evidence_unavailable")
+	service.refuses(http.StatusGone, "invitation_expired")
+	if f.tmux == "" {
+		out, exit, left := spawnOn(name)
+		if exit == 0 || !strings.Contains(string(out), `"E_REQUIRED_HOOK_FAILED"`) || left != machineActSeatUnsettled+"\n" {
+			t.Fatalf("a seat refused after a wait: exit %d, left %q, %s", exit, left, out)
+		}
+	} else {
+		f.is("a start whose seat is refused after a wait", a.asks(ctx, f.hostedStart(name)), awid.MachineActFailed, machineActSeatUnsettled)
+	}
+	if _, err := os.Stat(home(name)); err != nil {
+		t.Fatalf("a seat refused after a wait: its home is not kept (%v)", err)
+	}
+	if !reflect.DeepEqual(service.seats(), admitted) {
+		t.Fatalf("a seat refused after a wait: the service admitted %v", service.seats())
 	}
 }
