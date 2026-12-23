@@ -581,6 +581,16 @@ and signed mail whose field is no act (`act` null). Every one is verified mail
 to a reader that does not know the field. See
 [questions in a thread](../mail-and-chat.md#questions-in-a-thread).
 
+### `points-v1.json`
+
+Which points of a thread are open: the mail of a thread's agent, in order, and the list that
+holds the thread's points, or none. Its rules are the aweb app's pin: which mail (the newest
+message or points update with a list, by the millisecond), which part of a message is kit,
+the last top-level list with boxes, a nested list ignored, an empty list that falls back,
+the forms of `done`, every item past 40, and a long-form message. The client's check of
+`mail resolve` reads it, and the app's pin tests read the same file. See
+[a resolve while its matter is open](../mail-and-chat.md#which-list-holds-the-threads-points).
+
 ### `thread-act-v2.json`
 
 A v2 question and the act `answered_by`, between an agent and its person,
@@ -1143,6 +1153,7 @@ reference duplication are mutation-tested failures.
 | `message-signing-v1.json` | Python AWID and aweb conformance tests, including the pre-activation federation harness; Go shared `conformance_test.go` |
 | `registry-rotation-v1.json` | Go new client AWID `retired_key_test.go` |
 | `pin-store-raw-wire-v1.json` | Go shared `pin_store_raw_wire_test.go`; TypeScript channel-core `pin_store_raw_wire.test.ts` |
+| `points-v1.json` | Go aweb client `mail_points_test.go`; the aweb app's pin tests |
 | `rotation-announcements-v1.json` | Python AWID and aweb conformance tests; Go shared `conformance_test.go` |
 | `stable-id-v1.json` | Python AWID and aweb conformance tests; Go shared `conformance_test.go` |
 | `machine-act-v1.json` | Go AWID in the aweb client, `machineact_test.go` |
