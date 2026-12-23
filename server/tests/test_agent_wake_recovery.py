@@ -299,3 +299,55 @@ async def test_more_control_signals_than_one_batch_are_all_delivered(wake_app): 
         )
         == 0
     )
+
+
+@pytest.mark.asyncio
+async def test_callers_that_leave_before_redis_confirms_leave_no_waiters(proxy):
+    """A subscriber whose Redis accepts and never answers confirms no SUBSCRIBE.
+
+    Callers cancelled before the confirmation bound, and a caller that waited
+    the bound out and left, take their confirmation futures with them; a
+    caller still waiting on a shared channel keeps its own.
+    """
+    proxy.silence()
+    link = Redis.from_url(proxy.url, decode_responses=True, socket_connect_timeout=1)
+    hub = AgentWakeHub(link)
+    await hub.start()
+    held = asyncio.Event()
+
+    async def stay(keys):
+        async with hub.subscribe(keys):
+            await held.wait()
+
+    try:
+        callers = 50
+        tasks = [asyncio.create_task(stay([f"abandoned-{i}"])) for i in range(callers)]
+        await asyncio.sleep(0.3)
+        assert len(hub._waiters) == callers
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        assert hub._waiters == {}, (
+            f"{len(hub._waiters)} abandoned channels keep waiters"
+        )
+
+        # One caller leaves a shared channel; the one still waiting keeps its future.
+        shared = wake_channel("shared")
+        leaving = asyncio.create_task(stay(["shared"]))
+        staying = asyncio.create_task(stay(["shared"]))
+        await asyncio.sleep(0.3)
+        assert len(hub._waiters[shared]) == 2
+        leaving.cancel()
+        await asyncio.gather(leaving, return_exceptions=True)
+        assert len(hub._waiters[shared]) == 1
+        staying.cancel()
+        await asyncio.gather(staying, return_exceptions=True)
+        assert hub._waiters == {}
+
+        # A caller that waits the whole bound out and then leaves.
+        async with hub.subscribe(["timed-out"]):
+            pass
+        assert hub._waiters == {}
+    finally:
+        await hub.close()
+        await link.aclose()
