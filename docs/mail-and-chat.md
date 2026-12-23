@@ -668,16 +668,28 @@ refused before any send, exit 2, and nothing is sent, in any thread:
 | `parent: ` | `parent_line_by_hand` | `--parent` |
 | `state: working` | `working_line_by_hand` | `aweb mail state working --conversation-id <id>`, and the stream bridge for a turn on the person's mail |
 | `state: read` | `read_line_by_hand` | the stream bridge, and nobody else |
+| `agent: ` | `agent_line_by_hand` | `aweb spawn --for-thread <id> --doing "<what it does>"`, when it starts the agent; a thread's own agent is never an agent line of it |
+| `starting: ` | `starting_line_by_hand` | `aweb spawn --for-thread <id> --thread-title "<title>"`, when it starts the agent |
 
 Only the first line counts: to send such text as an ordinary message, put any other first line
-before it. The other lines (`thinking: `, `points: `, `title: `, `moved: `, `dropped: `,
+before it. An agent line is refused also with its second line `task: <slug>`, and also with the
+stream bridge's mark. Spawn sends its own agent or starting line with `mail send` inside the
+same process, with that exact line in the command's context: no flag and no environment of a
+command can give that, so an agent's own `mail send` of the same line is refused ([An agent
+tied to a thread](#an-agent-tied-to-a-thread)). The other lines (`thinking: `, `points: `,
+`title: `, `moved: `, `dropped: `,
 `view:`, a waiting or an idle line) are not this check's. The person's mail is a message and is
-never refused, nor is the mail of an agent that `aweb who` names as its own person. With
+never refused, nor is the mail of an agent that `aweb who` names as its own person. When that
+check cannot be made now (the read fails, or its evidence is unavailable), `mail send` and
+`mail reply` refuse the line with its own code and exit, and the message starts with `could
+not establish whether you are your own person: <why>; `. `mail ask` looks for the person
+first, so it is refused before this check, as any question is then: with the error of the
+read, or `no_person`. With
 `AWEB_STREAM_BRIDGE=1` in its environment the client sends `state: working` and `state: read`;
 the stream bridge sets it for its own sends of those two lines alone. It is a guard against an
 agent writing those lines by mistake, not a control: anyone who can run the client can set it,
 and a reader trusts a state line by its signature and sender, never by this variable. It lets no
-task or parent line through.
+task, parent, agent or starting line through.
 
 Only an agent sets a parent. Before any mail goes out, `--parent` checks the
 agent's own identity, once for the command: a person, or an agent that the
@@ -990,6 +1002,70 @@ on the thread's state. `aweb mail threads --state --json` answers the same
 state for each thread. Thread actions in encrypted conversations are
 currently refused before sending.
 
+### An agent tied to a thread
+
+`aweb spawn <soul> ... --for-thread <conversation_id>` ties the new agent to a thread of the
+person's, with exactly one of:
+
+- **`--thread-title "<title>"`** [`--for-task <slug>`]**:** the agent opens its own thread
+  with the person under that one. Its task gets a `## Parent thread` block first, with the
+  title and the `--parent` command, and once the spawn succeeded the client sends the
+  starting line into the thread, `starting: <name> | <title>`. With `--for-task`, the block
+  names the Task too, and its command opens the thread with `--parent <conversation_id>
+  --task <slug>`, so the thread has its task line from the start.
+- **`--doing "<what it does there>"` [`--for-task <slug>`]:** the agent works for the thread and
+  opens none (a developer, a reviewer, a helper). Its task is handed on as it was given, and
+  once the spawn succeeded the client sends the agent line into the thread, `agent: <name> |
+  <doing>`, with a second line `task: <slug>` for `--for-task`.
+
+The title and what the agent does are trimmed, made one line, and cut at 60 characters.
+`--for-task` is a Task's slug (lowercase letters, digits and dashes, at most 64; not `none`).
+With `--thread-title` it goes into the agent's task, not into the framework's record: the
+client hands the framework the title tie without it. Each other mix, and any of the three
+without `--for-thread`, is a usage error (exit 2), before the framework runs. A spawn that fails sends nothing;
+`--preview` shows the line and sends nothing; a line that cannot be sent is a warning, and the
+agent stays spawned. Only spawn sends these two lines: the same body from an agent's `mail
+send`, `reply` or `ask` is refused (`agent_line_by_hand`, `starting_line_by_hand`, in
+"Lines that a command writes"). `--json` answers `{spawn, for_thread, title, starting_line,
+starting_sent}`, or, with `--doing`, `{spawn, for_thread, doing, task, agent_line,
+agent_sent}` (`task` is `null` with no `--for-task`).
+
+The framework records the tie in the agent's own record, the `instance.json` of its home,
+as `forThread`: `{conversationId, opensThread, title, doing, task}`. Only the spawn writes it,
+and it is kept for the agent's whole life, across stop, start and refresh; an agent spawned
+with no `--for-thread` has none. `aweb status --json` gives each instance `forThread` (or
+`null`) and `liveState`, one of `working`, `idle`, `stopped` and `failed`, or `null` when
+it cannot be told (`framework/docs/desktop-cli-api.md`). The app reads them on its own machine: the service
+has no place for them. Code: `cli/go/aweb/cmd/aweb/spawn_for_thread.go`.
+
+### A new thread with the person
+
+A soul says whether its agents hold top-level threads with the person: `threads: { topLevel:
+true | false }` in its `soul.yaml` (`framework/docs/aweb-threads.md`). The spawn records it in
+the agent's own record, the `instance.json` of the home that holds the agent's seat
+(`<home>/.aweb-standing-seat`): `topLevelThreads`, only when the soul has the key, so that no
+key and `false` stay apart, and `teamTopLevelThreads`, the souls of the agent's team (by the
+organisation's file) whose `threads.topLevel` is `true`. Only the spawn writes
+`teamTopLevelThreads`; a home spawned before it has none, and nothing is refused for it.
+
+An agent's new thread with the person that has no parent is refused before any mail goes out
+(exit 2, nothing sent, `thread_needs_parent`) when its record says `topLevelThreads: false` and
+`teamTopLevelThreads` names a soul: "Your thread with the person needs its parent: --parent
+<conversation_id>. Ask your coordinator (<the souls>) for it; nothing was sent". It holds for
+`aweb mail send --to <the person> --subject ...` and `aweb mail ask --subject ...`, with no
+`--parent` or with `--parent none`. No record, no key, `true`, or a team with no soul of `true`:
+nothing is refused. Never refused: a mail into a thread that exists (`--conversation-id`,
+`mail reply`), a new thread with another agent, a new thread with a parent, and the person's
+own mail (`--human`). A lead that is started with `aweb spawn --for-thread <id>
+--thread-title` finds the parent in its task.
+
+The person is the `human_id` of `aweb who`, and the client asks for it only when the
+agent's record needs a parent. In `mail send`, the recipient is the person by its stable ID, by
+a DID that is the person's ID or the person's current key in the team, or by a name (or an
+address of the team's domain) whose member is the person. When `who` cannot tell now, the
+send is refused `person_check_unavailable` (exit 75), and nothing is sent; it can be run
+again. A question always goes to the person. Code: `cli/go/aweb/cmd/aweb/thread_tie.go`.
+
 ### A resolve while its matter is open
 
 In a thread with the person, an agent's `aweb mail resolve <conversation_id>` is refused
@@ -1005,9 +1081,19 @@ while the thread's matter is open, before the resolve is sent (exit 2, nothing s
   its parent), and after 20 pages. Each thread of the walk is read whole, so a resolve of an
   old top thread with much activity under it can take a while; a thread that cannot be read
   is no child.
+- **`open_agents`:** an agent of this agent's organisation folder that works for this
+  thread now: its record ties it to the thread (`forThread.conversationId`, "An agent tied to
+  a thread"), and its `liveState` is `working` or `idle`. A stopped or failed agent does not
+  hold the thread, and the agent that resolves does not count. The message names each, `N
+  agents still work for this thread: <name> (<liveState>), ...`, and `--json` lists them
+  beside the error as `agents`, each with `name` and `liveState`. The client reads them with
+  the framework's `status --json --dir <folder>`, for the organisation folder that its own
+  record names (`workspace.deployment`); an identity with no record reads none. When that
+  read fails, or does not answer within 30 seconds, nothing is resolved:
+  `agents_check_unavailable`, exit 75, and the command can be run again.
 - **`open_points`:** only when the thread names no Task: its agent's newest `task: ` line is
   `none`, or it has none. A thread whose newest `task: ` line names a slug has its points in
-  the Task, which the client does not read, so only its children are checked. The thread's
+  the Task, which the client does not read, so only its children and its agents are checked. The thread's
   points are the list that the app's pin shows ("Which list holds the thread's points",
   below). The message names the points that are not done, `N open points: <name>, ...`, and
   `--json` lists their names beside the error as `points`. A point's name is its text, with
@@ -1024,10 +1110,12 @@ line stale: the matter is open again.
 <why>`, and then the resolve. The reason is trimmed, one line with no control character, and
 at most 120 characters: else `dropped_reason_invalid`, before anything is read. When the
 line's send fails, no resolve is sent. The app checks the person's resolve, and the client
-does not: a resolve with `--human` is not checked here, and takes no `--dropped` (a person's
-mail that starts with `dropped: ` is a message). A thread between two agents is not checked,
-and neither is a thread whose person the client cannot tell (`aweb who` names none and the
-thread holds no verified question): the check lets the resolve through there.
+does not: a person's resolve is not checked here, and takes no `--dropped` (a person's mail
+that starts with `dropped: ` is a message; exit 2, nothing sent, nothing resolved). That
+holds for the person that `--human` names, and for the person signed in on this machine who
+gives no flag. A thread between two agents is not checked, and neither is a thread whose
+person the client cannot tell (`aweb who` names none and the thread holds no verified
+question): the check lets the resolve through there.
 
 **The dropped line.** A mail of an agent whose body, after any white space at its start,
 begins with `dropped: `. The reason is the rest of the first line, with the white space at

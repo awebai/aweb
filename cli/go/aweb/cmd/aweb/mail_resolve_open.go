@@ -348,14 +348,17 @@ func checkResolveMatter(ctx context.Context, c messaging, conversationID string,
 	matter := matterOf(conversationID, rows, person, state.partyPair(), self)
 	return matterRefusal(matter, func() ([]openChild, error) {
 		return openChildrenOf(ctx, c, conversationID, firstMailTime(rows))
+	}, func() ([]tiedAgent, error) {
+		return tiedAgentsOf(ctx, c.Home, conversationID)
 	})
 }
 
 // matterRefusal refuses a resolve over matter: threads under it first
-// (children), then, when it names no Task, its open points. Nothing is
-// refused, and nothing is read, when the thread's agent dropped or moved the
-// matter after the person's newest message.
-func matterRefusal(matter threadMatter, children func() ([]openChild, error)) error {
+// (children), then the agents that still work for it (agents: an agent tied
+// to the thread, docs/mail-and-chat.md), then, when it names no Task, its
+// open points. Nothing is refused, and nothing is read, when the thread's
+// agent dropped or moved the matter after the person's newest message.
+func matterRefusal(matter threadMatter, children func() ([]openChild, error), agents func() ([]tiedAgent, error)) error {
 	if matter.escaped {
 		return nil
 	}
@@ -366,11 +369,34 @@ func matterRefusal(matter threadMatter, children func() ([]openChild, error)) er
 	if len(open) > 0 {
 		return openChildrenRefusal(open)
 	}
+	working, err := agents()
+	if err != nil {
+		return err
+	}
+	if len(working) > 0 {
+		return openAgentsRefusal(working)
+	}
 	if matter.hasTask() {
 		return nil
 	}
 	if points := matter.openPoints(); len(points) > 0 {
 		return openPointsRefusal(points)
+	}
+	return nil
+}
+
+// droppedByPerson is the refusal of a reason that a person gives.
+func droppedByPerson() *refusal {
+	return usage("--dropped is a line of the thread's agent; the person resolves with no reason")
+}
+
+// checkDroppedSender refuses --dropped when c acts as a person, before the
+// thread is read: a mail of theirs that starts with `dropped: ` is a message.
+// The flags do not tell it: with none, the person signed in on this machine
+// acts where no home is selected (actingPerson).
+func checkDroppedSender(c messaging) error {
+	if c.person != nil {
+		return droppedByPerson()
 	}
 	return nil
 }
