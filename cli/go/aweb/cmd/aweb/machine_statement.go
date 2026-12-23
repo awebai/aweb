@@ -156,6 +156,25 @@ func machineStatementMissing() error {
 	return withErrorCode("machine_statement_missing", errors.New("This machine keeps no ID statement yet, and the agent's start cannot wait longer for one. Its wake service keeps it: check that the wake service is running (aweb wake service status), and if it is not installed, install it (aweb wake service install)."))
 }
 
+// machineStatementUnverified is the refusal when the machine keeps a
+// statement that could not be checked by the step's deadline: the reads its
+// check needs (its domain's _awid record, its registry's key) did not
+// answer in time. The wake service is not the cause.
+func machineStatementUnverified() error {
+	return withErrorCode("machine_statement_unverified", errors.New("This machine keeps an ID statement, but it could not be checked in the time the agent's start has: its registry did not answer in time. Start the agent again."))
+}
+
+// machineStatementLate is the refusal of a wait cut at its step's deadline:
+// unverified when the machine keeps a statement, missing when it keeps none.
+func machineStatementLate() error {
+	if root, err := machineStatementHome(); err == nil {
+		if kept, err := standinghome.ReadMachineStatement(root); err == nil && kept != nil {
+			return machineStatementUnverified()
+		}
+	}
+	return machineStatementMissing()
+}
+
 // awaitMachineStatement is for a connect whose seat's nearest registered
 // identity is this computer's machine, at another registry than teamRegistry,
 // and whose machine keeps no usable statement yet. Connect records the handle
@@ -179,26 +198,39 @@ func (s *idStatementSource) awaitMachineStatement(ctx context.Context, teamRegis
 	deadline := time.Now().Add(machineStatementWait)
 	step, stepped := ctx.Value(stepDeadlineKey{}).(time.Time)
 	cut := stepped && step.Before(deadline)
+	// Cut, the deadline bounds the poll's timer and every read of its
+	// check, and is checked before a poll starts and before its answer is
+	// acted on: nothing of the wait outlasts the step.
+	check := ctx
 	if cut {
 		deadline = step
+		var cancel context.CancelFunc
+		check, cancel = context.WithDeadline(ctx, step)
+		defer cancel()
 	}
+	late := func() bool { return cut && !time.Now().Before(deadline) }
 	fmt.Fprintln(show, "Waiting for this machine's ID statement, which its wake service keeps.")
 	for {
+		if late() {
+			return false, machineStatementLate()
+		}
 		select {
 		case <-ctx.Done():
 			return false, nil
+		case <-check.Done():
+			return false, machineStatementLate()
 		case <-time.After(machineStatementPoll):
 		}
 		s.mu.Lock()
-		_, kept, _ := s.machineStatement(ctx)
+		_, kept, _ := s.machineStatement(check)
 		s.mu.Unlock()
+		if late() {
+			return false, machineStatementLate()
+		}
 		if kept {
 			return true, nil
 		}
 		if !time.Now().Before(deadline) {
-			if cut {
-				return false, machineStatementMissing()
-			}
 			fmt.Fprintln(show, "This machine keeps no ID statement, so the agent connects without one: where the team's service checks member standing, it refuses the agent's requests until the machine keeps one, and the agent then connects again by itself. Check that the wake service is running (aweb wake service status).")
 			return false, nil
 		}

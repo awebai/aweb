@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -270,5 +272,85 @@ func TestASeatsGuardedConnectWithNoMachineStatementByItsDeadlineNamesTheWakeServ
 	}
 	if took := time.Since(started); took > 25*time.Second {
 		t.Fatalf("connect took %s, past its step's limit", took)
+	}
+}
+
+// heldPinResolver holds every lookup of name, once armed, for up to hold or
+// until its context ends; it answers any other lookup at once.
+type heldPinResolver struct {
+	awid.TXTResolver
+	name  string
+	hold  time.Duration
+	armed *atomic.Bool
+}
+
+func (r heldPinResolver) LookupTXT(ctx context.Context, name string) ([]string, error) {
+	if r.armed.Load() && name == r.name {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(r.hold):
+		}
+	}
+	return r.TXTResolver.LookupTXT(ctx, name)
+}
+
+// A statement the machine keeps during the wait, whose check cannot finish
+// by the step's deadline, is refused as unverified by that deadline: its
+// domain's _awid record, which the check reads before trusting the
+// statement's registry, does not answer in time. The connect never reaches
+// the service (review round 2 of aweb-aejk). Before, the check ran with no
+// deadline and the connect went on past its step's limit.
+func TestASeatsGuardedConnectRefusesAStatementItCannotCheckByItsDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	w, cross := newSplitSeatWorld(t, ctx, "AWEB_MEMBER_STANDING=true")
+	previous := machineStatementHome
+	machineStatementHome = func() (string, error) { return w.machine.Root, nil }
+	t.Cleanup(func() { machineStatementHome = previous })
+	armed := &atomic.Bool{}
+	held := heldPinResolver{TXTResolver: cross.stack.TXTResolver(), name: "_awid." + cross.idDomain, hold: 40 * time.Second, armed: armed}
+	previousPin := identityPinResolver
+	identityPinResolver = held
+	t.Cleanup(func() { identityPinResolver = previousPin })
+
+	binding, key, receipt, admitted := w.admittedByGuard(t, "50617283-94a5-4b6c-8d7e-8f9001122334")
+	seat := binding["seat_home"].(string)
+	certificateID := admitted["admission"].(map[string]any)["certificate_id"].(string)
+	if run := w.guardedFetch(t, seat, certificateID, w.fetchEffect(t, binding, key, receipt, admitted)); run.exit != 0 {
+		t.Fatalf("fetch: exit %d; %s", run.exit, run.stdout)
+	}
+	file := w.connectEffect(t, binding, key, receipt, admitted, w.binding.Team.APIBase)
+	before := len(cross.serverReceipts(t, http.MethodPost, "/api/v1/connect"))
+	// A limit of 30 s leaves the wait 10 s. The wake service keeps the
+	// statement 3 s in, and from then on the statement's pin is held.
+	kept := make(chan error, 1)
+	go func() {
+		time.Sleep(3 * time.Second)
+		_, err := keepMachineStatement(ctx, w.machine.Root, cross.stack.TXTResolver())
+		armed.Store(true)
+		kept <- err
+	}()
+	t.Setenv(stepLimitEnvVar, "30000")
+	started := time.Now()
+	run := runCommandLine(t, held, seat, "team", "connect", "--team", w.binding.Team.ID, "--service", w.binding.Team.APIBase, "--expected-binding-file", file)
+	took := time.Since(started)
+	if err := <-kept; err != nil {
+		t.Fatalf("the machine keeps its statement: %v", err)
+	}
+	var out struct {
+		Error struct{ Code, Message string } `json:"error"`
+	}
+	if err := json.Unmarshal(run.stdout, &out); err != nil || run.exit == 0 {
+		t.Fatalf("connect after %s: exit %d; %s %s", took, run.exit, run.stdout, run.stderr)
+	}
+	if out.Error.Code != "machine_statement_unverified" || out.Error.Message != "This machine keeps an ID statement, but it could not be checked in the time the agent's start has: its registry did not answer in time. Start the agent again." {
+		t.Fatalf("connect refused %+v", out.Error)
+	}
+	if took > 30*time.Second {
+		t.Fatalf("connect took %s, past its step's limit", took)
+	}
+	if connects := cross.serverReceipts(t, http.MethodPost, "/api/v1/connect"); len(connects) != before {
+		t.Fatalf("the service received a connect: %+v", connects[before:])
 	}
 }
