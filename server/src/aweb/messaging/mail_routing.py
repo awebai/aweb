@@ -41,18 +41,13 @@ class ParticipantRetiredError(ValidationError):
         )
 
 
-async def _refuse_retired(db, retired: tuple[str, str] | None) -> None:
-    """Raise for a retired participant, saying whether its name has a new holder."""
-    if retired is None:
-        return
-    alias, team = retired
-    renamed = await db.get_manager("aweb").fetch_value(
-        "SELECT EXISTS (SELECT 1 FROM {{tables.agents}} "
-        "WHERE team_id = $1 AND alias = $2 AND deleted_at IS NULL)",
-        team,
-        alias,
-    )
-    raise ParticipantRetiredError(alias, team, renamed=bool(renamed))
+# Whether a retired row's name now belongs to a live member of its team. Read
+# with the row, so a refusal costs no statement of its own; live rows skip it.
+_NAME_REUSED_SQL = """CASE WHEN deleted_at IS NOT NULL THEN EXISTS (
+                      SELECT 1 FROM {{tables.agents}} holder
+                      WHERE holder.team_id = {{tables.agents}}.team_id
+                        AND holder.alias = {{tables.agents}}.alias
+                        AND holder.deleted_at IS NULL) ELSE false END AS name_reused"""
 
 
 async def _require_live_mail_participant(
@@ -60,14 +55,14 @@ async def _require_live_mail_participant(
 ) -> None:
     did = participant["did"]
     rows = await db.get_manager("aweb").fetch_all(
-        f"""SELECT agent_id, agent_type, human_verified_key, did_key, alias, team_id, deleted_at FROM {{{{tables.agents}}}}
+        f"""SELECT agent_id, agent_type, human_verified_key, did_key, alias, team_id,
+                  deleted_at, {_NAME_REUSED_SQL}
+           FROM {{{{tables.agents}}}}
            WHERE COALESCE(CASE WHEN {verified_key_sql()} THEN NULLIF(did_aw,'') END, did_key)=$1
            ORDER BY team_id, agent_id""",
         did,
     )
-    await _refuse_retired(
-        db, _retired_participant(rows, participant, conversation, human_only=human_only)
-    )
+    _require_live_rows(rows, participant, conversation, human_only=human_only)
 
 
 async def require_live_mail_participants(
@@ -87,7 +82,8 @@ async def require_live_mail_participants(
     if not dids:
         return
     rows = await db.get_manager("aweb").fetch_all(
-        f"""SELECT agent_id, agent_type, human_verified_key, did_key, alias, team_id, deleted_at,
+        f"""SELECT agent_id, agent_type, human_verified_key, did_key, alias, team_id,
+                  deleted_at, {_NAME_REUSED_SQL},
                   COALESCE(CASE WHEN {verified_key_sql()} THEN NULLIF(did_aw,'') END, did_key) AS live_did
            FROM {{{{tables.agents}}}}
            WHERE COALESCE(CASE WHEN {verified_key_sql()} THEN NULLIF(did_aw,'') END, did_key) = ANY($1::text[])
@@ -98,21 +94,17 @@ async def require_live_mail_participants(
     for row in rows:
         by_did.setdefault(row["live_did"], []).append(row)
     for participant in participants:
-        await _refuse_retired(
-            db,
-            _retired_participant(
-                by_did.get(str(participant["did"]), []),
-                participant,
-                conversation,
-                human_only=human_only,
-            ),
+        _require_live_rows(
+            by_did.get(str(participant["did"]), []),
+            participant,
+            conversation,
+            human_only=human_only,
         )
 
 
-def _retired_participant(
+def _require_live_rows(
     rows, participant: Mapping[str, Any], conversation: dict, *, human_only: bool
-) -> tuple[str, str] | None:
-    """The (name, team) of a participant every row of which is retired, or None."""
+) -> None:
     did = participant["did"]
     # Unknown/remote residence is not retirement. A deleted actor projection
     # cannot retire a DID that still has a live membership elsewhere.
@@ -123,7 +115,7 @@ def _retired_participant(
             # projection, never the authenticated sender's team.
             humans = [row for row in rows if is_verified_human(row)]
             if not humans:
-                return None
+                return
             human = next(
                 (
                     row
@@ -132,11 +124,20 @@ def _retired_participant(
                 ),
                 humans[0],
             )
-            return str(human["alias"]), str(human["team_id"])
+            raise ParticipantRetiredError(
+                str(human["alias"]), str(human["team_id"]), renamed=human["name_reused"]
+            )
         alias = str(participant.get("alias") or did)
         team = str(conversation.get("team_id") or "the original team")
-        return alias, team
-    return None
+        # The participant's retired row in the conversation's team says
+        # whether its name has a new holder there.
+        renamed = any(
+            row["name_reused"]
+            for row in rows
+            if not conversation.get("team_id")
+            or row["team_id"] == conversation["team_id"]
+        )
+        raise ParticipantRetiredError(alias, team, renamed=renamed)
 
 
 @dataclass(frozen=True)

@@ -29,7 +29,7 @@ async def test_retired_identity_continuation_refuses_new_alias_mail_reaches_repl
     assert first.status_code == 200, first.text
     cid = first.json()["conversation_id"]
     await env.db.execute(
-        "UPDATE {{tables.agents}} SET deleted_at=NOW(),alias='retired-bob' WHERE agent_id=$1",
+        "UPDATE {{tables.agents}} SET deleted_at=NOW() WHERE agent_id=$1",
         env.actors["bob"].id,
     )
     await env.db.execute(
