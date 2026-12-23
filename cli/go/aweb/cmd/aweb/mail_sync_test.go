@@ -190,12 +190,13 @@ func TestMailSyncWatchesAndSendsWithTheRetainedPerson(t *testing.T) {
 	// without what nobody checked, and with the title that the process holds
 	// verified, the subject of that first mail.
 	var thread *awid.ConversationItem
-	row := await(lines, func(line mailSyncLine) bool {
+	firstLine := await(lines, func(line mailSyncLine) bool {
 		if line.Type == "thread" && line.Thread != nil && line.Thread.ConversationID == first.ConversationID {
 			thread = line.Thread
 		}
 		return line.Mail != nil && line.Mail.MessageID == first.MessageID
-	}).Mail
+	})
+	row := firstLine.Mail
 	if thread == nil {
 		t.Fatal("the mail of a new thread came with no thread line before it")
 	}
@@ -218,6 +219,33 @@ func TestMailSyncWatchesAndSendsWithTheRetainedPerson(t *testing.T) {
 	rowFor(lines, second.MessageID)
 	if got := countMailPosts(t, receipts); got != beforePosts+2 {
 		t.Fatalf("expected exactly two submitted mails, got %d", got-beforePosts)
+	}
+	// A mail whose signed field is a line comes with it, beside the mail, as
+	// its sender signed it: the person's rename. A plain mail comes with none.
+	op = mailSyncOp{Op: "send", ID: "rename", ConversationID: first.ConversationID, Body: "title: Selected person sync, renamed"}
+	if err := enc.Encode(op); err != nil {
+		t.Fatal(err)
+	}
+	renamed := await(lines, func(line mailSyncLine) bool { return line.ID == op.ID })
+	if renamed.Type != "sent" {
+		t.Fatalf("the rename was not sent: %+v", renamed)
+	}
+	renameLine := await(lines, func(line mailSyncLine) bool { return line.Mail != nil && line.Mail.MessageID == renamed.MessageID })
+	if got := renameLine.ThreadLine; got == nil || got.Key != awid.LineTitle || got.Value == nil || *got.Value != "Selected person sync, renamed" {
+		t.Fatalf("the rename's sync line carries %+v; want its title line", got)
+	}
+	if raw, err := json.Marshal(renameLine); err != nil || !strings.Contains(string(raw), `"thread_line":{"key":"title","value":"Selected person sync, renamed"}`) {
+		t.Fatalf("the rename's sync line in JSON: %s, %v", raw, err)
+	}
+	if firstLine.ThreadLine != nil {
+		t.Fatalf("a plain mail's sync line carries %+v", firstLine.ThreadLine)
+	}
+	// Beside the field, the mail keeps its sender as a plain mail of the same
+	// sender has it: a reader checks the sender itself before a line counts.
+	if got := renameLine.Mail; got.VerificationStatus != awid.Verified || got.FromStableID == "" || got.FromDID == "" ||
+		got.FromStableID != row.FromStableID || got.FromDID != row.FromDID || got.FromAddress != row.FromAddress ||
+		got.FromAlias != row.FromAlias || got.FromAgentID != row.FromAgentID || got.ToStableID != row.ToStableID {
+		t.Fatalf("the rename's sender on its sync line: %+v; want the plain mail's %+v", got, row)
 	}
 
 	// A send with a message_id never makes a second mail: given again under
