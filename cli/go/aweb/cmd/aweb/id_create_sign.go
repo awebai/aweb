@@ -11,6 +11,7 @@ import (
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/personlocal"
+	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/spf13/cobra"
 )
@@ -47,10 +48,14 @@ func createAndSign(ctx context.Context, home standinghome.Home, name, domain str
 	if err != nil {
 		return idCreateOutput{}, err
 	}
-	if !found {
-		if out, err = create(ctx); err != nil {
+	if found {
+		// The person is asked to sign for D/N, so what is found here must be
+		// D/N as its domain's registry holds it now.
+		if err := createdIsRegistered(ctx, resolver, out); err != nil {
 			return idCreateOutput{}, err
 		}
+	} else if out, err = create(ctx); err != nil {
+		return idCreateOutput{}, err
 	}
 	unsigned := func(why string) (idCreateOutput, error) {
 		out.Unsigned = fmt.Sprintf("%s %s, so it answers to nobody yet and no team admits it. The person who answers for it starts with %s.", out.Address, why, ownerInvite("", out.DIDAW, name))
@@ -79,6 +84,32 @@ func createAndSign(ctx context.Context, home standinghome.Home, name, domain str
 	}
 	out.HumanID = person.ID
 	return out, nil
+}
+
+// createdIsRegistered holds when the address found in a home resolves, at the
+// registry its domain's _awid record names, to that home's identity and
+// current key.
+func createdIsRegistered(ctx context.Context, resolver awid.TXTResolver, found idCreateOutput) error {
+	domain, name, err := parseAddress(found.Address)
+	if err != nil {
+		return err
+	}
+	registryURL, err := registrysel.DomainRegistry(ctx, resolver, domain, found.RegistryURL)
+	if err != nil {
+		return err
+	}
+	client, err := registrysel.Client(resolver, registryURL)
+	if err != nil {
+		return err
+	}
+	address, _, err := client.GetNamespaceAddressAt(ctx, registryURL, domain, name)
+	if err != nil && !registryHasNo(err) {
+		return fmt.Errorf("read %s at its registry: %w", found.Address, err)
+	}
+	if err != nil || address.DIDAW != found.DIDAW || address.CurrentDIDKey != found.DIDKey {
+		return refuse("created_identity_conflict", "This directory's identity is not the one registered at %s, so nobody is asked to sign for it and nothing was signed.", found.Address)
+	}
+	return nil
 }
 
 // createdUnsigned is the agent an earlier run of the same create left in

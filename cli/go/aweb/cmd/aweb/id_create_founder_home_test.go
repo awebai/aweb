@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
@@ -303,6 +304,18 @@ func TestIDCreateWithTheFoundingsHomeSignsForTheAgent(t *testing.T) {
 	// A signed agent is complete: the same command is refused as before.
 	if _, err := create(standing, "librarian", answer(true, nil)); err == nil || len(questions) != 1 {
 		t.Fatalf("create over a signed agent: %v, asked %q", err, questions)
+	}
+
+	// A directory whose identity is not the one registered at the address
+	// it claims is refused before anyone is asked: the question names D/N.
+	other, err := awconfig.LoadWorktreeIdentityFrom(filepath.Join(alone.Root, "identity.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	other.Address = org.domain + "/librarian"
+	writeIdentity(t, alone.Root, *other)
+	if _, err := create(resolvedHome(t, alone.Root), "librarian", answer(true, nil)); refusalCode(err) != "created_identity_conflict" || len(questions) != 1 {
+		t.Fatalf("an identity that is not the address's: %v, asked %q", err, questions)
 	}
 
 	// What the person does next works with no further signing: the plan
