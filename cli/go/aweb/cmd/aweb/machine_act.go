@@ -437,11 +437,6 @@ type frameworkAnswer struct {
 	Error  *struct {
 		Code    string `json:"code"`
 		Message string `json:"message"`
-		// Unconfirmed is the framework's word that this run left
-		// something of its own it could not take back.
-		Details struct {
-			Unconfirmed bool `json:"unconfirmed"`
-		} `json:"details"`
 	} `json:"error"`
 }
 
@@ -499,10 +494,22 @@ type keptHome struct {
 	Said     map[string]struct {
 		Reason string `json:"reason"`
 	} `json:"compensationReported"`
+	// Spawn is the framework's word of the start whose rollback kept the
+	// home: the idempotency key the start was given, and whether it had
+	// sent a launch. A home kept otherwise has none.
+	Spawn *struct {
+		IdempotencyKey   *string `json:"idempotencyKey"`
+		LaunchDispatched *bool   `json:"launchDispatched"`
+	} `json:"spawn"`
 	Cleanup struct {
-		Launched       *bool    `json:"launched"`
 		CapabilityMeta seatHere `json:"capabilityMeta"`
 	} `json:"cleanup"`
+}
+
+// leftBy reports whether the framework kept the home as the rollback of the
+// start it was given key for.
+func (h *keptHome) leftBy(key string) bool {
+	return key != "" && h.Spawn != nil && h.Spawn.IdempotencyKey != nil && *h.Spawn.IdempotencyKey == key
 }
 
 // agents is every agent the framework's status lists in the organisation's
@@ -727,14 +734,15 @@ func (m *machineActs) startMembersAgent(ctx context.Context, act *awid.MachineAc
 	}
 	// What a start that failed left: a home the framework kept is recorded
 	// as this start's, for the start of that name that clears it.
-	// The home is this start's only on the framework's own word that this
-	// run left something it could not take back: a home of that name kept
-	// by another start, which took the name first, is not recorded.
+	// The home is this start's only by the framework's marker in it, which
+	// names the start that left it by the key the start was given, this
+	// act's request id: a home of that name kept by another start, before
+	// this one or in its place, is not recorded.
 	var left *keptHome
 	var looked bool
 	if started.Error != nil && existing == nil {
 		var listed *agentHere
-		if listed, looked = m.agent(ctx, name); looked && listed != nil && listed.Kept != nil && started.Error.Details.Unconfirmed && listed.Kept.Instance == name {
+		if listed, looked = m.agent(ctx, name); looked && listed != nil && listed.Kept != nil && listed.Kept.Instance == name && listed.Kept.leftBy(act.RequestID) {
 			left = listed.Kept
 			if err := m.keepHome(act.RequestID, name, left); err != nil {
 				m.logf("machine act: the home %s kept is not recorded: %v", name, err)
