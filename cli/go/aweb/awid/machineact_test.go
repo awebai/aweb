@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"os"
+	"reflect"
 	"testing"
 	"time"
 
@@ -78,7 +79,6 @@ func machineActMalformed() map[string]map[string]any {
 		"describe_without_a_key":   machineActWith(machineActDescribe(), "reply_key", nil),
 		"describe_with_a_team":     machineActWith(machineActDescribe(), "team_id", "product:example.com"),
 		"describe_a_padded_key":    machineActWith(machineActDescribe(), "reply_key", machineActReplyKeyText+"="),
-		"a_sign_in_act_not_built":  machineActWith(machineActStop(), "act", "harness.logout"),
 		"wrong_version":            machineActWith(machineActStart(), "v", int64(2)),
 		"wrong_type":               machineActWith(machineActStart(), "type", "aweb.owner-act"),
 		"start_without_soul":       machineActWith(machineActStart(), "soul", nil),
@@ -118,10 +118,14 @@ func buildMachineActVector(t *testing.T) map[string]any {
 	t.Helper()
 	b64 := base64.RawURLEncoding.EncodeToString
 	var positive, negative []any
+	var cases []machineActCase
 	for _, c := range []struct {
 		name string
 		act  map[string]any
 	}{{"agent_start", machineActStart()}, {"agent_stop", machineActStop()}, {"machine_describe", machineActDescribe()}} {
+		cases = append(cases, machineActCase{c.name, c.act})
+	}
+	for _, c := range append(cases, machineActHarnessCases()...) {
 		signing, signature, err := SignMachineAct(ownerKey(machineActOwnerSeed), c.act)
 		if err != nil {
 			t.Fatal(err)
@@ -133,6 +137,9 @@ func buildMachineActVector(t *testing.T) map[string]any {
 	}
 	names := make([]string, 0)
 	malformed := machineActMalformed()
+	for name, act := range machineActHarnessMalformed() {
+		malformed[name] = act
+	}
 	for name := range malformed {
 		names = append(names, name)
 	}
@@ -181,10 +188,11 @@ func buildMachineActVector(t *testing.T) map[string]any {
 		t.Fatal(err)
 	}
 	return map[string]any{
-		"sealed_answer": map[string]any{"answer": sealed, "signature_b64": sealedSignature, "machine_key_did": ownerDID(machineActMachineSeed)},
-		"list_prefix":   MachineActListPrefix,
-		"list":          map[string]any{"statement": list, "signature_b64": listSignature, "machine_key_did": ownerDID(machineActMachineSeed)},
-		"name":          "machine-act-v1", "status": "experimental",
+		"harness_answers": machineActHarnessAnswers(t, MachineActSHA256(signing)),
+		"sealed_answer":   map[string]any{"answer": sealed, "signature_b64": sealedSignature, "machine_key_did": ownerDID(machineActMachineSeed)},
+		"list_prefix":     MachineActListPrefix,
+		"list":            map[string]any{"statement": list, "signature_b64": listSignature, "machine_key_did": ownerDID(machineActMachineSeed)},
+		"name":            "machine-act-v1", "status": "experimental",
 		"scheme":         "Ed25519 over the prefix followed by the canonical JSON; signatures are unpadded standard base64",
 		"act_prefix":     MachineActPrefix,
 		"answer_prefix":  MachineActAnswerPrefix,
@@ -258,7 +266,14 @@ func TestMachineActVectorCases(t *testing.T) {
 	var vector struct {
 		Positive []vectorCase `json:"positive_cases"`
 		Negative []vectorCase `json:"negative_cases"`
-		Answer   struct {
+		Harness  []struct {
+			Name       string         `json:"name"`
+			Answer     string         `json:"answer"`
+			Fields     map[string]any `json:"fields"`
+			Signature  string         `json:"signature_b64"`
+			MachineKey string         `json:"machine_key_did"`
+		} `json:"harness_answers"`
+		Answer struct {
 			Answer     string `json:"answer"`
 			Signature  string `json:"signature_b64"`
 			MachineKey string `json:"machine_key_did"`
@@ -276,8 +291,9 @@ func TestMachineActVectorCases(t *testing.T) {
 	if err := json.Unmarshal(data, &vector); err != nil {
 		t.Fatal(err)
 	}
-	if len(vector.Positive) != 3 || len(vector.Negative) < len(machineActMalformed())+5 {
-		t.Fatalf("the vector has %d positive and %d negative cases", len(vector.Positive), len(vector.Negative))
+	if len(vector.Positive) != 3+len(machineActHarnessCases()) || len(vector.Harness) != 4 ||
+		len(vector.Negative) < len(machineActMalformed())+len(machineActHarnessMalformed())+5 {
+		t.Fatalf("the vector has %d positive and %d negative cases and %d harness answers", len(vector.Positive), len(vector.Negative), len(vector.Harness))
 	}
 	read := func(c vectorCase) (*MachineAct, error) {
 		signing, err := base64.RawURLEncoding.DecodeString(c.Signing)
@@ -316,6 +332,30 @@ func TestMachineActVectorCases(t *testing.T) {
 	}
 	if answer.RequestID != machineActRequest || answer.Machine != machineActMachine || answer.Outcome != MachineActRefused || answer.Code != MachineActReplayed {
 		t.Fatalf("the answer read as %+v", answer)
+	}
+	// A harness act's answer reads as the fields the vector says it holds,
+	// and holds no other of a harness answer's fields.
+	for _, c := range vector.Harness {
+		answer, err := VerifyMachineActAnswer(c.Answer, c.Signature, c.MachineKey)
+		if err != nil {
+			t.Fatalf("%s: %v", c.Name, err)
+		}
+		held := map[string]any{"state": answer.State}
+		if answer.SignedIn != nil {
+			held["signed_in"] = *answer.SignedIn
+		}
+		if answer.LoginID != "" {
+			held["login_id"] = answer.LoginID
+		}
+		if answer.From != nil && answer.End != nil {
+			held["from"], held["end"] = float64(*answer.From), float64(*answer.End)
+		}
+		if answer.Sealed != "" {
+			held["sealed"] = answer.Sealed
+		}
+		if answer.Outcome != MachineActAnswered || !reflect.DeepEqual(held, c.Fields) {
+			t.Fatalf("%s read as %+v, holding %v, want %v", c.Name, answer, held, c.Fields)
+		}
 	}
 	list, err := VerifyMachineActList(vector.List.Statement, vector.List.Signature, vector.List.MachineKey)
 	if err != nil {

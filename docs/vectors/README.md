@@ -866,10 +866,17 @@ The `aweb.machine-act/1` act a machine's owner signs, the machine's signed
 answer and its list statement (aweb-aein.5; contract in
 [`machine-act.md`](../machine-act.md)). The file carries the three prefixes
 and the seeds of the keys that made it. Positive cases are an `agent.start`,
-an `agent.stop` and a `machine.describe`, each with the act, the bytes signed,
-the signature, the owner's key, the verifier's clock and the act's digest.
-Negatives are `act_malformed` for an unknown act and a sign-in act not in
-this list, a wrong version or type, each missing field, a field that is not
+an `agent.stop`, a `machine.describe` and the five harness acts of
+[`machine-act-harness.md`](../machine-act-harness.md) (a
+`harness.login.start` with and without `replace`, a `harness.login.input`, a
+`harness.login.status` of a sign-in and of a harness, a
+`harness.login.cancel` and a `harness.logout`), each with the act, the bytes
+signed, the signature, the owner's key, the verifier's clock and the act's
+digest. Negatives are `act_malformed` for an unknown act, a harness act
+outside the list and each harness act with a field missing, of the wrong
+shape or not its own (a `replace` that is `false`, a typed line in clear, a
+status of both a sign-in and a harness or of neither), a wrong version or
+type, each missing field, a field that is not
 the act's, a `machine.describe` with no key, with a team or with a padded
 key, a machine, team, soul, harness, name or `request_id` of the wrong shape,
 a time with a zone, a lifetime over 300 seconds or one that ends before it
@@ -877,7 +884,11 @@ starts, bytes that are not canonical and a wrong prefix; `signature_invalid`
 for another key's signature; and `expired` past the 30-second skew at either
 end. `answer` and `sealed_answer` are signed answers, the
 second with `outcome` `answered` and a `sealed` body of a seal's shape, and
-`list` is a list statement. The Go authority in
+`list` is a list statement. `harness_answers` are signed answers to harness
+acts, each with the `fields` it holds beside those every answer has: a
+running and an ended sign-in with `state`, `login_id`, `sealed`, `from` and
+`end`, a cancelled one with `signed_in`, and a harness's own state. The Go
+authority in
 `cli/go/aweb/awid/machineact.go` regenerates the vector byte for byte.
 
 ### `machine-act-seal-v1.json`
