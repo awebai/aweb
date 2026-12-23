@@ -2202,11 +2202,8 @@ type OutcomeUnknownError struct {
 
 // Error reports a transport failure whose remote write outcome is unknown.
 func (e *OutcomeUnknownError) Error() string {
-	if e.write != "" && e.check != "" {
-		return e.err.Error() + "\nThe registry may have applied this " + e.write + "; check its state (for example `" + e.check + "`) before retrying."
-	}
 	if e.write != "" {
-		return e.err.Error() + "\nThe registry may have applied this " + e.write + "; check its state before retrying."
+		return e.err.Error() + "\nThe registry may have applied this " + e.write + "; check its state before retrying: " + e.check + "."
 	}
 	return e.err.Error() + "\nRequest timed out before a response was received; it may have applied. Check current state before retrying."
 }
