@@ -885,8 +885,11 @@ starts, bytes that are not canonical and a wrong prefix; `signature_invalid`
 for another key's signature; and `expired` past the 30-second skew at either
 end. `answer` and `sealed_answer` are signed answers, the
 second with `outcome` `answered` and a `sealed` body of a seal's shape, and
-`list` is a list statement. `harness_answers` are signed answers to harness
-acts, each with the `fields` it holds beside those every answer has: a
+`list` is a list statement. An answer carries the digest and `request_id` of
+the act it answers: `answer` answers the `agent.start` and `sealed_answer`
+the `machine.describe`. `harness_answers` are signed answers to harness
+acts, each naming in `act` the positive case it answers, with the `fields`
+it holds beside those every answer has: a
 running and an ended sign-in with `state`, `login_id`, `sealed`, `from` and
 `end`, a cancelled one with `signed_in`, and a harness's own state. The Go
 authority in

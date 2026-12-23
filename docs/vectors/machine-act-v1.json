@@ -8,7 +8,8 @@
   "answer_prefix": "aweb.machine-act-answer/1\n",
   "harness_answers": [
     {
-      "answer": "{\"act_sha256\":\"6b507d5543db1e2b9b85c75550251759385e9b592dc0200ceda5ca058d399def\",\"answered_at\":\"2026-12-22T12:01:00Z\",\"end\":4160,\"from\":4096,\"login_id\":\"q83vEjRWeJCrze8SNFZ4kA\",\"machine\":\"did:aw:2CiBHQTQi9JtNDjrBDWWzjkSfzsL\",\"outcome\":\"answered\",\"request_id\":\"6f9619ff-8b86-4011-b42d-00c04fc964ff\",\"sealed\":\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\",\"state\":\"running\",\"v\":1}",
+      "act": "harness_login_status_of_a_sign_in",
+      "answer": "{\"act_sha256\":\"4cc974af084a4062013173810de0cd8f4a9b5b9f5c0b6fcf094c9a0bf0054e2f\",\"answered_at\":\"2026-12-22T12:01:00Z\",\"end\":4160,\"from\":4096,\"login_id\":\"q83vEjRWeJCrze8SNFZ4kA\",\"machine\":\"did:aw:2CiBHQTQi9JtNDjrBDWWzjkSfzsL\",\"outcome\":\"answered\",\"request_id\":\"6f9619ff-8b86-4011-b42d-00c04fc964ff\",\"sealed\":\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\",\"state\":\"running\",\"v\":1}",
       "fields": {
         "end": 4160,
         "from": 4096,
@@ -18,10 +19,11 @@
       },
       "machine_key_did": "did:key:z6Mkij11FdkRD1VWPeH2QZiJUibpZ7jurn6We4284XHBkxPk",
       "name": "a_running_sign_in",
-      "signature_b64": "IFIbtX6p2PRbEk7OztlsMS8NJeIyOuoGo4BGsrnbSKuTXpY+HyuzwUchqYuca8dawGCAeWpX9hkN2QBuBfG3AA"
+      "signature_b64": "mM6NBhg+tnHHZGdFo9pyCVtFjHrl1TfW9dr3ltznE+YGB3ugH5GMphuVcG2QNIQpj1YXFBKG50QTU10b5VpqDQ"
     },
     {
-      "answer": "{\"act_sha256\":\"6b507d5543db1e2b9b85c75550251759385e9b592dc0200ceda5ca058d399def\",\"answered_at\":\"2026-12-22T12:01:00Z\",\"end\":4160,\"from\":4160,\"login_id\":\"q83vEjRWeJCrze8SNFZ4kA\",\"machine\":\"did:aw:2CiBHQTQi9JtNDjrBDWWzjkSfzsL\",\"outcome\":\"answered\",\"request_id\":\"6f9619ff-8b86-4011-b42d-00c04fc964ff\",\"sealed\":\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\",\"signed_in\":true,\"state\":\"ended_ok\",\"v\":1}",
+      "act": "harness_login_status_of_a_sign_in",
+      "answer": "{\"act_sha256\":\"4cc974af084a4062013173810de0cd8f4a9b5b9f5c0b6fcf094c9a0bf0054e2f\",\"answered_at\":\"2026-12-22T12:01:00Z\",\"end\":4160,\"from\":4160,\"login_id\":\"q83vEjRWeJCrze8SNFZ4kA\",\"machine\":\"did:aw:2CiBHQTQi9JtNDjrBDWWzjkSfzsL\",\"outcome\":\"answered\",\"request_id\":\"6f9619ff-8b86-4011-b42d-00c04fc964ff\",\"sealed\":\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\",\"signed_in\":true,\"state\":\"ended_ok\",\"v\":1}",
       "fields": {
         "end": 4160,
         "from": 4160,
@@ -32,10 +34,11 @@
       },
       "machine_key_did": "did:key:z6Mkij11FdkRD1VWPeH2QZiJUibpZ7jurn6We4284XHBkxPk",
       "name": "an_ended_sign_in",
-      "signature_b64": "CuYmVdtO/I8CefGyvHn7Y0W5QF0Q24BmhNbiJsFXJNZK3xppd1Tt61WCKmkFCD66I+lr2CgyNN1Juq78zEg3DA"
+      "signature_b64": "2/L+00Mc1SqyfMqI91pKsSU1mVC3amfbfV9DHEPP1xvxE0iO296dK/wFxu0ZjkqRs1mnad4Y9+ygftSKtDV6AA"
     },
     {
-      "answer": "{\"act_sha256\":\"6b507d5543db1e2b9b85c75550251759385e9b592dc0200ceda5ca058d399def\",\"answered_at\":\"2026-12-22T12:01:00Z\",\"login_id\":\"q83vEjRWeJCrze8SNFZ4kA\",\"machine\":\"did:aw:2CiBHQTQi9JtNDjrBDWWzjkSfzsL\",\"outcome\":\"answered\",\"request_id\":\"6f9619ff-8b86-4011-b42d-00c04fc964ff\",\"signed_in\":false,\"state\":\"cancelled\",\"v\":1}",
+      "act": "harness_login_cancel",
+      "answer": "{\"act_sha256\":\"9d534ce3c2771023cdb30aec237ea4656f983ef6568ef55aaf87de339275aef7\",\"answered_at\":\"2026-12-22T12:01:00Z\",\"login_id\":\"q83vEjRWeJCrze8SNFZ4kA\",\"machine\":\"did:aw:2CiBHQTQi9JtNDjrBDWWzjkSfzsL\",\"outcome\":\"answered\",\"request_id\":\"6f9619ff-8b86-4011-b42d-00c04fc964ff\",\"signed_in\":false,\"state\":\"cancelled\",\"v\":1}",
       "fields": {
         "login_id": "q83vEjRWeJCrze8SNFZ4kA",
         "signed_in": false,
@@ -43,16 +46,17 @@
       },
       "machine_key_did": "did:key:z6Mkij11FdkRD1VWPeH2QZiJUibpZ7jurn6We4284XHBkxPk",
       "name": "a_cancelled_sign_in",
-      "signature_b64": "OsoSOboj+UnCOzFQRib3ZAxQtmTUHLuutAKXQp3pPGltGjCoiduJ/gK3HIWXtcJXtkJdjZSs5eosp0HAFWG7Bw"
+      "signature_b64": "u5xWR49Cl4z91a9nPrDDpI053m+78xx43XaEKONtg72vgkeIjDrffiFtgjuyW/jaD83JScQdB6BR2q4eFTciCg"
     },
     {
-      "answer": "{\"act_sha256\":\"6b507d5543db1e2b9b85c75550251759385e9b592dc0200ceda5ca058d399def\",\"answered_at\":\"2026-12-22T12:01:00Z\",\"machine\":\"did:aw:2CiBHQTQi9JtNDjrBDWWzjkSfzsL\",\"outcome\":\"answered\",\"request_id\":\"6f9619ff-8b86-4011-b42d-00c04fc964ff\",\"state\":\"signed_in\",\"v\":1}",
+      "act": "harness_login_status_of_a_harness",
+      "answer": "{\"act_sha256\":\"2a4a410aba2dded5369637a2f120a38410be72c1e79c914821f4daf5999b03aa\",\"answered_at\":\"2026-12-22T12:01:00Z\",\"machine\":\"did:aw:2CiBHQTQi9JtNDjrBDWWzjkSfzsL\",\"outcome\":\"answered\",\"request_id\":\"6f9619ff-8b86-4011-b42d-00c04fc964ff\",\"state\":\"signed_in\",\"v\":1}",
       "fields": {
         "state": "signed_in"
       },
       "machine_key_did": "did:key:z6Mkij11FdkRD1VWPeH2QZiJUibpZ7jurn6We4284XHBkxPk",
       "name": "a_harness_that_is_signed_in",
-      "signature_b64": "jNlT0iUmJ9CyK/mson/VYVmWV2Yu/cMdxG/nPBF/HJMam1omJB43xB8nAmUNgiXJht9HbHEwmWq7PPyQmx2dAw"
+      "signature_b64": "19dPozabkMHlTauNz/OxADsVQf7KBVQ4vChxsj6JLwfbBQN74aTbv7ZgZSwKJ7DN6THcDHymlYmkkbB0V11QDw"
     }
   ],
   "list": {
@@ -674,9 +678,9 @@
   ],
   "scheme": "Ed25519 over the prefix followed by the canonical JSON; signatures are unpadded standard base64",
   "sealed_answer": {
-    "answer": "{\"act_sha256\":\"6b507d5543db1e2b9b85c75550251759385e9b592dc0200ceda5ca058d399def\",\"answered_at\":\"2026-12-22T12:01:00Z\",\"machine\":\"did:aw:2CiBHQTQi9JtNDjrBDWWzjkSfzsL\",\"outcome\":\"answered\",\"request_id\":\"6f9619ff-8b86-4011-b42d-00c04fc964ff\",\"sealed\":\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\",\"v\":1}",
+    "answer": "{\"act_sha256\":\"f278e40069d69aae1f783c1809b15efc610e1b1060907360ed8d62637699e453\",\"answered_at\":\"2026-12-22T12:01:00Z\",\"machine\":\"did:aw:2CiBHQTQi9JtNDjrBDWWzjkSfzsL\",\"outcome\":\"answered\",\"request_id\":\"6f9619ff-8b86-4011-b42d-00c04fc964ff\",\"sealed\":\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\",\"v\":1}",
     "machine_key_did": "did:key:z6Mkij11FdkRD1VWPeH2QZiJUibpZ7jurn6We4284XHBkxPk",
-    "signature_b64": "yH0uyg6uU+eZ6S0FF/eRWZ4dSI/FeZB2gSJEFhk+SKeVsz+WP0EubF7XoJnEu6x0v7JUOsDw/WIfOSdSHCrZDA"
+    "signature_b64": "WzMEkB7bg3E8YkiafhUjJL3e1NfdSXOyQ4nqc7fFWJYfCQELfIWS09xV8X7TZJQvlAo4VX+r6R5RC0eI4YkwDA"
   },
   "status": "experimental"
 }

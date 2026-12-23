@@ -180,15 +180,21 @@ func buildMachineActVector(t *testing.T) map[string]any {
 	}
 	// The sealed text is of a seal's shape only: the seal's own vector has
 	// the seal itself.
+	// It answers the machine.describe, the one of these acts with a
+	// reply_key to seal to.
+	described, _, err := SignMachineAct(ownerKey(machineActOwnerSeed), machineActDescribe())
+	if err != nil {
+		t.Fatal(err)
+	}
 	sealed, sealedSignature, err := SignMachineActAnswer(ownerKey(machineActMachineSeed), MachineActAnswer{
-		RequestID: machineActRequest, ActSHA256: MachineActSHA256(signing), Machine: machineActMachine,
+		RequestID: machineActRequest, ActSHA256: MachineActSHA256(described), Machine: machineActMachine,
 		Outcome: MachineActAnswered, Sealed: base64.RawStdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 60)), AnsweredAt: machineActNow,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return map[string]any{
-		"harness_answers": machineActHarnessAnswers(t, MachineActSHA256(signing)),
+		"harness_answers": machineActHarnessAnswers(t),
 		"sealed_answer":   map[string]any{"answer": sealed, "signature_b64": sealedSignature, "machine_key_did": ownerDID(machineActMachineSeed)},
 		"list_prefix":     MachineActListPrefix,
 		"list":            map[string]any{"statement": list, "signature_b64": listSignature, "machine_key_did": ownerDID(machineActMachineSeed)},
@@ -268,6 +274,7 @@ func TestMachineActVectorCases(t *testing.T) {
 		Negative []vectorCase `json:"negative_cases"`
 		Harness  []struct {
 			Name       string         `json:"name"`
+			Act        string         `json:"act"`
 			Answer     string         `json:"answer"`
 			Fields     map[string]any `json:"fields"`
 			Signature  string         `json:"signature_b64"`
@@ -278,6 +285,11 @@ func TestMachineActVectorCases(t *testing.T) {
 			Signature  string `json:"signature_b64"`
 			MachineKey string `json:"machine_key_did"`
 		} `json:"answer"`
+		Sealed struct {
+			Answer     string `json:"answer"`
+			Signature  string `json:"signature_b64"`
+			MachineKey string `json:"machine_key_did"`
+		} `json:"sealed_answer"`
 		List struct {
 			Statement  string `json:"statement"`
 			Signature  string `json:"signature_b64"`
@@ -333,6 +345,20 @@ func TestMachineActVectorCases(t *testing.T) {
 	if answer.RequestID != machineActRequest || answer.Machine != machineActMachine || answer.Outcome != MachineActRefused || answer.Code != MachineActReplayed {
 		t.Fatalf("the answer read as %+v", answer)
 	}
+	// The refusal answers the agent.start, and the sealed answer the
+	// machine.describe: an answer names the bytes of the act it answers.
+	digest := map[string]string{}
+	for _, act := range vector.Positive {
+		digest[act.Name] = act.SHA256
+	}
+	sealed, err := VerifyMachineActAnswer(vector.Sealed.Answer, vector.Sealed.Signature, vector.Sealed.MachineKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer.ActSHA256 != digest["agent_start"] || sealed.ActSHA256 != digest["machine_describe"] || sealed.RequestID != machineActRequest ||
+		sealed.Outcome != MachineActAnswered || sealed.Sealed == "" {
+		t.Fatalf("the answers read as %+v and %+v", answer, sealed)
+	}
 	// A harness act's answer reads as the fields the vector says it holds,
 	// and holds no other of a harness answer's fields.
 	for _, c := range vector.Harness {
@@ -352,6 +378,16 @@ func TestMachineActVectorCases(t *testing.T) {
 		}
 		if answer.Sealed != "" {
 			held["sealed"] = answer.Sealed
+		}
+		// It answers the act the vector names: that act's bytes and request.
+		answers := ""
+		for _, act := range vector.Positive {
+			if act.Name == c.Act && act.Act["request_id"] == answer.RequestID {
+				answers = act.SHA256
+			}
+		}
+		if answers == "" || answer.ActSHA256 != answers {
+			t.Fatalf("%s answers the act of digest %s, and %s has %q", c.Name, answer.ActSHA256, c.Act, answers)
 		}
 		if answer.Outcome != MachineActAnswered || !reflect.DeepEqual(held, c.Fields) {
 			t.Fatalf("%s read as %+v, holding %v, want %v", c.Name, answer, held, c.Fields)

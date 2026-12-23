@@ -196,29 +196,39 @@ func machineActHarnessMalformed() map[string]map[string]any {
 }
 
 // machineActHarnessAnswers are a machine's answers to harness acts, each
-// with the fields it holds beside those every answer has.
-func machineActHarnessAnswers(t *testing.T, actSHA256 string) []any {
+// naming the positive case it answers, whose digest and request_id it
+// carries, with the fields it holds beside those every answer has.
+func machineActHarnessAnswers(t *testing.T) []any {
 	t.Helper()
+	acts := map[string]string{}
+	for _, c := range machineActHarnessCases() {
+		signing, _, err := SignMachineAct(ownerKey(machineActOwnerSeed), c.act)
+		if err != nil {
+			t.Fatal(err)
+		}
+		acts[c.name] = MachineActSHA256(signing)
+	}
 	yes, no := true, false
 	from, end, all := int64(4096), int64(4160), int64(4160)
 	var answers []any
 	for _, c := range []struct {
 		name   string
+		act    string
 		change func(*MachineActAnswer)
 	}{
-		{"a_running_sign_in", func(a *MachineActAnswer) {
+		{"a_running_sign_in", "harness_login_status_of_a_sign_in", func(a *MachineActAnswer) {
 			a.State, a.LoginID, a.Sealed, a.From, a.End = HarnessLoginRunning, machineActLoginText, machineActSealedText, &from, &end
 		}},
-		{"an_ended_sign_in", func(a *MachineActAnswer) {
+		{"an_ended_sign_in", "harness_login_status_of_a_sign_in", func(a *MachineActAnswer) {
 			a.State, a.SignedIn, a.LoginID, a.Sealed, a.From, a.End = HarnessLoginEndedOK, &yes, machineActLoginText, machineActSealedText, &all, &all
 		}},
-		{"a_cancelled_sign_in", func(a *MachineActAnswer) {
+		{"a_cancelled_sign_in", "harness_login_cancel", func(a *MachineActAnswer) {
 			a.State, a.SignedIn, a.LoginID = HarnessLoginCancelled, &no, machineActLoginText
 		}},
-		{"a_harness_that_is_signed_in", func(a *MachineActAnswer) { a.State = HarnessSignedIn }},
+		{"a_harness_that_is_signed_in", "harness_login_status_of_a_harness", func(a *MachineActAnswer) { a.State = HarnessSignedIn }},
 	} {
 		answer := MachineActAnswer{
-			RequestID: machineActRequest, ActSHA256: actSHA256, Machine: machineActMachine,
+			RequestID: machineActRequest, ActSHA256: acts[c.act], Machine: machineActMachine,
 			Outcome: MachineActAnswered, AnsweredAt: machineActNow,
 		}
 		c.change(&answer)
@@ -234,7 +244,7 @@ func machineActHarnessAnswers(t *testing.T, actSHA256 string) []any {
 			t.Fatal(err)
 		}
 		answers = append(answers, map[string]any{
-			"name": c.name, "answer": text, "fields": fields, "signature_b64": signature, "machine_key_did": ownerDID(machineActMachineSeed),
+			"name": c.name, "act": c.act, "answer": text, "fields": fields, "signature_b64": signature, "machine_key_did": ownerDID(machineActMachineSeed),
 		})
 	}
 	return answers
