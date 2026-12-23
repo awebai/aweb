@@ -91,14 +91,21 @@ class StandingDetail(unittest.TestCase):
 
 
 # machine add on the person's computer, which has no systemd
-# (person.Dockerfile): cli/go/aweb/cmd/aweb/wake_service_test.go:308-309.
-NO_SERVICE = (
-    "Add this machine, so the agents on it act for you? [y/N] y\r\n"
-    "aweb: Error: This machine is added, but aweb could not set up its background service on it.\r\n"
+# (person.Dockerfile), as a real terminal shows it: the confirmation, then
+# the refusal as reportRefusal writes it, unprefixed, to stderr
+# (cli/go/aweb/cmd/aweb/errors.go:132-138; text pinned by
+# cli/go/aweb/cmd/aweb/wake_service_test.go:307-309).
+REFUSAL = (
+    "This machine is added, but aweb could not set up its background service on it.\r\n"
     "This machine has neither launchd nor systemd, so aweb cannot keep itself running in the background."
     " Run this in a terminal of your own and leave it open, with the full path of your Node.js in place of NODE:\r\n"
     "\r\n  aweb wake run --framework-node NODE\r\n"
 )
+CONFIRM = (
+    "Add this machine, so the agents on it act for you? aweb will also run in the background so mail"
+    " reaches them, and Claude Code will trust their folders. [y/N] y\r\n"
+)
+NO_SERVICE = CONFIRM + REFUSAL
 
 
 class AddedWithoutService(unittest.TestCase):
@@ -107,6 +114,10 @@ class AddedWithoutService(unittest.TestCase):
 
     def test_an_already_added_machine_without_one_is_accepted(self):
         out = NO_SERVICE.replace("is added", "is already added")
+        self.assertTrue(walk.added_without_service(failed(out, exit=1)))
+
+    def test_the_refusal_alone_with_lf_endings_is_accepted(self):
+        out = REFUSAL.replace("\r\n", "\n")
         self.assertTrue(walk.added_without_service(failed(out, exit=1)))
 
     def test_a_service_that_failed_otherwise_is_not(self):
@@ -120,6 +131,22 @@ class AddedWithoutService(unittest.TestCase):
         out = NO_SERVICE.replace(
             "This machine is added, but", "This machine was not added, and"
         )
+        self.assertFalse(walk.added_without_service(failed(out, exit=1)))
+
+    def test_the_refusal_followed_by_another_failure_is_not(self):
+        # Gate's PTY counterexample: the sentences inside a diagnostic,
+        # then a different machine-add failure.
+        out = (
+            NO_SERVICE + "machine add failed: the registry refused the machine's ID\r\n"
+        )
+        self.assertFalse(walk.added_without_service(failed(out, exit=1)))
+
+    def test_a_refusal_cut_before_the_manual_wake_instruction_is_not(self):
+        out = NO_SERVICE.split("\r\n\r\n  aweb wake run")[0] + "\r\n"
+        self.assertFalse(walk.added_without_service(failed(out, exit=1)))
+
+    def test_the_refusal_starting_inside_another_line_is_not(self):
+        out = CONFIRM + "diagnostic: " + REFUSAL
         self.assertFalse(walk.added_without_service(failed(out, exit=1)))
 
     def test_another_exit_status_is_not(self):

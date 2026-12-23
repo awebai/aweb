@@ -234,21 +234,30 @@ def terminal_outcome(answer):
 # machine add's refusal on a machine with neither launchd nor systemd, as the
 # person's computer is (person.Dockerfile): the machine is added and aweb
 # does not run in the background, exit 1
-# (cli/go/aweb/cmd/aweb/machine_add.go serviceNotRunning;
-# cli/go/aweb/cmd/aweb/wake_service_test.go:308-309).
-ADDED_WITHOUT_SERVICE = re.compile(
-    r"This machine is (?:already )?added, but aweb could not set up its background service on it\.\r?\n"
-    r"This machine has neither launchd nor systemd, so aweb cannot keep itself running in the background\."
+# (cli/go/aweb/cmd/aweb/machine_add.go serviceNotRunning). The whole text,
+# as cli/go/aweb/cmd/aweb/wake_service_test.go:307-309 pins it, which
+# reportRefusal writes unprefixed to stderr
+# (cli/go/aweb/cmd/aweb/errors.go:132-138).
+ADDED_WITHOUT_SERVICE = tuple(
+    f"This machine is {added}, but aweb could not set up its background service on it.\n"
+    "This machine has neither launchd nor systemd, so aweb cannot keep itself running in the"
+    " background. Run this in a terminal of your own and leave it open, with the full path of"
+    " your Node.js in place of NODE:\n\n  aweb wake run --framework-node NODE\n"
+    for added in ("added", "already added")
 )
 
 
 def added_without_service(answer):
     """Whether a terminal ANSWER is machine add's refusal on a machine
-    without a service manager, and nothing else: exit 1, no terminal error."""
-    return (
-        answer["exit"] == 1
-        and not answer["error"]
-        and ADDED_WITHOUT_SERVICE.search(answer.get("stdout") or "") is not None
+    without a service manager, and nothing else: exit 1, no terminal error,
+    and the complete refusal as the output's last block, starting at a line
+    (what comes before it is the confirmation dialogue)."""
+    if answer["exit"] != 1 or answer["error"]:
+        return False
+    out = (answer.get("stdout") or "").replace("\r\n", "\n").rstrip() + "\n"
+    return any(
+        out == refusal or out.endswith("\n" + refusal)
+        for refusal in ADDED_WITHOUT_SERVICE
     )
 
 
