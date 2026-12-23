@@ -7,15 +7,11 @@
   other key under `threads:`, is refused as every bad soul key is
   ([souls-and-instances.md](../souls-and-instances.md)). The kernel records
   the value in the home at spawn, only when the soul has the key
-<<<<<<< HEAD
   (`instance.json` `topLevelThreads`), and `oats instance upgrade --members`
   (`aweb refresh`) writes the value of the soul the home then records
   whenever the record is not it, also when the soul did not move, or takes
   the record away when that soul has no key: its plan's
   `topLevelThreads: {from, to}` ([upgrading.md](../upgrading.md)). An
-=======
-  (`instance.json` `topLevelThreads`). An
->>>>>>> origin/one-organisation
   `oats status --json` and `aweb status --json` instance row says the record
   as `topLevelThreads`; the row of a home without a record (a soul without
   the key, or a home spawned before this release) has no such key: not
@@ -44,15 +40,12 @@
 
 ## Changed
 
-<<<<<<< HEAD
 - **`aweb refresh` writes the record of top-level threads.** A home whose
   record is not what its soul says is not current: the first `aweb refresh`
   of an agent spawned before this release, whose soul has the key, stops it,
   writes the record and starts it again, also when nothing else moved. Its
   plan says `top-level threads: not recorded → true`. An agent whose soul
   has no key is not touched for it.
-=======
->>>>>>> origin/one-organisation
 - **`aweb org check` no longer says "This reads only the file."** after what
   it did not check: it now also reads the souls, from this host's cache.
 
