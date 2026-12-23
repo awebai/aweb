@@ -93,6 +93,9 @@ type SendMessageResponse struct {
 	// Result is set for a send with SettleByMessageID: SendResultSent,
 	// SendResultSentBefore or SendResultSentBeforeBodyNotCompared.
 	Result string `json:"result,omitempty"`
+	// BodyNotCompared says why, for SendResultSentBeforeBodyNotCompared: why
+	// this client could not open its own copy of the stored mail.
+	BodyNotCompared string `json:"-"`
 }
 
 func (c *Client) SendMessage(ctx context.Context, req *SendMessageRequest) (*SendMessageResponse, error) {
@@ -601,8 +604,18 @@ func (c *Client) targetForMailConversation(ctx context.Context, conversationID s
 				if target.err != nil {
 					return mailConversationTarget{}, target.err
 				}
+				// An encrypted continuation names a lone did:key participant
+				// that is a current local teammate by that did:key, so
+				// e2eeMailRecipient takes its key from the team's agent list
+				// (localTeammateByDIDKey), as the alias send does. Any other
+				// did:key goes on to the conversation's mails: a key learned from
+				// a verified envelope, or an address the registry resolves.
 				if preferAddress && target.kind == "did" && strings.HasPrefix(strings.TrimSpace(target.value), "did:key:") {
-					break
+					if _, teammate, err := c.localTeammateByDIDKey(ctx, strings.TrimSpace(target.value)); err != nil {
+						return mailConversationTarget{}, err
+					} else if !teammate {
+						break
+					}
 				}
 				return target, nil
 			}
@@ -807,6 +820,16 @@ type ConversationItem struct {
 	LastMessageFrom    string `json:"last_message_from,omitempty"`
 	LastMessagePreview string `json:"last_message_preview,omitempty"`
 	UnreadCount        int    `json:"unread_count,omitempty"`
+	// StateEvidence is the stored signed mails that hold a mail thread's
+	// state, in the thread's order, each with the status this client's own
+	// check gave it (docs/mail-and-chat.md, "A thread's state in the list").
+	// Nil says to read the thread: the service gave none, or
+	// ConversationListParams.StateEvidence did not ask for it.
+	StateEvidence *[]InboxMessage `json:"state_evidence,omitempty"`
+	// ThreadLines is the newest quiet line of each key whose newest line
+	// holds, checked like StateEvidence (docs/mail-and-chat.md, "Thread
+	// lines"). Nil: read the thread for them.
+	ThreadLines *[]InboxMessage `json:"thread_lines,omitempty"`
 }
 
 // ConversationParticipant is one participant of a conversation: its identity
@@ -827,6 +850,10 @@ type ParticipantRef struct {
 type ConversationsResponse struct {
 	Conversations []ConversationItem `json:"conversations"`
 	NextCursor    string             `json:"next_cursor,omitempty"`
+	// QuietLinesExcluded says the service left quiet thread lines out of
+	// unread_count and the last line, so a reader does not subtract them
+	// again.
+	QuietLinesExcluded bool `json:"quiet_lines_excluded,omitempty"`
 }
 
 type ConversationListParams struct {
@@ -835,6 +862,9 @@ type ConversationListParams struct {
 	ConversationType   string
 	ParticipantDID     string
 	ParticipantAddress string
+	// StateEvidence keeps each mail thread's state evidence and checks it
+	// as received mail is checked.
+	StateEvidence bool
 }
 
 func (c *Client) ListConversations(ctx context.Context, limit int) (*ConversationsResponse, error) {
@@ -866,6 +896,27 @@ func (c *Client) ListConversationsWithParams(ctx context.Context, params Convers
 	if err := c.Get(ctx, path, &out); err != nil {
 		return nil, err
 	}
+	for i := range out.Conversations {
+		item := &out.Conversations[i]
+		for _, mails := range []**[]InboxMessage{&item.StateEvidence, &item.ThreadLines} {
+			if *mails == nil {
+				continue
+			}
+			if !params.StateEvidence {
+				*mails = nil
+				continue
+			}
+			evidence := &InboxResponse{Messages: **mails}
+			c.markAuthenticatedSenderMessages(evidence)
+			if _, err := c.normalizeMailRows(ctx, evidence, "", true); err != nil {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				// Evidence that cannot be checked is none: the thread is read.
+				*mails = nil
+			}
+		}
+	}
 	return &out, nil
 }
 
@@ -882,7 +933,10 @@ type InboxParams struct {
 type MailConversationParams struct {
 	ConversationID string
 	Limit          int
-	// Cursor is a previous page's NextCursor.
+	// Order is "asc", oldest first, or "desc", newest first. Empty is the
+	// service's own order, oldest first.
+	Order string
+	// Cursor is a previous page's NextCursor, of the same order.
 	Cursor string
 	// KeepUndecryptable is as for InboxParams.
 	KeepUndecryptable bool
@@ -901,6 +955,10 @@ func (c *Client) MailConversationWithParams(ctx context.Context, p MailConversat
 	sep := "?"
 	if p.Limit > 0 {
 		path += sep + "limit=" + itoa(p.Limit)
+		sep = "&"
+	}
+	if order := strings.TrimSpace(p.Order); order != "" {
+		path += sep + "order=" + urlQueryEscape(order)
 		sep = "&"
 	}
 	if cursor := strings.TrimSpace(p.Cursor); cursor != "" {
@@ -1009,6 +1067,7 @@ func receivedMailMessage(m *InboxMessage) receivedMessage {
 		toAlias:                 m.ToAlias,
 		priority:                m.Priority,
 		timestamp:               m.CreatedAt,
+		receivedAt:              m.CreatedAt,
 		authenticatedSenderRead: m.authenticatedSenderRead,
 		messageID:               m.MessageID,
 		conversationID:          m.ConversationID,

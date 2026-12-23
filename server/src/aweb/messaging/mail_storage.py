@@ -28,6 +28,8 @@ from aweb.messaging.message_replay import (
     replay_artifact,
 )
 from aweb.messaging.sender_address import sender_address_for_storage
+from aweb.messaging.thread_evidence import record_thread_evidence, signed_fields
+from aweb.messaging.thread_lines import quiet_line_key, record_thread_line
 from aweb.messaging.thread_notices import is_thread_state_notice
 from aweb.recipient_changes import (
     ChangeTarget,
@@ -242,6 +244,23 @@ async def store_mail(db, *, message: MailStorageInput) -> StoredMail:
         from_did=message.sender.did,
         to_did=to_did,
     )
+    line_key = await quiet_line_key(
+        aweb_db,
+        fields=signed_fields(
+            {
+                "message_id": message_id,
+                "conversation_id": conversation_id,
+                "content_mode": message.content.mode,
+                "signature": message.attestation.signature,
+                "signed_payload": message.attestation.signed_payload,
+            }
+        ),
+        conversation_id=conversation_id,
+        sender_did=message.sender.did,
+        recipient_did=to_did,
+    )
+    # A quiet line is no message: it wakes nobody, as a state notice.
+    passive = notice or line_key is not None
     sender_agent_id = _optional_uuid(message.sender.agent_id, field="from_agent_id")
     recipient_agent_id = _optional_uuid(message.recipient.agent_id, field="to_agent_id")
     if sender_agent_id is not None and recipient_agent_id is not None:
@@ -259,9 +278,10 @@ async def store_mail(db, *, message: MailStorageInput) -> StoredMail:
              conversation_id, message_version, content_mode, encrypted_envelope,
              encrypted_ciphertext, encrypted_key_wraps, encrypted_ciphertext_hash, encrypted_ciphertext_size,
              encrypted_key_wraps_hash, encrypted_inner_header_hash, encrypted_suite, encrypted_signing_key_id,
-             signed_envelope_hash, id_chain, thread_state_notice, own_send)
+             signed_envelope_hash, id_chain, thread_state_notice, own_send, thread_line_key)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
-                $17, $18, $19::jsonb, $20, $21::jsonb, $22, $23, $24, $25, $26, $27, $28, $29::jsonb, $30, $31)
+                $17, $18, $19::jsonb, $20, $21::jsonb, $22, $23, $24, $25, $26, $27, $28, $29::jsonb, $30, $31,
+                $32)
         RETURNING message_id, created_at
         """,
         message_id,
@@ -305,9 +325,29 @@ async def store_mail(db, *, message: MailStorageInput) -> StoredMail:
         else None,
         notice,
         own_send,
+        line_key,
     )
     if not row:
         raise ServiceError("Failed to create message")
+    if line_key is not None:
+        await record_thread_line(
+            aweb_db,
+            conversation_id=conversation_id,
+            key=line_key,
+            message_id=row["message_id"],
+            created_at=row["created_at"],
+        )
+    await record_thread_evidence(
+        aweb_db,
+        {
+            "message_id": row["message_id"],
+            "conversation_id": conversation_id,
+            "created_at": row["created_at"],
+            "content_mode": message.content.mode,
+            "signature": message.attestation.signature,
+            "signed_payload": message.attestation.signed_payload,
+        },
+    )
 
     changes: list[ChangeTarget] = []
     if conversation_id is not None and message.local_team_id:
@@ -336,7 +376,7 @@ async def store_mail(db, *, message: MailStorageInput) -> StoredMail:
                     )
                 )
     wake_dids = tuple(did for did in message.recipient.wake_dids if did)
-    if not notice:
+    if not passive:
         changes.extend(
             did_change_targets(
                 wake_dids,
@@ -347,6 +387,6 @@ async def store_mail(db, *, message: MailStorageInput) -> StoredMail:
             )
         )
     await append_change_targets(aweb_db, changes)
-    if not notice:
+    if not passive:
         record_did_wakes(wake_dids, "mail")
     return StoredMail(UUID(str(row["message_id"])), row["created_at"])

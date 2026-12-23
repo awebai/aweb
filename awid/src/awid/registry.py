@@ -3553,6 +3553,28 @@ class CachedRegistryClient(RegistryClient):
         """Read the complete revocation set under the documented freshness and outage-grace bounds."""
         return await self._cached_team_revocations(domain, name)
 
+    async def get_team_revocations_fresh(self, domain: str, name: str) -> set[str]:
+        """Read the complete live revocation set; propagate any registry failure.
+
+        The completed read also becomes the cached set, as get_team_fresh's
+        does, so a cached read that follows it asks the registry nothing.
+        """
+        registry_url = await self._registry_url_for_domain(domain)
+        scan_started = _cache_now()
+        revoked = (
+            await self._scan_team_revocations(domain, name, registry_url=registry_url)
+        ).certificate_ids
+        await self._write_cache_entry(
+            self._team_revocations_cache_key(domain, name, registry_url=registry_url),
+            value=revoked,
+            ttl_seconds=_TEAM_REVOCATIONS_CACHE_TTL_SECONDS,
+            encode=sorted,
+            retention_seconds=_TEAM_REVOCATIONS_CACHE_TTL_SECONDS
+            + _TEAM_REVOCATIONS_OUTAGE_GRACE_SECONDS,
+            fetched_at=scan_started,
+        )
+        return revoked
+
     async def get_team_revocations_for_certificates(
         self,
         domain: str,

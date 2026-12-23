@@ -8,6 +8,9 @@ from .errors import Refused
 # The stages a head declaring none of its own runs: every aweb head before installed-journeys.
 STAGES = ("static", "checks", "user-paths", "unit", "artifacts", "integration")
 INSTALLED = "installed-journeys"
+GATE_COMMAND = "make candidate-gate"
+STAGE_SELECTOR = "AWEB_CANDIDATE_STAGES="
+CASE_SELECTOR = "AWEB_GATE_INSTALLED_CASE="
 # Every stage any head may declare, in the order a head declares them.
 KNOWN_STAGES = (
     "static",
@@ -105,14 +108,31 @@ def command(*, stages=None, focused=None, intent="branch", head=STAGES, named=()
         validate_command(focused)
         return focused
     if stages is None:
-        return "make candidate-gate"
+        return GATE_COMMAND
     names = stages.split()
     allowed = {*head, *named}
     if not names or names != [x for x in KNOWN_STAGES if x in allowed and x in names]:
         raise Refused("unknown, duplicate or out-of-order gate stages")
-    return (
-        "AWEB_CANDIDATE_STAGES=" + shlex.quote(" ".join(names)) + " make candidate-gate"
-    )
+    return STAGE_SELECTOR + shlex.quote(" ".join(names)) + " " + GATE_COMMAND
+
+
+def invocation_stages(invocation):
+    """Read a stock candidate invocation: () for the full gate, None for a focused command."""
+    try:
+        words = shlex.split(invocation or "")
+    except ValueError:
+        return None
+    if words and words[0].startswith(CASE_SELECTOR):
+        words = words[1:]
+    if words == GATE_COMMAND.split():
+        return ()
+    if (
+        words
+        and words[0].startswith(STAGE_SELECTOR)
+        and words[1:] == GATE_COMMAND.split()
+    ):
+        return tuple(words[0].removeprefix(STAGE_SELECTOR).split())
+    return None
 
 
 # The installed lane's own case list, which its gate also checks the selection against.
@@ -130,4 +150,4 @@ def one_case(invocation, case, read):
     cases = re.findall(r'"([a-z0-9]+)"', listed[1]) if listed else []
     if case not in cases:
         raise Refused(f"--installed-case {case!r} is not one of the head's {cases}")
-    return f"AWEB_GATE_INSTALLED_CASE={case} {invocation}"
+    return f"{CASE_SELECTOR}{case} {invocation}"

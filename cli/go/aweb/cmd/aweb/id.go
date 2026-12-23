@@ -10,6 +10,7 @@ func newIDCommand() *cobra.Command {
 	id.AddCommand(newIDTeamCommand())
 	id.AddCommand(newIDNamespaceCommand())
 	id.AddCommand(newIDCreateCmd())
+	id.AddCommand(newIDRevokeCmd())
 	id.AddCommand(newIDEncryptionKeyCommand())
 	id.AddCommand(newIDGrantCommand())
 	id.AddCommand(newIDChildCommand())

@@ -72,44 +72,22 @@ func TestStandingParticipantMailChanges(t *testing.T) {
 	agent := func(args ...string) commandRun {
 		return run(append([]string{"--identity-home", seat.Root, "mail"}, args...)...)
 	}
-	var openAfter func(p *personSelection, lifetime time.Duration, after string) *participantStream
-	openAfter = func(p *personSelection, lifetime time.Duration, after string) *participantStream {
+	open := func(p *personSelection, lifetime time.Duration) *participantStream {
 		t.Helper()
 		m, err := personMessaging(ctx, p, team, "standing participant mail changes")
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer m.Close()
-		for attempt := 0; attempt < 3; attempt++ {
-			stream, err := m.Client.Client.OpenMailChanges(ctx, time.Now().Add(lifetime), after)
-			if err != nil {
-				t.Fatal(err)
-			}
-			event, err := nextParticipantChange(t, stream)
-			if err == nil && event.Event == "ready" && event.Data == "{}" {
-				t.Cleanup(func() { _ = stream.Close() })
-				return &participantStream{SSEStream: stream, cursor: after, reopen: func(cursor string) *participantStream {
-					return openAfter(p, lifetime, cursor)
-				}}
-			}
-			_ = stream.Close()
-			if err != nil || event.Event != "verification_unavailable" {
-				t.Fatalf("ready: %+v, %v", event, err)
-			}
-			// A different person's immediately preceding hint can use the
-			// team read budget. Reopen after backoff, as the adapter does.
-			select {
-			case <-ctx.Done():
-				t.Fatal(ctx.Err())
-			case <-time.After(time.Second):
-			}
+		stream, err := m.Client.Client.OpenMailChanges(ctx, time.Now().Add(lifetime), "")
+		if err != nil {
+			t.Fatal(err)
 		}
-		t.Fatal("standing participant stream never became ready")
-		return nil
-	}
-	open := func(p *personSelection, lifetime time.Duration) *participantStream {
-		t.Helper()
-		return openAfter(p, lifetime, "")
+		t.Cleanup(func() { _ = stream.Close() })
+		if event, err := nextParticipantChange(t, stream); err != nil || event.Event != "ready" || event.Data != "{}" {
+			t.Fatalf("ready: %+v, %v", event, err)
+		}
+		return &participantStream{stream}
 	}
 
 	changes := open(alice, time.Minute)
@@ -315,6 +293,7 @@ func TestStandingParticipantMailChanges(t *testing.T) {
 				}
 				return nil
 			},
+			nil,
 		)
 	}()
 	select {
@@ -356,10 +335,11 @@ func TestStandingParticipantMailChanges(t *testing.T) {
 			statusReads++
 		}
 	}
-	if statusReads != 3 {
-		t.Fatalf("replay made %d team certificate status reads, want 1 for readiness and 1 per hint", statusReads)
+	// The stream decides membership as a signed request does and makes no
+	// registry read of its own for readiness or a hint (Juan, 23 Dec 2026).
+	if statusReads != 0 {
+		t.Fatalf("replay made %d team certificate status reads, want none", statusReads)
 	}
-	t.Logf("two replayed hints used %d fresh certificate status reads including readiness", statusReads)
 }
 
 // An agent writes to its person by stable ID: `aweb mail send --to-did`, and
@@ -403,8 +383,7 @@ func TestAgentMailByIDReachesThePersonsChangeStream(t *testing.T) {
 	}
 
 	alice := noKeychain(t, founder.ID, founder.Domain, &bytes.Buffer{})
-	var open func(after string) *participantStream
-	open = func(after string) *participantStream {
+	open := func(after string) *participantStream {
 		t.Helper()
 		m, err := personMessaging(ctx, alice, team, "agent mail by ID")
 		if err != nil {
@@ -419,7 +398,7 @@ func TestAgentMailByIDReachesThePersonsChangeStream(t *testing.T) {
 		if event, err := nextParticipantChange(t, stream); err != nil || event.Event != "ready" || event.Data != "{}" {
 			t.Fatalf("ready: %+v, %v", event, err)
 		}
-		return &participantStream{SSEStream: stream, cursor: after, reopen: open}
+		return &participantStream{stream}
 	}
 	changes := open("")
 
@@ -460,45 +439,22 @@ func expectParticipantHint(t *testing.T, stream *awid.SSEStream, expected thread
 	checkParticipantHint(t, event, expected)
 }
 
-// A person's passive change stream kept as the mail watch keeps one: it
-// remembers the last cursor the stream gave. The service bounds fresh status
-// reads per team (aweb.messaging.mail_changes.MailChangeReadBudget), so when
-// other people's hints have spent the team's reads it ends a stream with
-// verification_unavailable instead of waiting. The client then reopens after
-// its last cursor (docs/mail-and-chat.md) and the hint arrives there.
-type participantStream struct {
-	*awid.SSEStream
-	cursor string
-	reopen func(after string) *participantStream
-}
+// A person's passive change stream read for its hints: positions between
+// them (reset, cursor) are passed over.
+type participantStream struct{ *awid.SSEStream }
 
 func (s *participantStream) expectHint(t *testing.T, expected threadRun) {
 	t.Helper()
-	for attempt := 0; ; attempt++ {
-		timer := time.AfterFunc(8*time.Second, func() { _ = s.Close() })
-		event, err := s.Next()
-		for err == nil && (event.Event == "reset" || event.Event == "cursor") {
-			var position awid.MailChange
-			if json.Unmarshal([]byte(event.Data), &position) != nil || position.Cursor == "" {
-				timer.Stop()
-				t.Fatalf("%s without a cursor: %+v", event.Event, event)
-			}
-			s.cursor = position.Cursor
-			event, err = s.Next()
-		}
-		timer.Stop()
-		if err == nil && event.Event == "verification_unavailable" && attempt < 3 && s.cursor != "" {
-			t.Logf("the team's status reads were spent; reopening after the last cursor for %s", expected.MessageID)
-			_ = s.Close()
-			*s = *s.reopen(s.cursor)
-			continue
-		}
-		if err != nil || event.Event != "mail_change" {
-			t.Fatalf("mail_change for %s: %+v %v", expected.MessageID, event, err)
-		}
-		s.cursor = checkParticipantHint(t, event, expected)
-		return
+	timer := time.AfterFunc(8*time.Second, func() { _ = s.Close() })
+	defer timer.Stop()
+	event, err := s.Next()
+	for err == nil && (event.Event == "reset" || event.Event == "cursor") {
+		event, err = s.Next()
 	}
+	if err != nil || event.Event != "mail_change" {
+		t.Fatalf("mail_change for %s: %+v %v", expected.MessageID, event, err)
+	}
+	checkParticipantHint(t, event, expected)
 }
 
 func checkParticipantHint(t *testing.T, event *awid.SSEEvent, expected threadRun) string {
