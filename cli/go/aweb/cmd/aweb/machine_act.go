@@ -60,7 +60,12 @@ var machineActSeatRefusals = map[string]bool{
 	"invitation_expired": true, "invitation_revoked": true, "invitation_unknown": true, "invitation_already_accepted": true,
 	"name_taken": true, "seat_key_already_a_member": true, "not_the_bound_machine": true, "statement_stale": true,
 	"commitment_mismatch": true, "human_condition_mismatch": true, "team_not_in_service_custody": true,
-	"evidence_unavailable": true, "admission_refused": true,
+	"evidence_unavailable": true,
+	// What the service could not accept of what this client sent.
+	"malformed": true, "request_unauthenticated": true, "possession_unproved": true,
+	// The client's own: the service answered the seat's admission as refused,
+	// with no code (seatAdmissionRefused).
+	seatAdmissionRefused: true,
 }
 
 // signedMachineAct is an act as the service carries it: the canonical JSON

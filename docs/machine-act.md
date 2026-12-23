@@ -223,7 +223,8 @@ machine is retried.
 | `not_the_bound_machine` | the service does not hold the invitation for this machine and this act, under the machine's current key | the same answer unless what the service holds of the machine has changed |
 | `human_condition_mismatch`, `commitment_mismatch` | the owner or the seat is not the one the invitation was made for | the same answer unless what the service holds of them has changed |
 | `team_not_in_service_custody` | the service does not hold the team's key | the same answer: the holder of the team's key admits its seats |
-| `admission_refused` | the service named an admission and refused it, with no code | the same answer |
+| `malformed`, `request_unauthenticated`, `possession_unproved` | the service could not accept what the seat's client sent it | the same answer: a defect of the client, to report |
+| `admission_refused` | the client's own code, not the service's: the service answered the seat's admission as refused, and gave no code | the same answer |
 
 ## The answer
 
