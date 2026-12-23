@@ -199,9 +199,22 @@ async def test_a_holder_that_changed_after_the_read_keeps_its_name(env, monkeypa
     async def read_then_change(db, registry_client, **scope):
         holder = await read(db, registry_client, **scope)
         assert holder is not None
-        await db.execute(
-            "UPDATE {{tables.agents}} SET certificate_id = 'reissued' WHERE agent_id = $1",
-            holder.agent_id,
+        # The holder connects under a new certificate before the lock.
+        await connect.connect_agent(
+            db=db,
+            cert_info={
+                "team_id": TEAM,
+                "alias": NAME,
+                "did_key": old.did_key,
+                "identity_scope": "local",
+                "certificate_id": "reissued",
+            },
+            team_did_key=env.team_did,
+            hostname="",
+            workspace_path="",
+            repo_origin="",
+            human_name="",
+            agent_type="agent",
         )
         return holder
 
