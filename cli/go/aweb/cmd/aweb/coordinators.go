@@ -24,6 +24,7 @@ const (
 	codeNotACoordinator    = "not_a_coordinator"
 	codeNotAnAgent         = "not_an_agent"
 	codeNotInAnOrg         = "not_in_an_organization"
+	codeTeamUnknown        = "team_unknown"
 	codeLineThreadInvalid  = "line_thread_invalid"
 	coordinatorReadDefault = 200
 )
@@ -36,7 +37,7 @@ func newCoordinatorsCommand() *cobra.Command {
 		Use:   "coordinators",
 		Short: "What each coordinator of the organization took, and the one that is kept warm",
 		Long: "The channel of the organization's coordinators: the agents that hold top-level threads with a person.\n" +
-			"Run each command from an agent's home, as that agent. Each takes --json.\n\n" +
+			"Run each command from an agent's home, as that agent; only warm --dir is also for another program. Each takes --json.\n\n" +
 			"  aweb coordinators post \"<line>\" [--thread <conversation_id>] [--task <slug>] [--done]\n" +
 			"      say in one line what you took, or with --done what you no longer hold\n" +
 			"  aweb coordinators read [--all] [--limit n]\n" +
@@ -45,6 +46,9 @@ func newCoordinatorsCommand() *cobra.Command {
 			"      who holds what now\n" +
 			"  aweb coordinators warm [--ensure]\n" +
 			"      the coordinator that runs and waits for the person's next new message; --ensure starts one when there is none\n" +
+			"  aweb coordinators warm --dir <organization's directory> --team <team>\n" +
+			"      the same read for a program that is no agent; it starts no agent. A program in the directory can run as you:\n" +
+			"      give one that you trust, as for aweb status, and never one from a request\n" +
 			"  aweb coordinators take \"<line>\" [--thread <conversation_id>] [--task <slug>]\n" +
 			"      post what you took, and start the next warm coordinator",
 	}
@@ -54,9 +58,12 @@ func newCoordinatorsCommand() *cobra.Command {
 }
 
 // coordinator is the agent that runs the command, and the channel of its
-// organisation.
+// organisation. A read for a team that no agent runs (folderCoordinator) has
+// no record and no home.
 type coordinator struct {
 	record *agentRecord
+	// team is the team's name in the organisation's file: the agent's own.
+	team string
 	// home is the agent's own home, folder the organisation's, and dir the
 	// channel's folder in it.
 	home, folder, dir string
@@ -87,7 +94,25 @@ func selectedCoordinator(cmd *cobra.Command) (*coordinator, error) {
 		return nil, refuse(codeNotInAnOrg, "%s is an agent of no organization's directory (the one that holds %s), so it has no coordinators' channel", record.Instance, orgDefinitionFile)
 	}
 	dir := filepath.Join(folder, coordinatorsDir)
-	return &coordinator{record: record, home: filepath.Dir(seat.Root), folder: folder, dir: dir, store: coordinatorFile{dir}}, nil
+	return &coordinator{record: record, team: strings.TrimSpace(record.DefaultTeam.Label), home: filepath.Dir(seat.Root), folder: folder, dir: dir, store: coordinatorFile{dir}}, nil
+}
+
+// folderCoordinator is the channel of the organisation whose directory is
+// folder, for a read of team by a caller that is no agent. It reads no
+// identity. What such a caller sees is what the files' modes and `aweb status`
+// give it already.
+func folderCoordinator(folder, team string) (*coordinator, error) {
+	folder, err := filepath.Abs(folder)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(filepath.Join(folder, orgDefinitionFile)); errors.Is(err, fs.ErrNotExist) {
+		return nil, refuse(codeNotInAnOrg, "%s is no organization's directory: it holds no %s", folder, orgDefinitionFile)
+	} else if err != nil {
+		return nil, err
+	}
+	dir := filepath.Join(folder, coordinatorsDir)
+	return &coordinator{team: team, folder: folder, dir: dir, store: coordinatorFile{dir}}, nil
 }
 
 // lineFlags are the flags of a line.

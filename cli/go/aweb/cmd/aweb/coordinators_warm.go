@@ -66,11 +66,15 @@ var warmNameSuffix = func() (string, error) {
 
 func newCoordinatorsWarmCommand() *cobra.Command {
 	var ensure bool
+	var dir string
 	command := &cobra.Command{
-		Use:   "warm [--ensure]",
+		Use:   "warm [--ensure | --dir <directory> --team <team>]",
 		Short: "The coordinator that runs and waits for the person's next new message",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if cmd.Flags().Changed("dir") {
+				return warmOfTeam(cmd, dir, ensure)
+			}
 			c, err := selectedCoordinator(cmd)
 			if err != nil {
 				return err
@@ -80,11 +84,7 @@ func newCoordinatorsWarmCommand() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				if jsonOutput(cmd) {
-					return json.NewEncoder(cmd.OutOrStdout()).Encode(now.answer())
-				}
-				_, err = io.WriteString(cmd.OutOrStdout(), now.said())
-				return err
+				return now.write(cmd, "your team")
 			}
 			ensured, err := c.ensureWarm(cmd.Context(), false)
 			if err != nil {
@@ -98,7 +98,45 @@ func newCoordinatorsWarmCommand() *cobra.Command {
 		},
 	}
 	command.Flags().BoolVar(&ensure, "ensure", false, "Start one when there is none and the organization's file names its soul")
+	command.Flags().StringVar(&dir, "dir", "", "Read for the --team of the organization in this directory, which you trust, as no agent")
 	return command
+}
+
+// warmOfTeam answers `warm --dir <directory> --team <team>`: who the warm
+// coordinator of that team is, for a caller that is no agent. It reads no
+// identity, starts no agent, and writes nothing in dir. The caller trusts dir,
+// as for `aweb status`: the framework's status runs the session provider that
+// an agent's home in it records.
+func warmOfTeam(cmd *cobra.Command, dir string, ensure bool) error {
+	if ensure || cmd.Flags().Changed("identity-home") {
+		return usage("--dir reads as no agent: it goes with --team, and not with --ensure or --identity-home, which are an agent's")
+	}
+	named, err := cmd.Flags().GetString("team")
+	if err != nil {
+		return err
+	}
+	team, domain, qualified := strings.Cut(strings.TrimSpace(named), ":")
+	if dir == "" || team == "" {
+		return usage("usage: aweb coordinators warm --dir <the organization's directory> --team <a team's name in its %s>", orgDefinitionFile)
+	}
+	c, err := folderCoordinator(dir, team)
+	if err != nil {
+		return err
+	}
+	definition, err := c.definition(cmd.Context())
+	if err != nil {
+		return err
+	}
+	// An agent's team is in the file, or was. A name that a program gives and
+	// that is not there is a mistake, never "off".
+	if (qualified && domain != definition.Organization) || !slices.ContainsFunc(definition.Teams, func(t orgTeam) bool { return t.Name == team }) {
+		return refuse(codeTeamUnknown, "%s names no team %q", filepath.Join(c.folder, orgDefinitionFile), named)
+	}
+	now, err := c.warmNowOf(cmd.Context(), definition)
+	if err != nil {
+		return err
+	}
+	return now.write(cmd, "team "+team)
 }
 
 func newCoordinatorsTakeCommand() *cobra.Command {
@@ -183,27 +221,55 @@ func (w warmNow) answer() map[string]any {
 	return map[string]any{"warm": nil, "why": "none"}
 }
 
-func (w warmNow) said() string {
+// said is the text of `warm`; team is how it names the team.
+func (w warmNow) said(team string) string {
 	switch {
 	case w.warm != nil:
 		return fmt.Sprintf("The warm coordinator is %s (%s).\n", w.warm.Agent, stateWord(w.warm.State))
 	case w.soul == "":
-		return "off: " + orgDefinitionFile + " names no warm-coordinator for your team, so none is started.\n"
+		return "off: " + orgDefinitionFile + " names no warm-coordinator for " + team + ", so none is started.\n"
 	case w.earlier != nil:
 		return fmt.Sprintf("There is no warm coordinator: %s is %s.\n", w.earlier.Agent, stateWord(w.earlier.State))
 	}
 	return "There is no warm coordinator.\n"
 }
 
+// write writes the answer of `warm` as cmd was asked for it; team is how the
+// text names the team.
+func (w warmNow) write(cmd *cobra.Command, team string) error {
+	if jsonOutput(cmd) {
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(w.answer())
+	}
+	_, err := io.WriteString(cmd.OutOrStdout(), w.said(team))
+	return err
+}
+
 // warmEnsured is what `warm --ensure` did.
 type warmEnsured struct {
 	warmNow
 	started bool
+	// launch is the launch configuration that the start named, "" for none.
+	launch string
+}
+
+// startedAgent is the agent that a start made. LaunchConfig is null when the
+// start named no launch configuration, so that such a start is seen: the agent
+// then has its soul's `launch:` and the machine's default (warmLaunch).
+type startedAgent struct {
+	warmAgent
+	LaunchConfig *string `json:"launch_config"`
 }
 
 func (w warmEnsured) answer() map[string]any {
 	answer := w.warmNow.answer()
 	answer["started"] = w.started
+	if w.started {
+		agent := startedAgent{warmAgent: *w.warm}
+		if w.launch != "" {
+			agent.LaunchConfig = &w.launch
+		}
+		answer["warm"] = agent
+	}
 	if w.earlier != nil {
 		answer["earlier"] = w.earlier
 	}
@@ -212,9 +278,13 @@ func (w warmEnsured) answer() map[string]any {
 
 func (w warmEnsured) said() string {
 	if !w.started {
-		return w.warmNow.said()
+		return w.warmNow.said("your team")
 	}
-	said := fmt.Sprintf("Started the warm coordinator %s (%s).\n", w.warm.Agent, stateWord(w.warm.State))
+	launch := "no named launch configuration"
+	if w.launch != "" {
+		launch = "the launch configuration " + w.launch
+	}
+	said := fmt.Sprintf("Started the warm coordinator %s (%s), with %s.\n", w.warm.Agent, stateWord(w.warm.State), launch)
 	if w.earlier != nil {
 		said += w.earlier.retireIt() + ".\n"
 	}
@@ -232,16 +302,25 @@ func (w warmAgent) retireIt() string {
 // is the agent of the record while it exists, runs (or its state is not
 // known, or its start is on its way), is not being retired, and took nothing.
 func (c *coordinator) warmNow(ctx context.Context) (warmNow, error) {
-	soul, err := c.warmSoul(ctx)
-	if err != nil || soul == "" {
+	definition, err := c.definition(ctx)
+	if err != nil {
 		return warmNow{}, err
+	}
+	return c.warmNowOf(ctx, definition)
+}
+
+// warmNowOf is warmNow with the organisation's file as it was read.
+func (c *coordinator) warmNowOf(ctx context.Context, definition *orgDefinition) (warmNow, error) {
+	soul := definition.warmSoul(c.team)
+	if soul == "" {
+		return warmNow{}, nil
 	}
 	now := warmNow{soul: soul}
 	records, err := readWarmRecords(c.dir)
 	if err != nil {
 		return warmNow{}, err
 	}
-	record, recorded := records.Teams[c.team()]
+	record, recorded := records.Teams[c.team]
 	if !recorded {
 		return now, nil
 	}
@@ -271,26 +350,29 @@ func (c *coordinator) warmNow(ctx context.Context) (warmNow, error) {
 	return now, nil
 }
 
-func (c *coordinator) team() string { return strings.TrimSpace(c.record.DefaultTeam.Label) }
-
-// warmSoul is the soul that the organisation's file names for the warm
-// coordinator of the agent's team, or "" when it names none.
-func (c *coordinator) warmSoul(ctx context.Context) (string, error) {
+// definition is the organisation's file, which must be valid.
+func (c *coordinator) definition(ctx context.Context) (*orgDefinition, error) {
 	path := filepath.Join(c.folder, orgDefinitionFile)
 	source, err := os.ReadFile(path)
 	definition, problems, err := readOrgDefinitionOf(ctx, source, err)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if definition == nil {
-		return "", refuse("definition_invalid", "%s is not valid (%s): run aweb org check in its directory", path, howMany(len(problems), "problem"))
+		return nil, refuse("definition_invalid", "%s is not valid (%s): run aweb org check in its directory", path, howMany(len(problems), "problem"))
 	}
-	for _, team := range definition.Teams {
-		if team.Name == c.team() && team.WarmCoordinator != nil {
-			return *team.WarmCoordinator, nil
+	return definition, nil
+}
+
+// warmSoul is the soul that the file names for the warm coordinator of the
+// team called name, or "" when it names none.
+func (d *orgDefinition) warmSoul(name string) string {
+	for _, team := range d.Teams {
+		if team.Name == name && team.WarmCoordinator != nil {
+			return *team.WarmCoordinator
 		}
 	}
-	return "", nil
+	return ""
 }
 
 // ensureWarm starts a warm coordinator when the organisation's file names its
@@ -310,8 +392,8 @@ func (c *coordinator) ensureWarm(ctx context.Context, mine bool) (ensured warmEn
 	if err != nil {
 		return warmEnsured{}, err
 	}
-	if mine && records.Teams[c.team()].Agent == c.record.Instance {
-		delete(records.Teams, c.team())
+	if mine && records.Teams[c.team].Agent == c.record.Instance {
+		delete(records.Teams, c.team)
 		if err := records.write(c.dir); err != nil {
 			return warmEnsured{}, err
 		}
@@ -320,7 +402,8 @@ func (c *coordinator) ensureWarm(ctx context.Context, mine bool) (ensured warmEn
 	if err != nil || now.soul == "" || now.warm != nil {
 		return warmEnsured{warmNow: now}, err
 	}
-	name, err := c.startWarm(ctx, records, now.soul, lock.HeldBy)
+	launch := c.warmLaunch(now.soul)
+	name, err := c.startWarm(ctx, records, now.soul, launch, lock.HeldBy)
 	if err != nil {
 		if now.earlier != nil {
 			err = fmt.Errorf("%w. %s", err, now.earlier.retireIt())
@@ -337,7 +420,7 @@ func (c *coordinator) ensureWarm(ctx context.Context, mine bool) (ensured warmEn
 			}
 		}
 	}
-	return warmEnsured{warmNow: now, started: true}, nil
+	return warmEnsured{warmNow: now, started: true, launch: launch}, nil
 }
 
 // warmLaunch is the launch configuration that a start of soul names: the one
@@ -355,12 +438,13 @@ func (c *coordinator) warmLaunch(soul string) string {
 }
 
 // startWarm starts an agent of soul under a new name, as `aweb spawn` does,
-// at the top level and with the launch that warmLaunch names, and records it.
+// at the top level and with the launch configuration launch ("": it names
+// none), and records it.
 // It is recorded before its start, and the start holds the warm lock too
 // (held): when this command is ended in the start, which then goes on without
 // it, the next one waits for the start and finds its agent. A record of a start
 // that failed names no agent that runs.
-func (c *coordinator) startWarm(ctx context.Context, records warmRecords, soul string, held func(*exec.Cmd)) (string, error) {
+func (c *coordinator) startWarm(ctx context.Context, records warmRecords, soul, launch string, held func(*exec.Cmd)) (string, error) {
 	framework, err := foregroundFramework()
 	if err != nil {
 		return "", refuse(codeFrameworkRefused, "%v", err)
@@ -385,12 +469,12 @@ func (c *coordinator) startWarm(ctx context.Context, records warmRecords, soul s
 		}
 		// A soul of a file may be named with its repository: <repository>/<soul>.
 		name := soul[strings.LastIndex(soul, "/")+1:] + "-" + suffix
-		records.Teams[c.team()] = warmRecord{Agent: name, Soul: soul, At: coordinatorsNow().UTC().Truncate(time.Second).Format(time.RFC3339)}
+		records.Teams[c.team] = warmRecord{Agent: name, Soul: soul, At: coordinatorsNow().UTC().Truncate(time.Second).Format(time.RFC3339)}
 		if err := records.write(c.dir); err != nil {
 			return "", err
 		}
-		args := []string{"spawn", soul, "--team", c.team(), "--name", name, "--task-file", task.Name(), "--dir", c.folder, "--json"}
-		if launch := c.warmLaunch(soul); launch != "" {
+		args := []string{"spawn", soul, "--team", c.team, "--name", name, "--task-file", task.Name(), "--dir", c.folder, "--json"}
+		if launch != "" {
 			args = append(args, "--launch-config", launch)
 		}
 		start := exec.CommandContext(ctx, interpreter.Path, append([]string{proof.Launcher}, args...)...)
