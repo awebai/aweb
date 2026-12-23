@@ -41,12 +41,15 @@ Many companies add the domain themselves; there, enter only `aweb` and
 
 ## 2. Start the services
 
-On your server, get aweb:
+On your server, get this version of aweb, 1.27.58:
 
 ```sh
-git clone -b one-organisation https://github.com/awebai/aweb.git
+git clone -b own-servers-v1.27.58 https://github.com/awebai/aweb.git
 cd aweb/server
 ```
+
+Each version has a tag like this one. [Later: a new version](#later-a-new-version)
+says how to move to a newer one.
 
 Write the settings, with your own domain in the first two lines. The last two
 make passwords that you never need to type:
@@ -375,44 +378,93 @@ certificate. aweb.ai's is.
 ## Keep a copy of the server
 
 On the server, in `aweb/server`, this writes your organization's records and
-mail to `aweb.sql`, and the registry's key to `standing.pem`:
+mail to `aweb.sql`, the registry's key to `standing.pem`, and the version the
+server runs to `version`:
 
 ```sh
 umask 077
 docker compose exec -T postgres pg_dump -U aweb aweb > aweb.sql
 docker compose cp awid:/run/registry-key/standing.pem standing.pem
+git describe --tags --match 'own-servers-v*' --always --abbrev=40 > version
 ```
 
-Keep both, and `.env`, somewhere else, and private. The keys of your
+Keep these three, and `.env`, somewhere else, and private. The keys of your
 organization are on your own computer, and step 3 of the other guide says how
 to keep a copy.
 
 ## If you lose the server
 
 Point the two DNS records at a new server. On it, get aweb as in step 2, and
-put your copies of `.env`, `aweb.sql` and `standing.pem` in `aweb/server`.
-Do not write a new `.env`. There, run:
+put your copies of `.env`, `aweb.sql`, `standing.pem` and `version` in
+`aweb/server`. Do not write a new `.env`. There, run this. Its first line
+moves to the version your copy came from, because a copy only goes back into
+that version:
 
 ```sh
+git checkout "$(cat version)" &&
 docker compose up -d --wait postgres &&
 docker compose exec -T postgres psql -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -U aweb aweb < aweb.sql &&
 docker compose run --rm -T --no-deps --entrypoint sh registry-key -c 'umask 077; cat > /keys/standing.pem; chown 1001:1001 /keys/standing.pem' < standing.pem &&
 docker compose up --build -d
 ```
 
-Then check the services as in step 3.
+Then check the services as in step 3. If there is a newer version, move to
+it afterwards, as in [Later: a new version](#later-a-new-version).
 
 The copy brings back any agent you removed after making it. Remove those
 again.
 
 ## Later: a new version
 
-On the server, in `aweb/server`:
+A new version changes your database as it starts, and the version you had
+cannot use the changed database. So take a copy first: it is how you go back.
+
+Before you start, read this section in the new version's guide. If the new
+version needs a new setting or step, it says so here. The newest version's
+tag is the last line of:
 
 ```sh
-git pull
+git fetch --tags && git tag -l 'own-servers-v*' --sort=v:refname
+```
+
+First take a copy, as in [Keep a copy of the server](#keep-a-copy-of-the-server).
+If you give your people IDs, also take the copy in
+[Keep a copy of the key holder](#keep-a-copy-of-the-key-holder). Keep these
+until the new version has run for a while.
+
+Then move to the new version and start it. On the server, in `aweb/server`,
+with its tag in place of `NEW-TAG`:
+
+```sh
+git checkout NEW-TAG
 docker compose up --build -d
 ```
 
-Then check that the server's log says `Member standing's clock is trusted`, as
-in step 3.
+Check the services as in [step 3](#3-check-them), including the line
+`Member standing's clock is trusted`. Then check, on your own computer, that
+`aweb mail inbox` still shows your mail.
+
+### If the new version does not work
+
+Go back to the version you had and put your copy back. The copy you took
+before moving names that version, in `version`. On the server, in
+`aweb/server`:
+
+```sh
+docker compose stop &&
+git checkout "$(cat version)" &&
+docker compose up -d --wait postgres &&
+docker compose exec -T postgres dropdb -h 127.0.0.1 -U aweb --force aweb &&
+docker compose exec -T postgres createdb -h 127.0.0.1 -U aweb aweb &&
+docker compose exec -T postgres psql -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -U aweb aweb < aweb.sql &&
+docker compose up --build -d
+```
+
+If you give your people IDs, put the key holder's copy back too, with the
+first command in
+[If the key holder's key is lost or stolen](#if-the-key-holders-key-is-lost-or-stolen),
+the one that restores the copy. Do not replace its key. Then check the
+services as in step 3.
+
+Anything done after the copy, such as mail sent, people invited or agents
+added or removed, is gone. Do it again.
