@@ -1,6 +1,7 @@
 package main
 
 import (
+	"regexp"
 	"strings"
 	"unicode"
 
@@ -16,6 +17,9 @@ import (
 
 // droppedReasonMax is the longest reason, in code points.
 const droppedReasonMax = 120
+
+// taskSlug is the form of a `task: ` line's slug.
+var taskSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 
 // threadDropped is a thread's newest counted dropped line: why its matter was
 // dropped, and the mail that says it.
