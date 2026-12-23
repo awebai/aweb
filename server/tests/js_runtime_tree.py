@@ -16,10 +16,13 @@ xdist_worker_index = runpy.run_path(
     str(Path(__file__).with_name("worker_services.py"))
 )["xdist_worker_index"]
 
+# Every path a test reads from a worker tree must be under PACKAGES or in
+# FILES: tests/test_js_runtime_tree.py checks it.
 PACKAGES = ("packages/channel-core", "packages/channel", "packages/pi-standing")
 FILES = (
     "scripts/check-node-build-provenance.mjs",
     "cli/go/internal/wake/channel_core_runner_bundle.mjs",
+    "cli/go/aweb/internal/wake/channel_core_runner_bundle.mjs",
 )
 
 

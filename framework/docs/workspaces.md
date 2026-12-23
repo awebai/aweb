@@ -112,6 +112,10 @@ below it, reads the organisation from it:
   repository or package. Its agents add a soul or a team to the file;
 - a default capability comes from the first of the organisation's repositories
   that has it, else from a package;
+- a package is pinned to a full commit, `git:<repository>@<40-hex commit>`. A
+  tag or a catalog version is refused (`E_ORG_INVALID`): `oats-lock.json` is
+  each machine's own, so a machine that syncs after a tag moves would run other
+  content under the same signed definition (aweb-adyx.56);
 - every soul takes the `aweb.messaging` that comes with aweb, at aweb's own
   version, unless its `soul.yaml` says `messaging: none`. The file does not name
   its package, `oats.framework`, and is refused if it does.
