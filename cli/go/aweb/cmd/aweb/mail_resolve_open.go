@@ -10,10 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/awebai/aw/aweb/awid"
-<<<<<<< HEAD
 	"github.com/awebai/aw/aweb/internal/termtext"
-=======
->>>>>>> origin/one-organisation
 	"github.com/spf13/cobra"
 )
 
@@ -88,15 +85,9 @@ func lineValue(body, key string) string {
 }
 
 // movedLineOf is the target of body when body is a moved line by the wire
-<<<<<<< HEAD
 // (the app's document docs/mail-forms-v1.md of github.com/awebai/aweb-ui,
 // branch reyero, "A thread that moved, v1"): after the key, the rest of the
 // first line, with the white space at both ends taken off, a conversation ID.
-=======
-// (reyero.app-threads, "A thread that moved, v1"): after the key, the rest of
-// the first line, with the white space at both ends taken off, a conversation
-// ID.
->>>>>>> origin/one-organisation
 func movedLineOf(body string) (string, bool) {
 	if threadLineKey(body) != "moved" {
 		return "", false
@@ -139,11 +130,7 @@ func foldThreadDropped(conversationID string, rows []awid.InboxMessage, personID
 			continue
 		}
 		reason, ok := droppedLineOf(row.Body)
-<<<<<<< HEAD
-		if !ok || !agentLineCounts(row, person, pair, reader) {
-=======
 		if !ok || rowLineKey(row) != "dropped" || !agentLineCounts(row, person, pair, reader) {
->>>>>>> origin/one-organisation
 			continue
 		}
 		state.Dropped = &threadDropped{Reason: reason, MessageID: row.MessageID}
@@ -187,11 +174,7 @@ func matterOf(conversationID string, rows []awid.InboxMessage, personID string, 
 		if row.DecryptError != "" || !agentLineCounts(row, person, pair, reader) {
 			continue
 		}
-<<<<<<< HEAD
-		switch threadLineKey(row.Body) {
-=======
 		switch rowLineKey(row) {
->>>>>>> origin/one-organisation
 		case "points":
 			if points, ok := updateListOf(row.Body); ok {
 				update = &listAt{points: points, at: row.CreatedAt}
@@ -433,7 +416,6 @@ func beforeResolve(reason string, sendLine func(body string) error, check func()
 	return nil
 }
 
-<<<<<<< HEAD
 // formatDroppedOnResolved is the text of a dropped line that was sent into a
 // thread that is resolved already.
 func formatDroppedOnResolved(v any) string {
@@ -458,23 +440,4 @@ func sendThreadLine(ctx context.Context, cmd *cobra.Command, c messaging, conver
 	}
 	req.EncryptE2EE, req.E2EEInherited = encrypt, inherited
 	return c.SendMessageByIdentity(ctx, req)
-=======
-// sendThreadLine sends body, a quiet line, into the conversation, as `mail
-// state` sends its line (continueMailConversation): a line in an encrypted
-// conversation is encrypted. An error means the line may not have been sent.
-func sendThreadLine(ctx context.Context, cmd *cobra.Command, c messaging, conversationID, body string) error {
-	req := &awid.SendMessageRequest{Body: body, Priority: awid.PriorityNormal, ConversationID: conversationID}
-	encrypt, inherited, err := continueMailConversation(ctx, cmd, c, req, awid.E2EEInherit)
-	if err != nil {
-		return err
-	}
-	if encrypt {
-		if err := c.prepareToEncrypt(ctx); err != nil {
-			return err
-		}
-	}
-	req.EncryptE2EE, req.E2EEInherited = encrypt, inherited
-	_, err = c.SendMessageByIdentity(ctx, req)
-	return err
->>>>>>> origin/one-organisation
 }
