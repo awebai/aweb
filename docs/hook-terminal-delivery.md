@@ -497,11 +497,17 @@ the person who answers for a member actor, or one of three words
 ([hook events](hook-events.md#the-person-who-answers-for-a-member-actor)).
 It meets each condition with this reach:
 
-- Deployment: as for the fifth. A consumer that does not know the field
-  refuses an event that carries it (`unknown_field`), so the rule of the
-  fifth holds here too: Logs is upgraded with or before Secrets. If a v1
-  consumer is found that a newer Secrets can reach, stop, and the field goes
-  to the next catalog version with Juan's decision.
+- Deployment, as verified again by seat secrets on 2026-12-23 (`f09fb8ab`):
+  the hosted names for Secrets, its console and Logs do not resolve, so there
+  is no hosted Secrets or Logs. No Secrets or Logs release has been cut since
+  the tags `secrets-v0.1.0` and `logs-v0.1.0`. The servers seat runs no
+  Secrets, and the team bundle that vendors both is unreleased, with producer
+  and receiver at one pin. Not checked: whether a lab host still runs that
+  old pair; there both sides are at the same pin. A consumer that does not
+  know the field refuses an event that carries it (`unknown_field`), so the
+  rule of the fifth holds here too: Logs is upgraded with or before Secrets.
+  If a v1 consumer is found that a newer Secrets can reach, stop, and the
+  field goes to the next catalog version with Juan's decision.
 - No previously accepted payload is refused: the field is optional, and the
   two hooks' field sets and the type list only gain one entry each. No rule,
   enum, envelope, signature format or existing case changes.
