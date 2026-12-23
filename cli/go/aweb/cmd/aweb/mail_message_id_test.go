@@ -84,8 +84,6 @@ type idProxy struct {
 	// from a server that does not say whether the conversation holds an
 	// encrypted mail.
 	long bool
-	// pages are the queries of the reads of a conversation while long.
-	pages []string
 	// sends are the bodies of the sends that reached the proxy.
 	sends [][]byte
 	// encryptionReads counts the reads that awid.MailConversationEncryption
@@ -127,9 +125,6 @@ func (p *idProxy) serve(w http.ResponseWriter, r *http.Request) {
 	long := p.long && r.Method == http.MethodGet && strings.HasPrefix(path, "/v1/messages/conversations/")
 	if r.Method == http.MethodGet && strings.HasPrefix(path, "/v1/messages/conversations/") && r.URL.RawQuery == "order=desc&limit=1" {
 		p.encryptionReads++
-	}
-	if long {
-		p.pages = append(p.pages, r.URL.RawQuery)
 	}
 	if send {
 		p.sends = append(p.sends, plainBody(r, body))
@@ -806,15 +801,12 @@ func TestParentLineUnderAMessageID(t *testing.T) {
 	}
 }
 
-// A send of mail sync with a message_id: its sent line or its error line
-// says the result, beside the op's own id. Sent, then sent before; another
-// body under the same ID is a conflict; a send whose answer is lost is
-// unknown, and again it was sent before; a message_id in another form is a
-// bad line. The thread holds each mail once.
-func TestMailSyncSendUnderAMessageID(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
-	defer cancel()
-	proxy := &idProxy{mount: "/api"}
+// syncBehindIDProxy is a founded world whose service is behind an idProxy, and
+// a thread of Bob's with its founder. asBob and asFounder are the flags of
+// their commands, and run runs one.
+func syncBehindIDProxy(t *testing.T, ctx context.Context) (proxy *idProxy, thread string, asBob, asFounder []string, run func(args ...string) commandRun) {
+	t.Helper()
+	proxy = &idProxy{mount: "/api"}
 	origin := eventsProxyServing(t, proxy.serve)
 	w := newFoundedWorld(t, ctx, "AW_COMMAND_SERVER_PUBLIC_ORIGIN="+strings.Replace(origin, "127.0.0.1", "localhost", 1))
 	proxy.backend = strings.TrimSuffix(w.stack.ServerListenerURL, "/api")
@@ -832,13 +824,25 @@ func TestMailSyncSendUnderAMessageID(t *testing.T) {
 	if _, err := executePersonConnect(ctx, personTerminal(w.person), base, teamID, resolver); err != nil {
 		t.Fatalf("Bob connects: %v", err)
 	}
-	asBob := []string{"--team", teamID, "--human", w.person.Person.StableID, "--human-domain", w.person.Domain}
-	asFounder := []string{"--team", teamID, "--human", founder.ID, "--human-domain", founder.Domain}
+	asBob = []string{"--team", teamID, "--human", w.person.Person.StableID, "--human-domain", w.person.Domain}
+	asFounder = []string{"--team", teamID, "--human", founder.ID, "--human-domain", founder.Domain}
 	started := idAnswer(t, run(append([]string{"mail", "send", "--to", "founder", "--subject", "Plans", "--body", "From Bob"}, asBob...)...))
-	thread, _ := started["conversation_id"].(string)
+	thread, _ = started["conversation_id"].(string)
 	if thread == "" {
 		t.Fatalf("Bob's thread: %v", started)
 	}
+	return proxy, thread, asBob, asFounder, run
+}
+
+// A send of mail sync with a message_id: its sent line or its error line
+// says the result, beside the op's own id. Sent, then sent before; another
+// body under the same ID is a conflict; a send whose answer is lost is
+// unknown, and again it was sent before; a message_id in another form is a
+// bad line. The thread holds each mail once.
+func TestMailSyncSendUnderAMessageID(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	proxy, thread, asBob, asFounder, run := syncBehindIDProxy(t, ctx)
 
 	sync := startMailSync(t, asFounder...)
 	sync.until("synced line", lineIs("synced"))
@@ -975,4 +979,36 @@ func TestMailSendUnderAMessageIDWhenTheStoredCopyCannotBeOpened(t *testing.T) {
 	}
 	conversation, _ := first["conversation_id"].(string)
 	holdsOnce(t, ctx, bob, conversation, id, 1)
+}
+
+// Sync sends into a thread only when it reads as plaintext. Where its
+// encryption cannot be told, `mail reply` and `mail send --conversation-id`
+// send plaintext with a notice; sync answers not_sent and sends nothing. The
+// service here is one of before the conversation's `encrypted` field, over a
+// thread longer than its page.
+func TestMailSyncSendsNothingWhereReplyWouldSendPlaintextWithANotice(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	proxy, thread, _, asFounder, _ := syncBehindIDProxy(t, ctx)
+	sync := startMailSync(t, asFounder...)
+	sync.until("synced line", lineIs("synced"))
+	send := func(id string) map[string]any {
+		t.Helper()
+		sync.write(`{"op":"send","id":"` + id + `","conversation_id":"` + thread + `","body":"From the founder"}`)
+		lines := sync.until("answer of the send "+id, func(line map[string]any) bool { return line["id"] == id })
+		return lines[len(lines)-1]
+	}
+	if line := send("told"); line["type"] != "sent" {
+		t.Fatalf("a send into a plaintext thread was answered %v", line)
+	}
+	proxy.set(func(p *idProxy) { p.long = true })
+	sends := len(proxy.sent())
+	line := send("untold")
+	proxy.set(func(p *idProxy) { p.long = false })
+	if said, _ := line["message"].(string); line["type"] != "error" || line["code"] != syncNotSent || !strings.Contains(said, "plaintext mode could not be verified") {
+		t.Fatalf("a send into a thread that cannot be told was answered %v", line)
+	}
+	if got := len(proxy.sent()); got != sends {
+		t.Fatalf("%d mails went to the service", got-sends)
+	}
 }

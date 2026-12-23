@@ -538,7 +538,6 @@ async def draft_message(
         conv_uuid,
         payload.in_reply_to,
         payload.message_id,
-        ContentMode.PLAINTEXT,
     )
     participants = list(conversation["dids"]) if conversation else []
     if not set(participants) & set(actor_dids):

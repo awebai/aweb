@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -80,38 +79,6 @@ func TestAMailReadsItsConversationsEncryptionOnce(t *testing.T) {
 		if got := received(t, ctx, bob, decodeSend(t, awebRun(run)).MessageID); got.ContentMode != awid.ContentModeEncryptedV2 {
 			t.Fatalf("send %v reached bob as %+v", args, got)
 		}
-	}
-}
-
-// On a service that predates the conversation's `encrypted` field, a seat with
-// no key does not read the wide page before each mail: it could send nothing
-// but plaintext, so the mail goes, with no notice.
-func TestASeatWithNoKeyReadsOneRowOnAnOlderService(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
-	defer cancel()
-	w := newIDWorld(t, ctx)
-	alice, _, _ := member(t, ctx, w.teamWorld, "alice")
-	_, _, bob := member(t, ctx, w.teamWorld, "bob")
-	asked, err := bob.SendMessage(ctx, &awid.SendMessageRequest{ToAlias: "alice", Subject: "plain", Body: "how?"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	w.proxy.mu.Lock()
-	w.proxy.long, w.proxy.pages = true, nil
-	w.proxy.mu.Unlock()
-	run := w.mail(t, alice, "reply", asked.MessageID, "--body-file", bodyFile(t, "thinking: I look."))
-	w.proxy.mu.Lock()
-	w.proxy.long = false
-	pages := w.proxy.pages
-	w.proxy.mu.Unlock()
-	if run.exit != 0 || strings.Contains(string(run.stderr), "Note:") {
-		t.Fatalf("exit %d; stdout=%s stderr=%s", run.exit, run.stdout, run.stderr)
-	}
-	if !slices.Equal(pages, []string{"order=desc&limit=1"}) {
-		t.Fatalf("the reply read the pages %q of its conversation; want one row", pages)
-	}
-	if got := received(t, ctx, bob, decodeSend(t, awebRun(run)).MessageID); got.Body != "thinking: I look." {
-		t.Fatalf("the reply reached bob as %+v", got)
 	}
 }
 

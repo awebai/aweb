@@ -194,7 +194,7 @@ func noticeSync() (*mailSync, *syncBuffer, *syncBuffer) {
 	out, errOut := &syncBuffer{}, &syncBuffer{}
 	return &mailSync{
 		lines: &eventOutput{out: out, enc: json.NewEncoder(out)}, errOut: errOut, cancel: func() {},
-		threads: map[string]awid.ConversationItem{}, encrypted: map[string]bool{}, seen: map[string]struct{}{},
+		threads: map[string]awid.ConversationItem{}, seen: map[string]struct{}{},
 		expected: map[string]struct{}{},
 		held:     map[string]syncArrival{}, heldMore: make(chan struct{}, 1), titles: map[string]syncTitle{},
 		asked: make(chan struct{}, 1),

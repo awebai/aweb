@@ -193,6 +193,10 @@ func (s *mailSync) followNotices(ctx context.Context, src syncNoticeSource) {
 		if opened && moved {
 			wait = mailSyncRetryInitial
 		}
+		// Until it opens again nobody hears of a quiet line. A catch-up that
+		// comes meanwhile looks for them itself: its cursor goes past them,
+		// and the process may end before the stream says them.
+		s.dueLines()
 		fmt.Fprintf(s.errOut, "aweb mail sync: the stream of resolves and reopens failed, and opens again in %s: %s\n", wait, syncErrorText(err))
 		if !noticeWait(ctx, wait) {
 			return

@@ -219,23 +219,9 @@ func mailContinuation(cmd *cobra.Command, c *aweb.Client, conversation awid.Conv
 }
 
 // mailContinuationIn is mailContinuation for a mail into the conversation
-// conversationID, whose encryption it reads from the service. A sender that
-// cannot encrypt makes one read of one row: an agent with no key sends its
-// state and thinking lines through here, and on a service that predates the
-// conversation's `encrypted` field the wider read is of 500 mails for each.
-// When the one row does not tell there, the mail goes plaintext, with no
-// notice: all that this sender can send.
+// conversationID, whose encryption it reads from the service.
 func mailContinuationIn(ctx context.Context, cmd *cobra.Command, c messaging, conversationID string, choice awid.E2EEChoice) (awid.ContinuationDecision, error) {
-	var conversation awid.ConversationEncryptionReading
-	var err error
-	if sendsPlaintextOrNothing(c, choice) {
-		told := false
-		if conversation, told, err = c.MailConversationEncryptionInOneRead(ctx, conversationID); err == nil && !told {
-			return awid.ContinuationDecision{}, nil
-		}
-	} else {
-		conversation, err = c.MailConversationEncryption(ctx, conversationID)
-	}
+	conversation, err := c.MailConversationEncryption(ctx, conversationID)
 	if err != nil {
 		return awid.ContinuationDecision{}, fmt.Errorf("reading whether the conversation is end-to-end encrypted: %w; nothing was sent", err)
 	}

@@ -123,7 +123,7 @@ func testSync() (*mailSync, *syncBuffer, *syncBuffer) {
 		lines: &eventOutput{out: out, enc: json.NewEncoder(out)}, errOut: errOut,
 		cancel: func() {}, scope: "0123456789abcdef",
 		arrived: make(chan syncArrival, 8), asked: make(chan struct{}, 1),
-		threads: map[string]awid.ConversationItem{}, encrypted: map[string]bool{}, seen: map[string]struct{}{},
+		threads: map[string]awid.ConversationItem{}, seen: map[string]struct{}{},
 		held: map[string]syncArrival{}, heldMore: make(chan struct{}, 1), titles: map[string]syncTitle{},
 	}, out, errOut
 }
@@ -266,9 +266,6 @@ func TestMailSyncWithholdsAMailAndGoesOn(t *testing.T) {
 	}
 	if cursor := lines[len(lines)-1]["cursor"]; cursor != syncCursor(s.scope, syncTime(syncTestTime(30))) {
 		t.Fatalf("the cursor is %v; want the time of the mail after the withheld ones", cursor)
-	}
-	if !s.isEncrypted(thread) {
-		t.Fatal("a thread with a mail that this client cannot decrypt is not known as encrypted")
 	}
 	if !s.printed("m-bad-0") {
 		t.Fatal("a withheld mail is read again when its event comes again")

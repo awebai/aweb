@@ -444,9 +444,7 @@ whichever page is returned and however long the conversation is: the same
 test the server applies to a live draft. A client decides from it whether to
 encrypt a continuation and whether to send a draft, so it needs only one row:
 `aweb` asks `?order=desc&limit=1`. A server without the field predates it;
-`aweb` then asks for the latest 500 and reads that page. A sender that cannot
-encrypt asks for the one row only: where that server's one row does not tell,
-its mail goes in plaintext.
+`aweb` then asks for the latest 500 and reads that page.
 
 To open the recent end of a long conversation, request `?order=desc&limit=50`.
 Use its `next_cursor` with `order=desc` to load older history. Save its
@@ -682,8 +680,12 @@ sends plaintext only, as a person does.
    newest activity first, so its first older row ends the read. A quiet line
    does not move its thread in the list, so on a service that has them the
    catch-up at the start, and one after the passive stream may have missed
-   some, read the list to its end. They also read each older thread whose
-   newest quiet line is newer than the cursor, or whose agent works. A mail
+   some, read the list to its end. So does one that comes while that stream
+   is down. They also read each older thread whose
+   newest quiet line is newer than the cursor, or whose agent works. The
+   service points at no `starting:` line and no `state: read`, so in an older
+   thread with no other news, whose agent does not work, these are not found
+   after a time offline. A mail
    that cannot be verified or read has a `withheld` line in the place of its `mail` line
    (below).
 3. `{"type":"synced","cursor":"…"}`: the copy is whole up to here. The cursor
@@ -811,7 +813,9 @@ content reaches the program only on its `mail` line:
 - `{"op":"send","id":"ID","to":"NAME","subject":"TEXT","body":"TEXT"}` starts
   a thread with NAME, as `aweb mail send --to`.
 - `{"op":"send","id":"ID","conversation_id":"C","body":"TEXT"}` continues a
-  thread. For a thread that was printed, the send is one request.
+  thread. The sync sends plaintext only, so it first asks the service whether
+  the thread is end-to-end encrypted. Unless the thread reads as plaintext, the
+  send is answered `not_sent`, and nothing goes.
 - `{"op":"sync"}` asks for a catch-up now, at most one in 10 seconds.
 - A send may have `"message_id":"ID"`: the mail's message ID, chosen by the
   program, as `--message-id` ([A send that never makes a second
@@ -850,7 +854,7 @@ threads, and by hand with 50):
 | A mail comes in | 1, and 1 more when its thread is new. The passive stream's hint reads nothing when the event stream says the mail within 300 ms |
 | A resolve or reopen | 1 for the mail, 1 list of the newest 20 threads, the thread whole (and the thread of each parent above it) |
 | A quiet line of an agent | 1 for the mail, and 1 more when its thread is new |
-| A send into a printed thread | 1 for the send, 1 for the mail's line |
+| A send into a printed thread | 1 of one row for its encryption, 1 for the send, 1 for the mail's line |
 | A send that starts a thread | 4 |
 | The title of a thread whose first mail a catch-up does not read (with `--since`) | 1, once in a process |
 | A mail whose evidence cannot be read for now | 1 for each retry of it, at most 20 in one retry |

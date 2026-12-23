@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -293,6 +294,32 @@ func TestMailSyncQuietLinesOfABurstWaitOnce(t *testing.T) {
 	waitFor(t, "line of each mail", func() bool { return len(mailTexts(out)) == burst })
 	if took := time.Since(began); took < hold || took > burst*hold/2 {
 		t.Fatalf("%d quiet lines came after %s; want one hold of %s", burst, took, hold)
+	}
+}
+
+// While the notice stream is down, a catch-up looks for the quiet lines itself:
+// its cursor goes past them, and the process may end before the stream opens
+// again, however long it was down.
+func TestMailSyncCatchUpWhileTheNoticeStreamIsDownFindsQuietLines(t *testing.T) {
+	shortNoticeWaits(t, time.Millisecond)
+	s, out, _ := testSync()
+	s.newest = syncTime(syncTestTime(30))
+	notices := &fakeNotices{streams: []fakeNoticeStream{{err: errors.New("no answer")}}}
+	stop, _ := follow(s, notices)
+	waitFor(t, "second open", func() bool { opened, _, _ := notices.asked(); return len(opened) >= 2 })
+	stop()
+	mails := append(quietMails(), syncMailAt("recent-2", quietRecent, 50, awid.Verified))
+	if err := s.catchUp(context.Background(), &quietService{syncReaderFake: syncReaderFake{mails: mails}, threadLines: true}); err != nil {
+		t.Fatal(err)
+	}
+	if at, _ := parseSyncCursor(s.cursor, s.scope); !at.Equal(syncTime(syncTestTime(50))) {
+		t.Fatalf("the cursor stands at %s", at)
+	}
+	texts := mailTexts(out)
+	for _, id := range []string{"waits-2", "waits-3", "works-3", "recent-2"} {
+		if texts[id] == "" {
+			t.Errorf("the catch-up moved the cursor past %s and did not print it", id)
+		}
 	}
 }
 
