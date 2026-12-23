@@ -850,6 +850,10 @@ test("on an owner's act a hosted team's seat takes the invitation the act came w
   assert.deepEqual(w.calls[ACCEPT_AT], [w.client.path, "--identity-home", binding.seat_home, "id", "team", "accept-invitation", "--team", "crew", "--namespace", "acme.com", "--name", "dev-1", "--service", "https://app.acme.com/api", "--invitation-file", w.settings.hosted_invitation_file, "--expected-binding-file", path, "--owner-act", act, "--json"]);
   assert.ok(!existsSync(w.settings.hosted_invitation_file), "the spent invitation is removed");
   assert.equal(w.frames.at(-1).steps.admit.state, "done");
+  // The seat's connect names the act too, so a connect the team's server refuses because the name
+  // is held can leave its code for the machine. A start on no act passes no such flag (above).
+  const connect = w.calls.find((call) => call.includes("connect") && call.includes("--expected-binding-file") && !call.includes("accept-invitation"));
+  assert.deepEqual(connect.slice(-3), ["--owner-act", act, "--json"]);
 });
 
 test("an act's file that is not an absolute, clean path is refused before any call", (t) => {

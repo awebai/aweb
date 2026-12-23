@@ -546,7 +546,9 @@ export function startSeat({ env, run, publish, now = () => performance.now(), sl
     const connectArgs = { team_id: binding.team.id, api_base: binding.team.api_base };
     const connected = effect("connect", {
       ...finish, seat, args: connectArgs, prior: admission, read: doneWith(CONNECTED, { team_id: binding.team.id, aweb_url: binding.team.api_base }),
-      argv: (f) => ["--identity-home", seatHome, "team", "connect", "--team", connectArgs.team_id, "--service", connectArgs.api_base, "--expected-binding-file", f, "--json"],
+      // On an owner's act the connect is told the act too: a connect the team's server refuses
+      // because the name is held leaves its code for the machine that handed the act.
+      argv: (f) => ["--identity-home", seatHome, "team", "connect", "--team", connectArgs.team_id, "--service", connectArgs.api_base, "--expected-binding-file", f, ...(s.owner_act_file !== undefined ? ["--owner-act", s.owner_act_file] : []), "--json"],
     });
     if (!connected.ok) return connected;
 
