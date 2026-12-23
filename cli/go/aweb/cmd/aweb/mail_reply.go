@@ -136,6 +136,9 @@ func newMailReplyCmd() *cobra.Command {
 				MessageID: draftMessageID,
 			}
 			chooseMessageID(req, messageIDChosen)
+			if !decision.Encrypt && c.SignsThreadLines() {
+				req.ThreadLine = readReceipt(text, source.MessageID)
+			}
 			if decision.Encrypt && source.Encrypted != nil {
 				if source.MessageID != messageID {
 					return fmt.Errorf("reply source does not match requested message %s", messageID)
