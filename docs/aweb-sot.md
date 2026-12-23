@@ -1242,6 +1242,7 @@ transient `did:key`.
 | `POST /v1/agents/{alias}/replace-key` | Compare-and-swap a local identity key and append the audit record; auth is a request signature by the team's controller `did:key`, not member team-cert auth |
 | `POST /v1/agents/{alias}/control` | Control signals |
 | `GET /v1/conversations` | List conversations visible to the authenticated identity across mail and chat. Auth: MessagingAuth (identity-scoped, not team-scoped). |
+| `GET /v1/conversations/{id}` | One item of that list by conversation, chat session or legacy message ID; the same 404 `conversation_not_found` for unknown, not a participant, or a grant without the item's read scope. Auth: MessagingAuth (identity-scoped). |
 | `GET /v1/contacts` | List contacts |
 | `POST /v1/contacts` | Add an identity-bound contact after strict resolution |
 | `POST /v1/contacts/{contact_id}/bind` | Bind an inert contact or explicitly accept a controller-proved reassignment |

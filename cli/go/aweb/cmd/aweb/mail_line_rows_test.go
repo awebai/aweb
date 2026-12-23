@@ -71,7 +71,7 @@ func TestAQuestionNeverNamesThePersonForHiding(t *testing.T) {
 		t.Fatalf("%d of 2 mails shown; want both", len(got))
 	}
 	item := awid.ConversationItem{ConversationID: "thread", UnreadCount: 2, LastMessagePreview: line.Body}
-	applyVisibleThreadSummary(&item, all, threadLines("", pair, b), b)
+	applyVisibleThreadSummary(&item, all, threadLines("", pair, b), b, false)
 	if item.UnreadCount != 2 || item.LastMessagePreview != line.Body {
 		t.Fatalf("the summary: unread %d, last %q; want 2 and the line", item.UnreadCount, item.LastMessagePreview)
 	}

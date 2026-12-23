@@ -81,7 +81,7 @@ func newMailThreadsCmd() *cobra.Command {
 						return ctx.Err()
 					}
 					if err == nil && hasAnyThreadLine(rows) {
-						applyVisibleThreadSummary(item, rows, threadLines(c.threadPersonID(ctx), state.partyPair(), reader), reader)
+						applyVisibleThreadSummary(item, rows, threadLines(c.threadPersonID(ctx), state.partyPair(), reader), reader, resp.QuietLinesExcluded)
 					}
 				}
 			}
@@ -94,21 +94,22 @@ func newMailThreadsCmd() *cobra.Command {
 	cmd.Flags().IntVar(&limit, "limit", 50, "Max threads per page")
 	cmd.Flags().StringVar(&cursor, "cursor", "", "Continue from next_cursor in a previous threads response")
 	cmd.Flags().BoolVar(&withState, "state", false, "Say what each thread's questions have come to, which reads the whole of each")
-	cmd.Flags().BoolVar(&rowsOnly, "rows-only", false, "Give the service's rows and read no thread: unread counts and last lines then include an agent's lines (thinking:, points: ...); --json says \"rows_only\": true")
+	cmd.Flags().BoolVar(&rowsOnly, "rows-only", false, "Give the service's rows and read no thread: unread counts and last lines then include an agent's lines sent without the typed field (thinking:, points: ...); --json says \"rows_only\": true")
 	addPersonFlags(cmd, &human, &humanDomain, "List")
 	return cmd
 }
 
 // mailThreadRows is the JSON of `mail threads --rows-only`: the service's
 // rows as they are, and a mark that says so. Its unread counts and last lines
-// count and show an agent's lines, which plain `mail threads` leaves out.
+// count and show an agent's lines sent without the typed field, which plain
+// `mail threads` leaves out; the service leaves out the typed ones itself.
 type mailThreadRows struct {
 	*awid.ConversationsResponse
 	RowsOnly bool `json:"rows_only"`
 }
 
 // rowsOnlyNote ends the text of `mail threads --rows-only`.
-const rowsOnlyNote = "\nThe service's rows (--rows-only): unread counts and last lines include an agent's lines.\n"
+const rowsOnlyNote = "\nThe service's rows (--rows-only): unread counts and last lines include an agent's lines sent without the typed field.\n"
 
 // listMailThreads is one page of the mail threads, as the service lists them,
 // with the title of an encrypted thread read from its first message. It reads
