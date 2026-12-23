@@ -139,7 +139,9 @@ func runMachineStatementKeeper(ctx context.Context, resolver awid.TXTResolver, l
 // (aweb-adyx.43.3.1). A seat's start gives its whole connect step 75 seconds
 // (framework seat-start.mjs EFFECT_TIMEOUT_MS), and connect itself may wait
 // for the service after this, so the wait leaves it room to connect without
-// and say why.
+// and say why. After a key holder's admission the step has 30 seconds
+// (FINISH_TIMEOUT_MS): the start ends this wait, and its refusal names the
+// wake service, from the line this wait prints (aweb-aejk).
 var machineStatementWait, machineStatementPoll = 40 * time.Second, time.Second
 
 // awaitMachineStatement is for a connect whose seat's nearest registered

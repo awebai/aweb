@@ -1247,3 +1247,23 @@ test("a hand-off directory open to others refuses before any call", (t) => {
   assert.equal(answer.code, "seat_settings_invalid");
   assert.equal(w.calls.length, 0);
 });
+
+// aweb-aejk: with no wake service, the seat's connect waits for the ID statement its machine's
+// wake service keeps, and the start's limit ends it first. The refusal says why and what to run,
+// in place of "exited -1 without an answer"; connect stays intended and wake is not run. A run
+// ended at its limit for any other reason keeps the old words.
+test("a connect ended at its limit while it waited for its machine's ID statement names the wake service", (t) => {
+  const w = world(t);
+  w.answers.connect = () => ({ status: -1, json: null, stdout: "", stderr: "Waiting for this machine's ID statement, which its wake service keeps.\n" });
+  const answer = startSeat({ env: w.env, run: w.run, publish: w.publish });
+  assert.equal(answer.code, "seat_machine_statement_missing");
+  assert.equal(answer.message, "seat connect was ended at its time limit while it waited for this machine's ID statement, which the machine's wake service keeps: check that the wake service is running (aweb wake service status), and if it is not installed, install it (aweb wake service install); connect stays intended, for its native owner's record of this attempt");
+  assert.equal(w.frames.at(-1).steps.connect.state, "intended");
+  assert.ok(!w.calls.some((a) => a.includes("wake")), "wake is not run");
+
+  const other = world(t);
+  other.answers.connect = () => ({ status: -1, json: null, stdout: "", stderr: "The service cannot check your ID yet; waiting.\n" });
+  const ended = startSeat({ env: other.env, run: other.run, publish: other.publish });
+  assert.equal(ended.code, "seat_native_unreadable");
+  assert.match(ended.message, /^seat connect exited -1 without an answer/);
+});

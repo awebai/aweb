@@ -308,6 +308,9 @@ codes are:
   `seat_soul_unresolved`;
 - `seat_binding_changed`, `seat_receipt_too_large`,
   `seat_artifacts_unsafe`, `seat_native_unreadable`;
+- `seat_machine_statement_missing`: a native run was ended at its time limit
+  while it waited for the ID statement its machine's wake service keeps; it
+  names `aweb wake service status` and `aweb wake service install`;
 - `seat_admission_unanswered`,
   `seat_admission_pending`, `seat_admission_not_current`;
 - `seat_start_out_of_time`.

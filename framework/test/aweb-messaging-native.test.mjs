@@ -26,9 +26,17 @@ test("a run past its limit is ended, with no answer", (t) => {
   assert.ok(Date.now() - started < 4_000, "ended at its limit");
 });
 
-test("a run within its limit answers its status, its JSON and its stdout as printed", (t) => {
-  const client = script(t, "sleep 0.3\necho '{\"ok\":1}'\nexit 3");
-  assert.deepEqual(runNative([client], { timeoutMs: 5_000 }), { status: 3, json: { ok: 1 }, stdout: '{"ok":1}\n' });
+test("a run within its limit answers its status, its JSON, its stdout as printed and what it said on stderr", (t) => {
+  const client = script(t, "sleep 0.3\necho '{\"ok\":1}'\necho said >&2\nexit 3");
+  assert.deepEqual(runNative([client], { timeoutMs: 5_000 }), { status: 3, json: { ok: 1 }, stdout: '{"ok":1}\n', stderr: "said\n" });
+});
+
+// aweb-aejk: what a run said before its limit ended it is kept, so the start can tell why it waited.
+test("a run ended by its limit keeps what it said on stderr", (t) => {
+  const client = script(t, "echo \"Waiting for this machine's ID statement, which its wake service keeps.\" >&2\nsleep 5");
+  const answer = runNative([client], { timeoutMs: 500 });
+  assert.equal(answer.status, -1);
+  assert.equal(answer.stderr, "Waiting for this machine's ID statement, which its wake service keeps.\n");
 });
 
 test("the client is told its limit", (t) => {
