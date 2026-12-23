@@ -282,6 +282,20 @@ not establish that a peer exists or is in a roster. Access derives only from
 the authenticated participant, never a caller-supplied human or team selector.
 Session grants require `mail.read` for this mail-only summary.
 
+`GET /v1/conversations/{id}` returns one item of that list, the same item
+the list gives the caller for it, by its conversation ID, chat session ID or
+legacy message ID (a legacy mail is its own single-mail item). It carries
+`state_evidence` and `thread_lines` as the list does. Access is participant
+only, as for the list: an unknown ID, an ID the caller is no participant of,
+and a malformed ID all get the same 404 with
+`{"detail": {"code": "conversation_not_found"}}`, and team visibility gives
+nothing. A session grant needs `mail.read` for a mail or legacy item and
+`chat.read` for a chat item, checked after the participant check; a grant
+without that scope gets the same 404, never a 403 that would say the item
+exists. The read is keyed: the caller's participant row and the thread's
+first and newest mail, whatever the thread's length. It never marks mail
+read. The aweb client's `GetConversation` reads it.
+
 Reading the thread or a single message is read-only. An authorized client
 acknowledges only actually displayed incoming message IDs through the existing
 `POST /v1/messages/{message_id}/ack`. Reply uses `conversation_id` continuation;
@@ -769,10 +783,13 @@ index for the thread's pair; a row that the newest 100 do not hold is read exact
 Plain `aweb mail threads` (without `--state`) reads a thread whole only when it has unread
 mail or its last mail looks like a parent line, and takes that thread's lines out of its
 unread count and last line; a thread with no unread mail whose last mail is another line keeps
-that line as its preview. `mail threads --state` reads every thread whole. `aweb mail threads
---rows-only` reads no thread: it gives the service's rows as they are, whose unread counts and
-last lines include an agent's lines; its JSON says `"rows_only": true`, its text ends with a
-line that says so, and it is refused with `--state`.
+that line as its preview. When the list says `quiet_lines_excluded`, the service has already
+left the typed lines out of unread (see "Thread lines"), so the client takes out only the lines
+it reads from a body, and a typed line that the service counted stays counted. `mail threads
+--state` reads every thread whole. `aweb mail threads --rows-only` reads no thread: it gives the
+service's rows as they are, whose unread counts and last lines include an agent's lines sent
+without the typed field; its JSON says `"rows_only": true`, its text ends with a line that says
+so, and it is refused with `--state`.
 
 ### The state of a thread
 
@@ -1190,6 +1207,7 @@ field reads the line from the body as before.
 |---|---|---|
 | `{"key":"parent","value":"<id>"}`, `{"key":"parent","value":null}` | a lowercase conversation UUID; null clears the parent | `parent: <id>`, `parent: none` |
 | `{"key":"state","value":"working"\|"waiting"\|"idle","note":"…","on":"…"}` | `note` optional, plain text; `on` optional and only with `waiting`: `thread:<id>`, `agent:<name>` or `task:<name>`, never `task:none` | `state: <value>[ <note>]`, then `on: <on>` as the second line |
+| `{"key":"state","value":"read","answers":"<message_id>"}` | the stream bridge's receipt for one message of the person's: the turn on it ended with no answer. `answers` is that message's lowercase UUID, required; no `note`, no `on`. Client and service check its form only: a reader takes the receipt only when `answers` is a message of the other party in the same conversation, else it ends no wait. It is no state of the thread: a reader never takes it as the newest state, so a `waiting` before it still holds | `state: read` |
 | `{"key":"title","value":"…"}` | 1 to 60 characters | `title: <value>` |
 | `{"key":"moved","value":"<id>"}` | a lowercase conversation UUID | `moved: <id>` |
 | `{"key":"dropped","value":"…"}` | 1 to 120 characters | `dropped: <value>` |
@@ -1208,11 +1226,23 @@ name given twice or a value spelled otherwise is no line, and neither is a
 key this client does not know: the mail is ordinary mail and shows as text.
 `thread_act` and `thread_line` never go in one mail; a mail with both carries
 neither. A released reader, which knows only the act, still reads such a
-mail's act; only its sender can make such a mail, of its own mail. The aweb client does not send the field yet: its commands write the
-body line alone, as before the field, and they gain the field in a later
-change. A sender sends a line only in a plain mail it signs, with no act,
-and whose body says it. In encrypted mail the field is not sent: the body
-line alone carries the fact, as before the field.
+mail's act; only its sender can make such a mail, of its own mail. A sender
+sends a line only in a plain mail it signs, with no act, and whose body says
+it. In encrypted mail the field is not sent: the body line alone carries the
+fact, as before the field, and the service, which cannot read it, counts it.
+
+**What the aweb client sends.** Every plain mail that the client signs and
+that has no act carries the line its body says, read from the body by the
+grammar above (`awid.ThreadLineOfBody`): the lines of `mail state`, of
+`mail send --parent` and `--task`, of `mail resolve --dropped`, of spawn's
+`starting: ` and `agent: ` lines, and a line that the stream bridge or the
+person writes. A body that says a line the grammar refuses goes with no
+field, and is read from its body as before. A read state's message is in no
+body, so `mail reply` alone sends one: a reply whose body says `state: read`
+carries `answers`, the message it replies to (a mail's reply-to is neither
+signed nor kept). The client still refuses `state: read` by hand to anyone
+but the stream bridge (`read_line_by_hand`). A mail the client does not sign
+itself (a grant seat's, which its custody host signs) carries no field.
 
 **The reader's rule.** When a mail carries the field, the field decides: it
 is the line when the body says the same, and otherwise the mail is ordinary
@@ -1245,7 +1275,9 @@ from the thread.
 newest quiet line of each key whose newest line holds (parent, state, title,
 moved, dropped, task, agent, points, view), in the thread's order, each as
 the message read returns it. starting and thinking are quiet but not
-pointed at. The reader verifies each and applies the rules above; when the
+pointed at, and so is a read state: the state that the service points at
+is the newest working, waiting or idle line. The reader verifies each and
+applies the rules above; when the
 pointed line of a key does not count, it reads the thread for that fact. As
 with the state, the signatures prove each line genuine, not that it is the
 newest. MCP `list_threads` leaves the field out. The vector
@@ -1450,7 +1482,16 @@ person, membership, or service. It acknowledges no mail.
 Stdout is JSON lines. A `ready` line names the team and format version `v: 1`.
 A `mail` line carries a verified conversation message under `mail`, without
 signed payload, signature, or encrypted envelope. Apply each row by
-`message_id` so replay is safe. A `withheld` line names a message that cannot
+`message_id` so replay is safe. When the message's signed payload carries a
+typed thread line that is a line and that its body says ("Thread lines"), the
+`mail` line carries it beside `mail` as `thread_line`, with the same JSON as
+the signed field, e.g. `{"type":"mail","mail":{…},"thread_line":{"key":"state",
+"value":"read","answers":"…"}}`; live and in a history read alike (a start
+without `--since`, or after a reset); a catch-up prints no mail lines. It is absent for
+a message without the field, whose line, if any, a program reads from the body
+as before, so a signed line and a body line never look the same. The `mail`
+keeps its sender as on any other line: whether a line counts is the reader's
+rule ("The reader's rule"), checked on that sender. A `withheld` line names a message that cannot
 be verified or read, by `message_id`, `conversation_id` and the service's
 `created_at`, with no content.
 Its `code` says why: a decryption error (`encryption_key_missing`, which
