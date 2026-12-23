@@ -105,6 +105,8 @@ authority.
   identity/workspace mapping, consume events, reconnect, reply, and retire
   without surrendering runtime ownership.
 - [Teams](teams.md) — team membership, roster, and coordination concepts.
+- [The coordinators' channel](coordinators.md) — what each coordinator of an
+  organization took, and the one that is kept warm: commands, setting and store.
 - [Identity and teams guide](identity-guide.md) — practical identity, namespace,
   team, and trust operations.
 - [Invite inspection](invite-inspection.md) — inspect an invite without redeeming

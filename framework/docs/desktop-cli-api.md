@@ -3802,6 +3802,9 @@ cut at 60 Unicode code points, and trimmed again. The home records the tie in
 "forThread": {"conversationId": "<uuid>", "opensThread": false, "title": null, "doing": "<what>", "task": "<slug>" | null}
 ```
 
+The spawn hooks run before that record is written, and get it as
+`OATS_FOR_THREAD` ([capabilities.md](capabilities.md#commands-and-hooks)).
+
 A home spawned without `--for-thread` has no key. Only the spawn writes it:
 a stop, a start and `oats instance upgrade` (`--members` and `--undo`
 included) keep it as it is. `--preview` checks the flags and records

@@ -410,6 +410,35 @@ func TestFounderHomeBindsItsAdminTeamAndItsPeopleMail(t *testing.T) {
 		got.Body != "From Bob" || got.VerificationStatus != awid.Verified {
 		t.Fatalf("the founder received %+v, want Bob's verified mail", got)
 	}
+
+	// The founder, signed in here and named by no flag, gives no reason to a
+	// resolve either: nothing is sent, and the thread stays open. With no
+	// reason, they resolve it.
+	noHomeSelected(t)
+	thread := sent["conversation_id"].(string)
+	refused := run("mail", "resolve", thread, "--dropped", "Not needed.", "--team", teamID)
+	refused.refused(t, "error")
+	if !strings.Contains(string(refused.stdout), droppedByPerson().message) {
+		t.Fatalf("a signed-in person's reason: %s", refused.stdout)
+	}
+	if shown := run("mail", "show", "--conversation-id", thread, "--team", teamID).thread(t); len(shown.Messages) != 1 || shown.Thread.Resolved || shown.Thread.Dropped != nil {
+		t.Fatalf("the thread after the refusal: %+v", shown)
+	}
+	if got := run("mail", "resolve", thread, "--team", teamID).thread(t); !got.Thread.Resolved || got.Thread.Dropped != nil {
+		t.Fatalf("the signed-in person's resolve: %+v", got)
+	}
+
+	// The same reason on the thread that is resolved now is refused first too:
+	// an agent's would send its line there.
+	before := len(run("mail", "show", "--conversation-id", thread, "--team", teamID).thread(t).Messages)
+	refused = run("mail", "resolve", thread, "--dropped", "Not needed.", "--team", teamID)
+	refused.refused(t, "error")
+	if !strings.Contains(string(refused.stdout), droppedByPerson().message) {
+		t.Fatalf("a signed-in person's reason on a resolved thread: %s", refused.stdout)
+	}
+	if shown := run("mail", "show", "--conversation-id", thread, "--team", teamID).thread(t); len(shown.Messages) != before || !shown.Thread.Resolved || shown.Thread.Dropped != nil {
+		t.Fatalf("the resolved thread after the refusal: %d messages, before %d: %+v", len(shown.Messages), before, shown)
+	}
 }
 
 // On the machine they founded their domain on, the founder invites a person by

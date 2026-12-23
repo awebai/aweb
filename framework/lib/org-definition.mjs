@@ -28,6 +28,11 @@ function isRegisteredDID(text) {
   return leadingZeros + significantBytes === 20;
 }
 
+// A word of the session reader's command (docs/session-reader.md), which runs with no shell: no space, quote or
+// character that a shell would read, so that none looks as if it did something.
+const WORD_RE = /^[A-Za-z0-9@%+=:,._/-]{1,200}$/;
+const READER_WORDS_MAX = 8;
+
 const isMap = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const isDomain = (text) => text.length <= 253 && text.split(".").every((label) => LABEL_RE.test(label));
 const under = (pointer, key) => `${pointer}/${String(key).replace(/~/g, "~0").replace(/\//g, "~1")}`;
@@ -96,7 +101,7 @@ function readDefinition(root, refuse) {
   const repositories = (value, pointer) => list(value, pointer, "a repository, like github.com/acme/souls, with no revision",
     (ref) => repositoryRef(ref) !== null).map((ref) => ref && repositoryRef(ref));
 
-  if (!map(root, "", ["organization", "repositories", "packages", "defaults", "rules", "teams"])) return null;
+  if (!map(root, "", ["organization", "repositories", "packages", "defaults", "memory", "rules", "teams"])) return null;
   if (root.organization === undefined) refuse("", "The file does not name the organization. Add organization: with its domain.");
   const organization = text(root.organization, "/organization", "a domain in lower case, like acme.com", isDomain);
 
@@ -114,11 +119,23 @@ function readDefinition(root, refuse) {
   const defaultCapabilities = root.defaults !== undefined && map(root.defaults, "/defaults", ["capabilities"])
     ? list(root.defaults.capabilities, "/defaults/capabilities", "a capability's name") : [];
 
+  // The organisation's session reader (aweb.memory, docs/session-reader.md): the words of one command, or null.
+  let sessionReader = null;
+  if (root.memory !== undefined && map(root.memory, "/memory", ["reader"])) {
+    if (root.memory.reader === undefined) refuse("/memory", "memory names no reader. Add reader:, with the words of the command that reads your sessions, or remove memory:.");
+    else {
+      sessionReader = list(root.memory.reader, "/memory/reader", "a plain word of a command: letters, digits and @ % + = : , . _ / -", (word) => WORD_RE.test(word));
+      if (Array.isArray(root.memory.reader) && (sessionReader.length < 1 || sessionReader.length > READER_WORDS_MAX)) refuse("/memory/reader", `reader must have 1 to ${READER_WORDS_MAX} words: the command, then its arguments.`);
+      const [command] = sessionReader;
+      if (command && (command.startsWith("-") || (command.includes("/") && !command.startsWith("/")))) refuse("/memory/reader/0", `${JSON.stringify(command)} is not a command: write its name, which is looked up on PATH, or its absolute path.`);
+    }
+  }
+
   if (root.teams === undefined) refuse("", "The file names no team. Add teams:, with admin: {} under it.");
   else if (isMap(root.teams) && Object.keys(root.teams).length === 0) refuse("/teams", "teams names no team. Add admin: {} under it.");
   const operationTeam = new Map(), teams = [];
   for (const [name, value, at] of entries(root.teams, "/teams", (key) => NAME_RE.test(key), "a team's name: lowercase letters, digits and dashes")) {
-    if (!map(value, at, ["repositories", "souls", "machines", "permanent-agents", "automations", "operations"])) continue;
+    if (!map(value, at, ["repositories", "souls", "machines", "permanent-agents", "automations", "operations", "warm-coordinator"])) continue;
     const souls = list(value.souls, `${at}/souls`, "a soul's name");
     const machines = entries(value.machines, `${at}/machines`, (key) => MACHINE_RE.test(key), "a machine's name: lowercase letters, digits, dashes and underscores")
       .map(([id, machine, where]) => { map(machine, where, []); return { id }; });
@@ -175,7 +192,11 @@ function readDefinition(root, refuse) {
       if (operation !== null && operationTeam.has(operation)) refuse(`${at}/operations/${i}`, `operation ${operation} is already listed by team ${operationTeam.get(operation)}. List it in one team only.`);
       operationTeam.set(operation, name);
     });
-    teams.push({ name, teamId: `${name}:${organization}`, repositories: repositories(value.repositories, `${at}/repositories`), souls, machines, permanentAgents, automations, operations });
+    // The soul of the coordinator that `aweb coordinators` keeps warm for the team; without the key, none. It is
+    // local: `aweb org apply` sends it nowhere. Whether the soul holds top-level threads is read with the souls
+    // (lib/org-souls.mjs), not here.
+    const warmCoordinator = offered(value["warm-coordinator"], `${at}/warm-coordinator`, "warm-coordinator");
+    teams.push({ name, teamId: `${name}:${organization}`, repositories: repositories(value.repositories, `${at}/repositories`), souls, machines, permanentAgents, automations, operations, warmCoordinator });
   }
-  return { organization, everyAgentAnswersToAPerson, repositories: repositories(root.repositories, "/repositories"), packages, defaultCapabilities, teams };
+  return { organization, everyAgentAnswersToAPerson, repositories: repositories(root.repositories, "/repositories"), packages, defaultCapabilities, sessionReader, teams };
 }

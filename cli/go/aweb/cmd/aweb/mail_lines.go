@@ -33,7 +33,7 @@ var threadLineKeys = []string{
 
 // threadLineKey is the key of the line that body is, or "" when body is no
 // line. It looks at the wire only: whether the mail counts as a line also
-// depends on its sender (isThreadLine).
+// depends on its signature and its sender (lineCounts).
 func threadLineKey(body string) string {
 	trimmed := strings.TrimLeftFunc(body, unicode.IsSpace)
 	for _, key := range threadLineKeys {
@@ -53,29 +53,56 @@ func isPersonRename(body string) bool {
 	return strings.HasPrefix(trimmed, "title: ") && !strings.Contains(trimmed, "\n")
 }
 
-// isThreadLine reports whether msg is a line of its thread and not a message:
-// an agent's mail whose body is a line of any key, or the person's rename. A
-// line is hidden only in a thread that the person is in: the person is the
-// mail's sender or its recipient, or personInThread says that the thread
-// holds a mail of the person (a reader that has the whole thread). Between
-// two agents every mail is a message, also one that starts with a key: a
-// hidden mail that `mail inbox` marks read is a mail that an agent loses
-// (Task task-d13-21). Any other mail of the person is a message, also one
-// that starts with a key. When personID is empty (the person cannot be
-// established), nothing is a line: the client fails visible, so a person's
-// message is never hidden. A thread act (a question, an answer, a resolve)
-// is never a line.
-func isThreadLine(msg awid.InboxMessage, personID string, personInThread bool) bool {
-	if personID == "" || msg.DecryptError != "" || msg.ThreadAct() != nil {
+// lineCounts reports whether msg counts as a line of its thread: a mail that
+// a reader leaves out of its text, that no unread count counts, and that
+// `mail inbox` may mark read without showing it (Task task-hermione-100). It
+// counts only when it is verified and its signature binds its body
+// (signedParentParties), and either:
+//   - its sender is the person, and it is the person's rename
+//     (isPersonRename); or
+//   - it starts with a line's key, and it is the thread's agent's mail to the
+//     other party, the person: agentLineCounts, the test of the state and
+//     dropped folds, with pair as the thread's pair. pair is asked only then,
+//     as it can cost a read (threadPairs).
+//
+// Everything else is a message, also a mail that starts with a key: one that
+// does not verify, one of a third sender, and every mail between two agents
+// (a hidden mail that `mail inbox` marks read is a mail that an agent loses:
+// Task task-d13-21, joanreyero/aweb#25). Any other mail of the person is a
+// message too. When person is empty (the person cannot be established),
+// nothing is a line: the client fails visible. A thread act is never a line,
+// nor is a mail that cannot be read.
+func lineCounts(msg awid.InboxMessage, person string, pair func() [2]string, reader threadIdentity) bool {
+	if person == "" || threadLineKey(msg.Body) == "" {
 		return false
 	}
-	if isPersonSender(msg, personID) {
+	sender, recipient := signedParentParties(msg)
+	switch {
+	case sender == "":
+		return false
+	case isPersonSender(msg, person):
 		return isPersonRename(msg.Body)
-	}
-	if threadLineKey(msg.Body) == "" {
+	case recipient != "" && recipient != person:
+		// Between two agents every mail is a message.
 		return false
 	}
-	return personInThread || isPersonRecipient(msg, personID)
+	thread := pair()
+	if recipient == "" && thread[0] != person && thread[1] != person {
+		return false
+	}
+	return agentLineCounts(msg, person, thread, reader)
+}
+
+// threadLines is lineCounts for the mail of one thread, whose pair is known.
+// personID is the person that the client established, and only that: a
+// question in the thread never names the person for hiding, as a mail of an
+// agent can ask another agent, and a line of the asker would then be hidden
+// from that agent (resolveThreadPersonID is for the folds of the thread's
+// state).
+func threadLines(personID string, pair [2]string, reader threadIdentity) func(awid.InboxMessage) bool {
+	return func(msg awid.InboxMessage) bool {
+		return lineCounts(msg, personID, func() [2]string { return pair }, reader)
+	}
 }
 
 // isPersonRecipient reports whether msg is addressed to the person.

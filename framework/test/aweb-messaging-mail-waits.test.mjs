@@ -6,12 +6,12 @@ import "../scripts/test-file-tmpdir.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { WaitingStore } from "../oats-package/capabilities/aweb-messaging/lib/stream-bridge.mjs";
-import { INPUT_MAX_BYTES, LOCK_STALE_MS, WORK_LIMIT_MS, tellWaiting } from "../oats-package/capabilities/aweb-messaging/lib/mail-waits.mjs";
+import { LostTexts, WaitingStore } from "../oats-package/capabilities/aweb-messaging/lib/stream-bridge.mjs";
+import { INPUT_MAX_BYTES, LOCK_STALE_MS, LOST_TEXT, WORK_LIMIT_MS, tellWaiting } from "../oats-package/capabilities/aweb-messaging/lib/mail-waits.mjs";
 
 const HOOK = fileURLToPath(new URL("../oats-package/capabilities/aweb-messaging/bin/mail-waits.mjs", import.meta.url));
 const SENT = "2026-12-20T16:29:54.021Z";
@@ -198,4 +198,51 @@ test("Claude's input that stays open does not hold the hook: it ends within its 
   assert.deepEqual(readdirSync(join(h.dir, ".aweb-stream")), ["waiting"]);
   // The next call, with Claude's whole input, tells it.
   assert.match(run(h.store).context, new RegExp(`message ${id(1)}`));
+});
+
+test("a text that was lost before the call is told one time, before the messages that wait, and in fixed words", (t) => {
+  const h = home(t);
+  const lost = join(h.dir, ".aweb-stream", "lost"), losses = new LostTexts(lost, (line) => assert.fail(line));
+  losses.add();
+  assert.equal(statSync(lost).mode & 0o777, 0o700);
+  assert.deepEqual(readdirSync(lost).map((name) => statSync(join(lost, name)).mode & 0o777), [0o600]);
+  assert.equal(run(h.store, { ...INPUT, agent_id: "a-1" }).out, "", "a subagent's call takes nothing");
+  assert.deepEqual(run(h.store).answer, { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: LOST_TEXT } });
+  assert.deepEqual(readdirSync(lost), []);
+  assert.equal(run(h.store).out, "", "told one time");
+  // After a call that failed, the answer names that event: Claude takes no other. The words are also
+  // true for a note that comes late, after a call that Claude rejected, which runs no hook.
+  losses.add();
+  assert.deepEqual(run(h.store, { ...INPUT, hook_event_name: "PostToolUseFailure", error: "Exit code 1" }).answer, { hookSpecificOutput: { hookEventName: "PostToolUseFailure", additionalContext: LOST_TEXT } });
+  assert.match(LOST_TEXT, /right before this tool call, or before an earlier call that was rejected or stopped, they did not reach the reader/);
+  // Two that came before one call are one text; the message that waits follows it.
+  losses.add(); losses.add();
+  h.records.add(mail(id(1)), Date.parse(SENT));
+  assert.equal(run(h.store).context, `${LOST_TEXT}\nMail waits behind this turn: from reyero.io/luna-threads-rethink, message ${id(1)}, sent ${SENT}.\nIt comes when this turn ends. End the turn when you wait for it.`);
+  losses.add(); losses.clear();
+  assert.ok(!existsSync(lost));
+  assert.equal(run(h.store).out, "");
+});
+
+test("a text that was lost is told by one of several runs at once, also with no waiting store, and never from a folder that others may write", async (t) => {
+  const h = home(t);
+  const lost = join(h.dir, ".aweb-stream", "lost"), losses = new LostTexts(lost, (line) => assert.fail(line));
+  rmSync(h.store, { recursive: true });
+  losses.add();
+  const outs = await Promise.all(Array.from({ length: 4 }, () => new Promise((resolve) => {
+    const child = spawn(process.execPath, [HOOK, h.store], { stdio: ["pipe", "pipe", "ignore"] });
+    let out = "";
+    child.stdout.on("data", (chunk) => { out += chunk; });
+    child.once("close", (status) => resolve([status, out]));
+    child.stdin.end(JSON.stringify(INPUT));
+  })));
+  assert.deepEqual(outs.map(([status]) => status), [0, 0, 0, 0]);
+  assert.equal(outs.filter(([, out]) => out).length, 1);
+  losses.add();
+  writeFileSync(join(lost, "notes.txt"), "not a mark");
+  chmodSync(lost, 0o755);
+  assert.equal(run(h.store).out, "");
+  chmodSync(lost, 0o700);
+  assert.equal(run(h.store).context, LOST_TEXT);
+  assert.deepEqual(readdirSync(lost), ["notes.txt"], "a file that is no mark stays");
 });

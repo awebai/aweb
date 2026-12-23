@@ -448,7 +448,7 @@
           },
           "hostOnly": {
             "type": "boolean",
-            "description": "When true, this key is a host fact (a custody path, a state directory): the resolver accepts it only from the deployment's oats-local.yaml settings.<capability> and refuses it in the workspace file, a soul's slot payload and --provider flags (E_WORKSPACE_SCHEMA reason host-only-key). Decision 27."
+            "description": "When true, this key is a host fact (a custody path, a state directory): the resolver accepts it only from the deployment's oats-local.yaml settings.<capability>, or from an organisation's own aweb-org.yaml for the one capability whose setting that file holds (memory:, aweb.memory), and refuses it in the workspace file, a soul's slot payload and --provider flags (E_WORKSPACE_SCHEMA reason host-only-key). Decision 27."
           },
           "committedOnly": {
             "type": "boolean",

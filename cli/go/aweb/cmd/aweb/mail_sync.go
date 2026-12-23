@@ -10,9 +10,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -65,8 +67,13 @@ const (
 	// mailSyncLookupPage is how many threads the process reads to find the
 	// row of a thread that it has not listed and that just had a mail.
 	mailSyncLookupPage = 20
-	// mailSyncSeenLimit bounds how many printed mails the process remembers.
+	// mailSyncSeenLimit bounds how many printed mails the process remembers,
+	// and how many mails it holds whose evidence cannot be read for now.
 	mailSyncSeenLimit = 10_000
+	// mailSyncHeldBatch is how many held mails one retry reads, the oldest
+	// first: a service whose evidence stays unreadable costs at most this
+	// many reads for each wait.
+	mailSyncHeldBatch = 20
 )
 
 var (
@@ -94,9 +101,14 @@ func newMailSyncCmd() *cobra.Command {
 			"that it reads and a mail line for each of its mails; then a synced line with a\n" +
 			"cursor; then every line of `aweb events stream --json`, and the mail line of\n" +
 			"each mail that comes in. With --since CURSOR, the cursor of the newest synced\n" +
-			"line, a catch-up prints only the mails that are newer. A resolve or reopen of a\n" +
-			"thread, which no event says, prints its mail line and then the thread's line\n" +
-			"with the thread's state (thread), from the person's passive mail changes.\n\n" +
+			"line, a catch-up prints only the mails that are newer. A mail that cannot be\n" +
+			"verified or read is a withheld line in place of its mail line: its message_id,\n" +
+			"conversation_id, created_at and a code, and nothing of its content. A thread\n" +
+			"line has no preview, sender or subject, and a title only when the client\n" +
+			"checked it; an actionable_mail line has no subject or sender address. A\n" +
+			"resolve or reopen of a thread, which no event says, prints its mail line and\n" +
+			"then the thread's line with the thread's state (thread), from the person's\n" +
+			"passive mail changes.\n\n" +
 			"In: {\"op\":\"send\",\"id\":ID,\"to\":NAME,\"subject\":TEXT,\"body\":TEXT} starts a thread,\n" +
 			"{\"op\":\"send\",\"id\":ID,\"conversation_id\":C,\"body\":TEXT} continues one, and\n" +
 			"{\"op\":\"sync\"} asks for a catch-up now. Each send is answered with a sent line\n" +
@@ -132,6 +144,16 @@ type (
 	syncMailLine struct {
 		Type string            `json:"type"`
 		Mail awid.InboxMessage `json:"mail"`
+	}
+	// syncWithheldLine stands in the place of the mail line of a mail that
+	// cannot be verified or read: nothing of its content, its subject or its
+	// sender, only where it is and why (syncWithheldCode).
+	syncWithheldLine struct {
+		Type           string `json:"type"`
+		MessageID      string `json:"message_id"`
+		ConversationID string `json:"conversation_id"`
+		CreatedAt      string `json:"created_at"`
+		Code           string `json:"code"`
 	}
 	syncSyncedLine struct {
 		Type   string `json:"type"`
@@ -192,10 +214,19 @@ type syncOp struct {
 	MessageID string `json:"message_id"`
 }
 
-// syncArrival is a mail that the event stream said waits.
+// syncArrival is a mail to read: one that the event stream said waits, one
+// that the process sent, or one that it holds. conversationID and createdAt
+// are the service's words for it, empty when they are not known.
 type syncArrival struct {
-	messageID string
-	createdAt time.Time
+	messageID, conversationID, createdAt string
+}
+
+// syncReader is what the process reads mail with: the person's mail client,
+// for one act (messaging).
+type syncReader interface {
+	Message(ctx context.Context, messageID string) (*awid.InboxResponse, error)
+	ListConversationsWithParams(ctx context.Context, p awid.ConversationListParams) (*awid.ConversationsResponse, error)
+	MailConversationWithParams(ctx context.Context, p awid.MailConversationParams) (*awid.InboxResponse, error)
 }
 
 type mailSync struct {
@@ -238,6 +269,31 @@ type mailSync struct {
 	expected      map[string]struct{}
 	expectedOrder []string
 	outErr        error
+	// held are the mails whose evidence could not be read for now
+	// (awid.VerificationStale), by message ID: no line is printed for them,
+	// the cursor of a synced line does not pass the oldest (syncedCursor),
+	// and retryHeld reads them again. heldMore wakes the loop when a mail is
+	// held.
+	held     map[string]syncArrival
+	heldMore chan struct{}
+	// unheld is a mail that waits for its evidence and that the full held
+	// mails left out; unheldAt is its time, or the oldest of several. The
+	// cursor of a synced line never passes it.
+	unheld   bool
+	unheldAt time.Time
+	// cursor is the cursor of the last synced line.
+	cursor string
+	// titles are the titles of threads that the client checked, by
+	// conversation (checkTitle).
+	titles map[string]syncTitle
+}
+
+// syncTitle is a thread's title as the client checked it: the subject of its
+// first mail, firstMessageID, when the client verified that mail (verified);
+// else the thread has no title, and its first mail is not read again for it.
+type syncTitle struct {
+	firstMessageID, subject string
+	verified                bool
 }
 
 func runMailSync(cmd *cobra.Command, since string) error {
@@ -269,6 +325,7 @@ func runMailSync(cmd *cobra.Command, since string) error {
 		arrived: make(chan syncArrival, 256), asked: make(chan struct{}, 1),
 		threads: map[string]awid.ConversationItem{}, encrypted: map[string]bool{}, seen: map[string]struct{}{},
 		expected: map[string]struct{}{},
+		held:     map[string]syncArrival{}, heldMore: make(chan struct{}, 1), titles: map[string]syncTitle{},
 	}
 	return s.run(ctx, cmd.InOrStdin(), since, keepalive, localDrafts)
 }
@@ -341,6 +398,7 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 		streamEnded <- followEvents(ctx, eventsFollow{
 			source: s.events(), lines: s.lines, asJSON: true, keepalive: keepalive,
 			out: s.lines.out, errOut: s.errOut, name: "aweb mail sync", printed: s.eventPrinted,
+			line: syncEventLine,
 		})
 	}()
 
@@ -368,6 +426,28 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 		after(s.catchUp(ctx, m))
 	}
 	after(first)
+	// The held mails are read again after mailSyncRetryInitial, and after
+	// twice the last wait each time that a retry printed none, up to
+	// mailSyncRetryMax: the waits of upstream's sync for the same mails
+	// (awid.WatchMailChanges).
+	var heldDue <-chan time.Time
+	heldWait := mailSyncRetryInitial
+	retryHeld := func() {
+		heldDue = nil
+		progress := false
+		m, err := s.open(ctx)
+		if err == nil {
+			progress, err = s.retryHeld(ctx, m)
+			m.Close()
+		}
+		if err != nil {
+			s.readError(err)
+		}
+		heldWait = nextHeldWait(heldWait, progress)
+		if s.holding() {
+			heldDue = time.After(heldWait)
+		}
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -394,8 +474,25 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 			again()
 		case <-due:
 			again()
+		case <-s.heldMore:
+			if heldDue == nil {
+				heldWait = mailSyncRetryInitial
+				heldDue = time.After(heldWait)
+			}
+		case <-heldDue:
+			retryHeld()
 		}
 	}
+}
+
+// nextHeldWait is the wait before the next retry of the held mails, after a
+// retry that waited wait: the first wait again when it printed a mail, and
+// else twice as long, up to mailSyncRetryMax.
+func nextHeldWait(wait time.Duration, progress bool) time.Duration {
+	if progress {
+		return mailSyncRetryInitial
+	}
+	return min(wait*2, mailSyncRetryMax)
 }
 
 // open is the person's mail client for one act of the process. The caller
@@ -508,8 +605,13 @@ func (s *mailSync) eventPrinted(ev *awid.AgentEvent) {
 	}
 	_ = json.Unmarshal(ev.Raw, &raw)
 	s.expect(strings.TrimSpace(ev.MessageID))
+	arrival := syncArrival{messageID: strings.TrimSpace(ev.MessageID), conversationID: strings.TrimSpace(ev.ConversationID)}
+	if !syncTime(raw.CreatedAt).IsZero() {
+		// Only a time: a withheld line may carry it (printMail).
+		arrival.createdAt = strings.TrimSpace(raw.CreatedAt)
+	}
 	select {
-	case s.arrived <- syncArrival{messageID: strings.TrimSpace(ev.MessageID), createdAt: syncTime(raw.CreatedAt)}:
+	case s.arrived <- arrival:
 	case <-s.done:
 	}
 }
@@ -522,7 +624,7 @@ func (s *mailSync) fetch(ctx context.Context, arrival syncArrival) {
 	if s.printed(arrival.messageID) {
 		return
 	}
-	if !arrival.createdAt.IsZero() && !s.since.IsZero() && arrival.createdAt.Before(s.since.Add(-mailSyncOverlap)) {
+	if at := syncTime(arrival.createdAt); !at.IsZero() && !s.since.IsZero() && at.Before(s.since.Add(-mailSyncOverlap)) {
 		return
 	}
 	if !s.caughtUp {
@@ -533,51 +635,81 @@ func (s *mailSync) fetch(ctx context.Context, arrival syncArrival) {
 	m, err := s.open(ctx)
 	if err == nil {
 		defer m.Close()
-		err = s.printMail(ctx, m, arrival.messageID, "")
+		err = s.printMail(ctx, m, arrival)
 	}
-	if err != nil {
+	var undecryptable *awid.DecryptionError
+	switch {
+	case errors.As(err, &undecryptable):
+		// A mail that this client cannot decrypt, and whose thread or time
+		// the event did not say: a catch-up reads it in its thread, which
+		// keeps it as a row with no content, and prints its withheld line.
+		s.ask()
+	case err != nil:
 		s.readError(err)
 		s.ask()
 	}
 }
 
-// printMail reads the mail messageID and prints its line, after the line of
-// its thread when the process has not printed that thread. conversationID is
-// the mail's conversation when the caller knows it.
-func (s *mailSync) printMail(ctx context.Context, m messaging, messageID, conversationID string) error {
-	resp, err := m.Message(ctx, messageID)
-	if err != nil {
+// errSyncMailGone is a mail that the service no longer gives.
+var errSyncMailGone = errors.New("the service did not give the mail")
+
+// printMail reads the mail of want and prints its line (deliver), after the
+// line of its thread when the process has not printed that thread. The
+// conversation and the time of want are used where the read does not give
+// them. A mail that this client cannot decrypt is no mail of an exact read:
+// its withheld line is printed from want, and with no conversation or time
+// in want, the read's error is returned.
+func (s *mailSync) printMail(ctx context.Context, r syncReader, want syncArrival) error {
+	var mail awid.InboxMessage
+	resp, err := r.Message(ctx, want.messageID)
+	var undecryptable *awid.DecryptionError
+	switch {
+	case errors.As(err, &undecryptable):
+		if want.conversationID == "" || want.createdAt == "" {
+			return err
+		}
+		mail = awid.InboxMessage{MessageID: want.messageID, ConversationID: want.conversationID, CreatedAt: want.createdAt, DecryptError: undecryptable.Code}
+	case err != nil:
+		var api *awid.APIError
+		if errors.As(err, &api) && api.StatusCode == http.StatusNotFound {
+			return fmt.Errorf("%w %s: %w", errSyncMailGone, want.messageID, err)
+		}
 		return err
+	case resp == nil || len(resp.Messages) != 1 || resp.Messages[0].MessageID != want.messageID:
+		return fmt.Errorf("%w %s", errSyncMailGone, want.messageID)
+	default:
+		mail = resp.Messages[0]
 	}
-	if resp == nil || len(resp.Messages) != 1 || resp.Messages[0].MessageID != messageID {
-		return fmt.Errorf("the service did not give the mail %s", messageID)
-	}
-	mail := resp.Messages[0]
 	if strings.TrimSpace(mail.ConversationID) == "" {
-		mail.ConversationID = conversationID
+		mail.ConversationID = want.conversationID
 	}
 	if strings.TrimSpace(mail.ConversationID) == "" {
 		// A legacy mail in no conversation has no thread to be a row of.
 		return nil
 	}
+	if strings.TrimSpace(mail.CreatedAt) == "" {
+		mail.CreatedAt = want.createdAt
+	}
 	if _, listed := s.thread(mail.ConversationID); !listed {
-		if err := s.printThread(ctx, m, mail.ConversationID); err != nil {
+		if err := s.printThread(ctx, r, mail); err != nil {
 			return err
 		}
 	}
-	s.mail(mail)
+	s.deliver(mail)
 	return nil
 }
 
-// printThread reads the newest threads for conversationID, which just had a
-// mail, and prints its line.
-func (s *mailSync) printThread(ctx context.Context, m messaging, conversationID string) error {
-	page, err := m.ListConversationsWithParams(ctx, awid.ConversationListParams{Limit: mailSyncLookupPage, ConversationType: "mail"})
+// printThread reads the newest threads for the thread of mail, which it just
+// read, and prints its line.
+func (s *mailSync) printThread(ctx context.Context, r syncReader, mail awid.InboxMessage) error {
+	conversationID := mail.ConversationID
+	page, err := r.ListConversationsWithParams(ctx, awid.ConversationListParams{Limit: mailSyncLookupPage, ConversationType: "mail"})
 	if err != nil {
 		return err
 	}
 	for _, thread := range page.Conversations {
 		if strings.TrimSpace(thread.ConversationID) == conversationID {
+			s.checkTitle(ctx, r, thread, []awid.InboxMessage{mail})
 			s.threadLine(thread)
 			return nil
 		}
@@ -592,21 +724,50 @@ func (s *mailSync) printThread(ctx context.Context, m messaging, conversationID 
 // than the cursor less the overlap; the list is read until its rows are older
 // than that. It prints the error line of a read that fails, and no synced
 // line then.
-func (s *mailSync) catchUp(ctx context.Context, m messaging) error {
+func (s *mailSync) catchUp(ctx context.Context, r syncReader) error {
 	s.lastCatchUp = time.Now()
-	err := s.readThreads(ctx, m)
+	err := s.readThreads(ctx, r)
 	if err != nil {
 		s.readError(err)
 		return err
 	}
 	s.caughtUp = true
-	if !s.emit(syncSyncedLine{Type: "synced", Cursor: syncCursor(s.scope, s.newest)}) {
+	if !s.synced() {
 		return s.failed()
 	}
 	return nil
 }
 
-func (s *mailSync) readThreads(ctx context.Context, m messaging) error {
+// synced prints a synced line (syncedCursor).
+func (s *mailSync) synced() bool {
+	s.cursor = s.syncedCursor()
+	return s.emit(syncSyncedLine{Type: "synced", Cursor: s.cursor})
+}
+
+// syncedCursor is the cursor of a synced line now: the time of the newest
+// activity that a catch-up printed, and never after a held mail (or one that
+// the full held mails left out), so a start with it reads that mail again. A
+// held mail of no known time makes it the cursor of nothing, with which a
+// start reads everything.
+func (s *mailSync) syncedCursor() string {
+	at := s.newest
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.unheld && s.unheldAt.Before(at) {
+		at = s.unheldAt
+	}
+	for _, held := range s.held {
+		if created := syncTime(held.createdAt); created.IsZero() || created.Before(at) {
+			at = created
+		}
+		if at.IsZero() {
+			break
+		}
+	}
+	return syncCursor(s.scope, at)
+}
+
+func (s *mailSync) readThreads(ctx context.Context, r syncReader) error {
 	// The cursor of a catch-up is the newest one that this process printed,
 	// or else the program's.
 	var floor time.Time
@@ -616,7 +777,7 @@ func (s *mailSync) readThreads(ctx context.Context, m messaging) error {
 	newest := s.newest
 	cursor := ""
 	for {
-		page, err := m.ListConversationsWithParams(ctx, awid.ConversationListParams{Limit: mailSyncListPage, Cursor: cursor, ConversationType: "mail"})
+		page, err := r.ListConversationsWithParams(ctx, awid.ConversationListParams{Limit: mailSyncListPage, Cursor: cursor, ConversationType: "mail"})
 		if err != nil {
 			return err
 		}
@@ -627,20 +788,21 @@ func (s *mailSync) readThreads(ctx context.Context, m messaging) error {
 				// A legacy mail in no conversation is no thread.
 				continue
 			}
-			if !s.threadLine(thread) {
-				return s.failed()
-			}
 			activity := syncTime(thread.LastMessageAt)
 			if activity.After(newest) {
 				newest = activity
 			}
 			if !floor.IsZero() && !activity.IsZero() && activity.Before(floor) {
 				// The list is newest activity first: every later row is
-				// older too.
+				// older too. Its mails are not read: its title is the one
+				// that the process checked, or none.
+				if !s.threadLine(thread) {
+					return s.failed()
+				}
 				older = true
 				continue
 			}
-			at, err := s.readThread(ctx, m, conversationID, floor)
+			at, err := s.readThread(ctx, r, thread, floor)
 			if err != nil {
 				return err
 			}
@@ -657,27 +819,48 @@ func (s *mailSync) readThreads(ctx context.Context, m messaging) error {
 	return nil
 }
 
-// readThread prints the mails of one thread, oldest first: all of them, or
-// with a floor those that are not older than it. It returns the time of the
-// newest one.
-func (s *mailSync) readThread(ctx context.Context, m messaging, conversationID string, floor time.Time) (time.Time, error) {
+// readThread prints the line of thread, and then its mails, oldest first: all
+// of them, or with a floor those that are not older than it. It returns the
+// time of the newest one. The title of the thread line is checked against the
+// mails that it read first (checkTitle).
+func (s *mailSync) readThread(ctx context.Context, r syncReader, thread awid.ConversationItem, floor time.Time) (time.Time, error) {
+	conversationID := strings.TrimSpace(thread.ConversationID)
 	var newest time.Time
 	show := func(mail awid.InboxMessage) bool {
 		mail.ConversationID = conversationID
 		if at := syncTime(mail.CreatedAt); at.After(newest) {
 			newest = at
 		}
-		return s.mail(mail)
+		return s.deliver(mail)
+	}
+	lined := false
+	line := func(read []awid.InboxMessage) bool {
+		if lined {
+			return true
+		}
+		lined = true
+		s.checkTitle(ctx, r, thread, read)
+		return s.threadLine(thread)
 	}
 	params := awid.MailConversationParams{ConversationID: conversationID, Limit: mailSyncThreadPage, Order: "asc", KeepUndecryptable: true}
 	if !floor.IsZero() {
 		params.Limit, params.Order = mailSyncNewPage, "desc"
 	}
-	var newer []awid.InboxMessage
+	// newer are the mails to print, of a read with a floor; read, every mail
+	// that such a read gave, for the title. A whole read gives the first page
+	// for the title, and keeps no mail.
+	var newer, read []awid.InboxMessage
 	for {
-		page, err := m.MailConversationWithParams(ctx, params)
+		page, err := r.MailConversationWithParams(ctx, params)
 		if err != nil {
 			return newest, err
+		}
+		if !floor.IsZero() {
+			read = append(read, page.Messages...)
+		}
+		if floor.IsZero() && !line(page.Messages) {
+			// Oldest first: the first page holds the first mail.
+			return newest, s.failed()
 		}
 		reached := false
 		for _, mail := range page.Messages {
@@ -698,6 +881,9 @@ func (s *mailSync) readThread(ctx context.Context, m messaging, conversationID s
 			break
 		}
 	}
+	if !line(read) {
+		return newest, s.failed()
+	}
 	for i := len(newer) - 1; i >= 0; i-- {
 		if !show(newer[i]) {
 			return newest, s.failed()
@@ -706,12 +892,93 @@ func (s *mailSync) readThread(ctx context.Context, m messaging, conversationID s
 	return newest, nil
 }
 
-// threadLine prints the line of a thread and remembers its row.
+// threadLine prints the line of a thread and remembers its row (lineRow).
 func (s *mailSync) threadLine(thread awid.ConversationItem) bool {
+	return s.emit(syncThreadLine{Type: "thread", Thread: s.lineRow(thread)})
+}
+
+// lineRow remembers the row of a thread, and gives it as a thread line has
+// it. The line leaves out what the service says of the thread's newest mail,
+// which nobody checked (its preview, its sender and its subject), and it has
+// a title only when the client checked it (checkTitle): with none, the
+// program keeps the one that it has. The row that it remembers is the
+// service's whole.
+func (s *mailSync) lineRow(thread awid.ConversationItem) awid.ConversationItem {
+	conversationID := strings.TrimSpace(thread.ConversationID)
 	s.mu.Lock()
-	s.threads[strings.TrimSpace(thread.ConversationID)] = thread
+	s.threads[conversationID] = thread
+	title, known := s.titles[conversationID]
 	s.mu.Unlock()
-	return s.emit(syncThreadLine{Type: "thread", Thread: thread})
+	thread.LastMessagePreview, thread.LastMessageFrom, thread.Subject, thread.Title = "", "", "", ""
+	if known && title.verified && title.firstMessageID == strings.TrimSpace(thread.FirstMessageID) {
+		thread.Title = title.subject
+	}
+	return thread
+}
+
+// checkTitle learns the title of thread when the process has not checked it
+// yet: the subject of its first mail, when the client verified that mail. It
+// takes the first mail from read, the mails that the caller has just read,
+// and else reads it once. A first mail that is withheld gives no title, and is
+// not read again for it; one whose evidence cannot be read for now, or that
+// the read did not give, leaves the title unknown until the next check.
+func (s *mailSync) checkTitle(ctx context.Context, r syncReader, thread awid.ConversationItem, read []awid.InboxMessage) {
+	conversationID, first := strings.TrimSpace(thread.ConversationID), strings.TrimSpace(thread.FirstMessageID)
+	if first == "" {
+		return
+	}
+	s.mu.Lock()
+	title, known := s.titles[conversationID]
+	s.mu.Unlock()
+	if known && title.firstMessageID == first {
+		return
+	}
+	learn := func(mail awid.InboxMessage) {
+		code, stale := syncWithheldCode(mail)
+		if stale || mail.MessageID != first || strings.TrimSpace(mail.ConversationID) != conversationID {
+			return
+		}
+		s.mu.Lock()
+		s.titles[conversationID] = syncTitle{firstMessageID: first, subject: mail.Subject, verified: code == ""}
+		s.mu.Unlock()
+	}
+	for _, mail := range read {
+		if mail.MessageID == first {
+			mail.ConversationID = conversationID
+			learn(mail)
+			return
+		}
+	}
+	if resp, err := r.Message(ctx, first); err == nil && resp != nil && len(resp.Messages) == 1 {
+		learn(resp.Messages[0])
+	}
+}
+
+// syncEventKeys are the keys of the raw event that an actionable_mail line of
+// the sync keeps: none of them is the mail's content.
+var syncEventKeys = map[string]bool{
+	"type": true, "message_id": true, "conversation_id": true, "from_alias": true, "from_did": true,
+	"from_stable_id": true, "priority": true, "content_mode": true, "message_version": true,
+	"encrypted": true, "unread_count": true, "wake_mode": true, "channel": true, "created_at": true,
+}
+
+// syncEventLine is the line of an event of the sync's stream. An
+// actionable_mail line leaves out the subject and the sender's address, which
+// the service says and nobody checked, and keeps of the raw event only
+// syncEventKeys: the mail's own line, checked, follows. Its from_alias stays,
+// unchecked, as a hint of who wakes, which a program never draws.
+func syncEventLine(ev *awid.AgentEvent) *awid.AgentEvent {
+	if ev.Type != awid.AgentEventActionableMail {
+		return ev
+	}
+	line := *ev
+	line.Subject, line.FromAddress, line.Raw = "", "", nil
+	var raw map[string]json.RawMessage
+	if json.Unmarshal(ev.Raw, &raw) == nil && raw != nil {
+		maps.DeleteFunc(raw, func(key string, _ json.RawMessage) bool { return !syncEventKeys[key] })
+		line.Raw, _ = json.Marshal(raw)
+	}
+	return &line
 }
 
 func (s *mailSync) thread(conversationID string) (awid.ConversationItem, bool) {
@@ -721,12 +988,54 @@ func (s *mailSync) thread(conversationID string) (awid.ConversationItem, bool) {
 	return thread, listed
 }
 
-// mail prints the line of a mail that the client has verified, and remembers
-// that it did. The line leaves out what repeats the mail for a verifier: the
-// signed payload, the signature and the encrypted envelope.
-func (s *mailSync) mail(mail awid.InboxMessage) bool {
+// syncWithheldCode says how a mail that was read is printed. code is empty
+// for a mail that the client verified, which has its mail line; else it is
+// the code of the mail's withheld line, the words of upstream's sync
+// (mailSyncWithheldReason): the decryption error of a mail that this client
+// cannot decrypt (awid.DecryptionError's code), or the verification status of
+// a mail that is not verified. stale is a mail whose evidence could not be
+// read for now (awid.VerificationStale): it has no line yet, and is read
+// again.
+func syncWithheldCode(mail awid.InboxMessage) (code string, stale bool) {
+	switch {
+	case mail.DecryptError != "":
+		return mail.DecryptError, false
+	case mail.VerificationStatus == awid.Verified || mail.VerificationStatus == awid.VerifiedCustodial:
+		return "", false
+	case mail.VerificationStatus == awid.VerificationStale:
+		return "", true
+	case mail.VerificationStatus == "":
+		return string(awid.Unverified), false
+	}
+	return string(mail.VerificationStatus), false
+}
+
+// deliver prints the line of a mail that was read, by syncWithheldCode: its
+// mail line, or its withheld line; or it holds the mail and prints nothing.
+// It returns false when the output failed.
+func (s *mailSync) deliver(mail awid.InboxMessage) bool {
+	code, stale := syncWithheldCode(mail)
+	if stale {
+		s.hold(mail)
+		return true
+	}
+	s.remember(mail)
+	if code != "" {
+		return s.emit(syncWithheldLine{Type: "withheld", MessageID: mail.MessageID, ConversationID: mail.ConversationID, CreatedAt: mail.CreatedAt, Code: code})
+	}
+	// The line leaves out what repeats the mail for a verifier: the signed
+	// payload, the signature and the encrypted envelope.
+	mail.SignedPayload, mail.Signature, mail.Encrypted = "", "", nil
+	return s.emit(syncMailLine{Type: "mail", Mail: mail})
+}
+
+// remember remembers that the process printed the line of mail, and holds it
+// no more.
+func (s *mailSync) remember(mail awid.InboxMessage) {
 	s.mu.Lock()
-	if mail.Encrypted != nil || mail.ContentMode == awid.ContentModeEncryptedV2 {
+	defer s.mu.Unlock()
+	delete(s.held, mail.MessageID)
+	if mail.Encrypted != nil || mail.ContentMode == awid.ContentModeEncryptedV2 || mail.DecryptError != "" {
 		s.encrypted[mail.ConversationID] = true
 	}
 	if _, seen := s.seen[mail.MessageID]; !seen {
@@ -737,9 +1046,95 @@ func (s *mailSync) mail(mail awid.InboxMessage) bool {
 		s.seen[mail.MessageID] = struct{}{}
 		s.seenOrder = append(s.seenOrder, mail.MessageID)
 	}
+}
+
+// hold keeps a mail whose evidence could not be read for now, for
+// retryHeld, and wakes the loop for it. A mail whose line the process printed
+// before is not held: the program has it. At most mailSyncSeenLimit are held:
+// a mail past that is said on stderr, and the cursor stays at its time
+// (syncedCursor), so the next start with the cursor brings it.
+func (s *mailSync) hold(mail awid.InboxMessage) {
+	s.mu.Lock()
+	if _, seen := s.seen[mail.MessageID]; seen {
+		s.mu.Unlock()
+		return
+	}
+	_, already := s.held[mail.MessageID]
+	full := !already && len(s.held) >= mailSyncSeenLimit
+	if !already && !full {
+		s.held[mail.MessageID] = syncArrival{messageID: mail.MessageID, conversationID: mail.ConversationID, createdAt: mail.CreatedAt}
+	}
 	s.mu.Unlock()
-	mail.SignedPayload, mail.Signature, mail.Encrypted = "", "", nil
-	return s.emit(syncMailLine{Type: "mail", Mail: mail})
+	if full {
+		s.mu.Lock()
+		if at := syncTime(mail.CreatedAt); !s.unheld || at.Before(s.unheldAt) {
+			s.unheld, s.unheldAt = true, at
+		}
+		s.mu.Unlock()
+		fmt.Fprintf(s.errOut, "aweb mail sync: %d mails wait for their evidence; the mail %s is not read again by this process, and the next start with the cursor brings it\n", mailSyncSeenLimit, mail.MessageID)
+		return
+	}
+	select {
+	case s.heldMore <- struct{}{}:
+	default:
+	}
+}
+
+// holding says whether a mail is held.
+func (s *mailSync) holding() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.held) > 0
+}
+
+// retryHeld reads again the oldest held mails, at most mailSyncHeldBatch, and
+// prints the line of each whose evidence it reads now (printMail). A mail
+// that the service no longer gives is held no more, with a word on stderr.
+// progress says whether a mail left the held ones. When one did, and a
+// catch-up has run, it prints a synced line whose cursor has moved.
+func (s *mailSync) retryHeld(ctx context.Context, r syncReader) (progress bool, err error) {
+	s.mu.Lock()
+	batch := make([]syncArrival, 0, len(s.held))
+	for _, held := range s.held {
+		batch = append(batch, held)
+	}
+	s.mu.Unlock()
+	slices.SortFunc(batch, func(a, b syncArrival) int {
+		if c := syncTime(a.createdAt).Compare(syncTime(b.createdAt)); c != 0 {
+			return c
+		}
+		return strings.Compare(a.messageID, b.messageID)
+	})
+	if len(batch) > mailSyncHeldBatch {
+		batch = batch[:mailSyncHeldBatch]
+	}
+	for _, held := range batch {
+		err = s.printMail(ctx, r, held)
+		if errors.Is(err, errSyncMailGone) {
+			s.mu.Lock()
+			delete(s.held, held.messageID)
+			s.mu.Unlock()
+			fmt.Fprintf(s.errOut, "aweb mail sync: the service no longer gives the mail %s, which waited for its evidence\n", held.messageID)
+			err = nil
+		}
+		if err != nil {
+			break
+		}
+		if !s.isHeld(held.messageID) {
+			progress = true
+		}
+	}
+	if progress && s.caughtUp && s.syncedCursor() != s.cursor && !s.synced() {
+		return progress, s.failed()
+	}
+	return progress, err
+}
+
+func (s *mailSync) isHeld(messageID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, held := s.held[messageID]
+	return held
 }
 
 func (s *mailSync) printed(messageID string) bool {
@@ -954,7 +1349,7 @@ func (s *mailSync) send(ctx context.Context, op syncOp) {
 	if !s.emit(syncSentLine{Type: "sent", ID: op.ID, MessageID: resp.MessageID, ConversationID: conversationID, DeliveredAt: resp.DeliveredAt, Result: resp.Result}) {
 		return
 	}
-	if err := s.printMail(ctx, m, resp.MessageID, conversationID); err != nil {
+	if err := s.printMail(ctx, m, syncArrival{messageID: resp.MessageID, conversationID: conversationID}); err != nil {
 		s.readError(err)
 		s.ask()
 	}

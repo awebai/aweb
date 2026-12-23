@@ -265,16 +265,16 @@ func (s *mailSync) notice(ctx context.Context, src syncNoticeSource, hint awid.M
 	if err != nil {
 		return &syncNoticeReadError{err}
 	}
-	if !s.mail(mail) {
+	if !s.deliver(mail) {
 		return s.failed()
 	}
 	if !found {
 		fmt.Fprintf(s.errOut, "aweb mail sync: the thread %s of a resolve or reopen is not among the newest %d; its line comes with the next catch-up\n", hint.ConversationID, mailSyncLookupPage)
 		return nil
 	}
-	s.mu.Lock()
-	s.threads[strings.TrimSpace(item.ConversationID)] = item.ConversationItem
-	s.mu.Unlock()
+	// The row as every thread line has it: no preview, sender or subject,
+	// and a title only when the client checked it (lineRow).
+	item.ConversationItem = s.lineRow(item.ConversationItem)
 	if !s.emit(syncThreadStateLine{Type: "thread", Thread: item}) {
 		return s.failed()
 	}
@@ -372,5 +372,8 @@ func (p personNotices) thread(ctx context.Context, conversationID string) (mailT
 	if item.Thread.Unknown != "" {
 		return mailThreadItem{}, false, errors.New(item.Thread.Unknown)
 	}
+	// The title, as for every thread line: the subject of the first mail,
+	// when the client verified it (checkTitle; one read, once in a process).
+	p.s.checkTitle(ctx, m, row, nil)
 	return item, true, nil
 }

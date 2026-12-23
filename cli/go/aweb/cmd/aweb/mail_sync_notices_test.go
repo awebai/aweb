@@ -173,6 +173,7 @@ func noticeSync() (*mailSync, *syncBuffer, *syncBuffer) {
 		lines: &eventOutput{out: out, enc: json.NewEncoder(out)}, errOut: errOut, cancel: func() {},
 		threads: map[string]awid.ConversationItem{}, encrypted: map[string]bool{}, seen: map[string]struct{}{},
 		expected: map[string]struct{}{},
+		held:     map[string]syncArrival{}, heldMore: make(chan struct{}, 1), titles: map[string]syncTitle{},
 	}, out, errOut
 }
 
@@ -230,14 +231,15 @@ func waitFor(t *testing.T, what string, done func() bool) {
 func TestMailSyncNoticeFollowerPrintsOnlyNotices(t *testing.T) {
 	shortNoticeWaits(t, 20*time.Millisecond)
 	s, out, _ := noticeSync()
-	s.mail(noticeMailOf(noticePrinted, noticeParent, "Printed by a catch-up", "", awid.Verified))
+	s.deliver(noticeMailOf(noticePrinted, noticeParent, "Printed by a catch-up", "", awid.Verified))
 	out.mu.Lock()
 	out.buf.Reset()
 	out.mu.Unlock()
 	s.expect(noticeExpected)
 
 	child := mailThreadItem{
-		ConversationItem: awid.ConversationItem{ConversationType: "mail", ConversationID: noticeThread, Subject: "Review of the fix", LastMessageAt: "2026-12-22T00:10:00Z"},
+		ConversationItem: awid.ConversationItem{ConversationType: "mail", ConversationID: noticeThread, Subject: "Review of the fix", LastMessageAt: "2026-12-22T00:10:00Z",
+			LastMessagePreview: "Resolved.", LastMessageFrom: "helper", Title: "Review of the fix"},
 		Thread: threadState{
 			Resolved: true, ResolvedBy: noticeResolve, Questions: []threadQuestion{},
 			ParentConversationID: noticeParent, threadParentCheck: threadParentCheck{ParentSourceID: "a5555555-2222-4333-8444-555555555555"},
@@ -285,7 +287,14 @@ func TestMailSyncNoticeFollowerPrintsOnlyNotices(t *testing.T) {
 	}
 	thread, _ := lines[1]["thread"].(map[string]any)
 	state, _ := thread["thread"].(map[string]any)
-	if thread["subject"] != "Review of the fix" || state["resolved"] != true || state["resolved_by"] != noticeResolve ||
+	// As every thread line: nothing that nobody checked (lineRow), and no
+	// title, which this source did not check.
+	for _, unchecked := range []string{"subject", "last_message_preview", "last_message_from", "title"} {
+		if _, has := thread[unchecked]; has {
+			t.Fatalf("the thread line has %s, which nobody checked: %v", unchecked, lines[1])
+		}
+	}
+	if state["resolved"] != true || state["resolved_by"] != noticeResolve ||
 		state["parent_conversation_id"] != noticeParent || state["parent_source_id"] != "a5555555-2222-4333-8444-555555555555" {
 		t.Fatalf("the thread line: %v", lines[1])
 	}
@@ -543,6 +552,11 @@ func TestMailSyncPrintsAnAgentsResolveAndReopenAtOnce(t *testing.T) {
 		state, _ := thread["thread"].(map[string]any)
 		if state["resolved"] != (act.verb == "resolve") || state["parent_conversation_id"] != parent {
 			t.Fatalf("the thread line after the %s: %v", act.verb, thread)
+		}
+		// As every thread line: the title that the client checked, and
+		// nothing that nobody checked.
+		if thread["title"] != "Review of the fix" || thread["subject"] != nil || thread["last_message_preview"] != nil || thread["last_message_from"] != nil {
+			t.Fatalf("the thread line after the %s has unchecked words, or no checked title: %v", act.verb, thread)
 		}
 		asked = proxy.since(mark, seatKey)
 		t.Logf("the %s asked the service %d times for the person:\n%s", act.verb, len(asked), counted(asked))

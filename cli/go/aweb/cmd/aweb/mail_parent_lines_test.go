@@ -198,7 +198,7 @@ func TestThreadStateParentLinesAndQuestions(t *testing.T) {
 		if state.ParentConversationID != "" {
 			t.Fatalf("unknown person should fail visible and set nothing, got %q", state.ParentConversationID)
 		}
-		if visible := filterVisibleMessages([]awid.InboxMessage{m1, p1}, "", true); len(visible) != 2 {
+		if visible := filterVisibleMessages([]awid.InboxMessage{m1, p1}, threadLines("", binding, agent)); len(visible) != 2 {
 			t.Fatalf("unknown person should fail visible and keep both messages, got %d", len(visible))
 		}
 	})
@@ -217,34 +217,21 @@ func TestThreadStateParentLinesAndQuestions(t *testing.T) {
 }
 
 func TestParentLineHiddenFromReaders(t *testing.T) {
-	personID := "did:aw:person"
-	agentMsg := awid.InboxMessage{
-		MessageID: "m1", ConversationID: "conv-1",
-		FromAlias: "agent", FromStableID: "did:aw:agent", ToStableID: personID,
-		Subject: "Work", Body: "Hello there", CreatedAt: "2026-12-18T10:00:00Z",
-		VerificationStatus: awid.Verified,
+	agent := threadIdentity{"did:key:agent", "did:aw:agent"}
+	person := threadIdentity{"did:key:person", "did:aw:person"}
+	personID := person.id()
+	at := func(m awid.InboxMessage, createdAt string) awid.InboxMessage {
+		m.CreatedAt = createdAt
+		return m
 	}
-	agentParent := awid.InboxMessage{
-		MessageID: "m2", ConversationID: "conv-1",
-		FromAlias: "agent", FromStableID: "did:aw:agent", ToStableID: personID,
-		Subject: "Re: Work", Body: "parent: " + testParentUUID1, CreatedAt: "2026-12-18T10:00:01Z",
-		VerificationStatus: awid.Verified,
-	}
-	agentBadParent := awid.InboxMessage{
-		MessageID: "m3", ConversationID: "conv-1",
-		FromAlias: "agent", FromStableID: "did:aw:agent", ToStableID: personID,
-		Subject: "Re: Work", Body: "parent: invalid-still-hidden", CreatedAt: "2026-12-18T10:00:02Z",
-		VerificationStatus: awid.Verified,
-	}
-	personParentText := awid.InboxMessage{
-		MessageID: "m4", ConversationID: "conv-1",
-		FromAlias: "joan", FromStableID: personID,
-		Subject: "Re: Work", Body: "parent: " + testParentUUID2, CreatedAt: "2026-12-18T10:00:03Z",
-		VerificationStatus: awid.Verified,
-	}
+	agentMsg := at(mailIn("conv-1", "m1", agent, person, "Hello there"), "2026-12-18T10:00:00Z")
+	agentParent := at(mailIn("conv-1", "m2", agent, person, "parent: "+testParentUUID1), "2026-12-18T10:00:01Z")
+	agentBadParent := at(mailIn("conv-1", "m3", agent, person, "parent: invalid-still-hidden"), "2026-12-18T10:00:02Z")
+	personParentText := at(mailIn("conv-1", "m4", person, agent, "parent: "+testParentUUID2), "2026-12-18T10:00:03Z")
+	pair := [2]string{agent.id(), person.id()}
 
 	all := []awid.InboxMessage{agentMsg, agentParent, agentBadParent, personParentText}
-	visible := filterVisibleMessages(all, personID, true)
+	visible := filterVisibleMessages(all, threadLines(personID, pair, person))
 	if len(visible) != 2 || visible[0].MessageID != "m1" || visible[1].MessageID != "m4" {
 		t.Fatalf("filterVisibleMessages kept %+v, want [m1, m4]", visible)
 	}
@@ -262,8 +249,6 @@ func TestParentLineHiddenFromReaders(t *testing.T) {
 	}
 
 	// applyVisibleThreadSummary excludes incoming unread agent parent lines and skips trailing parent lines for last message.
-	personReader := threadIdentity{stableID: personID}
-	agentReader := threadIdentity{stableID: "did:aw:agent"}
 	item := awid.ConversationItem{
 		ConversationID:     "conv-1",
 		LastMessageAt:      agentBadParent.CreatedAt,
@@ -271,7 +256,8 @@ func TestParentLineHiddenFromReaders(t *testing.T) {
 		LastMessagePreview: agentBadParent.Body,
 		UnreadCount:        3,
 	}
-	applyVisibleThreadSummary(&item, []awid.InboxMessage{agentMsg, agentParent, agentBadParent}, personID, personReader)
+	read := []awid.InboxMessage{agentMsg, agentParent, agentBadParent}
+	applyVisibleThreadSummary(&item, read, threadLines(personID, pair, person), person)
 	if item.UnreadCount != 1 {
 		t.Fatalf("UnreadCount for person = %d, want 1", item.UnreadCount)
 	}
@@ -281,12 +267,7 @@ func TestParentLineHiddenFromReaders(t *testing.T) {
 
 	// Reader's own outgoing parent line (ReadAt nil because the person hasn't
 	// read it) must NOT subtract from the reader's incoming unread count.
-	personUnread := awid.InboxMessage{
-		MessageID: "m5", ConversationID: "conv-1",
-		FromAlias: "joan", FromStableID: personID,
-		Subject: "Re: Work", Body: "Please check this.", CreatedAt: "2026-12-18T10:00:05Z",
-		VerificationStatus: awid.Verified,
-	}
+	personUnread := at(mailIn("conv-1", "m5", person, agent, "Please check this."), "2026-12-18T10:00:05Z")
 	agentItem := awid.ConversationItem{
 		ConversationID:     "conv-1",
 		LastMessageAt:      personUnread.CreatedAt,
@@ -294,24 +275,17 @@ func TestParentLineHiddenFromReaders(t *testing.T) {
 		LastMessagePreview: personUnread.Body,
 		UnreadCount:        1,
 	}
-	applyVisibleThreadSummary(&agentItem, []awid.InboxMessage{agentParent, personUnread}, personID, agentReader)
+	read = []awid.InboxMessage{agentParent, personUnread}
+	applyVisibleThreadSummary(&agentItem, read, threadLines(personID, pair, agent), agent)
 	if agentItem.UnreadCount != 1 {
 		t.Fatalf("agent's own outgoing parent line lowered UnreadCount to %d, want 1", agentItem.UnreadCount)
 	}
 
 	// countUnreadMail skips unread agent parent lines, counts person's parent:
 	// message, and resolves personID lazily only when a parent line is present.
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(awid.InboxResponse{Messages: all})
-	}))
-	defer srv.Close()
-	rawClient, err := awid.New(srv.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	client := &aweb.Client{Client: rawClient}
-	gotCount, err := countUnreadMail(context.Background(), client, func() string { return personID })
+	index := []awid.ConversationItem{indexRow("conv-1", agent, person)}
+	c, _ := lineService(t, person, all, index, all)
+	gotCount, err := countUnreadMail(context.Background(), c, func() string { return personID })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -320,17 +294,9 @@ func TestParentLineHiddenFromReaders(t *testing.T) {
 	}
 
 	// When no unread message looks like a parent line, personID is not resolved.
-	srvPlain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(awid.InboxResponse{Messages: []awid.InboxMessage{agentMsg}})
-	}))
-	defer srvPlain.Close()
-	rawPlain, err := awid.New(srvPlain.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
+	c, _ = lineService(t, person, []awid.InboxMessage{agentMsg}, index, all)
 	called := false
-	gotPlain, err := countUnreadMail(context.Background(), &aweb.Client{Client: rawPlain}, func() string {
+	gotPlain, err := countUnreadMail(context.Background(), c, func() string {
 		called = true
 		return personID
 	})
@@ -341,26 +307,13 @@ func TestParentLineHiddenFromReaders(t *testing.T) {
 
 func TestAdjustVisibleThreadSummariesParentFirstUnreadCount(t *testing.T) {
 	const convID = "44444444-5555-4666-8777-888888888888"
-	personID := "did:aw:person"
-	agentID := "did:aw:agent"
-	parentMsg := awid.InboxMessage{
-		MessageID:          "m-parent",
-		ConversationID:     convID,
-		FromStableID:       agentID,
-		ToStableID:         personID,
-		Body:               "parent: " + testParentUUID1,
-		CreatedAt:          "2026-12-19T08:00:00Z",
-		VerificationStatus: awid.Verified,
-	}
-	visibleMsg := awid.InboxMessage{
-		MessageID:          "m-body",
-		ConversationID:     convID,
-		FromStableID:       agentID,
-		ToStableID:         personID,
-		Body:               "Work starts.",
-		CreatedAt:          "2026-12-19T08:00:01Z",
-		VerificationStatus: awid.Verified,
-	}
+	agent := threadIdentity{"did:key:agent", "did:aw:agent"}
+	person := threadIdentity{"did:key:person", "did:aw:person"}
+	personID := person.id()
+	parentMsg := mailIn(convID, "m-parent", agent, person, "parent: "+testParentUUID1)
+	parentMsg.CreatedAt = "2026-12-19T08:00:00Z"
+	visibleMsg := mailIn(convID, "m-body", agent, person, "Work starts.")
+	visibleMsg.CreatedAt = "2026-12-19T08:00:01Z"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(awid.InboxResponse{Messages: []awid.InboxMessage{parentMsg, visibleMsg}})
@@ -370,15 +323,14 @@ func TestAdjustVisibleThreadSummariesParentFirstUnreadCount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The parent line's row counts only once the reader's checked copy of it
+	// does (Task task-hermione-100).
+	useCheckedCopies(t, &lineReads{}, []awid.InboxMessage{parentMsg, visibleMsg})
 	c := messaging{Client: &aweb.Client{Client: raw}, personCache: &personIDCache{done: true, id: personID}}
 	c.Client.SetStableID(personID)
-	resp := &awid.ConversationsResponse{
-		Conversations: []awid.ConversationItem{{
-			ConversationID:     convID,
-			LastMessagePreview: "Work starts.",
-			UnreadCount:        2,
-		}},
-	}
+	row := indexRow(convID, agent, person)
+	row.LastMessagePreview, row.UnreadCount = "Work starts.", 2
+	resp := &awid.ConversationsResponse{Conversations: []awid.ConversationItem{row}}
 	adjustVisibleThreadSummaries(context.Background(), c, resp)
 	got := resp.Conversations[0]
 	if got.UnreadCount != 1 || got.LastMessagePreview != "Work starts." {

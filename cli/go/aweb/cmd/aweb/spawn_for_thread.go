@@ -49,9 +49,13 @@ var spawnArityFlags = map[string]int{
 // When nil, defaultSendStartingLine is used; tests may set this hook.
 var sendStartingLine func(ctx context.Context, conversationID, body string) error
 
+// defaultSendStartingLine sends body with `mail send` in this process. Its
+// context carries body (withSpawnThreadLine), so the hand check lets this one
+// line through (checkHandLine): the same line from an agent's own mail send is
+// refused (agent_line_by_hand, starting_line_by_hand).
 func defaultSendStartingLine(_ context.Context, conversationID, body string) error {
 	var out, errOut bytes.Buffer
-	code := runCLI([]string{"mail", "send", "--conversation-id", conversationID, "--body", body}, &out, &errOut)
+	code := runCLIContext(withSpawnThreadLine(context.Background(), body), []string{"mail", "send", "--conversation-id", conversationID, "--body", body}, &out, &errOut)
 	if code != 0 {
 		msg := strings.TrimSpace(errOut.String())
 		if msg == "" {
@@ -67,7 +71,9 @@ type forThreadParsed struct {
 	conversationID string
 	// title is --thread-title: the agent opens its own thread under the
 	// thread. doing is --doing: the agent works for the thread and opens
-	// none; task is its --for-task. Exactly one of title and doing is set.
+	// none. Exactly one of title and doing is set. task is --for-task: with
+	// doing it goes in the agent line; with title, into the agent's task, so
+	// that the thread it opens gets it (forThreadTaskBlock).
 	title         string
 	doing         string
 	task          string
@@ -111,9 +117,6 @@ func parseForThreadArgs(args []string, globalJSON bool) (forThreadParsed, error)
 	}
 	if given["--thread-title"] && given["--doing"] {
 		return p, usage("--for-thread takes one of --thread-title (the agent opens its own thread under it) and --doing (it works for the thread and opens none), not both")
-	}
-	if given["--for-task"] && !given["--doing"] {
-		return p, usage("--for-task requires --doing: an agent that opens its own thread sends its own task line")
 	}
 	p.present = true
 	hasDoing := given["--doing"]
@@ -276,15 +279,15 @@ func parseForThreadArgs(args []string, globalJSON bool) (forThreadParsed, error)
 		if p.doing == "" {
 			return p, usage("--doing requires what the agent does for the thread")
 		}
-		p.task = strings.TrimSpace(p.task)
-		if given["--for-task"] && (p.task == "none" || !taskSlug.MatchString(p.task)) {
-			return p, usage("--for-task must be a Task's slug (lowercase letters, digits and dashes, at most 64), got %q", p.task)
-		}
 	} else {
 		p.title = normalizeStartingTitle(p.title)
 		if p.title == "" {
 			return p, usage("--for-thread requires --thread-title <title> or --doing <what it does>")
 		}
+	}
+	p.task = strings.TrimSpace(p.task)
+	if given["--for-task"] && (p.task == "none" || !taskSlug.MatchString(p.task)) {
+		return p, usage("--for-task must be a Task's slug (lowercase letters, digits and dashes, at most 64), got %q", p.task)
 	}
 	if p.hasTaskText && p.taskFile != "" {
 		return p, usage("choose one of --task or --task-file, not both")
@@ -312,15 +315,27 @@ func posixShellQuote(s string) string {
 
 // forThreadTaskBlock builds the header block prepended to the spawned agent's
 // task when --for-thread <conversation_id> is given, carrying both the parent
-// conversation ID and the exact thread title used in the `starting: ` line.
-func forThreadTaskBlock(conversationID, title string) string {
+// conversation ID and the exact thread title used in the `starting: ` line,
+// and with --for-task the Task that the thread it opens is for (task, ""
+// without it): the command that opens the thread sends its task line.
+func forThreadTaskBlock(conversationID, title, task string) string {
+	if task == "" {
+		return fmt.Sprintf(
+			"## Parent thread\n"+
+				"You work for thread `%s`.\n"+
+				"When you open a thread with the person, use the title %q and make it a child of that thread:\n"+
+				"  aweb mail send --to <person> --subject %s --parent %s --body-file <file>\n"+
+				"Do not open a thread with the person without `--parent %s`.",
+			conversationID, title, posixShellQuote(title), conversationID, conversationID,
+		)
+	}
 	return fmt.Sprintf(
 		"## Parent thread\n"+
-			"You work for thread `%s`.\n"+
-			"When you open a thread with the person, use the title %q and make it a child of that thread:\n"+
-			"  aweb mail send --to <person> --subject %s --parent %s --body-file <file>\n"+
-			"Do not open a thread with the person without `--parent %s`.",
-		conversationID, title, posixShellQuote(title), conversationID, conversationID,
+			"You work for thread `%s`, on the Task `%s`.\n"+
+			"When you open a thread with the person, use the title %q, make it a child of that thread, and give it that Task:\n"+
+			"  aweb mail send --to <person> --subject %s --parent %s --task %s --body-file <file>\n"+
+			"Do not open a thread with the person without `--parent %s --task %s`.",
+		conversationID, task, title, posixShellQuote(title), conversationID, task, conversationID, task,
 	)
 }
 
@@ -354,7 +369,9 @@ type spawnJSONResult struct {
 }
 
 // tieArgs are the framework's flags of the tie, which it records in the
-// agent's own record (instance.json `forThread`).
+// agent's own record (instance.json `forThread`). A title tie's --for-task is
+// in the agent's task (taskArgs), not in the record: the record and its
+// contract keep a title tie's task null.
 func (p forThreadParsed) tieArgs() []string {
 	args := []string{"--for-thread", p.conversationID}
 	if p.doing == "" {
@@ -401,7 +418,7 @@ func (p forThreadParsed) taskArgs() (args []string, cleanup func(), err error) {
 		}
 		originalTask = string(data)
 	}
-	block := forThreadTaskBlock(p.conversationID, p.title)
+	block := forThreadTaskBlock(p.conversationID, p.title, p.task)
 	combinedTask := block + "\n"
 	if strings.TrimSpace(originalTask) != "" {
 		combinedTask = block + "\n\n" + originalTask
@@ -501,13 +518,13 @@ func runSpawnForThread(ctx context.Context, out, errOut io.Writer, p forThreadPa
 			if p.doing != "" {
 				answer["doing"], answer["task"], answer["agent_line"] = p.doing, nullable(p.task), line
 			} else {
-				answer["title"], answer["task_block"], answer["starting_line"] = p.title, forThreadTaskBlock(p.conversationID, p.title), line
+				answer["title"], answer["task_block"], answer["starting_line"] = p.title, forThreadTaskBlock(p.conversationID, p.title, p.task), line
 			}
 			return json.NewEncoder(out).Encode(answer)
 		}
 		fmt.Fprintf(out, "preview %s → %s (for thread %s; nothing was created)\n", spawned.Agent, instanceName, p.conversationID)
 		if p.doing == "" {
-			fmt.Fprintf(out, "\n%s\n\n", forThreadTaskBlock(p.conversationID, p.title))
+			fmt.Fprintf(out, "\n%s\n\n", forThreadTaskBlock(p.conversationID, p.title, p.task))
 		}
 		if line != "" {
 			fmt.Fprintf(out, "would send to thread %s: %s\n", p.conversationID, line)

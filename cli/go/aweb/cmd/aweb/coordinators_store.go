@@ -1,0 +1,306 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/awebai/aw/aweb/awconfig"
+	"github.com/awebai/aw/aweb/internal/atomicfile"
+)
+
+// The coordinators' channel on this machine (docs/coordinators.md, version
+// 1): lines in a file of the organisation's folder, which only `aweb
+// coordinators` writes and reads.
+
+const (
+	coordinatorsDir        = ".aweb-coordinators"
+	coordinatorLinesFile   = "lines.jsonl"
+	coordinatorLinesLock   = "lines.lock"
+	coordinatorWarmFile    = "warm.json"
+	coordinatorWarmLock    = "warm.lock"
+	coordinatorCursorFile  = ".aweb-coordinators-cursor.json"
+	coordinatorsVersion    = 1
+	coordinatorLineMax     = 200
+	kindTook, kindDone     = "took", "done"
+	codeCoordinatorText    = "coordinator_line_invalid"
+	coordinatorPrivateDir  = 0o700
+	coordinatorPrivateFile = 0o600
+)
+
+// agentNameForm is the form of an agent's name (the framework's
+// INSTANCE_NAME_RE), and of its soul's.
+var agentNameForm = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+
+// coordinatorLine is one line of the channel, as the file and --json hold it.
+type coordinatorLine struct {
+	V      int     `json:"v"`
+	At     string  `json:"at"`
+	Agent  string  `json:"agent"`
+	Soul   string  `json:"soul"`
+	Kind   string  `json:"kind"`
+	Text   string  `json:"text"`
+	Thread *string `json:"thread"`
+	Task   *string `json:"task"`
+}
+
+// check says what is wrong with a line that a store gave, or nil: every
+// field is printed or compared, so each has its form.
+func (l coordinatorLine) check() error {
+	at, timeErr := time.Parse(time.RFC3339, l.At)
+	switch {
+	case l.V != coordinatorsVersion:
+		return fmt.Errorf("version %d", l.V)
+	case timeErr != nil || at.Location() != time.UTC:
+		return errors.New("its time is not UTC")
+	case !agentNameForm.MatchString(l.Agent) || !agentNameForm.MatchString(l.Soul):
+		return errors.New("its agent or soul is no name")
+	case l.Kind != kindTook && l.Kind != kindDone:
+		return errors.New("its kind is not known")
+	case l.Thread != nil && !conversationUUID.MatchString(*l.Thread):
+		return errors.New("its thread is no conversation ID")
+	case l.Task != nil && !taskSlug.MatchString(*l.Task):
+		return errors.New("its Task is no slug")
+	}
+	if text, err := coordinatorText(l.Text); err != nil || text != l.Text {
+		return errors.New("its text is not one line")
+	}
+	return nil
+}
+
+// coordinatorText is raw as the text of a line: one line, not empty, with no
+// control character, of at most coordinatorLineMax code points.
+func coordinatorText(raw string) (string, error) {
+	text := strings.TrimSpace(raw)
+	switch {
+	case text == "":
+		return "", refuse(codeCoordinatorText, "the line is empty: say in one line what you took; nothing was posted")
+	case !utf8.ValidString(text):
+		return "", refuse(codeCoordinatorText, "the line is not UTF-8 text; nothing was posted")
+	case strings.IndexFunc(text, func(r rune) bool { return unicode.IsControl(r) || r == '\u2028' || r == '\u2029' }) >= 0:
+		return "", refuse(codeCoordinatorText, "the text is one line, with no line break and no control character; nothing was posted")
+	}
+	if n := utf8.RuneCountInString(text); n > coordinatorLineMax {
+		return "", refuse(codeCoordinatorText, "the line has %d characters; at most %d; nothing was posted", n, coordinatorLineMax)
+	}
+	return text, nil
+}
+
+// coordinatorStore is the channel's lines. The file below is the first one;
+// a service can replace it, since nothing else knows where a line is.
+type coordinatorStore interface {
+	// Append adds line after every line that is there, whole and kept.
+	Append(line coordinatorLine) error
+	// After is the lines after cursor, the oldest first. The cursor is the
+	// store's own text: "" is before the first line, and one that the store
+	// does not know (the channel is not the one that it was made for) reads
+	// as "", with known false.
+	After(cursor string) (page coordinatorPage, known bool, err error)
+}
+
+type coordinatorPage struct {
+	Lines []storedLine
+	// Unreadable is how many lines this version cannot read; they are
+	// skipped.
+	Unreadable int
+	// End is the cursor after everything that was read.
+	End string
+}
+
+// storedLine is a line with the cursor that is after it.
+type storedLine struct {
+	coordinatorLine
+	After string
+}
+
+// coordinatorFile is the store of one machine: JSON lines in the folder dir.
+// A line is written whole under one lock and is never changed or removed. A
+// cursor is the place in the file, in bytes, after a line.
+type coordinatorFile struct{ dir string }
+
+func (f coordinatorFile) path() string { return filepath.Join(f.dir, coordinatorLinesFile) }
+
+func (f coordinatorFile) Append(line coordinatorLine) (err error) {
+	data, err := json.Marshal(line)
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	if err := makeCoordinatorsDir(f.dir); err != nil {
+		return err
+	}
+	lock, err := awconfig.LockExclusive(filepath.Join(f.dir, coordinatorLinesLock))
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, lock.Close()) }()
+	file, err := os.OpenFile(f.path(), os.O_RDWR|os.O_CREATE|os.O_APPEND, coordinatorPrivateFile)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, file.Close()) }()
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	size := info.Size()
+	if size > 0 {
+		last := make([]byte, 1)
+		if _, err := file.ReadAt(last, size-1); err != nil {
+			return err
+		}
+		// A writer that died in its write left a part of a line: it is ended
+		// here, and readers skip it.
+		if last[0] != '\n' {
+			data = append([]byte{'\n'}, data...)
+		}
+	}
+	if _, err = file.Write(data); err == nil {
+		err = file.Sync()
+	}
+	if err != nil {
+		// Nobody read a part of it as a line, and this lock is held: the
+		// file is put back, so that the post can be made again.
+		return errors.Join(err, file.Truncate(size))
+	}
+	if size == 0 {
+		return atomicfile.SyncDir(f.dir)
+	}
+	return nil
+}
+
+func (f coordinatorFile) After(cursor string) (coordinatorPage, bool, error) {
+	data, err := os.ReadFile(f.path())
+	if errors.Is(err, fs.ErrNotExist) {
+		return coordinatorPage{}, cursor == "", nil
+	}
+	if err != nil {
+		return coordinatorPage{}, false, err
+	}
+	// What follows the last line break is a line that is being written.
+	data = data[:bytes.LastIndexByte(data, '\n')+1]
+	start, known := 0, true
+	if cursor != "" {
+		start, err = strconv.Atoi(cursor)
+		if known = err == nil && start > 0 && start <= len(data) && data[start-1] == '\n'; !known {
+			start = 0
+		}
+	}
+	page := coordinatorPage{}
+	if len(data) > 0 {
+		page.End = strconv.Itoa(len(data))
+	}
+	for start < len(data) {
+		end := start + bytes.IndexByte(data[start:], '\n') + 1
+		var line coordinatorLine
+		if json.Unmarshal(data[start:end], &line) != nil || line.check() != nil {
+			page.Unreadable++
+		} else {
+			page.Lines = append(page.Lines, storedLine{line, strconv.Itoa(end)})
+		}
+		start = end
+	}
+	return page, known, nil
+}
+
+// makeCoordinatorsDir makes the channel's folder, private, in the
+// organisation's folder, which is there.
+func makeCoordinatorsDir(dir string) error {
+	err := os.Mkdir(dir, coordinatorPrivateDir)
+	if errors.Is(err, fs.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return atomicfile.SyncDir(filepath.Dir(dir))
+}
+
+// warmRecord names the agent that `warm --ensure` started for a team.
+type warmRecord struct {
+	Agent string `json:"agent"`
+	Soul  string `json:"soul"`
+	At    string `json:"at"`
+}
+
+// warmRecords is the warm record's file: one agent for each team, by the
+// team's name in the organisation's file.
+type warmRecords struct {
+	V     int                   `json:"v"`
+	Teams map[string]warmRecord `json:"teams"`
+}
+
+func readWarmRecords(dir string) (warmRecords, error) {
+	records := warmRecords{V: coordinatorsVersion, Teams: map[string]warmRecord{}}
+	path := filepath.Join(dir, coordinatorWarmFile)
+	found, err := readVersionedJSON(path, &records)
+	if err != nil {
+		return warmRecords{}, err
+	}
+	if found && records.V != coordinatorsVersion {
+		return warmRecords{}, fmt.Errorf("%s is of version %d, which this aweb does not read", path, records.V)
+	}
+	if records.Teams == nil {
+		records.Teams = map[string]warmRecord{}
+	}
+	return records, nil
+}
+
+func (r warmRecords) write(dir string) error {
+	return writePrivateJSON(filepath.Join(dir, coordinatorWarmFile), r)
+}
+
+// coordinatorCursor is how far an agent read, in the agent's own home.
+type coordinatorCursor struct {
+	V      int    `json:"v"`
+	Cursor string `json:"cursor"`
+}
+
+// readCoordinatorCursor is the cursor of the agent at home; read is false for
+// one that never read.
+func readCoordinatorCursor(home string) (cursor string, read bool, err error) {
+	var stored coordinatorCursor
+	found, err := readVersionedJSON(filepath.Join(home, coordinatorCursorFile), &stored)
+	if err != nil || !found || stored.V != coordinatorsVersion {
+		return "", false, err
+	}
+	return stored.Cursor, true, nil
+}
+
+func writeCoordinatorCursor(home, cursor string) error {
+	return writePrivateJSON(filepath.Join(home, coordinatorCursorFile), coordinatorCursor{V: coordinatorsVersion, Cursor: cursor})
+}
+
+// readVersionedJSON reads the JSON file at path into value, and says whether
+// it is there.
+func readVersionedJSON(path string, value any) (bool, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := json.Unmarshal(data, value); err != nil {
+		return false, fmt.Errorf("read %s: %w", path, err)
+	}
+	return true, nil
+}
+
+func writePrivateJSON(path string, value any) error {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	return atomicfile.Write(path, append(data, '\n'), coordinatorPrivateFile)
+}

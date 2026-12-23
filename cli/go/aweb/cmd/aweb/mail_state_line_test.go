@@ -91,6 +91,7 @@ func TestStateLineBody(t *testing.T) {
 		{[]string{"waiting"}, "thread:" + other, "state: waiting\non: thread:" + other},
 		{[]string{"waiting", strings.Repeat("é", 120)}, "agent:a", "state: waiting " + strings.Repeat("é", 120) + "\non: agent:a"},
 		{[]string{"idle"}, "", "state: idle"},
+		{[]string{"working"}, "", "state: working"},
 	} {
 		line, err := stateLineBody(tc.args, tc.on, tc.on != "", stateTestThread)
 		if err != nil || line.body != tc.body || line.personCheck != "" {
@@ -104,7 +105,10 @@ func TestStateLineBody(t *testing.T) {
 		code  string
 	}{
 		{[]string{}, "", false, "error"},
-		{[]string{"working"}, "", false, "error"},
+		// working takes no note and no --on; read is the bridge's alone.
+		{[]string{"working", "on the fix"}, "", false, "error"},
+		{[]string{"working"}, "agent:moody", true, "error"},
+		{[]string{"working"}, "", true, "error"},
 		{[]string{"read"}, "", false, "error"},
 		{[]string{"busy"}, "", false, "error"},
 		{[]string{"Waiting", "for it"}, "agent:a", true, "error"},
@@ -535,9 +539,20 @@ func TestMailStateOnTheService(t *testing.T) {
 	idle := h.agent("state", "idle", "--conversation-id", thread)
 	read(threadStateLine{Word: "idle", MessageID: idle.answer(t, "message_id", "conversation_id")["message_id"].(string)})
 
-	// working and read are the bridge's, and a refused line sends nothing.
+	// working says that the agent works on the thread's matter: it is sent,
+	// and the thread's state stays the newest waiting or idle line.
+	working := h.agent("state", "working", "--conversation-id", thread).answer(t, "message_id", "conversation_id")["message_id"].(string)
+	if got := message(t, awid.InboxResponse{Messages: h.agent("show", "--conversation-id", thread).thread(t).Messages}, working); got.Body != "state: working" {
+		t.Fatalf("mail state working sent %q", got.Body)
+	}
+	read(threadStateLine{Word: "idle", MessageID: idle.answer(t, "message_id", "conversation_id")["message_id"].(string)})
+
+	// read is the bridge's, working takes no note and no --on, and a refused
+	// line sends nothing.
 	before := len(h.agent("show", "--conversation-id", thread).thread(t).Messages)
-	h.agent("state", "working", "--conversation-id", thread).refused(t, "error")
+	h.agent("state", "read", "--conversation-id", thread).refused(t, "error")
+	h.agent("state", "working", "on the fix", "--conversation-id", thread).refused(t, "error")
+	h.agent("state", "working", "--on", "agent:moody", "--conversation-id", thread).refused(t, "error")
 	h.agent("state", "waiting", "--conversation-id", thread).refused(t, codeWaitingNamesNothing)
 	h.agent("state", "waiting", "--on", "task:none", "--conversation-id", thread).refused(t, codeWaitingNamesNothing)
 	h.agent("state", "waiting", "--on", "agent:"+h.w.person.Person.StableID, "--conversation-id", thread).refused(t, codeWaitingOnPerson)
@@ -574,8 +589,9 @@ func TestMailStateOnTheService(t *testing.T) {
 	viaReply := h.agent("reply", words, "--body", "state: waiting\non: agent:nobody-here").thread(t).MessageID
 	onAgentAgain := threadStateLine{Word: "waiting", MessageID: viaReply, On: &waitOn{Kind: "agent", ID: "nobody-here"}}
 	read(onAgentAgain)
-	// The other words, and a body that is no state line, are not checked.
-	h.agent("send", "--conversation-id", thread, "--body", "state: working").thread(t)
+	// A body that is no state line is not checked; a working line by hand is
+	// refused (mail_hand_lines.go).
+	h.agent("send", "--conversation-id", thread, "--body", "state: working").refused(t, codeWorkingLineByHand)
 	h.agent("reply", words, "--body", "State: waiting").thread(t)
 	// The person's mail is a message: never refused, never the state.
 	onIt := h.agent("send", "--conversation-id", thread, "--body", "On it.").thread(t).MessageID

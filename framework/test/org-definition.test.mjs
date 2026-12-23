@@ -20,8 +20,8 @@ teams:
 `), {
     valid: true, problems: [],
     definition: {
-      organization: "acme.com", everyAgentAnswersToAPerson: true, repositories: [], packages: [], defaultCapabilities: [],
-      teams: [{ name: "admin", teamId: "admin:acme.com", repositories: [], souls: [], machines: [], permanentAgents: [], automations: [], operations: [] }],
+      organization: "acme.com", everyAgentAnswersToAPerson: true, repositories: [], packages: [], defaultCapabilities: [], sessionReader: null,
+      teams: [{ name: "admin", teamId: "admin:acme.com", repositories: [], souls: [], machines: [], permanentAgents: [], automations: [], operations: [], warmCoordinator: null }],
     },
   });
 });
@@ -47,6 +47,7 @@ teams:
     operations: [teams.rotate]
   product:
     souls: [oats-product-expert, oats.okf/knowledge-maintainer]
+    warm-coordinator: oats-product-expert
     machines: { build-1: {} }
     automations:
       proposal-review: { soul: oats.okf/knowledge-maintainer, owner: carla, runs: build-1, on: pull_request.opened }
@@ -67,8 +68,9 @@ teams:
     name: "release", teamId: "release:oats.example", repositories: [], souls: ["oats-maintainer"], machines: [{ id: "release-1" }],
     permanentAgents: [{ name: "release-maintainer", address: "oats.example/release-maintainer", soul: "oats-maintainer", owner: ownerDID }],
     automations: [{ id: "release", permanentAgent: null, soul: "oats-maintainer", owner: "ana", runs: "release-1", schedule: "30 2 * * 1", on: null }],
-    operations: ["teams.rotate"],
+    operations: ["teams.rotate"], warmCoordinator: null,
   });
+  assert.equal(product.warmCoordinator, "oats-product-expert");
   assert.deepEqual(product.automations.map((a) => [a.soul, a.schedule, a.on]), [["oats.okf/knowledge-maintainer", null, "pull_request.opened"], ["oats-product-expert", "0 6 * * *", null]]);
   assert.deepEqual(design.repositories, ["git:github.com/oats/design"]);
 });
@@ -114,9 +116,34 @@ for (const [name, text, pointer] of [
   ["an automation on a schedule the scheduler cannot run", team('souls: [s], machines: { m: {} }, automations: { n: { soul: s, owner: ana, runs: m, schedule: "not-a-cron" } }'), "/teams/product/automations/n/schedule"],
   ["an automation on a schedule with a field out of range", team('souls: [s], machines: { m: {} }, automations: { n: { soul: s, owner: ana, runs: m, schedule: "0 25 * * *" } }'), "/teams/product/automations/n/schedule"],
   ["an automation on an event aweb does not watch", team("souls: [s], machines: { m: {} }, automations: { n: { soul: s, owner: ana, runs: m, on: push } }"), "/teams/product/automations/n/on"],
+  ["a warm coordinator of a soul not offered", team("souls: [s], warm-coordinator: other"), "/teams/product/warm-coordinator"],
+  ["a warm coordinator left empty", team("souls: [s], warm-coordinator: "), "/teams/product/warm-coordinator"],
+  ["a warm coordinator that is a list", team("souls: [s], warm-coordinator: [s]"), "/teams/product/warm-coordinator"],
   ["a name no operation has", "organization: acme.com\nteams:\n  admin: { operations: [teams.rotate, nonsense] }\n", "/teams/admin/operations/1"],
   ["an operation in two teams", "organization: acme.com\nteams:\n  admin: { operations: [teams.rotate] }\n  b: { operations: [teams.create, teams.rotate] }\n", "/teams/b/operations/1"],
 ]) test(`${name} is refused at its place`, () => assert.deepEqual(at(text), [pointer]));
+
+test("the session reader is one command of 1 to 8 plain words", () => {
+  const read = (memory) => parse(`organization: acme.com\nmemory: ${memory}\nteams: { admin: {} }\n`);
+  for (const [memory, reader] of [["{ reader: [sessions-of, the-log] }", ["sessions-of", "the-log"]], ["{ reader: [/opt/log/bin/read, --as=agent@acme.com, a:b, 5%] }", ["/opt/log/bin/read", "--as=agent@acme.com", "a:b", "5%"]],
+    [`{ reader: [${Array(8).fill("w").join(", ")}] }`, Array(8).fill("w")]]) {
+    const { valid, problems, definition } = read(memory);
+    assert.deepEqual([valid, problems, definition?.sessionReader], [true, [], reader], memory);
+  }
+  for (const [memory, pointer, message] of [
+    ["{}", "/memory", /memory names no reader/], ["[sessions-of]", "/memory", /./], ["{ reader: [r], store: s }", "/memory/store", /store is not a field here/],
+    ["{ reader: sessions-of the-log }", "/memory/reader", /./], ["{ reader: [] }", "/memory/reader", /1 to 8 words/], [`{ reader: [${Array(9).fill("w").join(", ")}] }`, "/memory/reader", /1 to 8 words/],
+    ["{ reader: [sessions-of, 7] }", "/memory/reader/1", /plain word/], ['{ reader: [sessions-of, "the log"] }', "/memory/reader/1", /plain word/], ['{ reader: [sessions-of, "$(id)"] }', "/memory/reader/1", /plain word/],
+    ['{ reader: ["a;b"] }', "/memory/reader/0", /plain word/], ['{ reader: [""] }', "/memory/reader/0", /plain word/],
+    ["{ reader: [--help] }", "/memory/reader/0", /not a command/], ["{ reader: [bin/read] }", "/memory/reader/0", /not a command/], ["{ reader: [./read] }", "/memory/reader/0", /not a command/],
+  ]) {
+    const { valid, problems, definition } = read(memory);
+    assert.equal(valid, false, memory);
+    assert.equal(definition, undefined, memory);
+    assert.equal(problems[0].pointer, pointer, `${memory}: ${JSON.stringify(problems)}`);
+    assert.match(problems[0].message, message, memory);
+  }
+});
 
 test("owners are not needed when agents need not answer to a person", () => {
   assert.deepEqual(at(withRule("false", "souls: [s], machines: { m: {} }, permanent-agents: { a: { soul: s } }, automations: { n: { soul: s, runs: m, schedule: \"0 6 * * *\" } }")), []);

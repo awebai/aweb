@@ -695,9 +695,14 @@ func TestThreadStateV2(t *testing.T) {
 	elsewhere.ConversationID = "other"
 	elsewhere.SignedPayload = strings.Replace(elsewhere.SignedPayload, `"conversation_id":"thread"`, `"conversation_id":"other"`, 1)
 	noChoice := threadMailOf("m", person, agent, awid.ThreadAct{Act: awid.ThreadAnswer, Question: "q", Choice: 3, Text: "C"})
-	// The person's rename is a line, not words (the fork's lines).
+	// The person's rename is a line, not words (the fork's lines): a mail
+	// whose signature covers its one title line (Task task-hermione-100).
 	rename := theirs
 	rename.Body = "title: The new name"
+	rename.SignedPayload = strings.Replace(rename.SignedPayload, `"body":"B, please."`, `"body":"title: The new name"`, 1)
+	if !strings.Contains(rename.SignedPayload, `"body":"title: The new name"`) {
+		t.Fatalf("the rename's signed payload does not hold its body: %s", rename.SignedPayload)
+	}
 	for name, c := range map[string]struct {
 		messages []awid.InboxMessage
 		want     string
@@ -872,9 +877,14 @@ func TestTheirWords(t *testing.T) {
 	elsewhere := words("elsewhere", person, agent, awid.Verified)
 	elsewhere.ConversationID = "other"
 	elsewhere.SignedPayload = strings.Replace(elsewhere.SignedPayload, `"conversation_id":"thread"`, `"conversation_id":"other"`, 1)
-	// The person's rename is a line, not words (the fork's lines).
+	// The person's rename is a line, not words (the fork's lines): a mail
+	// whose signature covers its one title line (Task task-hermione-100).
 	rename := words("rename", person, agent, awid.Verified)
 	rename.Body = "title: The new name"
+	rename.SignedPayload = strings.Replace(rename.SignedPayload, `"body":"A."`, `"body":"title: The new name"`, 1)
+	if !strings.Contains(rename.SignedPayload, `"body":"title: The new name"`) {
+		t.Fatalf("the rename's signed payload does not hold its body: %s", rename.SignedPayload)
+	}
 	thread = append(thread, elsewhere, rename)
 	state := threadStateOf("thread", thread[:2], [2]string{})
 	question := state.question("q")

@@ -18,7 +18,7 @@ import (
 // mailSendFlags are aw's mail send flags (cli/go/cmd/aw/mail.go:1045-1058).
 type mailSendFlags struct {
 	to, toDID, toAddress, subject, body, bodyFile, priority, conversationID string
-	human, humanDomain, parent, messageID                                   string
+	human, humanDomain, parent, task, messageID                             string
 	e2ee, plaintext                                                         bool
 }
 
@@ -42,8 +42,16 @@ func newMailSendCmd() *cobra.Command {
 		Use:   "send",
 		Short: "Start a mail thread, or continue one by its conversation ID",
 		Long: "Start a mail thread, or continue one by its conversation ID.\n\n" +
+			"--task <slug|none> sends the thread's task line beside the mail, after the parent line\n" +
+			"of --parent: in a new thread, a parent line opens it and the task line comes before the\n" +
+			"mail, and with no parent the mail opens it and the task line follows; in a thread that\n" +
+			"exists the lines come before the mail, and with --conversation-id and no body they go\n" +
+			"alone. --json names the lines that went in lines_sent.\n\n" +
 			"An agent's body that is a waiting line (state: waiting) must name what the thread\n" +
-			"waits for, as aweb mail state waiting --on does, or it is refused and nothing is sent.",
+			"waits for, as aweb mail state waiting --on does, or it is refused and nothing is sent.\n" +
+			"An agent's body whose first line is a task line (task: ), a parent line (parent: ),\n" +
+			"state: working or state: read is refused, and nothing is sent: --task and --parent send\n" +
+			"the first two, aweb mail state working the third, and the stream bridge alone the last.",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) != 0 {
 				return errors.New("mail send takes no arguments; name the recipient with --to, --to-did or --to-address")
@@ -68,7 +76,7 @@ func newMailSendCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			var parent string
+			var parent, task string
 			if cmd.Flags().Changed("parent") {
 				if personRequested(cmd) {
 					return usage("--parent is only for an agent's identity, not --human")
@@ -78,10 +86,24 @@ func newMailSendCmd() *cobra.Command {
 					return err
 				}
 			}
-			parentOnly := parent != "" && strings.TrimSpace(f.conversationID) != "" &&
+			if cmd.Flags().Changed("task") {
+				if personRequested(cmd) {
+					return usage("--task is only for an agent's identity, not --human")
+				}
+				var err error
+				if task, err = taskFlag(f.task); err != nil {
+					return err
+				}
+			}
+			// With no body, a send into a thread that exists is its lines
+			// alone, and the last line is the mail (sendMailWithLines).
+			bodyless := (parent != "" || task != "") && strings.TrimSpace(f.conversationID) != "" &&
 				!cmd.Flags().Changed("body") && !cmd.Flags().Changed("body-file")
-			text := parentLinePrefix + parent
-			if !parentOnly {
+			var text string
+			if bodyless {
+				lines := threadLinesOf(parent, task, "", false)
+				text = lines[len(lines)-1].body
+			} else {
 				var err error
 				if text, err = resolveMailBody(f.body, f.bodyFile); err != nil {
 					return err
@@ -122,9 +144,17 @@ func newMailSendCmd() *cobra.Command {
 			if parent != "" && c.person != nil {
 				return usage("--parent is only for an agent's identity")
 			}
+			if task != "" && c.person != nil {
+				return usage("--task is only for an agent's identity")
+			}
 			into := strings.TrimSpace(f.conversationID)
 			if targetKind != "conversation" {
 				into = unknownConversation
+			}
+			if !bodyless {
+				if err := checkHandLine(ctx, c, text, into); err != nil {
+					return err
+				}
 			}
 			if err := checkMailStateLine(ctx, c, text, into); err != nil {
 				return err
@@ -175,12 +205,12 @@ func newMailSendCmd() *cobra.Command {
 				}
 			}
 			req.EncryptE2EE, req.E2EEInherited = encrypt, inherited
-			resp, err := sendMailWithParent(func(req *awid.SendMessageRequest) (*awid.SendMessageResponse, error) {
+			resp, linesSent, err := sendMailWithLines(func(req *awid.SendMessageRequest) (*awid.SendMessageResponse, error) {
 				if targetKind == "alias" {
 					return c.SendMessage(ctx, req)
 				}
 				return c.SendMessageByIdentity(ctx, req)
-			}, req, parent, parentOnly)
+			}, req, parent, task, bodyless)
 			if err != nil {
 				if targetKind == "conversation" || isChosenSendOutcome(err) {
 					return err
@@ -190,7 +220,7 @@ func newMailSendCmd() *cobra.Command {
 			if err := newThreadAnswered(req, resp); err != nil {
 				return err
 			}
-			return printOutput(cmd, resp, func(any) string {
+			return printOutput(cmd, mailSendAnswer{SendMessageResponse: resp, LinesSent: linesSent}, func(any) string {
 				if line := sentBeforeLine(resp); line != "" {
 					return line
 				}
@@ -209,12 +239,21 @@ func newMailSendCmd() *cobra.Command {
 	cmd.Flags().StringVar(&f.bodyFile, "body-file", "", "Read the message body from this file")
 	cmd.Flags().StringVar(&f.priority, "priority", "normal", "Priority: low|normal|high|urgent")
 	cmd.Flags().StringVar(&f.parent, "parent", "", "Parent conversation ID, or none to clear")
+	cmd.Flags().StringVar(&f.task, "task", "", "The thread's Task: its slug, or none (sends the thread's task line)")
 	cmd.Flags().StringVar(&f.conversationID, "conversation-id", "", "Existing mail conversation to continue (no recipient or --subject)")
 	cmd.Flags().BoolVar(&f.plaintext, "plaintext", false, "Send explicit server-readable plaintext mail (the default for a new conversation; --conversation-id inherits its conversation's encryption, and is plaintext, with a notice, when that cannot be read or this identity cannot encrypt)")
 	cmd.Flags().BoolVar(&f.e2ee, "e2ee", false, "Send E2E encrypted mail; fails closed if encryption keys are missing")
 	addMessageIDFlag(cmd, &f.messageID)
 	addPersonFlags(cmd, &f.human, &f.humanDomain, "Send")
 	return cmd
+}
+
+// mailSendAnswer is `mail send --json`'s answer: the service's answer to the
+// mail, and the lines that the command sent beside it (lines_sent: "parent",
+// "task", in the order sent; absent when none went).
+type mailSendAnswer struct {
+	*awid.SendMessageResponse
+	LinesSent []string `json:"lines_sent,omitempty"`
 }
 
 // continueMailConversation is how a mail that continues req's conversation

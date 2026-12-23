@@ -25,9 +25,9 @@
 # PASS, FAIL, or NEEDS-PERSON: a check that only the person of A can make
 # (mail ask asks only that person, and a line is hidden only in a thread that
 # a person is in), not run, listed apart, and covered by the tests that the
-# doc names. COVERED is a check that needs an agent in a turn, which the
-# script cannot make: not run, listed apart, and covered by the repository's
-# test that the line names. Exit: 0 when no check failed, 1 when one failed,
+# doc names. COVERED is a check that the script cannot make (an agent in a
+# turn, a fault of the service between two mails of one command): not run,
+# listed apart, and covered by the repository's test that the line names. Exit: 0 when no check failed, 1 when one failed,
 # 2 when the run was refused before its first mail, 3 when no check failed
 # but a step outside the client failed (an ERROR line: a step of the script
 # itself, or an answer 5xx of the service; not the client's fault, but the run
@@ -458,8 +458,9 @@ needs_person() {
   printf 'NEEDS-PERSON %s.%s %s: %s\n' "$SCN" "$NCHK" "$1" "$2"
 }
 
-# covered <what> <the repository's test that covers it>: a check that needs an
-# agent in a turn, which the script cannot make; not run.
+# covered <what> <the repository's test that covers it>: a check that the
+# script cannot make (an agent in a turn, a fault of the service between two
+# mails of one command); not run.
 covered() {
   NCHK=$((NCHK + 1)) TOTAL_COVERED=$((TOTAL_COVERED + 1))
   NCOVERED[$SCN]=$((NCOVERED[$SCN] + 1))
@@ -1105,40 +1106,24 @@ scenario_8() {
   needs_person "the lines are no message, no unread and never the last line in a thread with the person" "not run: a line is hidden only in a thread that a person is in, and the script sends nothing to a person; covered by TestLinesAreNotMessages (mail_lines_test.go)"
 }
 
-# --- 9. An opening that stops half way ---------------------------------------------------------------
+# --- 9. A parent line by hand ------------------------------------------------------------------------
 
+# Only --parent sends a parent line: a mail whose first line is a parent line
+# is refused before anything is sent (parent_line_by_hand), so this client
+# cannot open a thread with only its parent line. An opening that stops after
+# its parent line is a fault of the service between the two mails of one
+# command, which the script cannot make: a repository test covers it.
 scenario_9() {
-  begin 9 "The opening stops after the parent line; --conversation-id completes it"
+  begin 9 "A parent line by hand is refused; an opening that stops half way"
   parent_thread 1 || return
-  local p=$P s="scratch $RUN 9 half way" c who text
+  local p=$P s="scratch $RUN 9 parent by hand" who
   open_thread "$B_NAME" "$s" "parent: $p"
-  c=$CONV
-  ran "send only the parent line as the mail that opens the thread" "$c"
-  is_uuid "$c" || return
-  # Between two agents the parent line is a message, and gives no parent
-  # (scenario 2).
+  refused "a mail whose first line is a parent line, at the open of a thread" "$CONV"
+  ok "the refusal is parent_line_by_hand" "$(grep -qF parent_line_by_hand <<<"$OUT $ERR" && echo 1 || echo 0)" "the client: $(words)" "$CONV"
   for who in A B; do
-    parent_between "$who" "$(parent_of "$who" "$c")" "$p" "the parent, from $who's side: none between two agents" "$c"
-    show_text "$who" "$c"
-    eq "messages in $who's text output: the parent line" 1 "$VISIBLE" "$c"
-    eq "threads with this title, from $who's side" 1 "$(title_count "$who" "$s")" "$c"
+    eq "threads with this title, from $who's side: none, nothing was sent" 0 "$(title_count "$who" "$s")"
   done
-  eq "unread of B: the parent line" 1 "$(unread_of_b "$c")" "$c"
-  text=$(body "9, the message that completes the opening")
-  send_in "$c" "$text"
-  ran "mail send --conversation-id completes it" "$c"
-  eq "the completion is in the same conversation" "$c" "$(q get "$WORK/out" conversation_id)" "$c"
-  for who in A B; do
-    eq "threads with this title, from $who's side: one, not two" 1 "$(title_count "$who" "$s")" "$c"
-    show_json "$who" "$c"
-    parent_between "$who" "$(q get "$SHOW" thread.parent_conversation_id)" "$p" "the parent after the completion, from $who's side: none between two agents" "$c"
-    eq "the message after the parent line, from $who's side" "$text" "$(q get "$SHOW" messages.1.body)" "$c"
-    show_text "$who" "$c"
-    eq "messages in $who's text output: the parent line and the message" 2 "$VISIBLE" "$c"
-  done
-  eq "unread of B: the parent line and the message" 2 "$(unread_of_b "$c")" "$c"
-  needs_person "an opening that is only its parent line shows no message and no unread in a thread with the person" "$PARENT_HIDDEN"
-  needs_person "the parent of an opening that is only its parent line, before and after the completion, from the agent's and the person's side" "$PARENT_PERSON"
+  covered "an opening that stops after its parent line names the thread and what was not sent, and says to send the rest with mail send --conversation-id, never to open the thread again" "TestOpeningMailSendParentFirstAndFailureRecovery (mail_parent_lines_test.go) and TestSendMailWithLinesFailure (mail_hand_lines_test.go)"
 }
 
 # --- 10. The service cannot be reached ----------------------------------------------------------------
@@ -1411,7 +1396,7 @@ if ((TOTAL_NEED > 0)); then
   for line in "${NEED_LIST[@]}"; do printf '  NEEDS-PERSON %s\n' "$line"; done
 fi
 if ((TOTAL_COVERED > 0)); then
-  printf '\nNot run: %d checks need an agent in a turn, which the script cannot make. The repository test that each line names covers it:\n' "$TOTAL_COVERED"
+  printf '\nNot run: %d checks need what the script cannot make (an agent in a turn, a fault of the service between two mails). The repository test that each line names covers it:\n' "$TOTAL_COVERED"
   for line in "${COVERED_LIST[@]}"; do printf '  COVERED %s\n' "$line"; done
 fi
 need_note=''

@@ -252,7 +252,7 @@ func TestSpawnForThreadRejectsInvalidUUIDMissingTitleUnknownFlagAndTruncatesTitl
 
 func TestSpawnForThreadShellQuotesSpecialTitle(t *testing.T) {
 	special := "Cost $(x) `y` Bob's"
-	block := forThreadTaskBlock(testParentConvID, special)
+	block := forThreadTaskBlock(testParentConvID, special, "")
 	wantQuoted := `'Cost $(x) ` + "`y`" + ` Bob'\''s'`
 	if !strings.Contains(block, "--subject "+wantQuoted+" --parent "+testParentConvID) {
 		t.Fatalf("block did not POSIX-single-quote title:\n%s", block)
@@ -424,6 +424,66 @@ func TestSpawnForThreadTitleHandsTheTieToTheFramework(t *testing.T) {
 	}
 }
 
+// An agent that opens its own thread for a Task (--thread-title with
+// --for-task): the Task goes into its task's block, beside the parent and the
+// title, so that the thread it opens has its task line from the start; the
+// framework gets the title tie without --for-task, so the record is as
+// before; the starting line goes as before.
+func TestSpawnForThreadTitleWithTaskWritesTheTaskIntoTheBlock(t *testing.T) {
+	argsPath := filepath.Join(t.TempDir(), "args")
+	oats, taskCopy := fakeSpawnOats(t, `printf '%s\n' "$@" > '`+argsPath+`'
+echo '{"ok":true,"result":{"instance":"luna-threads","agent":"luna","home":"/tmp/agents/luna/instances/luna-threads"}}'`)
+	useFramework(t, frameworktest.Write(t, oats))
+	conv, body := captureThreadLine(t)
+	var out, errOut bytes.Buffer
+	code := runCLI([]string{
+		"spawn", "luna", "--for-thread", testParentConvID, "--thread-title", "Threads in aweb",
+		"--for-task", " task-d13-28 ", "--task", "Spec: the threads",
+	}, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("exit=%d stderr=%q", code, errOut.String())
+	}
+	args := capturedArgs(t, argsPath)
+	if !hasArgs(args, "--for-thread", testParentConvID, "--thread-title", "Threads in aweb") || hasArgs(args, "--for-task") || hasArgs(args, "--doing") {
+		t.Fatalf("the framework's tie: %q", args)
+	}
+	data, err := os.ReadFile(taskCopy)
+	if err != nil {
+		t.Fatalf("task file was not passed to framework: %v", err)
+	}
+	want := "## Parent thread\n" +
+		"You work for thread `" + testParentConvID + "`, on the Task `task-d13-28`.\n" +
+		"When you open a thread with the person, use the title \"Threads in aweb\", make it a child of that thread, and give it that Task:\n" +
+		"  aweb mail send --to <person> --subject 'Threads in aweb' --parent " + testParentConvID + " --task task-d13-28 --body-file <file>\n" +
+		"Do not open a thread with the person without `--parent " + testParentConvID + " --task task-d13-28`.\n\n" +
+		"Spec: the threads"
+	if string(data) != want {
+		t.Fatalf("task:\n%s\nwant:\n%s", data, want)
+	}
+	if *conv != testParentConvID || *body != "starting: luna-threads | Threads in aweb" {
+		t.Fatalf("sent %q to %q", *body, *conv)
+	}
+
+	// The preview shows the block with the Task, and sends nothing.
+	*body = ""
+	out.Reset()
+	errOut.Reset()
+	code = runCLI([]string{"--json", "spawn", "luna", "--for-thread", testParentConvID, "--thread-title", "Threads in aweb", "--for-task", "task-d13-28", "--preview"}, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("preview exit=%d stderr=%q", code, errOut.String())
+	}
+	var answer map[string]any
+	if err := json.Unmarshal(out.Bytes(), &answer); err != nil {
+		t.Fatalf("stdout %q: %v", out.String(), err)
+	}
+	if block, _ := answer["task_block"].(string); !strings.Contains(block, "--parent "+testParentConvID+" --task task-d13-28 --body-file") || answer["sent"] != false {
+		t.Fatalf("--json preview %v", answer)
+	}
+	if *body != "" {
+		t.Fatalf("a preview sent %q", *body)
+	}
+}
+
 // A preview of --doing shows the agent line and sends nothing.
 func TestSpawnForThreadDoingPreviewSendsNothing(t *testing.T) {
 	spawnArgsCapture(t, "weasley-fix")
@@ -446,7 +506,7 @@ func TestSpawnForThreadDoingPreviewSendsNothing(t *testing.T) {
 }
 
 // With --for-thread, exactly one of --thread-title and --doing; --for-task
-// only with --doing, as a Task's slug; none of them without --for-thread.
+// with either, as a Task's slug; none of them without --for-thread.
 func TestSpawnForThreadDoingUsage(t *testing.T) {
 	for _, tc := range []struct {
 		args []string
@@ -455,7 +515,8 @@ func TestSpawnForThreadDoingUsage(t *testing.T) {
 		{[]string{"--doing", "The fix"}, "--doing requires --for-thread"},
 		{[]string{"--for-task", "task-d13-28"}, "--for-task requires --for-thread"},
 		{[]string{"--for-thread", testParentConvID, "--thread-title", "T", "--doing", "The fix"}, "not both"},
-		{[]string{"--for-thread", testParentConvID, "--thread-title", "T", "--for-task", "task-d13-28"}, "--for-task requires --doing"},
+		{[]string{"--for-thread", testParentConvID, "--thread-title", "T", "--for-task", "none"}, "--for-task must be a Task's slug"},
+		{[]string{"--thread-title", "T", "--for-task", "task-d13-28"}, "--thread-title requires --for-thread"},
 		{[]string{"--for-thread", testParentConvID, "--doing", "  "}, "--doing requires what the agent does"},
 		{[]string{"--for-thread", testParentConvID, "--doing", "The fix", "--for-task", "none"}, "--for-task must be a Task's slug"},
 		{[]string{"--for-thread", testParentConvID, "--doing", "The fix", "--for-task", "Task D13"}, "--for-task must be a Task's slug"},

@@ -1,0 +1,460 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+)
+
+// `aweb coordinators` is the channel of an organisation's coordinators, the
+// agents that hold top-level threads with a person (docs/coordinators.md).
+// Each says in one line what it took, and reads what the others took. The
+// person never sees it, and no line wakes an agent.
+
+const (
+	codeNotACoordinator    = "not_a_coordinator"
+	codeNotAnAgent         = "not_an_agent"
+	codeNotInAnOrg         = "not_in_an_organization"
+	codeLineThreadInvalid  = "line_thread_invalid"
+	coordinatorReadDefault = 200
+)
+
+// coordinatorsNow is the time of a line; tests may set it.
+var coordinatorsNow = time.Now
+
+func newCoordinatorsCommand() *cobra.Command {
+	command := &cobra.Command{
+		Use:   "coordinators",
+		Short: "What each coordinator of the organization took, and the one that is kept warm",
+		Long: "The channel of the organization's coordinators: the agents that hold top-level threads with a person.\n" +
+			"Run each command from an agent's home, as that agent. Each takes --json.\n\n" +
+			"  aweb coordinators post \"<line>\" [--thread <conversation_id>] [--task <slug>] [--done]\n" +
+			"      say in one line what you took, or with --done what you no longer hold\n" +
+			"  aweb coordinators read [--all] [--limit n]\n" +
+			"      the lines that you did not read yet, or every line\n" +
+			"  aweb coordinators holds\n" +
+			"      who holds what now\n" +
+			"  aweb coordinators warm [--ensure]\n" +
+			"      the coordinator that runs and waits for the person's next new message; --ensure starts one when there is none\n" +
+			"  aweb coordinators take \"<line>\" [--thread <conversation_id>] [--task <slug>]\n" +
+			"      post what you took, and start the next warm coordinator",
+	}
+	command.AddCommand(newCoordinatorsPostCommand(), newCoordinatorsReadCommand(), newCoordinatorsHoldsCommand(),
+		newCoordinatorsWarmCommand(), newCoordinatorsTakeCommand())
+	return command
+}
+
+// coordinator is the agent that runs the command, and the channel of its
+// organisation.
+type coordinator struct {
+	record *agentRecord
+	// home is the agent's own home, folder the organisation's, and dir the
+	// channel's folder in it.
+	home, folder, dir string
+	store             coordinatorStore
+}
+
+func selectedCoordinator(cmd *cobra.Command) (*coordinator, error) {
+	seat, err := selectedMessagingHome(cmd)
+	if err != nil {
+		return nil, err
+	}
+	record, err := agentRecordOf(seat)
+	if err != nil {
+		return nil, err
+	}
+	if record == nil || record.Instance == "" {
+		return nil, refuse(codeNotAnAgent, "aweb coordinators runs from an agent's home, as that agent: %s is no agent's", seat.Root)
+	}
+	folder := strings.TrimSpace(record.Workspace.Deployment)
+	if folder != "" {
+		if _, err := os.Stat(filepath.Join(folder, orgDefinitionFile)); errors.Is(err, fs.ErrNotExist) {
+			folder = ""
+		} else if err != nil {
+			return nil, err
+		}
+	}
+	if folder == "" {
+		return nil, refuse(codeNotInAnOrg, "%s is an agent of no organization's directory (the one that holds %s), so it has no coordinators' channel", record.Instance, orgDefinitionFile)
+	}
+	dir := filepath.Join(folder, coordinatorsDir)
+	return &coordinator{record: record, home: filepath.Dir(seat.Root), folder: folder, dir: dir, store: coordinatorFile{dir}}, nil
+}
+
+// lineFlags are the flags of a line.
+type lineFlags struct{ thread, task string }
+
+func (f *lineFlags) add(cmd *cobra.Command) {
+	cmd.Flags().StringVar(&f.thread, "thread", "", "The conversation ID of the thread that you took")
+	cmd.Flags().StringVar(&f.task, "task", "", "The slug of the Task that you took")
+}
+
+func oneLineArg(use string) cobra.PositionalArgs {
+	return func(_ *cobra.Command, args []string) error {
+		if len(args) != 1 {
+			return usage("usage: aweb coordinators %s: the line is one argument, in quotes", use)
+		}
+		return nil
+	}
+}
+
+const (
+	postUse = `post "<line>" [--thread <conversation_id>] [--task <slug>] [--done]`
+	takeUse = `take "<line>" [--thread <conversation_id>] [--task <slug>]`
+)
+
+func newCoordinatorsPostCommand() *cobra.Command {
+	var flags lineFlags
+	var done bool
+	command := &cobra.Command{
+		Use:   postUse,
+		Short: "Say in one line what you took, or with --done what you no longer hold",
+		Args:  oneLineArg(postUse),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := selectedCoordinator(cmd)
+			if err != nil {
+				return err
+			}
+			kind := kindTook
+			if done {
+				kind = kindDone
+			}
+			line, err := c.post(kind, args[0], flags)
+			if err != nil {
+				return err
+			}
+			if jsonOutput(cmd) {
+				return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"posted": line})
+			}
+			return writePosted(cmd.OutOrStdout(), line)
+		},
+	}
+	flags.add(command)
+	command.Flags().BoolVar(&done, "done", false, "You no longer hold that thread or Task")
+	return command
+}
+
+func jsonOutput(cmd *cobra.Command) bool {
+	asJSON, _ := cmd.Root().PersistentFlags().GetBool("json")
+	return asJSON
+}
+
+func writePosted(out io.Writer, line coordinatorLine) error {
+	_, err := fmt.Fprintf(out, "Posted: %s\n", line.text())
+	return err
+}
+
+// post checks and appends one line of the agent.
+func (c *coordinator) post(kind, raw string, flags lineFlags) (coordinatorLine, error) {
+	if c.record.TopLevelThreads == nil || !*c.record.TopLevelThreads {
+		return coordinatorLine{}, refuse(codeNotACoordinator, "%s may not post: only an agent whose soul holds top-level threads (threads: { topLevel: true } in its soul.yaml) says what it took; nothing was posted", c.record.Instance)
+	}
+	text, err := coordinatorText(raw)
+	if err != nil {
+		return coordinatorLine{}, err
+	}
+	line := coordinatorLine{V: coordinatorsVersion, At: coordinatorsNow().UTC().Truncate(time.Second).Format(time.RFC3339),
+		Agent: c.record.Instance, Soul: c.record.Agent, Kind: kind, Text: text}
+	if thread := strings.TrimSpace(flags.thread); flags.thread != "" {
+		if !conversationUUID.MatchString(thread) {
+			return coordinatorLine{}, refuse(codeLineThreadInvalid, "--thread must be a lowercase conversation UUID, not %q; nothing was posted", flags.thread)
+		}
+		line.Thread = &thread
+	}
+	if task := strings.TrimSpace(flags.task); flags.task != "" {
+		if !taskSlug.MatchString(task) {
+			return coordinatorLine{}, refuse(codeTaskInvalid, "--task must be a Task's slug (lowercase letters, digits and dashes, at most 64, not a dash first), not %q; nothing was posted", flags.task)
+		}
+		line.Task = &task
+	}
+	if err := line.check(); err != nil {
+		return coordinatorLine{}, fmt.Errorf("the line of %s cannot be posted: %w", c.record.Instance, err)
+	}
+	if err := c.store.Append(line); err != nil {
+		return coordinatorLine{}, fmt.Errorf("the line was not posted: %w", err)
+	}
+	return line, nil
+}
+
+// text is a line's kind, text, thread and Task as they are printed. The text
+// is another agent's: it is in quotes, with its own quotes and every
+// character that a terminal may act on escaped, so that no line can look
+// like the command's own words.
+func (l coordinatorLine) text() string {
+	fields := []string{l.Kind, strconv.Quote(l.Text)}
+	if l.Thread != nil {
+		fields = append(fields, "thread "+*l.Thread)
+	}
+	if l.Task != nil {
+		fields = append(fields, "task "+*l.Task)
+	}
+	return strings.Join(fields, "  ")
+}
+
+// when is a line's time as it is printed, in UTC.
+func (l coordinatorLine) when() string {
+	at, err := time.Parse(time.RFC3339, l.At)
+	if err != nil {
+		return l.At
+	}
+	return at.UTC().Format("2006-01-02 15:04Z")
+}
+
+func newCoordinatorsReadCommand() *cobra.Command {
+	var all bool
+	var limit int
+	command := &cobra.Command{
+		Use:   "read [--all] [--limit n]",
+		Short: "The lines that you did not read yet, the oldest first; with --all every line",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if limit < 1 {
+				return usage("--limit is at least 1, not %d", limit)
+			}
+			c, err := selectedCoordinator(cmd)
+			if err != nil {
+				return err
+			}
+			read, err := c.read(all, limit)
+			if err != nil {
+				return err
+			}
+			if err := read.write(cmd.OutOrStdout(), jsonOutput(cmd)); err != nil {
+				return err
+			}
+			// Only what was shown is read: a cursor that cannot be kept
+			// shows it again.
+			if all {
+				return nil
+			}
+			return writeCoordinatorCursor(c.home, read.next)
+		},
+	}
+	command.Flags().BoolVar(&all, "all", false, "Every line, also what you read: the newest --limit of them")
+	command.Flags().IntVar(&limit, "limit", coordinatorReadDefault, "At most this many lines")
+	return command
+}
+
+// coordinatorRead is what a read shows, and the cursor after it.
+type coordinatorRead struct {
+	Lines []coordinatorLine `json:"lines"`
+	// Older is how many lines before these are not shown, and More how many
+	// new ones after them are left for the next read.
+	Older      int `json:"older"`
+	More       int `json:"more"`
+	Unreadable int `json:"unreadable"`
+	next       string
+	all        bool
+}
+
+// read is every line (all), or the lines of the other agents after this
+// agent's cursor: its own count as read. A first read, of an agent with no
+// cursor, shows the newest limit and is then at the end; a later one shows
+// the oldest limit and leaves the rest unread.
+func (c *coordinator) read(all bool, limit int) (coordinatorRead, error) {
+	cursor, later := "", false
+	if !all {
+		var err error
+		if cursor, later, err = readCoordinatorCursor(c.home); err != nil {
+			return coordinatorRead{}, err
+		}
+	}
+	page, known, err := c.store.After(cursor)
+	if err != nil {
+		return coordinatorRead{}, fmt.Errorf("read the coordinators' channel: %w", err)
+	}
+	later = later && known
+	read := coordinatorRead{Lines: []coordinatorLine{}, Unreadable: page.Unreadable, next: page.End, all: all}
+	var lines []storedLine
+	for _, line := range page.Lines {
+		if all || line.Agent != c.record.Instance {
+			lines = append(lines, line)
+		}
+	}
+	if over := len(lines) - limit; over > 0 {
+		if later {
+			read.More, lines = over, lines[:limit]
+			read.next = lines[limit-1].After
+		} else {
+			read.Older, lines = over, lines[over:]
+		}
+	}
+	for _, line := range lines {
+		read.Lines = append(read.Lines, line.coordinatorLine)
+	}
+	return read, nil
+}
+
+func (r coordinatorRead) write(out io.Writer, asJSON bool) error {
+	if asJSON {
+		return json.NewEncoder(out).Encode(r)
+	}
+	var text strings.Builder
+	if r.Older > 0 {
+		fmt.Fprintf(&text, "%s not shown: aweb coordinators read --all --limit %d shows them.\n", howMany(r.Older, "older line"), r.Older+len(r.Lines))
+	}
+	for _, line := range r.Lines {
+		fmt.Fprintf(&text, "%s  %s  %s\n", line.when(), line.Agent, line.text())
+	}
+	switch {
+	case len(r.Lines) == 0 && r.all:
+		text.WriteString("No lines yet.\n")
+	case len(r.Lines) == 0:
+		text.WriteString("No new lines (--all shows every line).\n")
+	case r.More > 0:
+		fmt.Fprintf(&text, "%s: run it again.\n", howMany(r.More, "more new line"))
+	}
+	text.WriteString(unreadableSaid(r.Unreadable))
+	_, err := io.WriteString(out, text.String())
+	return err
+}
+
+func unreadableSaid(n int) string {
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%s could not be read, and %s skipped.\n", howMany(n, "line"), plural(n, "is", "are"))
+}
+
+func newCoordinatorsHoldsCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "holds",
+		Short: "Who holds what now, from the channel alone",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			c, err := selectedCoordinator(cmd)
+			if err != nil {
+				return err
+			}
+			page, _, err := c.store.After("")
+			if err != nil {
+				return fmt.Errorf("read the coordinators' channel: %w", err)
+			}
+			rows, err := agentsNow(cmd.Context(), c.folder)
+			if err != nil {
+				return &refusal{code: codeAgentsCheckUnavailable, exit: exitParentCheckUnavailable,
+					message: "which agents still exist could not be read now (" + err.Error() + "); run the command again"}
+			}
+			holds := holdsOf(page.Lines, rows)
+			holds.Unreadable = page.Unreadable
+			return holds.write(cmd.OutOrStdout(), jsonOutput(cmd))
+		},
+	}
+}
+
+// coordinatorHolds is who holds what: the agents that exist, in the order of
+// their first lines.
+type coordinatorHolds struct {
+	Holds []agentHolds `json:"holds"`
+	// Ended is how many agents that no longer exist, or that are being
+	// retired, still had something that they never said done.
+	Ended      int `json:"ended"`
+	Unreadable int `json:"unreadable"`
+}
+
+type agentHolds struct {
+	Agent string            `json:"agent"`
+	Soul  string            `json:"soul"`
+	State *string           `json:"state"`
+	Lines []coordinatorLine `json:"lines"`
+}
+
+// holdsOf is, of lines, what each agent of rows took and did not say done
+// after it.
+func holdsOf(lines []storedLine, rows []statusRow) coordinatorHolds {
+	open := map[string][]coordinatorLine{}
+	for _, line := range lines {
+		took := open[line.Agent]
+		if line.Kind == kindTook {
+			open[line.Agent] = append(took, line.coordinatorLine)
+			continue
+		}
+		var left []coordinatorLine
+		for _, earlier := range took {
+			if !line.ends(earlier) {
+				left = append(left, earlier)
+			}
+		}
+		open[line.Agent] = left
+	}
+	exists := map[string]statusRow{}
+	for _, row := range rows {
+		if !row.retiring() {
+			exists[row.Instance] = row
+		}
+	}
+	holds := coordinatorHolds{Holds: []agentHolds{}}
+	for _, line := range lines {
+		took := open[line.Agent]
+		if len(took) == 0 {
+			continue
+		}
+		delete(open, line.Agent)
+		row, there := exists[line.Agent]
+		if !there {
+			holds.Ended++
+			continue
+		}
+		holds.Holds = append(holds.Holds, agentHolds{Agent: line.Agent, Soul: line.Soul, State: liveStateSaid(row), Lines: took})
+	}
+	return holds
+}
+
+// ends tells whether l, a done line, ends what its agent took in took: the
+// same thread, or the same Task. One that names neither ends what named
+// neither.
+func (l coordinatorLine) ends(took coordinatorLine) bool {
+	same := func(a, b *string) bool { return a != nil && b != nil && *a == *b }
+	if l.Thread == nil && l.Task == nil {
+		return took.Thread == nil && took.Task == nil
+	}
+	return same(l.Thread, took.Thread) || same(l.Task, took.Task)
+}
+
+// liveStateSaid is a row's live state, or nil when it is not known, or when
+// the agent's start is still on its way.
+func liveStateSaid(row statusRow) *string {
+	if row.LiveState == "" || row.SpawnInProgress {
+		return nil
+	}
+	return &row.LiveState
+}
+
+// stateWord is a live state in the text of a command.
+func stateWord(state *string) string {
+	if state == nil {
+		return "state not known"
+	}
+	return *state
+}
+
+func (h coordinatorHolds) write(out io.Writer, asJSON bool) error {
+	if asJSON {
+		return json.NewEncoder(out).Encode(h)
+	}
+	var text strings.Builder
+	for _, agent := range h.Holds {
+		fmt.Fprintf(&text, "%s (%s)\n", agent.Agent, stateWord(agent.State))
+		for _, line := range agent.Lines {
+			fmt.Fprintf(&text, "  %s  %s\n", line.when(), line.text())
+		}
+	}
+	if len(h.Holds) == 0 {
+		text.WriteString("No coordinator holds anything.\n")
+	}
+	if h.Ended > 0 {
+		fmt.Fprintf(&text, "%s that ended %s not shown.\n", howMany(h.Ended, "agent"), plural(h.Ended, "is", "are"))
+	}
+	text.WriteString(unreadableSaid(h.Unreadable))
+	_, err := io.WriteString(out, text.String())
+	return err
+}

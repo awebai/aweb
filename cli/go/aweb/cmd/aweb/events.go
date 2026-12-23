@@ -113,6 +113,8 @@ type eventsFollow struct {
 	name string
 	// printed, when set, is told each event whose line was written.
 	printed func(*awid.AgentEvent)
+	// line, when set, is the event as its JSON line shows it.
+	line func(*awid.AgentEvent) *awid.AgentEvent
 }
 
 // followEvents prints f's events until ctx ends, the source says that the
@@ -591,7 +593,11 @@ func drainEventStream(ctx context.Context, stream *awid.AgentEventStream, lines 
 			if f.asJSON {
 				// Reconnecting cannot fix an output failure, and carrying on
 				// would drop the event without a trace.
-				if err := lines.event(ev); err != nil {
+				shown := ev
+				if f.line != nil {
+					shown = f.line(ev)
+				}
+				if err := lines.event(shown); err != nil {
 					return delivered, nil, err
 				}
 			} else {

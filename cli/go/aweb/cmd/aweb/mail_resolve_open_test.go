@@ -376,6 +376,18 @@ func TestWalkChildren(t *testing.T) {
 	}
 }
 
+// A reason is the agent's: it is refused for a person, also for one that no
+// flag names, who is known only from the client that acts for them.
+func TestCheckDroppedSender(t *testing.T) {
+	if err := checkDroppedSender(messaging{}); err != nil {
+		t.Fatalf("an agent's reason: %v", err)
+	}
+	var r *refusal
+	if err := checkDroppedSender(messaging{person: &humanSigningSession{}}); !errors.As(err, &r) || r.code != "error" || r.exit != 2 || r.message != droppedByPerson().message {
+		t.Fatalf("a person's reason: %v", err)
+	}
+}
+
 // --dropped sends the line first, and a line that was not sent stops the
 // resolve; with no reason, the matter is checked and no line is sent.
 func TestBeforeResolve(t *testing.T) {
@@ -395,6 +407,19 @@ func TestBeforeResolve(t *testing.T) {
 	err := beforeResolve("why", func(string) error { return failed }, check)
 	if !errors.Is(err, failed) || !strings.Contains(err.Error(), "not resolved") {
 		t.Fatalf("a failed line: %v; want it, and that nothing was resolved", err)
+	}
+}
+
+// The text of --dropped on a thread that is resolved already says that the
+// line was sent and that the thread stays resolved.
+func TestFormatDroppedOnResolved(t *testing.T) {
+	got := formatDroppedOnResolved(threadActAnswer{MessageID: "m3", ConversationID: "thread", Thread: threadState{
+		Resolved: true, Dropped: &threadDropped{Reason: "The person chose another fix.", MessageID: "m3"},
+	}})
+	want := "Sent dropped line in conversation thread (message_id=m3); the thread stays resolved.\n" +
+		"Dropped: The person chose another fix. (message m3)\nThis thread is resolved.\n"
+	if got != want {
+		t.Fatalf("the text: %q; want %q", got, want)
 	}
 }
 
@@ -491,10 +516,11 @@ func TestThreadStateDropped(t *testing.T) {
 }
 
 // On the real service: a resolve over open children, then over open points,
-// is refused and sends nothing; --dropped sends its line and then resolves; a
-// message of the person makes that line stale, and a moved line lets the
-// resolve pass; a thread with a Task is checked for children only; the
-// person's own resolve is not checked by the client (the app checks it).
+// is refused and sends nothing; --dropped sends its line and then resolves,
+// and on a thread that is resolved already it sends its line alone; a message
+// of the person makes that line stale, and a moved line lets the resolve pass;
+// a thread with a Task is checked for children only; the person's own resolve
+// is not checked by the client (the app checks it).
 func TestResolveWhileItsMatterIsOpenOnTheService(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
@@ -559,6 +585,28 @@ func TestResolveWhileItsMatterIsOpenOnTheService(t *testing.T) {
 		t.Fatalf("the person reads dropped %+v; want %+v", got, dropped.Thread.Dropped)
 	}
 
+	// On the resolved thread: a bare resolve sends nothing; --dropped sends its
+	// line, one time, and no second resolve.
+	agent("resolve", parent).thread(t)
+	if got := messageCount(parent); got != len(shown) {
+		t.Fatalf("a resolve of a resolved thread sent mail: %d messages, before %d", got, len(shown))
+	}
+	again := agent("resolve", parent, "--dropped", "No longer needed.").thread(t)
+	after := agent("show", "--conversation-id", parent).thread(t)
+	if len(after.Messages) != len(shown)+1 {
+		t.Fatalf("--dropped on a resolved thread: %d messages, before %d; want one more", len(after.Messages), len(shown))
+	}
+	if last := after.Messages[len(after.Messages)-1]; last.MessageID != again.MessageID || last.Body != "dropped: No longer needed." {
+		t.Fatalf("the newest mail: %+v; want the dropped line, message %s", last, again.MessageID)
+	}
+	for who, state := range map[string]threadState{
+		"the answer": again.Thread, "the agent": after.Thread, "the person": person("show", "--conversation-id", parent).thread(t).Thread,
+	} {
+		if want := (threadDropped{"No longer needed.", again.MessageID}); !state.Resolved || state.ResolvedBy != dropped.Thread.ResolvedBy || state.Dropped == nil || *state.Dropped != want {
+			t.Fatalf("%s reads %+v; want it resolved as before, and dropped %+v", who, state, want)
+		}
+	}
+
 	// A message of the person makes the line stale; a newer moved line lets
 	// the resolve pass.
 	person("reopen", parent).thread(t)
@@ -572,7 +620,7 @@ func TestResolveWhileItsMatterIsOpenOnTheService(t *testing.T) {
 	// A thread with a Task: children are checked, points are not.
 	task := agent("send", "--to-did", to, "--subject", "The sidebar", "--body", "I start on the sidebar.").thread(t).ConversationID
 	agent("send", "--conversation-id", task, "--body", list).thread(t)
-	agent("send", "--conversation-id", task, "--body", "task: task-d13-21").thread(t)
+	agent("send", "--conversation-id", task, "--task", "task-d13-21").thread(t)
 	under := agent("send", "--to-did", to, "--subject", "Sidebar review", "--body", "The review starts.", "--parent", task).thread(t).ConversationID
 	agent("resolve", task).refused(t, codeOpenChildren)
 	agent("resolve", under).thread(t)
@@ -580,11 +628,17 @@ func TestResolveWhileItsMatterIsOpenOnTheService(t *testing.T) {
 		t.Fatalf("a thread with a Task and open points: %+v", got)
 	}
 
-	// The person resolves over open points, and has no --dropped.
+	// The person resolves over open points, and has no --dropped, also when the
+	// thread is resolved already.
 	header := agent("send", "--to-did", to, "--subject", "The header", "--body", "<p>One to go.</p><items boxes><item>One</item></items>").thread(t).ConversationID
 	agent("resolve", header).refused(t, codeOpenPoints)
 	person("resolve", header, "--dropped", "Not needed.").refused(t, "error")
 	if got := person("resolve", header).thread(t); !got.Thread.Resolved {
 		t.Fatalf("the person's resolve: %+v", got)
+	}
+	before = messageCount(header)
+	person("resolve", header, "--dropped", "Not needed.").refused(t, "error")
+	if got := messageCount(header); got != before {
+		t.Fatalf("a refused --dropped of the person sent mail: %d messages, before %d", got, before)
 	}
 }

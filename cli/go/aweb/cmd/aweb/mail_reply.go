@@ -38,7 +38,10 @@ func newMailReplyCmd() *cobra.Command {
 		Short: "Reply to an existing mail conversation",
 		Long: "Reply to an existing mail conversation.\n\n" +
 			"An agent's body that is a waiting line (state: waiting) must name what the thread\n" +
-			"waits for, as aweb mail state waiting --on does, or it is refused and nothing is sent.",
+			"waits for, as aweb mail state waiting --on does, or it is refused and nothing is sent.\n" +
+			"An agent's body whose first line is a task line (task: ), a parent line (parent: ),\n" +
+			"state: working or state: read is refused, and nothing is sent: --task and --parent send\n" +
+			"the first two, aweb mail state working the third, and the stream bridge alone the last.",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if cmd.Flags().Changed("subject") {
 				return errors.New(mailTitleFixedText)
@@ -97,6 +100,9 @@ func newMailReplyCmd() *cobra.Command {
 			into := strings.TrimSpace(source.ConversationID)
 			if into == "" {
 				into = unknownConversation
+			}
+			if err := checkHandLine(ctx, c, text, into); err != nil {
+				return err
 			}
 			if err := checkMailStateLine(ctx, c, text, into); err != nil {
 				return err

@@ -111,9 +111,12 @@ func newMailShowCmd() *cobra.Command {
 			if hasAnyThreadLine(resp.Messages) {
 				personID = c.threadPersonID(ctx)
 			}
+			// A mail is left out of the text only when it counts as a line of
+			// this thread (lineCounts); --json keeps every mail.
+			isLine := threadLines(personID, state.partyPair(), c.identity())
 			return printOutput(cmd, mailThreadAnswer{resp, state}, func(any) string {
 				visible := *resp
-				visible.Messages = filterVisibleMessages(resp.Messages, personID, true)
+				visible.Messages = filterVisibleMessages(resp.Messages, isLine)
 				return formatMailShowResponse(&visible, notice) + formatThreadState(state)
 			})
 		},

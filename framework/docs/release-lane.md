@@ -503,6 +503,7 @@ always records `release.status: pending`.
 
 The distribution package in `oats-package/` (`oats.core`, `oats.setup`,
 `oats.onboarding`, `oats.coordination-setup`, `oats.support`, `aweb.messaging`,
+`aweb.threads`, `aweb.threads-starter-roles`, `aweb.memory`,
 `oats.knowledge-theory`) is not published
 by `release.yml` or by this lane. A deployment takes it from the aweb repository at the
 tag `framework/v<version>`, path `framework/oats-package`, through the catalog ref or its

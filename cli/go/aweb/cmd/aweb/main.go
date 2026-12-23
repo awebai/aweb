@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -56,6 +57,12 @@ func run() int {
 
 // runCLI writes to stdout and stderr and returns the command's exit status.
 func runCLI(args []string, out, errOut io.Writer) int {
+	return runCLIContext(context.Background(), args, out, errOut)
+}
+
+// runCLIContext is runCLI with ctx as the context of the command that runs:
+// for a run inside this process (defaultSendStartingLine).
+func runCLIContext(ctx context.Context, args []string, out, errOut io.Writer) int {
 	// Desktop probes the native binary before framework or installed app dispatch.
 	if len(args) == 2 && args[0] == "--app-contract" && args[1] == "--json" {
 		if _, err := io.WriteString(out, `{"app_contract_revision":6,"features":[]}`+"\n"); err != nil {
@@ -92,7 +99,7 @@ func runCLI(args []string, out, errOut io.Writer) int {
 	if err, jsonOutput := unknownSubcommand(root, args); err != nil {
 		return reportCommandError(root, stdout, err, jsonOutput)
 	}
-	if err := root.Execute(); err != nil {
+	if err := root.ExecuteContext(ctx); err != nil {
 		jsonOutput, _ := root.PersistentFlags().GetBool("json")
 		return reportCommandError(root, stdout, err, jsonOutput)
 	}
@@ -177,6 +184,7 @@ func newRootCommand(out, errOut io.Writer) *cobra.Command {
 	}
 	root.AddCommand(newRefreshCommand())
 	root.AddCommand(newMachineCommand())
+	root.AddCommand(newCoordinatorsCommand())
 	root.AddCommand(newProtectedAdmissionWorker())
 	hidePlumbing(root)
 	return root

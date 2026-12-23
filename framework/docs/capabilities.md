@@ -783,7 +783,18 @@ pane, even from an existing server's environment. The kernel reads the caller fr
 strips its session's environment reads as a person's spawn: that changes the
 recorded parent, never the human.
 
-Read its absence as a person's spawn only when the kernel lists
+A spawn hook also gets `OATS_FOR_THREAD`, for a spawn that is
+[tied to a thread](desktop-cli-api.md#a-spawn-tied-to-a-thread) and for no
+other: the tie as one line of JSON, exactly the `forThread` that the home's
+`instance.json` will hold (`{conversationId, opensThread, title, doing, task}`).
+That record is written after the spawn hooks, so a spawn hook reads the tie
+here, and everything later reads the record. It is reserved, and an inherited
+value is dropped from every hook's environment. An older kernel can list the
+feature `thread-tie`, record a tie and still never set the variable, and no
+feature tells the two apart: a hook reads its absence as "no tie known", never
+as proof that the spawn has none.
+
+Read the absence of `OATS_SPAWNER_HOME` as a person's spawn only when the kernel lists
 `spawn-attribution` (`oats version --json` `features`): an older kernel never
 sets it, so there absence says nothing. A provider gates the behaviour that
 depends on it on that feature at run time, not with `compatibility.oats`,
@@ -952,7 +963,9 @@ reaches a launch through a launch configuration's environment reference.
 A manifest's `settings.<key>` may carry `hostOnly: true`. Such a
 key is a fact about the machine — a custody directory, a state root — and the
 resolver accepts it only from the deployment's own `oats-local.yaml`
-`settings.<capability>`; a committed workspace or soul file or a
+`settings.<capability>` (in an organisation's directory, also from the one key
+of `aweb-org.yaml` that is a capability's setting: `memory:`, for
+[`aweb.memory`](session-reader.md)); a committed workspace or soul file or a
 `--provider` flag carrying it is refused (`E_WORKSPACE_SCHEMA`, reason
 `host-only-key`).
 Declare it for any key whose value points at something a committed file must

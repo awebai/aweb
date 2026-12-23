@@ -54,7 +54,7 @@ func newMailInboxCmd() *cobra.Command {
 				return err
 			}
 			defer c.Close()
-			count, err := countUnreadMail(ctx, c.Client, func() string { return c.threadPersonID(ctx) })
+			count, err := countUnreadMail(ctx, c, func() string { return c.threadPersonID(ctx) })
 			if err != nil {
 				return err
 			}
@@ -79,22 +79,43 @@ func newMailInboxCmd() *cobra.Command {
 }
 
 // countUnreadMail is aw's (cli/go/cmd/aw/mail.go): the unread inbox walked in
-// pages of 200, as rows (walkUnreadRows). A line (isThreadLine) is not
-// counted as a message. personID is resolved lazily only when an unread
-// message looks like a line.
-func countUnreadMail(ctx context.Context, client *aweb.Client, personID func() string) (int, error) {
+// pages of 200, as rows (walkUnreadRows), each row counted but a mail that
+// counts as a line (lineCounts). A row only looks like a line: a row that may
+// count (lineClass: candidate) is taken out only when its checked copy counts
+// (countedLines, after the walk), and a row whose copy cannot be read is
+// counted. personID is resolved only when an unread row looks like a line.
+func countUnreadMail(ctx context.Context, c messaging, personID func() string) (int, error) {
 	count := 0
-	_, err := walkUnreadRows(ctx, client, 0, func(msg awid.InboxMessage) bool {
-		if !awid.StoredRowEncrypted(msg.ContentMode, msg.MessageVersion, msg.Encrypted) {
-			if threadLineKey(msg.Body) != "" && personID != nil && isThreadLine(msg, personID(), false) {
-				return true
-			}
-		}
+	person, resolved := "", false
+	candidates := map[string][]awid.InboxMessage{}
+	var conversations []string
+	_, err := walkUnreadRows(ctx, c.Client, 0, func(msg awid.InboxMessage) bool {
 		count++
+		if awid.StoredRowEncrypted(msg.ContentMode, msg.MessageVersion, msg.Encrypted) || threadLineKey(msg.Body) == "" || personID == nil {
+			return true
+		}
+		if !resolved {
+			person, resolved = personID(), true
+		}
+		if lineClass(msg, person) == candidate {
+			if candidates[msg.ConversationID] == nil {
+				conversations = append(conversations, msg.ConversationID)
+			}
+			candidates[msg.ConversationID] = append(candidates[msg.ConversationID], msg)
+		}
 		return true
 	})
 	if err != nil {
 		return 0, err
+	}
+	pairs, checks := newThreadPairs(c), newLineChecks(c)
+	for _, conversation := range conversations {
+		lines, err := countedLines(ctx, checks, conversation, candidates[conversation], person, func(m awid.InboxMessage) func() [2]string { return pairs.of(ctx, m) })
+		if err != nil {
+			// The rows of this thread stay counted.
+			continue
+		}
+		count -= len(lines)
 	}
 	return count, nil
 }
@@ -174,15 +195,36 @@ func listMailInbox(ctx context.Context, cmd *cobra.Command, showAll bool, limit 
 	if hasAnyThreadLine(resp.Messages) {
 		personID = c.threadPersonID(ctx)
 	}
+	// The mails of the page that count as lines (lineCounts), each by the
+	// pair of its own thread.
+	lines := map[string]bool{}
+	pairs, reader := newThreadPairs(c), c.identity()
+	for _, msg := range resp.Messages {
+		if lineCounts(msg, personID, pairs.of(ctx, msg), reader) {
+			lines[msg.MessageID] = true
+		}
+	}
+	presented := map[string]bool{}
 	if err := printOutput(cmd, resp, func(v any) string {
 		visible := *v.(*awid.InboxResponse)
-		visible.Messages = filterVisibleMessages(visible.Messages, personID, false)
+		visible.Messages = filterVisibleMessages(visible.Messages, func(msg awid.InboxMessage) bool { return lines[msg.MessageID] })
+		for _, msg := range visible.Messages {
+			presented[msg.MessageID] = true
+		}
 		return formatMailInbox(&visible, continuation)
 	}); err != nil {
 		return fmt.Errorf("present mail inbox: %w", err)
 	}
+	if flag := cmd.Flag("json"); flag != nil && flag.Value.String() == "true" {
+		// --json presents every mail of the page (printOutput).
+		for _, msg := range resp.Messages {
+			presented[msg.MessageID] = true
+		}
+	}
+	// A mail is marked read only when it was presented, or it counts as a
+	// line, which a reader never presents.
 	for _, msg := range resp.Messages {
-		if msg.ReadAt == nil && msg.MessageID != "" && msg.DecryptError == "" {
+		if msg.ReadAt == nil && msg.MessageID != "" && msg.DecryptError == "" && (presented[msg.MessageID] || lines[msg.MessageID]) {
 			_, _ = c.AckMessage(ctx, msg.MessageID)
 		}
 	}

@@ -44,6 +44,7 @@ SITE_DEPLOY_BRANCH ?= deploy-awid-landing
 help:
 	@echo "Targets:"
 	@echo "  build        Build the aw CLI binary"
+	@echo "  check-fast   Check only what this branch changed, in one to two minutes (AGENTS.md)"
 	@echo "  test         Run all tests (server + CLI + channel + awid)"
 	@echo "  test-server  Run server tests"
 	@echo "  test-awid    Run awid service tests"
@@ -119,6 +120,11 @@ build: sync-doc-copies
 # These cheap committed-source controls run first on every ordinary test run.
 # The expensive complete release proof is owned by the clean local-Docker gate.
 test: test-egress-controls check-aw-commit-repo-stamp check-cli-go-tidy test-identity-primitives test-scripts test-python-locks test-sot-source-inventories test-vector-provenance test-federation-error-reference test-federation-authority-mutations test-federation-harness test-cli-reference test-mcp-tools-reference test-server test-awid test-key-holder test-mailbox-verifier test-hermes-platform-source test-cli test-channel test-channel-standing test-channel-core test-wake-channel-core-bundle test-aweb-channel-stdio-bundle test-aweb-wake-runner-bundle test-pi-extension test-pi-standing test-oats test-oats-proof-helpers test-tmux-guard test-npm-exact-publish test-pypi-exact-publish test-oci-exact-publish test-go-vulnerability-audit
+
+# What a change touches, before it is pushed: AGENTS.md, "The fast check".
+.PHONY: check-fast
+check-fast:
+	@python3 scripts/check_fast.py
 
 # Discover the host/script controls together, including generators that import
 # the server's MCP registration. Use the locked server environment rather than

@@ -222,8 +222,8 @@ func checkOrgPlan(t *testing.T, o foundedOrg) {
 		t.Fatalf("a record that cannot be signed was planned: %+v, %v", plan, err)
 	}
 
-	o.define(t, "  admin: { souls: [reviewer], machines: { m: {} }, automations: { nightly: { soul: reviewer, owner: ana, runs: m, schedule: \"0 6 * * *\" } } }\n  main: {}\ndefaults: { capabilities: [tasks] }\n")
-	want = "add machine m to team admin\n1 change, not applied yet. Apply it with aweb org apply.\nNot compared: souls, automations, default capabilities. The registry's record does not hold them.\n"
+	o.define(t, "  admin: { souls: [reviewer], warm-coordinator: reviewer, machines: { m: {} }, automations: { nightly: { soul: reviewer, owner: ana, runs: m, schedule: \"0 6 * * *\" } } }\n  main: {}\ndefaults: { capabilities: [tasks] }\nmemory: { reader: [sessions-of, the-log] }\n")
+	want = "add machine m to team admin\n1 change, not applied yet. Apply it with aweb org apply.\nNot compared: souls, automations, default capabilities, session reader, the warm coordinator of team admin (reviewer). The registry's record does not hold them.\n"
 	if out, err := o.plan(t); err != nil || out != want {
 		t.Fatalf("a change, beside what the record does not hold: %q, %v", out, err)
 	}

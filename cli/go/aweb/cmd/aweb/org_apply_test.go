@@ -124,7 +124,7 @@ func checkOrgApply(t *testing.T, o foundedOrg) {
 		t.Fatalf("nothing to apply: %q, %v", out, err)
 	}
 
-	o.define(t, "  admin: {}\n  main: {}\n  product: { souls: [reviewer], machines: { build-1: {} }, operations: [teams.rotate], automations: { nightly: { soul: reviewer, owner: ana, runs: build-1, schedule: \"0 6 * * *\" } } }\n")
+	o.define(t, "  admin: {}\n  main: {}\n  product: { souls: [reviewer], warm-coordinator: reviewer, machines: { build-1: {} }, operations: [teams.rotate], automations: { nightly: { soul: reviewer, owner: ana, runs: build-1, schedule: \"0 6 * * *\" } } }\n")
 	if _, err := o.apply(t, canonicalDir(t)); err == nil {
 		t.Fatal("a home that founded nothing applied the file")
 	}
@@ -134,7 +134,7 @@ func checkOrgApply(t *testing.T, o foundedOrg) {
 	if err := runOrgApply(t.Context(), &bytes.Buffer{}, o.stack.TXTResolver(), orgApply{named: true}, false); err == nil || !strings.Contains(err.Error(), "--human") {
 		t.Fatalf("a person named for a domain whose key is held here: %v", err)
 	}
-	want := "add team product\nadd machine build-1 to team product\ngive operation teams.rotate to team product\nApplied.\nNot compared: souls, automations. The registry's record does not hold them.\n"
+	want := "add team product\nadd machine build-1 to team product\ngive operation teams.rotate to team product\nApplied.\nNot compared: souls, automations, the warm coordinator of team product (reviewer). The registry's record does not hold them.\n"
 	if out, err := o.apply(t, ""); err != nil || out != want {
 		t.Fatalf("apply: %q, %v", out, err)
 	}
@@ -142,6 +142,10 @@ func checkOrgApply(t *testing.T, o foundedOrg) {
 	product := recordTeams(record)["product:"+o.domain]
 	if record["definition_commit"] != nil || product == nil || product["machine_ids"].([]any)[0] != "build-1" || product["operations"].([]any)[0] != "teams.rotate" {
 		t.Fatalf("the published record: %v", record)
+	}
+	// The warm coordinator is the machine's own: the registry never gets it.
+	if sent, err := json.Marshal(record); err != nil || bytes.Contains(sent, []byte("warm")) || bytes.Contains(sent, []byte("reviewer")) {
+		t.Fatalf("the published record holds the warm coordinator: %s, %v", sent, err)
 	}
 	if out, err := o.plan(t); err != nil || !strings.HasPrefix(out, "aweb-org.yaml changes nothing") {
 		t.Fatalf("plan after apply: %q, %v", out, err)

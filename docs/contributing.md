@@ -131,20 +131,28 @@ scripts/thread-scenarios.sh --aweb <aweb executable> \
   `framework/docs/aweb-threads.md`), a parent that A cannot read (sent),
   questions and answers, resolve and reopen, the quiet lines
   (between two agents each is a message: in the text output, in the unread
-  counts and in `--json`; so is the parent line, in scenarios 2, 4 and 9), an
-  opening that stops after its parent line, and
+  counts and in `--json`; so is the parent line, in scenarios 2 and 4), a
+  parent line written by hand (refused, `parent_line_by_hand`: nothing is
+  sent, so no thread opens), and
   a service that cannot be reached (a copy of A's home with
   `aweb_url: http://127.0.0.1:9`, deleted after). Each state is read from
   both sides with `mail show --json`, `mail threads --state --json` and
   `mail inbox`. `--with-lifecycle` adds 11 (`spawn --for-thread`) and 12
   (`stop`, `start --continue`, `refresh`). Scenario 13 is a mail to an agent
   that is busy; it runs no check against the service (`COVERED`, below).
-- **`COVERED` is a fourth state:** a check that needs an agent that is in a
-  turn while the mail comes, and stays in it. A real agent ends its turn when
-  its model decides, so the script cannot make one, also with
-  `--with-lifecycle`. Each such check names the repository's test that covers
-  it; the end of the run lists them apart, and the exit code does not count
-  them:
+- **`COVERED` is a fourth state:** a check that the script cannot make. Most
+  need an agent that is in a turn while the mail comes, and stays in it. A
+  real agent ends its turn when its model decides, so the script cannot make
+  one, also with `--with-lifecycle`. One needs the service to fail between the
+  two mails of one command: an opening that stops after its parent line
+  (scenario 9). Since the client refuses a parent line written by hand, it
+  cannot open a thread with only that line. Each such check names the
+  repository's test that covers it; the end of the run lists them apart, and
+  the exit code does not count them:
+
+  | Check (scenario 9) | Covered by |
+  |---|---|
+  | An opening that stops after its parent line names the thread and what was not sent, and says to send the rest with `mail send --conversation-id`, never to open the thread again | `TestOpeningMailSendParentFirstAndFailureRecovery` (`mail_parent_lines_test.go`); `TestSendMailWithLinesFailure` (`mail_hand_lines_test.go`) |
 
   | Check (scenario 13) | Covered by |
   |---|---|
@@ -172,7 +180,7 @@ scripts/thread-scenarios.sh --aweb <aweb executable> \
   so that check is always `NEEDS-PERSON` between A and B. **A parent counts
   only from the thread's own agent, in a thread with its person,** so between
   A and B a parent line gives no parent: the script checks that each side
-  reads none (scenarios 2, 4, 5 and 9; when A's person is B, A reads the
+  reads none (scenarios 2, 4 and 5; when A's person is B, A reads the
   parent that it gave), and every read of a parent that was given is
   `NEEDS-PERSON`. For the same reason the client reads no chain of parents
   between A and B, so the refusal of a loop (`parent_loop`) is `NEEDS-PERSON`;
@@ -196,8 +204,8 @@ scripts/thread-scenarios.sh --aweb <aweb executable> \
   | Resolve is refused while a question is open | `TestAgentAsksItsPerson` |
   | An open question stays open after `stop`, `start --continue` and `refresh` | `TestOpenQuestionOutlivesARestart` (`mail_lines_test.go`): new commands from the same home, not the framework's verbs |
   | The quiet lines are no message in a thread with the person | `TestLinesAreNotMessages` (`mail_lines_test.go`) |
-  | The parent line is no message and no unread in a thread with the person (scenarios 2, 4 and 9) | `TestLinesAreNotMessages` (`mail_lines_test.go`), every line with the parent line; `TestAgentThreadParentSendAndAsk` (`mail_question_test.go`), the person's unread count after `mail send --parent` |
-  | The parent of a child, after a re-parent and after `--parent none`, from the agent's and the person's side (scenarios 2, 4 and 9) | `TestMailParentIsFirstAndOnlyVerifiedAgentLinesProject` (`mail_parent_test.go`); `TestAgentThreadParentSendAndAsk` (`mail_question_test.go`), a re-parent |
+  | The parent line is no message and no unread in a thread with the person (scenarios 2 and 4) | `TestLinesAreNotMessages` (`mail_lines_test.go`), every line with the parent line; `TestAgentThreadParentSendAndAsk` (`mail_question_test.go`), the person's unread count after `mail send --parent` |
+  | The parent of a child, after a re-parent and after `--parent none`, from the agent's and the person's side (scenarios 2 and 4) | `TestMailParentIsFirstAndOnlyVerifiedAgentLinesProject` (`mail_parent_test.go`); `TestAgentThreadParentSendAndAsk` (`mail_question_test.go`), a re-parent |
   | `--parent` that would close a loop is refused (`parent_loop`) (scenario 5) | `TestMailParentIsFirstAndOnlyVerifiedAgentLinesProject` (`mail_parent_test.go`); `TestParentIsCheckedBeforeItIsSent` (`mail_lines_test.go`) |
   | A parent that A cannot read is read as sent, from both sides (scenario 5) | `TestMailParentIsFirstAndOnlyVerifiedAgentLinesProject` (`mail_parent_test.go`), another agent's thread as the parent; `TestChildUnderAnotherAgentsThread` (`mail_lines_test.go`) |
   | Another agent's parent line sets nothing | `TestAnotherAgentsParentLineSetsNothing` (`mail_parent_sender_test.go`) |

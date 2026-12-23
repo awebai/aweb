@@ -149,6 +149,28 @@ test("packages are locked by the start that needs them, and default capabilities
   assert.equal(org.spawn("acme.pkg/keeper", "--team", "product").error, undefined);
 });
 
+test("the file's session reader reaches aweb.memory, which a soul with knowledge: none takes", (t) => {
+  const org = organisation(t);
+  const reader = join(org.base, "reader.mjs");
+  writeFileSync(reader, 'console.log(["helper: 1 session before this one", ...process.argv.slice(2)].join(" | "));\n');
+  const souls = repository(org.base, "souls", { souls: ["helper"], files: {
+    "souls/reader/soul.yaml": "schemaVersion: 2\nname: reader\ndescription: reads first.\nwork: directory\nmessaging: none\nknowledge: none\ncapabilities:\n  aweb.memory: { from: package }\n", "souls/reader/AGENTS.md": "# reader\n" } });
+  const text = `organization: acme.example\nrepositories: [${souls.ref}]\nteams:\n  product: { souls: [helper, reader] }\n`;
+  org.write(`${text}memory: { reader: [${process.execPath}, ${reader}, the-log] }\n`);
+  const { home, meta, error } = org.spawn("reader", "--team", "product");
+  assert.equal(error, undefined, JSON.stringify(error));
+  assert.deepEqual(Object.keys(meta.modules), ["aweb.memory"]);
+  assert.deepEqual(meta.providers["aweb.memory"], { reader: [process.execPath, reader, "the-log"] });
+  assert.match(readFileSync(join(home, "TASK.md"), "utf8"), new RegExp(`Memory: what agents of your soul did before you[^]*helper: 1 session before this one \\| the-log \\| card \\| --agent \\| ${meta.instance}\\n`));
+  const helper = org.spawn("helper", "--team", "product");
+  assert.equal(helper.meta.providers?.["aweb.memory"], undefined, "a soul without the capability takes nothing of it");
+  org.write(`${text}defaults: { capabilities: [aweb.memory] }\n`);
+  const quiet = org.spawn("helper", "--team", "product");
+  assert.equal(quiet.error, undefined, JSON.stringify(quiet.error));
+  assert.deepEqual(Object.keys(quiet.meta.modules), ["aweb.memory"]);
+  assert.doesNotMatch(readFileSync(join(quiet.home, "TASK.md"), "utf8"), /Memory:/);
+});
+
 test("every start takes the messaging that comes with aweb, which the file neither names nor changes", (t) => {
   const org = organisation(t);
   const souls = repository(org.base, "souls", { souls: ["helper"], messaging: true });
@@ -922,6 +944,26 @@ test("aweb's commands give a person aweb's own usage", async (t) => {
   }
 });
 
+// Our rules tell an agent to read --help, never to guess a flag: aweb spawn --help lists the options of a start
+// that they name, and how the four of a thread go together (the client checks them: spawn_for_thread.go).
+test("aweb spawn --help lists the start options", async (t) => {
+  const w = await beside(t);
+  const r = spawnSync(process.execPath, [LAUNCHER, "spawn", "--help"], { cwd: w.dir, env: w.fx.env, encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  const lines = r.stdout.split("\n");
+  for (const line of [
+    "      --parent <agent>    start it as that agent's child: aweb stop <agent> stops it too; without it, it is top-level",
+    '      --task-file <file>  its task, read from a file, in place of "<task>"',
+    "      --preview           say what the start would do; it starts nothing and writes nothing",
+    "      --repo <clone>      the clone its work tree is made from, for work in another repository",
+    "      --base <branch>     the branch or commit its work tree starts from",
+    "      --for-thread <conversation_id>  the thread it works for, with exactly one of the next two:",
+    "      --thread-title <title>  it opens its own thread under that thread, with this title",
+    "      --doing <what>      it opens no thread; what it does for that thread",
+    "      --for-task <slug>   the Task it does: in its agent line (--doing), or in the thread it opens (--thread-title)",
+  ]) assert.ok(lines.includes(line), `aweb spawn --help lacks the line ${JSON.stringify(line)}:\n${r.stdout}`);
+});
+
 // aweb org check's read of the souls (lib/org-souls.mjs, feature top-level-threads): from this host's cache only,
 // and a team that may take a soul from a place not read there is not known, never false.
 test("org-souls says from this host's cache whether each team has a soul that may hold top-level threads", (t) => {
@@ -952,6 +994,13 @@ test("org-souls says from this host's cache whether each team has a soul that ma
   const synced = listing();
   assert.deepEqual(read(), { teams: [{ team: "main", topLevelThreads: true }, { team: "product", topLevelThreads: false }, { team: "coordination", topLevelThreads: true }] });
   assert.equal(listing(), synced, "the read changes nothing under the cache root");
+  // The soul of a team's warm coordinator is answered for alone: it holds top-level threads, or it does not.
+  const file = (body) => org.write(`organization: acme.example\nrepositories: [${souls.ref}]\n${body}`);
+  file(teams.replace("souls: [helper, coord]", "souls: [helper, coord], warm-coordinator: coord").replace("souls: [aweb-agent]", "souls: [aweb-agent], warm-coordinator: aweb-agent"));
+  assert.deepEqual(read(), { teams: [{ team: "main", topLevelThreads: true, warmCoordinator: { soul: "aweb-agent", topLevelThreads: true } }, { team: "product", topLevelThreads: false },
+    { team: "coordination", topLevelThreads: true, warmCoordinator: { soul: "coord", topLevelThreads: true } }] });
+  file(teams.replace("souls: [helper, coord]", "souls: [helper, coord], warm-coordinator: helper"));
+  assert.deepEqual(read().teams[2], { team: "coordination", topLevelThreads: true, warmCoordinator: { soul: "helper", topLevelThreads: false } });
   // A team's own repository this host has not read: that team is not known; the others still are.
   const later = repository(org.base, "later", { souls: ["other"] });
   org.write(`organization: acme.example\nrepositories: [${souls.ref}]\n${teams.replace("product: { souls: [helper] }", `product: { repositories: [${later.ref}], souls: [helper] }`)}`);
@@ -959,6 +1008,17 @@ test("org-souls says from this host's cache whether each team has a soul that ma
   assert.deepEqual(after.teams.map((row) => [row.team, row.topLevelThreads]), [["main", true], ["product", null], ["coordination", true]]);
   assert.equal(after.teams[1].unread.length, 1);
   assert.ok(after.teams[1].unread[0].startsWith(`${later.key} (`), after.teams[1].unread[0]);
+  // Nor is a warm coordinator known whose soul may come from there and was read nowhere else.
+  const warmOf = (soul, listed) => {
+    file(teams.replace("product: { souls: [helper] }", `product: { repositories: [${later.ref}], souls: [${listed}], warm-coordinator: ${soul} }`));
+    return read().teams[1].warmCoordinator;
+  };
+  const { unread, ...unknownWarm } = warmOf("newcomer", "newcomer");
+  assert.deepEqual(unknownWarm, { soul: "newcomer", topLevelThreads: null });
+  assert.deepEqual(unread, after.teams[1].unread);
+  assert.deepEqual(warmOf("souls/coord", "souls/coord"), { soul: "souls/coord", topLevelThreads: true });
+  assert.deepEqual(warmOf("souls/helper", "souls/helper"), { soul: "souls/helper", topLevelThreads: false });
+  assert.deepEqual(warmOf("helper", "helper"), { soul: "helper", topLevelThreads: false });
   // A directory that cannot be discovered says why, and no team.
   writeFileSync(join(org.dir, "oats-local.yaml"), "schemaVersion: 2\n");
   const refused = read();

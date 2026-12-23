@@ -10,6 +10,8 @@ export const RESERVED_LAUNCH_ENV = new Set(["OATS_INSTANCE", "OATS_INSTANCE_HOME
   "OATS_HARNESS_EXECUTABLE",
   // The spawner a spawn hook is handed (feature spawn-attribution): the kernel's validation, never a launch's to set.
   "OATS_SPAWNER_HOME",
+  // The thread a spawn hook is told the new agent works for (feature thread-tie): the spawn's, never a launch's to set.
+  "OATS_FOR_THREAD",
   // The test seam that replaces the login shell (lib/login-environment.mjs): never a launch's to set.
   "OATS_TEST_LOGIN_SHELL",
   // The test seams of #796, the same: a worktree hook's fixed timeout, the fetch timeout of

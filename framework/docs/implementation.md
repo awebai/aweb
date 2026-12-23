@@ -29,12 +29,15 @@ reference pages ([workspaces](workspaces.md), [souls and instances](souls-and-in
   order is in [its README](../packages/pi/README.md)).
 - **`oats.framework`** (`oats-package/`): the `oats.core`, `oats.setup`,
   `oats.onboarding`, `oats.coordination-setup`, `oats.support`,
-  `oats.knowledge-theory` and `aweb.messaging` capabilities and the `knowledge-theory-expert`
+  `oats.knowledge-theory`, `aweb.messaging`, `aweb.threads`,
+  `aweb.threads-starter-roles` and `aweb.memory` capabilities and the `knowledge-theory-expert`
   and `oats-setup-expert` souls,
   released as a package under its own `framework/v<version>` tags in the aweb
   repository.
-  `oats.core` is the one with executables: its spawn and launch hook and the
-  Claude Code waiting emitter (`capabilities/oats-core/bin/`).
+  Three have executables: `oats.core`, its spawn and launch hook and the
+  Claude Code waiting emitter (`capabilities/oats-core/bin/`); `aweb.messaging`
+  ([its page](aweb-messaging.md)); and `aweb.memory`, its hook and the agent's
+  `bin/memory` ([its page](session-reader.md)).
 
 The OATS Desktop (`packages/desktop/`) is an Electron app with a bundled,
 dependency-free localhost server; it is released with the kernel but not
@@ -627,7 +630,9 @@ top-level threads (`orgSouls(dir)`). It discovers the directory as a start
 does, but with an offline, read-only session (`lib/remote.mjs`, READ-ONLY):
 from this host's cache only, writing nothing there. A team that may take a
 soul from a repository or a package the cache does not hold is not known
-(`topLevelThreads: null`, with what was not read), never `false`. The
+(`topLevelThreads: null`, with what was not read), never `false`. A team whose
+file names a warm coordinator has the same answer for that one soul
+(`warmCoordinator`). The
 launcher's private `org-souls` command prints its answer as one JSON line.
 It takes each team's souls from `lib/team-souls.mjs` (`teamSouls`), which a
 spawn and `oats instance upgrade --members` also read, from the discovery they
