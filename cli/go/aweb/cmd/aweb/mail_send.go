@@ -260,14 +260,15 @@ type mailSendAnswer struct {
 // continueMailConversation is how a mail that continues req's conversation
 // is sent: whether it is encrypted, and whether that was inherited from the
 // conversation, as choice asks (mailContinuationIn). `mail send
-// --conversation-id` and `mail state` send by it.
+// --conversation-id`, `mail reply` and `mail state` send by it.
 func continueMailConversation(ctx context.Context, cmd *cobra.Command, c messaging, req *awid.SendMessageRequest, choice awid.E2EEChoice) (encrypt, inherited bool, err error) {
-	// With --plaintext the conversation's encryption changes one notice and
-	// nothing about how the mail is sent. So the send's own first read, who
-	// the conversation is with, does not wait for that reading: the two are
-	// made side by side, and both end before the mail is sent.
+	// With --plaintext, or for a sender that cannot encrypt, the
+	// conversation's encryption says whether the mail goes, or changes one
+	// notice, and nothing about how the mail is sent. So the send's own first
+	// read, who the conversation is with, does not wait for that reading: the
+	// two are made side by side, and both end before the mail is sent.
 	addressed := make(chan error, 1)
-	if choice == awid.E2EEPlaintext {
+	if choice == awid.E2EEPlaintext || sendsPlaintextOrNothing(c, choice) {
 		go func() { addressed <- c.AddressMailConversation(ctx, req) }()
 	} else {
 		addressed <- nil

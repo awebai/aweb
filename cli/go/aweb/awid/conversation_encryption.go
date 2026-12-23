@@ -83,12 +83,25 @@ func (c *Client) ChatSessionEncryption(ctx context.Context, sessionID string) (C
 // as not found predates the conversation route (server-v1.19.0) and so
 // end-to-end encryption (server-v1.26.0): its conversations are plaintext.
 func (c *Client) MailConversationEncryption(ctx context.Context, conversationID string) (ConversationEncryptionReading, error) {
-	path := "/v1/messages/conversations/" + urlPathEscape(strings.TrimSpace(conversationID)) + "?order=desc&limit="
-	reading, widerPage, err := c.readStoredEncryption(ctx, path+"1", 1, true)
-	if err != nil || !widerPage {
+	reading, told, err := c.MailConversationEncryptionInOneRead(ctx, conversationID)
+	if err != nil || told {
 		return reading, err
 	}
-	return c.readConversationEncryption(ctx, path+itoa(mailEncryptionPage), mailEncryptionPage, true)
+	return c.readConversationEncryption(ctx, mailEncryptionPath(conversationID)+itoa(mailEncryptionPage), mailEncryptionPage, true)
+}
+
+// MailConversationEncryptionInOneRead is MailConversationEncryption with its
+// first read alone. told is false when that read says nothing: a server that
+// predates the `encrypted` field gave one plaintext row of a longer
+// conversation, and only its latest rows may say more. It is for a sender
+// that cannot encrypt, who asks before each mail only whether to refuse it.
+func (c *Client) MailConversationEncryptionInOneRead(ctx context.Context, conversationID string) (reading ConversationEncryptionReading, told bool, err error) {
+	reading, widerPage, err := c.readStoredEncryption(ctx, mailEncryptionPath(conversationID)+"1", 1, true)
+	return reading, !widerPage, err
+}
+
+func mailEncryptionPath(conversationID string) string {
+	return "/v1/messages/conversations/" + urlPathEscape(strings.TrimSpace(conversationID)) + "?order=desc&limit="
 }
 
 func (c *Client) readConversationEncryption(ctx context.Context, path string, page int, routeMissingIsPlaintext bool) (ConversationEncryptionReading, error) {

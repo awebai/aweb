@@ -109,6 +109,14 @@ func newMailReplyCmd() *cobra.Command {
 			if err := checkMailStateLine(ctx, c, text, conversationID); err != nil {
 				return err
 			}
+			req := &awid.SendMessageRequest{
+				ConversationID: conversationID,
+				Subject:        replySubject("", source.Subject),
+				Body:           text,
+				Priority:       awid.MessagePriority(priority),
+				// The mail that replaces its live drafts has their message ID.
+				MessageID: draftMessageID,
+			}
 			// A reply takes its encryption from its conversation, as mail send
 			// --conversation-id does: a plaintext mail in a conversation that
 			// holds an encrypted one is answered encrypted.
@@ -117,7 +125,7 @@ func newMailReplyCmd() *cobra.Command {
 			if awid.StoredRowEncrypted(source.ContentMode, source.MessageVersion, source.Encrypted) {
 				decision, err = mailContinuation(cmd, c.Client, awid.ConversationEncryptionReading{State: awid.ConversationEncrypted}, choice)
 			} else {
-				decision, err = mailContinuationIn(ctx, cmd, c, conversationID, choice)
+				decision.Encrypt, decision.Inherited, err = continueMailConversation(ctx, cmd, c, req, choice)
 			}
 			if err != nil {
 				return err
@@ -130,16 +138,7 @@ func newMailReplyCmd() *cobra.Command {
 					return err
 				}
 			}
-			req := &awid.SendMessageRequest{
-				ConversationID: conversationID,
-				Subject:        replySubject("", source.Subject),
-				Body:           text,
-				Priority:       awid.MessagePriority(priority),
-				EncryptE2EE:    decision.Encrypt,
-				E2EEInherited:  decision.Inherited,
-				// The mail that replaces its live drafts has their message ID.
-				MessageID: draftMessageID,
-			}
+			req.EncryptE2EE, req.E2EEInherited = decision.Encrypt, decision.Inherited
 			chooseMessageID(req, messageIDChosen)
 			if !decision.Encrypt && c.SignsThreadLines() {
 				req.ThreadLine = readReceipt(text, source.MessageID)
@@ -220,13 +219,34 @@ func mailContinuation(cmd *cobra.Command, c *aweb.Client, conversation awid.Conv
 }
 
 // mailContinuationIn is mailContinuation for a mail into the conversation
-// conversationID, whose encryption it reads from the service.
+// conversationID, whose encryption it reads from the service. A sender that
+// cannot encrypt makes one read of one row: an agent with no key sends its
+// state and thinking lines through here, and on a service that predates the
+// conversation's `encrypted` field the wider read is of 500 mails for each.
+// When the one row does not tell there, the mail goes plaintext, with no
+// notice: all that this sender can send.
 func mailContinuationIn(ctx context.Context, cmd *cobra.Command, c messaging, conversationID string, choice awid.E2EEChoice) (awid.ContinuationDecision, error) {
-	conversation, err := c.MailConversationEncryption(ctx, conversationID)
+	var conversation awid.ConversationEncryptionReading
+	var err error
+	if sendsPlaintextOrNothing(c, choice) {
+		told := false
+		if conversation, told, err = c.MailConversationEncryptionInOneRead(ctx, conversationID); err == nil && !told {
+			return awid.ContinuationDecision{}, nil
+		}
+	} else {
+		conversation, err = c.MailConversationEncryption(ctx, conversationID)
+	}
 	if err != nil {
 		return awid.ContinuationDecision{}, fmt.Errorf("reading whether the conversation is end-to-end encrypted: %w; nothing was sent", err)
 	}
 	return mailContinuation(cmd, c.Client, conversation, choice)
+}
+
+// sendsPlaintextOrNothing says that a mail into a conversation, as choice
+// asks, is plaintext when it is sent at all: this sender cannot encrypt, and
+// --e2ee does not make it a key.
+func sendsPlaintextOrNothing(c messaging, choice awid.E2EEChoice) bool {
+	return choice != awid.E2EERequired && c.Client.E2EESendUnavailable() != ""
 }
 
 // resolveMailBody is aw's (cli/go/cmd/aw/mail.go:495-516): --body or a

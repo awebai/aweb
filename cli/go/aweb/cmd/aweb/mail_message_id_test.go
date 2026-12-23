@@ -84,6 +84,8 @@ type idProxy struct {
 	// from a server that does not say whether the conversation holds an
 	// encrypted mail.
 	long bool
+	// pages are the queries of the reads of a conversation while long.
+	pages []string
 	// sends are the bodies of the sends that reached the proxy.
 	sends [][]byte
 	// encryptionReads counts the reads that awid.MailConversationEncryption
@@ -125,6 +127,9 @@ func (p *idProxy) serve(w http.ResponseWriter, r *http.Request) {
 	long := p.long && r.Method == http.MethodGet && strings.HasPrefix(path, "/v1/messages/conversations/")
 	if r.Method == http.MethodGet && strings.HasPrefix(path, "/v1/messages/conversations/") && r.URL.RawQuery == "order=desc&limit=1" {
 		p.encryptionReads++
+	}
+	if long {
+		p.pages = append(p.pages, r.URL.RawQuery)
 	}
 	if send {
 		p.sends = append(p.sends, plainBody(r, body))
