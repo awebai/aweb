@@ -529,23 +529,15 @@ async def draft_message(
                    SELECT 1 FROM {{tables.messages}} m
                    WHERE m.message_id = $3 AND m.conversation_id = c.conversation_id
                ) AS sent,
-<<<<<<< HEAD
-               EXISTS (
-                   SELECT 1 FROM {{tables.messages}} m
-                   WHERE m.conversation_id = c.conversation_id AND m.content_mode <> $4
-               ) AS encrypted
-=======
                """
         + CONVERSATION_HOLDS_ENCRYPTED_MAIL_SQL
         + """ AS encrypted
->>>>>>> origin/one-organisation
         FROM {{tables.conversations}} c
         WHERE c.conversation_id = $1
         """,
         conv_uuid,
         payload.in_reply_to,
         payload.message_id,
-        ContentMode.PLAINTEXT,
     )
     participants = list(conversation["dids"]) if conversation else []
     if not set(participants) & set(actor_dids):
