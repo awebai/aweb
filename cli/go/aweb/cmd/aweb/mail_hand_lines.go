@@ -28,12 +28,7 @@ import (
 // Spawn's own send of its agent or starting line goes through `mail send` in
 // this process (defaultSendStartingLine), with the exact line in its context
 // (withSpawnThreadLine): no flag and no environment can give that. Only the
-<<<<<<< HEAD
 // first line counts. The other lines (thinking, points, title, moved, dropped,
-=======
-// first line counts: the same text after any other first line is a message,
-// and goes. The other lines (thinking, points, title, moved, dropped,
->>>>>>> origin/one-organisation
 // a waiting or idle line) are not refused here; a waiting line that names
 // nothing is mail state's (checkMailStateLine). A person's mail is a message,
 // never a line: it is never refused.
