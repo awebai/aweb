@@ -401,6 +401,8 @@ func hostedAcceptCodeOnlyAnswer(e seatBindingEffect, kept *hostedAcceptRecord, c
 		return nil, seatBindingMismatch("the service does not hold this invitation for this machine and its owner's act, under the machine's current key (not_the_bound_machine): have the owner start the agent again")
 	case "name_taken":
 		return nil, seatBindingMismatch("the team already has a member of this name (name_taken): have the owner start the agent under another name")
+	case "seat_key_already_a_member":
+		return nil, seatBindingMismatch("this seat's key already holds an invitation in the team (seat_key_already_a_member): a key is one seat's; have the owner start the agent under a new name, which makes a new seat")
 	case "invitation_expired":
 		return nil, seatBindingMismatch("the invitation expired before the seat accepted it (invitation_expired): have the owner start the agent again")
 	}
