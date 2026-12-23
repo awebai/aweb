@@ -39,6 +39,13 @@ type mailSyncLine struct {
 	Team   string             `json:"team,omitempty"`
 	Cursor string             `json:"cursor,omitempty"`
 	Mail   *awid.InboxMessage `json:"mail,omitempty"`
+	// ThreadLine is the typed line that the mail carries, on a mail line: the
+	// signed field, as its sender signed it, when it is a line and the body
+	// agrees (typedThreadLine, lineTyped). Absent for a mail that states no
+	// line by the field; a body-only line is the reader's to read from the
+	// body. Whether it counts is the reader's rule (docs/mail-and-chat.md,
+	// "The reader's rule").
+	ThreadLine *awid.ThreadLine `json:"thread_line,omitempty"`
 	// Thread is a thread's row, on a thread line (threadLine).
 	Thread         *awid.ConversationItem `json:"thread,omitempty"`
 	ID             string                 `json:"id,omitempty"`
@@ -697,9 +704,13 @@ func mailSyncRowLine(row awid.InboxMessage) (mailSyncLine, bool) {
 		return mailSyncLine{Type: "withheld", MessageID: row.MessageID, ConversationID: row.ConversationID, CreatedAt: row.CreatedAt, Code: reason,
 			Notice: mailSyncWithheldNotice(row, reason)}, false
 	}
+	// The notice and the thread line are read from the signed mail, before
+	// what nobody checked is taken out.
 	notice := isThreadStateNotice(row, row.ConversationID)
+	line := mailSyncLine{Type: "mail", ThreadLine: syncedThreadLine(row)}
 	row.Signature, row.SignedPayload, row.Encrypted = "", "", nil
-	return mailSyncLine{Type: "mail", Mail: &row}, notice
+	line.Mail = &row
+	return line, notice
 }
 
 // readThread answers {"op":"read"}: the mail of one thread again, by the
@@ -995,4 +1006,15 @@ func parseMailSyncCursor(cursor, scope string) string {
 		return ""
 	}
 	return remainder
+}
+
+// syncedThreadLine is the typed line of a verified mail for its sync line,
+// read before the line drops the mail's signed payload, or nil.
+func syncedThreadLine(row awid.InboxMessage) *awid.ThreadLine {
+	line, source := typedThreadLine(row)
+	if source != lineTyped {
+		return nil
+	}
+	typed := line.ThreadLine
+	return &typed
 }

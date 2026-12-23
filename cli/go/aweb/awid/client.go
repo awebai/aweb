@@ -44,6 +44,13 @@ func (c *Client) canSignMessages() bool {
 	return c != nil && (c.signingKey != nil || c.interactiveSigner != nil) && !c.disableMessageSigning
 }
 
+// SignsThreadLines reports whether this identity signs its own plain mail,
+// and so can send a thread line: a custody host signs only the fields it
+// knows, and a mail without a signature carries no field.
+func (c *Client) SignsThreadLines() bool {
+	return c.canSignMessages()
+}
+
 func (c *Client) canAttachPlainMessageSignature() bool {
 	return c.canSignMessages() || (c != nil && c.plainMessageSigner != nil && strings.TrimSpace(c.grantID) != "")
 }
