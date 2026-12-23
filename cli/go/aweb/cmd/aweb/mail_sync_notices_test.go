@@ -411,6 +411,21 @@ type mailSyncFaults struct {
 	down    atomic.Bool
 	opened  atomic.Int64
 	streams sync.Map
+	// stall holds every read of one thread's mail (a conversation ID) until
+	// release is closed, and closes stalled at the first.
+	stall   atomic.Value
+	stalled chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+// stallThread holds the reads of one thread's mail from now until the
+// returned release is called; the returned channel is closed when the first
+// read is held.
+func (p *mailSyncFaults) stallThread(conversationID string) (<-chan struct{}, func()) {
+	p.stalled, p.release = make(chan struct{}), make(chan struct{})
+	p.stall.Store(conversationID)
+	return p.stalled, func() { p.stall.Store(""); close(p.release) }
 }
 
 // cut ends every open stream of mail changes and answers 503 to the next,
@@ -431,6 +446,14 @@ func (p *mailSyncFaults) serve(t *testing.T) string {
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = w.Write([]byte(`{"detail":"A current standing team person is required"}`))
 			return
+		}
+		if id, _ := p.stall.Load().(string); id != "" && r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/v1/messages/conversations/"+id) {
+			p.once.Do(func() { close(p.stalled) })
+			select {
+			case <-p.release:
+			case <-r.Context().Done():
+				return
+			}
 		}
 		if strings.HasSuffix(r.URL.Path, "/v1/messages/changes") {
 			if p.down.Load() {

@@ -1543,7 +1543,9 @@ first:
 
 The `mail` and `withheld` lines that follow include mails the program
 already has: apply them by `message_id` and count none of them as new. The
-next `synced` line ends the replay, with the new cursor. A replay while the
+next `synced` line ends the replay, with the new cursor. During a replay a
+catch-up prints no `synced` line, as before the first one: the replay's
+`synced` line answers it too. A replay while the
 process runs prints only the mails that the process has not printed, and a
 mail that arrives during it comes in it or after its `synced` line. A replay
 can safely repeat if interrupted.
@@ -1573,7 +1575,7 @@ membership and service as a send. It prints a `thread` line for each thread
 whose row changed, and the state line of each thread whose state a resolve
 or reopen owes (above), then repeats the last `synced` line (with no
 `cursor` while a state is owed). Before the first
-`synced` line it repeats none; a list that cannot be read is an `error` line
+`synced` line, and during a replay (above), it repeats none; a list that cannot be read is an `error` line
 with code `read_failed` and no `synced` line; nothing is needed for mail
 after it, since the watch goes on. A `sync` op has no other field.
 
@@ -1595,9 +1597,10 @@ The process replies with `sent` and the exact `id`, `message_id`, and
 `conversation_id`, or with `error`, `id` when available, and `code`.
 `bad_line` rejects invalid inputs, `not_sent` reports a local refusal,
 `refused` reports a service refusal, and `unknown_outcome` means the service
-did not confirm delivery: send the same op again with the same
-`message_id`, which never makes a second mail (below); a mail that was
-stored also comes as its `mail` line on the watch. A line is limited to 256 KiB and an ID to 64 bytes.
+did not confirm delivery. A send that chose its `message_id` can be sent
+again with the same `message_id`, which never makes a second mail (below).
+For a send without one, read the current conversation before retrying: a
+mail that was stored comes as its `mail` line on the watch. A line is limited to 256 KiB and an ID to 64 bytes.
 
 A send may choose the mail's message ID with `"message_id":"UUID"`, a
 lowercase UUID. Given again under that ID it never makes a second mail (see

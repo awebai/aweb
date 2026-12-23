@@ -316,7 +316,6 @@ func TestStandingParticipantMailChanges(t *testing.T) {
 				}
 				return nil
 			},
-			nil, nil,
 		)
 	}()
 	select {

@@ -67,7 +67,7 @@ func TestAPersonFollowsMailChangesBeforeTheCutover(t *testing.T) {
 			// pass over history: from here a mail arrives as a live change.
 			following <- struct{}{}
 			return nil
-		}, nil, nil)
+		})
 	}()
 	select {
 	case <-following:

@@ -71,16 +71,27 @@ func (c *Client) openMailChanges(ctx context.Context, deadline time.Time, after 
 // cannot stop the mail after it. A row whose verification is only stale for
 // now (VerificationStale: the evidence could not be read) is not applied, and
 // the watch retries it, waiting longer after each attempt that moved nothing.
-//
-// replay, when it is not nil, is called before the watch reads the whole
-// mail history again: the service could not serve the cursor (none, too old,
-// or reset), so every mail of the person's threads that this watch has not
-// applied comes through apply, and the next complete checkpoint ends it.
-//
-// heard, when it is not nil, is called on the watch's goroutine after every
-// read of the stream that returned bytes, the server's heartbeat included: a
-// caller that reports liveness learns from it that the server is there.
-func (c *Client) WatchMailChanges(ctx context.Context, after string, apply func(context.Context, InboxMessage) error, checkpoint func(cursor string, incomplete bool) error, replay func() error, heard func()) error {
+func (c *Client) WatchMailChanges(ctx context.Context, after string, apply func(context.Context, InboxMessage) error, checkpoint func(cursor string, incomplete bool) error) error {
+	return c.WatchMailChangesWith(ctx, after, apply, checkpoint, MailWatchHooks{})
+}
+
+// MailWatchHooks are the calls of a mail watch beyond its mail and its
+// checkpoints. Each is called on the watch's goroutine, and may be nil.
+type MailWatchHooks struct {
+	// Replay is called before the watch reads the whole mail history again:
+	// the service could not serve the cursor (none, too old, or reset), so
+	// every mail of the person's threads that this watch has not applied
+	// comes through apply, and the next complete checkpoint ends it.
+	Replay func() error
+	// Heard is called after every read of the stream that returned bytes,
+	// the server's heartbeat included: a caller that reports liveness learns
+	// from it that the server is there.
+	Heard func()
+}
+
+// WatchMailChangesWith is WatchMailChanges with hooks.
+func (c *Client) WatchMailChangesWith(ctx context.Context, after string, apply func(context.Context, InboxMessage) error, checkpoint func(cursor string, incomplete bool) error, hooks MailWatchHooks) error {
+	replay, heard := hooks.Replay, hooks.Heard
 	// Keep an overlap cache for this selected scope even across renewals.
 	// The caller's idempotent commit remains authoritative after eviction
 	// or a process restart.

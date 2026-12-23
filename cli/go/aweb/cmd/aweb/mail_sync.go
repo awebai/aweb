@@ -138,6 +138,9 @@ type mailSync struct {
 	// again, and its state with it. The catch-up that reads the last owed
 	// state prints it.
 	held string
+	// replaying is set from the replay line to the watch's next synced
+	// line (replay). Listing guards it.
+	replaying bool
 }
 
 // mailSyncTitle is a thread's title as this process checked it: the subject
@@ -291,7 +294,7 @@ func (s *mailSync) run(ctx context.Context, input io.Reader, since string) error
 	}
 	watchDone := make(chan error, 1)
 	go func() {
-		watchDone <- watch.Client.Client.WatchMailChanges(ctx, after, func(_ context.Context, row awid.InboxMessage) error {
+		watchDone <- watch.Client.Client.WatchMailChangesWith(ctx, after, func(_ context.Context, row awid.InboxMessage) error {
 			if err := check(); err != nil {
 				return err
 			}
@@ -316,11 +319,7 @@ func (s *mailSync) run(ctx context.Context, input io.Reader, since string) error
 				return err
 			}
 			return s.synced(ctx, mailSyncCursor(scope, cursor))
-		}, func() error {
-			// The service could not serve the cursor: the whole history comes
-			// again, and the next synced line ends it.
-			return s.emit(mailSyncLine{Type: "replay"})
-		}, heard)
+		}, awid.MailWatchHooks{Replay: s.replay, Heard: heard})
 	}()
 	ops := make(chan mailSyncOp)
 	go s.readOps(ctx, input, ops, cancel)
@@ -528,6 +527,17 @@ func (s *mailSync) beforeMailLocked(ctx context.Context, r mailSyncThreadLister,
 	return nil
 }
 
+// replay prints the replay line: the service could not serve the cursor,
+// and the whole history comes again. The watch's next synced line ends the
+// replay, and until then a catch-up prints no synced line, which a program
+// would take for that end.
+func (s *mailSync) replay() error {
+	s.listing.Lock()
+	defer s.listing.Unlock()
+	s.replaying = true
+	return s.emit(mailSyncLine{Type: "replay"})
+}
+
 // synced prints a synced line and remembers its cursor, after the state
 // lines of the owed states that it reads now (payOwedLocked). While a state
 // is still owed it holds the cursor and prints the line with no cursor: the
@@ -537,6 +547,7 @@ func (s *mailSync) beforeMailLocked(ctx context.Context, r mailSyncThreadLister,
 func (s *mailSync) synced(ctx context.Context, cursor string) error {
 	s.listing.Lock()
 	defer s.listing.Unlock()
+	s.replaying = false
 	paid := s.payOwedLocked(ctx)
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -594,7 +605,7 @@ func (s *mailSync) catchUp(ctx context.Context, _ mailSyncOp) error {
 	s.giveUpOwedLocked()
 	owed := len(s.stateOwed) > 0
 	released := ""
-	if !owed {
+	if !owed && !s.replaying {
 		released, s.held = s.held, ""
 	}
 	s.output.Lock()
@@ -603,6 +614,11 @@ func (s *mailSync) catchUp(ctx context.Context, _ mailSyncOp) error {
 		if err := s.write(mailSyncThreadStateLine{Type: "thread", Thread: item}); err != nil {
 			return err
 		}
+	}
+	if s.replaying {
+		// The replay's synced line comes when the watch has the whole
+		// history: it answers this catch-up too.
+		return s.outErr
 	}
 	if owed {
 		return s.write(mailSyncLine{Type: "synced"})
@@ -635,8 +651,6 @@ func (s *mailSync) open(ctx context.Context) (messaging, error) {
 	return m, nil
 }
 
-// readFailed prints the error line of a read of the person's threads that
-// failed. It has no id: it answers no line in.
 // mailSyncRowLine is the line of one row of the person's mail, the watch's
 // and a read's alike: a mail line without what nobody checked, or a withheld
 // line. It also says whether the mail is a verified resolve or reopen notice.
@@ -701,6 +715,8 @@ func (s *mailSync) readThread(ctx context.Context, op mailSyncOp) error {
 	return s.emit(mailSyncLine{Type: "thread_read", ConversationID: op.ConversationID, Older: &older})
 }
 
+// readFailed prints the error line of a read of the person's threads that
+// failed. It has no id: it answers no line in.
 func (s *mailSync) readFailed(err error) error {
 	return s.emit(mailSyncLine{Type: "error", Code: "read_failed", Message: awid.SanitizeErrorText(err.Error())})
 }
@@ -796,7 +812,7 @@ func (op mailSyncOp) valid() bool {
 			(op.Newest == nil || (*op.Newest >= 1 && *op.Newest <= mailSyncReadMost))
 	}
 	newThread := strings.TrimSpace(op.To) != ""
-	return op.Op == "send" && strings.TrimSpace(op.ID) != "" && len(op.ID) <= mailSyncMaxID && op.Body != "" &&
+	return op.Op == "send" && op.Newest == nil && strings.TrimSpace(op.ID) != "" && len(op.ID) <= mailSyncMaxID && op.Body != "" &&
 		(op.MessageID == "" || conversationUUID.MatchString(op.MessageID)) &&
 		((newThread && strings.TrimSpace(op.ConversationID) == "" && strings.TrimSpace(op.Subject) != "") ||
 			(!newThread && conversationUUID.MatchString(strings.TrimSpace(op.ConversationID)) && op.Subject == ""))

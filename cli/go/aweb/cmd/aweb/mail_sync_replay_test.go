@@ -176,8 +176,8 @@ func TestMailSyncReadsOneThreadAgain(t *testing.T) {
 		if _, err := run.write.Write([]byte(op + "\n")); err != nil {
 			t.Fatal(err)
 		}
-		return run.until("end of the read "+op, func(line map[string]any) bool {
-			return line["type"] == "thread_read" || line["type"] == "error"
+		return run.until("end of the op "+op, func(line map[string]any) bool {
+			return line["type"] == "thread_read" || line["type"] == "error" || line["type"] == "sent"
 		})
 	}
 	mailsOf := func(lines []map[string]any) []string {
@@ -211,10 +211,77 @@ func TestMailSyncReadsOneThreadAgain(t *testing.T) {
 			t.Fatalf("the read %s printed %v; want bad_line", op, refused)
 		}
 	}
+	// newest belongs to a read: a send that carries it is refused, and sends
+	// nothing, so the same send without it is the first under its ID.
+	keyed := "d1111111-2222-4333-8444-555555555555"
+	send := `{"op":"send","id":"n","conversation_id":"` + opened.ConversationID + `","body":"Keyed.","message_id":"` + keyed + `"`
+	if refused := read(send + `,"newest":2}`); refused[len(refused)-1]["code"] != "bad_line" {
+		t.Fatalf("a send with newest printed %v; want bad_line", refused)
+	}
+	if sent := read(send + `}`); sent[len(sent)-1]["type"] != "sent" || sent[len(sent)-1]["result"] != "sent" {
+		t.Fatalf("the send after the refused one printed %v; want sent, the first under its ID", sent)
+	}
 	unknown := "c9999999-2222-4333-8444-555555555555"
 	failed := read(`{"op":"read","conversation_id":"` + unknown + `"}`)
 	if end := failed[len(failed)-1]; end["code"] != "read_failed" || end["conversation_id"] != unknown {
 		t.Fatalf("the read of a thread the person is not in printed %v; want read_failed with the thread", failed)
+	}
+	run.end()
+}
+
+// A catch-up during a replay prints no synced line: a program takes the next
+// synced line for the replay's end, which comes only when the watch has the
+// whole history. The replay's synced line answers the catch-up too.
+func TestMailSyncCatchUpDuringAReplayPrintsNoSyncedLine(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
+	defer cancel()
+	m := newMailSyncWorld(t, ctx)
+	first := m.send(t, "Before the replay", "The first mail.")
+	run := startMailSyncRun(t, ctx, m.asFounder...)
+	run.until("mail line of the first mail", mailSyncIsMail(first.MessageID))
+	run.until("synced line after it", mailSyncIsType("synced"))
+
+	// The stream drops, and the cursor that the watch opens it again from is
+	// past the retention: a replay, whose read of the thread is held.
+	stalled, release := m.proxy.stallThread(first.ConversationID)
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
+	m.proxy.cut()
+	during := m.send(t, "During the drop", "A mail while the stream is down.")
+	if host := os.Getenv("PGHOST"); !isLoopbackHost(host) || !strings.HasPrefix(m.w.stack.Database, "aw_command_") {
+		t.Fatalf("aging change rows requires the disposable loopback database, PGHOST=%q", host)
+	}
+	age := exec.CommandContext(ctx, "psql", "-X", "-qAt", "-d", m.w.stack.Database, "-v", "ON_ERROR_STOP=1",
+		"-c", "UPDATE aweb.recipient_changes SET created_at = created_at - interval '8 days'")
+	if out, err := age.CombinedOutput(); err != nil {
+		t.Fatalf("age the change rows: %v: %s", err, out)
+	}
+	m.proxy.down.Store(false)
+	run.until("replay line", mailSyncIsType("replay"))
+	select {
+	case <-stalled:
+	case <-ctx.Done():
+		t.Fatal("the replay did not read the thread")
+	}
+	replayAt := len(run.seen) - 1
+	for _, op := range []string{`{"op":"sync"}`, `{"op":"send","id":"marker","to":"helper","subject":"Marker","body":"After the catch-up."}`} {
+		if _, err := run.write.Write([]byte(op + "\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run.until("sent line of the marker", func(line map[string]any) bool { return line["type"] == "sent" && line["id"] == "marker" })
+	if early := slices.IndexFunc(run.seen[replayAt:], mailSyncIsType("synced")); early >= 0 {
+		t.Fatalf("a catch-up during the replay printed a synced line before the replay had the history: %v", run.seen[replayAt:])
+	}
+	release()
+	release = nil
+	run.until("the replay's synced line", mailSyncIsType("synced"))
+	replayed := run.seen[replayAt:]
+	if printed := mailSyncPrinted(replayed); printed[during.MessageID] != 1 || printed[first.MessageID] != 0 {
+		t.Fatalf("the replay printed %v; want the mail sent during the drop once, and not the first, which this process printed", replayed)
 	}
 	run.end()
 }
