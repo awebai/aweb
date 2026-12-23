@@ -204,6 +204,8 @@ func TestMailSyncReadsOneThreadAgain(t *testing.T) {
 	for _, op := range []string{
 		`{"op":"read","conversation_id":"` + opened.ConversationID + `","newest":0}`,
 		`{"op":"read","conversation_id":"` + opened.ConversationID + `","newest":501}`,
+		`{"op":"read","conversation_id":"` + opened.ConversationID + `","newest":null}`,
+		`{"op":"sync","newest":null}`,
 		`{"op":"read","conversation_id":"` + opened.ConversationID + `","id":"1"}`,
 		`{"op":"read"}`,
 	} {
@@ -215,8 +217,10 @@ func TestMailSyncReadsOneThreadAgain(t *testing.T) {
 	// nothing, so the same send without it is the first under its ID.
 	keyed := "d1111111-2222-4333-8444-555555555555"
 	send := `{"op":"send","id":"n","conversation_id":"` + opened.ConversationID + `","body":"Keyed.","message_id":"` + keyed + `"`
-	if refused := read(send + `,"newest":2}`); refused[len(refused)-1]["code"] != "bad_line" {
-		t.Fatalf("a send with newest printed %v; want bad_line", refused)
+	for _, newest := range []string{"2", "null"} {
+		if refused := read(send + `,"newest":` + newest + `}`); refused[len(refused)-1]["code"] != "bad_line" {
+			t.Fatalf("a send with newest %s printed %v; want bad_line", newest, refused)
+		}
 	}
 	if sent := read(send + `}`); sent[len(sent)-1]["type"] != "sent" || sent[len(sent)-1]["result"] != "sent" {
 		t.Fatalf("the send after the refused one printed %v; want sent, the first under its ID", sent)

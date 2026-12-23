@@ -76,7 +76,32 @@ type mailSyncOp struct {
 	// given again under it never makes a second mail.
 	MessageID string `json:"message_id"`
 	// Newest is a read's number of newest mails, 1 to mailSyncReadMost.
-	Newest *int `json:"newest"`
+	Newest mailSyncNewest `json:"newest,omitzero"`
+}
+
+// mailSyncNewest is the newest field of an op line, and whether the line has
+// it at all: a null is there too, and is no number.
+type mailSyncNewest struct {
+	Set bool
+	N   int
+}
+
+func (n mailSyncNewest) MarshalJSON() ([]byte, error) {
+	return json.Marshal(n.N)
+}
+
+func (n *mailSyncNewest) UnmarshalJSON(data []byte) error {
+	n.Set = true
+	if string(data) == "null" {
+		return nil
+	}
+	return json.Unmarshal(data, &n.N)
+}
+
+// valid says whether the field is absent, or a number of newest mails (a
+// null leaves N at 0).
+func (n mailSyncNewest) valid() bool {
+	return !n.Set || (n.N >= 1 && n.N <= mailSyncReadMost)
 }
 
 // mailSyncReadMost is the most mails that a read of the newest gives: the
@@ -690,8 +715,8 @@ func (s *mailSync) readThread(ctx context.Context, op mailSyncOp) error {
 	}
 	defer m.Close()
 	newest := 0
-	if op.Newest != nil {
-		newest = *op.Newest
+	if op.Newest.Set {
+		newest = op.Newest.N
 	}
 	older, incomplete, err := m.Client.Client.ReadMailThread(ctx, op.ConversationID, newest, func(ctx context.Context, row awid.InboxMessage) error {
 		line, _ := mailSyncRowLine(row)
@@ -809,10 +834,10 @@ func (op mailSyncOp) valid() bool {
 	if op.Op == "read" {
 		return conversationUUID.MatchString(op.ConversationID) &&
 			op == mailSyncOp{Op: "read", ConversationID: op.ConversationID, Newest: op.Newest} &&
-			(op.Newest == nil || (*op.Newest >= 1 && *op.Newest <= mailSyncReadMost))
+			op.Newest.valid()
 	}
 	newThread := strings.TrimSpace(op.To) != ""
-	return op.Op == "send" && op.Newest == nil && strings.TrimSpace(op.ID) != "" && len(op.ID) <= mailSyncMaxID && op.Body != "" &&
+	return op.Op == "send" && !op.Newest.Set && strings.TrimSpace(op.ID) != "" && len(op.ID) <= mailSyncMaxID && op.Body != "" &&
 		(op.MessageID == "" || conversationUUID.MatchString(op.MessageID)) &&
 		((newThread && strings.TrimSpace(op.ConversationID) == "" && strings.TrimSpace(op.Subject) != "") ||
 			(!newThread && conversationUUID.MatchString(strings.TrimSpace(op.ConversationID)) && op.Subject == ""))
