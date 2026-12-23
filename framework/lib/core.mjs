@@ -145,6 +145,7 @@ import { syncDirectory, writeThroughPrivateFile } from "./write-through-private-
 import { bearsSpawnReceipt, spawnReceiptMember } from "./spawn-receipt-rows.mjs";
 import { readInstanceBackground, writeInstanceBackground } from "./instance-background.mjs";
 import { declaredTopLevelThreads } from "./top-level-threads.mjs";
+import { teamTopLevelThreadsOf } from "./team-souls.mjs";
 import { readForThread } from "./thread-tie.mjs";
 import { START_FAILED_FILE, isStartFailure, startFailedRecord } from "./live-state.mjs";
 import { PIN_FILE } from "./instance-pin.mjs";
@@ -5734,6 +5735,10 @@ ${task.trim() ? `\n## Task\n\n${task.trim()}\n` : "\nNo task was provided at spa
       // has the key (lib/top-level-threads.mjs): with none, no record, which reads as not known. Status rows
       // say it.
       ...(declaredTopLevelThreads(o.prepared?.soulEntry?.definition) !== null ? { topLevelThreads: declaredTopLevelThreads(o.prepared.soulEntry.definition) } : {}),
+      // The souls of the agent's team that may hold top-level threads, sorted, when its organisation's file
+      // lists that team and every soul the team offers was read (lib/team-souls.mjs); no key otherwise. The
+      // aweb client reads it beside `topLevelThreads` before it opens a thread with no parent.
+      ...(() => { const souls = teamTopLevelThreadsOf(o.prepared?.discovery, o.prepared?.resolution?.defaultTeam?.label); return Array.isArray(souls) ? { teamTopLevelThreads: souls } : {}; })(),
       // Feature thread-tie: the thread this agent works for (lib/thread-tie.mjs), only when the spawn was
       // given one; kept as it is for the home's life.
       ...(forThread ? { forThread } : {}),
