@@ -55,6 +55,12 @@ type SendMessageRequest struct {
 	// ThreadAct is what the mail does in its thread; only a plain mail that
 	// this client signs carries one.
 	ThreadAct *ThreadAct `json:"-"`
+	// ThreadLine is a fact of the thread that the mail states, under the same
+	// rule, with its body saying it (ThreadLine.BodyLine). Nil: the line that
+	// the body says (ThreadLineOfBody), when the mail is plain, this identity
+	// signs it, and it has no act. An encrypted mail carries none: its line
+	// would be a fact the service could read.
+	ThreadLine *ThreadLine `json:"-"`
 
 	NewConversation bool `json:"new_conversation,omitempty"`
 
@@ -200,6 +206,15 @@ func (c *Client) sendMessage(ctx context.Context, req *SendMessageRequest, ident
 	if payload.ThreadAct != nil && (!payload.ThreadAct.Valid() || payload.EncryptE2EE || !c.canSignMessages()) {
 		return nil, errors.New("aweb: a thread act is sent only in a plain mail this identity signs; nothing was sent")
 	}
+	signsLine := payload.ThreadAct == nil && !payload.EncryptE2EE && c.canSignMessages()
+	if payload.ThreadLine != nil && (!signsLine || !payload.ThreadLine.Valid() || !payload.ThreadLine.AgreesWithBody(payload.Body)) {
+		return nil, errors.New("aweb: a thread line is sent only in a plain mail this identity signs, with no thread act, and with the body saying it; nothing was sent")
+	}
+	if payload.ThreadLine == nil && signsLine {
+		if line, ok := ThreadLineOfBody(payload.Body); ok {
+			payload.ThreadLine = &line
+		}
+	}
 	// A chosen message ID is for a mail that replaces its live drafts: a
 	// plain mail that this identity signs. Anything else would send the mail
 	// under another ID, and the drafts would stay.
@@ -247,6 +262,7 @@ func (c *Client) sendMessage(ctx context.Context, req *SendMessageRequest, ident
 		Body:                          payload.Body,
 		ConversationID:                strings.TrimSpace(payload.ConversationID),
 		ThreadAct:                     payload.ThreadAct,
+		ThreadLine:                    payload.ThreadLine,
 		ChosenMessageID:               chosenMessageID,
 		RequireRecipientBinding:       strings.TrimSpace(payload.ToAddress) != "" && c.requireRecipientBinding,
 		AllowStoredRouteGlobalBinding: initialConversationID != "" && !payload.NewConversation,
@@ -604,8 +620,18 @@ func (c *Client) targetForMailConversation(ctx context.Context, conversationID s
 				if target.err != nil {
 					return mailConversationTarget{}, target.err
 				}
+				// An encrypted continuation names a lone did:key participant
+				// that is a current local teammate by that did:key, so
+				// e2eeMailRecipient takes its key from the team's agent list
+				// (localTeammateByDIDKey), as the alias send does. Any other
+				// did:key goes on to the conversation's mails: a key learned from
+				// a verified envelope, or an address the registry resolves.
 				if preferAddress && target.kind == "did" && strings.HasPrefix(strings.TrimSpace(target.value), "did:key:") {
-					break
+					if _, teammate, err := c.localTeammateByDIDKey(ctx, strings.TrimSpace(target.value)); err != nil {
+						return mailConversationTarget{}, err
+					} else if !teammate {
+						break
+					}
 				}
 				return target, nil
 			}
@@ -816,6 +842,10 @@ type ConversationItem struct {
 	// Nil says to read the thread: the service gave none, or
 	// ConversationListParams.StateEvidence did not ask for it.
 	StateEvidence *[]InboxMessage `json:"state_evidence,omitempty"`
+	// ThreadLines is the newest quiet line of each key whose newest line
+	// holds, checked like StateEvidence (docs/mail-and-chat.md, "Thread
+	// lines"). Nil: read the thread for them.
+	ThreadLines *[]InboxMessage `json:"thread_lines,omitempty"`
 }
 
 // ConversationParticipant is one participant of a conversation: its identity
@@ -836,6 +866,10 @@ type ParticipantRef struct {
 type ConversationsResponse struct {
 	Conversations []ConversationItem `json:"conversations"`
 	NextCursor    string             `json:"next_cursor,omitempty"`
+	// QuietLinesExcluded says the service left quiet thread lines out of
+	// unread_count and the last line, so a reader does not subtract them
+	// again.
+	QuietLinesExcluded bool `json:"quiet_lines_excluded,omitempty"`
 }
 
 type ConversationListParams struct {
@@ -879,25 +913,50 @@ func (c *Client) ListConversationsWithParams(ctx context.Context, params Convers
 		return nil, err
 	}
 	for i := range out.Conversations {
-		item := &out.Conversations[i]
-		if item.StateEvidence == nil {
-			continue
-		}
-		if !params.StateEvidence {
-			item.StateEvidence = nil
-			continue
-		}
-		evidence := &InboxResponse{Messages: *item.StateEvidence}
-		c.markAuthenticatedSenderMessages(evidence)
-		if _, err := c.normalizeMailRows(ctx, evidence, "", true); err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			// Evidence that cannot be checked is none: the thread is read.
-			item.StateEvidence = nil
+		if err := c.checkConversationEvidence(ctx, &out.Conversations[i], params.StateEvidence); err != nil {
+			return nil, err
 		}
 	}
 	return &out, nil
+}
+
+// GetConversation is one conversation's item, as the list gives it, by its
+// conversation ID, chat session ID or legacy message ID. A caller that is no
+// participant gets the same 404 conversation_not_found as an unknown ID.
+// stateEvidence keeps the verified state evidence and thread lines.
+func (c *Client) GetConversation(ctx context.Context, id string, stateEvidence bool) (*ConversationItem, error) {
+	var out ConversationItem
+	if err := c.Get(ctx, "/v1/conversations/"+urlPathEscape(strings.TrimSpace(id)), &out); err != nil {
+		return nil, err
+	}
+	if err := c.checkConversationEvidence(ctx, &out, stateEvidence); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// checkConversationEvidence verifies an item's carried mails as received
+// mail, or drops them when not asked for.
+func (c *Client) checkConversationEvidence(ctx context.Context, item *ConversationItem, keep bool) error {
+	for _, mails := range []**[]InboxMessage{&item.StateEvidence, &item.ThreadLines} {
+		if *mails == nil {
+			continue
+		}
+		if !keep {
+			*mails = nil
+			continue
+		}
+		evidence := &InboxResponse{Messages: **mails}
+		c.markAuthenticatedSenderMessages(evidence)
+		if _, err := c.normalizeMailRows(ctx, evidence, "", true); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			// Evidence that cannot be checked is none: the thread is read.
+			*mails = nil
+		}
+	}
+	return nil
 }
 
 type InboxParams struct {
@@ -913,7 +972,10 @@ type InboxParams struct {
 type MailConversationParams struct {
 	ConversationID string
 	Limit          int
-	// Cursor is a previous page's NextCursor.
+	// Order is "asc", oldest first, or "desc", newest first. Empty is the
+	// service's own order, oldest first.
+	Order string
+	// Cursor is a previous page's NextCursor, of the same order.
 	Cursor string
 	// KeepUndecryptable is as for InboxParams.
 	KeepUndecryptable bool
@@ -932,6 +994,10 @@ func (c *Client) MailConversationWithParams(ctx context.Context, p MailConversat
 	sep := "?"
 	if p.Limit > 0 {
 		path += sep + "limit=" + itoa(p.Limit)
+		sep = "&"
+	}
+	if order := strings.TrimSpace(p.Order); order != "" {
+		path += sep + "order=" + urlQueryEscape(order)
 		sep = "&"
 	}
 	if cursor := strings.TrimSpace(p.Cursor); cursor != "" {

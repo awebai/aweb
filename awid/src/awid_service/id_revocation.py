@@ -213,10 +213,30 @@ ended_members AS (
     WHERE t.member_did_aw = a.id AND t.revoked_at IS NULL
       AND NOT t.standing_handle_ended AND t.standing_handle IS NOT NULL
     RETURNING t.standing_handle
+),
+held_keys AS (
+    SELECT l.new_did_key AS did_key
+    FROM {{tables.did_aw_log}} l JOIN ids a ON l.did_aw = a.id
+    UNION
+    SELECT l.previous_did_key
+    FROM {{tables.did_aw_log}} l JOIN ids a ON l.did_aw = a.id
+    WHERE l.previous_did_key IS NOT NULL
+),
+ended_key_members AS (
+    UPDATE {{tables.team_certificates}} t
+    SET standing_handle_ended = TRUE
+    FROM held_keys k
+    WHERE t.member_did_key = k.did_key
+      AND (t.member_did_aw IS NULL OR t.member_did_aw = '')
+      AND t.revoked_at IS NULL AND NOT t.standing_handle_ended
+      AND t.standing_handle IS NOT NULL
+    RETURNING t.standing_handle
 )
 SELECT standing_handle FROM ended_ids
 UNION ALL
 SELECT standing_handle FROM ended_members
+UNION ALL
+SELECT standing_handle FROM ended_key_members
 """
 
 
@@ -226,7 +246,11 @@ async def end_affected_standing(tx, subject_id: str, cutoff: datetime) -> None:
     The walk follows the current parent index from the subject, and the
     handles are appended after the caller's locks, in its transaction
     (docs/awid-sot.md, the commit rule). Handles already ended are not
-    appended again.
+    appended again. Besides each affected ID's own certificate and the team
+    certificates bound to it by member_did_aw, it ends the live key-only team
+    certificates (no member_did_aw) of every key in that ID's did:aw log
+    (aweb-adyx.51; docs/id-certificates.md, "Revocation authority and
+    cascade").
     """
     ended = await tx.fetch_all(_END_AFFECTED, subject_id, cutoff)
     try:
