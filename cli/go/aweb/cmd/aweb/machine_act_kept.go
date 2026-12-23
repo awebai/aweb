@@ -47,17 +47,19 @@ func (m *machineActs) keepHome(requestID, name string, home *keptHome) error {
 
 // ownFailedStart reports whether the home of name, by its marker home, is
 // one the machine recorded as left by a start of its own that did not
-// complete: a home that never ran, made with this machine's seat and the
-// very seat the record names.
+// complete: the framework's marker says the start the record names left it
+// and sent no launch, and it was made with this machine's seat, the very
+// seat the record names.
 func (m *machineActs) ownFailedStart(name string, home *keptHome, machine string) bool {
 	data, err := readSeatBindingPrivateFileBytes(m.keptPath(name), 4096)
 	var record keptStart
 	if err != nil || json.Unmarshal(data, &record) != nil {
 		return false
 	}
-	seat, launched := home.Cleanup.CapabilityMeta.Messaging.Binding, home.Cleanup.Launched
-	return record.V == 1 && record.Name == name && home.Instance == name && record.BindingID != "" && record.BindingID == seat.ID &&
-		seat.Issuer.ID == machine && launched != nil && !*launched
+	seat := home.Cleanup.CapabilityMeta.Messaging.Binding
+	return record.V == 1 && record.Name == name && home.Instance == name && home.leftBy(record.RequestID) &&
+		home.Spawn.LaunchDispatched != nil && !*home.Spawn.LaunchDispatched &&
+		record.BindingID != "" && record.BindingID == seat.ID && seat.Issuer.ID == machine
 }
 
 // heldBy is the code of what holds the name of a home the framework kept.

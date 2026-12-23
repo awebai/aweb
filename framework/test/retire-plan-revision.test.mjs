@@ -382,7 +382,7 @@ const whole = (plan, line) => ({ ...plan, at: null, planRevision: null, line });
 const quarantine = (name, binding, createdAt) => ({
   instance: name, agent: "dev", reason: "spawn rolled back and compensation did not complete", failed: [{ capability: CAPABILITY, event: "spawn" }],
   incomplete: [`retire hook ${CAPABILITY}: reported incomplete cleanup`], retainedFor: "credentials/metadata needed to retry cleanup",
-  cleanup: { version: 1, repo: "/r", work: "directory", launched: false, outstanding: { hooks: [], git: [] }, capabilityRuntime: [], capabilityMeta: { [CAPABILITY]: { binding } } },
+  cleanup: { version: 1, repo: "/r", work: "directory", launched: false, outstanding: { hooks: [CAPABILITY], git: [] }, capabilityRuntime: [{ id: CAPABILITY }], capabilityMeta: { [CAPABILITY]: { binding } } },
   createdAt,
 });
 

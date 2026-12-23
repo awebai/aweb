@@ -258,11 +258,13 @@ A home is "kept" when the framework's status lists it with
 `rollbackIncomplete`: its rollback, or a retire of it, could not complete.
 The reason is the one the seat's retire gave the framework there
 (`seat_member`, `seat_admission_unsettled`). The machine takes a kept home
-of the start's name for that start's own only on the framework's word, in
-the failed start's answer, that the run left something it could not take
-back (`details.unconfirmed`). A home of that name another start kept, which
-took the name first, is not this start's, and the answer is the framework's
-as before (`E_INSTANCE_NAME_TAKEN` is `name_taken`). For its own the machine
+of the start's name for that start's own only when the framework's marker
+in it names that start: a marker a start's rollback wrote carries the
+idempotency key the start was given (`spawn.idempotencyKey`), and the
+machine gives every start its act's `request_id` as that key. A home of
+that name another start kept, before this one or in its place, is not this
+start's: when it took the name first the answer is the framework's as
+before (`E_INSTANCE_NAME_TAKEN` is `name_taken`). For its own the machine
 writes a record, `<name>.json` of mode 0600 in a directory of its own beside
 the acts it has seen: the act's `request_id`, the name and the `binding_id`
 of the seat the home was made with.
@@ -273,10 +275,13 @@ of that home (`retire <name> --plan --json`), which shows the home's marker
 home when all of these hold of the marker in that plan, and otherwise is
 `refused`, `name_taken`, and runs nothing:
 
-- the machine has its record of that name, and the record's `binding_id` is
-  that of the marker's seat;
+- the machine has its record of that name, the marker names the start the
+  record names (`spawn.idempotencyKey` is the record's `request_id`), and
+  the record's `binding_id` is that of the marker's seat;
 - that seat is the machine's own;
-- the marker says the home never ran, and names this name.
+- the marker says that start sent no launch (`spawn.launchDispatched` is
+  `false`), and names this name. A marker that does not say, as one a
+  retire wrote or an older framework's, is not cleared.
 
 So a home of an agent that ever ran, one a person stopped and one the
 machine has no record for are never removed by a start. The machine then
@@ -293,10 +298,14 @@ it was as far as the machine knows: no start is run, the record stays, and
 the answer is `failed` with the code above of what the status then says
 holds the name, or `framework_unanswered` when the status lists no such
 home. Nobody runs a command on the machine for this: the owner's next
-start asks again. When the team's service answers a leave pending and
-completes it some seconds later, the first start after a failure of this
-kind answers `seat_not_released` and one a few seconds later clears the
-home.
+start asks again.
+
+The team's service answers a seat's leave pending and completes it some
+seconds later. The framework's rollback of a failed start asks the leave
+again for up to 20 seconds, so such a start ordinarily leaves nothing and
+answers `start_left_nothing`, up to that much later. A home is kept, and
+the above applies, when the leave has not completed by then, when the
+service did not answer, or when the seat's request has no final answer.
 
 ### `agent.stop`
 

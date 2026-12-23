@@ -75,7 +75,7 @@ func (f frameworkActs) spawnOn(name string) (out []byte, exit int, left string) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, errOut, exit, err := captureFramework(f.ctx, f.framework, f.w.directory, nil, "spawn", "reviewer", "--name", name, "--harness", "claude", "--team", "product", "--no-launch", "--owner-act", file, "--json")
+	out, errOut, exit, err := captureFramework(f.ctx, f.framework, f.w.directory, nil, "spawn", "reviewer", "--name", name, "--harness", "claude", "--team", "product", "--no-launch", "--idempotency-key", act.RequestID, "--owner-act", file, "--json")
 	if err != nil {
 		t.Fatalf("spawn %s: %v %s", name, err, errOut)
 	}
@@ -690,18 +690,36 @@ func TestAStartThatFailedAfterItsSeatWasAdmitted(t *testing.T) {
 		f.is("a stop of rev-4", f.stopAgent("rev-4"), awid.MachineActStopped, "")
 	}
 
-	// The service answers the leave pending: the framework keeps the home.
+	// The service answers the leave pending and completes it when asked
+	// again, as the hosted service does: the framework's rollback asks
+	// again, and nothing is left.
+	service.leavePending(1)
+	fails("rev-6", machineActStartLeftNothing)
+	if left, ok := a.acts.agent(ctx, "rev-6"); !ok || left != nil {
+		t.Fatalf("a start whose seat's leave completed when asked again: the framework lists %+v (%v)", left, ok)
+	}
+	if _, err := os.Stat(home("rev-6")); !os.IsNotExist(err) {
+		t.Fatalf("a start whose seat's leave completed when asked again left its home (%v)", err)
+	}
+
+	// The service answers the leave pending for longer than the rollback
+	// asks: the framework keeps the home.
 	const name = "rev-5"
 	record := a.acts.keptPath(name)
-	service.leavePending(true)
+	service.leavePending(-1)
 	fails(name, machineActSeatNotReleased)
 	kept, ok := a.acts.agent(ctx, name)
 	if !ok || kept == nil || kept.Kept == nil || heldBy(kept.Kept) != machineActSeatNotReleased {
 		t.Fatalf("a start whose seat's leave is pending: the framework lists %+v (%v)", kept, ok)
 	}
+	// The framework's marker names the start that left the home, by the
+	// key the start was given, and says that it sent no launch.
+	if said := kept.Kept.Spawn; said == nil || said.IdempotencyKey == nil || *said.IdempotencyKey == "" || said.LaunchDispatched == nil || *said.LaunchDispatched {
+		t.Fatalf("the marker of a home a failed start left says of its start %+v", said)
+	}
 	if f.tmux == "" {
 		// What the machine's start does with what the framework's left.
-		if err := a.acts.keepHome("the-start", name, kept.Kept); err != nil {
+		if err := a.acts.keepHome(*kept.Kept.Spawn.IdempotencyKey, name, kept.Kept); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -723,7 +741,7 @@ func TestAStartThatFailedAfterItsSeatWasAdmitted(t *testing.T) {
 	}
 	// The service completes the leave: a retire of the home would now
 	// complete.
-	service.leavePending(false)
+	service.leavePending(0)
 
 	// Another home takes the name between the machine's plan and its retire:
 	// here the same directory under the marker of another start's seat. The

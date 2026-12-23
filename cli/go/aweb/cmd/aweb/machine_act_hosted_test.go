@@ -49,21 +49,24 @@ type hostedSeatService struct {
 	// refusals are what the next accepts are answered with, in order.
 	refusals []hostedSeatRefusal
 	// revoke revokes a certificate with the team's key, and certificates
-	// are those it admitted seats with. While leavesPending, a leave is
-	// recorded and answered pending, and revokes nothing.
+	// are those it admitted seats with. A leave is recorded and answered
+	// pending, revoking nothing, leavesPending more times: every time
+	// while that is negative.
 	revoke        func(ctx context.Context, certificateID string) error
 	certificates  map[string]bool
-	leavesPending bool
+	leavesPending int
 	// connectDown has the server behind it answer no seat's connect.
 	connectDown atomic.Bool
 }
 
-// leavePending sets whether the service answers a leave pending, without
-// revoking, or completes it.
-func (s *hostedSeatService) leavePending(pending bool) {
+// leavePending sets how many more leaves the service answers pending,
+// without revoking, before it completes one: every leave when times is
+// negative. The service this stands in for answers the first leave pending
+// and completes it some seconds later.
+func (s *hostedSeatService) leavePending(times int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.leavesPending = pending
+	s.leavesPending = times
 }
 
 type hostedSeatRefusal struct {
@@ -148,7 +151,10 @@ func (s *hostedSeatService) leave(ctx context.Context, body map[string]any) (int
 	switch {
 	case team != s.team || !s.certificates[id]:
 		return refusedSeat(http.StatusNotFound, "not_a_member")
-	case s.leavesPending:
+	case s.leavesPending != 0:
+		if s.leavesPending > 0 {
+			s.leavesPending--
+		}
 		return http.StatusAccepted, map[string]any{"state": "pending"}
 	}
 	if err := s.revoke(ctx, id); err != nil {

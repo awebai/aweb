@@ -196,10 +196,13 @@ func listing(instances ...map[string]any) map[string]any {
 // keptMarker is the framework's marker of a home it kept when a start or a
 // retire of it did not complete: its seat is machine's, under binding, the
 // seat's retire said reason, and launched is whether it ever ran.
-func keptMarker(machine, name, binding, reason string, launched bool) map[string]any {
-	left := map[string]any{"instance": name, "cleanup": map[string]any{"version": 1, "launched": launched,
-		"capabilityMeta": map[string]any{"aweb.messaging": map[string]any{"v": 1, "binding": map[string]any{
-			"binding_id": binding, "issuer": map[string]any{"id": machine}}}}}}
+func keptMarker(machine, name, binding, reason, start string, dispatched bool) map[string]any {
+	// spawn is the framework's word of the start that left the home: the
+	// idempotency key it was given, and whether it had sent a launch.
+	left := map[string]any{"instance": name, "spawn": map[string]any{"idempotencyKey": start, "launchDispatched": dispatched},
+		"cleanup": map[string]any{"version": 1, "launched": false,
+			"capabilityMeta": map[string]any{"aweb.messaging": map[string]any{"v": 1, "binding": map[string]any{
+				"binding_id": binding, "issuer": map[string]any{"id": machine}}}}}}
 	if reason != "" {
 		left["compensationReported"] = map[string]any{"aweb.messaging": map[string]any{"retired": false, "reason": reason}}
 	}
@@ -207,16 +210,8 @@ func keptMarker(machine, name, binding, reason string, launched bool) map[string
 }
 
 // kept is the status row of such a home.
-func kept(machine, name, binding, reason string, launched bool) map[string]any {
-	return map[string]any{"instance": name, "running": false, "liveState": "failed", "rollbackIncomplete": keptMarker(machine, name, binding, reason, launched)}
-}
-
-// leaves makes the stand-in's verb fail by the framework's code, with the
-// framework's word that the run left something it could not take back.
-func (w *actWorld) leaves(verb, code string) {
-	w.t.Helper()
-	w.refuses(verb, code)
-	w.answer(verb+".json", map[string]any{"schemaVersion": 1, "ok": false, "error": map[string]any{"code": code, "message": code, "details": map[string]any{"unconfirmed": true}}})
+func kept(machine, name, binding, reason, start string, dispatched bool) map[string]any {
+	return map[string]any{"instance": name, "running": false, "liveState": "failed", "rollbackIncomplete": keptMarker(machine, name, binding, reason, start, dispatched)}
 }
 
 // plans makes the framework's plan of a retire carry revision and marker,
@@ -1158,24 +1153,34 @@ func TestAFailedStartSaysWhatItLeft(t *testing.T) {
 	// A home of that name kept by another start, which took the name while
 	// this one ran: the framework says this run made nothing, and the
 	// machine records nothing as its own.
-	another := kept(w.machineID, "dev-1", "binding-of-another", "seat_member", false)
+	another := kept(w.machineID, "dev-1", "binding-of-another", "seat_member", "another-start", false)
 	w.status()
 	w.refuses("spawn", "E_INSTANCE_NAME_TAKEN")
 	w.then("spawn", another)
 	is("another start's home, which took the name", awid.MachineActRefused, awid.MachineActNameTaken, w.asks(ctx, w.signed(w.ownerKey, w.start(nil))))
-	// And a failure of this start's own hook without the framework's word
-	// that it left anything, beside such a home.
+	// A failure of this start that did leave something the framework could
+	// not take back, where the home then listed under the name is of
+	// another start, by the key in its marker: a replacement's home is not
+	// this start's.
 	w.status()
 	w.refuses("spawn", "E_REQUIRED_HOOK_FAILED")
 	w.then("spawn", another)
-	failed("nothing of its own, beside another's home", "E_REQUIRED_HOOK_FAILED", w.asks(ctx, w.signed(w.ownerKey, w.start(nil))))
-	// A kept home the framework lists under another name than the start's.
-	w.status()
-	w.leaves("spawn", "E_REQUIRED_HOOK_FAILED")
-	misnamed := kept(w.machineID, "dev-1", "binding-1", "seat_member", false)
-	misnamed["rollbackIncomplete"].(map[string]any)["instance"] = "dev-2"
-	w.then("spawn", misnamed)
-	failed("a home whose marker names another", "E_REQUIRED_HOOK_FAILED", w.asks(ctx, w.signed(w.ownerKey, w.start(nil))))
+	failed("something, where another start's home has the name", "E_REQUIRED_HOOK_FAILED", w.asks(ctx, w.signed(w.ownerKey, w.start(nil))))
+	// A home whose marker names no start: one the framework kept on a
+	// retire, or by a version that does not say.
+	for what, change := range map[string]func(map[string]any){
+		"no start":            func(marker map[string]any) { delete(marker, "spawn") },
+		"a start with no key": func(marker map[string]any) { marker["spawn"].(map[string]any)["idempotencyKey"] = nil },
+		"another instance":    func(marker map[string]any) { marker["instance"] = "dev-2" },
+	} {
+		act := w.start(nil)
+		row := kept(w.machineID, "dev-1", "binding-1", "seat_member", act["request_id"].(string), false)
+		change(row["rollbackIncomplete"].(map[string]any))
+		w.status()
+		w.refuses("spawn", "E_REQUIRED_HOOK_FAILED")
+		w.then("spawn", row)
+		failed("a home whose marker names "+what, "E_REQUIRED_HOOK_FAILED", w.asks(ctx, w.signed(w.ownerKey, act)))
+	}
 	if held := records(); held != nil {
 		t.Fatalf("a home another start kept is recorded as %v", held)
 	}
@@ -1187,9 +1192,9 @@ func TestAFailedStartSaysWhatItLeft(t *testing.T) {
 		"":                         machineActStartHomeKept,
 	} {
 		w.status()
-		w.leaves("spawn", "E_REQUIRED_HOOK_FAILED")
-		w.then("spawn", kept(w.machineID, "dev-1", "binding-1", reason, false))
+		w.refuses("spawn", "E_REQUIRED_HOOK_FAILED")
 		act := w.start(nil)
+		w.then("spawn", kept(w.machineID, "dev-1", "binding-1", reason, act["request_id"].(string), false))
 		failed("a home kept for "+reason, code, w.asks(ctx, w.signed(w.ownerKey, act)))
 		path := filepath.Join(w.acts.keptDir(), "dev-1.json")
 		data, err := readSeatBindingPrivateFileBytes(path, 4096)
@@ -1204,9 +1209,10 @@ func TestAFailedStartSaysWhatItLeft(t *testing.T) {
 	// The seat's own word, where it left one, is still the answer, and the
 	// home it names kept is recorded all the same.
 	w.status()
-	w.then("spawn", kept(w.machineID, "dev-1", "binding-1", "seat_admission_unsettled", false))
+	unsettled := w.start(nil)
+	w.then("spawn", kept(w.machineID, "dev-1", "binding-1", "seat_admission_unsettled", unsettled["request_id"].(string), false))
 	writeFileMode(t, filepath.Join(w.answers, "seat-refusal"), machineActSeatUnsettled+"\n", 0o600)
-	failed("its seat unsettled", machineActSeatUnsettled, w.asks(ctx, w.signed(w.ownerKey, w.start(nil))))
+	failed("its seat unsettled", machineActSeatUnsettled, w.asks(ctx, w.signed(w.ownerKey, unsettled)))
 	if held := records(); !reflect.DeepEqual(held, []string{"dev-1.json"}) {
 		t.Fatalf("a start whose seat is unsettled is recorded as %v", held)
 	}
@@ -1225,12 +1231,16 @@ func TestAStartClearsOnlyTheHomeItsOwnFailedStartLeft(t *testing.T) {
 	w := newActWorld(t, ctx)
 	record := filepath.Join(w.acts.keptDir(), "dev-1.json")
 	// fails is a start of dev-1 that failed and left its home kept.
-	fails := func(binding string) {
+	// It answers the start's request id, which the framework's marker of
+	// the home carries.
+	fails := func(binding string) string {
 		t.Helper()
 		w.status()
-		w.leaves("spawn", "E_REQUIRED_HOOK_FAILED")
-		w.then("spawn", kept(w.machineID, "dev-1", binding, "seat_member", false))
-		if answer := w.asks(ctx, w.signed(w.ownerKey, w.start(nil))); answer.Outcome != awid.MachineActFailed || answer.Code != machineActSeatNotReleased {
+		w.refuses("spawn", "E_REQUIRED_HOOK_FAILED")
+		act := w.start(nil)
+		start := act["request_id"].(string)
+		w.then("spawn", kept(w.machineID, "dev-1", binding, "seat_member", start, false))
+		if answer := w.asks(ctx, w.signed(w.ownerKey, act)); answer.Outcome != awid.MachineActFailed || answer.Code != machineActSeatNotReleased {
 			t.Fatalf("a start that left its home: answered %+v", answer)
 		}
 		for _, name := range []string{"spawn.exit", "spawn.then-status.json"} {
@@ -1240,6 +1250,7 @@ func TestAStartClearsOnlyTheHomeItsOwnFailedStartLeft(t *testing.T) {
 		}
 		w.answer("spawn.json", map[string]any{"schemaVersion": 1, "ok": true, "result": map[string]any{"launched": true}})
 		w.runs()
+		return start
 	}
 	// ran is the framework's runs since the last look: each verb with its
 	// first argument, and the whole line of the retire that was applied.
@@ -1267,8 +1278,8 @@ func TestAStartClearsOnlyTheHomeItsOwnFailedStartLeft(t *testing.T) {
 	}
 
 	// The retire's receipt: the start goes on as new.
-	fails("binding-1")
-	w.plans("plan-1", keptMarker(w.machineID, "dev-1", "binding-1", "seat_member", false))
+	first := fails("binding-1")
+	w.plans("plan-1", keptMarker(w.machineID, "dev-1", "binding-1", "seat_member", first, false))
 	act := w.start(nil)
 	retires(receipt("plan-1", act["request_id"].(string)), "0")
 	w.then("retire")
@@ -1288,10 +1299,10 @@ func TestAStartClearsOnlyTheHomeItsOwnFailedStartLeft(t *testing.T) {
 
 	// Anything but that receipt: no start is run, the record stays, and the
 	// answer says what holds the name, or that the framework did not say.
-	fails("binding-2")
-	marker := keptMarker(w.machineID, "dev-1", "binding-2", "seat_member", false)
+	second := fails("binding-2")
+	marker := keptMarker(w.machineID, "dev-1", "binding-2", "seat_member", second, false)
 	w.plans("plan-2", marker)
-	still := kept(w.machineID, "dev-1", "binding-2", "seat_admission_unsettled", false)
+	still := kept(w.machineID, "dev-1", "binding-2", "seat_admission_unsettled", second, false)
 	refusal := func(code string) map[string]any {
 		return map[string]any{"schemaVersion": 1, "ok": false, "error": map[string]any{"code": code, "message": code}}
 	}
@@ -1316,7 +1327,7 @@ func TestAStartClearsOnlyTheHomeItsOwnFailedStartLeft(t *testing.T) {
 		}, "0", nil, machineActUnanswered},
 		{"whose retire's receipt exits unsuccessfully", func(key string) map[string]any { return receipt("plan-2", key) }, "1", nil, machineActUnanswered},
 	} {
-		w.status(kept(w.machineID, "dev-1", "binding-2", "seat_member", false))
+		w.status(kept(w.machineID, "dev-1", "binding-2", "seat_member", second, false))
 		act := w.start(nil)
 		retires(not.answer(act["request_id"].(string)), not.exit)
 		w.then("retire", not.after...)
@@ -1350,14 +1361,29 @@ func TestAStartClearsOnlyTheHomeItsOwnFailedStartLeft(t *testing.T) {
 			t.Fatalf("a start over %s ran %q", what, verbs)
 		}
 	}
-	own := kept(w.machineID, "dev-1", "binding-2", "seat_member", false)
+	own := kept(w.machineID, "dev-1", "binding-2", "seat_member", second, false)
 	planned := func(marker map[string]any) func() { return func() { w.plans("plan-3", marker) } }
 	for what, marker := range map[string]map[string]any{
-		"a home that ran":                  keptMarker(w.machineID, "dev-1", "binding-2", "seat_member", true),
-		"a home of another start":          keptMarker(w.machineID, "dev-1", "binding-3", "seat_member", false),
-		"a home of another machine's seat": keptMarker("did:aw:another", "dev-1", "binding-2", "seat_member", false),
+		// A launch was sent, whatever came of it: the home may have run.
+		"a home whose start sent a launch": keptMarker(w.machineID, "dev-1", "binding-2", "seat_member", second, true),
+		// The framework does not say whether one was: not known never to
+		// have run.
+		"a home whose marker does not say whether a launch was sent": func() map[string]any {
+			other := keptMarker(w.machineID, "dev-1", "binding-2", "seat_member", second, false)
+			delete(other["spawn"].(map[string]any), "launchDispatched")
+			return other
+		}(),
+		"a home whose marker names no start": func() map[string]any {
+			other := keptMarker(w.machineID, "dev-1", "binding-2", "seat_member", second, false)
+			delete(other, "spawn")
+			return other
+		}(),
+		// The same seat, and another start's key: a replacement.
+		"a home of another start":          keptMarker(w.machineID, "dev-1", "binding-2", "seat_member", "another-start", false),
+		"a home of another seat":           keptMarker(w.machineID, "dev-1", "binding-3", "seat_member", second, false),
+		"a home of another machine's seat": keptMarker("did:aw:another", "dev-1", "binding-2", "seat_member", second, false),
 		"a home whose marker names another": func() map[string]any {
-			other := keptMarker(w.machineID, "dev-1", "binding-2", "seat_member", false)
+			other := keptMarker(w.machineID, "dev-1", "binding-2", "seat_member", second, false)
 			other["instance"] = "dev-2"
 			return other
 		}(),
