@@ -83,7 +83,6 @@ func newOrgCheckCommand() *cobra.Command {
 			}
 			unchecked := definition.unchecked()
 			threads := definition.topLevelThreads(cmd.Context())
-<<<<<<< HEAD
 			problems, warmUnchecked := definition.warmCoordinatorsSaid(threads)
 			if len(problems) > 0 {
 				if err := writeOrgProblems(out, problems, asJSON); err != nil {
@@ -93,9 +92,6 @@ func newOrgCheckCommand() *cobra.Command {
 			}
 			warnings, threadsUnchecked := threads.said()
 			threadsUnchecked = append(threadsUnchecked, warmUnchecked...)
-=======
-			warnings, threadsUnchecked := threads.said()
->>>>>>> origin/one-organisation
 			if asJSON {
 				return json.NewEncoder(out).Encode(map[string]any{"status": "valid", "organization": definition.Organization, "teams": definition.Teams, "not_checked": unchecked, "warnings": warnings, "top_level_threads": threads})
 			}
@@ -140,7 +136,6 @@ type orgTeamThreads struct {
 	Team            string   `json:"team"`
 	TopLevelThreads *bool    `json:"topLevelThreads"`
 	Unread          []string `json:"unread,omitempty"`
-<<<<<<< HEAD
 	// WarmCoordinator is the same answer for the one soul that the team's
 	// warm-coordinator names; nil when it names none.
 	WarmCoordinator *orgWarmSoul `json:"warmCoordinator,omitempty"`
@@ -150,8 +145,6 @@ type orgWarmSoul struct {
 	Soul            string   `json:"soul"`
 	TopLevelThreads *bool    `json:"topLevelThreads"`
 	Unread          []string `json:"unread,omitempty"`
-=======
->>>>>>> origin/one-organisation
 }
 
 type orgReadError struct {
@@ -185,13 +178,9 @@ func (d *orgDefinition) topLevelThreads(ctx context.Context) orgTopLevelThreads 
 		return unread("the framework's answer about the souls is malformed")
 	}
 	for _, team := range answer.Teams {
-<<<<<<< HEAD
 		warm := team.WarmCoordinator
 		if team.Team == "" || (team.TopLevelThreads == nil) != (len(team.Unread) > 0) ||
 			(warm != nil && (warm.TopLevelThreads == nil) != (len(warm.Unread) > 0)) {
-=======
-		if team.Team == "" || (team.TopLevelThreads == nil) != (len(team.Unread) > 0) {
->>>>>>> origin/one-organisation
 			return unread("the framework's answer about the souls is malformed")
 		}
 	}
@@ -216,7 +205,6 @@ func (t orgTopLevelThreads) said() (warnings, unchecked []string) {
 	return warnings, unchecked
 }
 
-<<<<<<< HEAD
 // warmCoordinatorsSaid is what the read t of the souls says of the warm
 // coordinators that d names: a problem for each whose soul may not hold
 // top-level threads, since only an agent that may can take what the person
@@ -244,8 +232,6 @@ func (d *orgDefinition) warmCoordinatorsSaid(t orgTopLevelThreads) (problems []o
 	return problems, unchecked
 }
 
-=======
->>>>>>> origin/one-organisation
 // unchecked is what d names that its file alone cannot show to exist.
 func (d *orgDefinition) unchecked() []string {
 	souls, operations := false, false
