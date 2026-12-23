@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -196,8 +197,9 @@ echo '{"ok":true,"result":{"agent":"weasley"}}'
 		if sent {
 			t.Fatalf("missing instance name must not send starting line")
 		}
-		if !strings.Contains(errOut.String(), "no starting line was sent") {
-			t.Fatalf("stderr = %q, want warning", errOut.String())
+		if want := "warning: thread_line_not_sent: the agent is spawned, and its tie to thread " + testParentConvID +
+			" holds, but its starting line was not sent there: the spawn's answer does not name the agent\n"; errOut.String() != want {
+			t.Fatalf("stderr = %q, want %q", errOut.String(), want)
 		}
 	})
 }
@@ -528,5 +530,89 @@ func TestSpawnForThreadDoingUsage(t *testing.T) {
 		if code != 2 || !strings.Contains(errOut.String(), tc.want) {
 			t.Errorf("%q: exit=%d stderr=%q; want exit 2 and %q", tc.args, code, errOut.String(), tc.want)
 		}
+	}
+}
+
+// A line that did not go into the thread, for whatever reason, changes
+// nothing of the spawn: it exits 0, and the framework has the tie. The spawn
+// says so in one line on stderr, with the code, and --json has the same fact
+// as `warning`. A line that went prints nothing of this.
+func TestSpawnForThreadSaysThatTheLineWasNotSent(t *testing.T) {
+	const refused = "mail: http 404: {\"detail\":\"Conversation not found\"}\nCheck the conversation."
+	const why = "mail: http 404: {\"detail\":\"Conversation not found\"} Check the conversation."
+	for _, tc := range []struct {
+		name, launched, state, kind, line, sentKey string
+		flags                                      []string
+	}{
+		{"--doing", "true", "runs", "agent line", "agent: weasley-fix | The fix\ntask: task-d13-37", "agent_sent",
+			[]string{"--doing", "The fix", "--for-task", "task-d13-37"}},
+		{"--doing, not started", "false", "is spawned and not started", "agent line", "agent: weasley-fix | The fix", "agent_sent",
+			[]string{"--doing", "The fix", "--no-launch"}},
+		{"--thread-title", "true", "runs", "starting line", "starting: weasley-fix | The fix", "starting_sent",
+			[]string{"--thread-title", "The fix"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			argsPath := filepath.Join(t.TempDir(), "args")
+			oats, _ := fakeSpawnOats(t, `printf '%s\n' "$@" > '`+argsPath+`'
+echo '{"ok":true,"result":{"instance":"weasley-fix","agent":"weasley","home":"/h/weasley-fix","launched":`+tc.launched+`}}'`)
+			useFramework(t, frameworktest.Write(t, oats))
+			var sendErr error
+			var sent []string
+			prevSend := sendStartingLine
+			sendStartingLine = func(_ context.Context, _, line string) error {
+				sent = append(sent, line)
+				return sendErr
+			}
+			t.Cleanup(func() { sendStartingLine = prevSend })
+			spawn := func(more ...string) (stdout, stderr string) {
+				t.Helper()
+				sent = nil
+				var out, errOut bytes.Buffer
+				args := append([]string{"spawn", "weasley", "--name", "weasley-fix", "--task", "Fix it", "--for-thread", testParentConvID}, tc.flags...)
+				if code := runCLI(append(args, more...), &out, &errOut); code != 0 {
+					t.Fatalf("exit %d: %s", code, errOut.String())
+				}
+				if !reflect.DeepEqual(sent, []string{tc.line}) {
+					t.Fatalf("the spawn sent %q, want one time %q", sent, tc.line)
+				}
+				if args := capturedArgs(t, argsPath); !hasArgs(args, append([]string{"--for-thread", testParentConvID}, tc.flags[:2]...)...) {
+					t.Fatalf("the framework did not get the tie: %q", args)
+				}
+				return out.String(), errOut.String()
+			}
+			answer := func(stdout string) map[string]any {
+				t.Helper()
+				var answer map[string]any
+				if err := json.Unmarshal([]byte(stdout), &answer); err != nil {
+					t.Fatalf("stdout %q: %v", stdout, err)
+				}
+				return answer
+			}
+
+			// The line went: as before.
+			stdout, stderr := spawn()
+			if want := "spawned weasley-fix (/h/weasley-fix)\nsent to thread " + testParentConvID + ": " + tc.line + "\n"; stdout != want || stderr != "" {
+				t.Fatalf("a line that was sent: stdout %q, want %q; stderr %q", stdout, want, stderr)
+			}
+			stdout, stderr = spawn("--json")
+			if got := answer(stdout); got[tc.sentKey] != true || stderr != "" {
+				t.Fatalf("a line that was sent: %v; stderr %q", got, stderr)
+			} else if _, there := got["warning"]; there {
+				t.Fatalf("a line that was sent has a warning: %v", got)
+			}
+
+			// The line was refused.
+			sendErr = errors.New(refused)
+			message := "weasley-fix " + tc.state + ", and its tie to thread " + testParentConvID + " holds, but its " + tc.kind + " was not sent there: " + why
+			warning := "warning: thread_line_not_sent: " + message + "\n"
+			if stdout, stderr = spawn(); stdout != "spawned weasley-fix (/h/weasley-fix)\n" || stderr != warning {
+				t.Fatalf("a refused line: stdout %q; stderr %q, want %q", stdout, stderr, warning)
+			}
+			stdout, stderr = spawn("--json")
+			got := answer(stdout)
+			if got[tc.sentKey] != false || !reflect.DeepEqual(got["warning"], map[string]any{"code": "thread_line_not_sent", "message": message}) || stderr != warning {
+				t.Fatalf("a refused line: %v; stderr %q", got, stderr)
+			}
+		})
 	}
 }

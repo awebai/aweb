@@ -21,7 +21,8 @@ import (
 // sent and no thread opened; such a line later in a body goes; the person's
 // own goes. Spawn's own send of each line still goes (defaultSendStartingLine),
 // with no flag and no environment of its own, and the same line by hand from
-// the same agent is refused after it.
+// the same agent is refused after it. A spawn by an agent that is not in the
+// thread succeeds, and says that the service refused its line.
 func TestAgentAndStartingLinesOnTheService(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
@@ -86,19 +87,23 @@ func TestAgentAndStartingLinesOnTheService(t *testing.T) {
 		t.Fatal("a test left its own line sender")
 	}
 	t.Setenv(standinghome.EnvVar, seat.Root)
-	spawned := func(name string, forThread ...string) map[string]any {
+	spawns := func(name string, forThread ...string) (answer map[string]any, warning string) {
 		t.Helper()
 		oats, _ := fakeSpawnOats(t, `echo '{"ok":true,"result":{"instance":"`+name+`","agent":"weasley"}}'`)
 		useFramework(t, frameworktest.Write(t, oats))
 		// No --identity-home: spawn --for-thread refuses it before spawn.
 		var stdout, stderr bytes.Buffer
 		exit := runCLI(append([]string{"--json", "spawn", "weasley", "--team", "main", "--name", name, "--task", "The fix."}, forThread...), &stdout, &stderr)
-		var answer map[string]any
 		if exit != 0 || json.Unmarshal(stdout.Bytes(), &answer) != nil {
 			t.Fatalf("spawn %s: exit %d: %s %s", name, exit, stdout.String(), stderr.String())
 		}
-		if strings.Contains(stderr.String(), "could not send") {
-			t.Fatalf("spawn %s: %s", name, stderr.String())
+		return answer, stderr.String()
+	}
+	spawned := func(name string, forThread ...string) map[string]any {
+		t.Helper()
+		answer, warning := spawns(name, forThread...)
+		if answer["warning"] != nil || strings.Contains(warning, codeThreadLineNotSent) {
+			t.Fatalf("spawn %s: %v %s", name, answer, warning)
 		}
 		return answer
 	}
@@ -119,4 +124,27 @@ func TestAgentAndStartingLinesOnTheService(t *testing.T) {
 	// The same lines by hand from the same agent, after spawn sent them.
 	agent("send", "--conversation-id", thread, "--body", agentLine).refused(t, codeAgentLineByHand)
 	agent("send", "--conversation-id", thread, "--body", startingLine).refused(t, codeStartingLineByHand)
+
+	// The starter is not in the thread: the service refuses its line, with
+	// either option, and the spawn succeeds and says so.
+	outsider, _ := w.newSeat("outsider")
+	t.Setenv(standinghome.EnvVar, outsider.Root)
+	before = len(bodies())
+	for _, tc := range []struct{ sentKey, kind, option, value string }{
+		{"agent_sent", "agent line", "--doing", "The fix of the count"},
+		{"starting_sent", "starting line", "--thread-title", "Threads in aweb"},
+	} {
+		answer, stderr := spawns("from-outside", "--for-thread", thread, tc.option, tc.value)
+		t.Logf("%s from outside the thread: %s", tc.option, stderr)
+		warning, _ := answer["warning"].(map[string]any)
+		message, _ := warning["message"].(string)
+		says := "from-outside is spawned, and its tie to thread " + thread + " holds, but its " + tc.kind + " was not sent there: "
+		if answer[tc.sentKey] != false || warning["code"] != codeThreadLineNotSent || !strings.HasPrefix(message, says) || !strings.Contains(message, "404") ||
+			stderr != "warning: "+codeThreadLineNotSent+": "+message+"\n" {
+			t.Fatalf("spawn %s from outside the thread: %v %q", tc.option, answer, stderr)
+		}
+	}
+	if after := len(bodies()); after != before {
+		t.Fatalf("a line from outside the thread was sent: %d mails, had %d", after, before)
+	}
 }

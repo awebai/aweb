@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -14,6 +15,11 @@ import (
 
 const startingLinePrefix = "starting: "
 const maxStartingTitleRunes = 60
+
+// codeThreadLineNotSent is the code of the spawn's warning that its agent or
+// starting line did not go into the thread (threadLineWarning). It refuses
+// nothing: the agent is spawned, its tie is recorded, and the spawn exits 0.
+const codeThreadLineNotSent = "thread_line_not_sent"
 
 // spawnValueFlags, spawnSwitchFlags, and spawnArityFlags mirror the `spawn` row
 // of framework/lib/command-flags.mjs and are pinned against it by
@@ -61,7 +67,10 @@ func defaultSendStartingLine(_ context.Context, conversationID, body string) err
 		if msg == "" {
 			msg = strings.TrimSpace(out.String())
 		}
-		return fmt.Errorf("send the line to %s: %s", conversationID, msg)
+		if msg == "" {
+			msg = fmt.Sprintf("mail send ended with exit %d and gave no reason", code)
+		}
+		return errors.New(msg)
 	}
 	return nil
 }
@@ -366,6 +375,35 @@ type spawnJSONResult struct {
 	Instance string `json:"instance"`
 	Agent    string `json:"agent"`
 	Home     string `json:"home"`
+	// Launched is false for an agent that the spawn made and did not start
+	// (--no-launch), and nil when the framework did not say.
+	Launched *bool `json:"launched"`
+}
+
+// spawnWarning is what a spawn that succeeded could not do: `spawn --json`
+// has it as `warning`, only when there is one.
+type spawnWarning struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// threadLineWarning says, in one line, that the spawn's line (kind: "agent
+// line" or "starting line") was not sent into the thread, and why; and that
+// the agent and its tie, which the framework recorded, are there all the
+// same. why is the client's words for any refusal or failure of the send;
+// after a timeout, they say that the line may have arrived.
+func threadLineWarning(spawned spawnJSONResult, conversationID, kind, why string) *spawnWarning {
+	name, state := strings.TrimSpace(spawned.Instance), "is spawned"
+	if name == "" {
+		name = "the agent"
+	}
+	if spawned.Launched != nil {
+		if state = "runs"; !*spawned.Launched {
+			state = "is spawned and not started"
+		}
+	}
+	return &spawnWarning{Code: codeThreadLineNotSent, Message: fmt.Sprintf("%s %s, and its tie to thread %s holds, but its %s was not sent there: %s",
+		name, state, conversationID, kind, strings.Join(strings.Fields(why), " "))}
 }
 
 // tieArgs are the framework's flags of the tie, which it records in the
@@ -533,9 +571,9 @@ func runSpawnForThread(ctx context.Context, out, errOut io.Writer, p forThreadPa
 	}
 
 	line := ""
-	sent := false
+	var warning *spawnWarning
 	if instanceName == "" {
-		fmt.Fprintf(errOut, "warning: spawn succeeded without an instance name; no %s was sent to %s\n", kind, p.conversationID)
+		warning = threadLineWarning(spawned, p.conversationID, kind, "the spawn's answer does not name the agent")
 	} else {
 		line = p.threadLine(instanceName)
 		sender := sendStartingLine
@@ -543,10 +581,12 @@ func runSpawnForThread(ctx context.Context, out, errOut io.Writer, p forThreadPa
 			sender = defaultSendStartingLine
 		}
 		if sendErr := sender(ctx, p.conversationID, line); sendErr != nil {
-			fmt.Fprintf(errOut, "warning: spawned %s, but could not send the %s: %v\n", instanceName, kind, sendErr)
-		} else {
-			sent = true
+			warning = threadLineWarning(spawned, p.conversationID, kind, sendErr.Error())
 		}
+	}
+	sent := warning == nil
+	if warning != nil {
+		fmt.Fprintf(errOut, "warning: %s: %s\n", warning.Code, warning.Message)
 	}
 
 	if p.jsonOutput {
@@ -555,6 +595,9 @@ func runSpawnForThread(ctx context.Context, out, errOut io.Writer, p forThreadPa
 			answer["doing"], answer["task"], answer["agent_line"], answer["agent_sent"] = p.doing, nullable(p.task), line, sent
 		} else {
 			answer["title"], answer["starting_line"], answer["starting_sent"] = p.title, line, sent
+		}
+		if warning != nil {
+			answer["warning"] = warning
 		}
 		return json.NewEncoder(out).Encode(answer)
 	}
