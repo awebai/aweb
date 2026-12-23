@@ -1152,12 +1152,17 @@ async def _replace_member_certificates(
             team_uuid,
             change.old_certificate_id,
         )
+        # A replacement carries an ended standing: an ID revocation ends a
+        # certificate's standing and leaves it unrevoked, so it reads active
+        # and may be named here, and the new key must not bring it back
+        # (docs/id-certificates.md, "Revocation authority and cascade").
         await tx.execute(
             """
             INSERT INTO {{tables.team_certificates}}
                 (team_uuid, certificate_id, member_did_key, member_did_aw,
-                 member_address, alias, identity_scope, certificate, standing_handle)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                 member_address, alias, identity_scope, certificate, standing_handle,
+                 standing_handle_ended)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
             """,
             team_uuid,
             replacement.certificate_id,
@@ -1168,6 +1173,7 @@ async def _replace_member_certificates(
             replacement.identity_scope,
             change.certificate,
             new_handle(),
+            bool(old["standing_handle_ended"]),
         )
         await record_member_records(
             tx,
