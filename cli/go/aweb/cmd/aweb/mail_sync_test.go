@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -86,15 +87,28 @@ func (p *syncProxy) mark() int {
 }
 
 // since is what was asked after mark by anyone but the signer not: the
-// requests of the process under test, and those that nobody signed.
+// requests of the process under test, and those that nobody signed. The
+// notice follower's stream is left out: it opens beside the event stream,
+// and again at each deadline (all has it).
 func (p *syncProxy) since(mark int, not string) []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	var requests []string
 	for _, asked := range p.asked[mark:] {
-		if asked.signer != not || not == "" {
+		if (asked.signer != not || not == "") && asked.request != "GET /api/v1/messages/changes" {
 			requests = append(requests, asked.request)
 		}
+	}
+	return requests
+}
+
+// all is every request after mark.
+func (p *syncProxy) all(mark int) []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var requests []string
+	for _, asked := range p.asked[mark:] {
+		requests = append(requests, asked.request)
 	}
 	return requests
 }
@@ -204,19 +218,46 @@ func (r *syncRun) write(line string) {
 	}
 }
 
-// ends closes stdin and waits for the process to end by itself.
+// ends closes stdin and waits for the process to end by itself. Then nothing
+// that the process followed runs any more: a stream that still opens would
+// open the person's custody, and write in its folder, after the end.
 func (r *syncRun) ends() {
 	r.t.Helper()
 	_ = r.in.Close()
 	select {
 	case err := <-r.exit:
+		following := syncFollowers()
 		r.exit <- err
 		if err != nil {
 			r.t.Fatalf("mail sync ended with %v after its stdin closed", err)
 		}
+		if len(following) > 0 {
+			r.t.Fatalf("mail sync ended, and %d of its streams still run:\n%s", len(following), strings.Join(following, "\n\n"))
+		}
 	case <-time.After(30 * time.Second):
 		r.t.Fatalf("mail sync did not end after its stdin closed; its lines:\n%s\n%s", strings.Join(r.all, "\n"), r.stderr.String())
 	}
+}
+
+// syncFollowers is the stack of each goroutine of a mail sync that follows
+// the person's event stream or their notices.
+func syncFollowers() []string {
+	stacks := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(stacks, true)
+		if n < len(stacks) {
+			stacks = stacks[:n]
+			break
+		}
+		stacks = make([]byte, 2*len(stacks))
+	}
+	var following []string
+	for _, stack := range strings.Split(string(stacks), "\n\n") {
+		if strings.Contains(stack, "(*mailSync).run") && (strings.Contains(stack, ".followEvents(") || strings.Contains(stack, ".followNotices(")) {
+			following = append(following, stack)
+		}
+	}
+	return following
 }
 
 func lineIs(kind string) func(map[string]any) bool {
@@ -272,9 +313,16 @@ func mailOf(t *testing.T, lines []map[string]any, messageID string) map[string]a
 func TestMailSyncKeepsAProgramsCopyOfAPersonsMail(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
-	every, overlap := mailSyncEvery, mailSyncOverlap
+	every, overlap, hold, firstWait := mailSyncEvery, mailSyncOverlap, mailSyncNoticeHold, mailSyncNoticeFirstWait
 	mailSyncEvery = 200 * time.Millisecond
-	t.Cleanup(func() { mailSyncEvery, mailSyncOverlap = every, overlap })
+	// The counts below are of the event stream's reads: a hint of the notice
+	// follower waits for the event stream longer than the test does, and the
+	// first catch-up waits for the follower's first position, so that a slow
+	// open asks for no second catch-up.
+	mailSyncNoticeHold, mailSyncNoticeFirstWait = time.Minute, time.Minute
+	t.Cleanup(func() {
+		mailSyncEvery, mailSyncOverlap, mailSyncNoticeHold, mailSyncNoticeFirstWait = every, overlap, hold, firstWait
+	})
 
 	var backend string
 	proxy := &syncProxy{}
