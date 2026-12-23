@@ -30,6 +30,7 @@ func sameHostedAcceptOriginal(a, b *hostedAcceptRecord) bool {
 		m.CertificateID = ""
 		m.Certificate = ""
 		m.CertificateSHA256 = ""
+		m.RefusalCode = ""
 	}
 	pa, pb := a.private(), b.private()
 	return ma == mb && bytes.Equal(pa.Request, pb.Request) && pa.RequestSHA256 == pb.RequestSHA256 && pa.TokenSHA256 == pb.TokenSHA256 && pa.PreparationRequestSHA256 == pb.PreparationRequestSHA256 && pa.PreparationResponseSHA256 == pb.PreparationResponseSHA256
@@ -57,7 +58,7 @@ func changeHostedAcceptRecord(home standinghome.Home, e seatBindingEffect, issue
 		if err := change(&next); err != nil {
 			return err
 		}
-		for _, pair := range [][2]string{{current.meta.AdmissionID, next.AdmissionID}, {current.meta.CertificateID, next.CertificateID}, {current.meta.Certificate, next.Certificate}, {current.meta.CertificateSHA256, next.CertificateSHA256}} {
+		for _, pair := range [][2]string{{current.meta.AdmissionID, next.AdmissionID}, {current.meta.CertificateID, next.CertificateID}, {current.meta.Certificate, next.Certificate}, {current.meta.CertificateSHA256, next.CertificateSHA256}, {current.meta.RefusalCode, next.RefusalCode}} {
 			if pair[0] != "" && pair[0] != pair[1] {
 				return seatBindingMismatch("a later observation cannot replace the original hosted result")
 			}

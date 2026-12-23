@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"github.com/awebai/aw/aweb/awconfig"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -68,6 +70,67 @@ func (m *machineActs) hand(act *awid.MachineAct, given signedMachineAct) (string
 	}
 	path := m.handedPath(act.RequestID)
 	return path, atomicfile.Write(path, data, 0o600)
+}
+
+// seatRefusalPath is where the accept of the seat a start makes leaves, for
+// the machine that handed it the act in handed, the code of why the team's
+// service did not admit the seat: one code and a newline, beside the act, in
+// the machine's own directory, and removed with the act.
+func seatRefusalPath(handed string) string { return strings.TrimSuffix(handed, ".json") + ".refused" }
+
+// leftSeatRefusal reports whether the start handed the act in handed left
+// anything there.
+func leftSeatRefusal(handed string) bool {
+	_, err := os.Lstat(seatRefusalPath(handed))
+	return err == nil
+}
+
+// seatRefusal is the code the start left, when what it left is exactly one
+// code a start's answer carries.
+func seatRefusal(handed string) (string, bool) {
+	file, err := os.Open(seatRefusalPath(handed))
+	if err != nil {
+		return "", false
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, 128))
+	code, ended := strings.CutSuffix(string(data), "\n")
+	if info, statErr := file.Stat(); err != nil || statErr != nil || !info.Mode().IsRegular() || !ended || !machineActSeatRefusals[code] {
+		return "", false
+	}
+	return code, true
+}
+
+// leaveSeatRefusal is the accept of a seat whose start this machine handed
+// the act in ownerAct: when the seat was not admitted and the service or the
+// seat's record says why, that code is left beside the act; an accept still
+// waiting for the service's evidence leaves evidence_unavailable; any other
+// end leaves nothing, and removes what an earlier run of the accept left.
+func leaveSeatRefusal(ownerAct string, out any, err error, resolver awid.TXTResolver) {
+	if acts, actsErr := machineActsOfThisMachine(resolver); actsErr == nil {
+		acts.leaveSeatRefusal(ownerAct, out, err)
+	}
+}
+
+func (m *machineActs) leaveSeatRefusal(ownerAct string, out any, err error) {
+	own := m.handedPath(strings.TrimSuffix(filepath.Base(ownerAct), ".json"))
+	ownInfo, ownErr := os.Stat(own)
+	given, givenErr := os.Stat(ownerAct)
+	if ownErr != nil || givenErr != nil || !os.SameFile(ownInfo, given) {
+		return
+	}
+	code := ""
+	var refused *refusal
+	if pending, waiting := out.(hostedAcceptPending); errors.As(err, &refused) {
+		code = refused.notAdmitted
+	} else if waiting && pending.Reason == "unavailable" {
+		code = "evidence_unavailable"
+	}
+	if !hostedAcceptRefusalCode.MatchString(code) {
+		_ = os.Remove(seatRefusalPath(own))
+		return
+	}
+	_ = atomicfile.Write(seatRefusalPath(own), []byte(code+"\n"), 0o600)
 }
 
 // handed reads the act in path and proves it again: path is the machine's

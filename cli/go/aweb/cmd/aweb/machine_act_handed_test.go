@@ -299,3 +299,67 @@ func TestAStartsSeatTakesTheInvitationItsOwnersActCameWith(t *testing.T) {
 		})
 	}
 }
+
+// TestASeatsAcceptLeavesWhyItWasNotAdmitted: the accept of a seat leaves the
+// code of why it was not admitted beside the act its start was handed, in
+// the machine's own directory and nowhere else; an accept still waiting for
+// the service's evidence leaves that; one that ends any other way leaves
+// nothing, and removes what an earlier run left.
+func TestASeatsAcceptLeavesWhyItWasNotAdmitted(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	w := newHandedWorld(t, ctx, nil)
+	left := func() string {
+		t.Helper()
+		data, err := os.ReadFile(seatRefusalPath(w.path))
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	w.acts.leaveSeatRefusal(w.path, nil, notAdmitted("name_taken", seatBindingMismatch("refused")))
+	if got := left(); got != "name_taken\n" {
+		t.Fatalf("a refused seat left %q", got)
+	}
+	if code, ok := seatRefusal(w.path); !ok || code != "name_taken" {
+		t.Fatalf("the machine reads %q %v", code, ok)
+	}
+	if info, err := os.Stat(seatRefusalPath(w.path)); err != nil || info.Mode().Perm() != 0o600 || filepath.Dir(seatRefusalPath(w.path)) != w.acts.handedDir() {
+		t.Fatalf("what it left: %v %v", info, err)
+	}
+	w.acts.leaveSeatRefusal(w.path, hostedAcceptPending{Reason: "unavailable"}, nil)
+	if got := left(); got != "evidence_unavailable\n" {
+		t.Fatalf("a seat whose service has no evidence yet left %q", got)
+	}
+	// A code the machine does not know is left as it is, for the machine to
+	// answer as unexplained.
+	w.acts.leaveSeatRefusal(w.path, nil, notAdmitted("some_new_code", seatBindingMismatch("refused")))
+	if _, ok := seatRefusal(w.path); ok || left() != "some_new_code\n" {
+		t.Fatalf("a code the machine does not know left %q", left())
+	}
+	// Admitted, or waiting for any other reason, or failed with no code
+	// of the service's, or with words where a code goes: nothing is left.
+	for _, end := range []struct {
+		out any
+		err error
+	}{{guardedAdmitOutput{Status: admissionStatusAdmitted}, nil}, {hostedAcceptPending{Reason: "unsettled"}, nil}, {nil, seatBindingMismatch("another failure")},
+		{nil, notAdmitted("Not a code\nname_taken", seatBindingMismatch("refused in words"))}} {
+		w.acts.leaveSeatRefusal(w.path, nil, notAdmitted("name_taken", seatBindingMismatch("refused")))
+		w.acts.leaveSeatRefusal(w.path, end.out, end.err)
+		if got := left(); got != "" {
+			t.Fatalf("an accept that ended %+v %v left %q", end.out, end.err, got)
+		}
+	}
+	// A copy of the act elsewhere is not the machine's file: nothing is
+	// written beside it, or beside the machine's.
+	elsewhere := filepath.Join(canonicalDir(t), filepath.Base(w.path))
+	data, err := os.ReadFile(w.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFileMode(t, elsewhere, string(data), 0o600)
+	w.acts.leaveSeatRefusal(elsewhere, nil, notAdmitted("name_taken", seatBindingMismatch("refused")))
+	if _, err := os.Stat(seatRefusalPath(elsewhere)); !os.IsNotExist(err) || left() != "" {
+		t.Fatalf("a copy of the act had a refusal left: %v %q", err, left())
+	}
+}

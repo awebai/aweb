@@ -47,7 +47,21 @@ const (
 	machineActInterrupted = "interrupted"
 	machineActNotLaunched = "not_launched"
 	machineActUnanswered  = "framework_unanswered"
+	// The start failed and what it left to say why is not a code the
+	// machine passes on.
+	machineActStartUnexplained = "start_unexplained"
 )
+
+// machineActSeatRefusals are the codes of why a team's service did not admit
+// the seat of a start, which a start's answer carries as its refusal
+// (docs/machine-act.md, "Why a seat was not admitted"). The seat's accept
+// leaves one beside the act the machine handed it.
+var machineActSeatRefusals = map[string]bool{
+	"invitation_expired": true, "invitation_revoked": true, "invitation_unknown": true, "invitation_already_accepted": true,
+	"name_taken": true, "seat_key_already_a_member": true, "not_the_bound_machine": true, "statement_stale": true,
+	"commitment_mismatch": true, "human_condition_mismatch": true, "team_not_in_service_custody": true,
+	"evidence_unavailable": true, "admission_refused": true,
+}
 
 // signedMachineAct is an act as the service carries it: the canonical JSON
 // its owner signed, and the signature.
@@ -542,6 +556,7 @@ func (m *machineActs) startAgent(ctx context.Context, act *awid.MachineAct, give
 		return ran(awid.MachineActFailed, machineActNotLaunched)
 	}
 	defer os.Remove(handed)
+	defer os.Remove(seatRefusalPath(handed))
 	return ran(m.startMembersAgent(ctx, act, handed))
 }
 
@@ -644,6 +659,13 @@ func (m *machineActs) startMembersAgent(ctx context.Context, act *awid.MachineAc
 	switch {
 	case started.Error != nil && machineActStartRefusals[started.Error.Code] != "":
 		return awid.MachineActRefused, machineActStartRefusals[started.Error.Code]
+	case started.Error != nil && existing == nil && leftSeatRefusal(handed):
+		// The seat's accept said why it was not admitted: that code, when
+		// it is one a start's answer carries, and nothing else it left.
+		if code, ok := seatRefusal(handed); ok {
+			return awid.MachineActRefused, code
+		}
+		return awid.MachineActFailed, machineActStartUnexplained
 	case started.Error != nil:
 		return failedBy(started.Error.Code)
 	case !started.OK || json.Unmarshal(started.Result, &result) != nil:

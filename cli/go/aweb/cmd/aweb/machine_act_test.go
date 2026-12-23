@@ -71,7 +71,11 @@ func actFramework(t *testing.T, answers, ran string) string {
 		"spawn|start|stop)\n"+
 		"  line=\"$(pwd -P):\"; handed=\n"+
 		"  for arg in \"$@\"; do\n"+
-		"    if [ -n \"$handed\" ]; then /bin/cp \"$arg\" '"+answers+"/handed.json'; /bin/ls -l \"$arg\" | /usr/bin/cut -c1-10 > '"+answers+"/handed.mode'; arg=HANDED; handed=; fi\n"+
+		"    if [ -n \"$handed\" ]; then /bin/cp \"$arg\" '"+answers+"/handed.json'; /bin/ls -l \"$arg\" | /usr/bin/cut -c1-10 > '"+answers+"/handed.mode'\n"+
+		// What a seat's accept leaves beside the act it was handed, when
+		// the test has it refused: answers/seat-refusal, byte for byte.
+		"      [ -f '"+answers+"/seat-refusal' ] && /bin/cp '"+answers+"/seat-refusal' \"${arg%.json}.refused\"\n"+
+		"      arg=HANDED; handed=; fi\n"+
 		"    [ \"$arg\" = --owner-act ] && handed=1\n"+
 		"    line=\"$line $arg\"\n"+
 		"  done\n"+
@@ -447,6 +451,53 @@ func TestAMachineRunsItsOwnersActs(t *testing.T) {
 		w.runs()
 		w.answer("spawn.json", map[string]any{"schemaVersion": 1, "ok": true, "result": map[string]any{"instance": "dev-1", "launched": true}})
 	})
+}
+
+// TestAStartSaysWhyItsSeatWasNotAdmitted: when a start fails and the seat's
+// accept left, beside the act the machine handed it, the code of why the
+// team's service did not admit it, the machine's answer is refused with that
+// code, from a closed list. Anything else it left is a failure in the
+// machine's own code, never passed on, and what it left is removed with the
+// act.
+func TestAStartSaysWhyItsSeatWasNotAdmitted(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	w := newActWorld(t, ctx)
+	w.refuses("spawn", "E_REQUIRED_HOOK_FAILED")
+	left := func(what string) awid.MachineActAnswer {
+		t.Helper()
+		writeFileMode(t, filepath.Join(w.answers, "seat-refusal"), what, 0o600)
+		answer := w.asks(ctx, w.signed(w.ownerKey, w.start(nil)))
+		if remaining, err := os.ReadDir(w.acts.handedDir()); err != nil || len(remaining) != 0 {
+			t.Fatalf("after the start the machine's handed acts hold %v (%v)", remaining, err)
+		}
+		return answer
+	}
+	for code := range machineActSeatRefusals {
+		if answer := left(code + "\n"); answer.Outcome != awid.MachineActRefused || answer.Code != code {
+			t.Fatalf("a seat refused %s: answered %+v", code, answer)
+		}
+	}
+	for _, other := range []string{"", "\n", "possession_unproved\n", "name_taken\ninvitation_expired\n", "name_taken and more\n", " name_taken\n", "NAME_TAKEN\n", "name_taken\n\n", strings.Repeat("a", 4096)} {
+		if answer := left(other); answer.Outcome != awid.MachineActFailed || answer.Code != machineActStartUnexplained {
+			t.Fatalf("a start that left %q: answered %+v", other, answer)
+		}
+	}
+	// A start that left nothing fails by the framework's code, as before.
+	if err := os.Remove(filepath.Join(w.answers, "seat-refusal")); err != nil {
+		t.Fatal(err)
+	}
+	if answer := w.asks(ctx, w.signed(w.ownerKey, w.start(nil))); answer.Outcome != awid.MachineActFailed || answer.Code != "E_REQUIRED_HOOK_FAILED" {
+		t.Fatalf("a start that left nothing: answered %+v", answer)
+	}
+	// What a start that worked left is nothing to the machine.
+	w.answer("spawn.json", map[string]any{"schemaVersion": 1, "ok": true, "result": map[string]any{"instance": "dev-1", "launched": true}})
+	if err := os.Remove(filepath.Join(w.answers, "spawn.exit")); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if answer := left("name_taken\n"); answer.Outcome != awid.MachineActStarted {
+		t.Fatalf("a start that worked: answered %+v", answer)
+	}
 }
 
 // TestAMachineRunsAnActOnce: the same act again is given the answer the
