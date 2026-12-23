@@ -480,7 +480,7 @@ func (c *Client) MailReplyRecipient(ctx context.Context, source InboxMessage) (E
 		return E2EERecipientKey{}, errors.New("cannot reply: resolved address does not match the source sender identity")
 	}
 	if identity.EncryptionKey == nil {
-		return E2EERecipientKey{}, errors.New("recipient has no published E2E encryption key; ask them to run `aw id encryption-key setup` before replying")
+		return E2EERecipientKey{}, errors.New("recipient has no published E2E encryption key; ask them to publish one (`aweb id encryption-key setup`, or their own client's equivalent) before replying")
 	}
 	if err := VerifyEncryptionKeyAssertion(identity.EncryptionKey, identity.DID, identity.StableID, time.Now()); err != nil {
 		return E2EERecipientKey{}, fmt.Errorf("cannot reply: recipient encryption key is invalid: %w", err)
