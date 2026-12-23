@@ -29,7 +29,7 @@ from aweb.messaging.message_replay import (
 )
 from aweb.messaging.sender_address import sender_address_for_storage
 from aweb.messaging.thread_evidence import record_thread_evidence, signed_fields
-from aweb.messaging.thread_lines import quiet_line_key, record_thread_line
+from aweb.messaging.thread_lines import holds, quiet_line_key, record_thread_line
 from aweb.messaging.thread_notices import is_thread_state_notice
 from aweb.recipient_changes import (
     ChangeTarget,
@@ -247,17 +247,18 @@ async def store_mail(db, *, message: MailStorageInput) -> StoredMail:
         from_did=message.sender.did,
         to_did=to_did,
     )
+    line_fields = signed_fields(
+        {
+            "message_id": message_id,
+            "conversation_id": conversation_id,
+            "content_mode": message.content.mode,
+            "signature": message.attestation.signature,
+            "signed_payload": message.attestation.signed_payload,
+        }
+    )
     line_key = await quiet_line_key(
         aweb_db,
-        fields=signed_fields(
-            {
-                "message_id": message_id,
-                "conversation_id": conversation_id,
-                "content_mode": message.content.mode,
-                "signature": message.attestation.signature,
-                "signed_payload": message.attestation.signed_payload,
-            }
-        ),
+        fields=line_fields,
         conversation_id=conversation_id,
         sender_did=message.sender.did,
         recipient_did=to_did,
@@ -332,7 +333,7 @@ async def store_mail(db, *, message: MailStorageInput) -> StoredMail:
     )
     if not row:
         raise ServiceError("Failed to create message")
-    if line_key is not None:
+    if line_key is not None and holds(line_fields):
         await record_thread_line(
             aweb_db,
             conversation_id=conversation_id,

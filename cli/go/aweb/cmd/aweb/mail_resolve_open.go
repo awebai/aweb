@@ -129,7 +129,7 @@ func foldThreadDropped(conversationID string, rows []awid.InboxMessage, personID
 			continue
 		}
 		reason, ok := droppedLineOf(row.Body)
-		if !ok || !agentLineCounts(row, person, pair, reader) {
+		if !ok || rowLineKey(row) != "dropped" || !agentLineCounts(row, person, pair, reader) {
 			continue
 		}
 		state.Dropped = &threadDropped{Reason: reason, MessageID: row.MessageID}
@@ -173,7 +173,7 @@ func matterOf(conversationID string, rows []awid.InboxMessage, personID string, 
 		if row.DecryptError != "" || !agentLineCounts(row, person, pair, reader) {
 			continue
 		}
-		switch threadLineKey(row.Body) {
+		switch rowLineKey(row) {
 		case "points":
 			if points, ok := updateListOf(row.Body); ok {
 				update = &listAt{points: points, at: row.CreatedAt}

@@ -85,6 +85,15 @@ def required_grant_scope(method: str, path: str) -> str | None:
         return None
     if path == "/v1/conversations/unread-counts" and method in _READ_METHODS:
         return "mail.read"
+    if (
+        path.startswith("/v1/conversations/")
+        and "/" not in path[len("/v1/conversations/") :]
+        and method in _READ_METHODS
+    ):
+        # One conversation by ID: the route requires mail.read or chat.read
+        # by the item's type after its participant check, and answers the
+        # same 404 when either fails.
+        return None
     if path == "/v1/conversations" and method in _READ_METHODS:
         # The conversations index can return mail, chat, or both depending on
         # query parameters. Authenticate the grant here; the route enforces the
