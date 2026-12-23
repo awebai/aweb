@@ -43,6 +43,9 @@ type realStack struct {
 	PeerServerURL     string `json:"peer_server_url"`
 	DNSPort           int    `json:"dns_port"`
 	RegistryCAFile    string `json:"registry_ca_file"`
+	// RevocationWindowSeconds is the longest a revocation may take to reach
+	// the server through its cached revocation list.
+	RevocationWindowSeconds int `json:"revocation_window_seconds"`
 	// Database is the PostgreSQL database the stack created, and drops when
 	// it stops.
 	Database string `json:"database"`

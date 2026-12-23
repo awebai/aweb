@@ -401,7 +401,7 @@ class AgentWakeHub:
             draft_channel(key) for key in subscription.draft_keys
         ]
         loop = asyncio.get_running_loop()
-        waits: list[asyncio.Future] = []
+        waits: list[tuple[str, asyncio.Future]] = []
         new_channels: list[str] = []
         for channel in channels:
             holders = self._subscriptions.setdefault(channel, set())
@@ -411,16 +411,27 @@ class AgentWakeHub:
             if channel not in self._confirmed:
                 waiter = loop.create_future()
                 self._waiters.setdefault(channel, []).append(waiter)
-                waits.append(waiter)
+                waits.append((channel, waiter))
         if new_channels:
             self._requests.put_nowait(("subscribe", new_channels))
         try:
             if waits:
-                await asyncio.wait(waits, timeout=SUBSCRIBE_CONFIRM_TIMEOUT_SECONDS)
+                await asyncio.wait(
+                    [waiter for _, waiter in waits],
+                    timeout=SUBSCRIBE_CONFIRM_TIMEOUT_SECONDS,
+                )
             yield subscription
         finally:
-            for waiter in waits:
+            # A caller that leaves before Redis confirms takes its own futures
+            # with it; otherwise a channel never subscribed again keeps them.
+            for channel, waiter in waits:
                 waiter.cancel()
+                pending = self._waiters.get(channel)
+                if pending is not None:
+                    with contextlib.suppress(ValueError):
+                        pending.remove(waiter)
+                    if not pending:
+                        del self._waiters[channel]
             released = []
             for channel in channels:
                 remaining_subscriptions = self._subscriptions.get(channel)

@@ -258,12 +258,42 @@ async def test_unnamed_mail_id_availability_cannot_select_a_storage_path(availab
         priority="normal",
         attestation=MailAttestation(),
         id_availability=availability,
+        conversation_id=OTHER_CONVERSATION,
     )
     with pytest.raises(TypeError) as refused:
         await store_mail(LookupTrap(), message=message)
     assert (
         str(refused.value) == "Choose a named MailIdAvailability before storing mail."
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("conversation_id", [None, "", "  "])
+async def test_a_mail_without_a_conversation_is_never_stored(conversation_id):
+    # The person's change watch hears a mail only through its conversation:
+    # a mail stored without one would never reach them on the watch. No
+    # request reaches the writer without one, so it is refused as a server
+    # bug before any read or write.
+    from aweb.messaging.mail_storage import (
+        MailAttestation,
+        MailRecipient,
+        MailSender,
+        MailStorageInput,
+        PlaintextMailContent,
+        store_mail,
+    )
+
+    message = MailStorageInput(
+        sender=MailSender(did="did:key:accepted-sender"),
+        recipient=MailRecipient(did="did:key:accepted-recipient"),
+        content=PlaintextMailContent(subject="subject", body="body"),
+        priority="normal",
+        attestation=MailAttestation(),
+        id_availability=MailIdAvailability.CONFIRMED_UNUSED,
+        conversation_id=conversation_id,
+    )
+    with pytest.raises(ValueError, match="store_mail requires a conversation ID"):
+        await store_mail(LookupTrap(), message=message)
 
 
 @pytest.mark.asyncio
@@ -285,6 +315,7 @@ async def test_named_mail_id_availability_reaches_the_canonical_writer(availabil
         priority="normal",
         attestation=MailAttestation(),
         id_availability=availability,
+        conversation_id=OTHER_CONVERSATION,
     )
     with pytest.raises(AssertionError, match="unnamed claim reached a database read"):
         await store_mail(LookupTrap(), message=message)

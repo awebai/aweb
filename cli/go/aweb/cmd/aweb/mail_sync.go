@@ -39,6 +39,13 @@ type mailSyncLine struct {
 	Team   string             `json:"team,omitempty"`
 	Cursor string             `json:"cursor,omitempty"`
 	Mail   *awid.InboxMessage `json:"mail,omitempty"`
+	// ThreadLine is the typed line that the mail carries, on a mail line: the
+	// signed field, as its sender signed it, when it is a line and the body
+	// agrees (typedThreadLine, lineTyped). Absent for a mail that states no
+	// line by the field; a body-only line is the reader's to read from the
+	// body. Whether it counts is the reader's rule (docs/mail-and-chat.md,
+	// "The reader's rule").
+	ThreadLine *awid.ThreadLine `json:"thread_line,omitempty"`
 	// Thread is a thread's row, on a thread line (threadLine).
 	Thread         *awid.ConversationItem `json:"thread,omitempty"`
 	ID             string                 `json:"id,omitempty"`
@@ -107,6 +114,12 @@ type mailSync struct {
 	// listedThrough is the time of the newest mail in the last list of the
 	// threads that the process read whole (listThreads).
 	listedThrough time.Time
+
+	// standing is the standing source of the last client that open made. Its
+	// verified statement starts the next client's source, so the acts of one
+	// process share a statement for its lifetime, as an agent's commands
+	// share the one in its home. Read and written with custody held.
+	standing *teamStandingSource
 }
 
 // mailSyncTitle is a thread's title as this process checked it: the subject
@@ -277,8 +290,10 @@ func (s *mailSync) run(ctx context.Context, input io.Reader, since string) error
 				// is the service's, so a program can place the row in its thread.
 				return s.emit(mailSyncLine{Type: "withheld", MessageID: row.MessageID, ConversationID: row.ConversationID, CreatedAt: row.CreatedAt, Code: reason})
 			}
+			line := mailSyncLine{Type: "mail", ThreadLine: syncedThreadLine(row)}
 			row.Signature, row.SignedPayload, row.Encrypted = "", "", nil
-			return s.emit(mailSyncLine{Type: "mail", Mail: &row})
+			line.Mail = &row
+			return s.emit(line)
 		}, func(cursor string, incomplete bool) error {
 			if incomplete {
 				return nil
@@ -499,6 +514,10 @@ func (s *mailSync) open(ctx context.Context) (messaging, error) {
 		return messaging{}, refuse("selected_person_mismatch", "the selected membership or service changed; start mail sync again")
 	}
 	m.person.told = true
+	if s.standing != nil {
+		m.standing.start(s.standing.held())
+	}
+	s.standing = m.standing
 	return m, nil
 }
 
@@ -739,4 +758,15 @@ func parseMailSyncCursor(cursor, scope string) string {
 		return ""
 	}
 	return remainder
+}
+
+// syncedThreadLine is the typed line of a verified mail for its sync line,
+// read before the line drops the mail's signed payload, or nil.
+func syncedThreadLine(row awid.InboxMessage) *awid.ThreadLine {
+	line, source := typedThreadLine(row)
+	if source != lineTyped {
+		return nil
+	}
+	typed := line.ThreadLine
+	return &typed
 }
