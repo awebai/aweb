@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -299,7 +300,7 @@ func mailSyncPrintsAnAgentsResolveAndReopenAtOnce(t *testing.T, standing string)
 	for said := false; !said; {
 		select {
 		case line := <-errLines:
-			said = strings.Contains(line, owed.ConversationID) && strings.Contains(line, "it comes with the next catch-up")
+			said = strings.Contains(line, owed.ConversationID) && strings.Contains(line, "owed")
 		case <-ctx.Done():
 			t.Fatalf("the sync did not say that the state is owed: %v", ctx.Err())
 		}
@@ -573,4 +574,192 @@ func (w *mailSyncHeldWriter) String() string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.buf.String()
+}
+
+// mailSyncRun is one `aweb mail sync --json` process of a test: its stdin,
+// its stdout lines, its stderr lines, and its end.
+type mailSyncRun struct {
+	write  *io.PipeWriter
+	lines  chan map[string]any
+	errs   chan string
+	done   chan error
+	ctx    context.Context
+	t      *testing.T
+	closed bool
+}
+
+func startMailSyncRun(t *testing.T, ctx context.Context, args ...string) *mailSyncRun {
+	t.Helper()
+	in, write := io.Pipe()
+	out, publish := io.Pipe()
+	r := &mailSyncRun{write: write, lines: make(chan map[string]any, 256), errs: make(chan string, 256), done: make(chan error, 1), ctx: ctx, t: t}
+	root := newRootCommand(publish, mailSyncErrLines(r.errs))
+	root.SetIn(in)
+	root.SetArgs(append([]string{"mail", "sync", "--json"}, args...))
+	go func() {
+		r.done <- root.ExecuteContext(ctx)
+		_ = publish.Close()
+	}()
+	go func() {
+		defer close(r.lines)
+		dec := json.NewDecoder(out)
+		for {
+			var line map[string]any
+			if dec.Decode(&line) != nil {
+				return
+			}
+			select {
+			case r.lines <- line:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() { _ = write.Close(); _ = out.Close() })
+	return r
+}
+
+// until reads lines up to the first that want takes, and gives them all.
+func (r *mailSyncRun) until(what string, want func(map[string]any) bool) []map[string]any {
+	r.t.Helper()
+	var read []map[string]any
+	for {
+		select {
+		case line, ok := <-r.lines:
+			if !ok {
+				r.t.Fatalf("mail sync ended before the %s; its lines: %v", what, read)
+			}
+			read = append(read, line)
+			if want(line) {
+				return read
+			}
+		case <-r.ctx.Done():
+			r.t.Fatalf("no %s: %v; lines: %v", what, r.ctx.Err(), read)
+		}
+	}
+}
+
+// said waits for a stderr line with every one of words.
+func (r *mailSyncRun) said(words ...string) {
+	r.t.Helper()
+	for {
+		select {
+		case line := <-r.errs:
+			all := true
+			for _, word := range words {
+				all = all && strings.Contains(line, word)
+			}
+			if all {
+				return
+			}
+		case <-r.ctx.Done():
+			r.t.Fatalf("the sync did not say %q: %v", words, r.ctx.Err())
+		}
+	}
+}
+
+// end closes stdin and gives every line that the process still printed.
+func (r *mailSyncRun) end() []map[string]any {
+	r.t.Helper()
+	_ = r.write.Close()
+	var rest []map[string]any
+	for line := range r.lines {
+		rest = append(rest, line)
+	}
+	select {
+	case err := <-r.done:
+		if err != nil {
+			r.t.Fatal(err)
+		}
+	case <-r.ctx.Done():
+		r.t.Fatal(r.ctx.Err())
+	}
+	return rest
+}
+
+// While the state of a resolve or reopen is owed, the process prints no
+// synced line: a program that starts again from its last cursor gets the
+// notice again, and its state with it. A state that cannot be read for
+// mailSyncOwedFor is given up, and the cursor goes on.
+func TestMailSyncHoldsItsCursorWhileAStateIsOwed(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
+	defer cancel()
+	proxy := &mailSyncFaults{}
+	origin := proxy.serve(t)
+	w := newFoundedWorld(t, ctx, "AW_COMMAND_SERVER_PUBLIC_ORIGIN="+strings.Replace(origin, "127.0.0.1", "localhost", 1))
+	proxy.backend = strings.TrimSuffix(w.stack.ServerListenerURL, "/api")
+	founder, team, run := w.mailing(t, ctx)
+	asFounder := []string{"--team", team, "--human", founder.ID, "--human-domain", founder.Domain}
+	agent := helperAgent(t, ctx, w, founder, team, run)
+	isMail := func(messageID string) func(map[string]any) bool {
+		return func(line map[string]any) bool {
+			mail, _ := line["mail"].(map[string]any)
+			return line["type"] == "mail" && mail["message_id"] == messageID
+		}
+	}
+	isState := func(conversation string) func(map[string]any) bool {
+		return func(line map[string]any) bool {
+			thread, _ := line["thread"].(map[string]any)
+			return line["type"] == "thread" && thread["conversation_id"] == conversation && thread["thread"] != nil
+		}
+	}
+	isSynced := func(line map[string]any) bool { return line["type"] == "synced" }
+	lastCursor := func(lines []map[string]any, cursor string) string {
+		for _, line := range lines {
+			if isSynced(line) {
+				cursor, _ = line["cursor"].(string)
+			}
+		}
+		return cursor
+	}
+
+	first := startMailSyncRun(t, ctx, asFounder...)
+	cursor := lastCursor(first.until("first synced line", isSynced), "")
+	held := agent("send", "--to-did", founder.ID, "--subject", "Held state", "--body", "A state to hold.").thread(t)
+	cursor = lastCursor(first.until("mail line of the thread", isMail(held.MessageID)), cursor)
+	cursor = lastCursor(first.until("synced line after it", isSynced), cursor)
+
+	proxy.unlist.Store(true)
+	resolved := agent("resolve", held.ConversationID).thread(t)
+	printed := first.until("mail line of the resolve", isMail(resolved.MessageID))
+	first.said(held.ConversationID, "owed")
+	// Mail after it comes, and still no synced line.
+	later := agent("send", "--to-did", founder.ID, "--subject", "After the held state", "--body", "Mail goes on.").thread(t)
+	printed = append(printed, first.until("mail line after the resolve", isMail(later.MessageID))...)
+	printed = append(printed, first.end()...)
+	resolvedAt := slices.IndexFunc(printed, isMail(resolved.MessageID))
+	if at := slices.IndexFunc(printed[resolvedAt:], isSynced); at >= 0 {
+		t.Fatalf("a synced line came while the state was owed: %v", printed[resolvedAt:])
+	}
+	cursor = lastCursor(printed[:resolvedAt], cursor)
+	proxy.unlist.Store(false)
+
+	// Started again from its last cursor: the resolve again with its state,
+	// and the mail after it.
+	second := startMailSyncRun(t, ctx, append(asFounder, "--since", cursor)...)
+	read := second.until("mail line after the resolve, again", isMail(later.MessageID))
+	resolveAt, stateAt := slices.IndexFunc(read, isMail(resolved.MessageID)), slices.IndexFunc(read, isState(held.ConversationID))
+	if resolveAt < 0 || stateAt < resolveAt {
+		t.Fatalf("the start from the held cursor printed %v; want the resolve and then its state", read)
+	}
+	if thread, _ := read[stateAt]["thread"].(map[string]any); thread["thread"].(map[string]any)["resolved"] != true {
+		t.Fatalf("the state line after the start again: %v", thread)
+	}
+	cursor = lastCursor(second.until("synced line after it", isSynced), cursor)
+	second.end()
+
+	// A state that cannot be read for mailSyncOwedFor is given up: the
+	// process says so, and its synced line goes on.
+	owedFor := mailSyncOwedFor
+	mailSyncOwedFor = 0
+	third := startMailSyncRun(t, ctx, append(asFounder, "--since", cursor)...)
+	third.until("synced line of the third start", isSynced)
+	proxy.unlist.Store(true)
+	reopened := agent("reopen", held.ConversationID).thread(t)
+	third.until("mail line of the reopen", isMail(reopened.MessageID))
+	third.said(held.ConversationID, "goes on without it")
+	third.until("synced line after the state was given up", isSynced)
+	proxy.unlist.Store(false)
+	third.end()
+	mailSyncOwedFor = owedFor
 }

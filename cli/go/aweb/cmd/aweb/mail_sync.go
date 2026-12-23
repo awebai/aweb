@@ -123,7 +123,12 @@ type mailSync struct {
 	listedThrough time.Time
 	// stateOwed are the threads of a resolve or reopen whose state line the
 	// process could not print (noticeState): the next catch-up reads them.
-	stateOwed map[string]struct{}
+	stateOwed map[string]time.Time
+	// held is the newest cursor that the process did not print while a state
+	// was owed: a program that resumes from an earlier cursor gets the notice
+	// again, and its state with it. The catch-up that reads the last owed
+	// state prints it.
+	held string
 }
 
 // mailSyncTitle is a thread's title as this process checked it: the subject
@@ -310,7 +315,7 @@ func (s *mailSync) run(ctx context.Context, input io.Reader, since string) error
 			if err := check(); err != nil {
 				return err
 			}
-			return s.synced(mailSyncCursor(scope, cursor))
+			return s.synced(ctx, mailSyncCursor(scope, cursor))
 		}, heard)
 	}()
 	ops := make(chan mailSyncOp)
@@ -511,8 +516,23 @@ func (s *mailSync) beforeMail(ctx context.Context, r mailSyncThreadLister, row a
 	return nil
 }
 
-// synced prints a synced line and remembers its cursor.
-func (s *mailSync) synced(cursor string) error {
+// synced prints a synced line and remembers its cursor, or holds the cursor
+// while a state is owed (payOwed).
+func (s *mailSync) synced(ctx context.Context, cursor string) error {
+	owed, err := s.payOwed(ctx)
+	if err != nil {
+		return err
+	}
+	s.listing.Lock()
+	if owed {
+		s.held = cursor
+	} else {
+		s.held = ""
+	}
+	s.listing.Unlock()
+	if owed {
+		return nil
+	}
 	s.output.Lock()
 	defer s.output.Unlock()
 	s.cursor = cursor
@@ -548,8 +568,16 @@ func (s *mailSync) catchUp(ctx context.Context, _ mailSyncOp) error {
 	if err != nil {
 		return s.readFailed(err)
 	}
+	s.giveUpOwedLocked()
+	released := ""
+	if len(s.stateOwed) == 0 {
+		released, s.held = s.held, ""
+	}
 	s.output.Lock()
 	defer s.output.Unlock()
+	if released != "" {
+		s.cursor = released
+	}
 	if s.cursor == "" {
 		return s.outErr
 	}

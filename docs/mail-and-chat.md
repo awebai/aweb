@@ -1487,10 +1487,16 @@ threads --state --json` prints it (`resolved`, `resolved_by`, `questions`,
 the newest 20 threads for the thread's row, or takes the row that it
 printed, and then the thread whole (and the thread of each parent above
 it). A state that cannot be read after three tries, or a thread it cannot
-find, is a line on stderr, and is owed: each catch-up (`{"op":"sync"}`)
-prints the thread's line with its state, before its `synced` line, until one
-reads it. A notice that fails its check is a `withheld` line, and no state
-line follows it. Other `thread` lines have no `thread`.
+find, is a line on stderr, and is owed. While a state is owed the process
+prints no `synced` line, so a program that starts again from its last
+cursor gets the notice again, and its state with it. The process reads an
+owed state again before each `synced` line it would print and in each
+catch-up (`{"op":"sync"}`), and prints the thread's line with its state when
+it reads it; the newest cursor follows. A state that it cannot read for 10
+minutes is given up, with a line on stderr: the thread's row comes with the
+next list, and the `synced` lines go on. A notice that fails its check is a
+`withheld` line, and no state line follows it. Other `thread` lines have no
+`thread`.
 
 The process follows the change watch and nothing else, so without it no
 mail would come. When the service refuses that stream for good (it answers
@@ -1513,7 +1519,9 @@ retried by the process itself. A refusal that passes by itself, such as a
 process with 77; the next start after it then succeeds.
 
 A `synced` line carries a cursor after the
-preceding mail rows have been written to the program. Store it with those
+preceding mail rows, and the state of any resolve or reopen among them, have
+been written to the program; it can lag behind the mail while a state is
+owed (above). Store it with those
 rows, then pass it as `--since` to resume for the same person, issuer, team
 and service. A reset starts one authorized history read and can safely
 repeat if interrupted.

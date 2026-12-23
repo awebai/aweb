@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/awebai/aw/aweb/awid"
 )
@@ -18,6 +19,11 @@ import (
 // once more, with the thread's state (`thread`, as `aweb mail threads
 // --state --json` prints it): a program's copy shows the new state at once.
 // The rest of the process does not wait on more than this one thread.
+
+// mailSyncOwedFor is how long the process holds its cursor for a state that
+// it cannot read: then it goes on without it. A variable only so that tests
+// can shorten it.
+var mailSyncOwedFor = 10 * time.Minute
 
 const (
 	// mailSyncLookupPage is how many of the newest threads are read for the
@@ -56,30 +62,79 @@ func (s *mailSync) noticeState(ctx context.Context, conversationID string) error
 		return ctx.Err()
 	case err != nil:
 		s.owe(conversationID)
-		fmt.Fprintf(s.errOut, "aweb mail sync: the state of the thread %s of a resolve or reopen was not read: %s; it comes with the next catch-up\n", conversationID, awid.SanitizeErrorText(err.Error()))
+		fmt.Fprintf(s.errOut, "aweb mail sync: the state of the thread %s of a resolve or reopen was not read: %s; it is owed\n", conversationID, awid.SanitizeErrorText(err.Error()))
 		return nil
 	case !found:
 		s.owe(conversationID)
-		fmt.Fprintf(s.errOut, "aweb mail sync: the thread %s of a resolve or reopen is not among the newest %d; its line comes with the next catch-up\n", conversationID, mailSyncLookupPage)
+		fmt.Fprintf(s.errOut, "aweb mail sync: the thread %s of a resolve or reopen is not among the newest %d; its state is owed\n", conversationID, mailSyncLookupPage)
 		return nil
 	}
 	return s.emit(mailSyncThreadStateLine{Type: "thread", Thread: item})
 }
 
-// owe remembers that the state line of the thread conversationID is owed.
+// owe remembers that the state line of the thread conversationID is owed,
+// since when it was first.
 func (s *mailSync) owe(conversationID string) {
 	s.listing.Lock()
 	defer s.listing.Unlock()
 	if s.stateOwed == nil {
-		s.stateOwed = map[string]struct{}{}
+		s.stateOwed = map[string]time.Time{}
 	}
-	s.stateOwed[conversationID] = struct{}{}
+	if _, owed := s.stateOwed[conversationID]; !owed {
+		s.stateOwed[conversationID] = time.Now()
+	}
 }
 
-// owedStatesLocked prints, in a catch-up, the state line of each thread
-// whose state a resolve or reopen could not print, and forgets each that it
-// printed. One that it cannot read now stays owed, and is said on stderr. The
-// caller holds listing and custody, and m is the catch-up's client.
+// payOwed reads the owed states again, before the watch's checkpoint, as one
+// act of the process with the binding check of a send, and gives up those
+// owed for longer than mailSyncOwedFor. It says whether a state is still
+// owed. A read that cannot start keeps them owed.
+func (s *mailSync) payOwed(ctx context.Context) (bool, error) {
+	s.listing.Lock()
+	defer s.listing.Unlock()
+	if len(s.stateOwed) == 0 {
+		return false, nil
+	}
+	s.custody.Lock()
+	err := s.checkBinding()
+	var m messaging
+	if err == nil {
+		m, err = s.open(ctx)
+	}
+	var printErr error
+	if err == nil {
+		// Its reads say their failures on stderr; what it returns is the
+		// failure of a line.
+		printErr = s.owedStatesLocked(ctx, m)
+		m.Close()
+	}
+	s.custody.Unlock()
+	if ctx.Err() != nil {
+		return true, ctx.Err()
+	}
+	if printErr != nil {
+		return true, printErr
+	}
+	s.giveUpOwedLocked()
+	return len(s.stateOwed) > 0, nil
+}
+
+// giveUpOwedLocked forgets each state owed for longer than mailSyncOwedFor,
+// and says so on stderr. The caller holds listing.
+func (s *mailSync) giveUpOwedLocked() {
+	for conversationID, since := range s.stateOwed {
+		if time.Since(since) < mailSyncOwedFor {
+			continue
+		}
+		delete(s.stateOwed, conversationID)
+		fmt.Fprintf(s.errOut, "aweb mail sync: the state of the thread %s of a resolve or reopen was not read for %s; the process goes on without it, and the thread's line comes with the next list\n", conversationID, mailSyncOwedFor)
+	}
+}
+
+// owedStatesLocked prints the state line of each thread whose state a
+// resolve or reopen could not print, and forgets each that it printed. One
+// that it cannot read now stays owed, and is said on stderr. The caller holds
+// listing and custody, and m is the act's client.
 func (s *mailSync) owedStatesLocked(ctx context.Context, m messaging) error {
 	owed := make([]string, 0, len(s.stateOwed))
 	for conversationID := range s.stateOwed {
@@ -96,7 +151,7 @@ func (s *mailSync) owedStatesLocked(ctx context.Context, m messaging) error {
 			if err != nil {
 				reason = awid.SanitizeErrorText(err.Error())
 			}
-			fmt.Fprintf(s.errOut, "aweb mail sync: the state of the thread %s of a resolve or reopen was not read: %s; it comes with the next catch-up\n", conversationID, reason)
+			fmt.Fprintf(s.errOut, "aweb mail sync: the state of the thread %s of a resolve or reopen was not read: %s; it is owed\n", conversationID, reason)
 			continue
 		}
 		delete(s.stateOwed, conversationID)
