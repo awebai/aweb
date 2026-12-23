@@ -7,10 +7,11 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 )
 
-// A thread's Task line (`task: <slug|none>`, reyero.app-threads, "Three quiet
-// lines, v1") is written by `mail send --task` and `mail ask --task`, never by
-// hand (mail_hand_lines.go). The lines that a send writes beside its mail go
-// in one order: the parent line, then the task line.
+// A thread's Task line (`task: <slug|none>`; the app's document
+// docs/mail-forms-v1.md of github.com/awebai/aweb-ui, branch reyero, "Three
+// quiet lines, v1") is written by `mail send --task` and `mail ask --task`,
+// never by hand (mail_hand_lines.go). The lines that a send writes beside its
+// mail go in one order: the parent line, then the task line.
 //
 //   - A new thread with --parent (not none): the parent line opens it, then
 //     the task line, then the mail.

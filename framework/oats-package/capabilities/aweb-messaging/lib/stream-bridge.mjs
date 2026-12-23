@@ -79,11 +79,13 @@ export function isStreamBridge(path) {
 export const THINKING = "thinking: ";
 export const NO_REPLY = "[no reply]";
 /** The quiet line that a turn on a mail of the person sends when it answers nothing
- *  (`reyero.app-threads`, "A thread's state"): the agent read it, and nothing follows. `read`
+ *  (the app's document `docs/mail-forms-v1.md` of github.com/awebai/aweb-ui, branch `reyero`,
+ *  "Three quiet lines, v1", "A thread's state"): the agent read it, and nothing follows. `read`
  *  changes no state of the thread: the newest state line holds, and an `idle` would erase a
  *  `state: waiting` that the agent sent in the same turn. */
 export const READ_LINE = "state: read";
-/** The state lines that the bridge sends into a thread with the person (`reyero.app-threads`,
+/** The state lines that the bridge sends into a thread with the person (the app's document
+ *  `docs/mail-forms-v1.md` of github.com/awebai/aweb-ui, branch `reyero`, "Three quiet lines, v1",
  *  "A thread's state"). `working` while a turn on the person's mail runs, sent again every
  *  WORKING_EVERY_MS: the app stops showing `working` 3 minutes after the last sign. `idle` when the
  *  thread says nothing about what is next after the agent was asked one time. */
@@ -476,8 +478,9 @@ export function lostText() {
 /** Whether a command of the agent sends a message of its own into the conversation of the mail that
  *  the turn answers: a `mail reply` to that mail, or a `mail send` with that conversation's ID as its
  *  `--conversation-id`, with a body. A thinking line, a points update and a title line
- *  (`reyero.app-threads`) are quiet lines and no reply; a moved line is one, because the matter goes on
- *  in another thread. An ID in a variable is not seen: then the answer is false. */
+ *  (the app's document `docs/mail-forms-v1.md` of github.com/awebai/aweb-ui, branch `reyero`, "The
+ *  thinking line, v1", "A points update, v1", "Three quiet lines, v1") are quiet lines and no reply; a
+ *  moved line is one, because the matter goes on in another thread. An ID in a variable is not seen: then the answer is false. */
 export function repliesByCommand(command, { messageId, conversationId }) {
   if (typeof command !== "string") return false;
   const sends = [...command.replace(/\\\r?\n/g, " ").matchAll(/\bmail\s+(reply|send)\b([^\n;&|]*)/g)].filter(([, verb, args]) => {
@@ -509,18 +512,18 @@ export function fromPerson(awakening, humanId) {
     && responsibility.identity_valid === true && responsibility.human_id === humanId;
 }
 
-/** Whether a mail's text is an act of the person, which needs no answer (`reyero.app-threads`,
- *  "Who the person is"): exactly `Resolved.` or `Reopened.`, or one line that starts with
- *  `title: ` (a rename). */
+/** Whether a mail's text is an act of the person, which needs no answer (the app's document
+ *  `docs/mail-forms-v1.md` of github.com/awebai/aweb-ui, branch `reyero`, "Who the person is"):
+ *  exactly `Resolved.` or `Reopened.`, or one line that starts with `title: ` (a rename). */
 export function isPersonAct(content) {
   const body = String(content ?? "").replaceAll("\r\n", "\n").trim();
   return body === "Resolved." || body === "Reopened." || (body.startsWith("title: ") && !body.includes("\n"));
 }
 
 /** Whether a mail's text is a system message of an app, which the app writes from the person's
- *  address and which is no word of the person (`reyero.app-threads`, "Who the person is"): its
- *  first line, after the white space at the body's start and with the white space at its ends
- *  taken off, starts with one bracketed lowercase word, then ends or goes on after a space. The
+ *  address and which is no word of the person (the app's document `docs/mail-forms-v1.md` of
+ *  github.com/awebai/aweb-ui, branch `reyero`, "Who the person is"): its first line, after the white
+ *  space at the body's start and with the white space at its ends taken off, starts with one bracketed lowercase word, then ends or goes on after a space. The
  *  aweb app's check mail is `[check]`; Hermione's desk is `[desk] …`. No app's name is listed
  *  here: the form is the rule. */
 export function isAppSystemMessage(content) {

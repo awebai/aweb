@@ -15,7 +15,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// A thread's state line (reyero.app-threads, "Three quiet lines, v1", "A
+// A thread's state line (the app's document docs/mail-forms-v1.md of
+// github.com/awebai/aweb-ui, branch reyero, "Three quiet lines, v1", "A
 // thread's state"): an agent's mail whose body is `state: ` and one word,
 // working, waiting, idle or read, and then a note. working says that the agent
 // works on the thread's matter now: the stream bridge sends it while a turn

@@ -85,9 +85,9 @@ func lineValue(body, key string) string {
 }
 
 // movedLineOf is the target of body when body is a moved line by the wire
-// (reyero.app-threads, "A thread that moved, v1"): after the key, the rest of
-// the first line, with the white space at both ends taken off, a conversation
-// ID.
+// (the app's document docs/mail-forms-v1.md of github.com/awebai/aweb-ui,
+// branch reyero, "A thread that moved, v1"): after the key, the rest of the
+// first line, with the white space at both ends taken off, a conversation ID.
 func movedLineOf(body string) (string, bool) {
 	if threadLineKey(body) != "moved" {
 		return "", false

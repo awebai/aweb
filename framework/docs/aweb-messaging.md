@@ -417,10 +417,11 @@ What the bridge does with each thing that arrives:
   neither do the later turn's thinking lines and `state:` lines.
 - **A mail of the person that the turn does not answer** (`[no reply]`, or
   no text) gets one quiet line as its reply, `state: read`
-  (`reyero.app-threads`, "A thread's state"): the agent read it, and nothing
-  follows. So the reader's app stops waiting for an answer. It changes no
-  state of the thread: a `state: waiting` that the agent sent in the turn
-  holds. Only the bridge sends it; the agent never does: the client refuses a
+  (the app's document `docs/mail-forms-v1.md` of `github.com/awebai/aweb-ui`,
+  branch `reyero`, "Three quiet lines, v1", "A thread's state"): the agent read
+  it, and nothing follows. So the reader's app stops waiting for an answer. It
+  changes no state of the thread: a `state: waiting` that the agent sent in the
+  turn holds. Only the bridge sends it; the agent never does: the client refuses a
   `state: read` and a `state: working` that an agent writes in a mail
   (`read_line_by_hand`, `working_line_by_hand`), and lets the bridge's own two
   sends of them through by a mark in the environment of those runs alone,
@@ -434,8 +435,9 @@ What the bridge does with each thing that arrives:
   bridge ends the tries, and the line is not sent.
   The person is the seat's own person, as below.
 - **A turn on a mail of the person keeps that mail's thread's state**
-  (`reyero.app-threads`, "A thread's state"). The thread is the mail's
-  conversation, when the mail is plain and is no act of the person: its text
+  (the app's document `docs/mail-forms-v1.md` of `github.com/awebai/aweb-ui`,
+  branch `reyero`, "Three quiet lines, v1", "A thread's state"). The thread is
+  the mail's conversation, when the mail is plain and is no act of the person: its text
   is not exactly `Resolved.` or `Reopened.`, and not one line that starts with
   `title: `. A system message of an app is no thread either: a mail of the
   person whose first line is one bracketed lowercase word, alone or before a

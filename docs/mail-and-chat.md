@@ -1229,7 +1229,9 @@ and `mail threads --state`: such a thread reads as a top thread. It keeps its
 line whose evidence could not be got stays the check instead). The text says so in one line.
 A thread that only points into a loop keeps its parent.
 
-**Lines are not messages.** The threads rules define mails whose body, after any white space
+**Lines are not messages.** The app's document
+[docs/mail-forms-v1.md](https://github.com/awebai/aweb-ui/blob/reyero/docs/mail-forms-v1.md)
+of `github.com/awebai/aweb-ui`, branch `reyero`, defines mails whose body, after any white space
 at its start, begins with a key, a colon and one space: `parent: `, `thinking: `, `points: `,
 `state: `, `starting: `, `title: `, `moved: `, `agent: `, `task: ` and `dropped: ` (the one
 list is `threadLineKeys` in `cli/go/aweb/cmd/aweb/mail_lines.go`). Such a mail is a line only

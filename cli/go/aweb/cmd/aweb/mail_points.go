@@ -22,7 +22,8 @@ import (
 // count characters (a tag's or an attribute's name) count UTF-16 units. Both
 // read the whole body: the app's 20,000-character cut is for drawing only.
 
-// threadPoint is one point of a list with boxes (reyero.app-threads, "The
+// threadPoint is one point of a list with boxes (the app's document
+// docs/mail-forms-v1.md of github.com/awebai/aweb-ui, branch reyero, "The
 // points of a thread"): its name, and whether it is done.
 type threadPoint struct {
 	Name string
