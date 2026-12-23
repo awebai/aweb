@@ -231,6 +231,27 @@ def terminal_outcome(answer):
             "details": standing_details(out)}  # fmt: skip
 
 
+# machine add's refusal on a machine with neither launchd nor systemd, as the
+# person's computer is (person.Dockerfile): the machine is added and aweb
+# does not run in the background, exit 1
+# (cli/go/aweb/cmd/aweb/machine_add.go serviceNotRunning;
+# cli/go/aweb/cmd/aweb/wake_service_test.go:308-309).
+ADDED_WITHOUT_SERVICE = re.compile(
+    r"This machine is (?:already )?added, but aweb could not set up its background service on it\.\r?\n"
+    r"This machine has neither launchd nor systemd, so aweb cannot keep itself running in the background\."
+)
+
+
+def added_without_service(answer):
+    """Whether a terminal ANSWER is machine add's refusal on a machine
+    without a service manager, and nothing else: exit 1, no terminal error."""
+    return (
+        answer["exit"] == 1
+        and not answer["error"]
+        and ADDED_WITHOUT_SERVICE.search(answer.get("stdout") or "") is not None
+    )
+
+
 def label(argv):
     """ARGV's first words, up to three, stopping at the first that is not a
     plain word: a script, a path with spaces, a value."""
@@ -489,6 +510,21 @@ class Walk:
             step="founder: " + label(command.split()),
         )  # fmt: skip
 
+    def machine_add(self, command):
+        """The founder's machine add. The person's computer has no service
+        manager, so aweb adds it, says it cannot run in the background, and
+        exits 1: that refusal, and only it, is the step done."""
+        WHERE["step"] = "founder: " + label(command.split())
+        say(f"$ {command}")
+        answer = self._terminal(
+            f"export PATH=$HOME/aweb:$PATH; {command}", "/home/person/acme", PERSON, ()
+        )
+        say(json.dumps(answer, indent=1).replace("\\n", "\n"))
+        if not added_without_service(answer):
+            WHERE["terminal"] = terminal_outcome(answer)
+            raise SystemExit(f"{command}: exit {answer['exit']}, {answer['error']}")
+        return answer["stdout"]
+
     def bob(self, command, quiet=None, rules=()):
         return self.at_terminal(
             f"export PATH=$HOME/aweb:$PATH; {command}", "/home/person", who=BOB,
@@ -730,7 +766,7 @@ class Walk:
         self.org_record = f"--txt-record=_awid.{DOMAIN},{value[0].strip()}"
         self.names(self.org_record)
         self.founder(block("--service").strip())
-        self.founder(block("machine add", "own-domain-install.md").strip())
+        self.machine_add(block("machine add", "own-domain-install.md").strip())
         self.founder("aweb who")
         self.founder("aweb mail inbox")
         section("A restart, as when the machine restarts")

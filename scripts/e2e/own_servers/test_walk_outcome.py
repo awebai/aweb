@@ -90,5 +90,46 @@ class StandingDetail(unittest.TestCase):
         self.assertEqual(walk.terminal_outcome(failed("ok\n", exit=0))["details"], [])
 
 
+# machine add on the person's computer, which has no systemd
+# (person.Dockerfile): cli/go/aweb/cmd/aweb/wake_service_test.go:308-309.
+NO_SERVICE = (
+    "Add this machine, so the agents on it act for you? [y/N] y\r\n"
+    "aweb: Error: This machine is added, but aweb could not set up its background service on it.\r\n"
+    "This machine has neither launchd nor systemd, so aweb cannot keep itself running in the background."
+    " Run this in a terminal of your own and leave it open, with the full path of your Node.js in place of NODE:\r\n"
+    "\r\n  aweb wake run --framework-node NODE\r\n"
+)
+
+
+class AddedWithoutService(unittest.TestCase):
+    def test_the_machine_added_without_a_service_manager_is_accepted(self):
+        self.assertTrue(walk.added_without_service(failed(NO_SERVICE, exit=1)))
+
+    def test_an_already_added_machine_without_one_is_accepted(self):
+        out = NO_SERVICE.replace("is added", "is already added")
+        self.assertTrue(walk.added_without_service(failed(out, exit=1)))
+
+    def test_a_service_that_failed_otherwise_is_not(self):
+        out = (
+            NO_SERVICE.split("This machine has neither")[0]
+            + "the service did not start\r\n"
+        )
+        self.assertFalse(walk.added_without_service(failed(out, exit=1)))
+
+    def test_a_machine_that_was_not_added_is_not(self):
+        out = NO_SERVICE.replace(
+            "This machine is added, but", "This machine was not added, and"
+        )
+        self.assertFalse(walk.added_without_service(failed(out, exit=1)))
+
+    def test_another_exit_status_is_not(self):
+        self.assertFalse(walk.added_without_service(failed(NO_SERVICE, exit=2)))
+        self.assertFalse(walk.added_without_service(failed(NO_SERVICE, exit=0)))
+
+    def test_a_terminal_error_is_not(self):
+        answer = failed(NO_SERVICE, error="terminal deadline; remote", exit=1)
+        self.assertFalse(walk.added_without_service(answer))
+
+
 if __name__ == "__main__":
     unittest.main()
