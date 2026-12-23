@@ -11,7 +11,7 @@ package main
 //     not the per-machine plugin directory, and reserved names are aweb's own
 //     root commands (reservedRootCommandNames);
 //   - a signed tool is signed by the home's resident (standinghome
-//     LoadSignedService: key, certificate, selected team, did:aw), not aw's
+//     LoadSignedMember: key, certificate, selected team, did:aw), not aw's
 //     selected identity; a grant seat is refused as every resident command
 //     refuses one, since the seat's custody service does not exist yet;
 //   - executable plugins are not carried (aweb-cli.md section 2.4), nor is
@@ -393,7 +393,9 @@ func executeInstalledApp(home standinghome.Home, team string, reserved map[strin
 		}
 		return result, true, nil
 	}
-	signed, err := standinghome.LoadSignedService(home, team)
+	// A team with no coordination server signs app calls too: its
+	// membership is read without a service (LoadSignedMember).
+	signed, err := standinghome.LoadSignedMember(home, team)
 	if err != nil {
 		return nil, true, err
 	}
