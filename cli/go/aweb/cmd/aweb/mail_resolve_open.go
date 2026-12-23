@@ -348,14 +348,17 @@ func checkResolveMatter(ctx context.Context, c messaging, conversationID string,
 	matter := matterOf(conversationID, rows, person, state.partyPair(), self)
 	return matterRefusal(matter, func() ([]openChild, error) {
 		return openChildrenOf(ctx, c, conversationID, firstMailTime(rows))
+	}, func() ([]tiedAgent, error) {
+		return tiedAgentsOf(ctx, c.Home, conversationID)
 	})
 }
 
 // matterRefusal refuses a resolve over matter: threads under it first
-// (children), then, when it names no Task, its open points. Nothing is
-// refused, and nothing is read, when the thread's agent dropped or moved the
-// matter after the person's newest message.
-func matterRefusal(matter threadMatter, children func() ([]openChild, error)) error {
+// (children), then the agents that still work for it (agents: an agent tied
+// to the thread, docs/mail-and-chat.md), then, when it names no Task, its
+// open points. Nothing is refused, and nothing is read, when the thread's
+// agent dropped or moved the matter after the person's newest message.
+func matterRefusal(matter threadMatter, children func() ([]openChild, error), agents func() ([]tiedAgent, error)) error {
 	if matter.escaped {
 		return nil
 	}
@@ -365,6 +368,13 @@ func matterRefusal(matter threadMatter, children func() ([]openChild, error)) er
 	}
 	if len(open) > 0 {
 		return openChildrenRefusal(open)
+	}
+	working, err := agents()
+	if err != nil {
+		return err
+	}
+	if len(working) > 0 {
+		return openAgentsRefusal(working)
 	}
 	if matter.hasTask() {
 		return nil
