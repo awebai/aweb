@@ -35,9 +35,12 @@ import (
 //     its state.
 //
 // It loses no resolve or reopen, and no hint stops it:
-//   - its first stream opens before the first catch-up, and its hints are
+//   - its first stream opens before the first catch-up, which waits for its
+//     first position up to mailSyncNoticeFirstWait, and its hints are
 //     handled after that catch-up: a notice stored between the catch-up's
-//     read of its thread and the stream's first position is a hint;
+//     read of its thread and the stream's first position is a hint. A first
+//     position that comes after the catch-up began (a slow open, or a first
+//     open that failed) asks for one more catch-up (firstPosition);
 //   - a stream that skipped changes (a reset after a cursor) asks for a
 //     catch-up;
 //   - a notice whose evidence cannot be read for now is held as every such
@@ -68,6 +71,9 @@ var (
 	// mailSyncNoticeTries is how many times in a row the read of one hint
 	// may fail before the follower goes past it.
 	mailSyncNoticeTries = 3
+	// mailSyncNoticeFirstWait is the longest that the first catch-up waits
+	// for the follower's first position.
+	mailSyncNoticeFirstWait = 500 * time.Millisecond
 )
 
 // syncNoticesStopped is the code of the error line, with no id, of a notice
@@ -161,6 +167,42 @@ func noticeWait(ctx context.Context, d time.Duration) bool {
 		return false
 	case <-timer.C:
 		return true
+	}
+}
+
+// beginFirstCatchUp waits for the follower's first position, up to
+// mailSyncNoticeFirstWait, and then says that the first catch-up begins: a
+// first position after this asks for a catch-up (firstPosition).
+func (s *mailSync) beginFirstCatchUp(ctx context.Context) {
+	timer := time.NewTimer(mailSyncNoticeFirstWait)
+	defer timer.Stop()
+	select {
+	case <-s.positioned:
+	case <-timer.C:
+	case <-ctx.Done():
+	}
+	s.mu.Lock()
+	s.catchUpBegan = true
+	s.mu.Unlock()
+}
+
+// firstPosition is the follower's first position: a reset with no cursor.
+// When the first catch-up began before it, a notice stored in between is in
+// neither, and a catch-up is asked for.
+func (s *mailSync) firstPosition() {
+	s.mu.Lock()
+	began := s.catchUpBegan
+	if s.positioned != nil {
+		select {
+		case <-s.positioned:
+		default:
+			close(s.positioned)
+		}
+	}
+	s.mu.Unlock()
+	if began {
+		fmt.Fprintln(s.errOut, "aweb mail sync: the stream of resolves and reopens took its first position after the catch-up began; a catch-up reads what came between")
+		s.ask()
 	}
 }
 
@@ -261,7 +303,10 @@ func (s *mailSync) noticeStream(ctx context.Context, src syncNoticeSource, f *no
 				return opened, moved, err
 			}
 			cursor = position.Cursor
-			if frame.Event == "reset" && *after != "" {
+			switch {
+			case frame.Event == "reset" && *after == "":
+				s.firstPosition()
+			case frame.Event == "reset":
 				fmt.Fprintln(s.errOut, "aweb mail sync: the stream of resolves and reopens skipped changes; a catch-up reads them")
 				s.ask()
 			}
@@ -375,12 +420,11 @@ func (s *mailSync) notice(ctx context.Context, src syncNoticeSource, hint awid.M
 	if !looksLikeThreadStateNotice(mail, hint.ConversationID) || s.known(hint.MessageID) {
 		return nil
 	}
-	switch mail.VerificationStatus {
-	case awid.Verified, awid.VerifiedCustodial:
-	case awid.VerificationStale:
+	if mail.VerificationStatus == awid.VerificationStale {
 		s.holdNotice(mail)
 		return nil
-	default:
+	}
+	if !isThreadStateNotice(mail, hint.ConversationID) {
 		// Its check failed, or it has none: no notice. A catch-up prints
 		// its withheld line.
 		return nil

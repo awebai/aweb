@@ -740,21 +740,30 @@ func TestMailSyncNoticeWhoseEvidenceIsStaleIsHeld(t *testing.T) {
 }
 
 // A reset after a cursor says that the stream skipped changes: it asks for a
-// catch-up. The first reset, with no cursor, is where the stream starts.
+// catch-up. The first reset, with no cursor, is where the stream starts: it
+// asks for one only when the first catch-up began before it, as after a
+// first open that failed.
 func TestMailSyncNoticeResetAfterACursorAsksForACatchUp(t *testing.T) {
 	for name, tc := range map[string]struct {
-		streams []fakeNoticeStream
-		asked   int
+		streams      []fakeNoticeStream
+		catchUpBegan bool
+		asked        int
 	}{
-		"the first reset": {[]fakeNoticeStream{{frames: replayed(true, noticeFrame("cursor", map[string]any{"cursor": "c-1"})).frames, hold: true}}, 0},
+		"the first reset": {[]fakeNoticeStream{{frames: replayed(true, noticeFrame("cursor", map[string]any{"cursor": "c-1"})).frames, hold: true}}, false, 0},
 		"a reset after a cursor": {[]fakeNoticeStream{
 			replayed(true, noticeFrame("cursor", map[string]any{"cursor": "c-1"})),
 			{frames: []string{noticeFrame("ready", map[string]any{}), noticeFrame("reset", map[string]any{"cursor": "c-9"})}, hold: true},
-		}, 1},
+		}, false, 1},
+		"the first reset after the catch-up began, the first open failed": {[]fakeNoticeStream{
+			{err: &awid.APIError{StatusCode: http.StatusServiceUnavailable, Body: "busy"}},
+			{frames: replayed(true).frames, hold: true},
+		}, true, 1},
+		"the first reset after the catch-up began, a slow open": {[]fakeNoticeStream{{frames: replayed(true).frames, hold: true}}, true, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			shortNoticeWaits(t, 5*time.Millisecond)
 			s, _, _ := noticeSync()
+			s.catchUpBegan = tc.catchUpBegan
 			src := &fakeNotices{streams: tc.streams, openedCh: make(chan string, 4)}
 			stop, _ := follow(s, src)
 			for range tc.streams {
@@ -813,5 +822,38 @@ func TestMailSyncNoticeStreamThatEndsAtOnceIsNoLoop(t *testing.T) {
 	stop()
 	if opened, _, _ := src.asked(); len(opened) < 2 || len(opened) > 10 {
 		t.Fatalf("in 300 ms a stream that ends at once was opened %d times; want about 6", len(opened))
+	}
+}
+
+// The first catch-up waits for the follower's first position, up to
+// mailSyncNoticeFirstWait: a position before it asks for no catch-up, and
+// one after it asks for one.
+func TestMailSyncFirstCatchUpWaitsForTheFirstPosition(t *testing.T) {
+	before := mailSyncNoticeFirstWait
+	mailSyncNoticeFirstWait = 200 * time.Millisecond
+	t.Cleanup(func() { mailSyncNoticeFirstWait = before })
+
+	s, _, _ := noticeSync()
+	s.positioned = make(chan struct{})
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		s.firstPosition()
+	}()
+	start := time.Now()
+	s.beginFirstCatchUp(context.Background())
+	if took := time.Since(start); took > 150*time.Millisecond || len(s.asked) != 0 {
+		t.Fatalf("a position in time: the catch-up waited %s, catch-ups asked %d", took, len(s.asked))
+	}
+
+	s, _, _ = noticeSync()
+	s.positioned = make(chan struct{})
+	start = time.Now()
+	s.beginFirstCatchUp(context.Background())
+	if took := time.Since(start); took < 200*time.Millisecond {
+		t.Fatalf("with no position the catch-up waited only %s", took)
+	}
+	s.firstPosition()
+	if len(s.asked) != 1 {
+		t.Fatalf("a position after the catch-up began asked %d catch-ups; want 1", len(s.asked))
 	}
 }

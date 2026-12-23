@@ -292,6 +292,12 @@ type mailSync struct {
 	// firstCatchUp is closed when the first catch-up has run, done or
 	// failed (afterFirstCatchUp).
 	firstCatchUp <-chan struct{}
+	// positioned is closed when the notice follower took its first
+	// position, a reset with no cursor; catchUpBegan says that the first
+	// catch-up began. A first position after that asks for a catch-up
+	// (firstPosition).
+	positioned   chan struct{}
+	catchUpBegan bool
 }
 
 // syncTitle is a thread's title as the client checked it: the subject of its
@@ -386,7 +392,7 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 	// so that a notice stored while the catch-up reads is a hint, and it
 	// handles its hints after the catch-up.
 	firstDone := make(chan struct{})
-	s.firstCatchUp = firstDone
+	s.firstCatchUp, s.positioned = firstDone, make(chan struct{})
 	follow, stopFollowing := context.WithCancel(ctx)
 	followed := make(chan struct{})
 	go func() {
@@ -398,6 +404,7 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 		<-followed
 	}()
 
+	s.beginFirstCatchUp(ctx)
 	first := s.catchUp(ctx, m)
 	m.Close()
 	close(firstDone)

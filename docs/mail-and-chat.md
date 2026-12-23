@@ -637,8 +637,10 @@ sends plaintext only, as a person does.
    `questions`, `parent_conversation_id`, `parent_source_id`,
    `parent_check`, …). The process follows the person's passive stream of
    mail changes for this. Its first stream opens before the first catch-up,
-   and its hints are handled after it, so a resolve while the catch-up reads
-   is not lost. A hint of a mail that was printed, that the event stream
+   which waits up to 0.5 s for the stream's first position, and its hints
+   are handled after it, so a resolve while the catch-up reads is not lost.
+   A first position that comes later (a slow open, or a first open that
+   failed) asks for one more catch-up. A hint of a mail that was printed, that the event stream
    said, or that the process sent is dropped; any other waits up to 300 ms
    for the event stream, and only then is the mail read. Only a verified
    resolve or reopen notice (the signed act, and the body `Resolved.` or
@@ -761,6 +763,7 @@ threads, and by hand with 50):
 |---|---|
 | A first start with N threads | 1 list, N thread reads, 1 stream (50 threads: 52) |
 | A later start with the cursor, nothing new in the last 2 minutes | 1 list, 1 thread read, 1 stream |
+| A start whose passive stream takes its first position more than 0.5 s after it opened | 1 more catch-up: 1 list, and a read of each thread with activity in the 2 minutes before the first catch-up |
 | A mail comes in | 1, and 1 more when its thread is new. The passive stream's hint reads nothing when the event stream says the mail within 300 ms |
 | A resolve or reopen | 1 for the mail, 1 list of the newest 20 threads, the thread whole (and the thread of each parent above it) |
 | A send into a printed thread | 1 for the send, 1 for the mail's line |

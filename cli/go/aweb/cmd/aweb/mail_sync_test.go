@@ -285,12 +285,16 @@ func mailOf(t *testing.T, lines []map[string]any, messageID string) map[string]a
 func TestMailSyncKeepsAProgramsCopyOfAPersonsMail(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
-	every, overlap, hold := mailSyncEvery, mailSyncOverlap, mailSyncNoticeHold
+	every, overlap, hold, firstWait := mailSyncEvery, mailSyncOverlap, mailSyncNoticeHold, mailSyncNoticeFirstWait
 	mailSyncEvery = 200 * time.Millisecond
 	// The counts below are of the event stream's reads: a hint of the notice
-	// follower waits for the event stream longer than the test does.
-	mailSyncNoticeHold = time.Minute
-	t.Cleanup(func() { mailSyncEvery, mailSyncOverlap, mailSyncNoticeHold = every, overlap, hold })
+	// follower waits for the event stream longer than the test does, and the
+	// first catch-up waits for the follower's first position, so that a slow
+	// open asks for no second catch-up.
+	mailSyncNoticeHold, mailSyncNoticeFirstWait = time.Minute, time.Minute
+	t.Cleanup(func() {
+		mailSyncEvery, mailSyncOverlap, mailSyncNoticeHold, mailSyncNoticeFirstWait = every, overlap, hold, firstWait
+	})
 
 	var backend string
 	proxy := &syncProxy{}
