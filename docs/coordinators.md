@@ -70,8 +70,8 @@ earlier one is stopped or failed, the output names
 it, so that it can be retired: the client retires nothing.
 
 The start is `aweb spawn <soul> --team <team> --name <name> --task-file <file>`,
-with no parent (no other agent's stop ends it) and with the launch of the soul's
-own `launch:`. The name is the soul's and 6 random hex digits; a name that was
+with no parent (no other agent's stop ends it), and with the launch that the next
+section chooses. The name is the soul's and 6 random hex digits; a name that was
 used before is refused by the service, and another one is tried, at most five
 times. The agent's task is a fixed text (`warmCoordinatorTask` in
 `cli/go/aweb/cmd/aweb/coordinators_warm.go`): read the channel, take each line as
@@ -83,6 +83,32 @@ mail that the app writes itself) it handles by its own rules; in each of these
 it stays warm. When it takes the effort, it runs `take` with its own thread with
 the person: the one where the person wrote, or the one that it opens first when
 the effort came by another coordinator's mail.
+
+#### With which launch it starts
+
+A soul's `launch:` holds a harness and a model only. The rest, an effort for
+example, is in the machine's launch configurations
+(`framework/docs/configuration.md`, "Launch configurations"), and no file says
+which of them a soul has in an organization's directory. So each coordinator
+hands its own to the next one:
+
+| The caller of `warm --ensure` or `take` | The start |
+|---|---|
+| is of the warm coordinator's soul, and was started with a named launch configuration that is not the machine's default | adds `--launch-config <that name>` |
+| is of that soul, and has the machine's default or no configuration | names none: the soul's own `launch:`, with the machine's default for its harness |
+| is of another soul | names none, the same |
+
+- The caller's own record says what it was started with (`launch` in its
+  `instance.json`).
+- To choose the launch, start one coordinator of the soul with it: `aweb spawn
+  <soul> --launch-config <name> ...`, or, for one that is stopped, `aweb start
+  <agent> --launch-config <name>`. Each one that it starts, and each one after,
+  has it. One that was started without it hands on none.
+- A named configuration also names its model when it has one, and that model wins
+  over the soul's. The caller's `--model` is not handed on.
+- When the machine no longer has a configuration of that name, the start fails
+  (`warm_start_failed`) and says so: no other launch is taken for it. Start the
+  caller again with one that exists.
 
 ### `aweb coordinators take "<line>" [--thread <conversation_id>] [--task <slug>]`
 

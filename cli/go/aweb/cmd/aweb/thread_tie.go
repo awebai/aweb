@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -49,7 +50,20 @@ type agentRecord struct {
 	Home      string `json:"home"`
 	Workspace struct {
 		Deployment string `json:"deployment"`
+		Soul       struct {
+			// RepoKey is the soul's repository, <host>/<path>, and
+			// QualifiedName the <package>/<soul> of a package's soul only.
+			RepoKey       string `json:"repoKey"`
+			QualifiedName string `json:"qualifiedName"`
+		} `json:"soul"`
 	} `json:"workspace"`
+	// Launch is what the agent was started with: the name of a launch
+	// configuration of the machine ("": none), and whether it had it only as
+	// the machine's default.
+	Launch struct {
+		Config  string `json:"launchConfig"`
+		Default bool   `json:"launchConfigDefault"`
+	} `json:"launch"`
 	// DefaultTeam is the agent's team, by its name in the organisation's file.
 	DefaultTeam struct {
 		Label string `json:"label"`
@@ -87,6 +101,16 @@ func agentRecordOf(home standinghome.Home) (*agentRecord, error) {
 		return nil, nil
 	}
 	return &record, nil
+}
+
+// isOf tells whether the agent is of soul, as the organisation's file names
+// it: <soul>, or <repository>/<soul>.
+func (r *agentRecord) isOf(soul string) bool {
+	qualified := r.Workspace.Soul.QualifiedName
+	if qualified == "" {
+		qualified = path.Base(r.Workspace.Soul.RepoKey) + "/" + r.Agent
+	}
+	return soul == qualified || soul == path.Base(qualified)
 }
 
 // coordinators is the souls that the agent must ask for a parent, or nil

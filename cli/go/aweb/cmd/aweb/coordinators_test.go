@@ -568,6 +568,47 @@ func TestCoordinatorsWarmEnsureStartsOne(t *testing.T) {
 	}
 }
 
+// The next warm coordinator has the launch configuration that the caller was
+// started with, when the caller is of its soul and named one: the machine's
+// default comes by itself, and another soul's launch is not for it.
+func TestCoordinatorsWarmStartsWithTheLaunchOfItsOwnSoul(t *testing.T) {
+	named := map[string]any{"launchConfig": "deep"}
+	for name, test := range map[string]struct {
+		// warm is the soul that the organisation's file names, and soul, repo
+		// and launch are of the caller's record.
+		warm, soul, repo string
+		launch           any
+		want             []string
+	}{
+		"named":                           {"planner", "planner", "github.com/acme/souls", named, []string{"--launch-config", "deep"}},
+		"named, a soul with its repo":     {"souls/planner", "planner", "github.com/acme/souls", named, []string{"--launch-config", "deep"}},
+		"the machine's default":           {"planner", "planner", "github.com/acme/souls", map[string]any{"launchConfig": "daily", "launchConfigDefault": true}, nil},
+		"no configuration":                {"planner", "planner", "github.com/acme/souls", map[string]any{"launchConfig": nil}, nil},
+		"a record that has no launch":     {"planner", "planner", "github.com/acme/souls", nil, nil},
+		"another soul":                    {"planner", "lead", "github.com/acme/souls", named, nil},
+		"another repo's soul of one name": {"souls/planner", "planner", "github.com/acme/tools", named, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, args := range [][]string{{"warm", "--ensure"}, {"take", "The page"}} {
+				o := newCoordinatorsOrg(t, test.warm)
+				caller := o.agent(t, "caller-1", true)
+				writeAgentRecord(t, filepath.Join(caller.home, agentSeatDir), map[string]any{"instance": "caller-1", "agent": test.soul, "topLevelThreads": true,
+					"workspace": map[string]any{"deployment": o.folder, "soul": map[string]any{"repoKey": test.repo}}, "defaultTeam": map[string]any{"label": "main"}, "launch": test.launch})
+				caller.says(t, args...)
+				spawns := o.spawns(t)
+				if len(spawns) != 1 {
+					t.Fatalf("%q: it started %q", args, spawns)
+				}
+				start := spawns[0]
+				want := append([]string{"spawn", test.warm, "--team", "main", "--name", start[5], "--task-file", start[7], "--dir", o.folder, "--json"}, test.want...)
+				if !reflect.DeepEqual(start, want) {
+					t.Fatalf("%q: it ran %q, want %q", args, start, want)
+				}
+			}
+		})
+	}
+}
+
 // Who is warm is the agent of the record, while it exists, may run, is not
 // being retired, and took nothing.
 func TestCoordinatorsWarmIsTheAgentThatWaits(t *testing.T) {

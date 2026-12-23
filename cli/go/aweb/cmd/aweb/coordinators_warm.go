@@ -340,9 +340,23 @@ func (c *coordinator) ensureWarm(ctx context.Context, mine bool) (ensured warmEn
 	return warmEnsured{warmNow: now, started: true}, nil
 }
 
+// warmLaunch is the launch configuration that a start of soul names: the one
+// that the caller was started with, when the caller is of that soul itself.
+// Only the machine knows its configurations, and no file says which one a
+// soul is meant to have there: whoever starts the first coordinator names it,
+// and each one hands it to the next. "" names none, and the start follows the
+// soul's own `launch:`: for a caller of another soul, and for one that has the
+// machine's default, which such a start gets by itself.
+func (c *coordinator) warmLaunch(soul string) string {
+	if c.record.Launch.Default || !c.record.isOf(soul) {
+		return ""
+	}
+	return c.record.Launch.Config
+}
+
 // startWarm starts an agent of soul under a new name, as `aweb spawn` does,
-// at the top level and with the launch of the soul's own line, and records
-// it. It is recorded before its start, and the start holds the warm lock too
+// at the top level and with the launch that warmLaunch names, and records it.
+// It is recorded before its start, and the start holds the warm lock too
 // (held): when this command is ended in the start, which then goes on without
 // it, the next one waits for the start and finds its agent. A record of a start
 // that failed names no agent that runs.
@@ -376,6 +390,9 @@ func (c *coordinator) startWarm(ctx context.Context, records warmRecords, soul s
 			return "", err
 		}
 		args := []string{"spawn", soul, "--team", c.team(), "--name", name, "--task-file", task.Name(), "--dir", c.folder, "--json"}
+		if launch := c.warmLaunch(soul); launch != "" {
+			args = append(args, "--launch-config", launch)
+		}
 		start := exec.CommandContext(ctx, interpreter.Path, append([]string{proof.Launcher}, args...)...)
 		held(start)
 		_, err = frameworkJSON(start, args)
