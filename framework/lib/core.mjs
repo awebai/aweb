@@ -34,7 +34,7 @@ export { WORK_MODES, QUARANTINE_CLEANUP_VERSION, QUARANTINE_GIT_DEBT, capturedHo
 import { assertHostRunAdmission } from "./host-run-admission.mjs";
 import { isLaunchEnvReference, referenceSource, referenceValue, fileReferenceRemedy, launchEnvHandoff, LAUNCH_ENV_HANDOFF } from "./launch-env.mjs";
 import { canonicalHomePath, realPathOrNearest } from "./real-path.mjs";
-import { LAUNCH_HARNESSES, harnessExecutableName } from "./kernel-features.mjs";
+import { LAUNCH_HARNESSES } from "./kernel-features.mjs";
 import { antigravityPromptAdvice, antigravityTrustScreens, createLaunchPromptController, neverSettled } from "./launch-prompts.mjs";
 import { antigravityScreenReading, antigravityTakesInput, readAntigravityPaste } from "./antigravity-screen.mjs";
 import { retainLaunchPromptFrame } from "./launch-prompt-evidence.mjs";
@@ -422,6 +422,7 @@ export function parseYamlNested(text) {
 // never a soul field). Selected at spawn or session start/restart by name.
 export { LAUNCH_HARNESSES };
 /** Antigravity's CLI is named agy. Other harnesses use their own name on PATH. */
+const harnessExecutableName = (harness) => harness === "antigravity" ? "agy" : harness;
 /** What an agent runs on when nothing names a harness. */
 export const defaultHarness = () => isFrameworkPair() ? "claude" : "pi";
 export const LAUNCH_CONFIG_KEYS = new Set(["harness", "runtime", "executable", "args", "env", "model", "yolo", "default"]);

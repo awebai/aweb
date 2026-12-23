@@ -297,6 +297,16 @@ func TestAnOwnersActsRunTheRealFramework(t *testing.T) {
 			}
 			return files
 		}
+		// This machine's own launch configurations decide what a start runs:
+		// codex's default names a command that is not there, and
+		// antigravity's names one that is, whatever is on the PATH.
+		configs := filepath.Join(os.Getenv("OATS_HOME_DIR"), "config")
+		if err := os.MkdirAll(configs, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		writeFileMode(t, filepath.Join(configs, "launch-configs.yaml"), "launch-configs:\n"+
+			"  codex-gone: { harness: codex, executable: "+filepath.Join(harness, "no-such-codex")+", default: true }\n"+
+			"  agy-wrapped: { harness: antigravity, executable: "+filepath.Join(harness, "claude")+", default: true }\n", 0o600)
 		before := homes()
 		answer, described := a.describes(ctx)
 		is("a describe", answer, awid.MachineActAnswered, "")
@@ -308,14 +318,15 @@ func TestAnOwnersActsRunTheRealFramework(t *testing.T) {
 		// souls the framework's packages bring.
 		offered := false
 		for _, soul := range described["souls"].([]any) {
-			// The framework's own harnesses, the soul's first, whose commands
-			// are on this computer.
-			want := []any{}
-			for _, named := range [][2]string{{"claude", "claude"}, {"pi", "pi"}, {"codex", "codex"}, {"antigravity", "agy"}} {
-				if harnessInstalled(named[1]) {
-					want = append(want, named[0])
-				}
+			// The framework's own harnesses, the soul's first, that a start
+			// would run here: claude's stand-in, pi where this computer has
+			// it, and antigravity by its configuration; not codex, whose
+			// configured command is missing wherever a codex may be.
+			want := []any{"claude"}
+			if _, err := exec.LookPath("pi"); err == nil {
+				want = append(want, "pi")
 			}
+			want = append(want, "antigravity")
 			offered = offered || reflect.DeepEqual(soul, map[string]any{"soul": "reviewer", "harnesses": want, "team_ids": []any{a.team()}})
 		}
 		if !offered {

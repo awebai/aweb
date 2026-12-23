@@ -796,16 +796,14 @@ func (m *machineActs) description(ctx context.Context, machine string) ([]byte, 
 }
 
 // souls is the souls the framework offers in the organisation's directory,
-// by name, each with the teams that offer it there and the harness it
-// declares, when the framework here knows that harness: so none is offered
-// that a start would refuse as unsupported.
+// by name, each with the teams that offer it there and the harnesses a start
+// of it takes here, as the framework's own preview of that start says: so
+// none is offered that a start would refuse.
 func (m *machineActs) souls(ctx context.Context) ([]any, bool) {
 	ctx, cancel := context.WithTimeout(ctx, machineActRunLimit)
 	defer cancel()
 	var kernel struct {
 		Harnesses []string `json:"harnesses"`
-		// The command the framework runs for each harness, by name.
-		Executables map[string]string `json:"harnessExecutables"`
 	}
 	stdout, _, _, err := captureFramework(ctx, m.framework, m.directory, nil, "--version", "--json")
 	if err != nil || json.Unmarshal(stdout, &kernel) != nil {
@@ -819,8 +817,7 @@ func (m *machineActs) souls(ctx context.Context) ([]any, bool) {
 			} `json:"teams"`
 			Launch struct {
 				Effective struct {
-					Harness      string `json:"harness"`
-					LaunchConfig string `json:"launchConfig"`
+					Harness string `json:"harness"`
 				} `json:"effective"`
 			} `json:"launch"`
 		} `json:"souls"`
@@ -832,31 +829,24 @@ func (m *machineActs) souls(ctx context.Context) ([]any, bool) {
 	sort.Slice(offered.Souls, func(i, j int) bool { return offered.Souls[i].Name < offered.Souls[j].Name })
 	souls := []any{}
 	for _, soul := range offered.Souls {
-		// Every harness a start of the soul takes here, the soul's own
-		// first: the framework starts a soul under any harness it knows
-		// (agent.start names one), but holds a soul that names a launch
-		// configuration to that configuration's. A harness whose command
-		// is not on this machine starts nothing, and is left out; whether
-		// its vendor is signed in is harness.login.status's to say.
-		harnesses, own := []any{}, soul.Launch.Effective
-		if slices.Contains(kernel.Harnesses, own.Harness) {
-			offered := []string{own.Harness}
-			for _, other := range kernel.Harnesses {
-				if other != own.Harness && own.LaunchConfig == "" {
-					offered = append(offered, other)
-				}
-			}
-			for _, harness := range offered {
-				// A named configuration runs a command of its own, which
-				// the framework checks when it starts.
-				if command := kernel.Executables[harness]; own.LaunchConfig != "" || (command != "" && harnessInstalled(command)) {
-					harnesses = append(harnesses, harness)
-				}
-			}
-		}
 		// A soul no team offers cannot be started: it is not listed.
 		if len(soul.Teams) == 0 {
 			continue
+		}
+		// Every harness a start of the soul takes here, the soul's own
+		// first. The framework says which: its preview of the spawn a start
+		// makes is the same selection and the same look for the command it
+		// would run, a launch configuration's included, and it makes
+		// nothing. Whether a harness's vendor is signed in is
+		// harness.login.status's to say.
+		harnesses, own := []any{}, soul.Launch.Effective.Harness
+		if slices.Contains(kernel.Harnesses, own) {
+			others := slices.DeleteFunc(slices.Clone(kernel.Harnesses), func(harness string) bool { return harness == own })
+			for _, harness := range append([]string{own}, others...) {
+				if m.runFramework(ctx, "spawn", soul.Name, "--harness", harness, "--preview", "--json").OK {
+					harnesses = append(harnesses, harness)
+				}
+			}
 		}
 		teams := []any{}
 		for _, team := range soul.Teams {

@@ -66,10 +66,6 @@ see the [official catalog](official-catalog.md) for current pins.
   with against that kernel's own version, so never finds it above. A
   `desktopApi` other than 1 is refused (`newerApi` on the candidate when it is
   a higher one).
-- `harnessExecutables` names, for each of `harnesses`, the command a launch
-  looks up on PATH when no launch configuration declares another (`agy` for
-  antigravity). A client uses it to tell whether a harness is on a machine
-  without starting anything.
 - `harnesses` is what `--harness` accepts; `sessionBackends` the kernel's own
   session backends: `["tmux"]` since 0.31.0, when Herdr was removed (`--backend
   herdr` is refused with `E_HERDR_REMOVED`). With the feature

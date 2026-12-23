@@ -235,13 +235,15 @@ canonical JSON before sealing:
   `harnesses` is every harness an `agent.start` of the soul would take on
   this machine: the soul's own first, then the framework's others in the
   framework's order (the list follows the framework's, and grows when it
-  does). A harness whose command is not on the machine is left out; the
-  machine looks for it as its sign-in acts do
-  ([machine-act-harness.md](machine-act-harness.md)) and runs nothing.
+  does). The framework decides each: the machine asks it for its preview of
+  the spawn a start would make (`spawn SOUL --harness HARNESS --preview`),
+  which makes nothing, and lists the harness only when the preview takes
+  it. So a harness is left out when the command the framework would run for
+  it is not there, by the machine's launch configurations where they name
+  one, and when the soul names a launch configuration of another harness.
   Whether a harness is signed in is `harness.login.status`'s to say, not
-  this list's. A soul that names a launch configuration is listed with that
-  configuration's harness alone, and a soul whose own harness the framework
-  does not know with none. The list is advice: `agent.start` checks again.
+  this list's. A soul whose own harness the framework does not know is
+  listed with none. The list is advice: `agent.start` checks again.
 - A machine with no directory answers `{"agents": [], "souls": [], "reason":
   "no_organization_directory"}`. `reason` is present only then.
 - A status that cannot be read is `failed`/`status_unavailable`, never an

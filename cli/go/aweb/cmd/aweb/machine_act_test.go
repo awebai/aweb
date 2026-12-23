@@ -56,6 +56,13 @@ func actFramework(t *testing.T, answers, ran string) string {
 	t.Helper()
 	oats := filepath.Join(t.TempDir(), "oats")
 	writeFileMode(t, oats, "#!/bin/sh\n"+
+		// A preview of a spawn makes nothing: it answers that soul's and
+		// harness's file, or that the start would be taken.
+		"case \" $* \" in *\" --preview \"*)\n"+
+		"  echo \"$2 $4\" >> '"+answers+"/previews'\n"+
+		"  if [ -f \""+answers+"/preview-$2-$4.json\" ]; then /bin/cat \""+answers+"/preview-$2-$4.json\"; else echo '{\"schemaVersion\":1,\"ok\":true,\"result\":{}}'; fi\n"+
+		"  exit 0 ;;\n"+
+		"esac\n"+
 		"case \"$1\" in\n"+
 		"org-definition) /bin/cat > /dev/null; /bin/cat '"+answers+"/org.json' ;;\n"+
 		"status) echo status >> '"+answers+"/reads'; /bin/cat '"+answers+"/status.json' ;;\n"+
@@ -111,15 +118,19 @@ func newActWorld(t *testing.T, ctx context.Context) *actWorld {
 		map[string]any{"name": "pinned", "launch": map[string]any{"effective": map[string]any{"harness": "claude", "launchConfig": "work"}}, "teams": []any{map[string]any{"label": "crew", "team": world.op.teamID}}},
 		map[string]any{"name": "nobodys", "launch": map[string]any{"effective": map[string]any{"harness": "codex"}}, "teams": []any{}},
 	}}})
-	// The framework names each harness's command. Of these, antigravity's is
-	// not on this machine.
-	commands := canonicalDir(t)
-	for _, name := range []string{"act-test-pi", "act-test-claude", "act-test-codex"} {
-		writeFileMode(t, filepath.Join(commands, name), "#!/bin/sh\n", 0o755)
+	w.answer("version.json", map[string]any{"schemaVersion": 1, "harnesses": []any{"pi", "claude", "codex", "antigravity"}})
+	// What the framework's preview of a start refuses here: antigravity,
+	// whose command is not on this machine, and for the soul that names a
+	// launch configuration every harness but that one's.
+	refuse := func(soul, harness, code string) {
+		w.answer("preview-"+soul+"-"+harness+".json", map[string]any{"schemaVersion": 1, "ok": false, "error": map[string]any{"code": code, "message": "refused"}})
 	}
-	t.Setenv("PATH", commands+string(os.PathListSeparator)+os.Getenv("PATH"))
-	w.answer("version.json", map[string]any{"schemaVersion": 1, "harnesses": []any{"pi", "claude", "codex", "antigravity"},
-		"harnessExecutables": map[string]any{"pi": "act-test-pi", "claude": "act-test-claude", "codex": "act-test-codex", "antigravity": "act-test-absent"}})
+	for _, soul := range []string{"developer", "reviewer"} {
+		refuse(soul, "antigravity", "E_HARNESS_UNAVAILABLE")
+	}
+	for _, harness := range []string{"pi", "codex", "antigravity"} {
+		refuse("pinned", harness, "E_LAUNCH_CONFIG_MISMATCH")
+	}
 	w.answer("spawn.json", map[string]any{"schemaVersion": 1, "ok": true, "result": map[string]any{"instance": "dev-1", "launched": true}})
 	w.answer("start.json", map[string]any{"schemaVersion": 1, "ok": true, "result": map[string]any{"instance": "dev-1", "launched": true}})
 	w.stopped("dev-1", true)
@@ -634,9 +645,9 @@ func TestAMachineDescribesWhatItRunsAndOffers(t *testing.T) {
 		"souls": []any{
 			// Every harness a start of the soul takes here: the soul's own
 			// first, then the framework's others in its order, each only if
-			// its command is on the machine. A soul that names a launch
-			// configuration takes that one's alone, and one whose own
-			// harness the framework does not know takes none.
+			// the framework's preview of that start takes it. A soul whose
+			// own harness the framework does not know takes none, and is
+			// not asked about.
 			map[string]any{"soul": "developer", "harnesses": []any{"codex", "pi", "claude"}, "team_ids": []any{w.team(), "main:" + w.person.Domain}},
 			map[string]any{"soul": "oddity", "harnesses": []any{}, "team_ids": []any{w.team()}},
 			map[string]any{"soul": "pinned", "harnesses": []any{"claude"}, "team_ids": []any{w.team()}},
@@ -648,6 +659,14 @@ func TestAMachineDescribesWhatItRunsAndOffers(t *testing.T) {
 	}
 	if ran := w.runs(); ran != nil || w.reads() != 1 {
 		t.Fatalf("a describe ran %q", ran)
+	}
+	// It asked the framework about each harness of each soul a start could
+	// name, the soul's own first, and about no other soul.
+	asked, err := os.ReadFile(filepath.Join(w.answers, "previews"))
+	if want := "developer codex\ndeveloper pi\ndeveloper claude\ndeveloper antigravity\n" +
+		"pinned claude\npinned pi\npinned codex\npinned antigravity\n" +
+		"reviewer claude\nreviewer pi\nreviewer codex\nreviewer antigravity\n"; err != nil || string(asked) != want {
+		t.Fatalf("a describe asked for the previews %q (%v), want %q", asked, err, want)
 	}
 
 	// Within the second the framework is not read again, and each act gets
