@@ -25,13 +25,34 @@ from aweb.service_errors import ValidationError
 class ParticipantRetiredError(ValidationError):
     status_code = 410
 
-    def __init__(self, alias: str, team: str):
+    def __init__(self, alias: str, team: str, *, renamed: bool = False):
+        # ``renamed``: the name now belongs to a different member, so a new
+        # mail to it would not reach the participant that left.
         super().__init__(
             {
                 "code": "participant_retired",
-                "message": f"{alias} has moved; start a new mail to {alias} in {team}",
+                "message": (
+                    f"The participant you wrote to has left this team; {alias} "
+                    f"now names a different member in {team}"
+                    if renamed
+                    else f"{alias} has moved; start a new mail to {alias} in {team}"
+                ),
             }
         )
+
+
+async def _refuse_retired(db, retired: tuple[str, str] | None) -> None:
+    """Raise for a retired participant, saying whether its name has a new holder."""
+    if retired is None:
+        return
+    alias, team = retired
+    renamed = await db.get_manager("aweb").fetch_value(
+        "SELECT EXISTS (SELECT 1 FROM {{tables.agents}} "
+        "WHERE team_id = $1 AND alias = $2 AND deleted_at IS NULL)",
+        team,
+        alias,
+    )
+    raise ParticipantRetiredError(alias, team, renamed=bool(renamed))
 
 
 async def _require_live_mail_participant(
@@ -44,7 +65,9 @@ async def _require_live_mail_participant(
            ORDER BY team_id, agent_id""",
         did,
     )
-    _require_live_rows(rows, participant, conversation, human_only=human_only)
+    await _refuse_retired(
+        db, _retired_participant(rows, participant, conversation, human_only=human_only)
+    )
 
 
 async def require_live_mail_participants(
@@ -75,17 +98,21 @@ async def require_live_mail_participants(
     for row in rows:
         by_did.setdefault(row["live_did"], []).append(row)
     for participant in participants:
-        _require_live_rows(
-            by_did.get(str(participant["did"]), []),
-            participant,
-            conversation,
-            human_only=human_only,
+        await _refuse_retired(
+            db,
+            _retired_participant(
+                by_did.get(str(participant["did"]), []),
+                participant,
+                conversation,
+                human_only=human_only,
+            ),
         )
 
 
-def _require_live_rows(
+def _retired_participant(
     rows, participant: Mapping[str, Any], conversation: dict, *, human_only: bool
-) -> None:
+) -> tuple[str, str] | None:
+    """The (name, team) of a participant every row of which is retired, or None."""
     did = participant["did"]
     # Unknown/remote residence is not retirement. A deleted actor projection
     # cannot retire a DID that still has a live membership elsewhere.
@@ -96,7 +123,7 @@ def _require_live_rows(
             # projection, never the authenticated sender's team.
             humans = [row for row in rows if is_verified_human(row)]
             if not humans:
-                return
+                return None
             human = next(
                 (
                     row
@@ -105,10 +132,11 @@ def _require_live_rows(
                 ),
                 humans[0],
             )
-            raise ParticipantRetiredError(str(human["alias"]), str(human["team_id"]))
+            return str(human["alias"]), str(human["team_id"])
         alias = str(participant.get("alias") or did)
         team = str(conversation.get("team_id") or "the original team")
-        raise ParticipantRetiredError(alias, team)
+        return alias, team
+    return None
 
 
 @dataclass(frozen=True)

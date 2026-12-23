@@ -5,6 +5,7 @@ certificate at the registry; another key then connects with its name.
 """
 
 import json
+from dataclasses import replace
 from uuid import uuid4
 
 import httpx
@@ -15,7 +16,11 @@ from nacl.signing import SigningKey
 from aweb.application_state import application_registry_client
 from awid.did import did_from_public_key
 from awid.team_certificate import issue_team_certificate
-from messaging_actor_support import admit_messaging_actor, register_messaging_team
+from messaging_actor_support import (
+    admit_messaging_actor,
+    messaging_actor_headers,
+    register_messaging_team,
+)
 from test_dashboard_privacy import TEAM, privacy_stack
 from test_messages_http import _signed_team_headers
 
@@ -226,3 +231,100 @@ async def test_removal_from_one_team_frees_the_name_there_only(env):
     kept = await _row(env, elsewhere.agent_id)
     assert kept["status"] == "active" and kept["deleted_at"] is None
     assert await _live_workspaces(env, elsewhere.agent_id) == 1
+
+
+async def _as(env, actor, method: str, path: str, payload=None):
+    raw = b"" if payload is None else json.dumps(payload).encode()
+    return await env.client.request(
+        method, path, content=raw, headers=messaging_actor_headers(actor, body=raw)
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_new_holder_reads_nothing_of_the_removed_member(env):
+    sender = await admit_messaging_actor(env, alias="sender", team_id=TEAM, local=True)
+    old = await admit_messaging_actor(env, alias=NAME, team_id=TEAM, local=True)
+    mail = await _as(
+        env,
+        sender,
+        "POST",
+        "/v1/messages",
+        {"to_alias": NAME, "subject": "Before", "body": "for the first worker"},
+    )
+    assert mail.status_code == 200, mail.text
+    conversation, message = mail.json()["conversation_id"], mail.json()["message_id"]
+    chat = await _as(
+        env,
+        sender,
+        "POST",
+        "/v1/chat/sessions",
+        {"to_dids": [old.did_key], "message": "first worker, a word"},
+    )
+    assert chat.status_code == 200, chat.text
+    session = chat.json()["session_id"]
+    inbox = await _as(env, old, "GET", "/v1/messages/inbox")
+    assert message in inbox.text
+    pending = await _as(env, old, "GET", "/v1/chat/pending")
+    assert session in pending.text
+
+    await _revoke(env, old.certificate)
+    response, key, did, certificate = await _contender(env)
+    assert response.status_code == 200, response.text
+    new = replace(
+        old,
+        signing_key=bytes(key),
+        did_key=did,
+        certificate=certificate,
+        agent_id=response.json()["agent_id"],
+        workspace_id=response.json()["workspace_id"],
+    )
+    assert new.agent_id != old.agent_id
+
+    for path in (
+        "/v1/messages/inbox",
+        "/v1/conversations",
+        "/v1/chat/pending",
+        "/v1/chat/sessions",
+    ):
+        seen = await _as(env, new, "GET", path)
+        assert seen.status_code == 200, (path, seen.text)
+        for old_id in (conversation, message, session):
+            assert old_id not in seen.text, (path, seen.text)
+        assert "first worker" not in seen.text, (path, seen.text)
+    for path in (
+        f"/v1/messages/{message}",
+        f"/v1/messages/conversations/{conversation}",
+        f"/v1/chat/sessions/{session}/messages",
+    ):
+        refused = await _as(env, new, "GET", path)
+        assert refused.status_code in (403, 404), (path, refused.text)
+        assert "first worker" not in refused.text
+
+    # The removed member's own certificate is refused.
+    gone = await _as(env, old, "GET", "/v1/messages/inbox")
+    assert gone.status_code in (401, 403), gone.text
+
+    # The old thread does not forward to the name's new holder, and says so.
+    continued = await _as(
+        env,
+        sender,
+        "POST",
+        "/v1/messages",
+        {"conversation_id": conversation, "body": "more"},
+    )
+    assert continued.status_code == 410, continued.text
+    assert continued.json()["detail"] == {
+        "code": "participant_retired",
+        "message": f"The participant you wrote to has left this team; {NAME} "
+        f"now names a different member in {TEAM}",
+    }
+    fresh = await _as(
+        env,
+        sender,
+        "POST",
+        "/v1/messages",
+        {"to_alias": NAME, "subject": "After", "body": "new"},
+    )
+    assert fresh.status_code == 200, fresh.text
+    inbox = await _as(env, new, "GET", "/v1/messages/inbox")
+    assert fresh.json()["message_id"] in inbox.text and message not in inbox.text

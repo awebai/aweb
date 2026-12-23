@@ -57,7 +57,10 @@ async def test_retired_identity_continuation_refuses_new_alias_mail_reaches_repl
     assert refused.status_code == 410, refused.text
     detail = refused.json()["detail"]
     assert detail["code"] == "participant_retired"
-    assert detail["message"] == f"bob has moved; start a new mail to bob in {TEAM}"
+    assert detail["message"] == (
+        "The participant you wrote to has left this team; bob now names a "
+        f"different member in {TEAM}"
+    )
     assert (
         await env.db.fetch_val(
             "SELECT count(*) FROM {{tables.messages}} WHERE conversation_id=$1",
