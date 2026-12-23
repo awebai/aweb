@@ -9,4 +9,4 @@
   owner's membership, and names the owner as the person. With the flag the
   team's server record is read from the machine's home (`team_reader_home`).
   A spawn without it is unchanged. See
-  [the start's steps](../../aweb-messaging.md).
+  [the start's steps](../aweb-messaging.md).
