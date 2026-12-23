@@ -904,6 +904,28 @@ type ConversationItem struct {
 	// holds, checked like StateEvidence (docs/mail-and-chat.md, "Thread
 	// lines"). Nil: read the thread for them.
 	ThreadLines *[]InboxMessage `json:"thread_lines,omitempty"`
+	// NewestLineAt is the time of the newest mail in the service's
+	// thread_lines, and Working says that the newest state line there is
+	// `working`. The client fills both on every read, also when it does not
+	// keep ThreadLines, and checks neither: a quiet line does not move
+	// LastMessageAt, so they say only that a thread is worth a read.
+	NewestLineAt string `json:"-"`
+	Working      bool   `json:"-"`
+}
+
+// noteLines fills NewestLineAt and Working from the lines that the service
+// gave, which are in the thread's order.
+func (item *ConversationItem) noteLines() {
+	item.NewestLineAt, item.Working = "", false
+	if item.ThreadLines == nil {
+		return
+	}
+	for _, mail := range *item.ThreadLines {
+		item.NewestLineAt = mail.CreatedAt
+		if line := mail.ThreadLine(); line != nil && line.Key == LineState && line.Value != nil {
+			item.Working = *line.Value == LineWorking
+		}
+	}
 }
 
 // ConversationParticipant is one participant of a conversation: its identity
@@ -994,8 +1016,10 @@ func (c *Client) GetConversation(ctx context.Context, id string, stateEvidence b
 }
 
 // checkConversationEvidence verifies an item's carried mails as received
-// mail, or drops them when not asked for.
+// mail, or drops them when not asked for. It notes first what the lines say
+// (noteLines).
 func (c *Client) checkConversationEvidence(ctx context.Context, item *ConversationItem, keep bool) error {
+	item.noteLines()
 	for _, mails := range []**[]InboxMessage{&item.StateEvidence, &item.ThreadLines} {
 		if *mails == nil {
 			continue
