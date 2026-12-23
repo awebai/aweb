@@ -381,7 +381,9 @@ class TestResolveTeamIdentity:
         self, privacy_app
     ):
         """Without a request no registry can say the person is still a member."""
+        from aweb.answering_person import AnsweringPerson
         from aweb.member_team_key import CurrentMembershipRequired
+        from aweb.routes.connect import connect_agent
         from aweb.team_auth_deps import resolve_team_identity
 
         env = privacy_app
@@ -390,12 +392,17 @@ class TestResolveTeamIdentity:
         assert (await resolve_team_identity(db, dict(cert_info))).agent_id == str(
             member.id
         )
-        await db.execute(
-            "UPDATE {{tables.agents}} SET answers_to_did_aw = $2, "
-            "answers_to_certificate_id = $3 WHERE agent_id = $1",
-            member.id,
-            "did:aw:person",
-            "person-certificate",
+        # A live connect whose verified chain names a person records it.
+        await connect_agent(
+            db=db,
+            cert_info=cert_info,
+            team_did_key=cert_info["verified_team_did_key"],
+            hostname="",
+            workspace_path="",
+            repo_origin="",
+            human_name="",
+            agent_type="agent",
+            answers_to=AnsweringPerson("did:aw:person", "person-certificate"),
         )
         with pytest.raises(CurrentMembershipRequired):
             await resolve_team_identity(db, dict(cert_info))
