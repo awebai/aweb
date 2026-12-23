@@ -2,6 +2,7 @@ package awid
 
 import (
 	"encoding/json"
+	"errors"
 	"regexp"
 	"strings"
 	"unicode"
@@ -189,6 +190,17 @@ func (l ThreadLine) fields() (map[string]any, bool) {
 func (l ThreadLine) Valid() bool {
 	_, ok := l.fields()
 	return ok
+}
+
+// MarshalJSON writes the line as its signed field writes it (canonical
+// JSON of fields), so a program that reads it reads what a sender signs. A
+// value that is not a line is an error: there is no other form of a line.
+func (l ThreadLine) MarshalJSON() ([]byte, error) {
+	fields, ok := l.fields()
+	if !ok {
+		return nil, errors.New("awid: not a thread line")
+	}
+	return []byte(canonicaljson.Object(fields)), nil
 }
 
 // UnmarshalJSON reads a line, keeping a parent's null value apart from no

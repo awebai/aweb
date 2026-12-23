@@ -1453,7 +1453,15 @@ person, membership, or service. It acknowledges no mail.
 Stdout is JSON lines. A `ready` line names the team and format version `v: 1`.
 A `mail` line carries a verified conversation message under `mail`, without
 signed payload, signature, or encrypted envelope. Apply each row by
-`message_id` so replay is safe. A `withheld` line names a message that cannot
+`message_id` so replay is safe. When the message's signed payload carries a
+typed thread line that is a line and that its body says ("Thread lines"), the
+`mail` line carries it beside `mail` as `thread_line`, with the same JSON as
+the signed field, e.g. `{"type":"mail","mail":{…},"thread_line":{"key":"state",
+"value":"read","answers":"…"}}`; live and on catch-up alike. It is absent for
+a message without the field, whose line, if any, a program reads from the body
+as before, so a signed line and a body line never look the same. The `mail`
+keeps its sender as on any other line: whether a line counts is the reader's
+rule ("The reader's rule"), checked on that sender. A `withheld` line names a message that cannot
 be verified or read, by `message_id`, `conversation_id` and the service's
 `created_at`, with no content.
 Its `code` says why: a decryption error (`encryption_key_missing`, which

@@ -77,6 +77,10 @@ func TestThreadLineVectors(t *testing.T) {
 		if v.Agrees && !got.AgreesWithBody(got.BodyLine()) {
 			t.Errorf("%s: its own body line does not say it", v.Name)
 		}
+		// A program reads the line as its sender signed it.
+		if marshaled, err := json.Marshal(*v.Line); err != nil || string(marshaled) != string(canonicalFields(v.SignedPayload)["thread_line"]) {
+			t.Errorf("%s: marshals to %s, %v; want the signed field", v.Name, marshaled, err)
+		}
 		// Where field and body agree, a sender reads the same line from the
 		// body, except a read state, whose message no body names.
 		if v.Agrees {
@@ -142,5 +146,12 @@ func TestAThreadLineIsRefusedInAnEncryptedMail(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "a thread line is sent only in a plain mail") {
 		t.Fatalf("an encrypted mail with a line: %v; want the refusal before any request", err)
+	}
+}
+
+// A value that is no line has no JSON: there is no other form of a line.
+func TestAThreadLineThatIsNoLineDoesNotMarshal(t *testing.T) {
+	if raw, err := json.Marshal(ThreadLine{Key: LineState, Value: LineValue(LineRead)}); err == nil {
+		t.Fatalf("a read with no message marshals to %s", raw)
 	}
 }
