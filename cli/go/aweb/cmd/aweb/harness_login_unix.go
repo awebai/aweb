@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"os/exec"
 	"syscall"
 )
@@ -20,4 +21,10 @@ func ownProcessGroup(command *exec.Cmd, terminal bool) {
 // the command and what it started, and nothing else.
 func signalStarted(command *exec.Cmd, signal syscall.Signal) error {
 	return syscall.Kill(-command.Process.Pid, signal)
+}
+
+// startedGone reports whether nothing is left of the process group this
+// machine started as command.
+func startedGone(command *exec.Cmd) bool {
+	return errors.Is(syscall.Kill(-command.Process.Pid, 0), syscall.ESRCH)
 }

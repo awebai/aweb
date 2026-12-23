@@ -45,6 +45,23 @@ forks)
 	echo "STANDIN-DEVICE open https://vendor.example/device and enter ABC9-99A99"
 	wait
 	exit 0 ;;
+forksterminal)
+	# The same wrapper, as a command that needs a terminal.
+	if [ ! -t 0 ] || [ ! -t 1 ]; then exit 1; fi
+	/bin/sleep 3600 &
+	echo "$!" > "$HOME/.standin-child"
+	echo "STANDIN-DEVICE open https://vendor.example/device and enter ABC9-99A99"
+	wait
+	exit 0 ;;
+stubborn)
+	# Does not end when asked to: it prints once more, and goes on.
+	trap 'echo "STANDIN-LATE printed after it was asked to end"' TERM
+	echo "STANDIN-DEVICE open https://vendor.example/device and enter ABC9-99A99"
+	/bin/sleep 3600 &
+	wait
+	/bin/sleep 3600 &
+	wait
+	exit 0 ;;
 held)
 	# A status command that does not answer until a line is written to the
 	# gate, a named pipe in its HOME.

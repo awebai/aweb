@@ -45,6 +45,8 @@ func standInLogins(t *testing.T) *harnessLogins {
 	}
 	terminal := commands("terminal", false)
 	terminal.methods["account"] = harnessMethod{command: []string{program, "terminal"}, terminal: true}
+	forksTerminal := commands("forksterminal", false)
+	forksTerminal.methods["account"] = harnessMethod{command: []string{program, "forksterminal"}, terminal: true}
 	held := commands("waits", false)
 	held.status = []string{program, "held"}
 	// A harness that is not on this machine, as a listed harness is named:
@@ -59,7 +61,7 @@ func standInLogins(t *testing.T) *harnessLogins {
 	logins := newHarnessLogins(map[string]harnessCommands{
 		"standin": commands("signin", true), "device": commands("waits", false), "environment": commands("environment", false),
 		"terminal": terminal, "noterminal": commands("terminal", false), "held": held, "absent": absent, "broken": broken,
-		"forks": commands("forks", false),
+		"forks": commands("forks", false), "forksterminal": forksTerminal, "stubborn": commands("stubborn", false),
 	}, canonicalDir(t), time.Now)
 	t.Cleanup(logins.stop)
 	return logins
@@ -475,50 +477,128 @@ func TestAHarnessThatIsNotInstalledIsSaidToBe(t *testing.T) {
 	failed(err, machineActNotLaunched, "a sign-in whose command cannot be run")
 }
 
-// TestAHarnessSignInIsEndedWithWhatItStarted: an installed command may be a
-// wrapper whose child is what signs in. A cancel ends the process group the
-// machine started, so the child does not go on to sign in after its owner
-// cancelled. Only that group is signalled: no process the machine did not
-// start.
-func TestAHarnessSignInIsEndedWithWhatItStarted(t *testing.T) {
-	logins := standInLogins(t)
+// loginForked starts a sign-in whose command is a wrapper, and returns it
+// and the PID of the wrapper's child once the wrapper has said it.
+func loginForked(t *testing.T, logins *harnessLogins, harness string) (*harnessLogin, int) {
+	t.Helper()
 	said := filepath.Join(logins.home, ".standin-child")
 	if err := syscall.Mkfifo(said, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	login := loginStarted(t, logins, "forks", false)
-	// The wrapper says its child's PID once it has started it.
+	login := loginStarted(t, logins, harness, false)
 	read := make(chan int, 1)
 	go func() {
 		data, _ := os.ReadFile(said)
 		child, _ := strconv.Atoi(strings.TrimSpace(string(data)))
 		read <- child
 	}()
-	var child int
 	select {
-	case child = <-read:
+	case child := <-read:
+		if child <= 0 || child == login.pid || processGone(child) {
+			t.Fatalf("the wrapper's child is PID %d, beside the command's %d", child, login.pid)
+		}
+		return login, child
 	case <-time.After(loginTestLimit):
 		t.Fatal("the wrapper did not say its child")
+		return nil, 0
 	}
-	if child <= 0 || child == login.pid || processGone(child) {
-		t.Fatalf("the wrapper's child is PID %d, beside the command's %d", child, login.pid)
-	}
-	if _, err := logins.cancel(loginOwner, login.id); err != nil {
-		t.Fatal(err)
-	}
-	if !processGone(login.pid) {
-		t.Fatalf("the command started as PID %d still runs after its cancel", login.pid)
-	}
-	// The child was signalled with it; it is gone once its new parent has
-	// collected it.
-	gone := time.NewTicker(5 * time.Millisecond)
-	defer gone.Stop()
-	for limit := time.After(10 * time.Second); !processGone(child); {
+}
+
+// until waits for what is true once the machine has acted, within a limit.
+func until(t *testing.T, what string, is func() bool) {
+	t.Helper()
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	for limit := time.After(10 * time.Second); !is(); {
 		select {
-		case <-gone.C:
+		case <-tick.C:
 		case <-limit:
-			_ = syscall.Kill(child, syscall.SIGKILL)
-			t.Fatalf("the command's child, PID %d, still runs after the cancel", child)
+			t.Fatalf("not within 10s: %s", what)
 		}
+	}
+}
+
+// TestAHarnessSignInIsEndedWithWhatItStarted: an installed command may be a
+// wrapper whose child is what signs in. A cancel, the limit and a service
+// that stops each end the process group the machine started, under pipes
+// and under a pseudo-terminal, so the child does not go on to sign in after
+// its owner cancelled. Only that group is signalled: no process the machine
+// did not start. Each returns only once nothing of the group is left.
+func TestAHarnessSignInIsEndedWithWhatItStarted(t *testing.T) {
+	for name, c := range map[string]struct {
+		harness string
+		end     func(*harnessLogins, *harnessLogin, func())
+	}{
+		"cancelled": {"forks", func(l *harnessLogins, login *harnessLogin, _ func()) {
+			if _, err := l.cancel(loginOwner, login.id); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"cancelled, under a pseudo-terminal": {"forksterminal", func(l *harnessLogins, login *harnessLogin, _ func()) {
+			if _, err := l.cancel(loginOwner, login.id); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"stopped at its limit": {"forks", func(_ *harnessLogins, login *harnessLogin, limit func()) {
+			limit()
+			loginEnded(t, login)
+		}},
+		"ended as the service stops": {"forks", func(l *harnessLogins, _ *harnessLogin, _ func()) { l.stop() }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			logins := standInLogins(t)
+			var limit func()
+			logins.after = func(_ time.Duration, f func()) {
+				if limit == nil {
+					limit = f
+				}
+			}
+			login, child := loginForked(t, logins, c.harness)
+			c.end(logins, login, limit)
+			if !processGone(login.pid) || !processGone(child) {
+				t.Errorf("the command, PID %d, or its child, PID %d, is still there", login.pid, child)
+				_ = syscall.Kill(child, syscall.SIGKILL)
+			}
+		})
+	}
+}
+
+// TestAHarnessSignInAtItsLimitHasNoTextAtOnce: at the limit the sign-in's
+// text is gone and it takes no line, at once and for good, however long its
+// command takes to end and whatever it still prints.
+func TestAHarnessSignInAtItsLimitHasNoTextAtOnce(t *testing.T) {
+	logins := standInLogins(t)
+	logins.grace = 300 * time.Millisecond
+	var limit func()
+	logins.after = func(_ time.Duration, f func()) {
+		if limit == nil {
+			limit = f
+		}
+	}
+	login := loginStarted(t, logins, "stubborn", false)
+	until(t, "the command prints its first line", func() bool { return strings.Contains(loginText(login), "STANDIN-DEVICE") })
+	limit()
+	// The command has been asked to end and has not: it prints again.
+	if state, _ := login.standing(); state != awid.HarnessLoginStopped {
+		t.Fatalf("at its limit, with its command still running, the sign-in is %s", state)
+	}
+	if text := loginText(login); text != "" {
+		t.Fatalf("at its limit the sign-in still has text: %q", text)
+	}
+	_, err := logins.input(loginOwner, login.id, []byte("line"))
+	loginRefused(t, err, awid.MachineActLoginEnded, "a line at the limit")
+	_, err = logins.cancel(loginOwner, login.id)
+	loginRefused(t, err, awid.MachineActLoginEnded, "a cancel at the limit")
+	// While its command is still there, the harness takes no other sign-in.
+	if !processGone(login.pid) {
+		_, err = logins.start(t.Context(), loginOwner, "stubborn", "account", true)
+		loginRefused(t, err, awid.MachineActLoginInProgress, "a sign-in while the stopped command still runs")
+	}
+	loginEnded(t, login)
+	if text := loginText(login); text != "" {
+		t.Fatalf("what the command printed after its limit was kept: %q", text)
+	}
+	if state, signedIn := login.standing(); state != awid.HarnessLoginStopped || signedIn == nil || *signedIn || !processGone(login.pid) {
+		t.Fatalf("once ended, the stopped sign-in is %s, %v", state, signedIn)
 	}
 }
