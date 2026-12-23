@@ -163,8 +163,6 @@ func dispatchFrameworkCommand(root *cobra.Command, args []string) (int, bool, er
 		}
 		owner = &permanentForegroundStartup{Verb: verb, Target: frameworkArgs[0], Home: *globals.identityHome}
 	}
-<<<<<<< HEAD
-=======
 	if owner == nil {
 		// An agent started on a machine since removed: aweb says so before
 		// the framework, which knows nothing of machines (aweb-aehv).
@@ -173,20 +171,14 @@ func dispatchFrameworkCommand(root *cobra.Command, args []string) (int, bool, er
 			return exit, true, err
 		}
 	}
->>>>>>> origin/one-organisation
 	if verb == "spawn" {
 		parsed, err := parseForThreadArgs(frameworkArgs, globals.json)
 		if err != nil {
 			return 1, true, err
 		}
 		if parsed.present {
-<<<<<<< HEAD
 			// This fork's --for-thread runs the framework itself, and does
 			// not carry a permanent spawn's foreground startup.
-=======
-			// --for-thread runs the framework itself, and does not carry a
-			// permanent spawn's foreground startup.
->>>>>>> origin/one-organisation
 			if owner != nil {
 				return 1, true, usage("--for-thread cannot be given with --identity-home before spawn")
 			}
