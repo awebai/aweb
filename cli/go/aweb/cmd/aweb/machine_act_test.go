@@ -680,6 +680,44 @@ func TestAMachineDescribesWhatItRunsAndOffers(t *testing.T) {
 		t.Fatalf("after the second described %v", later)
 	}
 
+	// A preview the framework did not answer is not a harness it refuses:
+	// nothing is described, no further preview is started, and nothing is
+	// kept for the next describe. So is a refusal that is not about the
+	// launch.
+	asks := func() string {
+		t.Helper()
+		asked, err := os.ReadFile(filepath.Join(w.answers, "previews"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(filepath.Join(w.answers, "previews")); err != nil {
+			t.Fatal(err)
+		}
+		return string(asked)
+	}
+	asks()
+	for name, unanswered := range map[string]string{
+		"gave no answer":                 "not JSON\n",
+		"refused for another reason":     `{"schemaVersion":1,"ok":false,"error":{"code":"E_WORKSPACE_SCHEMA","message":"broken"}}` + "\n",
+		"said neither taken nor why not": `{"schemaVersion":1,"ok":false}` + "\n",
+	} {
+		clock = clock.Add(2 * time.Second)
+		writeFileMode(t, filepath.Join(w.answers, "preview-developer-pi.json"), unanswered, 0o644)
+		if answer, _ := w.describes(ctx); answer.Outcome != awid.MachineActFailed || answer.Code != awid.MachineActStatusUnavailable || answer.Sealed != "" {
+			t.Fatalf("with a preview that %s answered %+v", name, answer)
+		}
+		if asked := asks(); asked != "developer codex\ndeveloper pi\n" {
+			t.Fatalf("after a preview that %s the machine asked %q", name, asked)
+		}
+	}
+	if err := os.Remove(filepath.Join(w.answers, "preview-developer-pi.json")); err != nil {
+		t.Fatal(err)
+	}
+	clock = clock.Add(2 * time.Second)
+	if _, whole := w.describes(ctx); !reflect.DeepEqual(whole["souls"], want["souls"]) {
+		t.Fatalf("once every preview answers described the souls %v", whole["souls"])
+	}
+
 	// A status that cannot be read is not "no agents".
 	clock = clock.Add(2 * time.Second)
 	writeFileMode(t, filepath.Join(w.answers, "status.json"), "not JSON\n", 0o644)

@@ -241,6 +241,9 @@ canonical JSON before sealing:
   it. So a harness is left out when the command the framework would run for
   it is not there, by the machine's launch configurations where they name
   one, and when the soul names a launch configuration of another harness.
+  Only the framework's refusal of the launch leaves a harness out: a
+  preview that does not answer, or fails for another reason, makes the
+  whole describe `failed`/`status_unavailable`, never a shorter list.
   Whether a harness is signed in is `harness.login.status`'s to say, not
   this list's. A soul whose own harness the framework does not know is
   listed with none. The list is advice: `agent.start` checks again.

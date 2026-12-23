@@ -795,6 +795,13 @@ func (m *machineActs) description(ctx context.Context, machine string) ([]byte, 
 	return text, ""
 }
 
+// launchRefusal reports whether code is the framework's refusal of a launch
+// itself: of its harness, its launch configuration, the command it would
+// run or the model it names.
+func launchRefusal(code string) bool {
+	return strings.HasPrefix(code, "E_LAUNCH_") || slices.Contains([]string{"E_HARNESS_UNAVAILABLE", "E_UNSUPPORTED_HARNESS", "E_MODEL_UNKNOWN", "E_CLAUDE_CONFIG_REMOVED"}, code)
+}
+
 // souls is the souls the framework offers in the organisation's directory,
 // by name, each with the teams that offer it there and the harnesses a start
 // of it takes here, as the framework's own preview of that start says: so
@@ -843,8 +850,18 @@ func (m *machineActs) souls(ctx context.Context) ([]any, bool) {
 		if slices.Contains(kernel.Harnesses, own) {
 			others := slices.DeleteFunc(slices.Clone(kernel.Harnesses), func(harness string) bool { return harness == own })
 			for _, harness := range append([]string{own}, others...) {
-				if m.runFramework(ctx, "spawn", soul.Name, "--harness", harness, "--preview", "--json").OK {
+				// Only the framework's word leaves a harness out: its
+				// refusal of this launch. A preview that did not answer in
+				// time, or failed for another reason, says nothing of the
+				// harness, so nothing is described and no more are asked.
+				preview := m.runFramework(ctx, "spawn", soul.Name, "--harness", harness, "--preview", "--json")
+				switch {
+				case ctx.Err() != nil:
+					return nil, false
+				case preview.OK:
 					harnesses = append(harnesses, harness)
+				case preview.Error == nil || !launchRefusal(preview.Error.Code):
+					return nil, false
 				}
 			}
 		}
