@@ -31,14 +31,20 @@ const endLeftover = (pid) => { if (pid) { try { process.kill(pid, "SIGKILL"); } 
 // A sleep left working in "$1", not this process's child: the subshell is reparented when sh exits.
 // $! is known before the subshell has entered "$1", and sleep is exec'd after the cd, so sh prints the
 // pid only once ps names the process sleep: a scan run straight after finds it, however loaded the host.
-// A subshell that ends first (no "$1"), or is not sleep after $2 polls of 10 ms (1000 by default), is a
-// setup failure: sh kills it, says so and exits 1, which execFileSync throws, and no pid is published.
+// A subshell that ends first (no "$1": gone, or a zombie on Linux) is reported as ended, with no
+// signal: it is not this sh's to signal any more. One still running but not sleep after $2 polls of
+// 10 ms (1000 by default) is killed only if ps still shows it, and waited for. Either way sh says so
+// on stderr and exits 1, which execFileSync throws, and no pid is published.
 const LEAVE_SLEEP = `d=$1; n=\${2:-1000}; (cd "$d" && exec sleep 600) >/dev/null 2>&1 & p=$!; i=0
 while [ $i -lt $n ]; do
-  case "$(ps -o stat=,comm= -p $p 2>/dev/null)" in ""|*Z*) break ;; *[[:space:]]sleep) echo $p; exit 0 ;; esac
+  case "$(ps -o stat=,comm= -p $p 2>/dev/null)" in
+    ""|*Z*) wait $p 2>/dev/null; echo "the leftover sleep ended before it started in $d" >&2; exit 1 ;;
+    *[[:space:]]sleep) echo $p; exit 0 ;;
+  esac
   sleep 0.01; i=$((i+1))
 done
-kill -9 $p 2>/dev/null; echo "the leftover sleep did not start in $d" >&2; exit 1`;
+case "$(ps -o stat= -p $p 2>/dev/null)" in ""|*Z*) ;; *) kill -9 $p 2>/dev/null ;; esac
+wait $p 2>/dev/null; echo "the leftover sleep did not start in $d within its polls" >&2; exit 1`;
 const leaveSleep = (cwd, polls) => Number(execFileSync("sh", ["-c", LEAVE_SLEEP, "sh", cwd, ...(polls === undefined ? [] : [String(polls)])], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim());
 
 test("#816 fixtureBase: under a long TMPDIR the base is a short /tmp directory, realpath'd once", () => {
@@ -145,12 +151,13 @@ test("#816 assertNoFixtureProcesses: fails naming a process left working in the 
 
 test("leaveSleep: a sleep that cannot start in its directory is a setup failure, and no pid is published", () => {
   const b = base("oats-n-");
-  assert.throws(() => leaveSleep(join(b, "missing")), (e) => e.status === 1 && e.stdout === "" && /did not start in/.test(e.stderr));
+  // The error path for a child that ended, which signals nothing: not the polls' path, which may kill.
+  assert.throws(() => leaveSleep(join(b, "missing")), (e) => e.status === 1 && e.stdout === "" && /ended before it started in/.test(e.stderr) && !/within its polls/.test(e.stderr));
 });
 
 test("leaveSleep: a sleep not seen running before the polls run out is a setup failure, and the child is ended", () => {
   const b = base("oats-w-");
-  assert.throws(() => leaveSleep(b, 0), (e) => e.status === 1 && e.stdout === "" && /did not start in/.test(e.stderr));
+  assert.throws(() => leaveSleep(b, 0), (e) => e.status === 1 && e.stdout === "" && /did not start in .* within its polls/.test(e.stderr));
   assertNoFixtureProcesses(b);
 });
 
