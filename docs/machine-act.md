@@ -221,8 +221,7 @@ service answered it with a wait and the start gave up, or the same request
 sent again was refused, which says nothing of what the first send did. The
 start then answers `failed`, `seat_admission_unsettled`, whatever code the
 last answer carried. The seat's home is kept, as the framework keeps it,
-and holds its name on this machine: a start of that name is `name_taken`
-until the home is retired.
+and holds its name on this machine (below, "What a failed start left").
 
 | `code` | The service's reason | Starting again |
 | --- | --- | --- |
@@ -237,6 +236,47 @@ until the home is retired.
 | `team_not_in_service_custody` | the service does not hold the team's key | the same answer: the holder of the team's key admits its seats |
 | `malformed`, `possession_unproved` | the service could not accept what the seat's client sent it | the same answer: a defect of the client, to report |
 | `admission_refused` | the client's own code, not the service's: the service answered the seat's admission as refused, and the client does not pass its reason on | a new start is a new invitation and a new admission: the same answer while its cause holds |
+
+#### What a failed start left
+
+When the framework's start has failed and no code of the seat's answers
+it, the machine reads the framework's status once more and answers `failed`
+with what is there:
+
+| `code` | What is left | Starting again |
+| --- | --- | --- |
+| `start_left_nothing` | nothing: a step of the start failed after it began, as the seat's connect to the team's server after the service admitted it, and the framework took the start back whole, the seat's leave of the team at the service with it | can succeed as it is |
+| `seat_not_released` | the home, which holds the name: the seat is a member of the team and has not been removed from it, as when the service answered its leave pending or did not answer | succeeds once the seat is no longer a member; until then the same answer |
+| `seat_admission_unsettled` | the home, which holds the name: the seat's request to the service has no final answer (above) | succeeds once the service gives that request a final answer; until then the same answer |
+| `start_home_kept` | the home, which holds the name, for a reason the machine has no code for | the same answer while the reason holds; the machine's log has the framework's words |
+
+A framework's code other than `E_REQUIRED_HOOK_FAILED`, with nothing left,
+is the answer as before, and so is any code when the status could not be
+read.
+
+A home is "kept" when the framework's status lists it with
+`rollbackIncomplete`: its rollback, or a retire of it, could not complete.
+The reason is the one the seat's retire gave the framework there
+(`seat_member`, `seat_admission_unsettled`). For a home its failed start
+left the machine writes a record, `<name>.json` of mode 0600 in a directory
+of its own beside the acts it has seen: the act's `request_id`, the name
+and the `binding_id` of the seat the home was made with.
+
+A start of a name whose home is kept first clears that home, with the
+framework's own `retire`, when all of these hold, and otherwise is
+`refused`, `name_taken`, and runs nothing:
+
+- the machine has its record of that name, and the record's `binding_id` is
+  that of the home's seat;
+- that seat is the machine's own;
+- the framework says the home never ran.
+
+So a home of an agent that ever ran, one a person stopped and one the
+machine has no record for are never removed by a start. When the retire
+completes the home is gone and the start goes on as a new start. When it
+cannot, nothing is removed, no start is run, and the answer is `failed`
+with the code above of what still holds the name. Nobody runs a command on
+the machine for this: the owner's next start asks again.
 
 ### `agent.stop`
 
@@ -306,7 +346,8 @@ canonical JSON before sealing:
 `code` and `check` match `^[A-Za-z][A-Za-z0-9_]{0,63}$`. A failure's code is
 the machine's own (`interrupted`, `not_launched`, `framework_unanswered`,
 `status_unavailable`, `too_large`, `start_unexplained`,
-`seat_admission_unsettled`) or the framework's, as it gives it, such as
+`seat_admission_unsettled`, `start_left_nothing`, `seat_not_released`,
+`start_home_kept`) or the framework's, as it gives it, such as
 `E_SPAWN_INCOMPLETE`. An `act_malformed` answer to bytes the machine could not
 read has no `request_id`.
 

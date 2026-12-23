@@ -57,6 +57,35 @@ type frameworkActs struct {
 	hostedStart func(name string) signedMachineAct
 }
 
+// spawnOn is the framework's spawn of name on a hosted start's act, as the
+// machine hands it, up to the session: what it printed, its exit and what
+// the seat's accept left beside the act.
+func (f frameworkActs) spawnOn(name string) (out []byte, exit int, left string) {
+	t, a := f.a.t, f.a
+	t.Helper()
+	signed := f.hostedStart(name)
+	act, err := awid.ReadMachineAct([]byte(awid.MachineActPrefix + signed.Act))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, fresh, err := a.acts.see(act); err != nil || !fresh {
+		t.Fatalf("see the act: %v %v", fresh, err)
+	}
+	file, err := a.acts.hand(act, signed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, errOut, exit, err := captureFramework(f.ctx, f.framework, f.w.directory, nil, "spawn", "reviewer", "--name", name, "--harness", "claude", "--team", "product", "--no-launch", "--owner-act", file, "--json")
+	if err != nil {
+		t.Fatalf("spawn %s: %v %s", name, err, errOut)
+	}
+	code, err := os.ReadFile(seatRefusalPath(file))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	return out, exit, string(code)
+}
+
 func newFrameworkActs(t *testing.T) frameworkActs {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
@@ -251,6 +280,13 @@ func newFrameworkActs(t *testing.T) frameworkActs {
 		defer done()
 		return teamMembershipIssuer{TeamID: a.team(), Key: controller.key, Registry: controller.registry, RegistryURL: controller.pin}.issue(ctx,
 			awid.TeamCertificateFields{MemberDIDKey: seatKey, Alias: name, IdentityScope: awid.IdentityModeLocal})
+	}, func(ctx context.Context, certificateID string) error {
+		controller, _, done, err := founderTeam(ctx, w.domain, "product")
+		if err != nil {
+			return err
+		}
+		defer done()
+		return controller.registry.RevokeCertificate(ctx, controller.pin, w.domain, "product", certificateID, controller.key)
 	})
 	hostedStart := func(name string) signedMachineAct {
 		t.Helper()
@@ -514,33 +550,7 @@ func TestAStartWhoseSeatIsNotAdmittedLeavesItsNameFree(t *testing.T) {
 	home := func(name string) string {
 		return filepath.Join(w.directory, "agents", "reviewer", "instances", name)
 	}
-	// spawnOn is the framework's spawn of name on a hosted start's act, as
-	// the machine hands it, up to the session: what it printed, its exit and
-	// what the seat's accept left beside the act.
-	spawnOn := func(name string) (out []byte, exit int, left string) {
-		t.Helper()
-		signed := f.hostedStart(name)
-		act, err := awid.ReadMachineAct([]byte(awid.MachineActPrefix + signed.Act))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, fresh, err := a.acts.see(act); err != nil || !fresh {
-			t.Fatalf("see the act: %v %v", fresh, err)
-		}
-		file, err := a.acts.hand(act, signed)
-		if err != nil {
-			t.Fatal(err)
-		}
-		out, errOut, exit, err := captureFramework(ctx, f.framework, w.directory, nil, "spawn", "reviewer", "--name", name, "--harness", "claude", "--team", "product", "--no-launch", "--owner-act", file, "--json")
-		if err != nil {
-			t.Fatalf("spawn %s: %v %s", name, err, errOut)
-		}
-		code, err := os.ReadFile(seatRefusalPath(file))
-		if err != nil && !os.IsNotExist(err) {
-			t.Fatal(err)
-		}
-		return out, exit, string(code)
-	}
+	spawnOn := f.spawnOn
 	for _, refused := range []struct {
 		name string
 		hostedSeatRefusal
@@ -625,4 +635,110 @@ func TestAStartWhoseSeatIsNotAdmittedLeavesItsNameFree(t *testing.T) {
 	if !reflect.DeepEqual(service.seats(), admitted) {
 		t.Fatalf("a seat refused after a wait: the service admitted %v", service.seats())
 	}
+}
+
+// TestAStartThatFailedAfterItsSeatWasAdmitted: a start in a team whose key a
+// service holds, whose seat the service admits and whose connect to the
+// team's server then fails. The framework takes the start back, and the
+// seat leaves the team at the service. When the service completes the leave
+// nothing is left, the machine says so, and the next start of that name is
+// admitted. When the service answers the leave pending the framework keeps
+// the home: the machine says what holds the name, a Start of that name runs
+// the framework's retire and says the same while the leave is pending, and
+// once the service has completed it the retire clears the home and the
+// start goes on.
+func TestAStartThatFailedAfterItsSeatWasAdmitted(t *testing.T) {
+	f := newFrameworkActs(t)
+	ctx, w, a, service, agents := f.ctx, f.w, f.a, f.service, f.agents
+	home := func(name string) string {
+		return filepath.Join(w.directory, "agents", "reviewer", "instances", name)
+	}
+	// fails is a start of name whose seat is admitted and cannot connect.
+	// With no tmux the machine's own start stops at its session before any
+	// hook: the framework's spawn, to the session.
+	fails := func(name, code string) {
+		t.Helper()
+		admitted := service.seats()
+		service.connectDown.Store(true)
+		defer service.connectDown.Store(false)
+		if f.tmux == "" {
+			if out, exit, left := f.spawnOn(name); exit == 0 || !strings.Contains(string(out), `"E_REQUIRED_HOOK_FAILED"`) || left != "" {
+				t.Fatalf("a start of %s that could not connect: exit %d, left %q, %s", name, exit, left, out)
+			}
+		} else {
+			f.is("a start of "+name+" that could not connect", a.asks(ctx, f.hostedStart(name)), awid.MachineActFailed, code)
+		}
+		if seats := service.seats(); !reflect.DeepEqual(seats, append(admitted, name)) {
+			t.Fatalf("a start of %s that could not connect: the service admitted %v", name, seats)
+		}
+	}
+
+	// The service completes the leave: nothing is left.
+	fails("rev-4", machineActStartLeftNothing)
+	if _, err := os.Stat(home("rev-4")); !os.IsNotExist(err) {
+		t.Fatalf("a start taken back whole left its home (%v)", err)
+	}
+	if left, ok := a.acts.agent(ctx, "rev-4"); !ok || left != nil {
+		t.Fatalf("a start taken back whole: the framework lists %+v (%v)", left, ok)
+	}
+	if f.tmux == "" {
+		if out, exit, left := f.spawnOn("rev-4"); exit != 0 || left != "" {
+			t.Fatalf("the next start of a name taken back whole: exit %d, left %q, %s", exit, left, out)
+		}
+	} else {
+		f.is("the next start of a name taken back whole", a.asks(ctx, f.hostedStart("rev-4")), awid.MachineActStarted, "")
+		f.is("a stop of rev-4", f.stopAgent("rev-4"), awid.MachineActStopped, "")
+	}
+
+	// The service answers the leave pending: the framework keeps the home.
+	const name = "rev-5"
+	record := a.acts.keptPath(name)
+	service.leavePending(true)
+	fails(name, machineActSeatNotReleased)
+	kept, ok := a.acts.agent(ctx, name)
+	if !ok || kept == nil || kept.Kept == nil || heldBy(kept) != machineActSeatNotReleased {
+		t.Fatalf("a start whose seat's leave is pending: the framework lists %+v (%v)", kept, ok)
+	}
+	if f.tmux == "" {
+		// What the machine's start does with what the framework's left.
+		if err := a.acts.keepHome("the-start", kept); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !a.acts.ownFailedStart(kept, a.machineID) {
+		t.Fatalf("the home a failed start of the machine's left is not its own: %+v, record %s", kept.Kept, record)
+	}
+	// A Start of that name while the leave is pending: the framework's
+	// retire, which cannot complete, and nothing else.
+	admitted := service.seats()
+	f.is("a start over a home whose seat's leave is pending", a.asks(ctx, f.hostedStart(name)), awid.MachineActFailed, machineActSeatNotReleased)
+	if _, err := os.Stat(home(name)); err != nil {
+		t.Fatalf("a home whose seat's leave is pending is not kept: %v", err)
+	}
+	if _, err := os.Lstat(record); err != nil || !reflect.DeepEqual(service.seats(), admitted) {
+		t.Fatalf("a start over a home whose seat's leave is pending: record %v, the service admitted %v", err, service.seats())
+	}
+	// The service completes the leave: the retire clears the home, and the
+	// start goes on as new.
+	service.leavePending(false)
+	answer := a.asks(ctx, f.hostedStart(name))
+	if f.tmux == "" {
+		// With no tmux the start that follows stops at its session.
+		if _, err := os.Lstat(record); !os.IsNotExist(err) || answer.Code == machineActSeatNotReleased || answer.Code == awid.MachineActNameTaken {
+			t.Fatalf("a start over a home whose seat has left: answered %+v, record %v", answer, err)
+		}
+		if left, ok := a.acts.agent(ctx, name); !ok || (left != nil && left.Kept != nil) {
+			t.Fatalf("a start over a home whose seat has left: the framework lists %+v (%v)", left, ok)
+		}
+		t.Logf("with no tmux the start that followed the retire answered %s %s", answer.Outcome, answer.Code)
+		return
+	}
+	f.is("a start over a home whose seat has left", answer, awid.MachineActStarted, "")
+	if running, there := agents()[name]; !there || !running {
+		t.Fatalf("a start over a home whose seat has left: the framework lists %v", agents())
+	}
+	if _, err := os.Lstat(record); !os.IsNotExist(err) {
+		t.Fatalf("the record of a home that is gone remains (%v)", err)
+	}
+	f.is("a stop of "+name, f.stopAgent(name), awid.MachineActStopped, "")
 }

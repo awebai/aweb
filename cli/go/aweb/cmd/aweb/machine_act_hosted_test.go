@@ -48,6 +48,22 @@ type hostedSeatService struct {
 	admitted []string
 	// refusals are what the next accepts are answered with, in order.
 	refusals []hostedSeatRefusal
+	// revoke revokes a certificate with the team's key, and certificates
+	// are those it admitted seats with. While leavesPending, a leave is
+	// recorded and answered pending, and revokes nothing.
+	revoke        func(ctx context.Context, certificateID string) error
+	certificates  map[string]bool
+	leavesPending bool
+	// connectDown has the server behind it answer no seat's connect.
+	connectDown atomic.Bool
+}
+
+// leavePending sets whether the service answers a leave pending, without
+// revoking, or completes it.
+func (s *hostedSeatService) leavePending(pending bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.leavesPending = pending
 }
 
 type hostedSeatRefusal struct {
@@ -73,13 +89,21 @@ type hostedSeatInvitation struct {
 // started for (AW_COMMAND_SERVER_PUBLIC_ORIGIN), until the test ends.
 func newHostedSeatService(t *testing.T) *hostedSeatService {
 	t.Helper()
-	s := &hostedSeatService{t: t, given: map[string]*hostedSeatInvitation{}}
+	s := &hostedSeatService{t: t, given: map[string]*hostedSeatInvitation{}, certificates: map[string]bool{}}
 	origin := eventsProxyServing(t, func(rw http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/spawn/agent-invitations/inspect":
 			s.answer(rw, r, s.inspect)
 		case "/api/v1/spawn/agent-invitations/accept":
 			s.answer(rw, r, s.accept)
+		case "/api/v1/spawn/agent-leave":
+			s.answer(rw, r, s.leave)
+		case "/api/v1/connect":
+			if s.connectDown.Load() {
+				http.Error(rw, `{"detail":"down"}`, http.StatusServiceUnavailable)
+				return
+			}
+			fallthrough
 		default:
 			rest := s.rest.Load()
 			if rest == nil {
@@ -110,10 +134,28 @@ func (s *hostedSeatService) inFrontOf(listener string) {
 
 // holds gives the service a team's key, and the machine whose owner's
 // starts it gives invitations with.
-func (s *hostedSeatService) holds(team, machine, machineKey, owner string, admit func(ctx context.Context, seatKey, name string) (*awid.TeamCertificate, error)) {
+func (s *hostedSeatService) holds(team, machine, machineKey, owner string, admit func(ctx context.Context, seatKey, name string) (*awid.TeamCertificate, error), revoke func(ctx context.Context, certificateID string) error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.team, s.machine, s.machineKey, s.owner, s.admit = team, machine, machineKey, owner, admit
+	s.team, s.machine, s.machineKey, s.owner, s.admit, s.revoke = team, machine, machineKey, owner, admit, revoke
+}
+
+// leave answers a seat's leave of the team, by the certificate the service
+// admitted it with: left, once the team's key has revoked it, or pending.
+func (s *hostedSeatService) leave(ctx context.Context, body map[string]any) (int, map[string]any) {
+	team, _ := body["team_id"].(string)
+	id, _ := body["certificate_id"].(string)
+	switch {
+	case team != s.team || !s.certificates[id]:
+		return refusedSeat(http.StatusNotFound, "not_a_member")
+	case s.leavesPending:
+		return http.StatusAccepted, map[string]any{"state": "pending"}
+	}
+	if err := s.revoke(ctx, id); err != nil {
+		s.t.Errorf("the service could not revoke %s: %v", id, err)
+		return refusedSeat(http.StatusServiceUnavailable, "evidence_unavailable")
+	}
+	return http.StatusOK, map[string]any{"state": "left", "certificate_id": id}
 }
 
 // invite gives the invitation of the act request, a start of name.
@@ -244,6 +286,7 @@ func (s *hostedSeatService) accept(ctx context.Context, body map[string]any) (in
 	}
 	invitation.seat = seat
 	s.admitted = append(s.admitted, name)
+	s.certificates[cert.CertificateID] = true
 	return http.StatusOK, map[string]any{
 		"status": "admitted", "invite_id": invitation.id, "admission_id": hostedSeatUUID(s.t), "certificate_id": cert.CertificateID,
 		"team_id": s.team, "server_url": s.base, "subject_id": seat, "subject_did_key": seat, "identity_scope": "local", "alias": name,

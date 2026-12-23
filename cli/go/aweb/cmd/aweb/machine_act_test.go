@@ -69,7 +69,7 @@ func actFramework(t *testing.T, answers, ran string) string {
 		"status) echo status >> '"+answers+"/reads'; /bin/cat '"+answers+"/status.json' ;;\n"+
 		"souls) echo souls >> '"+answers+"/reads'; /bin/cat '"+answers+"/souls.json' ;;\n"+
 		"--version) /bin/cat '"+answers+"/version.json' ;;\n"+
-		"spawn|start|stop)\n"+
+		"spawn|start|stop|retire)\n"+
 		"  line=\"$(pwd -P):\"; handed=\n"+
 		"  for arg in \"$@\"; do\n"+
 		"    if [ -n \"$handed\" ]; then /bin/cp \"$arg\" '"+answers+"/handed.json'; /bin/ls -l \"$arg\" | /usr/bin/cut -c1-10 > '"+answers+"/handed.mode'\n"+
@@ -82,7 +82,9 @@ func actFramework(t *testing.T, answers, ran string) string {
 		"    line=\"$line $arg\"\n"+
 		"  done\n"+
 		"  echo \"$line\" >> '"+ran+"'\n"+
-		"  /bin/cat \""+answers+"/$1.json\"\n"+
+		// What the status lists once the verb has run, when the test says.
+		"  [ -f \""+answers+"/$1.then-status.json\" ] && /bin/cp \""+answers+"/$1.then-status.json\" '"+answers+"/status.json'\n"+
+		"  [ -f \""+answers+"/$1.json\" ] && /bin/cat \""+answers+"/$1.json\"\n"+
 		"  [ -f \""+answers+"/$1.exit\" ] && exit \"$(/bin/cat \""+answers+"/$1.exit\")\"\n"+
 		"  exit 0 ;;\n"+
 		"*) exit 9 ;;\n"+
@@ -168,7 +170,34 @@ func (w *actWorld) refuses(verb, code string) {
 // status makes the framework's status list instances.
 func (w *actWorld) status(instances ...map[string]any) {
 	w.t.Helper()
-	w.answer("status.json", map[string]any{"agents": []any{map[string]any{"name": "developer", "instances": instances}}})
+	w.answer("status.json", listing(instances...))
+}
+
+// then makes the framework's status list instances once verb has run.
+func (w *actWorld) then(verb string, instances ...map[string]any) {
+	w.t.Helper()
+	w.answer(verb+".then-status.json", listing(instances...))
+	w.t.Cleanup(func() { _ = os.Remove(filepath.Join(w.answers, verb+".then-status.json")) })
+}
+
+func listing(instances ...map[string]any) map[string]any {
+	if instances == nil {
+		instances = []map[string]any{}
+	}
+	return map[string]any{"agents": []any{map[string]any{"name": "developer", "instances": instances}}}
+}
+
+// kept is the status row of a home the framework kept when a start or a
+// retire of it did not complete: its seat is machine's, under binding, the
+// seat's retire said reason, and launched is whether it ever ran.
+func kept(machine, name, binding, reason string, launched bool) map[string]any {
+	left := map[string]any{"instance": name, "cleanup": map[string]any{"version": 1, "launched": launched,
+		"capabilityMeta": map[string]any{"aweb.messaging": map[string]any{"v": 1, "binding": map[string]any{
+			"binding_id": binding, "issuer": map[string]any{"id": machine}}}}}}
+	if reason != "" {
+		left["compensationReported"] = map[string]any{"aweb.messaging": map[string]any{"retired": false, "reason": reason}}
+	}
+	return map[string]any{"instance": name, "running": false, "liveState": "failed", "rollbackIncomplete": left}
 }
 
 // stopped is the framework's stop receipt for name.
@@ -534,8 +563,8 @@ func TestAStartSaysWhyItsSeatWasNotAdmitted(t *testing.T) {
 	if err := os.RemoveAll(entry); err != nil {
 		t.Fatal(err)
 	}
-	// A start that left nothing fails by the framework's code, as before.
-	if answer := w.asks(ctx, w.signed(w.ownerKey, w.start(nil))); answer.Outcome != awid.MachineActFailed || answer.Code != "E_REQUIRED_HOOK_FAILED" {
+	// A start that left nothing, no home either, says so.
+	if answer := w.asks(ctx, w.signed(w.ownerKey, w.start(nil))); answer.Outcome != awid.MachineActFailed || answer.Code != machineActStartLeftNothing {
 		t.Fatalf("a start that left nothing: answered %+v", answer)
 	}
 	// What a start that worked left is nothing to the machine.
@@ -1051,4 +1080,159 @@ func TestAMachineMakesTheDirectoryItsOwnersFirstStartRunsIn(t *testing.T) {
 			t.Fatalf("the person's definition is now %q, %v", held, err)
 		}
 	})
+}
+
+// TestAFailedStartSaysWhatItLeft: after a start that failed the machine
+// looks at what is there. Nothing left answers that pressing Start again can
+// work; a home the framework kept answers what holds its name, and the
+// machine records that the home is its own failed start's.
+func TestAFailedStartSaysWhatItLeft(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	w := newActWorld(t, ctx)
+	failed := func(what, code string, answer awid.MachineActAnswer) {
+		t.Helper()
+		if answer.Outcome != awid.MachineActFailed || answer.Code != code {
+			t.Fatalf("a start that left %s: answered %+v, want failed %s", what, answer, code)
+		}
+	}
+	records := func() []string {
+		t.Helper()
+		entries, err := os.ReadDir(w.acts.keptDir())
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, entry := range entries {
+			names = append(names, entry.Name())
+		}
+		return names
+	}
+	w.refuses("spawn", "E_REQUIRED_HOOK_FAILED")
+	failed("nothing", machineActStartLeftNothing, w.asks(ctx, w.signed(w.ownerKey, w.start(nil))))
+	if held := records(); held != nil {
+		t.Fatalf("a start that left nothing is recorded as %v", held)
+	}
+	// Another code of the framework's with nothing left is given as it is.
+	w.refuses("spawn", "E_SOUL_UNREADABLE")
+	failed("nothing, by the framework's own code", "E_SOUL_UNREADABLE", w.asks(ctx, w.signed(w.ownerKey, w.start(nil))))
+	w.refuses("spawn", "E_REQUIRED_HOOK_FAILED")
+	for reason, code := range map[string]string{
+		"seat_member":              machineActSeatNotReleased,
+		"seat_admission_unsettled": machineActSeatUnsettled,
+		"something-new":            machineActStartHomeKept,
+		"":                         machineActStartHomeKept,
+	} {
+		w.status()
+		w.then("spawn", kept(w.machineID, "dev-1", "binding-1", reason, false))
+		act := w.start(nil)
+		failed("a home kept for "+reason, code, w.asks(ctx, w.signed(w.ownerKey, act)))
+		path := filepath.Join(w.acts.keptDir(), "dev-1.json")
+		data, err := readSeatBindingPrivateFileBytes(path, 4096)
+		var record keptStart
+		if err != nil || json.Unmarshal(data, &record) != nil || record.RequestID != act["request_id"] || record.Name != "dev-1" || record.BindingID != "binding-1" {
+			t.Fatalf("the record of a home kept for %q is %s (%v)", reason, data, err)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The seat's own word, where it left one, is still the answer, and the
+	// home it names kept is recorded all the same.
+	w.status()
+	w.then("spawn", kept(w.machineID, "dev-1", "binding-1", "seat_admission_unsettled", false))
+	writeFileMode(t, filepath.Join(w.answers, "seat-refusal"), machineActSeatUnsettled+"\n", 0o600)
+	failed("its seat unsettled", machineActSeatUnsettled, w.asks(ctx, w.signed(w.ownerKey, w.start(nil))))
+	if held := records(); !reflect.DeepEqual(held, []string{"dev-1.json"}) {
+		t.Fatalf("a start whose seat is unsettled is recorded as %v", held)
+	}
+}
+
+// TestAStartClearsOnlyTheHomeItsOwnFailedStartLeft: a Start of a name held by
+// the home of a start of this machine's that did not complete runs the
+// framework's retire of it first, and goes on as new when that completes.
+// When it cannot complete nothing else is run and the answer says what holds
+// the name. A home that ever ran, one a person stopped and one the machine
+// has no record for are left alone.
+func TestAStartClearsOnlyTheHomeItsOwnFailedStartLeft(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	w := newActWorld(t, ctx)
+	record := filepath.Join(w.acts.keptDir(), "dev-1.json")
+	// fails is a start of dev-1 that failed and left its home kept.
+	fails := func(binding string) {
+		t.Helper()
+		w.status()
+		w.refuses("spawn", "E_REQUIRED_HOOK_FAILED")
+		w.then("spawn", kept(w.machineID, "dev-1", binding, "seat_member", false))
+		if answer := w.asks(ctx, w.signed(w.ownerKey, w.start(nil))); answer.Outcome != awid.MachineActFailed || answer.Code != machineActSeatNotReleased {
+			t.Fatalf("a start that left its home: answered %+v", answer)
+		}
+		for _, name := range []string{"spawn.exit", "spawn.then-status.json"} {
+			if err := os.Remove(filepath.Join(w.answers, name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		w.answer("spawn.json", map[string]any{"schemaVersion": 1, "ok": true, "result": map[string]any{"launched": true}})
+		w.runs()
+	}
+	verbs := func() []string {
+		t.Helper()
+		var ran []string
+		for _, line := range w.runs() {
+			_, args, _ := strings.Cut(line, ": ")
+			ran = append(ran, strings.SplitN(args, " ", 3)[0]+" "+strings.SplitN(args, " ", 3)[1])
+		}
+		return ran
+	}
+	// The retire completes: the start goes on as new.
+	fails("binding-1")
+	w.then("retire")
+	if answer := w.asks(ctx, w.signed(w.ownerKey, w.start(nil))); answer.Outcome != awid.MachineActStarted {
+		t.Fatalf("a start over its own failed start's home: answered %+v", answer)
+	}
+	if ran := verbs(); !reflect.DeepEqual(ran, []string{"retire dev-1", "spawn developer"}) {
+		t.Fatalf("a start over its own failed start's home ran %q", ran)
+	}
+	if _, err := os.Lstat(record); !os.IsNotExist(err) {
+		t.Fatalf("the record of a home that is gone remains (%v)", err)
+	}
+	// The retire cannot complete: nothing else is run, the record stays,
+	// and the answer says what holds the name.
+	fails("binding-2")
+	w.then("retire", kept(w.machineID, "dev-1", "binding-2", "seat_admission_unsettled", false))
+	if answer := w.asks(ctx, w.signed(w.ownerKey, w.start(nil))); answer.Outcome != awid.MachineActFailed || answer.Code != machineActSeatUnsettled {
+		t.Fatalf("a start over a home whose retire cannot complete: answered %+v", answer)
+	}
+	if ran := verbs(); !reflect.DeepEqual(ran, []string{"retire dev-1"}) {
+		t.Fatalf("a start over a home whose retire cannot complete ran %q", ran)
+	}
+	if _, err := os.Lstat(record); err != nil {
+		t.Fatalf("the record of a home still kept: %v", err)
+	}
+	if err := os.Remove(filepath.Join(w.answers, "retire.then-status.json")); err != nil {
+		t.Fatal(err)
+	}
+	// Left alone, each with the machine's record of binding-2 in place:
+	alone := func(what string, row map[string]any, outcome, code string, ran []string) {
+		t.Helper()
+		w.status(row)
+		if answer := w.asks(ctx, w.signed(w.ownerKey, w.start(nil))); answer.Outcome != outcome || answer.Code != code {
+			t.Fatalf("a start over %s: answered %+v", what, answer)
+		}
+		if got := verbs(); !reflect.DeepEqual(got, ran) {
+			t.Fatalf("a start over %s ran %q", what, got)
+		}
+	}
+	alone("a home that ran", kept(w.machineID, "dev-1", "binding-2", "seat_member", true), awid.MachineActRefused, awid.MachineActNameTaken, nil)
+	alone("a home of another start", kept(w.machineID, "dev-1", "binding-3", "seat_member", false), awid.MachineActRefused, awid.MachineActNameTaken, nil)
+	alone("a home of another machine's seat", kept("did:aw:another", "dev-1", "binding-2", "seat_member", false), awid.MachineActRefused, awid.MachineActNameTaken, nil)
+	// An agent a person stopped has no kept home: it is started, never
+	// retired, whatever the machine recorded of its name.
+	alone("an agent a person stopped", w.here("dev-1", "developer", "codex", w.team(), false), awid.MachineActStarted, "", []string{"start dev-1"})
+	// And a kept home the machine has no record for.
+	if err := os.Remove(record); err != nil {
+		t.Fatal(err)
+	}
+	alone("a home it has no record for", kept(w.machineID, "dev-1", "binding-2", "seat_member", false), awid.MachineActRefused, awid.MachineActNameTaken, nil)
 }

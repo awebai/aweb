@@ -53,6 +53,14 @@ const (
 	// The start failed with its seat's request at the team's service and no
 	// final answer to it: the seat's home is kept, and holds its name.
 	machineActSeatUnsettled = "seat_admission_unsettled"
+	// The start failed and nothing of it is left: starting again can work.
+	machineActStartLeftNothing = "start_left_nothing"
+	// The start failed, its seat is a member of the team, and the seat's
+	// leave has not completed: its home is kept, and holds its name.
+	machineActSeatNotReleased = "seat_not_released"
+	// The start failed and the framework kept its home, which holds its
+	// name, for a reason that is neither of those.
+	machineActStartHomeKept = "start_home_kept"
 )
 
 // machineActSeatRefusals are the codes of why a team's service did not admit
@@ -450,24 +458,40 @@ func (m *machineActs) runFramework(ctx context.Context, args ...string) framewor
 	return answer
 }
 
-// agentHere is what the framework's status says of one agent.
+// seatHere is what the framework records of an agent's seat.
+type seatHere struct {
+	Messaging struct {
+		Binding struct {
+			ID     string `json:"binding_id"`
+			Issuer struct {
+				ID string `json:"id"`
+			} `json:"issuer"`
+			Team struct {
+				ID string `json:"id"`
+			} `json:"team"`
+		} `json:"binding"`
+	} `json:"aweb.messaging"`
+}
+
+// agentHere is what the framework's status says of one agent. Kept is set
+// for a home the framework kept when a start or a retire of it did not
+// complete: what the seat's retire said, whether the home ever ran, and the
+// seat it was made with.
 type agentHere struct {
-	Instance       string `json:"instance"`
-	Soul           string `json:"agent"`
-	Harness        string `json:"harness"`
-	Running        *bool  `json:"running"`
-	CapabilityMeta struct {
-		Messaging struct {
-			Binding struct {
-				Issuer struct {
-					ID string `json:"id"`
-				} `json:"issuer"`
-				Team struct {
-					ID string `json:"id"`
-				} `json:"team"`
-			} `json:"binding"`
-		} `json:"aweb.messaging"`
-	} `json:"capabilityMeta"`
+	Instance       string   `json:"instance"`
+	Soul           string   `json:"agent"`
+	Harness        string   `json:"harness"`
+	Running        *bool    `json:"running"`
+	CapabilityMeta seatHere `json:"capabilityMeta"`
+	Kept           *struct {
+		Said map[string]struct {
+			Reason string `json:"reason"`
+		} `json:"compensationReported"`
+		Cleanup struct {
+			Launched       *bool    `json:"launched"`
+			CapabilityMeta seatHere `json:"capabilityMeta"`
+		} `json:"cleanup"`
+	} `json:"rollbackIncomplete"`
 }
 
 // agents is every agent the framework's status lists in the organisation's
@@ -644,6 +668,31 @@ func (m *machineActs) startMembersAgent(ctx context.Context, act *awid.MachineAc
 	if !ok {
 		return awid.MachineActFailed, machineActUnanswered
 	}
+	if existing != nil && existing.Kept != nil {
+		// A home the framework kept holds the name. The machine clears it,
+		// with the framework's own retire, only when it is the home of a
+		// start of its own that did not complete; when that retire cannot
+		// complete nothing else is run, and what holds the name is said.
+		if !m.ownFailedStart(existing, act.Machine) {
+			return awid.MachineActRefused, awid.MachineActNameTaken
+		}
+		m.runFramework(ctx, "retire", name, "--json")
+		if existing, ok = m.agent(ctx, name); !ok {
+			return awid.MachineActFailed, machineActUnanswered
+		}
+		if existing != nil {
+			if existing.Kept == nil {
+				return awid.MachineActFailed, machineActUnanswered
+			}
+			return awid.MachineActFailed, heldBy(existing)
+		}
+	}
+	if existing == nil {
+		// No home of that name: no record of one kept is of any use.
+		if err := os.Remove(m.keptPath(name)); err != nil && !os.IsNotExist(err) {
+			m.logf("machine act: %v", err)
+		}
+	}
 	var started frameworkAnswer
 	switch {
 	case existing == nil:
@@ -663,6 +712,17 @@ func (m *machineActs) startMembersAgent(ctx context.Context, act *awid.MachineAc
 	var result struct {
 		Launched bool `json:"launched"`
 	}
+	// What a start that failed left: a home the framework kept is recorded
+	// as this start's, for the start of that name that clears it.
+	var left *agentHere
+	var looked bool
+	if started.Error != nil && existing == nil {
+		if left, looked = m.agent(ctx, name); left != nil && left.Kept != nil {
+			if err := m.keepHome(act.RequestID, left); err != nil {
+				m.logf("machine act: the home %s kept is not recorded: %v", name, err)
+			}
+		}
+	}
 	switch {
 	case started.Error != nil && machineActStartRefusals[started.Error.Code] != "":
 		return awid.MachineActRefused, machineActStartRefusals[started.Error.Code]
@@ -676,6 +736,13 @@ func (m *machineActs) startMembersAgent(ctx context.Context, act *awid.MachineAc
 			return awid.MachineActFailed, code
 		}
 		return awid.MachineActFailed, machineActStartUnexplained
+	case left != nil && left.Kept != nil:
+		return awid.MachineActFailed, heldBy(left)
+	case looked && left == nil && started.Error.Code == "E_REQUIRED_HOOK_FAILED":
+		// A hook of the start failed and the framework took the start
+		// back whole. A status that could not be read tells nothing: then
+		// the framework's code stands.
+		return awid.MachineActFailed, machineActStartLeftNothing
 	case started.Error != nil:
 		return failedBy(started.Error.Code)
 	case !started.OK || json.Unmarshal(started.Result, &result) != nil:
