@@ -13,6 +13,7 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/atomicfile"
 	"github.com/awebai/aw/aweb/internal/frameworkbundle"
+	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/awebai/aw/aweb/internal/wake"
 	"github.com/spf13/cobra"
@@ -208,6 +209,9 @@ type machineActLoop struct {
 
 	state wake.MachineActsStatus
 	acts  *machineActs
+	// logins is the sign-ins of harnesses the machine runs for its owner:
+	// in memory, for as long as the loop runs.
+	logins *harnessLogins
 	// given are the answers of the last call's acts, which the next call
 	// gives whether or not the machine keeps them.
 	given []signedAnswer
@@ -215,9 +219,58 @@ type machineActLoop struct {
 	// atOnce whether the last call was made without waiting.
 	failed time.Duration
 	atOnce bool
+	// keyAt is when the machine's encryption key is next prepared, keyFailed
+	// how long the loop waited after its publication last failed, and
+	// keyError why it is not published.
+	keyAt     time.Time
+	keyFailed time.Duration
+	keyError  string
+}
+
+// machineKeyChecked is how long a machine's published encryption key goes
+// unchecked: its assertion's renewal is tried no more than hourly.
+const machineKeyChecked = time.Hour
+
+// prepareKey makes the machine's own encryption key ready, to which its
+// owner's page seals a typed line: a machine made before machines had one is
+// given it, and it is published at the machine's registry and renewed, by
+// the steps of `aweb id encryption-key setup`. A publication that fails
+// leaves the key in the home and is tried again, after one second and then
+// twice as long each time, up to five minutes; meanwhile every act but an
+// input is answered as before.
+func (l *machineActLoop) prepareKey(ctx context.Context, home standinghome.Home) {
+	now := l.now()
+	if now.Before(l.keyAt) {
+		return
+	}
+	err := func() error {
+		self, err := loadStandingIdentity(home, l.resolver)
+		if err != nil {
+			return err
+		}
+		registry, err := registrysel.Client(l.resolver, self.record.RegistryURL)
+		if err != nil {
+			return err
+		}
+		_, err = prepareRegistryEncryptionKey(ctx, home, self.key, self.record.DID, self.record.StableID, registry, self.record.RegistryURL)
+		return err
+	}()
+	if err != nil {
+		l.keyFailed = min(max(2*l.keyFailed, machineActAskSoonest), machineActAskLatest)
+		l.keyAt, l.keyError = now.Add(l.keyFailed), err.Error()
+		l.logf("machine acts: this machine's encryption key is not published: %v", err)
+		return
+	}
+	l.keyFailed, l.keyAt, l.keyError = 0, now.Add(machineKeyChecked), ""
 }
 
 func (l *machineActLoop) run(ctx context.Context) {
+	// No sign-in command the machine started outlives the loop.
+	defer func() {
+		if l.logins != nil {
+			l.logins.stop()
+		}
+	}()
 	for {
 		wait := l.round(ctx)
 		select {
@@ -271,7 +324,7 @@ func (l *machineActLoop) round(ctx context.Context) time.Duration {
 		return none("no service is set for it. To set one, in your organization's directory run: aweb machine act-service URL")
 	}
 	failed := func(err error) time.Duration {
-		state := wake.MachineActsStatus{Service: record.ServiceURL, Directory: record.Directory, LastError: err.Error(), LastErrorAt: l.state.LastErrorAt}
+		state := wake.MachineActsStatus{Service: record.ServiceURL, Directory: record.Directory, LastError: err.Error(), LastErrorAt: l.state.LastErrorAt, KeyError: l.keyError}
 		if state.LastError != l.state.LastError {
 			state.LastErrorAt = l.now().UTC()
 		}
@@ -283,17 +336,26 @@ func (l *machineActLoop) round(ctx context.Context) time.Duration {
 	if err != nil {
 		return failed(err)
 	}
+	if l.logins == nil {
+		// A harness's own commands run in the home of the service's user.
+		userHome, err := os.UserHomeDir()
+		if err != nil {
+			return failed(err)
+		}
+		l.logins = newHarnessLogins(harnessSignIns, userHome, l.now, l.logf)
+	}
 	if l.acts == nil || l.acts.directory != record.Directory {
 		service := record.ServiceURL
-		l.acts = &machineActs{home: home, directory: record.Directory, seen: l.seen, resolver: l.resolver, framework: l.framework, now: l.now, logf: l.logf,
+		l.acts = &machineActs{home: home, directory: record.Directory, seen: l.seen, resolver: l.resolver, framework: l.framework, now: l.now, logf: l.logf, logins: l.logins,
 			record: func(directory string) error { _, err := writeActService(root, service, directory, false); return err }}
 	}
+	l.prepareKey(ctx, home)
 	out, err := l.ask(ctx, home, record.ServiceURL)
 	if err != nil {
 		return failed(err)
 	}
 	l.failed, l.given = 0, nil
-	l.say(wake.MachineActsStatus{Service: record.ServiceURL, Directory: record.Directory, OwnDefinition: record.Directory != "" && machineMadeDefinition(record.Directory)})
+	l.say(wake.MachineActsStatus{Service: record.ServiceURL, Directory: record.Directory, OwnDefinition: record.Directory != "" && machineMadeDefinition(record.Directory), KeyError: l.keyError})
 	if err := l.acts.confirm(out.Confirmed); err != nil {
 		l.logf("machine acts: %v", err)
 	}
@@ -382,6 +444,9 @@ func machineActsLines(acts *wake.MachineActsStatus) string {
 	}
 	if acts.Directory == "" {
 		text = "It takes this machine's owner's requests from " + acts.Service + ". It has no organization's directory yet: it makes one in your home when you first start an agent on it. To use your own instead, in your organization's directory run: aweb machine act-service " + acts.Service + "\n"
+	}
+	if acts.KeyError != "" {
+		text += "This machine cannot take a typed line yet: its encryption key is not published: " + acts.KeyError + "\n"
 	}
 	if acts.LastError != "" {
 		text += "Its last error asking for them, at " + acts.LastErrorAt.Format(time.RFC3339) + ": " + acts.LastError + "\n"
