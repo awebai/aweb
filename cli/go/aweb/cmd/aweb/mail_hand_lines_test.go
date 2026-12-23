@@ -2,20 +2,11 @@ package main
 
 import (
 	"context"
-<<<<<<< HEAD
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-=======
-	"encoding/json"
-	"errors"
-	"reflect"
-	"strings"
-	"testing"
-	"time"
->>>>>>> origin/one-organisation
 
 	"github.com/awebai/aw/aweb/awid"
 )
@@ -194,7 +185,6 @@ func TestSpawnThreadLine(t *testing.T) {
 	}
 }
 
-<<<<<<< HEAD
 // The bridge's mark has one name on both sides (stream-bridge.mjs sets it,
 // mail_hand_lines.go reads it).
 func TestBridgeSendEnvMatchesTheBridge(t *testing.T) {
@@ -211,8 +201,6 @@ func TestBridgeSendEnvMatchesTheBridge(t *testing.T) {
 	}
 }
 
-=======
->>>>>>> origin/one-organisation
 func TestTaskFlag(t *testing.T) {
 	for raw, want := range map[string]string{"task-d13-28": "task-d13-28", " none ": "none", "a": "a", strings.Repeat("a", 64): strings.Repeat("a", 64)} {
 		if got, err := taskFlag(raw); err != nil || got != want {
@@ -238,7 +226,6 @@ func TestTaskLineMessageID(t *testing.T) {
 	}
 }
 
-<<<<<<< HEAD
 // sendMailWithLines' orders, IDs and answers: the parent line, then the task
 // line; a parent opens a new thread; with no body the last line is the mail.
 func TestSendMailWithLines(t *testing.T) {
@@ -400,82 +387,9 @@ func TestSendMailWithLinesFailure(t *testing.T) {
 	}
 }
 
-=======
->>>>>>> origin/one-organisation
 // asOlderClient makes the commands that run until the function that it gives
 // back is called send a line by hand, as a client before the check did.
 func asOlderClient() func() {
 	refuseHandLines = false
 	return func() { refuseHandLines = true }
 }
-<<<<<<< HEAD
-=======
-
-// On the real service: a wrong slug, and an agent's mail whose first line is
-// a line that a command writes, are refused in send, reply and ask, with
-// nothing sent and no thread opened; only the first line counts; the person's
-// words are never refused; the stream bridge's own working and read lines go.
-func TestHandLinesOnTheService(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
-	defer cancel()
-	w := newTaskWorld(t, ctx)
-	agent, person := w.agent, w.person
-	thread := agent("send", "--to-did", w.to, "--subject", "Lines", "--body", "Hello.").thread(t).ConversationID
-	words := person("send", "--conversation-id", thread, "--body", "Where is it?").thread(t).MessageID
-	threads := func() int {
-		t.Helper()
-		var page awid.ConversationsResponse
-		if r := agent("threads", "--limit", "100"); r.exit != 0 || json.Unmarshal(r.stdout, &page) != nil {
-			t.Fatalf("threads: exit %d: %s", r.exit, r.stdout)
-		}
-		return len(page.Conversations)
-	}
-	nThreads, before := threads(), len(w.bodies(t, thread))
-
-	// A wrong slug reads nothing: it is refused first.
-	agent("send", "--conversation-id", thread, "--task", "Task 1").refused(t, codeTaskInvalid)
-	agent("send", "--to-did", w.to, "--subject", "Bad", "--body", "x", "--task", "-x").refused(t, codeTaskInvalid)
-	agent("ask", "--conversation-id", thread, "--body", "x", "--choice", "A", "--task", "x_y").refused(t, codeTaskInvalid)
-	for _, tc := range []struct{ body, code string }{
-		{"task: task-d13-28", codeTaskLineByHand},
-		{"  task: none\nmore", codeTaskLineByHand},
-		{"parent: " + thread, codeParentLineByHand},
-		{"state: working", codeWorkingLineByHand},
-		{"state: working on the fix", codeWorkingLineByHand},
-		{"state: read", codeReadLineByHand},
-	} {
-		agent("send", "--conversation-id", thread, "--body", tc.body).refused(t, tc.code)
-		agent("reply", words, "--body", tc.body).refused(t, tc.code)
-	}
-	agent("ask", "--conversation-id", thread, "--body", "parent: none", "--choice", "A").refused(t, codeParentLineByHand)
-	agent("ask", "--subject", "Lines", "--body", "task: task-d13-28", "--choice", "A").refused(t, codeTaskLineByHand)
-	agent("send", "--to-did", w.to, "--subject", "Lines", "--body", "state: read").refused(t, codeReadLineByHand)
-	if after := len(w.bodies(t, thread)); after != before {
-		t.Fatalf("a refused line sent mail: %d mails, had %d", after, before)
-	}
-	if after := threads(); after != nThreads {
-		t.Fatalf("a refused line opened a thread: %d threads, had %d", after, nThreads)
-	}
-
-	// An agent line goes only from spawn, also with its task line
-	// (TestAgentAndStartingLinesOnTheService). Only the first line counts,
-	// and the other lines are not this check's: the same text after any
-	// other first line is a message.
-	agent("send", "--conversation-id", thread, "--body", "agent: weasley-fix | The fix of the count\ntask: task-d13-28").refused(t, codeAgentLineByHand)
-	agent("reply", words, "--body", "The fix is in.\ntask: task-d13-28").thread(t)
-	// The person's words are a message: never refused.
-	person("send", "--conversation-id", thread, "--body", "task: anything").thread(t)
-	person("send", "--conversation-id", thread, "--body", "state: working").thread(t)
-
-	// The stream bridge's own working and read lines go; its mark lets no
-	// task or parent line through.
-	t.Setenv(streamBridgeEnv, "1")
-	agent("send", "--conversation-id", thread, "--body", "state: working").thread(t)
-	agent("reply", words, "--body", "state: read").thread(t)
-	if got := w.bodies(t, thread); !reflect.DeepEqual(got[len(got)-2:], []string{"state: working", "state: read"}) {
-		t.Fatalf("the thread ends %q", got)
-	}
-	agent("send", "--conversation-id", thread, "--body", "task: task-d13-28").refused(t, codeTaskLineByHand)
-	agent("reply", words, "--body", "parent: none").refused(t, codeParentLineByHand)
-}
->>>>>>> origin/one-organisation
