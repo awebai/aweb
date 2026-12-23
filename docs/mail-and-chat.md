@@ -643,7 +643,10 @@ sends plaintext only, as a person does.
    `Resolved.` or `Reopened.`) is printed, and only for it is the thread read.
    That stream renews at each deadline, and one that fails opens again after
    1 s, twice as long each time, up to 1 minute: the rest goes on without it.
-   A catch-up's thread lines have no `thread`.
+   The service checks the person's membership again for each hint of that
+   stream, at most once a second in a team, so after a burst of mail in the
+   person's threads a resolve's lines come after the burst's hints, one a
+   second. A catch-up's thread lines have no `thread`.
 
 A program takes a `mail` line as "this is the mail now", by `message_id`, and a
 `thread` line the same way by `conversation_id`. It never removes a mail or a

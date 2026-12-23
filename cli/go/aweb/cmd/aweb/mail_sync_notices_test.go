@@ -488,8 +488,12 @@ func TestMailSyncPrintsAnAgentsResolveAndReopenAtOnce(t *testing.T) {
 			return line["type"] == "mail" && mail["message_id"] == sent.MessageID
 		})
 	}
-	// Every hint has had its hold.
-	time.Sleep(time.Second + time.Duration(ordinary)*mailSyncNoticeHold)
+	// Every hint has come, and had its hold. The service checks the
+	// person's membership again for each hint, at most once a second in a
+	// team (TEAM_PACE_SECONDS, server/src/aweb/messaging/mail_changes.py), so
+	// the hints of a burst come one a second, and the resolve below is
+	// measured with none of them before it.
+	time.Sleep(time.Duration(ordinary+1)*time.Second + mailSyncNoticeHold)
 	asked := proxy.since(mark, seatKey)
 	// The event stream's arrival reads each mail once, to print its body
 	// (printMail), as before the follower. Every read past those is the
