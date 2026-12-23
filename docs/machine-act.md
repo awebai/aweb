@@ -227,7 +227,6 @@ until the home is retired.
 | `code` | The service's reason | Starting again |
 | --- | --- | --- |
 | `invitation_expired` | the invitation expired before the seat accepted it | can succeed as it is |
-| `evidence_unavailable` | the service could not read what it checks the invitation against, and no accept was sent | can succeed as it is |
 | `statement_stale` | the machine's statement was too old when it arrived | can succeed once the machine's clock is right |
 | `invitation_revoked`, `invitation_unknown`, `invitation_already_accepted` | the invitation given with the act is not one the service takes | can succeed: the next start comes with its own invitation |
 | `seat_key_already_a_member` | the seat's key already holds an invitation in the team | can succeed: the next start makes a new seat, with a new key |
@@ -236,7 +235,7 @@ until the home is retired.
 | `human_condition_mismatch` | the seat's nearest person, as the registry shows now, is not the act's owner | the same answer unless what the registry shows of the machine's person has changed |
 | `commitment_mismatch` | the seat the client built is not the one the invitation was made for | the same answer: a defect of the client, to report |
 | `team_not_in_service_custody` | the service does not hold the team's key | the same answer: the holder of the team's key admits its seats |
-| `malformed`, `request_unauthenticated`, `possession_unproved` | the service could not accept what the seat's client sent it | the same answer: a defect of the client, to report |
+| `malformed`, `possession_unproved` | the service could not accept what the seat's client sent it | the same answer: a defect of the client, to report |
 | `admission_refused` | the client's own code, not the service's: the service answered the seat's admission as refused, and the client does not pass its reason on | a new start is a new invitation and a new admission: the same answer while its cause holds |
 
 ### `agent.stop`
