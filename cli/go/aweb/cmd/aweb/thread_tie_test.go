@@ -9,10 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-<<<<<<< HEAD
 	"time"
-=======
->>>>>>> origin/one-organisation
 
 	"github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awid"
@@ -317,7 +314,6 @@ func TestTiedAgentsIn(t *testing.T) {
 	}
 }
 
-<<<<<<< HEAD
 // The agents are read from the agent's own organisation folder; an identity
 // with no record reads nothing; a read that fails refuses with exit 75.
 func TestTiedAgentsOf(t *testing.T) {
@@ -366,8 +362,6 @@ func TestTiedAgentsOf(t *testing.T) {
 	}
 }
 
-=======
->>>>>>> origin/one-organisation
 // The agent line names the agent and what it does there, cut as a title, and
 // its Task on a second line.
 func TestFormatAgentLine(t *testing.T) {
