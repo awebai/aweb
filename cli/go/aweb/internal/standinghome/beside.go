@@ -40,6 +40,10 @@ func RemoveBeside(root string) error {
 	return os.RemoveAll(besideDir(root))
 }
 
+// beforeBesideLink is a test's hook between MoveBeside's look at the home's
+// copy and its move.
+var beforeBesideLink func()
+
 // MoveBeside moves name out of the home in root to its place beside it, for
 // a home an unreleased build of this client wrote name in: no released
 // client wrote it there. It never replaces what is beside the home: when
@@ -63,8 +67,18 @@ func MoveBeside(root, name string, valid func([]byte) bool) error {
 	if err := os.MkdirAll(besideDir(root), 0o700); err != nil {
 		return err
 	}
+	if beforeBesideLink != nil {
+		beforeBesideLink()
+	}
 	// A link takes the place only when nothing holds it.
-	if err := os.Link(inHome, beside); err != nil && !errors.Is(err, fs.ErrExist) {
+	if err := os.Link(inHome, beside); errors.Is(err, fs.ErrNotExist) {
+		// The home's copy is gone since it was seen: another reader moved
+		// it, and what is beside the home is the caller's to read.
+		if _, gone := os.Lstat(inHome); errors.Is(gone, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	} else if err != nil && !errors.Is(err, fs.ErrExist) {
 		return err
 	}
 	if data, err := os.ReadFile(beside); err != nil || !valid(data) {
