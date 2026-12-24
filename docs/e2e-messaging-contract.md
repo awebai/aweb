@@ -845,10 +845,15 @@ with these differences:
 - **One draft key for each mail.** The author makes one content key for all
   the drafts of a `message_id`, wraps it once to each delivery recipient, and
   sends the same `key_wraps` with every draft, since a reader may miss any
-  draft. The wraps have `wrap_purpose: "draft"`, so a draft's wrap never
-  opens a mail's key. There is no sender copy. Each draft has its own 12
-  random bytes of nonce. The mail itself has a fresh content key, as every
-  message has.
+  draft. The wraps have `wrap_purpose: "draft"`. The purpose is in the
+  key-wrap binding object, which is the HPKE info of the wrap
+  ([Key-Wrap Binding](#key-wrap-binding)), so a draft's wrap cannot open a
+  mail's key: that is enforced by the wrap, not by a label. There is no
+  sender copy. Each draft has its own 12 random bytes of nonce, never one
+  made from `seq`: an author that starts again and repeats a `seq` must not
+  repeat a nonce. One draft key serves at most 65,536 drafts; past that the
+  author makes a new key and new wraps. The mail itself has a fresh content
+  key, as every message has.
 - **Inside.** The inner payload of a mail, with the text so far as `body` and
   no `subject`.
 - **Expiry.** `expires_at` is at most five minutes after `created_at`.
@@ -866,8 +871,15 @@ no text:
 - The kinds, the rate limits and `mail_already_sent` apply to the header's
   fields as they apply to a draft in the clear. A mark sent encrypted is
   refused (`422`).
-- The ciphertext is at most 34 KiB.
-- It stores nothing and forwards the envelope in the `message_draft` event.
+- The ciphertext is at most 200 KiB. The text limit stays 32 KiB and is the
+  reader's to check on the text it opens; written as JSON a legal text can
+  grow sixfold (a control character takes six bytes), and the inner header
+  is beside it.
+- It stores nothing and forwards the envelope in the `message_draft` event,
+  only to a stream that asked for encrypted drafts
+  (`GET /v1/events/stream?encrypted_drafts=1`). A released reader of the
+  stream never asks, so it gets no event it cannot read and shows no empty
+  draft.
 
 It refuses a draft with text in the clear into a conversation that holds
 encrypted mail, with `encrypted_conversation_no_drafts`, as today.
@@ -884,9 +896,9 @@ otherwise drops it without a word:
 4. It has not expired.
 5. It opens, and the inner header matches the outer one.
 
-The server can no longer check the text, so the reader does: a `step` whose
-text is not one line of at most 120 characters is shown as the reader's own
-words for a step.
+The server can no longer check the text, so the reader does: a text over
+32 KiB is dropped, and a `step` whose text is not one line of at most 120
+characters is shown as the reader's own words for a step.
 
 **Who can write one.** A client with its own keys encrypts and signs each
 draft. A seat that acts under a grant has no keyring: its resident custody
@@ -927,7 +939,10 @@ encrypted mail:
   (`question`, `by`). It never carries a value: no state, title, note,
   parent, choice or text. `ciphertext_hash` is the envelope's, which binds
   the label to that one mail. The signature is the sender's identity key
-  over the label's canonical bytes.
+  over the bytes `aweb.e2ee.thread-label/1`, a line feed, and the label's
+  canonical bytes, so it can never be read as a signature over anything
+  else. For a person whose key a service holds, custody builds and signs the
+  label with the mail, from the same record of the act.
 - **Why beside and not in the header.** The released `aw` rebuilds the signed
   bytes from the fields it knows: a field added to the header under the
   signature makes it refuse the mail ("invalid e2ee envelope signature"),
@@ -939,10 +954,15 @@ encrypted mail:
   clear: to point at the newest mail of each line key and at the mails that
   hold a thread's question state, and to leave quiet lines out of the unread
   count. It decides nothing.
-- **A reader** counts a label only when its signature verifies, it is bound
-  to that envelope, and it agrees with the line or act found inside. A mail
-  whose label fails any of these is ordinary mail and counts as unread, so a
-  wrong label cannot hide a mail. A reader opens the mails the service points
+- **A reader** counts a line or an act in an encrypted mail only with its
+  valid label: the label's signature verifies, it is bound to that envelope,
+  and it agrees with the line or act found inside. A mail with a line or an
+  act inside and no label, or a label that fails any of these, is ordinary
+  mail and counts as unread. So a wrong label cannot hide a mail, a reader
+  of the whole thread and a list that opens only the pointed mails follow
+  one rule, and a sender that leaves the label off loses only its own act.
+  The text of an answer is checked by the reader, never by the service. A
+  reader opens the mails the service points
   at, reads the values there and applies the same rules as for mail in the
   clear. When a pointed mail does not hold what its label says, the reader
   reads the thread whole.

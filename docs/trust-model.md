@@ -307,7 +307,9 @@ that person.
   a resolve or a reopen, the client makes its checks under the grant (the
   thread's state, the recipient). The act is then recorded with the fields
   that will be signed: the recipient, the thread, the subject and body, and
-  the act or the line. Custody builds the mail from that record, and from
+  the act or the line. Custody builds the mail, and for an encrypted mail
+  the [label](https://github.com/awebai/aweb/blob/main/docs/e2e-messaging-contract.md#lines-and-acts-in-encrypted-mail)
+  that names its kind, from that record, and from
   nothing passed beside it, with the person as sender, and signs it once, in
   the person's live session. It refuses when the session is not live or the
   record has been used. The client posts the signed mail under the grant.
