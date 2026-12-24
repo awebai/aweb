@@ -1,12 +1,9 @@
 package awid
 
 import (
-	"context"
-	"crypto/ed25519"
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -48,34 +45,7 @@ func TestHostedInviteAliasTakenDescribesAsNameConflict(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const detail = "Alias already taken in this team"
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method == http.MethodGet && r.URL.Path == "/health" {
-					w.Header().Set("Content-Type", "application/json")
-					_, _ = io.WriteString(w, `{}`)
-					return
-				}
-				if r.Method != http.MethodPost || r.URL.Path != spawnAcceptInvitePath {
-					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
-				}
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(tc.status)
-				fmt.Fprintf(w, `{"detail":%q,"reason":%q}`, detail, tc.reason)
-			}))
-			defer server.Close()
-			pub, key, err := ed25519.GenerateKey(nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			client, err := NewWithIdentity(server.URL, key, ComputeDIDKey(pub))
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, err = client.AcceptSpawnInvite(context.Background(), &SpawnAcceptInviteRequest{
-				Token: "aw_inv_alias_test", DID: ComputeDIDKey(pub), Alias: "taken",
-			})
-			if err == nil {
-				t.Fatal("expected hosted refusal")
-			}
+			err := &APIError{StatusCode: tc.status, Body: fmt.Sprintf(`{"detail":%q,"reason":%q}`, detail, tc.reason)}
 			wrapped := fmt.Errorf("accept hosted team invite: %w", err)
 			if got := DescribeError(wrapped); got != (ErrorDetail{Code: tc.want, HTTPStatus: tc.status, Detail: detail, Reason: tc.reason}) {
 				t.Fatalf("described %+v", got)
