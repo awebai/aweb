@@ -19,10 +19,18 @@ var accepts = map[string]string{
 		creator_id intent_sha256 invitation_file invite_id member_did_key preparation_request_sha256
 		preparation_response_sha256 registry_url request request_sha256 state subject_issuer_domain
 		team_did_key team_id token_sha256 version`,
+	"admissions/hosted/BINDING.json request": `
+		alias identity_scope subject_did_key subject_id subject_id_chain token`,
 	"app-approvals.json": "apps installations installations.*.*.installation_id installations.*.*.origin version",
+	// holder_url is refused by 0.1.5 to 0.1.8, on purpose, and is here so that
+	// only it is: it is written only for an organisation founded with --holder,
+	// whose key is on a server. Those clients cannot use such a founding; one
+	// that opened it would find an empty controller_key_path and go on without
+	// knowing why. A founding without --holder does not write it, and they open
+	// that home as before (TestAnOlderClientReadsAFounderHome).
 	"founder.json": `
 		admin_certificate admin_did admin_key_path chain completed controller_did controller_key_path domain
-		founder_did founder_id founder_key_path main_certificate main_did member_name name organisation
+		founder_did founder_id founder_key_path holder_url main_certificate main_did member_name name organisation
 		proof_requested registry_trusted registry_url v writes_started`,
 	"grant-registry.json": "identity_registry_url registry_url",
 	"grants/GRANT/app-tools.json": `
