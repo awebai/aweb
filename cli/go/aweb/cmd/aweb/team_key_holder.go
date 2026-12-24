@@ -90,6 +90,8 @@ type teamKeyHolder struct {
 	services map[string]heldService
 	said     map[string]string
 	faults   map[string]holderPause
+	// invited is when to read each waiting invitation again (carryOut).
+	invited map[string]holderPause
 }
 
 // holderPause is how long a holder leaves a team alone after its service or
@@ -99,6 +101,12 @@ type holderPause struct {
 	until  time.Time
 }
 
+// longer is the pause after p: twice as long, up to keyHolderRests.
+func (p holderPause) longer() holderPause {
+	length := min(max(2*p.length, 2*keyHolderAsks), keyHolderRests)
+	return holderPause{length: length, until: time.Now().Add(length)}
+}
+
 // heldService is the service a team's record named when it was read.
 type heldService struct {
 	base, origin string
@@ -106,7 +114,7 @@ type heldService struct {
 }
 
 func newTeamKeyHolder(resolver awid.TXTResolver, logf func(string, ...any)) *teamKeyHolder {
-	return &teamKeyHolder{resolver: resolver, logf: logf, services: map[string]heldService{}, said: map[string]string{}, faults: map[string]holderPause{}}
+	return &teamKeyHolder{resolver: resolver, logf: logf, services: map[string]heldService{}, said: map[string]string{}, faults: map[string]holderPause{}, invited: map[string]holderPause{}}
 }
 
 // run answers requests until ctx ends. Between them it holds no lock and no
@@ -182,9 +190,14 @@ func (h *teamKeyHolder) answerAll(ctx context.Context) {
 			delete(h.faults, team.TeamID)
 			continue
 		}
-		pause.length = min(max(2*pause.length, 2*keyHolderAsks), keyHolderRests)
-		pause.until = time.Now().Add(pause.length)
-		h.faults[team.TeamID] = pause
+		h.faults[team.TeamID] = pause.longer()
+	}
+	homes := map[string]bool{}
+	for _, team := range teams {
+		if !homes[team.Home] {
+			homes[team.Home] = true
+			h.say(team.Home, h.carryOutInvitations(ctx, team.Home))
+		}
 	}
 }
 
