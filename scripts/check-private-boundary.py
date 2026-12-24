@@ -126,6 +126,17 @@ HOSTED_ENDPOINT_BASELINE = {
     # registry. No hosted account schema crosses.
     "/api/v1/cli/sessions/{session_id}/machine/prepare",
     "/api/v1/cli/sessions/{session_id}/machine/issue",
+    # A machine the service rents is added at its first boot, with nobody
+    # signed in on it (aweb-aein.4, Protocol's ruling of 22 December 2026;
+    # docs/design/oats-machine-identity.md §3.2.1, "The enrolment service's
+    # interface", which states both routes for any service that rents
+    # machines). Deliberate public operator interface (servers 4094659a):
+    # the machine presents a one-time secret with its public did:aw and key,
+    # then its own signed request; the answers are the contract's invitation
+    # and certificate response, registered by the machine at the registry.
+    # No hosted account schema crosses.
+    "/api/v1/machine-enrolments/prepare",
+    "/api/v1/machine-enrolments/issue",
     "/api/v1/teams/byoidt/projection-delete",
     # Public sibling-team creation (aweb-abkh.2): selected member certificate
     # authorizes a hosted service request; response is an ordinary invite plus

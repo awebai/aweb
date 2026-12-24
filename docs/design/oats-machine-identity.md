@@ -186,6 +186,38 @@ Steps 1 to 6 are unchanged; only step 4's human check differs.
   registration are any machine's. That the service rents it is the service's
   own record.
 
+**The enrolment service's interface.** Any service that rents machines
+implements these two routes at the origin its enrolment document names; the
+client is `aweb machine add --enrolment-stdin`, and nothing here is one
+service's own. Both are `POST` with a JSON body, carry no session, token or
+signature header, and are not followed through a redirect.
+
+- `POST /api/v1/machine-enrolments/prepare` with `{secret, subject_did_aw,
+  subject_did_key}`: the one-time secret, and the machine's did:aw and key.
+  The secret is the only credential. The answer is `{invitation,
+  registry_origin}`, the invitation being `{invitation_id, parent: {kind:
+  "identity", id}, domain, kind: "agent", recipient: {did_aw, did_key},
+  expires_at}` as for a held person's machine (§3.2): to the person as
+  parent, for exactly the machine presented, live, at the registry the
+  document names. Until the service has signed, the same secret with the
+  same key answers the same invitation; another key, or any presentation
+  after the signature, is refused.
+- `POST /api/v1/machine-enrolments/issue` with `{request_b64url}`: the
+  machine's request for that invitation (step 3), unpadded base64url. It is
+  signed by the recipient key and carries nothing else. The answer is `202
+  {state: "pending", expires_at}` until the signer has signed, then `200
+  {state: "issued", response_b64url}`, the contract's certificate response,
+  which the machine imports and registers at the registry itself. The same
+  bytes again ask the same question.
+- **Refusals.** The service refuses with any status outside 2xx, and what it
+  says there is its own record: the machine repeats none of it, the code
+  included, and does not ask again in that run. So an enrolment still
+  waiting for its signer is the pending answer, never a refusal.
+
+No account, billing or machine record of the service crosses: only the
+secret it issued, the machine's public identity, and the contract's own
+invitation, request and response.
+
 ### 3.3 A permanent agent takes the same exchange
 
 A permanent agent is "declared ahead by a team, with a name" (spec :604). It
