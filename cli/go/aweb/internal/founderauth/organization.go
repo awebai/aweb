@@ -426,21 +426,21 @@ func (p *Profile) instruct(ctx context.Context, path, slug, domain string, origi
 // for their ID, once the service has it; errFounderPending until then.
 func founderResponse(c organisationCoordinates, domain string) ([]byte, error) {
 	if c.Domain != domain {
-		return nil, refusal("organisation_coordinates_conflict", "The service returned another organisation. Keep the original account and creation state.")
+		return nil, refusal("organisation_coordinates_conflict", "The service answered for another organization than the one you are making; nothing was changed. Run the same command again.")
 	}
 	if c.State == "frozen" {
-		return nil, refusal("organisation_frozen", "The organisation is frozen. Keep its original keys and ask its operator to resolve the recorded conflict.")
+		return nil, refusal("organisation_frozen", "This organization is frozen, so your ID was not issued. Ask whoever runs the service why.")
 	}
 	if c.Founder == nil || c.Founder.State == "pending" {
 		return nil, errFounderPending
 	}
 	if c.Founder.State != "issued" || c.Founder.Response == "" {
-		return nil, refusal("organisation_state_invalid", "The service returned an unknown state for your ID; keep the original request and ask its operator to check it.")
+		return nil, refusal("organisation_state_invalid", "The service gave an answer about your ID that this aweb does not know; nothing was changed. Run the same command again, or install the newest aweb.")
 	}
 	// The exchange caps request and response files at one shared bound
 	// (id_certificate_request.go).
 	if len(c.Founder.Response) > base64.RawURLEncoding.EncodedLen(awid.IDCertificateRequestMaxBytes) {
-		return nil, fmt.Errorf("issued response exceeds the original-byte bound")
+		return nil, fmt.Errorf("the service's answer for your ID is too large")
 	}
 	raw, err := base64.RawURLEncoding.Strict().DecodeString(c.Founder.Response)
 	if err != nil {

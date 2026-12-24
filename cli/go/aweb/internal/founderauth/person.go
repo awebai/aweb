@@ -96,7 +96,7 @@ func (p *Profile) checkRequest() (awid.IDCertificateRequestView, error) {
 		return r, err
 	}
 	if p.state.Domain == "" || r.ID() != p.state.ID || r.SubjectKey() != p.state.Key || r.Domain() != p.state.Domain || r.Kind() != awid.IDCertificateKindHuman || r.Operation() != awid.IDCertificateRequestIssue || !uuid.MatchString(r.InvitationID()) || r.Parent().Kind() != awid.IDParentKindNamespace || r.Parent().ID() != p.state.Domain {
-		return r, refusal("request_binding_conflict", "The retained request for your ID differs from this sign-in's key and first organization; restore its state.")
+		return r, refusal("request_binding_conflict", "The request this machine keeps for your ID is for another key or organization than this sign-in's; nothing was changed.")
 	}
 	return r, nil
 }
@@ -163,7 +163,7 @@ func (p *Profile) checkResponse(raw []byte) error {
 	}
 	leaf := response.Chain().Leaf()
 	if response.RequestID() != request.RequestID() || leaf.ID() != p.state.ID || leaf.Domain() != p.state.Domain || leaf.Kind() != awid.IDCertificateKindHuman || leaf.Parent().Kind() != awid.IDParentKindNamespace || leaf.Parent().ID() != p.state.Domain || len(response.Chain().SignedCertificates()) != 1 {
-		return refusal("response_binding_conflict", "The response does not match the exact original request for your ID; restore the original request or ask the issuer for its exact response.")
+		return refusal("response_binding_conflict", "The service's answer does not match the request this machine made for your ID, so it was not used. Run the same command again.")
 	}
 	if len(p.state.Response) > 0 && string(raw) != string(p.state.Response) {
 		return refusal("response_bytes_conflict", "The issuer returned different bytes for the original request; no replacement was made. Ask the issuer to recover its original response.")
@@ -176,7 +176,7 @@ func (p *Profile) checkResponse(raw []byte) error {
 // ID yet.
 var errNoID = errors.New("this sign-in has no ID yet: it comes with your first organization (aweb org create NAME)")
 
-var errNoRetainedApproval = errors.New("the original issuance of this ID is not retained; restore the sign-in home that founded its organization")
+var errNoRetainedApproval = errors.New("what issued this ID is not kept on this machine: it is in the sign-in directory its organization was made from")
 
 // CurrentIdentity never accepts an import receipt, account session or saved
 // success bit as evidence of current registration.

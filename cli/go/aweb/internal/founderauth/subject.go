@@ -108,7 +108,7 @@ func (p *Profile) requireOwnedKey() error {
 // signed, read current at their own issuer.
 func (p *Profile) BindSubject(ctx context.Context) error {
 	if p.state.Subject == nil {
-		return fmt.Errorf("an owned-key person is bound by the organisation creation that issues its ID")
+		return fmt.Errorf("a person who holds their own key is bound when the organization that issues their ID is made")
 	}
 	path, err := p.sessionPath("/person/bind")
 	if err != nil {
