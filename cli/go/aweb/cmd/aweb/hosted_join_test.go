@@ -204,7 +204,7 @@ func TestHostedJoinIsTheSignedInPersons(t *testing.T) {
 
 	t.Run("a join begun at an address resumes at it", func(t *testing.T) {
 		signedIn(t, "bob@example.com")
-		person, signIn, err := hostedJoiner(&cobra.Command{}, "https://app.example.test", hostedSignIn{}, &hostedJoinContext{Address: "robert@example.com", Subject: &hostedJoinSubject{Custody: "record"}})
+		person, signIn, err := hostedJoiner(&cobra.Command{}, "https://app.example.test", hostedSignIn{}, &hostedJoinContext{Address: "robert@example.com", Branch: hostedJoinExisting, Subject: &hostedJoinSubject{Custody: "record"}})
 		if err != nil || person == nil || signIn.Address != "robert@example.com" {
 			t.Fatalf("the joiner is %+v at %q: %v", person, signIn.Address, err)
 		}
@@ -256,7 +256,7 @@ func TestHostedJoinIsTheSignedInPersons(t *testing.T) {
 		"a person here, and flags that name a sign-in": {&personlocal.Selection{ID: "did:aw:bob", Domain: "issuer.test", Origin: "https://app.example.test", Address: "bob@example.com"},
 			hostedSignIn{Address: "carol@example.com", Home: "hers"}, nil, hostedSignIn{Address: "carol@example.com", Home: "hers"}},
 		"a join begun by a sign-in, now a person": {&personlocal.Selection{ID: "did:aw:bob", Domain: "issuer.test", Origin: "https://app.example.test", Address: "bob@example.com"}, hostedSignIn{},
-			&hostedJoinContext{Address: "bob@example.com", Subject: &hostedJoinSubject{SignIn: "begun"}}, hostedSignIn{Address: "bob@example.com", Home: "begun"}},
+			&hostedJoinContext{Address: "bob@example.com", Branch: hostedJoinNew, Subject: &hostedJoinSubject{Custody: "begun"}}, hostedSignIn{Address: "bob@example.com", Home: "begun"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			home := filepath.Join(hostedJoinHome(t), "sign-in")

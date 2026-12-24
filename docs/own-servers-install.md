@@ -248,10 +248,10 @@ says. Every computer that opens that directory needs aweb 0.1.9 or later. Then f
 ### Invite someone
 
 On your own computer, with their mail address, the name of their address
-under `acme.com` in lower case, and your ID:
+under `acme.com` in lower case, the team they are to be in, and your ID:
 
 ```sh
-aweb id invite bob@example.com --name bob --domain acme.com --issuer https://holder.acme.com --human YOUR-ID
+aweb id invite bob@example.com --name bob --team main --domain acme.com --issuer https://holder.acme.com --human YOUR-ID
 ```
 
 Send Bob the invitation it prints, privately. Bob follows
@@ -263,34 +263,33 @@ aweb id enroll
 
 He pastes the invitation, chooses a passphrase, and types the code the mail
 check sends to his address. It ends with `Registered your ID did:aw:... under
-acme.com` and his address, `acme.com/bob`. He sends you that ID in this form,
-his ID in place of `HIS-ID`:
+acme.com`, his address, `acme.com/bob`, and `You are in main:acme.com, and
+connected.` He did not sign in at aweb.ai, so he adds
+`--human HIS-ID --human-domain acme.com` to his `aweb mail` commands, with that
+ID in place of `HIS-ID`.
 
-```
-HIS-ID --human-domain acme.com
-```
+It is your computer that lets him into the team, so it must be on, with the
+background service that `aweb machine add` set up. If it is off, Bob still gets
+his ID and address, and is told that he is not in the team yet. When your
+computer is on again, he runs `aweb id enroll` once more with the same
+invitation. Your computer lets in one person for each invitation, and nobody
+once it has expired, after 7 days.
 
-Invite him into your team by that line, as
-[Your own domain](own-domain-install.md#invite-someone) says. Always invite by
-the ID he sends, not by his address alone. Keep the `Certificate:` line the
-invitation command prints: it is how you remove him from the team later. He
-joins, naming his ID, since he did not sign in at aweb.ai:
+`aweb id invite` also prints a command that shows what came of the invitation,
+and, until Bob is in, how to stop your computer letting him in.
 
-```sh
-cd ~
-aweb team join --human HIS-ID --human-domain acme.com
-```
-
-He adds the same `--human HIS-ID --human-domain acme.com` to his
-`aweb mail` commands.
+A team that runs your organization, such as `admin`, is not joined this way.
+Leave out `--team`, and once Bob has his ID, invite him to it by that ID, as
+[Your own domain](own-domain-install.md#invite-someone) says.
 
 The mail check sends at most 20 codes an hour for everyone together, and 5 an
 hour to one address.
 
 ### Remove someone
 
-To remove a person from a team, on your own computer, with the
-`Certificate:` line you kept in place of `CERT`:
+To remove a person from a team, on your own computer, run the command that
+`aweb id invite` printed for them, and put the `Certificate:` it shows in place
+of `CERT`:
 
 ```sh
 aweb id team remove-member --team main --namespace acme.com --cert-id CERT --founder-home ~/.config/aw/founder/acme.com

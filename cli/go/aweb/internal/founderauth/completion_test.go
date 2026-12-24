@@ -143,7 +143,7 @@ func newCompletionPeerAt(t *testing.T, hosted, loopbackPin bool) *completionPeer
 	if err := awid.SaveSigningKey(filepath.Join(p.Home(), "signing.key"), p.key); err != nil {
 		t.Fatal(err)
 	}
-	retainRequest(t, p)
+	retainRequest(t, p, "example.com")
 	request, err := p.checkRequest()
 	if err != nil {
 		t.Fatal(err)

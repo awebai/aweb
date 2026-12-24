@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
+from request_signing import team_auth
 import pytest
 
 from aweb.application_state import application_registry_client
@@ -16,7 +17,6 @@ from awid.registry import RegistryClient
 from awid.signing import canonical_json_bytes, sign_message
 from messaging_actor_support import admit_messaging_actor, register_messaging_team
 from test_dashboard_privacy import TEAM, privacy_app as privacy_app
-from test_messages_http import _signed_team_headers
 from test_same_origin_delivery import (
     SAME_ORIGIN_PROXY_SECRET,
     foreign_receiver as foreign_receiver,
@@ -167,10 +167,8 @@ async def test_remote_human_refusal_keeps_typed_body_through_source(
         response = await env.client.post(
             path,
             content=raw,
+            auth=team_auth(alice.signing_key, alice.did_key, TEAM, alice.certificate),
             headers={
-                **_signed_team_headers(
-                    alice.signing_key, alice.did_key, TEAM, alice.certificate, raw
-                ),
                 "Content-Type": "application/json",
                 "Accept": "application/json, text/event-stream",
                 **(

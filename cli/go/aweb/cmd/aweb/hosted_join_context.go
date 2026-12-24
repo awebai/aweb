@@ -20,23 +20,27 @@ import (
 // acceptance's exact bytes. A resume must present the same; nothing in it is
 // replaced.
 type hostedJoinContext struct {
-	V          int                `json:"v"`
-	Origin     string             `json:"origin"`
-	Address    string             `json:"address"`
+	V       int    `json:"v"`
+	Origin  string `json:"origin"`
+	Address string `json:"address"`
+	// Branch is hostedJoinNew for somebody whose ID the invitation issues, and
+	// hostedJoinExisting for a person who has one.
+	Branch     string             `json:"branch"`
 	Subject    *hostedJoinSubject `json:"subject"`
 	Target     *hostedJoinTarget  `json:"target,omitempty"`
 	Acceptance string             `json:"acceptance_sha256,omitempty"`
 }
 
+const hostedJoinNew, hostedJoinExisting = "new", "existing"
+
 type hostedJoinSubject struct {
-	ID     string `json:"did_aw"`
-	Key    string `json:"did_key"`
-	Domain string `json:"domain,omitempty"`
-	// Custody is where the person's key is held: their record directory.
-	Custody string `json:"custody,omitempty"`
-	// SignIn is, instead of Domain and Custody, the home of the sign-in whose
-	// key the ID is for, when the invitation issues it.
-	SignIn string `json:"sign_in,omitempty"`
+	ID  string `json:"did_aw"`
+	Key string `json:"did_key"`
+	// Domain is empty for an ID the invitation issues.
+	Domain string `json:"domain"`
+	// Custody is where the person's key is held: their record directory, or
+	// the home of the sign-in whose key it is, for an ID the invitation issues.
+	Custody string `json:"custody"`
 }
 
 type hostedJoinTarget struct {
@@ -121,7 +125,7 @@ func (j *hostedJoin) Pin(want hostedJoinContext) error {
 		j.pinned = &want
 		return nil
 	}
-	if want.Origin != j.pinned.Origin || want.Address != j.pinned.Address ||
+	if want.Origin != j.pinned.Origin || want.Address != j.pinned.Address || want.Branch != j.pinned.Branch ||
 		want.Subject == nil || *want.Subject != *j.pinned.Subject {
 		return refuse("join_subject_changed", "this invitation's join was started for another address, person, key or custody; nothing was replaced. Resume it with its original selection")
 	}

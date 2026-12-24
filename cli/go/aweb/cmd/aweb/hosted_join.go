@@ -243,9 +243,9 @@ func hostedJoiner(cmd *cobra.Command, origin string, signIn hostedSignIn, pinned
 	if pinned != nil && signIn.Address == "" {
 		signIn.Address = pinned.Address
 	}
-	if pinned != nil && pinned.Subject.SignIn != "" {
+	if pinned != nil && pinned.Branch == hostedJoinNew {
 		if signIn.Home == "" {
-			signIn.Home = pinned.Subject.SignIn
+			signIn.Home = pinned.Subject.Custody
 		}
 		return nil, signIn, nil
 	}
@@ -317,7 +317,7 @@ func admitHosted(ctx context.Context, cmd *cobra.Command, person *personSelectio
 			return none, err
 		}
 		record := selected.record
-		if err := join.Pin(hostedJoinContext{Origin: origin, Address: signIn.Address,
+		if err := join.Pin(hostedJoinContext{Origin: origin, Address: signIn.Address, Branch: hostedJoinExisting,
 			Subject: &hostedJoinSubject{ID: record.StableID, Key: record.DIDKey, Domain: domain, Custody: selected.dir}}); err != nil {
 			return none, err
 		}
@@ -354,8 +354,8 @@ func admitHosted(ctx context.Context, cmd *cobra.Command, person *personSelectio
 			return none, err
 		}
 		defer profile.Close()
-		if err := join.Pin(hostedJoinContext{Origin: origin, Address: signIn.Address,
-			Subject: &hostedJoinSubject{ID: profile.ID(), Key: profile.Key(), SignIn: profile.Home()}}); err != nil {
+		if err := join.Pin(hostedJoinContext{Origin: origin, Address: signIn.Address, Branch: hostedJoinNew,
+			Subject: &hostedJoinSubject{ID: profile.ID(), Key: profile.Key(), Custody: profile.Home()}}); err != nil {
 			return none, err
 		}
 		if err := profile.LoginSession(ctx, readCode); err != nil {

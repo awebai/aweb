@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { verifySignedPayload } from "./signing.js";
+import { verifySignedPayload, type VerificationStatus } from "./signing.js";
 import { decodeRawStdBase64 } from "./base64.js";
 import { canonicalJSONValue } from "./canonical.js";
 
@@ -35,16 +35,22 @@ export interface DecryptedMessageProof {
   to_did?: string;
   to_stable_id?: string;
   encrypted_envelope?: unknown;
-  /** The client's own status of the row. "failed" says it did not open the envelope; no other value is evidence here. */
+  /** The client's own status of the row: whether it opened the envelope (wasOpened), and never evidence of a sender. */
   verification_status?: string;
 }
 
+// Every status that aweb and the released aw give a row whose envelope they
+// opened (awid/signing.go). "failed" is a row they did not open.
+const openedStatuses: readonly (string | undefined)[] = [
+  "verified", "verified_legacy", "verified_custodial", "unverified", "verification_stale", "identity_mismatch",
+] satisfies VerificationStatus[];
+
 /**
- * Whether the local client opened the row. A row it prints as failed was not
- * opened, so any text beside it is the service's and not the envelope's.
+ * Whether the local client opened the row. Beside any other status, or none,
+ * the text is not known to be the envelope's, and is not delivered.
  */
 export function wasOpened<T extends { body: string; verification_status?: string }>(decrypted: T | null): decrypted is T {
-  return !!decrypted && typeof decrypted.body === "string" && decrypted.verification_status !== "failed";
+  return !!decrypted && typeof decrypted.body === "string" && openedStatuses.includes(decrypted.verification_status);
 }
 
 type ObjectValue = Record<string, unknown>;

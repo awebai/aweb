@@ -88,7 +88,11 @@ async function dispatch(kind: "mail" | "chat", mutation = "valid") {
     if (mutation === "provider-recipient") result.to_did = alice.did;
     if (mutation === "provider-sender") result.from_did = bob.did;
     if (mutation === "provider-envelope") return fixture(kind).decrypt(); // Valid signature, same IDs, different authenticated ciphertext.
-    if (mutation === "cli-failed") Object.assign(result, { verification_status: "failed", body: "text the client did not open" });
+    if (mutation.startsWith("cli-status:")) {
+      const status = mutation.slice("cli-status:".length);
+      Object.assign(result, { verification_status: status === "none" ? undefined : status, body: "text the client did not open" });
+    }
+    if (mutation.startsWith("cli-opened:")) result.verification_status = mutation.slice("cli-opened:".length);
     if (mutation === "no-proof") delete result.encrypted_envelope;
     return result;
   };
@@ -136,15 +140,20 @@ describe.each(["mail", "chat"] as const)("encrypted %s trust", kind => {
     expect(awakenings).toHaveLength(1);
     expect(awakenings[0].meta.verified).not.toBe("true");
   });
-  // A client prints a row as failed when it did not open its envelope, and may
-  // still print a body and exit 0.
-  test("delivers no text of a row the client prints as failed", async () => {
-    const { awakenings, client } = await dispatch(kind, "cli-failed");
+  // The client may print a body and exit 0 for a row whose envelope it did not
+  // open: only a status it gives an opened row says that it did.
+  test.each(["failed", "pin_conflict", "a later status", "none"])("delivers no text of a row the client prints with status %s", async status => {
+    const { awakenings, client } = await dispatch(kind, `cli-status:${status}`);
     expect(awakenings).toHaveLength(1);
     expect(awakenings[0].meta).toMatchObject({ encrypted: "true", decrypted: "false" });
     expect(awakenings[0].meta.verified).not.toBe("true");
     expect(JSON.stringify(awakenings[0])).not.toContain("text the client did not open");
     expect(client.post).not.toHaveBeenCalled();
+  });
+  test.each(["verified_legacy", "verified_custodial", "unverified", "verification_stale", "identity_mismatch"])("takes the sender from its own proof beside the client's %s", async status => {
+    const { awakenings } = await dispatch(kind, `cli-opened:${status}`);
+    expect(awakenings[0].content).toBe("authenticated content");
+    expect(awakenings[0].meta.verified).toBe("true");
   });
   test.each(["both-forms", "both-forms-encrypted-mode"])("refuses a row that carries both forms, unopened: %s", async mutation => {
     const { awakenings, client, opened } = await dispatch(kind, mutation);

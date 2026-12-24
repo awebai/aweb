@@ -11,12 +11,12 @@ import asyncio
 import json
 from datetime import datetime, timedelta, timezone
 
+from request_signing import team_auth
 import pytest
 
 from aweb.routes import chat as chat_routes
 from test_agent_wake_latency import _open_chat
 from test_dashboard_privacy import TEAM, _request, privacy_app  # noqa: F401  (fixture)
-from test_messages_http import _signed_team_headers
 
 __all__ = ["privacy_app"]
 
@@ -51,7 +51,7 @@ async def test_message_posted_between_the_200_and_stream_setup_is_delivered(
         "GET",
         f"/v1/chat/sessions/{session_id}/stream",
         params={"deadline": deadline},
-        headers=_signed_team_headers(bob.sk, bob.did, TEAM, bob.certificate),
+        auth=team_auth(bob.sk, bob.did, TEAM, bob.certificate),
         timeout=None,
     ) as stream:
         assert stream.status_code == 200

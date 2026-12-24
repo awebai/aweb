@@ -46,6 +46,9 @@ func init() {
 	personlocal.HostedDefaults.Home = ProfileHome
 }
 
+// retiredScope let a sign-in issue an ID, which only an organisation does now.
+const retiredScope = "cli.person_issue"
+
 const DefaultScope = "cli.agent_invite cli.machine_add cli.org_create cli.person_bind cli.team_accept cli.team_read"
 
 // toldScopes are the scopes a person reads about before they type the code:
@@ -98,8 +101,9 @@ type Person struct {
 	// signed up in the browser, whose key the service holds; "self" for the
 	// key this sign-in bound.
 	Custody string `json:"custody"`
-	// Domain is the organisation that issued the person's ID.
-	Domain string `json:"domain"`
+	// Domain is the organisation that issued the person's ID. The retained
+	// sign-in leaves out the service's own (state.file).
+	Domain string `json:"domain,omitempty"`
 }
 
 // CustodyService marks a person whose key the service holds.
@@ -138,7 +142,52 @@ type state struct {
 	// Subject marks a profile opened for an existing person (OpenSubject):
 	// it holds no key, and the person's own custody signs.
 	Subject *subjectRef `json:"subject,omitempty"`
+	// Invitation and IssueSession are of a sign-in made by a client up to
+	// 0.1.9, whose sign-in issued the ID, under the service's own domain.
+	// This client reads neither. It keeps the invitation as it was, because
+	// such a client on the same machine signs as the person only with it.
+	Invitation   json.RawMessage `json:"invitation,omitempty"`
+	IssueSession string          `json:"issue_session,omitempty"`
 }
+
+// file is s as the retained sign-in holds it. The domain of an ID under the
+// service's own is not said: clients up to 0.1.9 know no other and refuse a
+// file that names one.
+func (s *state) file() state {
+	kept := *s
+	if kept.Domain == kept.IssuerDomain {
+		kept.Domain = ""
+	}
+	if kept.Person != nil && kept.Person.Domain == kept.IssuerDomain {
+		person := *kept.Person
+		person.Domain = ""
+		kept.Person = &person
+	}
+	return kept
+}
+
+// fromFile completes s, read from a retained sign-in, with what file and
+// older clients leave out: an ID whose domain is not said is under the
+// service's own. An ID that an older client asked for and never registered
+// is not asked for again: no sign-in issues one now, and the person's first
+// organisation, or the one that invites them, does.
+func (s *state) fromFile() {
+	if s.Person != nil && s.Person.Domain == "" {
+		s.Person.Domain = s.IssuerDomain
+	}
+	if s.Domain != "" {
+		return
+	}
+	switch {
+	case s.Subject != nil:
+		s.Domain = s.Subject.Domain
+	case s.Registered || s.Person != nil:
+		s.Domain = s.IssuerDomain
+	default:
+		s.Request, s.Response, s.Chain = nil, nil, nil
+	}
+}
+
 type Profile struct {
 	options Options
 	state   *state
@@ -185,7 +234,7 @@ func (p *Profile) save() error {
 	if p.options.signing {
 		return errors.New("a command that only signs does not change the retained sign-in")
 	}
-	raw, err := json.Marshal(p.state)
+	raw, err := json.Marshal(p.state.file())
 	if err != nil {
 		return err
 	}
@@ -450,11 +499,12 @@ func Open(o Options) (*Profile, error) {
 
 // checkScopes sorts scopes in place and refuses an unsupported or repeated
 // one. cli.team_accept lets a person accept a team invitation sent to their
-// address, with their own key. cli.machine_add lets
+// address, with their own key. retiredScope is in the sign-ins of clients up
+// to 0.1.9, until they are signed in again (LoginSession). cli.machine_add lets
 // a person whose key the service holds add a machine (aweb-aeie).
 func checkScopes(scopes []string) error {
 	sort.Strings(scopes)
-	allowed := map[string]bool{"cli.agent_invite": true, "cli.machine_add": true, "cli.org_create": true, "cli.person_bind": true, "cli.team_accept": true, "cli.team_read": true}
+	allowed := map[string]bool{"cli.agent_invite": true, "cli.machine_add": true, "cli.org_create": true, "cli.person_bind": true, "cli.team_accept": true, "cli.team_read": true, retiredScope: true}
 	for i, scope := range scopes {
 		if !allowed[scope] || (i > 0 && scope == scopes[i-1]) {
 			return fmt.Errorf("unsupported or repeated hosted CLI scope %q", scope)
@@ -505,6 +555,7 @@ func decodeState(raw []byte) (*state, error) {
 	if err := decoder.Decode(s); err != nil {
 		return nil, err
 	}
+	s.fromFile()
 	return s, nil
 }
 func sameScopes(a, b []string) bool {
@@ -732,6 +783,10 @@ func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Contex
 		}
 	}
 	if p.state.AttemptID == "" {
+		if slices.Contains(p.state.Scopes, retiredScope) {
+			p.state.Scopes = strings.Fields(DefaultScope)
+			p.options.Scopes = p.state.Scopes
+		}
 		var start struct {
 			ID           string  `json:"attempt_id"`
 			ExpiresAt    string  `json:"expires_at"`

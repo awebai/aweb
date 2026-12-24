@@ -25,12 +25,12 @@ from team_facts_fixtures import LegacyTeamFacts
 from did_key_fixtures import named_did_key
 
 import base64
-import hashlib
 import json
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import httpx
+from request_signing import signed_request_headers
 import pytest
 from fastapi import HTTPException
 from nacl.signing import SigningKey
@@ -43,7 +43,6 @@ from aweb.certificate_registration import RegistrationState
 from aweb.member_team_key import current_membership
 from aweb.mcp.auth import MCPAuthMiddleware
 from aweb.team_auth_deps import verify_request_certificate
-from aweb.team_auth_envelope import compact_team_auth_payload
 
 TEAM_ID = "backend:acme.com"
 
@@ -120,26 +119,21 @@ def _signed_cert_request(
     registry: _FakeRegistry, certificate_id: str = "cert-001"
 ) -> Request:
     """A request carrying a cryptographically valid certificate + signature
-    (legacy compact envelope), whose app state holds the fake registry."""
+    whose app state holds the fake registry."""
     team_sk, team_did_key = _make_keypair()
     registry.team_did_key = team_did_key
     member_sk, member_did_key = _make_keypair()
     cert = _make_certificate(
         team_sk, team_did_key, member_did_key, certificate_id=certificate_id
     )
-    timestamp = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-    body_sha256 = hashlib.sha256(b"").hexdigest()
-    signature = sign_message(
+    headers = signed_request_headers(
         member_sk,
-        compact_team_auth_payload(
-            team_id=TEAM_ID, timestamp=timestamp, body_sha256=body_sha256
-        ),
+        member_did_key,
+        audience="http://testserver",
+        path="/v1/tasks",
+        team_id=TEAM_ID,
+        certificate=base64.b64encode(json.dumps(cert).encode()).decode(),
     )
-    headers = {
-        "Authorization": f"DIDKey {member_did_key} {signature}",
-        "X-AWEB-Timestamp": timestamp,
-        "X-AWID-Team-Certificate": base64.b64encode(json.dumps(cert).encode()).decode(),
-    }
     return Request(
         {
             "type": "http",
@@ -152,7 +146,9 @@ def _signed_cert_request(
             "client": ("127.0.0.1", 12345),
             "http_version": "1.1",
             "app": SimpleNamespace(
-                state=SimpleNamespace(awid_registry_client=registry, public_origin="")
+                state=SimpleNamespace(
+                    awid_registry_client=registry, public_origin="http://testserver"
+                )
             ),
         }
     )
