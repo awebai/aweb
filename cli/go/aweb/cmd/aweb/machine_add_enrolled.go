@@ -69,15 +69,11 @@ func readMachineEnrolment(in io.Reader) (machineEnrolment, error) {
 	serviceURL, _ := object["service_url"].(string)
 	registryURL, _ := object["registry_url"].(string)
 	secret, _ := object["secret"].(string)
-	// The service is named by its origin alone, as the machine's list of
-	// acts names it (aweb-aein.5).
-	base, origin, err := awid.CanonicalTeamServerURL(serviceURL)
-	if err != nil || base != origin {
-		return machineEnrolment{}, malformed
-	}
-	// Its host is a DNS name, or this machine itself: the secret goes there.
-	named, err := url.Parse(origin)
-	if err != nil {
+	// The service is the one the machine then takes its owner's acts from,
+	// and is named as that one is. Its host is a DNS name, or this machine
+	// itself: the secret goes there.
+	named, err := url.Parse(serviceURL)
+	if err != nil || !awid.MachineActService(serviceURL) {
 		return machineEnrolment{}, malformed
 	}
 	if address := net.ParseIP(named.Hostname()); !awid.IDCertificateDomain(named.Hostname()) && (address == nil || !address.IsLoopback()) {
@@ -87,7 +83,7 @@ func readMachineEnrolment(in io.Reader) (machineEnrolment, error) {
 	if err != nil || !machineEnrolmentSecret.MatchString(secret) {
 		return machineEnrolment{}, malformed
 	}
-	return machineEnrolment{service: origin, registry: registry, secret: secret}, nil
+	return machineEnrolment{service: serviceURL, registry: registry, secret: secret}, nil
 }
 
 // postEnrolment posts body to the renting service at url. The service is
