@@ -1763,6 +1763,7 @@ describe("channel-core dispatchAgentEvent", () => {
         message_id: "mail-e2ee",
         subject: "decrypted subject",
         body: "decrypted mail body",
+        verification_status: "verified",
       })),
     };
     const client = {
@@ -2016,6 +2017,7 @@ describe("channel-core dispatchAgentEvent", () => {
       chatMessage: vi.fn(async () => ({
         message_id: "chat-e2ee",
         body: "decrypted chat body",
+        verification_status: "verified",
       })),
     };
     const client = {
