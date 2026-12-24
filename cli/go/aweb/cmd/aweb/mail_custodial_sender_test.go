@@ -122,3 +122,38 @@ func TestMailFromAHeldKeyReadsVerifiedCustodial(t *testing.T) {
 		t.Fatalf("mail from a sender whose key a service holds reads %q, want verified_custodial", got)
 	}
 }
+
+// A teammate with a registered ID and no registered address has no custody
+// statement at the registry (it answers 404 for their name): the roster
+// answers them, they hold their own key, their mail reads verified, and a
+// teammate still reaches them by name.
+func TestMailFromATeammateWithNoRegisteredAddressReadsVerified(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	bin := buildAweb(t, ctx)
+	w := newTeamWorld(t, ctx)
+	pat, _, _ := registeredMember(t, ctx, w, "pat", "agent")
+	sam, _, _ := registeredMemberAt(t, ctx, w, "sam", "agent", nil, false)
+	run := func(root string, args ...string) awebRun {
+		return runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
+			append([]string{"--identity-home", root, "--team", w.teamID}, args...)...)
+	}
+	if r := run(sam.Root, "mail", "send", "--to", "pat", "--subject", "no address", "--body-file", bodyFile(t, "no address"), "--json"); r.exit != 0 {
+		t.Fatalf("sam's mail: exit %d; stdout=%s stderr=%s", r.exit, r.stdout, r.stderr)
+	}
+	r := run(pat.Root, "mail", "inbox", "--json")
+	var inbox awid.InboxResponse
+	if r.exit != 0 || json.Unmarshal(r.stdout, &inbox) != nil || len(inbox.Messages) != 1 {
+		t.Fatalf("pat's inbox: exit %d; stdout=%s stderr=%s", r.exit, r.stdout, r.stderr)
+	}
+	if m := inbox.Messages[0]; m.Subject != "no address" || m.VerificationStatus != awid.Verified {
+		t.Fatalf("mail from a teammate with no registered address reads %q (%q), want verified", m.VerificationStatus, m.Subject)
+	}
+	if r := run(pat.Root, "mail", "send", "--to", "sam", "--subject", "by name", "--body-file", bodyFile(t, "by name"), "--json"); r.exit != 0 {
+		t.Fatalf("pat's mail to sam: exit %d; stdout=%s stderr=%s", r.exit, r.stdout, r.stderr)
+	}
+	r = run(sam.Root, "mail", "inbox", "--json")
+	if r.exit != 0 || json.Unmarshal(r.stdout, &inbox) != nil || len(inbox.Messages) != 1 || inbox.Messages[0].Subject != "by name" {
+		t.Fatalf("sam's inbox: exit %d; stdout=%s stderr=%s", r.exit, r.stdout, r.stderr)
+	}
+}

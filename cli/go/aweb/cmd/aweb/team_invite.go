@@ -467,9 +467,6 @@ func inviteToTeam(ctx context.Context, request teamInviteRequest, resolver awid.
 // name given.
 func organisationAddress(ctx context.Context, controller teamController, domain string, person invitedPerson, name string) (string, string, error) {
 	listed, err := controller.registry.ListDIDAddressesAt(ctx, controller.pin, person.id)
-	if code, ok := awid.HTTPStatusCode(err); ok && code == http.StatusNotFound {
-		listed, err = nil, nil
-	}
 	if err != nil {
 		return "", "", fmt.Errorf("read the addresses of %s at %s: %w", person.id, controller.pin, err)
 	}

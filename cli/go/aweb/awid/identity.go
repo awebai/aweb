@@ -216,7 +216,9 @@ func (r *ChainResolver) Resolve(ctx context.Context, identifier string) (*Resolv
 // is read at the registry, as an address is: a teammate reached by name
 // reads verified_custodial when their key is held, exactly as when reached by
 // address (docs/trust-model.md, "Hosted authority and custodial identity").
-// A member with no stable ID or no registered address holds their own key.
+// A member with no stable ID, or whose address the registry does not hold
+// (404), has no custody statement and holds their own key: a held person
+// always has a registered address. Any other failure of the read refuses.
 func (r *ChainResolver) withAddressCustody(ctx context.Context, member *ResolvedIdentity, forceRefresh bool) (*ResolvedIdentity, error) {
 	if r.Registry == nil || member.StableID == "" {
 		return member, nil
@@ -229,6 +231,9 @@ func (r *ChainResolver) withAddressCustody(ctx context.Context, member *Resolved
 		return member, nil
 	}
 	address, err := r.Registry.resolveAddressFresh(ctx, domain, name, forceRefresh)
+	if code, ok := HTTPStatusCode(err); ok && code == http.StatusNotFound {
+		return member, nil
+	}
 	if err != nil {
 		return nil, err
 	}
