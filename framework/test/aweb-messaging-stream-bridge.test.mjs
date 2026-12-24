@@ -224,8 +224,7 @@ const PERSON = "did:aw:SeatsOwnPerson";
 // The aweb client: the channel prints the scripted awakenings and stays, and the later ones after
 // their time; the drafts are recorded a line each; every other run is recorded with its body, and
 // fails where the script says so. `mail show` answers the next of the scripted thread answers
-// (shows.json; "fail" is a failed read), and after them a resolved thread; with the file
-// slow-show it takes 500 ms.
+// (shows.json; "fail" is a failed read), and after them a resolved thread.
 const CLIENT = `#!${process.execPath}
 const { appendFileSync, existsSync, readFileSync, writeFileSync } = require("node:fs");
 const dir = process.env.STAND_IN_DIR;
@@ -238,8 +237,7 @@ if (args[0] === "channel") {
   if (process.env.AWEB_CHANNEL_CHAT_READ !== "manual" || process.env.AWEB_CHANNEL_MAIL_EVENTS !== "1") process.exit(65);
   setTimeout(() => process.stdout.write(readFileSync(dir + "/awakenings.jsonl", "utf8")), Number(readFileSync(dir + "/awakenings-after", "utf8") || 0));
   const later = () => process.stdout.write(readFileSync(dir + "/later.jsonl", "utf8"));
-  if (existsSync(dir + "/later-when")) { const look = setInterval(() => { if (existsSync(dir + "/later-now")) { clearInterval(look); later(); } }, 10); }
-  else if (existsSync(dir + "/later.jsonl")) setTimeout(later, Number(readFileSync(dir + "/later-after", "utf8") || 0));
+  if (existsSync(dir + "/later.jsonl")) { const look = setInterval(() => { if (existsSync(dir + "/later-now")) { clearInterval(look); later(); } }, 10); }
   process.on("SIGTERM", () => process.exit(0));
   setInterval(() => {}, 1000);
 } else if (args[0] === "who") {
@@ -320,8 +318,14 @@ if (args[0] === "channel") {
   if (args[1] === "ack" && existsSync(dir + "/fail-ack-once")) { require("node:fs").rmSync(dir + "/fail-ack-once"); console.error("aweb: the service answered 503 database_unavailable"); process.exit(1); }
   if (args[1] === "ack" && existsSync(dir + "/fail-ack")) { console.error("aweb: the service answered 503 database_unavailable"); process.exit(1); }
   if (args[1] === "show") {
-    // With the file slow-show, the read takes 500 ms.
-    if (existsSync(dir + "/slow-show")) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
+    // With the file later-on-show, the later mail comes when the first read starts, and the read
+    // ends when that mail waits in the bridge's store.
+    if (existsSync(dir + "/later-on-show") && !existsSync(dir + "/later-now")) {
+      writeFileSync(dir + "/later-now", "");
+      const id = JSON.parse(readFileSync(dir + "/later.jsonl", "utf8")).meta.message_id, store = ".aweb-stream/waiting/";
+      const waits = () => { try { return require("node:fs").readdirSync(store).some((name) => readFileSync(store + name, "utf8").includes(id)); } catch { return false; } };
+      for (let i = 0; i < 2000 && !waits(); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }
     const scripted = existsSync(dir + "/shows.json") ? JSON.parse(readFileSync(dir + "/shows.json", "utf8")) : [];
     const used = existsSync(dir + "/shows-used") ? Number(readFileSync(dir + "/shows-used", "utf8")) : 0;
     writeFileSync(dir + "/shows-used", String(used + 1));
@@ -363,18 +367,18 @@ const replies = (r) => r.client.filter((c) => c.args[1] === "reply").map((c) => 
 // stop (SIGTERM) after that time, as `aweb stop` and a refresh do, or with `stopWhen` as soon as its
 // terminal shows that (`stopAfterMs` is then the longest wait). `own`: a turn of Claude's own
 // at its start (the stand-in's own.json). `awakeningsAfterMs`: the channel hands the awakenings
-// over after that time, and `later` after `laterAfterMs`, or with `laterWhen` as soon as the
-// bridge's terminal shows it. `shows`: the answers of the client's `mail show`, in order.
+// over after that time, and `later` as soon as the bridge's terminal shows `laterWhen`, or with the
+// file later-on-show when the client first reads a thread's state. `shows`: the answers of the client's `mail show`, in order.
 // `workingEveryMs`: how often a turn says again that it works.
 // `clientTimeoutMs`: how long a run of the client may take. `again`: what the client says otherwise of
 // a message that it reads again (the stand-in's again.json). `killWhen`: the bridge runs as a
 // program of its own, and is killed (SIGKILL) as soon as the home and the stand-ins' records say so
 // (`{ dir, home }`), as a machine that ends or the kernel's OOM killer does.
-async function bridge(t, { turns, awakenings = [], prompt = "", files = [], typed = "", env: more = {}, receivedWaitMs = undefined, dir: earlier = null, stopAfterMs = 0, stopWhen = null, ackRetryMs = undefined, askRetryMs = undefined, own = null, awakeningsAfterMs = 0, later = [], laterAfterMs = 0, laterWhen = null, shows = null, workingEveryMs = undefined, clientTimeoutMs = undefined, again = null, killWhen = null, launchArgs = ["--model", "opus"] }) {
+async function bridge(t, { turns, awakenings = [], prompt = "", files = [], typed = "", env: more = {}, receivedWaitMs = undefined, dir: earlier = null, stopAfterMs = 0, stopWhen = null, ackRetryMs = undefined, askRetryMs = undefined, own = null, awakeningsAfterMs = 0, later = [], laterWhen = null, shows = null, workingEveryMs = undefined, clientTimeoutMs = undefined, again = null, killWhen = null, launchArgs = ["--model", "opus"] }) {
   const dir = earlier ?? realpathSync(mkdtempSync(join(tmpdir(), "stream-bridge-")));
   if (!earlier) t.after(() => rmSync(dir, { recursive: true, force: true }));
   const home = join(dir, "home"), bin = join(dir, "bin");
-  for (const name of ["claude-args.jsonl", "claude-turns.jsonl", "client.jsonl", "drafts.jsonl", "draft-args.jsonl", "own.json", "claude-order.jsonl", "shows.json", "shows-used", "later.jsonl", "later-when", "later-now", "stored.jsonl", "claude-bridge-send", "hooks.jsonl", "reads.jsonl", "again.json"]) rmSync(join(dir, name), { force: true });
+  for (const name of ["claude-args.jsonl", "claude-turns.jsonl", "client.jsonl", "drafts.jsonl", "draft-args.jsonl", "own.json", "claude-order.jsonl", "shows.json", "shows-used", "later.jsonl", "later-now", "stored.jsonl", "claude-bridge-send", "hooks.jsonl", "reads.jsonl", "again.json"]) rmSync(join(dir, name), { force: true });
   mkdirSync(home, { recursive: true }); mkdirSync(bin, { recursive: true });
   for (const [name, source] of [["claude", CLAUDE], ["aweb", CLIENT]]) { writeFileSync(join(bin, name), source); chmodSync(join(bin, name), 0o755); }
   writeFileSync(join(dir, "turns.json"), JSON.stringify(turns));
@@ -387,8 +391,6 @@ async function bridge(t, { turns, awakenings = [], prompt = "", files = [], type
   if (own) writeFileSync(join(dir, "own.json"), JSON.stringify(own));
   if (shows) writeFileSync(join(dir, "shows.json"), JSON.stringify(shows));
   if (later.length) writeFileSync(join(dir, "later.jsonl"), later.map((a) => `${JSON.stringify(a)}\n`).join(""));
-  writeFileSync(join(dir, "later-after"), String(laterAfterMs));
-  if (laterWhen) writeFileSync(join(dir, "later-when"), "");
   const stdin = new PassThrough(), stdout = new PassThrough(), stderr = new PassThrough();
   const signals = new EventEmitter();
   let shown = "", stopped = false;
@@ -1587,8 +1589,8 @@ test("a Claude that never echoes: each turn after a message is that message's tu
 test("a turn that Claude starts by itself answers nobody, and the bridge gives no mail while it runs", async (t) => {
   // The mail comes while the turn of Claude's own runs.
   const r = await bridge(t, {
-    own: { steps: [START, text(0, "A background task ended. "), { wait: 600 }, text(0, "All is well.")] },
-    awakenings: [EVENT, mail()], awakeningsAfterMs: 200,
+    own: { steps: [START, text(0, "A background task ended. "), { waitsFor: MAIL }, text(0, "All is well.")] },
+    later: [EVENT, mail()], laterWhen: /A background task ended/,
     turns: [[START, text(0, "The answer is 4.")]],
   });
   assert.equal(r.status, 0, r.shown);
@@ -1617,7 +1619,7 @@ test("a mail that Claude takes in the middle of a turn of its own: only what Cla
 
 test("a bridge that stops gives Claude nothing more: a mail that waits stays in the home", async (t) => {
   // The stop comes while Claude answers the first mail; Claude ends that turn before it ends.
-  const r = await bridge(t, { awakenings: [mail({ message_id: FIRST }, "First?"), mail({ message_id: SECOND }, "Second?")], turns: [[START, { wait: 700 }, text(0, "One.")], [START, text(0, "Two.")]], files: ["linger-on-term"], stopAfterMs: 300 });
+  const r = await bridge(t, { awakenings: [mail({ message_id: FIRST }, "First?"), mail({ message_id: SECOND }, "Second?")], turns: [[START, { waitsFor: SECOND }, text(0, "One. "), { term: true }, text(0, "Done.")], [START, text(0, "Two.")]], files: ["linger-on-term"], stopWhen: /One\. /, stopAfterMs: 20_000 });
   assert.deepEqual(order(r.given), [FIRST], r.shown);
   assert.deepEqual(acts(r), [`ack ${FIRST}`, `reply ${FIRST}`]);
   const records = join(r.home, ".aweb-stream", "waiting");
@@ -1958,10 +1960,10 @@ test("the gate reads the thread's state: resolved, an open question or a wait on
 });
 
 test("a bridge that stops in a turn on the person's mail sends no working line after its end", async (t) => {
-  const r = await bridge(t, { awakenings: [mail(FROM_PERSON, "Can you fix the count?")], turns: [[START, { wait: 5000 }, text(0, "Fixed.")]], workingEveryMs: 100, stopAfterMs: 450 });
+  const r = await bridge(t, { awakenings: [mail(FROM_PERSON, "Can you fix the count?")], turns: [[START, { wait: 60_000 }, text(0, "Fixed.")]], workingEveryMs: 100, stopWhen: /(state: working went to[^]*){2}/, stopAfterMs: 20_000 });
   const sent = () => readFileSync(join(r.dir, "client.jsonl"), "utf8").trim().split("\n").filter((line) => line.includes("state: working")).length;
   const before = sent();
-  assert.ok(before >= 2, `${before} working lines in 450 ms, one each 100 ms\n${r.shown}`);
+  assert.ok(before >= 2, `${before} working lines before the stop\n${r.shown}`);
   await new Promise((done) => setTimeout(done, 400));
   assert.equal(sent(), before, "a working line after the bridge's end");
 });
@@ -2016,14 +2018,14 @@ test("two quick mails of the person in one thread: the first gate gives way to t
   assert.ok(all.indexOf(`show ${THREAD}`) > all.indexOf(`reply ${SECOND}`), `the first gate does not read while the second turn runs:\n${all.join("\n")}`);
 });
 
-// The same, where the second mail waits behind an agent's turn when the first gate's read ends (it
-// is slow): the gate gives way to it, and queues no extra turn that a later start would drop.
+// The same, where the second mail comes while the first gate reads, and waits behind an agent's turn
+// when the read ends: the gate gives way to it, and queues no extra turn that a later start would drop.
 test("a gate that reads while a mail of the person in the same thread waits queues no extra turn", async (t) => {
   const r = await bridge(t, {
-    files: ["slow-show"],
+    files: ["later-on-show"],
     awakenings: [mail({ ...FROM_PERSON, message_id: FIRST }, "Can you fix the count?"), mail({ message_id: nth(1), verified: "true", responsibility: said(PERSON, "agent") }, "An agent's note.")],
-    later: [mail({ ...FROM_PERSON, message_id: SECOND }, "And the title?")], laterAfterMs: 100,
-    turns: [[START, text(0, "Fixed.")], [START, { wait: 1000 }, text(0, "[no reply]")], [START, text(0, "Done too.")]],
+    later: [mail({ ...FROM_PERSON, message_id: SECOND }, "And the title?")],
+    turns: [[START, text(0, "Fixed.")], [START, { waitsFor: SECOND }, { wait: 1000 }, text(0, "[no reply]")], [START, text(0, "Done too.")]],
     shows: [OPEN, RESOLVED],
   });
   assert.equal(r.status, 0, r.shown);

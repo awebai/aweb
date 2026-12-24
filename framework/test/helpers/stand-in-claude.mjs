@@ -8,6 +8,7 @@
 // `{ ran: <command>, times: <n> }` one that runs until the bridge ran that command of the client
 // n times. `{ drafts: <n> }` goes on when the bridge has shown n drafts: it shows a text at most
 // each DRAFT_INTERVAL_MS, so a text that comes too soon after a draft is a part of the next one.
+// `{ term: true }` goes on when a SIGTERM came (with the file `linger-on-term`).
 // `own.json`: a turn of Claude's own, at its start, as when a background task ends; its `init`
 // comes after `initAfter` ms, or with `initAfterRead` when Claude has read a message and not taken
 // it, as a line that the bridge has not read yet. In such a turn,
@@ -46,6 +47,7 @@ const run = async (steps) => {
     else if (step.waitsFor) for (let i = 0; i < 2000 && !inStore(step.waitsFor); i++) await sleep(10);
     else if (step.ran) for (let i = 0; i < 2000 && ran(step.ran) < step.times; i++) await sleep(10);
     else if (step.drafts) for (let i = 0; i < 2000 && drafts() < step.drafts; i++) await sleep(10);
+    else if (step.term) for (let i = 0; i < 2000 && !term; i++) await sleep(10);
     else if (step.fails) failed = true;
     // The file that the turn's message names (--body-file), as a command of the agent's would read it.
     else if (step.copies) require("node:fs").copyFileSync(/ --body-file (\\S+)/.exec(last)[1], dir + "/copied");
