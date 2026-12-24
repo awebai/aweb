@@ -96,6 +96,7 @@ type AgentEventStream struct {
 	sse        *SSEStream
 	body       *observedBody
 	cursorMode bool
+	grantID    string
 }
 
 func newAgentEventStream(body io.ReadCloser) *AgentEventStream {
@@ -162,6 +163,7 @@ func (s *AgentEventStream) Next(_ context.Context) (*AgentEvent, error) {
 		if err != nil {
 			var closed *AgentEventStreamClosedError
 			if errors.As(err, &closed) {
+				closed.GrantID = s.grantID
 				return nil, err
 			}
 			return nil, &AgentEventDecodeError{Event: ev.Event, Err: err}
@@ -230,7 +232,7 @@ func (c *Client) openAgentEventStream(ctx context.Context, deadline time.Time, a
 		return nil, err
 	}
 	stream := newAgentEventStream(resp.Body)
-	stream.cursorMode = after != nil
+	stream.cursorMode, stream.grantID = after != nil, c.GrantID()
 	return stream, nil
 }
 
@@ -490,6 +492,9 @@ func (e *AgentEventDecodeError) Unwrap() error { return e.Err }
 type AgentEventStreamClosedError struct {
 	Event  string
 	Detail string
+	// GrantID is the identity grant that the stream was open under, empty for
+	// a stream under none (APIError.GrantID).
+	GrantID string
 }
 
 func (e *AgentEventStreamClosedError) Error() string {

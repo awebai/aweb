@@ -2020,7 +2020,7 @@ member:
   "registry_url": "<the team's registry>",
   "identity_registry_url": "<the subject's registry>",
   "expires_at": "<RFC 3339, or never>",
-  "scopes": ["mail.read", "events.read", "contacts.read", "contacts.write"],
+  "scopes": ["mail.read", "events.read", "contacts.read"],
   "subject": {"did_aw": "did:aw:…", "did_key": "did:key:…", "address": "…", "alias": "…", "kind": "human"},
   "session_key": "<the session key's 32-byte Ed25519 seed, standard base64 without padding>",
   "custody_socket": "<optional: the socket of the custody that signs mail as the subject>",
@@ -2079,8 +2079,8 @@ the op's fields. A field that the op does not take refuses it.
   `{"op":"seat","seat":{…}}` on an open `sync` connection gives the person's
   next grant, for the same person, team, service and registries; another is
   answered `bad_seat` and changes nothing. A grant that ends, and that none
-  replaced, ends the stream with one `error` line, `code` `read_failed` and
-  `reason` how it ended: `grant_expired`, `grant_revoked`, `grant_issuer_revoked`
+  replaced, ends the stream with one `error` line, the last one, `code`
+  `read_failed` and `reason` how it ended: `grant_expired`, `grant_revoked`, `grant_issuer_revoked`
   or `grant_subject_inactive`.
 - **`recent`**, 0 to 50 and only with no `since`: the first catch-up has the
   `thread` line of every thread, and of each thread only its newest `recent`

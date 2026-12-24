@@ -1719,6 +1719,8 @@ service or its registries are not those of the start. The process prints one
 met it has its own `not_sent` line. `grant_expired`, `grant_revoked`,
 `grant_issuer_revoked` and `grant_subject_inactive`: the grant that the process
 reads under has ended that way; it prints one such `read_failed` line and ends.
+After a line that says the end of the process, only the answers of the sends
+that it had taken come.
 
 A send may choose the mail's message ID with `"message_id":"UUID"`, a
 lowercase UUID. Given again under that ID it never makes a second mail (see

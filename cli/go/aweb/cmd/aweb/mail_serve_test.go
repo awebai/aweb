@@ -293,10 +293,16 @@ func TestMailServeReadsForTwoPeopleAtOnce(t *testing.T) {
 	if after := streams["founder"].until("a catch-up after the first grant's end", lineIs("synced")); slices.ContainsFunc(after, lineIs("error")) {
 		t.Fatalf("the end of the replaced grant reached the stream: %v", after)
 	}
+	// The end of the grant that it has now, however soon after the renewal,
+	// is the last line.
 	revokeAgain()
-	ended := ask(t, socket, map[string]any{"v": 1, "op": "sync", "seat": founderAgain}).answers()
-	if len(ended) == 0 || ended[len(ended)-1]["reason"] != "grant_revoked" {
-		t.Fatalf("a stream under a revoked grant: %v", ended)
+	streams["founder"].write(`{"op":"sync"}`)
+	ended := streams["founder"].answers()
+	if last := ended[len(ended)-1]; last["type"] != "error" || last["reason"] != "grant_revoked" || slices.ContainsFunc(ended[:len(ended)-1], lineIs("error")) {
+		t.Fatalf("the stream after its grant was revoked: %v", ended)
+	}
+	if refused := ask(t, socket, map[string]any{"v": 1, "op": "sync", "seat": founderAgain}).answers(); refused[len(refused)-1]["reason"] != "grant_revoked" {
+		t.Fatalf("a stream under a revoked grant: %v", refused)
 	}
 	// Bob's stream is untouched by it.
 	streams["bob"].write(`{"op":"sync"}`)
@@ -305,6 +311,45 @@ func TestMailServeReadsForTwoPeopleAtOnce(t *testing.T) {
 	status := ask(t, socket, map[string]any{"v": 1, "op": "status"}).answers()
 	if len(status) != 1 || status[0]["type"] != "status" || status[0]["streams"].(float64) < 1 {
 		t.Fatalf("status: %v", status)
+	}
+}
+
+// A service renews a grant before it ends. The streams that are open under the
+// first one are closed by the server when that one expires, long after the
+// renewal: the reader opens them again under the grant it has, and a mail that
+// comes in after it still arrives.
+func TestMailServeOutlivesARenewedGrant(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	w, agent, _, _ := personAndHelper(t, ctx)
+	previous := teamServiceResolver
+	teamServiceResolver = w.op.stack.TXTResolver()
+	t.Cleanup(func() { teamServiceResolver = previous })
+	to := w.person.Person.StableID
+	// The shortest that the server mints.
+	const life = 60 * time.Second
+	began := time.Now()
+	short, _ := mintReadingSeatFor(t, ctx, to, w.person.Domain, "person", w.op.teamID, int(life/time.Second))
+	next, _ := mintReadingSeat(t, ctx, to, w.person.Domain, "person", w.op.teamID)
+	stream := ask(t, startMailServe(t), map[string]any{"v": 1, "op": "sync", "seat": short})
+	stream.until("the synced line", lineIs("synced"))
+	stream.until("the open stream", lineIs("connected"))
+	line, _ := json.Marshal(map[string]any{"op": "seat", "seat": next})
+	stream.write(string(line))
+
+	// The second connected line is the event stream open again.
+	stream.limit = 2 * life
+	again := stream.until("the stream open again after the first grant's end", lineIs("connected"))
+	if time.Since(began) < life {
+		t.Fatalf("the stream opened again before the first grant ended: %v", again)
+	}
+	mail := agent("send", "--to-did", to, "--subject", "After", "--body", "The first grant has ended.").thread(t)
+	arrived := stream.until("the mail after the first grant's end", func(line map[string]any) bool {
+		got, _ := line["mail"].(map[string]any)
+		return line["type"] == "mail" && got["message_id"] == mail.MessageID
+	})
+	if slices.ContainsFunc(append(again, arrived...), lineIs("error")) {
+		t.Fatalf("the end of the replaced grant is an error of the stream: %v", append(again, arrived...))
 	}
 }
 

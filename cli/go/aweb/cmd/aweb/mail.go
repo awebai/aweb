@@ -136,7 +136,6 @@ func newMailShowCmd() *cobra.Command {
 	return cmd
 }
 
-// showConversation returns the requested window and the state of the whole thread.
 // threadAnswer is the answer of `aweb mail show --conversation-id`: the mail
 // of showConversation, and the thread's state without a parent that closes a
 // loop.
@@ -155,6 +154,7 @@ func threadAnswer(ctx context.Context, c messaging, conversationID string, limit
 // thread.
 const codeMailNotInThread = "mail_not_found_in_thread"
 
+// showConversation returns the requested window and the state of the whole thread.
 func showConversation(ctx context.Context, c messaging, conversationID string, limit, newest int, before string) (*awid.InboxResponse, threadState, string, error) {
 	state := threadState{Questions: []threadQuestion{}}
 	if newest > 0 {
