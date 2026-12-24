@@ -95,7 +95,7 @@ func (c *Client) toAddressForSession(ctx context.Context, sessionID string, pref
 			s.ParticipantAddresses,
 			c.stableID,
 			c.did,
-			c.address,
+			c.listedAddress(),
 		)
 		if preferAddress {
 			if len(otherDIDs) == 1 && isLocalDIDKey(otherDIDs[0]) {
@@ -506,7 +506,7 @@ func (c *Client) addressedSessionParticipant(ctx context.Context, sessionID stri
 		if session.SessionID != sessionID {
 			continue
 		}
-		otherDIDs, otherAddresses := OtherConversationParticipants(session.ParticipantDIDs, session.ParticipantAddresses, c.stableID, c.did, c.address)
+		otherDIDs, otherAddresses := OtherConversationParticipants(session.ParticipantDIDs, session.ParticipantAddresses, c.stableID, c.did, c.listedAddress())
 		if len(otherDIDs) != 1 || len(otherAddresses) != 1 || !isLocalDIDKey(otherDIDs[0]) {
 			return E2EERecipientKey{}, false, nil
 		}

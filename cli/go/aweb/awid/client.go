@@ -582,6 +582,20 @@ func (c *Client) addressAlias() string {
 	return ""
 }
 
+// listedAddress is the address that the service lists this client under among
+// a conversation's participants: its own, or, for a team member that has
+// none, its alias at the team's domain.
+func (c *Client) listedAddress() string {
+	if address := strings.TrimSpace(c.address); address != "" {
+		return address
+	}
+	domain, _, err := ParseTeamID(c.TeamID())
+	if err != nil || c.certAlias == "" {
+		return ""
+	}
+	return domain + "/" + c.certAlias
+}
+
 func (c *Client) signedPayloadFrom(identityTarget, preferAlias bool) string {
 	from := strings.TrimSpace(c.address)
 	if c.signingKey == nil && c.interactiveSigner == nil {

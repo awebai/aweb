@@ -467,6 +467,25 @@ func (c *Client) prepareE2EEMail(ctx context.Context, payload *SendMessageReques
 	return nil
 }
 
+// personRecipient is the key that mail to the person stableID is encrypted to
+// now, and whether the team says that stableID is a person's. A person has no
+// address to find a key by, and may have a later key than the one that their
+// mails carry, with another custody: the team's keyed lookup leads to the
+// current one. An identity with no stable ID is not a person's, and costs no
+// lookup.
+func (c *Client) personRecipient(ctx context.Context, stableID string) (E2EERecipientKey, bool, error) {
+	stableID = strings.TrimSpace(stableID)
+	if c.TeamID() == "" || stableID == "" {
+		return E2EERecipientKey{}, false, nil
+	}
+	member, found, err := c.TeamMemberByDID(ctx, stableID)
+	if err != nil || !found || !member.IsPerson() {
+		return E2EERecipientKey{}, false, err
+	}
+	recipient, err := c.e2eeRecipientFromAgent(ctx, member)
+	return recipient, true, err
+}
+
 // MailReplyRecipient binds an encrypted reply to this source message's sender.
 // Conversation participant lists and display aliases are not key authority.
 func (c *Client) MailReplyRecipient(ctx context.Context, source InboxMessage) (E2EERecipientKey, error) {
@@ -484,18 +503,8 @@ func (c *Client) MailReplyRecipient(ctx context.Context, source InboxMessage) (E
 	}
 	from := envelope.From
 	if strings.TrimSpace(from.Address) == "" {
-		// A person has no address, and may have a later key than the one
-		// their mail carries, with another custody: the reply is encrypted
-		// to the current one, which the team's keyed lookup leads to. A
-		// sender with no stable ID is not a person, and costs no lookup.
-		if c.TeamID() != "" && strings.TrimSpace(from.StableID) != "" {
-			member, found, err := c.TeamMemberByDID(ctx, strings.TrimSpace(from.DID))
-			if err != nil {
-				return E2EERecipientKey{}, err
-			}
-			if found && member.IsPerson() {
-				return c.e2eeRecipientFromAgent(ctx, member)
-			}
+		if recipient, person, err := c.personRecipient(ctx, from.StableID); err != nil || person {
+			return recipient, err
 		}
 		recipient, err := E2EERecipientFromEnvelopeSender(envelope, time.Now())
 		if err != nil {
@@ -550,6 +559,10 @@ func (c *Client) e2eeMailRecipient(ctx context.Context, payload *SendMessageRequ
 	}
 	target := strings.TrimSpace(payload.ToAddress)
 	if target == "" {
+		// A continuation of a conversation with a person names them this way.
+		if recipient, person, err := c.personRecipient(ctx, payload.ToStableID); err != nil || person {
+			return recipient, err
+		}
 		target = strings.TrimSpace(payload.ToStableID)
 	}
 	if target == "" {
@@ -677,6 +690,16 @@ func (c *Client) targetForMailConversation(ctx context.Context, conversationID s
 			if target.err != nil {
 				return mailConversationTarget{}, target.err
 			}
+			if target.recipient != nil {
+				// A key learned from a mail is not a person's current one.
+				recipient, person, err := c.personRecipient(ctx, target.recipient.StableID)
+				if err != nil {
+					return mailConversationTarget{}, err
+				}
+				if person {
+					target.recipient = &recipient
+				}
+			}
 			return target, nil
 		}
 	} else if !httpStatusIs(err, http.StatusNotFound) && !httpStatusIs(err, http.StatusForbidden) {
@@ -696,7 +719,7 @@ func (c *Client) mailConversationItemTarget(item ConversationItem, preferAddress
 		item.ParticipantAddresses,
 		c.stableID,
 		c.did,
-		c.address,
+		c.listedAddress(),
 	)
 	if preferAddress && len(otherDIDs) == 1 && isLocalDIDKey(otherDIDs[0]) {
 		return mailConversationTarget{kind: "did", value: otherDIDs[0]}

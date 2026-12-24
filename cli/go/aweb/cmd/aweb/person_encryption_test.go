@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ecdh"
 	"crypto/rand"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -97,6 +98,9 @@ func TestPersonAndAgentHoldAnEncryptedThread(t *testing.T) {
 	// The person's reply inherits the thread's encryption.
 	replyID := w.personRun(t, &prompts, "mail", "reply", answerID, "--body", "Thanks").answer(t, "conversation_id", "delivered_at", "message_id", "status")["message_id"].(string)
 	encrypted(t, message(t, w.agentRun(t, "mail", "inbox").inbox(t), replyID), "Re: Review", "Thanks")
+	// So does a mail that names the thread alone.
+	moreID := w.personRun(t, &prompts, "mail", "send", "--conversation-id", conversation, "--body", "One more").answer(t, "conversation_id", "delivered_at", "message_id", "status")["message_id"].(string)
+	encrypted(t, message(t, w.agentRun(t, "mail", "inbox").inbox(t), moreID), "", "One more")
 
 	record := w.recordDir(t)
 	entries, err := os.ReadDir(record)
@@ -151,7 +155,8 @@ func TestPersonSharesAndTakesBackTheirEncryptionKey(t *testing.T) {
 	if run := w.agentRun(t, "id", "encryption-key", "setup"); run.exit != 0 {
 		t.Fatalf("the agent's key: exit %d: %s %s", run.exit, run.stdout, run.stderr)
 	}
-	firstID := w.personRun(t, &prompts, "mail", "send", "--to", "seat", "--subject", "First", "--body", "Before the grant", "--encrypt").answer(t, "conversation_id", "delivered_at", "message_id", "status")["message_id"].(string)
+	firstMail := w.personRun(t, &prompts, "mail", "send", "--to", "seat", "--subject", "First", "--body", "Before the grant", "--encrypt").answer(t, "conversation_id", "delivered_at", "message_id", "status")
+	firstID, thread := firstMail["message_id"].(string), firstMail["conversation_id"].(string)
 	first := w.publishedKey(t, ctx)
 	// The agent's answer is wrapped to the person's first key.
 	answerID := w.agentRun(t, "mail", "reply", firstID, "--body", "To your first key").answer(t, "conversation_id", "delivered_at", "message_id", "status")["message_id"].(string)
@@ -216,6 +221,17 @@ func TestPersonSharesAndTakesBackTheirEncryptionKey(t *testing.T) {
 		t.Fatalf("a reply into the encrypted thread of a person whose key a service holds did not say who can read it: %s", inherited.stderr)
 	}
 
+	// A mail that names the thread alone goes to the current key too, not to
+	// the one that the thread's earlier mails carry.
+	continued := w.agentRun(t, "mail", "send", "--conversation-id", thread, "--body", "Naming the thread, held")
+	continuedID, _ := continued.answer(t, "conversation_id", "delivered_at", "message_id", "status")["message_id"].(string)
+	if !strings.Contains(string(continued.stderr), told) {
+		t.Fatalf("a mail that names the encrypted thread of a person whose key a service holds did not say who can read it: %s", continued.stderr)
+	}
+	// The person writes in the thread while the service holds their key: that
+	// mail carries the held key.
+	w.personRun(t, &prompts, "mail", "send", "--conversation-id", thread, "--body", "While the service holds it").answer(t, "conversation_id", "delivered_at", "message_id", "status")
+
 	var own *awid.EncryptionKeyAssertion
 	asPerson(t, func(m messaging) {
 		if own, err = m.reclaimPersonEncryptionKey(ctx); err != nil {
@@ -237,15 +253,28 @@ func TestPersonSharesAndTakesBackTheirEncryptionKey(t *testing.T) {
 	if now := w.publishedKey(t, ctx); now.Signature != back.Signature {
 		t.Fatalf("a second take-back published %+v, want the key unchanged", now)
 	}
+	// Once it is theirs alone, no mail goes to the key that the service had,
+	// though the thread's last mail carries it: also where the service lists
+	// no such thread, and the recipient is read from that last mail.
+	unlistedID := w.agentSendsUnlisted(t, ctx, thread, "Naming the thread, unlisted")
+	alone := w.agentRun(t, "mail", "send", "--conversation-id", thread, "--body", "Naming the thread, taken back")
+	aloneID, _ := alone.answer(t, "conversation_id", "delivered_at", "message_id", "status")["message_id"].(string)
+	received := w.personRun(t, &prompts, "mail", "inbox", "--show-all").inbox(t)
+	for _, id := range []string{aloneID, unlistedID} {
+		mail := message(t, received, id)
+		if len(mail.Encrypted.Recipients) != 1 || mail.Encrypted.Recipients[0].EncryptionKeyID != back.EncryptionKeyID {
+			t.Fatalf("mail %s, sent after the person took their key back, is encrypted to %+v, want their current key %s alone", id, mail.Encrypted.Recipients, back.EncryptionKeyID)
+		}
+	}
 	// The mail of the first key is still read, two keys later, and a new
 	// mail is encrypted with the key that is current now.
 	history := w.personRun(t, &prompts, "mail", "inbox", "--show-all").inbox(t)
 	if mail := message(t, history, answerID); mail.Body != "To your first key" || mail.ContentMode != awid.ContentModeEncryptedV2 || mail.DecryptError != "" {
 		t.Fatalf("the mail to the person's first key reads %+v after two new keys", mail)
 	}
-	for id, body := range map[string]string{heldID: "To the held key", inheritedID: "Into the thread, held"} {
+	for id, body := range map[string]string{heldID: "To the held key", inheritedID: "Into the thread, held", continuedID: "Naming the thread, held", aloneID: "Naming the thread, taken back", unlistedID: "Naming the thread, unlisted"} {
 		if mail := message(t, history, id); mail.Body != body || mail.ContentMode != awid.ContentModeEncryptedV2 || mail.DecryptError != "" || mail.VerificationStatus != awid.Verified {
-			t.Fatalf("the mail to the held key reads %+v, want %q encrypted", mail, body)
+			t.Fatalf("the mail reads %+v, want %q encrypted", mail, body)
 		}
 	}
 	laterID := w.personRun(t, &prompts, "mail", "send", "--to", "seat", "--subject", "Later", "--body", "After the grant", "--encrypt").answer(t, "conversation_id", "delivered_at", "message_id", "status")["message_id"].(string)
@@ -324,4 +353,40 @@ func TestMailSyncSendsAPersonsMailEncrypted(t *testing.T) {
 	lines = sync.until("line of the mail that starts a thread", lineIs("mail"))
 	newID, _ := sentLine(t, lines, "n-1")["message_id"].(string)
 	received(t, newID, "A new thread", false)
+}
+
+// agentSendsUnlisted sends body into the encrypted thread as the agent, whose
+// client gets no list of conversations, and gives the mail's ID.
+func (w personTeamWorld) agentSendsUnlisted(t *testing.T, ctx context.Context, thread, body string) string {
+	t.Helper()
+	previous := teamServiceResolver
+	teamServiceResolver = w.op.stack.TXTResolver()
+	defer func() { teamServiceResolver = previous }()
+	home := resolvedHome(t, w.agent)
+	client, service, err := newTeamClient(ctx, home, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := messaging{Client: client, Service: service, Home: home}
+	defer c.Close()
+	c.Client.Client.SetHTTPClient(&http.Client{Transport: noConversationList{http.DefaultTransport}})
+	if err := c.prepareToEncrypt(ctx); err != nil {
+		t.Fatal(err)
+	}
+	sent, err := c.SendMessageByIdentity(ctx, &awid.SendMessageRequest{ConversationID: thread, Body: body, EncryptE2EE: true, E2EEInherited: true})
+	if err != nil {
+		t.Fatalf("a mail into a thread that the service does not list: %v", err)
+	}
+	return sent.MessageID
+}
+
+// noConversationList answers the list of conversations as a service without
+// one, and passes every other request on.
+type noConversationList struct{ http.RoundTripper }
+
+func (n noConversationList) RoundTrip(r *http.Request) (*http.Response, error) {
+	if strings.HasSuffix(r.URL.Path, "/v1/conversations") {
+		return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{}, Body: http.NoBody, Request: r}, nil
+	}
+	return n.RoundTripper.RoundTrip(r)
 }
