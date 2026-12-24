@@ -1,0 +1,1 @@
+- `aweb mail show --conversation-id ID --newest N --before MESSAGE_ID` reads on from a mail of a long thread. Every thread read now says whether mail was left out (`has_more`), and the note follows the service's answer: a window the thread exactly fills is no longer said to maybe hide more.

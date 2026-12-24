@@ -90,8 +90,8 @@ and a missing controlling terminal refuse this path.
 Ordinary human mail carries its ID chain and no saved enrollment or creation
 evidence. `aw id proof` exports that evidence separately.
 
-A person holds an encryption key in either custody, and mail with a person is
-encrypted ([Mail with a person](e2e-messaging-contract.md#mail-with-a-person)).
+A person holds an encryption key in either custody, and mail with a person
+can be encrypted ([Mail with a person](e2e-messaging-contract.md#mail-with-a-person)).
 A person's own client keeps that key beside the signing key, under the same
 unlock, and it follows the signing key to a second machine. Chat, arbitrary `id sign`
 and executable plugins do not accept this participation selector. Existing
@@ -1131,12 +1131,24 @@ certificate's parent does not grant or own it.
 - **The name.** The invitation fixes the name the inviter proposes. The
   recipient may send another: an optional `name` on the request submission and
   on the address step below, accepted until the address is registered. After
-  that it changes only by the controller registering a new address. Issuers
-  register a person's name in lower case. People and permanent agents share
+  that it changes only by the controller registering a new address. Every name an
+  organisation issues, for a person or an agent, matches
+  `[a-z0-9][a-z0-9_-]{0,63}`: lower case, so two names never differ only by
+  case, and within the alias grammar that apps write into hook events. An
+  issuer refuses any other name at the name check. People and permanent agents share
   one set of names per organisation: a name held by either refuses the other.
   The same name is the `alias` of every team certificate the organisation
   signs for that person, so apps and audit records that show a member by alias
   show the one name.
+- **The domain.** The organisation's own: the one its organisation record is
+  published under. An organisation has no second domain for its people, so a
+  person's ID, its address and the organisation's agents' names are all under
+  the one namespace, and its controller signs the certificate and the address.
+  Where that controller's key is on a server, so that an invited person can be
+  issued while nobody is at a keyboard, it is the same key, held by the hosted
+  service or by the organisation's [key holder](human-approval-architecture.md#the-key-holder).
+  An organisation that keeps the key on its founder's computer issues by hand,
+  by the root's own exchange below.
 - **Custody.** The address records who holds the person's key
   (`identity_custody`, [Addresses](awid-sot.md#addresses)). Mail signed with a
   key a service holds is shown as custodial from that record, so a person

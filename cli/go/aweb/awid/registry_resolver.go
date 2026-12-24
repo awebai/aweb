@@ -28,11 +28,16 @@ type cachedValue[T any] struct {
 }
 
 type registryAddressResponse struct {
-	AddressID       string            `json:"address_id"`
-	Domain          string            `json:"domain"`
-	Name            string            `json:"name"`
-	DIDAW           string            `json:"did_aw"`
-	CurrentDIDKey   string            `json:"current_did_key"`
+	AddressID     string `json:"address_id"`
+	Domain        string `json:"domain"`
+	Name          string `json:"name"`
+	DIDAW         string `json:"did_aw"`
+	CurrentDIDKey string `json:"current_did_key"`
+	// IdentityCustody is who holds the identity's key, as the namespace
+	// controller registered it: "self" or "hosted_custodial". A registry
+	// that records no custody omits it (docs/awid-sot.md, "Cross-registry
+	// consumption").
+	IdentityCustody string            `json:"identity_custody,omitempty"`
 	Reachability    string            `json:"reachability"`
 	VisibleToTeamID *string           `json:"visible_to_team_id,omitempty"`
 	Delivery        *RegistryDelivery `json:"delivery,omitempty"`
@@ -235,6 +240,23 @@ func canonicalFallbackRegistryURL(raw string) (string, error) {
 	return canonical, nil
 }
 
+// addressIdentityCustody is who holds the key of the identity an address
+// names, read from the address its namespace controller registered: a held
+// key's mail then reads verified_custodial, never plain verified
+// (docs/trust-model.md, "Hosted authority and custodial identity"). A
+// registry that records no custody omits the field, which reads as self; any
+// other value is refused.
+func addressIdentityCustody(address *registryAddressResponse) (string, error) {
+	switch AddressClaimCustody(address.IdentityCustody) {
+	case "", AddressClaimCustodySelf:
+		return CustodySelf, nil
+	case AddressClaimCustodyHostedCustodial:
+		return CustodyCustodial, nil
+	default:
+		return "", fmt.Errorf("address %s/%s has unknown identity_custody %q", address.Domain, address.Name, address.IdentityCustody)
+	}
+}
+
 func (r *RegistryResolver) Resolve(ctx context.Context, identifier string) (*ResolvedIdentity, error) {
 	return r.resolve(ctx, identifier, false)
 }
@@ -269,7 +291,7 @@ func (r *RegistryResolver) resolve(ctx context.Context, identifier string, force
 			if err != nil {
 				return nil, fmt.Errorf("RegistryResolver: invalid current did:key: %w", err)
 			}
-			deliveryOrigin := ""
+			deliveryOrigin, custody := "", CustodySelf
 			if domain, name, ok := splitRegistryAddress(address); ok {
 				addr, err := r.resolveAddressFresh(ctx, domain, name, forceRefresh)
 				if err != nil {
@@ -282,6 +304,9 @@ func (r *RegistryResolver) resolve(ctx context.Context, identifier string, force
 				if err != nil {
 					return nil, fmt.Errorf("RegistryResolver: %w", err)
 				}
+				if custody, err = addressIdentityCustody(addr.response); err != nil {
+					return nil, fmt.Errorf("RegistryResolver: %w", err)
+				}
 			}
 			return &ResolvedIdentity{
 				DID:            keyRes.CurrentDIDKey,
@@ -292,7 +317,7 @@ func (r *RegistryResolver) resolve(ctx context.Context, identifier string, force
 				EncryptionKey:  keyRes.EncryptionKey,
 				RegistryURL:    member.authority.RegistryURL,
 				DeliveryOrigin: deliveryOrigin,
-				Custody:        CustodySelf,
+				Custody:        custody,
 				IdentityScope:  NormalizeIdentityScope(member.response.IdentityScope),
 				ResolvedAt:     r.now().UTC(),
 				ResolvedVia:    "registry",
@@ -353,6 +378,10 @@ func (r *RegistryResolver) resolve(ctx context.Context, identifier string, force
 	if err != nil {
 		return nil, fmt.Errorf("RegistryResolver: %w", err)
 	}
+	custody, err := addressIdentityCustody(address.response)
+	if err != nil {
+		return nil, fmt.Errorf("RegistryResolver: %w", err)
+	}
 	return &ResolvedIdentity{
 		DID:            keyRes.CurrentDIDKey,
 		StableID:       keyRes.DIDAW,
@@ -363,7 +392,7 @@ func (r *RegistryResolver) resolve(ctx context.Context, identifier string, force
 		EncryptionKey:  keyRes.EncryptionKey,
 		RegistryURL:    address.authority.RegistryURL,
 		DeliveryOrigin: deliveryOrigin,
-		Custody:        CustodySelf,
+		Custody:        custody,
 		IdentityScope:  IdentityModeGlobal,
 		ResolvedAt:     r.now().UTC(),
 		ResolvedVia:    "registry",
