@@ -313,19 +313,30 @@ func runIdentityRemove(cmd *cobra.Command, name string) error {
 		return err
 	}
 	var removed identityInstall
+	status := "removed"
 	if err := withHomeLock(home, func() error {
 		record, err := loadIdentityInstall(home.Root, name)
 		if err != nil {
 			return err
 		}
-		if record == nil {
-			provenance, err := loadPluginProvenanceAt(home.Root, name)
-			if err != nil {
-				return err
-			}
-			if provenance != nil {
+		provenance, err := loadPluginProvenanceAt(home.Root, name)
+		if err != nil {
+			return err
+		}
+		if provenance != nil {
+			if record == nil {
 				return refuse("app_installed_for_team", "app_installed_for_team: %s is installed for team %s; aweb plugin remove removes only an identity install here", name, provenance.RegisteredTeam)
 			}
+			// The team installation completed and governs (identityDispatchCheck):
+			// only the identity record an interrupted replacement left is removed,
+			// and the team's manifest and provenance are kept.
+			removed, status = *record, "stale_identity_record_removed"
+			if err := os.Remove(identityInstallPath(home.Root, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			return nil
+		}
+		if record == nil {
 			return refuse("identity_install_not_found", "identity_install_not_found: %s is not installed for this identity", name)
 		}
 		removed = *record
@@ -341,7 +352,7 @@ func runIdentityRemove(cmd *cobra.Command, name string) error {
 	}); err != nil {
 		return err
 	}
-	return printOutput(cmd, identityInstallOutput{IdentityHome: home.Root, Name: name, Path: manifestPluginDir(home.Root, name), Status: "removed", Install: removed}, formatIdentityInstall)
+	return printOutput(cmd, identityInstallOutput{IdentityHome: home.Root, Name: name, Path: manifestPluginDir(home.Root, name), Status: status, Install: removed}, formatIdentityInstall)
 }
 
 // identityDispatchCheck is dispatch's reading of an identity install: the

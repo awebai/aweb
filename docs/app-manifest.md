@@ -721,8 +721,9 @@ origin, for a request the person ran.
    `app_installed_for_identity`. A team installation's provenance is written
    last, so where it exists the team installation governs: an identity record
    an interrupted replacement left beside it is ignored by dispatch, and
-   `plugin update --identity` is refused. `aweb plugin remove <app>` removes
-   an identity install, its record and its bytes.
+   `plugin update --identity` is refused, and `plugin remove` removes only that
+   record. `aweb plugin remove <app>` removes an identity install, its record
+   and its bytes.
 
 A grant seat can install nothing, and dispatches nothing.
 

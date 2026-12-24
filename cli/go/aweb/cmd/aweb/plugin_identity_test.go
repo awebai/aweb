@@ -442,4 +442,19 @@ func TestACompletedTeamInstallGovernsAStaleIdentityRecord(t *testing.T) {
 	if !bytes.Equal(storedHall(t, home.Root), v4) {
 		t.Fatal("update --identity replaced the team installation's manifest")
 	}
+
+	// remove takes away only the stale identity record; the team's manifest
+	// and provenance stay, and its tool still dispatches.
+	if got := awebFrom(t, home.Root, "plugin", "remove", "hall"); got.exit != 0 || !strings.Contains(got.stdout, `"status":"stale_identity_record_removed"`) {
+		t.Fatalf("remove beside a team installation: exit %d\n%s", got.exit, got.stdout)
+	}
+	if record, err := loadIdentityInstall(home.Root, "hall"); err != nil || record != nil {
+		t.Fatalf("the stale identity record survived remove: %+v, %v", record, err)
+	}
+	if provenance, err := loadPluginProvenanceAt(home.Root, "hall"); err != nil || provenance == nil || !bytes.Equal(storedHall(t, home.Root), v4) {
+		t.Fatalf("remove took the team installation's manifest or provenance: %+v, %v", provenance, err)
+	}
+	if _, _, err := executeInstalledApp(home, "", nil, "hall", []string{"present", "--slug", "again"}); err != nil {
+		t.Fatalf("the team tool after remove: %v", err)
+	}
 }
