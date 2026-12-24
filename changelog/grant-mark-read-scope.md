@@ -1,0 +1,1 @@
+- Under a grant, marking a mail read (`POST /v1/messages/{id}/ack`) is admitted with `mail.read` as well as `mail.send`. It needed `mail.send` before, so a grant that only reads could not move the read mark. Every other write on mail still needs `mail.send`.

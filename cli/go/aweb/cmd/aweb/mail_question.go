@@ -571,12 +571,21 @@ func sendThreadActWithLines(ctx context.Context, c messaging, req *awid.SendMess
 	if err := newThreadAnswered(req, resp); err != nil {
 		return threadActAnswer{}, err
 	}
-	answer := threadActAnswer{MessageID: resp.MessageID, ConversationID: resp.ConversationID, Result: resp.Result, LinesSent: linesSent}
+	answer := sentAnswer(ctx, c, resp)
+	answer.LinesSent = linesSent
+	return answer, nil
+}
+
+// sentAnswer answers for a mail that was sent into a thread, with the thread
+// as it is then.
+func sentAnswer(ctx context.Context, c messaging, resp *awid.SendMessageResponse) threadActAnswer {
+	answer := threadActAnswer{MessageID: resp.MessageID, ConversationID: resp.ConversationID, Result: resp.Result}
+	var err error
 	if _, answer.Thread, err = readThread(ctx, c, resp.ConversationID, nil); err != nil {
 		// It was sent, whatever it now is.
 		answer.Thread = threadState{Questions: []threadQuestion{}, Unknown: err.Error()}
 	}
-	return answer, nil
+	return answer
 }
 
 // threadMail is the mail an act is, in the thread messages are of.
@@ -626,7 +635,7 @@ func newMailAskCmd() *cobra.Command {
 			"line of --parent: in a new thread, a parent line opens it and the task line comes before\n" +
 			"the question, and with no parent the question opens it and the task line follows; in a\n" +
 			"thread that exists the lines come before the question. --json names the lines that went\n" +
-			"in lines_sent.",
+			"in lines_sent.\n\n" + handLinesHelp,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			messageID, err := chosenMessageID(cmd, chosenID)
@@ -680,6 +689,7 @@ func newMailAskCmd() *cobra.Command {
 			if who.Outcome != "nearest_human" || who.HumanID == nil {
 				return refuse("no_person", "the person you answer to could not be established (%s), so the question was not sent", who.Reason)
 			}
+			c.setPersonID(*who.HumanID)
 			into := conversationID
 			if into == "" {
 				into = unknownConversation
@@ -848,7 +858,8 @@ func newMailAnswerCmd() *cobra.Command {
 		Long: "Answer a question sent to you, by the number of a choice.\n\n" +
 			"To answer in words, write in its thread (aweb mail reply, or aweb mail send\n" +
 			"--conversation-id). The one who asked closes the question with your words. A\n" +
-			"question asked with no version (v1) is closed by your next mail there.",
+			"question asked with no version (v1) is closed by your next mail there; a mail\n" +
+			"that is only one \"title: \" line renames the thread, and does not close it.",
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			messageID, err := chosenMessageID(cmd, chosenID)
@@ -1110,7 +1121,9 @@ func newMailResolveCmd(reopen bool) *cobra.Command {
 		"the app's pin shows that is not done (open_points). When the matter was\n" +
 		"dropped, --dropped \"<why>\" first sends the line `dropped: <why>`, and then\n" +
 		"resolves. A `dropped: ` or `moved: ` line of the thread's agent that is newer\n" +
-		"than the person's newest message lets the resolve pass too."
+		"than the person's newest message lets the resolve pass too.\n" +
+		"On a thread that is resolved already, --dropped sends the line and no resolve,\n" +
+		"and nothing when the thread's newest dropped line has the same reason."
 	if reopen {
 		use, short, long, act, body = "reopen", "Reopen a resolved thread", "", awid.ThreadReopen, "Reopened."
 	}
@@ -1165,10 +1178,23 @@ func newMailResolveCmd(reopen bool) *cobra.Command {
 				return refuse("thread_participants_unknown", "the two participants in this thread could not be established for this identity; nothing was sent")
 			}
 			if state.Resolved != reopen {
+				if droppedSet && (state.Dropped == nil || state.Dropped.Reason != reason) {
+					// A thread resolved over open work with no line gets its line
+					// this way; there is nothing more to resolve. The same command
+					// again, as after a lost answer, sends no second line.
+					resp, err := sendThreadLine(ctx, cmd, c, conversationID, droppedLinePrefix+reason)
+					if err != nil {
+						return fmt.Errorf("the dropped line was not sent; the thread was resolved already: %w", err)
+					}
+					return printOutput(cmd, sentAnswer(ctx, c, resp), formatDroppedOnResolved)
+				}
 				return printOutput(cmd, threadActAnswer{ConversationID: conversationID, Thread: state}, formatThreadAct)
 			}
 			if !reopen {
-				sendLine := func(body string) error { return sendThreadLine(ctx, cmd, c, conversationID, body) }
+				sendLine := func(body string) error {
+					_, err := sendThreadLine(ctx, cmd, c, conversationID, body)
+					return err
+				}
 				check := func() error {
 					return checkResolveMatter(ctx, c, conversationID, messages, state, c.threadPersonID(ctx))
 				}

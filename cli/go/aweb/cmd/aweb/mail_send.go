@@ -46,7 +46,7 @@ func newMailSendCmd() *cobra.Command {
 			"of --parent: in a new thread, a parent line opens it and the task line comes before the\n" +
 			"mail, and with no parent the mail opens it and the task line follows; in a thread that\n" +
 			"exists the lines come before the mail, and with --conversation-id and no body they go\n" +
-			"alone. --json names the lines that went in lines_sent.",
+			"alone. --json names the lines that went in lines_sent.\n\n" + waitingLineHelp + "\n" + handLinesHelp,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) != 0 {
 				return errors.New("mail send takes no arguments; name the recipient with --to, --to-did or --to-address")

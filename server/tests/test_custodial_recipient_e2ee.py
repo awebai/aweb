@@ -169,6 +169,41 @@ async def test_exact_recipient_key_custody_controls_encrypted_delivery(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["mail", "chat"])
+@pytest.mark.parametrize("continuation", [False, True])
+@pytest.mark.parametrize("verified", [True, False])
+async def test_encrypted_mail_reaches_a_verified_human_whose_key_is_hosted(
+    privacy_app, kind, continuation, verified
+):
+    """A person's mail is encrypted in either custody; an unverified label is
+    no person, and chat keeps the refusal for the same held person."""
+    env = privacy_app
+    alice = _identity(env.actors["alice"])
+    bob = _identity(env.actors["bob"], "hosted_custodial")
+    await _publish(env, "bob", bob)
+    await env.db.execute(
+        """UPDATE {{tables.agents}} SET agent_type='human', human_verified_key=$2
+           WHERE did_key=$1 AND deleted_at IS NULL""",
+        bob["did"],
+        bob["did"] if verified else None,
+    )
+    response, before, mutations = await _send(
+        env, alice, bob, kind=kind, continuation=continuation
+    )
+    if verified and kind == "mail":
+        assert response.status_code == 200, response.text
+        assert (await _counts(env))[0] == before[0] + 1
+    else:
+        assert response.status_code == 422, response.text
+        # Chat does not reach a person at all, so that refusal comes first.
+        assert response.json()["reason"] == (
+            "recipient_human_mail_only" if verified else "recipient_custodial_no_e2ee"
+        )
+        assert await _counts(env) == before
+        assert len(env.dispatched) == mutations
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("custody", ["hosted_custodial", "self"])
 async def test_custody_comes_from_delivered_key_not_latest_key(privacy_app, custody):
     env = privacy_app
