@@ -1687,6 +1687,35 @@ signed-in browser or app, so one reader works whether the program runs
     encrypted to a key the person held before granting comes as a `withheld`
     line whose `code` is `encrypted_for_own_client`: the person reads it in
     their own client, and restoring keys at the service does not change that.
+- **A thread's state, and its questions.** The service answers, for one
+  thread, what `aweb mail show --conversation-id ID --json` answers: its mail
+  and its state as `thread`, with each question's `message_id`, `text`,
+  `choices`, `state`, `closed_by` and `choice` ("Questions in a thread"). A
+  reader reads it when a `mail` line of that thread arrives, as a program
+  beside the client does. When `unknown` is set, it shows the mail and offers
+  no act that depends on the state.
+- **The person's acts, as operations.** Beside `send` and `sync`, the service
+  takes one operation for each command the person has, each sending the same
+  one mail: `answer` (the question's `message_id` and a `choice`), `resolve`
+  and `reopen` (a `conversation_id`), and `read` (a `message_id`, which
+  signs nothing). An answer in words is a `send` into the thread: a v2
+  question stays open until its asker says the words answer it
+  (`answered_by`), and the state then says `answered` with no `choice`.
+  A service that holds only a grant answers `answer`, `resolve` and `reopen`
+  as it answers `send`: `not_sent` with reason `send_needs_own_client`, since
+  each sends a mail. It takes `read`: under a grant, marking a mail read
+  (`POST /v1/messages/{id}/ack`) needs `mail.read`, as marking a chat read
+  needs only `chat.read`; every other write on mail still needs `mail.send`.
+- **A person's resolve is not checked for open matter,** by the service as by
+  the client ("A resolve while its matter is open"): it resolves, and over a
+  question open to that person it drops the question. Showing the person what
+  is still open, and letting them resolve all the same, is the reader's own,
+  from the thread's state and lines.
+- **Two lines only a service prints.** `{"type":"read","message_id":"…",
+  "read_at":"…"}` when the person marks a mail read, on every stream of that
+  person, so a second device moves its mark. And one `error` line with `code`
+  `session_ended` before the service closes a stream whose session ended;
+  every request after it answers 401.
 - **The session is the boundary.** The stream is opened by the person's own
   signed-in session of their account and is closed when that session ends.
   No other account can open a person's stream.
