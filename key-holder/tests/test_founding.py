@@ -6,11 +6,14 @@ the founder; the founder's client makes the team keys and asks the holder
 for each act of the namespace key; after the record, an admin asks.
 """
 
+import httpx
 import pytest
+from aweb_key_holder.cli import revoke_person
 from aweb_key_holder.founding import name_founder
 from aweb_key_holder.keys import Refused
 from awid.did import stable_id_from_did_key
 from awid.id_certificates import verify_id_certificate
+from awid.registry import RegistryClient
 from organisation_fixture import admit_person, organisation_record
 from test_issuance_invitations import client, code, holder_with, keypair
 from test_native_holder import call, commit_identity
@@ -270,3 +273,86 @@ async def test_a_domain_registered_under_another_key_is_not_founded(
     refused = await act(theirs, alice, {"operation": "namespace_register"})
     assert refused.status_code == 409 and code(refused) == "namespace_under_another_key"
     assert theirs.store.audit() == []
+
+
+async def with_an_id(native_holder):
+    """A holder and its named founder, whose ID is issued and registered."""
+    holder = holder_with(native_holder, {}, policy=None)
+    registry = native_holder.registry
+    alice = someone()
+    name_founder(holder, alice["identity"], alice["key"])
+    assert (
+        await act(holder, alice, {"operation": "namespace_register"})
+    ).status_code == 200
+    issued = await act(holder, alice, {"operation": "founder_certificate"})
+    await registry.register_did(alice["key"], alice["seed"])
+    await commit_identity(
+        registry,
+        {"id_chain": [issued.json()["certificate"]]},
+        alice["seed"],
+        alice["key"],
+    )
+    return holder, alice
+
+
+@pytest.mark.asyncio
+async def test_a_registry_that_fails_is_said_as_that(native_holder):
+    """Who may ask is read at the registry: when that read fails nothing is
+    known to be done, and the asker is told so."""
+    holder = holder_with(native_holder, {}, policy=None)
+    alice = someone()
+    name_founder(holder, alice["identity"], alice["key"])
+
+    def unreachable(request):
+        raise httpx.ConnectError("down")
+
+    for answer in (unreachable, lambda request: httpx.Response(503, json={})):
+        holder.registry = RegistryClient(
+            "http://registry.test", transport=httpx.MockTransport(answer)
+        )
+        refused = await act(holder, alice, {"operation": "namespace_register"})
+        assert (refused.status_code, code(refused)) == (503, "status_unavailable")
+
+
+@pytest.mark.asyncio
+async def test_a_founder_gets_one_address_whatever_they_ask_later(native_holder):
+    holder, alice = await with_an_id(native_holder)
+    registry = native_holder.registry
+    domain = holder.store.descriptor().domain
+    for name in ("alice", "bob", "alice"):
+        given = await act(holder, alice, {"operation": "founder_address", "name": name})
+        assert given.status_code == 200, given.text
+        assert given.json() == {"address": f"{domain}/alice"}
+    held = await registry.resolve_address_fresh(domain, "alice")
+    assert held.did_aw == alice["identity"]
+    assert await registry.resolve_address_fresh(domain, "bob") is None
+
+
+@pytest.mark.asyncio
+async def test_revoking_the_founder_ends_the_founding(native_holder):
+    """The operator's one remedy for a founder's stolen key: from the
+    revocation on, that key is given nothing more of the namespace."""
+    holder, alice = await with_an_id(native_holder)
+    registry = native_holder.registry
+    assert (await act(holder, alice, team("early", keypair()[1]))).status_code == 200
+    await revoke_person(
+        holder.store,
+        registry,
+        alice["identity"],
+        None,
+        registry_origin=registry.registry_url,
+    )
+    signed = holder.store.audit()
+    for body in (
+        {"operation": "founder_address", "name": "alice"},
+        team("admin", keypair()[1]),
+        {"operation": "delivery_origin", "origin": "https://other.example.test"},
+        {
+            "operation": "organisation_record",
+            "record": organisation_record(holder, {"admin": [], "main": []}),
+        },
+    ):
+        refused = await act(holder, alice, body)
+        assert code(refused) == "identity_revoked", (body["operation"], refused.text)
+    assert holder.store.audit() == signed
+    assert await published(holder, registry) is None

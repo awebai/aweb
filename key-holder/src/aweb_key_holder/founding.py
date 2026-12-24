@@ -10,7 +10,7 @@ list. The holder performs each at the registry itself: no signature is
 handed out.
 
 Before the organisation record is published, only the founder the operator
-named may ask. After it, a current identity of the organisation that holds
+named may ask, and once they have an ID, only while it is current. After it, a current identity of the organisation that holds
 a current certificate of the admin team may, and for a new team one of the
 team that holds ``teams.create``.
 """
@@ -28,9 +28,9 @@ from awid.controller_signing import (
 )
 from awid.did import stable_id_from_did_key
 from awid.organisation_record import team_holding
-from awid.registry_types import DIDKeyNotFoundError, RegistryError
+from awid.registry_types import RegistryError
 
-from .invitations import _name
+from .invitations import Issued, _name
 from .keys import Refused
 
 logger = logging.getLogger(__name__)
@@ -111,6 +111,9 @@ async def serve(holder, caller, value, *, chain, certificate):
     asker = await _asker(holder, caller, chain, certificate, operation)
     if act.founding and asker != "founder":
         raise Refused("organisation_already_founded")
+    if asker == "founder" and not act.before_id:
+        # The operator's revocation of the founder's ID ends their founding.
+        await holder._check_registered(_founder_id(holder), holder.store.descriptor())
     caller.check_time()
     try:
         return await act.perform(
@@ -174,30 +177,27 @@ async def _founder_certificate(holder, caller, asker):
     return founder_certificate(holder, caller.identity, caller.key)
 
 
-async def _founder_address(holder, caller, asker, *, name):
-    """The founder's address, once their own key has registered their ID."""
-    root = holder.store.descriptor()
-    name = _name(name)
-    try:
-        current = await holder.registry.resolve_key_fresh(caller.identity)
-    except DIDKeyNotFoundError as error:
-        raise Refused("id_not_registered") from error
-    tree = current.id_tree
-    if (
-        tree is None
-        or not tree.enrolled
-        or tree.domain != root.domain
-        or current.current_did_key != caller.key
-    ):
+def _founder_id(holder):
+    """The ID this holder issued the founder."""
+    with holder.store._connection() as db:
+        row = db.execute(
+            "SELECT person, identity_key, certificate FROM founding"
+        ).fetchone()
+    if row is None or row["certificate"] is None:
         raise Refused("id_not_registered")
-    await holder._check_name_free(root, name, actor=caller.key, holder=caller.identity)
-    address = await holder._register_address(
-        root,
-        name,
-        {"id": caller.identity, "subject_key": caller.key},
-        actor=caller.key,
+    return Issued(
+        row["person"],
+        row["identity_key"],
+        [json.loads(row["certificate"])],
+        "founding",
+        "only_row",
+        1,
     )
-    return {"address": address}
+
+
+async def _founder_address(holder, caller, asker, *, name):
+    """The founder's address, given as an invited person's is."""
+    return {"address": await holder._give_address(_founder_id(holder), _name(name))}
 
 
 async def _team_register(holder, caller, asker, *, name, display_name, team_did_key):
@@ -233,16 +233,18 @@ async def _delivery_origin(holder, caller, asker, *, origin):
 
 class Act(NamedTuple):
     """One act of the namespace key: what performs it, the fields it takes,
-    and whether only the founding may ask it."""
+    whether only the founding may ask it, and whether it comes before the
+    founder has an ID: every other act of a founding needs that ID current."""
 
     perform: Callable
     fields: tuple = ()
     founding: bool = False
+    before_id: bool = False
 
 
 ACTS = {
-    "namespace_register": Act(_namespace_register, founding=True),
-    "founder_certificate": Act(_founder_certificate, founding=True),
+    "namespace_register": Act(_namespace_register, founding=True, before_id=True),
+    "founder_certificate": Act(_founder_certificate, founding=True, before_id=True),
     "founder_address": Act(_founder_address, ("name",), founding=True),
     "team_register": Act(_team_register, ("name", "display_name", "team_did_key")),
     "organisation_record": Act(_organisation_record, ("record",)),

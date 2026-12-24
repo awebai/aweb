@@ -221,7 +221,9 @@ registration of the two teams under the keys the client made, and the first
 organisation record. The holder performs each act at the registry itself; no
 signature is handed out. Until the record is published it answers one person:
 the founder its operator named on the holder's host, by ID and key, which is
-the operator's one act in a founding. The founding ends with the same
+the operator's one act in a founding. Once the founder has an ID, every
+further act needs it current, so an operator who revokes it ends the founding
+for that key. The founding ends with the same
 organisation and founder as one whose key is local (`aweb org create
 --root-domain`), with the team keys on the founder's computer, so teams are
 invited to, agents admitted and the definition applied from there. The

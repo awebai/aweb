@@ -80,6 +80,7 @@ var holderSays = map[string]string{
 	"human_approval_required":      "The key holder requires an approval for adding a person, and a founding gives none.",
 	"issuing_team_required":        "The key holder acts for a current member of the team the organisation's record gives this act; you are not one. Nothing was changed.",
 	"identity_chain_required":      "The key holder acts for a current identity of the organisation; yours was not accepted. Nothing was changed.",
+	"identity_revoked":             "The key holder's operator has ended your ID, so it does nothing more for you. Ask them why.",
 	"id_not_registered":            "Your ID is not registered yet, so it has no address.",
 	"name_taken":                   "That name is already held under the domain; choose another with --member-name in a new --home.",
 	"status_unavailable":           "The key holder could not reach the registry; nothing is known to be done. Run the same command again.",
