@@ -1,0 +1,1 @@
+- `awid.WatchMailChanges` is removed from the Go client library, with its tests: `aweb mail sync` follows the event stream and reads the participant change stream itself (`OpenMailChanges`), so nothing called it.
