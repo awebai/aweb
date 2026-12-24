@@ -996,6 +996,52 @@ team keys are unchanged. Ask the issuer for a new grant. For an OATS seat, enabl
 renewal on launch and restart the seat so it receives a new delegation from the
 resident's current certificate.
 
+### A grant held by a service
+
+A person who holds their own key can let a hosted service read their mail for
+them, for example to show their threads in a dashboard (Juan, 24 December
+2026). It is the same grant, with the service in the place of the grant home.
+
+- **The session key is the service's.** The service generates the session
+  Ed25519 keypair, one per account and team, and keeps the private half with
+  the keys it holds for others. The private half is never sent to the person
+  or to a browser.
+- **The person mints.** The signed-in service shows the person a one-time
+  code. The person runs `aweb id grant mint --service-code CODE` as
+  themselves (the person selectors of the client), from a machine where their
+  key is. The client asks the service for what the code binds: the session
+  public key, the service's origin, the account's sign-in address, the team
+  and the scopes. It shows these, and after the person confirms it registers
+  that session key with the team's server as an ordinary mint, signed by the
+  person's key. Nothing is written to a grant home.
+- **The code.** Single use, short-lived, and bound to the signed-in session
+  that made it and to the ID the account is linked to. The client refuses a
+  code whose bound ID is not the minting person's own `did:aw`.
+- **The service's rule at every use.** The session key serves only the account
+  that is currently linked to the grant's identity. Unlinking the account, or
+  the account's session ending, stops its use. The aweb server cannot make
+  this check, because it knows grants and not accounts; it is the service's.
+- **Scopes.** `mail.read`, `events.read`, `contacts.read` and
+  `contacts.write`. Root and admin surfaces, invitations, issuance and
+  further grants are refused by the server as for any grant, and a grant is
+  not a live human session where one is required
+  ([human channel binding](human-channel-binding.md)).
+- **Reading only.** A grant signs requests, not messages: a mail carries the
+  person's own signature only when their key signs it (above). The service has
+  no such key for this person, so it sends no mail for them. The person
+  answers from their own client.
+- **Encrypted mail.** The service cannot decrypt mail encrypted to the
+  person's own key. It shows that such a message exists and that it is read
+  in the person's own client.
+- **Seeing and revoking.** `aweb id grant list` and `revoke` show and end it
+  from the person's side, with the service's origin as the grant's label. The
+  service lists the grants it holds for the account and can discard a session
+  key, which ends its use at once.
+
+The server's mint is unchanged: it already takes the session public key from
+the minting member and applies the same live registry check to any member
+kind.
+
 ## User-data signatures
 
 `aw id sign` injects its timestamp into the caller's JSON object, canonicalizes
