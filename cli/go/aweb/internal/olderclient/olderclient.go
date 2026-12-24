@@ -1,9 +1,10 @@
 // Package olderclient holds, for tests, what the clients already installed
 // accept in the folders they share with this one: a machine's home, a seat's
-// home and a person's homes. Several versions of the client run on one machine,
-// because an agent keeps the client it started with. An older one refuses a
-// home that holds a name it does not know, and a file with a member it does
-// not know; when that is the machine's home, its agents can start no agent.
+// home, a person's homes and the wake service's folder. Several versions of the
+// client run on one machine, because an agent keeps the client it started with.
+// An older one refuses a home that holds a name it does not know, and a file
+// with a member it does not know; when that is the machine's home, its agents
+// can start no agent.
 //
 // The lists are frozen. Add to one only when no client that lacks the entry
 // runs any more.
@@ -17,6 +18,13 @@ import (
 	"testing"
 )
 
+// whereToKeep is where a new file of a machine's or a seat's home is safe from
+// the clients of releases 0.1.5 to 0.1.8.
+const whereToKeep = "beside the home, or directly in the machine's grants/. " +
+	"Not at the top level: older clients refuse to open the home. " +
+	"Not in team-certs/ under any name, and no new .json name in requests/, admissions/, admissions/hosted/ or id-issuance/: " +
+	"the home still opens, but the older commands that list that folder refuse. "
+
 // CheckNames fails for each name that this client allows at the top level of
 // where and an older client refuses there. A client writes no other name, as
 // it would refuse the home itself.
@@ -25,8 +33,7 @@ func CheckNames(t testing.TB, where string, names map[string]bool) {
 	for name := range names {
 		if !accepted(t, where, name) {
 			t.Errorf("%s: %q is a new name. The clients already installed refuse the whole of it, and an agent keeps the client it started with. "+
-				"Keep a new file beside the home, or in the machine's grants/, which no client lists: not at the top level, and not in id-issuance/, requests/, admissions/ or team-certs/, "+
-				"where older clients refuse a file they do not know. Otherwise every running agent must first be started again with a client that knows the name; "+
+				"Keep a new file "+whereToKeep+"Otherwise every running agent must first be started again with a client that knows the name; "+
 				"only then add it to internal/olderclient/accepts.go", where, name)
 		}
 	}
@@ -46,7 +53,8 @@ func CheckMembers(t testing.TB, file string, members []string) {
 	for _, key := range members {
 		if !accepted(t, file, key) {
 			t.Errorf("%s: %q is a new member. The clients already installed refuse the whole file, and an agent keeps the client it started with. "+
-				"Keep it in a file of its own: beside a machine's or a seat's home, or inside a person's home, where no client refuses a name. Otherwise every running agent must first be started again with a client that knows the member; "+
+				"Keep it in a file of its own. In a person's home: directly in that home. In the wake service's folder: directly in it, not in registry.d/. "+
+				"For a machine's or a seat's home: "+whereToKeep+"Otherwise every running agent must first be started again with a client that knows the member; "+
 				"only then add it to internal/olderclient/accepts.go", file, key)
 		}
 	}

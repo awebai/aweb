@@ -57,4 +57,17 @@ var accepts = map[string]string{
 		active_team agent_type api_key aweb_tmux_tmpdir aweb_url canonical_origin hostname human_name
 		memberships repo_id updated_at workspace_path`,
 	"workspace.yaml memberships": "alias cert_path joined_at role_name team_id workspace_id",
+	"machine-custody.json": `
+		drain drain_lease drain_owner runs runs.*.device runs.*.endpoint runs.*.endpoint.certificate_id
+		runs.*.endpoint.service_id runs.*.endpoint.socket runs.*.inode runs.*.previous
+		runs.*.previous.certificate_id runs.*.previous.service_id runs.*.previous.socket runs.*.request
+		runs.*.request.binding runs.*.request.binding.address runs.*.request.binding.definition_commit
+		runs.*.request.binding.did_aw runs.*.request.binding.name runs.*.request.binding.organization
+		runs.*.request.binding.owner_did_aw runs.*.request.binding.registry_url
+		runs.*.request.binding.service_url runs.*.request.binding.soul runs.*.request.binding.team_id
+		runs.*.request.run_id runs.*.request.runtime_home runs.*.resident_home version`,
+	"registry.d/HOME.json": `
+		backend delivery home identity_home primary_identity_home receive_identities registered_at
+		runtime_delivery`,
+	"registry.d/HOME.json receive_identities": "controls delivery_owner event_classes identity_home label team_id",
 }
