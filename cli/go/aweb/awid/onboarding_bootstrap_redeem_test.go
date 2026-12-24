@@ -11,7 +11,7 @@ func TestBootstrapRedeemUnsupported(t *testing.T) {
 	if out != nil || err != ErrBootstrapTokensUnsupported {
 		t.Fatalf("unsupported bootstrap returned %v, %v", out, err)
 	}
-	if err.Error() != "Bootstrap tokens are not supported; use a setup key from the dashboard or run `aw init --join-from`." {
+	if err.Error() != "Bootstrap tokens are not supported; use a setup key from the dashboard or join with an invitation (`aweb team join`)." {
 		t.Fatalf("missing actionable bootstrap recovery: %v", err)
 	}
 }

@@ -1,5 +1,8 @@
 from __future__ import annotations
-from aweb.messaging.conversation_index import CONVERSATION_PAGE_SQL
+from aweb.messaging.conversation_index import (
+    CONVERSATION_BY_ID_SQL,
+    CONVERSATION_PAGE_SQL,
+)
 from aweb.messaging.thread_evidence import thread_state_evidence
 from aweb.messaging.thread_lines import thread_line_rows
 from aweb.messaging.thread_notices import UNREAD_MAIL_SQL
@@ -305,6 +308,78 @@ async def list_conversations_for_auth(
         limit,
         requested_type,
     )
+    result = await _conversation_items(db, request, rows, state_evidence)
+
+    next_cursor = None
+    if rows and rows[-1]["has_more"]:
+        last = rows[-1]
+        next_cursor = encode_cursor(
+            {
+                "kind": "conversation_index",
+                "scope": cursor_scope,
+                "last_message_at": last["created_at"].isoformat(),
+                "key": last["cursor_key"],
+            }
+        )
+    return ConversationsResponse(conversations=result, next_cursor=next_cursor)
+
+
+CONVERSATION_NOT_FOUND = {"code": "conversation_not_found"}
+
+
+@router.get("/{conversation_id}", response_model=ConversationItem)
+async def get_conversation(
+    conversation_id: str,
+    request: Request,
+    db=Depends(get_db),
+    auth: MessagingAuth = Depends(get_messaging_auth),
+) -> ConversationItem:
+    return await get_conversation_for_auth(
+        db, auth, conversation_id, request=request, state_evidence=True
+    )
+
+
+async def get_conversation_for_auth(
+    db,
+    auth: MessagingAuth,
+    conversation_id: str,
+    *,
+    request: Request | None = None,
+    state_evidence: bool = False,
+) -> ConversationItem:
+    """One caller's item by its conversation, chat session or legacy message ID.
+
+    The list's item, by key. An unknown ID, one the caller is no participant
+    of, and one a grant may not read all get the same 404: none says which.
+    """
+    actor_dids = participant_dids(auth)
+    if not actor_dids:
+        raise HTTPException(
+            status_code=401, detail="Authenticated identity is missing a routing DID"
+        )
+    try:
+        key = UUID(conversation_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=CONVERSATION_NOT_FOUND) from exc
+    rows = await db.get_manager("aweb").fetch_all(
+        CONVERSATION_BY_ID_SQL, actor_dids, key
+    )
+    row = rows[0] if len(rows) == 1 else None
+    if row is not None and auth.grant is not None:
+        scopes = {scope.strip() for scope in auth.grant.scopes}
+        if ("chat.read" if row["kind"] == "chat" else "mail.read") not in scopes:
+            row = None
+    if row is None:
+        raise HTTPException(status_code=404, detail=CONVERSATION_NOT_FOUND)
+    (item,) = await _conversation_items(db, request, [row], state_evidence)
+    return item
+
+
+async def _conversation_items(
+    db, request: Request | None, rows, state_evidence: bool
+) -> list[ConversationItem]:
+    """The items of page rows; the list and the read by id share them."""
+    aweb_db = db.get_manager("aweb")
     mail_ids = [row["row_id"] for row in rows if row["kind"] == "mail"]
     mail_participants: dict[UUID, list[Mapping[str, Any]]] = {}
     if mail_ids:
@@ -411,16 +486,4 @@ async def list_conversations_for_auth(
                 else [evidence_mails[str(mail["message_id"])] for mail in lines],
             )
         )
-
-    next_cursor = None
-    if rows and rows[-1]["has_more"]:
-        last = rows[-1]
-        next_cursor = encode_cursor(
-            {
-                "kind": "conversation_index",
-                "scope": cursor_scope,
-                "last_message_at": last["created_at"].isoformat(),
-                "key": last["cursor_key"],
-            }
-        )
-    return ConversationsResponse(conversations=result, next_cursor=next_cursor)
+    return result

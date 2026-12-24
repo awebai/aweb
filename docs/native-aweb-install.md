@@ -39,16 +39,16 @@ In a terminal, run this one command. It downloads the installer, checks it,
 and runs it only if the check passes. On macOS:
 
 ```sh
-curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/3c3fd80c4aab4c27a48bb6783110fe62cd0c8f0e/scripts/install-aweb.sh &&
-  echo "9e9a045f7d683c3a4944ce10a8816eafebf9bb69363aa6cb41ffe21bd84d1d8f  install-aweb.sh" | shasum -a 256 -c &&
+curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/f7c280800dbb979e57ea29625ab7a2c1ca84ee04/scripts/install-aweb.sh &&
+  echo "d4ea8ab738654a0f26f9df81b4884850c7a10eca34789790831ebbf7c16eb3d2  install-aweb.sh" | shasum -a 256 -c &&
   sh install-aweb.sh
 ```
 
 On Linux:
 
 ```sh
-curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/3c3fd80c4aab4c27a48bb6783110fe62cd0c8f0e/scripts/install-aweb.sh &&
-  echo "9e9a045f7d683c3a4944ce10a8816eafebf9bb69363aa6cb41ffe21bd84d1d8f  install-aweb.sh" | sha256sum -c &&
+curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/f7c280800dbb979e57ea29625ab7a2c1ca84ee04/scripts/install-aweb.sh &&
+  echo "d4ea8ab738654a0f26f9df81b4884850c7a10eca34789790831ebbf7c16eb3d2  install-aweb.sh" | sha256sum -c &&
   sh install-aweb.sh
 ```
 
@@ -74,16 +74,16 @@ gh attestation verify aweb-1.2.3-darwin-arm64.tar.gz --repo awebai/aweb --signer
 To install a particular release, name it in the last line. On macOS:
 
 ```sh
-curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/3c3fd80c4aab4c27a48bb6783110fe62cd0c8f0e/scripts/install-aweb.sh &&
-  echo "9e9a045f7d683c3a4944ce10a8816eafebf9bb69363aa6cb41ffe21bd84d1d8f  install-aweb.sh" | shasum -a 256 -c &&
+curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/f7c280800dbb979e57ea29625ab7a2c1ca84ee04/scripts/install-aweb.sh &&
+  echo "d4ea8ab738654a0f26f9df81b4884850c7a10eca34789790831ebbf7c16eb3d2  install-aweb.sh" | shasum -a 256 -c &&
   AWEB_VERSION=1.2.3 sh install-aweb.sh
 ```
 
 On Linux:
 
 ```sh
-curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/3c3fd80c4aab4c27a48bb6783110fe62cd0c8f0e/scripts/install-aweb.sh &&
-  echo "9e9a045f7d683c3a4944ce10a8816eafebf9bb69363aa6cb41ffe21bd84d1d8f  install-aweb.sh" | sha256sum -c &&
+curl -fsSLo install-aweb.sh https://raw.githubusercontent.com/awebai/aweb/f7c280800dbb979e57ea29625ab7a2c1ca84ee04/scripts/install-aweb.sh &&
+  echo "d4ea8ab738654a0f26f9df81b4884850c7a10eca34789790831ebbf7c16eb3d2  install-aweb.sh" | sha256sum -c &&
   AWEB_VERSION=1.2.3 sh install-aweb.sh
 ```
 
@@ -96,9 +96,19 @@ aweb runs only a Node.js that nobody but you or root can change. If the
 installer stopped there, it named every file and directory in the way, with
 its owner.
 
-If it printed a `chmod` command for your own files, as Node.js installed with
-nvm on Ubuntu needs, run that command, then run the same command from step 1
-again.
+On Linux, a directory your own private group can write is fine. Ubuntu gives
+every user such a group and makes new directories group-writable, which is why
+Node.js from nvm and `~/.local` usually are. aweb accepts that group's write
+once it has checked that nobody else can be in the group: the group is yours,
+no other account has it, it lists no other member, and the system takes
+accounts, groups and group memberships only from its own files
+(`/etc/nsswitch.conf` naming `files`, or `files systemd`, for each). The
+installer then needs no `chmod`.
+
+If it printed a `chmod` command for your own files, run that command, then run
+the same command from step 1 again. When the group was not accepted, the line
+for that directory says why, such as another member in the group or accounts
+that come from a directory service.
 
 For files someone else owns, it prints no command: use a Node.js you installed
 yourself, such as the download from
@@ -108,8 +118,14 @@ yourself, the files it names there keep the owner of whoever built the
 download, and `sudo chown root` on each of those paths fixes them.
 `aweb machine add` applies the same rule and says the same.
 
-If it refused a directory because its group can write to it, as some Linux
-systems set up `~/.local`, run `chmod g-w` on that directory and try again.
+If it refused a directory because its group can write to it and the line says
+why that group was not accepted, run `chmod g-w` on that directory and try
+again.
+
+The check sees only memberships the system's accounts and groups list. One
+that root grants some other way, such as a group password, a PAM rule or a
+service's extra groups, is not seen. Only root can grant those, and aweb
+already trusts root.
 
 If it says aweb has no release for your machine, aweb runs on macOS with Apple
 silicon and on Linux (x86-64 or arm64) only.

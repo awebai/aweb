@@ -22,6 +22,8 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/personlocal"
+	"github.com/awebai/aw/aweb/internal/registrysel"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
@@ -310,5 +312,54 @@ func TestWhoRefusesTheDefaultBesideAFrozenSelector(t *testing.T) {
 				t.Fatalf("%d requests reached the server", got)
 			}
 		})
+	}
+}
+
+// who, for the person signed in here, shows the addresses their registry
+// binds to their ID, read at their recorded registry: none before an
+// organisation gives them one, then each one it gives. The address they
+// signed in with is not one of them.
+func TestWhoShowsTheSignedInPersonsRegistryAddresses(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	w := newPersonWorld(t, ctx)
+	if err := personlocal.Select(personlocal.Selection{Version: 1, Kind: "hosted", ID: w.Person.StableID, Domain: w.Domain,
+		Home: filepath.Join(canonicalDir(t), "sign-in"), Origin: "https://app.example.test", Address: "pat@example.test", Registry: w.Person.RegistryURL}); err != nil {
+		t.Fatal(err)
+	}
+	noHomeSelected(t)
+	t.Chdir(canonicalDir(t))
+	who := func(args ...string) (string, whoPerson) {
+		t.Helper()
+		var text, said bytes.Buffer
+		if exit := runCLI(append([]string{"who"}, args...), &text, &said); exit != 0 {
+			t.Fatalf("who %v: exit %d: %s %s", args, exit, text.String(), said.String())
+		}
+		var answer whoPerson
+		if len(args) > 0 && json.Unmarshal(text.Bytes(), &answer) != nil {
+			t.Fatalf("who %v answered %s", args, text.String())
+		}
+		return text.String(), answer
+	}
+	if text, _ := who(); !strings.HasPrefix(text, "You have no address yet.\nYour ID is "+w.Person.StableID+", at "+w.Domain+".") || strings.Contains(text, "pat@example.test") {
+		t.Fatalf("who before an address: %q", text)
+	}
+	if _, answer := who("--json"); answer.ID != w.Person.StableID || len(answer.Addresses) != 0 {
+		t.Fatalf("who before an address, to a program: %+v", answer)
+	}
+
+	registry, err := registrysel.Client(w.Resolver, w.Person.RegistryURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registry.RegisterAddressAt(ctx, w.Person.RegistryURL, w.Domain, "pat", w.Person.StableID, w.Person.DIDKey, w.NamespaceKey); err != nil {
+		t.Fatalf("register the person's address: %v", err)
+	}
+	address := w.Domain + "/pat"
+	if text, _ := who(); !strings.HasPrefix(text, "Your address is "+address+".\n") {
+		t.Fatalf("who after the address: %q", text)
+	}
+	if _, answer := who("--json"); len(answer.Addresses) != 1 || answer.Addresses[0] != address {
+		t.Fatalf("who after the address, to a program: %+v", answer)
 	}
 }
