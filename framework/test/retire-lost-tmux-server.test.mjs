@@ -126,6 +126,23 @@ test("retire of a launched instance is refused while a window of its recorded na
   assert.ok(windows(socket).includes(launched.instance), "a window of the recorded name still runs");
 });
 
+test("retire of a launched instance succeeds when its window was its session's last and a session whose name only starts with that name has a window of the same name", () => {
+  const f = fixture();
+  const socket = join(f.base, "tmux.sock");
+  const launched = launchedHome(f, "last-window", socket);
+  startServer(socket, launched.instance);
+  // Another directory's session on the same server, named as the kernel names one: the shared name,
+  // then the directory's own part. Its window has the same name, for an instance of that directory.
+  const other = `${SESSION}-1a2b3c4d`;
+  tmux(socket, "new-session", "-d", "-s", other, "-n", launched.instance, "sleep 600");
+  // The instance's window is the last of its session, so the session ends with it. From then on
+  // tmux takes the recorded name, when it is not asked for exactly, for the other session.
+  tmux(socket, "kill-window", "-t", `=${SESSION}:=keeper`);
+  retired(f, launched);
+  assert.equal(tmux(socket, "list-sessions", "-F", "#{session_name}"), other, "the instance's session ended with its window");
+  assert.equal(tmux(socket, "list-windows", "-t", `=${other}`, "-F", "#{window_name}"), launched.instance, "the other directory's window still runs");
+});
+
 test("retire of a launched instance is refused when the recorded server cannot be read for a reason that is not a lost server", () => {
   const f = fixture();
   // A socket path under a regular file fails lookup with ENOTDIR: neither a lost server nor a
