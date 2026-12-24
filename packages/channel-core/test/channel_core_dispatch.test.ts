@@ -156,8 +156,13 @@ describe("channel-core dispatchAgentEvent", () => {
   // The next stream opens only when the deliveries of the last one are done, so a mail that waits to
   // be fetched again must not hold it: a control and every other message would wait too.
   test("with a cursor, mails that wait to be fetched again do not hold the next stream", async () => {
-    // The cursor and the delivery store are real files: their work goes on between the clock's steps.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    // The cursor and the delivery store are real files. Each step of the clock gives their work real
+    // time, or the clock runs ahead of it on a busy machine.
+    const step = async (ms: number) => {
+      await vi.advanceTimersByTimeAsync(ms);
+      for (const until = performance.now() + 10; performance.now() < until;) await new Promise((resolve) => setImmediate(resolve));
+    };
     const root = await mkdtemp(join(tmpdir(), "aweb-fetch-wait-cursor-"));
     const abort = new AbortController();
     const mail = (id: string) => ({
@@ -196,18 +201,16 @@ describe("channel-core dispatchAgentEvent", () => {
       deliveryStorePath: join(root, "delivered.json"),
     });
     try {
-      for (let step = 0; step < 100 && given.length === 0; step += 1) {
-        await vi.advanceTimersByTimeAsync(100);
-        await new Promise((resolve) => setImmediate(resolve));
+      for (let steps = 0; steps < 100 && given.length === 0; steps += 1) {
+        await step(100);
       }
       expect(given).toEqual([{ what: "control", at: expect.any(Number) }]);
       expect(given[0].at).toBeLessThan(5_000);
       // Nothing was applied, so the second stream asked for all of it again.
       expect(paths[1]).toMatch(/&after=$/);
       down = false;
-      for (let step = 0; step < 1_000 && given.length < 4; step += 1) {
-        await vi.advanceTimersByTimeAsync(100);
-        await new Promise((resolve) => setImmediate(resolve));
+      for (let steps = 0; steps < 300 && given.length < 4; steps += 1) {
+        await step(1_000);
       }
       expect(given.map(({ what }) => what)).toEqual(["control", ...ids]);
     } finally {
