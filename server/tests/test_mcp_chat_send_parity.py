@@ -13,6 +13,7 @@ from time import monotonic
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
+from request_signing import identity_auth, team_auth
 import pytest
 from pgdbm import AsyncDatabaseManager
 
@@ -35,8 +36,6 @@ from aweb.messaging.chat_policy import HumanChatRefused
 from aweb.messaging.runtime import messaging_runtime
 from test_messages_http import (
     _make_keypair,
-    _signed_identity_headers,
-    _signed_team_headers,
 )
 
 TEAM = "ops:acme.com"
@@ -183,11 +182,8 @@ async def chat_server(shared_test_pool, monkeypatch):
                 response = await client.post(
                     path,
                     content=data,
-                    headers={
-                        "Content-Type": "application/json",
-                        **_signed_identity_headers(sk, did_key, dids[alias], data),
-                        "X-Team-ID": TEAM,
-                    },
+                    auth=identity_auth(sk, did_key, dids[alias]),
+                    headers={"Content-Type": "application/json", "X-Team-ID": TEAM},
                 )
                 assert response.status_code == 200, response.text
                 return response.json()
@@ -346,10 +342,8 @@ async def test_chat_listener_refresh_does_not_write_wait_horizon(
                     "GET",
                     f"/v1/chat/sessions/{session_id}/stream",
                     params={"deadline": deadline.isoformat()},
-                    headers={
-                        **_signed_identity_headers(sk, did_key, did),
-                        "X-Team-ID": TEAM,
-                    },
+                    auth=identity_auth(sk, did_key, did),
+                    headers={"X-Team-ID": TEAM},
                 )
             )
             assert response.status_code == 200, await response.aread()
@@ -812,12 +806,8 @@ async def test_mcp_encrypted_chat_to_a_hosted_recipient_needs_the_senders_hosted
         published_key = await server.client.put(
             "/v1/agents/me/encryption-key",
             content=raw,
-            headers={
-                **_signed_team_headers(
-                    actor.signing_key, actor.did_key, TEAM, actor.certificate, raw
-                ),
-                "Content-Type": "application/json",
-            },
+            auth=team_auth(actor.signing_key, actor.did_key, TEAM, actor.certificate),
+            headers={"Content-Type": "application/json"},
         )
         assert published_key.status_code == 200, published_key.text
 

@@ -5,7 +5,6 @@ Only registry HTTP and local persistence are doubles; no DB/Redis or sockets.
 
 import asyncio
 import base64
-import hashlib
 import json
 import math
 from contextlib import asynccontextmanager
@@ -14,6 +13,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
+from request_signing import signed_request_headers
 import pytest
 import pytest_asyncio
 from fastapi import FastAPI
@@ -187,26 +187,15 @@ def signed_headers(world, *, forged=False):
     certificate["signature"] = sign_message(
         bytes(world.team), canonical_json_bytes(certificate)
     )
-    payload = canonical_json_bytes(
-        {
-            "v": 2,
-            "aud": ORIGIN,
-            "team_id": TEAM,
-            "timestamp": timestamp,
-            "method": "GET",
-            "path": PATH,
-            "body_sha256": hashlib.sha256(b"").hexdigest(),
-        }
-    )
     signer = world.team if forged else world.member
-    return {
-        "Authorization": f"DIDKey {world.member_did} {sign_message(bytes(signer), payload)}",
-        "X-AWEB-Timestamp": timestamp,
-        "X-AWEB-Signed-Payload": base64.urlsafe_b64encode(payload).decode().rstrip("="),
-        "X-AWID-Team-Certificate": base64.b64encode(
-            json.dumps(certificate).encode()
-        ).decode(),
-    }
+    return signed_request_headers(
+        bytes(signer),
+        world.member_did,
+        audience=ORIGIN,
+        path=PATH,
+        team_id=TEAM,
+        certificate=base64.b64encode(json.dumps(certificate).encode()).decode(),
+    )
 
 
 async def installation_get(world, **kwargs):
