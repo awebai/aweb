@@ -19,6 +19,8 @@ var accepts = map[string]string{
 		creator_id intent_sha256 invitation_file invite_id member_did_key preparation_request_sha256
 		preparation_response_sha256 registry_url request request_sha256 state subject_issuer_domain
 		team_did_key team_id token_sha256 version`,
+	"admissions/hosted/BINDING.json request": `
+		alias identity_scope subject_did_key subject_id subject_id_chain token`,
 	"app-approvals.json": "apps installations installations.*.*.installation_id installations.*.*.origin version",
 	// holder_url is refused by 0.1.5 to 0.1.8, on purpose, and is here so that
 	// only it is: it is written only for an organisation founded with --holder,
