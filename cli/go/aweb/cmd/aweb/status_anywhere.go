@@ -110,7 +110,8 @@ func runStatusAnywhere(cmd *cobra.Command, jsonOutput bool) error {
 
 func readStatusAnywhere(cmd *cobra.Command) (statusAnywhere, error) {
 	s := statusAnywhere{Organizations: []string{}}
-	selected, err := personlocal.Selected()
+	// Whoever is signed in is in use here, an account with no ID yet too.
+	selected, err := personlocal.SignedIn()
 	switch {
 	case err == nil:
 		s.Person = &statusPerson{Name: selected.Name(), ID: selected.ID}
@@ -213,6 +214,10 @@ func organizationsOf(person personlocal.Selection) ([]string, error) {
 	domains := []string{}
 	if person.Kind == "founder" && person.Domain != "" {
 		domains = append(domains, person.Domain)
+	}
+	if person.ID == "" {
+		// An account with no ID yet is in no organisation.
+		return domains, nil
 	}
 	dir, err := awconfig.HumanRecordDir(person.Domain, person.ID)
 	if err != nil {

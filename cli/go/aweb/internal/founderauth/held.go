@@ -36,6 +36,9 @@ func (p *Profile) Held() *Person {
 // ID or without one yet, becomes the one in use on this machine unless
 // somebody else is.
 func (p *Profile) Finish(ctx context.Context) (IdentityResult, error) {
+	if err := p.bindOwn(ctx); err != nil {
+		return p.result("pending"), err
+	}
 	result, err := p.current(ctx)
 	if err != nil {
 		return result, err

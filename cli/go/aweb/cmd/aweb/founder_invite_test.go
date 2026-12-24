@@ -79,7 +79,10 @@ func prepareFoundingWorld(t *testing.T, ctx context.Context, founder string, env
 	}
 	domain := freshDomain(t)
 	record := filepath.Join(canonicalDir(t), "awid-record.txt")
-	idDomain, idKey := freshDomain(t), newKey(t)
+	// The person's namespace is under a public suffix, so the registry finds
+	// its _awid record from a namespace one label below it, as it finds a
+	// hosted service's from an organisation made under the service's domain.
+	idDomain, idKey := strings.TrimSuffix(freshDomain(t), ".test")+".example.org", newKey(t)
 	// The server is named by host, as a team's service registration needs,
 	// mounted under /api, and requires member standing on ordinary requests.
 	stack := startRealStack(t, ctx, domain, "", "", append([]string{

@@ -127,11 +127,13 @@ func TestSubjectProfileSignsThroughTheSubjectAndRefusesOwnedKeyWork(t *testing.T
 	if starts != 1 || *signed != 1 {
 		t.Fatalf("start reached the service %d times with %d subject signatures; want 1 and 1", starts, *signed)
 	}
-	if _, err := p.Enroll(ctx); !isCode(err, "subject_profile") {
-		t.Fatalf("enrollment ran in an existing-subject profile: %v", err)
+	// Work that needs a key of the sign-in's own does not run for a subject
+	// who signs elsewhere: it founds no organisation and registers no ID.
+	if _, err := p.CreateOrganisation(ctx, "acme", t.TempDir(), "", false); !isCode(err, "subject_profile") {
+		t.Fatalf("an organisation was made in an existing-subject profile: %v", err)
 	}
-	if _, err := p.WaitEnrollment(ctx, nil); !isCode(err, "subject_profile") {
-		t.Fatalf("enrollment polling ran in an existing-subject profile: %v", err)
+	if err := p.registerFounder(ctx, nil); !isCode(err, "subject_profile") {
+		t.Fatalf("an ID was registered in an existing-subject profile: %v", err)
 	}
 }
 

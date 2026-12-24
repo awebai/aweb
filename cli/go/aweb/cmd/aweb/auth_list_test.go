@@ -32,7 +32,8 @@ func TestAuthListNamesTheSignInsOnThisMachine(t *testing.T) {
 	}
 
 	alice := signInHostedAs(t, ctx, w, "alice@example.test")
-	bob := signInHostedAs(t, ctx, w, "bob@example.test")
+	// bob has signed in and has no ID yet: he is listed, and in use, as alice is.
+	bob := signInAccount(t, ctx, hostedLoginOptionsOf(t, w, "bob@example.test"))
 	exit, out, errOut = run("auth", "list")
 	if exit != 0 || errOut != "" {
 		t.Fatalf("auth list: exit %d\n%s%s", exit, out, errOut)
@@ -64,7 +65,8 @@ func TestAuthListNamesTheSignInsOnThisMachine(t *testing.T) {
 		} `json:"sign_ins"`
 	}
 	if exit != 0 || json.Unmarshal([]byte(out), &listed) != nil || len(listed.SignIns) != 2 ||
-		listed.SignIns[0].ID != alice.ID || listed.SignIns[0].InUse || listed.SignIns[1].ID != bob.ID || !listed.SignIns[1].InUse {
+		listed.SignIns[0].ID != alice.ID || listed.SignIns[0].InUse || listed.SignIns[0].Domain != alice.Domain ||
+		listed.SignIns[1].Address != "bob@example.test" || listed.SignIns[1].ID != "" || listed.SignIns[1].Domain != "" || !listed.SignIns[1].InUse {
 		t.Fatalf("auth list --json: exit %d, %s", exit, out)
 	}
 }

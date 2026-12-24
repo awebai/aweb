@@ -27,7 +27,7 @@ func refusedAs(t *testing.T, err error, code string) bool {
 const hostedJoinTestToken = "aw_inv_v1_secretbearerbytes"
 
 func existingIntent() hostedJoinContext {
-	return hostedJoinContext{Origin: "https://app.aweb.ai", Address: "bob@example.com", Branch: "existing",
+	return hostedJoinContext{Origin: "https://app.aweb.ai", Address: "bob@example.com",
 		Subject: &hostedJoinSubject{ID: "did:aw:bob", Key: "did:key:z6Mkbob", Domain: "bob-issuer.test", Custody: "/records/bob"}}
 }
 
@@ -60,7 +60,6 @@ func TestHostedJoinContextPinsTheFirstIntentPerInvitation(t *testing.T) {
 		"key":     func(c *hostedJoinContext) { c.Subject.Key = "did:key:z6Mkother" },
 		"person":  func(c *hostedJoinContext) { c.Subject.ID = "did:aw:carol" },
 		"custody": func(c *hostedJoinContext) { c.Subject.Custody = "/records/elsewhere" },
-		"branch":  func(c *hostedJoinContext) { c.Branch = "new" },
 		"address": func(c *hostedJoinContext) { c.Address = "other@example.com" },
 	}
 	for name, change := range changes {

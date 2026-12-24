@@ -1,0 +1,106 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/founderauth"
+	"github.com/awebai/aw/aweb/internal/personlocal"
+)
+
+// A person who signs in at a hosted service has an account and no ID. Their
+// first organisation issues it (the person model: an ID is issued by an
+// organisation, never by a sign-in): the instruction carries their request,
+// signed by the sign-in's key alone; they register the ID the organisation
+// issued and sign the same instruction again as it; and the organisation
+// registers their address before it admits them to its teams. A name that is
+// somebody else's issues nothing and leaves them free to choose another.
+// The registry is the real one; the service is hostedIssuer.
+func TestAFirstOrganisationIssuesItsFoundersID(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newFoundedWorld(t, ctx)
+	issuer, o := newHostedIssuer(t, w)
+	account := signInAccount(t, ctx, o)
+	directory := canonicalDir(t)
+	domain := "alice." + w.person.Domain
+
+	p, err := founderauth.Open(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	refusedWith := func(err error, code string) bool {
+		var refused *founderauth.Error
+		return errors.As(err, &refused) && refused.Code == code
+	}
+	// A name with a capital is refused, not changed, and nothing is sent.
+	if _, err := p.CreateOrganisation(ctx, "alice", directory, "Alice", false); !refusedWith(err, "member_name_invalid") {
+		t.Fatalf("--member-name Alice: %v", err)
+	}
+	if _, err := p.CreateOrganisation(ctx, hostedIssuerTakenSlug, directory, "alice", false); !refusedWith(err, "slug_taken") {
+		t.Fatalf("a name that is somebody else's: %v", err)
+	}
+	if bare, asID := issuer.sent(); bare != 0 || asID != 0 {
+		t.Fatalf("the service took %d and %d instructions for refused names", bare, asID)
+	}
+	if selection := p.Selection(); selection != account {
+		t.Fatalf("a refused name left the sign-in as %+v, want the account %+v", selection, account)
+	}
+
+	created, err := p.WaitOrganisation(ctx, "alice", directory, "alice", false)
+	if err != nil || created.Status != "created" || created.Domain != domain || created.FounderID != p.ID() ||
+		created.AdminTeamID != awid.BuildTeamID(domain, "admin") || created.MainTeamID != awid.BuildTeamID(domain, "main") {
+		t.Fatalf("the first organisation: %+v, %v", created, err)
+	}
+	// One instruction with the sign-in's key alone, one as the registered ID.
+	if bare, asID := issuer.sent(); bare != 1 || asID != 1 {
+		t.Fatalf("the service took %d instructions by the key alone and %d as the ID; want 1 and 1", bare, asID)
+	}
+
+	// The ID is the sign-in's own key's, issued by the organisation and
+	// registered at the registry, with its address there.
+	registry := awid.NewAWIDRegistryClient(w.stack.RegistryHTTPClient(t), w.person.Resolver)
+	if err := registry.TrustRegistryOrigin(w.pin); err != nil {
+		t.Fatal(err)
+	}
+	key, err := registry.ResolveKeyAt(ctx, w.pin, p.ID())
+	if err != nil || key.CurrentDIDKey != p.Key() {
+		t.Fatalf("the registry's key for %s: %+v, %v", p.ID(), key, err)
+	}
+	address, _, err := registry.GetNamespaceAddressAt(ctx, w.pin, domain, "alice")
+	if err != nil || address.DIDAW != p.ID() || address.CurrentDIDKey != p.Key() {
+		t.Fatalf("the address %s/alice: %+v, %v", domain, address, err)
+	}
+	// The person is the one in use here, in their organisation's teams, and
+	// the directory holds its definition.
+	selection, err := personlocal.Selected()
+	if err != nil || selection.ID != p.ID() || selection.Domain != domain || selection.Home != account.Home {
+		t.Fatalf("the person in use: %+v, %v", selection, err)
+	}
+	if organizations, err := organizationsOf(selection); err != nil || !slices.Equal(organizations, []string{domain}) {
+		t.Fatalf("their organizations: %v, %v", organizations, err)
+	}
+	if _, err := os.Stat(filepath.Join(directory, "aweb-org.yaml")); err != nil {
+		t.Fatal(err)
+	}
+
+	// The same command again finds it made, and sends nothing.
+	again, err := p.CreateOrganisation(ctx, "alice", directory, "alice", false)
+	if err != nil || again.Status != "created" {
+		t.Fatalf("the same create again: %+v, %v", again, err)
+	}
+	if bare, asID := issuer.sent(); bare != 1 || asID != 1 {
+		t.Fatalf("the rerun sent an instruction: %d and %d", bare, asID)
+	}
+	status, err := p.Status(ctx)
+	if err != nil || status.Status != "registered" || status.ID != p.ID() || status.Domain != domain {
+		t.Fatalf("the sign-in's status: %+v, %v", status, err)
+	}
+}

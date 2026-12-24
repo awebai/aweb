@@ -627,8 +627,9 @@ func (p *Profile) accept(answer sessionAnswer) error {
 			return refusal("person_binding_conflict", "This session names a person under another domain than this sign-in's; nothing was replaced.")
 		}
 		p.state.Domain = person.Domain
-	} else if p.state.Person != nil {
-		return refusal("person_binding_conflict", "This session no longer names the person who signed in; nothing was replaced.")
+	} else if p.state.Person != nil && p.state.Person.Custody == CustodyService {
+		// The account no longer has the person whose key the service held.
+		p.state.Domain = ""
 	}
 	p.state.Session = &s
 	p.state.AccountID = s.AccountID
@@ -869,7 +870,34 @@ func (p *Profile) Status(ctx context.Context) (IdentityResult, error) {
 	if err := p.refresh(ctx); err != nil {
 		return p.result("pending"), err
 	}
+	if err := p.bindOwn(ctx); err != nil {
+		return p.result("pending"), err
+	}
 	return p.current(ctx)
+}
+
+// bindOwn says to a live session that names no person who this sign-in's
+// key is: the registered ID its first organisation issued. A new session of
+// the account names nobody until then. It does nothing for a sign-in with no
+// registered ID, or a session that names its person.
+func (p *Profile) bindOwn(ctx context.Context) error {
+	if !p.state.Registered || p.state.Person != nil {
+		return nil
+	}
+	path, err := p.sessionPath("/person/bind")
+	if err != nil {
+		return err
+	}
+	var bound struct {
+		Person Person `json:"person"`
+	}
+	if err := p.do(ctx, http.MethodPost, path, map[string]any{}, true, &bound); err != nil {
+		return err
+	}
+	if bound.Person.ID != p.state.ID || bound.Person.Key != p.state.Key {
+		return refusal("person_binding_conflict", "The account bind named another person; nothing was reported bound.")
+	}
+	return p.refresh(ctx)
 }
 
 // current checks the person the retained session names at their registry.

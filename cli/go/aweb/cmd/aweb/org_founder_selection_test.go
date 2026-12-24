@@ -118,15 +118,16 @@ func checkFounderSelection(t *testing.T, serviceFails bool) {
 	loginFlags := []string{loginOptions.Address, "--service", loginOptions.Origin, "--auth-home", loginOptions.Home, "--registry", loginOptions.Registry}
 	signedIn := runContext(ctx, "68195342\n", append([]string{"auth", "login"}, loginFlags...)...)
 	var identity founderauth.IdentityResult
-	if err := json.Unmarshal(signedIn.stdout, &identity); signedIn.exit != 0 || err != nil || identity.Status != "registered" ||
-		identity.ID == prepared.FounderID || identity.Domain == w.domain {
+	if err := json.Unmarshal(signedIn.stdout, &identity); signedIn.exit != 0 || err != nil || identity.Status != founderauth.StatusAccount ||
+		identity.ID != "" || identity.Domain != "" {
 		t.Fatalf("first login: %d %s %s", signedIn.exit, signedIn.stdout, signedIn.stderr)
 	}
-	login := personlocal.Selection{Version: 1, Kind: "hosted", ID: identity.ID, Domain: identity.Domain,
+	// The sign-in made an account only: it is the one in use, with no ID.
+	login := personlocal.Selection{Version: 1, Kind: "hosted",
 		Registry: w.pin, Home: loginOptions.Home, Address: loginOptions.Address, Origin: loginOptions.Origin}
 	selected := func(want personlocal.Selection) {
 		t.Helper()
-		got, err := personlocal.Selected()
+		got, err := personlocal.SignedIn()
 		if err != nil || got != want {
 			t.Errorf("selected %+v, want %+v, error %v", got, want, err)
 		}
@@ -134,8 +135,12 @@ func checkFounderSelection(t *testing.T, serviceFails bool) {
 	checkStatus := func(want personlocal.Selection, key string) {
 		t.Helper()
 		status := run("auth", "status")
+		state := "registered"
+		if want.ID == "" {
+			state = founderauth.StatusAccount
+		}
 		var who founderauth.IdentityResult
-		if err := json.Unmarshal(status.stdout, &who); status.exit != 0 || err != nil || who.Status != "registered" ||
+		if err := json.Unmarshal(status.stdout, &who); status.exit != 0 || err != nil || who.Status != state ||
 			who.ID != want.ID || who.Domain != want.Domain || who.Key != key || who.Registry != want.Registry {
 			t.Errorf("auth status: %d %s %s", status.exit, status.stdout, status.stderr)
 		}
@@ -154,8 +159,8 @@ func checkFounderSelection(t *testing.T, serviceFails bool) {
 	checkStatus(login, identity.Key)
 
 	// The sign-in in words ends at the next step (the first-run analysis,
-	// J5): the retained session signs in again, and says to make an
-	// organization or join one.
+	// J5): the retained session signs in again, and says the person has no
+	// ID yet and how they get one.
 	var words, wordsErr bytes.Buffer
 	text := newRootCommand(&words, &wordsErr)
 	text.SetIn(strings.NewReader(""))
@@ -163,7 +168,7 @@ func checkFounderSelection(t *testing.T, serviceFails bool) {
 	if err := text.ExecuteContext(ctx); err != nil {
 		t.Fatalf("sign-in in words: %v %s", err, wordsErr.String())
 	}
-	if want := "Signed in as " + loginOptions.Address + ".\nNext, make your organization. In a new, empty directory, run this with a short name such as acme in place of NAME:\n\n  aweb org create NAME\n\nIf you were invited to one instead, run:\n\n  aweb team join\n"; words.String() != want {
+	if want := "Signed in as " + loginOptions.Address + ".\nYou have no ID yet: it comes with your first organization. To make one, in a new, empty directory, run this with a short name such as acme in place of NAME:\n\n  aweb org create NAME\n\nIf you were invited to one instead, run the command your invitation gives.\n"; words.String() != want {
 		t.Fatalf("sign-in in words says %q, want %q", words.String(), want)
 	}
 	keepsTheStandard(t, words.String())
@@ -229,7 +234,7 @@ func checkFounderSelection(t *testing.T, serviceFails bool) {
 	hostedStatus := run(append([]string{"auth", "status"}, loginFlags...)...)
 	var hostedWho founderauth.IdentityResult
 	if err := json.Unmarshal(hostedStatus.stdout, &hostedWho); hostedStatus.exit != 0 || err != nil ||
-		hostedWho.Status != "registered" || hostedWho.ID != login.ID || hostedWho.Key != identity.Key {
+		hostedWho.Status != founderauth.StatusAccount || hostedWho.ID != "" || hostedWho.Key != "" {
 		t.Fatalf("explicit hosted status: %d %s %s", hostedStatus.exit, hostedStatus.stdout, hostedStatus.stderr)
 	}
 	selected(founder)

@@ -14,29 +14,24 @@ import (
 )
 
 // hostedJoinContext is what a hosted team join pins, one per invitation:
-// before sign-in, the service, the signed-in address, the branch (an
-// existing ID or a new one) and the chosen person's ID, key, domain and
-// custody; after inspection, the invitation's target and the digest of the
+// before sign-in, the service, the signed-in address and the person's ID,
+// key, domain and custody; after inspection, the invitation's target and the digest of the
 // acceptance's exact bytes. A resume must present the same; nothing in it is
 // replaced.
 type hostedJoinContext struct {
 	V          int                `json:"v"`
 	Origin     string             `json:"origin"`
 	Address    string             `json:"address"`
-	Branch     string             `json:"branch"` // "existing" or "new"
 	Subject    *hostedJoinSubject `json:"subject"`
 	Target     *hostedJoinTarget  `json:"target,omitempty"`
 	Acceptance string             `json:"acceptance_sha256,omitempty"`
 }
 
 type hostedJoinSubject struct {
-	ID  string `json:"did_aw"`
-	Key string `json:"did_key"`
-	// Domain is an existing person's. A new person's is the one the pinned
-	// origin's service issues IDs under, which their sign-in keeps.
+	ID     string `json:"did_aw"`
+	Key    string `json:"did_key"`
 	Domain string `json:"domain"`
-	// Custody is where the person's key is held: their record directory for
-	// an existing person, the sign-in's protected home for a new one.
+	// Custody is where the person's key is held: their record directory.
 	Custody string `json:"custody"`
 }
 
@@ -111,8 +106,7 @@ func (j *hostedJoin) Close() {
 func (j *hostedJoin) Pinned() *hostedJoinContext { return j.pinned }
 
 // Pin records want as the invitation's intent the first time, and
-// afterwards accepts only the same address, branch, person, key and
-// custody, refusing a change as join_subject_changed.
+// afterwards accepts only the same address, person, key and custody, refusing a change as join_subject_changed.
 func (j *hostedJoin) Pin(want hostedJoinContext) error {
 	want.V = 1
 	if j.pinned == nil {
@@ -123,7 +117,7 @@ func (j *hostedJoin) Pin(want hostedJoinContext) error {
 		j.pinned = &want
 		return nil
 	}
-	if want.Origin != j.pinned.Origin || want.Address != j.pinned.Address || want.Branch != j.pinned.Branch ||
+	if want.Origin != j.pinned.Origin || want.Address != j.pinned.Address ||
 		want.Subject == nil || *want.Subject != *j.pinned.Subject {
 		return refuse("join_subject_changed", "this invitation's join was started for another address, person, key or custody; nothing was replaced. Resume it with its original selection")
 	}

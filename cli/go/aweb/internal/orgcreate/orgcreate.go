@@ -189,11 +189,11 @@ func ResolveOptions(o Options) (Options, error) {
 		return o, err
 	}
 	if o.MemberName != "" {
-		name, ok := agentinvitation.GlobalName(o.MemberName)
-		if !ok {
-			return o, refuse("member_name_invalid", "--member-name must start with a letter or digit, and hold only letters, digits, underscores and hyphens.")
+		// A name is lower case as given: the registry refuses another, and
+		// the founder's address is this name, never a changed one.
+		if name, ok := agentinvitation.GlobalName(o.MemberName); !ok || name != o.MemberName {
+			return o, refuse("member_name_invalid", "--member-name must start with a lowercase letter or a digit, and hold only lowercase letters, digits, underscores and hyphens.")
 		}
-		o.MemberName = name
 	}
 	if o.Registry != "" {
 		o.Registry, err = awid.CanonicalRegistryServerOrigin(o.Registry)

@@ -477,16 +477,23 @@ func (p *Profile) CreateOrganisation(ctx context.Context, slug, directory, membe
 	if p.Held() != nil {
 		return result, refusal("service_custody", "The service holds your key, so nothing on this machine can sign as you: make your organization in the browser, at "+p.state.Origin+".")
 	}
+	original, err := p.loadOrganisation(domain)
+	if err != nil {
+		return result, err
+	}
+	// The creation that issues the creator's ID binds it to the session with
+	// its second instruction; any other creation is a bound person's.
+	if founding := p.state.Domain == domain && !original.Signed; !founding {
+		if err := p.bindOwn(ctx); err != nil {
+			return result, err
+		}
+	}
 	if p.state.Person != nil {
 		if err := p.CurrentIdentity(ctx); err != nil {
 			return result, err
 		}
 	} else if p.state.Domain != "" && p.state.Domain != domain {
 		return result, refusal("founding_in_progress", "Your ID is being issued by "+p.state.Domain+", the organization you began first. Finish that one before making another.")
-	}
-	original, err := p.loadOrganisation(domain)
-	if err != nil {
-		return result, err
 	}
 	err = p.creationProof(original, proveHuman)
 	result.ProofRequested = original.ProofRequested

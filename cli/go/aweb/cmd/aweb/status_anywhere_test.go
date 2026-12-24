@@ -86,8 +86,9 @@ func TestStatusOutsideAnOrganizationSaysWhereYouAreAndWhatIsNext(t *testing.T) {
 		t.Fatalf("aweb status --json: exit %d, %s", exit, out)
 	}
 
-	// Another person signed in here sees whose machine it is.
-	alice := signInHostedAs(t, ctx, w, "alice@example.test")
+	// Another person signed in here, who has no ID yet, sees whose machine
+	// it is and what gives them one.
+	alice := signInAccount(t, ctx, hostedLoginOptionsOf(t, w, "alice@example.test"))
 	status("Signed in as alice@example.test.\n" +
 		"Organizations: none yet.\n" +
 		"This machine was added by another person, who is not signed in on this computer.\n" +
