@@ -319,9 +319,11 @@ func TestRegistryRequestsOfAFounding(t *testing.T) {
 		}
 	}
 	// Status is read to issue the founder's certificate, to see whether it is
-	// registered, and for the result.
-	if len(founding) == 0 || len(founding) > 21 || status > 3 {
-		t.Errorf("the founding asked the registry %d times, %d for status; it may ask 21 and 3", len(founding), status)
+	// registered, and for the result. The founder's address is asked for,
+	// registered, read back before the founder is admitted, and read with the
+	// result: four of the 25.
+	if len(founding) == 0 || len(founding) > 25 || status > 3 {
+		t.Errorf("the founding asked the registry %d times, %d for status; it may ask 25 and 3", len(founding), status)
 	}
 }
 
@@ -355,8 +357,9 @@ func TestRegistryRequestsOfAMachineAndAJoin(t *testing.T) {
 	person := signInHostedFounder(t, ctx, w)
 	// The machine's ID is registered and read back; the person reads their own
 	// status and the machine's key to sign for it; the certificate is
-	// registered and its status read back.
-	measure("machine add", 6, 2, func() error {
+	// registered and its status read back; the machine's encryption key is
+	// published.
+	measure("machine add", 7, 2, func() error {
 		p := noKeychain(t, person.ID, person.Domain, &bytes.Buffer{})
 		p.Terminal = func() error { return nil }
 		p.Confirm = func(string) (bool, error) { return true, nil }
@@ -367,8 +370,10 @@ func TestRegistryRequestsOfAMachineAndAJoin(t *testing.T) {
 		_, err := executeMachineAdd(ctx, noKeychain(t, person.ID, person.Domain, &bytes.Buffer{}), person.Registry, resolver)
 		return err
 	})
+	// The team, the person's key and status, their address for the
+	// certificate, and the certificate.
 	var invited teamInviteOutput
-	measure("team invite", 4, 1, func() (err error) {
+	measure("team invite", 5, 1, func() (err error) {
 		invited, err = inviteToTeam(ctx, teamInviteRequest{Recipient: person.ID, HumanDomain: person.Domain, Team: awid.BuildTeamID(w.domain, "admin"), Name: "alice"}, resolver, founderTeamController(w.home, resolver))
 		return err
 	})

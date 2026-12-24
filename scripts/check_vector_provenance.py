@@ -134,6 +134,11 @@ ROOT_CONSUMERS = {
         "id-certificates-v1.json",
         '"../../../docs/vectors/id-certificates-v1.json"',
     ),
+    PurePosixPath("packages/channel-core/test/early_sender_reads.test.ts"): _consumer(
+        {"id-certificates-v1.json", "identity-log-v1.json"},
+        '"../../../docs/vectors/id-certificates-v1.json"',
+        '"../../../docs/vectors/identity-log-v1.json"',
+    ),
     PurePosixPath("cli/go/aweb/internal/agentinvitation/requests_test.go"): _consumer(
         "id-certificates-v1.json",
         'filepath.Join("..", "..", "..", "..", "..", "docs", "vectors", "id-certificates-v1.json")',

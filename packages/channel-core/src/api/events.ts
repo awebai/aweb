@@ -67,6 +67,12 @@ export interface AgentEvent {
   room_id?: string;
   conversation_id?: string;
   from_alias?: string;
+  /**
+   * A mail's event: the sender that the service names. Not authority: it only
+   * lets the registry reads of that sender begin beside the inbox read.
+   */
+  from_stable_id?: string;
+  from_address?: string;
   /** A mail's event: the mail is end-to-end encrypted. */
   encrypted?: boolean;
   session_id?: string;

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,6 +32,11 @@ type syncProxy struct {
 	// refused are the requests that the proxy refuses, as asked has them,
 	// with the status of the refusal.
 	refused map[string]int
+	// standing is the member standing statement of the last request that had
+	// one, and refusedStanding are those that the proxy refuses as the service
+	// does.
+	standing        string
+	refusedStanding map[string]bool
 }
 
 type syncAsked struct{ signer, request string }
@@ -48,7 +54,18 @@ func (p *syncProxy) serve(t *testing.T, backend *string) string {
 		p.mu.Lock()
 		p.asked = append(p.asked, syncAsked{signer, asked})
 		refused := p.refused[asked]
+		standing := standingOf(r)
+		standingRefused := p.refusedStanding[standing]
+		if standing != "" {
+			p.standing = standing
+		}
 		p.mu.Unlock()
+		if standingRefused {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"detail":{"code":"standing_invalid"}}`)
+			return
+		}
 		if refused != 0 {
 			http.Error(w, `{"detail":"refused by the test"}`, refused)
 			return
@@ -88,6 +105,31 @@ func (p *syncProxy) serve(t *testing.T, backend *string) string {
 			}
 		}
 	})
+}
+
+// standingOf is the member standing statement that a request carries, or "".
+func standingOf(r *http.Request) string {
+	raw, err := base64.RawURLEncoding.DecodeString(r.Header.Get(awid.HeaderSignedPayload))
+	if err != nil {
+		return ""
+	}
+	var payload struct {
+		Standing []json.RawMessage `json:"standing"`
+	}
+	if json.Unmarshal(raw, &payload) != nil || len(payload.Standing) == 0 {
+		return ""
+	}
+	return string(payload.Standing[0])
+}
+
+// refuseStanding makes the proxy refuse, from now, the statement in use.
+func (p *syncProxy) refuseStanding() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.refusedStanding == nil {
+		p.refusedStanding = map[string]bool{}
+	}
+	p.refusedStanding[p.standing] = true
 }
 
 func (p *syncProxy) mark() int {
@@ -492,9 +534,9 @@ func TestMailSyncKeepsAProgramsCopyOfAPersonsMail(t *testing.T) {
 		`{"op":"send","id":"x-2","conversation_id":"` + threadA + `","subject":"A title","body":"b"}`:      "x-2",
 		`{"op":"send","id":"x-3","to":"bob","body":"no subject"}`:                                          "x-3",
 		`{"op":"send","id":"x-4","to":"bob","conversation_id":"` + threadA + `","subject":"s","body":"b"}`: "x-4",
-		`{"op":"dance","id":"x-5"}`: "x-5",
-		`{"op":"sync","id":"x-6"}`:  "x-6",
-		`{"op":"send","id":"x-7","conversation_id":"` + threadA + `","body":"b","mesage_id":"m"}`: "x-7",
+		`{"op":"dance","id":"x-5"}`:                                                                        "x-5",
+		`{"op":"sync","id":"x-6"}`:                                                                         "x-6",
+		`{"op":"send","id":"x-7","conversation_id":"` + threadA + `","body":"b","mesage_id":"m"}`:          "x-7",
 	} {
 		first.write(line)
 		refused := first.until("error line", lineIs("error"))

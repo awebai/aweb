@@ -145,6 +145,14 @@ func ParseSigningKey(data []byte) (ed25519.PrivateKey, error) {
 	if err != nil {
 		return nil, err
 	}
+	return SigningKeyFromSeed(seed)
+}
+
+// SigningKeyFromSeed is the Ed25519 private key of a raw 32-byte seed.
+func SigningKeyFromSeed(seed []byte) (ed25519.PrivateKey, error) {
+	if len(seed) != ed25519.SeedSize {
+		return nil, fmt.Errorf("invalid seed size %d; an Ed25519 seed has %d bytes", len(seed), ed25519.SeedSize)
+	}
 	return ed25519.NewKeyFromSeed(seed), nil
 }
 
