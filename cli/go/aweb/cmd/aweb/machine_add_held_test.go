@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -250,6 +251,14 @@ func (h *heldPersonService) serveTeam(r *http.Request, raw []byte, sessionPath s
 		return false
 	}
 	team, what, _ := strings.Cut(rest, "/")
+	scope := "cli.team_read"
+	if strings.HasPrefix(what, "agent-invitations") {
+		scope = "cli.agent_invite"
+	}
+	if !slices.Contains(h.scopes, any(scope)) {
+		reply(http.StatusForbidden, map[string]any{"code": "scope_missing"})
+		return true
+	}
 	if _, member := h.memberships[team]; !member {
 		reply(http.StatusNotFound, map[string]any{"code": "not_a_member"})
 		return true

@@ -1251,8 +1251,11 @@ Hosted sign-in inputs and custody:
   - The team's server record needs no service: it and the key act that proves
     the team's key are public registry reads (`id team show-server`).
   A team the person is not in answers 404 `not_a_member`, which the client
-  reports as `team_membership_missing`. These need the scopes `cli.team_read`
-  and `cli.agent_invite`.
+  reports as `team_membership_missing`. The reads need the scope
+  `cli.team_read` and the invitation `cli.agent_invite`; without it the
+  service answers 403 `scope_missing`. A sign-in asks for both, and tells the
+  person before it asks for the code: `This computer may add your agents to
+  your teams.` A `team join` sign-in asks for neither.
 - The issuer domain, the namespace under which the hosted service issues
   people's IDs and creates organisations (`<name>.<issuer domain>`), is the
   service's, not the client's: a new sign-in takes it from the `issuer_domain`

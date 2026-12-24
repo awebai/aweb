@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -43,7 +44,7 @@ func init() {
 	personlocal.HostedDefaults.Home = ProfileHome
 }
 
-const DefaultScope = "cli.machine_add cli.org_create cli.person_bind cli.person_issue"
+const DefaultScope = "cli.agent_invite cli.machine_add cli.org_create cli.person_bind cli.person_issue cli.team_read"
 
 var uuid = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
@@ -432,7 +433,7 @@ func Open(o Options) (*Profile, error) {
 // a person whose key the service holds add a machine (aweb-aeie).
 func checkScopes(scopes []string) error {
 	sort.Strings(scopes)
-	allowed := map[string]bool{"cli.machine_add": true, "cli.org_create": true, "cli.person_bind": true, "cli.person_issue": true, "cli.team_accept": true}
+	allowed := map[string]bool{"cli.agent_invite": true, "cli.machine_add": true, "cli.org_create": true, "cli.person_bind": true, "cli.person_issue": true, "cli.team_accept": true, "cli.team_read": true}
 	for i, scope := range scopes {
 		if !allowed[scope] || (i > 0 && scope == scopes[i-1]) {
 			return fmt.Errorf("unsupported or repeated hosted CLI scope %q", scope)
@@ -713,7 +714,7 @@ func (p *Profile) LoginSession(ctx context.Context, readCode func(context.Contex
 		return p.needsATerminal()
 	}
 	if p.state.Subject == nil {
-		if err := p.showIssuerDomain(); err != nil {
+		if err := p.showSignIn(); err != nil {
 			return err
 		}
 	}
@@ -776,14 +777,19 @@ func (p *Profile) learnIssuerDomain(named *string) error {
 	return nil
 }
 
-// showIssuerDomain shows the person the domain their ID is under, before
-// anything is signed or issued under it.
-func (p *Profile) showIssuerDomain() error {
+// showSignIn shows the person, before the code is asked for, the domain
+// their ID is under and, when this sign-in asks for it, that this computer
+// may then add their agents to their teams with no further approval.
+func (p *Profile) showSignIn() error {
 	show := p.options.Show
 	if show == nil {
 		show = os.Stderr
 	}
-	_, err := fmt.Fprintf(show, "Signing in at %s: your ID is under %s.\n", p.state.Origin, p.state.IssuerDomain)
+	text := fmt.Sprintf("Signing in at %s: your ID is under %s.\n", p.state.Origin, p.state.IssuerDomain)
+	if slices.Contains(p.state.Scopes, "cli.agent_invite") {
+		text += "This computer may add your agents to your teams.\n"
+	}
+	_, err := io.WriteString(show, text)
 	return err
 }
 

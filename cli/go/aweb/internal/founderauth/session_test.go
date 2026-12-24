@@ -484,6 +484,39 @@ func TestTeamAcceptIsAnAdditiveScopeNotADefault(t *testing.T) {
 	}
 }
 
+// A sign-in that may add agents to the person's teams says so before the code
+// is asked for; one that may not, as a join's, does not say it.
+func TestSignInSaysItMayAddAgentsOnlyWhenItAsksTo(t *testing.T) {
+	for _, tc := range []struct {
+		scopes []string
+		says   bool
+	}{{nil, true}, {[]string{"cli.person_bind", "cli.team_accept"}, false}} {
+		var origin string
+		peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			checkSigned(t, r, origin)
+			w.WriteHeader(202)
+			json.NewEncoder(w).Encode(map[string]any{"attempt_id": "AbCdefghijklmnop_QRSTUVWXYZ0123-4", "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": "aweb.ai"})
+		}))
+		origin = peer.URL
+		o := testOptions(t, origin)
+		o.Client, o.Scopes = peer.Client(), tc.scopes
+		var shown bytes.Buffer
+		o.Show = &shown
+		p, err := Open(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stopped := errors.New("stopped at the prompt")
+		var before string
+		err = p.LoginSession(t.Context(), func(context.Context) (string, error) { before = shown.String(); return "", stopped })
+		p.Close()
+		peer.Close()
+		if !errors.Is(err, stopped) || strings.Contains(before, "This computer may add your agents to your teams.") != tc.says {
+			t.Errorf("scopes %v: %v; before the code the person read %q", tc.scopes, err, before)
+		}
+	}
+}
+
 // A new sign-in learns the issuer domain, where the service issues people's
 // IDs, from the service's start answer, before the code is asked for, and
 // keeps it for the person's later commands. A service that names none, or
