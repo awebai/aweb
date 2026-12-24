@@ -55,6 +55,10 @@ type MachineActsStatus struct {
 	// LastError is the last failure it logged, and LastErrorAt when.
 	LastError   string    `json:"last_error,omitempty"`
 	LastErrorAt time.Time `json:"last_error_at,omitzero"`
+	// KeyError is why the machine's encryption key is not published at its
+	// registry, when it is not: until it is, the machine takes no typed
+	// line.
+	KeyError string `json:"key_error,omitempty"`
 }
 
 // KeyHolderStatus is the key holder's state, as it reports it. It names teams

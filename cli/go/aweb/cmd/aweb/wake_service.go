@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -199,10 +201,14 @@ func bareWakeService() (wakeservice.Service, error) {
 	if current, err := user.Current(); err == nil {
 		name = current.Username
 	}
+	// The harnesses a machine signs in for its owner, whose own commands
+	// the service must find.
+	harnesses := slices.Sorted(maps.Keys(harnessSignIns))
 	return wakeservice.Service{
-		Host:    wakeservice.Host{GOOS: runtime.GOOS, UID: os.Getuid(), User: name, Home: home, Systemd: wakeservice.SystemdRuns},
-		Version: version,
-		Commit:  commit,
+		Host:      wakeservice.Host{GOOS: runtime.GOOS, UID: os.Getuid(), User: name, Home: home, Systemd: wakeservice.SystemdRuns},
+		Version:   version,
+		Commit:    commit,
+		Harnesses: harnesses,
 		CustodyDrainRecorded: func(context.Context) (bool, error) {
 			if os.Getenv(standingwake.EnvVar) != "" {
 				return false, nil

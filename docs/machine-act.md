@@ -10,7 +10,8 @@ authority is `cli/go/aweb/awid/machineact.go`, which regenerates the vector
 byte for byte. The machine's half is `cli/go/aweb/cmd/aweb/machine_act.go`
 (the checks and what each act runs) and `machine_act_service.go` (the record of
 the service it asks, and the loop). The acts that sign a person in to a harness
-on the machine have their own document, which lands with them (aweb-aein.12).
+on the machine have their own document,
+[machine-act-harness.md](machine-act-harness.md) (aweb-aein.12).
 
 The rulings are Protocol coordination's, on the cards aweb-aein.5 and
 aweb-aein.27.
@@ -62,8 +63,8 @@ read.
 `expires_at` is at most 300 seconds after `issued_at`. The machine allows 30
 seconds of clock skew at either end. `reply_key` is an X25519 public key, 32
 bytes in unpadded standard base64 (43 characters). The patterns of `soul`,
-`harness` and `name` are in the vector's cases. The sign-in acts add five
-entries to the list (aweb-aein.12); a new
+`harness` and `name` are in the vector's cases. The sign-in acts are five more
+entries of the list ([machine-act-harness.md](machine-act-harness.md)); a new
 act is one more entry, and changes none of the checks below.
 
 ## The checks

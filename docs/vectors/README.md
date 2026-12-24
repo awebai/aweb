@@ -900,11 +900,19 @@ second with `outcome` `answered` and a `sealed` body of a seal's shape, and
 
 ### `machine-act-seal-v1.json`
 
-The seal of a machine act's sealed text (aweb-aein.12; `SealMachineAct` and
-`OpenMachineAct` in `cli/go/aweb/awid/machineact_seal.go`): what a page seals
-to a machine, and what a machine seals to a page, each bound to the machine,
-the owner, the act and its `request_id`. Its cases and their refusals are
-read by `machineact_seal_test.go`.
+The `aweb.machine-act.seal/1` seal of what a machine and its owner's page
+send each other through a relay that may not read it (aweb-aein.12; contract
+in [`machine-act-harness.md`](../machine-act-harness.md)): HPKE in base mode
+with X25519, HKDF-SHA256 and AES-256-GCM, the construction of mail and chat,
+whose `info` and associated data are both the canonical binding of the
+direction, the machine, the owner, the act, its `request_id` and, where the
+act has them, its `login_id` and `after`. The file carries the recipient keys'
+seeds. Positive cases open to their plaintext: text to the page for a start,
+a status at an offset and a sign-out, an empty text, and a typed line to the
+machine. Negatives are `seal_invalid`, for a status answer opened under another
+`request_id` and for a typed line opened under another `login_id`. Read by
+`cli/go/aweb/awid/machineact_seal_test.go`, which also seals and opens with
+fresh keys.
 
 ### `owner-act-v1.json`
 
