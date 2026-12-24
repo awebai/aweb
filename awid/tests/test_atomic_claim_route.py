@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from fastapi import HTTPException
 
-import awid_service.routes.did as did_routes
+from awid_service import did_log
 import awid_service.routes.dns_addresses as dns_addresses_routes
 from awid.atomic_claim import (
     AtomicAddressClaimFields,
@@ -31,7 +31,7 @@ def _allow_static_atomic_claim_timestamp(monkeypatch):
     monkeypatch.setattr(
         dns_addresses_routes, "enforce_timestamp_skew", lambda _timestamp: None
     )
-    monkeypatch.setattr(did_routes, "enforce_timestamp_skew", lambda _timestamp: None)
+    monkeypatch.setattr(did_log, "enforce_timestamp_skew", lambda _timestamp: None)
 
 
 def test_atomic_claim_conflict_codes_match_shared_vector():
@@ -343,7 +343,7 @@ async def test_atomic_claim_rotation_log_head_requires_previous_key_signature(
     proof = {
         "did_aw": did_aw,
         **{key: value for key, value in log_head.items() if key != "entry_hash"},
-        "signature": "invalid",
+        "signature": "A" * 86,
     }
     body = _claim_body(
         identity_signing_key=identity_signing_key,
@@ -855,3 +855,31 @@ async def test_atomic_claim_feature_flag_disabled(
 
     assert resp.status_code == 404, resp.text
     assert resp.json()["detail"]["code"] == "primitive_disabled"
+
+
+@pytest.mark.asyncio
+async def test_atomic_claim_refuses_a_genesis_entry_outside_the_log_grammar(
+    client, controller_identity
+):
+    controller_signing_key, controller_did = controller_identity
+    await _register_namespace(client, controller_signing_key, controller_did)
+    identity_signing_key, identity_public_key = generate_keypair()
+    identity_did_key = did_from_public_key(identity_public_key)
+    did_aw = stable_id_from_did_key(identity_did_key)
+    body = _claim_body(
+        identity_signing_key=identity_signing_key,
+        identity_did_key=identity_did_key,
+        controller_signing_key=controller_signing_key,
+        did_log_proof=_register_did_log_proof(
+            identity_signing_key,
+            did_aw,
+            identity_did_key,
+            timestamp=_TS.replace("Z", ".123456Z"),
+        ),
+    )
+
+    resp = await client.post("/v1/namespaces/example.com/addresses/claims", json=body)
+
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["detail"]["code"] == "did_log_proof_invalid"
+    assert (await client.get(f"/v1/did/{did_aw}/key")).status_code == 404
