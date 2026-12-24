@@ -397,23 +397,17 @@ def _validate(operation, domain, parameters, definitions):
         )
     if operation == "team_rotate" and parameters.get("resigned_records") is not None:
         records = parameters["resigned_records"]
+        _require(type(records) is dict and records.keys() <= {"team_server"})
+        entry = records.get("team_server")
         _require(
-            type(records) is dict
-            and records.keys()
-            <= {"team_server", "team_custodians", "member_custody", "member_person"}
+            entry is None
+            or (
+                type(entry) is dict
+                and set(entry) == {"record", "signature"}
+                and type(entry["record"]) is dict
+                and type(entry["signature"]) is str
+            )
         )
-        for name, entries in records.items():
-            entries = [entries] if name == "team_server" else entries
-            _require(type(entries) is list)
-            for entry in entries:
-                if entry is None and name == "team_server":
-                    continue
-                _require(
-                    type(entry) is dict
-                    and set(entry) == {"record", "signature"}
-                    and type(entry["record"]) is dict
-                    and type(entry["signature"]) is str
-                )
     if operation == "address_replacement":
         _require(parameters["address"].startswith(domain + "/"), "object_invalid")
 

@@ -464,10 +464,6 @@ ROOT_CONSUMERS = {
         "team-certificate-verification-v1.json",
         '(Path(__file__).resolve().parents[2] / "docs/vectors/team-certificate-verification-v1.json")',
     ),
-    PurePosixPath("awid/tests/test_principal_attestation_vectors.py"): _consumer(
-        "principal-attestation-v1.json",
-        'Path(__file__).parents[2] / "docs" / "vectors" / "principal-attestation-v1.json"',
-    ),
     PurePosixPath("awid/tests/test_team_server_record.py"): _consumer(
         "team-server-record-v1.json",
         'Path(__file__).parents[2] / "docs" / "vectors" / "team-server-record-v1.json"',
@@ -475,10 +471,6 @@ ROOT_CONSUMERS = {
     PurePosixPath("awid/tests/test_registry_team_server.py"): _consumer(
         "team-server-record-v1.json",
         'Path(__file__).parents[2] / "docs/vectors/team-server-record-v1.json"',
-    ),
-    PurePosixPath("cli/go/internal/conformance/attestation_records_test.go"): _consumer(
-        "principal-attestation-v1.json",
-        'readRootVector(t, "principal-attestation-v1.json")',
     ),
     PurePosixPath("cli/go/internal/conformance/team_server_record_test.go"): _consumer(
         "team-server-record-v1.json",
