@@ -1224,6 +1224,7 @@ saved route that records `herdrPath` still loads; the field is ignored.
 | `oats spawn <soul> [--no-launch]` | Creates the home and launches the harness. `--no-launch` creates the home only. |
 | `oats session start --home <abs>` | Starts a stopped or never-launched instance again in its existing home. |
 | `oats session start --resume --home <abs>` | Starts an instance whose session was lost again, in its own last conversation ([Resume after a shutdown](#resume-after-a-shutdown)). |
+| `oats session start --continue --home <abs>` | Starts a stopped instance again in its own last conversation, or refuses ([Continuing a stopped home](#continuing-a-stopped-home---continue)). |
 | `oats session resume [--deployment <dir>] [--plan [--without-provider-inspect]]` | Resumes every lost session of this machine's deployments ([Resume after a shutdown](#resume-after-a-shutdown)). |
 | `oats session restart --home <abs>` | Stops the running harness and starts it again in place. |
 | `oats instance stop <instance> --plan` / `--apply` | Stops the harness and keeps home, work and launch recipe. |
@@ -1561,6 +1562,17 @@ went): the ordinary fresh start on `TASK.md`, answered `resumed: false` with
 the reason. **Codex is never resumed yet:** a Codex home takes that fresh
 start, reason `resume-unproven`, until a Codex resume is proven end to end on
 a signed-in host.
+
+#### Continuing a stopped home (`--continue`)
+
+`oats start <instance> --continue`, or `oats session start --continue --home
+<abs>`, starts a tmux home that does not run in its own last conversation, also
+when an operator stopped it. `--resume` stays for a lost session only
+(`E_RESUME_NOT_LOST`). With no conversation recorded, on Codex or Antigravity, and on a
+session provider, `--continue` is refused `E_CONTINUE_UNAVAILABLE` and starts
+nothing: it never opens a fresh conversation in place of the one that you asked
+for. It runs under the same launch environment check as a resume (below). A
+later ordinary start opens a fresh conversation.
 
 #### The launch environment a resume runs under
 
