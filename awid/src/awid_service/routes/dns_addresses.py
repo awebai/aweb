@@ -44,6 +44,7 @@ from awid_service.deps import get_db, get_domain_verifier
 from awid_service.routes.dns_namespace_reverify import reverify_namespace_row
 
 _ADDRESS_ALREADY_BOUND_DETAIL = "address already bound to a different did_aw"
+_SIGNED_PAYLOAD_HEADER = "X-AWEB-Signed-Payload"
 _DID_CURRENT_KEY_MISMATCH_DETAIL = "did_aw current key does not match"
 router = APIRouter(
     prefix="/v1/namespaces/{domain}/addresses",
@@ -200,7 +201,7 @@ async def _fetch_active_address_for_registration(tx, *, namespace_id, name: str)
     return await tx.fetch_one(
         """
         SELECT pa.address_id, pa.name, pa.did_aw, m.current_did_key,
-               ns.default_delivery_origin, pa.created_at
+               ns.default_delivery_origin, pa.created_at, pa.identity_custody
         FROM {{tables.public_addresses}} pa
         JOIN {{tables.did_aw_mappings}} m ON m.did_aw = pa.did_aw
         JOIN {{tables.dns_namespaces}} ns ON ns.namespace_id = pa.namespace_id
@@ -210,6 +211,23 @@ async def _fetch_active_address_for_registration(tx, *, namespace_id, name: str)
         namespace_id,
         name,
     )
+
+
+async def _record_identity_custody(tx, row, identity_custody: str):
+    """The exact address ``row`` with ``identity_custody``, updated if it differs.
+
+    Registering an existing address again for the same did:aw and key is how a
+    controller states a changed custody (docs/awid-sot.md, "Addresses").
+    """
+    if row["identity_custody"] == identity_custody:
+        return row
+    await tx.execute(
+        "UPDATE {{tables.public_addresses}} SET identity_custody = $1"
+        " WHERE address_id = $2",
+        identity_custody,
+        row["address_id"],
+    )
+    return {**row, "identity_custody": identity_custody}
 
 
 def _raise_address_registration_conflict(
@@ -240,6 +258,9 @@ class AddressRegisterRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=256)
     did_aw: str = Field(..., min_length=1, max_length=256)
     current_did_key: str = Field(..., min_length=1, max_length=256)
+    # Who holds the identity's signing key. Only a covering controller
+    # envelope signs the body, so only it may state hosted_custodial.
+    identity_custody: Literal["self", "hosted_custodial"] = CUSTODY_SELF
     # Deprecated compatibility fields. They are accepted but ignored; all new
     # address writes use neutral global metadata (public, visible_to_team_id=NULL).
     reachability: str | None = Field(default=None, max_length=32)
@@ -320,6 +341,7 @@ class AddressResponse(BaseModel):
     name: str
     did_aw: str
     current_did_key: str
+    identity_custody: str
     delivery: AddressDeliveryResponse
     created_at: str
 
@@ -328,6 +350,10 @@ class AddressListResponse(BaseModel):
     addresses: list[AddressResponse]
     has_more: bool = False
     next_cursor: str | None = None
+
+
+class AddressHoldersResponse(BaseModel):
+    addresses: list[AddressResponse]
 
 
 class AddressOccupancyRequest(BaseModel):
@@ -388,6 +414,7 @@ def _address_response(row, domain: str) -> AddressResponse:
         name=row["name"],
         did_aw=row["did_aw"],
         current_did_key=row["current_did_key"],
+        identity_custody=row["identity_custody"],
         delivery=AddressDeliveryResponse(
             origin=row.get("default_delivery_origin"), source="namespace"
         ),
@@ -649,6 +676,14 @@ async def register_address(
         name=body.name,
         operation="register_address",
     )
+    if (
+        body.identity_custody != CUSTODY_SELF
+        and request.headers.get(_SIGNED_PAYLOAD_HEADER) is None
+    ):
+        raise HTTPException(
+            status_code=401,
+            detail="identity_custody needs a covering controller envelope",
+        )
 
     # Verify namespace + controller outside transaction (read-only checks).
     # The namespace is re-fetched with FOR SHARE inside the transaction to
@@ -693,7 +728,10 @@ async def register_address(
                 did_aw=body.did_aw,
                 current_did_key=body.current_did_key,
             )
-            return _address_response(existing, domain)
+            return _address_response(
+                await _record_identity_custody(tx, existing, body.identity_custody),
+                domain,
+            )
 
         addr_id = uuid.uuid4()
         now = datetime.now(timezone.utc)
@@ -701,14 +739,16 @@ async def register_address(
             await tx.execute(
                 """
                 INSERT INTO {{tables.public_addresses}}
-                    (address_id, namespace_id, name, name_key, did_aw, created_at)
-                VALUES ($1, $2, $3, $4, $5, $6)
+                    (address_id, namespace_id, name, name_key, did_aw,
+                     identity_custody, created_at)
+                VALUES ($1, $2, $3, $4, $5, $6, $7)
                 """,
                 addr_id,
                 ns_row["namespace_id"],
                 body.name,
                 address_name_key(body.name),
                 body.did_aw,
+                body.identity_custody,
                 now,
             )
         except asyncpg.UniqueViolationError as e:
@@ -726,6 +766,7 @@ async def register_address(
         name=body.name,
         did_aw=body.did_aw,
         current_did_key=body.current_did_key,
+        identity_custody=body.identity_custody,
         delivery=AddressDeliveryResponse(
             origin=ns_row.get("default_delivery_origin"), source="namespace"
         ),
@@ -921,6 +962,10 @@ async def claim_identity_address(
                     _CLAIM_DID_TAKEN_DIFFERENT_KEY,
                     "address owner did:aw is registered to a different current did:key",
                 )
+            if not fields.dry_run:
+                existing = await _record_identity_custody(
+                    tx, existing, fields.identity_custody
+                )
             return AtomicAddressClaimResponse(
                 status="already_applied",
                 dry_run=fields.dry_run,
@@ -997,14 +1042,16 @@ async def claim_identity_address(
         await tx.execute(
             """
             INSERT INTO {{tables.public_addresses}}
-                (address_id, namespace_id, name, name_key, did_aw, created_at)
-            VALUES ($1, $2, $3, $4, $5, $6)
+                (address_id, namespace_id, name, name_key, did_aw,
+                 identity_custody, created_at)
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
             """,
             addr_id,
             ns_row["namespace_id"],
             fields.address_name,
             address_name_key(fields.address_name),
             fields.did_aw,
+            fields.identity_custody,
             now,
         )
 
@@ -1034,6 +1081,7 @@ async def claim_identity_address(
             name=fields.address_name,
             did_aw=fields.did_aw,
             current_did_key=fields.current_did_key,
+            identity_custody=fields.identity_custody,
             delivery=AddressDeliveryResponse(
                 origin=ns_row.get("default_delivery_origin"), source="namespace"
             ),
@@ -1060,7 +1108,7 @@ async def get_address(
     row = await db.fetch_one(
         """
         SELECT pa.address_id, pa.name, pa.did_aw, m.current_did_key,
-               ns.default_delivery_origin, pa.created_at
+               ns.default_delivery_origin, pa.created_at, pa.identity_custody
         FROM {{tables.public_addresses}} pa
         JOIN {{tables.did_aw_mappings}} m ON m.did_aw = pa.did_aw
         JOIN {{tables.dns_namespaces}} ns ON ns.namespace_id = pa.namespace_id
@@ -1103,14 +1151,11 @@ async def list_addresses(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     params: list[object] = [ns_row["namespace_id"]]
-    # A person's address is theirs to share: exact-name resolution is
-    # sharing, this anonymous enumeration would publish it (aweb-adbs).
     where_clauses = [
         "pa.namespace_id = $1",
         "pa.deleted_at IS NULL",
         "ns.deleted_at IS NULL",
-        "NOT EXISTS (SELECT 1 FROM {{tables.id_identities}} person"
-        " WHERE person.id = pa.did_aw AND person.kind = 'human')",
+        _NOT_A_PERSON,
     ]
     if decoded_cursor is not None:
         cursor_name = decoded_cursor.get("name")
@@ -1121,7 +1166,7 @@ async def list_addresses(
     params.append(validated_limit + 1)
     query = (
         "SELECT pa.address_id, pa.name, pa.did_aw, m.current_did_key,"
-        " ns.default_delivery_origin, pa.created_at"
+        " ns.default_delivery_origin, pa.created_at, pa.identity_custody"
         " FROM {{tables.public_addresses}} pa"
         " JOIN {{tables.did_aw_mappings}} m ON m.did_aw = pa.did_aw"
         " JOIN {{tables.dns_namespaces}} ns ON ns.namespace_id = pa.namespace_id"
@@ -1142,12 +1187,22 @@ async def list_addresses(
     )
 
 
+# A person's address is theirs to share: exact-name resolution is sharing, an
+# anonymous enumeration or occupancy probe would publish it (aweb-adbs). Only
+# the namespace controller's holders read sees persons.
+_NOT_A_PERSON = (
+    "NOT EXISTS (SELECT 1 FROM {{tables.id_identities}} person"
+    " WHERE person.id = pa.did_aw AND person.kind = 'human')"
+)
+
+
 # A key is occupied when a live address the list would show has that name key.
 # One statement; each key is its own lateral probe on
 # idx_public_addresses_namespace_name_key_active that stops at the first hit.
 # The LIMIT keeps it a per-key probe: an EXISTS here may be planned as one hash
 # of every key in the namespace, which reads the whole namespace per batch.
-_ADDRESS_OCCUPANCY = """
+_ADDRESS_OCCUPANCY = (
+    """
     SELECT hit.address_id IS NOT NULL AS occupied
     FROM unnest($2::text[]) WITH ORDINALITY AS candidate(key, position)
     LEFT JOIN LATERAL (
@@ -1159,10 +1214,14 @@ _ADDRESS_OCCUPANCY = """
           AND pa.name_key = candidate.key
           AND pa.deleted_at IS NULL
           AND ns.deleted_at IS NULL
+          AND """
+    + _NOT_A_PERSON
+    + """
         LIMIT 1
     ) AS hit ON true
     ORDER BY candidate.position
 """
+)
 
 
 @router.post(
@@ -1188,6 +1247,61 @@ async def address_occupancy(
     ns_row = await _require_namespace(db, domain)
     rows = await db.fetch_all(_ADDRESS_OCCUPANCY, ns_row["namespace_id"], body.keys)
     return AddressOccupancyResponse(occupied=[bool(row["occupied"]) for row in rows])
+
+
+@router.get(
+    "/{name}/holders",
+    response_model=AddressHoldersResponse,
+    dependencies=[
+        Depends(rate_limit_dep("address_holders", allow_trusted_service=True))
+    ],
+)
+async def address_holders(
+    request: Request,
+    domain: str,
+    name: str,
+    db_infra=Depends(get_db),
+    verify_domain: DomainVerifier = Depends(get_domain_verifier),
+) -> AddressHoldersResponse:
+    """Every live address whose name key is ``name``'s, persons included.
+
+    The namespace controller's read, so it can check a name before asking for
+    it: the public list and occupancy leave persons out. Only a covering
+    envelope (operation read_addresses) is accepted.
+    """
+    db = db_infra.get_manager("aweb")
+    domain = _validate_domain(domain)
+    if request.headers.get(_SIGNED_PAYLOAD_HEADER) is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Reading address holders needs a covering controller envelope",
+        )
+    caller_did = await _verify_address_signature(
+        request, domain=domain, name=name, operation="read_addresses"
+    )
+    ns_row = await _require_namespace(db, domain)
+    ns_row = await _ensure_fresh_verification(db, ns_row, domain, verify_domain)
+    _require_controller(caller_did, ns_row)
+    await count_signer(request, f"namespace:{domain}")
+    rows = await db.fetch_all(
+        """
+        SELECT pa.address_id, pa.name, pa.did_aw, m.current_did_key,
+               ns.default_delivery_origin, pa.created_at, pa.identity_custody
+        FROM {{tables.public_addresses}} pa
+        JOIN {{tables.did_aw_mappings}} m ON m.did_aw = pa.did_aw
+        JOIN {{tables.dns_namespaces}} ns ON ns.namespace_id = pa.namespace_id
+        WHERE pa.namespace_id = $1
+          AND pa.name_key = $2
+          AND pa.deleted_at IS NULL
+          AND ns.deleted_at IS NULL
+        ORDER BY pa.name
+        """,
+        ns_row["namespace_id"],
+        address_name_key(name),
+    )
+    return AddressHoldersResponse(
+        addresses=[_address_response(row, domain) for row in rows]
+    )
 
 
 @router.put(
@@ -1241,7 +1355,7 @@ async def update_address(
         row = await tx.fetch_one(
             """
             SELECT pa.address_id, pa.name, pa.did_aw, m.current_did_key,
-                   ns.default_delivery_origin, pa.created_at
+                   ns.default_delivery_origin, pa.created_at, pa.identity_custody
             FROM {{tables.public_addresses}} pa
             JOIN {{tables.did_aw_mappings}} m ON m.did_aw = pa.did_aw
             JOIN {{tables.dns_namespaces}} ns ON ns.namespace_id = pa.namespace_id
@@ -1260,6 +1374,7 @@ async def update_address(
         name=row["name"],
         did_aw=row["did_aw"],
         current_did_key=row["current_did_key"],
+        identity_custody=row["identity_custody"],
         delivery=AddressDeliveryResponse(
             origin=row.get("default_delivery_origin"), source="namespace"
         ),
@@ -1415,7 +1530,7 @@ async def reassign_address(
 
         row = await tx.fetch_one(
             """
-            SELECT address_id, name, created_at
+            SELECT address_id, name, identity_custody, created_at
             FROM {{tables.public_addresses}}
             WHERE namespace_id = $1 AND name = $2 AND deleted_at IS NULL
             FOR UPDATE
@@ -1454,6 +1569,7 @@ async def reassign_address(
         name=row["name"],
         did_aw=body.did_aw,
         current_did_key=body.current_did_key,
+        identity_custody=row["identity_custody"],
         delivery=AddressDeliveryResponse(
             origin=ns_row.get("default_delivery_origin"), source="namespace"
         ),

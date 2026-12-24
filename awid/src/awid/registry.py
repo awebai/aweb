@@ -423,6 +423,8 @@ class Address:
     did_aw: str
     current_did_key: str
     created_at: str
+    # Who holds the identity's signing key: "self" or "hosted_custodial".
+    identity_custody: str = "self"
     # Released address inputs remain accepted: callers may construct or
     # read these fields from older AWID services. Current AWID responses omit
     # them and routing must not consult them.
@@ -1946,11 +1948,21 @@ class RegistryClient:
         did_aw: str,
         controller_signing_key: bytes,
         current_did_key: str | None = None,
+        *,
+        identity_custody: str = "self",
     ) -> Address:
+        """Register ``domain/name`` for ``did_aw``, stating who holds its key.
+
+        Registering an existing address again for the same identity and key
+        records a changed ``identity_custody``.
+        """
         registry_url = canonical_server_origin(self.registry_url)
         if current_did_key is None:
             key_resolution = await self.resolve_key(did_aw)
             current_did_key = key_resolution.current_did_key
+        body = {"name": name, "did_aw": did_aw, "current_did_key": current_did_key}
+        if identity_custody != "self":
+            body["identity_custody"] = identity_custody
         return _address_from_json(
             await self._controller_write(
                 "POST",
@@ -1960,13 +1972,29 @@ class RegistryClient:
                 operation="register_address",
                 signing_key=controller_signing_key,
                 claims={"name": name},
-                body={
-                    "name": name,
-                    "did_aw": did_aw,
-                    "current_did_key": current_did_key,
-                },
+                body=body,
             )
         )
+
+    async def address_holders(
+        self, domain: str, name: str, controller_signing_key: bytes
+    ) -> list[Address]:
+        """Every live address in ``domain`` whose name key is ``name``'s.
+
+        The namespace controller's read: persons are included, which the
+        public list and occupancy leave out. GET
+        /v1/namespaces/{domain}/addresses/{name}/holders.
+        """
+        data = await self._controller_write(
+            "GET",
+            f"/v1/namespaces/{domain}/addresses/{address_segment(name)}/holders",
+            registry_url=canonical_server_origin(self.registry_url),
+            domain=domain,
+            operation="read_addresses",
+            signing_key=controller_signing_key,
+            claims={"name": name},
+        )
+        return [_address_from_json(item) for item in data["addresses"]]
 
     async def resolve_address(
         self,
@@ -4435,6 +4463,8 @@ class CachedRegistryClient(RegistryClient):
         did_aw: str,
         controller_signing_key: bytes,
         current_did_key: str | None = None,
+        *,
+        identity_custody: str = "self",
     ) -> Address:
         """Invalidate identity and address evidence around registration, including uncertain failures."""
         await self._invalidate_keys(self._did_key_cache_key(did_aw))
@@ -4447,6 +4477,7 @@ class CachedRegistryClient(RegistryClient):
                 did_aw,
                 controller_signing_key,
                 current_did_key,
+                identity_custody=identity_custody,
             )
         finally:
             await self._invalidate_address_cache(
@@ -5218,6 +5249,12 @@ def _address_delivery_from_json(data: dict[str, Any] | None) -> AddressDelivery:
     )
 
 
+def _identity_custody(value: Any) -> str:
+    if value not in ("self", "hosted_custodial"):
+        raise ValueError("AWID address carries an unknown identity_custody")
+    return value
+
+
 def _address_from_json(data: dict[str, Any]) -> Address:
     return Address(
         address_id=data["address_id"],
@@ -5226,6 +5263,7 @@ def _address_from_json(data: dict[str, Any]) -> Address:
         did_aw=data["did_aw"],
         current_did_key=data["current_did_key"],
         created_at=data["created_at"],
+        identity_custody=_identity_custody(data["identity_custody"]),
         reachability=data.get("reachability", ""),
         visible_to_team_id=data.get("visible_to_team_id"),
         delivery=_address_delivery_from_json(data.get("delivery")),
