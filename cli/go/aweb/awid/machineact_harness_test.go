@@ -125,3 +125,127 @@ func TestAHarnessAnswerHoldsOnlyWhatAHarnessActAnswers(t *testing.T) {
 		}
 	}
 }
+
+// What the machine-act vector says of the harness acts: one act of each, as
+// its owner signs it, the acts a machine refuses for their shape, and the
+// answers a machine gives.
+
+// machineActCase is one act of the vector.
+type machineActCase struct {
+	name string
+	act  map[string]any
+}
+
+const (
+	// machineActLoginText is a sign-in's id as a machine makes it.
+	machineActLoginText = "q83vEjRWeJCrze8SNFZ4kA"
+	// machineActSealedText has a seal's shape only: the seal's own vector
+	// has the seal itself.
+	machineActSealedText = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH"
+)
+
+// machineActOf is the harness act named act with its own fields.
+func machineActOf(act string, own map[string]any) map[string]any {
+	f := machineActDescribe()
+	delete(f, "reply_key")
+	f["act"] = act
+	for name, value := range own {
+		f[name] = value
+	}
+	return f
+}
+
+func machineActHarnessCases() []machineActCase {
+	key := machineActReplyKeyText
+	return []machineActCase{
+		{"harness_login_start", machineActOf("harness.login.start", map[string]any{"harness": "codex", "method": "chatgpt-device", "reply_key": key})},
+		{"harness_login_start_to_replace", machineActOf("harness.login.start", map[string]any{"harness": "codex", "method": "chatgpt-device", "reply_key": key, "replace": true})},
+		{"harness_login_input", machineActOf("harness.login.input", map[string]any{"login_id": machineActLoginText, "sealed": machineActSealedText, "reply_key": key})},
+		{"harness_login_status_of_a_sign_in", machineActOf("harness.login.status", map[string]any{"login_id": machineActLoginText, "after": int64(4096), "reply_key": key})},
+		{"harness_login_status_of_a_harness", machineActOf("harness.login.status", map[string]any{"harness": "claude", "after": int64(0), "reply_key": key})},
+		{"harness_login_cancel", machineActOf("harness.login.cancel", map[string]any{"login_id": machineActLoginText})},
+		{"harness_logout", machineActOf("harness.logout", map[string]any{"harness": "claude", "reply_key": key})},
+	}
+}
+
+func machineActHarnessMalformed() map[string]map[string]any {
+	start, input, status, cancel, logout := func() map[string]any { return machineActHarnessCases()[0].act },
+		func() map[string]any { return machineActHarnessCases()[2].act }, func() map[string]any { return machineActHarnessCases()[3].act },
+		func() map[string]any { return machineActHarnessCases()[5].act }, func() map[string]any { return machineActHarnessCases()[6].act }
+	return map[string]map[string]any{
+		"login_start_replace_false":     machineActWith(start(), "replace", false),
+		"login_start_without_method":    machineActWith(start(), "method", nil),
+		"login_start_method_not_a_name": machineActWith(start(), "method", "ChatGPT device"),
+		"login_start_without_a_key":     machineActWith(start(), "reply_key", nil),
+		"login_start_with_a_team":       machineActWith(start(), "team_id", "product:example.com"),
+		"login_start_with_a_command":    machineActWith(start(), "command", "sh"),
+		"login_input_in_clear":          machineActWith(input(), "sealed", "a line"),
+		"login_input_sealed_padded":     machineActWith(input(), "sealed", machineActSealedText+"="),
+		"login_input_without_a_key":     machineActWith(input(), "reply_key", nil),
+		"login_input_id_not_an_id":      machineActWith(input(), "login_id", "short"),
+		"login_status_of_both":          machineActWith(status(), "harness", "claude"),
+		"login_status_of_neither":       machineActWith(status(), "login_id", nil),
+		"login_status_without_after":    machineActWith(status(), "after", nil),
+		"login_status_after_below_zero": machineActWith(status(), "after", int64(-1)),
+		"login_cancel_with_a_key":       machineActWith(cancel(), "reply_key", machineActReplyKeyText),
+		"logout_with_a_name":            machineActWith(logout(), "name", "dev-1"),
+		"logout_without_a_harness":      machineActWith(machineActStop(), "act", "harness.logout"),
+		"logout_of_a_sign_in":           machineActWith(logout(), "login_id", machineActLoginText),
+		"harness_act_outside_the_list":  machineActWith(logout(), "act", "harness.login.token"),
+	}
+}
+
+// machineActHarnessAnswers are a machine's answers to harness acts, each
+// naming the positive case it answers, whose digest and request_id it
+// carries, with the fields it holds beside those every answer has.
+func machineActHarnessAnswers(t *testing.T) []any {
+	t.Helper()
+	acts := map[string]string{}
+	for _, c := range machineActHarnessCases() {
+		signing, _, err := SignMachineAct(ownerKey(machineActOwnerSeed), c.act)
+		if err != nil {
+			t.Fatal(err)
+		}
+		acts[c.name] = MachineActSHA256(signing)
+	}
+	yes, no := true, false
+	from, end, all := int64(4096), int64(4160), int64(4160)
+	var answers []any
+	for _, c := range []struct {
+		name   string
+		act    string
+		change func(*MachineActAnswer)
+	}{
+		{"a_running_sign_in", "harness_login_status_of_a_sign_in", func(a *MachineActAnswer) {
+			a.State, a.LoginID, a.Sealed, a.From, a.End = HarnessLoginRunning, machineActLoginText, machineActSealedText, &from, &end
+		}},
+		{"an_ended_sign_in", "harness_login_status_of_a_sign_in", func(a *MachineActAnswer) {
+			a.State, a.SignedIn, a.LoginID, a.Sealed, a.From, a.End = HarnessLoginEndedOK, &yes, machineActLoginText, machineActSealedText, &all, &all
+		}},
+		{"a_cancelled_sign_in", "harness_login_cancel", func(a *MachineActAnswer) {
+			a.State, a.SignedIn, a.LoginID = HarnessLoginCancelled, &no, machineActLoginText
+		}},
+		{"a_harness_that_is_signed_in", "harness_login_status_of_a_harness", func(a *MachineActAnswer) { a.State = HarnessSignedIn }},
+	} {
+		answer := MachineActAnswer{
+			RequestID: machineActRequest, ActSHA256: acts[c.act], Machine: machineActMachine,
+			Outcome: MachineActAnswered, AnsweredAt: machineActNow,
+		}
+		c.change(&answer)
+		fields := map[string]any{}
+		if err := answer.harnessFields(fields); err != nil {
+			t.Fatal(err)
+		}
+		if answer.Sealed != "" {
+			fields["sealed"] = answer.Sealed
+		}
+		text, signature, err := SignMachineActAnswer(ownerKey(machineActMachineSeed), answer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		answers = append(answers, map[string]any{
+			"name": c.name, "act": c.act, "answer": text, "fields": fields, "signature_b64": signature, "machine_key_did": ownerDID(machineActMachineSeed),
+		})
+	}
+	return answers
+}
