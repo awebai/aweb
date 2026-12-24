@@ -209,6 +209,12 @@ func executeEnrolledMachineAdd(ctx context.Context, in io.Reader, resolver awid.
 		},
 		request: issue,
 		issued:  issue,
+		room: func(wait time.Duration) error {
+			if !time.Now().Add(wait).Before(latest) {
+				return timedOut
+			}
+			return nil
+		},
 		late: func() error {
 			return refuse("request_expired", "The service did not sign for this machine in time, so the machine was not added.")
 		},

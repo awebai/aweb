@@ -44,17 +44,22 @@ func executeHeldMachineAdd(ctx context.Context, selection personlocal.Selection,
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return machineAddOutput{}, err
 	}
+	// The fingerprint shown is the machine's own key's, made before the
+	// service is asked anything.
+	var fingerprint string
 	machineID, _, err := addMachineThrough(ctx, root, selection.Registry, resolver, poll, machineSigner{
-		prepare: held.MachinePrepare,
+		prepare: func(ctx context.Context, machineID, machineKey string) (founderauth.MachineInvitation, error) {
+			var err error
+			if fingerprint, err = awid.IDKeyFingerprint(machineKey); err != nil {
+				return founderauth.MachineInvitation{}, err
+			}
+			return held.MachinePrepare(ctx, machineID, machineKey)
+		},
 		request: held.MachineRequest,
 		issued:  func(ctx context.Context, _ []byte) (founderauth.MachineIssue, error) { return held.MachineIssued(ctx) },
-		waiting: func(issue founderauth.MachineIssue, machineKey string) error {
-			// The fingerprint shown is the machine's own; the service's must be
-			// the same, or the person would be asked to approve another key.
-			fingerprint, err := awid.IDKeyFingerprint(machineKey)
-			if err != nil {
-				return err
-			}
+		waiting: func(issue founderauth.MachineIssue) error {
+			// The service's fingerprint must be the machine's own, or the
+			// person would be asked to approve another key.
 			if issue.KeyFingerprint != fingerprint {
 				return refuse("machine_fingerprint_mismatch", "The service names key %s for this machine, which is %s: nothing was approved. Run aweb machine add again; if it says the same, the service is not answering for this machine.", issue.KeyFingerprint, fingerprint)
 			}
@@ -86,7 +91,10 @@ type machineSigner struct {
 	request, issued func(ctx context.Context, request []byte) (founderauth.MachineIssue, error)
 	// waiting is told once that the request waits for the signer, when
 	// somebody is to be shown that.
-	waiting func(issue founderauth.MachineIssue, machineKey string) error
+	waiting func(issue founderauth.MachineIssue) error
+	// room refuses a wait the signer's own bound leaves no time for, where
+	// it has one.
+	room func(wait time.Duration) error
 	// late refuses a request not signed by the time the signer named, and
 	// stopped one whose wait this command was told to end.
 	late, stopped func() error
@@ -122,13 +130,18 @@ func addMachineThrough(ctx context.Context, root, registry string, resolver awid
 		return "", none, err
 	}
 	if issue.State == "pending" && signer.waiting != nil {
-		if err := signer.waiting(issue, machineKey); err != nil {
+		if err := signer.waiting(issue); err != nil {
 			return "", none, err
 		}
 	}
 	for issue.State == "pending" {
 		if !time.Now().Before(issue.ExpiresAt) {
 			return "", none, signer.late()
+		}
+		if signer.room != nil {
+			if err := signer.room(poll); err != nil {
+				return "", none, err
+			}
 		}
 		timer := time.NewTimer(poll)
 		select {

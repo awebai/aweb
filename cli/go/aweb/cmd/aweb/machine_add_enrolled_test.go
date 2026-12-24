@@ -40,7 +40,9 @@ const enrolmentSecret = "for_this_machine_only_one_use_0123456789abc"
 type machineEnrolmentService struct {
 	held *heldPersonService
 	mu   sync.Mutex
-	// presented is each secret a prepare carried, and requests each issue.
+	// first is when the machine's first call arrived. presented is each
+	// secret a prepare carried, and requests each issue.
+	first     time.Time
 	presented []string
 	requests  [][]byte
 	// waits is how many issues answer pending before the custody signs.
@@ -90,6 +92,9 @@ func (s *machineEnrolmentService) serve(w http.ResponseWriter, r *http.Request) 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	raw, _ := io.ReadAll(r.Body)
+	if s.first.IsZero() {
+		s.first = time.Now()
+	}
 	reply := func(status int, body any) {
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(body)
@@ -538,16 +543,23 @@ func TestAFailedEnrolmentNeverShowsOrKeepsTheSecret(t *testing.T) {
 			if s.never && s.slow {
 				poll, life = time.Minute, 30*time.Second
 			}
-			began := time.Now()
 			out, err := executeEnrolledMachineAdd(ctx, strings.NewReader(fed), w.stack.TXTResolver(), poll, life)
 			var not *refusal
 			if !errors.As(err, &not) || not.code != c.code {
 				t.Fatalf("got %+v, %v; want the refusal %s", out, err, c.code)
 			}
-			// The machine's own bound holds for a call the service holds
-			// open, not only between calls.
-			if took := time.Since(began); c.code == "enrolment_timed_out" && took > 5*time.Second {
-				t.Fatalf("the add ended %s after it began, with a bound of %s", took, life)
+			// The machine's own bound runs from its first call, and holds
+			// for a call the service holds open, not only between calls. A
+			// wait it has no time left for is not begun at all.
+			within := 5 * time.Second
+			if s.slow {
+				within = life
+			}
+			s.mu.Lock()
+			took := time.Since(s.first)
+			s.mu.Unlock()
+			if c.code == "enrolment_timed_out" && took > within {
+				t.Fatalf("the add ended %s after its first call, with a bound of %s", took, life)
 			}
 			var plain, asJSON, errOut bytes.Buffer
 			if err := reportRefusal(&plain, &plain, not, false); err != nil {
@@ -576,8 +588,8 @@ func TestAFailedEnrolmentNeverShowsOrKeepsTheSecret(t *testing.T) {
 			} else if c.code == "enrolment_malformed" && record != nil {
 				t.Fatalf("a malformed enrolment left the act service %+v", record)
 			}
-			if s.never && len(s.requests) < 2 {
-				t.Fatalf("the machine asked %d times before its own time ran out, want more than once", len(s.requests))
+			if s.never && (len(s.requests) < 2) != s.slow {
+				t.Fatalf("the machine asked %d times before its own time ran out; want once when it waits longer than its time, and more than once otherwise", len(s.requests))
 			}
 			if _, err := os.Lstat(filepath.Join(root, standinghome.InstalledChainFile)); !errors.Is(err, fs.ErrNotExist) {
 				t.Fatalf("a failed enrolment left the machine a chain: %v", err)
