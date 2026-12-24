@@ -58,11 +58,12 @@ func (status VerificationStatus) WithholdsMessageContent() bool {
 	return status == Failed || status == IdentityMismatch
 }
 
+// SignedPayloadConversationStatus is what a verified signed payload says of
+// the conversation its message is read in: Verified when it names that
+// conversation, or when neither names one; VerifiedLegacy when the payload
+// names none; Failed when it names another.
 func SignedPayloadConversationStatus(signedPayload, conversationID string) VerificationStatus {
 	conversationID = strings.TrimSpace(conversationID)
-	if conversationID == "" {
-		return Verified
-	}
 	var payload struct {
 		ConversationID string `json:"conversation_id"`
 	}
