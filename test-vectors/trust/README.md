@@ -271,3 +271,18 @@ Vector fields:
 - `offset_us`: for a valid timestamp, its UTC offset in decimal
   microseconds. A zone whose whole seconds are zero is UTC, whatever its
   fraction.
+
+## `row-sender-v1.json`
+
+Row sender vectors start after an encrypted message's envelope was verified and
+opened. They say which sender fields of the envelope the service's row
+confirms. What it does not confirm stays the sender's claim, for the registry
+and pin checks to decide.
+
+Vector fields:
+
+- `name`: stable test case identifier.
+- `signer`: the `did`, `stable_id` and `address` that the envelope signs, each
+  empty when it signs none.
+- `row`: the same fields as the row gives them.
+- `expected`: the confirmed sender, or `null` when the row names another one.
