@@ -921,9 +921,12 @@ history` verifies one. The Go client shows an encrypted preview only when its
 envelope is that session's and every sender field the row gives is the signer's:
 the DID, the stable ID (which names the sender alone only when there is no DID)
 and the address, the last two compared when both the row and the envelope have
-one. The sender beside the text is then the signer as the envelope names it. An
-envelope signs no alias, so `last_from` is the alias that the session's own list
-of participants gives the signer, or else the signer's address or ID. That list,
+one. The sender beside the text is then the key that signed, with the stable ID
+and the address only where the row gives them and the envelope signs the same
+ones: an envelope confirms what the row says of its sender, and supplies nothing
+that the row leaves out. An envelope signs no alias, so `last_from` is the alias
+that the session's own list of participants gives this sender, or else the
+sender's address or ID as shown. That list,
 and an address it gives a signer who signs none, are the service's word. Any
 other encrypted preview, one with no envelope included, is empty with
 `last_decrypt_error: "decrypt_failed"`. A stored row that carries both forms
