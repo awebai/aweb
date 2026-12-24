@@ -683,7 +683,8 @@ is settled by the projection with no roster read (aweb-aegq.3.1):
 | `active`, `member_alias` different from the signed name's alias | `identity_mismatch` |
 | `inactive`, or contradictory team/label or projected DID | `identity_mismatch` |
 | `unknown` | `verification_stale` |
-| Projection missing, or `active` without `member_did_key` or `member_alias` | The authenticated live roster can only contradict: no such member, or one with another key, is `identity_mismatch`; the same key is `verification_stale` |
+| `active` without `member_did_key` or `member_alias` | `verification_stale` |
+| Projection missing | The authenticated live roster can only contradict: no such member, or one with another key, is `identity_mismatch`; the same key is `verification_stale` |
 | Failed signature or recipient mismatch | Preserve failure; never promote |
 
 The local-sender pin rule is unchanged, with the projection as its evidence: the
