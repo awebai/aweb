@@ -1,10 +1,12 @@
 """Address occupancy: which normalized names a namespace holds, over real HTTP.
 
 A name occupies a key when its name.strip().lower() equals the key and the
-address list would include it. Exact resolution stays by exact name.
+address list would include it. Exact resolution stays by exact name. Names that
+are not their own key were registered before the name rule.
 """
 
 import json
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -14,6 +16,7 @@ from nacl.signing import SigningKey
 from awid.did import did_key_from_signing_key
 from awid.registry import RegistryClient
 from awid_service.testing import REGISTRY_URL, running_registry
+from address_name_rule_migration import spell_as_before_the_name_rule
 
 DOMAIN = "occupancy.example"
 OCCUPANCY = f"/v1/namespaces/{DOMAIN}/addresses/occupancy"
@@ -42,6 +45,12 @@ async def _register(registry, name, *, domain=DOMAIN, controller=None):
     )
 
 
+async def _register_older(registry, older):
+    name = f"n{uuid4().hex}"
+    await _register(registry, name)
+    await spell_as_before_the_name_rule(registry.db, name, older)
+
+
 async def _occupancy(registry, keys, *, path=OCCUPANCY):
     async with httpx.AsyncClient(
         transport=registry.transport, base_url=REGISTRY_URL
@@ -54,7 +63,7 @@ async def test_occupancy_holds_a_key_for_each_normalized_registered_name(registr
     # Mixed case, surrounding whitespace (U+001C is Python whitespace too) and
     # the Kelvin sign, which Python lowers to "k".
     for name in ("Maria-Alice", "  maria-bob\t", "\x1cmaria-carol", "Kate"):
-        await _register(registry, name)
+        await _register_older(registry, name)
 
     response = await _occupancy(
         registry,
@@ -75,7 +84,7 @@ async def test_occupancy_holds_a_key_for_each_normalized_registered_name(registr
 
 @pytest.mark.asyncio
 async def test_occupancy_follows_every_record_on_one_key_through_deletion(registry):
-    await _register(registry, "Maria-Eve")
+    await _register_older(registry, "Maria-Eve")
     await _register(registry, "maria-eve")
     await _register(registry, "maria-frank")
 
@@ -103,7 +112,7 @@ async def test_occupancy_is_scoped_to_the_namespace(registry):
 
 @pytest.mark.asyncio
 async def test_exact_resolution_is_unchanged_by_normalized_occupancy(registry):
-    await _register(registry, "Maria-Alice")
+    await _register_older(registry, "Maria-Alice")
 
     exact = await registry.sdk.resolve_address(DOMAIN, "Maria-Alice")
     folded = await registry.sdk.resolve_address(DOMAIN, "maria-alice")
@@ -153,7 +162,7 @@ async def test_occupancy_refuses_a_malformed_batch(registry, keys):
 async def test_occupancy_answers_keys_next_to_the_unrepresentable_ones(registry):
     # PostgreSQL text holds every code point but U+0000; its neighbour U+0001,
     # and U+E000 just past the surrogates, are ordinary keys.
-    await _register(registry, "maria\x01alice")
+    await _register_older(registry, "maria\x01alice")
 
     response = await _occupancy(registry, ["maria\x01alice", "maria\ue000alice"])
 
@@ -183,7 +192,7 @@ def _address_scans(plan):
 async def test_occupancy_probes_the_name_key_index_in_both_plans(registry, monkeypatch):
     for number in range(150):
         await _register(registry, f"neighbor-{number:03d}")
-    await _register(registry, "Maria-Alice")
+    await _register_older(registry, "Maria-Alice")
     db = registry.db
     await db.execute("ANALYZE {{tables.public_addresses}}")
     await db.execute("ANALYZE {{tables.did_aw_mappings}}")

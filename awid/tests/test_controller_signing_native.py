@@ -93,7 +93,7 @@ async def test_typed_team_membership_and_address_lifecycle(controller_app):
                     "team_did_key": team.did_key,
                     "member_did_key": subject_key,
                     "member_did_aw": subject.did_aw,
-                    "alias": "Member_One",
+                    "alias": "member_one",
                     "identity_scope": "global",
                     "issued_at": datetime.now(timezone.utc).strftime(
                         "%Y-%m-%dT%H:%M:%SZ"
@@ -112,32 +112,32 @@ async def test_typed_team_membership_and_address_lifecycle(controller_app):
             "certificate_list", team, name="typed", active_only=True, limit=1
         )
         assert [c["certificate_id"] for c in page["certificates"]] == [certificate_id]
-        member = await run("member_read", team, name="typed", alias="Member_One")
-        assert member["alias"] == "Member_One"
+        member = await run("member_read", team, name="typed", alias="member_one")
+        assert member["alias"] == "member_one"
         read = await run("team_read", team, name="typed")
         assert read["visibility"] == "private"
         await run("team_visibility", team, name="typed", visibility="public")
 
         address = await run(
             "address_register",
-            name="Member_One",
+            name="member_one",
             did_aw=subject.did_aw,
             current_did_key=subject_key,
         )
         assert address["did_aw"] == subject.did_aw
-        await run("address_update", name="Member_One")
+        await run("address_update", name="member_one")
         other_seed = bytes(range(3, 35))
         other_key = did_key_from_signing_key(other_seed)
         other = await sdk.register_did(other_key, other_seed)
         reassigned = await run(
             "address_reassign",
-            name="Member_One",
+            name="member_one",
             did_aw=other.did_aw,
             current_did_key=other_key,
         )
         assert reassigned["did_aw"] == other.did_aw
-        await run("address_delete", name="Member_One")
-        assert await sdk.resolve_address("local", "Member_One") is None
+        await run("address_delete", name="member_one")
+        assert await sdk.resolve_address("local", "member_one") is None
 
         record = build_team_server_record(
             "typed:local",

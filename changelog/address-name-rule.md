@@ -1,0 +1,1 @@
+- awid: a new address's name is 1 to 64 lower-case letters, digits, `-` or `_`, starting with a letter or digit. Register and the atomic claim refuse any other with 422; a `.`, `/` or `~` used to be a 500, and spaces, control characters and capitals were stored. An address that already has another name keeps it. `aweb` refuses such a name before it asks the registry.

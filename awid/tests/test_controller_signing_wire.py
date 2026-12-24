@@ -167,7 +167,7 @@ async def test_typed_and_raw_clients_produce_the_same_wire(
         fields["visibility"] = "public"
         raw_fields["team_controller_signing_key"] = SEED
     if operation.startswith("address_"):
-        fields["name"] = "Member_One"
+        fields["name"] = "member_one"
         if operation in {"address_register", "address_reassign"}:
             fields.update(did_aw=subject.did_aw, current_did_key=NEW_KEY)
     if operation in {"certificate_register", "certificate_revoke"}:

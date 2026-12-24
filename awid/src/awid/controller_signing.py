@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import Awaitable, Callable, Literal
 from urllib.parse import quote, urlencode
 
+from awid.address_names import require_address_name
 from awid.did import public_key_from_did
 from awid.atomic_claim import (
     ATOMIC_ADDRESS_CLAIM_OPERATION,
@@ -109,8 +110,15 @@ def _alias(value):
     )
 
 
-def _address_name(value):
-    # The registry imposes length, not a team/alias character profile.
+def _new_address_name(value):
+    try:
+        return bool(require_address_name(value))
+    except ValueError:
+        return False
+
+
+def _held_address_name(value):
+    # An address registered before the name rule keeps its name.
     return type(value) is str and 1 <= len(value) <= 256
 
 
@@ -262,15 +270,18 @@ def _validate(operation, domain, parameters, definitions):
     )
     for name, value in parameters.items():
         if name == "name":
-            _require(
-                _address_name(value)
+            valid = (
+                _new_address_name
+                if operation == "address_register"
+                else _held_address_name
                 if operation.startswith("address_")
-                else _team_name(value)
+                else _team_name
             )
+            _require(valid(value))
         elif name == "alias":
             _require(_alias(value))
         elif name == "address_name":
-            _require(_address_name(value))
+            _require(_new_address_name(value))
         elif name in (
             "controller_did",
             "new_controller_did",
