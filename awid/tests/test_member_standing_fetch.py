@@ -10,7 +10,7 @@ import pytest
 
 from conftest import controller_keypair, send_controller_request
 from rotation_race_harness import _blocked_backend
-from test_attestation_record_routes import BASE, register_certificate
+from test_team_server_rotation import BASE, register_certificate
 from test_controller_request_v2_http import certificate_body
 from test_namespaces import _register_certificate, _revoke_certificate
 from test_standing_feed_migration import leave_pre_feed_certificate_handle_unset
