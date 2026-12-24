@@ -14,14 +14,15 @@ from redis.asyncio import Redis
 
 from awid_service.main import create_app
 
-_SESSIONS = """
-    SELECT pid FROM pg_stat_activity
-    WHERE datname = current_database() AND pid <> pg_backend_pid()
-"""
-
 
 async def _sessions(observer) -> set[int]:
-    return {row["pid"] for row in await observer.fetch(_SESSIONS)}
+    rows = await observer.fetch(
+        """
+        SELECT pid FROM pg_stat_activity
+        WHERE datname = current_database() AND pid <> pg_backend_pid()
+        """
+    )
+    return {row["pid"] for row in rows}
 
 
 async def _wait_until_gone(observer, pids: set[int]) -> set[int]:
