@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"net/http"
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/idexchange"
@@ -40,7 +39,7 @@ func mailTeamRecipientKey(ctx context.Context, c messaging, id string, resolver 
 		return "", err
 	}
 	verified := registry.VerifyFreshStableIdentityAt(ctx, pin, id)
-	if registryUnanswered(verified.ReadError) {
+	if registryUnavailable(verified.ReadError) {
 		return "", fmt.Errorf("read the current identity and DID log of %s: %w", id, verified.ReadError)
 	}
 	if verified.Outcome != awid.StableIdentityVerified || verified.VerifiedHead == nil {
@@ -50,14 +49,6 @@ func mailTeamRecipientKey(ctx context.Context, c messaging, id string, resolver 
 		return "", refuse("recipient_key_changed", "the current key for %s differs from the team certificate; refresh their membership before sending", id)
 	}
 	return verified.CurrentDIDKey, nil
-}
-
-// registryUnanswered says that err is a registry read with no answer about the
-// identity: a refusal that a later read does not meet (a rate limit), an
-// outage or a broken connection. A 404 or a 410 is the registry's answer.
-func registryUnanswered(err error) bool {
-	status, _ := awid.HTTPStatusCode(err)
-	return err != nil && status != http.StatusNotFound && status != http.StatusGone
 }
 
 func mailTeamMember(roster teamMembersOutput, teamID, id string) (*teamMemberItem, error) {

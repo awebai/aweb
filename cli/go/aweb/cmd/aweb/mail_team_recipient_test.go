@@ -6,9 +6,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -141,26 +139,6 @@ func TestAgentStartsAThreadWithItsPerson(t *testing.T) {
 		t.Fatal(err)
 	}
 	refuses(person.StableID, "recipient_key_changed")
-}
-
-// A registry that has no such identity answered: the send is refused for good.
-// Any other failed read says nothing of the identity, and the send can be made
-// again.
-func TestRegistryUnanswered(t *testing.T) {
-	for status, want := range map[int]bool{
-		http.StatusNotFound: false, http.StatusGone: false,
-		http.StatusTooManyRequests: true, http.StatusServiceUnavailable: true,
-	} {
-		if got := registryUnanswered(fmt.Errorf("read: %w", &awid.RegistryError{StatusCode: status})); got != want {
-			t.Errorf("a registry's %d: unanswered %v, want %v", status, got, want)
-		}
-	}
-	if !registryUnanswered(errors.New("connection reset")) {
-		t.Error("a broken connection counts as an answer")
-	}
-	if registryUnanswered(nil) {
-		t.Error("a verification with no failed read counts as unanswered")
-	}
 }
 
 func TestMailSendToAnAddressedTeammateByStableID(t *testing.T) {
