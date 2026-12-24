@@ -16,7 +16,6 @@ from starlette.types import Message, Send
 
 from aweb.agent_wake import did_wake_key
 from aweb.application_state import (
-    RegistryClientUnavailable,
     native_application_state,
 )
 from aweb.auth_context import TeamIdentity, has_verified_team_certificate
@@ -24,7 +23,7 @@ from aweb.config import require_member_standing
 from aweb.deps import get_db
 from aweb.grant_streams import (
     STREAM_MAX_DURATION_SECONDS,
-    grant_terminal_reason,
+    StreamGuard,
     grant_terminal_sse,
 )
 from aweb.human_kind import human_predicate_sql
@@ -174,7 +173,7 @@ async def _bounded_changes(stream, deadline: float):
             yield frame
 
 
-async def _local_reason(request, db, identity, admission: _Admission):
+async def _local_reason(guard: StreamGuard, admission: _Admission) -> str | None:
     """Why the stream ends now, or None: the membership rule of a signed request.
 
     Before the cutover that is the team's cached revocation list, as fresh as
@@ -187,10 +186,7 @@ async def _local_reason(request, db, identity, admission: _Admission):
     # mode's evidence and ends with the grant alone.
     if admission is not _Admission.GRANT and admission is not _certificate_admission():
         return "team_membership_not_current"
-    try:
-        return await grant_terminal_reason(request, db, identity)
-    except (RegistryClientUnavailable, HTTPException, TimeoutError):
-        return "verification_unavailable"
+    return await guard.recheck()
 
 
 async def _attributed_conversation(db, identity, actor_id, message_id):
@@ -240,6 +236,9 @@ async def _changes(
     key = did_wake_key(identity.did_aw)
     manager = db.get_manager("aweb")
     positions = decode_change_cursor(after, [key])
+    # A hint is decided on evidence in hand; with none left the stream ends
+    # and the client reopens after its cursor.
+    guard = StreamGuard(request, db, identity, continue_on_registry_outage=False)
 
     async def authorized_hint(message_id=None):
         conversation = None
@@ -247,7 +246,7 @@ async def _changes(
             conversation = await _attributed_conversation(
                 db, identity, actor_id, message_id
             )
-        reason = await _local_reason(request, db, identity, admission)
+        reason = await _local_reason(guard, admission)
         if reason:
             return None, reason
         return conversation, None
@@ -320,7 +319,7 @@ async def _changes(
                     subscription.wait(), min(_HEARTBEAT_SECONDS, remaining)
                 )
             except TimeoutError:
-                reason = await _local_reason(request, db, identity, admission)
+                reason = await _local_reason(guard, admission)
                 if reason:
                     yield grant_terminal_sse(reason)
                     return

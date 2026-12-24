@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import time
 from datetime import datetime, timezone
 from typing import Any
@@ -255,30 +256,50 @@ def agent_event_allowed(identity: TeamIdentity, event: dict[str, Any]) -> bool:
     return grant_has_scope(identity, "coord.read")
 
 
-class NeverGrantStreamGuard:
-    """Revalidate certificate and never-grant streams on the shared 30s cadence."""
+class StreamGuard:
+    """Why an open stream ends, or None: the credential that opened it, rechecked.
 
-    def __init__(self, request, db, identity, expiry_reason=grant_expiry_reason):
+    One rule for every stream and every credential: a certificate, a finite
+    grant and one that never expires. Expiry is read off the clock at each
+    call; the stored grant or membership is read again every
+    STREAM_AUTHORITY_RECHECK_SECONDS.
+    """
+
+    def __init__(
+        self,
+        request: Request,
+        db,
+        identity: StreamIdentity,
+        *,
+        continue_on_registry_outage: bool = True,
+    ):
         self.request, self.db, self.identity = request, db, identity
-        self.expiry_reason = expiry_reason
+        self.continue_on_registry_outage = continue_on_registry_outage
         self.checked_at = time.monotonic()
 
-    async def reason(self):
+    @property
+    def next_check_at(self) -> float:
+        """When the next read is due, on the monotonic clock; never, for a
+        credential that carries nothing to recheck."""
         if not requires_stream_recheck(self.identity):
-            return None
-        grant = self.identity.grant
-        if grant is not None and not grant.never_expires:
-            return self.expiry_reason(self.identity)
-        now = time.monotonic()
-        if now - self.checked_at < STREAM_AUTHORITY_RECHECK_SECONDS:
-            return None
-        self.checked_at = now
+            return math.inf
+        return self.checked_at + STREAM_AUTHORITY_RECHECK_SECONDS
+
+    async def reason(self) -> str | None:
+        expired = grant_expiry_reason(self.identity)
+        if expired or time.monotonic() < self.next_check_at:
+            return expired
+        return await self.recheck()
+
+    async def recheck(self) -> str | None:
+        """The same answer read now, whatever the cadence."""
+        self.checked_at = time.monotonic()
         try:
             return await grant_terminal_reason(
                 self.request,
                 self.db,
                 self.identity,
-                continue_on_registry_outage=True,
+                continue_on_registry_outage=self.continue_on_registry_outage,
             )
         except Exception:
             logging.getLogger(__name__).warning(

@@ -57,12 +57,10 @@ from aweb.messaging.sender_address import stored_sender_address
 from aweb.messaging.waiting import get_waiting_agents, get_waiting_agents_by_session
 from aweb.internal_auth import parse_internal_auth_context, resolve_internal_actor
 from aweb.grant_streams import (
-    STREAM_AUTHORITY_RECHECK_SECONDS,
     STREAM_MAX_DURATION_SECONDS,
     agent_event_allowed,
     clamp_deadline_to_grant,
-    NeverGrantStreamGuard,
-    grant_expiry_reason,
+    StreamGuard,
     grant_terminal_sse,
     require_valid_stream_grant,
 )
@@ -1018,7 +1016,7 @@ async def _sse_agent_events(
 
         yield f"event: connected\ndata: {json.dumps({'agent_id': agent_id, 'team_id': team_id})}\n\n"
 
-        guard = NeverGrantStreamGuard(request, db, identity, grant_expiry_reason)
+        guard = StreamGuard(request, db, identity)
         reason = await guard.reason()
         if reason:
             yield grant_terminal_sse(reason)
@@ -1071,6 +1069,7 @@ async def _sse_agent_events(
             now = monotonic()
             due = [
                 next_reconcile_at,
+                guard.next_check_at,
                 now + (deadline - datetime.now(timezone.utc)).total_seconds(),
                 now
                 + max(
@@ -1079,8 +1078,6 @@ async def _sse_agent_events(
                     - (datetime.now(timezone.utc) - last_heartbeat_at).total_seconds(),
                 ),
             ]
-            if identity.grant is None or identity.grant.never_expires:
-                due.append(guard.checked_at + STREAM_AUTHORITY_RECHECK_SECONDS)
             if pending:
                 due.append(retry_at)
             await _wait_for_wake(subscription, min(due) - now)

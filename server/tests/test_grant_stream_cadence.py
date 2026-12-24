@@ -17,10 +17,15 @@ from fastapi import HTTPException, Request
 from aweb import grant_streams
 from aweb.routes import chat, events
 from aweb.team_auth_deps import team_identity_with_grant_scope
+from test_coordination_state_http import request_as
 from test_dashboard_privacy import TEAM, privacy_app as privacy_app
 from test_identity_grants import _grant_headers, _session_keypair
 
 __all__ = ["privacy_app"]
+
+# The two event streams of one route: without a cursor, and resuming from one.
+EVENT_STREAMS = {"event": None, "sequenced event": ""}
+STREAMS = [*EVENT_STREAMS, "chat"]
 
 
 async def authenticated_grant_member(env):
@@ -203,15 +208,22 @@ async def harness(privacy_app, monkeypatch):
         is_disconnected=disconnected,
     )
 
-    async def open_stream(kind, expiry=600, duration=900):
+    async def open_stream(kind, expiry=600, duration=900, grant=True):
         auth = replace(
             identity,
-            grant=replace(identity.grant, expires_at=start + timedelta(seconds=expiry)),
+            grant=replace(identity.grant, expires_at=start + timedelta(seconds=expiry))
+            if grant
+            else None,
         )
         deadline = (start + timedelta(seconds=duration)).isoformat()
-        if kind == "event":
+        if kind in EVENT_STREAMS:
             return await events.event_stream(
-                request, deadline=deadline, db=db, redis=None, identity=auth
+                request,
+                deadline=deadline,
+                after=EVENT_STREAMS[kind],
+                db=db,
+                redis=None,
+                identity=auth,
             )
         return await chat.stream(
             request,
@@ -227,9 +239,21 @@ async def harness(privacy_app, monkeypatch):
     # Restore the event loop's real sleep before the serving fixture closes.
     real_sleep = asyncio.sleep
 
+    sleeps = []
+
     async def advancing_sleep(seconds):
+        sleeps.append(seconds)
         clock.seconds += seconds
         await real_sleep(0)
+
+    clock_reads = 0
+
+    def events_monotonic():
+        # A loop that stops waiting never moves this clock: fail, don't hang.
+        nonlocal clock_reads
+        clock_reads += 1
+        assert clock_reads < 10_000, "the event stream spins without waiting"
+        return clock.seconds
 
     class StreamLoop:
         sleep = staticmethod(advancing_sleep)
@@ -240,7 +264,11 @@ async def harness(privacy_app, monkeypatch):
     with monkeypatch.context() as scoped:
         for module in (chat, events, grant_streams):
             scoped.setattr(module, "datetime", Clock)
-        scoped.setattr(chat, "time", SimpleNamespace(monotonic=lambda: clock.seconds))
+        for module in (chat, grant_streams):
+            scoped.setattr(
+                module, "time", SimpleNamespace(monotonic=lambda: clock.seconds)
+            )
+        scoped.setattr(events, "monotonic", events_monotonic)
         for module in (chat, events):
             scoped.setattr(module, "asyncio", StreamLoop())
         scoped.setattr(
@@ -248,7 +276,14 @@ async def harness(privacy_app, monkeypatch):
         )
         scoped.setattr(grant_streams, "native_database_manager", grant_database)
         yield SimpleNamespace(
-            clock=clock, registry=controls, db=db, redis=redis, open=open_stream
+            clock=clock,
+            registry=controls,
+            db=db,
+            redis=redis,
+            open=open_stream,
+            env=env,
+            identity=identity,
+            sleeps=sleeps,
         )
 
 
@@ -257,19 +292,34 @@ async def collect(response):
 
 
 @pytest.mark.asyncio
-async def test_notification_stream_has_no_grant_reads_after_open(harness):
-    response = await harness.open("event")
-    assert harness.registry.calls == [0]
-    harness.registry.fail_at = 1
+@pytest.mark.parametrize("kind", STREAMS)
+async def test_a_finite_grant_revoked_mid_stream_ends_it_at_the_next_recheck(
+    harness, kind
+):
+    response = await harness.open(kind)
+    path = f"/v1/identity-grants/{harness.identity.grant.grant_id}/revoke"
+    revoked = await request_as(harness.env, alias="alice", method="POST", path=path)
+    assert revoked.status_code == 200, revoked.text
     body = await collect(response)
-    assert harness.registry.calls == [0]
-    assert harness.db.grant_reads == 1
-    assert harness.clock.seconds == pytest.approx(300)
-    assert "verification_unavailable" not in body
+    assert "event: grant_revoked" in body
+    assert harness.clock.seconds == pytest.approx(30)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["event", "chat"])
+@pytest.mark.parametrize("kind", EVENT_STREAMS)
+async def test_a_stream_with_nothing_to_recheck_waits_between_reconciles(harness, kind):
+    # An embedding host's own credential carries neither a grant nor a verified
+    # certificate. Its stream must keep waiting past the first recheck interval.
+    response = await harness.open(kind, duration=95, grant=False)
+    await collect(response)
+    assert harness.db.grant_reads == 0
+    assert harness.clock.seconds == pytest.approx(95)
+    assert 0 < min(harness.sleeps)
+    assert len(harness.sleeps) < 20
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", STREAMS)
 async def test_pre_stream_registry_failure_is_503(harness, kind):
     harness.registry.fail_at = 0
     with pytest.raises(HTTPException) as exc:
@@ -278,7 +328,7 @@ async def test_pre_stream_registry_failure_is_503(harness, kind):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["event", "chat"])
+@pytest.mark.parametrize("kind", STREAMS)
 async def test_revoked_issuer_cannot_open_stream(harness, kind):
     harness.registry.revoke_at = 0
     with pytest.raises(HTTPException) as exc:
@@ -291,7 +341,7 @@ async def test_revoked_issuer_cannot_open_stream(harness, kind):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["event", "chat"])
+@pytest.mark.parametrize("kind", STREAMS)
 async def test_grant_expiry_ends_stream_without_registry_read(harness, kind):
     response = await harness.open(kind, expiry=5)
     body = await collect(response)
@@ -301,7 +351,7 @@ async def test_grant_expiry_ends_stream_without_registry_read(harness, kind):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["event", "chat"])
+@pytest.mark.parametrize("kind", STREAMS)
 async def test_normal_deadline_does_not_report_expiry(harness, kind):
     response = await harness.open(kind, duration=5)
     body = await collect(response)
@@ -309,20 +359,22 @@ async def test_normal_deadline_does_not_report_expiry(harness, kind):
 
 
 @pytest.mark.asyncio
-async def test_chat_grant_reads_only_every_30_seconds(harness):
-    body = await collect(await harness.open("chat", duration=95))
+@pytest.mark.parametrize("kind", STREAMS)
+async def test_grant_reads_only_every_30_seconds(harness, kind):
+    body = await collect(await harness.open(kind, duration=95))
     assert harness.registry.calls == [0, 30, 60, 90]
     assert harness.db.grant_reads == 4
     assert "grant_expired" not in body
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kind", STREAMS)
 @pytest.mark.parametrize(
     "failure,terminal",
     [("fail_at", "verification_unavailable"), ("revoke_at", "grant_issuer_revoked")],
 )
-async def test_chat_recheck_failure_ends_cleanly(harness, failure, terminal, caplog):
-    response = await harness.open("chat")
+async def test_recheck_failure_ends_cleanly(harness, kind, failure, terminal, caplog):
+    response = await harness.open(kind)
     setattr(harness.registry, failure, 1)
     body = await collect(response)
     assert f"event: {terminal}" in body

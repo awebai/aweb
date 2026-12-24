@@ -495,7 +495,7 @@ async def test_certificate_stream_rechecks_its_original_authority_on_grant_caden
 ):
     from aweb.grant_streams import (
         STREAM_AUTHORITY_RECHECK_SECONDS,
-        NeverGrantStreamGuard,
+        StreamGuard,
         require_valid_stream_grant,
     )
     from aweb.team_auth_deps import get_team_identity
@@ -504,7 +504,7 @@ async def test_certificate_stream_rechecks_its_original_authority_on_grant_caden
     actor = await _admit(env, "streamoriginal", global_identity=change == "inactive")
     request = _request(env, actor)
     identity = await get_team_identity(request, env.infra)
-    guard = NeverGrantStreamGuard(request, env.infra, identity)
+    guard = StreamGuard(request, env.infra, identity)
     assert await guard.reason() is None
     if change.startswith("rotation"):
         key = await _change_key(env)
@@ -561,13 +561,8 @@ async def test_an_open_certificate_event_stream_reuses_admission_and_rechecks(
 
     monkeypatch.setattr(grant_streams, "read_member_projection", observe_member_read)
     monkeypatch.setattr(grant_streams, "current_membership", observe_standing)
-    assert (
-        grant_streams.STREAM_AUTHORITY_RECHECK_SECONDS
-        == events.STREAM_AUTHORITY_RECHECK_SECONDS
-        == 30
-    )
+    assert grant_streams.STREAM_AUTHORITY_RECHECK_SECONDS == 30
     monkeypatch.setattr(grant_streams, "STREAM_AUTHORITY_RECHECK_SECONDS", 0.05)
-    monkeypatch.setattr(events, "STREAM_AUTHORITY_RECHECK_SECONDS", 0.05)
     deadline = datetime.now(timezone.utc) + timedelta(seconds=5)
     async with env.client.stream(
         "GET",

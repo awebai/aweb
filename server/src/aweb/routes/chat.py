@@ -91,11 +91,9 @@ from aweb.messaging.waiting import (
     unregister_waiting,
 )
 from aweb.grant_streams import (
-    STREAM_AUTHORITY_RECHECK_SECONDS,
     clamp_deadline_to_grant,
-    grant_expiry_reason,
-    grant_terminal_reason,
     grant_terminal_sse,
+    StreamGuard,
     require_valid_stream_grant,
 )
 from aweb.service_errors import RESOURCE_NOT_FOUND_DETAIL
@@ -770,29 +768,7 @@ async def _sse_events(
     last_keepalive = last_refresh
     last_pubsub_ping = last_refresh
     last_db_poll = last_refresh
-    next_grant_check = time.monotonic() + STREAM_AUTHORITY_RECHECK_SECONDS
-
-    async def _stream_grant_reason():
-        nonlocal next_grant_check
-        reason = grant_expiry_reason(auth)
-        if reason:
-            return reason
-        if time.monotonic() < next_grant_check:
-            return None
-        try:
-            reason = await grant_terminal_reason(
-                request,
-                db,
-                auth,
-                continue_on_registry_outage=True,
-            )
-        except Exception:
-            logger.exception(
-                "Chat stream grant verification failed for session %s", session_id_str
-            )
-            return "verification_unavailable"
-        next_grant_check = time.monotonic() + STREAM_AUTHORITY_RECHECK_SECONDS
-        return reason
+    guard = StreamGuard(request, db, auth)
 
     channel = chat_session_channel_name(session_id_str)
     pubsub: PubSub | None = None
@@ -841,7 +817,7 @@ async def _sse_events(
         yield ": keepalive\n\n"
         last_keepalive = time.monotonic()
 
-        reason = await _stream_grant_reason()
+        reason = await guard.reason()
         if reason:
             yield grant_terminal_sse(reason)
             return
@@ -854,7 +830,7 @@ async def _sse_events(
         last_db_poll = 0.0
 
         while datetime.now(timezone.utc) < deadline:
-            reason = await _stream_grant_reason()
+            reason = await guard.reason()
             if reason:
                 yield grant_terminal_sse(reason)
                 return
@@ -921,7 +897,7 @@ async def _sse_events(
                 break
 
             if should_poll:
-                reason = await _stream_grant_reason()
+                reason = await guard.reason()
                 if reason:
                     yield grant_terminal_sse(reason)
                     return
@@ -989,7 +965,7 @@ async def _sse_events(
                     identity_map = await lookup_identity_metadata_by_did(
                         db, sender_dids
                     )
-                    reason = await _stream_grant_reason()
+                    reason = await guard.reason()
                     if reason:
                         yield grant_terminal_sse(reason)
                         return
@@ -1132,7 +1108,7 @@ async def _sse_events(
                         backoff.schedule(current_time)
                 yield ": keepalive\n\n"
                 last_keepalive = current_time
-        reason = grant_expiry_reason(auth)
+        reason = await guard.reason()
         if reason:
             yield grant_terminal_sse(reason)
     finally:

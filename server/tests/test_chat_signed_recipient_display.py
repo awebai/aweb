@@ -16,7 +16,7 @@ from request_signing import team_auth
 import pytest
 
 from aweb.events import chat_session_channel_name
-from aweb.routes import chat as chat_routes
+from aweb import grant_streams
 from awid.signing import (
     canonical_json_bytes,
     sign_message,
@@ -90,7 +90,7 @@ async def test_headless_aw_chat_wait_survives_a_registry_outage(
     privacy_app, tmp_path, aw_cli_binary, monkeypatch
 ):
     env = privacy_app
-    monkeypatch.setattr(chat_routes, "STREAM_AUTHORITY_RECHECK_SECONDS", 0.1)
+    monkeypatch.setattr(grant_streams, "STREAM_AUTHORITY_RECHECK_SECONDS", 0.1)
     async with _registry_http(env.registry_app) as (registry_url, _):
         alice = _client_home(env, tmp_path, "alice", registry_url)
         body = tmp_path / "body.txt"

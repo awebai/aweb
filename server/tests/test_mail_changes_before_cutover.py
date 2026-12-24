@@ -412,6 +412,5 @@ async def test_a_cutover_change_ends_an_open_stream(stream_app, monkeypatch):
     # ends once the switch is off, before any other evidence is read.
     monkeypatch.delenv("AWEB_MEMBER_STANDING")
     assert (
-        await _local_reason(None, None, None, _Admission.STANDING)
-        == "team_membership_not_current"
+        await _local_reason(None, _Admission.STANDING) == "team_membership_not_current"
     )

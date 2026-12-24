@@ -991,10 +991,10 @@ values are not never-expiring grants.
 
 Owner revocation, an inactive/deleted subject, and issuing-certificate revocation
 still end delegation. Revocation is enforced on the next authenticated request.
-Open never-grant mail/event, status and chat streams recheck within a 30-second
-cadence and close with a terminal event; unavailable verification fails closed.
-This is bounded rechecking, not instantaneous idle-stream disconnection. Existing
-finite notification streams keep their current behavior. Custody's authoritative
+Open event, chat and mail-change streams recheck the grant that opened them, finite
+or not, within a 30-second cadence and close with a terminal event; unavailable
+verification fails closed. This is bounded rechecking, not instantaneous
+idle-stream disconnection. Custody's authoritative
 status cache remains bounded to 30 seconds. Registry revocation freshness remains
 subject to the registry client's existing cache policy.
 
