@@ -50,6 +50,10 @@ type heldPersonService struct {
 	// fingerprint, when set, is what the service says the key's fingerprint
 	// is, in place of the request's.
 	fingerprint string
+	// organizations is what the service answers the session's read of the
+	// person's organizations, and organizationsDown has it answer 503.
+	organizations     []map[string]any
+	organizationsDown bool
 }
 
 const heldApproveURL = "https://dashboard.example.test/machines/approve/7f3a"
@@ -110,6 +114,16 @@ func (h *heldPersonService) serve(w http.ResponseWriter, r *http.Request) {
 		})
 	case "POST " + sessionPath + "/person/prepare":
 		reply(http.StatusConflict, map[string]any{"code": "account_has_id"})
+	case "GET " + sessionPath + "/organizations":
+		if h.organizationsDown {
+			reply(http.StatusServiceUnavailable, map[string]any{"code": "evidence_unavailable"})
+			return
+		}
+		listed := h.organizations
+		if listed == nil {
+			listed = []map[string]any{}
+		}
+		reply(http.StatusOK, map[string]any{"organizations": listed})
 	case "POST " + sessionPath + "/machine/prepare":
 		var body struct {
 			ID  string `json:"subject_did_aw"`

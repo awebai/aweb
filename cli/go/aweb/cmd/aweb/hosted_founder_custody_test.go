@@ -90,6 +90,9 @@ func (h *hostedIssuer) serve(w http.ResponseWriter, r *http.Request) {
 			h.completed = true
 		}
 		reply(http.StatusOK, h.session())
+	case "GET " + sessionPath + "/organizations":
+		// This service has made no organization for the account.
+		reply(http.StatusOK, map[string]any{"organizations": []any{}})
 	case "DELETE " + sessionPath:
 		// aweb auth logout ends the session and keeps the person.
 		reply(http.StatusOK, map[string]any{})
