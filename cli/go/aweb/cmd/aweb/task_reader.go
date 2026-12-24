@@ -29,6 +29,12 @@ const (
 	// taskFailureMax is how much of a failed reader's stderr is read.
 	taskFailureMax = 2000
 
+	// nameMax and stepNameMax are the longest name or reason, and the longest
+	// name of a step, that a caller takes, in characters (docs/task-reader.md,
+	// "The answer"): a card goes into an agent's prompt.
+	nameMax     = 200
+	stepNameMax = 120
+
 	taskInProgress = "in_progress"
 )
 
@@ -43,23 +49,43 @@ var taskReadTimeout = 15 * time.Second
 var taskReaderEnvironment = []string{"PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR", "XDG_RUNTIME_DIR", "SSH_AUTH_SOCK"}
 
 // taskItem is what the client reads of a reader's answer. The rest of the
-// contract (an item's steps, the items in it) is the app's to read.
+// contract (the items in an item, the detail of a step) is the app's to read.
 type taskItem struct {
 	Kind           string  `json:"kind"`
 	Name           string  `json:"name"`
 	State          string  `json:"state"`
 	WaitsForPerson bool    `json:"waitsForPerson"`
 	Reason         *string `json:"reason"`
+	Steps          []struct {
+		Name  string `json:"name"`
+		State string `json:"state"`
+	} `json:"steps"`
+}
+
+// step is the name of the item's first step in progress, or nil.
+func (i *taskItem) step() *string {
+	for _, step := range i.Steps {
+		if name := cutText(strings.TrimSpace(step.Name), stepNameMax); step.State == taskInProgress && name != "" {
+			return &name
+		}
+	}
+	return nil
+}
+
+// organisationOf is the organisation's file of folder, or nil when folder
+// holds none.
+func organisationOf(ctx context.Context, folder string) (*orgDefinition, error) {
+	if _, err := os.Stat(filepath.Join(folder, orgDefinitionFile)); errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	return (&coordinator{folder: folder}).definition(ctx)
 }
 
 // taskReaderOf is the Task reader that the organisation of folder names, or
 // nil: folder holds no aweb-org.yaml, or the file names none.
 func taskReaderOf(ctx context.Context, folder string) ([]string, error) {
-	if _, err := os.Stat(filepath.Join(folder, orgDefinitionFile)); errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	definition, err := (&coordinator{folder: folder}).definition(ctx)
-	if err != nil {
+	definition, err := organisationOf(ctx, folder)
+	if err != nil || definition == nil {
 		return nil, err
 	}
 	return definition.TaskReader, nil
@@ -115,7 +141,20 @@ func taskItemOf(answer []byte) (*taskItem, error) {
 	case !slices.Contains(taskStates, item.State):
 		return nil, fmt.Errorf("the Task reader answered with a state that is none of %s: %q", strings.Join(taskStates, ", "), item.State)
 	}
+	item.Name = cutText(item.Name, nameMax)
+	if item.Reason != nil {
+		*item.Reason = cutText(*item.Reason, nameMax)
+	}
 	return &item, nil
+}
+
+// cutText is text, or its start and `…`, at most most characters.
+func cutText(text string, most int) string {
+	said := []rune(text)
+	if len(said) <= most {
+		return text
+	}
+	return strings.TrimSpace(string(said[:most-1])) + "…"
 }
 
 // headBuffer keeps the first max bytes that are written to it, takes the

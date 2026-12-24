@@ -165,7 +165,8 @@ projects of their own may give each item's as `project`, `{"slug": ..., "name":
 ## Who reads what
 
 - **The client** (`cli/go/aweb/cmd/aweb/task_reader.go`) reads `kind`, `name`,
-  `state`, `waitsForPerson` and `reason`.
+  `state`, `waitsForPerson` and `reason`, and of the steps the name of the first
+  one that is `in_progress`.
 - **The app** reads the whole item. The fields are those of its `taskSystem` read
   (the pending contracts of `awebai/aweb-ui`, revisions 56, 71, 72 and 84), with
   two changes: `waiting` and `dropped` are states of their own (that read has

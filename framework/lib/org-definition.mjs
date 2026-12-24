@@ -105,11 +105,17 @@ function readDefinition(root, refuse) {
   if (root.organization === undefined) refuse("", "The file does not name the organization. Add organization: with its domain.");
   const organization = text(root.organization, "/organization", "a domain in lower case, like acme.com", isDomain);
 
-  let everyAgentAnswersToAPerson = true;
-  if (root.rules !== undefined && map(root.rules, "/rules", ["every-agent-answers-to-a-person"])) {
-    const rule = root.rules["every-agent-answers-to-a-person"];
-    if (rule !== undefined) everyAgentAnswersToAPerson = rule;
-    if (typeof everyAgentAnswersToAPerson !== "boolean") refuse("/rules/every-agent-answers-to-a-person", "every-agent-answers-to-a-person must be true or false.");
+  let everyAgentAnswersToAPerson = true, threadsCloseByThemselves = false;
+  if (root.rules !== undefined && map(root.rules, "/rules", ["every-agent-answers-to-a-person", "threads-close-by-themselves"])) {
+    const rule = (name, absent) => {
+      const found = root.rules[name] === undefined ? absent : root.rules[name];
+      if (typeof found !== "boolean") refuse(`/rules/${name}`, `${name} must be true or false.`);
+      return found;
+    };
+    everyAgentAnswersToAPerson = rule("every-agent-answers-to-a-person", true);
+    // Off without the key: the client and the stream bridge read it (docs/mail-and-chat.md of the aweb repository,
+    // "Threads that close by themselves"). It is local: `aweb org apply` sends it nowhere.
+    threadsCloseByThemselves = rule("threads-close-by-themselves", false);
   }
   const packages = entries(root.packages, "/packages").map(([id, version, where]) => {
     const { problem } = classifyPackageValue(version);
@@ -201,5 +207,5 @@ function readDefinition(root, refuse) {
     const warmCoordinator = offered(value["warm-coordinator"], `${at}/warm-coordinator`, "warm-coordinator");
     teams.push({ name, teamId: `${name}:${organization}`, repositories: repositories(value.repositories, `${at}/repositories`), souls, machines, permanentAgents, automations, operations, warmCoordinator });
   }
-  return { organization, everyAgentAnswersToAPerson, repositories: repositories(root.repositories, "/repositories"), packages, defaultCapabilities, sessionReader, taskReader, teams };
+  return { organization, everyAgentAnswersToAPerson, threadsCloseByThemselves, repositories: repositories(root.repositories, "/repositories"), packages, defaultCapabilities, sessionReader, taskReader, teams };
 }

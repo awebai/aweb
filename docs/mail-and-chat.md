@@ -1421,7 +1421,9 @@ An agent's new thread with the person that has no parent is refused before any m
 nothing is refused. Never refused: a mail into a thread that exists (`--conversation-id`,
 `mail reply`), a new thread with another agent, a new thread with a parent, and the person's
 own mail (`--human`). A lead that is started with `aweb spawn --for-thread <id>
---thread-title` finds the parent in its task.
+--thread-title` finds the parent in its task. Where threads close by themselves, the refusal
+names the agent's own coordinator in place of the souls ("Threads that close by
+themselves").
 
 The person is the `human_id` of `aweb who`, and the client asks for it only when the
 agent's record needs a parent. In `mail send`, the recipient is the person by its stable ID, by
@@ -1432,8 +1434,10 @@ again. A question always goes to the person. Code: `cli/go/aweb/cmd/aweb/thread_
 
 ### A resolve while its matter is open
 
-In a thread with the person, an agent's `aweb mail resolve <conversation_id>` is refused
-while the thread's matter is open, before the resolve is sent (exit 2, nothing sent;
+Where threads close by themselves, an agent resolves no thread with the person ("Threads
+that close by themselves", below). Elsewhere, in a thread with the person, an agent's `aweb
+mail resolve <conversation_id>` is refused while the thread's matter is open, before the
+resolve is sent (exit 2, nothing sent;
 `cli/go/aweb/cmd/aweb/mail_resolve_open.go`). It checks, in this order:
 
 - **`open_children`:** a thread that this client sees, that is not resolved, and whose
@@ -1524,19 +1528,41 @@ app's tests both read.
 ### A thread's card
 
 `aweb thread card --conversation-id <id>` says what a thread of the caller's own is about,
-and what is owed in it now. It counts by one rule, in one place (`owedIn`,
-`cli/go/aweb/cmd/aweb/thread_card.go`): **a thread is open exactly while something is owed
+and what is owed in it now. It counts by one rule, in one place (`threadTree.debts`,
+`cli/go/aweb/cmd/aweb/threads_count.go`): **a thread is open exactly while something is owed
 in it.** Owed is
 
 1. an open question to the person;
-2. the thread's Task, while it is in progress; or, where no Task is read, each open point of
+2. a message of the person, until the agent's turn on it ends;
+3. the thread's Task, while it is in progress; or, where no Task is read, each open point of
    the thread;
-3. an agent that was started for the thread, while it runs;
-4. a thread under this one, while it is open.
+4. an agent that was started for the thread, while it runs;
+5. a thread under this one, while it is open by this same rule.
 
-It only reads. It sends nothing, marks no mail read, and refuses nothing for what it finds. A
-thread's state is still that of its last resolve or reopen ("The state of a thread"), and what
-a resolve is refused for is above: the card changes neither. `aweb --help` does not list it.
+- **Nothing is owed in a thread that moved** (its agent's newest `moved: ` line, with no
+  message of the person after it), whatever else is in it, **nor in one that the person
+  archived** (their resolve, with no message of theirs after it). A `dropped: ` line changes
+  nothing.
+- **A message of the person** is any mail of theirs but a rename, a resolve and the aweb app's
+  own check mail (its first line is exactly `[check]`). `Reopened.` and an answer to a question
+  count as messages, and so does a mail that starts with another word in brackets, as `[bug] …`.
+  The turn on it ends with the agent's next mail that is no line of the thread, or with the
+  `state: read` that names it ("Thread lines"). An agent's `answered_by`, withdraw and reopen
+  end no turn: the agent does them while it works on the message. A `state: working` of the last 3 minutes, after that end, says that a turn still
+  runs.
+- **A Task is owed in one thread only.** Of the threads whose newest `task: ` line names it,
+  and which did not move, that is the one whose first mail is the newest; of two at the same
+  time, the one with the greater conversation ID. The other threads owe neither the Task nor
+  their own points.
+
+The client sees only the threads of its own agent. So it can take as the Task's thread one
+that is not, when another agent has a newer one, and it does not see a thread under this one
+that another agent has with the person. The app sees them all, and what it counts decides.
+
+The card only reads. It sends nothing, marks no mail read, and refuses nothing for what it
+finds. `resolved` is still the thread's state by its last resolve or reopen ("The state of a
+thread"). What the count changes for an agent, and where, is in "Threads that close by
+themselves", below. `aweb --help` does not list the command.
 
 `--json` gives one object:
 
@@ -1545,15 +1571,20 @@ a resolve is refused for is above: the card changes neither. `aweb --help` does 
   "conversation_id": "<this thread>",
   "title": "Fix the count",
   "resolved": false,
+  "open": true,
+  "archived": false,
   "parent_conversation_id": null,
   "task": {"item": "acme-12", "read": "read", "name": "The count of open threads is right",
-           "state": "in_progress", "waits_for_person": false, "reason": null},
+           "state": "in_progress", "step": "Mend it", "waits_for_person": false, "reason": null,
+           "held_by": null},
   "question": {"message_id": "<the question's mail>", "text": "Which count?", "choices": ["Mine", "All"]},
+  "message": {"message_id": "<the person's mail>"},
   "open_points": ["The app's part"],
   "agents": [{"name": "builder-count", "state": "working", "runs": true}],
-  "threads": [{"conversation_id": "<a thread under it>", "title": "The app's part", "resolved": true}],
+  "threads": [{"conversation_id": "<a thread under it>", "title": "The app's part", "open": false, "resolved": true}],
   "owed": [
     {"kind": "question", "id": "<the question's mail>"},
+    {"kind": "message", "id": "<the person's mail>"},
     {"kind": "task", "id": "acme-12", "name": "The count of open threads is right"},
     {"kind": "agent", "id": "builder-count"}
   ],
@@ -1565,45 +1596,108 @@ a resolve is refused for is above: the card changes neither. `aweb --help` does 
 - **`title`** is the thread's newest counted `title: ` line, of its agent or the person's
   rename, cut at 60 characters; with none, the subject of its first mail. A thread in
   `threads` has the title that `mail threads` gives it.
+- **`open`** is the thread's state by the count: `true` when `owed` has something, `false`
+  when nothing is owed, and `null` when nothing is in `owed` and something is in
+  `cannot_tell`. A program must not take `null` as closed. `archived` is `true` when the
+  person resolved the thread and wrote no message in it since.
 - **`parent_conversation_id`** is that of the thread state, with its `parent_check` when it
   has one ("Parent threads").
 - **`task`** is `null` when the thread names no Task ("Questions in a thread", the task line).
   `read` says what came of asking the organisation's Task reader
   ([The Task reader](task-reader.md)): `read`; `no_reader`, the organisation names none;
-  `not_found`, the Task system has no such item; or `failed`. Only with `read` are `name` and
-  `state` there.
+  `not_found`, the Task system has no such item; `failed`; or `elsewhere`, the Task is owed
+  in another thread, which `held_by` names, and it was not asked for. Only with `read` are
+  `name` and `state` there, and `step`, the name of its first step in progress, or `null`. A
+  long name or reason is cut at 200 characters, and a step's name at 120.
+- **`message`** is the person's message that the agent's turn has not ended on yet, or `null`.
 - **`open_points`** are the points that are not done of the list that the app's pin shows
   ("Which list holds the thread's points"). They are owed when the thread names no Task, and
-  with `no_reader` and `not_found`. Beside a Task that was read, or whose read failed, they
-  are only shown.
+  with `no_reader` and `not_found`. Beside a Task that was read, that is owed elsewhere, or
+  whose read failed, they are only shown.
 - **`agents`** are those that the framework's `status` of this agent's organisation folder, on
   this machine, ties to the thread ("An agent tied to a thread"), but not the caller itself.
-  An agent runs when its `liveState` is `working` or `idle`.
-- **`threads`** are the threads under this one that the caller is in, open or resolved. A
-  thread under it between two others is not seen. They are found by the walk of a resolve
-  (`open_children`, above), in at most 20 pages of 100. It does not stop at the first thread
-  whose last mail is older than this thread's first one: `mail send --conversation-id <id>
-  --parent <this thread>` with no body puts such a thread under this one, and a quiet line
-  does not move its last mail ("Thread lines"). So the walk goes through the list to its end,
-  and reads an older thread only when it has a line since this thread's first mail. A card
-  takes longer with the number of the caller's threads, and with the activity since this one
-  began.
+  An agent runs when its `liveState` is `working` or `idle`. The agents and their states are
+  those of now. `status` also compares the workspace with its remotes, which no card says:
+  so it is asked to take the remote heads that this machine saw in the last day
+  (`--max-age 86400`), and most often asks no remote.
+- **`threads`** are the threads right under this one that the caller has with the person,
+  each with its own `open` and `resolved`. A thread under one of them counts for that one.
+  They are found by a walk of the caller's threads (`cli/go/aweb/cmd/aweb/threads_under.go`),
+  in at most 20 pages of 100. It does not stop at the first thread whose last mail is older
+  than this thread's first one: `mail send --conversation-id <id> --parent <this thread>`
+  with no body puts such a thread under this one, and a quiet line does not move its last
+  mail ("Thread lines"). So the walk goes through the list to its end, and reads an older
+  thread only when it has a line since this thread's first mail. A card takes longer with
+  the number of the caller's threads, and with the activity since this one began. It reads
+  four whole threads at the same time, as `mail threads --state` does, and checks the
+  senders of their mail after that, one thread at a time.
 - **`owed`** is in the order of the rule. `id` is the question's mail, the Task's item, the
   agent's name or the thread's conversation; a point has only its `name`.
-- **`dropped_or_moved`** is the newest `dropped: ` or `moved: ` line of the thread's agent that
-  a resolve would look at, `{"line": "dropped", "value": ..., "message_id": ..., "holds": ...}`,
-  or `null`. `holds` is `false` when the person wrote after it, which makes the line stale. It
-  changes nothing in `owed`.
+- **`dropped_or_moved`** is the newest `dropped: ` or `moved: ` line of the thread's agent,
+  `{"line": "dropped", "value": ..., "message_id": ..., "holds": ...}`, or `null`: also when it
+  is not known who the person is. `holds` is `false` when a message of the person came after it,
+  by the count's own rule (so also `Reopened.`), which makes the line stale. With a `moved` line
+  that holds, `owed` is empty, and it is the line given, also when a `dropped` line came after
+  it; a `dropped` line changes nothing in `owed`.
 - **`cannot_tell`** has an entry, `{"kind": ..., "why": ...}`, for what could not be read: the
-  question's state, the Task, whether an agent runs, or the threads under this one. For these
-  it counts each thread that could not be read, whose parent line could not be checked now
-  (`parent_check` is `unavailable`), or that is under this one with a state that could not be
-  told whole; and it says when the list was longer than the walk. A thread with nothing in `owed` and something in `cannot_tell` is not one in which
-  nothing is owed: a program must not take it as closed.
+  question's state, the person's message, the Task, whether an agent runs, or the threads
+  under this one. For these it counts each thread that could not be read, whose parent line
+  could not be checked now (`parent_check` is `unavailable`), or that is under this one and
+  not known to be open or closed; and it says when the list was longer than the walk.
+
+`--within <time>`, as `2s`, is the longest that the reads may take. What was not read by then
+is in `cannot_tell` ("it was not read in time"). Only the thread itself must be read.
 
 The exit is 0 also when something could not be told. Only a thread that cannot be read is an
 error. For an identity with no record of an organisation folder (`instance.json` beside its
 seat), the Task of the thread and its agents cannot be told.
+
+### Threads that close by themselves
+
+An organisation switches this on in its `aweb-org.yaml`. It is off with no key:
+
+```yaml
+rules:
+  threads-close-by-themselves: true
+```
+
+`aweb org check --json` gives it as `threads_close_by_themselves`, `aweb org plan` names it
+among what is not compared, and `aweb org apply` sends it nowhere: the clients and the
+bridges of the organisation's machines read it from the file. An `aweb` before this key
+refuses the whole file while the key is in it. So add it once every machine that reads the
+file has a build with it.
+
+With the switch on, a thread with the person is open exactly while something is owed in it,
+by the count of its card ("A thread's card"). No act of its agent closes it, and none keeps
+it open but to make something owed. So the client refuses these acts of an agent (exit 2,
+nothing sent, nothing started; `cli/go/aweb/cmd/aweb/threads_close.go`):
+
+| What an agent does | Refused as | When |
+|---|---|---|
+| `aweb mail resolve <id>`, also with `--dropped` | `thread_closes_by_itself` | in every thread with its person |
+| `aweb mail state waiting` or `idle`, and the same line as the body of `mail send` or `mail reply` | `thread_closes_by_itself` | in every thread with its person |
+| `aweb mail ask --conversation-id <id>` | `thread_archived` | the person archived the thread, and would not see the question. The message names the way: a new thread under the same parent |
+| `aweb spawn ... --for-thread <id>`, also with `--preview` | `thread_closed` | the thread's card has `open: false`. The message says why: nothing is owed, its Task is not in progress or is owed in another thread, its matter moved, or the person archived it |
+| `aweb spawn ... --for-thread <id> --doing ... --for-task <slug>` | `thread_other_task` | the thread names another Task, which the message and `task` in `--json` name. With `--thread-title`, another Task is right: the new thread has its own |
+
+- **`thread_closes_by_itself`** says what is owed now, or that the thread closes by itself
+  when the agent's turn ends, and the two ways to keep it open: a question (`mail ask`), or
+  its Task (`mail send --conversation-id <id> --task <slug>`). With `--json` it has `owed` and
+  `cannot_tell`, as the card gives them, without the person's message that the agent is
+  answering. The checks of "A resolve while its matter is open" are not made.
+- **"Cannot tell" refuses no start.** `aweb spawn` reads the card for at most 15 seconds. When
+  the thread cannot be read, or what is owed in it is not known whole, the agent is started.
+- **`thread_needs_parent`** ("A new thread with the person") names one agent in place of the
+  team's souls: the agent that this one works under, or that started it. An agent that was
+  started to open its own thread under one (`--for-thread` with `--thread-title`) is given
+  that thread's ID. An agent that a person started, under nobody, is still told the souls.
+- **Not changed:** `state: working`; the person's own resolve, reopen and archive; a thread
+  between two agents; and, with the switch off, everything on this page. A file of the
+  organisation that cannot be read, or that `aweb org check` refuses, counts as off.
+
+An agent behind the stream bridge gets the thread's card at the start of its turn on a mail
+of the person, and one line at the turn's end when nothing is owed
+([aweb.messaging, "The stream form"](../framework/docs/aweb-messaging.md#the-stream-form)).
 
 ### Thread lines
 

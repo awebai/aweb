@@ -23,6 +23,7 @@ const orgDefinitionFile = "aweb-org.yaml"
 type orgDefinition struct {
 	Organization               string            `json:"organization"`
 	EveryAgentAnswersToAPerson bool              `json:"everyAgentAnswersToAPerson"`
+	ThreadsCloseByThemselves   bool              `json:"threadsCloseByThemselves"`
 	Repositories               []string          `json:"repositories"`
 	Packages                   []json.RawMessage `json:"packages"`
 	DefaultCapabilities        []string          `json:"defaultCapabilities"`
@@ -94,7 +95,7 @@ func newOrgCheckCommand() *cobra.Command {
 			warnings, threadsUnchecked := threads.said()
 			threadsUnchecked = append(threadsUnchecked, warmUnchecked...)
 			if asJSON {
-				return json.NewEncoder(out).Encode(map[string]any{"status": "valid", "organization": definition.Organization, "teams": definition.Teams, "not_checked": unchecked, "warnings": warnings, "top_level_threads": threads, "task_reader": definition.TaskReader})
+				return json.NewEncoder(out).Encode(map[string]any{"status": "valid", "organization": definition.Organization, "teams": definition.Teams, "not_checked": unchecked, "warnings": warnings, "top_level_threads": threads, "task_reader": definition.TaskReader, "threads_close_by_themselves": definition.ThreadsCloseByThemselves})
 			}
 			names := make([]string, len(definition.Teams))
 			for i, team := range definition.Teams {

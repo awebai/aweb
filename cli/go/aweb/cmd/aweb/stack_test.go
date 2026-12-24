@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/frameworkbundle"
 	"github.com/awebai/aw/aweb/internal/testhome"
 )
 
@@ -231,8 +232,20 @@ func zoneResolver(address string) *net.Resolver {
 // its own process, whose DNS is the stack's server at the address it holds.
 const clientZoneEnv = "AWEB_TEST_CLIENT_ZONE"
 
+// clientFrameworkEnv gives that client the test's framework: the JSON of a
+// frameworkbundle.Framework, as useFramework does in this process.
+const clientFrameworkEnv = "AWEB_TEST_CLIENT_FRAMEWORK"
+
 func runAsClient(zone string) int {
 	net.DefaultResolver = zoneResolver(zone)
+	if given := os.Getenv(clientFrameworkEnv); given != "" {
+		var framework frameworkbundle.Framework
+		if err := json.Unmarshal([]byte(given), &framework); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		foregroundFramework = func() (frameworkbundle.Framework, error) { return framework, nil }
+	}
 	return run()
 }
 

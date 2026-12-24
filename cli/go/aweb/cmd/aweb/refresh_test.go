@@ -517,10 +517,10 @@ exit 1
 	}
 }
 
-// A home whose record of top-level threads is not what its soul says is not
-// current, also when nothing else moved: the refresh writes the record.
+// A home whose records of top-level threads and of a thread that stays are not
+// what its soul says is not current, also when nothing else moved: the refresh writes the record.
 func TestRefreshWritesTheRecordOfTopLevelThreads(t *testing.T) {
-	plan := `{"ok":true,"result":{"action":"upgrade","instance":"dev-1","members":true,"planRevision":"rev-threads","modules":[],"added":[],"removed":[],"soul":{"name":"dev","repoKey":"org/repo","moved":false,"from":{"commit":"111111111111"},"to":{"commit":"111111111111"}},"topLevelThreads":{"from":null,"to":true}}}`
+	plan := `{"ok":true,"result":{"action":"upgrade","instance":"dev-1","members":true,"planRevision":"rev-threads","modules":[],"added":[],"removed":[],"soul":{"name":"dev","repoKey":"org/repo","moved":false,"from":{"commit":"111111111111"},"to":{"commit":"111111111111"}},"topLevelThreads":{"from":null,"to":true},"threadStays":{"from":true,"to":null}}}`
 	oats, logPath := scriptedOats(t, `
 case "$1 $2" in
   "instance upgrade")
@@ -545,7 +545,7 @@ exit 1
 	if code := runCLI([]string{"refresh", "dev-1", "--plan"}, &out, &errOut); code != 0 {
 		t.Fatalf("plan: exit=%d stderr=%q", code, errOut.String())
 	}
-	if want := "refresh plan dev-1 (rev-threads):\n  top-level threads: not recorded → true\n"; out.String() != want {
+	if want := "refresh plan dev-1 (rev-threads):\n  top-level threads: not recorded → true\n  thread stays: true → not recorded\n"; out.String() != want {
 		t.Fatalf("plan stdout = %q, want %q", out.String(), want)
 	}
 
@@ -554,7 +554,7 @@ exit 1
 	if code := runCLI([]string{"refresh", "dev-1"}, &out, &errOut); code != 0 {
 		t.Fatalf("exit=%d stderr=%q", code, errOut.String())
 	}
-	if !strings.Contains(out.String(), "upgrade dev-1: applied (top-level threads recorded)") {
+	if !strings.Contains(out.String(), "upgrade dev-1: applied (top-level threads recorded, thread stays recorded)") {
 		t.Fatalf("stdout = %q, want the record applied", out.String())
 	}
 	calls := readCalls(t, logPath)

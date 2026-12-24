@@ -84,16 +84,22 @@ func newMailThreadsCmd() *cobra.Command {
 // with the title of an encrypted thread read from its first message. It reads
 // no thread whole.
 func listMailThreads(ctx context.Context, c messaging, limit int, cursor string) (*awid.ConversationsResponse, error) {
-	resp, err := c.ListConversationsWithParams(ctx, awid.ConversationListParams{
-		Limit:            limit,
-		Cursor:           strings.TrimSpace(cursor),
-		ConversationType: "mail",
-	})
+	resp, err := listMailThreadRows(ctx, c, limit, cursor)
 	if err != nil {
 		return nil, err
 	}
 	readEncryptedThreadTitles(ctx, c, resp)
 	return resp, nil
+}
+
+// listMailThreadRows is listMailThreads with no title of an encrypted thread:
+// one request that checks no sender, so it can run beside another read.
+func listMailThreadRows(ctx context.Context, c messaging, limit int, cursor string) (*awid.ConversationsResponse, error) {
+	return c.ListConversationsWithParams(ctx, awid.ConversationListParams{
+		Limit:            limit,
+		Cursor:           strings.TrimSpace(cursor),
+		ConversationType: "mail",
+	})
 }
 
 // mailThreadRows is the JSON of `mail threads --rows-only`: the service's

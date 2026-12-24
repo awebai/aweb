@@ -20,7 +20,7 @@ teams:
 `), {
     valid: true, problems: [],
     definition: {
-      organization: "acme.com", everyAgentAnswersToAPerson: true, repositories: [], packages: [], defaultCapabilities: [], sessionReader: null, taskReader: null,
+      organization: "acme.com", everyAgentAnswersToAPerson: true, threadsCloseByThemselves: false, repositories: [], packages: [], defaultCapabilities: [], sessionReader: null, taskReader: null,
       teams: [{ name: "admin", teamId: "admin:acme.com", repositories: [], souls: [], machines: [], permanentAgents: [], automations: [], operations: [], warmCoordinator: null }],
     },
   });
@@ -86,6 +86,14 @@ const team = (body) => `organization: acme.com\nteams:\n  product: { ${body} }\n
 const withRule = (rule, body) => `rules: { every-agent-answers-to-a-person: ${rule} }\n${team(body)}`;
 const at = (text) => parse(text).problems.map((p) => p.pointer);
 
+test("the switch that lets threads close by themselves is on only when the file says true", () => {
+  for (const [rules, on] of [["threads-close-by-themselves: true", true], ["threads-close-by-themselves: false", false], ["every-agent-answers-to-a-person: true", false]]) {
+    const { definition, problems } = parse(`rules: { ${rules} }\n${team("")}`);
+    assert.deepEqual(problems, []);
+    assert.equal(definition.threadsCloseByThemselves, on, rules);
+  }
+});
+
 for (const [name, text, pointer] of [
   ["no organization", "teams: { admin: {} }\n", ""],
   ["an organization that is not a domain", "organization: Acme.com\nteams: { admin: {} }\n", "/organization"],
@@ -100,6 +108,8 @@ for (const [name, text, pointer] of [
   ["a package that is not pinned", `packages: { oats.okf: newest }\n${team("")}`, "/packages/oats.okf"],
   ["a rule that is not true or false", withRule("maybe", ""), "/rules/every-agent-answers-to-a-person"],
   ["a rule left empty", withRule("", ""), "/rules/every-agent-answers-to-a-person"],
+  ["the threads' rule that is not true or false", `rules: { threads-close-by-themselves: "yes" }\n${team("")}`, "/rules/threads-close-by-themselves"],
+  ["the threads' rule left empty", `rules: { threads-close-by-themselves: }\n${team("")}`, "/rules/threads-close-by-themselves"],
   ["an agent with no owner", team("souls: [s], permanent-agents: { a: { soul: s } }"), "/teams/product/permanent-agents/a"],
   ["an agent with an owner alias", team("souls: [s], permanent-agents: { a: { soul: s, owner: ana } }"), "/teams/product/permanent-agents/a/owner"],
   ["an agent with an owner DID of the wrong byte length", team("souls: [s], permanent-agents: { a: { soul: s, owner: did:aw:111111111111111111111 } }"), "/teams/product/permanent-agents/a/owner"],

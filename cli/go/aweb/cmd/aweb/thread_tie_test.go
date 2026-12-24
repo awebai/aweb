@@ -170,7 +170,7 @@ func TestCheckNewThreadParent(t *testing.T) {
 				c.person = &humanSigningSession{}
 			}
 			asked := false
-			err := checkNewThreadParent(c, tc.parent, func() (bool, error) { asked = true; return tc.isPerson, tc.isErr })
+			err := checkNewThreadParent(t.Context(), c, tc.parent, func() (bool, error) { asked = true; return tc.isPerson, tc.isErr })
 			if tc.want == "error" {
 				if !errors.Is(err, failed) {
 					t.Fatalf("err %v; want the failed check", err)
@@ -183,7 +183,7 @@ func TestCheckNewThreadParent(t *testing.T) {
 			}
 		})
 	}
-	err := checkNewThreadParent(messaging{Home: agentSeat(t, leadRecord())}, "", func() (bool, error) { return true, nil })
+	err := checkNewThreadParent(t.Context(), messaging{Home: agentSeat(t, leadRecord())}, "", func() (bool, error) { return true, nil })
 	var r *refusal
 	if !errors.As(err, &r) || r.exit != 2 || r.message != "Your thread with the person needs its parent: --parent <conversation_id>. Ask your coordinator (kingsley) for it; nothing was sent" {
 		t.Fatalf("the refusal: %+v", err)

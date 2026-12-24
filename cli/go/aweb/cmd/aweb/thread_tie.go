@@ -74,6 +74,18 @@ type agentRecord struct {
 	// TeamTopLevelThreads is the souls of the agent's team whose
 	// `threads.topLevel` is true; nil when nothing is recorded.
 	TeamTopLevelThreads []string `json:"teamTopLevelThreads"`
+	// ParentInstance is the agent that this one works under, and SpawnedBy
+	// the agent whose session started it: "" is none.
+	ParentInstance string `json:"parentInstance"`
+	SpawnedBy      struct {
+		Instance string `json:"instance"`
+	} `json:"spawnedBy"`
+	// ForThread is the thread that the agent was started for. With
+	// OpensThread it opens its own thread under that one.
+	ForThread struct {
+		ConversationID string `json:"conversationId"`
+		OpensThread    bool   `json:"opensThread"`
+	} `json:"forThread"`
 }
 
 // agentRecordOf is the record of the agent whose seat home is home, or nil
@@ -137,12 +149,29 @@ func threadNeedsParentRefusal(coordinators []string) error {
 	return refuse(codeThreadNeedsParent, "Your thread with the person needs its parent: --parent <conversation_id>. Ask your coordinator (%s) for it; nothing was sent", strings.Join(coordinators, ", "))
 }
 
+// ownParentRefusal is threadNeedsParentRefusal that names the parent itself,
+// when the agent was started to open a thread under one, or else the agent's
+// own coordinator: the agent that it works under, or with none the one that
+// started it. An agent that a person started, under nobody, has none: the
+// souls are named.
+func (r *agentRecord) ownParentRefusal(coordinators []string) error {
+	if parent := strings.TrimSpace(r.ForThread.ConversationID); r.ForThread.OpensThread && conversationUUID.MatchString(parent) {
+		return refuse(codeThreadNeedsParent, "Your thread with the person needs its parent, the thread that you were started for: --parent %s; nothing was sent", parent)
+	}
+	own := firstNonEmpty(strings.TrimSpace(r.ParentInstance), strings.TrimSpace(r.SpawnedBy.Instance))
+	if own == "" {
+		return threadNeedsParentRefusal(coordinators)
+	}
+	return refuse(codeThreadNeedsParent, "Your thread with the person needs its parent: --parent <conversation_id>. Ask your coordinator, %s, for it; nothing was sent", own)
+}
+
 // checkNewThreadParent refuses a new thread with the person whose parent is
 // none (parent "" or "none") when the agent's record says that it needs one
 // (agentRecord.coordinators). isPerson tells whether the recipient is the
 // person, and is asked only then: a mail of the person's own session, and of
-// an identity that is its own person, is never refused.
-func checkNewThreadParent(c messaging, parent string, isPerson func() (bool, error)) error {
+// an identity that is its own person, is never refused. Where threads close by
+// themselves the refusal names one agent (ownParentRefusal).
+func checkNewThreadParent(ctx context.Context, c messaging, parent string, isPerson func() (bool, error)) error {
 	if c.person != nil || (parent != "" && parent != "none") {
 		return nil
 	}
@@ -157,6 +186,9 @@ func checkNewThreadParent(c messaging, parent string, isPerson func() (bool, err
 	person, err := isPerson()
 	if err != nil || !person {
 		return err
+	}
+	if threadsClose(ctx, record.folder()) {
+		return record.ownParentRefusal(coordinators)
 	}
 	return threadNeedsParentRefusal(coordinators)
 }
@@ -316,6 +348,13 @@ type statusAgents struct {
 	} `json:"agents"`
 }
 
+// statusHeadsMaxAge lets the framework's status take the newest commit of the
+// organisation's repositories from what this machine saw in the last day, its
+// longest: with no such age it asks each remote, which is most of the read's
+// time, for whether an agent's modules are behind. No row that the client reads
+// says that. The agents, their threads and their state are read now, always.
+const statusHeadsMaxAge = "86400"
+
 // frameworkStatusRows runs the framework's `status --json --dir deployment`
 // and gives its instance rows. The answer is the status itself, `{"agents":
 // [...], ...}`; a refusal is the framework's envelope, `{"ok": false,
@@ -329,7 +368,7 @@ func frameworkStatusRows(ctx context.Context, deployment string) ([]statusRow, e
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.CommandContext(ctx, interpreter.Path, proof.Launcher, "status", "--json", "--dir", deployment)
+	cmd := exec.CommandContext(ctx, interpreter.Path, proof.Launcher, "status", "--json", "--max-age", statusHeadsMaxAge, "--dir", deployment)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	// When the deadline kills it, a process that it started and that still

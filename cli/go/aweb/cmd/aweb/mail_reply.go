@@ -106,6 +106,9 @@ func newMailReplyCmd() *cobra.Command {
 			if err := checkHandLine(ctx, c, text, conversationID); err != nil {
 				return err
 			}
+			if err := checkLineCloses(ctx, c, text, conversationID); err != nil {
+				return err
+			}
 			if err := checkMailStateLine(ctx, c, text, conversationID); err != nil {
 				return err
 			}

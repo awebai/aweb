@@ -129,6 +129,13 @@ below it, reads the organisation from it:
   command that says how an item of the organisation's Task system is now. The
   kernel runs it nowhere: `aweb thread card` and the aweb app do
   (`docs/task-reader.md` in the aweb repository). An aweb that does not know the
+  key refuses the file;
+- `rules: { threads-close-by-themselves: true }` says that a thread between a
+  person and an agent of the organisation is open exactly while something is owed
+  in it, so that no agent closes one or keeps one open by an act of its own. It is
+  `false` without the key. The kernel does nothing by it: the aweb client and the
+  stream bridge read it ("Threads that close by themselves" in
+  `docs/mail-and-chat.md` of the aweb repository). An aweb that does not know the
   key refuses the file.
 
 `aweb spawn` there joins the agent to its team and needs no settings. It checks,

@@ -294,7 +294,7 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 		if err != nil {
 			return messaging{}, err
 		}
-		return messaging{Client: c, Service: service, Home: home, parentStatus: &parentStatus{}}, nil
+		return messaging{Client: c, Service: service, Home: home, personCache: &personIDCache{}, parentStatus: &parentStatus{}}, nil
 	}
 	var keys *standinghome.EncryptionKey
 	keyring := false

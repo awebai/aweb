@@ -145,18 +145,6 @@ type threadMatter struct {
 	points  []threadPoint
 	task    string
 	escaped bool
-	// escape is the agent's newest dropped or moved line, or nil.
-	escape *threadEscape
-}
-
-// threadEscape is a dropped or a moved line of a thread's agent, as a card
-// gives it: Value is the reason, or the conversation that the matter moved to.
-// Holds says that no message of the person came after it (matterOf).
-type threadEscape struct {
-	Line      string `json:"line"`
-	Value     string `json:"value"`
-	MessageID string `json:"message_id"`
-	Holds     bool   `json:"holds"`
 }
 
 // matterOf reads rows, the whole mail of conversationID in the server's order,
@@ -196,12 +184,12 @@ func matterOf(conversationID string, rows []awid.InboxMessage, personID string, 
 				matter.task = value
 			}
 		case "dropped":
-			if reason, ok := droppedLineOf(row.Body); ok {
-				escape, matter.escape = i, &threadEscape{Line: "dropped", Value: reason, MessageID: row.MessageID}
+			if _, ok := droppedLineOf(row.Body); ok {
+				escape = i
 			}
 		case "moved":
 			if target, ok := movedLineOf(row.Body); ok && target != conversationID {
-				escape, matter.escape = i, &threadEscape{Line: "moved", Value: target, MessageID: row.MessageID}
+				escape = i
 			}
 		case "":
 			if points, ok := messageListOf(row.Body); ok {
@@ -211,9 +199,6 @@ func matterOf(conversationID string, rows []awid.InboxMessage, personID string, 
 	}
 	matter.points, _ = pinList(message, update)
 	matter.escaped = escape >= 0 && escape > personSaid
-	if matter.escape != nil {
-		matter.escape.Holds = matter.escaped
-	}
 	return matter
 }
 

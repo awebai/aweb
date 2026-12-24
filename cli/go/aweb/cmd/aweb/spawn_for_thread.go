@@ -482,6 +482,16 @@ func (p forThreadParsed) taskArgs() (args []string, cleanup func(), err error) {
 }
 
 func runSpawnForThread(ctx context.Context, out, errOut io.Writer, p forThreadParsed) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	readCard := readSpawnCard
+	if readCard == nil {
+		readCard = defaultReadSpawnCard
+	}
+	if err := checkSpawnForThread(readCard(ctx, p.conversationID), p); err != nil {
+		return err
+	}
 	framework, err := foregroundFramework()
 	if err != nil {
 		return refuse(codeFrameworkRefused, "%v", err)
@@ -511,9 +521,6 @@ func runSpawnForThread(ctx context.Context, out, errOut io.Writer, p forThreadPa
 		fwArgs = append(fwArgs, "--json")
 	}
 
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	cmd := exec.CommandContext(ctx, interpreter.Path, append([]string{proof.Launcher}, fwArgs...)...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

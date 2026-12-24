@@ -1068,6 +1068,25 @@ func (c *Client) MailConversation(ctx context.Context, conversationID string, li
 }
 
 func (c *Client) MailConversationWithParams(ctx context.Context, p MailConversationParams) (*InboxResponse, error) {
+	out, err := c.UncheckedMailConversation(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	return c.CheckMailConversation(ctx, out, p.KeepUndecryptable)
+}
+
+// CheckMailConversation checks the sender of each mail that
+// UncheckedMailConversation read, and opens the encrypted ones.
+func (c *Client) CheckMailConversation(ctx context.Context, out *InboxResponse, keepUndecryptable bool) (*InboxResponse, error) {
+	c.markAuthenticatedSenderMessages(out)
+	return c.normalizeMailRows(ctx, out, "", keepUndecryptable)
+}
+
+// UncheckedMailConversation is MailConversationWithParams before its checks:
+// the mail as the service sent it. No sender is checked, so it says nothing
+// about who wrote a mail until CheckMailConversation did. It writes no state
+// of the client: several can run at the same time.
+func (c *Client) UncheckedMailConversation(ctx context.Context, p MailConversationParams) (*InboxResponse, error) {
 	conversationID := strings.TrimSpace(p.ConversationID)
 	if conversationID == "" {
 		return nil, errors.New("aweb: conversation_id is required")
@@ -1089,8 +1108,7 @@ func (c *Client) MailConversationWithParams(ctx context.Context, p MailConversat
 	if err := c.Get(ctx, path, &out); err != nil {
 		return nil, err
 	}
-	c.markAuthenticatedSenderMessages(&out)
-	return c.normalizeMailRows(ctx, &out, "", p.KeepUndecryptable)
+	return &out, nil
 }
 
 // Message returns one exact message when the authenticated identity is either

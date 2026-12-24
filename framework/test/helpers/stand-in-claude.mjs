@@ -8,7 +8,8 @@
 // comes after `initAfter` ms, as a line that the bridge has not read yet. In such a turn,
 // `{ absorb: true }` is where Claude takes a message that came meanwhile, in the middle of the
 // turn, as it does at a tool's result. `{ hook: <input> }` runs the settings' hook for the input's
-// event, as Claude does after a call, and records what it adds to the context (hooks.jsonl). With the file
+// event, as Claude does after a call, and records what it adds to the context (hooks.jsonl).
+// `{ drafted: <kind> }` waits until the bridge sent a draft of that kind (10 s at most). With the file
 // `linger-on-term`, a SIGTERM lets the turn that runs end before Claude does.
 export const CLAUDE = `#!${process.execPath}
 const { appendFileSync, existsSync, readFileSync } = require("node:fs");
@@ -34,6 +35,10 @@ const run = async (steps) => {
   for (const step of steps) {
     if (step.wait) await sleep(step.wait);
     else if (step.fails) failed = true;
+    else if (step.drafted) {
+      const sent = () => existsSync(dir + "/drafts.jsonl") && readFileSync(dir + "/drafts.jsonl", "utf8").includes('"kind":"' + step.drafted + '"');
+      for (let tries = 0; tries < 1000 && !sent(); tries++) await sleep(10);
+    }
     else if (step.hook) {
       const settings = JSON.parse(process.argv[process.argv.lastIndexOf("--settings") + 1]);
       const ran = require("node:child_process").spawnSync("/bin/sh", ["-c", settings.hooks[step.hook.hook_event_name][0].hooks[0].command], { encoding: "utf8", input: JSON.stringify(step.hook) });

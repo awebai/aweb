@@ -28,13 +28,22 @@ func TestReadTask(t *testing.T) {
 	t.Setenv("TZ", "UTC")
 	said := filepath.Join(t.TempDir(), "said")
 	reader := taskReaderScript(t, `echo "$* $PWD ${OATS_INSTANCE-none} $TZ" > `+said+`
-echo '{"kind":"task","name":"Fix the count","state":"waiting","waitsForPerson":true,"reason":"Your look","steps":[],"more":1}'
+echo '{"kind":"task","name":"Fix the count","state":"waiting","waitsForPerson":true,"reason":"Your look","steps":[{"name":"Find it","state":"done"},{"name":"Mend it","state":"in_progress","info":null},{"name":"Show it","state":"in_progress"}],"more":1}'
 `)
 	reason := "Your look"
 	want := &taskItem{Kind: "task", Name: "Fix the count", State: "waiting", WaitsForPerson: true, Reason: &reason}
 	got, err := readTask(t.Context(), reader, "task-1")
-	if err != nil || !reflect.DeepEqual(got, want) {
+	if err != nil || got == nil {
 		t.Fatalf("readTask = %+v, %v; want %+v", got, err, want)
+	}
+	if step := got.step(); step == nil || *step != "Mend it" {
+		t.Errorf("the step in progress = %v; want the first one, Mend it", step)
+	}
+	if got.Steps = nil; !reflect.DeepEqual(got, want) {
+		t.Fatalf("readTask = %+v; want %+v", got, want)
+	}
+	if step := got.step(); step != nil {
+		t.Errorf("the step of an item with none = %q", *step)
 	}
 	if ran, err := os.ReadFile(said); err != nil || string(ran) != "acme task-1 --json / none UTC\n" {
 		t.Fatalf("the reader ran as %q, %v", ran, err)

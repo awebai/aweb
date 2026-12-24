@@ -339,7 +339,7 @@ func TestWalkChildren(t *testing.T) {
 		var answer mailThreadsAnswer
 		for _, item := range page.Conversations {
 			reads = append(reads, item.ConversationID)
-			answer.Conversations = append(answer.Conversations, mailThreadItem{item, threads[item.ConversationID]})
+			answer.Conversations = append(answer.Conversations, mailThreadItem{ConversationItem: item, Thread: threads[item.ConversationID]})
 		}
 		return answer, nil
 	}

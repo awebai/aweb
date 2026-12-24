@@ -58,6 +58,8 @@ type upgradePlanResult struct {
 	// TopLevelThreads is the home's record of feature top-level-threads that
 	// the upgrade writes, when it is not what the soul says.
 	TopLevelThreads *upgradeThreadsPlan `json:"topLevelThreads"`
+	// ThreadStays is the same for the home's record of feature thread-stays.
+	ThreadStays *upgradeThreadsPlan `json:"threadStays"`
 	// TeamTopLevelThreads is the home's record of the souls of its team that
 	// hold top-level threads (teamTopLevelThreads), when the upgrade writes
 	// another one.
@@ -219,7 +221,7 @@ func (p *upgradePlanResult) hasChanges() bool {
 	if p == nil {
 		return false
 	}
-	return len(p.Modules) > 0 || len(p.Added) > 0 || len(p.Removed) > 0 || (p.Soul != nil && p.Soul.Moved) || p.TopLevelThreads != nil || p.TeamTopLevelThreads != nil
+	return len(p.Modules) > 0 || len(p.Added) > 0 || len(p.Removed) > 0 || (p.Soul != nil && p.Soul.Moved) || p.TopLevelThreads != nil || p.ThreadStays != nil || p.TeamTopLevelThreads != nil
 }
 
 type refreshStep struct {
@@ -784,6 +786,9 @@ func summarizePlanChanges(p *upgradePlanResult) string {
 	if p.TopLevelThreads != nil {
 		parts = append(parts, "top-level threads recorded")
 	}
+	if p.ThreadStays != nil {
+		parts = append(parts, "thread stays recorded")
+	}
 	if p.TeamTopLevelThreads != nil {
 		parts = append(parts, "team's top-level threads recorded")
 	}
@@ -851,6 +856,9 @@ func writeRefreshPlanText(out io.Writer, agent string, p *upgradePlanResult) {
 	}
 	if p.TopLevelThreads != nil {
 		fmt.Fprintf(out, "  top-level threads: %s → %s\n", recordedThreads(p.TopLevelThreads.From), recordedThreads(p.TopLevelThreads.To))
+	}
+	if p.ThreadStays != nil {
+		fmt.Fprintf(out, "  thread stays: %s → %s\n", recordedThreads(p.ThreadStays.From), recordedThreads(p.ThreadStays.To))
 	}
 	if p.TeamTopLevelThreads != nil {
 		fmt.Fprintf(out, "  team's top-level threads: %s → %s\n", recordedTeamThreads(p.TeamTopLevelThreads.From), recordedTeamThreads(p.TeamTopLevelThreads.To))

@@ -78,7 +78,7 @@ import {
 } from "./upgrade-state.mjs";
 import * as remote from "./remote.mjs";
 import { hookCommandLine } from "./stable-node.mjs";
-import { declaredTopLevelThreads, recordedTopLevelThreads, withTopLevelThreads } from "./top-level-threads.mjs";
+import { declaredTopLevelThreads, recordedTopLevelThreads, threadStays, withTopLevelThreads } from "./top-level-threads.mjs";
 import { recordedTeamTopLevelThreads, sameTeamTopLevelThreads, teamTopLevelThreadsOf, withTeamTopLevelThreads } from "./team-souls.mjs";
 import { parseConfigData } from "./config-data.mjs";
 import { MESSAGING } from "./organisation.mjs";
@@ -697,6 +697,8 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
       // Feature top-level-threads: what the record must say after this upgrade (true, false, or null for no
       // record), or undefined when this upgrade does not decide it (no --members, and no undo).
       threadsTarget,
+      // The same for the record of feature thread-stays (threadStays).
+      staysTarget,
       // The same for the record of the team's souls that may hold top-level threads (teamTopLevelThreads):
       // the list, null for no record, or undefined when this upgrade does not decide it (no --members and
       // no undo, or a soul of the team that could not be read: the record stays as it is).
@@ -786,9 +788,12 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
           moved: soulEntry.commit !== soulMeta.commit,
         };
         threadsTarget = declaredTopLevelThreads(soulEntry.definition);
+        staysTarget = threadStays.declared(soulEntry.definition);
       } else {
-        // A package soul does not move here: the record is its soul's at the recorded commit.
-        threadsTarget = await recordedSoulTopLevelThreads(name, soulMeta, opts.remoteOptions);
+        // A package soul does not move here: the records are its soul's at the recorded commit.
+        const definition = await recordedSoulDefinition(name, soulMeta, opts.remoteOptions);
+        threadsTarget = declaredTopLevelThreads(definition);
+        staysTarget = threadStays.declared(definition);
       }
     }
     const ids = [
@@ -1238,15 +1243,18 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
           moved: true,
         };
       }
-      // An undo restores the previous home's record of top-level threads, a missing one included, and its
-      // record of the team's souls that may hold them.
+      // An undo restores the previous home's records of top-level threads and of a thread that stays, a
+      // missing one included, and its record of the team's souls that may hold top-level threads.
       threadsTarget = recordedTopLevelThreads(prevHome.meta);
+      staysTarget = threadStays.recorded(prevHome.meta);
       teamThreadsTarget = recordedTeamTopLevelThreads(prevHome.meta);
     }
-    // Feature top-level-threads: a record that is not what this upgrade decides is a change of its own,
-    // so `aweb refresh` writes it also when nothing else moves.
+    // Features top-level-threads and thread-stays: a record that is not what this upgrade decides is a
+    // change of its own, so `aweb refresh` writes it also when nothing else moves.
     const threadsNow = recordedTopLevelThreads(meta);
     const threadsPlan = threadsTarget !== undefined && threadsTarget !== threadsNow ? { from: threadsNow, to: threadsTarget } : null;
+    const staysNow = threadStays.recorded(meta);
+    const staysPlan = staysTarget !== undefined && staysTarget !== staysNow ? { from: staysNow, to: staysTarget } : null;
     const teamThreadsNow = recordedTeamTopLevelThreads(meta);
     const teamThreadsPlan = teamThreadsTarget !== undefined && !sameTeamTopLevelThreads(teamThreadsTarget, teamThreadsNow) ? { from: teamThreadsNow, to: teamThreadsTarget } : null;
     const hasChanges =
@@ -1255,6 +1263,7 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
       removed.length > 0 ||
       soulPlan?.moved === true ||
       threadsPlan !== null ||
+      staysPlan !== null ||
       teamThreadsPlan !== null;
     if (opts.undo && !hasChanges)
       throw fail(
@@ -1378,6 +1387,7 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
       moving,
       ...(includeMemberFields ? { added, removed, soul: soulPlan } : {}),
       ...(threadsPlan ? { topLevelThreads: threadsPlan } : {}),
+      ...(staysPlan ? { threadStays: staysPlan } : {}),
       ...(teamThreadsPlan ? { teamTopLevelThreads: teamThreadsPlan } : {}),
       kept,
       lock,
@@ -1394,6 +1404,7 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
       modules: moving,
       ...(includeMemberFields ? { added, removed, soul: soulPlan } : {}),
       ...(threadsPlan ? { topLevelThreads: threadsPlan } : {}),
+      ...(staysPlan ? { threadStays: staysPlan } : {}),
       ...(teamThreadsPlan ? { teamTopLevelThreads: teamThreadsPlan } : {}),
       kept,
       memberDrift,
@@ -1411,6 +1422,7 @@ async function prepare(ctx, root, name, opts, { own = false, planOnly = false } 
       targetSoul: soulPlan?.moved ? soul : null,
       prevHomeSoul: opts.undo && soulPlan?.moved ? prevHome?.meta?.workspace?.soul ?? null : null,
       threadsPlan,
+      staysPlan,
       teamThreadsPlan,
       blocks,
       workBriefing,
@@ -1433,19 +1445,17 @@ export async function planUpgrade(ctx, root, name, opts = {}) {
   }
 }
 
-/** Feature top-level-threads: what the soul a home records (`meta.workspace.soul`: a package soul, which
- *  `--members` does not move) says in `threads.topLevel` (true, false, or null without the key), from its
- *  soul.yaml at the recorded commit: the file whose AGENTS.md the upgrade reads. A file that cannot be read
- *  or parsed is E_UPGRADE_SOUL. */
-async function recordedSoulTopLevelThreads(name, soul, remoteOptions) {
+/** Features top-level-threads and thread-stays: the definition of the soul that a home records
+ *  (`meta.workspace.soul`: a package soul, which `--members` does not move), from its soul.yaml at the
+ *  recorded commit: the file whose AGENTS.md the upgrade reads. A file that cannot be read or parsed is
+ *  E_UPGRADE_SOUL. */
+async function recordedSoulDefinition(name, soul, remoteOptions) {
   const file = `${soul.package?.path}/soul.yaml`;
   let bytes;
   try { ({ bytes } = await remote.readRemoteFile(refForKey(soul.repoKey), soul.commit, file, remoteOptions)); }
   catch { throw fail("E_UPGRADE_SOUL", `${name}'s soul.yaml cannot be read at recorded commit ${soul.commit}; restore access to that commit or respawn`); }
-  let definition;
-  try { definition = parseConfigData(bytes, { format: "yaml" }).value; }
+  try { return parseConfigData(bytes, { format: "yaml" }).value; }
   catch (e) { throw fail("E_UPGRADE_SOUL", `${name}'s soul.yaml at recorded commit ${soul.commit} cannot be read as YAML: ${e.message}`); }
-  return declaredTopLevelThreads(definition);
 }
 function derivedMetadata(p, tx, receipt) {
   const { meta, resolution, home } = p,
@@ -1676,8 +1686,12 @@ function derivedMetadata(p, tx, receipt) {
       }
     : meta.workspace;
   return {
-    // Feature top-level-threads: the records this upgrade decided, else the home's as they are.
-    ...((m) => (p.teamThreadsPlan ? withTeamTopLevelThreads(m, p.teamThreadsPlan.to) : m))(p.threadsPlan ? withTopLevelThreads(meta, p.threadsPlan.to) : meta),
+    // Features top-level-threads and thread-stays: the records this upgrade decided, else the home's as they are.
+    ...[
+      [p.threadsPlan, withTopLevelThreads],
+      [p.staysPlan, threadStays.with],
+      [p.teamThreadsPlan, withTeamTopLevelThreads],
+    ].reduce((record, [change, write]) => (change ? write(record, change.to) : record), meta),
     workspace,
     modules,
     providers: clone(resolution.payloads ?? meta.providers ?? {}),
@@ -2180,6 +2194,7 @@ export async function applyUpgrade(ctx, root, name, opts = {}) {
         (p.plan.removed?.length > 0) ||
         p.plan.soul?.moved === true ||
         p.plan.topLevelThreads !== undefined ||
+        p.plan.threadStays !== undefined ||
         p.plan.teamTopLevelThreads !== undefined;
       const memberFields = {
         ...(p.plan.members ? { members: true } : {}),
@@ -2187,6 +2202,7 @@ export async function applyUpgrade(ctx, root, name, opts = {}) {
         ...(p.plan.removed !== undefined ? { removed: p.plan.removed } : {}),
         ...(p.plan.soul !== undefined ? { soul: p.plan.soul } : {}),
         ...(p.plan.topLevelThreads !== undefined ? { topLevelThreads: p.plan.topLevelThreads } : {}),
+        ...(p.plan.threadStays !== undefined ? { threadStays: p.plan.threadStays } : {}),
         ...(p.plan.teamTopLevelThreads !== undefined ? { teamTopLevelThreads: p.plan.teamTopLevelThreads } : {}),
       };
       if (!hasChanges) {

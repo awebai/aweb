@@ -1617,8 +1617,9 @@ async function instanceUpgradeCmd(name, bail) {
       if (result.soul.moved) console.log(`  soul ${result.soul.name}: ${result.soul.from.commit.slice(0,12)} → ${result.soul.to.commit.slice(0,12)}`);
       else if (planOnly) console.log(`  soul ${result.soul.name}: current (${result.soul.to.commit.slice(0,12)})`);
     }
-    // Feature top-level-threads: the home's record, set to its soul's value (or restored by an undo).
+    // Features top-level-threads and thread-stays: the home's record, set to its soul's value (or restored by an undo).
     if (result.topLevelThreads) { const said = (v) => (v === null ? "not recorded" : String(v)); console.log(`  top-level threads: ${said(result.topLevelThreads.from)} → ${said(result.topLevelThreads.to)}`); }
+    if (result.threadStays) { const said = (v) => (v === null ? "not recorded" : String(v)); console.log(`  thread stays: ${said(result.threadStays.from)} → ${said(result.threadStays.to)}`); }
     if (result.teamTopLevelThreads) { const said = (v) => (v === null ? "not recorded" : v.length ? v.join(", ") : "none"); console.log(`  team's top-level threads: ${said(result.teamTopLevelThreads.from)} → ${said(result.teamTopLevelThreads.to)}`); }
     for (const row of result.kept || []) console.log(`  ${row.capability}: kept (${row.reason})`);
     for (const row of result.memberDrift || []) console.log(`  ${row.module}: member drift (${row.reason || row.status}); respawn to move it`);

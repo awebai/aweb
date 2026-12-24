@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"strings"
+	"sync"
 
 	"github.com/awebai/aw/aweb/awid"
 )
@@ -14,6 +15,9 @@ import (
 // commands that inspect multiple threads or re-read a thread call executeWho
 // at most once.
 type personIDCache struct {
+	// lock is held while the person is read, so that a command can ask for
+	// them beside its other reads.
+	lock sync.Mutex
 	done bool
 	id   string
 }
@@ -81,6 +85,8 @@ func filterVisibleMessages(messages []awid.InboxMessage, isLine func(awid.InboxM
 // (for example, mail ask after executeWho).
 func (m messaging) setPersonID(id string) {
 	if m.personCache != nil {
+		m.personCache.lock.Lock()
+		defer m.personCache.lock.Unlock()
 		m.personCache.done = true
 		m.personCache.id = strings.TrimSpace(id)
 	}
@@ -93,8 +99,12 @@ func (m messaging) threadPersonID(ctx context.Context) string {
 	if m.person != nil {
 		return m.identity().id()
 	}
-	if m.personCache != nil && m.personCache.done {
-		return m.personCache.id
+	if m.personCache != nil {
+		m.personCache.lock.Lock()
+		defer m.personCache.lock.Unlock()
+		if m.personCache.done {
+			return m.personCache.id
+		}
 	}
 	id := ""
 	if m.Home.Root != "" {

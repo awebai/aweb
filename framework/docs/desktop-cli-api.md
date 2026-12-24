@@ -206,6 +206,7 @@ see the [official catalog](official-catalog.md) for current pins.
 | `spawn-team` | `oats spawn <soul> --team <label>`: one of the soul's teams chosen for the start, its default and only team, bound by the confirmed decision (`effective.team`) and by an idempotency key ([A start's chosen team](workspaces.md#a-souls-default-team-and-its-teams)); `teamChoiceLost` on `oats inspect --home` and the readiness item `team-choice-lost` when the chosen team is no longer offered. Gate on the probe: an older kernel refuses `--team`. A routed spawn with `--team` needs the host's feature (`E_REMOTE_INCOMPATIBLE`, nothing sent) | |
 | `top-level-threads` | a soul's `threads: { topLevel: true \| false }` ([souls-and-instances.md](souls-and-instances.md)): whether an agent of it may hold top-level threads with the person; a soul without the key says nothing (not known). Recorded in the home at spawn only when the soul has the key; `oats instance upgrade --members` writes the soul's value whenever the record is not it, or takes the record away when the soul has no key (its plan's `topLevelThreads: {from, to}`, null for no record); `topLevelThreads`, the record, on an `oats status --json` instance row, absent for a home without a record ([the row](#row-top-level-threads)); `topLevelThreads`, the soul's value, on an `oats souls --json` soul row whose soul has the key. Gate on the probe: an older kernel refuses the key and its rows have no `topLevelThreads` | |
 | `thread-tie` | an agent tied to the thread it works for, and its live state on a status row. `oats spawn --for-thread <conversation_id>` with `--thread-title <title>` (the agent opens its own thread under that one) or `--doing <what it does there>` (it works for that thread and opens none), and with `--doing` only `--for-task <slug>`, records the tie in the home, kept for the agent's life ([A spawn tied to a thread](#a-spawn-tied-to-a-thread)); `forThread`, the checked record or `null`, and `liveState` (`working`, `idle`, `stopped`, `failed`, or `null` for not known) on every `oats status --json` instance row ([the rows](#row-for-thread)). A spawn in an organisation's directory also records `teamTopLevelThreads`, the souls of the agent's team that say `threads.topLevel: true`, and `oats instance upgrade --members` writes it again when it changed (its plan's `teamTopLevelThreads: {from, to}`). Gate on the probe: an older kernel refuses the four flags (`E_BAD_ARGS`) and its rows have neither key. A routed spawn with one of them needs the host's feature (`E_REMOTE_INCOMPATIBLE`, nothing sent) | |
+| `thread-stays` | a soul's `threads: { stays: true \| false }` ([souls-and-instances.md](souls-and-instances.md)): whether an app keeps one thread of an agent of it with the person in its list when nothing is owed in it; without the key it does not. Recorded at spawn, and written by `oats instance upgrade --members` (its plan's `threadStays: {from, to}`, null for no record), as `topLevelThreads` is; `threadStays`, the record, on an `oats status --json` instance row, absent for a home without one ([the row](#row-thread-stays)). Gate on the probe: an older kernel refuses the key and its rows have no `threadStays` | |
 
 Payload-only integers, never in the probe: `onboardApi: 2`, `syncApi: 1`,
 `workspaceStatusApi: 1`, `capabilitiesApi: 1`, the `oats souls` document's
@@ -4468,6 +4469,16 @@ its absence.
   `true`, which it reads from the home's `teamTopLevelThreads`
   ([A spawn tied to a thread](#a-spawn-tied-to-a-thread)). The text rows do
   not show it.
+- <a id="row-thread-stays"></a>**`threadStays`** (feature `thread-stays`):
+  `true` when the instance's soul says that one of its threads with the person
+  stays in an app's list also when nothing is owed in it
+  (`threads: { stays: true }`), `false` when it says that none does: the home's
+  record in `instance.json`, written and refreshed as `topLevelThreads` is. A
+  home without the record, or whose record is not a boolean, has no
+  `threadStays` key on its row, which an app takes as `false`. The kernel does
+  nothing by it; the stream bridge reads the record, and tells such an agent no
+  closing line ([aweb.messaging](aweb-messaging.md#the-stream-form)). The text
+  rows do not show it.
 - <a id="row-for-thread"></a>**`forThread`** (feature `thread-tie`): the
   thread the agent works for, as its spawn's `--for-thread` recorded it
   ([A spawn tied to a thread](#a-spawn-tied-to-a-thread)):

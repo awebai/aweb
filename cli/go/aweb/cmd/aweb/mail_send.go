@@ -157,6 +157,9 @@ func newMailSendCmd() *cobra.Command {
 					return err
 				}
 			}
+			if err := checkLineCloses(ctx, c, text, into); err != nil {
+				return err
+			}
 			if err := checkMailStateLine(ctx, c, text, into); err != nil {
 				return err
 			}
@@ -194,7 +197,7 @@ func newMailSendCmd() *cobra.Command {
 				// A new thread with the person has its parent from its
 				// first mail, when the agent's record says so
 				// (docs/mail-and-chat.md, "A new thread with the person").
-				if err := checkNewThreadParent(c, parent, func() (bool, error) {
+				if err := checkNewThreadParent(ctx, c, parent, func() (bool, error) {
 					return newThreadIsWithPerson(ctx, c, req)
 				}); err != nil {
 					return err

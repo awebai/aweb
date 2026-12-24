@@ -175,6 +175,8 @@ scripts/thread-scenarios.sh --aweb <aweb executable> \
   | Check (scenario 14) | Covered by |
   |---|---|
   | An open question, a Task in progress, an agent that runs and an open child are owed, and at their end nothing is | `TestThreadCardOnTheService` (`thread_card_test.go`) |
+  | Where threads close by themselves: an agent's resolve, waiting state and idle state in a thread with its person are refused with what is owed, a start for a closed thread is refused, and the thread closes when nothing is owed | `TestThreadsCloseOnTheService` (`threads_close_test.go`) |
+  | There, the stream bridge gives the thread's card with a mail of the person, and one line when the thread closes | `TestStreamBridgeWhereThreadsCloseOnTheRealStack` (`stream_bridge_closing_test.go`) |
 - **A check that the client cannot do is a `FAIL`,** not a skip, with the
   client's own words.
 - **`NEEDS-PERSON` is a third state.** `mail ask` asks only the person the

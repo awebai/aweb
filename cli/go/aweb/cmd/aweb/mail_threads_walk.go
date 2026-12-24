@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/url"
 	"strings"
-	"sync"
 
 	"github.com/awebai/aw/aweb/awid"
 )
@@ -132,20 +131,10 @@ type newestRead struct {
 // the answer.
 func readNewestSideBySide(ctx context.Context, c messaging, rows []*awid.ConversationItem, which []int, personID string) []newestRead {
 	reads := make([]newestRead, len(rows))
-	slots := make(chan struct{}, threadNewestReads)
-	var wg sync.WaitGroup
-	for _, i := range which {
-		slots <- struct{}{}
-		wg.Add(1)
-		go func() {
-			defer func() {
-				<-slots
-				wg.Done()
-			}()
-			reads[i].rows, reads[i].ok = readLastMessageRows(ctx, c, rows[i].ConversationID, personID)
-		}()
-	}
-	wg.Wait()
+	sideBySide(len(which), threadNewestReads, func(n int) {
+		i := which[n]
+		reads[i].rows, reads[i].ok = readLastMessageRows(ctx, c, rows[i].ConversationID, personID)
+	})
 	return reads
 }
 

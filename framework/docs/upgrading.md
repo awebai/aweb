@@ -160,7 +160,9 @@ when that soul has no `threads.topLevel`: the plan's
 `topLevelThreads: {from, to}`, null for no record. That
 alone is a change, so a home spawned before the feature gets its record from
 `aweb refresh` when nothing else moves; an undo restores the previous home's
-record, or its lack of one. In an organisation directory it also writes
+record, or its lack of one. The record of `threads.stays` (feature
+`thread-stays`, `instance.json` `threadStays`) goes by the same rules: the
+plan's `threadStays: {from, to}`. In an organisation directory it also writes
 the record of the souls of the home's team that may hold top-level threads
 (feature `thread-tie`, `instance.json` `teamTopLevelThreads`: the sorted
 names of the souls the team offers whose `threads.topLevel` is `true`, `[]`

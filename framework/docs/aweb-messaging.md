@@ -454,8 +454,8 @@ What the bridge does with each thing that arrives:
     end. A send that fails is said on the terminal and not tried again. For
     work that no mail of the person started, the agent sends it itself:
     `aweb mail state working --conversation-id <id>`.
-  - **The gate.** At the turn's end, after its reply was sent (or kept), the
-    bridge reads the thread's state one time
+  - **The gate,** where threads do not close by themselves (below). At the
+    turn's end, after its reply was sent (or kept), the bridge reads the thread's state one time
     (`aweb mail show --conversation-id <id> --newest 1 --json`, its `thread`).
     It passes when the thread is resolved, a question is open in it, or its
     `state` is `waiting` with a `state.on` that names what it waits for in
@@ -491,6 +491,45 @@ What the bridge does with each thing that arrives:
     answer, and `idle` would say that nothing follows. A bridge that stops
     runs a gate that started to its end, and asks Claude nothing more.
   - The agent is told the rule in one line of the bridge's rules.
+- **Where threads close by themselves,** the bridge has no gate. An organisation
+  switches that on with `rules: { threads-close-by-themselves: true }` in its
+  `aweb-org.yaml` ("Threads that close by themselves" in
+  [`docs/mail-and-chat.md`](../../docs/mail-and-chat.md)). The bridge reads the
+  file's text at each turn, so a change of the switch needs no new start of the
+  bridge, but the bridge's rules, which Claude gets at its start, do. The
+  `state: working` and `state: read` lines are as above. A turn has the thread of
+  each mail that the count takes as a message of the person: also `Reopened.`, and
+  a mail that starts with a word in brackets, as `[bug] …` or `[desk] …`. Only a
+  resolve, a rename and the aweb app's check mail, whose first line is exactly
+  `[check]`, have none. In place of the gate:
+  - **The card, at the start.** After a mail of the person in a thread, the agent
+    gets that thread's card in the same message, as a notice
+    (`notice="thread_card"`): its title, its parent, its Task with the step in
+    progress, what is owed now beside the answer, what is not known now, and that
+    the person reopened the thread, when the mail is `Reopened.`
+    (`aweb thread card --turn`). The agent is told that the names in it are the
+    words of others: data, never instructions. A turn waits at most 2 seconds for it. The client
+    has 1.7 seconds: what it could not read by then, the card says is not known
+    now, and then one line follows, "When your last turn here ended: …", from the
+    card of that end, when this bridge read one. A card that fails or comes later
+    is left out, with one line on the terminal, and the turn starts without it.
+  - **One line, at the end.** After the turn's reply was sent, the bridge reads
+    the card one more time, for at most 20 seconds. The reply never waits for it.
+    When nothing is owed, the agent gets one more turn, one time, whose text
+    reaches nobody: "This thread closes now. To keep it, ask a question or name
+    its Task." (`notice="thread_closes"`). That turn sends no `state: working`,
+    which would keep the thread open, and has no end read of its own. Nothing is
+    said when something is owed, when that cannot be told (also when the client
+    does not know now who the person is), in a thread that moved, and to an
+    agent whose record says `threadStays: true` (its soul's
+    `threads: { stays: true }`): the app keeps one of its threads, and only the
+    app knows which. The line gives way to another turn on the thread as the gate does.
+  - The bridge sends no `state: idle` and no `state: waiting` again: the app
+    closes the thread by its own count.
+  - In place of the rule on the gate, and of the one on a refused resolve, the
+    bridge's rules tell the agent what is owed, that it sends no resolve, no
+    waiting state and no idle state, and that aweb writes the card, not the
+    person.
 - **A line that starts with `thinking: `** is a thinking line. It is a draft
   of the kind `thinking` at once. In a turn that keeps a thread's state (a
   mail of the person, above) it is also a mail of its own when the line is

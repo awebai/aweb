@@ -1386,6 +1386,7 @@ scenario_14() {
   eq "the card's title" "$s" "$(q get "$CARD" title)" "$c"
   eq "nothing is owed in a thread with no question, Task, point, agent or child" "[]" "$(q get "$CARD" owed)" "$c"
   eq "nothing that the card cannot tell" "[]" "$(q get "$CARD" cannot_tell)" "$c"
+  eq "a thread in which nothing is owed is not open" "false" "$(q get "$CARD" open)" "$c"
 
   list=$'points: One to go\n<items boxes>\n<item>One</item>\n<item done>Two</item>\n</items>'
   send_in "$c" "$list"
@@ -1394,6 +1395,7 @@ scenario_14() {
   n0=$(q msgcount "$SHOW")
   card_of "$c"
   eq "the open point is owed" '[{"kind": "point", "name": "One"}]' "$(q get "$CARD" owed)" "$c"
+  eq "a thread in which a point is owed is open" "true" "$(q get "$CARD" open)" "$c"
   as_a thread card --conversation-id "$c"
   ok "the card's text says what is owed" "$(grep -qF -- '- the point One' <<<"$OUT" && echo 1 || echo 0)" "the client: $(words)" "$c"
   show_json A "$c"
@@ -1407,6 +1409,10 @@ scenario_14() {
   eq "the card's Task" "scratch-$RUN" "$(q get "$CARD" task.item)" "$c"
   eq "the Task was not read as an item" "" "$(q get "$CARD" task.state)" "$c"
   covered "an open question, a Task in progress, an agent that runs and an open child are owed, and at their end nothing is" "cli/go/aweb/cmd/aweb/thread_card_test.go, TestThreadCardOnTheService"
+  # The switch is in the organisation's own file, and it changes only threads with the person: the
+  # script changes no file and sends nothing to a person.
+  covered "where threads close by themselves, an agent's resolve, waiting state and idle state in a thread with its person are refused with what is owed, a start for a closed thread is refused, and the thread closes when nothing is owed" "cli/go/aweb/cmd/aweb/threads_close_test.go, TestThreadsCloseOnTheService"
+  covered "where threads close by themselves, the stream bridge gives the thread's card with a mail of the person, and one line when the thread closes" "cli/go/aweb/cmd/aweb/stream_bridge_closing_test.go, TestStreamBridgeWhereThreadsCloseOnTheRealStack"
 }
 
 # --- The run ---------------------------------------------------------------------------------------
