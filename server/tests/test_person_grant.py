@@ -167,6 +167,9 @@ async def test_a_persons_grant_sends_nothing_and_does_no_organisation_act(privac
         ("POST", "/v1/apps/install", {**app, "granted_scopes": []}),
         ("POST", "/v1/apps/requests", {**app, "requested_scopes": []}),
         ("PATCH", "/v1/agents/me/inbound-mode", {"inbound_mode": "open"}),
+        # Preparing a send, and reading what one gave, need a send scope.
+        ("POST", "/v1/messaging/prepare", {}),
+        ("GET", "/v1/messaging/ingress-results/n/k?input_hash=h", None),
     ):
         refused = await grant.request(method, path, payload)
         assert refused.status_code == 403, (path, refused.status_code, refused.text)
