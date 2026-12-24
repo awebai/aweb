@@ -525,7 +525,7 @@ func TestOrgCreateGivesAPersonWithTheirOwnKeyTheirOrganizationsDirectory(t *test
 	held["custody"] = "service"
 	issuer.organizations = []map[string]any{held}
 	refused := canonicalDir(t)
-	if exit, said := create(refused); exit == 0 || !strings.Contains(said, "another person or custody") {
+	if exit, said := create(refused); exit == 0 || !strings.Contains(said, "that person's key is kept elsewhere") {
 		t.Fatalf("an organization listed in another custody: exit %d\n%s", exit, said)
 	}
 	if _, err := os.Stat(filepath.Join(refused, "aweb-org.yaml")); !os.IsNotExist(err) {
