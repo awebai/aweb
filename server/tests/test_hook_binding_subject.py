@@ -69,7 +69,7 @@ def hooked_manifest(origin, **app_changes) -> bytes:
 async def _installed(env, origin, *, identity=True):
     """The app installed from the origin's manifest: its two pending bindings."""
     origin.publish(hooked_manifest(origin))
-    fetched = await origin.fetcher.fetch(origin.url)
+    fetched = await origin.fetcher.fetch(origin.url)  # nonliteral-call: HTTP, not SQL
     await seed_pending_installation(
         env.db,
         team_id=TEAM,
@@ -136,10 +136,12 @@ async def test_activation_is_refused_when_the_row_differs_from_the_manifest(
     env, origin
 ):
     registration, production = await _installed(env, origin)
+    # unreachable-state: a binding row is written from its manifest; one that differs under the same digest has no product path.
     await env.db.execute(
         "UPDATE {{tables.app_hook_bindings}} SET path = '/v1/other' WHERE binding_id = $1",
         registration.binding_id,
     )
+    # unreachable-state: a binding row is written from its manifest; one that differs under the same digest has no product path.
     await env.db.execute(
         "UPDATE {{tables.app_hook_bindings}} SET reads = ARRAY['workspace-list'] WHERE binding_id = $1",
         production.binding_id,
