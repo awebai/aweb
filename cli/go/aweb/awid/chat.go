@@ -328,7 +328,7 @@ func (c *Client) prepareE2EEChatCreate(ctx context.Context, payload *ChatCreateS
 	if err != nil {
 		return err
 	}
-	if err := refuseCustodialRecipients(recipients, time.Now().UTC()); err != nil {
+	if err := refuseCustodialRecipients(recipients, time.Now().UTC(), false); err != nil {
 		return err
 	}
 	messageID, err := GenerateUUID4()
@@ -411,7 +411,7 @@ func (c *Client) prepareE2EEChatSend(ctx context.Context, sessionID string, payl
 		payload.EncryptE2EE = false
 		return nil
 	}
-	if err := refuseCustodialRecipients(recipients, now); err != nil {
+	if err := refuseCustodialRecipients(recipients, now, false); err != nil {
 		return err
 	}
 	messageID, err := GenerateUUID4()

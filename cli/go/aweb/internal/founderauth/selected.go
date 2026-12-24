@@ -2,6 +2,8 @@ package founderauth
 
 import (
 	"context"
+	"crypto/ecdh"
+	"crypto/ed25519"
 	"fmt"
 	"sync"
 
@@ -92,22 +94,38 @@ func openSelectedPerson(ctx context.Context, selection personlocal.Selection) (P
 		}
 	}
 	signer := PersonSigner{ID: p.ID(), DIDKey: p.Key(), Domain: p.state.IssuerDomain, Registry: p.state.Registry, Chain: chain.Bundle(), RecordDir: dir, Close: close}
-	signer.Sign = func(raw []byte, description string) (string, []byte, error) {
+	// withKey runs use with the person's key, while the command goes on and
+	// the person's record still matches the original sign-in.
+	withKey := func(use func(ed25519.PrivateKey) error) error {
 		keyMu.Lock()
 		ended := closed || ctx.Err() != nil
 		keyMu.Unlock()
 		if ended {
-			return "", nil, fmt.Errorf("the selected-person command has ended")
+			return fmt.Errorf("the selected-person command has ended")
 		}
 		if _, err := personlocal.MatchRecord(p.ID(), p.state.IssuerDomain, p.Key(), p.state.Registry, p.state.Chain); err != nil {
-			return "", nil, err
+			return err
 		}
 		keyMu.Lock()
 		defer keyMu.Unlock()
 		if closed || ctx.Err() != nil {
-			return "", nil, fmt.Errorf("the selected-person command has ended")
+			return fmt.Errorf("the selected-person command has ended")
 		}
-		return awid.KeySigner(p.key)(raw)
+		return use(p.key)
+	}
+	signer.Sign = func(raw []byte, description string) (did string, signature []byte, err error) {
+		err = withKey(func(key ed25519.PrivateKey) error {
+			did, signature, err = awid.KeySigner(key)(raw)
+			return err
+		})
+		return did, signature, err
+	}
+	signer.EncryptionKey = func(counter uint32) (derived *ecdh.PrivateKey, err error) {
+		err = withKey(func(key ed25519.PrivateKey) error {
+			derived, err = awid.DerivePersonEncryptionKey(key, counter)
+			return err
+		})
+		return derived, err
 	}
 	return signer, nil
 }

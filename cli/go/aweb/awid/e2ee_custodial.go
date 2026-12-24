@@ -1,6 +1,7 @@
 package awid
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,25 @@ const ErrorCodeRecipientCustodialNoE2EE = "recipient_custodial_no_e2ee"
 // errNoPublishedEncryptionKey is a recipient with no published encryption
 // key. It says nothing about custody.
 var errNoPublishedEncryptionKey = errors.New("recipient has no published E2E encryption key; ask them to publish one (`aweb id encryption-key setup`, or their own client's equivalent), or explicitly send a server-readable upgrade note with --plaintext")
+
+// HasNoPublishedEncryptionKey reports whether err is a recipient who has
+// published no encryption key, however the recipient was resolved.
+func HasNoPublishedEncryptionKey(err error) bool {
+	return errors.Is(err, errNoPublishedEncryptionKey)
+}
+
+// noEncryptionKeyError is errNoPublishedEncryptionKey in the words of the
+// lookup that found no key.
+type noEncryptionKeyError struct{ text string }
+
+func (e *noEncryptionKeyError) Error() string        { return e.text }
+func (e *noEncryptionKeyError) Is(target error) bool { return target == errNoPublishedEncryptionKey }
+
+// MailRecipient is the recipient that req's mail is encrypted to, with their
+// current encryption key, read as an encrypted send reads it.
+func (c *Client) MailRecipient(ctx context.Context, req *SendMessageRequest) (E2EERecipientKey, error) {
+	return c.e2eeMailRecipient(ctx, req)
+}
 
 // CustodialRecipientError refuses end-to-end encryption to recipients whose
 // signed encryption key assertion says aweb's hosted service holds their
@@ -55,9 +75,16 @@ func joinRecipientNames(names []string) string {
 // identity, says aweb's hosted service holds the key. Custody counts only
 // from a verified assertion; an assertion that does not verify is refused by
 // the envelope's own verification.
-func refuseCustodialRecipients(recipients []E2EERecipientKey, now time.Time) error {
+//
+// With managed, a person's hosted key is not refused: mail with a person is
+// encrypted to the person's key whoever holds it, as hosted managed
+// encryption (docs/e2e-messaging-contract.md, "Mail with a person").
+func refuseCustodialRecipients(recipients []E2EERecipientKey, now time.Time, managed bool) error {
 	var hosted []string
 	for _, recipient := range recipients {
+		if managed && recipient.Person {
+			continue
+		}
 		if recipientKeyIsHosted(recipient, now) {
 			hosted = append(hosted, recipientName(recipient))
 		}
@@ -78,6 +105,11 @@ func recipientKeyIsHosted(recipient E2EERecipientKey, now time.Time) bool {
 	}
 	return VerifyEncryptionKeyAssertion(assertion, strings.TrimSpace(recipient.DID), strings.TrimSpace(recipient.StableID), now) == nil
 }
+
+// HeldByService reports whether the recipient's verified encryption key says
+// that a service holds it, and Name how the recipient is named to the sender.
+func (r E2EERecipientKey) HeldByService(now time.Time) bool { return recipientKeyIsHosted(r, now) }
+func (r E2EERecipientKey) Name() string                     { return recipientName(r) }
 
 // recipientName is how a refusal names a recipient: its address, else its
 // stable ID, else its did:key.

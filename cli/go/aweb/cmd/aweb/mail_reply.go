@@ -113,7 +113,7 @@ func newMailReplyCmd() *cobra.Command {
 					return fmt.Errorf("reading whether the conversation is end-to-end encrypted: %w; nothing was sent", err)
 				}
 			}
-			decision, err := mailContinuation(cmd, c.Client, encryption, choice)
+			decision, err := mailContinuation(ctx, cmd, c, encryption, choice)
 			if err != nil {
 				return err
 			}
@@ -207,8 +207,17 @@ const encryptedNeedsKeyCode = "encrypted_conversation_needs_key"
 // encrypt, the mail is refused, unless --plaintext asks for server-readable
 // text. Only a conversation whose encryption cannot be told is sent
 // plaintext with a notice.
-func mailContinuation(cmd *cobra.Command, c *aweb.Client, conversation awid.ConversationEncryptionReading, choice awid.E2EEChoice) (awid.ContinuationDecision, error) {
-	cannotEncrypt := c.Client.E2EESendUnavailable()
+//
+// A person can always encrypt: their keys are derived from their signing key
+// (person_keys.go). Their current key is made ready here, before the rule
+// asks whether the sender can encrypt.
+func mailContinuation(ctx context.Context, cmd *cobra.Command, c messaging, conversation awid.ConversationEncryptionReading, choice awid.E2EEChoice) (awid.ContinuationDecision, error) {
+	if c.person != nil && conversation.State == awid.ConversationEncrypted && choice != awid.E2EEPlaintext {
+		if err := c.preparePersonKey(ctx); err != nil {
+			return awid.ContinuationDecision{}, err
+		}
+	}
+	cannotEncrypt := c.Client.Client.E2EESendUnavailable()
 	if conversation.State == awid.ConversationEncrypted && choice == awid.E2EEInherit && cannotEncrypt != "" {
 		return awid.ContinuationDecision{}, refuse(encryptedNeedsKeyCode, "this conversation is end-to-end encrypted, and %s, so this mail cannot be encrypted; nothing was sent. --plaintext sends server-readable text into it on purpose", cannotEncrypt)
 	}

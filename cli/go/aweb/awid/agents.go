@@ -58,9 +58,14 @@ func (a AgentView) VerifyEncryptionKey(now time.Time) error {
 	)
 }
 
+// IsPerson reports whether the team's service lists this member as a verified
+// human: it gives the type "human" only to a member whose current key its
+// verified ID chain names as a person's (server: aweb.human_kind).
+func (a AgentView) IsPerson() bool { return strings.TrimSpace(a.AgentType) == "human" }
+
 func (a AgentView) RequireEncryptionKey(now time.Time) (*EncryptionKeyAssertion, error) {
 	if a.EncryptionKey == nil {
-		return nil, fmt.Errorf("agent %s has no E2E encryption key; ask them to publish one (`aweb id encryption-key setup`, or their own client's equivalent), or explicitly send a server-readable upgrade note with --plaintext", a.Alias)
+		return nil, &noEncryptionKeyError{text: fmt.Sprintf("agent %s has no E2E encryption key; ask them to publish one (`aweb id encryption-key setup`, or their own client's equivalent), or explicitly send a server-readable upgrade note with --plaintext", a.Alias)}
 	}
 	if err := a.VerifyEncryptionKey(now); err != nil {
 		return nil, err
@@ -68,7 +73,17 @@ func (a AgentView) RequireEncryptionKey(now time.Time) (*EncryptionKeyAssertion,
 	return a.EncryptionKey, nil
 }
 
+// e2eeRecipientFromAgent is the key that mail to the team member agent is
+// encrypted to, and whether the member is a person.
 func (c *Client) e2eeRecipientFromAgent(ctx context.Context, agent AgentView) (E2EERecipientKey, error) {
+	recipient, err := c.e2eeRecipientKeyOfAgent(ctx, agent)
+	// Also beside an error: a person who has published no key is still a
+	// person to the sender.
+	recipient.Person = agent.IsPerson()
+	return recipient, err
+}
+
+func (c *Client) e2eeRecipientKeyOfAgent(ctx context.Context, agent AgentView) (E2EERecipientKey, error) {
 	if agent.sameServiceParticipant {
 		assertion, err := agent.RequireEncryptionKey(time.Now().UTC())
 		if err != nil {
@@ -110,7 +125,7 @@ func (c *Client) e2eeRecipientFromAgent(ctx context.Context, agent AgentView) (E
 		return E2EERecipientKey{}, err
 	}
 
-	return E2EERecipientKey{}, fmt.Errorf("agent %s has no E2E encryption key; local-only recipients cannot be resolved through AWID, ask them to publish one (`aweb id encryption-key setup`, or their own client's equivalent), or explicitly send a server-readable upgrade note with --plaintext", agent.Alias)
+	return E2EERecipientKey{}, &noEncryptionKeyError{text: fmt.Sprintf("agent %s has no E2E encryption key; local-only recipients cannot be resolved through AWID, ask them to publish one (`aweb id encryption-key setup`, or their own client's equivalent), or explicitly send a server-readable upgrade note with --plaintext", agent.Alias)}
 }
 
 func (c *Client) e2eeGlobalRecipientFromAgent(ctx context.Context, agent AgentView) (E2EERecipientKey, error) {
@@ -126,7 +141,7 @@ func (c *Client) e2eeGlobalRecipientFromAgent(ctx context.Context, agent AgentVi
 		return E2EERecipientKey{}, fmt.Errorf("agent %s AWID key discovery stable id mismatch: roster has %s, address %s resolved to %s", agent.Alias, strings.TrimSpace(agent.DIDAW), address, strings.TrimSpace(identity.StableID))
 	}
 	if identity.EncryptionKey == nil {
-		return E2EERecipientKey{}, fmt.Errorf("agent %s has no AWID-published E2E encryption key; ask them to publish one (`aweb id encryption-key setup`, or their own client's equivalent), or explicitly send a server-readable upgrade note with --plaintext", agent.Alias)
+		return E2EERecipientKey{}, &noEncryptionKeyError{text: fmt.Sprintf("agent %s has no AWID-published E2E encryption key; ask them to publish one (`aweb id encryption-key setup`, or their own client's equivalent), or explicitly send a server-readable upgrade note with --plaintext", agent.Alias)}
 	}
 	return E2EERecipientKey{
 		Address:        strings.TrimSpace(identity.Address),

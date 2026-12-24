@@ -1,0 +1,296 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdh"
+	"crypto/rand"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/awebai/aw/aweb/awid"
+)
+
+// publishedKey is the encryption key that the person's registry holds as
+// current.
+func (w personTeamWorld) publishedKey(t *testing.T, ctx context.Context) *awid.EncryptionKeyAssertion {
+	t.Helper()
+	registry := awid.NewAWIDRegistryClient(w.op.stack.RegistryHTTPClient(t), w.op.stack.TXTResolver())
+	if err := registry.Resolver.TrustRegistryOrigin(w.op.stack.RegistryURL); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := registry.ResolveKeyAtOnce(ctx, w.op.stack.RegistryURL, w.person.Person.StableID)
+	if err != nil {
+		t.Fatalf("read the person's published key: %v", err)
+	}
+	return resolved.EncryptionKey
+}
+
+// A person who holds their own key and an agent hold an encrypted thread both
+// ways with no flag (docs/e2e-messaging-contract.md, "Mail with a person"):
+// the person's new thread is encrypted to the agent's key and to their own,
+// the person's first key is published with custody self, the agent's reply
+// inherits the thread's encryption, and the person reads it. The person's
+// keys are derived from their signing key: a second machine that holds only
+// the same signing key and the person's public record reads the history, and
+// nothing of the keys is written beside the record.
+func TestPersonAndAgentHoldAnEncryptedThread(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newPersonTeamWorld(t, ctx).connected(t, ctx)
+	prompts := 0
+	w.asPerson(t, &prompts)
+	t.Chdir(canonicalDir(t))
+	id := w.person.Person.StableID
+	if run := w.agentRun(t, "id", "encryption-key", "setup"); run.exit != 0 {
+		t.Fatalf("the agent's key: exit %d: %s %s", run.exit, run.stdout, run.stderr)
+	}
+	// Connecting published the person's first key.
+	connected := w.publishedKey(t, ctx)
+	if connected == nil || connected.Custody != awid.EncryptionKeyCustodySelf || connected.PreviousEncryptionKeyID != nil {
+		t.Fatalf("after connecting the person's published key is %+v, want their first key with custody self", connected)
+	}
+
+	run := w.personRun(t, &prompts, "mail", "send", "--to", "seat", "--subject", "Review", "--body", "Please review")
+	sent := run.answer(t, "conversation_id", "delivered_at", "message_id", "status")
+	sentID, conversation := sent["message_id"].(string), sent["conversation_id"].(string)
+	if strings.Contains(string(run.stderr), "plaintext") {
+		t.Fatalf("the person's mail to an agent with a key says plaintext: %s", run.stderr)
+	}
+	published := w.publishedKey(t, ctx)
+	if published == nil || published.Signature != connected.Signature {
+		t.Fatalf("the person's published key is %+v after their first mail, want the one of the connect unchanged", published)
+	}
+	if err := awid.VerifyEncryptionKeyAssertion(published, w.person.Person.DIDKey, id, time.Now().UTC()); err != nil {
+		t.Fatalf("the person's published key does not verify: %v", err)
+	}
+
+	encrypted := func(t *testing.T, mail awid.InboxMessage, subject, body string) {
+		t.Helper()
+		if mail.ContentMode != awid.ContentModeEncryptedV2 || mail.Subject != subject || mail.Body != body || mail.VerificationStatus != awid.Verified || mail.DecryptError != "" {
+			t.Fatalf("mail %s is %+v, want the verified encrypted mail %q: %q", mail.MessageID, mail, subject, body)
+		}
+	}
+	received := message(t, w.agentRun(t, "mail", "inbox").inbox(t), sentID)
+	encrypted(t, received, "Review", "Please review")
+	if received.FromStableID != id {
+		t.Fatalf("the agent received the mail from %s, want %s", received.FromStableID, id)
+	}
+	answer := w.agentRun(t, "mail", "reply", sentID, "--body", "Reviewed").answer(t, "conversation_id", "delivered_at", "message_id", "status")
+	answerID := answer["message_id"].(string)
+	if answer["conversation_id"] != conversation {
+		t.Fatalf("the agent answered in %v, want conversation %s", answer["conversation_id"], conversation)
+	}
+	encrypted(t, message(t, w.personRun(t, &prompts, "mail", "inbox").inbox(t), answerID), "Re: Review", "Reviewed")
+	// The person's reply inherits the thread's encryption.
+	replyID := w.personRun(t, &prompts, "mail", "reply", answerID, "--body", "Thanks").answer(t, "conversation_id", "delivered_at", "message_id", "status")["message_id"].(string)
+	encrypted(t, message(t, w.agentRun(t, "mail", "inbox").inbox(t), replyID), "Re: Review", "Thanks")
+
+	record := w.recordDir(t)
+	entries, err := os.ReadDir(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if name := entry.Name(); strings.Contains(name, "encryption") || strings.HasSuffix(name, ".key") {
+			t.Fatalf("%s was written beside the person's record: their keys are derived, not stored", name)
+		}
+	}
+
+	// A second machine: another home, with the person's public record and a
+	// keychain that holds the same signing key and nothing else.
+	blob, err := w.person.Keychain.LoadHumanKey(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstHome := os.Getenv("HOME")
+	relative, err := filepath.Rel(firstHome, record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondHome := canonicalDir(t)
+	if err := os.CopyFS(filepath.Join(secondHome, relative), os.DirFS(record)); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", secondHome)
+	second := w
+	second.person.Keychain = &memoryKeychain{}
+	if err := second.person.Keychain.SaveHumanKey(id, blob); err != nil {
+		t.Fatal(err)
+	}
+	second.asPerson(t, &prompts)
+	history := second.personRun(t, &prompts, "mail", "inbox", "--show-all").inbox(t)
+	encrypted(t, message(t, history, answerID), "Re: Review", "Reviewed")
+}
+
+// At granting a person's client makes their next key, with custody
+// hosted_custodial, and seals a copy of that one key to the service's key
+// (docs/identity.md, "A grant held by a service"); when the grant ends it
+// makes the next key again, with custody self. The service opens its copy to
+// exactly the published key. While the person's key is held by a service, an
+// agent's explicit --e2ee to them is refused before anything is sent.
+func TestPersonSharesAndTakesBackTheirEncryptionKey(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	w := newPersonTeamWorld(t, ctx).connected(t, ctx)
+	prompts := 0
+	w.asPerson(t, &prompts)
+	t.Chdir(canonicalDir(t))
+	if run := w.agentRun(t, "id", "encryption-key", "setup"); run.exit != 0 {
+		t.Fatalf("the agent's key: exit %d: %s %s", run.exit, run.stdout, run.stderr)
+	}
+	firstID := w.personRun(t, &prompts, "mail", "send", "--to", "seat", "--subject", "First", "--body", "Before the grant").answer(t, "conversation_id", "delivered_at", "message_id", "status")["message_id"].(string)
+	first := w.publishedKey(t, ctx)
+	// The agent's answer is wrapped to the person's first key.
+	answerID := w.agentRun(t, "mail", "reply", firstID, "--body", "To your first key").answer(t, "conversation_id", "delivered_at", "message_id", "status")["message_id"].(string)
+
+	service, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	asPerson := func(t *testing.T, act func(messaging)) {
+		t.Helper()
+		m, err := personMessaging(ctx, w.atTerminal(&prompts, &bytes.Buffer{}), "", "grant a service")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer m.Close()
+		act(m)
+	}
+	var shared sharedPersonKey
+	asPerson(t, func(m messaging) {
+		if shared, err = m.sharePersonEncryptionKey(ctx, service.PublicKey().Bytes()); err != nil {
+			t.Fatalf("share the person's key: %v", err)
+		}
+	})
+	held := w.publishedKey(t, ctx)
+	if held == nil || held.Custody != awid.EncryptionKeyCustodyHosted || held.EncryptionKeyID == first.EncryptionKeyID ||
+		held.PreviousEncryptionKeyID == nil || *held.PreviousEncryptionKeyID != first.EncryptionKeyID || held.Signature != shared.Assertion.Signature {
+		t.Fatalf("after granting the published key is %+v, want a new key after %s with custody hosted_custodial", held, first.EncryptionKeyID)
+	}
+	opened, err := awid.OpenPersonKeyCopy(shared.Copy, service)
+	if err != nil {
+		t.Fatalf("the service opens its copy: %v", err)
+	}
+	if openedID, err := awid.ComputeEncryptionKeyID(opened.PublicKey().Bytes()); err != nil || openedID != held.EncryptionKeyID {
+		t.Fatalf("the service's copy is key %s (%v), want the published %s", openedID, err, held.EncryptionKeyID)
+	}
+	other, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := awid.OpenPersonKeyCopy(shared.Copy, other); err == nil {
+		t.Fatal("another key than the service's opened the copy")
+	}
+
+	refused := w.agentRun(t, "mail", "send", "--to", "person", "--subject", "Strict", "--body", "End to end only", "--e2ee")
+	if refused.exit == 0 || !strings.Contains(string(refused.stdout)+string(refused.stderr), "recipient_custodial_no_e2ee") {
+		t.Fatalf("a strict --e2ee send to a person whose key a service holds: exit %d: %s %s", refused.exit, refused.stdout, refused.stderr)
+	}
+
+	var own *awid.EncryptionKeyAssertion
+	asPerson(t, func(m messaging) {
+		if own, err = m.reclaimPersonEncryptionKey(ctx); err != nil {
+			t.Fatalf("take the person's key back: %v", err)
+		}
+	})
+	back := w.publishedKey(t, ctx)
+	if back == nil || back.Custody != awid.EncryptionKeyCustodySelf || back.PreviousEncryptionKeyID == nil || *back.PreviousEncryptionKeyID != held.EncryptionKeyID ||
+		back.EncryptionKeyID == first.EncryptionKeyID || back.Signature != own.Signature {
+		t.Fatalf("after the grant ended the published key is %+v, want a new key after %s with custody self", back, held.EncryptionKeyID)
+	}
+	// Taking it back again changes nothing.
+	asPerson(t, func(m messaging) {
+		again, err := m.reclaimPersonEncryptionKey(ctx)
+		if err != nil || again.EncryptionKeyID != back.EncryptionKeyID {
+			t.Fatalf("taking the key back a second time: %+v, %v; want the same key %s", again, err, back.EncryptionKeyID)
+		}
+	})
+	if now := w.publishedKey(t, ctx); now.Signature != back.Signature {
+		t.Fatalf("a second take-back published %+v, want the key unchanged", now)
+	}
+	// The mail of the first key is still read, two keys later, and a new
+	// mail is encrypted with the key that is current now.
+	history := w.personRun(t, &prompts, "mail", "inbox", "--show-all").inbox(t)
+	if mail := message(t, history, answerID); mail.Body != "To your first key" || mail.ContentMode != awid.ContentModeEncryptedV2 || mail.DecryptError != "" {
+		t.Fatalf("the mail to the person's first key reads %+v after two new keys", mail)
+	}
+	laterID := w.personRun(t, &prompts, "mail", "send", "--to", "seat", "--subject", "Later", "--body", "After the grant").answer(t, "conversation_id", "delivered_at", "message_id", "status")["message_id"].(string)
+	if mail := message(t, w.agentRun(t, "mail", "inbox").inbox(t), laterID); mail.Body != "After the grant" || mail.ContentMode != awid.ContentModeEncryptedV2 || mail.VerificationStatus != awid.Verified {
+		t.Fatalf("the agent received %+v after the person took their key back", mail)
+	}
+}
+
+// `aweb mail sync` sends as the mail commands do: the person's new thread is
+// encrypted to a recipient who has published a key, with no word more in the
+// line in, and a mail into a thread is encrypted as the thread is. The
+// process reads its own encrypted mail and the answer to it. The person here
+// is a founder, whose key their home holds; the other a person at a
+// terminal.
+func TestMailSyncSendsAPersonsMailEncrypted(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
+	defer cancel()
+	w := newFoundedWorld(t, ctx)
+	founder, teamID, run := w.mailing(t, ctx)
+	resolver, base := w.stack.TXTResolver(), w.stack.ServerURL
+	invited, err := inviteToTeam(ctx, teamInviteRequest{
+		Recipient: w.person.Person.StableID, HumanDomain: w.person.Domain, Team: teamID, Name: "bob",
+	}, resolver, founderTeamController(w.home, resolver))
+	if err != nil {
+		t.Fatalf("invite: %v", err)
+	}
+	if _, err := executeTeamJoin(ctx, personTerminal(w.person), invited.Invitation, resolver); err != nil {
+		t.Fatalf("Bob joins: %v", err)
+	}
+	if _, err := executePersonConnect(ctx, personTerminal(w.person), base, teamID, resolver); err != nil {
+		t.Fatalf("Bob connects: %v", err)
+	}
+	asBob := []string{"--team", teamID, "--human", w.person.Person.StableID, "--human-domain", w.person.Domain}
+	asFounder := []string{"--team", teamID, "--human", founder.ID, "--human-domain", founder.Domain}
+	sync := startMailSync(t, asFounder...)
+	sync.until("synced line", lineIs("synced"))
+	received := func(t *testing.T, id, body string) {
+		t.Helper()
+		mail := message(t, run(append([]string{"mail", "inbox", "--show-all"}, asBob...)...).inbox(t), id)
+		if mail.ContentMode != awid.ContentModeEncryptedV2 || mail.Body != body || mail.VerificationStatus != awid.Verified || mail.FromStableID != founder.ID {
+			t.Fatalf("Bob received %+v, want the founder's verified encrypted mail %q", mail, body)
+		}
+	}
+
+	sync.write(`{"op":"send","id":"n-1","to":"bob","subject":"Review","body":"Please review"}`)
+	sent := sync.until("line of the mail that starts a thread", lineIs("mail"))
+	if sent[0]["type"] != "sent" || sent[0]["id"] != "n-1" {
+		t.Fatalf("the send was answered %v\n%s", sent[0], sync.stderr.String())
+	}
+	firstID, _ := sent[0]["message_id"].(string)
+	thread, _ := sent[0]["conversation_id"].(string)
+	if mine := mailOf(t, sent, firstID); mine["body"] != "Please review" || mine["subject"] != "Review" {
+		t.Fatalf("the process's line of its own encrypted mail: %v", mine)
+	}
+	received(t, firstID, "Please review")
+	if said := sync.stderr.String(); strings.Contains(said, "plaintext") {
+		t.Fatalf("the process said %q of a mail that it encrypted", said)
+	}
+
+	answer := run(append([]string{"mail", "reply", firstID, "--body", "Reviewed"}, asBob...)...)
+	answerID, _ := answer.answer(t, "conversation_id", "delivered_at", "message_id", "status")["message_id"].(string)
+	lines := sync.until("line of Bob's answer", func(line map[string]any) bool {
+		mail, _ := line["mail"].(map[string]any)
+		return line["type"] == "mail" && mail["message_id"] == answerID
+	})
+	if mail := mailOf(t, lines, answerID); mail["body"] != "Reviewed" {
+		t.Fatalf("the line of Bob's encrypted answer: %v", mail)
+	}
+
+	sync.write(`{"op":"send","id":"c-1","conversation_id":"` + thread + `","body":"Thanks"}`)
+	lines = sync.until("answer of the send into the thread", func(line map[string]any) bool { return line["id"] == "c-1" })
+	last := lines[len(lines)-1]
+	if last["type"] != "sent" || last["conversation_id"] != thread {
+		t.Fatalf("the send into the encrypted thread was answered %v", last)
+	}
+	secondID, _ := last["message_id"].(string)
+	received(t, secondID, "Thanks")
+}

@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/registrysel"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/awebai/aw/aweb/internal/termtext"
 	"github.com/spf13/cobra"
 )
@@ -184,6 +186,15 @@ func newMailSendCmd() *cobra.Command {
 				}); err != nil {
 					return err
 				}
+				if choice == awid.E2EEInherit {
+					var note string
+					if encrypt, note, err = newThreadWithPerson(ctx, c, req); err != nil {
+						return err
+					}
+					if note != "" {
+						fmt.Fprintf(cmd.ErrOrStderr(), "Note: %s.\n", note)
+					}
+				}
 			}
 			if encrypt {
 				if err := c.prepareToEncrypt(ctx); err != nil {
@@ -252,7 +263,7 @@ func continueMailConversation(ctx context.Context, cmd *cobra.Command, c messagi
 	if err != nil {
 		return false, false, fmt.Errorf("reading whether the conversation is end-to-end encrypted: %w", err)
 	}
-	decision, err := mailContinuation(cmd, c.Client, conversation, choice)
+	decision, err := mailContinuation(ctx, cmd, c, conversation, choice)
 	if err != nil {
 		return false, false, err
 	}
@@ -620,4 +631,60 @@ func httpErrorReason(err error) string {
 func newThreadSent(recipient, subject, conversationID, messageID string, selection mailSelection) string {
 	return fmt.Sprintf("Sent to %s: \"%s\". The answer comes by mail; read it with:\n\n  aweb mail inbox%s\n\nDetail: conversation_id=%s, message_id=%s\n",
 		termtext.Line(recipient), termtext.Line(strings.TrimSpace(subject)), selection.flags(), conversationID, messageID)
+}
+
+// newThreadWithPerson decides how req, a new thread with neither --e2ee nor
+// --plaintext, is sent (docs/e2e-messaging-contract.md, "Mail with a
+// person"). When its sender or its recipient is a person it is encrypted to
+// the recipient's current key, whoever holds a person's key. A mail is one
+// stored message, encrypted or not: when it cannot be encrypted it goes in
+// plaintext, and the note returned says so, naming the recipient, for the
+// caller to print before it sends. Every other new thread is plaintext
+// unless --e2ee asks, with no note.
+//
+// A client tells that a recipient is a person from the type that the
+// team's member lookup gives them (awid.AgentView.IsPerson), so only for a
+// recipient named by their name in the team. Where nothing says so, an
+// agent's new thread is plaintext as before, and a key that a service holds
+// is taken for a hosted agent's.
+func newThreadWithPerson(ctx context.Context, c messaging, req *awid.SendMessageRequest) (encrypt bool, note string, err error) {
+	if c.person == nil && strings.TrimSpace(req.ToAlias) == "" {
+		return false, "", nil
+	}
+	if c.person != nil {
+		// The person's own key is published whatever this mail's recipient
+		// has: it is what the answer is encrypted to.
+		if err := c.preparePersonKey(ctx); err != nil {
+			return false, "", err
+		}
+	}
+	recipient, err := c.Client.Client.MailRecipient(ctx, req)
+	if c.person == nil && !recipient.Person {
+		return false, "", nil
+	}
+	const plaintext = ": this mail goes in plaintext, which the service can read"
+	if awid.HasNoPublishedEncryptionKey(err) {
+		return false, mailRecipientName(req) + " has published no encryption key" + plaintext, nil
+	}
+	if err != nil {
+		return false, "", err
+	}
+	if !recipient.Person && recipient.HeldByService(time.Now().UTC()) {
+		return false, recipient.Name() + "'s encryption key is held by a service, and the team does not say that they are a person" + plaintext, nil
+	}
+	if c.person == nil && c.Home.State == standinghome.StateGrantSeat {
+		return false, "a grant seat cannot encrypt yet" + plaintext, nil
+	}
+	req.E2EERecipient, req.E2EEWithPerson = &recipient, true
+	return true, "", nil
+}
+
+// mailRecipientName is how req's recipient is named to the sender.
+func mailRecipientName(req *awid.SendMessageRequest) string {
+	for _, name := range []string{req.ToAlias, req.ToAddress, req.ToStableID, req.ToDID, req.ToAgentID} {
+		if name = strings.TrimSpace(name); name != "" {
+			return name
+		}
+	}
+	return "the recipient"
 }

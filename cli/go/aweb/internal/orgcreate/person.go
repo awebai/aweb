@@ -2,6 +2,7 @@ package orgcreate
 
 import (
 	"context"
+	"crypto/ecdh"
 	"crypto/ed25519"
 	"fmt"
 	"path/filepath"
@@ -105,22 +106,38 @@ func openFounderPerson(ctx context.Context, home, domain string, hold bool) (per
 	if !hold {
 		release.Do(done)
 	}
-	out.Sign = func(raw []byte, description string) (string, []byte, error) {
+	// withKey runs use with the founder's key, while the command goes on and
+	// the person's record still matches the original founding.
+	withKey := func(use func(ed25519.PrivateKey) error) error {
 		keyMu.Lock()
 		ended := closed || ctx.Err() != nil
 		keyMu.Unlock()
 		if ended {
-			return "", nil, fmt.Errorf("the selected-person command has ended")
+			return fmt.Errorf("the selected-person command has ended")
 		}
 		if _, err := match(); err != nil {
-			return "", nil, err
+			return err
 		}
 		keyMu.Lock()
 		defer keyMu.Unlock()
 		if closed || ctx.Err() != nil {
-			return "", nil, fmt.Errorf("the selected-person command has ended")
+			return fmt.Errorf("the selected-person command has ended")
 		}
-		return awid.KeySigner(key)(raw)
+		return use(key)
+	}
+	out.Sign = func(raw []byte, description string) (signer string, signature []byte, err error) {
+		err = withKey(func(key ed25519.PrivateKey) error {
+			signer, signature, err = awid.KeySigner(key)(raw)
+			return err
+		})
+		return signer, signature, err
+	}
+	out.EncryptionKey = func(counter uint32) (derived *ecdh.PrivateKey, err error) {
+		err = withKey(func(key ed25519.PrivateKey) error {
+			derived, err = awid.DerivePersonEncryptionKey(key, counter)
+			return err
+		})
+		return derived, err
 	}
 	return out, op, nil
 }

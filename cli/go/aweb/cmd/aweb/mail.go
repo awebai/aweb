@@ -280,7 +280,7 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 	if p, err := actingPerson(cmd); err != nil {
 		return messaging{}, err
 	} else if p != nil {
-		return newPersonMessaging(ctx, cmd, p, use)
+		return newPersonMessaging(ctx, cmd, p)
 	}
 	home, err := selectedMessagingHome(cmd)
 	if err != nil {
@@ -325,10 +325,12 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 // client's member standing source, which signs through that session.
 type messaging struct {
 	*aweb.Client
-	Keys        *standinghome.EncryptionKey
-	Service     standinghome.Service
-	Home        standinghome.Home
-	person      *humanSigningSession
+	Keys    *standinghome.EncryptionKey
+	Service standinghome.Service
+	Home    standinghome.Home
+	person  *humanSigningSession
+	// personKeys are the person's derived encryption keys (person_keys.go).
+	personKeys  *personKeys
 	standing    *teamStandingSource
 	personCache *personIDCache
 	// parentStatus is the status evidence of this command's parent checks.

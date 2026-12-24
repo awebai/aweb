@@ -4,6 +4,7 @@ package personlocal
 
 import (
 	"context"
+	"crypto/ecdh"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,7 +24,11 @@ type PersonSigner struct {
 	ID, Domain, DIDKey, Registry, RecordDir string
 	Chain                                   map[string]any
 	Sign                                    awid.InteractiveSigner
-	Close                                   func()
+	// EncryptionKey derives the person's encryption key of a counter from
+	// the signing key, under the same checks as Sign
+	// (awid.DerivePersonEncryptionKey).
+	EncryptionKey func(counter uint32) (*ecdh.PrivateKey, error)
+	Close         func()
 }
 
 // ErrNoSelection identifies a missing selected-person directory or reference.

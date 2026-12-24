@@ -2,6 +2,7 @@ package awid
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/http"
@@ -46,9 +47,15 @@ type SendMessageRequest struct {
 	EncryptE2EE      bool                 `json:"-"`
 	// E2EEInherited marks EncryptE2EE as inherited from the message being
 	// replied to rather than requested: it does not apply to a recipient whose
-	// verified key assertion says aweb's hosted service holds the key.
-	E2EEInherited bool              `json:"-"`
-	E2EERecipient *E2EERecipientKey `json:"-"`
+	// verified key assertion says aweb's hosted service holds the key, unless
+	// that recipient is a person, whose mail stays encrypted to that key.
+	E2EEInherited bool `json:"-"`
+	// E2EEWithPerson marks EncryptE2EE as the default of mail with a person
+	// rather than a request for end to end: a person's hosted key is
+	// encrypted to, as hosted managed encryption
+	// (docs/e2e-messaging-contract.md, "Mail with a person").
+	E2EEWithPerson bool              `json:"-"`
+	E2EERecipient  *E2EERecipientKey `json:"-"`
 	// ConfirmedRecipient is what the sender's team roster names for ToAlias;
 	// it is signed, never sent as a selector.
 	ConfirmedRecipient *ConfirmedRecipient `json:"-"`
@@ -157,7 +164,7 @@ func (c *Client) sendMessage(ctx context.Context, req *SendMessageRequest, ident
 			return nil, err
 		}
 		payload.E2EERecipient = &recipient
-		if recipientKeyIsHosted(recipient, time.Now().UTC()) {
+		if !recipient.Person && recipientKeyIsHosted(recipient, time.Now().UTC()) {
 			payload.EncryptE2EE = false
 			payload.E2EERecipient = nil
 			if !hasRecipient {
@@ -334,7 +341,8 @@ func (c *Client) prepareE2EEMail(ctx context.Context, payload *SendMessageReques
 		return err
 	}
 	now := time.Now().UTC().Truncate(time.Second)
-	if err := refuseCustodialRecipients([]E2EERecipientKey{recipient}, now); err != nil {
+	managed := payload.E2EEInherited || payload.E2EEWithPerson
+	if err := refuseCustodialRecipients([]E2EERecipientKey{recipient}, now, managed); err != nil {
 		return err
 	}
 	messageID := strings.TrimSpace(payload.MessageID)
@@ -410,15 +418,27 @@ func (c *Client) prepareE2EEMail(ctx context.Context, payload *SendMessageReques
 		payload.SignedPayload = ""
 		return nil
 	}
+	sender := E2EESenderKey{
+		Address:       fromAddress,
+		DID:           c.did,
+		StableID:      c.stableID,
+		TeamID:        c.teamID,
+		EncryptionKey: c.e2eeEncryptionKey,
+		SigningKey:    c.signingKey,
+	}
+	if c.interactiveSigner != nil {
+		// A person's key signs through their session, which describes the
+		// signature to them; the body is not named, only its digest.
+		sum := sha256.Sum256([]byte(payload.Body))
+		c.interactiveMailContext = fmt.Sprintf("encrypted mail to %q; subject %q; body sha256 %.12x", recipientName(recipient), payload.Subject, sum)
+		sender.SigningKey = nil
+		sender.Sign = func(signed []byte) (string, []byte, error) {
+			return c.interactiveSigner(signed, c.interactiveMailContext+"; sign encrypted message")
+		}
+	}
 	envelope, err := EncryptE2EEMail(E2EEEncryptMailParams{
-		Sender: E2EESenderKey{
-			Address:       fromAddress,
-			DID:           c.did,
-			StableID:      c.stableID,
-			TeamID:        c.teamID,
-			EncryptionKey: c.e2eeEncryptionKey,
-			SigningKey:    c.signingKey,
-		},
+		Sender:              sender,
+		Managed:             managed,
 		Recipients:          []E2EERecipientKey{recipient},
 		Subject:             payload.Subject,
 		Body:                payload.Body,

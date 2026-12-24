@@ -738,7 +738,7 @@ func (c *Client) E2EESendUnavailable() string {
 // continuation's notice, and the refusal an encrypted send returns. Both are
 // empty when it can encrypt.
 func (c *Client) e2eeSenderGap() (string, error) {
-	if c == nil || c.signingKey == nil || strings.TrimSpace(c.did) == "" {
+	if c == nil || (c.signingKey == nil && c.interactiveSigner == nil) || strings.TrimSpace(c.did) == "" {
 		return "this identity has no local self-custodial signing key", errors.New("E2E messaging requires a local self-custodial signing key")
 	}
 	if c.e2eeCustody() != nil {
