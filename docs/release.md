@@ -407,20 +407,29 @@ is installed there once. A shared `/tmp` is refused.
 
 ### The stable install line
 
-Because every client release carries its installer, this line always runs the
-installer of the release GitHub marks Latest, which installs the newest aweb
-release:
+From the first published client release that carries `install-aweb.sh`, this
+line runs the installer of the release GitHub marks Latest, which installs the
+newest aweb release:
 
 ```sh
-curl -fsSL https://github.com/awebai/aweb/releases/latest/download/install-aweb.sh | sh
+curl -fsSLo install-aweb.sh https://github.com/awebai/aweb/releases/latest/download/install-aweb.sh && sh install-aweb.sh
 ```
 
+It runs the installer only after the download succeeded. Don't pipe `curl`
+into `sh`: when the download fails, `sh` runs nothing and the pipeline still
+exits 0, so the person sees no error and gets no install.
+
 It stays right only while an aweb client release is the repository's Latest.
-`aweb-release.yml` is the only workflow that creates GitHub Releases here, and
-a final client release becomes Latest. Any other release on `awebai/aweb`
-made by hand (`awid-service-v*`, `server-v*` or another product's) must not
-take that mark: create it with `gh release create ... --latest=false`. If one
-did take it, put it back at once with
+`aweb-release.yml` is the only workflow that creates GitHub Releases here. A
+final client release becomes Latest; an `-rc` is a prerelease and never does.
+No other release on `awebai/aweb` made by hand (`awid-service-v*`,
+`server-v*` or another product's) may take that mark:
+- create it with `gh release create ... --latest=false`;
+- when it starts as a draft, publish it with
+  `gh release edit TAG --repo awebai/aweb --draft=false --latest=false`,
+  because publishing a draft makes it Latest unless told otherwise.
+
+If one did take the mark, put it back at once with
 `gh release edit aweb-vX.Y.Z --repo awebai/aweb --latest`, naming the newest
 client release.
 
