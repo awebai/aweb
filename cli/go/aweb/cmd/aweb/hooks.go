@@ -220,7 +220,7 @@ func runHookOwnerAct(cmd *cobra.Command, act, appID, bindingID string, yes bool,
 // pinned digest and returns the subject that activates binding, as the
 // manifest declares it.
 func declaredBindingSubject(ctx context.Context, binding hookBinding) (map[string]any, error) {
-	variant, err := discoverManifest(ctx, binding.Origin)
+	variant, err := discoverManifest(ctx, binding.Origin, true)
 	if err != nil {
 		return nil, manifestError(err)
 	}

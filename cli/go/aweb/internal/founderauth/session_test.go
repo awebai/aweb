@@ -661,6 +661,7 @@ func TestACodeEnteredAfterTheWaitSaysSo(t *testing.T) {
 	}{
 		{"a code typed late", "68195342", nil, "sign_in_out_of_time"},
 		{"input closed late", "", pending, "sign_in_pending"},
+		{"no code before the deadline", "", context.DeadlineExceeded, "sign_in_out_of_time"},
 	} {
 		p, err := Open(o)
 		if err != nil {
@@ -679,6 +680,11 @@ func TestACodeEnteredAfterTheWaitSaysSo(t *testing.T) {
 		}
 		if c.want == "sign_in_out_of_time" && !strings.Contains(err.Error(), "Run this:\n\n  aweb auth login ") {
 			t.Fatalf("%s says no rerun: %v", c.name, err)
+		}
+		// Each says which happened: a code that came late, or none at all.
+		late, none := strings.Contains(err.Error(), "The code was entered after"), strings.Contains(err.Error(), "No code was entered before")
+		if c.want == "sign_in_out_of_time" && late == none || none != (c.err == context.DeadlineExceeded) {
+			t.Fatalf("%s says %v", c.name, err)
 		}
 	}
 	if completes != 0 {

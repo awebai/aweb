@@ -1,10 +1,6 @@
 # Member person declaration
 
-Status: **contract.** AWID serves the record with the principal attestation
-records (aweb-acgh.18.7), `docs/vectors/principal-attestation-v1.json` freezes
-it, and `aweb_naapp.runtime.attestation.read_member_person` reads it. L1
-(aweb-acgg.21) publishes the record, and the C2 `member_session` adapter
-(aweb-acgg.8) reads it.
+Status: **withdrawn.** Custody is read from the address an identity's certificate names (`identity_custody`, [awid-sot.md](awid-sot.md#addresses)), and a person is told from an agent by the kind of their registered ID ([app-manifest.md](app-manifest.md)). This page describes the registry records and the verification that remain in code until the head that removes them lands; that head deletes this page, its vectors and the registry's custodian, member-custody and member-person records, and keeps the team-server record and its atomic rotation (§5 of principal-attestation.md moves to awid-sot.md with it). Nothing new may depend on it.
 
 ## Why it exists
 

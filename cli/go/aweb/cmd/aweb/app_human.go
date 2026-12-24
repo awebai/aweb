@@ -28,6 +28,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/appmanifest"
+	"github.com/awebai/aw/aweb/internal/grantapps"
 	"github.com/awebai/aw/aweb/internal/handoff"
 	"github.com/spf13/cobra"
 )
@@ -144,7 +145,7 @@ func sessionHolder(cmd *cobra.Command, appName, appHome, human, humanDomain stri
 		if err != nil {
 			return nil, err
 		}
-		if err := signResidentRequestHeaders(headers, method, target, signed, body, time.Now().UTC().Format(time.RFC3339), standing); err != nil {
+		if err := grantapps.SignResidentRequest(headers, method, target, signed, body, time.Now().UTC().Format(time.RFC3339), standing); err != nil {
 			return nil, err
 		}
 		return headers, nil
