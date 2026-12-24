@@ -16,11 +16,10 @@ import pytest_asyncio
 from approval_service.grading import EnrollmentGrading
 from aweb_key_holder.enrollment import Holder
 from aweb_key_holder.keys import KeyStore
-from awid.db_config import build_database_config
 from awid.registry import RegistryClient
 from awid_service.db import AwidDatabaseInfra
 from awid_service.main import create_app
-from pgdbm import AsyncDatabaseManager
+from awid_service.testing_templates import fresh_test_database_pool
 from policy_inputs import policy_file
 from redis.asyncio import Redis
 
@@ -43,7 +42,15 @@ def holder(tmp_path):
 
 
 @pytest_asyncio.fixture
-async def native_holder(tmp_path, test_db_factory):
+async def native_holder_registry_pool(monkeypatch):
+    async with fresh_test_database_pool("holder_registry") as (config, pool):
+        monkeypatch.setenv("AWID_DATABASE_URL", config.get_dsn())
+        monkeypatch.setenv("AWID_REDIS_URL", os.environ["REDIS_URL"])
+        yield pool
+
+
+@pytest_asyncio.fixture
+async def native_holder(tmp_path, native_holder_registry_pool):
     store = KeyStore.create(tmp_path / "private", organisation="holder.example.test")
     root = store.descriptor()
 
@@ -78,22 +85,11 @@ async def native_holder(tmp_path, test_db_factory):
     resolver.nameservers = ["127.0.0.1"]
     resolver.port = transport.get_extra_info("sockname")[1]
     dns.asyncresolver.default_resolver = resolver
-    database = await test_db_factory.create_db(suffix="holder_registry")
-    old_configuration = {
-        name: os.environ.get(name) for name in ("AWID_DATABASE_URL", "AWID_REDIS_URL")
-    }
-    os.environ["AWID_DATABASE_URL"] = database.config.get_dsn()
-    os.environ["AWID_REDIS_URL"] = os.environ["REDIS_URL"]
-    pool = await AsyncDatabaseManager.create_shared_pool(
-        build_database_config(
-            connection_string=database.config.get_dsn(),
-            min_connections=2,
-            max_connections=5,
-        )
-    )
     infra = AwidDatabaseInfra(schema="holder_registry")
     try:
-        await infra.initialize(shared_pool=pool, run_migrations=True)
+        await infra.initialize(
+            shared_pool=native_holder_registry_pool, run_migrations=True
+        )
         async with Redis.from_url(
             os.environ["REDIS_URL"], decode_responses=True
         ) as redis:
@@ -125,11 +121,5 @@ async def native_holder(tmp_path, test_db_factory):
                     await registry.aclose()
     finally:
         await infra.close()
-        await pool.close()
         dns.asyncresolver.default_resolver = previous
         transport.close()
-        for name, value in old_configuration.items():
-            if value is None:
-                os.environ.pop(name, None)
-            else:
-                os.environ[name] = value
