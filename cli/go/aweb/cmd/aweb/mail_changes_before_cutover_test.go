@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -53,41 +54,31 @@ func TestAPersonFollowsMailChangesBeforeTheCutover(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer m.Close()
-	applied := make(chan string, 16)
-	following := make(chan struct{}, 16)
-	watched := make(chan error, 1)
-	watching, stop := context.WithCancel(ctx)
-	defer stop()
-	go func() {
-		watched <- m.Client.Client.WatchMailChanges(watching, "", func(_ context.Context, mail awid.InboxMessage) error {
-			applied <- mail.MessageID
-			return nil
-		}, func(string, bool) error {
-			// The first checkpoint follows the stream's opening and its one
-			// pass over history: from here a mail arrives as a live change.
-			following <- struct{}{}
-			return nil
-		}, nil)
-	}()
-	select {
-	case <-following:
-	case err := <-watched:
+	changes, err := m.Client.Client.OpenMailChanges(ctx, time.Now().Add(time.Minute), "")
+	if err != nil {
 		t.Fatalf("the person's change stream did not open: %v", err)
-	case <-ctx.Done():
-		t.Fatal("the person's change stream did not open")
+	}
+	defer changes.Close()
+	// The stream's first position follows its opening: a mail sent before it
+	// could be part of that position and have no change of its own, so the
+	// mail is sent after it, and arrives as a live change.
+	if first, err := changes.Next(); err != nil || first.Event != "ready" {
+		t.Fatalf("the person's change stream did not open: %+v, %v", first, err)
+	}
+	var position awid.MailChange
+	if reset, err := changes.Next(); err != nil || reset.Event != "reset" || json.Unmarshal([]byte(reset.Data), &position) != nil || position.Cursor == "" {
+		t.Fatalf("the person's change stream gave no first position: %+v, %v", reset, err)
 	}
 
 	asFounder := []string{"--team", team, "--human", founder.ID, "--human-domain", founder.Domain}
 	sent := run(append([]string{"mail", "send", "--to-did", member.StableID, "--subject", "Schedule", "--body", "After the stream opened"}, asFounder...)...).
 		answer(t, "conversation_id", "delivered_at", "message_id", "recipient_did", "recipient_stable_id", "status")["message_id"].(string)
-	select {
-	case got := <-applied:
-		if got != sent {
-			t.Fatalf("the stream applied %s, want the mail just sent, %s", got, sent)
-		}
-	case err := <-watched:
-		t.Fatalf("the person's change stream ended before the mail's change: %v", err)
-	case <-ctx.Done():
-		t.Fatal("the mail's change did not arrive on the person's stream")
+	event, err := nextParticipantChange(t, changes)
+	if err != nil || event.Event != "mail_change" {
+		t.Fatalf("the mail's change did not arrive on the person's stream: %+v, %v", event, err)
+	}
+	var hint awid.MailChange
+	if err := json.Unmarshal([]byte(event.Data), &hint); err != nil || hint.MessageID != sent {
+		t.Fatalf("the stream hinted %+v (%v), want the mail just sent, %s", hint, err, sent)
 	}
 }
