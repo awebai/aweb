@@ -936,7 +936,7 @@ func (c *Client) GetConversation(ctx context.Context, id string, stateEvidence b
 }
 
 // checkConversationEvidence verifies an item's carried mails as received
-// mail, or drops them when not asked for.
+// mail of the item's conversation, or drops them when not asked for.
 func (c *Client) checkConversationEvidence(ctx context.Context, item *ConversationItem, keep bool) error {
 	for _, mails := range []**[]InboxMessage{&item.StateEvidence, &item.ThreadLines} {
 		if *mails == nil {
@@ -948,7 +948,7 @@ func (c *Client) checkConversationEvidence(ctx context.Context, item *Conversati
 		}
 		evidence := &InboxResponse{Messages: **mails}
 		c.markAuthenticatedSenderMessages(evidence)
-		if _, err := c.normalizeMailRows(ctx, evidence, "", false, true); err != nil {
+		if _, err := c.normalizeMailRows(ctx, evidence, strings.TrimSpace(item.ConversationID), false, true); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}

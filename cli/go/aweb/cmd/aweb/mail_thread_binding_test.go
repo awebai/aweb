@@ -148,3 +148,81 @@ func TestAMailIsVerifiedOnlyForTheThreadItsSignatureNames(t *testing.T) {
 		}
 	})
 }
+
+// The mails that a thread's item carries as the evidence of its state are
+// Verified only for that thread. Found insecure, the same defect in its
+// second reader (the fork team's report e0e32966 of 24 Dec, S1): the item's
+// mails were verified with no thread, so the signed question of another
+// thread counted as Verified evidence of the thread that was read.
+func TestThreadEvidenceIsVerifiedOnlyForItsThread(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	w := newPersonTeamWorld(t, ctx).connected(t, ctx)
+	w.asPerson(t, new(int))
+	t.Chdir(canonicalDir(t))
+	machine, machineID, _ := w.person.machineUnderPerson(t, ctx)
+	seat := w.person.seatUnderMachine(t, ctx, machine, machineID)
+	joined(t, ctx, w.op, seat, "helper")
+	ask := func(subject string) threadRun {
+		return runCommandLine(t, w.op.stack.TXTResolver(), seat.Root, "mail", "ask", "--subject", subject, "--body", "Which?", "--choice", "Yes").thread(t)
+	}
+	asked, other := ask("asked"), ask("other")
+	reader, _, err := newTeamClient(ctx, seat, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	helper := reader.Client
+
+	evidence := func(conversationID string) []awid.InboxMessage {
+		t.Helper()
+		item, err := helper.GetConversation(ctx, conversationID, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if item.ConversationID != conversationID || item.StateEvidence == nil {
+			t.Fatalf("the item of thread %s: %+v", conversationID, item)
+		}
+		return *item.StateEvidence
+	}
+	through := func(answer answeredAs) {
+		original := helper.HTTPClient()
+		t.Cleanup(func() { helper.SetHTTPClient(original) })
+		helper.SetHTTPClient(&http.Client{Transport: answer})
+	}
+
+	if mails := evidence(asked.ConversationID); len(mails) != 1 || mails[0].MessageID != asked.MessageID || mails[0].VerificationStatus != awid.Verified {
+		t.Fatalf("the thread's own evidence: %+v", mails)
+	}
+	var item map[string]json.RawMessage
+	through(func(_ string, body []byte) []byte {
+		if err := json.Unmarshal(body, &item); err != nil {
+			t.Error(err)
+		}
+		return body
+	})
+	if mails := evidence(other.ConversationID); len(mails) != 1 || mails[0].VerificationStatus != awid.Verified {
+		t.Fatalf("the other thread's evidence, read as its own: %+v", mails)
+	}
+	// The other thread's item under the asked thread's ID: its mails still
+	// say, and are signed for, the other thread.
+	if item["conversation_id"], err = json.Marshal(asked.ConversationID); err != nil {
+		t.Fatal(err)
+	}
+	renamed, err := json.Marshal(item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	through(func(path string, body []byte) []byte {
+		if strings.HasSuffix(path, "/v1/conversations/"+asked.ConversationID) {
+			return renamed
+		}
+		return body
+	})
+	mails := evidence(asked.ConversationID)
+	if len(mails) != 1 || mails[0].MessageID != other.MessageID {
+		t.Fatalf("the other thread's question did not reach the reader: %+v", mails)
+	}
+	if got := mails[0].VerificationStatus; got != awid.Failed {
+		t.Fatalf("a question signed for thread %s is %q as evidence of thread %s, want %q", other.ConversationID, got, asked.ConversationID, awid.Failed)
+	}
+}
