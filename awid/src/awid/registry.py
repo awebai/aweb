@@ -1951,11 +1951,7 @@ class RegistryClient:
         *,
         identity_custody: str = "self",
     ) -> Address:
-        """Register ``domain/name`` for ``did_aw``, stating who holds its key.
-
-        Registering an existing address again for the same identity and key
-        records a changed ``identity_custody``.
-        """
+        """Register ``domain/name`` for ``did_aw``, stating who holds its key."""
         registry_url = canonical_server_origin(self.registry_url)
         if current_did_key is None:
             key_resolution = await self.resolve_key(did_aw)
@@ -2641,9 +2637,18 @@ class RegistryClient:
         name: str,
         new_did_aw: str,
         controller_signing_key: bytes,
+        *,
+        identity_custody: str = "self",
     ) -> Address:
+        """Move ``domain/name`` to ``new_did_aw``, stating who holds its key."""
         registry_url = canonical_server_origin(self.registry_url)
         key_resolution = await self.resolve_key(new_did_aw)
+        body = {
+            "did_aw": new_did_aw,
+            "current_did_key": key_resolution.current_did_key,
+        }
+        if identity_custody != "self":
+            body["identity_custody"] = identity_custody
         return _address_from_json(
             await self._controller_write(
                 "POST",
@@ -2653,10 +2658,7 @@ class RegistryClient:
                 operation="reassign_address",
                 signing_key=controller_signing_key,
                 claims={"name": name},
-                body={
-                    "did_aw": new_did_aw,
-                    "current_did_key": key_resolution.current_did_key,
-                },
+                body=body,
             )
         )
 
@@ -4545,6 +4547,8 @@ class CachedRegistryClient(RegistryClient):
         name: str,
         new_did_aw: str,
         controller_signing_key: bytes,
+        *,
+        identity_custody: str = "self",
     ) -> Address:
         """Invalidate both identities' address evidence around reassignment, including uncertain failures."""
         await self._invalidate_keys(self._did_key_cache_key(new_did_aw))
@@ -4559,7 +4563,11 @@ class CachedRegistryClient(RegistryClient):
         await self._invalidate_address_cache(domain=domain, name=name, did_aws=did_aws)
         try:
             return await super().reassign_address(
-                domain, name, new_did_aw, controller_signing_key
+                domain,
+                name,
+                new_did_aw,
+                controller_signing_key,
+                identity_custody=identity_custody,
             )
         finally:
             await self._invalidate_address_cache(
@@ -5250,6 +5258,9 @@ def _address_delivery_from_json(data: dict[str, Any] | None) -> AddressDelivery:
 
 
 def _identity_custody(value: Any) -> str:
+    """A released registry that records no custody omits the field: its
+    addresses were written without a statement and read as self, as this
+    registry reads its own (migration 004). Another value is refused."""
     if value not in ("self", "hosted_custodial"):
         raise ValueError("AWID address carries an unknown identity_custody")
     return value
@@ -5263,7 +5274,7 @@ def _address_from_json(data: dict[str, Any]) -> Address:
         did_aw=data["did_aw"],
         current_did_key=data["current_did_key"],
         created_at=data["created_at"],
-        identity_custody=_identity_custody(data["identity_custody"]),
+        identity_custody=_identity_custody(data.get("identity_custody", "self")),
         reachability=data.get("reachability", ""),
         visible_to_team_id=data.get("visible_to_team_id"),
         delivery=_address_delivery_from_json(data.get("delivery")),

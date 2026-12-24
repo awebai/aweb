@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -11,15 +10,16 @@ import (
 	"time"
 
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
-// registerCustodialAddress states, as the namespace controller, that the key
-// of the identity at domain/name is held by a hosted service: the registry's
-// address registration with identity_custody, which only a hosted issuer
-// writes (the client never does), under the covering controller envelope.
-func registerCustodialAddress(t *testing.T, ctx context.Context, w *teamWorld, name, didAW, didKey string) {
+// registerAddressWithCustody registers domain/name, as the namespace
+// controller, stating who holds the identity's key: the registry's address
+// registration with identity_custody, which only a hosted issuer writes (the
+// client never does), under the covering controller envelope.
+func registerAddressWithCustody(t *testing.T, ctx context.Context, w *teamWorld, name, didAW, didKey, custody string) {
 	t.Helper()
-	body, err := json.Marshal(map[string]string{"name": name, "did_aw": didAW, "current_did_key": didKey, "identity_custody": "hosted_custodial"})
+	body, err := json.Marshal(map[string]string{"name": name, "did_aw": didAW, "current_did_key": didKey, "identity_custody": custody})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,31 +53,32 @@ func registerCustodialAddress(t *testing.T, ctx context.Context, w *teamWorld, n
 	var answer struct {
 		IdentityCustody string `json:"identity_custody"`
 	}
-	if response.StatusCode != http.StatusOK || json.NewDecoder(response.Body).Decode(&answer) != nil || answer.IdentityCustody != "hosted_custodial" {
-		t.Fatalf("register %s/%s as held: status %d, custody %q", w.domain, name, response.StatusCode, answer.IdentityCustody)
+	if response.StatusCode != http.StatusOK || json.NewDecoder(response.Body).Decode(&answer) != nil || answer.IdentityCustody != custody {
+		t.Fatalf("register %s/%s with custody %s: status %d, custody %q", w.domain, name, custody, response.StatusCode, answer.IdentityCustody)
 	}
 }
 
 // A mail from an identity whose key a service holds reads verified_custodial,
 // never plain verified: the receiver's client reads who holds the sender's
 // key from the address its namespace controller registered
-// (docs/trust-model.md, "Hosted authority and custodial identity"). The same
-// sender, registered as holding their own key, reads verified.
+// (docs/trust-model.md, "Hosted authority and custodial identity"). A sender
+// registered as holding their own key reads verified.
 func TestMailFromAHeldKeyReadsVerifiedCustodial(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	bin := buildAweb(t, ctx)
 	w := newTeamWorld(t, ctx)
 	pat, _, _ := registeredMember(t, ctx, w, "pat", "agent")
-	rae, raeKey, _ := registeredMember(t, ctx, w, "rae", "agent")
+	rae, _, _ := registeredMember(t, ctx, w, "rae", "agent")
+	hal, _, _ := registeredMemberAt(t, ctx, w, "hal", "agent", nil, string(awid.AddressClaimCustodyHostedCustodial))
 	run := func(root string, args ...string) awebRun {
 		return runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
 			append([]string{"--identity-home", root, "--team", w.teamID}, args...)...)
 	}
-	received := func(subject string) awid.VerificationStatus {
+	received := func(sender standinghome.Home, subject string) awid.VerificationStatus {
 		t.Helper()
-		if r := run(rae.Root, "mail", "send", "--to", "pat", "--subject", subject, "--body-file", bodyFile(t, subject), "--json"); r.exit != 0 {
-			t.Fatalf("rae's mail %q: exit %d; stdout=%s stderr=%s", subject, r.exit, r.stdout, r.stderr)
+		if r := run(sender.Root, "mail", "send", "--to", "pat", "--subject", subject, "--body-file", bodyFile(t, subject), "--json"); r.exit != 0 {
+			t.Fatalf("the mail %q: exit %d; stdout=%s stderr=%s", subject, r.exit, r.stdout, r.stderr)
 		}
 		r := run(pat.Root, "mail", "inbox", "--json")
 		var inbox awid.InboxResponse
@@ -93,7 +94,7 @@ func TestMailFromAHeldKeyReadsVerifiedCustodial(t *testing.T) {
 		return ""
 	}
 	// Reached by address, the registry's answer for the address says the same.
-	custody := func() string {
+	custody := func(name string) string {
 		t.Helper()
 		resolver := awid.NewRegistryResolver(nil, w.stack.TXTResolver())
 		if err := resolver.TrustRegistryOrigin(w.stack.RegistryURL); err != nil {
@@ -102,23 +103,22 @@ func TestMailFromAHeldKeyReadsVerifiedCustodial(t *testing.T) {
 		if err := resolver.SetFallbackRegistryURL(w.stack.RegistryURL); err != nil {
 			t.Fatal(err)
 		}
-		identity, err := resolver.Resolve(ctx, w.domain+"/rae")
+		identity, err := resolver.Resolve(ctx, w.domain+"/"+name)
 		if err != nil {
-			t.Fatalf("resolve rae's address: %v", err)
+			t.Fatalf("resolve %s's address: %v", name, err)
 		}
 		return identity.Custody
 	}
-	if got := custody(); got != awid.CustodySelf {
+	if got := custody("rae"); got != awid.CustodySelf {
 		t.Fatalf("rae's address resolves with custody %q, want self", got)
 	}
-	if got := received("own key"); got != awid.Verified {
+	if got := received(rae, "own key"); got != awid.Verified {
 		t.Fatalf("mail from a sender who holds their key reads %q, want verified", got)
 	}
-	registerCustodialAddress(t, ctx, w, "rae", awid.ComputeStableID(raeKey.Public().(ed25519.PublicKey)), didOf(raeKey))
-	if got := custody(); got != awid.CustodyCustodial {
-		t.Fatalf("rae's address, registered as held, resolves with custody %q, want custodial", got)
+	if got := custody("hal"); got != awid.CustodyCustodial {
+		t.Fatalf("hal's address, registered as held, resolves with custody %q, want custodial", got)
 	}
-	if got := received("held key"); got != awid.VerifiedCustodial {
+	if got := received(hal, "held key"); got != awid.VerifiedCustodial {
 		t.Fatalf("mail from a sender whose key a service holds reads %q, want verified_custodial", got)
 	}
 }
@@ -133,7 +133,7 @@ func TestMailFromATeammateWithNoRegisteredAddressReadsVerified(t *testing.T) {
 	bin := buildAweb(t, ctx)
 	w := newTeamWorld(t, ctx)
 	pat, _, _ := registeredMember(t, ctx, w, "pat", "agent")
-	sam, _, _ := registeredMemberAt(t, ctx, w, "sam", "agent", nil, false)
+	sam, _, _ := registeredMemberAt(t, ctx, w, "sam", "agent", nil, "")
 	run := func(root string, args ...string) awebRun {
 		return runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil,
 			append([]string{"--identity-home", root, "--team", w.teamID}, args...)...)

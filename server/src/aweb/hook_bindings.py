@@ -423,6 +423,22 @@ async def _binding(
     return binding_from_row(row)
 
 
+async def binding_team(db, binding_id: UUID | str) -> str:
+    """The team that owns a binding, read from its row: the scope an owner act
+    delivered in process applies to. An unknown binding is not found."""
+    try:
+        binding_uuid = UUID(str(binding_id))
+    except ValueError as exc:
+        raise NotFoundError() from exc
+    team_id = await db.fetch_value(
+        "SELECT team_id FROM {{tables.app_hook_bindings}} WHERE binding_id = $1",
+        binding_uuid,
+    )
+    if team_id is None:
+        raise NotFoundError()
+    return team_id
+
+
 async def _require_production_keys(tx, binding: HookBinding) -> None:
     """A production's events are trusted by its registered keys, so it activates
     only when those keys were registered from the pinned manifest bytes."""
