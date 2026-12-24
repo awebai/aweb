@@ -1743,6 +1743,29 @@ their current checks; their shared local activation reader joins this hosted
 receipt to H's original confirmed request and exact admission. The controller
 route still joins T's original record.
 
+A service's refusal that names no admission, only a code (as `name_taken`
+or `invitation_expired`), answered to the first send of the original bytes,
+is kept in the record as its end: `state: "refused"` with `refusal_code`, a
+member the record holds only then, with no admission ID, matching
+`^[a-z][a-z_]{0,63}$`. It never changes afterwards, and a later run answers
+the same refusal without sending. `evidence_unavailable` is not an end and is
+not kept.
+
+The same command with `--outcome` sends nothing. It reads the original accept
+input F and the seat's record of it, and answers the standard stamp with
+`status`:
+
+| `status` | The record |
+| --- | --- |
+| `not_admitted` | holds no request for F's binding, and a request is kept before it is sent; or says refused, with its `code` when the service gave one |
+| `admitted` | holds the confirmed admission, given as `admission` (`team_id`, `registry_url`, `member_did_key`, `certificate_id`, `certificate_sha256`) |
+| `unknown` | says anything else, as a request kept with no answer read |
+
+A record of another attempt or intent, or one that cannot be read, is an
+error, not an answer. `--outcome` takes no `--owner-act`. The framework's
+retire asks it for a seat a machine started on its owner's act
+(`framework/docs/aweb-messaging.md`).
+
 The self-held person selects their own standing person record with the
 persistent flags `--human DID --human-domain D` before the subcommand. Signing
 uses that person's keychain and an interactive terminal. The person issuer

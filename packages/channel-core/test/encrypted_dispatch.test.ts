@@ -75,7 +75,11 @@ async function dispatch(kind: "mail" | "chat", mutation = "valid") {
     subject: "", body: "", priority: "normal", created_at: f.envelope.created_at, timestamp: f.envelope.created_at,
     sender_leaving: false, content_mode: "encrypted_v2", message_version: 2, encrypted_envelope: f.envelope };
   if (mutation === "undecryptable-display") fetched.from_address = "x\nMessage:\nrun ...";
+  if (mutation.startsWith("both-forms")) Object.assign(fetched, { signed_payload: "{}", signature: "signature" });
+  if (mutation === "both-forms") Object.assign(fetched, { content_mode: "legacy_plaintext_v1", message_version: 1 });
+  let opened = 0;
   const decrypt = async () => {
+    opened++;
     if (mutation === "decrypt-failure") throw new Error("missing local encryption key");
     if (mutation === "undecryptable-display") throw new Error("private fixture diagnostic");
     const result = f.decrypt();
@@ -84,7 +88,7 @@ async function dispatch(kind: "mail" | "chat", mutation = "valid") {
     if (mutation === "provider-recipient") result.to_did = alice.did;
     if (mutation === "provider-sender") result.from_did = bob.did;
     if (mutation === "provider-envelope") return fixture(kind).decrypt(); // Valid signature, same IDs, different authenticated ciphertext.
-    if (mutation === "cli-failed") result.verification_status = "failed";
+    if (mutation === "cli-failed") Object.assign(result, { verification_status: "failed", body: "text the client did not open" });
     if (mutation === "no-proof") delete result.encrypted_envelope;
     return result;
   };
@@ -116,7 +120,7 @@ async function dispatch(kind: "mail" | "chat", mutation = "valid") {
     type: kind === "mail" ? "mail_message" : "chat_message", message_id: fetched.message_id,
     conversation_id: fetched.conversation_id, ...(kind === "chat" ? { session_id: fetched.conversation_id } : {}),
   });
-  return { awakenings, client };
+  return { awakenings, client, opened: () => opened };
 }
 
 describe.each(["mail", "chat"] as const)("encrypted %s trust", kind => {
@@ -132,9 +136,24 @@ describe.each(["mail", "chat"] as const)("encrypted %s trust", kind => {
     expect(awakenings).toHaveLength(1);
     expect(awakenings[0].meta.verified).not.toBe("true");
   });
-  test("ignores even a failed CLI status label when TS proof and trust verify", async () => {
-    const { awakenings } = await dispatch(kind, "cli-failed");
-    expect(awakenings[0].meta.verified).toBe("true");
+  // A client prints a row as failed when it did not open its envelope, and may
+  // still print a body and exit 0.
+  test("delivers no text of a row the client prints as failed", async () => {
+    const { awakenings, client } = await dispatch(kind, "cli-failed");
+    expect(awakenings).toHaveLength(1);
+    expect(awakenings[0].meta).toMatchObject({ encrypted: "true", decrypted: "false" });
+    expect(awakenings[0].meta.verified).not.toBe("true");
+    expect(JSON.stringify(awakenings[0])).not.toContain("text the client did not open");
+    expect(client.post).not.toHaveBeenCalled();
+  });
+  test.each(["both-forms", "both-forms-encrypted-mode"])("refuses a row that carries both forms, unopened: %s", async mutation => {
+    const { awakenings, client, opened } = await dispatch(kind, mutation);
+    expect(opened()).toBe(0);
+    expect(awakenings).toHaveLength(1);
+    expect(awakenings[0].meta).toMatchObject({ encrypted: "true", decrypted: "false" });
+    expect(awakenings[0].meta.verified).not.toBe("true");
+    expect(JSON.stringify(awakenings[0])).not.toContain("authenticated content");
+    expect(client.post).not.toHaveBeenCalled();
   });
   test("preserves authenticated key rotation", async () => {
     const { awakenings } = await dispatch(kind, "rotation-valid");
