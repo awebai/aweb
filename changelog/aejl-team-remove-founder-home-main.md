@@ -1,1 +1,0 @@
-- `aweb team remove NAME --founder-home HOME` with no `--team` removes from that founding's main team, as the help says, where it stopped at "--team is required"; a founder home that holds no main team says so and asks for `--team NAME:DOMAIN` (aweb-aejl).

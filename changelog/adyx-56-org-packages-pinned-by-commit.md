@@ -1,1 +1,0 @@
-- framework: `aweb-org.yaml` packages must be pinned to a full commit; a tag or catalog version is refused, so one signed definition runs the same package content on every machine (aweb-adyx.56).
