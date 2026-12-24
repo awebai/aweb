@@ -10,6 +10,7 @@ import pytest
 from awid.log import identity_state_hash, log_entry_payload
 from awid.e2ee_keys import encryption_key_id
 from awid.signing import canonical_json_bytes, sign_message
+from awid_service import did_log
 from awid_service.routes import did as did_routes
 
 
@@ -19,7 +20,7 @@ _IDENTITY_VECTOR = _ROOT / "docs" / "vectors" / "identity-log-v1.json"
 
 @pytest.fixture(autouse=True)
 def _allow_static_vector_timestamps(monkeypatch):
-    monkeypatch.setattr(did_routes, "enforce_timestamp_skew", lambda _timestamp: None)
+    monkeypatch.setattr(did_log, "enforce_timestamp_skew", lambda _timestamp: None)
     monkeypatch.setattr(
         did_routes,
         "_now",
@@ -221,7 +222,7 @@ async def test_register_did_is_idempotent_for_same_pair(
 
 
 @pytest.mark.asyncio
-async def test_register_did_conflicts_for_existing_did_aw_with_different_key(
+async def test_register_did_conflicts_once_the_did_aw_has_another_key(
     client,
     identity_vectors,
     register_vector,
@@ -230,17 +231,22 @@ async def test_register_did_conflicts_for_existing_did_aw_with_different_key(
     response = await client.post("/v1/did", json=body)
     assert response.status_code == 200, response.text
 
-    conflict_body = dict(body)
-    conflict_body["new_did_key"] = identity_vectors["mapping"]["rotated_did_key"]
-    conflict_body["authorized_by"] = identity_vectors["mapping"]["rotated_did_key"]
-    conflict_body["state_hash"] = next(
-        entry["state_hash"]
-        for entry in identity_vectors["entries"]
-        if entry["name"] == "rotate_key"
+    rotation = next(
+        entry for entry in identity_vectors["entries"] if entry["name"] == "rotate_key"
     )
-    conflict_body["proof"] = "not-checked-for-conflict"
+    signed = {
+        key: value
+        for key, value in rotation["entry_payload"].items()
+        if key not in ("did_aw", "previous_did_key")
+    }
+    rotated = await client.put(
+        f"/v1/did/{body['did_aw']}",
+        json={**signed, "signature": rotation["signature_b64"]},
+    )
+    assert rotated.status_code == 200, rotated.text
 
-    conflict = await client.post("/v1/did", json=conflict_body)
+    # The identity's first key no longer holds it.
+    conflict = await client.post("/v1/did", json=body)
     assert conflict.status_code == 409, conflict.text
     assert conflict.json()["detail"] == "did_aw already registered"
 
@@ -288,9 +294,16 @@ def _signed_register_body(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("claimed", ["zeros", "empty", "another_state"])
+@pytest.mark.parametrize(
+    "claimed, status, detail",
+    [
+        ("zeros", 400, "state_hash mismatch"),
+        ("another_state", 400, "state_hash mismatch"),
+        ("empty", 422, "state_hash must be 64 lowercase hex characters"),
+    ],
+)
 async def test_register_did_refuses_a_signed_state_other_than_its_own_before_any_write(
-    client, awid_db_infra, identity_vectors, register_vector, claimed
+    client, awid_db_infra, identity_vectors, register_vector, claimed, status, detail
 ):
     # A genesis entry signed over a state other than its own did:aw and key
     # would be served beside the canonical state_hash, and every verifier
@@ -308,8 +321,8 @@ async def test_register_did_refuses_a_signed_state_other_than_its_own_before_any
 
     response = await client.post("/v1/did", json=body)
 
-    assert response.status_code == 400, response.text
-    assert response.json()["detail"] == "state_hash mismatch"
+    assert response.status_code == status, response.text
+    assert response.json()["detail"] == detail
     db = awid_db_infra.get_manager("aweb")
     mappings = await db.fetch_value(
         "SELECT COUNT(*) FROM {{tables.did_aw_mappings}} WHERE did_aw = $1",
