@@ -68,8 +68,9 @@ func TestMailToARecipientWithoutADeliveryOrigin(t *testing.T) {
 			"--body-file", bodyFile(t, "to "+to), "--json"}, args...)...)
 	}
 	want := map[string]any{"to": address, "to_did": didOf(residentKey), "to_stable_id": stable}
-	// reads has the resident read a message, the last one that args show.
-	reads := func(t *testing.T, mode string, args ...string) {
+	// reads has the resident read a message sent to the address to, the last one
+	// that args show.
+	reads := func(t *testing.T, to, mode string, args ...string) {
 		t.Helper()
 		var read struct {
 			Messages []struct {
@@ -82,7 +83,7 @@ func TestMailToARecipientWithoutADeliveryOrigin(t *testing.T) {
 		if shown.exit != 0 || json.Unmarshal(shown.stdout, &read) != nil || len(read.Messages) == 0 {
 			t.Fatalf("the resident's read: exit %d; stdout=%s stderr=%s", shown.exit, shown.stdout, shown.stderr)
 		}
-		if got := read.Messages[len(read.Messages)-1]; got.Body != "to "+address || got.ContentMode != mode || got.VerificationStatus != string(awid.Verified) {
+		if got := read.Messages[len(read.Messages)-1]; got.Body != "to "+to || got.ContentMode != mode || got.VerificationStatus != string(awid.Verified) {
 			t.Fatalf("the resident read %+v", got)
 		}
 	}
@@ -90,7 +91,7 @@ func TestMailToARecipientWithoutADeliveryOrigin(t *testing.T) {
 		t.Helper()
 		for mode, args := range map[string][]string{awid.ContentModeEncryptedV2: {"--e2ee"}, awid.ContentModeLegacyPlaintextV1: nil} {
 			sent := decodeSend(t, send(address, args...))
-			reads(t, mode, "mail", "show", "--message-id", sent.MessageID)
+			reads(t, address, mode, "mail", "show", "--message-id", sent.MessageID)
 
 			// What the sender signed, as the service gives it to the resident.
 			resp, err := reader.DoRaw(ctx, http.MethodGet, "/v1/messages/inbox?message_id="+sent.MessageID, "application/json", nil)
@@ -128,8 +129,16 @@ func TestMailToARecipientWithoutADeliveryOrigin(t *testing.T) {
 	t.Run("a resident", func(t *testing.T) { deliver(t, "") })
 	t.Run("a resident, by chat", func(t *testing.T) {
 		for mode, args := range map[string][]string{awid.ContentModeEncryptedV2: {"--e2ee"}, awid.ContentModeLegacyPlaintextV1: nil} {
-			reads(t, mode, "chat", "history", "--session-id", decodeChatSend(t, chatTo(address, args...)).SessionID)
+			reads(t, address, mode, "chat", "history", "--session-id", decodeChatSend(t, chatTo(address, args...)).SessionID)
 		}
+	})
+	t.Run("a resident, at an address in a namespace of another", func(t *testing.T) {
+		if _, err := w.registry.RegisterAddressAt(ctx, w.stack.RegistryURL, elsewhere.domain, "rae", stable, didOf(residentKey), elsewhere.namespaceKey); err != nil {
+			t.Fatal(err)
+		}
+		to := elsewhere.domain + "/rae"
+		reads(t, to, awid.ContentModeLegacyPlaintextV1, "mail", "show", "--message-id", decodeSend(t, send(to)).MessageID)
+		reads(t, to, awid.ContentModeLegacyPlaintextV1, "chat", "history", "--session-id", decodeChatSend(t, chatTo(to, "--plaintext")).SessionID)
 	})
 
 	stored := func() string {
@@ -145,12 +154,12 @@ func TestMailToARecipientWithoutADeliveryOrigin(t *testing.T) {
 		}
 		return strings.TrimSpace(string(out))
 	}
-	// The service names the reason for an address that it looks up elsewhere.
+	// The service names the reason, whether or not it serves the address's namespace.
 	for _, away := range []struct {
 		name, reason string
 		world        *teamWorld
 	}{
-		{"not resident, in a namespace of this service", "", w},
+		{"not resident, in a namespace of this service", "recipient_route_missing", w},
 		{"not resident, in a namespace of another", "recipient_route_missing", elsewhere},
 	} {
 		t.Run(away.name, func(t *testing.T) {
