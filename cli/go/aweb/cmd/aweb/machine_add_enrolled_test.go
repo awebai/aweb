@@ -59,6 +59,8 @@ type machineEnrolmentService struct {
 	// never makes every answer pending, each with a later time than the
 	// last.
 	never bool
+	// slow says the machine asking it waits a minute between its asks.
+	slow bool
 }
 
 func newMachineEnrolmentService(t *testing.T, w foundedWorld) (*machineEnrolmentService, string) {
@@ -497,6 +499,10 @@ func TestAFailedEnrolmentNeverShowsOrKeepsTheSecret(t *testing.T) {
 			s.never = true
 			return document
 		}},
+		{"the service answers pending with less than one wait left before the machine's bound", "enrolment_timed_out", func(s *machineEnrolmentService, document string) string {
+			s.never, s.slow = true, true
+			return document
+		}},
 		{"the enrolment has a value more", "enrolment_malformed", func(s *machineEnrolmentService, document string) string {
 			return strings.Replace(document, "{", `{"note":"`+enrolmentSecret+`",`, 1)
 		}},
@@ -526,8 +532,14 @@ func TestAFailedEnrolmentNeverShowsOrKeepsTheSecret(t *testing.T) {
 				// Long enough to ask many times, however slow the machine.
 				life = 2 * time.Second
 			}
+			// A pending answer that leaves less than one wait before the
+			// bound: the machine does not sleep past it.
+			poll := 10 * time.Millisecond
+			if s.never && s.slow {
+				poll, life = time.Minute, 30*time.Second
+			}
 			began := time.Now()
-			out, err := executeEnrolledMachineAdd(ctx, strings.NewReader(fed), w.stack.TXTResolver(), 10*time.Millisecond, life)
+			out, err := executeEnrolledMachineAdd(ctx, strings.NewReader(fed), w.stack.TXTResolver(), poll, life)
 			var not *refusal
 			if !errors.As(err, &not) || not.code != c.code {
 				t.Fatalf("got %+v, %v; want the refusal %s", out, err, c.code)

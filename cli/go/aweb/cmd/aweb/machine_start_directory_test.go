@@ -83,6 +83,17 @@ func TestAMachineMakesTheDirectoryItsOwnersAgentsStartIn(t *testing.T) {
 	if bytes.Equal(reordered, two) || bytes.Equal(changed, two) {
 		t.Fatal("the test's edits changed nothing")
 	}
+	// A team named as the machine never names one: the person wrote that
+	// line, however like the machine's own the rest is.
+	named := bytes.Replace(two, []byte("  ops: {"), []byte("  personal_team: {"), 1)
+	if bytes.Equal(named, two) {
+		t.Fatal("the test's edit changed nothing")
+	}
+	if err := os.WriteFile(file, named, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	refused("qa:acme.example", codeDefinitionTeamUnlisted)
+	holds("a file with a team the machine never names", named)
 	for _, theirs := range [][]byte{changed, reordered} {
 		if err := os.WriteFile(file, theirs, 0o644); err != nil {
 			t.Fatal(err)
