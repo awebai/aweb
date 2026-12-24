@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -24,6 +25,7 @@ from aweb.embedding import (
     list_hook_bindings,
     revoke_hook_binding,
 )
+from aweb.hook_binding_subject import _require_declared
 from aweb.hook_bindings import _subject
 from aweb.installation_hooks import write_manifest_bindings_on
 from aweb.service_errors import NotFoundError
@@ -132,25 +134,28 @@ async def test_activation_is_refused_once_the_origin_serves_other_bytes(env, ori
     assert refused.value.status_code == 409
 
 
-async def test_activation_is_refused_when_the_row_differs_from_the_manifest(
+async def test_activation_is_refused_when_the_binding_differs_from_the_manifest(
     env, origin
 ):
+    """The comparison itself, on a binding that is not what the manifest declares.
+
+    A stored row is written from its manifest, so the differing binding is made
+    in memory and no row is changed.
+    """
     registration, production = await _installed(env, origin)
-    # unreachable-state: a binding row is written from its manifest; one that differs under the same digest has no product path.
-    await env.db.execute(
-        "UPDATE {{tables.app_hook_bindings}} SET path = '/v1/other' WHERE binding_id = $1",
-        registration.binding_id,
-    )
-    # unreachable-state: a binding row is written from its manifest; one that differs under the same digest has no product path.
-    await env.db.execute(
-        "UPDATE {{tables.app_hook_bindings}} SET reads = ARRAY['workspace-list'] WHERE binding_id = $1",
-        production.binding_id,
+    differing = (
+        replace(registration, path="/v1/other"),
+        replace(registration, scopes=("fixture:write",)),
+        replace(production, reads=("workspace-list",)),
+        replace(production, hook="another-hook"),
     )
 
-    for binding in (registration, production):
+    for binding in differing:
         with pytest.raises(BindingSubjectRefused) as refused:
-            await _subject_of(env, origin, binding, ACTIVATE)
+            await _require_declared(binding, origin.fetcher)
         assert refused.value.code == "binding_manifest_mismatch"
+    for binding in (registration, production):
+        await _require_declared(binding, origin.fetcher)
 
 
 async def test_revocation_names_the_stored_binding_without_the_origin(env, origin):
