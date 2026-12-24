@@ -125,7 +125,9 @@ Then the act runs.
    the organisation's first label, with the definition a join leaves a person,
    or adds the act's team to its own definition; the record then names it. A
    definition there that is the person's own is never written: a team it does
-   not list is `definition_team_unlisted`. A team no directory can be made
+   not list is `definition_team_unlisted`. The machine's own is a file of its
+   own that holds exactly what the machine writes for the teams it lists; a
+   link is never the machine's, to write or in what the status says. A team no directory can be made
    for is `machine_start_directory`. A directory a person recorded elsewhere
    is used as it is, and a team its definition does not list is
    `team_not_allowed`.
