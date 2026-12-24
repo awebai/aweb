@@ -370,3 +370,25 @@ func TestAgentAdmissionCustodyRefusalIsOnlyAClosedPreSlot409(t *testing.T) {
 		}
 	}
 }
+
+// A machine seat's accept can be refused for its machine's statement, and
+// for its name: code-only, before any slot is taken.
+func TestAgentAdmissionMachineSeatRefusalsAreCodeOnly(t *testing.T) {
+	if r, err := DecodeAgentAdmissionResponse(409, []byte(`{"code":"seat_key_already_a_member"}`)); err != nil || r.Kind() != AgentAdmissionCodeOnly {
+		t.Errorf("409 seat_key_already_a_member: %v", err)
+	}
+	for status, code := range map[int]string{401: "statement_stale", 403: "not_the_bound_machine", 409: "name_taken"} {
+		r, err := DecodeAgentAdmissionResponse(status, []byte(`{"code":"`+code+`"}`))
+		if err != nil || r.Kind() != AgentAdmissionCodeOnly || r.Fields().Code != code || r.Fields().HTTPStatus != status {
+			t.Errorf("%d %s: %v", status, code, err)
+		}
+	}
+	for status, code := range map[int]string{401: "not_the_bound_machine", 403: "statement_stale", 403 + 1000: "name_taken", 410: "name_taken"} {
+		if _, err := DecodeAgentAdmissionResponse(status, []byte(`{"code":"`+code+`"}`)); err == nil {
+			t.Errorf("%d %s: read", status, code)
+		}
+	}
+	if _, err := DecodeAgentAdmissionResponse(403, []byte(`{"code":"refused_by_gate"}`)); err == nil {
+		t.Error("a 403 with another code alone was read")
+	}
+}
