@@ -73,7 +73,7 @@ func readSeatEvidence(ctx context.Context, b seatBinding, chain map[string]any, 
 // readSeatStatus is the one batched identity status of chain and its subject,
 // at the issuer's registry, checked against its domain's _awid record.
 func readSeatStatus(ctx context.Context, issuer seatBindingIssuer, chain map[string]any, subject awid.IDChainSubject, resolver awid.TXTResolver, use seatStatusUse) (*awid.IDChainEvidence, error) {
-	status, err := sharedStatus(ctx, resolver, issuer.Domain, issuer.RegistryURL, use)
+	status, err := sharedStatus(ctx, resolver, issuer.Domain, issuer.RegistryURL, issuer.IdentityHome, use)
 	if err != nil {
 		return nil, seatBindingUnavailable("read identity status in %s at %s: %v", issuer.Domain, issuer.RegistryURL, err)
 	}

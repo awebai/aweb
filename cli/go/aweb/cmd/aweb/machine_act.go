@@ -590,7 +590,7 @@ var machineActStartRefusals = map[string]string{
 // takes over a home another machine, team, soul or harness holds.
 func (m *machineActs) startAgent(ctx context.Context, act *awid.MachineAct, given signedMachineAct) awid.MachineActAnswer {
 	// Who: the act's owner, a member of the act's team now.
-	if _, check := m.ownerMembership(ctx, act, given.Membership, seatStatusLive); check != "" {
+	if _, check := m.ownerMembership(ctx, act, given.Membership, seatStatusLiveKept); check != "" {
 		return awid.MachineActAnswer{Outcome: awid.MachineActRefused, Code: awid.MachineActTeamNotAllowed, Check: check}
 	}
 	// Where: the organisation's directory, which a machine nobody has sat at
@@ -1022,8 +1022,8 @@ const (
 // by its public status, read now at the team's registry; and the machine
 // still answers to that owner. check names the first that fails. use is how
 // the identity status is read: the machine's own decision to run a start
-// reads it live; the client a start then asks for the person reads it as an
-// ordinary request does.
+// reads it live, and leaves it for the steps of that start; the client a
+// start then asks for the person reads it as an ordinary request does.
 func (m *machineActs) ownerMembership(ctx context.Context, act *awid.MachineAct, membership string, use seatStatusUse) (artifact []byte, check string) {
 	teamID := act.String("team_id")
 	failed := func(check string, err error) ([]byte, string) {

@@ -226,3 +226,50 @@ func TestStatusClientALiveReadNeverReadsTheDirectory(t *testing.T) {
 		t.Fatalf("requests=%d", r)
 	}
 }
+
+// TestStatusClientACommandThatWritesNothingReadsTheDirectoryOnly: a share
+// that leaves nothing is served what another process left in the directory,
+// and when it has to read the registry itself it leaves no file and makes
+// no directory.
+func TestStatusClientACommandThatWritesNothingReadsTheDirectoryOnly(t *testing.T) {
+	env := newStatusEnv(t)
+	t.Cleanup(forgetSharedIDStatus)
+	anotherProcess()
+	dir := filepath.Join(t.TempDir(), "id-status")
+	share := statusDirShare(env, dir)
+	reads := share
+	reads.LeaveNothing = true
+	if e := env.evidence(env.shared(reads)); ageOf(e) != 0.0 {
+		t.Fatalf("age %v", ageOf(e))
+	}
+	if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+		t.Fatalf("a command that writes nothing made the directory (%v)", err)
+	}
+	anotherProcess()
+	env.evidence(env.shared(share))
+	stamp, err := os.ReadFile(onlyStatusFile(t, dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	anotherProcess()
+	env.clock.Add(30)
+	if e := env.evidence(env.shared(reads)); ageOf(e) != 30.0 {
+		t.Fatalf("what another process left was not read: age %v", ageOf(e))
+	}
+	if r, _ := env.counts(); r != 2 {
+		t.Fatalf("requests=%d", r)
+	}
+	// Past its 60 seconds the command asks the registry, and leaves the
+	// directory as it found it.
+	anotherProcess()
+	env.clock.Add(31)
+	if e := env.evidence(env.shared(reads)); ageOf(e) != 0.0 {
+		t.Fatalf("age %v", ageOf(e))
+	}
+	if after, err := os.ReadFile(onlyStatusFile(t, dir)); err != nil || string(after) != string(stamp) {
+		t.Fatalf("a command that writes nothing changed the directory's entry (%v)", err)
+	}
+	if r, _ := env.counts(); r != 3 {
+		t.Fatalf("requests=%d", r)
+	}
+}

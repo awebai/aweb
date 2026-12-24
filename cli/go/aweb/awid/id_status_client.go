@@ -62,6 +62,9 @@ type IDStatusShare struct {
 	// in which the share's entries are also kept, for the machine's other
 	// processes that name it (id_status_file.go).
 	Dir string
+	// LeaveNothing is the share of a command that writes nothing: it is
+	// served the directory's entries and leaves none.
+	LeaveNothing bool
 }
 
 // idStatusStore is one cache: entries and the refreshes under way, by key.
@@ -325,7 +328,7 @@ func (c *IDStatusClient) refresh(key, domain string, request map[string]any, a *
 			status:    status,
 			authority: map[string]any{"domain": domain, "dns_name": authority.DNSName, "inherited": authority.Inherited, "controller_key": authority.ControllerDID},
 		}
-		if c.Share != nil && c.Share.Dir != "" {
+		if c.Share != nil && c.Share.Dir != "" && !c.Share.LeaveNothing {
 			c.Share.keepFile(key, entry)
 		}
 	}
