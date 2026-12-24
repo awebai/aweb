@@ -225,6 +225,18 @@ async def test_own_bindings_are_read_in_every_state(team):
     [binding] = by_id.items
     assert (binding.state, binding.ended_by, binding.hook) == ("active", None, HOOK[2])
     assert binding.activated_at is not None and binding.revoked_at is None
+    # What an app checks of its own registration before it takes an event.
+    assert (binding.kind, binding.origin, binding.method, binding.path) == (
+        "registration",
+        LOGS["origin"],
+        "POST",
+        "/hooks/ingest",
+    )
+    stored = await team["db"].fetch_value(
+        "SELECT active_from FROM {{tables.app_hook_bindings}} WHERE binding_id = $1",
+        registration.binding_id,
+    )
+    assert stored is not None and binding.active_from == stored
     by_hook = await resolver.own_bindings(TEAM, hook=HOOK)
     assert [b.binding_id for b in by_hook.items] == [registration.binding_id]
 
