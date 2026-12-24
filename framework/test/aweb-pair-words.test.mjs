@@ -69,6 +69,26 @@ test("a refusal of a handed command names the command that was run", (t) => {
   }
 });
 
+test("help for the reads aweb hands over lists only what aweb takes; the oats CLI keeps its own", (t) => {
+  const fx = v2Deployment({ t });
+  const dir = join(fx.base, "acme");
+  mkdirSync(dir);
+  writeFileSync(join(dir, "aweb-org.yaml"), "organization: acme.example\nteams:\n  admin: {}\n");
+  const usage = (entry, args) => {
+    const r = spawnSync(process.execPath, [entry, ...args, "--help", "--json"], { cwd: dir, env: fx.env, encoding: "utf8", timeout: 20_000 });
+    return JSON.parse(r.stdout).result.usage.join("\n");
+  };
+  const handed = { schedule: ["list", "show", "test"], trigger: ["list", "show", "status", "test"], automations: ["refresh"] };
+  for (const [verb, subs] of Object.entries(handed)) {
+    for (const sub of subs) {
+      const aweb = usage(LAUNCHER, [verb, sub]);
+      for (const each of subs) assert.match(aweb, new RegExp(`^  aweb ${verb} ${each}\\b`, "m"), `${verb} ${sub} under aweb: ${aweb}`);
+      assert.doesNotMatch(aweb, /\boats\b|--run-source|--server|\b(add|update|poll|enable|disable|remove|reconcile|tick|host)\b/, `${verb} ${sub} under aweb: ${aweb}`);
+      assert.match(usage(CLI, [verb, sub]), new RegExp(`^  oats ${verb} `, "m"), `${verb} ${sub} under oats`);
+    }
+  }
+});
+
 test("the owner refusal names the command to run as that user, under oats and then under aweb", async () => {
   const { refuseHomeOfAnotherUser } = await import("../lib/home-owner.mjs");
   const said = (verb) => {

@@ -159,6 +159,33 @@ const AWEB_USAGE = {
     "      Whether an agent's session is there, and runs.",
     "      --home <home>       the agent's own folder, in an organisation's directory",
   ],
+  // What aweb hands over of these three: the reads (cli/go/aweb/cmd/aweb/spawn.go, frameworkSubcommands).
+  // An automation changes in aweb-org.yaml, and aweb refuses --run-source and --server.
+  schedule: [
+    "  aweb schedule list",
+    "      The schedules here: what runs unattended on this machine, and when.",
+    "  aweb schedule show <id>",
+    "      One schedule: when it runs next, and its past runs.",
+    "  aweb schedule test <id>",
+    "      What the schedule would start now, without starting it.",
+    "      --json              the same as JSON",
+  ],
+  trigger: [
+    "  aweb trigger list",
+    "      The triggers here: what starts an agent when something happens.",
+    "  aweb trigger show <id>",
+    "      One trigger, and what it watches.",
+    "  aweb trigger status [<id>]",
+    "      The past runs of the triggers, or of one.",
+    "  aweb trigger test <id>",
+    "      What the trigger would start now, without starting it.",
+    "      --json              the same as JSON",
+  ],
+  automations: [
+    "  aweb automations refresh",
+    "      Read the organisation's applied automations again.",
+    "      --json              the same as JSON",
+  ],
 };
 /** The one usage line a command's refusal gives: aweb's under aweb, else `line`. */
 const usageOf = (line) => (isFrameworkPair() ? `usage: ${AWEB_USAGE[cmd][0].trim()}` : line);
@@ -5485,7 +5512,7 @@ else {
 /** The usage lines for one kernel command (its `oats <cmd> ...` lines and
  *  their indented continuations), or the whole usage when none match. */
 function usageLinesFor(name) {
-  if (isFrameworkPair() && AWEB_COMMANDS.has(name)) return AWEB_USAGE[name];
+  if (isFrameworkPair() && Object.hasOwn(AWEB_USAGE, name)) return AWEB_USAGE[name];
   const out = [];
   let inside = false;
   for (const line of usageText().split("\n")) {
