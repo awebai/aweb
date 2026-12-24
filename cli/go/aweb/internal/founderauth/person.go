@@ -152,7 +152,7 @@ func (p *Profile) foundingElsewhere(domain string) error {
 	if p.state.Domain == "" || p.state.Domain == domain {
 		return nil
 	}
-	return refusal("founding_another_organisation", "Your ID is being issued by "+p.state.Domain+", the organization you began first. Finish that one before making another.")
+	return refusal("founding_another_organisation", "Your ID is being issued by "+p.state.Domain+". Finish that first, with the command you ran for it.")
 }
 
 // forgetFounderRequest drops the request for an ID that no organisation

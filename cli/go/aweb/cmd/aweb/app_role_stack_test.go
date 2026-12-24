@@ -226,9 +226,9 @@ func TestTheOwnerDesignatesReplacesAndRevokesAHolderOnTheRealStack(t *testing.T)
 
 	// Nothing is delivered for a request the client can refuse itself.
 	receiver.expect(binding)
-	w.run(t, w.owner, "app", "role", "designate", "absent", "--role", "fixture.owner", "--principal", principal, "--credential", credential, "--yes").refused(t, "app_not_installed")
+	w.run(t, w.owner, "app", "role", "designate", "absent", "--role", "fixture.owner", "--principal", principal, "--credential", credential, "--yes").refused(t, "app_installation_inactive")
 	w.run(t, w.owner, "app", "role", "designate", "fixture", "--role", "fixture.none", "--principal", principal, "--credential", credential, "--yes").refused(t, "role_not_declared")
-	w.run(t, w.other, "app", "role", "designate", "fixture", "--role", "fixture.owner", "--principal", principal, "--credential", credential, "--yes").refused(t, "app_not_installed")
+	w.run(t, w.other, "app", "role", "designate", "fixture", "--role", "fixture.owner", "--principal", principal, "--credential", credential, "--yes").refused(t, "owner_key_required")
 	designate("--notice-contact", "owner@example.test", "--yes").refused(t, "credential_required")
 	designate("--credential", credential, "--yes").refused(t, "notice_contact_mismatch")
 	designate("--credential", credential, "--notice-contact", "owner@example.test").refused(t, "confirmation_required")
@@ -336,9 +336,9 @@ func TestTheOwnerDesignatesReplacesAndRevokesAHolderOnTheRealStack(t *testing.T)
 	receiver.fail(0, "")
 
 	// A revocation carries no credential, certificate or notice contact, and
-	// a home without the app signs none.
+	// a home without the team's key signs none.
 	before := sent()
-	w.run(t, w.other, revoke...).refused(t, "app_not_installed")
+	w.run(t, w.other, revoke...).refused(t, "owner_key_required")
 	out = w.run(t, w.owner, revoke...).must(t)
 	if err := json.Unmarshal(out.stdout, &answer); err != nil || answer["act"] != "human-role.revoke" {
 		t.Fatalf("revocation answered %s (%v)", out.stdout, err)

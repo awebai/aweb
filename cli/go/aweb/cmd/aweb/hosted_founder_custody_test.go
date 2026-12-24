@@ -58,6 +58,10 @@ type hostedIssuer struct {
 	response   []byte
 	active     bool
 	epoch      int
+	// recorded counts the readbacks after the organisation is made: the
+	// service answers the first two while its worker still records it, before
+	// and after it has read who the first admin is.
+	recorded int
 	// instructions counts the creation instructions received, by whether
 	// they were signed as a registered ID.
 	instructions map[bool]int
@@ -321,15 +325,20 @@ func (h *hostedIssuer) serve(w http.ResponseWriter, r *http.Request) {
 		reply(http.StatusAccepted, map[string]any{"domain": h.domain, "state": "creating"})
 	case "GET " + sessionPath + "/organizations/" + h.domain:
 		coordinates := map[string]any{"domain": h.domain, "state": "creating", "registry_origin": h.pin, "namespace": nil,
-			"admin_team_id": nil, "main_team": nil, "first_admin": map[string]any{"did_aw": ""}, "waiting_on": nil, "founder": map[string]any{"state": "pending"}}
+			"admin_team_id": nil, "main_team": nil, "first_admin": map[string]any{"did_aw": nil}, "waiting_on": nil, "founder": map[string]any{"state": "pending"}}
 		if h.response != nil {
 			coordinates["founder"] = map[string]any{"state": "issued", "response_b64url": base64.RawURLEncoding.EncodeToString(h.response)}
 		}
 		if h.active {
+			h.recorded++
+		}
+		if h.recorded > 1 {
+			coordinates["first_admin"] = map[string]any{"did_aw": h.bound["did_aw"]}
+		}
+		if h.recorded > 2 {
 			coordinates["state"] = "active"
 			coordinates["namespace"] = map[string]any{"controller_did": didOf(h.controller), "epoch": h.epoch}
 			coordinates["admin_team_id"], coordinates["main_team"] = "admin:"+h.domain, awid.BuildTeamID(h.domain, orgcreate.MainTeam)
-			coordinates["first_admin"] = map[string]any{"did_aw": h.bound["did_aw"]}
 		}
 		reply(http.StatusOK, coordinates)
 	case "POST " + sessionPath + "/person/bind":

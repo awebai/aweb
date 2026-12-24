@@ -223,7 +223,12 @@ func TestAnInvitedPersonWithNoIDJoinsWithOneCommand(t *testing.T) {
 		_ = json.Unmarshal(out.Bytes(), &answer)
 		return exit, answer, out.String() + errOut.String()
 	}
-	onAMachineOfTheirOwn := func() { t.Setenv("HOME", canonicalDir(t)) }
+	// A join writes the organisation's settings where it is run.
+	onAMachineOfTheirOwn := func() {
+		home := canonicalDir(t)
+		t.Setenv("HOME", home)
+		t.Chdir(home)
+	}
 
 	// Eve was forwarded it: she is told, and gets no ID.
 	onAMachineOfTheirOwn()
@@ -289,9 +294,16 @@ func TestAnInvitedPersonWithNoIDJoinsWithOneCommand(t *testing.T) {
 	if account.ID != "" {
 		t.Fatalf("Carol's sign-in has an ID: %+v", account)
 	}
-	service.answers = []string{"invitation_expired"}
-	if exit, _, said := join("carol@example.test", ""); exit != 2 || !strings.Contains(said, "invitation_expired") || service.codes != 1 {
-		t.Fatalf("Carol's join: exit %d, %d codes\n%s", exit, service.codes, said)
+	for _, code := range []string{"founding_another_organisation", "invitation_expired"} {
+		service.answers = []string{code}
+		if exit, _, said := join("carol@example.test", ""); exit != 2 || !strings.Contains(said, code) || service.codes != 1 {
+			t.Fatalf("Carol's join: exit %d, %d codes, want %s\n%s", exit, service.codes, code, said)
+		}
+	}
+	// A refused request is not kept: each join made its own, and none is in
+	// the way of an organization she makes herself.
+	if len(service.requests) != 2 {
+		t.Fatalf("%d distinct requests for Carol's ID, want 2", len(service.requests))
 	}
 	if now, err := personlocal.SignedIn(); err != nil || now != account {
 		t.Fatalf("after a refused join Carol is signed in as %+v, %v", now, err)

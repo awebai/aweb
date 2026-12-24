@@ -27,6 +27,7 @@ from test_native_holder import (
     material_for,
     register_identity,
 )
+from organisation_fixture import issue_person
 
 
 @pytest.mark.asyncio
@@ -49,7 +50,7 @@ async def test_existing_person_self_enrolls_and_controller_cannot_carry_it(
     )
     seed, key, person = await register_identity(registry)
     policy_file(holder.human_approval_config, root.domain, None)
-    issued = await holder.issue_person(person, key)
+    issued = issue_person(holder, person, key)
     assert "evidence" not in issued
     chain = [issued["certificate"]]
     await commit_identity(registry, {"id_chain": chain}, seed, key)
@@ -57,7 +58,7 @@ async def test_existing_person_self_enrolls_and_controller_cannot_carry_it(
     # Another issued person of the same organisation, with a valid chain of
     # its own: only being the enrollment's requester distinguishes them.
     other_seed, other_key, other = await register_identity(registry)
-    other_chain = [(await holder.issue_person(other, other_key))["certificate"]]
+    other_chain = [issue_person(holder, other, other_key)["certificate"]]
     await commit_identity(registry, {"id_chain": other_chain}, other_seed, other_key)
     stranger = {
         "seed": other_seed,
