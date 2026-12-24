@@ -180,6 +180,10 @@ presented as shipped.
 - [App manifest](app-manifest.md) — current experimental manifest versions 1
   and 2, version 3 specified but not shipped, variant discovery, and the
   byte-identical CLI interpretation contract.
+- [Large files in signed app requests](app-file-uploads.md) — specified
+  contract for one large file per request: signed digest, length and type,
+  refusal before the bytes, streaming verification and reference by digest;
+  not shipped.
 - [App registry and team grants](app-registry.md) — current experimental install,
   digest-pin, and grants read surface.
 - [Typed controller signing](controller-signing-sdk.md) — the
