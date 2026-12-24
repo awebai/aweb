@@ -177,11 +177,15 @@ func TestThreadListReadsOnlyThreadsThatMayHoldALine(t *testing.T) {
 	more(agent, within, longThinking, "Here it is.")
 	last := open(agent, "Last").ConversationID
 	more(agent, last, "Here it is.", longThinking, longThinking)
-	// The agent has an unread mail, and its own line comes after it: the walk
-	// of its unread mails does not meet that line.
+	// The agent, and then the person, has unread mail, and its own line comes
+	// after it: the walk of its unread mails does not meet that line. The
+	// title is too long for the typed field, as longThinking is.
 	answered := open(agent, "Answered")
 	person("reply", answered.MessageID, "--body", "Thanks.").thread(t)
 	more(agent, answered.ConversationID, longThinking)
+	retitled := open(agent, "Retitled").ConversationID
+	more(agent, retitled, "Here it is.")
+	more(person, retitled, "title: "+strings.Repeat("a longer title ", 12))
 	// The service changes the stored body of a mail into a line: its row says
 	// a line, and its signature does not. It is the last mail of one thread,
 	// and not of the other.
@@ -207,19 +211,20 @@ func TestThreadListReadsOnlyThreadsThatMayHoldALine(t *testing.T) {
 	more(agent, between, "thinking: Let me look.", "parent: "+top.ConversationID)
 	restore()
 
-	list, reads := compare("person", person, 16)
+	list, reads := compare("person", person, 17)
 	for _, row := range list {
 		want, ok := map[string]struct {
 			unread int
 			last   string
 		}{
-			"Many":    {91, "Step 178."},
-			"Long":    {91, "Step 179."},
-			"Within":  {2, "Here it is."},
-			"Last":    {2, "Here it is."},
-			"Changed": {2, "state: working"},
-			"Altered": {3, "Here it is."},
-			"Plain":   {6, "Step 4."},
+			"Many":     {91, "Step 178."},
+			"Long":     {91, "Step 179."},
+			"Within":   {2, "Here it is."},
+			"Last":     {2, "Here it is."},
+			"Retitled": {2, "Here it is."},
+			"Changed":  {2, "state: working"},
+			"Altered":  {3, "Here it is."},
+			"Plain":    {6, "Step 4."},
 		}[titles[row.ConversationID]]
 		if ok && (row.UnreadCount != want.unread || row.LastMessagePreview != want.last) {
 			t.Errorf("the person's thread %s: unread %d, last %q; want %d, %q", titles[row.ConversationID], row.UnreadCount, row.LastMessagePreview, want.unread, want.last)
@@ -229,7 +234,7 @@ func TestThreadListReadsOnlyThreadsThatMayHoldALine(t *testing.T) {
 	for thread, n := range reads.threads {
 		threads[titles[thread]] = n
 	}
-	if want := map[string]int{"Long": 1, "Replied": 1, "Asked": 1, "Within": 1, "Last": 1, "Answered": 1, "Changed": 1, "Altered": 1}; !reflect.DeepEqual(threads, want) || reads.mails != 0 || reads.inbox != 2 {
+	if want := map[string]int{"Long": 1, "Replied": 1, "Asked": 1, "Within": 1, "Last": 1, "Answered": 1, "Retitled": 1, "Changed": 1, "Altered": 1}; !reflect.DeepEqual(threads, want) || reads.mails != 0 || reads.inbox != 2 {
 		t.Errorf("the person's list read %d pages of the inbox, %d mails alone and these threads: %v; want 2, 0 and %v", reads.inbox, reads.mails, threads, want)
 	}
 
@@ -237,7 +242,7 @@ func TestThreadListReadsOnlyThreadsThatMayHoldALine(t *testing.T) {
 	if reads.threads[sealed] == 0 || reads.threads[between] == 0 {
 		t.Errorf("the peer's list read %v; want the encrypted thread and the lines between two agents read whole", reads.threads)
 	}
-	list, _ = compare("agent", agent, 15)
+	list, _ = compare("agent", agent, 16)
 	for _, row := range list {
 		if titles[row.ConversationID] == "Answered" && (row.UnreadCount != 1 || row.LastMessagePreview != "Thanks.") {
 			t.Errorf("the agent's thread Answered: unread %d, last %q; want 1, Thanks.", row.UnreadCount, row.LastMessagePreview)

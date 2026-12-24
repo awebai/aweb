@@ -11,8 +11,8 @@ import (
 // look like lines: whether a mail counts as one needs its signature
 // (lineCounts). So a count takes a row that looks like a line out only after
 // it read the reader's own copy of that mail, with its identity checked, and
-// that copy counts (Task task-hermione-100). A row whose copy cannot be read
-// is counted: an unchecked row is never taken out.
+// that copy counts. A row whose copy cannot be read is counted: an unchecked
+// row is never taken out.
 
 // lineChecksPerThread bounds the rows of one thread that a check reads one by
 // one (Client.Message) when the thread's newest checked page does not hold
