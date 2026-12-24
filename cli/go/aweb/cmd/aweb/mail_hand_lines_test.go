@@ -285,3 +285,24 @@ func TestHandLinesOnTheService(t *testing.T) {
 	agent("send", "--conversation-id", thread, "--body", "task: task-d13-28").refused(t, codeTaskLineByHand)
 	agent("reply", words, "--body", "parent: none").refused(t, codeParentLineByHand)
 }
+
+// The help of each command that refuses an agent's line names each line that
+// the check refuses, and what sends it.
+func TestHelpNamesTheRefusedLines(t *testing.T) {
+	for name, long := range map[string]string{"send": newMailSendCmd().Long, "reply": newMailReplyCmd().Long, "ask": newMailAskCmd().Long} {
+		if !strings.Contains(long, handLinesHelp) {
+			t.Errorf("the help of mail %s does not name the lines that it refuses", name)
+		}
+		if waits := strings.Contains(long, waitingLineHelp); waits != (name != "ask") {
+			t.Errorf("the help of mail %s names a waiting line: %v", name, waits)
+		}
+	}
+	for body, key := range map[string]string{
+		"task: fix": "task:", "parent: none": "parent:", "state: working": "state: working", "state: read": "state: read",
+		"agent: weasley-fix | The fix": "agent:", "starting: luna-threads | Threads": "starting:",
+	} {
+		if handLineRefusal(body, unknownConversation, false) == nil || !strings.Contains(handLinesHelp, key) {
+			t.Errorf("%q: the check and the help do not agree that it is refused", body)
+		}
+	}
+}

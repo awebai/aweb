@@ -635,7 +635,7 @@ func newMailAskCmd() *cobra.Command {
 			"line of --parent: in a new thread, a parent line opens it and the task line comes before\n" +
 			"the question, and with no parent the question opens it and the task line follows; in a\n" +
 			"thread that exists the lines come before the question. --json names the lines that went\n" +
-			"in lines_sent.",
+			"in lines_sent.\n\n" + handLinesHelp,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			messageID, err := chosenMessageID(cmd, chosenID)
@@ -689,6 +689,7 @@ func newMailAskCmd() *cobra.Command {
 			if who.Outcome != "nearest_human" || who.HumanID == nil {
 				return refuse("no_person", "the person you answer to could not be established (%s), so the question was not sent", who.Reason)
 			}
+			c.setPersonID(*who.HumanID)
 			into := conversationID
 			if into == "" {
 				into = unknownConversation
@@ -857,7 +858,8 @@ func newMailAnswerCmd() *cobra.Command {
 		Long: "Answer a question sent to you, by the number of a choice.\n\n" +
 			"To answer in words, write in its thread (aweb mail reply, or aweb mail send\n" +
 			"--conversation-id). The one who asked closes the question with your words. A\n" +
-			"question asked with no version (v1) is closed by your next mail there.",
+			"question asked with no version (v1) is closed by your next mail there; a mail\n" +
+			"that is only one \"title: \" line renames the thread, and does not close it.",
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			messageID, err := chosenMessageID(cmd, chosenID)
