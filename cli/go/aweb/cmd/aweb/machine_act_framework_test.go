@@ -51,6 +51,24 @@ process.stdin.setRawMode(true); process.stdin.resume();
 process.stdin.on('data', d => { if (d.includes(13)) session(); });
 `
 
+// standInPi is pi as the framework starts it in a real tmux, with the
+// extensions its launch names: it loads each as pi does (default export,
+// called with pi's API; server/tests/pi_extension_host.mjs) and starts its
+// session, shows a prompt, and appends each message an extension gives the
+// session to the file PI_PRESENTED names, as one JSON line.
+const standInPi = `const { appendFileSync } = require('node:fs');
+const { pathToFileURL } = require('node:url');
+const handlers = [];
+const pi = { on(event, handler) { handlers.push([event, handler]); }, sendMessage(message) { appendFileSync(PI_PRESENTED, JSON.stringify(message) + '\n'); } };
+appendFileSync(PI_PRESENTED + '.argv', JSON.stringify(process.argv.slice(2)) + '\n');
+(async () => {
+  for (let i = process.argv.indexOf('--extension'); i >= 0; i = process.argv.indexOf('--extension', i + 1)) (await import(pathToFileURL(process.argv[i + 1]).href)).default(pi);
+  for (const [event, handler] of handlers) if (event === 'session_start') await handler({}, { cwd: process.cwd(), hasUI: false });
+  process.stdout.write('pi session ready\n> ');
+  process.stdin.resume();
+})().catch((error) => appendFileSync(PI_PRESENTED + '.argv', String(error && error.stack || error) + '\n'));
+`
+
 // TestAnOwnersActsRunTheRealFramework: the acts of a machine's owner, through
 // the repository's own framework in a real organisation, on a machine really
 // added, with the team's key holder answering the seat's admission. What the
@@ -110,6 +128,8 @@ func TestAnOwnersActsRunTheRealFramework(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeFileMode(t, filepath.Join(harness, "claude"), "#!"+node+"\n"+standInHarness, 0o755)
+	presented := filepath.Join(harness, "pi-presented.jsonl")
+	writeFileMode(t, filepath.Join(harness, "pi"), "#!"+node+"\nconst PI_PRESENTED = "+fmt.Sprintf("%q", presented)+";\n"+standInPi, 0o755)
 	path := harness + ":" + os.Getenv("PATH")
 	tmux := os.Getenv(machineActTmuxEnv)
 	if tmux != "" {
@@ -475,6 +495,32 @@ func TestAnOwnersActsRunTheRealFramework(t *testing.T) {
 		t.Fatalf("after a second start the framework lists %v", agents())
 	}
 	is("a last stop", stopAgent("rev-1"), awid.MachineActStopped, "")
+
+	// A pi agent: its launch loads aweb's pi extension, which holds the
+	// seat's stream, so a mail to it, sent by another agent's seat, wakes it
+	// with no wake service registered for it.
+	is("a start of a pi agent", start("rev-pi", "reviewer", "pi"), awid.MachineActStarted, "")
+	seatOf := func(name string) string {
+		return filepath.Join(w.directory, "agents", "reviewer", "instances", name, ".aweb-standing-seat")
+	}
+	send := exec.CommandContext(ctx, filepath.Join(pair, "aweb"), "--identity-home", seatOf("rev-1"), "mail", "send", "--to", "rev-pi", "--subject", "pi wake", "--body", "Are you awake?", "--json")
+	send.Dir = canonicalDir(t)
+	if out, err := send.CombinedOutput(); err != nil {
+		t.Fatalf("rev-1 mails rev-pi: %v %s", err, out)
+	}
+	woken := time.Now().Add(60 * time.Second)
+	for {
+		got, _ := os.ReadFile(presented)
+		if bytes.Contains(got, []byte("Are you awake?")) {
+			break
+		}
+		if time.Now().After(woken) {
+			started, _ := os.ReadFile(presented + ".argv")
+			t.Fatalf("the pi agent was not woken by the mail; its session was given: %s (it was started with, and failed with: %s)", got, started)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	is("a stop of the pi agent", stopAgent("rev-pi"), awid.MachineActStopped, "")
 
 	// The whole start in a team whose key a service holds: the machine runs
 	// its owner's act, the service admits the seat the machine states, and
