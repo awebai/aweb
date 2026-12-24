@@ -97,7 +97,7 @@ var (
 const syncNoticesStopped = "notices_stopped"
 
 // mailSyncChangeCursorMax is the longest cursor of the participant stream
-// that the follower takes, as awid.WatchMailChanges.
+// that the follower takes.
 const mailSyncChangeCursorMax = 8192
 
 // syncNoticeSource is what the notice follower reads with.
@@ -181,7 +181,7 @@ func (s *mailSync) followNotices(ctx context.Context, src syncNoticeSource) {
 			// one opens at once. One that ended sooner than
 			// mailSyncRetryInitial after it began opens again only then,
 			// so a service or a proxy that ends each stream at once makes
-			// no loop of requests (awid.WatchMailChanges waits too).
+			// no loop of requests.
 			wait = mailSyncRetryInitial
 			if !noticeWait(ctx, mailSyncRetryInitial-time.Since(began)) {
 				return

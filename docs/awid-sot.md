@@ -132,7 +132,10 @@ member key; the signed-records list admits only the team key.
   [awid-controller-requests.md](awid-controller-requests.md) with operation
   `read_team` and claims `domain` and, for a route under one team, `name`
   (the team list, `GET /v1/namespaces/{domain}/teams`, carries `domain`
-  only). It binds this registry's origin (`aud`), `GET`, the raw path with its
+  only). The read of a name's holders
+  ([Addresses](#addresses)) uses the same envelope with operation
+  `read_addresses` and claims `domain` and `name`, from the namespace
+  controller only. It binds this registry's origin (`aud`), `GET`, the raw path with its
   query, and the empty body's `body_sha256`, so a captured read cannot be
   replayed at another route, with another query, or at another registry. It is
   sent with `X-AWEB-Signed-Payload`, `X-AWEB-Timestamp` and
@@ -537,8 +540,14 @@ DELETE /v1/namespaces/{domain}/addresses/{name}    Delete (controller auth)
 whose `did_aw` is a registered human ID (`id_identities.kind = 'human'`). A
 person's address is theirs to share: resolving an exact name someone was given
 is sharing and stays public, while enumerating the namespace would publish it.
-An owner's complete listing needs an authorised read, which is not yet part of
-the contract.
+The namespace controller can read who holds a name, persons included:
+`GET /v1/namespaces/{domain}/addresses/{name}/holders`, with a covering-v2
+envelope only (operation `read_addresses`, claims `domain` and `name`), from
+the namespace controller only (401 unsigned, 403 from anyone else). It answers
+`{"addresses": [...]}`: every address that is not deleted whose `name_key`
+equals the name's key. An issuer asks it before proposing a name
+([A person's address at issuance](id-certificates.md#a-persons-address-at-issuance)).
+An owner's complete listing is not part of the contract.
 
 **Address-read absence compatibility.** A missing address answers HTTP 404
 with `{"detail":{"code":"address_not_found","message":"Address not found"}}`.
@@ -572,6 +581,17 @@ match the current key on record. The key is NOT stored on the
 address row — it is resolved at read time via JOIN on
 `did_aw_mappings`, so rotation is a single update without a cascade.
 This is Principle 5 enforced at the write path.
+
+**Custody.** An address records `identity_custody`, `self` or
+`hosted_custodial`: who holds the signing key of the identity it names. The
+controller states it when it creates the address (an optional field of the
+create request, covered by the controller's signature; absent means `self`),
+the atomic claim states it as before, and every address read serves it. A
+reader shows a verified sender whose resolved address says `hosted_custodial`
+as `verified_custodial` ([trust model](trust-model.md#hosted-authority-and-custodial-identity)).
+A key replacement makes a new `did:aw`, and the controller moves the address to
+it with `address_reassign`, which carries the same optional field (absent
+means `self`): that is how the value changes.
 
 **Authorization.** The namespace controller is the sole authority
 for addresses in its namespace. The identity holder's consent to hold
