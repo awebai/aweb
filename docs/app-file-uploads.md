@@ -5,8 +5,8 @@ sends one large file to an app in one request under the
 [team-auth v2 envelope](team-auth-envelope-v2.md). The app checks who is
 calling before reading any byte. It then reads the file in a stream and checks
 it against a digest the caller signed. Its memory per request does not grow
-with the file. Manifest support is the `file` body mode, proposed for
-[manifest version 5](app-manifest.md). No released client or app implements it.
+with the file. Manifest support is the `file` body mode, in
+[manifest version 5](app-manifest.md) beside `caller_evidence`. No released client or app implements it.
 
 ## The model
 
@@ -195,12 +195,12 @@ one request may carry. With this contract:
 ## Changes this needs
 
 - **Manifest** (app-manifest.md, the Go and Python readers): the `file` mode
-  and the rules above, in the manifest version that ships it, with install
+  and the rules above, in manifest version 5, with install
   preview and update-widening rules.
-- **Client** (`aw`'s dispatcher and request signer): `--file` and
-  `--content-type`; streaming hash and send; the two signed fields;
-  `Expect: 100-continue`; the 64 MiB file ceiling. These paths are frozen, so
-  the coordinator places this build.
+- **Client** (the new client's dispatcher and request signer, `cli/go/aweb`):
+  `--file` and `--content-type`; streaming hash and send; the two signed
+  fields; `Expect: 100-continue`; the 64 MiB file ceiling. The frozen `aw`
+  does not gain the mode; it refuses a version 5 manifest.
 - **App library** (the naapp verifier): the ordered verifier above, the
   verified-upload value given to the handler, and the digest-reference check
   as a helper apps call.
