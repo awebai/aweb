@@ -5391,6 +5391,10 @@ function* spawnBody(root, agent, o = {}) {
   };
   let promptDispatched = false, promptTarget, promptResult, promptStartId;
   let windowMayExist = false;
+  // Whether this spawn sent a launch, to a session provider or to tmux, whatever came of it. A
+  // rollback marker this spawn writes says so, with the spawn's idempotency key: its `spawn`.
+  let launchDispatched = false;
+  const spawnProof = () => ({ idempotencyKey: o.idempotencyKey !== undefined ? String(o.idempotencyKey) : null, launchDispatched });
   let spawnTmux;
   // A session provider's launch was sent: `{ binding, endpoint }`, the endpoint null until it answered.
   let providerSession = null;
@@ -5445,7 +5449,7 @@ function* spawnBody(root, agent, o = {}) {
           if (branch) outstandingGit.add("branch");
         }
         return { unconfirmed: true, note: quarantineInstanceHome({
-          home, instance, agent, soulDir: homeSoulTarget, soulId: preparedSoulId, incomplete, failed, outstandingHooks, outstandingGit,
+          spawn: spawnProof(), home, instance, agent, soulDir: homeSoulTarget, soulId: preparedSoulId, incomplete, failed, outstandingHooks, outstandingGit,
           repoAbs, work, branch, resolvedCfg, hookMeta: hookRes.meta || {}, workspaceRecord,
           launched: false, directoryHome: homeReal,
         }) };
@@ -5474,7 +5478,7 @@ function* spawnBody(root, agent, o = {}) {
           if (branch) outstandingGit.add("branch");
         }
         return { unconfirmed: true, note: quarantineInstanceHome({
-          home, instance, agent, soulDir: homeSoulTarget, soulId: preparedSoulId, incomplete, failed, outstandingHooks, outstandingGit,
+          spawn: spawnProof(), home, instance, agent, soulDir: homeSoulTarget, soulId: preparedSoulId, incomplete, failed, outstandingHooks, outstandingGit,
           repoAbs, work, branch, resolvedCfg, hookMeta: hookRes.meta || {}, workspaceRecord,
           launched: true, tmux: spawnTmux, directoryHome: homeReal, recordRetirementBaseline: true,
         }) };
@@ -5494,7 +5498,7 @@ function* spawnBody(root, agent, o = {}) {
         if (cap.hooks?.retire || (hookRes.order?.includes(cap.id) && hookRes.meta?.[cap.id])) outstandingHooks.add(cap.id);
       }
       const note = quarantineInstanceHome({
-        home, instance, agent, soulDir: homeSoulTarget, soulId: preparedSoulId, incomplete, failed, outstandingHooks, outstandingGit,
+        spawn: spawnProof(), home, instance, agent, soulDir: homeSoulTarget, soulId: preparedSoulId, incomplete, failed, outstandingHooks, outstandingGit,
         repoAbs, work, branch, resolvedCfg, hookMeta: hookRes.meta || {}, compensationMeta, workspaceRecord,
         launched: false, directoryPreservation: true, directoryHome: homeReal,
         // (A provider home stays one in its receipt: its composition is what its cleanup runs by.)
@@ -5575,7 +5579,7 @@ function* spawnBody(root, agent, o = {}) {
       // Preserve credentials and the original hook receipt until cleanup
       // succeeds. The harness is stopped; Git cleanup was independently safe.
       note = quarantineInstanceHome({
-        home, instance, agent, soulDir: homeSoulTarget, soulId: preparedSoulId, incomplete,
+        spawn: spawnProof(), home, instance, agent, soulDir: homeSoulTarget, soulId: preparedSoulId, incomplete,
         failed,
         outstandingHooks, outstandingGit, repoAbs, work, branch, resolvedCfg,
         hookMeta: hookRes.meta || {}, compensationMeta, launched: false, session: plannedSession, workspaceRecord,
@@ -5851,6 +5855,7 @@ ${task.trim() ? `\n## Task\n\n${task.trim()}\n` : "\nNo task was provided at spa
       // the receipt, outside the home: a launch was sent (launchSentOf).
       const orphaned = endProviderCalls(home); // of a home of this name that is gone
       if (orphaned) throw oatsError("E_SESSION_START_FAILED", `${instance} was not launched: ${orphaned}`);
+      launchDispatched = true;
       const launchSent = markLaunchSent(home);
       providerSession = { binding: found.binding, endpoint: null, launchSent };
       const call = markProviderCall(home, "launch");
@@ -5958,7 +5963,7 @@ ${task.trim() ? `\n## Task\n\n${task.trim()}\n` : "\nNo task was provided at spa
       // link. Other launches keep their established post-launch commit/rollback.
       if (engaged) commitParentLineage();
       const controller = engaged ? promptController(home, promptStartId, { harness, channel, command: cmdline }, undefined, createdHomeIdentity) : null;
-      windowMayExist = true;
+      windowMayExist = launchDispatched = true;
       promptDispatched = !!controller;
       let windowId;
 
@@ -6230,13 +6235,16 @@ function deleteBranchAsCreated(run, repoAbs, branch, oid) {
 /** The quarantine marker (`.oats-rollback-incomplete.json`) a rollback that cannot finish leaves:
  *  the cleanup descriptor a retry consumes (usableCleanupDescriptor). One builder for the
  *  rollback below and for a spawn's in-progress marker (#796), which adds `inProgress`. */
-function buildQuarantineMarker({ instance, agent, soulDir, soulId, incomplete, failed, outstandingHooks, outstandingGit, repoAbs, work, branch, resolvedCfg, hookMeta, compensationMeta, launched, tmux, reason, directoryPreservation = false, orphanedWork = false, workspaceRecord = {} }) {
+function buildQuarantineMarker({ instance, agent, spawn, soulDir, soulId, incomplete, failed, outstandingHooks, outstandingGit, repoAbs, work, branch, resolvedCfg, hookMeta, compensationMeta, launched, tmux, reason, directoryPreservation = false, orphanedWork = false, workspaceRecord = {} }) {
   return {
       // `reason` is optional and DEFAULTS to the spawn wording, so every existing
       // caller is byte-identical; only a caller that supplies one differs. The
       // quarantine shape is now reached from two events and a fixed "spawn"
       // string mislabelled the retire one (reviewer nit on 5c8b724).
       instance, agent: agent.name, reason: reason || "spawn rolled back and compensation did not complete",
+      // A spawn's own rollback only: the idempotency key the spawn was given (null without one)
+      // and whether it had sent a launch. A marker without it says neither.
+      ...(spawn ? { spawn } : {}),
       // Capability/hook names and cleanup diagnostics only — never hook output.
       failed, incomplete, retainedFor: "credentials/metadata needed to retry cleanup",
       // What the failed compensation reported, kept OUT of the cleanup
@@ -6278,8 +6286,8 @@ function writeQuarantineMarker(home, marker, extra = {}, mode) {
 function writeQuarantineMarkerAt(path, marker, mode) {
   writeJsonAtomic(path, marker, mode, { durable: bearsSpawnReceipt(marker?.cleanup?.capabilityRuntime) });
 }
-function quarantineInstanceHome({ home, instance, agent, soulDir, soulId, incomplete, failed, outstandingHooks, outstandingGit, repoAbs, work, branch, resolvedCfg, hookMeta, compensationMeta, launched, tmux, session = null, recordRetirementBaseline = false, reason, directoryPreservation = false, orphanedWork = false, workspaceRecord, directoryHome = realPathOrNearest(home) }) {
-  const marker = buildQuarantineMarker({ instance, agent, soulDir, soulId, incomplete, failed, outstandingHooks, outstandingGit, repoAbs, work, branch, resolvedCfg, hookMeta, compensationMeta, launched, tmux, reason, directoryPreservation, orphanedWork, workspaceRecord });
+function quarantineInstanceHome({ home, instance, agent, spawn, soulDir, soulId, incomplete, failed, outstandingHooks, outstandingGit, repoAbs, work, branch, resolvedCfg, hookMeta, compensationMeta, launched, tmux, session = null, recordRetirementBaseline = false, reason, directoryPreservation = false, orphanedWork = false, workspaceRecord, directoryHome = realPathOrNearest(home) }) {
+  const marker = buildQuarantineMarker({ instance, agent, spawn, soulDir, soulId, incomplete, failed, outstandingHooks, outstandingGit, repoAbs, work, branch, resolvedCfg, hookMeta, compensationMeta, launched, tmux, reason, directoryPreservation, orphanedWork, workspaceRecord });
   try {
     if (work === "directory") {
       assertDirectoryHome(home, directoryHome);

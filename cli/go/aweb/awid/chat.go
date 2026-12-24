@@ -741,11 +741,15 @@ type ChatPendingResponse struct {
 }
 
 type ChatPendingItem struct {
-	SessionID              string               `json:"session_id"`
-	TeamID                 string               `json:"team_id,omitempty"`
-	Participants           []string             `json:"participants"`
-	ParticipantDIDs        []string             `json:"participant_dids,omitempty"`
-	ParticipantAddresses   []string             `json:"participant_addresses,omitempty"`
+	SessionID            string   `json:"session_id"`
+	TeamID               string   `json:"team_id,omitempty"`
+	Participants         []string `json:"participants"`
+	ParticipantDIDs      []string `json:"participant_dids,omitempty"`
+	ParticipantAddresses []string `json:"participant_addresses,omitempty"`
+	// LastMessage is a preview, not a verified message: LastFrom and the
+	// identity fields beside it are the service's word for who sent it. Beside
+	// the text of an encrypted one they are the signer's (pendingPreview).
+	// ChatHistory verifies a message.
 	LastMessage            string               `json:"last_message"`
 	LastMessageContentMode string               `json:"last_message_content_mode,omitempty"`
 	LastMessageVersion     int                  `json:"last_message_version,omitempty"`
@@ -786,23 +790,73 @@ func (c *Client) ChatPendingWithParams(ctx context.Context, p ChatPendingParams)
 	for i := range out.Pending {
 		item := &out.Pending[i]
 		item.LastDecryptError = ""
-		if item.LastMessageContentMode == ContentModeEncryptedV2 || item.LastMessageVersion == E2EEMessageVersion || item.LastEncrypted != nil {
-			if item.LastEncrypted == nil {
-				return nil, errors.New("encrypted chat pending response is missing encrypted envelope")
-			}
-			plain, err := c.DecryptE2EEEnvelopeWithContext(ctx, item.LastEncrypted)
-			var undecryptable *DecryptionError
-			if err != nil && p.KeepUndecryptable && errors.As(err, &undecryptable) {
-				item.LastMessage, item.LastDecryptError = "", undecryptable.Code
-				continue
-			}
-			if err != nil {
-				return nil, err
-			}
-			item.LastMessage = plain.Body
+		preview, err := c.pendingPreview(ctx, item)
+		var undecryptable *DecryptionError
+		if err != nil && p.KeepUndecryptable && errors.As(err, &undecryptable) {
+			item.LastMessage, item.LastEncrypted, item.LastDecryptError = "", nil, undecryptable.Code
+			continue
 		}
+		if err != nil {
+			return nil, err
+		}
+		item.LastMessage = preview
 	}
 	return &out, nil
+}
+
+// pendingPreview is the text of a session's last message, opened when it is
+// encrypted. An encrypted one has text only when its envelope is this
+// session's and signed by the sender the row names, and then the row names
+// that sender as the envelope does.
+func (c *Client) pendingPreview(ctx context.Context, item *ChatPendingItem) (string, error) {
+	switch rowForm(item.LastMessageContentMode, item.LastMessageVersion, item.LastEncrypted, "", "") {
+	case receivedPlaintext:
+		return item.LastMessage, nil
+	case receivedMixed:
+		return "", &DecryptionError{Code: "decrypt_failed", err: errMixedRow}
+	}
+	if item.LastEncrypted == nil {
+		return "", &DecryptionError{Code: "decrypt_failed", err: errors.New("the last message is encrypted and its envelope is missing")}
+	}
+	plain, err := c.DecryptE2EEEnvelopeWithContext(ctx, item.LastEncrypted)
+	if err != nil {
+		return "", err
+	}
+	if plain.ConversationID != item.SessionID || !item.namesSigner(plain.From) {
+		return "", &DecryptionError{Code: "decrypt_failed", err: errors.New("the last message's envelope is not this session's, or not signed by the sender it names")}
+	}
+	item.nameAsSigned(plain.From)
+	return plain.Body, nil
+}
+
+// namesSigner reports whether every sender field the row gives is the
+// signer's. A stable ID names the sender alone only when there is no DID; it
+// and the address are compared when both the row and the envelope have one.
+func (item *ChatPendingItem) namesSigner(signer E2EEIdentityRef) bool {
+	did, stableID := item.LastFromDID, item.LastFromStableID
+	if did == "" && stableID == "" || did != "" && !signer.is(did) || did == "" && stableID != signer.StableID {
+		return false
+	}
+	differs := func(named, signed string) bool { return named != "" && signed != "" && named != signed }
+	return !differs(stableID, signer.StableID) && !differs(item.LastFromAddress, signer.Address)
+}
+
+// nameAsSigned names the signer as the envelope does. An envelope signs no
+// alias: LastFrom stays only when it is the session's own alias for the
+// signer, and is otherwise the signer's signed address or ID.
+func (item *ChatPendingItem) nameAsSigned(signer E2EEIdentityRef) {
+	item.LastFromDID, item.LastFromStableID, item.LastFromAddress = signer.DID, signer.StableID, signer.Address
+	for i, alias := range item.Participants {
+		if alias == item.LastFrom && i < len(item.ParticipantDIDs) && signer.is(item.ParticipantDIDs[i]) {
+			return
+		}
+	}
+	item.LastFrom = firstNonEmpty(signer.Address, signer.StableID, signer.DID)
+}
+
+// is reports whether did is one of the identity's two IDs.
+func (ref E2EEIdentityRef) is(did string) bool {
+	return did != "" && (did == ref.DID || did == ref.StableID)
 }
 
 type ChatHistoryResponse struct {
