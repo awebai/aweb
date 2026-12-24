@@ -1633,13 +1633,17 @@ signed-in browser or app, so one reader works whether the program runs
   reader must not need to know which side produced a line.
 - **Two ways the service may act**
   ([trust model](trust-model.md#a-person-whose-key-a-service-holds),
-  [a grant held by a service](identity.md#a-grant-held-by-a-service)):
-  - *It holds the person's key.* Every line and both operations. A `send` is
-    signed with the held key on the person's own act.
-  - *It holds a grant from a person with their own key.* The reading lines
-    and `sync`. A `send` is answered with an `error` line, code
-    `send_needs_own_client`, and nothing is sent. A mail the service cannot
-    decrypt comes as a `withheld` line with reason `encrypted_for_own_client`.
+  [a grant held by a service](identity.md#a-grant-held-by-a-service)): it
+  holds the person's key, or it holds a grant from a person with their own
+  key. Every line and both operations are served in both. A `send` is signed
+  with the held key, or with the grant's session key under the person's mail
+  delegation; either way the mail reads `verified_custodial` to its
+  recipients.
+- **One difference a reader sees.** Under a grant, a mail encrypted to a key
+  the person held before granting cannot be opened by the service. It comes
+  as a `withheld` line whose `code` is `encrypted_for_own_client`: the person
+  reads it in their own client, and restoring keys at the service does not
+  change that.
 - **The session is the boundary.** The stream is opened by the person's own
   signed-in session of their account and is closed when that session ends.
   No other account can open a person's stream.
