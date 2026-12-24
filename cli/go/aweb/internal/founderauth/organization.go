@@ -35,10 +35,12 @@ type organisationCoordinates struct {
 		Controller string `json:"controller_did"`
 		Epoch      int    `json:"epoch"`
 	} `json:"namespace"`
-	AdminTeam  *string `json:"admin_team_id"`
-	MainTeam   *string `json:"main_team"`
+	AdminTeam *string `json:"admin_team_id"`
+	MainTeam  *string `json:"main_team"`
+	// FirstAdmin has no ID while the service has not read the creator's
+	// registration, which it does after it accepted their instruction.
 	FirstAdmin struct {
-		ID string `json:"did_aw"`
+		ID *string `json:"did_aw"`
 	} `json:"first_admin"`
 	WaitingOn *string `json:"waiting_on"`
 	// Founder is the state of the creator's own ID, for a creation that
@@ -132,8 +134,12 @@ func (p *Profile) creationProof(original *organisationOriginal, requested bool) 
 	return nil
 }
 
+// checkCoordinates checks what the service answers of the person's
+// organisation at domain, in any of its states. What the service has not
+// recorded yet is null until it is active, and says nothing; what it names
+// must be this person's.
 func (p *Profile) checkCoordinates(c organisationCoordinates, domain string) error {
-	if c.Domain != domain || !awid.SameRegistryOrigin(c.Registry, p.state.Registry) || c.FirstAdmin.ID != p.ID() {
+	if c.Domain != domain || !awid.SameRegistryOrigin(c.Registry, p.state.Registry) || (c.FirstAdmin.ID != nil && *c.FirstAdmin.ID != p.ID()) {
 		return refusal("organisation_coordinates_conflict", "The service returned another organisation, registry or first admin. Keep the original account and creation state.")
 	}
 	if c.State != "creating" && c.State != "active" && c.State != "frozen" {
@@ -145,8 +151,8 @@ func (p *Profile) checkCoordinates(c organisationCoordinates, domain string) err
 	if c.MainTeam != nil && *c.MainTeam != awid.BuildTeamID(domain, orgcreate.MainTeam) {
 		return refusal("organisation_coordinates_conflict", "The service named another first team; no completion was reported.")
 	}
-	if c.State == "active" && (c.Namespace == nil || c.Namespace.Epoch < 1 || c.Namespace.Controller == "" || c.AdminTeam == nil) {
-		return refusal("organisation_coordinates_incomplete", "The active answer lacks namespace and admin coordinates; retain the original request and ask its operator to recover them.")
+	if c.State == "active" && (c.Namespace == nil || c.Namespace.Epoch < 1 || c.Namespace.Controller == "" || c.AdminTeam == nil || c.FirstAdmin.ID == nil) {
+		return refusal("organisation_coordinates_incomplete", "The active answer lacks namespace, admin team or first admin; retain the original request and ask its operator to recover them.")
 	}
 	return nil
 }
