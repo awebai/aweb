@@ -1,0 +1,10 @@
+- Every message the `aweb` binary prints names `aweb` commands, not the old `aw` binary, and says what the person can do with aweb today. Among them:
+  - `aw id team invite` becomes `aweb team invite`.
+  - `aw init --join-from` becomes `aweb team join`.
+  - `aw id team switch` becomes `--team NAME:DOMAIN`.
+  - `aweb wake register` and `aweb wake resume` are named with `--home` and the home's path; `register` also names its delivery binding.
+  - An ambiguous chat says to name the session with `--session-id`; `aweb chat pending` lists the sessions with unread messages.
+  - A workspace file in a format of the old client (`server_url`, `team_address`, single team) says that aweb cannot migrate it, and to join the team with an invitation (`aweb team join`).
+  - A registry write whose answer was lost names the aweb command that reads that state where one exists: `aweb id team members --include-revoked` for certificates, `aweb who` for your own ID, `aweb org plan` for the organization's record. Elsewhere it says that reading it is not available in aweb yet.
+  - Advice to "upgrade aw/Pi/channel" becomes: ask the recipient to publish a key with `aweb id encryption-key setup` or their own client's equivalent.
+  - A test fails if a string in the client's source names `aw` as a command, as `aw --flag`, or as `aw/` in a list of clients.
