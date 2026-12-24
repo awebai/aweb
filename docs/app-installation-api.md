@@ -174,8 +174,9 @@ and its grants. It holds only under these rules.
 `app credential replace`) take the app's manifest, and with it the human
 origin and session actions, from the same source: the team's active
 installation, read and checked as rule 1 requires. A person need not know which
-home installed the app to become a holder or an owner. A home's pinned
-manifest is read only for a team with no installation record. The owner still
+home installed the app to become a holder or an owner, and no home's manifest
+is read. A team with no active installation is told the app is not installed
+in it: what these commands sign and start names the installation. The owner still
 sees the act, the app and its origin before signing, and every check those
 commands make is unchanged.
 
