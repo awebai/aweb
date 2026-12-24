@@ -40,6 +40,9 @@ type statusAnywhere struct {
 	step  string
 	login string // the aweb auth login command of a signed-out person
 	kept  string // where a damaged sign-in is kept
+	// undirected is the name of an organization the person has at their
+	// service that this computer keeps nothing of.
+	undirected string
 }
 
 // statusPerson is the person in use on this computer. signed_out is a
@@ -145,6 +148,12 @@ func readStatusAnywhere(cmd *cobra.Command) (statusAnywhere, error) {
 				s.OrganizationsUnread = err.Error()
 			}
 			for _, organization := range served {
+				// One this computer keeps nothing of may have no directory
+				// here: the first such is named, with the command that
+				// gives it one.
+				if slug := organization.Slug(selected.Domain); slug != "" && s.undirected == "" && !slices.Contains(s.Organizations, organization.Domain) {
+					s.undirected = slug
+				}
 				s.Organizations = append(s.Organizations, organization.Domain)
 			}
 			slices.Sort(s.Organizations)
@@ -166,6 +175,9 @@ func readStatusAnywhere(cmd *cobra.Command) (statusAnywhere, error) {
 		s.lines = append(s.lines, "Organizations: none yet.")
 	default:
 		s.lines = append(s.lines, "Organizations: "+strings.Join(s.Organizations, ", ")+".")
+	}
+	if s.undirected != "" {
+		s.lines = append(s.lines, "If "+s.undirected+" has no directory on this computer yet, make an empty one and run in it: aweb org create "+s.undirected)
 	}
 
 	if s.Machine, err = thisMachine(); err != nil {

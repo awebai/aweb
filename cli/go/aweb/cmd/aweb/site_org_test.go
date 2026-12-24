@@ -57,7 +57,7 @@ func TestStatusNamesAnOrganizationMadeOnTheSite(t *testing.T) {
 	made := "acme." + w.person.Domain
 
 	said := status()
-	if !strings.Contains(said, "Organizations: "+made) || strings.Contains(said, "aweb org create NAME") {
+	if !strings.Contains(said, "Organizations: "+made+".\nIf acme has no directory on this computer yet, make an empty one and run in it: aweb org create acme\n") || strings.Contains(said, "aweb org create NAME") {
 		t.Fatalf("aweb status of a person with an organization made on the site:\n%s", said)
 	}
 	var answer struct {
@@ -222,6 +222,17 @@ func TestOrgCreateGivesAnOrganizationMadeOnTheSiteItsDirectory(t *testing.T) {
 	if exit, again := create(directory); exit != 0 || again != want {
 		t.Fatalf("aweb org create acme again: exit %d\n%s", exit, again)
 	}
+	// Asked for a machine answer, it is one object naming the organization.
+	var stdout, stderr bytes.Buffer
+	var answer struct {
+		Status string `json:"status"`
+		Domain string `json:"domain"`
+		Name   string `json:"name"`
+	}
+	if exit := runCLI([]string{"org", "create", "acme", "--json"}, &stdout, &stderr); exit != 0 || stderr.Len() != 0 ||
+		json.Unmarshal(stdout.Bytes(), &answer) != nil || answer.Status != "created" || answer.Domain != m.domain || answer.Name != "acme" {
+		t.Fatalf("aweb org create acme --json: exit %d\n%s%s", exit, stdout.String(), stderr.String())
+	}
 }
 
 // A person whose key their service holds starts an agent in a team of an
@@ -361,16 +372,22 @@ func TestAHeldPersonStartsAnAgentThroughTheirService(t *testing.T) {
 			"invite_id": "7d3c8a50-0000-4000-8000-000000000005", "team_id": mainID, "server_url": base,
 			"subject_id": asked["subject_id"], "subject_did_key": asked["subject_did_key"], "creator_id": added.ID, "subject_issuer_domain": selection.Domain,
 			"subject_kind": "agent", "identity_scope": "local", "issuer_kind": "agent", "issuer_did_key": "did:key:z6MkIssuer",
-			"issuer_certificate_id": "issuer-certificate", "issuer_did_aw": nil, "alias_hint": nil, "for_human": nil,
+			"issuer_certificate_id": "issuer-certificate", "issuer_did_aw": nil, "alias_hint": asked["alias_hint"], "for_human": nil,
 			"expires_at": "2026-12-31T00:00:00Z",
 		}
 	}
 	poll := heldInvitePoll
 	heldInvitePoll = 10 * time.Millisecond
 	t.Cleanup(func() { heldInvitePoll = poll })
+	name := ""
 	invite := func(out string) (agentInviteOutput, error) {
-		return executeAgentInvite(ctx, person(), agentInviteRequest{Service: base, Team: mainID, Request: requestFile, Response: responseFile, Out: out}, resolver)
+		return executeAgentInvite(ctx, person(), agentInviteRequest{Service: base, Team: mainID, Request: requestFile, Response: responseFile, Out: out, Name: name}, resolver)
 	}
+	// The service signs only an invitation that names the agent.
+	if _, err := invite(filepath.Join(kept, "unnamed-invitation")); err == nil || !strings.Contains(err.Error(), "--name is required") || len(h.mints) != 0 {
+		t.Fatalf("a mint with no name: %v, after %d asks", err, len(h.mints))
+	}
+	name = "dev-1"
 	// The service refuses: nothing is written.
 	h.mintRefusal = "agent_not_under_own_computer"
 	refusedFile := filepath.Join(kept, "refused-invitation")
@@ -383,11 +400,11 @@ func TestAHeldPersonStartsAnAgentThroughTheirService(t *testing.T) {
 	h.mintRefusal = ""
 	out := filepath.Join(kept, "invitation")
 	invited, err := invite(out)
-	if err != nil || invited.Status != "invited" || invited.TeamID != mainID || invited.SubjectID != seatKey || invited.InvitationFile != out {
+	if err != nil || invited.Status != "invited" || invited.TeamID != mainID || invited.SubjectID != seatKey || invited.InvitationFile != out || invited.AliasHint != "dev-1" {
 		t.Fatalf("the held person's invitation of their agent: %+v, %v", invited, err)
 	}
 	asked := h.mints[len(h.mints)-1]
-	if asked["subject_id"] != seatKey || asked["subject_did_key"] != seatKey || asked["subject_id_chain"] == nil {
+	if asked["subject_id"] != seatKey || asked["subject_did_key"] != seatKey || asked["subject_id_chain"] == nil || asked["alias_hint"] != "dev-1" || len(asked) != 4 {
 		t.Fatalf("the service was asked to mint %v", asked)
 	}
 	info, err := os.Stat(out)

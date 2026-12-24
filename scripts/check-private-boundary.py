@@ -126,6 +126,19 @@ HOSTED_ENDPOINT_BASELINE = {
     # registry. No hosted account schema crosses.
     "/api/v1/cli/sessions/{session_id}/machine/prepare",
     "/api/v1/cli/sessions/{session_id}/machine/issue",
+    # A person whose key the service holds starts an agent in a team of
+    # theirs (person-model build plan, head C5; Fable 424e6fd6 and 7a431a97,
+    # P1; Juan, 24 Dec 2026: "a hosted person should participate in the
+    # system as any other person"). Deliberate public operator interface,
+    # agreed with the service (aweb-cloud-expert-pilot e44d6191, e94bec1e,
+    # 92641c9b): under this path the signed-in session reads the person's
+    # own team certificate and the team's roster, and asks for the
+    # invitation of an agent the person's machine issued, which the service
+    # signs as the person. The answers are the registry's own certificate
+    # and roster rows and the team server's own invitation; the client
+    # proves the certificate and the invitation itself. No hosted account
+    # schema crosses.
+    "/api/v1/cli/sessions/{session_id}/teams/{team_id}",
     "/api/v1/teams/byoidt/projection-delete",
     # Public sibling-team creation (aweb-abkh.2): selected member certificate
     # authorizes a hosted service request; response is an ordinary invite plus

@@ -73,7 +73,7 @@ func TestAnEmptyHomeSaysHowToSignIn(t *testing.T) {
 				continue // who answers for the signed-in person
 			}
 			got := run(args...)
-			if !strings.Contains(got, "if you have no organization yet, make one with: aweb org create <name>") || !strings.Contains(got, "aweb machine add") ||
+			if !strings.Contains(got, "see your organizations with: aweb status; make one, or give one you already have a directory, with: aweb org create <name>") || !strings.Contains(got, "aweb machine add") ||
 				strings.Contains(got, "standing") || strings.Contains(got, notSignedIn) {
 				t.Fatalf("%v: %q", args, got)
 			}

@@ -219,6 +219,12 @@ func heldAgentInvite(ctx context.Context, held *founderauth.Profile, selection p
 	if out == "" {
 		return none, usage("--out is required: the new file the invitation is written to")
 	}
+	// The service signs as the person only what the person's request names,
+	// the agent's name in the team included: it signs no invitation whose
+	// name the agent picks later.
+	if strings.TrimSpace(req.Name) == "" {
+		return none, usage("--name is required: aweb signs for you only an invitation that names the agent in %s", teamID)
+	}
 	base, err := checkServiceBase(req.Service)
 	if err != nil {
 		return none, err
