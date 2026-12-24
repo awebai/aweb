@@ -90,9 +90,10 @@ and a missing controlling terminal refuse this path.
 Ordinary human mail carries its ID chain and no saved enrollment or creation
 evidence. `aw id proof` exports that evidence separately.
 
-This initial path supports plaintext mail, not human encryption-key custody.
-Encrypted sends or replies refuse when that custody is unavailable; there is
-no silent plaintext fallback. Chat, arbitrary `id sign`
+A person holds an encryption key in either custody, and mail with a person is
+encrypted ([Mail with a person](e2e-messaging-contract.md#mail-with-a-person)).
+A person's own client keeps that key beside the signing key, under the same
+unlock, and it follows the signing key to a second machine. Chat, arbitrary `id sign`
 and executable plugins do not accept this participation selector. Existing
 human issuance commands keep their separate, explicit authority checks. No
 unlocked session, background signer or delegated credential is created.
@@ -1130,8 +1131,11 @@ certificate's parent does not grant or own it.
 - **The name.** The invitation fixes the name the inviter proposes. The
   recipient may send another: an optional `name` on the request submission and
   on the address step below, accepted until the address is registered. After
-  that it changes only by the controller registering a new address. Issuers
-  register a person's name in lower case. People and permanent agents share
+  that it changes only by the controller registering a new address. Every name an
+  organisation issues, for a person or an agent, matches
+  `[a-z0-9][a-z0-9_-]{0,63}`: lower case, so two names never differ only by
+  case, and within the alias grammar that apps write into hook events. An
+  issuer refuses any other name at the name check. People and permanent agents share
   one set of names per organisation: a name held by either refuses the other.
   The same name is the `alias` of every team certificate the organisation
   signs for that person, so apps and audit records that show a member by alias
