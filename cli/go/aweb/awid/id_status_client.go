@@ -39,10 +39,59 @@ type IDStatusClient struct {
 	Timeout time.Duration
 	// Now is this process's clock in whole seconds.
 	Now func() int64
+	// Share, when set, has this client keep its cache with the other
+	// clients of this process that name the same share. Without it the
+	// cache is the client's own.
+	Share *IDStatusShare
 
+	own idStatusStore
+}
+
+// IDStatusShare names a cache several status clients of one process share:
+// the registry origin they read and the namespace authority their caller
+// checked for it. A client is given one only by a call site that opts in.
+type IDStatusShare struct {
+	Origin    string
+	Authority DomainAuthority
+	// Live is the read of a decision that creates authority
+	// (docs/id-certificates.md §4): it reuses no stored entry and joins no
+	// earlier refresh, and has no cached fallback. What it reads is kept
+	// for the ordinary reads of the share.
+	Live bool
+}
+
+// idStatusStore is one cache: entries and the refreshes under way, by key.
+type idStatusStore struct {
 	mu       sync.Mutex
 	entries  map[string]*idStatusEntry
 	inflight map[string]*idStatusAttempt
+}
+
+// idStatusShared is this process's shared cache, keyed by share and request.
+var idStatusShared idStatusStore
+
+// store is the cache this client keeps its entries in.
+func (c *IDStatusClient) store() *idStatusStore {
+	if c.Share != nil {
+		return &idStatusShared
+	}
+	return &c.own
+}
+
+// key is request's key in this client's cache: within a share, under the
+// share's origin and authority.
+func (c *IDStatusClient) key(request map[string]any) (string, error) {
+	key, err := idStatusCacheKey(request)
+	if err != nil || c.Share == nil {
+		return key, err
+	}
+	scope, err := CanonicalJSONValue(map[string]any{"origin": c.Share.Origin, "controller_key": c.Share.Authority.ControllerDID,
+		"dns_name": c.Share.Authority.DNSName, "inherited": c.Share.Authority.Inherited})
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256([]byte(scope))
+	return hex.EncodeToString(sum[:]) + ":" + key, nil
 }
 
 type idStatusEntry struct {
@@ -161,17 +210,17 @@ func unavailableIDChainEvidence() *IDChainEvidence {
 
 // evidence is the cached, shared answer to one status request.
 func (c *IDStatusClient) evidence(ctx context.Context, request map[string]any) (*IDChainEvidence, error) {
-	key, err := idStatusCacheKey(request)
+	key, err := c.key(request)
 	if err != nil {
 		return nil, err
 	}
+	live := c.Share != nil && c.Share.Live
 	for n := 0; ; n++ {
 		readAt := c.now()
-		cached := c.cachedEntry(key, readAt)
-		if cached != nil {
+		if cached := c.cachedEntry(key, readAt); cached != nil && !live {
 			return idStatusEvidence(cached, readAt-cached.fetchedAt), nil
 		}
-		attempt := c.attempt(key, request)
+		attempt := c.attempt(key, request, live)
 		select {
 		case <-attempt.done:
 		case <-ctx.Done():
@@ -191,14 +240,15 @@ func (c *IDStatusClient) evidence(ctx context.Context, request map[string]any) (
 // cachedEntry returns the stored entry while it is fresh. An entry stamped
 // ahead of the clock has no known age, so it is never fresh.
 func (c *IDStatusClient) cachedEntry(key string, now int64) *idStatusEntry {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	entry := c.entries[key]
+	store := c.store()
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	entry := store.entries[key]
 	if entry == nil {
 		return nil
 	}
 	if now < entry.fetchedAt || now-entry.fetchedAt > idStatusFreshSeconds {
-		delete(c.entries, key)
+		delete(store.entries, key)
 		return nil
 	}
 	return entry
@@ -206,28 +256,35 @@ func (c *IDStatusClient) cachedEntry(key string, now int64) *idStatusEntry {
 
 // attempt joins the in-flight refresh for key or starts one. The refresh runs
 // detached from any caller, so a cancelled caller leaves it running for the
-// others.
-func (c *IDStatusClient) attempt(key string, request map[string]any) *idStatusAttempt {
+// others. A live read joins none and is joined by none: its refresh is its
+// own.
+func (c *IDStatusClient) attempt(key string, request map[string]any, live bool) *idStatusAttempt {
 	domain := request["domain"].(string)
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if a := c.inflight[key]; a != nil {
+	a := &idStatusAttempt{done: make(chan struct{})}
+	if live {
+		go c.refresh(key, domain, request, a, false)
 		return a
 	}
-	a := &idStatusAttempt{done: make(chan struct{})}
-	if c.inflight == nil {
-		c.inflight = map[string]*idStatusAttempt{}
+	store := c.store()
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if joined := store.inflight[key]; joined != nil {
+		return joined
 	}
-	c.inflight[key] = a
-	go c.refresh(key, domain, request, a)
+	if store.inflight == nil {
+		store.inflight = map[string]*idStatusAttempt{}
+	}
+	store.inflight[key] = a
+	go c.refresh(key, domain, request, a, true)
 	return a
 }
 
 // refresh makes one attempt, with DNS authority, routing and HTTP under one
 // timeout. The entry is stamped when the attempt began. A malformed
 // successful answer is not an outage: it removes the entry, so no older tree
-// outlives it.
-func (c *IDStatusClient) refresh(key, domain string, request map[string]any, a *idStatusAttempt) {
+// outlives it. shared is whether a is the store's attempt for key, which
+// other readers may have joined.
+func (c *IDStatusClient) refresh(key, domain string, request map[string]any, a *idStatusAttempt, shared bool) {
 	started := c.now()
 	ctx, cancel := context.WithTimeout(context.Background(), c.Timeout)
 	defer cancel()
@@ -239,25 +296,32 @@ func (c *IDStatusClient) refresh(key, domain string, request map[string]any, a *
 	if err == nil {
 		status, err = c.FetchIDCertificateStatus(ctx, domain, request)
 	}
-	c.mu.Lock()
+	store := c.store()
+	store.mu.Lock()
 	defer func() {
-		delete(c.inflight, key)
-		c.mu.Unlock()
+		if shared {
+			delete(store.inflight, key)
+		}
+		store.mu.Unlock()
 		close(a.done)
 	}()
 	switch {
 	case errors.Is(err, ErrMalformedIDStatus):
-		delete(c.entries, key)
+		delete(store.entries, key)
 	case err == nil:
 		entry := &idStatusEntry{
 			fetchedAt: started,
 			status:    status,
 			authority: map[string]any{"domain": domain, "dns_name": authority.DNSName, "inherited": authority.Inherited, "controller_key": authority.ControllerDID},
 		}
-		if c.entries == nil {
-			c.entries = map[string]*idStatusEntry{}
+		if store.entries == nil {
+			store.entries = map[string]*idStatusEntry{}
 		}
-		c.entries[key] = entry
+		// A live read, which no reader joined, that began before the entry
+		// kept here does not replace it with an older observation.
+		if kept := store.entries[key]; shared || kept == nil || kept.fetchedAt <= started {
+			store.entries[key] = entry
+		}
 		a.entry = entry
 		a.age = c.now() - started
 	}

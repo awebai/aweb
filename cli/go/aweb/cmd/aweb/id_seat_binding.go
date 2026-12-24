@@ -114,7 +114,8 @@ func executeSeatBindingPreflight(ctx context.Context, input seatBindingInput, re
 	if err != nil {
 		return nil, err
 	}
-	read, err := readSeatEvidence(ctx, b, machine.self.chain, machine.subject(), member, resolver)
+	// The preflight decides nothing: every guarded step checks again.
+	read, err := readSeatEvidence(ctx, b, machine.self.chain, machine.subject(), member, resolver, seatStatusOrdinary)
 	if err != nil {
 		return nil, err
 	}

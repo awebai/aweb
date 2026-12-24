@@ -265,7 +265,8 @@ func executeHostedAccept(ctx context.Context, home standinghome.Home, e seatBind
 		if err != nil {
 			return nil, err
 		}
-		read, err := readSeatEvidence(ctx, b, issued.bundle, e.seat.subject(), member, resolver)
+		// The seat's request to become a member: live.
+		read, err := readSeatEvidence(ctx, b, issued.bundle, e.seat.subject(), member, resolver, seatStatusLive)
 		if err != nil {
 			return nil, err
 		}

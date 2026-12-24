@@ -407,6 +407,37 @@ func pinnedStatus(ctx context.Context, resolver awid.TXTResolver, domain, pin st
 	return idexchange.StatusFor(client, domain, authority), nil
 }
 
+// seatStatusUse is how a read of a seat's identity status uses this
+// process's shared status cache (awid.IDStatusShare). A call site names one:
+// nothing shares by default.
+type seatStatusUse bool
+
+const (
+	// seatStatusOrdinary is a read on a per-request authority path
+	// (docs/id-certificates.md §4, R-1): an entry of the share aged 60
+	// seconds or less serves it.
+	seatStatusOrdinary seatStatusUse = false
+	// seatStatusLive is the read of a decision that creates authority: it
+	// reuses no entry, and what it reads is kept for the ordinary reads.
+	seatStatusLive seatStatusUse = true
+)
+
+// sharedStatus is pinnedStatus whose answers are shared within this process
+// as use says.
+func sharedStatus(ctx context.Context, resolver awid.TXTResolver, domain, pin string, use seatStatusUse) (*awid.IDStatusClient, error) {
+	client, err := registrysel.Client(resolver, pin)
+	if err != nil {
+		return nil, err
+	}
+	authority, err := registrysel.CheckPin(ctx, resolver, domain, pin)
+	if err != nil {
+		return nil, err
+	}
+	status := idexchange.StatusFor(client, domain, authority)
+	status.Share = &awid.IDStatusShare{Origin: authority.RegistryURL, Authority: authority, Live: bool(use)}
+	return status, nil
+}
+
 // currentSubjectKey is the registry's current did:key for a registered ID,
 // read at pin. It makes registry requests and is never called under a lock.
 func currentSubjectKey(ctx context.Context, resolver awid.TXTResolver, pin, id string) (string, error) {
