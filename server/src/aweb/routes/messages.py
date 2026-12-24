@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from aweb.identity_binding import IdentityProjectionField, verified_identity_field_sql
 
-from aweb.messaging.kinds import ContentMode
+from aweb.messaging.kinds import CONVERSATION_HOLDS_ENCRYPTED_MAIL_SQL, ContentMode
 
 from aweb.messaging.mail_models import SendMessageRequest as SendMessageRequest
 from aweb.client_address import request_client_address
@@ -124,6 +124,9 @@ class InboxResponse(BaseModel):
 
 class MailConversationResponse(InboxResponse):
     after_cursor: str | None = None
+    # Whether any mail of the conversation is end-to-end encrypted, read over
+    # all of it, not only the page returned.
+    encrypted: bool
 
 
 class AckResponse(BaseModel):
@@ -299,9 +302,12 @@ async def get_mail_conversation(
 
     conversation = await aweb_db.fetch_one(
         """
-        SELECT conversation_id, conversation_type
-        FROM {{tables.conversations}}
-        WHERE conversation_id = $1
+        SELECT c.conversation_id, c.conversation_type,
+               """
+        + CONVERSATION_HOLDS_ENCRYPTED_MAIL_SQL
+        + """ AS encrypted
+        FROM {{tables.conversations}} c
+        WHERE c.conversation_id = $1
         """,
         conv_uuid,
     )
@@ -373,6 +379,7 @@ async def get_mail_conversation(
             has_more=response.has_more,
             next_cursor=response.next_cursor,
             after_cursor=after_cursor,
+            encrypted=bool(conversation["encrypted"]),
         )
 
     legacy_rows = await aweb_db.fetch_all(
@@ -521,7 +528,10 @@ async def draft_message(
                EXISTS (
                    SELECT 1 FROM {{tables.messages}} m
                    WHERE m.message_id = $3 AND m.conversation_id = c.conversation_id
-               ) AS sent
+               ) AS sent,
+               """
+        + CONVERSATION_HOLDS_ENCRYPTED_MAIL_SQL
+        + """ AS encrypted
         FROM {{tables.conversations}} c
         WHERE c.conversation_id = $1
         """,
@@ -541,14 +551,29 @@ async def draft_message(
         raise HTTPException(
             status_code=422, detail="in_reply_to is not a mail of this conversation"
         )
-    if conversation["answered_mode"] != ContentMode.PLAINTEXT:
-        # The server would read the text of a draft. An encrypted thread has none.
+    if conversation["encrypted"]:
+        # The server would read the text of a draft. A thread that holds an
+        # encrypted mail has none, whichever mail the draft answers; each draft
+        # checks, so a thread that turns encrypted while a reply is written
+        # stops the next draft. This keeps a draft from being forwarded to the
+        # readers; it cannot keep a client from sending the text, which arrives
+        # in the refused request (the client's own check does: aweb mail draft).
         raise HTTPException(
-            status_code=409, detail="An encrypted conversation has no live drafts"
+            status_code=409,
+            detail={
+                "code": "encrypted_conversation_no_drafts",
+                "message": "An encrypted conversation has no live drafts",
+            },
         )
     if conversation["sent"]:
+        # A program that streams drafts reads this refusal (a draft that left
+        # after its mail was sent), so it carries a code to match.
         raise HTTPException(
-            status_code=409, detail="This mail is sent: it has no more drafts"
+            status_code=409,
+            detail={
+                "code": "mail_already_sent",
+                "message": "This mail is sent: it has no more drafts",
+            },
         )
 
     own = set(auth_dids(auth))

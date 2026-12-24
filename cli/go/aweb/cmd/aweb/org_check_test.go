@@ -26,6 +26,23 @@ type orgClient struct {
 
 func newOrgClient(t *testing.T) orgClient {
 	t.Helper()
+	release, framework := repositoryFrameworkIn(t)
+	return orgClient{aweb: buildBoundAweb(t, t.Context(), release, framework.Binding),
+		path: filepath.Dir(framework.Node), dir: canonicalDir(t), framework: framework}
+}
+
+// repositoryFramework is this repository's framework, installed as a
+// release with its own node.
+func repositoryFramework(t *testing.T) frameworkbundle.Framework {
+	t.Helper()
+	_, framework := repositoryFrameworkIn(t)
+	return framework
+}
+
+// repositoryFrameworkIn is repositoryFramework and the release directory it
+// is installed in.
+func repositoryFrameworkIn(t *testing.T) (string, frameworkbundle.Framework) {
+	t.Helper()
 	release := frameworktest.Dir(t)
 	root := filepath.Join(release, "framework")
 	source, err := filepath.Abs("../../../../../framework")
@@ -53,10 +70,8 @@ func newOrgClient(t *testing.T) orgClient {
 	if err != nil {
 		t.Fatal(err)
 	}
-	framework := frameworkbundle.Framework{Binding: frameworktest.Binding(digest),
+	return release, frameworkbundle.Framework{Binding: frameworktest.Binding(digest),
 		Launcher: filepath.Join(root, frameworkbundle.LauncherName), Node: frameworktest.Node(t, release)}
-	return orgClient{aweb: buildBoundAweb(t, t.Context(), release, framework.Binding),
-		path: filepath.Dir(framework.Node), dir: canonicalDir(t), framework: framework}
 }
 
 func copyTree(t *testing.T, from, to string) {

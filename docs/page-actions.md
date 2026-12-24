@@ -2,7 +2,7 @@
 
 Status: **draft contract** (C2, aweb-acgg.8). It defines what a pages naapp
 does with the actions an `aweb.page/1` page declares
-([page-format.md](page-format.md)), how a person's decision on a proposal
+([page-format.md](https://github.com/awebai/naapp/blob/main/docs/page-format.md)), how a person's decision on a proposal
 becomes an approval, and which approval adapters accept it. The member's
 task authorization and the task body it binds are
 [app-task-requests.md](app-task-requests.md); the task service that creates
@@ -71,7 +71,7 @@ operation by an authorized member.
 ```
 
 - `input` validates against the stored `input_schema`, using the same bounded
-  checks as record values ([page-format.md](page-format.md)).
+  checks as record values ([page-format.md](https://github.com/awebai/naapp/blob/main/docs/page-format.md)).
 - `expected_page_rev` is required: missing is 428 `precondition_required`.
   `expected_record_revs` maps `<collection>/<record_id>` to revisions the
   action depends on.
@@ -271,7 +271,7 @@ committed.
 ## 4. Proposals and their digest
 
 A proposal is a record that a person decides on. Its digest binds the
-record's identity and exact value, as [page-format.md](page-format.md) §5
+record's identity and exact value, as [page-format.md](https://github.com/awebai/naapp/blob/main/docs/page-format.md) §5
 defines it:
 
 ```text
@@ -287,7 +287,7 @@ content at a new revision has the same digest, while any change to the
 content, to the record it lives in or to its collection has a different one.
 Re-editing a proposal therefore needs a fresh answer.
 
-A bundle's digest is the C1 rule ([page-format.md](page-format.md) §5): the
+A bundle's digest is the C1 rule ([page-format.md](https://github.com/awebai/naapp/blob/main/docs/page-format.md) §5): the
 digest of its ordered `{record_id, record_rev, proposal_sha256}` items, each
 item's `proposal_sha256` computed as above over its record in
 `items_collection`.
@@ -354,7 +354,7 @@ and format, and nothing else from the record. It also refuses when a bound
 field is missing from the record at the verified revision, or when a
 `money_minor` field's record has no ISO 4217 `currency` (three uppercase
 letters): a person approving an amount sees its currency. Elsewhere on a page
-the two-decimal fallback of [page-format.md](page-format.md) §3 applies. For a
+the two-decimal fallback of [page-format.md](https://github.com/awebai/naapp/blob/main/docs/page-format.md) §3 applies. For a
 bundle, `fields` describes every item record. The host checks the chosen value
 against the task's `choices`, never the page. `decision-display-v1.json`
 pins these cases.
@@ -480,20 +480,19 @@ returns partial evidence:
 
 1. **Team-auth v2** verifies the confirm request and yields the member's
    certificate.
-2. **Caller context.** The request carries an `aweb.principal-attestation`
-   with `channel: dashboard`, verified per
-   [principal-attestation.md](principal-attestation.md) §4. No attestation,
-   or any other channel, fails. A member's own agent signs as the same
-   custodial member, so this is what tells a person at the surface from that
-   agent.
-3. **One person.** `read_member_person` returns a valid record with
-   `single_person: true` for the certificate
-   ([member-person.md](member-person.md)). Absence, `false`, a stale record or
-   an invalid one fails. A registry failure is `authority_unavailable`.
-4. **Stable subject.** The certificate carries `member_did_aw`. A member
+2. **A person.** The ID status read and chain verification give a verified
+   human kind for the certificate's `member_did_aw` and its current `did:key`
+   (`awid.identity_observation.observe_identity_kind`, through the
+   [cached status client](awid-sot.md#cached-status-client)). A human ID
+   means one natural person, and its issuer vouches for that
+   ([id-certificates.md](id-certificates.md), "What the tree proves"). A
+   person and their agents have separate IDs, so this is what tells a person
+   at the surface from an agent. Unknown, unregistered or invalid fails.
+   Evidence that cannot be obtained is `authority_unavailable`.
+3. **Stable subject.** The certificate carries `member_did_aw`. A member
    without one cannot give a `member_session` approval, because a `did:key`
    rotation would orphan pending approvals.
-5. **The task answer.** The receipt is current, `answered_by` derives the same
+4. **The task answer.** The receipt is current, `answered_by` derives the same
    principal and certificate, and the approval's challenge binding
    (`aweb.approval-challenge/1`, which commits to the purpose,
    `task_answer_ref` and the candidate's `subject` and `subject_type`) is the one the surface committed to when it requested

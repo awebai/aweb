@@ -14,6 +14,7 @@ import logging
 import uuid
 from dataclasses import dataclass, replace
 from enum import StrEnum
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import asyncpg
@@ -26,15 +27,22 @@ from awid.registry import RegistryError
 from awid.team_ids import parse_team_id
 from pydantic import BaseModel, Field
 
+from aweb.answering_person import (
+    AnsweringPerson,
+    nearest_human,
+    person_removed,
+    resolve_answering_person,
+)
 from aweb.application_state import application_registry_client
 from aweb.certificate_auth import VerifiedCertificateGeneration
 from aweb.config import require_member_standing
 from aweb.controller_import import VerifiedControllerImportMember
 from aweb.coordination.workspace_registry import ensure_repo
-from aweb.deps import get_db
+from aweb.deps import get_db, get_redis
 from aweb.human_kind import IdentityKindObservation
 from aweb.identity_binding import IdentityBinding, refresh_projection_binding
 from aweb.live_authority import LiveAuthority
+from aweb.removed_member_name import removed_name_holder, retire_removed_name_holder
 from aweb.identity_scope import normalize_identity_scope
 from aweb.inbound_modes import effective_inbound_mode
 from aweb.service_errors import ServiceError, ValidationError
@@ -328,8 +336,13 @@ async def _ensure_agent(
     profile_update: _ProfileUpdate = _ProfileUpdate.RECONNECT,
     identity_kind: IdentityKindObservation | None = None,
     standing_credential: _StandingRow | None = None,
+    answers_to: AnsweringPerson | None = None,
 ) -> str:
     """Find or create the agent row. Returns agent_id as string.
+
+    answers_to is the person this connect's verified chain names, with their
+    certificate in this team. A connect that names none leaves the row's
+    recorded person in place: only a verified chain replaces it.
 
     did_aw and address come from independently verified identity bindings. Empty strings are stored as NULL (local
     certificates do not carry these fields).
@@ -343,6 +356,11 @@ async def _ensure_agent(
     # The live-checked credential and identity evidence, or none: a write
     # without them leaves no earlier credential's standing binding.
     standing_values = _standing_columns(standing_credential)
+    person_values = (
+        (None, None)
+        if answers_to is None
+        else (answers_to.did_aw, answers_to.certificate_id)
+    )
 
     async def _update_existing_agent(existing_agent) -> str:
         _require_planned_id(existing_agent["agent_id"], planned_agent_id)
@@ -373,7 +391,11 @@ async def _ensure_agent(
                 standing_identity_issuer = $15, standing_id_chain = $16::jsonb,
                 standing_id_chain_result = $17::jsonb,
                 standing_id_certificate_sha256 = $18, standing_id_did_key = $19,
-                standing_id_handle = $20
+                standing_id_handle = $20,
+                answers_to_certificate_id = CASE
+                    WHEN $21::text IS NULL THEN answers_to_certificate_id ELSE $22
+                END,
+                answers_to_did_aw = COALESCE($21, answers_to_did_aw)
             WHERE agent_id = $6
             """,
             did_aw or None,
@@ -387,6 +409,7 @@ async def _ensure_agent(
             effective_human_key,
             accepted_team_did_key,
             *standing_values,
+            *person_values,
         )
         return str(existing_agent["agent_id"])
 
@@ -434,10 +457,10 @@ async def _ensure_agent(
                      standing_did_aw, standing_address, standing_identity_issuer,
                      standing_id_chain, standing_id_chain_result,
                      standing_id_certificate_sha256, standing_id_did_key,
-                     standing_id_handle)
+                     standing_id_handle, answers_to_did_aw, answers_to_certificate_id)
                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $12, $10, $11, $13, $14,
                         $15, $16, $17, $18, $19, $20, $21::jsonb, $22::jsonb,
-                        $23, $24, $25)
+                        $23, $24, $25, $26, $27)
                 ON CONFLICT (team_id, did_key) WHERE deleted_at IS NULL DO NOTHING
                 """,
                 agent_id,
@@ -456,6 +479,7 @@ async def _ensure_agent(
                 accepted_team_did_key,
                 extract_name_prefix(alias),
                 *standing_values,
+                *person_values,
             )
     except (QueryError, asyncpg.exceptions.UniqueViolationError) as exc:
         if isinstance(exc, QueryError) and not isinstance(
@@ -694,6 +718,8 @@ async def connect_agent(
     standing_issuer: str | None = None,
     standing_identity: StandingIdentityEvidence | None = None,
     live_authority: LiveAuthority | None = None,
+    answers_to: AnsweringPerson | None = None,
+    release_name: Callable[[Any], Awaitable[bool]] | None = None,
 ) -> dict[str, Any]:
     """Auto-provision team + agent + workspace from certificate info.
 
@@ -728,6 +754,9 @@ async def connect_agent(
             fingerprint it makes the row positive standing evidence
             (docs/aweb-sot.md, "Local membership evidence for standing").
             Without it, or for a controller import, the row carries none.
+        answers_to: The person this connect's verified chain names, with their
+            certificate in this team (aweb.answering_person). The caller
+            resolves it before its transaction; this function reads no registry.
 
     Returns:
         Dict with team_id, alias, agent_id, workspace_id.
@@ -868,6 +897,9 @@ async def connect_agent(
         await _lock_reconnecting_workspace(tx, team_id=team_id, alias=alias)
         if controller_import is not None:
             controller_import.require_freshness()
+        if release_name is not None:
+            # A removed member's name is reusable (aweb-aein.38).
+            await release_name(tx)
         profile_update = (
             _ProfileUpdate.IMPORT
             if controller_import is not None
@@ -891,6 +923,7 @@ async def connect_agent(
             profile_update=profile_update,
             identity_kind=identity_kind,
             standing_credential=standing_credential,
+            answers_to=answers_to,
         )
 
         if controller_import is not None:
@@ -1105,6 +1138,39 @@ async def _selected_registry_origin(request: Request, team_id: str) -> str | Non
         return None
 
 
+async def _answering_person(
+    request: Request, cert_info: dict
+) -> AnsweringPerson | None:
+    """The person this connect's verified chain answers to, in this team.
+
+    Product spec v1, section 7, "Removal is real": a connect whose person's
+    certificates in the team are all revoked is refused. A person who holds
+    none records no certificate, and the agent connects as before.
+    """
+    binding = cert_info.get("identity_binding")
+    human = nearest_human(
+        getattr(request.state, "id_chain_result", None),
+        member_did_aw=getattr(binding, "did_aw", "") or "",
+    )
+    if human is None:
+        return None
+    person = await resolve_answering_person(
+        application_registry_client(request.app.state),
+        team_id=cert_info["team_id"],
+        did_aw=human,
+    )
+    if person.revoked:
+        logger.warning(
+            "Refused the connect of certificate %s of team %s: the certificate %s "
+            "of the person it answers to is revoked",
+            cert_info.get("certificate_id"),
+            cert_info["team_id"],
+            person.certificate_id,
+        )
+        raise person_removed()
+    return person
+
+
 @router.post("/connect", response_model=ConnectResponse)
 async def connect_endpoint(
     request: Request, payload: ConnectRequest, db=Depends(get_db)
@@ -1137,6 +1203,27 @@ async def connect_endpoint(
         identity=await _verified_standing_identity(request, cert_info),
     )
 
+    answers_to = await _answering_person(request, cert_info)
+
+    release_name = None
+    holder = await removed_name_holder(
+        aweb_db,
+        application_registry_client(request.app.state),
+        team_id=cert_info["team_id"],
+        alias=cert_info["alias"],
+        did_key=cert_info["did_key"],
+    )
+    if holder is not None:
+
+        async def release_name(tx) -> bool:
+            return await retire_removed_name_holder(
+                tx,
+                get_redis(request),
+                holder,
+                team_id=cert_info["team_id"],
+                alias=cert_info["alias"],
+            )
+
     try:
         result = await connect_agent(
             db=aweb_db,
@@ -1153,6 +1240,8 @@ async def connect_endpoint(
             standing_issuer=standing_issuer,
             standing_identity=standing_identity,
             live_authority=cert_info["live_authority"],
+            answers_to=answers_to,
+            release_name=release_name,
         )
     except AliasConflictError as exc:
         raise HTTPException(

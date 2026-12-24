@@ -23,27 +23,33 @@ const mailThreadTeaching = "Answer in the conversation: aweb mail reply <message
 func newMailThreadsCmd() *cobra.Command {
 	var limit int
 	var cursor, human, humanDomain string
-	var withState bool
+	var withState, rowsOnly bool
 	cmd := &cobra.Command{
 		Use:   "threads",
 		Short: "List your mail threads",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if rowsOnly && withState {
+				return usage("--rows-only and --state cannot be used together: --state reads the whole of each thread")
+			}
 			ctx := commandContext(cmd)
 			c, err := newMessagingClient(ctx, cmd, keysForReading)
 			if err != nil {
 				return err
 			}
 			defer c.Close()
-			resp, err := c.ListConversationsWithParams(ctx, awid.ConversationListParams{
-				Limit:            limit,
-				Cursor:           strings.TrimSpace(cursor),
-				ConversationType: "mail",
-			})
+			resp, err := listMailThreads(ctx, c, limit, cursor)
 			if err != nil {
 				return err
 			}
-			readEncryptedThreadTitles(ctx, c, resp)
+			if rowsOnly {
+				if flag := cmd.Flag("json"); flag != nil && flag.Value.String() == "true" {
+					return printOutput(cmd, mailThreadRows{ConversationsResponse: resp, RowsOnly: true}, nil)
+				}
+				return printOutput(cmd, threadsWithoutSelf(resp, c.DID(), c.StableID()), func(v any) string {
+					return formatMailThreadsWith(v, nil) + rowsOnlyNote
+				})
+			}
 			states := map[string]threadState{}
 			if withState {
 				answer, err := readThreads(ctx, c, resp)
@@ -53,10 +59,17 @@ func newMailThreadsCmd() *cobra.Command {
 				if flag := cmd.Flag("json"); flag != nil && flag.Value.String() == "true" {
 					return printOutput(cmd, answer, nil)
 				}
-				for _, thread := range answer.Conversations {
+				for i, thread := range answer.Conversations {
+					resp.Conversations[i] = thread.ConversationItem
 					states[thread.ConversationID] = thread.Thread
 				}
 			} else {
+				// A thread with unread mail, or whose last mail looks like a
+				// parent line, is read whole, and its lines (lineCounts) leave
+				// its unread count and its last line; a thread with no unread
+				// mail whose last mail is another line keeps that line as its
+				// preview here. The cheap list is --rows-only.
+				reader := c.identity()
 				for i := range resp.Conversations {
 					item := &resp.Conversations[i]
 					_, previewIsParent := parentLine(item.LastMessagePreview)
@@ -67,8 +80,8 @@ func newMailThreadsCmd() *cobra.Command {
 					if ctx.Err() != nil {
 						return ctx.Err()
 					}
-					if err == nil {
-						adjustParentThreadSummary(item, rows, state.parentLines, c.identity().id())
+					if err == nil && hasAnyThreadLine(rows) {
+						applyVisibleThreadSummary(item, rows, threadLines(c.threadPersonID(ctx), state.partyPair(), reader), reader, resp.QuietLinesExcluded)
 					}
 				}
 			}
@@ -81,8 +94,37 @@ func newMailThreadsCmd() *cobra.Command {
 	cmd.Flags().IntVar(&limit, "limit", 50, "Max threads per page")
 	cmd.Flags().StringVar(&cursor, "cursor", "", "Continue from next_cursor in a previous threads response")
 	cmd.Flags().BoolVar(&withState, "state", false, "Say what each thread's questions have come to, which reads the whole of each")
+	cmd.Flags().BoolVar(&rowsOnly, "rows-only", false, "Give the service's rows and read no thread: unread counts and last lines then include an agent's lines sent without the typed field (thinking:, points: ...); --json says \"rows_only\": true")
 	addPersonFlags(cmd, &human, &humanDomain, "List")
 	return cmd
+}
+
+// mailThreadRows is the JSON of `mail threads --rows-only`: the service's
+// rows as they are, and a mark that says so. Its unread counts and last lines
+// count and show an agent's lines sent without the typed field, which plain
+// `mail threads` leaves out; the service leaves out the typed ones itself.
+type mailThreadRows struct {
+	*awid.ConversationsResponse
+	RowsOnly bool `json:"rows_only"`
+}
+
+// rowsOnlyNote ends the text of `mail threads --rows-only`.
+const rowsOnlyNote = "\nThe service's rows (--rows-only): unread counts and last lines include an agent's lines sent without the typed field.\n"
+
+// listMailThreads is one page of the mail threads, as the service lists them,
+// with the title of an encrypted thread read from its first message. It reads
+// no thread whole.
+func listMailThreads(ctx context.Context, c messaging, limit int, cursor string) (*awid.ConversationsResponse, error) {
+	resp, err := c.ListConversationsWithParams(ctx, awid.ConversationListParams{
+		Limit:            limit,
+		Cursor:           strings.TrimSpace(cursor),
+		ConversationType: "mail",
+	})
+	if err != nil {
+		return nil, err
+	}
+	readEncryptedThreadTitles(ctx, c, resp)
+	return resp, nil
 }
 
 // readEncryptedThreadTitles is aw's (cli/go/cmd/aw/mail.go): an end-to-end

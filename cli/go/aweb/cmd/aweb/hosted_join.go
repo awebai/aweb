@@ -144,7 +144,15 @@ func runHostedJoin(cmd *cobra.Command, input *hostedJoinInput, raw string, perso
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		return input.line("Enter the code from the email: ")
+		// The read ends with the command's deadline, so input that stays
+		// open does not keep the sign-in lock past it.
+		terminal := -1
+		if file, ok := input.in.(*os.File); ok && term.IsTerminal(int(file.Fd())) {
+			terminal = int(file.Fd())
+		}
+		return founderauth.ReadUntil(ctx, terminal, func() (string, error) {
+			return input.line("Enter the code from the email: ")
+		})
 	}
 	out := hostedJoinOutput{Identity: hostedJoinIdentity{Status: "pending"}, Admission: hostedJoinAdmission{Status: "pending"}}
 	admission, err := admitHosted(ctx, cmd, person, token, origin, address, name, flags, readCode, &out)

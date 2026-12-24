@@ -132,7 +132,10 @@ member key; the signed-records list admits only the team key.
   [awid-controller-requests.md](awid-controller-requests.md) with operation
   `read_team` and claims `domain` and, for a route under one team, `name`
   (the team list, `GET /v1/namespaces/{domain}/teams`, carries `domain`
-  only). It binds this registry's origin (`aud`), `GET`, the raw path with its
+  only). The read of a name's holders
+  ([Addresses](#addresses)) uses the same envelope with operation
+  `read_addresses` and claims `domain` and `name`, from the namespace
+  controller only. It binds this registry's origin (`aud`), `GET`, the raw path with its
   query, and the empty body's `body_sha256`, so a captured read cannot be
   replayed at another route, with another query, or at another registry. It is
   sent with `X-AWEB-Signed-Payload`, `X-AWEB-Timestamp` and
@@ -457,6 +460,42 @@ members, so an admin team with no declared permanent agents is well formed.
 `aw org check`, `plan` and `apply` enforce the configured person rule from the
 definition, and the service's creation lanes enforce the applied rule.
 
+The record names the commit, never the repository. A Git object ID is a
+digest of its content, so `definition_commit` authenticates the definition
+wherever it is fetched from, provided the reader resolves objects without
+replace refs or grafts. A reader MUST read with `--no-replace-objects` (or
+the equivalent), or a crafted clone can show another tree under the same
+commit ID. The location is supplied by the reader's own means, and the
+record never vouches for it:
+
+| Reader | Where the location comes from today |
+|---|---|
+| An admin, or anyone working in a clone | The clone the command runs in |
+| A member who joins a team | Nowhere. `aweb team join` writes a fresh `aweb-org.yaml` from the team's name (cli/go/aweb/cmd/aweb/join_start.go:31-66, internal/orgcreate/orgcreate.go:460-467), with no remote and no history, so the member reads only the registry record until it is given a clone |
+| A machine a hosting service provisions | The hosting service supplies it by its own means |
+| A self-hosted organisation | Its own tooling |
+
+The location needs no signature. Whatever supplies it, the reader checks out
+exactly `definition_commit`, never a branch's latest state, and refuses when
+the commit is absent: it neither falls back to another commit nor runs
+without a definition. A wrong location therefore fails closed.
+framework/lib/org-automations.mjs:33-46 is that reader: it requires a full
+commit ID, fetches once when the commit is missing, and refuses
+`E_ORG_APPLIED_UNAVAILABLE` when the commit, its `aweb-org.yaml`, or the
+organisation it names does not match.
+
+When `definition_commit` is `null`, there is no definition to fetch. The
+registry's record is the effective organisation for what the record holds,
+and every reader that needs the file refuses: `aweb org` reads of the applied
+definition (`definition_commit_unavailable`, cli/go/aweb/cmd/aweb/org_applied.go:60-62),
+permanent agents (`permanent_definition_unavailable`, permanent_run.go:131-133)
+and automations (org-automations.mjs:34). Permanent agents and automations
+therefore do not run for an organisation whose record has no commit.
+
+`definition_commit` pins the definition file only. What that file names keeps
+its own rule in framework/docs/workspaces.md: a member repository runs at its
+latest default-branch state, and a package at the commit its lock records.
+
 `operations` contains the operation names assigned to that team in the
 applied definition. The array is empty when the team has no explicit
 assignments. Names have lowercase ASCII segments separated by dots, each
@@ -501,8 +540,14 @@ DELETE /v1/namespaces/{domain}/addresses/{name}    Delete (controller auth)
 whose `did_aw` is a registered human ID (`id_identities.kind = 'human'`). A
 person's address is theirs to share: resolving an exact name someone was given
 is sharing and stays public, while enumerating the namespace would publish it.
-An owner's complete listing needs an authorised read, which is not yet part of
-the contract.
+The namespace controller can read who holds a name, persons included:
+`GET /v1/namespaces/{domain}/addresses/{name}/holders`, with a covering-v2
+envelope only (operation `read_addresses`, claims `domain` and `name`), from
+the namespace controller only (401 unsigned, 403 from anyone else). It answers
+`{"addresses": [...]}`: every address that is not deleted whose `name_key`
+equals the name's key. An issuer asks it before proposing a name
+([A person's address at issuance](id-certificates.md#a-persons-address-at-issuance)).
+An owner's complete listing is not part of the contract.
 
 **Address-read absence compatibility.** A missing address answers HTTP 404
 with `{"detail":{"code":"address_not_found","message":"Address not found"}}`.
@@ -536,6 +581,17 @@ match the current key on record. The key is NOT stored on the
 address row — it is resolved at read time via JOIN on
 `did_aw_mappings`, so rotation is a single update without a cascade.
 This is Principle 5 enforced at the write path.
+
+**Custody.** An address records `identity_custody`, `self` or
+`hosted_custodial`: who holds the signing key of the identity it names. The
+controller states it when it creates the address (an optional field of the
+create request, covered by the controller's signature; absent means `self`),
+the atomic claim states it as before, and every address read serves it. A
+reader shows a verified sender whose resolved address says `hosted_custodial`
+as `verified_custodial` ([trust model](trust-model.md#hosted-authority-and-custodial-identity)).
+A key replacement makes a new `did:aw`, and the controller moves the address to
+it with `address_reassign`, which carries the same optional field (absent
+means `self`): that is how the value changes.
 
 **Authorization.** The namespace controller is the sole authority
 for addresses in its namespace. The identity holder's consent to hold
@@ -1472,7 +1528,9 @@ on ends. This includes its membership and the identity evidence bound to it
 at live connect. Revoking the identity or any ancestor in its verified chain,
 replacing the identity's bound key, or reassigning its bound address ends the
 affected credentials' standing. The registry uses indexed bindings from the
-subject identity and its affected descendants to find those credentials.
+subject identity and its affected descendants to find those credentials:
+team certificates bound by member_did_aw, and key-only team certificates whose
+key is in an affected ID's did:aw log ([ID certificates](id-certificates.md#revocation-authority-and-cascade)).
 A change reads the affected bindings and appends their handles, without
 scanning unrelated team rosters or members.
 

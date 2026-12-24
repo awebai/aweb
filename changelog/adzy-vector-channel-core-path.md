@@ -1,1 +1,0 @@
-- The message-display-binding-v1 vector names channel-core's signer at its packages/ path (aweb-adzy).

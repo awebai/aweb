@@ -1,1 +1,0 @@
-- A person who signed up in the browser, whose key the service holds, can sign in with `aweb auth login` and add their computer with `aweb machine add`: they approve this exact machine in the browser against the key fingerprint the terminal shows, and the service signs. Nothing on the computer holds their key.

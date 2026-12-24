@@ -114,6 +114,6 @@ func CheckTeamCertificateStatus(check CurrentTeamCertificateCheck, status *TeamC
 		}
 		return currentCertificateRefusal(CurrentCertificateRevoked, fmt.Errorf("certificate %s of %s was revoked%s; ask the team's owner for a current certificate", cert.CertificateID, cert.Team, revokedAt))
 	default:
-		return currentCertificateRefusal(CurrentCertificateInvalid, fmt.Errorf("the registry reports status %q for certificate %s, which aw does not know; ask the team's owner to check its registry status", status.Status, cert.CertificateID))
+		return currentCertificateRefusal(CurrentCertificateInvalid, fmt.Errorf("the registry reports status %q for certificate %s, which this client does not know; ask the team's owner to check its registry status", status.Status, cert.CertificateID))
 	}
 }
