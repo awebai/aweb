@@ -68,6 +68,13 @@ async def _publish(env, name, identity):
     assert response.status_code == 200, response.text
 
 
+async def _revoke_keys(env, name):
+    await env.db.execute(
+        "UPDATE {{tables.agent_encryption_keys}} SET revoked_at=NOW() WHERE agent_id=$1",
+        env.actors[name].id,
+    )
+
+
 async def _counts(env):
     return tuple(
         [
@@ -174,12 +181,13 @@ async def test_exact_recipient_key_custody_controls_encrypted_delivery(
 @pytest.mark.parametrize("kind", ["mail", "chat"])
 @pytest.mark.parametrize("continuation", [False, True])
 @pytest.mark.parametrize("recipient_kind", [IdentityKind.HUMAN, IdentityKind.UNKNOWN])
+@pytest.mark.parametrize("sender_key", ["published", "absent", "revoked"])
 async def test_encrypted_mail_reaches_a_verified_human_whose_key_is_hosted(
-    privacy_app, kind, continuation, recipient_kind
+    privacy_app, kind, continuation, recipient_kind, sender_key
 ):
-    """A person's mail is encrypted in either custody. A recipient that is
-    not verified as a person is refused, and chat keeps the refusal for the
-    same held person."""
+    """A person's mail is encrypted in either custody, from a sender whose own
+    key is published. A recipient that is not verified as a person is refused,
+    and chat keeps the refusal for the same held person."""
     env = privacy_app
     # The recipient connects with its verified ID kind, as the product does.
     await admit_privacy_actor(env, "bob", kind=recipient_kind)
@@ -192,17 +200,23 @@ async def test_encrypted_mail_reaches_a_verified_human_whose_key_is_hosted(
         address=env.actors["bob"].address or "",
     )
     await _publish(env, "bob", bob)
+    if sender_key != "absent":
+        await _publish(env, "alice", alice)
+    if sender_key == "revoked":
+        await _revoke_keys(env, "alice")
     response, before, mutations = await _send(
         env, alice, bob, kind=kind, continuation=continuation
     )
-    if person and kind == "mail":
+    if person and kind == "mail" and sender_key == "published":
         assert response.status_code == 200, response.text
         assert (await _counts(env))[0] == before[0] + 1
     else:
         assert response.status_code == 422, response.text
         # Chat does not reach a person at all, so that refusal comes first.
         assert response.json()["reason"] == (
-            "recipient_human_mail_only" if person else "recipient_custodial_no_e2ee"
+            "recipient_human_mail_only"
+            if person and kind == "chat"
+            else "recipient_custodial_no_e2ee"
         )
         assert await _counts(env) == before
         assert len(env.dispatched) == mutations
@@ -290,10 +304,7 @@ async def test_managed_sender_exemption_requires_exact_verified_key(
         # A formerly hosted key is not current managed-send authority.
         alice = _identity(env.actors["alice"], "hosted_custodial")
         await _publish(env, "alice", alice)
-        await env.db.execute(
-            "UPDATE {{tables.agent_encryption_keys}} SET revoked_at=NOW() WHERE agent_id=$1",
-            env.actors["alice"].id,
-        )
+        await _revoke_keys(env, "alice")
     if sender_state == "forged":
         forged = {**alice["encryption_key"], "custody": "hosted_custodial"}
         await env.db.execute(
