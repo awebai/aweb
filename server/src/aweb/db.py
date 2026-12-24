@@ -59,6 +59,8 @@ class DatabaseInfra:
                     connection_string=settings.database_url,
                     uses_transaction_pooler=settings.database_uses_transaction_pooler,
                     statement_cache_size=settings.database_statement_cache_size,
+                    min_connections=settings.database_min_connections,
+                    max_connections=settings.database_max_connections,
                 )
                 shared_pool = await AsyncDatabaseManager.create_shared_pool(config)
                 self._owns_pool = True
