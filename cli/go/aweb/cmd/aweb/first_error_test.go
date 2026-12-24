@@ -392,7 +392,7 @@ var journeyMessageCeilings = map[string]int{
 	"hosted_join_context.go":  3,
 	"mail.go":                 1,
 	"mail_send.go":            1,
-	"mail_sync.go":            2,
+	"mail_sync.go":            1,
 	"mail_team_recipient.go":  1,
 	"org.go":                  2,
 	"person_custody.go":       4,
