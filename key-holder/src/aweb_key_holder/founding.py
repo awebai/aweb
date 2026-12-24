@@ -75,8 +75,21 @@ def name_founder(holder, person, identity_key):
     }
 
 
+def _founding(db):
+    return db.execute("SELECT * FROM founding").fetchone()
+
+
+def _close_founding(holder):
+    """The record is published: the founder's authority is over for good."""
+    with holder.store._connection() as db:
+        row = _founding(db)
+        if row is not None and not row["closed"]:
+            with db:
+                db.execute("UPDATE founding SET closed=1")
+
+
 async def _asker(holder, caller, chain, certificate, operation):
-    """Who asks: ``"founder"`` while there is no record, else ``"member"``:
+    """Who asks: ``"founder"`` until the record is published, else ``"member"``:
     a current identity of the organisation that holds a current certificate
     of the team the act needs, as for an issuance invitation. Anyone else is
     refused."""
@@ -84,10 +97,18 @@ async def _asker(holder, caller, chain, certificate, operation):
     record = await holder._published_record(root)
     if record is None:
         with holder.store._connection() as db:
-            row = db.execute("SELECT person, identity_key FROM founding").fetchone()
-        if row is None or tuple(row) != (caller.identity, caller.key):
+            row = _founding(db)
+        if row is not None and row["closed"]:
+            # The registry has lost a record it had: nobody can show a
+            # standing in the organisation, and the founder has no other.
+            raise Refused("organisation_unpublished")
+        if row is None or (row["person"], row["identity_key"]) != (
+            caller.identity,
+            caller.key,
+        ):
             raise Refused("not_the_founder")
         return "founder"
+    _close_founding(holder)
     team_id = record["admin_team_id"]
     if operation == "team_register":
         team_id = team_holding(record, CREATE_TEAMS)
@@ -219,6 +240,7 @@ async def _organisation_record(holder, caller, asker, *, record):
     await publish_organisation(
         holder, record, actor=caller.key, create_only=asker == "founder"
     )
+    _close_founding(holder)
     return {"record": record}
 
 

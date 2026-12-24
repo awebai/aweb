@@ -76,6 +76,7 @@ type HolderAsker struct {
 var holderSays = map[string]string{
 	"not_the_founder":              "The key holder has not been told that you found this organisation. Ask its operator to run: aweb-key-holder found --person YOUR-ID --identity-key YOUR-KEY (aweb org prepare printed both).",
 	"organisation_already_founded": "This organisation already has its founder or its record; nothing was changed.",
+	"organisation_unpublished":     "The registry no longer holds this organisation's record, which it had. Ask the operator of the registry; the key holder does nothing for anybody until it is back.",
 	"namespace_under_another_key":  "The domain is registered under another key than the holder's; nothing was changed.",
 	"human_approval_required":      "The key holder requires an approval for adding a person, and a founding gives none.",
 	"issuing_team_required":        "The key holder acts for a current member of the team the organisation's record gives this act; you are not one. Nothing was changed.",

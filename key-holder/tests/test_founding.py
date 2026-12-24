@@ -6,17 +6,20 @@ the founder; the founder's client makes the team keys and asks the holder
 for each act of the namespace key; after the record, an admin asks.
 """
 
+import json
+
 import httpx
 import pytest
-from aweb_key_holder.cli import revoke_person
-from aweb_key_holder.founding import name_founder
-from aweb_key_holder.keys import Refused
 from awid.did import stable_id_from_did_key
 from awid.id_certificates import verify_id_certificate
 from awid.registry import RegistryClient
 from organisation_fixture import admit_person, organisation_record
 from test_issuance_invitations import client, code, holder_with, keypair
 from test_native_holder import call, commit_identity
+
+from aweb_key_holder.cli import revoke_person
+from aweb_key_holder.founding import name_founder, publish_organisation
+from aweb_key_holder.keys import Refused
 
 
 def someone():
@@ -273,6 +276,54 @@ async def test_a_domain_registered_under_another_key_is_not_founded(
     refused = await act(theirs, alice, {"operation": "namespace_register"})
     assert refused.status_code == 409 and code(refused) == "namespace_under_another_key"
     assert theirs.store.audit() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["given", "lost"])
+async def test_a_founding_stays_over_when_the_registry_loses_the_record(
+    native_holder, answer
+):
+    """A registry restored from an older copy says that there is no record.
+    The founder has no authority again for that, also when the answer to the
+    first publication never reached the holder."""
+    holder, alice = await with_an_id(native_holder)
+    registry = native_holder.registry
+    for name in ("admin", "main"):
+        assert (await act(holder, alice, team(name, keypair()[1]))).status_code == 200
+    record = organisation_record(holder, {"admin": [], "main": []})
+    first = {"operation": "organisation_record", "record": record}
+    if answer == "given":
+        assert (await act(holder, alice, first)).status_code == 200
+    else:
+        await publish_organisation(holder, record, actor=alice["key"], create_only=True)
+        # The next request sees the record, whoever asks.
+        seen = await act(holder, someone(), first)
+        assert seen.status_code == 401, seen.text
+
+    class Lost(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request):
+            response = await registry.transport.handle_async_request(request)
+            domain = holder.store.descriptor().domain
+            if (
+                request.method != "GET"
+                or request.url.path != f"/v1/namespaces/{domain}"
+            ):
+                return response
+            namespace = json.loads(await response.aread())
+            namespace.pop("organisation_record", None)
+            return httpx.Response(200, json=namespace)
+
+    holder.registry = RegistryClient(registry.registry_url, transport=Lost())
+    signed = holder.store.audit()
+    for body in (
+        team("late", keypair()[1]),
+        first,
+        {"operation": "founder_certificate"},
+        {"operation": "delivery_origin", "origin": "https://other.example.test"},
+    ):
+        refused = await act(holder, alice, body)
+        assert code(refused) == "organisation_unpublished", refused.text
+    assert holder.store.audit() == signed
 
 
 async def with_an_id(native_holder):

@@ -89,6 +89,9 @@ Who may ask:
   the team the record gives `teams.create`, when it names one. Being the
   founder is then no authority, and the founding-only acts answer
   `organisation_already_founded`.
+- If the registry then has no record, as one restored from an older copy, it
+  serves nobody: `organisation_unpublished`. The holder keeps that it saw the
+  record published, so the founder's authority does not come back.
 
 It refuses:
 
