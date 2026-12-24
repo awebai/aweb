@@ -23163,6 +23163,7 @@ var REGISTRY_DISCOVERY_TTL_MS = 15 * 60 * 1e3;
 var REGISTRY_ADDRESS_TTL_MS = 5 * 60 * 1e3;
 var REGISTRY_KEY_TTL_MS = 15 * 60 * 1e3;
 var REGISTRY_FORCED_READ_INTERVAL_MS = 30 * 1e3;
+var EARLY_KEY_READ_MAX_AGE_MS = 5 * 1e3;
 
 // ../channel-core/dist/identity/trust.js
 var ANNOUNCEMENT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1e3;

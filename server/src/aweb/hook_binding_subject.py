@@ -21,9 +21,10 @@ from aweb.hook_bindings import (
     REGISTRATION,
     REVOKE,
     HookBinding,
-    _binding,
-    _subject,
-    _validated,
+    binding_subject,
+    liveness_refusal,
+    team_binding,
+    validated_declaration,
 )
 from aweb.installation_hooks import manifest_declarations
 from aweb.service_errors import ConflictError, ValidationError
@@ -55,21 +56,15 @@ async def owner_act_subject(
     """
     if act not in (ACTIVATE, REVOKE):
         raise ValidationError(f"act must be {ACTIVATE} or {REVOKE}")
-    binding = await _binding(
+    binding = await team_binding(
         db, team_id=validate_team_id(team_id), binding_id=binding_id, lock=False
     )
-    if binding.state != "pending" and not (act == REVOKE and binding.state == "active"):
-        raise BindingSubjectRefused(
-            "binding_not_live", f"binding {binding.binding_id} is {binding.state}"
-        )
-    if binding.installation_id is None or binding.generation is None:
-        raise BindingSubjectRefused(
-            "installation_identity_required",
-            f"binding {binding.binding_id} has no installation identity yet",
-        )
+    refusal = liveness_refusal(binding, act=act)
+    if refusal is not None:
+        raise BindingSubjectRefused(*refusal)
     if act == ACTIVATE:
         await _require_declared(binding, fetcher or ManifestFetcher())
-    return _subject(binding)
+    return binding_subject(binding)
 
 
 async def _require_declared(binding: HookBinding, fetcher: ManifestFetcher) -> None:
@@ -89,7 +84,7 @@ async def _require_declared(binding: HookBinding, fetcher: ManifestFetcher) -> N
             f"the manifest is for {fetched.manifest.app_id} at {fetched.origin}"
         )
     named = (binding.catalog_id, binding.catalog_version, binding.hook)
-    for declared in map(_validated, manifest_declarations(fetched.manifest)):
+    for declared in map(validated_declaration, manifest_declarations(fetched.manifest)):
         if (
             declared.kind != binding.kind
             or (declared.catalog_id, declared.catalog_version, declared.hook) != named

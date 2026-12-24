@@ -258,6 +258,9 @@ async function start(init: InitLine): Promise<void> {
       onAwakening: (awakening) => onAwakening(awakening, init.bindings.length > 1 ? binding.identity_home : undefined),
       mailAcknowledgment: config.authMode === "grant" && !grantScopes.has("mail.send") ? "manual" : "delivery",
       onTrace: (entry) => traceStatus(binding.binding_id, entry),
+      // A failed fetch is a failed receipt at once: the broker replays it
+      // from its cursor, so the lane does not hold it with fetches of its own.
+      fetchRetry: false,
     }, new Set<string>(), queue, (message) => {
       lastError = message;
       status({ binding_id: binding.binding_id, error: message });

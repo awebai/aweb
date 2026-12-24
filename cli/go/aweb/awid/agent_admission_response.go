@@ -174,20 +174,19 @@ var agentAdmissionCodes = map[int][]string{
 	503: {agentAdmissionUnavailable},
 }
 
-// AgentAdmissionRefusalCodes are the codes a service refuses an admission
-// with when it gives only a code: every code of such an answer but the one
-// that refuses nothing.
-func AgentAdmissionRefusalCodes() []string {
-	var codes []string
-	for _, of := range agentAdmissionCodes {
-		for _, code := range of {
-			if code != agentAdmissionUnavailable {
-				codes = append(codes, code)
-			}
+// AgentAdmissionCodeRefuses reports whether code, of an answer that gives
+// only a code, refuses the admission: any code of such an answer but the
+// one that refuses nothing. A code no such answer gives refuses nothing.
+func AgentAdmissionCodeRefuses(code string) bool {
+	if code == agentAdmissionUnavailable {
+		return false
+	}
+	for _, codes := range agentAdmissionCodes {
+		if slices.Contains(codes, code) {
+			return true
 		}
 	}
-	slices.Sort(codes)
-	return codes
+	return false
 }
 
 func admissionResponseOneOf(value string, choices ...string) bool {

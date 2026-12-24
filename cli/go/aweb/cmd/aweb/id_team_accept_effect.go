@@ -398,7 +398,7 @@ func executeHostedAccept(ctx context.Context, home standinghome.Home, e seatBind
 		// the whole of what the service did with it: the record says so,
 		// and the seat was not admitted. To a later send it is no proof of
 		// what an earlier one did, and the record stays as it is.
-		if fresh && fields.Code != "evidence_unavailable" && serviceCodePattern.MatchString(fields.Code) {
+		if fresh && awid.AgentAdmissionCodeRefuses(fields.Code) {
 			if kept, err = changeHostedAcceptRecord(home, e, issued, kept, func(m *hostedAcceptMeta) error {
 				m.State, m.RefusalCode = "refused", fields.Code
 				return nil
@@ -506,7 +506,7 @@ func inspectHostedAccept(ctx context.Context, client *awid.Client, token awid.Ho
 
 // A code-only refusal never clears the original request or its learned IDs.
 func hostedAcceptCodeOnlyAnswer(e seatBindingEffect, kept *hostedAcceptRecord, code string) (any, error) {
-	if code == "evidence_unavailable" {
+	if !awid.AgentAdmissionCodeRefuses(code) {
 		return hostedAcceptPendingAnswer(e, kept, "unavailable", nil), nil
 	}
 	// A machine seat's refusals, in words a person can act on. A new start by
