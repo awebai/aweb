@@ -91,16 +91,7 @@ func readSignIn(home string) (personlocal.Selection, bool) {
 //     LoginSession refuses (an invalid ID, or another account), which only
 //     restoring the original state recovers.
 func SessionStateOf(home string) string {
-	file := filepath.Join(home, "login.json")
-	if orgcreate.CheckProtectedPath(home, true) != nil || orgcreate.CheckProtectedPath(file, false) != nil {
-		return "damaged"
-	}
-	store := awconfig.RecoveryFile{Home: awconfig.IdentityHome{Root: home, Source: awconfig.IdentityHomeFlag}, Name: "login.json"}
-	raw, err := store.ReadBounded(131072)
-	if err != nil {
-		return "damaged"
-	}
-	s, err := decodeState(raw)
+	s, err := readState(home)
 	if err != nil || (s.AccountID != "" && !uuid.MatchString(s.AccountID)) {
 		return "damaged"
 	}
@@ -116,4 +107,20 @@ func SessionStateOf(home string) string {
 		}
 	}
 	return "held"
+}
+
+// readState reads the sign-in kept in home, without its lock or its key.
+func readState(home string) (*state, error) {
+	if err := orgcreate.CheckProtectedPath(home, true); err != nil {
+		return nil, err
+	}
+	if err := orgcreate.CheckProtectedPath(filepath.Join(home, "login.json"), false); err != nil {
+		return nil, err
+	}
+	store := awconfig.RecoveryFile{Home: awconfig.IdentityHome{Root: home, Source: awconfig.IdentityHomeFlag}, Name: "login.json"}
+	raw, err := store.ReadBounded(131072)
+	if err != nil {
+		return nil, err
+	}
+	return decodeState(raw)
 }

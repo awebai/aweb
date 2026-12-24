@@ -271,19 +271,26 @@ func (p *Profile) readTeam(ctx context.Context, c *awid.RegistryClient, original
 // creatorCertificateID is the one certificate team's roster holds for the
 // creator.
 func (p *Profile) creatorCertificateID(roster []awid.RegistryCertificate, team string) (string, error) {
-	var certID string
-	for _, row := range roster {
-		if row.TeamID == team && row.MemberDIDAW == p.ID() && row.MemberDIDKey == p.Key() && row.IdentityScope == "global" {
-			if certID != "" {
-				return "", refusal("admin_certificate_ambiguous", "Several certificates of the creator were returned for "+team+"; retain the original and ask the operator for its exact certificate.")
-			}
-			certID = row.CertificateID
-		}
+	held := p.ownCertificateIDs(roster, team)
+	if len(held) > 1 {
+		return "", refusal("admin_certificate_ambiguous", "Several certificates of the creator were returned for "+team+"; retain the original and ask the operator for its exact certificate.")
 	}
-	if certID == "" {
+	if len(held) == 0 {
 		return "", refusal("admin_membership_not_current", "The original creator has no current certificate of "+team+". No certificate was reissued.")
 	}
-	return certID, nil
+	return held[0], nil
+}
+
+// ownCertificateIDs is the certificates team's roster holds for the person
+// signed in, under their current key.
+func (p *Profile) ownCertificateIDs(roster []awid.RegistryCertificate, team string) []string {
+	var held []string
+	for _, row := range roster {
+		if row.TeamID == team && row.MemberDIDAW == p.ID() && row.MemberDIDKey == p.Key() && row.IdentityScope == "global" {
+			held = append(held, row.CertificateID)
+		}
+	}
+	return held
 }
 
 // checkOrganisation is the organisation's signed record, once read's evidence

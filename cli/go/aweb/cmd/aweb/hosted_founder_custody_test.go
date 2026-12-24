@@ -61,16 +61,23 @@ type hostedIssuer struct {
 	// instructions counts the creation instructions received, by whether
 	// they were signed as a registered ID.
 	instructions map[bool]int
+	// organizations is what the service lists for the person; none until
+	// a test gives some.
+	organizations []map[string]any
 }
 
 const (
 	hostedIssuerAttempt = "AbCdefghijklmnop_QRSTUVWXYZ0123-4"
 	hostedIssuerSession = "session_abcdefghijklmnopQRSTUV012"
 	hostedIssuerAccount = "c520bcc9-7fdb-4407-ab8e-465cb2b07058"
-	// hostedIssuerTakenSlug is the organisation name the service says is
-	// somebody else's.
-	hostedIssuerTakenSlug = "taken"
 )
+
+// hostedIssuerRefusals are the organisation names the service refuses to
+// make for an account with no ID, each with the refusal: the name is somebody
+// else's, another organisation is issuing the ID, or the account has one.
+var hostedIssuerRefusals = map[string]string{
+	"taken": "slug_taken", "second": "founding_another_organisation", "holder": "account_holds_an_id",
+}
 
 // namespace registers the organisation's namespace at the registry: signed
 // by its own key, and authorized by the key of the domain it is under, as
@@ -241,6 +248,12 @@ func (h *hostedIssuer) serve(w http.ResponseWriter, r *http.Request) {
 			h.completed = true
 		}
 		reply(http.StatusOK, h.session())
+	case "GET " + sessionPath + "/organizations":
+		listed := make([]any, 0, len(h.organizations))
+		for _, organization := range h.organizations {
+			listed = append(listed, organization)
+		}
+		reply(http.StatusOK, map[string]any{"organizations": listed})
 	case "DELETE " + sessionPath:
 		// aweb auth logout ends the session and keeps the person.
 		reply(http.StatusOK, map[string]any{})
@@ -251,9 +264,8 @@ func (h *hostedIssuer) serve(w http.ResponseWriter, r *http.Request) {
 			Request string `json:"request_b64url"`
 		}
 		_ = json.Unmarshal(raw, &body)
-		if body.Slug == hostedIssuerTakenSlug {
-			// Somebody else's organisation has this name.
-			reply(http.StatusConflict, map[string]any{"code": "slug_taken"})
+		if code := hostedIssuerRefusals[body.Slug]; code != "" {
+			reply(http.StatusConflict, map[string]any{"code": code})
 			return
 		}
 		if domain := body.Slug + "." + h.world.Domain; h.domain == "" {

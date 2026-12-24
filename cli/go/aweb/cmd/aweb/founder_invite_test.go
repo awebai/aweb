@@ -16,6 +16,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/founderauth"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/registrysel"
@@ -286,12 +287,19 @@ func selectedFounder(t *testing.T, w foundedWorld) (personlocal.Selection, strin
 // team's organisation is one label under the domain it issues IDs under.
 func TestSelectedExportSaysAHostedServicesTeamIsHosted(t *testing.T) {
 	t.Setenv("HOME", canonicalDir(t))
-	selection := personlocal.Selection{Version: 1, Kind: "hosted", ID: "did:aw:example", Home: filepath.Join(t.TempDir(), "original"), Domain: "hosted.example", Registry: "https://registry.example.test", Origin: "https://cloud.example.test", Address: "alice@example.test"}
+	// The service makes organisations under hosted.example; hers is alice's.
+	signIn, err := founderauth.Open(founderauth.Options{Origin: "https://cloud.example.test", Address: "alice@example.test", Registry: "https://registry.example.test", IssuerDomain: "hosted.example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	selection := signIn.Selection()
+	signIn.Close()
+	selection.ID, selection.Domain = "did:aw:example", "alice.hosted.example"
 	if err := personlocal.Select(selection); err != nil {
 		t.Fatal(err)
 	}
 	for domain, hosted := range map[string]bool{"acme.hosted.example": true, "hosted.example": false, "a.acme.hosted.example": false, "acme.example": false, "acmehosted.example": false} {
-		_, person, err := selectedExport(noKeychain(t, "", "", &bytes.Buffer{}), domain, "admin", "cert-1")
+		_, person, err := selectedExport(t.Context(), noKeychain(t, "", "", &bytes.Buffer{}), domain, "admin", "cert-1")
 		if err != nil || person == nil || person.HostedTeam != hosted || person.FounderHome != "" {
 			t.Errorf("%s: %+v, %v", domain, person, err)
 		}
@@ -341,7 +349,7 @@ func TestSelectedFounderExportsTheirMembershipUnnamed(t *testing.T) {
 	w := newFoundedWorld(t, ctx)
 	selection, _ := selectedFounder(t, w)
 	p := noKeychain(t, "", "", &bytes.Buffer{})
-	certificate, person, err := selectedExport(p, w.domain, "admin", "")
+	certificate, person, err := selectedExport(t.Context(), p, w.domain, "admin", "")
 	if err != nil || person == nil || *person != (exportedPerson{ID: selection.ID, Domain: selection.Domain, RegistryURL: selection.Registry, FounderHome: w.home}) {
 		t.Fatalf("the selected founder: %+v, %v", person, err)
 	}
@@ -351,17 +359,17 @@ func TestSelectedFounderExportsTheirMembershipUnnamed(t *testing.T) {
 		t.Fatalf("the founder's export: %+v, %v", out, err)
 	}
 	var missing *refusal
-	if _, _, err := selectedExport(p, w.domain, "product", ""); !errors.As(err, &missing) || missing.code != noTeamMembership || !strings.Contains(err.Error(), "holds no certificate for product:"+w.domain) {
+	if _, _, err := selectedExport(t.Context(), p, w.domain, "product", ""); !errors.As(err, &missing) || missing.code != noTeamMembership || !strings.Contains(err.Error(), "holds no certificate for product:"+w.domain) {
 		t.Fatalf("a team the founder is not in: %v", err)
 	}
 	// Their founder home holds no other team's key, and is not named for one.
 	for _, other := range []struct{ domain, team string }{{w.domain, "product"}, {w.person.Domain, "admin"}} {
-		if _, person, err := selectedExport(p, other.domain, other.team, "c1"); err != nil || person.FounderHome != "" {
+		if _, person, err := selectedExport(t.Context(), p, other.domain, other.team, "c1"); err != nil || person.FounderHome != "" {
 			t.Fatalf("%s:%s names the founder home: %+v, %v", other.team, other.domain, person, err)
 		}
 	}
 	t.Setenv("HOME", canonicalDir(t))
-	if _, _, err := selectedExport(p, w.domain, "admin", ""); !errors.Is(err, personlocal.ErrNoSelection) {
+	if _, _, err := selectedExport(t.Context(), p, w.domain, "admin", ""); !errors.Is(err, personlocal.ErrNoSelection) {
 		t.Fatalf("with no selected person: %v", err)
 	}
 }
