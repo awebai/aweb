@@ -19,6 +19,7 @@ import (
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/personmembership"
+	"github.com/awebai/aw/aweb/internal/signaturewire"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
@@ -860,6 +861,55 @@ func TestPersonRequestsCarryTheirMemberStanding(t *testing.T) {
 		}
 		if fetches := next(t, "read the team after the renewal"); fetches != 0 {
 			t.Fatalf("after the renewal the next command fetched %d statements; want the kept one", fetches)
+		}
+	})
+	t.Run("a kept statement serves until its last minute", func(t *testing.T) {
+		registry := newKey(t)
+		for _, c := range []struct {
+			name    string
+			left    time.Duration
+			fetches int
+		}{
+			{"with ten minutes left", 10 * time.Minute, 0},
+			{"in its last minute", 30 * time.Second, 1},
+			{"run out", -time.Second, 1},
+		} {
+			state, standing := kept(t)
+			var fields map[string]string
+			if err := json.Unmarshal([]byte(standing.Statement), &fields); err != nil {
+				t.Fatal(err)
+			}
+			delete(fields, "signature")
+			fields["expires_at"] = time.Now().Add(c.left).UTC().Format("2006-01-02T15:04:05Z")
+			canonical, err := awid.CanonicalJSONValue(fields)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fields["signature"] = signaturewire.SignURL(registry, []byte("aweb.member-standing/1\n"+canonical))
+			statement, err := json.Marshal(fields)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Only its time differs from one that serves: it verifies for the
+			// key that is kept with it.
+			standing.Statement, standing.RegistryKey = string(statement), didOf(registry)
+			if err := awconfig.SaveTeamStateToIdentityHome(w.recordDir(t), state); err != nil {
+				t.Fatal(err)
+			}
+			before := strings.Count(shown.String(), fetch)
+			command, err := personMessaging(ctx, w.atTerminal(&prompts, &shown), "", "read the team with a statement "+c.name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			statements, err := command.standing.Statements(ctx)
+			command.Close()
+			if err != nil {
+				t.Fatalf("%s: %v", c.name, err)
+			}
+			fetches := strings.Count(shown.String(), fetch) - before
+			if presented := string(statements[0]) == string(statement); fetches != c.fetches || presented != (c.fetches == 0) {
+				t.Errorf("%s: %d fetches, want %d; the kept statement was presented: %t", c.name, fetches, c.fetches, presented)
+			}
 		}
 	})
 	t.Run("a command that finds the person's record locked keeps nothing, and works", func(t *testing.T) {

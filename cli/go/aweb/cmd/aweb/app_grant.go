@@ -161,7 +161,7 @@ func buildGrantAppSnapshot(home, name, approvedOrigin string, deniedOrigins []st
 		if counts[verb] > 1 {
 			return grantapps.App{}, usage("app %s tool %s: manifest declares the tool more than once", name, verb)
 		}
-		if err := resolved.CheckInvocationContext(verb, nil); err != nil {
+		if err := resolved.CheckAgentTool(verb); err != nil {
 			return grantapps.App{}, usage("app %s tool %s: %v", name, verb, manifestError(err))
 		}
 		snap.Tools = append(snap.Tools, tool)

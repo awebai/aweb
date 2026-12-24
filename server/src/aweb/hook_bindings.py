@@ -129,7 +129,9 @@ def _canonical_names(values: tuple[str, ...], field: str) -> list[str]:
     return sorted(values)
 
 
-def _validated(declaration: HookBindingDeclaration) -> HookBindingDeclaration:
+def validated_declaration(
+    declaration: HookBindingDeclaration,
+) -> HookBindingDeclaration:
     if declaration.kind not in (REGISTRATION, PRODUCTION):
         raise ValidationError("hook binding kind must be registration or production")
     target = (declaration.tool, declaration.method, declaration.path)
@@ -185,7 +187,7 @@ async def write_pending_bindings(
     digest = normalize_digest(digest)
     if (installation_id is None) != (generation is None):
         raise ValidationError("installation_id and generation are given together")
-    validated = [_validated(declaration) for declaration in declarations]
+    validated = [validated_declaration(declaration) for declaration in declarations]
 
     install = await tx.fetch_one(
         """
@@ -377,18 +379,34 @@ def _service_error(refused: Refused) -> ServiceError:
     return ForbiddenError(detail)
 
 
-def _require_live(binding: HookBinding, *, act: str) -> None:
+def liveness_refusal(binding: HookBinding, *, act: str) -> tuple[str, str] | None:
+    """Why ``binding`` cannot take ``act``, as the client's code for the refusal
+    and its words, or None when it can. A pending binding takes either act, an
+    active one only a revocation, and its install must have its identity."""
     if binding.state == "superseded":
-        raise ConflictError("the binding was superseded by a newer install generation")
+        return (
+            "binding_not_live",
+            "the binding was superseded by a newer install generation",
+        )
     if binding.state == "revoked":
-        raise ConflictError("the binding has already ended")
+        return "binding_not_live", "the binding has already ended"
     if act == ACTIVATE and binding.state != "pending":
-        raise ConflictError("the binding is not pending")
+        return "binding_not_live", "the binding is not pending"
     if binding.installation_id is None or binding.generation is None:
-        raise ConflictError("the binding's install has no installation identity yet")
+        return (
+            "installation_identity_required",
+            "the binding's install has no installation identity yet",
+        )
+    return None
 
 
-def _subject(binding: HookBinding) -> dict[str, Any]:
+def _require_live(binding: HookBinding, *, act: str) -> None:
+    refusal = liveness_refusal(binding, act=act)
+    if refusal is not None:
+        raise ConflictError(refusal[1])
+
+
+def binding_subject(binding: HookBinding) -> dict[str, Any]:
     registration = binding.kind == REGISTRATION
     return hook_binding_subject(
         binding_id=str(binding.binding_id),
@@ -409,7 +427,7 @@ def _subject(binding: HookBinding) -> dict[str, Any]:
     )
 
 
-async def _binding(
+async def team_binding(
     db, *, team_id: str, binding_id: UUID | str, lock: bool
 ) -> HookBinding:
     try:
@@ -492,7 +510,8 @@ async def _apply_owner_act(
     team_id = validate_team_id(team_id)
     # Refusals that need no signature come first; the transaction checks them again.
     _require_live(
-        await _binding(db, team_id=team_id, binding_id=binding_id, lock=False), act=act
+        await team_binding(db, team_id=team_id, binding_id=binding_id, lock=False),
+        act=act,
     )
     try:
         prepared = await verifier.prepare(signing, signature, team_id=team_id)
@@ -504,19 +523,25 @@ async def _apply_owner_act(
         )
     act_sha256 = hashlib.sha256(signing).hexdigest()
     async with db.transaction() as tx:
-        binding = await _binding(tx, team_id=team_id, binding_id=binding_id, lock=False)
+        binding = await team_binding(
+            tx, team_id=team_id, binding_id=binding_id, lock=False
+        )
         # Lock the install row before the binding, in the order installs write them.
         await tx.fetch_one(
             "SELECT 1 FROM {{tables.team_app_installs}} WHERE team_id = $1 AND app_id = $2 FOR UPDATE",
             team_id,
             binding.app_id,
         )
-        binding = await _binding(tx, team_id=team_id, binding_id=binding_id, lock=True)
+        binding = await team_binding(
+            tx, team_id=team_id, binding_id=binding_id, lock=True
+        )
         _require_live(binding, act=act)
         if act == ACTIVATE and binding.kind == PRODUCTION:
             await _require_production_keys(tx, binding)
         try:
-            await verifier.consume_in(tx, prepared, expected_subject=_subject(binding))
+            await verifier.consume_in(
+                tx, prepared, expected_subject=binding_subject(binding)
+            )
         except Refused as refused:
             raise _service_error(refused) from refused
         if act == ACTIVATE:
