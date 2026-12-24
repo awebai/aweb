@@ -102,7 +102,7 @@ describe("cross-team received local sender", () => {
     ["wrong-projected-key", "identity_mismatch"], ["missing-projected-key", "verification_stale"],
     ["failed-signature", "failed"], ["wrong-recipient", "identity_mismatch"],
     ["plaintext-label", "verified"], ["qualified-team-label", "verified"],
-    ["row-address", "verified"], ["unconfirmed-address", "verification_stale"], ["another-member", "identity_mismatch"],
+    ["no-key-or-name", "verification_stale"], ["another-member", "identity_mismatch"],
     // No row for the sender: the server names no team, and nothing is
     // contradicted but what the mail itself contradicts.
     ["no-row", "verification_stale"], ["no-row-plaintext-label", "verification_stale"],
@@ -121,16 +121,17 @@ describe("cross-team received local sender", () => {
           : variant === "unknown-in-the-readers-team" ? team : "outbound:sender.test",
       state: standing ?? (variant.startsWith("unknown") || variant.startsWith("no-row") ? "unknown" : "active"),
       member_did_aw: variant.endsWith("global-projection") ? stableID : "",
-      ...(variant.endsWith("-label") ? { member_alias: "alice" } : variant === "another-member" ? { member_alias: "bob" } : {}),
+      // The service sends the member's key and name while the member is active.
+      ...((standing ?? "active") !== "active" || variant.startsWith("unknown") || variant.startsWith("no-row") || variant === "no-key-or-name" ? {}
+        : { member_did_key: initialKey, member_alias: variant === "another-member" ? "bob" : "alice" }),
     };
-    const raw = variant.endsWith("plaintext-label") || ["row-address", "unconfirmed-address", "another-member"].includes(variant) ? "sender.test/alice"
+    const raw = variant.endsWith("plaintext-label") || ["no-key-or-name", "another-member"].includes(variant) ? "sender.test/alice"
       : variant === "qualified-team-label" ? "outbound:sender.test/alice" : "alice";
     const status = variant === "failed-signature" ? "failed" : "verified";
     const recipient = variant === "wrong-recipient" ? rotatedKey : initialKey;
     const prepared = await env.trust.resolveTrustMetadata(status, raw, undefined, recipient, undefined, {
       pinStore: env.store, fromDID: initialKey,
       projectedSenderDID: variant.endsWith("wrong-projected-key") ? rotatedKey : variant === "missing-projected-key" ? undefined : initialKey,
-      projectedSenderAddress: variant === "row-address" ? raw : undefined,
       verificationAddress: variant.endsWith("wrong-label") ? "wrong.test/alice" : raw,
       senderTeamID: variant.includes("label") && !variant.endsWith("wrong-label") ? "" : "outbound:sender.test",
       senderMembership: member,

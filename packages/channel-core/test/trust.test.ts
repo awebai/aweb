@@ -100,9 +100,9 @@ describe("SenderTrustManager", () => {
     );
     trust.renewSelfDID("did:key:zrotated");
 
-    const toRotated = await trust.normalizeTrust(new PinStore(), "verified", "acme.com/alice", did, undefined, "did:key:zrotated", undefined);
+    const toRotated = await trust.normalizeTrust(new PinStore(), "verified", "acme.com/alice", did, "did:aw:custodial", "did:key:zrotated", undefined);
     expect(toRotated.status).toBe("verified_custodial");
-    const toRetired = await trust.normalizeTrust(new PinStore(), "verified", "acme.com/alice", did, undefined, "did:key:zretired", undefined);
+    const toRetired = await trust.normalizeTrust(new PinStore(), "verified", "acme.com/alice", did, "did:aw:custodial", "did:key:zretired", undefined);
     expect(toRetired.status).toBe("identity_mismatch");
   });
 
@@ -126,9 +126,9 @@ describe("SenderTrustManager", () => {
       "",
     );
 
-    const result = await trust.normalizeTrust(store, "verified", "acme.com/alice", did, undefined, undefined);
+    const result = await trust.normalizeTrust(store, "verified", "acme.com/alice", did, "did:aw:custodial", undefined);
     expect(result.status).toBe("verified_custodial");
-    expect(store.addresses.get("acme.com/alice")).toBe(did);
+    expect(store.addresses.get("acme.com/alice")).toBe("did:aw:custodial");
   });
 
   test("does not consult the roster after signature verification fails", async () => {
@@ -167,52 +167,6 @@ describe("SenderTrustManager", () => {
     const result = await trust.normalizeTrust(new PinStore(), "verified", "alice", self.did, undefined, undefined);
     expect(result.status).toBe("verification_stale");
     expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  test("retires pins for local-scope senders", async () => {
-    const { did } = await didFromSeed(3);
-    const store = new PinStore();
-    store.storePin(did, "backend:acme.com/alice", "", "");
-
-    const trust = new SenderTrustManager(
-      authenticatedTeamClient({ get: async () => localRoster({ did_key: did, identity_scope: "local", custody: "self" }) }),
-      { verifyStableIdentity: async () => ({ outcome: "OK_DEGRADED" }) } as never,
-      "backend:acme.com",
-      "",
-    );
-
-    const result = await trust.normalizeTrust(store, "verified", "alice", did, undefined, undefined);
-    expect(result.status).toBe("verified");
-    // The name is free, and its pin is kept under a retired key.
-    expect(store.addresses.has("backend:acme.com/alice")).toBe(false);
-    expect(store.pins.size).toBe(1);
-    expect(store.pins.get(did)?.address).toMatch(/^retired:backend:acme\.com\/alice@/);
-  });
-
-  test("verifies a reissued alias whose pin still names the previous holder", async () => {
-    const previousHolder = await didFromSeed(11);
-    const currentHolder = await didFromSeed(12);
-    const store = new PinStore();
-    // The fixture must reuse a name already pinned to a DIFFERENT key. An unused
-    // alias has no previous holder to be confused with, so it cannot fail for the
-    // reason this test exists (aweb-aava).
-    store.storePin(previousHolder.did, "backend:acme.com/alice", "", "");
-
-    const trust = new SenderTrustManager(
-      authenticatedTeamClient({
-        get: async () => localRoster({ did_key: currentHolder.did, identity_scope: "local", custody: "self" }),
-      }),
-      { verifyStableIdentity: async () => ({ outcome: "OK_DEGRADED" }) } as never,
-      "backend:acme.com",
-      "",
-    );
-
-    const result = await trust.normalizeTrust(store, "verified", "alice", currentHolder.did, undefined, undefined);
-
-    expect(result.status).toBe("verified");
-    // The name is free; the previous holder's pin is kept under a retired key.
-    expect(store.addresses.has("backend:acme.com/alice")).toBe(false);
-    expect(store.pins.get(previousHolder.did)?.address).toMatch(/^retired:backend:acme\.com\/alice@/);
   });
 
   // Every accepted message from an already-pinned global sender used to refresh
@@ -273,24 +227,6 @@ describe("SenderTrustManager", () => {
     expect(second.stored).toBe(false);
   });
 
-  test("caches certificate-authenticated local metadata on the message path", async () => {
-    const currentIdentity = await didFromSeed(33);
-    const store = new PinStore();
-    const get = vi.fn(async () => localRoster({ did_key: currentIdentity.did, identity_scope: "local", custody: "self" }));
-    const trust = new SenderTrustManager(
-      authenticatedTeamClient({ get }),
-      { verifyStableIdentity: async () => ({ outcome: "OK_DEGRADED" }) } as never,
-      "backend:acme.com",
-      "",
-    );
-
-    expect((await trust.normalizeTrust(store, "verified", "alice", currentIdentity.did, undefined, undefined)).status).toBe("verified");
-    expect(get).toHaveBeenCalledTimes(1);
-    expect(store.pins.size).toBe(0);
-    expect((await trust.normalizeTrust(store, "verified", "alice", currentIdentity.did, undefined, undefined)).status).toBe("verified");
-    expect(get).toHaveBeenCalledTimes(1);
-  });
-
   test("shares one roster request across concurrent distinct aliases", async () => {
     const alice = await didFromSeed(55);
     const bob = await didFromSeed(56);
@@ -306,20 +242,20 @@ describe("SenderTrustManager", () => {
       "",
     );
 
-    const aliceTrust = trust.normalizeTrust(new PinStore(), "verified", "alice", alice.did, undefined, undefined);
-    const bobTrust = trust.normalizeTrust(new PinStore(), "verified", "bob", bob.did, undefined, undefined);
+    const aliceTrust = trust.normalizeTrust(new PinStore(), "verified", "alice", alice.did, "did:aw:alice", undefined);
+    const bobTrust = trust.normalizeTrust(new PinStore(), "verified", "bob", bob.did, "did:aw:bob", undefined);
     await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(1));
 
     releaseRoster({
       team_id: "backend:acme.com",
       agents: [
-        { alias: "alice", did_key: alice.did, identity_scope: "local" },
-        { alias: "bob", did_key: bob.did, identity_scope: "local" },
+        { alias: "alice", did_key: alice.did, did_aw: "did:aw:alice", identity_scope: "global" },
+        { alias: "bob", did_key: bob.did, did_aw: "did:aw:bob", identity_scope: "global" },
       ],
     });
     await expect(Promise.all([aliceTrust, bobTrust])).resolves.toEqual([
-      { status: "verified", stored: false },
-      { status: "verified", stored: false },
+      { status: "verified", stored: true },
+      { status: "verified", stored: true },
     ]);
     expect(get).toHaveBeenCalledTimes(1);
   });
@@ -511,7 +447,8 @@ describe("SenderTrustManager", () => {
     const attacker = await didFromSeed(60);
     const get = vi.fn(async () => localRoster({
       did_key: rosterIdentity.did,
-      identity_scope: "local",
+      did_aw: "did:aw:alice",
+      identity_scope: "global",
     }));
     const trust = new SenderTrustManager(
       authenticatedTeamClient({ get }),
@@ -525,7 +462,7 @@ describe("SenderTrustManager", () => {
       "verified",
       "alice",
       attacker.did,
-      undefined,
+      "did:aw:alice",
       undefined,
       undefined,
       undefined,
@@ -535,7 +472,8 @@ describe("SenderTrustManager", () => {
         trustAddress: "backend:acme.com/alice",
         meta: {
           did: attacker.did,
-          identityScope: "local",
+          stableID: "did:aw:alice",
+          identityScope: "global",
           custody: "self",
           resolved: true,
         },
@@ -554,15 +492,15 @@ describe("SenderTrustManager", () => {
     const get = vi.fn()
       .mockResolvedValueOnce({
         team_id: "backend:acme.com",
-        agents: [{ alias: "alice", did_key: previousAlice.did, identity_scope: "local" }],
+        agents: [{ alias: "alice", did_key: previousAlice.did, did_aw: "did:aw:alice", identity_scope: "global" }],
       })
       .mockResolvedValueOnce({
         team_id: "backend:acme.com",
-        agents: [{ alias: "bob", did_key: bob.did, identity_scope: "local" }],
+        agents: [{ alias: "bob", did_key: bob.did, did_aw: "did:aw:bob", identity_scope: "global" }],
       })
       .mockResolvedValueOnce({
         team_id: "backend:acme.com",
-        agents: [{ alias: "alice", did_key: currentAlice.did, identity_scope: "local" }],
+        agents: [{ alias: "alice", did_key: currentAlice.did, did_aw: "did:aw:alice", identity_scope: "global" }],
       });
     const trust = new SenderTrustManager(
       authenticatedTeamClient({ get }),
@@ -576,7 +514,7 @@ describe("SenderTrustManager", () => {
     const resolvedAlice = await trust.resolveTrustMetadata(
       "verified",
       "alice",
-      undefined,
+      "did:aw:alice",
       undefined,
       undefined,
     );
@@ -586,7 +524,7 @@ describe("SenderTrustManager", () => {
       "verified",
       "bob",
       bob.did,
-      undefined,
+      "did:aw:bob",
       undefined,
       undefined,
       undefined,
@@ -603,7 +541,7 @@ describe("SenderTrustManager", () => {
       "verified",
       "alice",
       currentAlice.did,
-      undefined,
+      "did:aw:alice",
       undefined,
       undefined,
       undefined,
@@ -657,80 +595,6 @@ describe("SenderTrustManager", () => {
     );
     expect(result.status).toBe("verified");
     expect(resolveIdentity).toHaveBeenCalledTimes(1);
-  });
-
-  test("refreshes a same-alias replacement before the roster or metadata cache expires", async () => {
-    const previousIdentity = await didFromSeed(53);
-    const currentIdentity = await didFromSeed(54);
-    let now = 0;
-    let rosterDID = previousIdentity.did;
-    const getFresh = vi.fn(async () => localRoster({ did_key: rosterDID, identity_scope: "local" }));
-    const get = vi.fn(async () => localRoster({
-      did_key: rosterDID,
-      identity_scope: "local",
-      custody: "self",
-    }));
-    const trust = new SenderTrustManager(
-      authenticatedTeamClient({ get, getFresh }),
-      { verifyStableIdentity: async () => ({ outcome: "OK_DEGRADED" }) } as never,
-      "backend:acme.com",
-      "",
-      "",
-      () => now,
-    );
-
-    expect((await trust.normalizeTrust(
-      new PinStore(), "verified", "alice", previousIdentity.did, undefined, undefined,
-    )).status).toBe("verified");
-    rosterDID = currentIdentity.did;
-    now = 1;
-    expect((await trust.normalizeTrust(
-      new PinStore(), "verified", "alice", currentIdentity.did, undefined, undefined,
-    )).status).toBe("verified");
-    expect(get).toHaveBeenCalledTimes(1);
-
-    now += 2;
-    expect((await trust.normalizeTrust(
-      new PinStore(), "verified", "alice", currentIdentity.did, undefined, undefined,
-    )).status).toBe("verified");
-    expect(get).toHaveBeenCalledTimes(1);
-    expect(getFresh).toHaveBeenCalledTimes(1);
-  });
-
-  test("rate-bounds repeated local mismatches after one fresh roster read", async () => {
-    const currentIdentity = await didFromSeed(51);
-    const messageIdentity = await didFromSeed(52);
-    const get = vi.fn(async () => localRoster({
-      did_key: currentIdentity.did,
-      identity_scope: "local",
-      custody: "self",
-    }));
-    const getFresh = vi.fn(async () => localRoster({
-      did_key: currentIdentity.did,
-      identity_scope: "local",
-      custody: "self",
-    }));
-    const trust = new SenderTrustManager(
-      authenticatedTeamClient({ get, getFresh }),
-      { verifyStableIdentity: async () => ({ outcome: "OK_DEGRADED" }) } as never,
-      "backend:acme.com",
-      "",
-    );
-
-    for (let index = 0; index < 3; index += 1) {
-      const result = await trust.normalizeTrust(
-        new PinStore(),
-        "verified",
-        "alice",
-        messageIdentity.did,
-        undefined,
-        undefined,
-      );
-      expect(result.status).toBe("identity_mismatch");
-    }
-
-    expect(getFresh).toHaveBeenCalledTimes(1);
-    expect(get).toHaveBeenCalledTimes(1);
   });
 
   test("uses prepared metadata for the identity-mismatch fallback without resolving under the pin lock", async () => {
@@ -797,9 +661,8 @@ describe("SenderTrustManager", () => {
     expect(resolutionLockStates).toEqual([false]);
   });
 
-  test("uses a cache-respecting certificate-authenticated roster read before verifying a local sender", async () => {
+  test("uses a cache-respecting certificate-authenticated roster read before verifying a sender", async () => {
     const self = await didFromSeed(41);
-    const currentIdentity = await didFromSeed(43);
     const globalIdentity = await didFromSeed(50);
     const requests: Array<{ authorization: string; certificate: string; cacheControl: string }> = [];
     vi.stubGlobal("fetch", vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
@@ -814,7 +677,6 @@ describe("SenderTrustManager", () => {
       return new Response(JSON.stringify({
         team_id: "backend:acme.com",
         agents: [
-          { alias: "alice", did_key: currentIdentity.did, identity_scope: "local" },
           { alias: "grace", did_key: globalIdentity.did, did_aw: "did:aw:grace", identity_scope: "global" },
         ],
       }), { status: 200, headers: { "Content-Type": "application/json" } });
@@ -835,8 +697,7 @@ describe("SenderTrustManager", () => {
       "",
     );
 
-    expect((await trust.normalizeTrust(store, "verified", "acme.com/alice", currentIdentity.did, undefined, undefined)).status).toBe("verified");
-    expect((await trust.normalizeTrust(store, "verified_legacy", "alice", currentIdentity.did, undefined, undefined)).status).toBe("verified_legacy");
+    expect((await trust.normalizeTrust(store, "verified_legacy", "acme.com/grace", globalIdentity.did, "did:aw:grace", undefined)).status).toBe("verified_legacy");
     expect((await trust.normalizeTrust(store, "verified", "acme.com/grace", globalIdentity.did, "did:aw:grace", undefined)).status).toBe("verified");
     expect(requests).toHaveLength(1);
     expect(requests[0].authorization).toMatch(/^DIDKey /);
@@ -847,7 +708,7 @@ describe("SenderTrustManager", () => {
 
   test.each([
     ["absent", "identity_mismatch"],
-    ["empty", "verification_stale"],
+    ["empty", "identity_mismatch"],
     ["malformed", "verification_stale"],
     ["non-local", "identity_mismatch"],
     ["different-key-with-forged-stable-id", "identity_mismatch"],
@@ -886,96 +747,17 @@ describe("SenderTrustManager", () => {
     const store = new PinStore();
     const trust = new SenderTrustManager(
       client,
-      { verifyStableIdentity: async () => ({ outcome: "OK_DEGRADED" }) } as never,
+      {
+        verifyStableIdentity: async () => ({ outcome: "OK_DEGRADED" }),
+        resolveIdentity: async () => { throw Object.assign(new Error("no such address"), { statusCode: 404 }); },
+      } as never,
       "backend:acme.com",
       "",
     );
-    const projected = variant === "different-key-with-forged-stable-id";
-    const stableID = projected ? "did:aw:forged" : undefined;
-    const sender = projected ? "acme.com/alice" : "alice";
+    const stableID = "did:aw:forged";
+    const sender = variant === "verified-legacy-bare-alias" ? "alice" : "acme.com/alice";
     const status = variant === "verified-legacy-bare-alias" ? "verified_legacy" : "verified";
     expect((await trust.normalizeTrust(store, status, sender, currentIdentity.did, stableID, undefined)).status).toBe(expected);
-  });
-
-  test("preserves local mismatch when the authoritative roster row has a different key", async () => {
-    const rosterIdentity = await didFromSeed(35);
-    const attacker = await didFromSeed(36);
-    const store = new PinStore();
-    const trust = new SenderTrustManager(
-      authenticatedTeamClient({
-        get: async () => localRoster({ did_key: rosterIdentity.did, identity_scope: "local", custody: "self" }),
-      }),
-      { verifyStableIdentity: async () => ({ outcome: "OK_DEGRADED" }) } as never,
-      "backend:acme.com",
-      "",
-    );
-
-    expect((await trust.normalizeTrust(store, "verified", "alice", attacker.did, undefined, undefined)).status).toBe("identity_mismatch");
-  });
-
-  test("preserves local mismatch when the sender is absent from the roster", async () => {
-    const attacker = await didFromSeed(38);
-    const store = new PinStore();
-    const trust = new SenderTrustManager(
-      authenticatedTeamClient({
-        get: async () => { throw Object.assign(new Error("not found"), { statusCode: 404 }); },
-      }),
-      { verifyStableIdentity: async () => ({ outcome: "OK_DEGRADED" }) } as never,
-      "backend:acme.com",
-      "",
-    );
-
-    expect((await trust.normalizeTrust(store, "verified", "alice", attacker.did, undefined, undefined)).status).toBe("identity_mismatch");
-  });
-
-  test("reports local verification stale when the cached roster read is unavailable", async () => {
-    const changedIdentity = await didFromSeed(40);
-    const store = new PinStore();
-    const trust = new SenderTrustManager(
-      authenticatedTeamClient({
-        get: async () => { throw new TypeError("fetch failed"); },
-      }),
-      { verifyStableIdentity: async () => ({ outcome: "OK_DEGRADED" }) } as never,
-      "backend:acme.com",
-      "",
-    );
-
-    expect((await trust.normalizeTrust(store, "verified", "alice", changedIdentity.did, undefined, undefined)).status).toBe("verification_stale");
-  });
-
-  test("normalizes legacy ephemeral lifetime metadata as local scope", async () => {
-    const { did } = await didFromSeed(30);
-    const store = new PinStore();
-    store.storePin(did, "backend:acme.com/alice", "", "");
-
-    const trust = new SenderTrustManager(
-      authenticatedTeamClient({ get: async () => localRoster({ did_key: did, lifetime: "ephemeral", custody: "self" }) }),
-      { verifyStableIdentity: async () => ({ outcome: "OK_DEGRADED" }) } as never,
-      "backend:acme.com",
-      "",
-    );
-
-    const result = await trust.normalizeTrust(store, "verified", "alice", did, undefined, undefined);
-    expect(result.status).toBe("verified");
-    // The name is free, and its pin is kept under a retired key.
-    expect(store.addresses.has("backend:acme.com/alice")).toBe(false);
-    expect(store.pins.size).toBe(1);
-    expect(store.pins.get(did)?.address).toMatch(/^retired:backend:acme\.com\/alice@/);
-  });
-
-  test("does not verify legacy persistent lifetime metadata as local", async () => {
-    const { did } = await didFromSeed(31);
-    const store = new PinStore();
-    const trust = new SenderTrustManager(
-      authenticatedTeamClient({ get: async () => localRoster({ did_key: did, lifetime: "persistent", custody: "self" }) }),
-      { verifyStableIdentity: async () => ({ outcome: "OK_DEGRADED" }) } as never,
-      "backend:acme.com",
-      "",
-    );
-
-    const result = await trust.normalizeTrust(store, "verified", "alice", did, undefined, undefined);
-    expect(result.status).toBe("identity_mismatch");
-    expect(store.addresses.has("backend:acme.com/alice")).toBe(false);
   });
 
   test("rejects malformed announcement signatures before invoking the verifier", async () => {
@@ -1043,6 +825,7 @@ describe("SenderTrustManager", () => {
         verifyStableIdentity: async () => ({ outcome: "OK_DEGRADED" }),
         resolveIdentity: async () => ({
           did: newIdentity.did,
+          stableID: "did:aw:test",
           address: "acme.com/alice",
           custody: "self",
           identityScope: "global",
@@ -1057,13 +840,13 @@ describe("SenderTrustManager", () => {
       "verified",
       "acme.com/alice",
       newIdentity.did,
-      undefined,
+      "did:aw:test",
       undefined,
       undefined,
       announcement,
     );
     expect(result.status).toBe("verified");
-    expect(store.addresses.get("acme.com/alice")).toBe(newIdentity.did);
+    expect(store.addresses.get("acme.com/alice")).toBe("did:aw:test");
   });
 
   test("accepts valid replacement announcements for public addresses", async () => {
@@ -1110,14 +893,14 @@ describe("SenderTrustManager", () => {
       "verified",
       "acme.com/alice",
       newIdentity.did,
-      undefined,
+      "did:aw:test",
       undefined,
       undefined,
       undefined,
       announcement,
     );
     expect(result.status).toBe("verified");
-    expect(store.addresses.get("acme.com/alice")).toBe(newIdentity.did);
+    expect(store.addresses.get("acme.com/alice")).toBe("did:aw:test");
   });
 
   test("authorized replacement cleanup cannot resurrect removed unknown pin fields", async () => {
@@ -1154,6 +937,7 @@ describe("SenderTrustManager", () => {
     const trust = new SenderTrustManager(
       { get: async () => ({}) } as never,
       {
+        verifyStableIdentity: async () => ({ outcome: "OK_DEGRADED" }),
         resolveIdentity: async () => ({
           did: newIdentity.did,
           stableID: "did:aw:newAlice",
@@ -1172,14 +956,14 @@ describe("SenderTrustManager", () => {
       "verified",
       address,
       newIdentity.did,
-      undefined,
+      "did:aw:newAlice",
       undefined,
       undefined,
       undefined,
       announcement,
     );
     expect(result.status).toBe("verified");
-    expect(store.addresses.get(address)).toBe(newIdentity.did);
+    expect(store.addresses.get(address)).toBe("did:aw:newAlice");
 
     for (const [key, pin] of [...store.pins]) {
       if (pin.address === address) store.deletePin(key);
