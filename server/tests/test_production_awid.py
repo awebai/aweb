@@ -108,6 +108,7 @@ async def _member_of_a_team_on_the_production_release(
                 )
                 app = create_app()
                 app.state.db = db
+                app.state.public_origin = "http://aweb.test"
                 app.state.redis = redis
                 app.state.awid_registry_client = registry_client
                 async with httpx.AsyncClient(
