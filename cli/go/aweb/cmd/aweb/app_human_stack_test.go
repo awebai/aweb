@@ -67,8 +67,7 @@ func (a *handoffApp) session(w http.ResponseWriter, r *http.Request) {
 }
 
 // A role holder runs a session action with aweb alone, on the real registry
-// and server: a person for themself, naming the home that installed the
-// app, and a standing home for itself. The app's origins admit only a start
+// and server: a person for themself, and a standing home for itself. The app's origins admit only a start
 // the requester signed and requests the session's key signed.
 func TestAHolderRunsASessionActionOnTheRealStack(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
@@ -105,7 +104,7 @@ func TestAHolderRunsASessionActionOnTheRealStack(t *testing.T) {
 			t.Fatalf("the action: exit %d (the app refused %q)\nstdout: %s\nstderr: %s", out.exit, w.app.refusal, out.stdout, out.stderr)
 		}
 	}
-	asPerson := []string{"--app-home", w.owner.Root, "--team", w.teamID, "--human", w.principal, "--human-domain", w.person.Domain, "--json"}
+	asPerson := []string{"--team", w.teamID, "--human", w.principal, "--human-domain", w.person.Domain, "--json"}
 
 	// The person lists the app's actions and runs one in their own session.
 	sessionFor(w.principal)
@@ -147,7 +146,7 @@ func TestAHolderRunsASessionActionOnTheRealStack(t *testing.T) {
 		t.Fatalf("a refused start: exit %d code %q\n%s\n%s", out.exit, code, out.stdout, out.stderr)
 	}
 
-	// The home that installed the app asks for itself, with its own key.
+	// A home asks for itself, with its own key.
 	owner, err := standinghome.LoadSignedService(w.owner, "")
 	if err != nil {
 		t.Fatal(err)
@@ -162,8 +161,7 @@ func TestAHolderRunsASessionActionOnTheRealStack(t *testing.T) {
 
 // missingRequester is the requester_missing refusal for the app fixture.
 const missingRequester = "this identity is not an agent certified directly by a human, so it cannot start a session for one; " +
-	"run it as the holder yourself: aweb app human fixture --app-home <the home that installed the app>, " +
-	"with --human and --human-domain or as the person signed in on this machine"
+	"run it as the holder yourself: aweb app human fixture, with --human and --human-domain or as the person signed in on this machine"
 
 // An agent a human certified directly starts sessions for that human; any
 // other identity is its own holder; an agent under anything

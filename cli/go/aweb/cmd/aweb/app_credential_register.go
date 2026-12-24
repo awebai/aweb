@@ -9,11 +9,10 @@ package main
 //   - the holder is a person, selected as every person is (--human and
 //     --human-domain, or the one signed in on this machine), at a terminal;
 //     a home signs as itself and is never a human, so no home registers;
-//   - a person selects no home, so --app-home names the standing home that
-//     installed the app, whose pinned manifest is read and nothing written;
 //   - the team, the certificate and the chain are the person's membership on
-//     this machine, and the installation is read at that membership's
-//     service;
+//     this machine;
+//   - the app is the team's installation, read at that membership's service,
+//     with the manifest it pins (installedTeamApp);
 //   - a handoff's refusal keeps its code under --json.
 
 import (
@@ -32,7 +31,6 @@ import (
 	"strings"
 	"time"
 
-	aweb "github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/handoff"
 	"github.com/awebai/aw/aweb/internal/standinghome"
@@ -44,7 +42,7 @@ import (
 const handoffLifetime = 11 * time.Minute
 
 func newAppCredentialRegisterCmd() *cobra.Command {
-	var role, out, appHome, human, humanDomain string
+	var role, out, human, humanDomain string
 	cmd := &cobra.Command{
 		Use:   "register <app>",
 		Short: "Register a passkey for an app role, as the holder, and export it for the team owner",
@@ -57,7 +55,7 @@ func newAppCredentialRegisterCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			export, noticeContact, err := registerHolderCredential(cmd, p, appHome, args[0], role)
+			export, noticeContact, err := registerHolderCredential(cmd, p, args[0], role)
 			if err != nil {
 				var refusal *handoff.Error
 				if errors.As(err, &refusal) {
@@ -89,43 +87,21 @@ func newAppCredentialRegisterCmd() *cobra.Command {
 			if noticeContact {
 				next += " --notice-contact CONTACT"
 			}
-			fmt.Fprintf(cmd.ErrOrStderr(), "Next, the team owner runs, in the home that installed the app:\n  %s\n", next)
+			fmt.Fprintf(cmd.ErrOrStderr(), "Next, the team owner runs, in their home in the team:\n  %s\n", next)
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&role, "role", "", "The app role, as its manifest names it")
 	cmd.Flags().StringVar(&out, "out", "", "Write the export to this file instead of stdout")
-	cmd.Flags().StringVar(&appHome, "app-home", "", "The standing home that installed the app")
 	addPersonFlags(cmd, &human, &humanDomain, "Register")
 	return cmd
 }
 
-// holderAppHome is the standing home --app-home names, read for its
-// installed app only.
-func holderAppHome(named string) (standinghome.Home, error) {
-	if strings.TrimSpace(named) == "" {
-		return standinghome.Home{}, usage("--app-home is required: the standing home that installed the app, whose manifest names the app's origins")
-	}
-	wd, err := os.Getwd()
-	if err != nil {
-		return standinghome.Home{}, err
-	}
-	home, err := standinghome.Resolve(wd, &named)
-	if err != nil {
-		return standinghome.Home{}, err
-	}
-	if home.State != standinghome.StateStanding {
-		return standinghome.Home{}, usage("--app-home %s is not a standing home; name the home the app was installed in with aweb plugin install", named)
-	}
-	return home, nil
-}
-
 // holderParty is who starts a handoff for a holding of an installed app:
-// the app, the requester's team client and credentials, the holder, and the
+// the app, the requester's credentials, the holder, and the
 // requester's signature on a request to the app origin.
 type holderParty struct {
 	app       *holderApp
-	client    *aweb.Client
 	signed    standinghome.SignedService
 	principal string
 	sign      handoff.Signer
@@ -139,15 +115,9 @@ func (h *holderParty) options(cmd *cobra.Command, roleName string) (handoff.Opti
 	if err != nil {
 		return handoff.Options{}, err
 	}
-	ctx, cancel := context.WithTimeout(commandContext(cmd), awid.APITimeout())
-	defer cancel()
-	installationID, err := h.app.installation(ctx, h.client, h.signed.Service.Team)
-	if err != nil {
-		return handoff.Options{}, err
-	}
 	return handoff.Options{
 		Origins: handoff.Origins{App: h.app.Resolved.Manifest.App.Origin, Human: h.app.HumanOrigin},
-		Scope:   handoff.Scope{InstallationID: installationID, Role: role.Name, Principal: h.principal},
+		Scope:   handoff.Scope{InstallationID: h.app.InstallationID, Role: role.Name, Principal: h.principal},
 		Sign:    h.sign,
 		Open:    openBrowser,
 		Notify:  cmd.ErrOrStderr(),
@@ -155,30 +125,29 @@ func (h *holderParty) options(cmd *cobra.Command, roleName string) (handoff.Opti
 	}, nil
 }
 
-// personHolder is the person p as their own holder, for the app appName
-// installed in the standing home appHome.
-func personHolder(cmd *cobra.Command, p *personSelection, appHome, appName string) (*holderParty, error) {
-	home, err := holderAppHome(appHome)
-	if err != nil {
-		return nil, err
-	}
-	app, err := installedHolderApp(home, appName, reservedRootCommandNames(cmd.Root()))
-	if err != nil {
-		return nil, err
-	}
+// personHolder is the person p as their own holder, for the app appName of
+// their team.
+func personHolder(cmd *cobra.Command, p *personSelection, appName string) (*holderParty, error) {
 	m, err := personMessaging(commandContext(cmd), p, selectedTeam(cmd), cmd.CommandPath())
 	if err != nil {
 		return nil, err
 	}
 	signed := m.standing.signed
-	return &holderParty{app: app, client: m.Client, signed: signed, principal: signed.Identity.StableID, sign: personAppSigner(m), close: m.Close}, nil
+	ctx, cancel := context.WithTimeout(commandContext(cmd), awid.APITimeout())
+	defer cancel()
+	app, err := installedHolderApp(ctx, m.Client, signed.Service.Team, appName, reservedRootCommandNames(cmd.Root()))
+	if err != nil {
+		m.Close()
+		return nil, err
+	}
+	return &holderParty{app: app, signed: signed, principal: signed.Identity.StableID, sign: personAppSigner(m), close: m.Close}, nil
 }
 
 // registerHolderCredential runs a credential handoff as the person p for the
-// role roleName of the app installed in appHome, and returns its export and
+// role roleName of the app appName, and returns its export and
 // whether the role's designation names a notice contact.
-func registerHolderCredential(cmd *cobra.Command, p *personSelection, appHome, appName, roleName string) (*holderCredentialExport, bool, error) {
-	holder, err := personHolder(cmd, p, appHome, appName)
+func registerHolderCredential(cmd *cobra.Command, p *personSelection, appName, roleName string) (*holderCredentialExport, bool, error) {
+	holder, err := personHolder(cmd, p, appName)
 	if err != nil {
 		return nil, false, err
 	}
