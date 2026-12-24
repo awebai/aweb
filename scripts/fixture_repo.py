@@ -31,11 +31,9 @@ def init_fixture_repo(root: Path) -> None:
         capture_output=True,
         text=True,
     )
-    # A commit starts git's maintenance in the background, which still writes to
-    # .git while a test removes its temporary directory.
-    run_fixture(
-        ["git", "-C", str(root), "config", "maintenance.auto", "false"], check=True
-    )
+    # A commit otherwise starts `git maintenance` in the background, which
+    # writes into .git while the fixture's directory is being removed.
+    run_fixture(["git", "config", "maintenance.auto", "false"], cwd=root, check=True)
     ignore = root / ".gitignore"
     existing = ignore.read_text() if ignore.exists() else ""
     ignore.write_text(

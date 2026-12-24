@@ -123,8 +123,8 @@ build: sync-doc-copies
 STATIC_CHECKS := \
 	check-custody-companion check-aw-frozen check-product-table-writes \
 	test-identity-primitives test-sot-source-inventories test-vector-provenance \
-	check-private-boundary check-doc-links test-changelog-entries test-commit-hook \
-	check-aw-commit-repo-stamp check-cli-go-tidy test-python-locks \
+	check-private-boundary check-doc-paths check-doc-links test-changelog-entries \
+	test-commit-hook check-aw-commit-repo-stamp check-cli-go-tidy test-python-locks \
 	check-generated-copies test-generated-copies _candidate-channel-version \
 	test-cli-reference test-mcp-tools-reference test-federation-error-reference \
 	test-federation-harness test-hermes-platform-source check-a2a-copy-guardrails \
@@ -133,11 +133,15 @@ STATIC_CHECKS := \
 	test-tmux-guard test-npm-exact-publish test-pypi-exact-publish \
 	test-oci-exact-publish
 
-.PHONY: check-static list-static-checks check-doc-links
+.PHONY: check-static list-static-checks check-doc-paths check-doc-links
 check-static: $(STATIC_CHECKS)
 
 list-static-checks:
 	@printf '%s\n' $(STATIC_CHECKS)
+
+check-doc-paths:
+	scripts/check-doc-paths.sh --self-test
+	scripts/check-doc-paths.sh
 
 check-doc-links:
 	python3 scripts/check-doc-links.py --self-test

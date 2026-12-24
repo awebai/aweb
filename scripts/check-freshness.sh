@@ -148,7 +148,7 @@ fi
 #    map still documented them as existing. The self-test proves this check can
 #    still FAIL, so it cannot decay into an always-green no-op.
 section "documentation path references"
-if scripts/check-doc-paths.sh --self-test && scripts/check-doc-paths.sh; then
+if make check-doc-paths; then
   echo "documented paths are up to date"
 else
   echo "FAIL: documentation references a path that does not exist (or the checker's self-test failed)"
