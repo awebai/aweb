@@ -162,6 +162,87 @@ async def _register_member_address(
 # ---------------------------------------------------------------------------
 
 
+async def _register_global_certificate(
+    client, team_key, team_did, cert_id, member_did_key, member_did_aw, member_address
+):
+    """Register a global member of cert.com's backend team under an address."""
+    headers = _sign(
+        team_key,
+        team_did,
+        domain="cert.com",
+        operation="register_certificate",
+        team_name="backend",
+        certificate_id=cert_id,
+    )
+    return await client.post(
+        "/v1/namespaces/cert.com/teams/backend/certificates",
+        json={
+            "certificate": _signed_certificate_blob(
+                team_key,
+                certificate_id=cert_id,
+                team_id="backend:cert.com",
+                team_did_key=team_did,
+                member_did_key=member_did_key,
+                alias="alice",
+                lifetime="global",
+                member_did_aw=member_did_aw,
+                member_address=member_address,
+            ),
+            "certificate_id": cert_id,
+            "member_did_key": member_did_key,
+            "member_did_aw": member_did_aw,
+            "member_address": member_address,
+            "alias": "alice",
+            "identity_scope": "global",
+        },
+        headers=headers,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_member_address_is_the_address_as_registered(
+    client, controller_identity
+):
+    ns_key, ns_did = controller_identity
+    team_key, team_did, _ = await _setup_team(
+        client, ns_key, ns_did, "cert.com", "backend"
+    )
+    upper_key, upper_pub = generate_keypair()
+    upper_did_key = did_from_public_key(upper_pub)
+    upper_did_aw = await _register_member_address(
+        client, ns_key, ns_did, "cert.com", "Bob", upper_key, upper_did_key
+    )
+
+    # A mixed-case address is its holder's address.
+    own = await _register_global_certificate(
+        client,
+        team_key,
+        team_did,
+        str(uuid4()),
+        upper_did_key,
+        upper_did_aw,
+        "cert.com/Bob",
+    )
+    assert own.status_code == 200, own.text
+
+    # Another identity holds the lowercase spelling; "Bob" is not its address.
+    lower_key, lower_pub = generate_keypair()
+    lower_did_key = did_from_public_key(lower_pub)
+    lower_did_aw = await _register_member_address(
+        client, ns_key, ns_did, "cert.com", "bob", lower_key, lower_did_key
+    )
+    other = await _register_global_certificate(
+        client,
+        team_key,
+        team_did,
+        str(uuid4()),
+        lower_did_key,
+        lower_did_aw,
+        "cert.com/Bob",
+    )
+    assert other.status_code == 422, other.text
+
+
 @pytest.mark.asyncio
 async def test_register_certificate(client, controller_identity):
     ns_key, ns_did = controller_identity
@@ -182,36 +263,14 @@ async def test_register_certificate(client, controller_identity):
     )
     cert_id = str(uuid4())
 
-    headers = _sign(
+    resp = await _register_global_certificate(
+        client,
         team_key,
         team_did,
-        domain="cert.com",
-        operation="register_certificate",
-        team_name="backend",
-        certificate_id=cert_id,
-    )
-    resp = await client.post(
-        "/v1/namespaces/cert.com/teams/backend/certificates",
-        json={
-            "certificate": _signed_certificate_blob(
-                team_key,
-                certificate_id=cert_id,
-                team_id="backend:cert.com",
-                team_did_key=team_did,
-                member_did_key=member_did_key,
-                alias="alice",
-                lifetime="global",
-                member_did_aw=member_did_aw,
-                member_address="cert.com/alice",
-            ),
-            "certificate_id": cert_id,
-            "member_did_key": member_did_key,
-            "member_did_aw": member_did_aw,
-            "member_address": "cert.com/alice",
-            "alias": "alice",
-            "identity_scope": "global",
-        },
-        headers=headers,
+        cert_id,
+        member_did_key,
+        member_did_aw,
+        "cert.com/alice",
     )
     assert resp.status_code == 200, resp.text
     body = resp.json()
