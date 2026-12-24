@@ -27,6 +27,7 @@ import { remotePanel } from "../packages/client/remote-roster.mjs";
 import { endServers, recordLaunch, startServer, tmuxOn, SESSION } from "./helpers/recorded-tmux-server.mjs";
 import { LOST, fakeManifest, fakeProvider, providerDeployment } from "./helpers/session-provider-fixture.mjs";
 import { writeClaudeStatus } from "./helpers/claude-status.mjs";
+import { initializeNativeHistory, prepareNativeStart, recordNativeStart } from "../packages/record/lib/native-history.mjs";
 import { v2Deployment } from "./helpers/v2-deployment.mjs";
 
 const rowsOf = (fx) => JSON.parse(fx.cli(["status", "--json"]).stdout).agents.flatMap((agent) => agent.instances);
@@ -146,7 +147,7 @@ test("a tmux home's record: counted from startedAt, and anything that is not a r
   assert.equal(read(), null, "a linked .oats");
 });
 
-test("Claude Code: a turn that started and wrote no end reads working for 30 minutes, then null; an ended one stays idle; pi is not bounded, and Codex reads null always", (t) => {
+test("Claude Code: a turn that started and wrote no end reads working for 30 minutes, then null; an ended one stays idle; pi is not bounded, and Codex never reads the record", (t) => {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "oats-turn-")));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   mkdirSync(join(home, ".oats"));
@@ -158,8 +159,8 @@ test("Claude Code: a turn that started and wrote no end reads working for 30 min
   assert.equal(read("claude", CLAUDE_OPEN_TURN_MAX_MS), "working", "at 30 minutes");
   assert.equal(read("claude", CLAUDE_OPEN_TURN_MAX_MS + 1), null, "past 30 minutes: an interrupt fires no hook, so OATS cannot tell");
   for (const harness of ["pi", null, undefined]) assert.equal(read(harness, 24 * 60 * 60 * 1000), "working", `${harness}: its end is always written`);
-  // Codex reads null, always: nothing is written for it, and a record that stands in its home
-  // (written by hand, or by a pi started inside it) is never read as its turn.
+  // Codex reads its own rollout, never the record: one that stands in its home (written by hand,
+  // or by a pi started inside it) is not its turn, and with no rollout it reads null.
   for (const event of [TURN_EVENT.START, TURN_EVENT.END]) {
     turn(home, event, at);
     assert.equal(read("codex", 0), null, `codex: ${event}`);
@@ -167,6 +168,45 @@ test("Claude Code: a turn that started and wrote no end reads working for 30 min
   turn(home, TURN_EVENT.START, at);
   turn(home, TURN_EVENT.END, at);
   assert.equal(read("claude", 24 * 60 * 60 * 1000), "idle", "a turn that ended is idle however long ago");
+});
+
+test("Codex: the last turn event of its own rollout since the start, under the same rules; none to read is null, never idle", (t) => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "oats-codex-turn-")));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const home = join(base, "home"), codexHome = join(base, "codex");
+  mkdirSync(join(home, ".oats"), { recursive: true });
+  mkdirSync(codexHome);
+  const started = Date.now() - 60_000, startedAt = new Date(started).toISOString();
+  const read = () => tmuxActivity(home, { startedAt, harness: "codex" });
+  // A start whose native receipt names no Codex launch: nothing to read.
+  initializeNativeHistory(home);
+  assert.equal(read(), null, "no receipt");
+  recordNativeStart(home, prepareNativeStart(home, "codex"), "codex", [], { HOME: base, CODEX_HOME: codexHome });
+  assert.equal(read(), null, "a receipt and no rollout yet");
+  // The rollout as codex-cli 0.177.1 writes it: session_meta (cwd the home), then event_msg lines.
+  const id = "01a2a96d-8ffb-7fe2-8b88-297b1f93143a", day = new Date().toISOString().slice(0, 10).split("-");
+  const rollout = join(codexHome, "sessions", ...day, `rollout-${new Date().toISOString().slice(0, 19).replace(/:/g, "-")}-${id}.jsonl`);
+  mkdirSync(join(rollout, ".."), { recursive: true });
+  const line = (type, payload, at) => JSON.stringify({ timestamp: new Date(at).toISOString(), type, payload }) + "\n";
+  writeFileSync(rollout, line("session_meta", { id, cwd: home, originator: "codex_cli_rs", cli_version: "0.177.1" }, started + 1000));
+  assert.equal(read(), null, "a rollout with no turn yet");
+  const events = (...rows) => writeFileSync(rollout, rows.map(([type, at]) => line("event_msg", { type, turn_id: "t" }, at)).join(""), { flag: "a" });
+  events(["task_started", started + 2000], ["token_count", started + 2500]);
+  assert.equal(read(), "working", "a turn that began, a line of another kind after it");
+  events(["task_complete", started + 3000]);
+  assert.equal(read(), "idle");
+  events(["task_started", started + 4000], ["turn_aborted", started + 5000]);
+  assert.equal(read(), "idle", "an interrupted turn ended");
+  events(["task_started", started + 6000]);
+  writeFileSync(rollout, '{"timestamp":"' + new Date(started + 7000).toISOString() + '","type":"event_msg","payload":{"type":"task_compl', { flag: "a" });
+  assert.equal(read(), "working", "a line still being written is not read");
+  // A rollout whose last turn event is from before this start (a resumed conversation's earlier
+  // turn) says nothing of this session yet.
+  assert.equal(tmuxActivity(home, { startedAt: new Date(started + 10_000).toISOString(), harness: "codex" }), null, "only this start's turns count");
+  // A rollout of another home is not this one's.
+  const other = join(codexHome, "sessions", ...day, `rollout-2026-01-01T00-00-00-${"11111111-2222-4333-8444-555555555555"}.jsonl`);
+  writeFileSync(other, line("session_meta", { id: "x", cwd: base }, started + 8000) + line("event_msg", { type: "task_started" }, started + 9000));
+  assert.equal(read(), "working", "the other home's newer rollout is passed over");
 });
 
 test("the turn record is not work: a home's stored digest passes over it and over a write's temporary file", (t) => {
