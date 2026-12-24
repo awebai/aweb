@@ -97,10 +97,12 @@ def _make_standalone_lifespan():
             app.state.db_schema = settings.db_schema
             yield
         finally:
-            if redis is not None:
-                await redis.aclose()
-            await db_infra.close()
-            logger.info("Awid registry service stopped")
+            try:
+                if redis is not None:
+                    await redis.aclose()
+            finally:
+                await db_infra.close()
+                logger.info("Awid registry service stopped")
 
     return lifespan
 
