@@ -884,10 +884,18 @@ The `aweb.machine-act/1` act a machine's owner signs, the machine's signed
 answer and its list statement (aweb-aein.5; contract in
 [`machine-act.md`](../machine-act.md)). The file carries the three prefixes
 and the seeds of the keys that made it. Positive cases are an `agent.start`,
-an `agent.stop` and a `machine.describe`, each with the act, the bytes signed,
-the signature, the owner's key, the verifier's clock and the act's digest.
-Negatives are `act_malformed` for an unknown act and a sign-in act not in
-this list, a wrong version or type, each missing field, a field that is not
+an `agent.stop`, a `machine.describe` and the five harness acts of
+[`machine-act-harness.md`](../machine-act-harness.md) (a
+`harness.login.start` with and without `replace`, a `harness.login.input`, a
+`harness.login.status` of a sign-in and of a harness, a
+`harness.login.cancel` and a `harness.logout`), each with the act, the bytes
+signed, the signature, the owner's key, the verifier's clock and the act's
+digest. Negatives are `act_malformed` for an unknown act, a harness act
+outside the list and each harness act with a field missing, of the wrong
+shape or not its own (a `replace` that is `false`, a typed line in clear, a
+status of both a sign-in and a harness or of neither, a logout that names
+no harness), a wrong version or
+type, each missing field, a field that is not
 the act's, a `machine.describe` with no key, with a team or with a padded
 key, a machine, team, soul, harness, name or `request_id` of the wrong shape,
 a time with a zone, a lifetime over 300 seconds or one that ends before it
@@ -895,16 +903,31 @@ starts, bytes that are not canonical and a wrong prefix; `signature_invalid`
 for another key's signature; and `expired` past the 30-second skew at either
 end. `answer` and `sealed_answer` are signed answers, the
 second with `outcome` `answered` and a `sealed` body of a seal's shape, and
-`list` is a list statement. The Go authority in
+`list` is a list statement. An answer carries the digest and `request_id` of
+the act it answers: `answer` answers the `agent.start` and `sealed_answer`
+the `machine.describe`. `harness_answers` are signed answers to harness
+acts, each naming in `act` the positive case it answers, with the `fields`
+it holds beside those every answer has: a
+running and an ended sign-in with `state`, `login_id`, `sealed`, `from` and
+`end`, a cancelled one with `signed_in`, and a harness's own state. The Go
+authority in
 `cli/go/aweb/awid/machineact.go` regenerates the vector byte for byte.
 
 ### `machine-act-seal-v1.json`
 
-The seal of a machine act's sealed text (aweb-aein.12; `SealMachineAct` and
-`OpenMachineAct` in `cli/go/aweb/awid/machineact_seal.go`): what a page seals
-to a machine, and what a machine seals to a page, each bound to the machine,
-the owner, the act and its `request_id`. Its cases and their refusals are
-read by `machineact_seal_test.go`.
+The `aweb.machine-act.seal/1` seal of what a machine and its owner's page
+send each other through a relay that may not read it (aweb-aein.12; contract
+in [`machine-act-harness.md`](../machine-act-harness.md)): HPKE in base mode
+with X25519, HKDF-SHA256 and AES-256-GCM, the construction of mail and chat,
+whose `info` and associated data are both the canonical binding of the
+direction, the machine, the owner, the act, its `request_id` and, where the
+act has them, its `login_id` and `after`. The file carries the recipient keys'
+seeds. Positive cases open to their plaintext: text to the page for a start,
+a status at an offset and a sign-out, an empty text, and a typed line to the
+machine. Negatives are `seal_invalid`, for a status answer opened under another
+`request_id` and for a typed line opened under another `login_id`. Read by
+`cli/go/aweb/awid/machineact_seal_test.go`, which also seals and opens with
+fresh keys.
 
 ### `owner-act-v1.json`
 

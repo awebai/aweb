@@ -105,6 +105,13 @@ var machineActs = map[string]ownerSubject{
 		fields:   map[string]ownerField{"reply_key": ownerString(machineActReplyKey)},
 		required: []string{"reply_key"},
 	},
+	// Signing a harness in and out with the harness's own command
+	// (docs/machine-act-harness.md).
+	"harness.login.start":  harnessLoginStart,
+	"harness.login.input":  harnessLoginInput,
+	"harness.login.status": harnessLoginStatus,
+	"harness.login.cancel": harnessLoginCancel,
+	"harness.logout":       harnessLogout,
 }
 
 // MachineAct is an act whose shape has been read. Nothing in it is authority
@@ -205,6 +212,11 @@ func ReadMachineAct(signing []byte) (*MachineAct, error) {
 	if err := checkOwnerSubject(spec, own); err != nil {
 		return nil, malformedMachineAct(err)
 	}
+	if check := machineActChecks[name]; check != nil {
+		if err := check(own); err != nil {
+			return nil, err
+		}
+	}
 	if v, ok := f["v"].(int64); !ok || v != 1 {
 		return nil, strictjson.Refuse(MachineActMalformed, "v")
 	}
@@ -287,6 +299,13 @@ type MachineActAnswer struct {
 	// Sealed is the body of an answered act, sealed to the act's reply_key
 	// (SealMachineAct): the signature covers the ciphertext.
 	Sealed string
+	// What an answered harness act's answer holds beside its sealed text
+	// (harnessFields).
+	State    string
+	SignedIn *bool
+	LoginID  string
+	From     *int64
+	End      *int64
 }
 
 // MachineActSealedMax is the most a sealed body holds before it is sealed.
@@ -334,6 +353,9 @@ func (a MachineActAnswer) fields() (map[string]any, error) {
 	if a.Sealed != "" {
 		f["sealed"] = a.Sealed
 	}
+	if err := a.harnessFields(f); err != nil {
+		return nil, err
+	}
 	return f, nil
 }
 
@@ -361,7 +383,7 @@ func VerifyMachineActAnswer(text, signature, machineDIDKey string) (*MachineActA
 	if err != nil {
 		return nil, err
 	}
-	if err := ownerKeys(f, "", []string{"v", "act_sha256", "machine", "outcome", "answered_at"}, []string{"request_id", "code", "check", "sealed"}); err != nil {
+	if err := ownerKeys(f, "", []string{"v", "act_sha256", "machine", "outcome", "answered_at"}, append([]string{"request_id", "code", "check", "sealed"}, harnessAnswerKeys...)); err != nil {
 		return nil, err
 	}
 	text1 := func(name string) string { s, _ := f[name].(string); return s }
@@ -369,6 +391,7 @@ func VerifyMachineActAnswer(text, signature, machineDIDKey string) (*MachineActA
 		RequestID: text1("request_id"), ActSHA256: text1("act_sha256"), Machine: text1("machine"),
 		Outcome: text1("outcome"), Code: text1("code"), AnsweredAt: text1("answered_at"), Check: text1("check"), Sealed: text1("sealed"),
 	}
+	answer.readHarnessFields(f)
 	again, err := answer.fields()
 	if err != nil {
 		return nil, err

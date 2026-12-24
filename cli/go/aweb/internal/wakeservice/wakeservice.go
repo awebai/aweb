@@ -106,6 +106,10 @@ type Service struct {
 	Commit  string
 	Broker  func() (Daemon, error)
 	Custody bool
+	// Harnesses are the commands the service runs for the machine's owner,
+	// by name: the unit's PATH has the directory of each one found when it
+	// is installed.
+	Harnesses []string
 	// CustodyDrain begins a drain. A non-nil confirm runs under the drain's
 	// lease, after the index is read and before anything is written, told
 	// whether an earlier drain is recorded; its error ends the attempt with
@@ -540,6 +544,24 @@ func (s Service) warnings(ctx context.Context) []string {
 	if _, err := exec.LookPath("tmux"); err != nil {
 		warnings = append(warnings, "tmux is not on PATH, so mail cannot wake the agents that run in it: install tmux, then rerun.")
 	}
+	var missing []string
+	for _, harness := range s.Harnesses {
+		if harnessDir(harness) == "" {
+			missing = append(missing, harness)
+		}
+	}
+	switch len(missing) {
+	case 0:
+	case 1:
+		warnings = append(warnings, missing[0]+" is not on PATH, so the wake service will not find it, and it cannot be signed in from your page on this machine: install it, then rerun.")
+	default:
+		names := strings.Join(missing[:len(missing)-1], ", ") + " and " + missing[len(missing)-1]
+		none := "none of them"
+		if len(missing) == 2 {
+			none = "neither"
+		}
+		warnings = append(warnings, names+" are not on PATH, so the wake service will not find them, and "+none+" can be signed in from your page on this machine: install them, then rerun.")
+	}
 	if s.GOOS == "linux" {
 		if _, err := exec.LookPath("loginctl"); err == nil {
 			r := s.run(ctx, "loginctl", "show-user", s.User, "--property=Linger")
@@ -616,9 +638,25 @@ WantedBy=default.target
 `, nil
 }
 
+// harnessDir is the directory the unit will find the command name in: where
+// the install finds it on its own PATH, or a directory every unit's PATH
+// ends with. It is empty when the unit will not find it.
+func harnessDir(name string) string {
+	if found, err := exec.LookPath(name); err == nil && filepath.IsAbs(found) {
+		return filepath.Dir(found)
+	}
+	for _, dir := range fallbackPath {
+		if info, err := os.Stat(filepath.Join(dir, name)); err == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0 {
+			return dir
+		}
+	}
+	return ""
+}
+
 // searchPath is the unit's PATH: the directories of the program's own
-// executables and of tmux, then the system's. The broker's session commands
-// find tmux and ps on it.
+// executables, of tmux and of each harness found, then the system's. The
+// broker's session commands find tmux and ps on it, and a sign-in finds the
+// harness's own command.
 func (s Service) searchPath() string {
 	var dirs []string
 	for _, arg := range s.Program {
@@ -628,6 +666,11 @@ func (s Service) searchPath() string {
 	}
 	if tmux, err := exec.LookPath("tmux"); err == nil && filepath.IsAbs(tmux) {
 		dirs = append(dirs, filepath.Dir(tmux))
+	}
+	for _, harness := range s.Harnesses {
+		if dir := harnessDir(harness); dir != "" {
+			dirs = append(dirs, dir)
+		}
 	}
 	var unique []string
 	for _, dir := range append(dirs, fallbackPath...) {

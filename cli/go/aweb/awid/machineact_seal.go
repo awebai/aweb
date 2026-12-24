@@ -16,11 +16,13 @@ import (
 // MachineActSealType names what a machine act's seal binds.
 const MachineActSealType = "aweb.machine-act.seal/1"
 
-// The codes of a sealed line the machine could not open: sealed to a key
-// the machine has since replaced, or not sealed for this act at all.
+// The codes of a sealed line the machine does not take: its own encryption
+// key is not yet published, the line is sealed to a key the machine has
+// since replaced, or it is not sealed for this act at all.
 const (
-	MachineActSealKeyStale = "seal_key_stale"
-	MachineActSealInvalid  = "seal_invalid"
+	MachineActSealKeyUnavailable = "seal_key_unavailable"
+	MachineActSealKeyStale       = "seal_key_stale"
+	MachineActSealInvalid        = "seal_invalid"
 )
 
 // machineActSealOverhead is the least a sealed body holds: the sender's
