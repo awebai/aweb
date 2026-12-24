@@ -1,4 +1,5 @@
 export { APIClient, APIError, signIdentityGrantHeaders, signRequestHeaders, type APIClientAuth, type MemberStandingSource } from "./api/client.js";
+export { nameRequests } from "./api/user_agent.js";
 export { startPresenceHeartbeat, PRESENCE_HEARTBEAT_INTERVAL_MS } from "./presence.js";
 export { ReceiveStreamReceipt, type ReceiveReceiptOptions } from "./receive.js";
 export { streamAgentEvents, parseAgentEvent, formatEventStreamState, localClockTime, streamErrorCause, type AgentEvent, type AgentEventType, type EventStreamOptions, type EventStreamState } from "./api/events.js";
