@@ -46,6 +46,9 @@ type hostedJoinAdmission struct {
 	Membership    string `json:"membership,omitempty"`
 	// Connected is whether the person is connected to the team's service.
 	Connected bool `json:"connected"`
+	// reason is why a refused admission was refused, in words: said once,
+	// under "You were not let in" (the first-run analysis, J31).
+	reason string
 }
 
 // hostedInvitationPrefix begins every hosted invitation.
@@ -133,7 +136,9 @@ func runHostedJoin(cmd *cobra.Command, input *hostedJoinInput, raw string, perso
 		}
 	}
 	if address == "" {
-		return usage("--address is required: the email address the invitation was sent to")
+		// The first-run analysis, J28. The person reruns their own command, so
+		// the flags they gave stay (aweb-expert-reviewer's return of PR 586).
+		return usage("This invitation is for an email address, and aweb needs to know which. Run the same command again with --address and the address it was sent to added, and paste the invitation again.")
 	}
 	readCode := func(ctx context.Context) (string, error) {
 		if err := ctx.Err(); err != nil {
@@ -163,7 +168,8 @@ func runHostedJoin(cmd *cobra.Command, input *hostedJoinInput, raw string, perso
 		if err := printOutput(cmd, out, formatHostedJoin); err != nil {
 			return err
 		}
-		return &retainedResult{exit: 2, message: "admission pending"}
+		// A step that ran and is not done yet (the first-run analysis, J30).
+		return &retainedResult{exit: 1, message: "admission pending"}
 	}
 
 	// The admission phase has released the invitation, the person's custody
@@ -187,7 +193,7 @@ func runHostedJoin(cmd *cobra.Command, input *hostedJoinInput, raw string, perso
 		// A new ID is not selected while another person is, and only a
 		// selected one's custody can sign for the install.
 		if signed, err := personlocal.Selected(); err == nil && signed.ID != out.Identity.ID {
-			return hostedJoinRefused(cmd, out, refuse("selected_person_conflict", "another person is signed in on this machine; run `aweb auth select %s`, then the same join again", address))
+			return hostedJoinRefused(cmd, out, anotherPersonSelected(address, origin, flags))
 		} else if err != nil && !errors.Is(err, personlocal.ErrNoSelection) {
 			return hostedJoinRefused(cmd, out, err)
 		}
@@ -391,9 +397,12 @@ func admitHosted(ctx context.Context, cmd *cobra.Command, person *personSelectio
 				return none, err
 			}
 			if claim.AliasHint != nil {
-				return none, refuse(nameTaken, "%s already has somebody called %s, the name this invitation gives you; ask who invited you for another", target.TeamID, target.Name)
+				return none, refuse(nameTaken, "%s already has a member named %s, the name this invitation gives you. Ask the person who invited you for an invitation with another name.", target.TeamID, target.Name)
 			}
-			return none, refuse(nameTaken, "%s already has somebody called %s; run the same join again with another name, as `aweb team join --name NAME`", target.TeamID, target.Name)
+			// The first-run analysis, J32: the person's own join, with only the
+			// name changed, keeps every other flag they gave (aweb-expert-
+			// reviewer's return of PR 586).
+			return none, refuse(nameTaken, "%s already has a member named %s. Run the same join again with --name and another name in place of that one, and paste the same invitation.", target.TeamID, target.Name)
 		}
 		if err != nil || admission.Status == "admitted" {
 			return admission, err
@@ -405,6 +414,24 @@ func admitHosted(ctx context.Context, cmd *cobra.Command, person *personSelectio
 		case <-time.After(wait):
 		}
 	}
+}
+
+// anotherPersonSelected refuses to install a join's new ID while another
+// person is selected, with the exact command that selects the sign-in this
+// join made, at origin with the join's flags (the first-run analysis, J33).
+func anotherPersonSelected(address, origin string, flags hostedJoinFlags) error {
+	var selectors []string
+	if !awid.SameRegistryOrigin(origin, personlocal.HostedDefaults.Origin) {
+		selectors = append(selectors, "--service", origin)
+	}
+	if flags.AuthHome != "" {
+		home, _ := filepath.Abs(flags.AuthHome)
+		selectors = append(selectors, "--auth-home", home)
+	}
+	if flags.Registry != "" {
+		selectors = append(selectors, "--registry", flags.Registry)
+	}
+	return refuse("selected_person_conflict", "This machine is set up for another person. To join as %s, switch to them with this, then run the same join again:\n\n  %s", address, personlocal.AuthCommand("select", address, selectors...))
 }
 
 // nameTaken is the service's refusal of an acceptance under a name another
@@ -436,7 +463,7 @@ func hostedJoinRefused(cmd *cobra.Command, out hostedJoinOutput, err error) erro
 	case errors.As(err, &typed):
 		out.Admission.Code = typed.code
 	}
-	fmt.Fprintln(cmd.ErrOrStderr(), err)
+	out.Admission.reason = err.Error()
 	if perr := printOutput(cmd, out, formatHostedJoin); perr != nil {
 		return perr
 	}
@@ -450,9 +477,19 @@ func formatHostedJoin(v any) string {
 	case "joined", "already_joined":
 		fmt.Fprintf(&b, "You are in %s as %s.\n", out.Admission.TeamID, out.Admission.Alias)
 	case "pending":
-		fmt.Fprintf(&b, "You are not in %s yet. To go on, run the same join again.\n", out.Admission.TeamID)
+		// The first-run analysis, J30.
+		fmt.Fprintf(&b, "Your join to %s is waiting for approval. In a minute, run the same command again, with the same invitation.\n", out.Admission.TeamID)
 	default:
-		fmt.Fprintf(&b, "You were not let in (%s).\n", out.Admission.Code)
+		// The first-run analysis, J31: said once, with why, never the code,
+		// which --json carries.
+		b.WriteString("You were not let in")
+		if out.Admission.TeamID != "" {
+			b.WriteString(" to " + out.Admission.TeamID)
+		}
+		b.WriteString(".\n")
+		if out.Admission.reason != "" {
+			b.WriteString(out.Admission.reason + "\n")
+		}
 	}
 	return b.String()
 }
