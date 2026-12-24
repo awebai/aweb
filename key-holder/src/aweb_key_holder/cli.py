@@ -25,6 +25,7 @@ async def operate(args, parser):
     from awid.registry import RegistryClient
 
     from .enrollment import Holder
+    from .founding import name_founder
 
     if not all((args.registry_origin, args.origin)):
         parser.error("runtime commands require --registry-origin and --origin")
@@ -111,8 +112,8 @@ async def operate(args, parser):
             )
             await uvicorn.Server(config).serve()
             return None
-        if args.command == "issue-person":
-            return await holder.issue_person(args.person, args.identity_key)
+        if args.command == "found":
+            return name_founder(holder, args.person, args.identity_key)
         if args.command == "bootstrap":
             holder.require_approval()
             return await holder.bootstrap(args.person, args.identity_key)
@@ -257,9 +258,12 @@ def main():
     audit.add_argument("--limit", type=int, default=100)
     retire = commands.add_parser("retire-person")
     retire.add_argument("--person", required=True)
-    issue = commands.add_parser("issue-person")
-    issue.add_argument("--person", required=True)
-    issue.add_argument("--identity-key", required=True)
+    found = commands.add_parser(
+        "found",
+        help="Name the person who founds this organisation; their own client then founds it",
+    )
+    found.add_argument("--person", required=True)
+    found.add_argument("--identity-key", required=True)
     admission = commands.add_parser("admission")
     admission.add_argument("--team", required=True)
     admission.add_argument("--service", required=True)

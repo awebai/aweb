@@ -101,3 +101,14 @@ func TestOrganisationRecordCreateOnlyCoveringRequest(t *testing.T) {
 		t.Fatalf("unexpected retries: %d", requests)
 	}
 }
+
+func TestOrganisationTeamHoldingIsTheNamedTeamElseTheAdminTeam(t *testing.T) {
+	record := initialRecord("acme.example", "https://registry.example")
+	record["teams"] = append(record["teams"].([]any), map[string]any{"team_id": "main:acme.example", "machine_ids": []any{}, "permanent_agents": []any{}, "operations": []any{"people.issue"}})
+	if got := OrganisationTeamHolding(record, "people.issue"); got != "main:acme.example" {
+		t.Fatalf("people.issue is held by %q", got)
+	}
+	if got := OrganisationTeamHolding(record, "teams.create"); got != "admin:acme.example" {
+		t.Fatalf("an operation no team lists is held by %q, not the admin team", got)
+	}
+}

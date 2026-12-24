@@ -46,6 +46,7 @@ def invitation(**over):
         "policy": "verified_email",
         "verifier": m.B,
         "expires_at": "2026-12-09T00:00:00Z",
+        "name": "bob",
     }
     answer.update(over)
     return answer
@@ -63,6 +64,7 @@ def enrolled(**over):
         "request_id": "req_1",
         "registration": "registered",
         "registered_at": "2026-12-08T11:00:00Z",
+        "address": f"{m.D}/bob",
     }
     answer.update(over)
     return answer
@@ -173,7 +175,7 @@ class Judges(unittest.TestCase):
         good = {
             k: v
             for k, v in enrolled(status="pending").items()
-            if k not in ("registration", "registered_at")
+            if k not in ("registration", "registered_at", "address")
         }
         good["waiting_for"] = "issuer"
         self.assertEqual(m.check_pending(good, 0, PERSON, INV_ID, FP), "req_1")

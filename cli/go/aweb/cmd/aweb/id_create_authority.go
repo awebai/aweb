@@ -63,6 +63,10 @@ func openFounderIDCreateAuthority(home standinghome.Home, domain string, req idC
 	if err != nil {
 		return idCreateAuthority{}, err
 	}
+	if opened.Holder != nil {
+		opened.Close()
+		return idCreateAuthority{}, refuse("namespace_key_at_holder", "the key of %s is kept by its key holder, which does not claim an address for a permanent agent; nothing was signed", domain)
+	}
 	return idCreateAuthority{key: opened.Key, pin: opened.Registry, close: opened.Close,
 		recheck: func(*idCreatePlan) error { return opened.Recheck() }}, nil
 }

@@ -96,7 +96,12 @@ func (op *operation) establish(ctx context.Context, c *awid.RegistryClient, auth
 		if team.name == "admin" {
 			display += " administrators"
 		}
-		if _, err := registryoperations.CreateTeam(ctx, op.options.Resolver, s.Registry, s.Domain, team.name, display, team.did, keys[0]); err != nil {
+		if holder := op.asker(keys[1], false); holder != nil {
+			err = holder.RegisterTeam(ctx, team.name, display, team.did)
+		} else {
+			_, err = registryoperations.CreateTeam(ctx, op.options.Resolver, s.Registry, s.Domain, team.name, display, team.did, keys[0])
+		}
+		if err != nil {
 			return fmt.Errorf("create initial %s team: %w", team.name, err)
 		}
 		// Only this founding holds the new team's key: nobody is in it yet.

@@ -21,6 +21,7 @@ from awid.controller_signing import (
 from awid.did import did_key_from_signing_key, stable_id_from_did_key
 from awid.id_tree_requests import covering_payload
 from awid.organisation_record import (
+    team_holding,
     validate_organisation_record,
     verify_organisation_record,
 )
@@ -261,6 +262,11 @@ def test_record_teams_are_unique(record):
     record["teams"][1]["team_id"] = record["teams"][0]["team_id"]
     with pytest.raises(ValueError):
         validate_organisation_record(record, domain=DOMAIN)
+
+
+def test_an_operation_is_held_by_the_team_that_lists_it_else_the_admin_team(record):
+    assert team_holding(record, "admins.admit") == f"stewards:{DOMAIN}"
+    assert team_holding(record, "teams.create") == f"admin:{DOMAIN}"
 
 
 @pytest.mark.parametrize(

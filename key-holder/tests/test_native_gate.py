@@ -18,6 +18,7 @@ from awid.controller_signing import (
 from policy_inputs import policy_file
 from test_native_holder import call, commit_identity, register_identity
 from test_native_review import first_person, revoke
+from organisation_fixture import issue_person
 
 
 async def request_add(holder, own, target):
@@ -47,7 +48,7 @@ def without_approval(holder):
 
 
 @pytest.mark.asyncio
-async def test_off_accepts_a_current_person_without_enrollment_and_refuses_agent_and_no_standing(
+async def test_off_issues_nobody_on_this_route_whoever_asks(
     native_holder,
 ):
     old, registry = native_holder.holder, native_holder.registry
@@ -65,7 +66,7 @@ async def test_off_accepts_a_current_person_without_enrollment_and_refuses_agent
         signer=lambda ctx: holder.store.sign_controller(ctx, actor="operator"),
     )
     seed, key, person = await register_identity(registry)
-    issued = await holder.issue_person(person, key)
+    issued = issue_person(holder, person, key)
     own = {
         "seed": seed,
         "key": key,
@@ -76,10 +77,13 @@ async def test_off_accepts_a_current_person_without_enrollment_and_refuses_agent
     assert holder.approval_origin is None and holder.grading is None
     with holder.store._connection() as db:
         assert db.execute("SELECT count(*) FROM enrollments").fetchone()[0] == 0
-    target = await register_identity(registry)
-    result = await request_add(holder, own, target)
-    assert result.status_code == 200, result.text
-    assert result.json()["state"] == "issued" and "intent" not in result.json()
+    # With no requirement configured the invitation is the one way a person
+    # is issued; a current person gets no certificate signed here.
+    before = holder.store.audit()
+    result = await request_add(holder, own, await register_identity(registry))
+    assert result.status_code == 403, result.text
+    assert result.json() == {"error": {"code": "approval_not_configured"}}
+    assert holder.store.audit() == before
 
     agent_seed, agent_key, agent = await register_identity(registry)
     certificate = {
@@ -114,23 +118,6 @@ async def test_off_accepts_a_current_person_without_enrollment_and_refuses_agent
         refused = await request_add(holder, caller, await register_identity(registry))
         assert refused.status_code in (401, 403), refused.text
         assert holder.store.audit() == before
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("withdrawal", ["retired", "revoked"])
-async def test_off_refuses_a_retired_or_revoked_current_key(native_holder, withdrawal):
-    old = native_holder.holder
-    own, _, _, _ = await first_person(native_holder, activate=True)
-    if withdrawal == "retired":
-        old.store.retire_person(own["identity"])
-    else:
-        await revoke(native_holder.registry, old, own)
-    holder = without_approval(old)
-    before = holder.store.audit()
-    target = await register_identity(native_holder.registry)
-    refused = await request_add(holder, own, target)
-    assert refused.status_code in (401, 403), refused.text
-    assert holder.store.audit() == before
 
 
 @pytest.mark.asyncio

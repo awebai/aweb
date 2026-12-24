@@ -3898,7 +3898,7 @@ class Journey:
         ):
             raise Unexpected("the world has no case m services")
         try:
-            mailbox_case.Case(self, image, check_human_prepared).run()
+            mailbox_case.Case(self, image).run()
         except mailbox_case.Refused as refused:
             raise Unexpected(str(refused)) from refused
 
@@ -3941,7 +3941,7 @@ class Journey:
         self.founder_join("founder-join", first)
         self.roster(first)
         # C1/C2: Bob's ID issued from the mailed code, as case m issues it; his key current; no admin:awebai.org row.
-        issuer = mailbox_case.Case(self, image, check_human_prepared)
+        issuer = mailbox_case.Case(self, image)
         try:
             issuer.operator_up()
             bob, answer, *_ = issuer.bob_registered()

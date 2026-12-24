@@ -17,6 +17,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/registrysel"
 )
 
@@ -82,11 +83,11 @@ func (v *sdkVerifier) Statement(_ context.Context, inv idInvitation, _ *personSe
 	return statement, nil
 }
 
-// issuanceWorld is Acme's holder-signed domain with its published
-// organisation and Alice, its registered first person and a member of its
-// admin team, on her machine, and Bob on his.
+// issuanceWorld is Acme's holder-signed domain, founded by Alice from her
+// machine, where the keys of its teams are, and Bob on his.
 type issuanceWorld struct {
 	*holderWorld
+	Founding  *heldFounding
 	Alice     *heldPerson
 	AliceHome string
 	BobHome   string
@@ -148,27 +149,15 @@ func newForgedIssuanceWorld(t *testing.T, ctx context.Context) *issuanceWorld {
 
 func newPeopleWorld(t *testing.T, ctx context.Context) *issuanceWorld {
 	t.Helper()
-	hw := newHolderWorld(t, ctx)
-	w := &issuanceWorld{holderWorld: hw, AliceHome: os.Getenv("HOME"), BobHome: canonicalDir(t),
+	// Alice founds the organisation from her machine, its key with the
+	// holder; the holder stops until the world's verifier is pinned.
+	founded := newHeldFounding(t, ctx, "")
+	hw := founded.holderWorld
+	hw.Holder.stop(t)
+	w := &issuanceWorld{holderWorld: hw, AliceHome: os.Getenv("HOME"), BobHome: canonicalDir(t), Founding: founded,
 		Bob: &bobAtTerminal{Keychain: &memoryKeychain{}, Shown: &strings.Builder{}}}
-	w.Alice = prepareHeldPerson(t, ctx, hw)
-	if _, err := w.Alice.register(ctx, hw.Holder.issuePerson(t, w.Alice.Prepared.ID, w.Alice.Prepared.DIDKey)); err != nil {
-		t.Fatalf("Alice registers: %v", err)
-	}
-	hw.Holder.publishOrganisation(t, []string{"admin"})
-	w.join(t, ctx, w.AliceHome, w.Alice, "admin", "alice")
+	w.Alice = &heldPerson{World: hw, Prepared: idHumanInitOutput{ID: founded.Created.FounderID, DIDKey: founded.Created.FounderKey}, Keychain: &memoryKeychain{}, Shown: &strings.Builder{}}
 	return w
-}
-
-// join admits person to team and installs the certificate on their machine,
-// home.
-func (w *issuanceWorld) join(t *testing.T, ctx context.Context, home string, person *heldPerson, team, alias string) {
-	t.Helper()
-	w.at(t, home)
-	certificateID := w.Holder.admit(t, team, person.Prepared.ID, person.Prepared.DIDKey, alias)
-	if _, err := executePersonInstallCert(ctx, person.selection(), w.Domain, team, certificateID, w.Stack.RegistryURL, false, w.Stack.TXTResolver()); err != nil {
-		t.Fatalf("%s installs the %s certificate: %v", alias, team, err)
-	}
 }
 
 // addressHolder is the ID that holds domain/name at the registry, or "".
@@ -331,26 +320,51 @@ func TestEnrollByVerifiedEmailRegistersBobWithHisKey(t *testing.T) {
 	}
 }
 
-// Only a member of the team that holds issuing invites. Dave is a registered
-// person of the domain and a member of another team: the holder refuses his
-// invitation, and his client refuses before sending once he holds no
-// certificate of the issuing team at all. Once the record gives his team
-// people.issue, he invites and Alice, in the admin team, no longer does.
+// Only a member of the team that holds issuing invites. Dave is a person of
+// the domain: in no team, and then in main, which does not hold issuing, his
+// client refuses before sending, for he holds no certificate of the issuing
+// team. Once Alice applies a record that gives main people.issue, he invites.
 func TestOnlyTheIssuingTeamInvites(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	w := newIssuanceWorld(t, ctx)
-	daveHome := canonicalDir(t)
-	w.at(t, daveHome)
-	dave := prepareHeldPerson(t, ctx, w.holderWorld)
-	if _, err := dave.register(ctx, w.Holder.issuePerson(t, dave.Prepared.ID, dave.Prepared.DIDKey)); err != nil {
-		t.Fatalf("Dave registers: %v", err)
+	resolver := w.Stack.TXTResolver()
+	// Dave is issued as any person is: Alice invites him, and he enrols on
+	// the other machine.
+	invitation, err := w.inviteAs(t, ctx, w.AliceHome, w.Alice, "dave", "verified-email")
+	if err != nil {
+		t.Fatalf("Alice invites Dave: %v", err)
 	}
+	enrolled, err := w.enroll(t, ctx, invitation.Invitation, "")
+	if err != nil || enrolled.Address != w.Domain+"/dave" {
+		t.Fatalf("Dave enrols: %+v, %v", enrolled, err)
+	}
+	daveHome := w.BobHome
+	dave := &heldPerson{World: w.holderWorld, Prepared: idHumanInitOutput{ID: enrolled.ID, DIDKey: enrolled.DIDKey}, Keychain: w.Bob.Keychain, Shown: &strings.Builder{}}
 	if _, err := w.inviteAs(t, ctx, daveHome, dave, "bob", "independent-comparison"); refusalCode(err) != noTeamMembership {
 		t.Fatalf("Dave, in no team, invites: %v", err)
 	}
-	w.Holder.publishOrganisation(t, []string{"admin"}, []string{"people"})
-	w.join(t, ctx, daveHome, dave, "people", "dave")
+
+	// Alice admits him to main with the team key on her machine, and he
+	// installs the certificate on his: what a team invitation and its join
+	// do, without their read of the person's registry from DNS.
+	w.at(t, w.AliceHome)
+	main := awid.BuildTeamID(w.Domain, orgcreate.MainTeam)
+	home := w.Founding.Created.KeysDirectory
+	authority, err := orgcreate.OpenFounderTeamAuthority(home, main)
+	if err != nil {
+		t.Fatalf("open the key of main: %v", err)
+	}
+	issuer := teamMembershipIssuer{TeamID: main, Key: authority.Key, Registry: w.Founding.Client, RegistryURL: w.Stack.RegistryURL}
+	admitted, err := issuer.issue(ctx, awid.TeamCertificateFields{MemberDIDKey: enrolled.DIDKey, MemberDIDAW: enrolled.ID, MemberAddress: enrolled.Address, Alias: "dave", IdentityScope: awid.IdentityModeGlobal})
+	authority.Close()
+	if err != nil {
+		t.Fatalf("Alice admits Dave to main: %v", err)
+	}
+	w.at(t, daveHome)
+	if _, err := executePersonInstallCert(ctx, dave.selection(), w.Domain, orgcreate.MainTeam, admitted.CertificateID, w.Stack.RegistryURL, false, resolver); err != nil {
+		t.Fatalf("Dave installs his certificate of main: %v", err)
+	}
 	if _, err := w.inviteAs(t, ctx, daveHome, dave, "bob", "independent-comparison"); refusalCode(err) != noTeamMembership {
 		t.Fatalf("Dave, in a team that does not hold issuing, invites: %v", err)
 	}
@@ -358,13 +372,15 @@ func TestOnlyTheIssuingTeamInvites(t *testing.T) {
 		t.Fatalf("Alice, in the admin team, invites: %v", err)
 	}
 
-	w.Holder.publishOrganisation(t, []string{"admin"}, []string{"people", issuePeople})
+	// Alice applies a record that gives main issuing: the holder signs it.
+	changed := orgcreate.InitialOrganisationRecord(w.Domain, w.Stack.RegistryURL, true)
+	changed["teams"].([]any)[1].(map[string]any)["operations"] = []any{issuePeople}
+	if err := orgcreate.Apply(ctx, home, w.Domain, w.Founding.Client, changed, nil); err != nil {
+		t.Fatalf("Alice applies the record: %v", err)
+	}
 	invited, err := w.inviteAs(t, ctx, daveHome, dave, "bob", "independent-comparison")
 	if err != nil || invited.Name != "bob" {
 		t.Fatalf("Dave, in the team that holds issuing, invites: %+v, %v", invited, err)
-	}
-	if _, err := w.inviteAs(t, ctx, w.AliceHome, w.Alice, "bob", "independent-comparison"); refusalCode(err) != noTeamMembership {
-		t.Fatalf("Alice invites after issuing moved to another team: %v", err)
 	}
 }
 

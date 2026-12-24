@@ -45,6 +45,7 @@ from awid.mailbox_verification import (
     normalise_mailbox_address,
     verify_mailbox_statement,
 )
+from awid.organisation_record import team_holding
 from awid.registry import DIDKeyNotFoundError, RegistryError
 from awid.team_certificate import TeamCertificateError, decode_team_certificate
 
@@ -113,29 +114,37 @@ class IssuanceInvitations:
             raise Refused("invitation_unknown")
         return row
 
-    @public_errors
-    async def _issuing_team(self, root):
-        """The team that holds `people.issue` in the published organisation."""
-        record = await self.registry.get_public_organisation_record(
+    def _published_record(self, root):
+        """The organisation's published record, or None before its founding."""
+        return self.registry.get_public_organisation_record(
             root.domain,
             controller_did_key=root.did_key,
             registry_origin=self.registry.registry_url,
         )
-        if record is None:
-            raise Refused("organisation_unpublished")
-        for team in record["teams"]:
-            if ISSUE_PEOPLE in team["operations"]:
-                return team["team_id"]
-        return record["admin_team_id"]
 
     @public_errors
+    async def _issuing_team(self, root):
+        """The team that holds `people.issue` in the published organisation."""
+        record = await self._published_record(root)
+        if record is None:
+            raise Refused("organisation_unpublished")
+        return team_holding(record, ISSUE_PEOPLE)
+
     async def _check_issuer(self, root, *, person, key, certificate):
-        """``person`` holds a current certificate of the issuing team.
+        """``person`` holds a current certificate of the issuing team; the
+        team and the certificate."""
+        team_id = await self._issuing_team(root)
+        return team_id, await self._check_member(
+            root, team_id, person=person, key=key, certificate=certificate
+        )
+
+    @public_errors
+    async def _check_member(self, root, team_id, *, person, key, certificate):
+        """``person`` holds a current certificate of ``team_id``; its ID.
 
         Read from the registry's public certificate status, so it holds
-        whoever keeps that team's key. Answers the team and the certificate.
+        whoever keeps that team's key.
         """
-        team_id = await self._issuing_team(root)
         try:
             claims = decode_team_certificate(certificate)
         except (TeamCertificateError, ValueError, TypeError) as error:
@@ -162,7 +171,7 @@ class IssuanceInvitations:
             if error.code == "requester_status_unavailable":
                 raise Refused("status_unavailable") from error
             raise Refused("issuing_team_required") from error
-        return team_id, claims["certificate_id"]
+        return claims["certificate_id"]
 
     def _controller(self, root, operation, *, actor, **parameters):
         return self.registry.controller_request(

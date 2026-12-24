@@ -1,75 +1,66 @@
-"""Operator provisioning of a published organisation, for the tests.
+"""An organisation whose team keys are in the holder's store, for the tests.
 
-The protected holder does not sign an organisation record on its routine path
-(the offline founding does). These helpers stand in for that founding: they
-register teams whose keys the store holds, publish the signed record, and
-admit a person to a team, all on the registry's public wire.
+A founded organisation's team keys are its founder's. The tests of issuance
+need an admin team, a team that holds `people.issue`, people in several teams,
+a revoked certificate and people issued before; the holder can keep team keys
+(`create-team-key`), so the fixture makes those teams there and signs for them.
 """
 
 import asyncio
-import base64
 import json
 import sys
 from contextlib import aclosing
 from datetime import UTC, datetime
 from uuid import uuid4
 
+from aweb_key_holder.enrollment import Holder
+from aweb_key_holder.founding import OPERATOR
+from aweb_key_holder.founding import publish_organisation as _publish_organisation
 from aweb_key_holder.keys import KeyStore, Refused
-from awid.controller_signing import (
-    parse_controller_object,
-    parse_controller_request,
-    sign_controller_object,
-)
-from awid.organisation_record import organisation_record_signing_bytes
+from awid.controller_signing import parse_controller_object, sign_controller_object
 from awid.registry import RegistryClient
+from awid.registry_types import RegistryError
 
 
-def _operator(store):
-    return lambda context: store.sign_controller(context, actor="fixture-operator")
+def _holder(store, registry):
+    return Holder(store, registry=registry, origin="https://holder.example.test")
 
 
-def _now():
-    return datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+async def found_team(holder, name):
+    """The team's key in this store, made if absent, registered at the registry."""
+    try:
+        team = holder.store.descriptor(team=name)
+    except Refused:
+        team = holder.store.create_team_key(name)
+    try:
+        await holder._controller(
+            holder.store.descriptor(),
+            "team_register",
+            actor=OPERATOR,
+            name=name,
+            display_name=name,
+            team_did_key=team.did_key,
+            visibility="private",
+        )
+    except RegistryError as error:
+        if error.status_code != 409:
+            raise
+    return team
 
 
-async def _request(store, registry, controller, operation, **parameters):
-    return await registry.controller_request(
-        parse_controller_request(
-            {"operation": operation, "domain": controller.domain, **parameters}
-        ),
-        controllers={"controller": controller},
-        signer=_operator(store),
-    )
-
-
-async def publish_organisation(store, registry, teams):
-    """Publish ``teams`` ({name: [operations]}); the first one is the admin team."""
-    root = store.descriptor()
-    for name in teams:
-        try:
-            team = store.descriptor(team=name)
-        except Refused:
-            team = store.create_team_key(name)
-            await _request(
-                store,
-                registry,
-                root,
-                "team_register",
-                name=name,
-                display_name=name,
-                team_did_key=team.did_key,
-                visibility="private",
-            )
-    record = {
+def organisation_record(holder, teams):
+    """The record of ``teams`` ({name: [operations]}), the first the admin team."""
+    domain = holder.store.descriptor().domain
+    return {
         "v": 1,
-        "domain": root.domain,
-        "issuer": registry.registry_url,
+        "domain": domain,
+        "issuer": holder.registry.registry_url,
         "definition_commit": None,
         "every_agent_answers_to_a_person": True,
-        "admin_team_id": f"{next(iter(teams))}:{root.domain}",
+        "admin_team_id": f"{next(iter(teams))}:{domain}",
         "teams": [
             {
-                "team_id": f"{name}:{root.domain}",
+                "team_id": f"{name}:{domain}",
                 "machine_ids": [],
                 "permanent_agents": [],
                 "operations": list(operations),
@@ -77,102 +68,90 @@ async def publish_organisation(store, registry, teams):
             for name, operations in teams.items()
         ],
     }
-    with store._connection() as db, db:
+
+
+def issue_person(holder, person, key):
+    """An issued person's ID certificate, as an accepted invitation signs it."""
+    with holder.store._connection() as db, db:
         db.execute("BEGIN IMMEDIATE")
-        signature = store._sign(
-            db,
-            root,
-            organisation_record_signing_bytes(record, domain=root.domain),
-            operation="fixture_organisation_record",
-            actor="fixture-operator",
-        )
-    await _request(
-        store,
-        registry,
-        root,
-        "namespace_update",
-        organisation_record={
-            "record": record,
-            "signature": base64.urlsafe_b64encode(signature).rstrip(b"=").decode(),
-        },
+        return holder._issue_person_certificate(db, person, key, actor=OPERATOR)
+
+
+async def publish_organisation(store, registry, teams):
+    """Publish ``teams`` ({name: [operations]}); the first one is the admin team."""
+    holder = _holder(store, registry)
+    for name in teams:
+        await found_team(holder, name)
+    await _publish_organisation(
+        holder, organisation_record(holder, teams), actor=OPERATOR
     )
 
 
-async def admit_person(store, registry, team_name, *, person, key, alias):
+async def admit_person(store, registry, team_name, *, person, key, alias, address=None):
     """Sign and register ``person``'s certificate of ``team_name``; its header."""
-    team = store.descriptor(team=team_name)
+    holder, team = _holder(store, registry), store.descriptor(team=team_name)
+    fields = {
+        "version": 1,
+        "certificate_id": str(uuid4()),
+        "team_id": f"{team.team}:{team.domain}",
+        "team_did_key": team.did_key,
+        "member_did_key": key,
+        "member_did_aw": person,
+        "alias": alias,
+        "identity_scope": "global",
+        "issued_at": datetime.now(UTC)
+        .isoformat(timespec="seconds")
+        .replace("+00:00", "Z"),
+    }
+    if address is not None:
+        fields["member_address"] = address
     certificate = await sign_controller_object(
         parse_controller_object(
             {
                 "operation": "team_certificate_issue",
                 "domain": team.domain,
                 "name": team.team,
-                "certificate": {
-                    "version": 1,
-                    "certificate_id": str(uuid4()),
-                    "team_id": f"{team_name}:{team.domain}",
-                    "team_did_key": team.did_key,
-                    "member_did_key": key,
-                    "member_did_aw": person,
-                    "alias": alias,
-                    "identity_scope": "global",
-                    "issued_at": _now(),
-                },
+                "certificate": fields,
             }
         ),
         controller=team,
-        signer=_operator(store),
+        signer=lambda context: store.sign_controller(context, actor=OPERATOR),
     )
-    header = certificate["encoded_certificate"]
-    await _request(
-        store,
-        registry,
+    await holder._controller(
         team,
         "certificate_register",
-        name=team_name,
-        certificate=header,
+        actor=OPERATOR,
+        name=team.team,
+        certificate=certificate["encoded_certificate"],
     )
-    return header
+    return certificate["encoded_certificate"]
 
 
 async def revoke_certificate(store, registry, team_name, certificate_id):
-    await _request(
-        store,
-        registry,
+    await _holder(store, registry)._controller(
         store.descriptor(team=team_name),
         "certificate_revoke",
+        actor=OPERATOR,
         name=team_name,
         certificate_id=certificate_id,
     )
 
 
 async def _main(state, registry_origin, instruction):
-    """One provisioning act from another process (the client's test world).
+    """The file a person registers, for the client's test world.
 
-    ``instruction`` is JSON: {"teams": [names], "operations": {name: [...]}}
-    publishes, the first team the admin team, and
-    {"admit": {"team", "person", "key", "alias"}} prints the certificate header.
+    ``instruction`` is JSON {"issue": {"person", "key"}}: the namespace is
+    registered if it is not, and the issued certificate's file is printed.
     """
     store = KeyStore.open(state)
     async with aclosing(RegistryClient(registry_origin)) as registry:
-        if "teams" in instruction:
-            operations = instruction.get("operations", {})
-            await publish_organisation(
-                store,
-                registry,
-                {name: operations.get(name, []) for name in instruction["teams"]},
+        holder, root = _holder(store, registry), store.descriptor()
+        if await registry.get_namespace_fresh(root.domain) is None:
+            await holder._controller(
+                root, "namespace_register", actor=OPERATOR, controller_did=root.did_key
             )
-        if "admit" in instruction:
-            print(await admit_person(store, registry, **_admit(instruction["admit"])))
-
-
-def _admit(value):
-    return {
-        "team_name": value["team"],
-        "person": value["person"],
-        "key": value["key"],
-        "alias": value["alias"],
-    }
+        issue = instruction["issue"]
+        print(json.dumps(issue_person(holder, issue["person"], issue["key"])))
 
 
 if __name__ == "__main__":

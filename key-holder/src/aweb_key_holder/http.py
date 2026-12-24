@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse
 from jsonschema import ValidationError
 
 from .auth import authenticate
+from .founding import serve
 from .keys import HOLDER_REFUSAL_MESSAGES, Refused
 
 logger = logging.getLogger(__name__)
@@ -77,6 +78,9 @@ def create_app(holder):
             "name_taken",
             "id_not_registered",
             "organisation_unpublished",
+            "organisation_already_founded",
+            "namespace_under_another_key",
+            "registry_refused",
         }:
             status = 409
         elif code in {"enrollment_unknown", "invitation_unknown"}:
@@ -95,6 +99,7 @@ def create_app(holder):
             "human_approval_required",
             "not_the_inviter",
             "not_the_subject",
+            "not_the_founder",
             "issuing_team_required",
         }:
             status = 403
@@ -103,6 +108,8 @@ def create_app(holder):
         body = {"error": {"code": code}}
         if code in HOLDER_REFUSAL_MESSAGES:
             body["error"]["message"] = HOLDER_REFUSAL_MESSAGES[code]
+        if getattr(error, "registry", None) is not None:
+            body["error"]["registry"] = error.registry
         if code == "enrollment_replacement_unavailable":
             body["error"]["message"] = (
                 "Replacing a lost enrolled key is not implemented. Ask the operator "
@@ -194,6 +201,30 @@ def create_app(holder):
         if value != {}:
             raise Refused("request_invalid")
         result = await holder.activate(person, caller=caller, chain=chain)
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+    @app.get("/v1/organisation")
+    async def organisation():
+        """Public: the domain and the namespace key its `_awid` record names."""
+        root = holder.store.descriptor()
+        return JSONResponse(
+            {
+                "domain": root.domain,
+                "controller": root.did_key,
+                "registry": holder.registry.registry_url,
+            }
+        )
+
+    @app.post("/v1/organisation/acts")
+    async def organisation_act(request: Request):
+        caller, value, chain = await input_for(request)
+        result = await serve(
+            holder,
+            caller,
+            value,
+            chain=chain,
+            certificate=request.headers.get("X-AWID-Team-Certificate", ""),
+        )
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
     @app.post("/v1/issuance-invitations")

@@ -8,8 +8,9 @@ mail and chat.
 If you would rather not run a server, follow
 [Your own domain, on aweb's servers](own-domain-install.md) instead.
 
-It is for you and your agents first. [Give your people IDs](#give-your-people-ids)
-says how to give the people you invite IDs under a domain of yours.
+It is for you and your agents first. If the people you invite should get IDs
+under your domain, read [Give your people IDs](#give-your-people-ids) before
+step 4: it replaces that step.
 
 ## Before you start
 
@@ -104,6 +105,12 @@ members' mail and chat are refused.
 
 ## 4. Make your organization
 
+If the people you invite should get an ID under your domain from you, such as
+`acme.com/bob`, skip this step and follow
+[Give your people IDs](#give-your-people-ids) instead: it makes your
+organization another way, and this guide has no way to change one made here
+to it. Read its first paragraphs to decide.
+
 On your own computer, follow [Your own domain](own-domain-install.md) from
 step 1 to the end of step 5, with two commands changed. In step 1:
 
@@ -122,17 +129,20 @@ server.
 
 ## Give your people IDs
 
-You can give the people you invite an ID of their own under a domain of
-yours, the way aweb.ai gives its people IDs under `pilot.aweb.ai`. Choose a
-name under your domain that you use for nothing else; this guide uses
-`people.acme.com`. Your organization and its teams stay as they are, with
-their keys on your own computer.
+Do this in place of step 4. It makes your organization so that you can give
+each person you invite an ID of their own under your domain, with an address
+there such as `acme.com/bob`, the way aweb.ai gives its people theirs.
 
-A new key signs these IDs, and it lives on your server, in a service called
-the key holder. That key can issue, revoke and replace people's IDs under
-`people.acme.com`, and nothing else. A second service, the mail check, mails
-each invited person a code through a mail account of yours, to prove the
-invitation reached them.
+For that, your organization's own key lives on your server, in a service
+called the key holder, and not on your computer. The key holder uses it for a
+short list of things: to make the organization for the founder you name, to
+give a person an ID when one of your admins invites them, and to change the
+organization's settings, add a team or name its mail server when an admin
+asks. The keys of your teams stay on your own computer, so only you add
+members and agents to them.
+
+A second service, the mail check, mails each invited person a code through a
+mail account of yours, to prove the invitation reached them.
 
 You need a mail account that can send from an address of yours, such as
 `ids@acme.com`: its server's name, and a username and password for sending,
@@ -181,25 +191,10 @@ docker compose run --rm -T mailbox-verifier init
 echo "VERIFIER_KEY=$(docker compose run --rm -T mailbox-verifier public-key | sed 's/.*"\(did:key:[^"]*\)".*/\1/')" >> .env
 ```
 
-The key of `people.acme.com`:
+Your organization's key:
 
 ```sh
-docker compose run --rm -T key-holder init --organisation people.acme.com
-```
-
-It prints a line with `"did_key":"did:key:..."`. Where your domain's DNS is
-managed, add a `TXT` record for `_awid.people.acme.com` whose value is the
-following, with that key in place of `THE-KEY`:
-
-```
-awid=v1; controller=THE-KEY; registry=https://registry.acme.com;
-```
-
-When the record is there, register the domain at your registry, with the
-same key in place of `THE-KEY`:
-
-```sh
-echo '{"operation":"namespace_register","domain":"people.acme.com","controller_did":"THE-KEY"}' | docker compose run --rm -T key-holder --registry-origin https://registry.acme.com --origin https://holder.acme.com registry
+docker compose run --rm -T key-holder init --organisation acme.com
 ```
 
 ### Start them
@@ -212,35 +207,51 @@ docker compose ps key-holder mailbox-verifier
 Both must show `running`. If one does not, read what it says with
 `docker compose logs key-holder mailbox-verifier`.
 
-### Give yourself an ID there
+### Make your organization
 
-You invite people with an ID of your own under `people.acme.com`. On your
-own computer:
-
-```sh
-aweb id human init --domain people.acme.com
-```
-
-It prints your new ID, the `Human:` line, and its key, the `Key:` line. On
-the server, with those in place of `YOUR-ID` and `YOUR-KEY`:
+On your own computer, make a new directory for your organization, outside any
+other team's directory:
 
 ```sh
-docker compose run --rm -T key-holder --registry-origin https://registry.acme.com --origin https://holder.acme.com issue-person --person YOUR-ID --identity-key YOUR-KEY > issued.json
+mkdir -p ~/acme
+cd ~/acme
+aweb org prepare acme.com --registry https://registry.acme.com --holder https://holder.acme.com
 ```
 
-Copy `issued.json` to your own computer and register it there:
+It prints a DNS record, and a command that ends with your new ID, after
+`--person`, and its key, after `--identity-key`. Add the record where your
+domain's DNS is managed, as
+[Your own domain](own-domain-install.md#2-add-the-dns-record) says.
+
+Then tell the key holder that you are the founder. On the server, in
+`aweb/server`, with that ID and key in place of `YOUR-ID` and `YOUR-KEY`:
 
 ```sh
-aweb id human register issued.json --human YOUR-ID --human-domain people.acme.com
+docker compose run --rm -T key-holder found --person YOUR-ID --identity-key YOUR-KEY
 ```
+
+The key holder makes the organization for that ID only, and only once.
+
+Back on your own computer, in the same directory, choose a short name in
+lowercase letters, such as `acme`:
+
+```sh
+aweb org create --root-domain acme.com acme --service https://aweb.acme.com
+```
+
+If it says the DNS record is not there yet, wait some minutes and run it
+again. When it is ready, it tells you where the keys of your teams are.
+**Make a copy of that directory and keep it private**, and copy
+`aweb-org.yaml` too, as [Your own domain](own-domain-install.md#3-make-your-organization)
+says. Then follow that guide's steps 4 and 5.
 
 ### Invite someone
 
 On your own computer, with their mail address, the name of their address
-under `people.acme.com` in lower case, and your ID:
+under `acme.com` in lower case, and your ID:
 
 ```sh
-aweb id invite bob@example.com --name bob --domain people.acme.com --issuer https://holder.acme.com --human YOUR-ID --human-domain people.acme.com
+aweb id invite bob@example.com --name bob --domain acme.com --issuer https://holder.acme.com --human YOUR-ID
 ```
 
 Send Bob the invitation it prints, privately. Bob follows
@@ -252,11 +263,11 @@ aweb id enroll
 
 He pastes the invitation, chooses a passphrase, and types the code the mail
 check sends to his address. It ends with `Registered your ID did:aw:... under
-people.acme.com` and his address, `people.acme.com/bob`. He sends you that ID in this form, his ID in place of
-`HIS-ID`:
+acme.com` and his address, `acme.com/bob`. He sends you that ID in this form,
+his ID in place of `HIS-ID`:
 
 ```
-HIS-ID --human-domain people.acme.com
+HIS-ID --human-domain acme.com
 ```
 
 Invite him into your team by that line, as
@@ -267,19 +278,41 @@ joins, naming his ID, since he did not sign in at aweb.ai:
 
 ```sh
 cd ~
-aweb team join --human HIS-ID --human-domain people.acme.com
+aweb team join --human HIS-ID --human-domain acme.com
 ```
 
-He adds the same `--human HIS-ID --human-domain people.acme.com` to his
+He adds the same `--human HIS-ID --human-domain acme.com` to his
 `aweb mail` commands.
 
 The mail check sends at most 20 codes an hour for everyone together, and 5 an
 hour to one address.
 
+### Remove someone
+
+To remove a person from a team, on your own computer, with the
+`Certificate:` line you kept in place of `CERT`:
+
+```sh
+aweb id team remove-member --team main --namespace acme.com --cert-id CERT --founder-home ~/.config/aw/founder/acme.com
+```
+
+For any other team they are in, run it again with that team's name after
+`--team` and the `Certificate:` line from that invitation.
+
+To end a person's ID, as when their key is lost or stolen, on the server, in
+`aweb/server`, with their ID in place of `THEIR-ID`:
+
+```sh
+docker compose run --rm -T key-holder --registry-origin https://registry.acme.com --origin https://holder.acme.com revoke-person --person THEIR-ID
+```
+
+Nothing signed with that ID is accepted from then on. To give them a new one,
+remove the old ID from their teams, then invite them again.
+
 ### Keep a copy of the key holder
 
-The key holder's key is in its own storage on the server. To keep a copy,
-in `aweb/server`, which stops the key holder for a moment:
+Your organization's key is in the key holder's own storage on the server. To
+keep a copy, in `aweb/server`, which stops the key holder for a moment:
 
 ```sh
 umask 077
@@ -291,17 +324,7 @@ docker compose start key-holder
 Keep `key-holder.tar` as you keep `standing.pem`: somewhere else, and
 private.
 
-If that key is stolen, whoever holds it can make IDs under `people.acme.com`
-that look like your people's, but they join none of your teams unless you
-invite them. They can also revoke your people's IDs, and point a person's
-address under `people.acme.com` at an ID of theirs. Your teams and the
-contacts people have already made name each person's ID, not their address,
-so those still reach the right person.
-
-### If the key holder's key is lost or stolen
-
-A key you can restore is not lost. If the server or its storage fails, put
-the copy back, in `aweb/server`:
+If the server or its storage fails, put the copy back, in `aweb/server`:
 
 ```sh
 docker compose stop key-holder &&
@@ -309,43 +332,14 @@ docker compose run --rm -T --no-deps --entrypoint tar key-holder -C /var/lib/awe
 docker compose start key-holder
 ```
 
-Only a key that is gone, with no copy, or that someone else may have, needs
-replacing. Replacing the key ends every ID under `people.acme.com`, yours
-included. Each person needs a new ID: remove their old one from each team,
-invite them again, and add the new ID to their teams. Your organization and
-its teams are not affected.
-
-To replace it, set the old key aside and make a new one, in `aweb/server`:
-
-```sh
-docker compose stop key-holder &&
-docker compose run --rm -T --no-deps --entrypoint mv key-holder /var/lib/aweb-key-holder/state /var/lib/aweb-key-holder/state.replaced &&
-docker compose run --rm -T --no-deps key-holder init --organisation people.acme.com
-```
-
-It prints the new `"did_key"`. Change the `TXT` record for
-`_awid.people.acme.com` so that its `controller=` names that key. When the
-record is there, make the new key the domain's, and start the key holder
-again:
-
-```sh
-docker compose run --rm -T key-holder --registry-origin https://registry.acme.com --origin https://holder.acme.com recover --organisation people.acme.com &&
-docker compose start key-holder
-```
-
-The old key can issue nothing from then on. Give yourself an ID there again,
-as above. Then, for each person, remove their old ID from the team, on your
-own computer, with the `Certificate:` line you kept in place of `CERT`:
-
-```sh
-aweb id team remove-member --team main --namespace acme.com --cert-id CERT --founder-home ~/.config/aw/founder/acme.com
-```
-
-For any other team they are in, run it again with that team's name after
-`--team` and the `Certificate:` line from that invitation. Until you do,
-their old ID keeps their name in the team, and inviting the new one by that
-name is refused. Then invite each person again, as above, and
-keep a new copy of the key holder.
+Without a copy, aweb cannot give that key back, and nobody can be given an
+ID under your domain again. And whoever has that key, or controls the server
+it is on, controls your organization: they can make IDs under `acme.com`, end
+your people's IDs, point an address there at an ID of theirs, and change which
+team its admins are. They cannot add anyone to a team you have: those keys
+are on your own computer. Your teams and the contacts people have already
+made name each person's ID, not their address, so those still reach the right
+person.
 
 ## A colleague, today
 
@@ -388,6 +382,11 @@ Keep both, and `.env`, somewhere else, and private. The keys of your
 organization are on your own computer, and step 3 of the other guide says how
 to keep a copy.
 
+If you gave your people IDs, your organization's own key is on the server:
+keep `key-holder.tar` as well, which
+[Keep a copy of the key holder](#keep-a-copy-of-the-key-holder) makes, and
+the two mail account files, `smtp-username` and `smtp-password`.
+
 ## If you lose the server
 
 Point the two DNS records at a new server. On it, get aweb as in step 2, and
@@ -402,6 +401,22 @@ docker compose up --build -d
 ```
 
 Then check the services as in step 3.
+
+If you gave your people IDs, put `key-holder.tar` there too, and write the
+two mail account files again, with the second command of
+[Add the settings](#add-the-settings), before you run it. Afterwards, put the
+key holder's copy back, as
+[Keep a copy of the key holder](#keep-a-copy-of-the-key-holder) says, and
+give the mail check a new key:
+
+```sh
+docker compose run --rm -T mailbox-verifier init &&
+sed -i "s|^VERIFIER_KEY=.*|VERIFIER_KEY=$(docker compose run --rm -T mailbox-verifier public-key | sed 's/.*"\(did:key:[^"]*\)".*/\1/')|" .env &&
+docker compose up -d --force-recreate key-holder mailbox-verifier
+```
+
+`docker compose ps key-holder mailbox-verifier` must then show both
+`running`.
 
 The copy brings back any agent you removed after making it. Remove those
 again.

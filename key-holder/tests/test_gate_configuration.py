@@ -5,6 +5,7 @@ from approval_service.grading import EnrollmentGrading
 from aweb_key_holder.enrollment import Holder
 from aweb_key_holder.keys import KeyStore, Refused
 from older_store import older_store
+from aweb_key_holder.founding import founder_certificate, name_founder
 
 
 def approved_store(directory):
@@ -59,7 +60,7 @@ def test_approved_database_requires_explicit_configured_migration(tmp_path):
     assert reopened.descriptor() == descriptor
     assert reopened.audit()[0]["operation"] == "human_approval_change"
     with reopened._connection() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 8
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 9
         assert "human_issuance" not in {
             row[1] for row in db.execute("PRAGMA table_info(configuration)")
         }
@@ -208,11 +209,12 @@ def test_effect_in_older_source_less_process_cannot_disable_applied_requirement(
         origin="https://holder.example",
         human_approval_config=path,
     )
-    before = store.audit()
     _, public = generate_keypair()
     key = did_from_public_key(public)
+    name_founder(old, stable_id_from_did_key(key), key)
+    before = store.audit()
     with pytest.raises(Refused, match="human_approval_source_required"):
-        old.issue_person_certificate(stable_id_from_did_key(key), key)
+        founder_certificate(old, stable_id_from_did_key(key), key)
     assert store.audit() == before
 
 
