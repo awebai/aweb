@@ -12068,7 +12068,7 @@ function retireSteps(root, name, o, found, at) {
     try { recordStop(found.home, null); } catch { /* see above */ }
     try { execFileSync("tmux", [...tmux, "kill-window", "-t", `=${runtimeSession}:=${runtimeWindow}`], { stdio: ["ignore", "pipe", "pipe"] }); } catch { /* verify the effect below */ }
     try {
-      const windows = execFileSync("tmux", [...tmux, "list-windows", "-t", runtimeSession, "-F", "#{window_name}"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).split("\n").filter(Boolean);
+      const windows = execFileSync("tmux", [...tmux, "list-windows", "-t", `=${runtimeSession}`, "-F", "#{window_name}"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).split("\n").filter(Boolean);
       if (windows.includes(runtimeWindow)) throw new Error(`tmux window ${runtimeSession}:${runtimeWindow} is still running`);
     } catch (e) {
       const detail = String(e.stderr ?? e.message ?? "").trim();

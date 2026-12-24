@@ -91,7 +91,7 @@ func countUnreadMail(ctx context.Context, c messaging, personID func() string) (
 	var conversations []string
 	_, err := walkUnreadRows(ctx, c.Client, 0, func(msg awid.InboxMessage) bool {
 		count++
-		if awid.StoredRowEncrypted(msg.ContentMode, msg.MessageVersion, msg.Encrypted) || threadLineKey(msg.Body) == "" || personID == nil {
+		if awid.StoredRowEncrypted(msg.ContentMode, msg.MessageVersion, msg.Encrypted) || rowLineKey(msg) == "" || personID == nil {
 			return true
 		}
 		if !resolved {

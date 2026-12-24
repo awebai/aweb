@@ -48,6 +48,8 @@ def managed_inputs_changed(root, base):
     native = Path("cli/go/aweb/cmd/aweb")
     inputs = {native / name for name in NATIVE_OVERLAY_FILES}
     inputs.update(fixture / name for name in ("build.py", "entry.go", "managed.go"))
+    # The companion signs app requests with this native package.
+    grantapps = Path("cli/go/aweb/internal/grantapps")
     inputs.update(
         Path(name)
         for name in (
@@ -60,7 +62,11 @@ def managed_inputs_changed(root, base):
     legacy = Path("cli/go/cmd/aw")
     for item in changes.stdout.split(b"\0"):
         path = Path(os.fsdecode(item))
-        if path in inputs or (path.parent == legacy and legacy_overlay_file(path)):
+        if (
+            path in inputs
+            or path.parent == grantapps
+            or (path.parent == legacy and legacy_overlay_file(path))
+        ):
             return True
     return False
 
@@ -111,6 +117,9 @@ def main():
     parser.add_argument("--out", type=Path)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--managed-helper", type=Path)
+    # The private fixture entry, which reads its owner binding on stdin, for
+    # the real-stack tests of cmd/aweb.
+    mode.add_argument("--private-helper", type=Path)
     mode.add_argument("--managed-inputs-changed-since", metavar="BASE")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[4]
@@ -131,6 +140,14 @@ def main():
                 args.managed_helper.resolve(),
                 Path(tmp) / "overlay.json",
                 managed=True,
+            )
+        return
+    if args.private_helper is not None:
+        if args.base_pair is not None or args.out is not None:
+            parser.error("--private-helper builds only the companion")
+        with tempfile.TemporaryDirectory(prefix="aweb-custody-compiler-") as tmp:
+            build_helper(
+                module, args.private_helper.resolve(), Path(tmp) / "overlay.json"
             )
         return
     if args.base_pair is None or args.out is None:

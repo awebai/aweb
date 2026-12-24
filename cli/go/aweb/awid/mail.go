@@ -55,6 +55,12 @@ type SendMessageRequest struct {
 	// ThreadAct is what the mail does in its thread; only a plain mail that
 	// this client signs carries one.
 	ThreadAct *ThreadAct `json:"-"`
+	// ThreadLine is a fact of the thread that the mail states, under the same
+	// rule, with its body saying it (ThreadLine.BodyLine). Nil: the line that
+	// the body says (ThreadLineOfBody), when the mail is plain, this identity
+	// signs it, and it has no act. An encrypted mail carries none: its line
+	// would be a fact the service could read.
+	ThreadLine *ThreadLine `json:"-"`
 
 	NewConversation bool `json:"new_conversation,omitempty"`
 
@@ -200,6 +206,15 @@ func (c *Client) sendMessage(ctx context.Context, req *SendMessageRequest, ident
 	if payload.ThreadAct != nil && (!payload.ThreadAct.Valid() || payload.EncryptE2EE || !c.canSignMessages()) {
 		return nil, errors.New("aweb: a thread act is sent only in a plain mail this identity signs; nothing was sent")
 	}
+	signsLine := payload.ThreadAct == nil && !payload.EncryptE2EE && c.canSignMessages()
+	if payload.ThreadLine != nil && (!signsLine || !payload.ThreadLine.Valid() || !payload.ThreadLine.AgreesWithBody(payload.Body)) {
+		return nil, errors.New("aweb: a thread line is sent only in a plain mail this identity signs, with no thread act, and with the body saying it; nothing was sent")
+	}
+	if payload.ThreadLine == nil && signsLine {
+		if line, ok := ThreadLineOfBody(payload.Body); ok {
+			payload.ThreadLine = &line
+		}
+	}
 	// A chosen message ID is for a mail that replaces its live drafts: a
 	// plain mail that this identity signs. Anything else would send the mail
 	// under another ID, and the drafts would stay.
@@ -247,6 +262,7 @@ func (c *Client) sendMessage(ctx context.Context, req *SendMessageRequest, ident
 		Body:                          payload.Body,
 		ConversationID:                strings.TrimSpace(payload.ConversationID),
 		ThreadAct:                     payload.ThreadAct,
+		ThreadLine:                    payload.ThreadLine,
 		ChosenMessageID:               chosenMessageID,
 		RequireRecipientBinding:       strings.TrimSpace(payload.ToAddress) != "" && c.requireRecipientBinding,
 		AllowStoredRouteGlobalBinding: initialConversationID != "" && !payload.NewConversation,
@@ -302,7 +318,7 @@ func (c *Client) VerifyManagedMailConversation(ctx context.Context, out *InboxRe
 	if strings.TrimSpace(conversationID) == "" {
 		return nil, errors.New("aweb: managed mail verification requires the requested conversation ID")
 	}
-	return c.normalizeMailRows(ctx, out, conversationID, false)
+	return c.normalizeMailRows(ctx, out, conversationID, true, false)
 }
 
 func (c *Client) prepareE2EEMail(ctx context.Context, payload *SendMessageRequest, identityTarget bool, initialConversationID string, hasRecipient bool) error {
@@ -464,7 +480,7 @@ func (c *Client) MailReplyRecipient(ctx context.Context, source InboxMessage) (E
 		return E2EERecipientKey{}, errors.New("cannot reply: resolved address does not match the source sender identity")
 	}
 	if identity.EncryptionKey == nil {
-		return E2EERecipientKey{}, errors.New("recipient has no published E2E encryption key; ask them to run `aw id encryption-key setup` before replying")
+		return E2EERecipientKey{}, errors.New("recipient has no published E2E encryption key; ask them to publish one (`aweb id encryption-key setup`, or their own client's equivalent) before replying")
 	}
 	if err := VerifyEncryptionKeyAssertion(identity.EncryptionKey, identity.DID, identity.StableID, time.Now()); err != nil {
 		return E2EERecipientKey{}, fmt.Errorf("cannot reply: recipient encryption key is invalid: %w", err)
@@ -897,27 +913,50 @@ func (c *Client) ListConversationsWithParams(ctx context.Context, params Convers
 		return nil, err
 	}
 	for i := range out.Conversations {
-		item := &out.Conversations[i]
-		for _, mails := range []**[]InboxMessage{&item.StateEvidence, &item.ThreadLines} {
-			if *mails == nil {
-				continue
-			}
-			if !params.StateEvidence {
-				*mails = nil
-				continue
-			}
-			evidence := &InboxResponse{Messages: **mails}
-			c.markAuthenticatedSenderMessages(evidence)
-			if _, err := c.normalizeMailRows(ctx, evidence, "", true); err != nil {
-				if ctx.Err() != nil {
-					return nil, ctx.Err()
-				}
-				// Evidence that cannot be checked is none: the thread is read.
-				*mails = nil
-			}
+		if err := c.checkConversationEvidence(ctx, &out.Conversations[i], params.StateEvidence); err != nil {
+			return nil, err
 		}
 	}
 	return &out, nil
+}
+
+// GetConversation is one conversation's item, as the list gives it, by its
+// conversation ID, chat session ID or legacy message ID. A caller that is no
+// participant gets the same 404 conversation_not_found as an unknown ID.
+// stateEvidence keeps the verified state evidence and thread lines.
+func (c *Client) GetConversation(ctx context.Context, id string, stateEvidence bool) (*ConversationItem, error) {
+	var out ConversationItem
+	if err := c.Get(ctx, "/v1/conversations/"+urlPathEscape(strings.TrimSpace(id)), &out); err != nil {
+		return nil, err
+	}
+	if err := c.checkConversationEvidence(ctx, &out, stateEvidence); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// checkConversationEvidence verifies an item's carried mails as received
+// mail of the item's conversation, or drops them when not asked for.
+func (c *Client) checkConversationEvidence(ctx context.Context, item *ConversationItem, keep bool) error {
+	for _, mails := range []**[]InboxMessage{&item.StateEvidence, &item.ThreadLines} {
+		if *mails == nil {
+			continue
+		}
+		if !keep {
+			*mails = nil
+			continue
+		}
+		evidence := &InboxResponse{Messages: **mails}
+		c.markAuthenticatedSenderMessages(evidence)
+		if _, err := c.normalizeMailRows(ctx, evidence, strings.TrimSpace(item.ConversationID), false, true); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			// Evidence that cannot be checked is none: the thread is read.
+			*mails = nil
+		}
+	}
+	return nil
 }
 
 type InboxParams struct {
@@ -969,7 +1008,7 @@ func (c *Client) MailConversationWithParams(ctx context.Context, p MailConversat
 		return nil, err
 	}
 	c.markAuthenticatedSenderMessages(&out)
-	return c.normalizeMailRows(ctx, &out, "", p.KeepUndecryptable)
+	return c.normalizeMailRows(ctx, &out, conversationID, false, p.KeepUndecryptable)
 }
 
 // Message returns one exact message when the authenticated identity is either
@@ -1017,7 +1056,7 @@ func (c *Client) Inbox(ctx context.Context, p InboxParams) (*InboxResponse, erro
 	if err := c.Get(ctx, path, &out); err != nil {
 		return nil, err
 	}
-	return c.normalizeMailRows(ctx, &out, "", p.KeepUndecryptable)
+	return c.normalizeMailRows(ctx, &out, "", false, p.KeepUndecryptable)
 }
 
 func (c *Client) markAuthenticatedSenderMessages(out *InboxResponse) {
@@ -1032,10 +1071,13 @@ func (c *Client) markAuthenticatedSenderMessages(out *InboxResponse) {
 }
 
 func (c *Client) normalizeInboxResponse(ctx context.Context, out *InboxResponse) (*InboxResponse, error) {
-	return c.normalizeMailRows(ctx, out, "", false)
+	return c.normalizeMailRows(ctx, out, "", false, false)
 }
 
-func (c *Client) normalizeMailRows(ctx context.Context, out *InboxResponse, managedConversationID string, keepUndecryptable bool) (*InboxResponse, error) {
+// normalizeMailRows verifies the rows of one read. conversationID is the
+// thread the reader asked for, empty when it asked for none; managed says the
+// rows come from the managed bridge, which opens encrypted mail itself.
+func (c *Client) normalizeMailRows(ctx context.Context, out *InboxResponse, conversationID string, managed, keepUndecryptable bool) (*InboxResponse, error) {
 	if out == nil {
 		return out, nil
 	}
@@ -1044,14 +1086,14 @@ func (c *Client) normalizeMailRows(ctx context.Context, out *InboxResponse, mana
 		m := &out.Messages[i]
 		r := receivedMailMessage(m)
 		r.keepUndecryptable = keepUndecryptable
-		if managedConversationID != "" {
-			r.requestedConversationID = managedConversationID
+		r.requestedConversationID = conversationID
+		if managed {
 			r.providerDecryptable = &m.Decryptable
 		}
 		if err := c.verifyReceived(ctx, &r); err != nil {
 			return nil, err
 		}
-		if managedConversationID != "" && r.isEncrypted() && !r.status.Trusted() {
+		if managed && r.isEncrypted() && !r.status.Trusted() {
 			r.subject, r.body = "", ""
 		}
 		r.applyToMail(m)

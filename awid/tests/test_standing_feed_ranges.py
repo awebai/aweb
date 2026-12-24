@@ -14,7 +14,7 @@ from awid.signing import canonical_json_bytes
 from awid_service import standing_feed
 from conftest import controller_keypair, send_controller_request
 from rotation_race_harness import _blocked_backend
-from test_attestation_record_routes import register_certificate
+from test_team_server_rotation import register_certificate
 from test_standing_feed_transactions import (
     _APPEND_LOCK,
     _install_append_pause,
