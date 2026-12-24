@@ -41,17 +41,28 @@ type organisationCoordinates struct {
 		ID string `json:"did_aw"`
 	} `json:"first_admin"`
 	WaitingOn *string `json:"waiting_on"`
+	// Founder is the state of the creator's own ID, for a creation that
+	// issues it: pending, then issued with the organisation's response to
+	// the creator's request.
+	Founder *struct {
+		State    string `json:"state"`
+		Response string `json:"response_b64url"`
+	} `json:"founder"`
 }
 
 type organisationOriginal struct {
-	Version            int    `json:"v"`
-	Domain             string `json:"domain"`
-	CreatorID          string `json:"creator_id"`
-	CreatorKey         string `json:"creator_key"`
-	Registry           string `json:"registry_origin"`
-	Accepted           bool   `json:"accepted"`
-	InstructionStarted bool   `json:"instruction_started"`
-	ProofRequested     bool   `json:"proof_requested"`
+	Version    int    `json:"v"`
+	Domain     string `json:"domain"`
+	CreatorID  string `json:"creator_id"`
+	CreatorKey string `json:"creator_key"`
+	Registry   string `json:"registry_origin"`
+	Accepted   bool   `json:"accepted"`
+	// Signed records that the creator's registered ID signed the
+	// instruction, for a creation that issued that ID: the signature the
+	// service keeps as the creator's on their admission.
+	Signed             bool `json:"signed,omitempty"`
+	InstructionStarted bool `json:"instruction_started"`
+	ProofRequested     bool `json:"proof_requested"`
 	// MemberName is the creator's name in the organisation's teams, as the
 	// instruction gave it: every retry gives the same one. An original
 	// instructed without a name makes no first team.
@@ -387,10 +398,63 @@ func (p *Profile) verifyOrganisation(ctx context.Context, coordinates organisati
 	return record, nil
 }
 
-// CreateOrganisation never creates/re-parents a person. The exact currently
-// bound original signs the account instruction and its own membership reads.
+// instruct sends the creation's instruction: the slug, the creator's name in
+// the organisation's teams and, for a creation that issues the creator's ID,
+// their request for it. Every sending has the same body. Before the ID
+// exists it is signed by the sign-in's key alone; after, as the registered
+// ID.
+func (p *Profile) instruct(ctx context.Context, path, slug, domain string, original *organisationOriginal) error {
+	instruction := map[string]any{"slug": slug, "name": original.MemberName}
+	if p.state.Domain == domain {
+		instruction["request_b64url"] = base64.RawURLEncoding.EncodeToString(p.state.Request)
+	}
+	var accepted struct {
+		Domain string `json:"domain"`
+		State  string `json:"state"`
+	}
+	if err := p.do(ctx, http.MethodPost, path, instruction, p.state.Registered, &accepted); err != nil {
+		return err
+	}
+	if accepted.Domain != domain || accepted.State != "creating" {
+		return refusal("organisation_coordinates_conflict", "The creation answer changed the selected domain or state; retain the original request.")
+	}
+	return nil
+}
+
+// founderResponse is the organisation's response to the creator's request
+// for their ID, once the service has it.
+func founderResponse(c organisationCoordinates, domain string) ([]byte, error) {
+	if c.Domain != domain {
+		return nil, refusal("organisation_coordinates_conflict", "The service returned another organisation. Keep the original account and creation state.")
+	}
+	if c.State == "frozen" {
+		return nil, refusal("organisation_frozen", "The organisation is frozen. Keep its original keys and ask its operator to resolve the recorded conflict.")
+	}
+	if c.Founder == nil || c.Founder.State == "pending" {
+		return nil, &Error{Status: 202, Code: "organisation_pending", Message: "The organisation is still issuing your ID. Resume the same command."}
+	}
+	if c.Founder.State != "issued" || c.Founder.Response == "" {
+		return nil, refusal("organisation_state_invalid", "The service returned an unknown state for your ID; keep the original request and ask its operator to check it.")
+	}
+	// The exchange caps request and response files at one shared bound
+	// (id_certificate_request.go).
+	if len(c.Founder.Response) > base64.RawURLEncoding.EncodedLen(awid.IDCertificateRequestMaxBytes) {
+		return nil, fmt.Errorf("issued response exceeds the original-byte bound")
+	}
+	raw, err := base64.RawURLEncoding.Strict().DecodeString(c.Founder.Response)
+	if err != nil {
+		return nil, fmt.Errorf("issued response is not unpadded base64url: %w", err)
+	}
+	return raw, nil
+}
+
+// CreateOrganisation makes the organisation slug as the account's person.
+// An account with no ID gets it here: its first organisation issues the
+// creator's ID, for the key this sign-in made, and the creator registers it
+// and signs the same instruction again as that ID. A person who has one
+// signs the instruction once. It never re-parents a person.
 func (p *Profile) CreateOrganisation(ctx context.Context, slug, directory, memberName string, proveHuman bool) (orgcreate.Result, error) {
-	result := orgcreate.Result{Status: "pending", Name: slug, FounderID: p.ID(), FounderKey: p.Key(), FounderChain: p.state.Chain, Registry: p.state.Registry, CreationGrade: "unproved"}
+	result := orgcreate.Result{Status: "pending", Name: slug, FounderID: p.ID(), FounderKey: p.Key(), Registry: p.state.Registry, CreationGrade: "unproved"}
 	if err := p.requireOwnedKey(); err != nil {
 		return result, err
 	}
@@ -406,8 +470,18 @@ func (p *Profile) CreateOrganisation(ctx context.Context, slug, directory, membe
 			return result, err
 		}
 	}
-	if _, err := p.Status(ctx); err != nil {
+	if err := p.refresh(ctx); err != nil {
 		return result, err
+	}
+	if p.Held() != nil {
+		return result, refusal("service_custody", "The service holds your key, so nothing on this machine can sign as you: make your organization in the browser, at "+p.state.Origin+".")
+	}
+	if p.state.Person != nil {
+		if err := p.CurrentIdentity(ctx); err != nil {
+			return result, err
+		}
+	} else if p.state.Domain != "" && p.state.Domain != domain {
+		return result, refusal("founding_in_progress", "Your ID is being issued by "+p.state.Domain+", the organization you began first. Finish that one before making another.")
 	}
 	original, err := p.loadOrganisation(domain)
 	if err != nil {
@@ -426,50 +500,45 @@ func (p *Profile) CreateOrganisation(ctx context.Context, slug, directory, membe
 	if !asked {
 		memberName, _, _ = strings.Cut(p.state.Address, "@")
 		memberName = orgcreate.MemberName(memberName)
-	} else if name, ok := agentinvitation.GlobalName(memberName); ok {
-		memberName = name
-	} else {
-		return result, refusal("member_name_invalid", "--member-name must start with a letter or digit, and hold only letters, digits, underscores and hyphens.")
+	} else if name, ok := agentinvitation.GlobalName(memberName); !ok || name != memberName {
+		return result, refusal("member_name_invalid", "--member-name must start with a lowercase letter or a digit, and hold only lowercase letters, digits, underscores and hyphens.")
 	}
 	path, err := p.sessionPath("/organizations")
 	if err != nil {
 		return result, err
 	}
+	pending := &Error{Status: 202, Code: "organisation_pending", Message: "The original organisation instruction is accepted. Run this same create to resume its current verification."}
 	var coordinates organisationCoordinates
-	err = p.do(ctx, http.MethodGet, path+"/"+domain, nil, true, &coordinates)
+	err = p.do(ctx, http.MethodGet, path+"/"+domain, nil, p.state.Registered, &coordinates)
 	if isCode(err, "organisation_unknown") && !original.Accepted {
-		// The service has nothing of an instruction that gave no name.
 		if original.MemberName == "" {
 			original.MemberName = memberName
+		}
+		if p.state.Person == nil && !p.state.Registered {
+			if err := p.founderRequest(domain); err != nil {
+				return result, err
+			}
 		}
 		original.InstructionStarted = true
 		if err := p.saveOrganisation(original); err != nil {
 			return result, err
 		}
-		instruction := map[string]any{"slug": slug}
-		if original.MemberName != "" {
-			instruction["name"] = original.MemberName
-		}
-		var accepted struct {
-			Domain string `json:"domain"`
-			State  string `json:"state"`
-		}
-		if err := p.do(ctx, http.MethodPost, path, instruction, true, &accepted); err != nil {
+		if err := p.instruct(ctx, path, slug, domain, original); err != nil {
+			if isCode(err, "slug_taken") || isCode(err, "slug_invalid") {
+				// No organisation of that name will issue this ID.
+				if e := p.forgetFounderRequest(); e != nil {
+					return result, e
+				}
+			}
 			return result, err
-		}
-		if accepted.Domain != domain || accepted.State != "creating" {
-			return result, refusal("organisation_coordinates_conflict", "The creation answer changed the selected domain or state; retain the original request.")
 		}
 		original.Accepted = true
 		if err := p.saveOrganisation(original); err != nil {
 			return result, err
 		}
-		return result, &Error{Status: 202, Code: "organisation_pending", Message: "The original organisation instruction is accepted. Run this same create to resume its current verification."}
+		return result, pending
 	}
 	if err != nil {
-		return result, err
-	}
-	if err := p.checkCoordinates(coordinates, domain); err != nil {
 		return result, err
 	}
 	if !original.Accepted {
@@ -477,6 +546,41 @@ func (p *Profile) CreateOrganisation(ctx context.Context, slug, directory, membe
 		if err := p.saveOrganisation(original); err != nil {
 			return result, err
 		}
+	}
+	if p.state.Domain == domain && !original.Signed {
+		// This creation issues the creator's ID: take the organisation's
+		// response, register the ID, and sign the same instruction as it.
+		if !p.state.Registered {
+			response, err := founderResponse(coordinates, domain)
+			if err != nil {
+				return result, err
+			}
+			if err := p.registerFounder(ctx, response); err != nil {
+				return result, err
+			}
+		}
+		if err := p.instruct(ctx, path, slug, domain, original); err != nil {
+			return result, err
+		}
+		original.Signed = true
+		if err := p.saveOrganisation(original); err != nil {
+			return result, err
+		}
+		if err := p.refresh(ctx); err != nil {
+			return result, err
+		}
+		if p.state.Person == nil {
+			return result, refusal("no_bound_person", "The service did not take your new ID as this account's; nothing was selected. Run the same command again.")
+		}
+		return result, pending
+	}
+	result.FounderChain = p.state.Chain
+	// The person is the one in use from here on, unless somebody else is.
+	if result.Selection, err = personlocal.SelectForCompletion(p.Selection()); err != nil {
+		return result, err
+	}
+	if err := p.checkCoordinates(coordinates, domain); err != nil {
+		return result, err
 	}
 	if coordinates.State == "frozen" {
 		return result, refusal("organisation_frozen", "The organisation is frozen. Keep its original keys and ask its operator to resolve the recorded conflict.")
@@ -501,7 +605,7 @@ func (p *Profile) CreateOrganisation(ctx context.Context, slug, directory, membe
 	}
 	// The first team is the one the creator acts in from now on.
 	for _, certificate := range memberships {
-		if err := personlocal.InstallMembership(p.ID(), p.state.IssuerDomain, p.Key(), p.state.Registry, original.Registry, certificate.Team, p.state.Chain, certificate, certificate == original.MainCertificate); err != nil {
+		if err := personlocal.InstallMembership(p.ID(), p.state.Domain, p.Key(), p.state.Registry, original.Registry, certificate.Team, p.state.Chain, certificate, certificate == original.MainCertificate); err != nil {
 			return result, err
 		}
 	}
@@ -517,7 +621,7 @@ func (p *Profile) CreateOrganisation(ctx context.Context, slug, directory, membe
 		}
 	}
 	for _, certificate := range memberships {
-		if err := personlocal.CheckInstalledMembership(p.ID(), p.state.IssuerDomain, p.Key(), p.state.Registry, original.Registry, certificate.Team, p.state.Chain, certificate); err != nil {
+		if err := personlocal.CheckInstalledMembership(p.ID(), p.state.Domain, p.Key(), p.state.Registry, original.Registry, certificate.Team, p.state.Chain, certificate); err != nil {
 			return result, err
 		}
 	}
