@@ -51,6 +51,7 @@ import { lockedPackageRef } from "./packages.mjs";
 import { teamLabelProblem } from "./workspace.mjs";
 import { MAX_INSTANCE_NAME, slug } from "./core.mjs";
 import { writeThroughPrivateFile } from "./write-through-private-file.mjs";
+import { clientCommand } from "./framework-pair.mjs";
 
 export const TRIGGER_API = 1;
 export const TRIGGER_SOURCES = Object.freeze(["github.pull_request"]);
@@ -734,7 +735,7 @@ export async function pollSource(ws, id, { ctx = null, remoteOptions, deadline =
   if (e.invalid || !e.definition) throw triggerError(e.invalid?.code || "E_TRIGGER_INVALID", `${e.id}: ${e.invalid?.message || "no valid definition"}`, { details: { id: e.id, ...(e.invalid?.field ? { field: e.invalid.field } : {}) } });
   const def = runDef(e);
   const source = parseSource(def.on.source);
-  if (!source) throw triggerError("E_BAD_ARGS", `${e.id} watches ${def.on.source}, the built-in source: trigger poll runs a capability's source (oats trigger test ${e.id} shows what it would fire)`, { details: { id: e.id, source: def.on.source } });
+  if (!source) throw triggerError("E_BAD_ARGS", `${e.id} watches ${def.on.source}, the built-in source: trigger poll runs a capability's source (${clientCommand()} trigger test ${e.id} shows what it would fire)`, { details: { id: e.id, source: def.on.source } });
   const answer = await runSource(ws, def, { remoteOptions, host: ctx?.host?.name ?? null, deadline, clock, run, runSource: asked, verb: "poll", runsOn: e.runsOn ?? null });
   return { triggerApi: TRIGGER_API, id: e.id, source, ...answer };
 }
@@ -1262,7 +1263,7 @@ export function ghCredential(text, ok) {
     if (/Active account:\s*true/.test(line) && last) active ??= last;
   }
   const hit = active ?? first;
-  if (!hit) return { account: null, credentialSource: "unknown", reachesHostTimer: null, note: "gh did not say where its credential comes from; run `oats trigger test` from the host timer's environment to be sure the tick can poll" };
+  if (!hit) return { account: null, credentialSource: "unknown", reachesHostTimer: null, note: `gh did not say where its credential comes from; run \`${clientCommand()} trigger test\` from the host timer's environment to be sure the tick can poll` };
   const env = ENV_TOKENS.find((v) => hit.raw === v);
   if (env) return { account: hit.account, credentialSource: `env:${env}`, reachesHostTimer: false, note: `gh authenticates with ${env} from this shell's environment; the host timer (\`oats schedule tick --host\`) runs with its own environment, which does not carry it, so its polls will fail. Log gh in with \`gh auth login\` (keyring or config file), which the timer reaches.` };
   if (hit.raw === "keyring") return { account: hit.account, credentialSource: "keyring", reachesHostTimer: true, note: "gh uses the system keyring; the host timer runs in your user session and reaches it" };

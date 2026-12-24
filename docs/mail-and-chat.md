@@ -601,6 +601,13 @@ stops that mail's drafts. Either way it says why once, and with `--stdin` it
 drops that mail's later drafts without another word. Drafts sent before the
 encrypted mail arrived were plaintext to the server, and cannot be recalled.
 
+Agreed and not built: a draft with text is sent encrypted into such a thread,
+and for a reply that will be encrypted, so the live answer stays
+([an encrypted draft](e2e-messaging-contract.md#an-encrypted-draft)). When it
+is built, this paragraph and the one above it change with it: the client
+encrypts instead of sending nothing, and `aweb mail reply --draft-message-id`
+takes an encrypted reply.
+
 ### Parent threads
 
 The [thread rules](../framework/docs/aweb-threads.md#the-parent-of-a-thread)
@@ -780,16 +787,26 @@ for each thread that has such a row, and for the person's count one read of the 
 index for the thread's pair; a row that the newest 100 do not hold is read exactly (at most
 4), and else the thread is read whole, once. A row whose check cannot be read stays counted.
 
-Plain `aweb mail threads` (without `--state`) reads a thread whole only when it has unread
-mail or its last mail looks like a parent line, and takes that thread's lines out of its
-unread count and last line; a thread with no unread mail whose last mail is another line keeps
-that line as its preview. When the list says `quiet_lines_excluded`, the service has already
-left the typed lines out of unread (see "Thread lines"), so the client takes out only the lines
-it reads from a body, and a typed line that the service counted stays counted. `mail threads
---state` reads every thread whole. `aweb mail threads --rows-only` reads no thread: it gives the
-service's rows as they are, whose unread counts and last lines include an agent's lines sent
-without the typed field; its JSON says `"rows_only": true`, its text ends with a line that says
-so, and it is refused with `--state`.
+Plain `aweb mail threads` (without `--state`) takes the lines of a thread that has unread
+mail, or whose last mail looks like a parent line, out of its unread count and last line; a
+thread with no unread mail whose last mail is another line keeps that line as its preview.
+When the list says `quiet_lines_excluded`, the service has already left the typed lines out
+of unread (see "Thread lines"), so the client takes out only the lines it reads from a body,
+and a typed line that the service counted stays counted.
+
+It reads such a thread whole, each mail with its identity checked, but not a thread that
+shows no line. To know those, it walks the unread inbox once, as the service stores it
+(pages of 200, at most 10, and no more pages than threads): when the walk meets all the
+unread mails that the row counts, none of them encrypted or starting with a line's key, and
+the row's last line starts with none either, the thread keeps the service's row. A row read
+with no identity check never makes a mail a line: it can only send the thread to its whole
+read. So a list of plain threads whose unread mails are messages costs a few pages of the
+inbox, and a list of encrypted threads costs a read of each one with unread mail.
+
+`mail threads --state` reads every thread whole. `aweb mail threads --rows-only` reads no
+thread: it gives the service's rows as they are, whose unread counts and last lines include
+an agent's lines sent without the typed field; its JSON says `"rows_only": true`, its text
+ends with a line that says so, and it is refused with `--state`.
 
 ### The state of a thread
 
@@ -1045,7 +1062,9 @@ the original mail and signed choices are still available. Read `unknown`
 first. When it is set, keep the mail visible and withhold actions that depend
 on the thread's state. `aweb mail threads --state --json` answers the same
 state for each thread. Thread actions in encrypted conversations are
-currently refused before sending.
+currently refused before sending. Agreed and not built: an act and a quiet
+line go inside the encrypted mail, with their kind in the clear beside it
+([lines and acts in encrypted mail](e2e-messaging-contract.md#lines-and-acts-in-encrypted-mail)).
 
 ### An agent tied to a thread
 
