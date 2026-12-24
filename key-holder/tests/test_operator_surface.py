@@ -27,7 +27,7 @@ def test_retired_operator_commands_are_not_accepted(command, tmp_path):
     assert "invalid choice" in result.stderr
 
 
-@pytest.mark.parametrize("command", ["bootstrap", "issue-person"])
+@pytest.mark.parametrize("command", ["bootstrap", "found"])
 def test_live_private_issuance_commands_remain_available(command, tmp_path):
     result = subprocess.run(
         [
