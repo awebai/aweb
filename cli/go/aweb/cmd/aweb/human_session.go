@@ -232,19 +232,26 @@ func newHumanSigningSession(rec *awconfig.HumanRecord, store awid.HumanKeyStore,
 // and never yields the key.
 func newSelectedSigningSession(rec *awconfig.HumanRecord, signer founderauth.PersonSigner, output io.Writer) *humanSigningSession {
 	h := &humanSigningSession{record: rec, output: output, release: signer.Close, name: rec.StableID}
+	// whileOpen keeps the custody for one use of it. It is taken under keyMu
+	// while the session is open, so close, which marks it closed under keyMu,
+	// then waits for this use before release.
+	whileOpen := func() (done func(), err error) {
+		h.keyMu.Lock()
+		defer h.keyMu.Unlock()
+		if h.closed {
+			return nil, fmt.Errorf("human command has ended")
+		}
+		h.inFlight.RLock()
+		return h.inFlight.RUnlock, nil
+	}
 	h.sign = func(payload []byte, description string) (string, []byte, error) {
 		h.signMu.Lock()
 		defer h.signMu.Unlock()
-		h.keyMu.Lock()
-		if h.closed {
-			h.keyMu.Unlock()
-			return "", nil, fmt.Errorf("human command has ended")
+		done, err := whileOpen()
+		if err != nil {
+			return "", nil, err
 		}
-		// Taken under keyMu while the session is open, so close, which marks
-		// it closed under keyMu, then waits for this signature before release.
-		h.inFlight.RLock()
-		h.keyMu.Unlock()
-		defer h.inFlight.RUnlock()
+		defer done()
 		if !h.told {
 			if _, err := fmt.Fprintf(h.output, "Signing as %s: %s.\n", h.name, h.operation); err != nil {
 				return "", nil, err
@@ -254,14 +261,11 @@ func newSelectedSigningSession(rec *awconfig.HumanRecord, signer founderauth.Per
 		return signer.Sign(payload, description)
 	}
 	h.encryptionKey = func(counter uint32) (*ecdh.PrivateKey, error) {
-		h.keyMu.Lock()
-		if h.closed {
-			h.keyMu.Unlock()
-			return nil, fmt.Errorf("human command has ended")
+		done, err := whileOpen()
+		if err != nil {
+			return nil, err
 		}
-		h.inFlight.RLock()
-		h.keyMu.Unlock()
-		defer h.inFlight.RUnlock()
+		defer done()
 		return signer.EncryptionKey(counter)
 	}
 	return h

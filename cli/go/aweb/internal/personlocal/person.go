@@ -5,6 +5,7 @@ package personlocal
 import (
 	"context"
 	"crypto/ecdh"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
@@ -29,6 +31,45 @@ type PersonSigner struct {
 	// (awid.DerivePersonEncryptionKey).
 	EncryptionKey func(counter uint32) (*ecdh.PrivateKey, error)
 	Close         func()
+}
+
+// HoldKey makes s sign, and derive the person's encryption keys, with the key
+// that its holder keeps. Each use runs only while the command goes on (ctx,
+// and ended, which the holder sets under mu when it closes), after match has
+// accepted the person's record again; key is read under mu, at the use.
+func (s *PersonSigner) HoldKey(ctx context.Context, mu *sync.Mutex, ended *bool, match func() error, key func() ed25519.PrivateKey) {
+	over := func() bool { return *ended || ctx.Err() != nil }
+	withKey := func(use func(ed25519.PrivateKey) error) error {
+		mu.Lock()
+		done := over()
+		mu.Unlock()
+		if done {
+			return fmt.Errorf("the selected-person command has ended")
+		}
+		if err := match(); err != nil {
+			return err
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if over() {
+			return fmt.Errorf("the selected-person command has ended")
+		}
+		return use(key())
+	}
+	s.Sign = func(raw []byte, description string) (did string, signature []byte, err error) {
+		err = withKey(func(key ed25519.PrivateKey) error {
+			did, signature, err = awid.KeySigner(key)(raw)
+			return err
+		})
+		return did, signature, err
+	}
+	s.EncryptionKey = func(counter uint32) (derived *ecdh.PrivateKey, err error) {
+		err = withKey(func(key ed25519.PrivateKey) error {
+			derived, err = awid.DerivePersonEncryptionKey(key, counter)
+			return err
+		})
+		return derived, err
+	}
 }
 
 // ErrNoSelection identifies a missing selected-person directory or reference.
