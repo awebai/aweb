@@ -15,7 +15,8 @@ identifies the signing key. Custody and human attribution require their own
 
 The current AWID team key authorizes an [owner act](../owner-act.md). A BYOT
 owner signs with their controller key. A custodian who holds that key signs
-only after the owner's own interactive step-up. Binding activation can send
+only on the owner's own confirmation of that exact act, as
+[Who signs](../owner-act.md#who-signs) sets out. Binding activation can send
 sensitive activity to a new destination, so installation and member authority
 are insufficient. Production activation also requires an owner act because
 it lets an app contribute records to the log.

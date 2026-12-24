@@ -19,6 +19,7 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/appmanifest"
 	"github.com/awebai/aw/aweb/internal/atomicfile"
+	"github.com/awebai/aw/aweb/internal/grantapps"
 	"github.com/awebai/aw/aweb/internal/pathpreflight"
 	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/spf13/cobra"
@@ -263,7 +264,7 @@ func installManifestApp(cmd *cobra.Command, home standinghome.Home, source strin
 	if update != "" && name != update {
 		return usage("app_manifest_mismatch: update returned a different app id")
 	}
-	origin, err := canonicalAppOrigin(manifest.App.Origin)
+	origin, err := grantapps.CanonicalOrigin(manifest.App.Origin)
 	if err != nil {
 		return err
 	}
@@ -515,16 +516,6 @@ func reservedRootCommandNames(root *cobra.Command) map[string]bool {
 	return reserved
 }
 
-// appInstallationReceipt is aw's (cli/go/cmd/aw/app_events.go:86-93).
-type appInstallationReceipt struct {
-	InstallationID string   `json:"installation_id"`
-	Generation     int64    `json:"generation"`
-	State          string   `json:"state"`
-	Digest         string   `json:"digest"`
-	OriginVerified bool     `json:"origin_verified"`
-	GrantedScopes  []string `json:"granted_scopes"`
-}
-
 // registerAppInstallation is aw's registerManifestEvents
 // (cli/go/cmd/aw/app_events.go:20-75) on the home's standing team client.
 // It reads the team's current installation, confirms the fetched digest and
@@ -536,7 +527,7 @@ type appInstallationReceipt struct {
 // current installation is not one.
 func registerAppInstallation(ctx context.Context, client *aweb.Client, home string, service standinghome.Service, resolved *appmanifest.Resolved, fetchedDigest string, previous, next *pluginProvenance, update bool, selectedScopes []string, approvedInstallationID string) (bool, error) {
 	manifest := resolved.Manifest
-	var current appInstallationReceipt
+	var current grantapps.Installation
 	var expected *int64
 	err := client.Get(ctx, "/v1/apps/"+url.PathEscape(manifest.App.ID)+"/installation?team_id="+url.QueryEscape(service.Team), &current)
 	if err != nil {
