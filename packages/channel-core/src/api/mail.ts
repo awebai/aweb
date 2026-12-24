@@ -1,7 +1,7 @@
 import type { APIClient } from "./client.js";
 import type { MessageEnvelope, VerificationStatus } from "../identity/signing.js";
 import type { ReplacementAnnouncement, RotationAnnouncement, SenderMembership } from "../identity/trust.js";
-import { isEncryptedMessage } from "../identity/encrypted.js";
+import { messageRowForm } from "../identity/encrypted.js";
 import { signedMailDisplayMatches, type ReaderIdentity } from "../identity/signed_display.js";
 import {
   signedPayloadConversationStatus,
@@ -69,7 +69,8 @@ export async function fetchInbox(
   for (const msg of resp.messages) {
     try {
       msg.verification_error = false;
-      if (!displayMatchesSignedClaims(msg, reader)) {
+      const form = messageRowForm(msg);
+      if (form === "refused" || (form === "plaintext" && !displayMatchesSignedClaims(msg, reader))) {
         // The response is left as received: signed metadata is not projected
         // over fields the signature does not cover.
         msg.projected_from_did = msg.from_did;
@@ -95,7 +96,7 @@ export async function fetchInbox(
 }
 
 function displayMatchesSignedClaims(msg: InboxMessage, reader: ReaderIdentity): boolean {
-  if (!msg.signed_payload || isEncryptedMessage(msg)) return true;
+  if (!msg.signed_payload) return true;
   return signedMailDisplayMatches(msg.signed_payload, {
     type: "mail",
     body: msg.body,

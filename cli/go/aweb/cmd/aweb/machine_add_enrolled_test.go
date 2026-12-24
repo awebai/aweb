@@ -269,7 +269,7 @@ func TestARentedMachineIsAddedWithNobodyAtItsTerminal(t *testing.T) {
 	}
 	otherwise("at another registry", strings.Replace(document, w.person.Person.RegistryURL, "https://registry.elsewhere.example", 1), "machine_registry")
 	recorded("fed another registry", "")
-	record := filepath.Join(root, standinghome.ActServiceFile)
+	record := standinghome.BesidePath(root, standinghome.ActServiceFile)
 	kept, err := os.ReadFile(record)
 	if err != nil {
 		t.Fatal(err)

@@ -3879,6 +3879,13 @@ function signedPayloadConversationStatus(signedPayload, conversationID) {
 function isEncryptedMessage(msg) {
   return msg.content_mode === "encrypted_v2" || msg.message_version === 2 || msg.encrypted_envelope != null;
 }
+function messageRowForm(msg) {
+  if (!isEncryptedMessage(msg)) return "plaintext";
+  return msg.content_mode === "encrypted_v2" && !msg.signed_payload && !msg.signature ? "encrypted" : "refused";
+}
+function wasOpened(decrypted) {
+  return !!decrypted && typeof decrypted.body === "string" && decrypted.verification_status !== "failed";
+}
 function object(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("expected object");
   return value;
@@ -4034,7 +4041,8 @@ async function fetchInbox(client, unreadOnly = true, limit = 50, messageID, log 
   for (const msg of resp.messages) {
     try {
       msg.verification_error = false;
-      if (!displayMatchesSignedClaims(msg, reader)) {
+      const form = messageRowForm(msg);
+      if (form === "refused" || form === "plaintext" && !displayMatchesSignedClaims(msg, reader)) {
         msg.projected_from_did = msg.from_did;
         msg.verification_status = "failed";
         continue;
@@ -4056,7 +4064,7 @@ async function fetchInbox(client, unreadOnly = true, limit = 50, messageID, log 
   return resp.messages;
 }
 function displayMatchesSignedClaims(msg, reader) {
-  if (!msg.signed_payload || isEncryptedMessage(msg)) return true;
+  if (!msg.signed_payload) return true;
   return signedMailDisplayMatches(msg.signed_payload, {
     type: "mail",
     body: msg.body,
@@ -4149,7 +4157,8 @@ async function fetchHistory(client, sessionId, unreadOnly = false, limit = 50, m
       continue;
     }
     msg.conversation_id = sessionId;
-    if (!displayMatchesSignedClaims2(msg)) {
+    const form = messageRowForm(msg);
+    if (form === "refused" || form === "plaintext" && !displayMatchesSignedClaims2(msg)) {
       msg.conversation_id = rowConversation;
       msg.projected_from_did = msg.from_did;
       msg.verification_status = "failed";
@@ -4161,7 +4170,7 @@ async function fetchHistory(client, sessionId, unreadOnly = false, limit = 50, m
   return resp.messages;
 }
 function displayMatchesSignedClaims2(msg) {
-  if (!msg.signed_payload || isEncryptedMessage(msg)) return true;
+  if (!msg.signed_payload) return true;
   return signedDisplayMatches(msg.signed_payload, {
     type: "chat",
     body: msg.body,
@@ -10968,7 +10977,8 @@ function decryptionProof(message) {
     from_address: message.from_address,
     to_did: message.to_did,
     to_stable_id: message.to_stable_id,
-    encrypted_envelope: message.encrypted_envelope
+    encrypted_envelope: message.encrypted_envelope,
+    verification_status: message.verification_status
   };
 }
 
@@ -11759,13 +11769,12 @@ async function normalizeMessageTrust(options, msg, trustAddress, verificationAdd
   return options.trust.normalizeResolvedTrust(...args, resolvedMetadata);
 }
 async function resolveMailForDelivery(options, msg) {
-  if (!isEncryptedMessage(msg)) return true;
+  const form = messageRowForm(msg);
+  if (form !== "encrypted") return form === "plaintext";
   if (!options.localDecrypt?.mailMessage) return false;
   try {
     const decrypted = await options.localDecrypt.mailMessage(msg.message_id);
-    if (!decrypted || typeof decrypted.body !== "string") {
-      return false;
-    }
+    if (!wasOpened(decrypted)) return false;
     const authenticated = await verifyDecryptedMessage(msg, decrypted, "mail", msg.conversation_id, options.self);
     msg.verification_status = authenticated ? "verified" : "unverified";
     if (authenticated) {
@@ -11781,13 +11790,12 @@ async function resolveMailForDelivery(options, msg) {
   }
 }
 async function resolveChatForDelivery(options, sessionID, msg) {
-  if (!isEncryptedMessage(msg)) return true;
+  const form = messageRowForm(msg);
+  if (form !== "encrypted") return form === "plaintext";
   if (!options.localDecrypt?.chatMessage) return false;
   try {
     const decrypted = await options.localDecrypt.chatMessage(sessionID, msg.message_id);
-    if (!decrypted || typeof decrypted.body !== "string") {
-      return false;
-    }
+    if (!wasOpened(decrypted)) return false;
     const authenticated = await verifyDecryptedMessage(msg, decrypted, "chat", sessionID, options.self);
     msg.verification_status = authenticated ? "verified" : "unverified";
     if (authenticated) {

@@ -242,6 +242,7 @@ func verifyStreamMessage(ctx context.Context, client *awid.Client, sessionID str
 	ev.FromAddress, ev.ToAddress = m.FromAddress, m.ToAddress
 	ev.Body = m.Body
 	ev.Attachments, ev.AttachmentsAvailable = m.Attachments, m.AttachmentsAvailable
+	ev.Encrypted, ev.Signature, ev.SignedPayload = m.Encrypted, m.Signature, m.SignedPayload
 	ev.VerificationStatus, ev.IsContact = m.VerificationStatus, m.IsContact
 	return nil
 }

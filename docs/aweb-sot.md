@@ -2296,6 +2296,8 @@ AWEB_REDIS_URL=redis://localhost:6379/0
 AWEB_PRESENCE_TTL_SECONDS=1800
 AWEB_DATABASE_USES_TRANSACTION_POOLER=false
 AWEB_DATABASE_STATEMENT_CACHE_SIZE=
+AWEB_DATABASE_MIN_CONNECTIONS=
+AWEB_DATABASE_MAX_CONNECTIONS=
 
 # How long an app may reuse its grant answer (1-60 seconds)
 AWEB_APP_GRANT_MAX_AGE_SECONDS=60
@@ -2309,6 +2311,18 @@ file that holds the whole URL instead (never both); `AWEB_DATABASE_USES_TRANSACT
 falls back to `DATABASE_USES_TRANSACTION_POOLER`, and
 `AWEB_DATABASE_STATEMENT_CACHE_SIZE` falls back to
 `DATABASE_STATEMENT_CACHE_SIZE`.
+
+`AWEB_DATABASE_MIN_CONNECTIONS` and `AWEB_DATABASE_MAX_CONNECTIONS` size the
+standalone server's database pool (min at least 0, max at least 1), and change
+only the pool size, not the statement cache or `search_path`. An embedded
+server borrows its host's pool and reads neither.
+
+- On a direct connection the pool uses pgdbm's defaults (10 and 20) for a side
+  left unset, and the minimum must not exceed the maximum after that: a
+  maximum below 10 needs a minimum too, and a minimum above 20 needs a maximum.
+- With the transaction pooler the defaults are 1 and 5. A maximum above 5 is
+  cut to 5, and a minimum above the resulting maximum is cut to it, so either
+  side can be set alone.
 
 ---
 

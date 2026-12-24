@@ -59,14 +59,24 @@ esac
 
 const fakeLoginctl = "#!/bin/sh\necho Linger=no\n"
 
-// wakeServiceWorld is a bound release and the stand-in managers, and a way
-// to take the service of the HOME the test then sets.
+// wakeServiceWorld is a bound release, the stand-in managers and harnesses,
+// and a way to take the service of the HOME the test then sets.
 func wakeServiceWorld(t *testing.T, ctx context.Context) func(goos string) wakeservice.Service {
 	t.Helper()
 	bin, framework := releaseLayout(t, ctx, "/usr/bin/false")
 	tools := canonicalDir(t)
 	for name, script := range map[string]string{"launchctl": fakeLaunchctl, "systemctl": fakeSystemctl, "loginctl": fakeLoginctl} {
 		writeFileMode(t, filepath.Join(tools, name), script, 0o755)
+	}
+	// The machine has each harness it signs in, whatever this host has.
+	harness, err := filepath.Abs(filepath.Join("testdata", "harness-standin", "standin.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name := range harnessSignIns {
+		if err := os.Symlink(harness, filepath.Join(tools, name)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	t.Setenv("PATH", tools+string(filepath.ListSeparator)+os.Getenv("PATH"))
 	for _, name := range []string{"OATS_INSTANCE_HOME", "OATS_HOME", "XDG_CONFIG_HOME"} {
