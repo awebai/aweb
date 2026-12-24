@@ -15,6 +15,8 @@ The launcher sets two variables in Pi's environment:
 - `AWEB_STANDING_CLIENT`: the absolute path of the seat's bound `aweb` executable. The extension runs exactly this file. It never searches `PATH` and never falls back to `aw`.
 - `AWEB_STANDING_IDENTITY_HOME`: the seat. Every command the extension runs uses this seat; the client checks its service binding.
 
+A launcher that loads its own copy of this extension (`pi --extension <file>`) also sets `AWEB_STANDING_PI_EXTENSION` to that file. Pi loads that copy and every copy its settings install, and a seat has one stream, so only the named copy serves the seat and any other copy registers nothing. Your other Pi extensions are unaffected.
+
 The launcher contract is in [docs/design/aweb-cli.md, section 2.1 "Two clients and two homes per seat"](../../docs/design/aweb-cli.md#21-two-clients-and-two-homes-per-seat). The machine side is in [docs/design/oats-machine-identity.md, section 4](../../docs/design/oats-machine-identity.md#4-starting-an-agent-on-the-machine). Neither is an install walkthrough.
 
 ### When the seat is missing or not ready
