@@ -174,24 +174,34 @@ asked for which call.
 Custody then, in order:
 
 1. Verifies the session proof and admits the grant: the grant is active and
-   names that session key, team and subject, and the timestamp and audience
-   are fresh. A failure is the admission refusal, with its own code.
+   names that session key, team and subject, the audience matches, and the
+   timestamp is fresh. A failure is the admission refusal, with its own code.
 2. Loads the grant's snapshot. A missing snapshot or an app missing from it is
    `app_tool_denied`; an unreadable snapshot is `app_tool_policy_unavailable`;
    a snapshot for another team is `grant_team_mismatch`.
 3. Checks the app's snapshot installation against the team's live
-   installation: none recorded is `app_installation_required`, none live or a
-   different one is `app_installation_changed`. Both name the approval command.
+   installation, read without a cache:
+   - no installation recorded in the snapshot is `app_installation_required`;
+   - no live installation (404), or one that is not `active`, not
+     origin-verified, has no id or has a generation below 1, is
+     `app_installation_inactive`;
+   - a server that cannot be reached or answers 503 is
+     `app_installation_unavailable`, with its `Retry-After` as a hint only;
+   - a different live `installation_id` is `app_installation_changed`.
+   Each names the approval command.
 4. Reserves the nonce for that grant, session and digest. A repeat of the same
    request returns the first result; a reused nonce with another digest is
    refused.
 5. Finds the verb among the snapshot's tools. A missing tool, or one whose
-   `auth` is `none`, is `app_tool_denied`.
+   `auth` is `none`, is `app_tool_denied`; a snapshot that declares the verb
+   twice is `app_tool_policy_unavailable`. A raw body that is not valid base64
+   is `bad_request`.
 6. Interprets the call itself, from the snapshot's copy of that one tool and
-   the worker's arguments, with the same interpreter as a resident call. An
-   unsafe path parameter, a call the manifest cannot map, or a target whose
-   origin differs from the snapshot's origin or is a prohibited origin is
-   `app_request_not_allowed`.
+   the worker's arguments, with the same interpreter as a resident call. A
+   tool its invocation context refuses, or an interpreted request whose `auth`
+   is `none`, is `app_tool_denied`. An unsafe path parameter, a call the
+   manifest cannot map, or a target whose origin differs from the snapshot's
+   origin or is a prohibited origin is `app_request_not_allowed`.
 7. Signs the result with the resident's key and returns the exact method, URL,
    body and headers to send. A signing failure is `app_request_sign_failed`.
 
@@ -211,38 +221,18 @@ The envelope follows the tool's `auth`:
   in the snapshot, re-interpreted as in step 6. It is the one identity-auth
   payload custody signs, and custody builds it itself.
 
-### File tools
-
-A manifest version 5 tool with `body.mode` `file`
-(the large-file contract of aweb-aeke, aweb PR #722) can carry up to
-64 MiB, more than a custody request holds. For such a tool the worker sends
-no raw body. It sends a `file` object instead, with the file's `sha256` (64
-lowercase hex), `length` (an integer) and `content_type`. The object is part of
-the signed request digest; a request with both `file` and `raw_body` is
-`bad_request`.
-
-Custody checks the claims against the snapshot's tool: the tool's mode is
-`file`, `content_type` is byte-equal to one of its `content_types`, and
-`length` is at most its `max_bytes`. Any failure is `app_request_not_allowed`.
-Custody then signs `body_sha256`, `body_length` and `body_content_type` from the
-claims, and returns `Content-Length`, `Content-Type` and `Expect:
-100-continue` with an empty body. It never reads the file. The worker streams
-the file itself; a file that does not match its claims is the app's refusal,
-`body_digest_mismatch` or `body_length_mismatch`.
-
-Custody advertises file claims as `sign_app_request_file.v1`. A worker sends a
-`file` object only to a custody that lists it, and otherwise refuses the call
-with `custody_upgrade_required` before any request. A custody without it
-refuses an unknown `file` field as `bad_request`.
+A manifest version 5 file tool is signed from its digest, length and type
+claims, never its bytes. That part of the contract follows the large-file
+contract (aweb-aeke) once it lands.
 
 ### Vectors
 
 A new file `custody-app-sign-v1` in `docs/vectors` freezes, with fixed keys and
 a fixed clock:
 
-- the session proof's digest for a request without and with `file`;
-- the method, URL, body and signed payload custody returns for a team tool, a
-  version 4 identity tool and a version 5 file tool;
+- the session proof's digest for a request;
+- the method, URL, body and signed payload custody returns for a team tool and
+  a version 4 identity tool;
 - one case per refusal above, each refused before any app request.
 
 The custody port in the `aweb` client generates them; they are frozen by a
