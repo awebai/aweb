@@ -1,1 +1,0 @@
-- `aweb channel stdio` and the wake runner mark a mail or chat message they decrypted with `encrypted="true"` and `decrypted="true"`. One that could not be decrypted keeps `encrypted="true"` and `decrypted="false"`. Before, a decrypted message looked like a plain one, so a reader that answered it (the stream bridge) could send plaintext drafts into an encrypted thread.

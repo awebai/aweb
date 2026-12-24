@@ -1,1 +1,0 @@
-- A continued chat send reads its recipients' identity, policy, liveness, person check and inbound mode once per phase for all recipients, so the statements a send runs no longer grow with the session's participants (16 at 2, 20 and 200 participants, down from 178 at 20 and 1,798 at 200); every per-recipient decision and refusal is unchanged (aweb-aegq.4.23).
