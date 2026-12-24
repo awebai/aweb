@@ -579,8 +579,7 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 	after(first)
 	// The held mails are read again after mailSyncRetryInitial, and after
 	// twice the last wait each time that a retry printed none, up to
-	// mailSyncRetryMax: the waits of awid.WatchMailChanges for the
-	// same mails.
+	// mailSyncRetryMax.
 	var heldDue <-chan time.Time
 	heldWait := mailSyncRetryInitial
 	retryHeld := func() {
