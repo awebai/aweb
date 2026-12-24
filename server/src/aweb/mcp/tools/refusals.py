@@ -116,7 +116,9 @@ def send_refusal(
         return json.dumps(
             {"error": unreachable_address_refusal(address), "reason": exc.code.value}
         )
-    if isinstance(exc, (PersonSignatureRequired, SelfSendRefused)):
+    if isinstance(
+        exc, (PersonGrantSendsNoChat, PersonSignatureRequired, SelfSendRefused)
+    ):
         return json.dumps({"error": exc.detail, "reason": exc.code.value})
     if isinstance(exc, MailConversationExists):
         return json.dumps({"error": exc.recovery_action, "reason": exc.code.value})
