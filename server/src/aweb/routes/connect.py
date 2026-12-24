@@ -39,7 +39,7 @@ from aweb.config import require_member_standing
 from aweb.controller_import import VerifiedControllerImportMember
 from aweb.coordination.workspace_registry import ensure_repo
 from aweb.deps import get_db, get_redis
-from aweb.human_kind import IdentityKindObservation
+from aweb.human_kind import IdentityKindObservation, human_predicate_sql
 from aweb.identity_binding import IdentityBinding, refresh_projection_binding
 from aweb.live_authority import LiveAuthority
 from aweb.removed_member_name import removed_name_holder, retire_removed_name_holder
@@ -48,6 +48,7 @@ from aweb.inbound_modes import (
     INBOUND_MODE_OPEN,
     INBOUND_MODE_TEAM_AND_CONTACTS,
     effective_inbound_mode,
+    set_identity_inbound_mode,
 )
 from aweb.service_errors import ServiceError, ValidationError
 from aweb.team_admission import admit_team
@@ -323,6 +324,37 @@ def _standing_columns(standing: _StandingRow | None) -> tuple:
     )
 
 
+async def _first_as_person(db, did_aw: str) -> bool:
+    """Whether no live row of this identity is a verified person's yet."""
+    if not str(did_aw or "").startswith("did:aw:"):
+        return False
+    return not await db.fetch_value(
+        f"""
+        SELECT EXISTS (
+            SELECT 1 FROM {{{{tables.agents}}}}
+            WHERE did_aw = $1 AND deleted_at IS NULL AND {human_predicate_sql()}
+        )
+        """,
+        did_aw,
+    )
+
+
+async def _close_unchosen_open_mode(db, did_aw: str) -> str:
+    """The identity's mode at its first connect verified as a person.
+
+    A row made before the person was verified got an agent's default, which
+    the person did not choose: `open` becomes `team_and_contacts` on every
+    live row. A stricter mode stays. Returns the mode a new row takes.
+    """
+    mode = await effective_inbound_mode(
+        db, did_aw, for_update=True, default=INBOUND_MODE_TEAM_AND_CONTACTS
+    )
+    if mode != INBOUND_MODE_OPEN:
+        return mode
+    await set_identity_inbound_mode(db, did_aw, INBOUND_MODE_TEAM_AND_CONTACTS)
+    return INBOUND_MODE_TEAM_AND_CONTACTS
+
+
 async def _ensure_agent(
     db: AsyncDatabaseManager | TransactionManager,
     team_id: str,
@@ -384,6 +416,9 @@ async def _ensure_agent(
         else:
             effective_name = human_name
             effective_type, effective_human_key = agent_type, human_verified_key
+        first_as_person = bool(effective_human_key) and await _first_as_person(
+            db, did_aw
+        )
         _recheck_id_standing(standing_credential)
         await db.execute(
             """
@@ -415,6 +450,8 @@ async def _ensure_agent(
             *standing_values,
             *person_values,
         )
+        if first_as_person:
+            await _close_unchosen_open_mode(db, did_aw)
         return str(existing_agent["agent_id"])
 
     existing_agent = await db.fetch_one(
@@ -449,9 +486,12 @@ async def _ensure_agent(
         INBOUND_MODE_TEAM_AND_CONTACTS if human_verified_key else INBOUND_MODE_OPEN
     )
     if str(did_aw or "").startswith("did:aw:"):
-        inbound_mode = await effective_inbound_mode(
-            db, did_aw, for_share=True, default=inbound_mode
-        )
+        if human_verified_key and await _first_as_person(db, did_aw):
+            inbound_mode = await _close_unchosen_open_mode(db, did_aw)
+        else:
+            inbound_mode = await effective_inbound_mode(
+                db, did_aw, for_share=True, default=inbound_mode
+            )
     agent_id = planned_agent_id or uuid.uuid4()
     _recheck_id_standing(standing_credential)
     try:

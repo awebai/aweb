@@ -10,9 +10,11 @@ from __future__ import annotations
 import json
 
 import pytest
+from nacl.signing import SigningKey
 
 from awid.identity_observation import IdentityKind
 from messaging_actor_support import (
+    _certify_kind,
     add_messaging_contact,
     admit_messaging_actor,
     admit_privacy_actor,
@@ -115,3 +117,89 @@ async def test_a_later_team_keeps_what_the_person_chose(privacy_app, opened):
     )
     assert again.agent_id != str(recipient.id)
     assert [row["inbound_mode"] for row in rows] == [want, want]
+
+
+async def _connect_again(env, actor, team=TEAM):
+    body = json.dumps({"agent_type": "agent"}).encode()
+    response = await env.client.post(
+        "/v1/connect",
+        content=body,
+        headers={
+            **_signed_team_headers(actor.sk, actor.did, team, actor.certificate, body),
+            "Content-Type": "application/json",
+        },
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("later", ["same-team", "second-team"])
+@pytest.mark.parametrize("kind", [IdentityKind.HUMAN, IdentityKind.AGENT])
+async def test_a_row_made_before_the_person_was_verified_does_not_stay_open(
+    privacy_app, kind, later
+):
+    """A connect whose ID kind is not known makes an agent's row, open. The
+    person did not choose that: their first connect verified as a person
+    closes it, in the same team or in a later one. An agent's stays open."""
+    env = privacy_app
+    person = kind is IdentityKind.HUMAN
+    stranger_team = "outside:example.test"
+    stranger = await admit_privacy_actor(
+        env,
+        "alice",
+        team_id=stranger_team,
+        address="example.test/alice",
+        new_identity=True,
+    )
+    recipient = await admit_privacy_actor(
+        env,
+        "bob",
+        member_alias="dana",
+        address="example.test/dana",
+        new_identity=True,
+    )
+    assert await _mode(env, recipient) == "open"
+
+    await _certify_kind(
+        env, kind=kind, stable_id=recipient.stable_id, key=SigningKey(recipient.sk)
+    )
+    if later == "same-team":
+        connected = await _connect_again(env, recipient)
+        assert connected["agent_id"] == str(recipient.id)
+    else:
+        second = "second:example.test"
+        await register_messaging_team(env, team_id=second)
+        await admit_messaging_actor(
+            env, alias="dana", team_id=second, existing_identity=recipient.registered
+        )
+    want = "team_and_contacts" if person else "open"
+    rows = await env.db.fetch_all(
+        "SELECT inbound_mode FROM {{tables.agents}} WHERE did_aw=$1",
+        recipient.stable_id,
+    )
+    assert {row["inbound_mode"] for row in rows} == {want}
+
+    sent = await _mail(env, stranger, stranger_team, {"to_did": recipient.did})
+    assert sent.status_code == (403 if person else 200), sent.text
+
+
+@pytest.mark.asyncio
+async def test_a_stricter_mode_survives_the_first_verified_connect(privacy_app):
+    env = privacy_app
+    recipient = await admit_privacy_actor(
+        env,
+        "bob",
+        member_alias="dana",
+        address="example.test/dana",
+        new_identity=True,
+    )
+    await set_messaging_inbound_mode(env, recipient.registered, "contacts_only")
+    await _certify_kind(
+        env,
+        kind=IdentityKind.HUMAN,
+        stable_id=recipient.stable_id,
+        key=SigningKey(recipient.sk),
+    )
+    await _connect_again(env, recipient)
+    assert await _mode(env, recipient) == "contacts_only"
