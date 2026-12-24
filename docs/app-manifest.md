@@ -448,16 +448,16 @@ The context a tool may be called from is part of its declaration:
 - **hook** — hook targets. A registration's `tool` must declare exactly
   `["hook"]`.
 
-At call time, a request's caller context comes from its verified
-`aweb.principal-attestation/1` `channel` claim: `dashboard` is `surface`;
-`mcp_l2` and `api` are `agent`; no attestation is `agent`. Any other channel
-fails closed (`channel_invalid`). A present attestation that did not verify
-is `attestation_invalid`, never treated as absent. The check only refuses:
-passing it grants nothing, and the call still faces the app's grants, roles
-and policy. A naapp enforces it once that attestation ships. Until then, the
-CLI, grant snapshots and custody refuse, and a naapp cannot tell a page
-host's member-signed call from an agent's. Today only the hosted custodial
-path produces the attestation.
+At call time, a request's caller context comes from who the caller is: a
+request whose verified certificate names a `did:aw` that is a registered human
+ID at the registry ([AWID](awid-sot.md#addresses), `kind = human`) calls in
+the `surface` context; every other request calls as an `agent`. A person and
+their agents have separate IDs and keys, so the ID's kind is what tells a
+person at a page from an agent. A registry that cannot be asked refuses the
+`surface` call; it is never read as an agent. The check only refuses: passing
+it grants nothing, and the call still faces the app's grants, roles and
+policy. Who holds the person's key is not part of the context; an app that
+needs it reads `identity_custody` from the address the certificate names.
 
 ### Surfaces and answers
 
@@ -509,8 +509,8 @@ does not recognise an answer-kind action, so it is not the guarantee. The
 naapp runtime applies it to JSON bodies; a `raw` body is opaque bytes.
 
 The naapp runtime also enforces invocation contexts at call time: a request
-calls as an agent unless its principal attestation verifies and names the
-dashboard channel, which makes it a surface caller. A tool outside the
+calls as an agent unless its verified certificate names a registered human
+ID, which makes it a surface caller. A tool outside the
 caller's context is refused (`tool_context_denied`). No team-auth request
 calls in the `hook` context.
 
