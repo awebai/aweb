@@ -1,1 +1,0 @@
-- In a directory with no aweb home, with nobody signed in, commands that need an identity now say how to sign in (`aweb auth login <email>`) instead of "no standing identity at .aweb-standing" (aweb-adyx.11.11).

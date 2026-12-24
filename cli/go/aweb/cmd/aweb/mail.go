@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,6 +26,7 @@ func newMailCommand() *cobra.Command {
 	mail.AddCommand(newMailReplyCmd())
 	mail.AddCommand(newMailDraftCmd())
 	mail.AddCommand(newMailSendCmd())
+	mail.AddCommand(newMailStateCmd())
 	mail.AddCommand(newMailSyncCmd())
 	mail.AddCommand(newMailInboxCmd())
 	mail.AddCommand(newMailThreadsCmd())
@@ -40,12 +42,13 @@ func newMailCommand() *cobra.Command {
 
 // newMailShowCmd is aw's `mail show` (cli/go/cmd/aw/mail.go:952-1040): one
 // exact message by --message-id, or a conversation by --conversation-id,
-// windowed by --limit from its oldest message or --newest from its end. It
+// windowed by --limit from its oldest message or --newest from its end, or
+// from before one of its messages with --before, to read on. It
 // reads with the team client and decrypts with the home's own keys. With
 // --envelope, the one exact message is exported for `aweb verify` as aw
 // exports it: its original signed bytes and adjacent ID presentation.
 func newMailShowCmd() *cobra.Command {
-	var messageID, conversationID, human, humanDomain string
+	var messageID, conversationID, before, human, humanDomain string
 	var envelope bool
 	var limit, newest int
 	cmd := &cobra.Command{
@@ -74,6 +77,10 @@ func newMailShowCmd() *cobra.Command {
 					return errors.New("--newest and --limit are mutually exclusive")
 				}
 			}
+			before = strings.TrimSpace(before)
+			if before != "" && !cmd.Flags().Changed("newest") {
+				return errors.New("--before reads on from a message: pass --newest N with it")
+			}
 			ctx := commandContext(cmd)
 			c, err := newMessagingClient(ctx, cmd, keysForReading)
 			if err != nil {
@@ -94,7 +101,7 @@ func newMailShowCmd() *cobra.Command {
 				}
 				return printOutput(cmd, resp, func(v any) string { return formatMailShowResponse(v.(*awid.InboxResponse), "", mailSelectionOf(cmd)) })
 			}
-			resp, state, notice, err := showConversation(ctx, c, conversationID, limit, newest)
+			resp, state, notice, err := showConversation(ctx, c, conversationID, limit, newest, before)
 			if err != nil {
 				return err
 			}
@@ -106,11 +113,16 @@ func newMailShowCmd() *cobra.Command {
 			if flag := cmd.Flag("json"); flag != nil && flag.Value.String() == "true" && notice != "" {
 				fmt.Fprintln(cmd.ErrOrStderr(), strings.TrimSpace(notice))
 			}
+			personID := ""
+			if hasAnyThreadLine(resp.Messages) {
+				personID = c.threadPersonID(ctx)
+			}
+			// A mail is left out of the text only when it counts as a line of
+			// this thread (lineCounts); --json keeps every mail.
+			isLine := threadLines(personID, state.partyPair(), c.identity())
 			return printOutput(cmd, mailThreadAnswer{resp, state}, func(any) string {
 				visible := *resp
-				if len(state.parentLines) != 0 {
-					visible.Messages = visibleParentMail(resp.Messages, state.parentLines)
-				}
+				visible.Messages = filterVisibleMessages(resp.Messages, isLine)
 				return formatMailShowResponse(&visible, notice, mailSelectionOf(cmd)) + formatThreadState(state)
 			})
 		},
@@ -120,12 +132,13 @@ func newMailShowCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&envelope, "envelope", false, "With --message-id, export the message's original signed envelope and ID presentation for aweb verify")
 	cmd.Flags().IntVar(&limit, "limit", 200, "For --conversation-id, max messages from the OLDEST end; exact --message-id reads are not windowed")
 	cmd.Flags().IntVar(&newest, "newest", 0, "For --conversation-id, show the newest N messages of the whole conversation, oldest first; has_more says whether older messages exist. Not with --limit")
+	cmd.Flags().StringVar(&before, "before", "", "With --newest, show the N messages before this message of the conversation, to read on from the oldest one shown")
 	addPersonFlags(cmd, &human, &humanDomain, "Read")
 	return cmd
 }
 
 // showConversation returns the requested window and the state of the whole thread.
-func showConversation(ctx context.Context, c messaging, conversationID string, limit, newest int) (*awid.InboxResponse, threadState, string, error) {
+func showConversation(ctx context.Context, c messaging, conversationID string, limit, newest int, before string) (*awid.InboxResponse, threadState, string, error) {
 	state := threadState{Questions: []threadQuestion{}}
 	if newest > 0 {
 		// The thread-state read supplies both the full state and the newest window.
@@ -136,9 +149,16 @@ func showConversation(ctx context.Context, c messaging, conversationID string, l
 		if messages == nil {
 			messages = []awid.InboxMessage{}
 		}
-		start := max(0, len(messages)-newest)
-		resp := &awid.InboxResponse{Messages: messages[start:], HasMore: start > 0}
-		return resp, state, mailNewestNotice(len(resp.Messages), len(messages)), nil
+		end := len(messages)
+		if before != "" {
+			end = slices.IndexFunc(messages, func(m awid.InboxMessage) bool { return m.MessageID == before })
+			if end < 0 {
+				return nil, state, "", fmt.Errorf("--before %s is not a message of conversation %s", before, conversationID)
+			}
+		}
+		start := max(0, end-newest)
+		resp := &awid.InboxResponse{Messages: messages[start:end], HasMore: start > 0}
+		return resp, state, mailNewestNotice(resp.Messages, start, len(messages), before != ""), nil
 	}
 	resp, err := c.MailConversationWithParams(ctx, awid.MailConversationParams{ConversationID: conversationID, Limit: limit, KeepUndecryptable: true})
 	if err != nil {
@@ -152,7 +172,7 @@ func showConversation(ctx context.Context, c messaging, conversationID string, l
 			state = read
 		}
 	}
-	return resp, state, mailWindowNotice(len(resp.Messages), limit), nil
+	return resp, state, mailWindowNotice(len(resp.Messages), resp.HasMore), nil
 }
 
 // mailShowConversationError is aw's (cli/go/cmd/aw/helpers.go:1708-1721).
@@ -191,38 +211,31 @@ func httpErrorDetail(err error) string {
 	return body
 }
 
-// mailWindowNotice is aw's (cli/go/cmd/aw/format.go:282-300): a conversation
-// read that filled its limit may have newer messages it does not show.
-func mailWindowNotice(returned, limit int) string {
-	if limit <= 0 || returned < limit {
+// mailWindowNotice says that the oldest-end window left newer mail out. The
+// service says whether it did (has_more), so a read never guesses.
+func mailWindowNotice(returned int, hasMore bool) string {
+	if !hasMore {
 		return ""
 	}
-	if limit < 500 {
-		return fmt.Sprintf(
-			"  NOTE: this is the OLDEST %d, which is all --limit allowed. There may be more, and any newer\n"+
-				"  messages are not shown. Re-run with a higher --limit (up to 500) to find out, or with\n"+
-				"  --newest N for the newest N of the whole conversation.",
-			limit,
-		)
-	}
 	return fmt.Sprintf(
-		"  NOTE: this is the OLDEST %d, which is all --limit allowed. There may be more, and any newer\n"+
-			"  messages are not shown. Completeness cannot be established at the server's 500-message\n"+
-			"  ceiling; re-run with --newest N for the newest N of the whole conversation.",
-		limit,
+		"  NOTE: this is the OLDEST %d; newer messages exist and are not shown.\n"+
+			"  Re-run with --newest N for the newest N of the whole conversation, and --before to read on.",
+		returned,
 	)
 }
 
-// mailNewestNotice reports how much older mail the newest window omits.
-func mailNewestNotice(shown, total int) string {
-	if shown >= total {
+// mailNewestNotice reports how much older mail the window omits and how to
+// read on from it.
+func mailNewestNotice(shown []awid.InboxMessage, older, total int, readingOn bool) string {
+	if older == 0 || len(shown) == 0 {
 		return ""
 	}
-	return fmt.Sprintf(
-		"  NOTE: these are the NEWEST %d of %d messages; the %d older ones are not shown.\n"+
-			"  Re-run with a higher --newest to see more.",
-		shown, total, total-shown,
-	)
+	next := "  Read on with --newest N --before " + shown[0].MessageID + "."
+	if readingOn {
+		return fmt.Sprintf("  NOTE: %d older messages of %d are not shown.\n%s", older, total, next)
+	}
+	return fmt.Sprintf("  NOTE: these are the NEWEST %d of %d messages; the %d older ones are not shown.\n%s",
+		len(shown), total, older, next)
 }
 
 // selectedTeam is the root --team selection, or "" for the home's active team.
@@ -307,7 +320,7 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 		return messaging{}, err
 	}
 	configureE2EEForRead(c, home, keyring, keys)
-	m := messaging{Client: c, Keys: keys, Service: service, Home: home, parentStatus: &parentStatus{}}
+	m := messaging{Client: c, Keys: keys, Service: service, Home: home, personCache: &personIDCache{}, parentStatus: &parentStatus{}}
 	m.maybeRenewEncryptionKey(ctx, cmd.ErrOrStderr())
 	return m, nil
 }
@@ -319,11 +332,12 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 // client's member standing source, which signs through that session.
 type messaging struct {
 	*aweb.Client
-	Keys     *standinghome.EncryptionKey
-	Service  standinghome.Service
-	Home     standinghome.Home
-	person   *humanSigningSession
-	standing *teamStandingSource
+	Keys        *standinghome.EncryptionKey
+	Service     standinghome.Service
+	Home        standinghome.Home
+	person      *humanSigningSession
+	standing    *teamStandingSource
+	personCache *personIDCache
 	// parentStatus is the status evidence of this command's parent checks.
 	parentStatus *parentStatus
 }

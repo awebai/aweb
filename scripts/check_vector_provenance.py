@@ -87,9 +87,24 @@ def _consumer(names: str | Iterable[str], *root_markers: str) -> ConsumerSpec:
 SERVER_CONSUMER = PurePosixPath("server/tests/test_identity_conformance_vectors.py")
 GO_CONSUMER = PurePosixPath("cli/go/internal/conformance/conformance_test.go")
 ROOT_CONSUMERS = {
+    PurePosixPath("docs/vectors/generate_app_file_upload.py"): _consumer(
+        (
+            "app-file-upload-v1.json",
+            "team-auth-envelope-v2.json",
+            "team-certificate-verification-v1.json",
+        ),
+        "HERE = Path(__file__).resolve().parent",
+        'HERE / "app-file-upload-v1.json"',
+        'HERE / "team-auth-envelope-v2.json"',
+        'HERE / "team-certificate-verification-v1.json"',
+    ),
     PurePosixPath("cli/go/aweb/awid/cross_registry_send_test.go"): _consumer(
         "identity-log-v1.json",
         'loadFederationVector(t, "identity-log-v1.json"',
+    ),
+    PurePosixPath("cli/go/aweb/awid/owneract_set_test.go"): _consumer(
+        "owner-act-set-v1.json",
+        '"../../../../docs/vectors/owner-act-set-v1.json"',
     ),
     PurePosixPath("cli/go/aweb/awid/retired_key_test.go"): _consumer(
         "registry-rotation-v1.json",
@@ -98,6 +113,13 @@ ROOT_CONSUMERS = {
     PurePosixPath("cli/go/aweb/awid/no_default_registry_test.go"): _consumer(
         "dns-txt-v1.json",
         'filepath.Join("..", "..", "..", "..", "docs", "vectors", "dns-txt-v1.json")',
+    ),
+    PurePosixPath("cli/go/aweb/cmd/aweb/mail_points_test.go"): _consumer(
+        "points-v1.json", '"../../../../../docs/vectors/points-v1.json"'
+    ),
+    PurePosixPath("cli/go/aweb/cmd/aweb/app_role_test.go"): _consumer(
+        "owner-act-delivery-v1.json",
+        '"../../../../../docs/vectors/owner-act-delivery-v1.json"',
     ),
     PurePosixPath(
         "packages/channel-core/test/received_sender_registry.test.ts"
@@ -449,10 +471,6 @@ ROOT_CONSUMERS = {
         "team-certificate-verification-v1.json",
         '(Path(__file__).resolve().parents[2] / "docs/vectors/team-certificate-verification-v1.json")',
     ),
-    PurePosixPath("awid/tests/test_principal_attestation_vectors.py"): _consumer(
-        "principal-attestation-v1.json",
-        'Path(__file__).parents[2] / "docs" / "vectors" / "principal-attestation-v1.json"',
-    ),
     PurePosixPath("awid/tests/test_team_server_record.py"): _consumer(
         "team-server-record-v1.json",
         'Path(__file__).parents[2] / "docs" / "vectors" / "team-server-record-v1.json"',
@@ -460,10 +478,6 @@ ROOT_CONSUMERS = {
     PurePosixPath("awid/tests/test_registry_team_server.py"): _consumer(
         "team-server-record-v1.json",
         'Path(__file__).parents[2] / "docs/vectors/team-server-record-v1.json"',
-    ),
-    PurePosixPath("cli/go/internal/conformance/attestation_records_test.go"): _consumer(
-        "principal-attestation-v1.json",
-        'readRootVector(t, "principal-attestation-v1.json")',
     ),
     PurePosixPath("cli/go/internal/conformance/team_server_record_test.go"): _consumer(
         "team-server-record-v1.json",
@@ -875,6 +889,9 @@ PACKAGE_GUARDS = {
     ),
 }
 NON_CONSUMING_CODE_REFERENCES = {
+    PurePosixPath("cli/go/aweb/cmd/aweb/app_human_confirm_stack_test.go"): (
+        "docs/vectors/owner-act-delivery-v1.json",
+    ),
     PurePosixPath("cli/go/aweb/cmd/aweb/wake.go"): (
         "docs/vectors/standing-wake-delta-v1.json",
     ),

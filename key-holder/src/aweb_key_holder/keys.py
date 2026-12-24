@@ -71,6 +71,7 @@ ROUTINE = frozenset(
         "certificate_register",
         "certificate_revoke",
         "address_register",
+        "address_holders_read",
         "address_update",
         "address_delete",
         "address_reassign",
@@ -154,7 +155,7 @@ class KeyStore:
         store = cls(directory)
         with store._connection() as db:
             store._refuse_legacy_configuration(db)
-            if db.execute("PRAGMA user_version").fetchone()[0] != 7:
+            if db.execute("PRAGMA user_version").fetchone()[0] != 8:
                 raise Refused("schema_unavailable")
             if db.execute("SELECT count(*) FROM configuration").fetchone()[0] != 1:
                 raise Refused("storage_unavailable")
@@ -227,7 +228,16 @@ class KeyStore:
                     + "\nCOMMIT;"
                 )
                 version = 7
-            if version != 7:
+            if version == 7:
+                db.executescript(
+                    "BEGIN IMMEDIATE;\n"
+                    + files(__package__)
+                    .joinpath("migrations/008_issuance_names.sql")
+                    .read_text()
+                    + "\nCOMMIT;"
+                )
+                version = 8
+            if version != 8:
                 raise Refused("schema_unavailable")
 
     @staticmethod
