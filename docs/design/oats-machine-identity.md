@@ -194,18 +194,23 @@ signature header, and are not followed through a redirect.
 
 - `POST /api/v1/machine-enrolments/prepare` with `{secret, subject_did_aw,
   subject_did_key}`: the one-time secret, and the machine's did:aw and key.
-  The secret is the only credential. The answer is `{invitation,
+  The secret is 32 random bytes in unpadded base64url, so 43 characters of
+  `[A-Za-z0-9_-]`, and it is the only credential. The answer is `{invitation,
   registry_origin}`, the invitation being `{invitation_id, parent: {kind:
   "identity", id}, domain, kind: "agent", recipient: {did_aw, did_key},
   expires_at}` as for a held person's machine (§3.2): to the person as
   parent, for exactly the machine presented, live, at the registry the
-  document names. Until the service has signed, the same secret with the
-  same key answers the same invitation; another key, or any presentation
-  after the signature, is refused.
+  document names. `invitation_id` is a UUID in lower-case hexadecimal, and `expires_at` an RFC 3339
+  time still in the future, with or without fractional seconds; the machine
+  refuses an invitation that is otherwise. Until the service has signed, the
+  same unexpired secret with the same did:aw and the same key answers the
+  same invitation: both are fixed at the first presentation. Another did:aw
+  or key, or any presentation after the signature, is refused.
 - `POST /api/v1/machine-enrolments/issue` with `{request_b64url}`: the
   machine's request for that invitation (step 3), unpadded base64url. It is
   signed by the recipient key and carries nothing else. The answer is `202
-  {state: "pending", expires_at}` until the signer has signed, then `200
+  {state: "pending", expires_at}`, an RFC 3339 time still in the future by
+  which the signer signs, with or without fractional seconds, then `200
   {state: "issued", response_b64url}`, the contract's certificate response,
   which the machine imports and registers at the registry itself. The same
   bytes again ask the same question.
