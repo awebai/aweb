@@ -150,6 +150,7 @@ const AWEB_USAGE = {
     "      --launch-config <name>  select a named launch configuration for this start",
     "      --no-yolo           record this launch with yolo disabled",
     "      --resume            carry on from where it was, after a crash or a restart",
+    "      --continue          carry on from where it was, after it was stopped",
   ],
   retire: ["  aweb retire <agent>", "      End an ordinary agent: its id stops being valid, and its files are removed.", "      For a permanent agent, end this run and revoke its grant. Its identity, team and mail stay."],
   session: [
@@ -4001,9 +4002,12 @@ async function sessionCmd(home = flag("home")) {
       // --resume (feature session-resume): the recorded launch as it is, in the home's last conversation;
       // refused with a launch choice before anything of the home is read.
       const resume = args.includes("--resume");
-      if (resume) {
+      const cont = args.includes("--continue");
+      if (resume && cont) bad("choose --resume or --continue, not both");
+      if (resume || cont) {
+        const flagName = cont ? "--continue" : "--resume";
         const chosen = ["--launch-config", "--harness", "--model", "--yolo", "--no-yolo", "--reselect-launch", "--launch-choice"].filter((f) => args.some((a) => a === f || a.startsWith(`${f}=`)));
-        if (chosen.length) bad(`--resume runs the launch this home recorded; it cannot be combined with ${chosen.join(", ")}; nothing was read or started`);
+        if (chosen.length) bad(`${flagName} runs the launch this home recorded; it cannot be combined with ${chosen.join(", ")}; nothing was read or started`);
       }
       // Refuse before launch selection or live-team discovery can prepare this home. Every start
       // reads it again under the home's lifecycle claim (lib/core.mjs startClaimed), so beside an
@@ -4011,8 +4015,8 @@ async function sessionCmd(home = flag("home")) {
       // left to the claim. A resume is always refused under the claim.
       if (!resume && !upgradeHoldsClaim(home)) assertNoPartialUpgrade(home);
       // Feature launch-choices: this start's own choices, over the ones the home records.
-      const launchChoices = resume ? undefined : launchChoiceFlags();
-      const opts = { model: model || undefined, launchConfig, harness, yolo: yoloFlag(), ...(launchChoices !== undefined ? { launchChoices } : {}), ...(resume ? {} : await homeSandboxSourceOf(home)), ...(reselectLaunch ? { reselectLaunch: true, launchOffered: await homeLaunchOffered(home, { named: harness !== undefined }) } : {}), ...(resume ? { resume: true } : {}), env: process.env, ...(await homeLiveTeams(home)) };
+      const launchChoices = (resume || cont) ? undefined : launchChoiceFlags();
+      const opts = { model: model || undefined, launchConfig, harness, yolo: yoloFlag(), ...(launchChoices !== undefined ? { launchChoices } : {}), ...((resume || cont) ? {} : await homeSandboxSourceOf(home)), ...(reselectLaunch ? { reselectLaunch: true, launchOffered: await homeLaunchOffered(home, { named: harness !== undefined }) } : {}), ...(resume ? { resume: true } : {}), ...(cont ? { continue: true } : {}), env: process.env, ...(await homeLiveTeams(home)) };
       if (args[1] === "restart") {
         const grace = flag("stop-grace");
         if (grace !== undefined) { if (grace === true || !/^\d+$/.test(String(grace)) || Number(grace) < 1 || Number(grace) > 300) bad("--stop-grace needs a number of seconds (1..300) to wait for the harness after SIGTERM"); opts.stopGraceMs = Number(grace) * 1000; }
@@ -5428,8 +5432,8 @@ if (cmd === "spawn") { const task = spawnTaskAsFlag(args); if (task.problem) cmd
 // A deprecated alias of the related-work flag or verb (lib/command-flags.mjs SAME_WORK_ALIASES) works as the
 // new spelling, and says so once on stderr, never in a --json answer: before it runs or is sent to a host.
 { const deprecated = sameWorkDeprecation(rawArgs); if (deprecated) process.stderr.write(`${clientCommand()}: ${deprecated}\n`); }
-// Session resume is local only (#1559, D1): a server resumes its own instances.
-if (cmd === "session" && args[1] === "start" && flag("server") !== undefined && args.includes("--resume")) cmdFail("E_BAD_ARGS", RESUME_LOCAL_ONLY);
+// Session resume and continue are local only (#1559, D1): a server manages its own instances.
+if (cmd === "session" && args[1] === "start" && flag("server") !== undefined && (args.includes("--resume") || args.includes("--continue"))) cmdFail("E_BAD_ARGS", RESUME_LOCAL_ONLY);
 // `session` names its agent by --home, and aweb's wake service runs it from its own directory: its
 // organisation is the home's, never the working directory's (requireOrganisationsHome).
 let sessionHome;
@@ -5660,7 +5664,7 @@ Usage:
                                             {path, bytes, sha256}; never types into the session
   oats session receive --home <abs> --name   store attachment bytes read from stdin (the routed
       <file> [--json]                       upload's remote half)
-  ${clientCommand()} start <instance> [--resume]          start a stopped agent again, by its name; the
+  ${clientCommand()} start <instance> [--resume | --continue]  start a stopped agent again, by its name; the
       [--home <abs>] [--dir <d>] [--json]    other flags of session start work here too
   ${clientCommand()} stop <instance> [--no-recursive]     stop an agent, and the agents it started
       [--home <abs>] [--dir <d>] [--json]
@@ -5677,6 +5681,8 @@ Usage:
                                             tmux server) in its own last conversation, the
                                             recorded launch as is; fresh on TASK.md when none is
                                             found (docs/execution-targets.md#resume-after-a-shutdown)
+  oats session start --continue --home <abs>  start a stopped home in its own last conversation, the
+                                            recorded launch as is; refused when none is found
   oats session resume [--deployment <dir>]   resume every lost session of this computer's
       [--plan] [--json]                     deployments (one sweep per machine; at most 3 resumes
                                             of a home per boot); --plan starts nothing
@@ -5716,6 +5722,8 @@ Usage:
       [--work-dir <owner-work>]             attached: the owner's work tree (always a child)
       [--permanent <name>]                  a run of a declared permanent agent of this team
                                             (aweb spawn from an organization; requires --team)
+      [--owner-act <file>]                  a start a machine runs on its owner's signed act,
+                                            with nobody signed in (docs/aweb-messaging.md)
       [--for-thread <conversation_id>]      the thread the agent works for, kept in its home:
       [--thread-title <title>]              with --thread-title it opens its own thread under
       [--doing <text>] [--for-task <slug>]  that one; with --doing it opens none (--for-task:

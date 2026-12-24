@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/personlocal"
@@ -122,6 +125,22 @@ func TestMailSyncComparesTheMembershipOfEachAct(t *testing.T) {
 	s.membership = &membership
 	if err := s.sameMembership(start); err != nil {
 		t.Fatalf("the membership of the start: %v", err)
+	}
+	// A seat's membership is its grant: a seat of another grant is another one.
+	seat := func(grantID string) messaging {
+		_, key, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := aweb.NewWithGrant("https://one.example", key, grantID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return messaging{Client: c, Service: start.Service}
+	}
+	seated := membershipOf(seat("grant-1"))
+	if seated != membershipOf(seat("grant-1")) || seated == membershipOf(seat("grant-2")) || seated == membership {
+		t.Fatalf("a seat's membership does not follow its grant: %+v", seated)
 	}
 	for name, change := range map[string]func(*messaging){
 		"service":           func(m *messaging) { m.Service.Base = "https://other.example" },

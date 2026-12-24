@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,6 +27,7 @@ import (
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/founderauth"
 	"github.com/awebai/aw/aweb/internal/personlocal"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 	"github.com/spf13/cobra"
 )
 
@@ -406,20 +408,31 @@ type mailSync struct {
 	// an act that is not, which ends the process.
 	membership  *syncMembership
 	otherPerson error
+	// seat, when set, is the grant seat that reads for the person, in place
+	// of the person's own custody.
+	seat *standinghome.Home
 }
 
 // syncMembership is what an act of the process must have in common with its
 // start: the team, its service, the two registries and the person's
 // certificate.
 type syncMembership struct {
-	team, base, registry, identityRegistry, certificateID string
+	team, base, registry, identityRegistry, certificateID, grantID string
 }
 
 func membershipOf(m messaging) syncMembership {
-	return syncMembership{
+	membership := syncMembership{
 		team: m.Service.Team, base: m.Service.Base, registry: m.Service.Registry,
-		identityRegistry: m.Service.IdentityRegistry, certificateID: m.standing.signed.Certificate.CertificateID,
+		identityRegistry: m.Service.IdentityRegistry,
 	}
+	if m.standing != nil {
+		// A person's own client: their certificate of the team.
+		membership.certificateID = m.standing.signed.Certificate.CertificateID
+	} else if m.Client != nil {
+		// A grant seat: its grant.
+		membership.grantID = m.GrantID()
+	}
+	return membership
 }
 
 // syncTitle is a thread's title as the client checked it: the subject of its
@@ -439,12 +452,20 @@ func runMailSync(cmd *cobra.Command, since string) error {
 	if err != nil {
 		return err
 	}
+	var seat *standinghome.Home
 	if person == nil {
-		return usage("aweb mail sync is a person's: name them with --human and --human-domain, or sign in on this machine")
+		// A grant seat whose subject is a person reads as that person
+		// (docs/identity.md, "A grant held by a service").
+		home, homeErr := selectedMessagingHome(cmd)
+		if homeErr != nil || home.State != standinghome.StateGrantSeat {
+			return usage("aweb mail sync is a person's: name them with --human and --human-domain, or sign in on this machine")
+		}
+		seat = &home
+	} else {
+		retainSelection(person)
+		// A signal ends the process in run, which answers the sends first.
+		person.endsItself = true
 	}
-	retainSelection(person)
-	// A signal ends the process in run, which answers the sends first.
-	person.endsItself = true
 	ctx, stop := signal.NotifyContext(commandContext(cmd), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	ctx, cancel := context.WithCancel(ctx)
@@ -454,7 +475,7 @@ func runMailSync(cmd *cobra.Command, since string) error {
 	transport := awid.NewSSETransport()
 	defer transport.CloseIdleConnections()
 	s := &mailSync{
-		person: person, team: selectedTeam(cmd), operation: cmd.CommandPath(),
+		person: person, seat: seat, team: selectedTeam(cmd), operation: cmd.CommandPath(),
 		lines: &eventOutput{out: out, enc: json.NewEncoder(out)}, errOut: cmd.ErrOrStderr(),
 		api: &http.Client{Timeout: awid.APITimeout(), Transport: transport}, sse: &http.Client{Transport: transport},
 		cancel: cancel, done: ctx.Done(),
@@ -483,13 +504,18 @@ func (s *mailSync) run(ctx context.Context, in io.Reader, since string, keepaliv
 	if err != nil {
 		return err
 	}
-	if m.person == nil || m.person.release == nil {
+	if s.seat == nil && (m.person == nil || m.person.release == nil) {
 		m.Close()
 		return usage("aweb mail sync needs a person who is signed in on this machine: a key that asks for its passphrase would ask at every read")
 	}
 	started := membershipOf(m)
 	s.team, s.membership = started.team, &started
-	s.scope = syncCursorScope(s.person.ID, s.person.Domain, s.team, started.base)
+	if s.seat != nil {
+		// A seat names the person by ID alone; its cursor is the seat's.
+		s.scope = syncCursorScope(m.StableID(), "", s.team, started.base)
+	} else {
+		s.scope = syncCursorScope(s.person.ID, s.person.Domain, s.team, started.base)
+	}
 	s.startFrom(since)
 	if !s.emit(syncReadyLine{Type: "ready", V: mailSyncVersion, Team: s.team}) {
 		m.Close()
@@ -651,7 +677,7 @@ func nextHeldWait(wait time.Duration, progress bool) time.Duration {
 // open is the person's mail client for one act of the process, of the person
 // and the membership that the process started with. The caller closes it.
 func (s *mailSync) open(ctx context.Context) (messaging, error) {
-	m, err := personMessaging(ctx, s.person, s.team, s.operation)
+	m, err := s.client(ctx)
 	if err == nil {
 		if err = s.adopt(m); err != nil {
 			m.Close()
@@ -661,10 +687,28 @@ func (s *mailSync) open(ctx context.Context) (messaging, error) {
 		s.endForOtherPerson(err)
 		return messaging{}, err
 	}
-	// A selected custody shows no signature; the process says nothing of its
-	// own on stderr for each act.
-	m.person.told = true
+	if m.person != nil {
+		// A selected custody shows no signature; the process says nothing of
+		// its own on stderr for each act.
+		m.person.told = true
+	}
 	return m, nil
+}
+
+// client is the mail client of one act: the person's own, signed through
+// their custody, or the client of the grant seat that reads for them.
+func (s *mailSync) client(ctx context.Context) (messaging, error) {
+	if s.seat == nil {
+		return personMessaging(ctx, s.person, s.team, s.operation)
+	}
+	c, seat, err := grantSeat(ctx, *s.seat, s.team)
+	if err != nil {
+		return messaging{}, err
+	}
+	if !seatOfPerson(seat) {
+		return messaging{}, usage("aweb mail sync is a person's: the grant seat %s is an agent's", filepath.ToSlash(s.seat.Root))
+	}
+	return seatMessaging(c, seat, *s.seat), nil
 }
 
 // adopt makes m, the client of an act or of a stream, one of the process: of
@@ -676,6 +720,10 @@ func (s *mailSync) adopt(m messaging) error {
 		return err
 	}
 	s.shareConnections(m.Client.Client)
+	if m.standing == nil {
+		// A grant seat carries no standing statement: its grant is its standing.
+		return nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.standing != nil {
@@ -803,10 +851,14 @@ func (s *mailSync) ask() {
 // that `aweb events stream --human` keeps for the person
 // (personEvents.noCursor).
 func (s *mailSync) events() *syncEvents {
-	return &syncEvents{sync: s, personEvents: &personEvents{
+	events := &personEvents{
 		person: s.person, team: s.team, operation: s.operation, startedBy: os.Getppid(),
 		opened: true, adopt: s.adopt, noCursor: true,
-	}}
+	}
+	if s.seat != nil {
+		events.client = s.client
+	}
+	return &syncEvents{sync: s, personEvents: events}
 }
 
 // syncEvents is the person's event stream for the process. A stream that
@@ -1839,6 +1891,8 @@ func syncErrorReason(err error) string {
 		return encryptedNeedsKeyCode
 	case isOtherPerson(err):
 		return otherPersonCode
+	case errors.Is(err, errReadingSeat):
+		return codeSendNeedsOwnClient
 	}
 	return ""
 }
@@ -1875,7 +1929,7 @@ func syncSendFailure(err error) string {
 	var unresolved *awid.RecipientResolutionError
 	var standing *awid.MemberStandingError
 	var registry *awid.RegistryError
-	if errors.As(err, &unresolved) || errors.As(err, &standing) || errors.As(err, &registry) {
+	if errors.As(err, &unresolved) || errors.As(err, &standing) || errors.As(err, &registry) || errors.Is(err, errReadingSeat) {
 		return syncNotSent
 	}
 	if status, answered := awid.HTTPStatusCode(err); answered && status >= http.StatusBadRequest && status < http.StatusInternalServerError {
