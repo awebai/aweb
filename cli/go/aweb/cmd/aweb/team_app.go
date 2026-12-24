@@ -2,12 +2,19 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	aweb "github.com/awebai/aw/aweb"
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/internal/appmanifest"
+	"github.com/awebai/aw/aweb/internal/atomicfile"
 	"github.com/awebai/aw/aweb/internal/grantapps"
 )
 
@@ -25,8 +32,10 @@ type teamApp struct {
 const notInstalledInTeam = "app_installation_inactive"
 
 // installedTeamApp reads the app appID of team teamID with client, the
-// member's client of that team. Nothing is kept: a re-pin or a removal is
-// followed at the next read. The manifest is the pinned one or none.
+// member's client of that team. The installation is read each time, so a
+// re-pin or a removal is followed at the next read. Its manifest is the
+// pinned one or none: the bytes this machine keeps under the pin's digest, or
+// else the origin's, which are kept once checked.
 func installedTeamApp(ctx context.Context, client *aweb.Client, teamID, appID string, reserved map[string]bool) (*teamApp, error) {
 	if err := validAppName(appID); err != nil {
 		return nil, err
@@ -45,6 +54,25 @@ func installedTeamApp(ctx context.Context, client *aweb.Client, teamID, appID st
 	if err != nil {
 		return nil, err
 	}
+	manifest := keptManifest(installation.Digest)
+	if manifest == nil {
+		if manifest, err = fetchPinnedManifest(ctx, base, teamID, appID, installation); err != nil {
+			return nil, err
+		}
+	}
+	resolved, err := appmanifest.Load(manifest, reserved)
+	if err != nil {
+		return nil, fmt.Errorf("the manifest of %s: %w", appID, manifestError(err))
+	}
+	if resolved.Manifest.App.ID != appID || resolved.ManifestVersion != installation.ManifestVersion {
+		return nil, withErrorCode(appmanifest.CodeVariantMismatch, fmt.Errorf("the manifest at %s is version %d of the app %s, not version %d of %s", base, resolved.ManifestVersion, resolved.Manifest.App.ID, installation.ManifestVersion, appID))
+	}
+	return &teamApp{Installation: installation, Resolved: resolved}, nil
+}
+
+// fetchPinnedManifest reads the manifest installation pins at the app's
+// origin and keeps it for this machine's next command.
+func fetchPinnedManifest(ctx context.Context, base, teamID, appID string, installation grantapps.Installation) ([]byte, error) {
 	variant, err := appmanifest.PinnedVariant(base, installation.ManifestVersion, installation.Digest, manifestFetch(ctx, base, true))
 	if err != nil {
 		switch code := appmanifest.ErrorCode(err); code {
@@ -54,12 +82,45 @@ func installedTeamApp(ctx context.Context, client *aweb.Client, teamID, appID st
 			return nil, withErrorCode(code, fmt.Errorf("%s at %s no longer serves the manifest team %s installed. Someone who manages the team's apps updates it with aweb plugin update %s: %w", appID, base, teamID, appID, err))
 		}
 	}
-	resolved, err := appmanifest.Load(variant.Bytes, reserved)
+	keepManifest(variant.Bytes)
+	return variant.Bytes, nil
+}
+
+// keptManifestPath is where this machine keeps the manifest of digest: its
+// name is its content's, so one file serves every home and team, and a new
+// pin is another file. It is empty for what is no digest.
+func keptManifestPath(digest string) string {
+	name, ok := strings.CutPrefix(digest, "sha256:")
+	if sum, err := hex.DecodeString(name); !ok || err != nil || len(sum) != sha256.Size {
+		return ""
+	}
+	path, err := awconfig.PathInUserState("app-manifests", strings.ToLower(name)+".json")
 	if err != nil {
-		return nil, fmt.Errorf("the manifest of %s: %w", appID, manifestError(err))
+		return ""
 	}
-	if resolved.Manifest.App.ID != appID {
-		return nil, withErrorCode(appmanifest.CodeVariantMismatch, fmt.Errorf("the manifest at %s is of the app %s, not %s", base, resolved.Manifest.App.ID, appID))
+	return path
+}
+
+// keptManifest is the manifest this machine keeps under digest, or nil when
+// it keeps none whose bytes are still that digest's.
+func keptManifest(digest string) []byte {
+	path := keptManifestPath(digest)
+	if path == "" {
+		return nil
 	}
-	return &teamApp{Installation: installation, Resolved: resolved}, nil
+	data, err := readFileBounded(path, maxManifestBytes)
+	if err != nil || appmanifest.ManifestDigest(data) != digest {
+		return nil
+	}
+	return data
+}
+
+// keepManifest keeps a checked manifest. A machine that cannot, such as one
+// whose user state is read-only, asks the origin again at its next command.
+func keepManifest(data []byte) {
+	path := keptManifestPath(appmanifest.ManifestDigest(data))
+	if path == "" || os.MkdirAll(filepath.Dir(path), 0o700) != nil {
+		return
+	}
+	_ = atomicfile.Write(path, data, 0o600)
 }
