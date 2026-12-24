@@ -252,4 +252,3 @@ export async function main(argv = process.argv.slice(2), out = process.stdout, i
     if (context) out.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName, additionalContext: context } })}\n`);
   } catch { /* the hook never fails a tool call */ }
 }
-
