@@ -69,6 +69,7 @@ _CLAIM_PRIMITIVE_DISABLED = "primitive_disabled"
 _CLAIM_PRIMITIVE_NOT_SUPPORTED = "primitive_not_supported"
 _CLAIM_DID_LOG_PROOF_REQUIRED = "did_log_proof_required"
 _CLAIM_DID_LOG_PROOF_INVALID = "did_log_proof_invalid"
+_CLAIM_ADDRESS_CUSTODY_DIFFERS = "address_custody_differs"
 _ATOMIC_CLAIM_CONFLICT_CODES = (
     _CLAIM_ADDRESS_TAKEN,
     _CLAIM_DID_TAKEN_DIFFERENT_KEY,
@@ -82,6 +83,7 @@ _ATOMIC_CLAIM_CONFLICT_CODES = (
     _CLAIM_PRIMITIVE_NOT_SUPPORTED,
     _CLAIM_DID_LOG_PROOF_REQUIRED,
     _CLAIM_DID_LOG_PROOF_INVALID,
+    _CLAIM_ADDRESS_CUSTODY_DIFFERS,
 )
 
 
@@ -952,6 +954,12 @@ async def claim_identity_address(
                     _CLAIM_DID_TAKEN_DIFFERENT_KEY,
                     "address owner did:aw is registered to a different current did:key",
                 )
+            if existing["identity_custody"] != fields.identity_custody:
+                raise _claim_error(
+                    409,
+                    _CLAIM_ADDRESS_CUSTODY_DIFFERS,
+                    _CUSTODY_DIFFERS_DETAIL,
+                )
             return AtomicAddressClaimResponse(
                 status="already_applied",
                 dry_run=fields.dry_run,
@@ -959,7 +967,7 @@ async def claim_identity_address(
                 name=fields.address_name,
                 did_aw=fields.did_aw,
                 current_did_key=fields.current_did_key,
-                identity_custody=fields.identity_custody,
+                identity_custody=existing["identity_custody"],
                 namespace_custody=fields.namespace_custody,
                 did_status=did_status,
                 address_status="existing",
