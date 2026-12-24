@@ -89,7 +89,7 @@ func ParseIDCertificateRequest(raw []byte) (map[string]any, error) {
 	if !ok || !idCertificateExactFields(r, "v", "type", "request_id", "operation", "id", "domain", "parent", "kind", "subject_key", "invitation_id", "old_certificate") {
 		return nil, invalid
 	}
-	if !attestationVersionIsOne(r["v"]) || r["type"] != "aweb.id-certificate-request" || !idCertificateIsUUID(r["request_id"]) {
+	if !recordVersionIsOne(r["v"]) || r["type"] != "aweb.id-certificate-request" || !idCertificateIsUUID(r["request_id"]) {
 		return nil, invalid
 	}
 	if err := idCertificateBinding(r); err != nil {
@@ -166,7 +166,7 @@ func ParseIDCertificateResponse(raw []byte) (map[string]any, error) {
 }
 
 func idCertificateResponseShape(response map[string]any) error {
-	if !idCertificateExactFields(response, "v", "request_id", "chain") || !attestationVersionIsOne(response["v"]) || !idCertificateIsUUID(response["request_id"]) {
+	if !idCertificateExactFields(response, "v", "request_id", "chain") || !recordVersionIsOne(response["v"]) || !idCertificateIsUUID(response["request_id"]) {
 		return idCertificateRefusal(IDRefusalInvalidShape)
 	}
 	chain, ok := response["chain"].(map[string]any)

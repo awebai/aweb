@@ -100,6 +100,14 @@ type Error struct {
 	Cause         error
 }
 
+// DefinitionConflict is what an organization create says in a directory
+// whose aweb-org.yaml is not the one it writes, here and at a hosted service
+// (founderauth): the file is kept (the first-run analysis, J14). The bytes
+// differ; that does not show the organization is another, as a comment
+// added to the same one would differ too (aweb-expert-reviewer's return of
+// PR 594, item 1).
+const DefinitionConflict = "This directory already holds an aweb-org.yaml that is not the one this command writes, and it is kept as it is. Make an empty directory, go to it, and run the same command there."
+
 func (e *Error) Unwrap() error          { return e.Cause }
 func (e *Error) Error() string          { return e.Code + ": " + e.Message }
 func refuse(code, message string) error { return &Error{Code: code, Message: message} }
@@ -699,7 +707,7 @@ func (op *operation) finish(ctx context.Context, c *awid.RegistryClient, authori
 		return result, err
 	}
 	if raw, err := os.ReadFile(definitionPath); err == nil && !s.Completed && !bytesEqual(raw, definition) {
-		return result, refuse("definition_conflict", "aweb-org.yaml already holds another definition; keep it unchanged and choose a fresh target directory.")
+		return result, refuse("definition_conflict", DefinitionConflict)
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return result, err
 	}
