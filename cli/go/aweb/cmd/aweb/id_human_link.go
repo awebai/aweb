@@ -228,7 +228,7 @@ func executePersonIDLink(ctx context.Context, p *personSelection, readCode func(
 	if err != nil {
 		return idLinkOutput{}, err
 	}
-	response, err := awid.NewNoRedirectClient().Do(request)
+	response, err := awid.DoNoRedirect(awid.NewNoRedirectClient(), request)
 	if err != nil {
 		return idLinkOutput{}, fmt.Errorf("send the link to %s: %w", code.Service, err)
 	}

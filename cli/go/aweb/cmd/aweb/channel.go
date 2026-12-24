@@ -51,6 +51,7 @@ func newChannelCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			init.UserAgent = userAgent("aweb-channel")
 			init.Team, init.ServiceBase, init.Registry = service.Team, service.Base, service.Registry
 			init.IdentityRegistry, init.TeamRegistry = service.RecordedIdentityRegistry, service.RecordedTeamRegistry
 			// An interrupt or termination stops node with the channel.
