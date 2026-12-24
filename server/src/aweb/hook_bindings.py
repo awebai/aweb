@@ -17,7 +17,6 @@ spell them in, so a reader reports exactly what is stored.
 from __future__ import annotations
 
 import hashlib
-import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -26,12 +25,13 @@ from uuid import UUID
 
 from aweb_naapp.hooks.owner_act import (
     CORE_ACTS,
-    PREFIX,
+    CORE_SET_ACTS,
     hook_binding_set_subject,
     hook_binding_subject,
 )
 from aweb_naapp.hooks.owner_act_nonces import OwnerActVerifier
 from aweb_naapp.hooks.strictjson import Refused
+from aweb_naapp.restore_ledger import NO_RESTORE_LEDGER
 from awid.external_authority import TXTOutcomeResolver
 from awid.registry import RegistryClient
 from awid.team_key_acts import TeamKeyMemo
@@ -360,8 +360,11 @@ def core_owner_act_verifier(
         return OwnerActVerifier(
             scope=OWNER_ACT_SCOPE,
             audience=audience,
-            acts=CORE_ACTS,
+            acts=CORE_ACTS + CORE_SET_ACTS,
             team_key_for=team_key_for,
+            # The coordination server keeps no restore ledger.
+            reductions=NO_RESTORE_LEDGER,
+            nonces=None,
         )
     except Refused as refused:
         raise _service_error(refused) from refused
@@ -617,9 +620,9 @@ async def activate_binding_set(
         raise ForbiddenError(
             f"act_not_allowed: this change takes {ACTIVATE_SET}, not {prepared.act_name}"
         )
-    # prepare checked these bytes, the subject's shape included. The list only
-    # selects the rows: the whole subject is compared when the act is consumed.
-    listed = json.loads(signing[len(PREFIX) :])["subject"]["installation_ids"]
+    # Claimed, not authority: the list only selects the rows. The whole subject
+    # is compared when the act is consumed.
+    listed = list(prepared.claimed_installation_ids)
     act_sha256 = hashlib.sha256(signing).hexdigest()
     async with db.transaction() as tx:
         # Lock the install rows before the bindings, in the order installs write them.
