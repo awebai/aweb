@@ -411,14 +411,13 @@ func inviteToTeam(ctx context.Context, request teamInviteRequest, resolver awid.
 	alias, address := strings.TrimSpace(request.Name), ""
 	switch {
 	case strings.HasPrefix(recipient, "did:aw:"):
-		if alias == "" {
-			return teamInviteOutput{}, usage("--name is required when the person is named by their did:aw")
-		}
 		personDomain := awconfig.NormalizeDomain(request.HumanDomain)
 		if personDomain == "" {
 			return teamInviteOutput{}, usage("--human-domain is required with a did:aw: the domain that issued it")
 		}
-		person, err = resolveInvitedPerson(ctx, resolver, recipient, personDomain)
+		if person, err = resolveInvitedPerson(ctx, resolver, recipient, personDomain); err == nil {
+			address, alias, err = organisationAddress(ctx, controller, domain, person, alias)
+		}
 	case strings.Contains(recipient, "/"):
 		if strings.TrimSpace(request.HumanDomain) != "" {
 			return teamInviteOutput{}, usage("--human-domain is for a did:aw; an address names its domain")
@@ -455,6 +454,41 @@ func inviteToTeam(ctx context.Context, request teamInviteRequest, resolver awid.
 		Status: "invited", TeamID: teamID, Alias: alias, MemberDIDAW: person.id, MemberDIDKey: person.didKey,
 		MemberDomain: person.domain, CertificateID: added.CertificateID, Invitation: invitation,
 	}, nil
+}
+
+// organisationAddress is the address the team's organisation gave person,
+// and their name there: a person has one name in an organisation, their
+// address's, in every one of its teams, and their membership carries the
+// address (docs/id-certificates.md: the order is the ID, its address, then
+// admission with member_address). It is read at the team's registry, among
+// the addresses of the person's ID. A person the organisation issued always
+// has one, registered when their ID was; without it nothing is signed. A
+// person another domain issued is admitted with the ID they have, under the
+// name given.
+func organisationAddress(ctx context.Context, controller teamController, domain string, person invitedPerson, name string) (string, string, error) {
+	listed, err := controller.registry.ListDIDAddressesAt(ctx, controller.pin, person.id)
+	if code, ok := awid.HTTPStatusCode(err); ok && code == http.StatusNotFound {
+		listed, err = nil, nil
+	}
+	if err != nil {
+		return "", "", fmt.Errorf("read the addresses of %s at %s: %w", person.id, controller.pin, err)
+	}
+	for _, address := range listed {
+		if address.DIDAW != person.id || address.Domain != domain {
+			continue
+		}
+		if name != "" && name != address.Name {
+			return "", "", refuse("member_name_mismatch", "in %s this person is %s, in every team: leave out --name, or give that name. Nothing was signed", domain, address.Name)
+		}
+		return domain + "/" + address.Name, address.Name, nil
+	}
+	if person.domain == domain {
+		return "", "", refuse("person_address_required", "%s has no address in %s yet: their enrolment registers it, and finishes when they run `aweb id enroll` again. Nothing was signed", person.id, domain)
+	}
+	if name == "" {
+		return "", "", usage("--name is required for a person another domain issued: %s gave them no address", domain)
+	}
+	return "", name, nil
 }
 
 // checkInviteRecipient refuses an email address where a home's team key

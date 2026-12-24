@@ -1181,7 +1181,7 @@ The public command is `aweb org create [--root-domain DOMAIN] NAME`. The name is
 - Own domain. `aweb org prepare --root-domain acme.com` works offline with no organisation name or controlling terminal. It saves domain-scoped setup and prints the exact public DNS TXT owner and value to publish. Its output shows the subsequent create command with a placeholder for the name. Preparation grants no public authority. On aweb-hosted infrastructure use the hosted registry. For self-hosting, `aweb org prepare --root-domain acme.com --registry https://registry.acme.com` includes that registry in the printed DNS record. Create discovers and checks that registry and refuses a conflicting selection.
 - After DNS publication, `aweb org create --root-domain acme.com acme` completes the organisation named acme at exactly acme.com. This also works without a prior prepare when matching DNS and the required protected signer material already exist and the caller supplies their references. The CLI must document those inputs and their exact option names in its help. A previous CLI invocation is never a credential.
 - Default own-domain creation can run on the founder’s behalf without a TTY or approval service. It uses the namespace controller to authorise the founder identity, the founder's own key to prove possession and each team's key to admit the founder to the organisation's two teams, `admin` and an ordinary one, `main`. It reports completion only after verifying the organisation record, the registered identity and active membership of both. The starter definition is `aweb-org.yaml`, where `main` offers the soul that ships with aweb, `aweb-agent`; membership lives in the registry.
-- The founder is in both teams under one name of their own: `--member-name`, or the account name of whoever runs an own-domain creation, or the part of a hosted person's address before the `@`. `main` becomes the team they act in when they name none. An organisation whose creation began without a first team finishes without one.
+- The founder is in both teams under one name of their own: `--member-name`, or the account name of whoever runs an own-domain creation, or the part of a hosted person's address before the `@`. `main` becomes the team they act in when they name none. That name is also the founder's address in the organisation, `DOMAIN/NAME`: the founding registers it with the namespace key after the founder's ID, reads it back, and only then admits the founder, with both team certificates carrying it as `member_address` (person model, Juan 24 Dec 2026: a person gets an address when their ID is issued; `docs/id-certificates.md`). An address already registered to another identity stops the founding as `founder_address_conflict`.
 - Missing DNS leaves setup pending. Conflicting authority or another existing founder stops creation. Retry after a partial write reconciles the same keys and state. A completed retry returns the same organisation and founder.
 - Optional `--prove-human` on create requests authenticator evidence bound to this founder's original creation. Report the verified grade or an explicit failure if the requested proof cannot be obtained. Default creation carries no independent human-presence evidence. The CLI may run without a TTY even when the optional authenticator requires the person to act.
 
@@ -2399,7 +2399,16 @@ There the ID's current key is read, and its registered chain is verified as a
 current human's of D. The ID is never taken from the operands alone, and an
 agent's ID is refused as `not_a_person`. An address is read at its namespace's
 registry, as add-member reads it, and must name that ID and key; its name is
-the alias unless `--name` is given. The certificate, global and naming exactly
+the alias unless `--name` is given. A person named by their ID is looked up
+among that ID's addresses at the team's registry: the address the team's
+organisation gave them is carried as the certificate's `member_address`, and
+its name is their name in every team of the organisation, so `--name` may be
+left out and another name is refused as `member_name_mismatch`. A person the
+organisation itself issued who has no address there yet is refused as
+`person_address_required`, with nothing signed: their enrolment registers it
+(person model, Juan 24 Dec 2026). A person another domain issued, to whom the
+organisation gave no address, is admitted with the ID they have under
+`--name`, which is then required. The certificate, global and naming exactly
 that ID and key, is signed and registered by add-member's path. Answer:
 `{status: "invited", team_id, alias, member_did_aw, member_did_key,
 member_domain, certificate_id, invitation}`. The invitation
