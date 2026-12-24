@@ -1146,7 +1146,11 @@ line stale: the matter is open again.
 `aweb mail resolve <conversation_id> --dropped "<why>"` sends the dropped line, `dropped:
 <why>`, and then the resolve. The reason is trimmed, one line with no control character, and
 at most 120 characters: else `dropped_reason_invalid`, before anything is read. When the
-line's send fails, no resolve is sent. The app checks the person's resolve, and the client
+line's send fails, no resolve is sent. On a thread that is resolved already, it sends the
+line and no second resolve, and the thread stays resolved: so a thread that was resolved over
+open work, with no line, gets its line this way. `--json` then gives the line's `message_id`,
+which is the one in the thread state's `dropped`. With no `--dropped`, a resolve of a
+resolved thread sends nothing. The app checks the person's resolve, and the client
 does not: a person's resolve is not checked here, and takes no `--dropped` (a person's mail
 that starts with `dropped: ` is a message; exit 2, nothing sent, nothing resolved). That
 holds for the person that `--human` names, and for the person signed in on this machine who
