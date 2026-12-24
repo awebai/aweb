@@ -46,6 +46,8 @@ custody boundaries.
   custodial send paths retain the managed encrypted-v2 wire: ingress cannot
   distinguish managed encryption from a sender's E2EE intent, and hosted
   attachments depend on that wire. Such traffic must not be labelled E2EE.
+- Mail with a person is the one case where an ordinary sender encrypts to a
+  custodial recipient: see [Mail with a person](#mail-with-a-person).
 - The server cannot recover lost encryption keys and cannot decrypt historical
   encrypted messages for support.
 - This contract does not introduce a Signal or MLS-style ratchet. Group chat is
@@ -281,7 +283,40 @@ custody operators must arrange equivalent renewal at their custody boundary,
 including inactive recipients; a transport or team controller cannot renew on
 an identity's behalf without its signing authority.
 
+### Mail with a person
+
+A person's mail is encrypted, whoever holds their key (Juan, 24 December
+2026: a held key proves less, because the operator can read, but encryption
+still protects the message from everyone else on the way).
+
+- **A person has an encryption key.** A person with their own key publishes an
+  assertion with `custody: "self"`. For a person whose key a service holds,
+  the service holds the encryption key too and publishes the assertion, signed
+  with the person's identity key, with `custody: "hosted_custodial"`.
+- **The default.** When the sender or any recipient of a mail is a person, the
+  client encrypts it to each recipient's current key and to the sender's own,
+  without `--e2ee`. A mail is one stored message, encrypted or not: when any
+  recipient has published no key, the whole mail goes in plaintext, and the
+  client says so, naming that recipient, before it sends. Plaintext mail to a
+  person is still accepted by the server.
+- **What it is called.** A wrap to a `hosted_custodial` key is hosted managed
+  encryption, as [below](#hosted-custody-interoperability): the operator can
+  decrypt it. Clients and pages show a thread with such a participant as
+  encrypted and readable by that participant's service, never as end-to-end.
+- **Strict end-to-end is unchanged.** An explicit `--e2ee` send still refuses
+  a `hosted_custodial` recipient with `recipient_custodial_no_e2ee`, in the
+  client, before sending: the sender asked for something that recipient
+  cannot give.
+- **The server.** On ordinary mail routes the server no longer refuses an
+  encrypted mail because a recipient's verified key assertion is
+  `hosted_custodial` when that recipient is a verified human member. The
+  refusal stays for every other custodial recipient.
+- **Reading.** A person's own client decrypts locally. For a held person, the
+  service decrypts only for that person's own live session
+  ([trust model](trust-model.md#a-person-whose-key-a-service-holds)).
+
 ### Hosted-custody interoperability
+
 
 A hosted custody operator may hold an identity's Ed25519 signing key and X25519
 private-key archive. It may produce the same identity-signed assertion and the
