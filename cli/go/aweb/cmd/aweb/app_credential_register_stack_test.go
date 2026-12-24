@@ -362,14 +362,20 @@ func TestAPersonRegistersAPasskeyAndTheOwnerDesignatesThem(t *testing.T) {
 	}
 
 	// Once the app serves another manifest than the one the team installed,
-	// nothing is started or signed from either, until the team takes it.
+	// nothing is started or signed from the new one until the team takes it.
+	// The person's computer keeps the installed manifest, which has no such
+	// role; the owner's, a new one each time here, cannot read it any more.
 	starts, acts := len(app.starts), len(receiver.delivered())
 	revoke := []string{"app", "role", "revoke", "fixture", "--role", "fixture.steward", "--principal", principal, "--yes"}
 	w.ownerActWorld.app.publish(bytes.ReplaceAll(holderManifest(t, w.appOrigin, w.humanOrigin), []byte("fixture.owner"), []byte("fixture.steward")))
-	if out, code := register("fixture", "--role", "fixture.steward"); out.exit == 0 || code != appmanifest.CodeVariantDigestMismatch || !strings.Contains(string(out.stdout), "aweb plugin update fixture") {
-		t.Fatalf("a changed manifest: exit %d code %q\n%s", out.exit, code, out.stdout)
+	if out, code := register("fixture", "--role", "fixture.steward"); out.exit == 0 || code != "role_not_declared" {
+		t.Fatalf("a role the installed manifest does not have: exit %d code %q\n%s", out.exit, code, out.stdout)
 	}
-	w.run(t, w.owner, revoke...).refused(t, appmanifest.CodeVariantDigestMismatch)
+	changed := w.run(t, w.owner, revoke...)
+	changed.refused(t, appmanifest.CodeVariantDigestMismatch)
+	if !strings.Contains(string(changed.stdout), "aweb plugin update fixture") {
+		t.Fatalf("a changed manifest is refused with no way on:\n%s", changed.stdout)
+	}
 	if len(app.starts) != starts || len(receiver.delivered()) != acts {
 		t.Fatal("a manifest the team did not install started a handoff or an act")
 	}
