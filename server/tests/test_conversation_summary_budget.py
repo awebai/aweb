@@ -1,5 +1,6 @@
 """Measure the work inside the real mail page and unread-count queries."""
 
+from request_signing import identity_auth
 import pytest
 
 from aweb.db import TransactionInfra
@@ -14,7 +15,6 @@ from aweb.messaging.mail_storage import (
 )
 from test_mail_inbox_query_plan import _plans
 from test_mcp_mail_conversation_parity import mail_server  # noqa: F401
-from test_messages_http import _signed_identity_headers
 from test_participant_identity_migration import seed_historical_mail
 
 __all__ = ["mail_server"]
@@ -87,12 +87,10 @@ async def _measure(env, path, method, select_query, relations):
             measured.append((query, args))
         return await original(query, *args, **kwargs)
 
-    headers = _signed_identity_headers(
-        env.pilot_key, env.pilot_did, env.pilot_stable, b""
-    )
+    auth = identity_auth(env.pilot_key, env.pilot_did, env.pilot_stable)
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(env.db, method, observe)
-        response = await env.client.get(path, headers=headers)
+        response = await env.client.get(path, auth=auth)
     assert response.status_code == 200, response.text
     assert len(measured) == 1, measured
     query, args = measured[0]

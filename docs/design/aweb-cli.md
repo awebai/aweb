@@ -2019,7 +2019,7 @@ member:
   "registry_url": "<the team's registry>",
   "identity_registry_url": "<the subject's registry>",
   "expires_at": "<RFC 3339, or never>",
-  "scopes": ["mail.read", "events.read", "contacts.read", "contacts.write"],
+  "scopes": ["mail.read", "events.read", "contacts.read"],
   "subject": {"did_aw": "did:aw:…", "did_key": "did:key:…", "address": "…", "alias": "…", "kind": "human"},
   "session_key": "<the session key's 32-byte Ed25519 seed, standard base64 without padding>",
   "custody_socket": "<optional: the socket of the custody that signs mail as the subject>",

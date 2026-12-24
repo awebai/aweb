@@ -5,11 +5,12 @@ import json
 from datetime import UTC, datetime
 from uuid import UUID
 
+from request_signing import identity_auth
 import pytest
 from aweb.e2ee_messages import generate_x25519_keypair
 from awid.e2ee_keys import build_encryption_key_assertion, decode_raw_standard_b64
 from test_cli_human_reply import _cli
-from messaging_actor_support import messaging_actor_headers
+from messaging_actor_support import messaging_actor_auth
 from test_dashboard_privacy import TEAM, privacy_app  # noqa: F401
 from test_e2ee_local_sender_read_trust import _local_sender_mail
 from test_messages_http import _insert_agent_encryption_assertion
@@ -145,7 +146,8 @@ async def test_cli_first_contact_human_alias_with_signed_key(
         published = await env.client.put(
             "/v1/agents/me/encryption-key",
             content=raw_assertion,
-            headers=messaging_actor_headers(actor.registered, body=raw_assertion),
+            auth=messaging_actor_auth(actor.registered),
+            headers={"Content-Type": "application/json"},
         )
         assert published.status_code == 200, published.text
         assert published.json()["encryption_key"]["custody"] == "hosted_custodial"
@@ -159,7 +161,7 @@ async def test_cli_first_contact_human_alias_with_signed_key(
         assert current[0]["assertion_custody"] == "hosted_custodial"
         selected = await env.client.get(
             "/v1/messaging/participants/alice",
-            headers=messaging_actor_headers(env.actors["bob"].registered),
+            auth=messaging_actor_auth(env.actors["bob"].registered),
         )
         assert selected.status_code == 200, selected.text
         assert (
@@ -305,7 +307,6 @@ async def test_cli_first_contact_human_alias_with_signed_key(
         assert stored["body"] == body_file.read_text()
 
         # A participant lookup refuses a stale local key projection.
-        from test_messages_http import _signed_identity_headers
 
         sender = env.actors["bob"]
 
@@ -319,7 +320,7 @@ async def test_cli_first_contact_human_alias_with_signed_key(
             )
             stale = await env.client.get(
                 "/v1/messaging/participants/alice",
-                headers=_signed_identity_headers(sender.sk, sender.did, "", b""),
+                auth=identity_auth(sender.sk, sender.did, ""),
             )
             assert stale.status_code == 409, stale.text
             assert stale.json()["detail"]["code"] == "stale"

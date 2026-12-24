@@ -12,12 +12,12 @@ from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 import httpx
+from request_signing import team_auth
 import pytest
 
 from awid.signing import canonical_json_bytes, sign_message
 from messaging_actor_support import admit_messaging_actor, set_messaging_inbound_mode
 from test_dashboard_privacy import TEAM, privacy_app as privacy_app
-from test_messages_http import _signed_team_headers
 
 __all__ = ["privacy_app"]
 
@@ -170,12 +170,8 @@ async def send_signed_mail(client, env, payload):
     return await client.post(
         "/v1/messages",
         content=body,
-        headers={
-            **_signed_team_headers(
-                sender.sk, sender.did, TEAM, sender.certificate, body
-            ),
-            "Content-Type": "application/json",
-        },
+        auth=team_auth(sender.sk, sender.did, TEAM, sender.certificate),
+        headers={"Content-Type": "application/json"},
     )
 
 

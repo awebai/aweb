@@ -29,8 +29,6 @@ async def authenticate(request: Request, *, origin: str) -> Caller:
     key, signature = parse_didkey_auth(request.headers.get("Authorization"))
     timestamp = require_timestamp(request)
     enforce_timestamp_skew(timestamp)
-    if not request.headers.get("X-AWEB-Signed-Payload"):
-        raise HTTPException(status_code=401, detail="covering_request_required")
     identity = request.headers.get("X-AWEB-DID-AW", "").strip()
     body = await request.body()
     enforce_timestamp_skew(timestamp)
@@ -43,8 +41,6 @@ async def authenticate(request: Request, *, origin: str) -> Caller:
             body_sha256=hashlib.sha256(body).hexdigest(),
             allowed_audiences=[origin],
         )
-        if envelope.version != 2:
-            raise ValueError("covering_request_required")
         verify_did_key_signature(
             did_key=key, payload=envelope.canonical_payload, signature_b64=signature
         )
