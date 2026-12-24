@@ -68,6 +68,13 @@ async def _publish(env, name, identity):
     assert response.status_code == 200, response.text
 
 
+async def _revoke_keys(env, name):
+    await env.db.execute(
+        "UPDATE {{tables.agent_encryption_keys}} SET revoked_at=NOW() WHERE agent_id=$1",
+        env.actors[name].id,
+    )
+
+
 async def _counts(env):
     return tuple(
         [
@@ -196,10 +203,7 @@ async def test_encrypted_mail_reaches_a_verified_human_whose_key_is_hosted(
     if sender_key != "absent":
         await _publish(env, "alice", alice)
     if sender_key == "revoked":
-        await env.db.execute(
-            "UPDATE {{tables.agent_encryption_keys}} SET revoked_at=NOW() WHERE agent_id=$1",
-            env.actors["alice"].id,
-        )
+        await _revoke_keys(env, "alice")
     response, before, mutations = await _send(
         env, alice, bob, kind=kind, continuation=continuation
     )
@@ -300,10 +304,7 @@ async def test_managed_sender_exemption_requires_exact_verified_key(
         # A formerly hosted key is not current managed-send authority.
         alice = _identity(env.actors["alice"], "hosted_custodial")
         await _publish(env, "alice", alice)
-        await env.db.execute(
-            "UPDATE {{tables.agent_encryption_keys}} SET revoked_at=NOW() WHERE agent_id=$1",
-            env.actors["alice"].id,
-        )
+        await _revoke_keys(env, "alice")
     if sender_state == "forged":
         forged = {**alice["encryption_key"], "custody": "hosted_custodial"}
         await env.db.execute(
