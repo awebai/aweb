@@ -365,25 +365,58 @@ func TestE2EEServerCustodialRefusalOfAGroupNamesNoRecipientHosted(t *testing.T) 
 	}
 }
 
-// Encryption a reply inherits from its source is not a request for end-to-end
-// encryption: to a recipient whose verified key assertion says aweb's hosted
-// service holds the key, the reply is sent once, server-readable, to the same
-// recipient, and nothing is refused.
-func TestE2EEInheritedMailToHostedRecipientIsSentServerReadable(t *testing.T) {
-	self := newE2EETestIdentity(t, "example.com/self")
-	hosted := newHostedE2EETestIdentity(t, "aweb.ai/aida")
-	rec := &sendRecorder{}
-	c := newCustodialTestClient(t, rec.server(t).URL, self, custodialTestResolver{hosted.address: hosted.resolved()})
+// Encryption that a reply inherits from its thread, or that --encrypt asks
+// for, is not a request for end to end (docs/e2e-messaging-contract.md, "Mail
+// with a person"). To a recipient whose verified key a service holds: a
+// person is encrypted to, and named to the sender before the mail goes; a
+// recipient not known to be a person is refused, and nothing is sent, in
+// plaintext either.
+func TestMailEncryptedWithoutAskingForEndToEndToAHeldKey(t *testing.T) {
+	for name, mark := range map[string]func(*SendMessageRequest){
+		"inherited": func(req *SendMessageRequest) { req.E2EEInherited = true },
+		"asked":     func(req *SendMessageRequest) { req.E2EEAsked = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			self := newE2EETestIdentity(t, "example.com/self")
+			hosted := newHostedE2EETestIdentity(t, "aweb.ai/aida")
+			rec := &sendRecorder{}
+			c := newCustodialTestClient(t, rec.server(t).URL, self, custodialTestResolver{hosted.address: hosted.resolved()})
+			var named []string
+			c.SetHeldPersonNotice(func(recipient string) { named = append(named, recipient) })
 
-	_, err := c.SendMessage(context.Background(), &SendMessageRequest{ToAddress: hosted.address, Subject: "Re: hi", Body: "hi", EncryptE2EE: true, E2EEInherited: true})
-	if err != nil {
-		t.Fatalf("inherited reply to a hosted recipient was refused: %v", err)
-	}
-	if sent := rec.sent(); len(sent) != 1 || sent[0] != "/v1/messages" {
-		t.Fatalf("sends=%v, want one mail send", sent)
-	}
-	if rec.mail.Encrypted != nil || rec.mail.Body != "hi" || rec.mail.ToAddress != hosted.address {
-		t.Fatalf("reply was not sent server-readable to the same recipient: %+v", rec.mail)
+			req := &SendMessageRequest{ToAddress: hosted.address, Subject: "Re: hi", Body: "hi", EncryptE2EE: true}
+			mark(req)
+			_, err := c.SendMessage(context.Background(), req)
+			var refusal *CustodialRecipientError
+			if !errors.As(err, &refusal) || !refusal.Asked || !strings.Contains(err.Error(), hosted.address) || !strings.Contains(err.Error(), "Nothing was sent") {
+				t.Fatalf("a mail to a held key of no known person: %v, want a refusal that names %s", err, hosted.address)
+			}
+			if sent := rec.sent(); len(sent) != 0 || len(named) != 0 {
+				t.Fatalf("sends=%v, named=%v; want nothing sent and nobody named", sent, named)
+			}
+
+			resolved := hosted.resolved()
+			person := &SendMessageRequest{ToAddress: hosted.address, Subject: "Re: hi", Body: "hi", EncryptE2EE: true, E2EERecipient: &E2EERecipientKey{
+				Address: hosted.address, DID: resolved.DID, StableID: resolved.StableID, EncryptionKey: resolved.EncryptionKey, Person: true,
+			}}
+			mark(person)
+			if _, err := c.SendMessage(context.Background(), person); err != nil {
+				t.Fatalf("a mail to a person whose key a service holds was refused: %v", err)
+			}
+			if sent := rec.sent(); len(sent) != 1 || rec.mail.Encrypted == nil || rec.mail.Body != "" {
+				t.Fatalf("sends=%v, mail %+v; want one encrypted mail", sent, rec.mail)
+			}
+			if len(named) != 1 || named[0] != hosted.address {
+				t.Fatalf("named %v before the send, want %s", named, hosted.address)
+			}
+
+			// Asking for end to end still refuses the same person.
+			strict := *person
+			strict.E2EEInherited, strict.E2EEAsked = false, false
+			if _, err := c.SendMessage(context.Background(), &strict); !errors.As(err, &refusal) || refusal.Asked {
+				t.Fatalf("--e2ee to a person whose key a service holds: %v, want the end-to-end refusal", err)
+			}
+		})
 	}
 }
 

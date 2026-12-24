@@ -336,6 +336,86 @@ a sender asks for, not yet the default.
   service decrypts only for that person's own live session
   ([trust model](trust-model.md#a-person-whose-key-a-service-holds)).
 
+### A person's own encryption keys
+
+A person who holds their own signing key holds no other secret: their
+encryption keys are derived from it, so every machine that has the signing key
+has the same encryption keys, and a second machine reads the mail of the
+first.
+
+- **Derivation.** Key number `n` (0, 1, 2, …) is the X25519 private key whose
+  32 bytes are `HKDF-SHA256(ikm = the 32-byte Ed25519 seed, salt = none,
+  info = "aweb person encryption key v1\n" + n in decimal)`. One derived key
+  says nothing about the seed or about another number's key.
+- **The current key.** A person publishes key 0, with `custody: "self"`, when
+  they connect to a team, and each later key is the next number, published
+  with `previous_encryption_key_id` naming the one before. The number only
+  goes up. A client finds the current number from the published assertion's
+  `encryption_key_id`, deriving from 0, and the key of an older mail from the
+  key ID its wrap names; it tries at most 1024 numbers, and refuses with
+  `person_key_unknown` when the published key is none of them.
+- **Granting a service.** A person who lets a service read and answer their
+  mail moves to the next number, publishes it with
+  `custody: "hosted_custodial"`, and gives the service that one private key
+  ([below](#the-key-a-person-shares-with-a-service)). Ending the grant moves
+  to the next number again, with `custody: "self"`: the service keeps what it
+  could already read, and reads nothing after. The service never has the
+  signing key, nor a key of another number.
+- **The cost.** The keys follow the signing key's seed. A person who rotates
+  their signing key must keep the old seed to read the mail encrypted to its
+  keys; the registry's chain of `previous_encryption_key_id` says which mail
+  that is.
+
+Vector: the seed is the bytes `00`…`1f`
+(`did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd`).
+
+| `n` | private key (hex) | `encryption_key_id` |
+| --- | --- | --- |
+| 0 | `a7b6727cd6274686ea8bff4ce6cfca5d27adfdf8e342328f0e21b8e0284a3ba5` | `sha256:Nukf9RkG1oCYQjbX4Ur9JfAKzsBlXBVUqCkkcxxAR60` |
+| 1 | `f80f126255b8f622b80add72e67a9fadc0383292805e7ff05ae1814673e1da14` | `sha256:ZwsfgbyKxCzfKO5o7EYca6622eVpVNquBCSZfkD21V0` |
+| 2 | `de46cd0b5442850775ad11bd795cc7f50d9a30c2979cb652db093a7a84b4abec` | `sha256:lJjZfEMtcupg2O7xGZSoP4AER6SuzNgw72TMJiqqyHU` |
+
+### The key a person shares with a service
+
+The person's client gives the service the one private key as a
+`PersonKeyCopy`, sealed to an X25519 public key the service names for this
+purpose, so that only that service opens it:
+
+```json
+{
+  "v": 1,
+  "identity_stable_id": "did:aw:…",
+  "identity_did": "did:key:…",
+  "encryption_key_id": "sha256:…",
+  "service_key_id": "sha256:…",
+  "enc": "…",
+  "ciphertext": "…"
+}
+```
+
+- `encryption_key_id` is the ID of the shared key and `service_key_id` the ID
+  of the service's public key, both computed as every
+  `encryption_key_id` is. `enc` and `ciphertext` are base64 without padding.
+- The seal is HPKE base mode with the suite of this contract
+  (DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, AES-256-GCM), with no associated
+  data. The plaintext is the 32 bytes of the private key. The HPKE `info` is
+  the [canonical JSON](#canonical-json) of `{"purpose": "aweb person key copy
+  v1", "identity_stable_id", "identity_did", "encryption_key_id",
+  "service_key_id"}` with the copy's own values, so a copy opens only as the
+  key of that person, that key ID and that service.
+- The service refuses a copy whose `v` is not 1, whose `service_key_id` is not
+  its key's, or whose opened key does not have the public key that
+  `encryption_key_id` names, and checks that ID against the assertion the
+  person published.
+
+Vector: the person and key 1 above, `identity_stable_id`
+`did:aw:2CiZ88Jyb5nFcG9cdRhGyp9aJ6G`, and a service whose private key is the
+bytes `40`…`5f`. This copy opens to key 1:
+
+```json
+{"v":1,"identity_stable_id":"did:aw:2CiZ88Jyb5nFcG9cdRhGyp9aJ6G","identity_did":"did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd","encryption_key_id":"sha256:ZwsfgbyKxCzfKO5o7EYca6622eVpVNquBCSZfkD21V0","service_key_id":"sha256:MjWSGnQM6t4I1ZyXrmhEBKfFR8kSZi0zgMffd8zwDhc","enc":"K9Cm9YvxNqZSpVzVpEO15RWM4cgiXxh1Cb8kcJG34Do","ciphertext":"9IhHpsbnVv2gqoCWkZg100m9warZq/suWKO0QcS97FbA98QchbLx5TuALjiv2BHv"}
+```
+
 ### Hosted-custody interoperability
 
 

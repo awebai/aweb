@@ -30,10 +30,11 @@ func (w personTeamWorld) publishedKey(t *testing.T, ctx context.Context) *awid.E
 }
 
 // A person who holds their own key and an agent hold an encrypted thread both
-// ways with no flag (docs/e2e-messaging-contract.md, "Mail with a person"):
-// the person's new thread is encrypted to the agent's key and to their own,
-// the person's first key is published with custody self, the agent's reply
-// inherits the thread's encryption, and the person reads it. The person's
+// ways (docs/e2e-messaging-contract.md, "Mail with a person"): connecting
+// publishes the person's first key with custody self, their new thread with
+// --encrypt is encrypted to the agent's key and to their own, the agent's
+// reply keeps the thread's encryption, and the person reads it and answers
+// in kind. Without the flag the person's mail is plaintext, as any mail. The person's
 // keys are derived from their signing key: a second machine that holds only
 // the same signing key and the person's public record reads the history, and
 // nothing of the keys is written beside the record.
@@ -54,11 +55,19 @@ func TestPersonAndAgentHoldAnEncryptedThread(t *testing.T) {
 		t.Fatalf("after connecting the person's published key is %+v, want their first key with custody self", connected)
 	}
 
-	run := w.personRun(t, &prompts, "mail", "send", "--to", "seat", "--subject", "Review", "--body", "Please review")
+	plainID := w.personRun(t, &prompts, "mail", "send", "--to", "seat", "--subject", "Plain", "--body", "As any mail").answer(t, "conversation_id", "delivered_at", "message_id", "recipient_did", "status")["message_id"].(string)
+	if plain := message(t, w.agentRun(t, "mail", "inbox").inbox(t), plainID); plain.ContentMode == awid.ContentModeEncryptedV2 || plain.Body != "As any mail" {
+		t.Fatalf("the person's mail with no flag reached the agent as %+v, want plaintext", plain)
+	}
+	if run := w.personRun(t, &prompts, "mail", "send", "--to", "seat", "--subject", "Both", "--body", "No", "--encrypt", "--e2ee"); run.exit == 0 || prompts != 1 {
+		t.Fatalf("--encrypt with --e2ee: exit %d, %d prompts; want a refusal before the key is asked for: %s", run.exit, prompts, run.stdout)
+	}
+
+	run := w.personRun(t, &prompts, "mail", "send", "--to", "seat", "--subject", "Review", "--body", "Please review", "--encrypt")
 	sent := run.answer(t, "conversation_id", "delivered_at", "message_id", "status")
 	sentID, conversation := sent["message_id"].(string), sent["conversation_id"].(string)
-	if strings.Contains(string(run.stderr), "plaintext") {
-		t.Fatalf("the person's mail to an agent with a key says plaintext: %s", run.stderr)
+	if strings.Contains(string(run.stderr), "can read this mail") {
+		t.Fatalf("the person's mail to an agent that holds its own key names a service: %s", run.stderr)
 	}
 	published := w.publishedKey(t, ctx)
 	if published == nil || published.Signature != connected.Signature {
@@ -142,7 +151,7 @@ func TestPersonSharesAndTakesBackTheirEncryptionKey(t *testing.T) {
 	if run := w.agentRun(t, "id", "encryption-key", "setup"); run.exit != 0 {
 		t.Fatalf("the agent's key: exit %d: %s %s", run.exit, run.stdout, run.stderr)
 	}
-	firstID := w.personRun(t, &prompts, "mail", "send", "--to", "seat", "--subject", "First", "--body", "Before the grant").answer(t, "conversation_id", "delivered_at", "message_id", "status")["message_id"].(string)
+	firstID := w.personRun(t, &prompts, "mail", "send", "--to", "seat", "--subject", "First", "--body", "Before the grant", "--encrypt").answer(t, "conversation_id", "delivered_at", "message_id", "status")["message_id"].(string)
 	first := w.publishedKey(t, ctx)
 	// The agent's answer is wrapped to the person's first key.
 	answerID := w.agentRun(t, "mail", "reply", firstID, "--body", "To your first key").answer(t, "conversation_id", "delivered_at", "message_id", "status")["message_id"].(string)
@@ -218,18 +227,17 @@ func TestPersonSharesAndTakesBackTheirEncryptionKey(t *testing.T) {
 	if mail := message(t, history, answerID); mail.Body != "To your first key" || mail.ContentMode != awid.ContentModeEncryptedV2 || mail.DecryptError != "" {
 		t.Fatalf("the mail to the person's first key reads %+v after two new keys", mail)
 	}
-	laterID := w.personRun(t, &prompts, "mail", "send", "--to", "seat", "--subject", "Later", "--body", "After the grant").answer(t, "conversation_id", "delivered_at", "message_id", "status")["message_id"].(string)
+	laterID := w.personRun(t, &prompts, "mail", "send", "--to", "seat", "--subject", "Later", "--body", "After the grant", "--encrypt").answer(t, "conversation_id", "delivered_at", "message_id", "status")["message_id"].(string)
 	if mail := message(t, w.agentRun(t, "mail", "inbox").inbox(t), laterID); mail.Body != "After the grant" || mail.ContentMode != awid.ContentModeEncryptedV2 || mail.VerificationStatus != awid.Verified {
 		t.Fatalf("the agent received %+v after the person took their key back", mail)
 	}
 }
 
-// `aweb mail sync` sends as the mail commands do: the person's new thread is
-// encrypted to a recipient who has published a key, with no word more in the
-// line in, and a mail into a thread is encrypted as the thread is. The
-// process reads its own encrypted mail and the answer to it. The person here
-// is a founder, whose key their home holds; the other a person at a
-// terminal.
+// `aweb mail sync` sends a mail into a thread as the thread is: encrypted
+// into an encrypted one, with the person's derived key, and it reads the
+// encrypted mail of the thread, its own included. Its new thread is
+// plaintext, as any mail. The person here is a founder, whose key their home
+// holds; the other a person at a terminal, who starts the encrypted thread.
 func TestMailSyncSendsAPersonsMailEncrypted(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()
@@ -250,47 +258,49 @@ func TestMailSyncSendsAPersonsMailEncrypted(t *testing.T) {
 	}
 	asBob := []string{"--team", teamID, "--human", w.person.Person.StableID, "--human-domain", w.person.Domain}
 	asFounder := []string{"--team", teamID, "--human", founder.ID, "--human-domain", founder.Domain}
+	started := run(append([]string{"mail", "send", "--to", "founder", "--subject", "Review", "--body", "Please review", "--encrypt"}, asBob...)...)
+	firstID, _ := started.answer(t, "conversation_id", "delivered_at", "message_id", "status")["message_id"].(string)
+	thread, _ := started.answer(t, "conversation_id", "delivered_at", "message_id", "status")["conversation_id"].(string)
+
 	sync := startMailSync(t, asFounder...)
-	sync.until("synced line", lineIs("synced"))
-	received := func(t *testing.T, id, body string) {
+	start := sync.until("synced line", lineIs("synced"))
+	if mail := mailOf(t, start, firstID); mail["body"] != "Please review" || mail["subject"] != "Review" {
+		t.Fatalf("the line of Bob's encrypted mail: %v", mail)
+	}
+	// The answer to a send: lines of other kinds, as of a reconnection, may
+	// come between.
+	sentLine := func(t *testing.T, lines []map[string]any, id string) map[string]any {
+		t.Helper()
+		for _, line := range lines {
+			if line["type"] == "sent" && line["id"] == id {
+				return line
+			}
+		}
+		t.Fatalf("no sent line for %s in %v\n%s", id, lines, sync.stderr.String())
+		return nil
+	}
+	received := func(t *testing.T, id, body string, encrypted bool) {
 		t.Helper()
 		mail := message(t, run(append([]string{"mail", "inbox", "--show-all"}, asBob...)...).inbox(t), id)
-		if mail.ContentMode != awid.ContentModeEncryptedV2 || mail.Body != body || mail.VerificationStatus != awid.Verified || mail.FromStableID != founder.ID {
-			t.Fatalf("Bob received %+v, want the founder's verified encrypted mail %q", mail, body)
+		if (mail.ContentMode == awid.ContentModeEncryptedV2) != encrypted || mail.Body != body || mail.VerificationStatus != awid.Verified || mail.FromStableID != founder.ID {
+			t.Fatalf("Bob received %+v, want the founder's verified mail %q, encrypted: %v", mail, body, encrypted)
 		}
 	}
 
-	sync.write(`{"op":"send","id":"n-1","to":"bob","subject":"Review","body":"Please review"}`)
-	sent := sync.until("line of the mail that starts a thread", lineIs("mail"))
-	if sent[0]["type"] != "sent" || sent[0]["id"] != "n-1" {
-		t.Fatalf("the send was answered %v\n%s", sent[0], sync.stderr.String())
+	sync.write(`{"op":"send","id":"c-1","conversation_id":"` + thread + `","body":"Reviewed"}`)
+	lines := sync.until("line of the mail into the thread", lineIs("mail"))
+	answer := sentLine(t, lines, "c-1")
+	if answer["conversation_id"] != thread {
+		t.Fatalf("the send into the encrypted thread was answered %v", answer)
 	}
-	firstID, _ := sent[0]["message_id"].(string)
-	thread, _ := sent[0]["conversation_id"].(string)
-	if mine := mailOf(t, sent, firstID); mine["body"] != "Please review" || mine["subject"] != "Review" {
+	answerID, _ := answer["message_id"].(string)
+	if mine := mailOf(t, lines, answerID); mine["body"] != "Reviewed" {
 		t.Fatalf("the process's line of its own encrypted mail: %v", mine)
 	}
-	received(t, firstID, "Please review")
-	if said := sync.stderr.String(); strings.Contains(said, "plaintext") {
-		t.Fatalf("the process said %q of a mail that it encrypted", said)
-	}
+	received(t, answerID, "Reviewed", true)
 
-	answer := run(append([]string{"mail", "reply", firstID, "--body", "Reviewed"}, asBob...)...)
-	answerID, _ := answer.answer(t, "conversation_id", "delivered_at", "message_id", "status")["message_id"].(string)
-	lines := sync.until("line of Bob's answer", func(line map[string]any) bool {
-		mail, _ := line["mail"].(map[string]any)
-		return line["type"] == "mail" && mail["message_id"] == answerID
-	})
-	if mail := mailOf(t, lines, answerID); mail["body"] != "Reviewed" {
-		t.Fatalf("the line of Bob's encrypted answer: %v", mail)
-	}
-
-	sync.write(`{"op":"send","id":"c-1","conversation_id":"` + thread + `","body":"Thanks"}`)
-	lines = sync.until("answer of the send into the thread", func(line map[string]any) bool { return line["id"] == "c-1" })
-	last := lines[len(lines)-1]
-	if last["type"] != "sent" || last["conversation_id"] != thread {
-		t.Fatalf("the send into the encrypted thread was answered %v", last)
-	}
-	secondID, _ := last["message_id"].(string)
-	received(t, secondID, "Thanks")
+	sync.write(`{"op":"send","id":"n-1","to":"bob","subject":"Next","body":"A new thread"}`)
+	lines = sync.until("line of the mail that starts a thread", lineIs("mail"))
+	newID, _ := sentLine(t, lines, "n-1")["message_id"].(string)
+	received(t, newID, "A new thread", false)
 }
