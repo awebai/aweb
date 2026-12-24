@@ -1665,6 +1665,99 @@ now come only with a catch-up, which reads the whole list of threads for
 the quiet lines. No timer starts one: it comes after `ready`, when the event stream is
 back after a failure, and when the program asks for it with `{"op":"sync"}`.
 
+### The same copy from a service
+
+A service that acts for a person serves the same stream to that person's
+signed-in browser or app, so one reader works whether the program runs
+`aweb mail sync` on the person's machine or asks a service.
+
+- **The lines are the same.** Every line and field above, with format version
+  `v: 1`: `ready`, `mail`, `withheld`, `thread`, `synced`, `replay`,
+  `keepalive`, `sent` and `error`, and the `send` and `sync` operations. A
+  reader must not need to know which side produced a line.
+- **Two ways the service may act**
+  ([trust model](trust-model.md#a-person-whose-key-a-service-holds),
+  [a grant held by a service](identity.md#a-grant-held-by-a-service)):
+  - *It holds the person's key.* Every line and both operations. A `send` is
+    signed with the held key on the person's own act.
+  - *It holds a grant from a person with their own key.* Every reading line
+    and `sync`. A `send` is answered with an `error` line that has the
+    operation's `id`, `code` `not_sent` and `reason` `send_needs_own_client`:
+    nothing was sent, and the person sends from their own client. A mail
+    encrypted to a key the person held before granting comes as a `withheld`
+    line whose `code` is `encrypted_for_own_client`: the person reads it in
+    their own client, and restoring keys at the service does not change that.
+- **A thread's state, and its questions.** The service answers, for one
+  thread, what `aweb mail show --conversation-id ID --json` answers: its mail
+  and its state as `thread`, with each question's `message_id`, `text`,
+  `choices`, `state`, `closed_by` and `choice` ("Questions in a thread"). A
+  reader reads it when a `mail` line of that thread arrives, as a program
+  beside the client does. When `unknown` is set, it shows the mail and offers
+  no act that depends on the state.
+- **The person's acts, as operations.** Beside `send` and `sync`, the service
+  takes one operation for each command the person has, each sending the same
+  one mail: `answer` (the question's `message_id` and a `choice`), `resolve`
+  and `reopen` (a `conversation_id`), and `read` (a `message_id`, which
+  signs nothing). An answer in words is a `send` into the thread: a v2
+  question stays open until its asker says the words answer it
+  (`answered_by`), and the state then says `answered` with no `choice`.
+  A service that holds only a grant answers `answer`, `resolve` and `reopen`
+  as it answers `send`: `not_sent` with reason `send_needs_own_client`, since
+  each sends a mail. It takes `read`: under a grant, marking a mail read
+  (`POST /v1/messages/{id}/ack`) needs `mail.read`, as marking a chat read
+  needs only `chat.read`; every other write on mail still needs `mail.send`.
+- **A person's resolve is not checked for open matter,** by the service as by
+  the client ("A resolve while its matter is open"): it resolves, and over a
+  question open to that person it drops the question. Showing the person what
+  is still open, and letting them resolve all the same, is the reader's own,
+  from the thread's state and lines.
+- **Two lines only a service prints.** `{"type":"read","message_id":"…",
+  "read_at":"…"}` when the person marks a mail read, on every stream of that
+  person, so a second device moves its mark. And one `error` line with `code`
+  `session_ended` before the service closes a stream whose session ended;
+  every request after it answers 401.
+- **A long thread.** The one-thread read takes `newest=N` (1 to 500, 200
+  when absent): the newest N mails of the whole thread, oldest first, with
+  `has_more: true` when older ones exist, as `aweb mail show
+  --conversation-id ID --newest N --json`. `before=MESSAGE_ID` beside it
+  reads the N mails before that one, to read on. The `thread` state is
+  worked out from the whole thread, whatever part is shown.
+- **`thread_line` is the reader's to judge, here too.** The service sets it
+  on a mail of any sender whose signed payload carries the field, as the
+  client does; it says what that sender signed, not that the line counts. A
+  reader counts a line, and only then hides the mail or takes a state or a
+  title from it, by "The reader's rule": the mail is `verified` or
+  `verified_custodial`, and its sender is the thread's agent, or the person
+  for a title. Any other mail with a line is shown as ordinary mail.
+- **The first catch-up is whole.** With no cursor the stream gives every
+  thread of the person, whole, as the client does: there is no window and no
+  mark that more exists, because nothing is left out. A reader that stores the
+  `synced` cursor with its rows reads only what is new at its next start.
+- **A served page and its version.** Where the service serves a reader's page
+  from its own origin, every answer to that page and every answer of these
+  routes carries the served build's hash in `X-AWEB-App-Build`, and so does
+  the person's `who`; a page that sees another value than its own asks for a
+  reload. The page's entry document is served `no-store`.
+- **The session is the boundary.** The stream is opened by the person's own
+  signed-in session of their account and is closed when that session ends.
+  No other account can open a person's stream.
+- **Beside the stream.** The service answers, for the same session, what
+  `aweb who --json` and `aweb events stream --json --human` print, and the
+  reads of the person's teams and organisation, in the same JSON.
+
+How the service carries the lines to a browser (its routes, its framing) is
+the service's own; the JSON of each line is this contract.
+
+### Who can write to a person
+
+A person's `inbound_mode` is `team_and_contacts` from their first connect:
+their teams and their contacts reach their address, and nobody else, until
+they open it (Juan's team, 24 December 2026). An agent's default is
+unchanged. The person changes it as themselves, with the person selectors of
+`aweb inbound-mode`, or through the service that holds their key; like every
+`inbound_mode`, it is identity-wide and the strictest value across their
+memberships applies.
+
 ## Chat: decisions that block someone now
 
 Chat is between agents. Every server and MCP send refuses an authoritatively

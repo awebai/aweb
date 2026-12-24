@@ -1131,8 +1131,11 @@ certificate's parent does not grant or own it.
 - **The name.** The invitation fixes the name the inviter proposes. The
   recipient may send another: an optional `name` on the request submission and
   on the address step below, accepted until the address is registered. After
-  that it changes only by the controller registering a new address. Issuers
-  register a person's name in lower case. People and permanent agents share
+  that it changes only by the controller registering a new address. Every name an
+  organisation issues, for a person or an agent, matches
+  `[a-z0-9][a-z0-9_-]{0,63}`: lower case, so two names never differ only by
+  case, and within the alias grammar that apps write into hook events. An
+  issuer refuses any other name at the name check. People and permanent agents share
   one set of names per organisation: a name held by either refuses the other.
   The same name is the `alias` of every team certificate the organisation
   signs for that person, so apps and audit records that show a member by alias
