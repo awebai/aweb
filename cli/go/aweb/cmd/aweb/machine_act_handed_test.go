@@ -67,7 +67,7 @@ func TestAStartHandsItsActToTheFrameworkAndTheClientChecksItAgain(t *testing.T) 
 		signed.Invitation = "an-invitation"
 		w.did(w.asks(ctx, signed), awid.MachineActStarted,
 			"spawn developer --name dev-1 --harness codex --team crew --idempotency-key "+act["request_id"].(string)+" --owner-act HANDED --json")
-		var handed handedMachineAct
+		var handed signedMachineAct
 		data, err := os.ReadFile(filepath.Join(w.answers, "handed.json"))
 		if err != nil || json.Unmarshal(data, &handed) != nil {
 			t.Fatalf("what the framework was handed: %v %s", err, data)
@@ -297,5 +297,92 @@ func TestAStartsSeatTakesTheInvitationItsOwnersActCameWith(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestASeatsAcceptLeavesWhyItWasNotAdmitted: the accept of a seat leaves,
+// beside the act its start was handed, in the machine's own directory and
+// nowhere else, only what the seat's record has settled. Not admitted: the
+// code of why. A record that cannot say, after an accept that ended in a
+// wait or an error: that it is unsettled, whatever code the last answer
+// gave. Any other end leaves nothing, and removes what an earlier run left.
+func TestASeatsAcceptLeavesWhyItWasNotAdmitted(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	w := newHandedWorld(t, ctx, nil)
+	left := func() string {
+		t.Helper()
+		data, err := os.ReadFile(seatRefusalPath(w.path))
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	refused := func(code string) error { return notAdmitted(code, seatBindingMismatch("refused")) }
+	w.acts.leaveSeatRefusal(w.path, hostedOutcomeNotAdmitted, nil, refused("name_taken"))
+	if got := left(); got != "name_taken\n" {
+		t.Fatalf("a refused seat left %q", got)
+	}
+	if code, ok := seatLeft(w.path); !ok || code != "name_taken" {
+		t.Fatalf("the machine reads %q %v", code, ok)
+	}
+	if info, err := os.Stat(seatRefusalPath(w.path)); err != nil || info.Mode().Perm() != 0o600 || filepath.Dir(seatRefusalPath(w.path)) != w.acts.handedDir() {
+		t.Fatalf("what it left: %v %v", info, err)
+	}
+	// A code the machine does not know is left as it is, for the machine to
+	// answer as unexplained.
+	w.acts.leaveSeatRefusal(w.path, hostedOutcomeNotAdmitted, nil, refused("some_new_code"))
+	if got := left(); got != "some_new_code\n" {
+		t.Fatalf("a code the machine does not know left %q", got)
+	}
+	// A seat whose request is at the service with no final answer: a wait,
+	// a refusal of a later send, or any error, is unsettled, and no code of
+	// the service's is passed on.
+	for _, end := range []struct {
+		out any
+		err error
+	}{{hostedAcceptPending{Reason: "unavailable"}, nil}, {hostedAcceptPending{Reason: "unsettled"}, nil}, {hostedAcceptPending{Reason: "transport_uncertain"}, nil},
+		{nil, refused("invitation_expired")}, {nil, seatBindingUnavailable("the seat home is held")}} {
+		w.acts.leaveSeatRefusal(w.path, hostedOutcomeUnknown, end.out, end.err)
+		if got := left(); got != machineActSeatUnsettled+"\n" {
+			t.Fatalf("an accept that ended %+v %v, its record unsettled, left %q", end.out, end.err, got)
+		}
+	}
+	// Admitted; not admitted with no code, or with words where a code goes;
+	// a record that cannot say after an accept that ended well: nothing is
+	// left, and what an earlier run left is gone.
+	for _, end := range []struct {
+		settled string
+		out     any
+		err     error
+	}{{hostedOutcomeAdmitted, guardedAdmitOutput{Status: admissionStatusAdmitted}, nil}, {hostedOutcomeAdmitted, nil, refused("name_taken")},
+		{hostedOutcomeNotAdmitted, nil, seatBindingMismatch("another failure")}, {hostedOutcomeNotAdmitted, nil, refused("Not a code\nname_taken")}, {hostedOutcomeNotAdmitted, nil, refused("name_taken2")},
+		{hostedOutcomeNotAdmitted, hostedAcceptPending{Reason: "unavailable"}, nil}, {hostedOutcomeUnknown, guardedAdmitOutput{Status: admissionStatusAdmitted}, nil}} {
+		w.acts.leaveSeatRefusal(w.path, hostedOutcomeNotAdmitted, nil, refused("name_taken"))
+		w.acts.leaveSeatRefusal(w.path, end.settled, end.out, end.err)
+		if got := left(); got != "" {
+			t.Fatalf("an accept that ended %s %+v %v left %q", end.settled, end.out, end.err, got)
+		}
+	}
+	// A copy of the act elsewhere is not the machine's file: nothing is
+	// written beside it, or beside the machine's.
+	elsewhere := filepath.Join(canonicalDir(t), filepath.Base(w.path))
+	data, err := os.ReadFile(w.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFileMode(t, elsewhere, string(data), 0o600)
+	w.acts.leaveSeatRefusal(elsewhere, hostedOutcomeNotAdmitted, nil, refused("name_taken"))
+	if _, err := os.Stat(seatRefusalPath(elsewhere)); !os.IsNotExist(err) || left() != "" {
+		t.Fatalf("a copy of the act had a refusal left: %v %q", err, left())
+	}
+	// Nor is the machine's own name for an act it holds no file of: the
+	// start it was handed to is over, and nothing is written for it.
+	if err := os.Remove(w.path); err != nil {
+		t.Fatal(err)
+	}
+	w.acts.leaveSeatRefusal(w.path, hostedOutcomeNotAdmitted, nil, refused("name_taken"))
+	if got := left(); got != "" {
+		t.Fatalf("an act the machine no longer hands had %q left", got)
 	}
 }

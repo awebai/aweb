@@ -29,7 +29,7 @@ import (
 
 // A machine's owner starts and stops an agent on it with a signed act, which
 // the machine checks, runs once and answers with its own signature
-// (docs/machine-act.md; aweb-aein.5). The service that carries an act holds
+// (docs/machine-act.md). The service that carries an act holds
 // no key: it can drop or delay one, and can neither make nor change one.
 
 const (
@@ -47,7 +47,23 @@ const (
 	machineActInterrupted = "interrupted"
 	machineActNotLaunched = "not_launched"
 	machineActUnanswered  = "framework_unanswered"
+	// The start failed and what it left to say why is not a code the
+	// machine passes on.
+	machineActStartUnexplained = "start_unexplained"
+	// The start failed with its seat's request at the team's service and no
+	// final answer to it: the seat's home is kept, and holds its name.
+	machineActSeatUnsettled = "seat_admission_unsettled"
 )
+
+// machineActSeatRefusal reports whether code is one a start's answer
+// carries as the refusal of its seat (docs/machine-act.md, "Why a seat was
+// not admitted"): a code the team's service refuses an admission with, or
+// the client's own for an admission the service named and refused, whose
+// reason is not passed on. The seat's accept leaves one beside the act the
+// machine handed it.
+func machineActSeatRefusal(code string) bool {
+	return code == seatAdmissionRefused || awid.AgentAdmissionCodeRefuses(code)
+}
 
 // signedMachineAct is an act as the service carries it: the canonical JSON
 // its owner signed, and the signature.
@@ -57,6 +73,10 @@ const (
 // to a team whose key the service holds. Neither is believed: the machine
 // proves the first at the registries, and the second is worth nothing
 // without the machine's key.
+// It is also the file the machine hands a start (machine_act_handed.go).
+// The act and the certificate are signed and public to the team; the
+// invitation is the one secret: it admits a seat, though only one this
+// machine states, with its key, that it made on this act.
 type signedMachineAct struct {
 	Act        string `json:"act"`
 	Signature  string `json:"signature"`
@@ -142,7 +162,7 @@ func (m *machineActs) answer(ctx context.Context, signed signedMachineAct) (_ si
 	requestID, digest := "", awid.MachineActSHA256(signing)
 	sign := func(answer awid.MachineActAnswer) (signedAnswer, error) {
 		answer.RequestID, answer.ActSHA256, answer.Machine = requestID, digest, self.id
-		answer.AnsweredAt = m.now().UTC().Format("2006-01-02T15:04:05Z")
+		answer.AnsweredAt = awid.OwnerActTime(m.now())
 		text, signature, err := awid.SignMachineActAnswer(self.key, answer)
 		return signedAnswer{Answer: text, Signature: signature}, err
 	}
@@ -542,13 +562,14 @@ func (m *machineActs) startAgent(ctx context.Context, act *awid.MachineAct, give
 		return ran(awid.MachineActFailed, machineActNotLaunched)
 	}
 	defer os.Remove(handed)
+	defer os.Remove(seatRefusalPath(handed))
 	return ran(m.startMembersAgent(ctx, act, handed))
 }
 
 // startDirectory settles the directory a proved member's start runs in, and
 // returns the code of why there is none. A machine whose record names no
 // directory, or the one it made itself, has machineStartDirectory make it or
-// add the act's team to it (aweb-aein.27), and records it. A directory a
+// add the act's team to it, and records it. A directory a
 // person recorded elsewhere is used as it is.
 func (m *machineActs) startDirectory(act *awid.MachineAct) string {
 	teamID := act.String("team_id")
@@ -649,6 +670,16 @@ func (m *machineActs) startMembersAgent(ctx context.Context, act *awid.MachineAc
 	switch {
 	case started.Error != nil && machineActStartRefusals[started.Error.Code] != "":
 		return awid.MachineActRefused, machineActStartRefusals[started.Error.Code]
+	case started.Error != nil && existing == nil && leftSeatRefusal(handed):
+		// The seat's accept said why it was not admitted: that code, when
+		// it is one a start's answer carries, and nothing else it left.
+		switch code, _ := seatLeft(handed); {
+		case machineActSeatRefusal(code):
+			return awid.MachineActRefused, code
+		case code == machineActSeatUnsettled:
+			return awid.MachineActFailed, code
+		}
+		return awid.MachineActFailed, machineActStartUnexplained
 	case started.Error != nil:
 		return failedBy(started.Error.Code)
 	case !started.OK || json.Unmarshal(started.Result, &result) != nil || (!spawned && result.StartedAt == ""):
@@ -710,12 +741,10 @@ func (m *machineActs) stopAgent(ctx context.Context, act *awid.MachineAct) (stri
 	return awid.MachineActFailed, machineActUnanswered
 }
 
-var machineActFrameworkCode = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,63}$`)
-
 // failedBy is a failure by the framework's own code, when it gave one an
 // answer can carry.
 func failedBy(code string) (string, string) {
-	if !machineActFrameworkCode.MatchString(code) {
+	if !awid.ValidMachineActCode(code) {
 		return awid.MachineActFailed, machineActUnanswered
 	}
 	return awid.MachineActFailed, code
@@ -892,7 +921,7 @@ const (
 // ownerMembership proves the act's owner a member of the act's team now,
 // from membership, the certificate the service gave with the act, and
 // returns it as the artifact a seat's start pins. Nothing the service says
-// is believed (aweb-aein.27): the certificate is for exactly this team and
+// is believed: the certificate is for exactly this team and
 // names the owner globally; its member key is the owner's current key, by
 // the status of the machine's own chain, read now at its registry, which an
 // owner whose ID is revoked fails though the certificate still reads active;
