@@ -730,9 +730,32 @@ conversation id, sender identity/key id, recipient identity/key id, and suite
 are unchanged.
 
 The recipient must choose the wrap whose `recipient_encryption_key_id` matches a
-local private key and whose recipient identity fields match the local identity.
-If no matching wrap exists, decryption fails with a structured "not a recipient"
-error and no information about other wraps beyond visible metadata.
+local private key and that names the reader's identity. If no such wrap exists,
+decryption fails with a structured "not a recipient" error and no information
+about other wraps beyond visible metadata.
+
+What names the reader is an ID, never an address:
+
+- A wrap with a `recipient_stable_id` is for the identity that has that
+  `did:aw`, whichever signing key it has now. `recipient_did` is the signing key
+  it had when the message was sent, and is not compared: an identity that has
+  since replaced its signing key still reads its earlier mail and its own copies
+  of what it sent.
+- A wrap without a `recipient_stable_id` is for the local identity whose
+  `did:key` is `recipient_did`.
+- A wrap with neither names nobody.
+
+`recipient_address` is the address the sender wrote to. An identity may hold
+several and may have given one up since, so the reader does not compare it with
+its own, needs no registry read, and shows it as the sender's word, never as
+proof that the address is the reader's. The sender resolves the address to the
+identity before sending, and the sending service checks the wrap against what it
+resolved.
+
+The chosen wrap must name its reader exactly as the signed envelope does: a
+delivery wrap has the address, `did`, `stable_id` and encryption key ID of one
+entry of `recipients`, and a sender copy those of `from`. A wrap that differs is
+refused. `docs/vectors/e2ee-key-wrap-reader-v1.json` has the cases.
 
 `key_wraps_hash` is `sha256:` plus SHA-256 over the canonical JSON bytes of the
 `key_wraps` array exactly as transmitted, excluding no fields.
@@ -1153,6 +1176,11 @@ private keys locally for old messages. New sends use the newest valid key.
 Recipients should attempt decryption with the key id named by the matching wrap,
 not by trying every key silently.
 
+Replacing the identity's *signing* key changes no encryption key. The active
+encryption key and the archived ones still open earlier messages, also before
+its assertion is signed again with the new signing key; a send signs and
+publishes it again first.
+
 Assertion times have one-second resolution, so a rotation creates its assertion
 in a whole second strictly after its predecessor's `created_at`, reading the
 real clock and never dating ahead of it. If the clock cannot pass that second,
@@ -1193,7 +1221,8 @@ Current public implementations are anchored in:
 - `cli/go/awid/e2ee_keys.go`, `cli/go/awid/e2ee_messages.go`, and
   `cli/go/cmd/aw/id_encryption_key.go` for self-custodial key lifecycle and
   local encryption/decryption;
-- `docs/vectors/e2ee-v2-cross-language.json` for Python↔Go interoperability.
+- `docs/vectors/e2ee-v2-cross-language.json` for Python↔Go interoperability, and
+  `docs/vectors/e2ee-key-wrap-reader-v1.json` for which messages a reader opens.
 
 Every implementation change must include tests or review evidence for the parts
 of this contract it touches. Minimum conformance and release controls include:

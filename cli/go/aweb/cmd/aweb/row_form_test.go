@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb"
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
 	"github.com/awebai/aw/aweb/internal/standinghome"
@@ -333,6 +334,61 @@ func TestAnEnvelopeSuppliesNoSenderFieldTheRowLeavesOut(t *testing.T) {
 				t.Errorf("%s: %s's preview shows %q from %q, %q, %q, %q", name, senders[row.SessionID], row.LastMessage, row.LastFrom, row.LastFromDID, row.LastFromStableID, row.LastFromAddress)
 			}
 		}
+	}
+}
+
+// On the real service, a chat of three whose sender has left names the sender
+// by what its row says, and never the participant who is still there.
+func TestAPendingChatNamesItsSenderAfterTheyLeave(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	t.Setenv("HOME", canonicalDir(t))
+	bin := buildAweb(t, ctx)
+	w := newTeamWorld(t, ctx)
+	home, _, _ := keyedMember(t, ctx, w, "bob")
+	keyedMember(t, ctx, w, "carol")
+	yaraHome, yaraKey, yara := keyedMember(t, ctx, w, "yara")
+	for _, encrypted := range []bool{true, false} {
+		if _, err := yara.ChatCreateSession(ctx, &awid.ChatCreateSessionRequest{ToAliases: []string{"bob", "carol"}, Message: "from yara", EncryptE2EE: encrypted}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cert, err := awconfig.LoadTeamCertificateForTeamFromIdentityHome(yaraHome.Root, w.teamID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := aweb.NewWithCertificate(w.stack.ServerURL, yaraKey, cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed, err := service.WorkspaceList(ctx, aweb.WorkspaceListParams{Alias: "yara"})
+	if err != nil || len(listed.Workspaces) != 1 {
+		t.Fatalf("yara's workspace: %+v, %v", listed, err)
+	}
+	if _, err := service.WorkspaceDelete(ctx, listed.Workspaces[0].WorkspaceID); err != nil {
+		t.Fatalf("yara leaves: %v", err)
+	}
+
+	pending := func(args ...string) awebRun {
+		t.Helper()
+		got := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil, append([]string{"--identity-home", home.Root, "--team", w.teamID, "chat", "pending"}, args...)...)
+		if got.exit != 0 {
+			t.Fatalf("chat pending: exit %d; stdout=%s stderr=%s", got.exit, got.stdout, got.stderr)
+		}
+		return got
+	}
+	var answer chatPendingAnswer
+	if err := json.Unmarshal(pending("--json").stdout, &answer); err != nil || len(answer.Pending) == 0 {
+		t.Fatalf("chat pending --json: %v, %+v", err, answer)
+	}
+	plain := string(pending().stdout)
+	for _, row := range answer.Pending {
+		if row.LastMessage != "from yara" || row.LastFromDID != didOf(yaraKey) || strings.Contains(row.LastFrom, "carol") {
+			t.Errorf("a row of yara's chat names its sender %+v", row)
+		}
+	}
+	if strings.Contains(plain, "carol") || strings.Count(plain, "CHAT: ") != len(answer.Pending) {
+		t.Errorf("yara's chats are listed as\n%s", plain)
 	}
 }
 
