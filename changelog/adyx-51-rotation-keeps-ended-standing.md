@@ -1,1 +1,0 @@
-- awid: a team-key rotation no longer brings back a team certificate standing that an ID revocation ended. The replacement it registers for an ended certificate is ended too, whether that certificate names a did:aw or only a key (aweb-adyx.51).

@@ -740,6 +740,9 @@ func validateContexts(tool Tool) error {
 
 // toolContexts is the effective context set of a tool.
 func toolContexts(tool *Tool) map[string]bool {
+	if tool.InvocationContexts == nil && isIdentityTool(tool) {
+		return map[string]bool{ContextAgent: true}
+	}
 	if tool.InvocationContexts == nil {
 		return map[string]bool{ContextAgent: true, ContextSurface: true}
 	}
@@ -755,9 +758,77 @@ func onlyContext(tool *Tool, context string) bool {
 	return len(contexts) == 1 && contexts[context]
 }
 
+// isIdentityTool reports a tool signed with the identity-only envelope, which
+// Validate accepts only in a version 4 manifest.
+func isIdentityTool(tool *Tool) bool {
+	return strings.TrimSpace(tool.Auth) == "identity"
+}
+
+// validateIdentityTools checks a version 4 manifest's identity tools
+// (aweb-aeiz item 4, as Protocol fixed it for naapp #159): an identity
+// principal has no team, installation, role or grant authority, so an
+// identity tool is an agent tool only (contexts omitted, which resolve to
+// agent, or exactly ["agent"]), declares no scopes, and is named by no
+// surface, usage, lifecycle or hook reference.
+func validateIdentityTools(m Manifest) error {
+	identity := map[string]bool{}
+	for i := range m.Tools {
+		tool := &m.Tools[i]
+		if !isIdentityTool(tool) {
+			continue
+		}
+		identity[strings.TrimSpace(tool.Name)] = true
+		if tool.InvocationContexts != nil && (len(tool.InvocationContexts) != 1 || tool.InvocationContexts[0] != ContextAgent) {
+			return codedf(CodeManifestInvalid, "identity tool %q must be an agent tool: invocation_contexts omitted or exactly [\"agent\"]", tool.Name)
+		}
+		if len(tool.Scopes) > 0 {
+			return codedf(CodeManifestInvalid, "identity tool %q declares scopes; an identity principal holds no installation scope", tool.Name)
+		}
+	}
+	if len(identity) == 0 {
+		return nil
+	}
+	refuse := func(role, name string) error {
+		if identity[strings.TrimSpace(name)] {
+			return codedf(CodeManifestInvalid, "%s %q is an identity tool; only a team tool can be one", role, name)
+		}
+		return nil
+	}
+	var refs [][2]string
+	for _, surface := range m.Surfaces {
+		refs = append(refs, [2]string{"surface list_tool", surface.ListTool}, [2]string{"surface read_tool", surface.ReadTool},
+			[2]string{"surface invoke_tool", surface.InvokeTool}, [2]string{"surface answer_tool", surface.AnswerTool})
+	}
+	if m.Usage != nil {
+		refs = append(refs, [2]string{"usage snapshot_tool", m.Usage.SnapshotTool})
+	}
+	if m.Lifecycle != nil {
+		refs = append(refs, [2]string{"lifecycle export_tool", m.Lifecycle.ExportTool}, [2]string{"lifecycle delete_tool", m.Lifecycle.DeleteTool},
+			[2]string{"lifecycle status_tool", m.Lifecycle.StatusTool})
+	}
+	if m.Hooks != nil {
+		for _, reg := range m.Hooks.Registrations {
+			refs = append(refs, [2]string{"hook registration tool", reg.Tool})
+		}
+		for _, prod := range m.Hooks.Productions {
+			for _, read := range prod.Reads {
+				refs = append(refs, [2]string{"hook production read", read})
+			}
+		}
+	}
+	for _, ref := range refs {
+		if err := refuse(ref[0], ref[1]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// isPublicTool reports an unsigned tool. Validate has checked each tool's
+// auth, and refused identity tools in these roles (validateIdentityTools),
+// before the roles are read.
 func isPublicTool(tool *Tool) bool {
-	auth, err := normalizeToolAuth(*tool)
-	return err == nil && auth == "none"
+	return strings.TrimSpace(tool.Auth) == "none"
 }
 
 func validateAppKeys(keys AppKeys) error {
