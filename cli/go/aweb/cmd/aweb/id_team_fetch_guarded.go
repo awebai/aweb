@@ -125,7 +125,7 @@ func executeGuardedFetch(ctx context.Context, home standinghome.Home, effect sea
 	}
 	cert, err := registry.FetchTeamCertificate(ctx, pin, b.Team.Namespace, b.Team.Name, admission.CertificateID, issued.self.key)
 	if err != nil {
-		if fetchUnavailable(err) {
+		if registryUnavailable(err) {
 			return guardedFetchOutput{}, seatBindingUnavailable("fetch certificate %s of %s: %v", admission.CertificateID, admission.TeamID, err)
 		}
 		return guardedFetchOutput{}, seatBindingMismatch("certificate %s of %s is not current for the seat: %v", admission.CertificateID, admission.TeamID, err)
