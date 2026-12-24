@@ -162,6 +162,16 @@ and its grants. It holds only under these rules.
    identity-only ([Manifest version 4](app-manifest.md#manifest-version-4)).
    Offering them because a team installed the app grants nothing.
 
+**Owner and holder commands.** The commands for an app's human roles
+(`app credential register`, `app human`, `app role designate|revoke`,
+`app credential replace`) take the app's manifest, and with it the human
+origin and session actions, from the same source: the team's active
+installation, read and checked as rule 1 requires. A person need not know which
+home installed the app to become a holder or an owner. A home's pinned
+manifest is read only for a team with no installation record. The owner still
+sees the act, the app and its origin before signing, and every check those
+commands make is unchanged.
+
 This rule changes no consent. Minting a grant that carries app tools still
 needs the explicit per-resident approval of the current installation, as
 [CLI upgrade and replacement approval](#cli-upgrade-and-replacement-approval)
