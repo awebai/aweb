@@ -90,8 +90,8 @@ and a missing controlling terminal refuse this path.
 Ordinary human mail carries its ID chain and no saved enrollment or creation
 evidence. `aw id proof` exports that evidence separately.
 
-A person holds an encryption key in either custody, and mail with a person is
-encrypted ([Mail with a person](e2e-messaging-contract.md#mail-with-a-person)).
+A person holds an encryption key in either custody, and mail with a person
+can be encrypted ([Mail with a person](e2e-messaging-contract.md#mail-with-a-person)).
 A person's own client keeps that key beside the signing key, under the same
 unlock, and it follows the signing key to a second machine. Chat, arbitrary `id sign`
 and executable plugins do not accept this participation selector. Existing
