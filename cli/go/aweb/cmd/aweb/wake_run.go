@@ -34,6 +34,7 @@ func newWakeRunCommand(stateDir *string, stateDirFlag func(*cobra.Command), noAr
 		Short: "Run the standing wake broker in the foreground",
 		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			awid.SetDefaultUserAgent(userAgent("aweb-wake"))
 			var cfg wake.Config
 			store, err := wakeStore(*stateDir, false)
 			if err != nil {
