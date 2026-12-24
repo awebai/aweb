@@ -43,10 +43,10 @@ New entries go in files of their own under `changelog/`; see
   key, and clears its local identity.
 - Sign-in: after `aweb auth login` leaves another person in use, the output says who the machine is still set up for and that commands and agents here belong to them, with the `aweb auth select` command on its own line. Two sign-ins with one email are told apart by service (aweb-adyx.11.20).
 - `aweb status` outside an organisation's directory says who is signed in, their organisations, whether this machine is added and by whom, whether the wake service runs, and the command to run next (aweb-adyx.11.20).
-- `aweb` carries the owner's and holders' commands for an installed app's human roles (`owner_acts` in its manifest), and for its hook bindings (aweb-adyx.11.4):
-  - `aweb app role designate|revoke <app>` and `aweb app credential replace <app>` sign the act with the team's controller key, as the team owner, and deliver it to the app's `/.well-known/aweb-owner-act`. Designate signs only after both clients show the same fingerprint of the holder's export.
-  - `aweb app credential register <app>` registers a holder's passkey at the app's human origin, in a browser `aweb` opens, and exports it for the owner. `aweb app human <app> [<action>]` runs an action the app declares for its role holders in a passkey session.
-  - `aweb hooks bindings <app-id>` lists an installed app's hook bindings in the selected team; `aweb hooks activate|revoke <app-id> <binding-id>` activates or revokes one as the team owner.
+- `aweb` carries the commands for an installed app's human roles (`owner_acts` in its manifest) and for its hook bindings (aweb-adyx.11.4). Who runs each differs:
+  - The team owner runs `aweb app role designate|revoke <app>` and `aweb app credential replace <app>`. Each signs the act with the team's controller key held in this home (or `--founder-home`) and delivers it to the app's `/.well-known/aweb-owner-act`. Designate shows the fingerprint of the holder's export, for the owner and the holder to compare before signing; `aweb` does not compare them itself, and `--yes` signs without asking. A hosted team's owner signs these through the hosted service, not this client (`owner_key_required`).
+  - The holder runs `aweb app credential register <app>`, which registers their passkey at the app's human origin in a browser `aweb` opens and exports its public credential for the owner, and `aweb app human <app> [<action>]`, which runs an action the app declares for its role holders in a passkey session.
+  - A member of the selected team runs `aweb hooks bindings <app-id>` to list an installed app's hook bindings. The team owner, with the controller key held locally, runs `aweb hooks activate|revoke <app-id> <binding-id>`, which posts the signed act to the coordination server.
   - A holder whose ID is registered at another registry than the team's is refused as a known limit.
 - A member command made right after a registry write is no longer refused `standing_unavailable` while the server waits for its next feed poll: the server reads the new signed feed entries at once, within the existing 5 s bound, and refuses only what is still unverified (aweb-adyx.43.1).
 - Mail and chat: a colleague whose ID lives at another registry than the
@@ -2166,8 +2166,8 @@ New entries go in files of their own under `changelog/`; see
 
 Client changes are since `aweb-v0.1.7`. Every server route these commands
 use was already in the server at hosted's pin (the app hook-binding routes
-since 44fff090). The owner and holder acts go to the app itself, not to the
-coordination server.
+since 44fff090). Human-role and holder acts go to the app itself; hook-binding
+acts go to the coordination server.
 
 - An installed app's tool call can carry a request body of up to 64 MiB, from
   `--body-file` or stdin, and take a response of up to 64 MiB. An agent can
@@ -2180,14 +2180,25 @@ coordination server.
   creates under its namespace, can sign an installed app's tool call with
   that team's certificate: `aweb --team NAME:DOMAIN <app> <tool>`, after
   `aweb id team fetch-cert`.
-- App owners have their commands:
-  - `aweb app role designate|revoke` and `aweb app credential register|replace`
-    bind and unbind the people who hold an app's human roles;
-  - `aweb app human` runs a holder's actions in a passkey session;
-  - `aweb hooks bindings|activate|revoke` read and decide an app's hook
-    bindings, as the team owner.
-- `aweb mail draft` gives a refused live draft's code (`mail_already_sent`,
-  `encrypted_conversation_no_drafts`) as `reason` with `--json`.
+- Commands for an app's human roles and hook bindings:
+  - the team owner, with the team's controller key in this home, runs
+    `aweb app role designate|revoke` and `aweb app credential replace`;
+    designate shows the holder's fingerprint for both people to compare
+    before signing (`--yes` skips the prompt). A hosted team's owner signs
+    these through the hosted service;
+  - the holder runs `aweb app credential register`, which registers their
+    passkey and exports its public credential for the owner, and
+    `aweb app human`, which runs a holder's actions in a passkey session;
+  - a team member lists an app's hook bindings with `aweb hooks bindings`;
+    the team owner, with the controller key held locally, runs
+    `aweb hooks activate|revoke`.
+- The server, from 5afd78fa (not in hosted's pin, 44fff090 or e1fb8966), answers the two 409
+  refusals of a live draft with a code: `mail_already_sent` and
+  `encrypted_conversation_no_drafts`. A single `aweb mail draft --json`
+  that gets such a coded response gives the code as `reason`. A refusal
+  `aweb` makes itself, before sending or after rechecking an encrypted
+  conversation, stays a sentence, and `--stdin` reports each draft's error
+  on stderr.
 
 ### Release preparation: aw 1.36.60
 
