@@ -1110,7 +1110,7 @@ A refusal is `{"code"}` with its status:
 
 | Status and code | Meaning |
 | --- | --- |
-| 404 `code_unknown` | no such code: also one that was used, replaced or ran out |
+| 404 `code_unknown` | no such code: also one that was used, replaced or ran out, or whose session ended |
 | 403 `wrong_identity` | the signer is not the ID the account is linked to |
 | 409 `grant_differs` | the grant at the server is not the one the code asked for, or another body completed this code |
 | 422 `key_copy_refused` | the copy fails a check of its contract |

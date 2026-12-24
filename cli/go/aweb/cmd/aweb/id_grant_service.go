@@ -202,7 +202,7 @@ func standingServiceGrants(ctx context.Context, selected *humanParent, sign awid
 			unread = append(unread, fmt.Sprintf("%s (%v)", kept.TeamID, err))
 			continue
 		}
-		if err := checkMembershipActive(ctx, teamServiceResolver, teamInvitation{TeamID: membership.teamID, RegistryURL: membership.pin, CertificateID: membership.cert.CertificateID}, membership.domain, membership.team); failedWith(err, "membership_not_active") {
+		if err := checkMembershipActive(ctx, teamServiceResolver, teamInvitation{TeamID: membership.teamID, RegistryURL: membership.pin, CertificateID: membership.cert.CertificateID}, membership.domain, membership.team); refusalCode(err) == "membership_not_active" {
 			continue
 		}
 		grants, err := func() ([]aweb.IdentityGrantView, error) {
@@ -235,12 +235,6 @@ func standingServiceGrants(ctx context.Context, selected *humanParent, sign awid
 		}
 	}
 	return standing, unread, nil
-}
-
-// failedWith reports whether err is a refusal of code.
-func failedWith(err error, code string) bool {
-	var refused *refusal
-	return errors.As(err, &refused) && refused.code == code
 }
 
 // oneServiceAtATime refuses a grant to origin while another service has the
