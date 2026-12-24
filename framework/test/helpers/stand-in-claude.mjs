@@ -8,7 +8,9 @@
 // `{ ran: <command>, times: <n> }` one that runs until the bridge ran that command of the client
 // n times. `{ drafts: <n> }` goes on when the bridge has shown n drafts: it shows a text at most
 // each DRAFT_INTERVAL_MS, so a text that comes too soon after a draft is a part of the next one.
-// `{ term: true }` goes on when a SIGTERM came (with the file `linger-on-term`).
+// `{ hold: true }` is a turn that runs until a SIGTERM (with the file `linger-on-term` it goes on
+// then). `claude-rests` says when Claude has nothing to do, or holds a turn: how many lines it read
+// and wrote until then.
 // `{ unread: <n> }` runs until n messages came that Claude did not take, and a turn with
 // `{ unechoed: true }` is one whose message Claude takes without its echo.
 // `own.json`: a turn of Claude's own, at its start, as when a background task ends; its `init`
@@ -20,7 +22,7 @@
 // event, as Claude does after a call, and records what it adds to the context (hooks.jsonl). With the file
 // `linger-on-term`, a SIGTERM lets the turn that runs end before Claude does.
 export const CLAUDE = `#!${process.execPath}
-const { appendFileSync, existsSync, readdirSync, readFileSync } = require("node:fs");
+const { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } = require("node:fs");
 const dir = process.env.STAND_IN_DIR;
 if (process.argv.includes("--help")) { console.log(existsSync(dir + "/no-echo") ? "Usage: claude [options]" : "Usage: claude [options]\\n  --replay-user-messages  Re-emit user messages"); process.exit(0); }
 if (!process.argv.includes("-p")) { console.log("stand-in claude " + process.argv.slice(2).join(" ")); process.exit(0); }
@@ -30,7 +32,9 @@ if ("AWEB_STREAM_BRIDGE" in process.env) appendFileSync(dir + "/claude-bridge-se
 const turns = JSON.parse(readFileSync(dir + "/turns.json", "utf8"));
 // With the file no-echo, a Claude that takes the flag and never echoes.
 const replay = process.argv.includes("--replay-user-messages") && !existsSync(dir + "/no-echo");
-const out = (o) => { if (o.type === "result" || o.subtype === "init") appendFileSync(dir + "/claude-order.jsonl", JSON.stringify(o.type === "result" ? "result" : "init") + "\\n"); process.stdout.write(JSON.stringify(o) + "\\n"); };
+let linesRead = 0, wrote = 0;
+const rests = (at) => writeFileSync(dir + "/claude-rests", JSON.stringify(at ? { read: linesRead, wrote } : null));
+const out = (o) => { wrote++; if (o.type === "result" || o.subtype === "init") appendFileSync(dir + "/claude-order.jsonl", JSON.stringify(o.type === "result" ? "result" : "init") + "\\n"); process.stdout.write(JSON.stringify(o) + "\\n"); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let chain = Promise.resolve(), last = "", taken = 0, term = false, failed = false;
 const read = [];
@@ -51,8 +55,8 @@ const run = async (steps) => {
     else if (step.waitsFor) for (let i = 0; i < 2000 && !inStore(step.waitsFor); i++) await sleep(10);
     else if (step.ran) for (let i = 0; i < 2000 && ran(step.ran) < step.times; i++) await sleep(10);
     else if (step.drafts) for (let i = 0; i < 2000 && drafts() < step.drafts; i++) await sleep(10);
-    else if (step.term) for (let i = 0; i < 2000 && !term; i++) await sleep(10);
     else if (step.unread) for (let i = 0; i < 2000 && read.length < step.unread; i++) await sleep(10);
+    else if (step.hold) { rests(true); while (!term) await sleep(10); rests(false); }
     else if (step.fails) failed = true;
     // The file that the turn's message names (--body-file), as a command of the agent's would read it.
     else if (step.copies) require("node:fs").copyFileSync(/ --body-file (\\S+)/.exec(last)[1], dir + "/copied");
@@ -70,20 +74,24 @@ const turn = (steps, { initAfter = 0, initAfterRead = false, after = [] } = {}) 
   if (initAfter) await sleep(initAfter);
   while (initAfterRead && !read.length) await sleep(10);
   // A message's own turn; nothing when Claude took it already, in the middle of another.
-  if (steps === null && !read.length) return;
+  if (steps === null && !read.length) return rests(true);
   out({ type: "system", subtype: "init", session_id: "s" });
   if (steps === null) steps = take();
   failed = false;
   await run(steps);
   out(failed ? { type: "result", subtype: "error_during_execution", is_error: true } : { type: "result", subtype: "success", is_error: false });
   await run(after);
+  if (!read.length) rests(true);
   if (term || (taken >= turns.length && !read.length)) setTimeout(() => process.exit(0), 50);
 }); };
 if (existsSync(dir + "/linger-on-term")) process.on("SIGTERM", () => { term = true; });
 if (existsSync(dir + "/own.json")) { const own = JSON.parse(readFileSync(dir + "/own.json", "utf8")); turn(own.steps, own); }
+else rests(true);
 require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
   appendFileSync(dir + "/claude-turns.jsonl", line + "\\n");
   appendFileSync(dir + "/claude-order.jsonl", JSON.stringify("read") + "\\n");
+  linesRead++;
+  rests(false);
   read.push(line);
   turn(null);
 });

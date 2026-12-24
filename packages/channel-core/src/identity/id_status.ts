@@ -16,6 +16,8 @@ export class IdStatusClient {
   private cache = new Map<string, { at: number; evidence: IdStatusEvidence }>();
   private inflight = new Map<string, Promise<IdStatusEvidence | null>>();
   private enrollment = new Map<string, { at: number; value: { state: string; domain: string | null } }>();
+  /** The status request that each subject's last message needed. */
+  private lastRequest = new Map<string, { key: string; request: { domain: string } }>();
   constructor(
     private readonly fetchImpl: typeof fetch = fetch,
     private readonly resolveTxt: ResolveTxt = dns.resolveTxt,
@@ -52,14 +54,35 @@ export class IdStatusClient {
     const plan = idStatusRequest(chain, subject, domain);
     if (plan.lookup !== "status") return null;
     const key = canonicalJSONValue(plan.request, "invalid status request");
+    if (!this.lastRequest.has(subject.id)) this.trim(this.lastRequest);
+    this.lastRequest.set(subject.id, { key, request: plan.request });
     const cached = this.cache.get(key);
     if (cached && this.fresh(cached.at)) return { ...cached.evidence, age_seconds: (this.now() - cached.at) / 1000 };
     const pending = this.inflight.get(key);
     if (pending) return pending;
-    const attempt = this.refresh(key, plan.request);
+    return this.beginRefresh(key, plan.request);
+  }
+
+  /**
+   * At a mail's event, beside the inbox read: when the status that this
+   * subject's last message needed is past its 60 s, read it again now. It is the
+   * read that evidence() makes for that request, begun sooner; evidence() joins
+   * it, or finds its answer, by the same request and the same 60 s. A message
+   * that needs another request reads its own.
+   */
+  refreshIfStale(subjectID: string): void {
+    const last = this.lastRequest.get(subjectID);
+    if (!last) return;
+    const cached = this.cache.get(last.key);
+    if ((cached && this.fresh(cached.at)) || this.inflight.has(last.key)) return;
+    void this.beginRefresh(last.key, last.request);
+  }
+
+  /** Reads the status for key, as the one read in flight for it. It never rejects. */
+  private beginRefresh(key: string, request: { domain: string }): Promise<IdStatusEvidence | null> {
+    const attempt = this.refresh(key, request).finally(() => { this.inflight.delete(key); });
     this.inflight.set(key, attempt);
-    try { return await attempt; }
-    finally { this.inflight.delete(key); }
+    return attempt;
   }
 
   private fresh(at: number): boolean { const age = this.now() - at; return age >= 0 && age <= 60_000; }

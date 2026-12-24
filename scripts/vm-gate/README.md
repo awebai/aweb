@@ -85,6 +85,11 @@ Fast repository checks use it on the proposed `one-organisation` merge and set
 checker for its `cli/go/cmd/aw` comparison against synchronized main, matching
 the command tree that its ledger records for reuse.
 
+A change to a frozen path that Juan ordered by name is recorded in
+[frozen-aw-ordered-changes.txt](frozen-aw-ordered-changes.txt) with his words:
+the path and either its mode and blob id or `deleted`. The checker accepts a listed path
+only in exactly that state, so a later edit to it fails again.
+
 The three pattern groups live in [landing-patterns.txt](landing-patterns.txt).
 Change them through a reviewed tooling change.
 
