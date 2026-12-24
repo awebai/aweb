@@ -1122,7 +1122,8 @@ func newMailResolveCmd(reopen bool) *cobra.Command {
 		"dropped, --dropped \"<why>\" first sends the line `dropped: <why>`, and then\n" +
 		"resolves. A `dropped: ` or `moved: ` line of the thread's agent that is newer\n" +
 		"than the person's newest message lets the resolve pass too.\n" +
-		"On a thread that is resolved already, --dropped sends the line and no resolve."
+		"On a thread that is resolved already, --dropped sends the line and no resolve,\n" +
+		"and nothing when the thread's newest dropped line has the same reason."
 	if reopen {
 		use, short, long, act, body = "reopen", "Reopen a resolved thread", "", awid.ThreadReopen, "Reopened."
 	}
@@ -1177,9 +1178,10 @@ func newMailResolveCmd(reopen bool) *cobra.Command {
 				return refuse("thread_participants_unknown", "the two participants in this thread could not be established for this identity; nothing was sent")
 			}
 			if state.Resolved != reopen {
-				if droppedSet {
+				if droppedSet && (state.Dropped == nil || state.Dropped.Reason != reason) {
 					// A thread resolved over open work with no line gets its line
-					// this way; there is nothing more to resolve.
+					// this way; there is nothing more to resolve. The same command
+					// again, as after a lost answer, sends no second line.
 					resp, err := sendThreadLine(ctx, cmd, c, conversationID, droppedLinePrefix+reason)
 					if err != nil {
 						return fmt.Errorf("the dropped line was not sent; the thread was resolved already: %w", err)

@@ -1158,16 +1158,17 @@ line stale: the matter is open again.
 <why>`, and then the resolve. The reason is trimmed, one line with no control character, and
 at most 120 characters: else `dropped_reason_invalid`, before anything is read. When the
 line's send fails, no resolve is sent. On a thread that is resolved already, it sends the
-line and no second resolve, and the thread stays resolved: so a thread that was resolved over
-open work, with no line, gets its line this way. `--json` then gives the line's `message_id`,
-which is the one in the thread state's `dropped`. With no `--dropped`, a resolve of a
-resolved thread sends nothing. The app checks the person's resolve, and the client
-does not: a person's resolve is not checked here, and takes no `--dropped` (a person's mail
-that starts with `dropped: ` is a message; exit 2, nothing sent, nothing resolved). That
-holds for the person that `--human` names, and for the person signed in on this machine who
-gives no flag. A thread between two agents is not checked, and neither is a thread whose
-person the client cannot tell (`aweb who` names none and the thread holds no verified
-question): the check lets the resolve through there.
+line and no second resolve, and the thread stays resolved: so a thread that was resolved
+over open work, with no line, gets its line this way. `--json` then gives the line's
+`message_id`, which is the one in the thread state's `dropped`. When the thread's newest
+dropped line has the same reason already, as after a command whose answer was lost, nothing
+is sent. With no `--dropped`, a resolve of a resolved thread sends nothing. The app checks
+the person's resolve, and the client does not: a person's resolve is not checked here, and
+takes no `--dropped` (a person's mail that starts with `dropped: ` is a message; exit 2,
+nothing sent, nothing resolved). That holds for the person that `--human` names, and for the
+person signed in on this machine who gives no flag. A thread between two agents is not
+checked, and neither is a thread whose person the client cannot tell (`aweb who` names none
+and the thread holds no verified question): the check lets the resolve through there.
 
 **The dropped line.** A mail of an agent whose body, after any white space at its start,
 begins with `dropped: `. The reason is the rest of the first line, with the white space at
