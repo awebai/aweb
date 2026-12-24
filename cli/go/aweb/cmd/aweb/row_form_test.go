@@ -10,7 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
 // A mail or chat row that carries both an encrypted and a plaintext form is
@@ -243,6 +245,92 @@ func TestAPendingPreviewIsItsSessionsAndItsSenders(t *testing.T) {
 			}
 			if row.LastMessage != "from "+sender || refused || row.LastFrom != from || row.LastFromStableID != stableID || row.LastFromAddress != address {
 				t.Errorf("%s: %s's preview shows %q (refused %v) from %q, %q, %q", name, sender, row.LastMessage, refused, row.LastFrom, row.LastFromStableID, row.LastFromAddress)
+			}
+		}
+	}
+}
+
+// On the real service, an envelope confirms the sender fields that the row
+// gives, and supplies none that the row leaves out.
+func TestAnEnvelopeSuppliesNoSenderFieldTheRowLeavesOut(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	t.Setenv("HOME", canonicalDir(t))
+	bin := buildAweb(t, ctx)
+	var alias atomic.Pointer[string]
+	w := newRewrittenWorld(t, ctx, "", func(answer any) bool {
+		page, _ := answer.(map[string]any)
+		listed, _ := page["pending"].([]any)
+		named := alias.Load()
+		if named == nil || *named == "" {
+			return false
+		}
+		for _, row := range listed {
+			row.(map[string]any)["last_from"] = *named
+		}
+		return len(listed) > 0
+	})
+	home, _, _ := keyedMember(t, ctx, w, "bob")
+	_, carolKey, _ := registeredMember(t, ctx, w, "carol", "agent")
+	carolStable, carolAddress := awid.ComputeStableID(carolKey.Public().(ed25519.PublicKey)), w.domain+"/carol"
+
+	// Sam has a registered ID and no address, and Lena has no registered ID.
+	samHome, samKey, _ := registeredMemberAt(t, ctx, w, "sam", "agent", nil, "")
+	samStable := awid.ComputeStableID(samKey.Public().(ed25519.PublicKey))
+	cert, err := awconfig.LoadTeamCertificateForTeamFromIdentityHome(samHome.Root, w.teamID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sam, err := awid.NewWithCertificate(w.stack.ServerURL, samKey, cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publishAtRegistry(t, ctx, w, samHome, samKey)
+	sam.SetStableID(samStable)
+	sam.SetE2EESenderAddress(carolAddress)
+	lenaHome, lenaKey, lena := member(t, ctx, w, "lena")
+	lena.SetStableID(carolStable)
+	lena.SetE2EESenderAddress(w.domain + "/lena")
+	if _, err := standinghome.AddEncryptionKey(ctx, lenaHome.Root, lenaKey, standinghome.Bound{DIDKey: didOf(lenaKey), DIDAW: carolStable}, time.Now); err != nil {
+		t.Fatal(err)
+	}
+	for home, client := range map[string]*awid.Client{samHome.Root: sam, lenaHome.Root: lena} {
+		active, err := standinghome.LoadActiveEncryptionKey(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client.SetE2EEKey(active.Assertion, active.Private)
+	}
+
+	senders := map[string]string{} // the sender's alias, by session ID
+	for alias, sender := range map[string]*awid.Client{"sam": sam, "lena": lena} {
+		session, err := sender.ChatCreateSession(ctx, &awid.ChatCreateSessionRequest{ToAliases: []string{"bob"}, Message: "from " + alias, EncryptE2EE: true})
+		if err != nil {
+			t.Fatalf("%s's chat: %v", alias, err)
+		}
+		senders[session.SessionID] = alias
+	}
+	for name, c := range map[string]struct {
+		alias string // what the rows say in last_from
+		sam   string // whom sam's row then names
+		lena  string
+	}{
+		"as the service stores it": {sam: "sam", lena: "lena"},
+		"an alias of neither":      {alias: "carol", sam: samStable, lena: w.domain + "/lena"},
+	} {
+		alias.Store(&c.alias)
+		got := runAweb(t, ctx, bin, canonicalDir(t), "http://127.0.0.1:1", nil, "--identity-home", home.Root, "--team", w.teamID, "chat", "pending", "--json")
+		var answer chatPendingAnswer
+		if err := json.Unmarshal(got.stdout, &answer); err != nil || got.exit != 0 || len(answer.Pending) != len(senders) {
+			t.Fatalf("%s: %v: exit %d; stdout=%s stderr=%s", name, err, got.exit, got.stdout, got.stderr)
+		}
+		for _, row := range answer.Pending {
+			from, did, stableID, address := c.sam, didOf(samKey), samStable, ""
+			if senders[row.SessionID] == "lena" {
+				from, did, stableID, address = c.lena, didOf(lenaKey), "", w.domain+"/lena"
+			}
+			if row.LastMessage != "from "+senders[row.SessionID] || row.LastFrom != from || row.LastFromDID != did || row.LastFromStableID != stableID || row.LastFromAddress != address {
+				t.Errorf("%s: %s's preview shows %q from %q, %q, %q, %q", name, senders[row.SessionID], row.LastMessage, row.LastFrom, row.LastFromDID, row.LastFromStableID, row.LastFromAddress)
 			}
 		}
 	}
