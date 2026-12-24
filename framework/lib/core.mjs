@@ -3250,7 +3250,8 @@ function trustAgentHome({ harness, home, launch, launchConfig }) {
  *  `resume` ({ sessionId, prompt }, feature session-resume): the same launch continuing the harness's
  *  own conversation. Claude takes `--resume <id>` among its own options, before contributed ones, and
  *  the prompt after `--` in place of the task; pi takes `--session <id>`, and the prompt as the
- *  positional where `@TASK.md` stands. Codex has none yet. Only the executed window command is rendered
+ *  positional where `@TASK.md` stands; Codex runs `codex resume` with the same options, the id
+ *  after them and the prompt after `--`. Only the executed window command is rendered
  *  so: what is persisted stays the ordinary launch. */
 export function renderLaunchRecipe(recipe, { home, instance, redact = false, trustHome = false, resume = null }) {
   const { harness, executable, model, yolo } = recipe;
@@ -3270,9 +3271,6 @@ export function renderLaunchRecipe(recipe, { home, instance, redact = false, tru
   if (harness === "claude") {
     cmdline = `${shq(executable)}${yolo ? " --dangerously-skip-permissions" : ""}${model ? ` --model ${shq(model)}` : ""}${resume ? ` --resume ${shq(resume.sessionId)}` : ""}${tail} -- ${shq(resume ? resume.prompt : TASK_PROMPT.claude)}`;
   } else if (harness === "codex") {
-    // No resume selector until a Codex resume is proven end to end on a signed-in host: start
-    // --resume takes a Codex home's fresh path (resume-unproven) and never asks for one.
-    if (resume) throw new Error("renderLaunchRecipe: codex has no resume rendering");
     // Codex compares the key with its own working directory, in its on-disk spelling.
     const codexTrust = `projects={${JSON.stringify(canonicalHomePath(home))}={trust_level="trusted"}}`;
     // Codex may run tool commands outside the session's process (its shared app-server daemon),
@@ -3280,7 +3278,9 @@ export function renderLaunchRecipe(recipe, { home, instance, redact = false, tru
     // never goes on argv, and PATH is the execution's (CODEX_TOOL_PATH: the shim first).
     const toolEnvArgs = env.filter((e) => !e.reference && e.name !== "PATH")
       .map((e) => ` -c ${shq(`shell_environment_policy.set.${e.name}=${JSON.stringify(e.value)}`)}`).join("");
-    cmdline = `${shq(executable)} --cd ${shq(home)} -c check_for_update_on_startup=false${yolo ? " --yolo" : ""}${yolo || trustHome ? ` -c ${shq(codexTrust)}` : ""}${toolEnvArgs}${model ? ` --model ${shq(model)}` : ""}${tail} -- ${shq(TASK_PROMPT.codex)}`;
+    // A resume is Codex's own `resume` command, with the launch's options, the session's id and
+    // the prompt after `--` (codex-cli 0.177.1: the same rollout goes on, with its history).
+    cmdline = `${shq(executable)}${resume ? " resume" : ""} --cd ${shq(home)} -c check_for_update_on_startup=false${yolo ? " --yolo" : ""}${yolo || trustHome ? ` -c ${shq(codexTrust)}` : ""}${toolEnvArgs}${model ? ` --model ${shq(model)}` : ""}${tail}${resume ? ` ${shq(resume.sessionId)}` : ""} -- ${shq(resume ? resume.prompt : TASK_PROMPT.codex)}`;
   } else if (harness === "antigravity") {
     // A lost agy session starts fresh (resume-unproven): no resume selector is ever asked for.
     if (resume) throw new Error("renderLaunchRecipe: antigravity has no resume rendering");
@@ -8328,12 +8328,12 @@ export function preWorkspaceHome(home, what) {
  *  transcript of this incarnation whose cwd is the home, in the locations its native-record receipts
  *  name (packages/record lib/last-conversation.mjs), `since` its recorded `createdAt` (a reused name
  *  reuses the path). → { harness, sessionId } or { harness, reason, unread?, warning? }: no conversation (R2)
- *  is the ordinary fresh start on TASK.md. Codex and agy are never resumed until a signed-in host
- *  proves it end to end (`resume-unproven`). A lookup that fails is a fresh start too, and says why;
+ *  is the ordinary fresh start on TASK.md. Agy is never resumed until a resume of it is proven end
+ *  to end (`resume-unproven`). A lookup that fails is a fresh start too, and says why;
  *  `unread` is that failure alone, for a start that opens no fresh conversation (--continue). */
 export function resumeConversation(home, meta) {
   const harness = meta.launch?.harness ?? meta.harness;
-  if (harness === "codex" || harness === "antigravity") return { harness, reason: FRESH_REASON.RESUME_UNPROVEN };
+  if (harness === "antigravity") return { harness, reason: FRESH_REASON.RESUME_UNPROVEN };
   let found;
   try { found = lastConversation(home, { harness, since: meta.createdAt }); }
   catch (e) { const unread = `the last conversation of ${meta.instance} could not be looked up (${e?.message ?? e})`; return { harness, reason: FRESH_REASON.NO_CONVERSATION, unread, warning: `${unread}: it starts a fresh conversation on TASK.md` }; }

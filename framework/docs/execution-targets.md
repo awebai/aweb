@@ -1548,7 +1548,9 @@ delivery comes back). It refuses a home that did not lose its session
 - **The conversation.** The newest transcript whose recorded cwd is the home
   itself, written since the home was created, in the locations its
   native-record receipts name: Claude gets `--resume <id>`, pi `--session
-  <id>`. "Since the home was created" keeps an earlier instance of the same
+  <id>`, and Codex runs its own `codex resume` with the launch's options and
+  the id (its rollout, `sessions/…/rollout-…-<id>.jsonl`, whose
+  `session_meta` names the home as its cwd). "Since the home was created" keeps an earlier instance of the same
   name, at the same path, out. Only the window runs the selector:
   `instance.json`, the pending receipt and the recipe keep the ordinary
   launch, so a later Start opens a fresh conversation.
@@ -1559,9 +1561,8 @@ delivery comes back). It refuses a home that did not lose its session
 
 No conversation found (never filed, deleted, or no receipt names where it
 went): the ordinary fresh start on `TASK.md`, answered `resumed: false` with
-the reason. **Codex is never resumed yet:** a Codex home takes that fresh
-start, reason `resume-unproven`, until a Codex resume is proven end to end on
-a signed-in host.
+the reason. **Antigravity is never resumed yet:** an agy home takes that fresh
+start, reason `resume-unproven`, until a resume of it is proven end to end.
 
 #### Continuing a stopped home (`--continue`)
 

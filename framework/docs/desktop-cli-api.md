@@ -8745,8 +8745,8 @@ answer is the ordinary start answer plus one object:
   `resumed: false` with `reason` when it started fresh on `TASK.md` instead:
   `no-conversation` (no transcript of this incarnation whose cwd is the
   home), `no-receipts` (no native-record receipt of this incarnation names
-  where the harness writes), `resume-unproven` (Codex, until a resume of it
-  is proven end to end on a signed-in host).
+  where the harness writes), `resume-unproven` (Antigravity, until a resume
+  of it is proven end to end).
 - `waiting: "resume-confirmation"`: the start **succeeded** (exit 0, the
   session runs and is kept) and Claude is waiting for its human to choose how
   to resume a long conversation (its resume-cost dialog). No key was sent.
