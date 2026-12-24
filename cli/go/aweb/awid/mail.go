@@ -318,7 +318,7 @@ func (c *Client) VerifyManagedMailConversation(ctx context.Context, out *InboxRe
 	if strings.TrimSpace(conversationID) == "" {
 		return nil, errors.New("aweb: managed mail verification requires the requested conversation ID")
 	}
-	return c.normalizeMailRows(ctx, out, conversationID, false)
+	return c.normalizeMailRows(ctx, out, conversationID, true, false)
 }
 
 func (c *Client) prepareE2EEMail(ctx context.Context, payload *SendMessageRequest, identityTarget bool, initialConversationID string, hasRecipient bool) error {
@@ -948,7 +948,7 @@ func (c *Client) checkConversationEvidence(ctx context.Context, item *Conversati
 		}
 		evidence := &InboxResponse{Messages: **mails}
 		c.markAuthenticatedSenderMessages(evidence)
-		if _, err := c.normalizeMailRows(ctx, evidence, "", true); err != nil {
+		if _, err := c.normalizeMailRows(ctx, evidence, "", false, true); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -1008,7 +1008,7 @@ func (c *Client) MailConversationWithParams(ctx context.Context, p MailConversat
 		return nil, err
 	}
 	c.markAuthenticatedSenderMessages(&out)
-	return c.normalizeMailRows(ctx, &out, "", p.KeepUndecryptable)
+	return c.normalizeMailRows(ctx, &out, conversationID, false, p.KeepUndecryptable)
 }
 
 // Message returns one exact message when the authenticated identity is either
@@ -1056,7 +1056,7 @@ func (c *Client) Inbox(ctx context.Context, p InboxParams) (*InboxResponse, erro
 	if err := c.Get(ctx, path, &out); err != nil {
 		return nil, err
 	}
-	return c.normalizeMailRows(ctx, &out, "", p.KeepUndecryptable)
+	return c.normalizeMailRows(ctx, &out, "", false, p.KeepUndecryptable)
 }
 
 func (c *Client) markAuthenticatedSenderMessages(out *InboxResponse) {
@@ -1071,10 +1071,13 @@ func (c *Client) markAuthenticatedSenderMessages(out *InboxResponse) {
 }
 
 func (c *Client) normalizeInboxResponse(ctx context.Context, out *InboxResponse) (*InboxResponse, error) {
-	return c.normalizeMailRows(ctx, out, "", false)
+	return c.normalizeMailRows(ctx, out, "", false, false)
 }
 
-func (c *Client) normalizeMailRows(ctx context.Context, out *InboxResponse, managedConversationID string, keepUndecryptable bool) (*InboxResponse, error) {
+// normalizeMailRows verifies the rows of one read. conversationID is the
+// thread the reader asked for, empty when it asked for none; managed says the
+// rows come from the managed bridge, which opens encrypted mail itself.
+func (c *Client) normalizeMailRows(ctx context.Context, out *InboxResponse, conversationID string, managed, keepUndecryptable bool) (*InboxResponse, error) {
 	if out == nil {
 		return out, nil
 	}
@@ -1083,14 +1086,14 @@ func (c *Client) normalizeMailRows(ctx context.Context, out *InboxResponse, mana
 		m := &out.Messages[i]
 		r := receivedMailMessage(m)
 		r.keepUndecryptable = keepUndecryptable
-		if managedConversationID != "" {
-			r.requestedConversationID = managedConversationID
+		r.requestedConversationID = conversationID
+		if managed {
 			r.providerDecryptable = &m.Decryptable
 		}
 		if err := c.verifyReceived(ctx, &r); err != nil {
 			return nil, err
 		}
-		if managedConversationID != "" && r.isEncrypted() && !r.status.Trusted() {
+		if managed && r.isEncrypted() && !r.status.Trusted() {
 			r.subject, r.body = "", ""
 		}
 		r.applyToMail(m)
