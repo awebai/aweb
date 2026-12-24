@@ -209,11 +209,8 @@ func (p *Profile) readOrganisation(ctx context.Context, original *organisationOr
 	if read.authority, err = registryselection.CheckPin(ctx, p.options.Resolver, domain, pin); err != nil {
 		return read, err
 	}
-	c := p.options.RegistryClient
-	if c == nil {
-		c = awid.NewAWIDRegistryClient(nil, p.options.Resolver)
-	}
-	if err := c.TrustRegistryOrigin(pin); err != nil {
+	c, err := p.registryAt(pin)
+	if err != nil {
 		return read, err
 	}
 	if read.namespace, _, err = c.GetNamespaceAt(ctx, pin, domain); err != nil {
@@ -634,26 +631,15 @@ func (p *Profile) CreateOrganisation(ctx context.Context, slug, directory, membe
 		memberships = append(memberships, original.MainCertificate)
 	}
 	// The first team is the one the creator acts in from now on.
-	for _, certificate := range memberships {
-		if err := personlocal.InstallMembership(p.ID(), p.state.Domain, p.Key(), p.state.Registry, original.Registry, certificate.Team, p.state.Chain, certificate, certificate == original.MainCertificate); err != nil {
-			return result, err
-		}
+	active := ""
+	if main {
+		active = original.MainCertificate.Team
 	}
-	if _, err := p.Status(ctx); err != nil {
+	if err := p.settleOrganisation(original.Registry, memberships, active, definitionPath, orgcreate.Definition(slug, domain, main), func() error {
+		_, err := p.Status(ctx)
+		return err
+	}); err != nil {
 		return result, err
-	}
-	definition := orgcreate.Definition(slug, domain, main)
-	if exists, err := checkDefinition(definitionPath, definition); err != nil {
-		return result, err
-	} else if !exists {
-		if err := atomicfile.WriteExclusive(definitionPath, definition, 0644); err != nil {
-			return result, err
-		}
-	}
-	for _, certificate := range memberships {
-		if err := personlocal.CheckInstalledMembership(p.ID(), p.state.Domain, p.Key(), p.state.Registry, original.Registry, certificate.Team, p.state.Chain, certificate); err != nil {
-			return result, err
-		}
 	}
 	result.Status, result.Code, result.Message = "created", "organisation_ready", "Organisation, current original creator and first-admin membership verified at the selected registry."
 	result.AdminCertificate, result.Organisation = original.Certificate, record
@@ -661,6 +647,40 @@ func (p *Profile) CreateOrganisation(ctx context.Context, slug, directory, membe
 		result.MainTeamID, result.MainCertificate = original.MainCertificate.Team, original.MainCertificate
 	}
 	return result, nil
+}
+
+// settleOrganisation keeps on this computer what has been verified at
+// registry: the person's certificates, installed in their record, active
+// being the team they act in when they name none, and the organisation's
+// definition at path, written only where there is none. confirm, when given,
+// is what the caller still reads over the network before the definition is
+// written. Last, each membership is read back: what changed during that wait
+// refuses. A person whose key their service holds has no record here, and
+// gives no certificates.
+func (p *Profile) settleOrganisation(registry string, certificates []*awid.TeamCertificate, active, path string, definition []byte, confirm func() error) error {
+	for _, certificate := range certificates {
+		if err := personlocal.InstallMembership(p.ID(), p.state.Domain, p.Key(), p.state.Registry, registry, certificate.Team, p.state.Chain, certificate, certificate.Team == active); err != nil {
+			return err
+		}
+	}
+	if confirm != nil {
+		if err := confirm(); err != nil {
+			return err
+		}
+	}
+	if exists, err := checkDefinition(path, definition); err != nil {
+		return err
+	} else if !exists {
+		if err := atomicfile.WriteExclusive(path, definition, 0644); err != nil {
+			return err
+		}
+	}
+	for _, certificate := range certificates {
+		if err := personlocal.CheckInstalledMembership(p.ID(), p.state.Domain, p.Key(), p.state.Registry, registry, certificate.Team, p.state.Chain, certificate); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // checkDefinition reports whether path holds one of definitions, and refuses

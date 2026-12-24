@@ -23,27 +23,49 @@ import (
 // signature. Each command below is the held person's branch of the command
 // a person whose key is here runs with that key.
 
-// heldSignIn opens the selected sign-in when it is the one of the person id
-// and domain name, or of whoever is selected when they name none, and the
-// service holds that person's key. It answers nil for anyone else: the
-// command then goes on with the key on this computer.
-func heldSignIn(ctx context.Context, id, domain string, resolver awid.TXTResolver) (*founderauth.Profile, personlocal.Selection, error) {
+// servedPerson is the person signed in here whose key their service holds.
+type servedPerson struct {
+	signIn    *founderauth.Profile
+	selection personlocal.Selection
+}
+
+// byCustody runs a command of the person p by who holds their key: held, with
+// their sign-in, for the person signed in here whose key their service holds,
+// and own, with the key on this computer, for anyone else. p may name nobody:
+// it is then whoever is signed in. This is the one place that asks. held's
+// sign-in is closed after it, and what the sign-in or its service refused
+// carries its code to the command's answer.
+func byCustody[T any](ctx context.Context, p *personSelection, resolver awid.TXTResolver,
+	held func(servedPerson) (T, error), own func() (T, error)) (T, error) {
 	selection, err := personlocal.Selected()
-	if err != nil {
-		return nil, selection, nil
-	}
-	id, domain = strings.TrimSpace(id), awconfig.NormalizeDomain(domain)
-	if (id != "" && id != selection.ID) || (domain != "" && domain != selection.Domain) {
-		return nil, selection, nil
+	id, domain := strings.TrimSpace(p.ID), awconfig.NormalizeDomain(p.Domain)
+	if err != nil || (id != "" && id != selection.ID) || (domain != "" && domain != selection.Domain) {
+		return own()
 	}
 	// A sign-in another call holds is waited for, as a person's custody is.
-	held, err := whileHeld(ctx, personCustodyHeld, func() (*founderauth.Profile, error) {
+	signIn, err := whileHeld(ctx, personCustodyHeld, func() (*founderauth.Profile, error) {
 		return founderauth.OpenHeld(selection, resolver)
 	})
 	if founderauth.IsNotHeld(err) {
-		return nil, selection, nil
+		return own()
 	}
-	return held, selection, err
+	if err != nil {
+		var none T
+		return none, err
+	}
+	defer signIn.Close()
+	out, err := held(servedPerson{signIn, selection})
+	return out, heldRefusal(err)
+}
+
+// heldRefusal carries the code of a refusal of the person's sign-in or of
+// their service to the command's answer.
+func heldRefusal(err error) error {
+	var refused *founderauth.Error
+	if errors.As(err, &refused) && refused.Code != "" {
+		return withErrorCode(refused.Code, err)
+	}
+	return err
 }
 
 // heldTeamExport is `fetch-cert --export` for the held person: their
@@ -65,7 +87,7 @@ func heldTeamExport(ctx context.Context, held *founderauth.Profile, selection pe
 	}
 	certificate, served, err := held.CurrentMembership(ctx, pin, request.teamID)
 	if err != nil {
-		return none, heldRefusal(err)
+		return none, err
 	}
 	if certificateID = strings.TrimSpace(certificateID); certificateID != "" && certificateID != certificate.CertificateID {
 		return none, refuse("member_mismatch", "your current certificate of %s is %s, not %s", request.teamID, certificate.CertificateID, certificateID)
@@ -73,16 +95,6 @@ func heldTeamExport(ctx context.Context, held *founderauth.Profile, selection pe
 	request.certificateID, request.registry = certificate.CertificateID, pin
 	return writePersonMembershipHandback(&personSelection{ID: selection.ID, Domain: selection.Domain, retained: &selection}, request,
 		&personCertificate{registry: pin, cert: certificate, header: served}, path, write)
-}
-
-// heldRefusal carries the code of a refusal of the held person's sign-in or
-// of their service to the command's answer.
-func heldRefusal(err error) error {
-	var refused *founderauth.Error
-	if errors.As(err, &refused) && refused.Code != "" {
-		return withErrorCode(refused.Code, err)
-	}
-	return err
 }
 
 // heldTeamMembers is `id team members` for the held person: the roster the
@@ -102,7 +114,7 @@ func heldTeamMembers(ctx context.Context, held *founderauth.Profile, selection p
 	}
 	rows, err := held.HeldMembers(ctx, teamID)
 	if err != nil {
-		return none, heldRefusal(err)
+		return none, err
 	}
 	if !includeRevoked {
 		current := rows[:0]
@@ -198,7 +210,7 @@ func heldAgentInvite(ctx context.Context, held *founderauth.Profile, selection p
 		if errors.As(err, &refused) && refused.Code == "already_asking" {
 			return none, refuse("already_asking", "an earlier invitation of agent %s to %s is still being made, and its token cannot be given again; run the same command again once it has settled", subject.ID, m.teamID)
 		}
-		return none, heldRefusal(err)
+		return none, err
 	}
 	token := asked.Token
 	waiting, done := context.WithTimeout(ctx, heldInviteLimit)
@@ -216,7 +228,7 @@ func heldAgentInvite(ctx context.Context, held *founderauth.Profile, selection p
 			if waiting.Err() != nil {
 				return none, late
 			}
-			return none, heldRefusal(err)
+			return none, err
 		}
 	}
 	if asked.State == "refused" {

@@ -111,12 +111,16 @@ func executeAgentInvite(ctx context.Context, p *personSelection, req agentInvite
 		return none, err
 	}
 	defer m.file.discard()
-	if held, selection, err := heldSignIn(ctx, p.ID, p.Domain, resolver); err != nil {
-		return none, err
-	} else if held != nil {
-		defer held.Close()
-		return heldAgentInvite(ctx, held, selection, m, resolver)
-	}
+	return byCustody(ctx, p, resolver, func(held servedPerson) (agentInviteOutput, error) {
+		return heldAgentInvite(ctx, held.signIn, held.selection, m, resolver)
+	}, func() (agentInviteOutput, error) {
+		return ownAgentInvite(ctx, p, m, resolver)
+	})
+}
+
+// ownAgentInvite is executeAgentInvite with the key on this computer.
+func ownAgentInvite(ctx context.Context, p *personSelection, m *agentMint, resolver awid.TXTResolver) (agentInviteOutput, error) {
+	var none agentInviteOutput
 	custody, err := openPersonCustody(ctx, p)
 	if err != nil {
 		return none, err

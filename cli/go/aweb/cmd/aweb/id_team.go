@@ -230,12 +230,15 @@ func executeTeamMembers(ctx context.Context, home standinghome.Home, teamID, reg
 // their custody as executePersonTeamShowServer signs its read; a person whose
 // key their service holds is read for there (heldTeamMembers).
 func executePersonTeamMembers(ctx context.Context, p *personSelection, teamID, registry string, includeRevoked bool, resolver awid.TXTResolver) (teamMembersOutput, error) {
-	if held, selection, err := heldSignIn(ctx, p.ID, p.Domain, resolver); err != nil {
-		return teamMembersOutput{}, err
-	} else if held != nil {
-		defer held.Close()
-		return heldTeamMembers(ctx, held, selection, teamID, registry, includeRevoked, resolver)
-	}
+	return byCustody(ctx, p, resolver, func(held servedPerson) (teamMembersOutput, error) {
+		return heldTeamMembers(ctx, held.signIn, held.selection, teamID, registry, includeRevoked, resolver)
+	}, func() (teamMembersOutput, error) {
+		return ownTeamMembers(ctx, p, teamID, registry, includeRevoked, resolver)
+	})
+}
+
+// ownTeamMembers is executePersonTeamMembers with the key on this computer.
+func ownTeamMembers(ctx context.Context, p *personSelection, teamID, registry string, includeRevoked bool, resolver awid.TXTResolver) (teamMembersOutput, error) {
 	personDomain := awconfig.NormalizeDomain(p.Domain)
 	custody, err := openPersonCustody(ctx, p)
 	if err != nil {

@@ -11,7 +11,6 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
-	"github.com/awebai/aw/aweb/internal/atomicfile"
 	"github.com/awebai/aw/aweb/internal/orgcreate"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	registryselection "github.com/awebai/aw/aweb/internal/registrysel"
@@ -176,28 +175,21 @@ func (p *Profile) ConnectOrganisation(ctx context.Context, o Organisation, direc
 		}
 		certificates = append(certificates, certificate)
 	}
-	if held == nil {
-		// The team the person acts in when they name none is their first
-		// that is not admin, as after a creation.
-		active := ""
-		for _, certificate := range certificates {
-			if _, name, _ := awid.ParseTeamID(certificate.Team); name != "admin" {
-				active = certificate.Team
-				break
-			}
-		}
-		for _, certificate := range certificates {
-			if err := personlocal.InstallMembership(p.ID(), p.state.Domain, p.Key(), p.state.Registry, o.Registry, certificate.Team, p.state.Chain, certificate, certificate.Team == active); err != nil {
-				return result, err
-			}
+	// The team the person acts in when they name none is their first that is
+	// not admin, as after a creation. One whose key the service holds keeps
+	// nothing here.
+	active := ""
+	for _, certificate := range certificates {
+		if _, name, _ := awid.ParseTeamID(certificate.Team); name != "admin" {
+			active = certificate.Team
+			break
 		}
 	}
-	if exists, err := checkDefinition(definitionPath, definition); err != nil {
+	if held != nil {
+		certificates = nil
+	}
+	if err := p.settleOrganisation(o.Registry, certificates, active, definitionPath, definition, nil); err != nil {
 		return result, err
-	} else if !exists {
-		if err := atomicfile.WriteExclusive(definitionPath, definition, 0644); err != nil {
-			return result, err
-		}
 	}
 	result.Status, result.Code, result.Message = "created", "organisation_ready", "The organisation and your current membership of its teams are verified at its registry."
 	if main {
@@ -232,11 +224,8 @@ func (p *Profile) CurrentMembership(ctx context.Context, pin, teamID string) (*a
 	if err != nil {
 		return nil, "", err
 	}
-	c := p.options.RegistryClient
-	if c == nil {
-		c = awid.NewAWIDRegistryClient(nil, p.options.Resolver)
-	}
-	if err := c.TrustRegistryOrigin(pin); err != nil {
+	c, err := p.registryAt(pin)
+	if err != nil {
 		return nil, "", err
 	}
 	teamKey, err := c.CurrentTeamKey(ctx, pin, domain, name, authority)

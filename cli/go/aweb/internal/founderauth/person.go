@@ -58,17 +58,27 @@ func (p *Profile) forgetStatus() {
 	p.client, p.status = nil, nil
 }
 
+// registryAt is the registry client this sign-in reads pin with, which it
+// trusts: the caller's own, or one with the sign-in's resolver.
+func (p *Profile) registryAt(pin string) (*awid.RegistryClient, error) {
+	c := p.options.RegistryClient
+	if c == nil {
+		c = awid.NewAWIDRegistryClient(nil, p.options.Resolver)
+	}
+	if err := c.TrustRegistryOrigin(pin); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
 func (p *Profile) reader() (*awid.RegistryClient, *awid.IDStatusClient, error) {
 	p.readerMu.Lock()
 	defer p.readerMu.Unlock()
 	if p.status != nil {
 		return p.client, p.status, nil
 	}
-	c := p.options.RegistryClient
-	if c == nil {
-		c = awid.NewAWIDRegistryClient(nil, p.options.Resolver)
-	}
-	if err := c.TrustRegistryOrigin(p.state.Registry); err != nil {
+	c, err := p.registryAt(p.state.Registry)
+	if err != nil {
 		return nil, nil, err
 	}
 	status := awid.NewIDStatusClient(c, p.options.Resolver)
