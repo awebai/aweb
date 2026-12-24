@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 
+	"github.com/awebai/aw/aweb/internal/grantapps"
 	"github.com/spf13/cobra"
 )
 
@@ -19,7 +20,7 @@ import (
 
 type pluginUninstallOutput struct {
 	AppID string `json:"app_id"`
-	appInstallationReceipt
+	grantapps.Installation
 }
 
 func newPluginUninstallCommand() *cobra.Command {
@@ -51,7 +52,7 @@ func newPluginUninstallCommand() *cobra.Command {
 			query := "?team_id=" + url.QueryEscape(signed.Team)
 			generation := expected
 			if !explicit {
-				var current appInstallationReceipt
+				var current grantapps.Installation
 				if err := client.Get(cmd.Context(), path+"/installation"+query, &current); err != nil {
 					return fmt.Errorf("read current app installation: %w", err)
 				}
