@@ -126,9 +126,9 @@ func withoutStatement(stated []byte) ([]byte, error) {
 // hostedAcceptUnreleased is the record as builds between 0.1.8 and 0.1.9
 // wrote it, which no released client reads: a refusal's code in it, and a
 // request with its machine's statement. It is read, and rewritten in the
-// record's own form by the next accept or start of its seat. This and
-// readHostedAcceptUnreleased go once the machines that ran such a build have
-// started their agents again.
+// record's own form by the next accept or step that checks the seat's
+// admission. This, isHostedAcceptUnreleased, readHostedAcceptUnreleased and
+// settledHostedAcceptRecord go once the seats such a build made are retired.
 type hostedAcceptUnreleased struct {
 	hostedAcceptDisk
 	RefusalCode string `json:"refusal_code"`
