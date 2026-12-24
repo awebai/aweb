@@ -550,9 +550,19 @@ func TestAnOwnersActsRunTheRealFramework(t *testing.T) {
 		}
 	}
 	// The installed copy registered nothing with pi, so it opened no stream.
-	loaded, _ := os.ReadFile(presented + ".loaded")
-	if !bytes.Contains(loaded, []byte(fmt.Sprintf(`{"file":%q,"handlers":0}`, installedCopy))) {
-		t.Fatalf("the installed copy of aweb's extension served the seat as well: %s", loaded)
+	loadedBy := time.Now().Add(60 * time.Second)
+	for {
+		loaded, _ := os.ReadFile(presented + ".loaded")
+		if bytes.Contains(loaded, []byte(fmt.Sprintf(`{"file":%q,`, installedCopy))) {
+			if !bytes.Contains(loaded, []byte(fmt.Sprintf(`{"file":%q,"handlers":0}`, installedCopy))) {
+				t.Fatalf("the installed copy of aweb's extension served the seat as well: %s", loaded)
+			}
+			break
+		}
+		if time.Now().After(loadedBy) {
+			t.Fatalf("pi did not load the installed copy: %s", loaded)
+		}
+		time.Sleep(200 * time.Millisecond)
 	}
 	woken = time.Now().Add(60 * time.Second)
 	for {
