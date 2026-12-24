@@ -21,7 +21,7 @@ import (
 )
 
 // startMailServe runs one `aweb mail serve` for the test, and gives its socket.
-func startMailServe(t *testing.T) string {
+func startMailServe(t *testing.T, maxReaders int) string {
 	t.Helper()
 	// A socket's path is short: the test's own directory may be too long.
 	dir, err := os.MkdirTemp("/tmp", "aweb-serve")
@@ -32,7 +32,7 @@ func startMailServe(t *testing.T) string {
 	socket := filepath.Join(dir, "reader.sock")
 	ctx, stop := context.WithCancel(context.Background())
 	ended := make(chan error, 1)
-	go func() { ended <- serveMail(ctx, socket) }()
+	go func() { ended <- serveMail(ctx, socket, maxReaders) }()
 	t.Cleanup(func() {
 		stop()
 		select {
@@ -152,7 +152,7 @@ func TestMailServeReadsForTwoPeopleAtOnce(t *testing.T) {
 
 	founderSeat, revokeFounder := mintReadingSeat(t, ctx, founder.ID, founder.Domain, "founder", teamID)
 	bobSeat, _ := mintReadingSeat(t, ctx, w.person.Person.StableID, w.person.Domain, "bob", teamID)
-	socket := startMailServe(t)
+	socket := startMailServe(t, mailServeMaxReaders)
 	home, _ := os.UserHomeDir()
 	pins, _ := defaultKnownAgentsPathUnder(home)
 
@@ -303,15 +303,53 @@ func TestMailServeReadsForTwoPeopleAtOnce(t *testing.T) {
 	streams["bob"].until("Bob's catch-up after the founder's grant ended", lineIs("synced"))
 
 	status := ask(t, socket, map[string]any{"v": 1, "op": "status"}).answers()
-	if len(status) != 1 || status[0]["type"] != "status" || status[0]["streams"].(float64) < 1 {
+	if len(status) != 1 || status[0]["type"] != "status" || status[0]["readers"].(float64) < 1 || status[0]["max_readers"] != float64(mailServeMaxReaders) {
 		t.Fatalf("status: %v", status)
 	}
+}
+
+// A process that serves as many sync connections as it takes says so to the
+// next one, which asks another process; it still answers one-thread reads, and
+// a stream that ends makes room.
+func TestMailServeRefusesASyncAboveItsCap(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	w := newFoundedWorld(t, ctx)
+	founder, teamID, _ := w.mailing(t, ctx)
+	seat, _ := mintReadingSeat(t, ctx, founder.ID, founder.Domain, "founder", teamID)
+	socket := startMailServe(t, 1)
+	sync := map[string]any{"v": 1, "op": "sync", "seat": seat}
+	first := ask(t, socket, sync)
+	first.until("the first stream's synced line", lineIs("synced"))
+	if refused := ask(t, socket, sync).answers(); len(refused) != 1 || refused[0]["code"] != codeReadersFull {
+		t.Fatalf("a second stream of a process that takes one: %v", refused)
+	}
+	shown := ask(t, socket, map[string]any{"v": 1, "op": "show", "seat": seat, "conversation_id": "00000000-0000-4000-8000-000000000000"}).answers()
+	if len(shown) != 1 || shown[0]["code"] == codeReadersFull {
+		t.Fatalf("a one-thread read beside a full process: %v", shown)
+	}
+	first.in.Close()
+	for limit := time.Now().Add(30 * time.Second); ; {
+		status := ask(t, socket, map[string]any{"v": 1, "op": "status"}).answers()
+		if len(status) != 1 || status[0]["max_readers"] != 1.0 {
+			t.Fatalf("status: %v", status)
+		}
+		if status[0]["readers"] == 0.0 {
+			break
+		}
+		if time.Now().After(limit) {
+			t.Fatal("the place of a stream that ended was not freed")
+		}
+	}
+	next := ask(t, socket, sync)
+	next.until("the synced line of the next stream", lineIs("synced"))
+	next.in.Close()
 }
 
 // What a request may not say is one error line, and the connection closes. No
 // service is asked anything.
 func TestMailServeRefusesABadRequest(t *testing.T) {
-	socket := startMailServe(t)
+	socket := startMailServe(t, mailServeMaxReaders)
 	for name, request := range map[string]string{
 		"no JSON":                      `sync`,
 		"another version":              `{"v":2,"op":"status"}`,
@@ -361,7 +399,7 @@ func TestMailServeEndsASilentConnection(t *testing.T) {
 	wait := mailServeRequestWait
 	mailServeRequestWait = 100 * time.Millisecond
 	t.Cleanup(func() { mailServeRequestWait = wait })
-	conn, err := net.Dial("unix", startMailServe(t))
+	conn, err := net.Dial("unix", startMailServe(t, mailServeMaxReaders))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -423,7 +461,7 @@ func TestMailServeReadsAThreadsParentAsThePerson(t *testing.T) {
 	}})
 	t.Cleanup(proxy.Close)
 	request := map[string]any{"v": 1, "op": "show", "seat": seat, "conversation_id": child, "connect_url": proxy.URL}
-	answer := without(ask(t, startMailServe(t), request).answers(), "state")
+	answer := without(ask(t, startMailServe(t, mailServeMaxReaders), request).answers(), "state")
 	if len(answer) != 1 {
 		t.Fatalf("show answered %v", answer)
 	}
