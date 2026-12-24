@@ -1,0 +1,1 @@
+- **Behaviour change:** under a grant, marking a mail read (`POST /v1/messages/{id}/ack`) needs `mail.read`, as marking a chat read needs `chat.read`. It needed `mail.send` before. Every other write on mail still needs `mail.send`.
