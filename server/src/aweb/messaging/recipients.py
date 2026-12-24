@@ -14,6 +14,7 @@ from aweb.messaging.refusals import (
 from http import HTTPStatus
 from awid.federation_errors import FederationAuthorityError
 from aweb.federation.errors import LocalRecipientNotFoundError
+from aweb.federation.lookup_policy import RECIPIENT_ROUTE_MISSING
 
 from aweb.awid_error_handling import (
     AWID_DEPENDENCY_ERRORS,
@@ -154,7 +155,7 @@ async def _resolve_address_identity(
             ) from exc
     elif authority is not None:
         try:
-            resolution = await authority.resolve_contact(address, source_ip=source)
+            resolution = await authority.resolve_recipient(address, source_ip=source)
         except FederationAuthorityError as exc:
             if exc.reason != "recipient_identity_not_found":
                 raise
@@ -168,6 +169,10 @@ async def _resolve_address_identity(
         )
         if recipient is None:
             origin = resolved_recipient_delivery_origin(resolution)
+            if not origin:
+                raise FederationAuthorityError(
+                    RECIPIENT_ROUTE_MISSING.reason, did_aw=resolution.did_aw
+                )
             refuse_same_origin_nonresident(origin, origins=runtime.public_origins)
             recipient = Recipient.from_remote_projection(
                 {
