@@ -30,7 +30,7 @@ from aweb.grant_liveness import (
 from messaging_actor_support import (
     admit_messaging_actor,
     archive_messaging_actor,
-    messaging_actor_headers,
+    messaging_actor_auth,
 )
 from test_agent_roster_activity_budget import roster
 from test_dashboard_privacy import TEAM, privacy_stack
@@ -288,7 +288,8 @@ async def _start_wait(env, actor, number) -> str:
     response = await env.client.post(
         "/v1/chat/sessions",
         content=body,
-        headers=messaging_actor_headers(actor, body=body),
+        auth=messaging_actor_auth(actor),
+        headers={"Content-Type": "application/json"},
     )
     assert response.status_code == 200, response.text
     return response.json()["session_id"]
@@ -308,7 +309,8 @@ async def _add_member(env, number: int) -> str:
     minted = await env.client.post(
         "/v1/identity-grants",
         content=body,
-        headers=messaging_actor_headers(member, body=body),
+        auth=messaging_actor_auth(member),
+        headers={"Content-Type": "application/json"},
     )
     assert minted.status_code == 200, minted.text
     path = GrantHeartbeatRoute.WORKSPACE

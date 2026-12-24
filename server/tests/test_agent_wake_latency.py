@@ -15,6 +15,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+from request_signing import team_auth
 import pytest
 import pytest_asyncio
 
@@ -29,7 +30,6 @@ from chat_pair_support import route_pair  # noqa: F401  (fixture)
 from test_awid_transport import awid, db_infra  # noqa: F401  (fixtures)
 from test_dashboard_privacy import TEAM, _request, privacy_app  # noqa: F401  (fixture)
 from test_app_events_http import _make_app_keypair, _signed_app_headers
-from test_messages_http import _signed_team_headers
 
 __all__ = ["awid", "db_infra", "privacy_app", "route_pair"]
 
@@ -90,12 +90,12 @@ async def agent_stream(env, alias):
 @asynccontextmanager
 async def _open_stream(env, actor):
     deadline = (datetime.now(timezone.utc) + timedelta(seconds=120)).isoformat()
-    headers = _signed_team_headers(actor.sk, actor.did, TEAM, actor.certificate)
+    auth = team_auth(actor.sk, actor.did, TEAM, actor.certificate)
     async with env.client.stream(
         "GET",
         "/v1/events/stream",
         params={"deadline": deadline},
-        headers=headers,
+        auth=auth,
         timeout=None,
     ) as response:
         assert response.status_code == 200
@@ -170,11 +170,14 @@ async def test_rest_mail_send_wakes_recipient(wake_app):
 async def _team_request(env, actor, method, path, body=None):
     identity = env.actors[actor]
     content = json.dumps(body).encode() if body is not None else b""
-    headers = _signed_team_headers(
-        identity.sk, identity.did, TEAM, identity.certificate, content
+    auth = team_auth(identity.sk, identity.did, TEAM, identity.certificate)
+    return await env.client.request(
+        method,
+        path,
+        content=content,
+        auth=auth,
+        headers={"Content-Type": "application/json"},
     )
-    headers["Content-Type"] = "application/json"
-    return await env.client.request(method, path, content=content, headers=headers)
 
 
 async def _send_mail(env, sender="alice", recipient="bob", subject="wake"):
@@ -314,7 +317,7 @@ async def test_chat_waiting_register_and_unregister_wake_the_other_participant(
             "GET",
             f"/v1/chat/sessions/{chat['session_id']}/stream",
             params={"deadline": deadline},
-            headers=_signed_team_headers(alice.sk, alice.did, TEAM, alice.certificate),
+            auth=team_auth(alice.sk, alice.did, TEAM, alice.certificate),
             timeout=None,
         ) as waiting:
             assert waiting.status_code == 200
@@ -457,10 +460,8 @@ async def mcp_call(wake_app):
         response = await env.client.post(
             "/wake-mcp/",
             content=body,
+            auth=team_auth(identity.sk, identity.did, TEAM, identity.certificate),
             headers={
-                **_signed_team_headers(
-                    identity.sk, identity.did, TEAM, identity.certificate, body
-                ),
                 "Content-Type": "application/json",
                 "Accept": "application/json, text/event-stream",
             },

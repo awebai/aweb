@@ -4,6 +4,7 @@ import asyncio
 from enum import Enum, auto
 
 import asyncpg
+from request_signing import team_auth
 import pytest
 
 from aweb.inbound_modes import set_identity_inbound_mode
@@ -15,7 +16,6 @@ from aweb.lifecycle import (
 )
 from messaging_actor_support import admit_messaging_actor, set_messaging_inbound_mode
 from test_dashboard_privacy import TEAM, privacy_app as privacy_app
-from test_messages_http import _signed_team_headers
 from test_delivery_contract_regressions import _send
 
 __all__ = ["privacy_app"]
@@ -29,12 +29,8 @@ async def connect_policy_members(env):
         connected = await env.client.post(
             "/v1/connect",
             content=content,
-            headers={
-                **_signed_team_headers(
-                    actor.sk, actor.did, TEAM, actor.certificate, content
-                ),
-                "Content-Type": "application/json",
-            },
+            auth=team_auth(actor.sk, actor.did, TEAM, actor.certificate),
+            headers={"Content-Type": "application/json"},
         )
         assert connected.status_code == 200, connected.text
         assert connected.json()["agent_id"] == str(actor.id)
