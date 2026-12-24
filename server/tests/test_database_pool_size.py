@@ -30,23 +30,6 @@ def env(monkeypatch):
     return monkeypatch
 
 
-def test_unset_sizes_keep_pgdbm_defaults(env):
-    settings = get_settings()
-    assert (settings.database_min_connections, settings.database_max_connections) == (
-        None,
-        None,
-    )
-
-
-def test_one_size_alone_applies(env):
-    env.setenv("AWEB_DATABASE_MAX_CONNECTIONS", "15")
-    settings = get_settings()
-    assert (settings.database_min_connections, settings.database_max_connections) == (
-        None,
-        15,
-    )
-
-
 @pytest.mark.parametrize(
     "minimum,maximum,message",
     [
@@ -70,13 +53,27 @@ def test_one_size_alone_applies(env):
         ),
     ],
 )
-def test_invalid_sizes_refuse_to_start(env, minimum, maximum, message):
+@pytest.mark.asyncio
+async def test_invalid_sizes_refuse_the_standalone_start_only(
+    env, shared_test_pool, minimum, maximum, message
+):
     if minimum is not None:
         env.setenv("AWEB_DATABASE_MIN_CONNECTIONS", minimum)
     if maximum is not None:
         env.setenv("AWEB_DATABASE_MAX_CONNECTIONS", maximum)
+    # The settings an embedded server also reads do not carry the pool sizes.
+    get_settings()
+    standalone = DatabaseInfra()
     with pytest.raises(ValueError, match=re.escape(message)):
-        get_settings()
+        await standalone.initialize(run_migrations=False)
+    assert not standalone.is_initialized
+    # A server that borrows its host's pool never reads them.
+    borrowed = DatabaseInfra()
+    await borrowed.initialize(shared_pool=shared_test_pool, run_migrations=False)
+    try:
+        assert borrowed.is_initialized
+    finally:
+        await borrowed.close()
 
 
 async def _pool_sizes(env, test_db_factory, suffix: str) -> tuple[int, int]:

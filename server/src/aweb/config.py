@@ -198,10 +198,6 @@ class Settings:
     federation_outbound: FederationOutbound = field(default_factory=FederationOutbound)
     awid_member_signing_keys: dict[str, bytes] = field(default_factory=dict, repr=False)
     app_internal_origins: AppInternalOrigins = field(default_factory=AppInternalOrigins)
-    # The pool's ordinary bounds; None keeps pgdbm's defaults. Independent of
-    # transaction-pooler mode, which still caps the pool at its own bound.
-    database_min_connections: Optional[int] = None
-    database_max_connections: Optional[int] = None
 
 
 def get_awid_registry_url() -> str:
@@ -516,6 +512,19 @@ def get_presence_ttl_seconds() -> int:
     return presence_ttl
 
 
+def get_database_pool_sizes(
+    *, uses_transaction_pooler: bool
+) -> tuple[Optional[int], Optional[int]]:
+    """The bounds of the pool the standalone server opens; None keeps pgdbm's
+    default for that side. A server that borrows its host's pool never reads
+    them."""
+    return pool_sizes_from_env(
+        "AWEB_DATABASE_MIN_CONNECTIONS",
+        "AWEB_DATABASE_MAX_CONNECTIONS",
+        uses_transaction_pooler=uses_transaction_pooler,
+    )
+
+
 def get_settings() -> Settings:
     """
     Load settings from environment at call time.
@@ -560,16 +569,6 @@ def get_settings() -> Settings:
             "generate a token with `openssl rand -hex 32` and configure the same value on aweb and AWID."
         )
 
-    uses_transaction_pooler = _env_bool(
-        "AWEB_DATABASE_USES_TRANSACTION_POOLER",
-        "DATABASE_USES_TRANSACTION_POOLER",
-    )
-    min_connections, max_connections = pool_sizes_from_env(
-        "AWEB_DATABASE_MIN_CONNECTIONS",
-        "AWEB_DATABASE_MAX_CONNECTIONS",
-        uses_transaction_pooler=uses_transaction_pooler,
-    )
-
     return Settings(
         host=os.getenv("AWEB_HOST", "0.0.0.0"),
         port=port,
@@ -577,9 +576,10 @@ def get_settings() -> Settings:
         reload=os.getenv("AWEB_RELOAD", "false").lower() == "true",
         redis_url=redis_url,
         database_url=database_url,
-        database_uses_transaction_pooler=uses_transaction_pooler,
-        database_min_connections=min_connections,
-        database_max_connections=max_connections,
+        database_uses_transaction_pooler=_env_bool(
+            "AWEB_DATABASE_USES_TRANSACTION_POOLER",
+            "DATABASE_USES_TRANSACTION_POOLER",
+        ),
         database_statement_cache_size=_env_optional_int(
             "AWEB_DATABASE_STATEMENT_CACHE_SIZE",
             "DATABASE_STATEMENT_CACHE_SIZE",
