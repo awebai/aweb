@@ -301,6 +301,7 @@ func TestAnOwnersActsRunTheRealFramework(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(w.directory, "agents", "reviewer", "instances", name, ".aweb-standing-seat", "team-certs", "product__"+w.domain+".pem")); err != nil {
 			t.Fatalf("the seat the service admitted holds no certificate of its team: %v", err)
 		}
+		releasedClientsOpenSeat(t, w.directory, name)
 	}
 
 	// What the framework itself refuses before it makes anything.
@@ -383,6 +384,7 @@ func TestAnOwnersActsRunTheRealFramework(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(w.directory, "agents", "reviewer", "instances", "rev-2", ".aweb-standing-seat", "team-certs", "product__"+w.domain+".pem")); err != nil {
 			t.Fatalf("the seat holds no certificate of its team: %v", err)
 		}
+		releasedClientsOpenSeat(t, w.directory, "rev-2")
 		if running, there := agents()["rev-2"]; !there || running {
 			t.Fatalf("the stopped agent: %v", agents())
 		}
