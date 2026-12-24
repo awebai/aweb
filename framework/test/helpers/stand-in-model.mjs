@@ -69,7 +69,9 @@ function message(text) {
 export function startStandInModel({ port = 0, turns, log }) {
   const state = { taken: new Set(), calls: new Map(), next: 1 };
   const server = createServer((req, res) => {
+    // Decoded as UTF-8 across chunks: a character whose bytes two chunks split stays whole.
     let body = "";
+    req.setEncoding("utf8");
     req.on("data", (chunk) => { body += chunk; });
     req.on("end", () => {
       if (req.method !== "POST" || !req.url.endsWith("/responses")) { res.writeHead(404); res.end(); return; }

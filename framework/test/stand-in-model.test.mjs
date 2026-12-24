@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync } from "node:fs";
+import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startStandInModel } from "./helpers/stand-in-model.mjs";
@@ -49,4 +50,22 @@ test("a turn that must run a command, asked by a request that offers no shell to
   t.after(() => server.close());
   const item = await ask(server.address().port, { input: [user("go")], tools: [{ type: "function", name: "view_image" }] });
   assert.match(item.content[0].text, /offers no shell tool \(exec_command, bash\)/);
+});
+
+test("a request whose multibyte character two writes split is matched and logged whole", async (t) => {
+  const log = join(mkdtempSync(join(tmpdir(), "stand-in-model-")), "log.jsonl");
+  const server = await startStandInModel({ turns: [{ when: "reply to (caf\u00e9)", text: "Matched." }], log });
+  t.after(() => server.close());
+  const bytes = Buffer.from(JSON.stringify({ input: [user("reply to caf\u00e9")] }));
+  const cut = bytes.indexOf(Buffer.from("\u00e9")) + 1; // between the two bytes of é
+  const body = await new Promise((resolve, reject) => {
+    const req = request({ host: "127.0.0.1", port: server.address().port, path: "/v1/responses", method: "POST", headers: { "content-type": "application/json", "content-length": bytes.length } }, (res) => {
+      let text = ""; res.setEncoding("utf8"); res.on("data", (c) => { text += c; }); res.on("end", () => resolve(text));
+    });
+    req.on("error", reject);
+    req.write(bytes.subarray(0, cut));
+    setTimeout(() => req.end(bytes.subarray(cut)), 50);
+  });
+  assert.match(body, /Matched\./);
+  assert.equal(JSON.parse(readFileSync(log, "utf8").trim()).input, "reply to caf\u00e9");
 });
