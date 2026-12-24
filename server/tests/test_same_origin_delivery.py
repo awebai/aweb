@@ -1358,6 +1358,9 @@ async def test_first_contact_accepted_origin_alias_is_local(same_origin, kind):
     env = same_origin.env
     original = env.app.state.public_origin
     env.app.state.public_origin = original.replace("127.0.0.1", "localhost")
+    # A caller signs for the public origin alone; deliveries are accepted at
+    # the other one too.
+    env.client.base_url = env.app.state.public_origin
     env.app.state.federation_public_origins = [original + "/"]
     before = await same_origin.effects()
     response, _ = await same_origin.send(kind)
