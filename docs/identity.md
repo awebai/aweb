@@ -1121,6 +1121,9 @@ differs is who mints and what the grant may post.
   ([trust model](trust-model.md#a-person-whose-key-a-service-holds)). This
   differs from the grant of a person with their own key, who chose a key to
   share for the grant and ends the sharing by revoking it.
+  Agreed and not built: custody opens a page's mails in one call and returns
+  message keys wrapped to a key of the grant
+  ([opening for a person whose key a service holds](e2e-messaging-contract.md#opening-for-a-person-whose-key-a-service-holds)).
 - **Membership and senders.** A request under a grant carries no certificate,
   and the registry knows no grant. So a client that reads under a grant takes
   two facts from the team's server instead of the registry: that the person
