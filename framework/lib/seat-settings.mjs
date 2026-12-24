@@ -150,7 +150,7 @@ export function seatSettings(resolution, member, ownerAct) {
     membership_handback: member.kept, membership_handback_sha256: member.sha256,
     ...admissionSettings(person, state),
     // Nobody is signed in to read the team's server record as a member: the machine reads it.
-    ...(ownerAct ? { team_reader_home: machine } : {}),
+    ...(ownerAct ? { team_reader_home: machine, owner_act_file: ownerAct } : {}),
   };
   return { settings, person };
 }

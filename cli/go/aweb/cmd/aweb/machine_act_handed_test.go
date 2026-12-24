@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -69,7 +72,7 @@ func TestAStartHandsItsActToTheFrameworkAndTheClientChecksItAgain(t *testing.T) 
 		if err != nil || json.Unmarshal(data, &handed) != nil {
 			t.Fatalf("what the framework was handed: %v %s", err, data)
 		}
-		if handed.Act != signed.Act || handed.Signature != signed.Signature || handed.Membership != w.membership || !handed.Hosted || strings.Contains(string(data), "an-invitation") {
+		if handed.Act != signed.Act || handed.Signature != signed.Signature || handed.Membership != w.membership || handed.Invitation != "an-invitation" {
 			t.Fatalf("handed %+v", handed)
 		}
 		if mode, _ := os.ReadFile(filepath.Join(w.answers, "handed.mode")); string(mode) != "-rw-------\n" {
@@ -174,6 +177,125 @@ func TestAStartHandsItsActToTheFrameworkAndTheClientChecksItAgain(t *testing.T) 
 				path, team = c.after(w)
 			}
 			refused(t, w, path, team, c.code)
+		})
+	}
+}
+
+// TestAStartsSeatTakesTheInvitationItsOwnersActCameWith: for a team whose
+// key a service holds, the service gives an invitation with the act. The
+// start's seat gets it, and the machine's word that it is that seat's, only
+// from the act the machine is running, for that act's team, service and
+// name. Nothing is minted and nobody is asked.
+func TestAStartsSeatTakesTheInvitationItsOwnersActCameWith(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	token, service := hostedAcceptToken(t), "https://child.example/api"
+	invited := func(_ *actWorld, signed *signedMachineAct) { signed.Invitation = token }
+	_, seat, err := awid.GenerateKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seatKey := awid.ComputeDIDKey(seat.Public().(ed25519.PublicKey))
+
+	t.Run("the invitation is written for the seat to accept", func(t *testing.T) {
+		w := newHandedWorld(t, ctx, invited)
+		out := filepath.Join(canonicalDir(t), "invitation")
+		got, err := w.acts.handedInvitation(ctx, w.path, w.team(), service, out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Status != "invited" || got.TeamID != w.team() || got.AliasHint != "dev-1" || got.InvitationFile != out {
+			t.Fatalf("answered %+v", got)
+		}
+		read, err := readHostedSeatInvitation(out)
+		if err != nil || read.Encoded() != token {
+			t.Fatalf("the seat's invitation file: %v", err)
+		}
+	})
+
+	t.Run("the machine states the seat", func(t *testing.T) {
+		w := newHandedWorld(t, ctx, invited)
+		at := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+		text, signature, err := w.acts.seatStatement(ctx, w.path, token, seatKey, "dev-1", func() time.Time { return at })
+		if err != nil {
+			t.Fatal(err)
+		}
+		var stated map[string]any
+		sum := sha256.Sum256([]byte(token))
+		if json.Unmarshal([]byte(text), &stated) != nil || stated["machine"] != w.machineID || stated["request_id"] != w.act.RequestID ||
+			stated["token_sha256"] != hex.EncodeToString(sum[:]) || stated["subject_did_key"] != seatKey || stated["made_at"] != "2026-12-22T10:00:00Z" || len(stated) != 6 {
+			t.Fatalf("stated %s", text)
+		}
+		public, err := awid.ExtractPublicKey(w.machineKeyDID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := base64.RawStdEncoding.DecodeString(signature)
+		if err != nil || !ed25519.Verify(public, []byte(awid.MachineActSeatPrefix+text), raw) {
+			t.Fatalf("the statement is not signed by the machine's key: %v", err)
+		}
+	})
+
+	for name, c := range map[string]struct {
+		change func(*actWorld, *signedMachineAct)
+		after  func(handedWorld)
+		team   func(handedWorld) string
+		base   string
+		token  string
+		alias  string
+		code   string
+	}{
+		"an act with no invitation":         {change: nil, code: codeOwnerActNoInvitation},
+		"another team than the act's":       {change: invited, team: func(handedWorld) string { return "sales:example.com" }, code: awid.MachineActTeamNotAllowed},
+		"another service than the token's":  {change: invited, base: "https://other.example/api", code: codeOwnerActNoInvitation},
+		"another invitation than the act's": {change: invited, token: token + "A", code: codeOwnerActNoInvitation},
+		"another name than the act's":       {change: invited, alias: "dev-2", code: awid.MachineActNameTaken},
+		"an act the machine has answered": {change: invited, after: func(w handedWorld) {
+			if _, _, err := w.acts.answer(ctx, w.signed); err != nil {
+				t.Fatal(err)
+			}
+		}, code: codeOwnerActNotRunning},
+		"a forged act": {change: func(w *actWorld, signed *signedMachineAct) {
+			_, forger, err := awid.GenerateKeypair()
+			if err != nil {
+				t.Fatal(err)
+			}
+			*signed = w.signed(forger, w.start(nil))
+			signed.Invitation = token
+		}, code: awid.MachineActSignatureInvalid},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newHandedWorld(t, ctx, c.change)
+			if c.after != nil {
+				c.after(w)
+			}
+			team, base, given, alias := w.team(), service, token, "dev-1"
+			if c.team != nil {
+				team = c.team(w)
+			}
+			if c.base != "" {
+				base = c.base
+			}
+			if c.token != "" {
+				given = c.token
+			}
+			if c.alias != "" {
+				alias = c.alias
+			}
+			out := filepath.Join(canonicalDir(t), "invitation")
+			// The token and the name are the statement's to refuse; the team
+			// and the service the invitation file's.
+			if c.token == "" && c.alias == "" {
+				if got, err := w.acts.handedInvitation(ctx, w.path, team, base, out); errorCode(err) != c.code {
+					t.Fatalf("the invitation: %+v, %v, want %s", got, err, c.code)
+				}
+				requireNoFile(t, out)
+			}
+			if c.team == nil && c.base == "" {
+				if text, _, err := w.acts.seatStatement(ctx, w.path, given, seatKey, alias, time.Now); errorCode(err) != c.code {
+					t.Fatalf("the statement: %s, %v, want %s", text, err, c.code)
+				}
+			}
 		})
 	}
 }

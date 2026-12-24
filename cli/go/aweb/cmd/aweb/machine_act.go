@@ -623,8 +623,9 @@ func (m *machineActs) startMembersAgent(ctx context.Context, act *awid.MachineAc
 		return awid.MachineActFailed, machineActUnanswered
 	}
 	var started frameworkAnswer
+	spawned := existing == nil
 	switch {
-	case existing == nil:
+	case spawned:
 		// The request_id is the framework's idempotency key: a spawn
 		// interrupted before its answer is not made twice.
 		started = m.runFramework(ctx, "spawn", soul, "--name", name, "--harness", harness, "--team", label, "--idempotency-key", act.RequestID, "--owner-act", handed, "--json")
@@ -638,17 +639,21 @@ func (m *machineActs) startMembersAgent(ctx context.Context, act *awid.MachineAc
 	default:
 		started = m.runFramework(ctx, "start", name, "--json")
 	}
+	// What says the session runs: a spawn's answer says whether it launched
+	// what it made, and a start's, which is given only for a session it
+	// started, says when.
 	var result struct {
-		Launched bool `json:"launched"`
+		Launched  bool   `json:"launched"`
+		StartedAt string `json:"startedAt"`
 	}
 	switch {
 	case started.Error != nil && machineActStartRefusals[started.Error.Code] != "":
 		return awid.MachineActRefused, machineActStartRefusals[started.Error.Code]
 	case started.Error != nil:
 		return failedBy(started.Error.Code)
-	case !started.OK || json.Unmarshal(started.Result, &result) != nil:
+	case !started.OK || json.Unmarshal(started.Result, &result) != nil || (!spawned && result.StartedAt == ""):
 		return awid.MachineActFailed, machineActUnanswered
-	case !result.Launched:
+	case spawned && !result.Launched:
 		return awid.MachineActFailed, machineActNotLaunched
 	}
 	return awid.MachineActStarted, ""
@@ -795,10 +800,17 @@ func (m *machineActs) description(ctx context.Context, machine string) ([]byte, 
 	return text, ""
 }
 
+// launchRefusal reports whether code is the framework's refusal of a launch
+// itself: of its harness, its launch configuration, the command it would
+// run or the model it names.
+func launchRefusal(code string) bool {
+	return strings.HasPrefix(code, "E_LAUNCH_") || slices.Contains([]string{"E_HARNESS_UNAVAILABLE", "E_UNSUPPORTED_HARNESS", "E_MODEL_UNKNOWN", "E_CLAUDE_CONFIG_REMOVED"}, code)
+}
+
 // souls is the souls the framework offers in the organisation's directory,
-// by name, each with the teams that offer it there and the harness it
-// declares, when the framework here knows that harness: so none is offered
-// that a start would refuse as unsupported.
+// by name, each with the teams that offer it there and the harnesses a start
+// of it takes here, as the framework's own preview of that start says: so
+// none is offered that a start would refuse.
 func (m *machineActs) souls(ctx context.Context) ([]any, bool) {
 	ctx, cancel := context.WithTimeout(ctx, machineActRunLimit)
 	defer cancel()
@@ -829,13 +841,34 @@ func (m *machineActs) souls(ctx context.Context) ([]any, bool) {
 	sort.Slice(offered.Souls, func(i, j int) bool { return offered.Souls[i].Name < offered.Souls[j].Name })
 	souls := []any{}
 	for _, soul := range offered.Souls {
-		harnesses := []any{}
-		if slices.Contains(kernel.Harnesses, soul.Launch.Effective.Harness) {
-			harnesses = append(harnesses, soul.Launch.Effective.Harness)
-		}
 		// A soul no team offers cannot be started: it is not listed.
 		if len(soul.Teams) == 0 {
 			continue
+		}
+		// Every harness a start of the soul takes here, the soul's own
+		// first. The framework says which: its preview of the spawn a start
+		// makes is the same selection and the same look for the command it
+		// would run, a launch configuration's included, and it makes
+		// nothing. Whether a harness's vendor is signed in is
+		// harness.login.status's to say.
+		harnesses, own := []any{}, soul.Launch.Effective.Harness
+		if slices.Contains(kernel.Harnesses, own) {
+			others := slices.DeleteFunc(slices.Clone(kernel.Harnesses), func(harness string) bool { return harness == own })
+			for _, harness := range append([]string{own}, others...) {
+				// Only the framework's word leaves a harness out: its
+				// refusal of this launch. A preview that did not answer in
+				// time, or failed for another reason, says nothing of the
+				// harness, so nothing is described and no more are asked.
+				preview := m.runFramework(ctx, "spawn", soul.Name, "--harness", harness, "--preview", "--json")
+				switch {
+				case ctx.Err() != nil:
+					return nil, false
+				case preview.OK:
+					harnesses = append(harnesses, harness)
+				case preview.Error == nil || !launchRefusal(preview.Error.Code):
+					return nil, false
+				}
+			}
 		}
 		teams := []any{}
 		for _, team := range soul.Teams {

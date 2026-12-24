@@ -61,7 +61,7 @@ func hostedAcceptPendingAnswer(e seatBindingEffect, r *hostedAcceptRecord, reaso
 }
 
 func newTeamAcceptInvitationCmd() *cobra.Command {
-	var file, team, namespace, name, service, binding string
+	var file, team, namespace, name, service, binding, ownerAct string
 	cmd := &cobra.Command{Use: "accept-invitation", Short: "Accept the bound seat's explicit hosted invitation, using its own key", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		if flag := cmd.Flag("json"); flag == nil || flag.Value.String() != "true" {
 			return usage("hosted acceptance answers only as JSON: pass --json")
@@ -78,7 +78,7 @@ func newTeamAcceptInvitationCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		out, err := executeHostedAccept(cmd.Context(), home, e, teamServiceResolver)
+		out, err := executeHostedAccept(cmd.Context(), home, e, ownerAct, teamServiceResolver)
 		if err != nil {
 			if errors.Is(err, awconfig.ErrLockUnavailable) {
 				return seatBindingUnavailable("the seat home is held; keep the original hosted attempt and run the same expected-binding file once the lock is released")
@@ -93,6 +93,7 @@ func newTeamAcceptInvitationCmd() *cobra.Command {
 	cmd.Flags().StringVar(&name, "name", "", "The seat's final local alias")
 	cmd.Flags().StringVar(&service, "service", "", "The bound team's exact API base")
 	cmd.Flags().StringVar(&binding, "expected-binding-file", "", "The original accept effect input")
+	cmd.Flags().StringVar(&ownerAct, "owner-act", "", "The act this machine handed to the seat's start, when the invitation came with it")
 	for _, flag := range []string{"invitation-file", "team", "namespace", "name", "service", "expected-binding-file"} {
 		_ = cmd.MarkFlagRequired(flag)
 	}
@@ -107,7 +108,11 @@ func (r *hostedAcceptRecord) boundTo(e seatBindingEffect) error {
 	return nil
 }
 
-func executeHostedAccept(ctx context.Context, home standinghome.Home, e seatBindingEffect, resolver awid.TXTResolver) (any, error) {
+// ownerAct, when given, is the file of the owner's act this seat's start runs
+// on (docs/machine-act.md): the invitation is then the one the service gave
+// with that act, which names no seat, and the first accept carries the
+// machine's statement that it is this seat's.
+func executeHostedAccept(ctx context.Context, home standinghome.Home, e seatBindingEffect, ownerAct string, resolver awid.TXTResolver) (any, error) {
 	b, a := e.binding, e.arguments
 	if b.Team.Admission != "hosted" || b.Team.AdmissionHome != "" || a["team"] != b.Team.Name || a["namespace"] != b.Team.Namespace || a["api_base"] != b.Team.APIBase {
 		return nil, seatBindingMismatch("hosted acceptance must name the bound hosted team and exact service without a local team-key home")
@@ -187,11 +192,22 @@ func executeHostedAccept(ctx context.Context, home standinghome.Home, e seatBind
 		if err != nil {
 			return nil, err
 		}
-		inspection, err := inspectHostedAccept(ctx, client, token, b, e.seat)
+		var stated *machineSeatStatement
+		if ownerAct != "" {
+			if stated, err = stateMachineSeat(ctx, ownerAct, token, b, e.seat, a["name"].(string), resolver); err != nil {
+				return nil, err
+			}
+		}
+		inspection, err := inspectHostedAccept(ctx, client, token, b, e.seat, a["name"].(string), stated)
 		if err != nil {
 			return nil, err
 		}
-		body, err := agentinvitation.BuildAccept(prepared, token, a["name"].(string))
+		var body agentinvitation.Request
+		if stated != nil {
+			body, err = agentinvitation.BuildMachineSeatAccept(prepared, token, a["name"].(string), stated.text, stated.signature)
+		} else {
+			body, err = agentinvitation.BuildAccept(prepared, token, a["name"].(string))
+		}
 		if err != nil {
 			return nil, seatBindingInputRefusal("the hosted invitation requires a supported final local alias and prepared subject")
 		}
@@ -337,7 +353,7 @@ func executeHostedAccept(ctx context.Context, home standinghome.Home, e seatBind
 	return nil, errors.New("unsupported hosted admission observation")
 }
 
-func inspectHostedAccept(ctx context.Context, client *awid.Client, token awid.HostedInvitationToken, b seatBinding, seat seatBindingSeat) (awid.AgentInvitationCommitment, error) {
+func inspectHostedAccept(ctx context.Context, client *awid.Client, token awid.HostedInvitationToken, b seatBinding, seat seatBindingSeat, alias string, stated *machineSeatStatement) (awid.AgentInvitationCommitment, error) {
 	request, err := agentinvitation.BuildInspect(token)
 	if err != nil {
 		return awid.AgentInvitationCommitment{}, seatBindingInputRefusal("supply one complete supported hosted invitation")
@@ -354,7 +370,11 @@ func inspectHostedAccept(ctx context.Context, client *awid.Client, token awid.Ho
 		return awid.AgentInvitationCommitment{}, seatBindingMismatch("the service could not identify the selected fixed-agent invitation")
 	}
 	fields := reply.Fields()
-	if err := matchHostedAcceptCommitment(fields.Commitment, b, seat); err != nil {
+	match := func() error { return matchHostedAcceptCommitment(fields.Commitment, b, seat) }
+	if stated != nil {
+		match = func() error { return matchMachineSeatCommitment(fields.Commitment, b, alias, stated.requestID) }
+	}
+	if err := match(); err != nil {
 		return awid.AgentInvitationCommitment{}, err
 	}
 	if fields.Status != "open" {
@@ -371,6 +391,20 @@ func inspectHostedAccept(ctx context.Context, client *awid.Client, token awid.Ho
 func hostedAcceptCodeOnlyAnswer(e seatBindingEffect, kept *hostedAcceptRecord, code string) (any, error) {
 	if code == "evidence_unavailable" {
 		return hostedAcceptPendingAnswer(e, kept, "unavailable", nil), nil
+	}
+	// A machine seat's refusals, in words a person can act on. The seat and
+	// its attempt are kept; a new start by the owner makes a new attempt.
+	switch code {
+	case "statement_stale":
+		return nil, seatBindingMismatch("the service took this machine's statement for the seat as too old (statement_stale): check this machine's clock, then have its owner start the agent again")
+	case "not_the_bound_machine":
+		return nil, seatBindingMismatch("the service does not hold this invitation for this machine and its owner's act, under the machine's current key (not_the_bound_machine): have the owner start the agent again")
+	case "name_taken":
+		return nil, seatBindingMismatch("the team already has a member of this name (name_taken): have the owner start the agent under another name")
+	case "seat_key_already_a_member":
+		return nil, seatBindingMismatch("this seat's key already holds an invitation in the team (seat_key_already_a_member): a key is one seat's; have the owner start the agent under a new name, which makes a new seat")
+	case "invitation_expired":
+		return nil, seatBindingMismatch("the invitation expired before the seat accepted it (invitation_expired): have the owner start the agent again")
 	}
 	if code == "team_not_in_service_custody" {
 		return nil, seatBindingMismatch("the selected team is not in this service's custody; keep this original attempt and ask the team owner to use its controller-owned admission route")

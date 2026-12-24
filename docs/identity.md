@@ -965,7 +965,10 @@ Scopes are `mail.read`, `mail.send`, `chat.read`, `chat.send`,
 `contacts.read`, and `contacts.write`. The `normal-agent` bundle expands to
 all of those scopes for ordinary worker operation; old grants keep exactly the
 scopes they were minted with. Marking a mail read is admitted with `mail.read` or
-`mail.send`, and marking a chat read with `chat.read`; every other write needs the send scope. Grant requests outside their scopes, and root or
+`mail.send`, and marking a chat read with `chat.read`; every other write needs the send scope. So `aweb mail inbox`,
+which marks the mail it presents as read, does so from any seat that reads
+mail; `aweb mail sync` marks nothing by itself, so a seat that only follows a
+person's stream leaves their unread mail unread. Grant requests outside their scopes, and root or
 admin surfaces such as team lifecycle, session leases, reservation revoke, and
 minting further grants, are refused server-side. A
 grant minted with `--ttl never` (the default) does not expire. Explicit finite
@@ -1121,6 +1124,9 @@ differs is who mints and what the grant may post.
   ([trust model](trust-model.md#a-person-whose-key-a-service-holds)). This
   differs from the grant of a person with their own key, who chose a key to
   share for the grant and ends the sharing by revoking it.
+  Agreed and not built: custody opens a page's mails in one call and returns
+  message keys wrapped to a key of the grant
+  ([opening for a person whose key a service holds](e2e-messaging-contract.md#opening-for-a-person-whose-key-a-service-holds)).
 - **Membership and senders.** A request under a grant carries no certificate,
   and the registry knows no grant. So a client that reads under a grant takes
   two facts from the team's server instead of the registry: that the person
