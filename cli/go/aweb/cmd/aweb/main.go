@@ -82,6 +82,8 @@ func runCLIContext(ctx context.Context, args []string, out, errOut io.Writer) in
 		}
 		return 0
 	}
+	// The commands dispatched before cobra runs read the same context.
+	root.SetContext(ctx)
 	if code, dispatched, err := dispatchFrameworkCommand(root, args); dispatched {
 		if err == nil {
 			return code

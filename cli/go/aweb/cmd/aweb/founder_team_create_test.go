@@ -91,7 +91,7 @@ func TestFounderHomeCreatesASecondTeam(t *testing.T) {
 
 	// The founder's membership of a team names the home that holds its key.
 	for team, home := range map[string]string{"admin": w.home, "crew": w.home, "other": ""} {
-		_, person, err := selectedExport(noKeychain(t, "", "", &bytes.Buffer{}), w.domain, team, "c1")
+		_, person, err := selectedExport(t.Context(), noKeychain(t, "", "", &bytes.Buffer{}), w.domain, team, "c1")
 		if err != nil || person.FounderHome != home {
 			t.Fatalf("%s's founder home: %+v, %v", team, person, err)
 		}
