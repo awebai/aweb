@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -191,13 +192,13 @@ func wakeServiceOf(executable string, framework frameworkbundle.Framework) (wake
 	return service, nil
 }
 
-// serviceUser is the name of the person the service runs as: the system's
-// own answer, and USER where it has none.
-func serviceUser() string {
+// systemUser is the name the system gives the person this process runs as,
+// and empty when it gives none.
+func systemUser() string {
 	if current, err := user.Current(); err == nil {
 		return current.Username
 	}
-	return os.Getenv("USER")
+	return ""
 }
 
 // bareWakeService is the service to read or remove, which runs nothing.
@@ -210,7 +211,7 @@ func bareWakeService() (wakeservice.Service, error) {
 	// the service must find.
 	harnesses := slices.Sorted(maps.Keys(harnessSignIns))
 	return wakeservice.Service{
-		Host:      wakeservice.Host{GOOS: runtime.GOOS, UID: os.Getuid(), User: serviceUser(), Home: home, Systemd: wakeservice.SystemdRuns},
+		Host:      wakeservice.Host{GOOS: runtime.GOOS, UID: os.Getuid(), User: cmp.Or(systemUser(), os.Getenv("USER")), Home: home, Systemd: wakeservice.SystemdRuns},
 		Version:   version,
 		Commit:    commit,
 		Harnesses: harnesses,

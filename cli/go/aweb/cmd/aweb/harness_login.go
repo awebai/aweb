@@ -302,7 +302,9 @@ func (l *harnessLogins) command(ctx context.Context, argv []string) *exec.Cmd {
 	command := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	command.Dir = l.home
 	command.Env = []string{"HOME=" + l.home, "PATH=" + os.Getenv("PATH")}
-	if name := serviceUser(); name != "" {
+	// USER is the system's own answer, or absent: never what this process
+	// was told.
+	if name := systemUser(); name != "" {
 		command.Env = append(command.Env, "USER="+name)
 	}
 	// The command is asked to end by the PID that was started, and what it
@@ -499,9 +501,11 @@ func (l *harnessLogins) wait(login *harnessLogin, command *exec.Cmd, started tim
 		// it. Once the command is collected its id is no longer this
 		// machine's: a group that took it up since would read as not gone,
 		// which costs this bounded wait and nothing else.
+		// Only a group confirmed absent ends the wait early: a look that
+		// fails says nothing.
 		left := func() bool {
-			gone, err := wake.ProcessGroupGone(command.Process.Pid)
-			return err == nil && !gone
+			gone, _ := wake.ProcessGroupGone(command.Process.Pid)
+			return !gone
 		}
 		gone := time.NewTicker(10 * time.Millisecond)
 		for limit := time.After(l.grace); left(); {
