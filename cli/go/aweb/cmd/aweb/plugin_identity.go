@@ -208,25 +208,6 @@ func runIdentityInstall(cmd *cobra.Command, source string, selectedScopes []stri
 	return printOutput(cmd, identityInstallOutput{IdentityHome: home.Root, Name: app.name, Path: manifestPluginDir(home.Root, app.name), Status: "installed", Install: app.record}, formatIdentityInstall)
 }
 
-func newPluginUpdateCommand() *cobra.Command {
-	var identity bool
-	var confirmDigest string
-	cmd := &cobra.Command{
-		Use:   "update <app> --identity",
-		Short: "Fetch an identity-installed app's manifest again and, once confirmed, replace it",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			if !identity {
-				return usage("aweb plugin update fetches only an identity install again: pass --identity")
-			}
-			return runIdentityUpdate(cmd, strings.TrimSpace(args[0]), strings.TrimSpace(confirmDigest))
-		},
-	}
-	cmd.Flags().BoolVar(&identity, "identity", false, "Update the app installed for this identity with no team")
-	cmd.Flags().StringVar(&confirmDigest, "confirm-digest", "", "Replace the installed manifest with the fetched one of exactly this digest")
-	return cmd
-}
-
 // runIdentityUpdate fetches the app again through the same discovery. A
 // different manifest is shown as a change and replaces the record only when
 // the person confirms its exact digest.
@@ -291,68 +272,38 @@ func runIdentityUpdate(cmd *cobra.Command, name, confirmDigest string) error {
 	return printOutput(cmd, out, formatIdentityInstall)
 }
 
-func newPluginRemoveCommand() *cobra.Command {
-	return &cobra.Command{
-		Use:   "remove <app>",
-		Short: "Remove an app installed for this identity with no team (its local record and manifest)",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return runIdentityRemove(cmd, strings.TrimSpace(args[0]))
-		},
+// removeIdentityInstallLocked is plugin remove's reading of an identity
+// install, under the home's lock. Where a team installation's provenance
+// exists, the team installation governs (identityDispatchCheck): an identity
+// record an interrupted replacement left beside it is removed, the team's
+// manifest and provenance are kept, and the caller goes on to the team's
+// remove (stale). With no provenance, an identity install is removed whole,
+// its manifest, then its record, then its directory (removed). Otherwise
+// there is nothing of the identity's to remove.
+func removeIdentityInstallLocked(home, name string) (removed *identityInstall, stale bool, err error) {
+	record, err := loadIdentityInstall(home, name)
+	if err != nil || record == nil {
+		return nil, false, err
 	}
-}
-
-// runIdentityRemove removes an identity install's manifest, then its
-// record. A team installation is not removed by this client.
-func runIdentityRemove(cmd *cobra.Command, name string) error {
-	if err := validAppName(name); err != nil {
-		return err
-	}
-	home, err := residentHome(cmd)
+	provenance, err := loadPluginProvenanceAt(home, name)
 	if err != nil {
-		return err
+		return nil, false, err
 	}
-	var removed identityInstall
-	status := "removed"
-	if err := withHomeLock(home, func() error {
-		record, err := loadIdentityInstall(home.Root, name)
-		if err != nil {
-			return err
+	if provenance != nil {
+		if err := os.Remove(identityInstallPath(home, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, false, err
 		}
-		provenance, err := loadPluginProvenanceAt(home.Root, name)
-		if err != nil {
-			return err
-		}
-		if provenance != nil {
-			if record == nil {
-				return refuse("app_installed_for_team", "app_installed_for_team: %s is installed for team %s; aweb plugin remove removes only an identity install here", name, provenance.RegisteredTeam)
-			}
-			// The team installation completed and governs (identityDispatchCheck):
-			// only the identity record an interrupted replacement left is removed,
-			// and the team's manifest and provenance are kept.
-			removed, status = *record, "stale_identity_record_removed"
-			if err := os.Remove(identityInstallPath(home.Root, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
-			return nil
-		}
-		if record == nil {
-			return refuse("identity_install_not_found", "identity_install_not_found: %s is not installed for this identity", name)
-		}
-		removed = *record
-		for _, path := range []string{manifestPluginManifestPath(home.Root, name), identityInstallPath(home.Root, name)} {
-			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
-		}
-		if err := os.Remove(manifestPluginDir(home.Root, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("remove the store directory of %s: %w", name, err)
-		}
-		return nil
-	}); err != nil {
-		return err
+		return nil, true, nil
 	}
-	return printOutput(cmd, identityInstallOutput{IdentityHome: home.Root, Name: name, Path: manifestPluginDir(home.Root, name), Status: status, Install: removed}, formatIdentityInstall)
+	for _, path := range []string{manifestPluginManifestPath(home, name), identityInstallPath(home, name)} {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, false, err
+		}
+	}
+	if err := os.Remove(manifestPluginDir(home, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, false, fmt.Errorf("remove the store directory of %s: %w", name, err)
+	}
+	return record, false, nil
 }
 
 // identityDispatchCheck is dispatch's reading of an identity install: the

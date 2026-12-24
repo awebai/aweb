@@ -445,7 +445,7 @@ func TestACompletedTeamInstallGovernsAStaleIdentityRecord(t *testing.T) {
 
 	// remove takes away only the stale identity record; the team's manifest
 	// and provenance stay, and its tool still dispatches.
-	if got := awebFrom(t, home.Root, "plugin", "remove", "hall"); got.exit != 0 || !strings.Contains(got.stdout, `"status":"stale_identity_record_removed"`) {
+	if got := awebFrom(t, home.Root, "plugin", "remove", "hall"); got.exit != 0 || !strings.Contains(got.stdout, `"stale_identity_record_removed":true`) {
 		t.Fatalf("remove beside a team installation: exit %d\n%s", got.exit, got.stdout)
 	}
 	if record, err := loadIdentityInstall(home.Root, "hall"); err != nil || record != nil {

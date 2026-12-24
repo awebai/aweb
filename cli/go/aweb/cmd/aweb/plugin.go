@@ -24,8 +24,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// The app family's install and read-back: aw's manifest install
-// (cli/go/cmd/aw/plugin.go:176-209, 606-773), its team registration
+// The app family's install, update and read-back: aw's manifest install and
+// update (cli/go/cmd/aw/plugin.go:176-209, 313-358, 606-773), its team registration
 // (app_events.go:20-131) and its list (plugin.go:159-169, 404-475;
 // app_installation_approval.go:110-180). What differs from aw:
 //   - the store is the standing home's own (app_store.go), written under the
@@ -38,9 +38,41 @@ import (
 func newPluginCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "plugin",
-		Short: "Install and list an agent's apps",
+		Short: "Install, list, update, remove and uninstall an agent's apps",
 	}
-	cmd.AddCommand(newPluginInstallCommand(), newPluginListCommand(), newPluginUpdateCommand(), newPluginRemoveCommand())
+	cmd.AddCommand(newPluginInstallCommand(), newPluginListCommand(), newPluginUpdateCommand(), newPluginRemoveCommand(), newPluginUninstallCommand())
+	return cmd
+}
+
+// newPluginUpdateCommand is aw's (cli/go/cmd/aw/plugin.go:71-76, 152).
+func newPluginUpdateCommand() *cobra.Command {
+	var grantScopes []string
+	var identity bool
+	var confirmDigest string
+	cmd := &cobra.Command{
+		Use:   "update <app>",
+		Short: "Update an installed manifest app",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			var selected []string
+			if cmd.Flags().Changed("grant-scope") {
+				selected = append([]string{}, grantScopes...)
+			}
+			if identity {
+				if selected != nil {
+					return usage("--grant-scope has no part in an identity update: it grants nothing")
+				}
+				return runIdentityUpdate(cmd, strings.TrimSpace(args[0]), strings.TrimSpace(confirmDigest))
+			}
+			if cmd.Flags().Changed("confirm-digest") {
+				return usage("--confirm-digest confirms an identity update: pass --identity")
+			}
+			return runPluginUpdate(cmd, strings.TrimSpace(args[0]), selected)
+		},
+	}
+	cmd.Flags().StringSliceVar(&grantScopes, "grant-scope", nil, "Explicitly select granted scopes (default: preserve existing grants, dropping removed scopes)")
+	cmd.Flags().BoolVar(&identity, "identity", false, "Update the app installed for this identity with no team")
+	cmd.Flags().StringVar(&confirmDigest, "confirm-digest", "", "With --identity, replace the installed manifest with the fetched one of exactly this digest")
 	return cmd
 }
 
@@ -138,10 +170,69 @@ func runPluginInstall(cmd *cobra.Command, source string, selectedScopes []string
 	if err != nil {
 		return err
 	}
+	return installManifestApp(cmd, home, source, selectedScopes, "")
+}
+
+// runPluginUpdate is aw's (cli/go/cmd/aw/plugin.go:313-358): it refetches an
+// installed app's manifest from the source its provenance recorded and
+// installs it again, as an update.
+func runPluginUpdate(cmd *cobra.Command, name string, selectedScopes []string) error {
+	if err := validAppName(name); err != nil {
+		return err
+	}
+	home, err := residentHome(cmd)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(manifestPluginManifestPath(home.Root, name)); err != nil {
+		return fmt.Errorf("plugin %q is not an installed manifest app", name)
+	}
+	provenance, err := loadPluginProvenanceAt(home.Root, name)
+	if err != nil {
+		return err
+	}
+	if provenance == nil {
+		if identity, err := loadIdentityInstall(home.Root, name); err != nil {
+			return err
+		} else if identity != nil {
+			return usage("%s is installed for this identity with no team: run aweb plugin update %s --identity", name, name)
+		}
+	}
+	if provenance == nil || strings.TrimSpace(provenance.ManifestURL) == "" {
+		return fmt.Errorf("plugin %q is missing manifest provenance", name)
+	}
+	source := strings.TrimSpace(provenance.Source)
+	if source == "" {
+		source = provenance.ManifestURL
+	}
+	return installManifestApp(cmd, home, source, selectedScopes, name)
+}
+
+// installManifestApp is aw's installManagedManifestPlugin
+// (cli/go/cmd/aw/plugin.go:606-773) for a resident: an install when update
+// is empty, else an update of the app it names. An update needs this
+// resident's approval of the selected team's installation, checked before
+// anything is fetched, and the refetched manifest must keep the app's id and
+// approved origin.
+func installManifestApp(cmd *cobra.Command, home standinghome.Home, source string, selectedScopes []string, update string) error {
 	// The catalog is read before any request, so a damaged one refuses with
 	// nothing registered on the team.
-	if _, err := loadAppApprovals(home.Root); err != nil {
+	catalog, err := loadAppApprovals(home.Root)
+	if err != nil {
 		return err
+	}
+	var client *aweb.Client
+	var signed standinghome.SignedService
+	var approval appInstallationApproval
+	if update != "" {
+		client, signed, err = signedTeamClient(cmd.Context(), home, selectedTeam(cmd), nil)
+		if err != nil {
+			return err
+		}
+		approval = catalog.Installations[signed.Team][update]
+		if approval.InstallationID == "" {
+			return usage("app_not_approved: install %s to approve it for this resident", update)
+		}
 	}
 
 	base, err := manifestBaseForSource(source)
@@ -169,9 +260,15 @@ func runPluginInstall(cmd *cobra.Command, source string, selectedScopes []string
 	if err := validAppName(name); err != nil {
 		return err
 	}
+	if update != "" && name != update {
+		return usage("app_manifest_mismatch: update returned a different app id")
+	}
 	origin, err := canonicalAppOrigin(manifest.App.Origin)
 	if err != nil {
 		return err
+	}
+	if update != "" && approval.Origin != origin {
+		return usage("app_origin_mismatch: %s changed origin; reinstall to approve", name)
 	}
 	// A team installation replaces an identity install of the same app from
 	// the same origin (recordInstalledApp), and is refused from another.
@@ -181,12 +278,14 @@ func runPluginInstall(cmd *cobra.Command, source string, selectedScopes []string
 		return refuse("app_installed_for_identity", "app_installed_for_identity: %s is installed for this identity from %s, not %s; nothing was registered", name, identity.Origin, origin)
 	}
 
-	if err := refuseTeamlessInstall(home, source); err != nil {
-		return err
-	}
-	client, signed, err := signedTeamClient(cmd.Context(), home, selectedTeam(cmd), nil)
-	if err != nil {
-		return err
+	if client == nil {
+		if err := refuseTeamlessInstall(home, source); err != nil {
+			return err
+		}
+		client, signed, err = signedTeamClient(cmd.Context(), home, selectedTeam(cmd), nil)
+		if err != nil {
+			return err
+		}
 	}
 	previous, err := loadPluginProvenanceAt(home.Root, name)
 	if err != nil {
@@ -209,13 +308,18 @@ func runPluginInstall(cmd *cobra.Command, source string, selectedScopes []string
 		InstalledAt:     installedAt,
 		UpdatedAt:       now,
 	}
-	registered, err := registerAppInstallation(cmd.Context(), client, home.Root, signed.Service, resolved, digest, previous, &provenance, false, selectedScopes, "")
+	registered, err := registerAppInstallation(cmd.Context(), client, home.Root, signed.Service, resolved, digest, previous, &provenance, update != "", selectedScopes, approval.InstallationID)
 	if err != nil {
 		return err
 	}
 
-	// Install posts one subscription per declared event (registerAppInstallation).
-	if err := recordInstalledApp(home, signed, name, origin, manifestBytes, &provenance, registered, len(manifest.Events)); err != nil {
+	// An install posts one subscription per declared event; an update posts
+	// none (registerAppInstallation).
+	subscriptions := len(manifest.Events)
+	if update != "" {
+		subscriptions = 0
+	}
+	if err := recordInstalledApp(home, signed, name, origin, manifestBytes, &provenance, registered, subscriptions); err != nil {
 		return err
 	}
 
