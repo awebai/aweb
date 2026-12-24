@@ -362,10 +362,10 @@ for `--no-recursive`) is never ignored.
 | `oats instance suggest-name` | none | `--soul`, `--task`, `--task-file`, `--harness`, `--model`, `--launch-config`, `--dir` | `--json` | `--server` | none |
 | `oats worktree add` | none | `--purpose`, `--branch`, `--base`, `--repo` | `--preview`, `--json` | `--server`, `--dir`, `--home` | none |
 | `oats worktree remove` | none | `--purpose` | `--json` | `--server`, `--dir`, `--home` | none |
-| `oats start` | `<instance>` | `--home`, `--dir`, `--launch-config`, `--harness`, `--model`, `--launch-choice` | `--reselect-launch`, `--yolo`, `--no-yolo`, `--json`, `--resume` | none | none |
+| `oats start` | `<instance>` | `--home`, `--dir`, `--launch-config`, `--harness`, `--model`, `--launch-choice` | `--reselect-launch`, `--yolo`, `--no-yolo`, `--json`, `--resume`, `--continue` | none | none |
 | `oats stop` | `<instance>` | `--home`, `--dir` | `--no-recursive`, `--json` | none | none |
-| `oats session start` | none | `--home`, `--instance`, `--launch-config`, `--harness`, `--runtime`, `--model`, `--server`, `--launch-choice` | `--reselect-launch`, `--yolo`, `--no-yolo`, `--json`, `--resume` | `--native-record` | none |
-| `oats session restart` | none | `--home`, `--instance`, `--launch-config`, `--harness`, `--runtime`, `--model`, `--server`, `--launch-choice`, `--stop-grace` | `--reselect-launch`, `--yolo`, `--no-yolo`, `--json` | `--native-record`, `--resume` | none |
+| `oats session start` | none | `--home`, `--instance`, `--launch-config`, `--harness`, `--runtime`, `--model`, `--server`, `--launch-choice` | `--reselect-launch`, `--yolo`, `--no-yolo`, `--json`, `--resume`, `--continue` | `--native-record` | none |
+| `oats session restart` | none | `--home`, `--instance`, `--launch-config`, `--harness`, `--runtime`, `--model`, `--server`, `--launch-choice`, `--stop-grace` | `--reselect-launch`, `--yolo`, `--no-yolo`, `--json` | `--native-record`, `--resume`, `--continue` | none |
 | `oats session resume` | none | `--deployment` | `--plan`, `--without-provider-inspect`, `--json` | `--native-record`, `--server` | none |
 | `oats session input` | none | `--home`, `--text-file` | `--json` | `--native-record` | none |
 | `oats session receive` | none | `--home`, `--name` | `--json` | `--native-record` | none |
@@ -8788,6 +8788,24 @@ answer is the ordinary start answer plus one object:
 - What is persisted is the ordinary launch: `instance.json` `command`, the
   pending receipt and the recipe never carry the selector or the notice, so a
   later ordinary start opens a fresh conversation.
+
+#### Continue a stopped home (`--continue`)
+
+`oats session start --continue --home <abs> --json`, and `oats start <instance>
+--continue`, start a home that does not run in the harness's own last
+conversation, however its session ended (`stopped`, `exited` or `lost`). It is
+the start of `--resume` above, with its `resume` object, its refusals and
+`E_LAUNCH_ENV_CHANGED`, and with these differences:
+
+- It is never refused `E_RESUME_NOT_LOST`.
+- It never starts fresh. Without a conversation to continue it is refused
+  `E_CONTINUE_UNAVAILABLE`, with the reason in `details.reason`
+  (`no-conversation`, `no-receipts`, `resume-unproven`, or
+  `provider-unsupported` for a home on a session provider); nothing was
+  started.
+- The conversation gets a notice of its own: that the session ended and was
+  continued, and that its instructions and skills were read from disk again.
+- `--continue` with `--resume` is `E_BAD_ARGS`.
 
 ### The machine sweep (`oats session resume`)
 
