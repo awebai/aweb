@@ -2,8 +2,13 @@ package founderauth
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"slices"
+
+	"github.com/awebai/aw/aweb/awid"
 )
 
 // TeamInvitationClaim is the service's inspect answer for an address team
@@ -38,15 +43,90 @@ type TeamAdmission struct {
 }
 
 // InspectTeamInvitation sends body, the closed {token} inspect request,
-// under the session, signed as its person.
+// under the session, signed as its person, or by the sign-in's key alone
+// for an account that has no ID yet.
 func (p *Profile) InspectTeamInvitation(ctx context.Context, body json.RawMessage) (TeamInvitationClaim, error) {
 	var claim TeamInvitationClaim
 	path, err := p.sessionPath("/team-invitations/inspect")
 	if err != nil {
 		return claim, err
 	}
-	err = p.do(ctx, http.MethodPost, path, body, true, &claim)
+	err = p.do(ctx, http.MethodPost, path, body, p.state.Subject != nil || p.state.Registered, &claim)
 	return claim, err
+}
+
+// IssuerPending is the service's answer while the organisation has not
+// signed the ID yet: the same request is asked again after RetryAfter.
+const IssuerPending = "issuer_pending"
+
+// invitationIssuesNone are the final refusals of a request for an invited
+// person's ID: the invitation will not issue it, so it is not kept.
+var invitationIssuesNone = []string{"invitation_unknown", "invitation_revoked", "invitation_expired", "invitation_already_accepted",
+	"issuing_team_required", "request_binding_mismatch", "request_conflict", "account_holds_an_id", "founding_another_organisation"}
+
+// TakeInvitedID gives an account with no ID the one its invitation carries:
+// the inviting organisation issues it for the key this sign-in made, and the
+// person registers it, as at a founding (registerFounder). token is the
+// invitation and claim its inspection. It is safe to run again, and sends
+// the same request until it is answered; while the organisation has not
+// signed, it refuses as IssuerPending. The ID grants no membership: the
+// acceptance does, and registers its address. An account whose ID this
+// sign-in registered before is only told to the session again.
+func (p *Profile) TakeInvitedID(ctx context.Context, token string, claim TeamInvitationClaim) error {
+	if err := p.requireOwnedKey(); err != nil {
+		return err
+	}
+	if p.Held() != nil {
+		return refusal("service_custody", "The service holds your key, so nothing on this machine can sign as you: accept the invitation in the browser, at "+p.state.Origin+".")
+	}
+	if !p.state.Registered {
+		if len(p.state.Response) == 0 {
+			if err := p.requestInvitedID(ctx, token, claim); err != nil {
+				return err
+			}
+		}
+		if err := p.registerFounder(ctx, p.state.Response); err != nil {
+			return err
+		}
+	}
+	return p.bindOwn(ctx)
+}
+
+// requestInvitedID asks for the ID and keeps the organisation's response.
+func (p *Profile) requestInvitedID(ctx context.Context, token string, claim TeamInvitationClaim) error {
+	domain, _, err := awid.ParseTeamID(claim.TeamID)
+	if err != nil {
+		return err
+	}
+	if err := p.ownRequest(domain, claim.InviteID); err != nil {
+		return err
+	}
+	path, err := p.sessionPath("/team-invitations/identity")
+	if err != nil {
+		return err
+	}
+	var issued struct {
+		State    string `json:"state"`
+		Response string `json:"response_b64url"`
+	}
+	err = p.do(ctx, http.MethodPost, path, map[string]any{"token": token, "request_b64url": base64.RawURLEncoding.EncodeToString(p.state.Request)}, false, &issued)
+	var refused *Error
+	if errors.As(err, &refused) && slices.Contains(invitationIssuesNone, refused.Code) {
+		if e := p.forgetFounderRequest(); e != nil {
+			return e
+		}
+	}
+	if err != nil {
+		return err
+	}
+	if issued.State != "issued" {
+		return refusal("identity_state_invalid", "The service gave an answer about your ID that this aweb does not know; nothing was changed. Run the same command again, or install the newest aweb.")
+	}
+	raw, err := decodeIssued(issued.Response)
+	if err != nil {
+		return err
+	}
+	return p.acceptResponse(raw)
 }
 
 // TeamAdmissionTarget is the inspected invitation an acceptance is for:

@@ -49,11 +49,18 @@ var accepts = map[string]string{
 	"hosted-join/INVITATION/join.json": `
 		acceptance_sha256 address branch origin subject subject.custody subject.did_aw subject.did_key
 		subject.domain target target.invite_id target.name target.team_id v`,
+	// domain and person.domain are refused by 0.1.5 to 0.1.8, on purpose, and
+	// are here so that only they are: they are written only for a person whose
+	// ID is under another domain than the service's own, their organisation's.
+	// Those clients take a person's domain from the service, so they cannot act
+	// as such a person whatever file says it. A sign-in of a person under the
+	// service's domain does not have them, and they read it as before
+	// (TestAnOlderClientReadsAServiceDomainPersonsSignIn).
 	"login.json": `
-		account_id address attempt_expires attempt_id chain did_aw did_key invitation invitation.domain
+		account_id address attempt_expires attempt_id chain did_aw did_key domain invitation invitation.domain
 		invitation.expires_at invitation.invitation_id invitation.kind invitation.parent
 		invitation.parent.id invitation.parent.kind issue_session issuer_domain key_path origin
-		original_request original_response person person.custody person.did_aw person.did_key
+		original_request original_response person person.custody person.did_aw person.did_key person.domain
 		registration_receipt registration_verified registry scopes session session.account_id
 		session.audience session.expires_at session.idle_expires_at session.scopes session.session_id
 		subject subject.did_aw subject.did_key subject.domain v`,

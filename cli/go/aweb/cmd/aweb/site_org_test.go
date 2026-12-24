@@ -499,12 +499,12 @@ func TestOrgCreateGivesAPersonWithTheirOwnKeyTheirOrganizationsDirectory(t *test
 	teamServiceResolver = w.stack.TXTResolver()
 	t.Cleanup(func() { teamServiceResolver = previous })
 	issuer, o := newHostedIssuer(t, w)
-	selection := signInAtHostedIssuer(t, ctx, w, o)
+	selection := signInHosted(t, ctx, w, o)
 	record, err := awconfig.LoadHumanRecord(selection.Domain, selection.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := makeOnSite(t, ctx, w, siteMember{id: selection.ID, key: record.DIDKey, issuer: selection.Domain, pin: w.pin,
+	m := makeOnSite(t, ctx, w, siteMember{id: selection.ID, key: record.DIDKey, issuer: w.person.Domain, pin: w.pin,
 		namespaceKey: w.person.NamespaceKey, resolver: teamServiceResolver}, "acme")
 	main, admin := awid.BuildTeamID(m.domain, orgcreate.MainTeam), awid.BuildTeamID(m.domain, "admin")
 	listed := map[string]any{"domain": m.domain, "registry_origin": w.pin, "person_id": selection.ID,

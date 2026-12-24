@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -162,14 +163,12 @@ func (h *heldPersonService) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.Unmarshal(raw, &body)
 		h.scopes = body.Scopes
-		reply(http.StatusAccepted, map[string]any{"attempt_id": hostedIssuerAttempt, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": h.person.Domain})
+		reply(http.StatusAccepted, map[string]any{"attempt_id": hostedIssuerAttempt, "expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "code_digits": 8, "issuer_domain": h.person.Domain, "permissions": []string{"This code lets the computer that asked add your agents to your teams."}})
 	case "POST /api/v1/cli/sign-in/complete", "GET " + sessionPath:
 		reply(http.StatusOK, map[string]any{
 			"session": map[string]any{"session_id": hostedIssuerSession, "account_id": hostedIssuerAccount, "scopes": h.scopes, "audience": h.origin, "expires_at": later, "idle_expires_at": later},
-			"person":  map[string]any{"did_aw": h.person.Person.StableID, "did_key": h.person.Person.DIDKey, "custody": "service"},
+			"person":  map[string]any{"did_aw": h.person.Person.StableID, "did_key": h.person.Person.DIDKey, "custody": "service", "domain": h.person.Domain},
 		})
-	case "POST " + sessionPath + "/person/prepare":
-		reply(http.StatusConflict, map[string]any{"code": "account_has_id"})
 	case "GET " + sessionPath + "/organizations":
 		if h.organizationsDown {
 			reply(http.StatusServiceUnavailable, map[string]any{"code": "evidence_unavailable"})
@@ -250,6 +249,14 @@ func (h *heldPersonService) serveTeam(r *http.Request, raw []byte, sessionPath s
 		return false
 	}
 	team, what, _ := strings.Cut(rest, "/")
+	scope := "cli.team_read"
+	if strings.HasPrefix(what, "agent-invitations") {
+		scope = "cli.agent_invite"
+	}
+	if !slices.Contains(h.scopes, any(scope)) {
+		reply(http.StatusForbidden, map[string]any{"code": "scope_missing"})
+		return true
+	}
 	if _, member := h.memberships[team]; !member {
 		reply(http.StatusNotFound, map[string]any{"code": "not_a_member"})
 		return true
@@ -310,7 +317,7 @@ func signInHeld(t *testing.T, ctx context.Context, h *heldPersonService) personl
 	if err := p.LoginSession(ctx, func(context.Context) (string, error) { return "68195342", nil }); err != nil {
 		t.Fatalf("the sign-in of a person whose key the service holds: %v", err)
 	}
-	signedIn, err := p.Finish(ctx, nil)
+	signedIn, err := p.Finish(ctx)
 	p.Close()
 	if err != nil || signedIn.Status != "registered" || signedIn.ID != h.person.Person.StableID {
 		t.Fatalf("finish the sign-in: %+v, %v", signedIn, err)
@@ -331,6 +338,17 @@ func signInHeld(t *testing.T, ctx context.Context, h *heldPersonService) personl
 			signer.Close()
 		}
 		t.Fatalf("open the held person's custody here: %v", err)
+	}
+	// Nor does this machine make an organisation as them: nothing here can
+	// sign the instruction, and the service is asked for nothing (a request
+	// it does not know fails the test).
+	held, err := founderauth.OpenHeld(selection, h.resolver)
+	if err != nil {
+		t.Fatalf("open the held sign-in: %v", err)
+	}
+	defer held.Close()
+	if _, err := held.CreateOrganisation(ctx, "acme", canonicalDir(t), "", false); !errors.As(err, &refused) || refused.Code != "service_custody" {
+		t.Fatalf("an organisation made here as a held person: %v", err)
 	}
 	return selection
 }

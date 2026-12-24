@@ -16,6 +16,7 @@ import (
 
 	"github.com/awebai/aw/aweb/awconfig"
 	"github.com/awebai/aw/aweb/awid"
+	"github.com/awebai/aw/aweb/internal/founderauth"
 	"github.com/awebai/aw/aweb/internal/pathpreflight"
 	"github.com/awebai/aw/aweb/internal/personlocal"
 	"github.com/awebai/aw/aweb/internal/personmembership"
@@ -82,28 +83,34 @@ func selectedExport(ctx context.Context, p *personSelection, domain, team, certi
 	}
 	// A hosted service holds the keys of the teams of the organisations it
 	// made.
-	person.HostedTeam = hostedTeam(selection, domain)
+	person.HostedTeam = founderauth.MadeAtService(selection, domain)
 	// A missing team or namespace is executeTeamExportCert's to refuse.
 	if strings.TrimSpace(certificateID) != "" || team == "" || domain == "" {
 		return certificateID, person, nil
 	}
 	// A person whose key the service holds has no record here: the service
 	// gives their certificate (heldTeamExport).
-	if held, _, err := heldSignIn(ctx, selection.ID, selection.Domain, nil); err != nil {
+	kept, err := byCustody(ctx, p, nil, func(servedPerson) (string, error) { return "", nil }, func() (string, error) {
+		return ownCertificateID(selection, awid.BuildTeamID(domain, team))
+	})
+	if err != nil {
 		return "", nil, err
-	} else if held != nil {
-		held.Close()
-		return "", person, nil
 	}
+	return kept, person, nil
+}
+
+// ownCertificateID is the certificate of teamID that selection's record on
+// this machine holds.
+func ownCertificateID(selection personlocal.Selection, teamID string) (string, error) {
 	selected, err := loadHumanParent(awconfig.NormalizeDomain(selection.Domain), selection.ID)
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
-	membership, err := readPersonMembership(selected, awid.BuildTeamID(domain, team))
+	membership, err := readPersonMembership(selected, teamID)
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
-	return membership.cert.CertificateID, person, nil
+	return membership.cert.CertificateID, nil
 }
 
 func formatTeamExportCert(v any) string {
@@ -125,12 +132,15 @@ func formatTeamExportCert(v any) string {
 // runHumanFetchCert's read (cmd/aw/human_participation.go:338-404) without
 // its install. The file is created exclusively, by write.
 func executeTeamExportCert(ctx context.Context, p *personSelection, domain, team, certificateID, registry, path string, resolver awid.TXTResolver, write func(string, []byte) error) (teamExportCertOutput, error) {
-	if held, selection, err := heldSignIn(ctx, p.ID, p.Domain, resolver); err != nil {
-		return teamExportCertOutput{}, err
-	} else if held != nil {
-		defer held.Close()
-		return heldTeamExport(ctx, held, selection, domain, team, certificateID, registry, path, resolver, write)
-	}
+	return byCustody(ctx, p, resolver, func(held servedPerson) (teamExportCertOutput, error) {
+		return heldTeamExport(ctx, held.signIn, held.selection, domain, team, certificateID, registry, path, resolver, write)
+	}, func() (teamExportCertOutput, error) {
+		return ownTeamExport(ctx, p, domain, team, certificateID, registry, path, resolver, write)
+	})
+}
+
+// ownTeamExport is executeTeamExportCert with the key on this computer.
+func ownTeamExport(ctx context.Context, p *personSelection, domain, team, certificateID, registry, path string, resolver awid.TXTResolver, write func(string, []byte) error) (teamExportCertOutput, error) {
 	request, err := checkMembershipRequest(domain, team, certificateID, registry)
 	if err != nil {
 		return teamExportCertOutput{}, err

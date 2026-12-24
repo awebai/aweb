@@ -373,9 +373,9 @@ func TestPrintedCommandsAreChecked(t *testing.T) {
 // from its first line, and a head that fixes messages lowers its number.
 var journeyMessageCeilings = map[string]int{
 	"../../internal/founderauth/organization.go":     20,
-	"../../internal/founderauth/person.go":           11,
+	"../../internal/founderauth/person.go":           3,
 	"../../internal/founderauth/selected.go":         4,
-	"../../internal/founderauth/session.go":          22,
+	"../../internal/founderauth/session.go":          21,
 	"../../internal/founderauth/subject.go":          4,
 	"../../internal/founderauth/team_invitation.go":  1,
 	"../../internal/foundercli/auth.go":              5,
@@ -389,7 +389,6 @@ var journeyMessageCeilings = map[string]int{
 	"../../internal/wakeservice/wakeservice.go":      1,
 	"home.go":                 1,
 	"hosted_invite.go":        1,
-	"hosted_join.go":          1,
 	"hosted_join_context.go":  3,
 	"mail.go":                 1,
 	"mail_send.go":            1,
