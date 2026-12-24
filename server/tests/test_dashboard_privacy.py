@@ -17,6 +17,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
+from request_signing import identity_auth, team_auth
 import pytest
 import pytest_asyncio
 from redis.asyncio import Redis
@@ -42,8 +43,6 @@ from test_messages_http import (
     _encode_certificate,
     _make_certificate,
     _make_keypair,
-    _signed_identity_headers,
-    _signed_team_headers,
 )
 from member_rows import member_name_prefix
 
@@ -327,9 +326,14 @@ async def test_privacy_actors_have_registered_memberships(registered_privacy_app
 async def _request(env, actor, method, path, body=None):
     identity = env.actors[actor]
     content = json.dumps(body).encode() if body is not None else b""
-    headers = _signed_identity_headers(identity.sk, identity.did, "", content)
-    headers["Content-Type"] = "application/json"
-    return await env.client.request(method, path, content=content, headers=headers)
+    auth = identity_auth(identity.sk, identity.did, "")
+    return await env.client.request(
+        method,
+        path,
+        content=content,
+        auth=auth,
+        headers={"Content-Type": "application/json"},
+    )
 
 
 async def _seed_mail(env):
@@ -562,9 +566,9 @@ async def test_agent_event_snapshot_stays_participant_scoped(registered_privacy_
     deadline = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
     for alias in ("bob", "carol"):
         actor = env.actors[alias]
-        headers = _signed_team_headers(actor.sk, actor.did, TEAM, actor.certificate)
+        auth = team_auth(actor.sk, actor.did, TEAM, actor.certificate)
         response = await env.client.get(
-            "/v1/events/stream", params={"deadline": deadline}, headers=headers
+            "/v1/events/stream", params={"deadline": deadline}, auth=auth
         )
         assert response.status_code == 200, response.text
         if alias == "bob":
@@ -640,10 +644,8 @@ async def test_agent_roster_masks_keys_bound_to_unverified_stable_identity(priva
     published = await env.client.put(
         "/v1/agents/me/encryption-key",
         content=content,
-        headers={
-            **_signed_team_headers(bob.sk, bob.did, TEAM, certificate, content),
-            "Content-Type": "application/json",
-        },
+        auth=team_auth(bob.sk, bob.did, TEAM, certificate),
+        headers={"Content-Type": "application/json"},
     )
     assert published.status_code == 200, published.text
     alice = env.actors["alice"]
@@ -656,12 +658,7 @@ async def test_agent_roster_masks_keys_bound_to_unverified_stable_identity(priva
         )
         response = await env.client.get(
             "/v1/agents",
-            headers=_signed_team_headers(
-                alice.sk,
-                alice.did,
-                TEAM,
-                alice.certificate,
-            ),
+            auth=team_auth(alice.sk, alice.did, TEAM, alice.certificate),
         )
         assert response.status_code == 200, response.text
         rows = response.json()["agents"]

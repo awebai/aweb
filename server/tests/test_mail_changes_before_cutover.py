@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 import json
 from urllib.parse import urlencode
 
+from request_signing import team_auth
 import pytest
 import pytest_asyncio
 
@@ -33,7 +34,6 @@ from test_coordination_state_http import request_as
 from test_dashboard_privacy import TEAM, TEAM_NAME
 from test_events_http import privacy_app
 from test_identity_grants import _grant_headers, _session_keypair
-from test_messages_http import _signed_team_headers
 
 __all__ = ["privacy_app"]
 
@@ -83,10 +83,8 @@ def _changes(env, alias, *, seconds=30, quiet=_LIMIT):
         "GET",
         "/v1/messages/changes",
         params={"deadline": deadline},
-        headers={
-            **_signed_team_headers(actor.sk, actor.did, TEAM, actor.certificate),
-            "Accept": "text/event-stream",
-        },
+        auth=team_auth(actor.sk, actor.did, TEAM, actor.certificate),
+        headers={"Accept": "text/event-stream"},
         timeout=quiet,
     )
 
@@ -158,10 +156,8 @@ async def _mint(env, actor, scopes):
     minted = await env.client.post(
         "/v1/identity-grants",
         content=body,
-        headers={
-            **_signed_team_headers(actor.sk, actor.did, TEAM, actor.certificate, body),
-            "Content-Type": "application/json",
-        },
+        auth=team_auth(actor.sk, actor.did, TEAM, actor.certificate),
+        headers={"Content-Type": "application/json"},
     )
     assert minted.status_code == 200, minted.text
     return minted.json()["grant_id"], session_key, session_did

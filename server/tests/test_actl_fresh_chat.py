@@ -7,6 +7,7 @@ import json
 from copy import deepcopy
 from uuid import uuid4
 
+from request_signing import team_auth
 import pytest
 
 from chat_pair_support import (  # noqa: F401
@@ -15,7 +16,6 @@ from chat_pair_support import (  # noqa: F401
     _send,
     _stored,
     _effects,
-    _signed_team_headers,
 )
 
 __all__ = ["route_pair"]
@@ -27,16 +27,10 @@ async def _post(sender, submission):
     return await sender.node.client.post(
         path,
         content=raw,
-        headers={
-            **_signed_team_headers(
-                sender.sk,
-                sender.did,
-                sender.node.team_id,
-                sender.encoded_certificate,
-                raw,
-            ),
-            "Content-Type": "application/json",
-        },
+        auth=team_auth(
+            sender.sk, sender.did, sender.node.team_id, sender.encoded_certificate
+        ),
+        headers={"Content-Type": "application/json"},
     )
 
 

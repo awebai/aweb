@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
+from request_signing import signed_request_headers
 import pytest
 import pytest_asyncio
 from cryptography.hazmat.primitives import serialization
@@ -366,13 +367,11 @@ async def test_real_private_team_verification_revocation_and_recovery(
     real_stack, private_team, redis, monkeypatch
 ):
     """Real AWID gates + aweb's member and hook authority consumers."""
-    import hashlib
     from datetime import datetime, timedelta, timezone
 
     from fastapi import HTTPException
     from starlette.requests import Request
     from awid.signing import sign_message
-    from aweb.team_auth_envelope import compact_team_auth_payload
     from aweb.team_auth_deps import verify_request_certificate
     from aweb.hook_bindings import core_owner_act_verifier, OwnerActTeamKeyUnavailable
     from awid_service.testing import TXTAnswers
@@ -394,17 +393,14 @@ async def test_real_private_team_verification_revocation_and_recovery(
         REGISTRY_URL, service_token=real_stack.service_token, transport=real_stack.awid
     )
     unsigned = RegistryClient(REGISTRY_URL, transport=real_stack.awid)
-    timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    envelope = compact_team_auth_payload(
+    headers = signed_request_headers(
+        member_key,
+        member_did,
+        audience="https://aweb.example",
+        path="/v1/agents",
         team_id=TEAM_ID,
-        timestamp=timestamp,
-        body_sha256=hashlib.sha256(b"").hexdigest(),
+        certificate=_encode_certificate(member_cert),
     )
-    headers = {
-        "Authorization": f"DIDKey {member_did} {sign_message(member_key, envelope)}",
-        "X-AWEB-Timestamp": timestamp,
-        "X-AWID-Team-Certificate": _encode_certificate(member_cert),
-    }
     request = Request(
         {
             "type": "http",
@@ -415,7 +411,7 @@ async def test_real_private_team_verification_revocation_and_recovery(
             "app": SimpleNamespace(
                 state=SimpleNamespace(
                     awid_registry_client=client,
-                    public_origin="",
+                    public_origin="https://aweb.example",
                     db=SimpleNamespace(get_manager=lambda _name: real_stack.aweb_db),
                 )
             ),

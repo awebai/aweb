@@ -11,6 +11,7 @@ from contextlib import aclosing
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+from request_signing import identity_auth, signed_request_headers, team_auth
 import pytest
 from aweb.identity_auth_deps import get_messaging_auth
 from aweb.member_status import MemberStatus
@@ -18,7 +19,6 @@ from aweb.team_auth_deps import TeamIdentity
 from awid.did import did_from_public_key
 from awid.ratelimit import MemoryFixedWindowRateLimiter
 from awid.registry import RegistryClient
-from awid.request_auth import compact_team_auth_payload
 from awid.signing import canonical_json_bytes, sign_message
 from awid_service.main import create_app as create_registry_app
 from fastapi import FastAPI, HTTPException
@@ -169,19 +169,14 @@ async def _admitted_cert_info(env, *, alias):
     """Register/connect through real routes before exercising a native reader."""
     from aweb.team_auth import parse_and_verify_certificate
     from test_dashboard_privacy import TEAM, TEAM_NAME
-    from test_messages_http import _signed_team_headers
 
     member = env.actors[alias]
     registry = await _register_fixture_certificate(env, member.certificate)
     connected = await env.client.post(
         "/v1/connect",
         content=b"{}",
-        headers={
-            **_signed_team_headers(
-                member.sk, member.did, TEAM, member.certificate, b"{}"
-            ),
-            "Content-Type": "application/json",
-        },
+        auth=team_auth(member.sk, member.did, TEAM, member.certificate),
+        headers={"Content-Type": "application/json"},
     )
     assert connected.status_code == 200, connected.text
     team_key = await registry.get_team_public_key("example.test", TEAM_NAME)
@@ -291,13 +286,10 @@ class TestResolveTeamIdentity:
         self, privacy_app, locked_row
     ):
         from test_dashboard_privacy import TEAM
-        from test_messages_http import _signed_team_headers
 
         env = privacy_app
         member, _ = await _admitted_cert_info(env, alias="bob")
-        headers = _signed_team_headers(
-            member.sk, member.did, TEAM, member.certificate, b""
-        )
+        auth = team_auth(member.sk, member.did, TEAM, member.certificate)
         async with env.db.transaction() as writer:
             # PostgreSQL takes this row lock for an UPDATE of non-key columns.
             if locked_row == "member":
@@ -318,7 +310,7 @@ class TestResolveTeamIdentity:
                 )
             async with asyncio.timeout(3):
                 for path in ("/v1/agents", "/v1/messages/inbox"):
-                    response = await env.client.get(path, headers=headers)
+                    response = await env.client.get(path, auth=auth)
                     assert response.status_code == 200, response.text
 
     @pytest.mark.asyncio
@@ -523,7 +515,6 @@ class TestResolveTeamIdentity:
             verify_request_certificate,
         )
         from test_dashboard_privacy import TEAM, TEAM_NAME
-        from test_messages_http import _signed_team_headers
 
         env = privacy_app
         member, first = await _admitted_cert_info(env, alias="bob")
@@ -547,7 +538,14 @@ class TestResolveTeamIdentity:
         )
         await _register_fixture_certificate(env, replacement)
         request = _request_with_headers(
-            _signed_team_headers(member.sk, member.did, TEAM, replacement, b"")
+            signed_request_headers(
+                member.sk,
+                member.did,
+                audience=str(env.client.base_url).rstrip("/"),
+                path="/mcp",
+                team_id=TEAM,
+                certificate=replacement,
+            )
         )
         request.scope["app"] = env.app
         checked = await verify_request_certificate(request, env.infra, fresh=True)
@@ -637,7 +635,6 @@ class TestResolveTeamIdentity:
             verify_request_certificate,
         )
         from test_dashboard_privacy import TEAM
-        from test_messages_http import _signed_team_headers
 
         env = privacy_app
         private_key, _, did_key = _make_keypair()
@@ -654,7 +651,14 @@ class TestResolveTeamIdentity:
         )
         await _register_fixture_certificate(env, certificate)
         request = _request_with_headers(
-            _signed_team_headers(private_key, did_key, TEAM, certificate, b"")
+            signed_request_headers(
+                private_key,
+                did_key,
+                audience=str(env.client.base_url).rstrip("/"),
+                path="/mcp",
+                team_id=TEAM,
+                certificate=certificate,
+            )
         )
         request.scope["app"] = env.app
         checked = await verify_request_certificate(request, env.infra)
@@ -718,7 +722,6 @@ async def test_mounted_certificate_retains_routing_after_its_verified_address_is
     from test_dashboard_privacy import TEAM, TEAM_NAME
     from test_events_http import _http_frames, _next_named
     from test_messages_http import _make_certificate as make_certificate
-    from test_messages_http import _signed_team_headers
     from team_member_http import admit_team_member
     from test_workspace_liveness_http import _send_member_request
 
@@ -745,20 +748,20 @@ async def test_mounted_certificate_retains_routing_after_its_verified_address_is
             )
         )
 
-    def headers(certificate, body=b""):
-        return {
-            **_signed_team_headers(member.sk, member.did, TEAM, certificate, body),
-            "Content-Type": "application/json",
-        }
+    def member_auth(certificate):
+        return team_auth(member.sk, member.did, TEAM, certificate)
 
     first_id, addressed_id = str(uuid.uuid4()), str(uuid.uuid4())
     first = certificate_for(first_id)
     await _register_fixture_certificate(env, first)
     connected = await env.client.post(
-        "/v1/connect", headers=headers(first, b"{}"), content=b"{}"
+        "/v1/connect",
+        auth=member_auth(first),
+        headers={"Content-Type": "application/json"},
+        content=b"{}",
     )
     assert connected.status_code == 200, connected.text
-    control = await env.client.get("/v1/agents", headers=headers(first))
+    control = await env.client.get("/v1/agents", auth=member_auth(first))
     assert control.status_code == 200, control.text
 
     domain, name = "identity-address.test", "withdrawn"
@@ -775,18 +778,24 @@ async def test_mounted_certificate_retains_routing_after_its_verified_address_is
     addressed = certificate_for(addressed_id, f"{domain}/{name}")
     await _register_fixture_certificate(env, addressed)
     connected = await env.client.post(
-        "/v1/connect", headers=headers(addressed, b"{}"), content=b"{}"
+        "/v1/connect",
+        auth=member_auth(addressed),
+        headers={"Content-Type": "application/json"},
+        content=b"{}",
     )
     assert connected.status_code == 200, connected.text
     await registry.delete_address(domain, name, env.namespace_sk)
     assert await registry.resolve_address_fresh(domain, name) is None
     identity_binding_cache(env.app.state).clear()
     refused = await env.client.post(
-        "/v1/connect", headers=headers(addressed, b"{}"), content=b"{}"
+        "/v1/connect",
+        auth=member_auth(addressed),
+        headers={"Content-Type": "application/json"},
+        content=b"{}",
     )
     assert refused.status_code == 403, refused.text
     assert refused.json()["detail"] == "identity_binding_mismatch"
-    strict = await env.client.get("/v1/agents", headers=headers(addressed))
+    strict = await env.client.get("/v1/agents", auth=member_auth(addressed))
     assert strict.status_code == 403, strict.text
 
     async def mounted_member(request: Request):
@@ -836,12 +845,13 @@ async def test_mounted_certificate_retains_routing_after_its_verified_address_is
     started = len(env.registry.transport.calls)
     malformed = await env.client.get(
         "/_test/mounted-certificate",
-        headers={**headers(addressed), "X-AWID-ID-Chain": "invalid!"},
+        auth=member_auth(addressed),
+        headers={"X-AWID-ID-Chain": "invalid!"},
     )
     assert malformed.status_code == 403, malformed.text
     assert malformed.json()["detail"] == "invalid_encoding"
     served = await env.client.get(
-        "/_test/mounted-certificate", headers=headers(addressed)
+        "/_test/mounted-certificate", auth=member_auth(addressed)
     )
     assert served.status_code == 200, served.text
     assert served.json() == {
@@ -899,7 +909,7 @@ async def test_mounted_certificate_retains_routing_after_its_verified_address_is
                     datetime.now(timezone.utc) + timedelta(seconds=15)
                 ).isoformat()
             },
-            headers=headers(addressed),
+            auth=member_auth(addressed),
         ) as stream:
             assert stream.status_code == 200, await stream.aread()
             async with aclosing(_http_frames(stream.aiter_lines())) as frames:
@@ -919,7 +929,7 @@ async def test_mounted_certificate_retains_routing_after_its_verified_address_is
     finally:
         await stop_agent_wakes(env.app)
 
-    inbox = await env.client.get("/v1/messages/inbox", headers=headers(addressed))
+    inbox = await env.client.get("/v1/messages/inbox", auth=member_auth(addressed))
     assert inbox.status_code == 200, inbox.text
     assert [
         (item["message_id"], item["to_did"]) for item in inbox.json()["messages"]
@@ -932,7 +942,7 @@ async def test_mounted_certificate_retains_routing_after_its_verified_address_is
         body={"to_dids": [stable], "message": "stable pending"},
     )
     assert chat.status_code == 200, chat.text
-    pending = await env.client.get("/v1/chat/pending", headers=headers(addressed))
+    pending = await env.client.get("/v1/chat/pending", auth=member_auth(addressed))
     assert pending.status_code == 200, pending.text
     assert chat.json()["session_id"] in {
         item["session_id"] for item in pending.json()["pending"]
@@ -964,7 +974,10 @@ async def test_mounted_certificate_retains_routing_after_its_verified_address_is
         }
     ).encode()
     sent = await env.client.post(
-        "/v1/messages", headers=headers(addressed, payload), content=payload
+        "/v1/messages",
+        auth=member_auth(addressed),
+        headers={"Content-Type": "application/json"},
+        content=payload,
     )
     assert sent.status_code == 200, sent.text
     received = await _send_member_request(
@@ -987,9 +1000,7 @@ async def test_mounted_certificate_retains_routing_after_its_verified_address_is
     )
     human_response = await env.client.get(
         "/_test/mounted-certificate",
-        headers=_signed_team_headers(
-            human.signing_key, human.did_key, TEAM, human.certificate
-        ),
+        auth=team_auth(human.signing_key, human.did_key, TEAM, human.certificate),
     )
     assert human_response.status_code == 200, human_response.text
     assert human_response.json()["did_aw"] == human.stable_id
@@ -1013,7 +1024,7 @@ async def test_mounted_certificate_retains_routing_after_its_verified_address_is
     )
     mismatched_claim = await env.client.get(
         "/_test/mounted-certificate",
-        headers=_signed_team_headers(alice.sk, alice.did, TEAM, claimed_only),
+        auth=team_auth(alice.sk, alice.did, TEAM, claimed_only),
     )
     assert mismatched_claim.status_code == 403, mismatched_claim.text
     assert mismatched_claim.json()["detail"] == "identity_binding_mismatch"
@@ -1021,12 +1032,12 @@ async def test_mounted_certificate_retains_routing_after_its_verified_address_is
     monkeypatch.setenv("AWEB_REQUIRE_REGISTERED_CERTIFICATES", "true")
     unregistered = await env.client.get(
         "/_test/mounted-certificate",
-        headers=headers(certificate_for(str(uuid.uuid4()))),
+        auth=member_auth(certificate_for(str(uuid.uuid4()))),
     )
     assert unregistered.status_code == 401, unregistered.text
     wrong_signer = await env.client.get(
         "/_test/mounted-certificate",
-        headers=_signed_team_headers(alice.sk, alice.did, TEAM, addressed),
+        auth=team_auth(alice.sk, alice.did, TEAM, addressed),
     )
     assert wrong_signer.status_code == 401, wrong_signer.text
     wrong_team_key, _, wrong_team_did = _make_keypair()
@@ -1043,7 +1054,7 @@ async def test_mounted_certificate_retains_routing_after_its_verified_address_is
     )
     rejected_team_key = await env.client.get(
         "/_test/mounted-certificate",
-        headers=headers(wrong_controller),
+        auth=member_auth(wrong_controller),
     )
     assert rejected_team_key.status_code == 401, rejected_team_key.text
     assert rejected_team_key.json()["detail"]["code"] == "team_key_not_current"
@@ -1055,7 +1066,7 @@ async def test_mounted_certificate_retains_routing_after_its_verified_address_is
         certificate_id=addressed_id,
     )
     revoked = await env.client.get(
-        "/_test/mounted-certificate", headers=headers(addressed)
+        "/_test/mounted-certificate", auth=member_auth(addressed)
     )
     assert revoked.status_code == 401, revoked.text
     assert revoked.json()["detail"]["code"] == "certificate_revoked"
@@ -1073,7 +1084,7 @@ async def test_mounted_certificate_retains_routing_after_its_verified_address_is
             == 1
         )
     removed = await env.client.get(
-        "/_test/mounted-certificate", headers=headers(replacement)
+        "/_test/mounted-certificate", auth=member_auth(replacement)
     )
     assert removed.status_code == 403, removed.text
 
@@ -1088,7 +1099,6 @@ async def test_team_and_messaging_dependencies_use_registered_identity(privacy_a
     from test_messages_http import (
         _encode_certificate,
         _make_certificate,
-        _signed_team_headers,
     )
 
     env = privacy_app
@@ -1124,14 +1134,19 @@ async def test_team_and_messaging_dependencies_use_registered_identity(privacy_a
         connected = await env.client.post(
             "/v1/connect",
             content=b"{}",
-            headers={
-                **_signed_team_headers(signing_key, did_key, TEAM, encoded, b"{}"),
-                "Content-Type": "application/json",
-            },
+            auth=team_auth(signing_key, did_key, TEAM, encoded),
+            headers={"Content-Type": "application/json"},
         )
         assert connected.status_code == 200, connected.text
         request = _request_with_app_state(
-            _signed_team_headers(signing_key, did_key, TEAM, encoded, b"")
+            signed_request_headers(
+                signing_key,
+                did_key,
+                audience=str(env.client.base_url).rstrip("/"),
+                path="/v1/tasks",
+                team_id=TEAM,
+                certificate=encoded,
+            )
         )
         request.scope["app"] = env.app
         identity = await get_team_identity(request, env.db)
@@ -1146,14 +1161,21 @@ async def test_team_and_messaging_dependencies_use_registered_identity(privacy_a
 
 @pytest.mark.asyncio
 async def test_identity_auth_enriches_the_registered_local_member_context(privacy_app):
-    from test_messages_http import _signed_identity_headers
 
     env = privacy_app
     member, cert_info = await _admitted_cert_info(env, alias="bob")
-    headers = _signed_identity_headers(member.sk, member.did, "")
-    floor = await env.client.get("/v1/messages/inbox", headers=headers)
+    floor = await env.client.get(
+        "/v1/messages/inbox", auth=identity_auth(member.sk, member.did)
+    )
     assert floor.status_code == 200, floor.text
-    request = _request_with_app_state(headers)
+    request = _request_with_app_state(
+        signed_request_headers(
+            member.sk,
+            member.did,
+            audience=str(env.client.base_url).rstrip("/"),
+            path="/v1/tasks",
+        )
+    )
     request.scope["app"] = env.app
     auth = await get_messaging_auth(request, env.db)
     assert auth.did_key == member.did
@@ -1166,12 +1188,12 @@ async def test_identity_auth_enriches_the_registered_local_member_context(privac
 @pytest.mark.asyncio
 async def test_identity_auth_refuses_corrupt_duplicate_local_memberships(privacy_app):
     from test_dashboard_privacy import TEAM
-    from test_messages_http import _signed_identity_headers
 
     env = privacy_app
     member, _ = await _admitted_cert_info(env, alias="bob")
-    headers = _signed_identity_headers(member.sk, member.did, "")
-    floor = await env.client.get("/v1/messages/inbox", headers=headers)
+    floor = await env.client.get(
+        "/v1/messages/inbox", auth=identity_auth(member.sk, member.did)
+    )
     assert floor.status_code == 200, floor.text
     # Explicit corrupt historical storage: local identities are single-team.
     # Start with a real admitted member, then inject the duplicate to exercise
@@ -1193,7 +1215,14 @@ async def test_identity_auth_refuses_corrupt_duplicate_local_memberships(privacy
         env.team_did,
         member_name_prefix("bob"),
     )
-    request = _request_with_app_state(headers)
+    request = _request_with_app_state(
+        signed_request_headers(
+            member.sk,
+            member.did,
+            audience=str(env.client.base_url).rstrip("/"),
+            path="/v1/tasks",
+        )
+    )
     request.scope["app"] = env.app
     with pytest.raises(HTTPException) as refused:
         await get_messaging_auth(request, env.db)
@@ -1232,18 +1261,15 @@ async def test_verify_request_certificate_returns_coded_422_for_unusable_registr
     team_key, _, team_did = _make_keypair()
     member_key, _, member_did = _make_keypair()
     certificate = _make_certificate(team_key, team_did, member_did, team_id=team_id)
-    timestamp = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-    payload = compact_team_auth_payload(
-        team_id=team_id,
-        timestamp=timestamp,
-        body_sha256=hashlib.sha256(b"").hexdigest(),
-    )
     request = _request_with_app_state(
-        {
-            "Authorization": f"DIDKey {member_did} {sign_message(member_key, payload)}",
-            "X-AWEB-Timestamp": timestamp,
-            "X-AWID-Team-Certificate": _encode_certificate(certificate),
-        }
+        signed_request_headers(
+            member_key,
+            member_did,
+            audience="https://local.example",
+            path="/v1/tasks",
+            team_id=team_id,
+            certificate=_encode_certificate(certificate),
+        )
     )
 
     transport = ASGITransport(app=registry)
@@ -1312,7 +1338,6 @@ async def test_certificate_auth_refuses_a_nonactive_row_without_a_deletion_times
     privacy_app, status
 ):
     from test_dashboard_privacy import TEAM
-    from test_messages_http import _signed_team_headers
 
     env = privacy_app
     member, _ = await _admitted_cert_info(env, alias="bob")
@@ -1320,9 +1345,7 @@ async def test_certificate_auth_refuses_a_nonactive_row_without_a_deletion_times
     async def team_read():
         return await env.client.get(
             "/v1/team",
-            headers=_signed_team_headers(
-                member.sk, member.did, TEAM, member.certificate, b""
-            ),
+            auth=team_auth(member.sk, member.did, TEAM, member.certificate),
         )
 
     floor = await team_read()

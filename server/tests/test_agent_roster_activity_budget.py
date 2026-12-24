@@ -5,6 +5,7 @@ import json
 from datetime import UTC, datetime
 from uuid import uuid4
 
+from request_signing import team_auth
 import pytest
 import pytest_asyncio
 from pgdbm import AsyncDatabaseManager
@@ -24,7 +25,6 @@ from fastapi import HTTPException
 from messaging_actor_support import admit_messaging_actor, register_messaging_team
 from test_dashboard_privacy import TEAM, privacy_stack
 from test_identity_grants import _grant_headers, _session_keypair
-from test_messages_http import _signed_team_headers
 from team_member_http import admit_team_member
 from test_workspace_liveness_http import (
     GrantHeartbeatRoute,
@@ -49,7 +49,7 @@ async def roster(env):
     actor = env.actors["alice"]
     response = await env.client.get(
         "/v1/agents",
-        headers=_signed_team_headers(actor.sk, actor.did, TEAM, actor.certificate),
+        auth=team_auth(actor.sk, actor.did, TEAM, actor.certificate),
     )
     assert response.status_code == 200, response.text
     return response.json()["agents"]
@@ -267,12 +267,10 @@ async def _publish_grant_liveness(env, actor):
     minted = await env.client.post(
         "/v1/identity-grants",
         content=body,
-        headers={
-            **_signed_team_headers(
-                actor.signing_key, actor.did_key, actor.team_id, actor.certificate, body
-            ),
-            "Content-Type": "application/json",
-        },
+        auth=team_auth(
+            actor.signing_key, actor.did_key, actor.team_id, actor.certificate
+        ),
+        headers={"Content-Type": "application/json"},
     )
     assert minted.status_code == 200, minted.text
     grant_id = minted.json()["grant_id"]
@@ -425,7 +423,7 @@ async def test_invalid_newest_grant_does_not_hide_older_valid_activity(roster_st
     assert newer_seen > expected > await _root_last_seen(env)
     revoked = await env.client.post(
         f"/v1/identity-grants/{newer}/revoke",
-        headers=_signed_team_headers(actor.sk, actor.did, TEAM, actor.certificate),
+        auth=team_auth(actor.sk, actor.did, TEAM, actor.certificate),
     )
     assert revoked.status_code == 200, revoked.text
     # No root presence can supply the expected online time.

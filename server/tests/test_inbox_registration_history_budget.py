@@ -3,6 +3,7 @@
 import json
 
 import httpx
+from request_signing import team_auth
 import pytest
 
 from awid.registry import RegistryClient
@@ -11,7 +12,6 @@ from test_dashboard_privacy import TEAM, TEAM_NAME, privacy_app as privacy_app
 from test_messages_http import (
     _encode_certificate,
     _make_certificate,
-    _signed_team_headers,
 )
 from team_member_http import admit_team_member
 
@@ -62,10 +62,8 @@ async def _warm_inbox_registration_cost(privacy_app, monkeypatch, history, *, en
     sent = await env.client.post(
         "/v1/messages",
         content=wire,
-        headers={
-            **_signed_team_headers(alice.sk, alice.did, TEAM, alice.certificate, wire),
-            "Content-Type": "application/json",
-        },
+        auth=team_auth(alice.sk, alice.did, TEAM, alice.certificate),
+        headers={"Content-Type": "application/json"},
     )
     assert sent.status_code == 200, sent.text
     original = env.app.state.awid_registry_client
@@ -107,12 +105,12 @@ async def _warm_inbox_registration_cost(privacy_app, monkeypatch, history, *, en
     env.app.state.awid_registry_client = registry
     try:
         monkeypatch.setenv("AWEB_REQUIRE_REGISTERED_CERTIFICATES", str(enforce).lower())
-        headers = _signed_team_headers(bob.sk, bob.did, TEAM, bob.certificate)
-        warm = await env.client.get("/v1/messages/inbox", headers=headers)
+        auth = team_auth(bob.sk, bob.did, TEAM, bob.certificate)
+        warm = await env.client.get("/v1/messages/inbox", auth=auth)
         assert warm.status_code == 200, warm.text
         pages.clear()
         for _ in range(5):
-            response = await env.client.get("/v1/messages/inbox", headers=headers)
+            response = await env.client.get("/v1/messages/inbox", auth=auth)
             assert response.status_code == 200, response.text
             messages = response.json()["messages"]
             assert len(messages) == 1

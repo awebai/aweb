@@ -12,6 +12,7 @@ import base64
 import json
 
 import httpx
+from request_signing import team_auth
 import pytest
 import pytest_asyncio
 from awid.did import did_from_public_key
@@ -621,7 +622,6 @@ async def _connect_with_its_chain(env, hostname):
     """The member connects presenting its registered chain, as `aweb` does."""
     from awid.id_certificates import encode_id_chain_header
     from messaging_actor_support import record_registry_requests
-    from test_messages_http import _signed_team_headers
 
     signed = await env.registry_db.fetch_val(
         "SELECT signed_json FROM {{tables.id_certificates}} "
@@ -639,12 +639,17 @@ async def _connect_with_its_chain(env, hostname):
         }
     ).encode()
     actor = env.actors["chained"]
-    headers = _signed_team_headers(actor.sk, actor.did, TEAM, actor.certificate, body)
-    headers["Content-Type"] = "application/json"
-    headers["X-AWID-ID-Chain"] = encode_id_chain_header(chain)
+    auth = team_auth(actor.sk, actor.did, TEAM, actor.certificate)
     with record_registry_requests(env) as reads:
         response = await env.client.request(
-            "POST", "/v1/connect", content=body, headers=headers
+            "POST",
+            "/v1/connect",
+            content=body,
+            auth=auth,
+            headers={
+                "Content-Type": "application/json",
+                "X-AWID-ID-Chain": encode_id_chain_header(chain),
+            },
         )
     return response, [path for _method, path in reads]
 

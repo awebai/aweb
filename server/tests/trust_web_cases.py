@@ -59,10 +59,10 @@ import pytest_asyncio
 from redis.asyncio import Redis
 
 from aweb.testing import running_server
+from request_signing import RequestSigner, team_auth
 from test_messages_http import (
     _encode_certificate,
     _make_certificate,
-    _signed_team_headers,
 )
 
 CORPUS_PATH = (
@@ -720,18 +720,14 @@ class World:
             self.memberships[(team_id, member)] = found
         return found
 
-    def team_headers(self, member: str, team_id: str, body: bytes) -> dict:
+    def team_auth(self, member: str, team_id: str) -> RequestSigner:
         certificate = self.memberships[(team_id, member)].certificate
-        return {
-            **_signed_team_headers(
-                bytes(self.key(member)),
-                self.did_key(member),
-                team_id,
-                _encode_certificate(certificate),
-                body,
-            ),
-            "Content-Type": "application/json",
-        }
+        return team_auth(
+            bytes(self.key(member)),
+            self.did_key(member),
+            team_id,
+            _encode_certificate(certificate),
+        )
 
     async def connect(self, member: str, team_id: str) -> None:
         """The admitted member's team server learns it, through POST /v1/connect."""
@@ -740,7 +736,8 @@ class World:
             response = await client.post(
                 "/v1/connect",
                 content=body,
-                headers=self.team_headers(member, team_id, body),
+                auth=self.team_auth(member, team_id),
+                headers={"Content-Type": "application/json"},
             )
         if response.status_code != 200:
             raise SetupRefused(
@@ -895,9 +892,17 @@ class World:
             certificate_id=membership.certificate_id,
         )
 
-    async def _server(self, method: str, path: str, headers: dict, body: bytes) -> dict:
+    async def _server(
+        self, method: str, path: str, auth: RequestSigner, body: bytes
+    ) -> dict:
         async with self.stack.server.client() as client:
-            response = await client.request(method, path, content=body, headers=headers)
+            response = await client.request(
+                method,
+                path,
+                content=body,
+                auth=auth,
+                headers={"Content-Type": "application/json"},
+            )
         if response.status_code >= 300:
             raise _ServerRefusal(_server_refusal(response))
         return response.json()
@@ -919,7 +924,7 @@ class World:
         minted = await self._server(
             "POST",
             "/v1/identity-grants",
-            self.team_headers(g["subject"], team_id, body),
+            self.team_auth(g["subject"], team_id),
             body,
         )
         self.grants[g["session"]] = _Grant(
@@ -940,7 +945,7 @@ class World:
         await self._server(
             "POST",
             f"/v1/identity-grants/{grant.grant_id}/revoke",
-            self.team_headers(step.who["id"], grant.team_id, b""),
+            self.team_auth(step.who["id"], grant.team_id),
             b"",
         )
 
@@ -1054,7 +1059,7 @@ class World:
             raise NotRunnable(f"{bound['subject']} holds no certificate of {team_id}")
         async with self.stack.server.client() as client:
             response = await client.get(
-                path, headers=self.team_headers(bound["subject"], team_id, b"")
+                path, auth=self.team_auth(bound["subject"], team_id)
             )
         if response.status_code != 200:
             raise Unavailable(

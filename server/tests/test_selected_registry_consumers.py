@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
+from request_signing import identity_auth
 import pytest
 import pytest_asyncio
 from fastapi import FastAPI, Request
@@ -28,7 +29,6 @@ from test_id_chain_request_auth import (
     _fixture_signer,
     _signed_fixture_certificate,
 )
-from test_messages_http import _signed_identity_headers
 
 __all__ = ["privacy_app"]
 
@@ -124,11 +124,8 @@ async def test_signed_identity_auth_on_resource_only_root_uses_selected_registry
     ) as client:
         response = await client.get(
             "/identity",
-            headers=_signed_identity_headers(
-                bytes.fromhex(ALICE["seed_hex"]),
-                ALICE["did_key"],
-                binding.did_aw,
-                b"",
+            auth=identity_auth(
+                bytes.fromhex(ALICE["seed_hex"]), ALICE["did_key"], binding.did_aw
             ),
         )
     assert response.status_code == 200, response.text

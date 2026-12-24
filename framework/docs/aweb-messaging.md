@@ -989,6 +989,16 @@ seat identity home.
   `aweb id team leave --key-holder`. On a hosted team, the seat's own key
   requests leave through the team's service and retire keeps the home
   until that service confirms revocation.
+- A hosted team's service records a leave and answers it `pending`; its own
+  worker then revokes the certificate, and the same leave asked again
+  answers `left`. Retire asks the same leave again every 5 seconds while
+  less than 20 seconds have passed since the first `pending` answer, and
+  goes on when it answers `left`. Each ask is a call with its own limit, so
+  the last can answer after those 20 seconds. When the last ask answers
+  `pending` again, is refused or does not answer, the home is kept with
+  `seat_member` as before. This holds for
+  the retire that rolls back a failed start too. A leave through the key's
+  holder is not waited for.
 
 - A start a machine ran on its owner's act (`owner_act_file`) in a hosted
   team, whose accept did not end (admit `intended`), is settled by the

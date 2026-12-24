@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import httpx
+from request_signing import identity_auth, team_auth
 import pytest
 import pytest_asyncio
 import uvicorn
@@ -45,8 +46,6 @@ from test_messages_http import (
     _encode_certificate,
     _make_certificate,
     _make_keypair,
-    _signed_team_headers,
-    _signed_identity_headers,
 )
 from member_rows import member_name_prefix
 
@@ -359,20 +358,14 @@ async def same_origin(privacy_app, monkeypatch, same_origin_registry_socket):
                 else:
                     payload["body" if continuation else "message"] = ""
             raw = json.dumps(payload).encode()
-            headers = _signed_team_headers(
-                actor.sk,
-                actor.did,
-                TEAM,
-                _encode_certificate(certificate),
-                raw,
+            auth = team_auth(
+                actor.sk, actor.did, TEAM, _encode_certificate(certificate)
             )
             response = await env.client.post(
                 path,
                 content=raw,
-                headers={
-                    **headers,
-                    "Content-Type": "application/json",
-                },
+                auth=auth,
+                headers={"Content-Type": "application/json"},
             )
             return response, SimpleNamespace(
                 message_id=UUID(mid),
@@ -632,10 +625,8 @@ async def test_same_origin_mcp_nonresident_refusal(same_origin, kind):
         response = await env.client.post(
             "/same-origin-mcp/",
             content=raw,
+            auth=team_auth(actor.sk, actor.did, TEAM, actor.certificate),
             headers={
-                **_signed_team_headers(
-                    actor.sk, actor.did, TEAM, actor.certificate, raw
-                ),
                 "Content-Type": "application/json",
                 "Accept": "application/json, text/event-stream",
             },
@@ -1394,11 +1385,7 @@ async def _assert_recipient_can_read(same_origin, kind, stored):
     async def http_read(path):
         response = await env.client.get(
             path,
-            headers=_signed_identity_headers(
-                target.sk,
-                target.did,
-                same_origin.target_did,
-            ),
+            auth=identity_auth(target.sk, target.did, same_origin.target_did),
         )
         assert response.status_code == 200, response.text
         return response.json()
@@ -1428,10 +1415,8 @@ async def _assert_recipient_can_read(same_origin, kind, stored):
             response = await env.client.post(
                 "/recipient-mcp/",
                 content=raw,
+                auth=identity_auth(target.sk, target.did, same_origin.target_did),
                 headers={
-                    **_signed_identity_headers(
-                        target.sk, target.did, same_origin.target_did, raw
-                    ),
                     "Content-Type": "application/json",
                     "Accept": "application/json, text/event-stream",
                 },
