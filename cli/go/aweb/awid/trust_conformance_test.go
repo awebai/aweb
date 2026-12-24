@@ -413,6 +413,36 @@ func TestLocalSenderV2ConformanceVectors(t *testing.T) {
 	}
 }
 
+func TestRowSenderConformanceVectors(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "test-vectors", "trust", "row-sender-v1.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file struct {
+		Schema  string `json:"schema"`
+		Vectors []struct {
+			Name     string           `json:"name"`
+			Signer   E2EEIdentityRef  `json:"signer"`
+			Row      E2EEIdentityRef  `json:"row"`
+			Expected *E2EEIdentityRef `json:"expected"`
+		} `json:"vectors"`
+	}
+	if err := json.Unmarshal(raw, &file); err != nil {
+		t.Fatal(err)
+	}
+	if file.Schema != "aweb.trust.row-sender.v1" || len(file.Vectors) == 0 {
+		t.Fatalf("schema=%q with %d vectors", file.Schema, len(file.Vectors))
+	}
+	for _, vector := range file.Vectors {
+		t.Run(vector.Name, func(t *testing.T) {
+			got, ok := vector.Signer.confirms(vector.Row)
+			if ok != (vector.Expected != nil) || ok && got != *vector.Expected {
+				t.Fatalf("confirms %+v (%v), want %+v", got, ok, vector.Expected)
+			}
+		})
+	}
+}
+
 func TestRecipientBindingConformanceVectors(t *testing.T) {
 	path := filepath.Join("..", "..", "..", "..", "test-vectors", "trust", "recipient-binding-v1.json")
 	raw, err := os.ReadFile(path)

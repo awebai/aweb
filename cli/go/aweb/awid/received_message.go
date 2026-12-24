@@ -296,9 +296,9 @@ func (c *Client) verifyProviderOpenedMail(r *receivedMessage) (E2EEIdentityRef, 
 	return envelope.From, true
 }
 
-// claimSender takes the sender an envelope claims, and reports false, leaving
-// the row's own, when the row names another. What the row leaves out stays a
-// claim for the sender's checks: a row has no stable ID for a key that its
+// claimSender takes the sender an envelope claims, and reports false, taking
+// only the key that signed, when the row names another. What the row leaves out
+// stays a claim for the sender's checks: a row has no stable ID for a key that its
 // owner has rotated away, and the registry then confirms it.
 func (r *receivedMessage) claimSender(from E2EEIdentityRef) bool {
 	row := E2EEIdentityRef{DID: r.fromDID, StableID: r.fromStableID}
@@ -307,11 +307,11 @@ func (r *receivedMessage) claimSender(from E2EEIdentityRef) bool {
 		row.Address = r.fromAddress
 	}
 	confirmed, ok := from.confirms(row)
+	r.fromDID = from.DID
 	if !ok {
 		return false
 	}
-	r.confirmed = confirmed
-	r.fromDID, r.fromStableID = from.DID, from.StableID
+	r.confirmed, r.fromStableID = confirmed, from.StableID
 	// An authenticated empty address is meaningful; never retain a projected
 	// alias/address here. Server-attested membership remains separate.
 	r.fromAddress = from.Address

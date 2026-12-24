@@ -95,7 +95,7 @@ func TestEncryptedDisplayBinding(t *testing.T) {
 					}
 				} else if mode == "another_sender" {
 					// The text is the envelope's, and its sender is not the row's.
-					if got.VerificationStatus != IdentityMismatch || got.Body != params.Body || got.FromDID != raw.FromDID {
+					if got.VerificationStatus != IdentityMismatch || got.Body != params.Body || got.FromDID != sender.did {
 						t.Fatalf("a row that names another sender: %+v", got)
 					}
 				} else {

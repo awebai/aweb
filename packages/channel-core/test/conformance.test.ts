@@ -15,6 +15,7 @@ import {
   type RotationAnnouncement,
   type SenderMembership,
 } from "../src/identity/trust.js";
+import { confirms } from "../src/identity/encrypted.js";
 import { verifySignedPayload, type VerificationStatus } from "../src/identity/signing.js";
 
 ed.etc.sha512Sync = (...m) => sha512(ed.etc.concatBytes(...m));
@@ -273,6 +274,19 @@ describe("trust conformance vectors", () => {
     }
   });
 
+  test("a row confirms the sender of its envelope as the shared contract says", () => {
+    type Ref = { did: string; stable_id: string; address: string };
+    const file = JSON.parse(readFileSync(join(testDir, "..", "..", "..", "test-vectors", "trust", "row-sender-v1.json"), "utf-8")) as {
+      schema: string; vectors: Array<{ name: string; signer: Ref; row: Ref; expected: Ref | null }>;
+    };
+    expect(file.schema).toBe("aweb.trust.row-sender.v1");
+    expect(file.vectors.length).toBeGreaterThan(0);
+    const ref = ({ did, stable_id, address }: Ref) => ({ did, stableID: stable_id, address });
+    for (const vector of file.vectors) {
+      expect(confirms(ref(vector.signer), ref(vector.row)), vector.name).toEqual(vector.expected ? ref(vector.expected) : undefined);
+    }
+  });
+
   test("a roster-named local sender matches the shared contract", () => {
     const vectorFile = loadLocalSenderVectors();
     expect(vectorFile.schema).toBe("aweb.trust.local-sender.v1");
@@ -291,6 +305,7 @@ describe("trust conformance vectors", () => {
           rawAddress: string,
           trustAddress: string,
           fromDID: string,
+          fromStableID: string | undefined,
           fresh: { did?: string; identityScope: "global" | "local"; custody: string; resolved: boolean },
           acceptedStatus: VerificationStatus,
         ): { status: VerificationStatus | undefined; stored: boolean };
@@ -300,6 +315,7 @@ describe("trust conformance vectors", () => {
         vector.raw_address,
         vector.trust_address,
         vector.from_did,
+        undefined,
         { did: vector.roster_did || undefined, identityScope: "local", custody: "self", resolved: true },
         "verified",
       );

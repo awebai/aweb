@@ -186,6 +186,8 @@ interface ResolveTrustContext {
   senderMembership?: SenderMembership;
   senderTeamID?: string;
   projectedSenderDID?: string;
+  /** The sender's address in the row, if it gives one. */
+  projectedSenderAddress?: string;
   presentationRoster?: PresentationRoster;
   /** The ID chain the read presents for its sender, unverified: a lookup hint. */
   senderIdChain?: unknown;
@@ -569,7 +571,7 @@ export class SenderTrustManager {
 
     if (this.teamRosterAliasReference(rawAddress.trim()) !== undefined && fromDID) {
       if (meta.identityScope === "local") {
-        return this.verifyResolvedLocalSender(store, rawAddress.trim(), trustAddress, fromDID, meta, status);
+        return this.verifyResolvedLocalSender(store, rawAddress.trim(), trustAddress, fromDID, fromStableID, meta, status);
       }
       if (!fromStableID) return { status: "identity_mismatch", stored: false };
     }
@@ -621,6 +623,7 @@ export class SenderTrustManager {
         rawAddress.trim(),
         trustAddress,
         fromDID,
+        fromStableID,
         meta,
       );
       return checkpointAdvanced ? { ...localResult, stored: true } : localResult;
@@ -638,7 +641,9 @@ export class SenderTrustManager {
     };
     const protectedTeam = context.senderTeamID || "";
     const address = context.verificationAddress.trim();
-    const addressNamespace = address.includes("/") ? address.split("/")[0] : "";
+    const addressed = address.includes("/");
+    const addressNamespace = addressed ? address.slice(0, address.indexOf("/")) : "";
+    const addressName = address.slice(address.indexOf("/") + 1);
     const referenceMatches = (team: string) => addressNamespace === team || addressNamespace === namespace(team);
     const crossTeam = selected && ((member?.team_id && member.team_id !== selected)
       || (protectedTeam && protectedTeam !== selected)
@@ -655,11 +660,14 @@ export class SenderTrustManager {
       || (member.member_did_key && member.member_did_key !== context.fromDID)
       || (protectedTeam && member.team_id && protectedTeam !== member.team_id)
       || (addressNamespace && member.team_id && !referenceMatches(member.team_id))
+      || (addressed && member.member_alias && member.member_alias !== addressName)
       || (context.projectedSenderDID && context.projectedSenderDID !== context.fromDID)) {
       result.status = "identity_mismatch";
       return result;
     }
-    if (member.state !== "active" || !namespace(member.team_id) || !context.projectedSenderDID || !context.fromDID) return result;
+    // A server that sends no member name confirms the address by the row's.
+    if (member.state !== "active" || !namespace(member.team_id) || !context.projectedSenderDID || !context.fromDID
+      || (addressed && !member.member_alias && context.projectedSenderAddress !== address)) return result;
     try { extractPublicKey(context.fromDID); } catch { result.status = "identity_mismatch"; return result; }
     result.status = "verified";
     return result;
@@ -1163,27 +1171,33 @@ export class SenderTrustManager {
     rawAddress: string,
     trustAddress: string,
     fromDID: string,
+    fromStableID: string | undefined,
     resolved: AgentMeta,
   ): TrustResult {
     if (!resolved.resolved) return this.unresolvedMetadataResult(resolved);
     if (resolved.identityScope !== "local") {
       return { status: "identity_mismatch", stored: false };
     }
-    return this.verifyResolvedLocalSender(store, rawAddress, trustAddress, fromDID, resolved, "verified");
+    return this.verifyResolvedLocalSender(store, rawAddress, trustAddress, fromDID, fromStableID, resolved, "verified");
   }
 
+  /**
+   * A sender the roster calls local: the key it names signed the message, and
+   * the message claims no stable ID, which a local identity does not have.
+   */
   private verifyResolvedLocalSender(
     store: PinStore,
     rawAddress: string,
     trustAddress: string,
     fromDID: string,
+    fromStableID: string | undefined,
     fresh: AgentMeta,
     acceptedStatus: VerificationStatus,
   ): TrustResult {
     if (!fresh.did) {
       return { status: "verification_stale", stored: false };
     }
-    if (fresh.did !== fromDID) {
+    if (fresh.did !== fromDID || fromStableID) {
       return { status: "identity_mismatch", stored: false };
     }
     // The previous holder of a team-scoped member name keeps its pin under a

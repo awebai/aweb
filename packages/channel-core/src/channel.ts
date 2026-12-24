@@ -18,7 +18,7 @@ import { messageTrustMetadata, presentMessageAwakening } from "./message_present
 import { PinStore, type PinStoreWriter } from "./identity/pinstore.js";
 import { RegistryResolver, type EarlyReceivedKeyRead, type ResolveTxt } from "./identity/registry.js";
 import { SenderTrustManager, type SenderMembership } from "./identity/trust.js";
-import { isEncryptedMessage, messageRowForm, verifyDecryptedMessage, wasOpened } from "./identity/encrypted.js";
+import { type AuthenticatedEncryptedIdentity, confirms, isEncryptedMessage, messageRowForm, verifyDecryptedMessage, wasOpened } from "./identity/encrypted.js";
 import { isTrustedVerificationStatus, type VerificationStatus } from "./identity/signing.js";
 import { EventCursor } from "./event_cursor.js";
 export { isTrustedVerificationStatus } from "./identity/signing.js";
@@ -977,7 +977,6 @@ async function dispatchMailEvent(
       }));
       continue;
     }
-    const from = senderDisplayAddress(msg.from_alias, msg.from_address);
     emitTrace(options, "trust_started", messageEvent, "mail");
     const trust = await normalizeAndPersistMessageTrust(
       options,
@@ -994,6 +993,9 @@ async function dispatchMailEvent(
     emitTrace(options, "trust_completed", messageEvent, "mail");
     msg.verification_status = trust.status as InboxMessage["verification_status"];
     const authenticated = isTrustedVerificationStatus(msg.verification_status);
+    // What neither the row nor the registry confirmed is not shown.
+    if (!authenticated) Object.assign(msg, msg.projected_sender);
+    const from = senderDisplayAddress(msg.from_alias, msg.from_address);
     const responsibility = typeof options.trust.verifyResponsibility === "function"
       ? await options.trust.verifyResponsibility(msg, authenticated)
       : await readReceivedIdChain(msg, authenticated, { evidence: async () => null });
@@ -1103,7 +1105,6 @@ async function dispatchChatEvent(
       }));
       continue;
     }
-    const from = senderDisplayAddress(msg.from_agent, msg.from_address);
     emitTrace(options, "trust_started", messageEvent, lane);
     const trust = await normalizeAndPersistMessageTrust(
       options,
@@ -1119,6 +1120,8 @@ async function dispatchChatEvent(
     emitTrace(options, "trust_completed", messageEvent, lane);
     msg.verification_status = trust.status as ChatMessage["verification_status"];
     const authenticated = isTrustedVerificationStatus(msg.verification_status);
+    if (!authenticated) Object.assign(msg, msg.projected_sender);
+    const from = senderDisplayAddress(msg.from_agent, msg.from_address);
     const responsibility = typeof options.trust.verifyResponsibility === "function"
       ? await options.trust.verifyResponsibility(msg, authenticated)
       : await readReceivedIdChain(msg, authenticated, { evidence: async () => null });
@@ -1173,7 +1176,7 @@ async function commitPinStore(
 
 async function normalizeAndPersistMessageTrust(
   options: Pick<ChannelLoopOptions, "trust" | "pinStore" | "pinStorePath" | "pinStoreWriter" | "workdir" | "awCommand" | "onTrace">,
-  msg: Pick<InboxMessage | ChatMessage, "verification_status" | "from_did" | "from_stable_id" | "rotation_announcement" | "replacement_announcement" | "signed_from" | "signed_from_team_id" | "projected_from_did" | "sender_membership" | "id_chain">,
+  msg: Pick<InboxMessage | ChatMessage, "verification_status" | "from_did" | "from_stable_id" | "rotation_announcement" | "replacement_announcement" | "signed_from" | "signed_from_team_id" | "projected_from_did" | "projected_sender" | "sender_membership" | "id_chain">,
   fromAlias: string | undefined,
   fromAddress: string | undefined,
   toDID: string | undefined,
@@ -1205,6 +1208,7 @@ async function normalizeAndPersistMessageTrust(
           presentationRoster,
           senderTeamID: msg.signed_from_team_id,
           projectedSenderDID: msg.projected_from_did,
+          projectedSenderAddress: msg.projected_sender ? msg.projected_sender.from_address : fromAddress,
           pinStore: options.pinStore,
           fromDID: msg.from_did,
           verificationAddress: msg.signed_from || fromAddress || fromAlias || "",
@@ -1265,7 +1269,7 @@ async function persistDeliveryMark(
 
 async function normalizeMessageTrust(
   options: Pick<ChannelLoopOptions, "trust" | "pinStore">,
-  msg: Pick<InboxMessage | ChatMessage, "verification_status" | "from_did" | "from_stable_id" | "rotation_announcement" | "replacement_announcement" | "signed_from" | "signed_from_team_id" | "projected_from_did" | "sender_membership" | "id_chain">,
+  msg: Pick<InboxMessage | ChatMessage, "verification_status" | "from_did" | "from_stable_id" | "rotation_announcement" | "replacement_announcement" | "signed_from" | "signed_from_team_id" | "projected_from_did" | "projected_sender" | "sender_membership" | "id_chain">,
   trustAddress: string,
   verificationAddress: string,
   toDID: string | undefined,
@@ -1287,6 +1291,27 @@ async function normalizeMessageTrust(
   return options.trust.normalizeResolvedTrust(...args, resolvedMetadata);
 }
 
+/**
+ * Gives an opened message the sender that its envelope claims, for the
+ * sender's checks. A row that names another sender keeps its own.
+ */
+function claimSender(msg: InboxMessage | ChatMessage, signed: AuthenticatedEncryptedIdentity | undefined): void {
+  msg.verification_status = "unverified";
+  if (!signed) return;
+  // A member name in the place of the address gives none.
+  const address = msg.from_address?.includes("/") ? msg.from_address : "";
+  const signer = { did: signed.from_did, stableID: signed.from_stable_id, address: signed.signed_from };
+  if (!confirms(signer, { did: msg.from_did || "", stableID: msg.from_stable_id || "", address })) {
+    msg.verification_status = "identity_mismatch";
+    return;
+  }
+  msg.verification_status = "verified";
+  msg.projected_from_did ??= msg.from_did;
+  msg.projected_sender = { from_stable_id: msg.from_stable_id, from_address: msg.from_address };
+  Object.assign(msg, signed);
+  if (signed.signed_from) msg.from_address = signed.signed_from;
+}
+
 async function resolveMailForDelivery(
   options: Pick<ChannelLoopOptions, "localDecrypt" | "self">,
   msg: InboxMessage,
@@ -1298,12 +1323,7 @@ async function resolveMailForDelivery(
     const decrypted = await options.localDecrypt.mailMessage(msg.message_id);
     if (!wasOpened(decrypted)) return false;
     const authenticated = await verifyDecryptedMessage(msg, decrypted, "mail", msg.conversation_id, options.self);
-    msg.verification_status = authenticated ? "verified" : "unverified";
-    if (authenticated) {
-      msg.projected_from_did ??= msg.from_did;
-      Object.assign(msg, authenticated);
-      if (authenticated.signed_from) msg.from_address = authenticated.signed_from;
-    }
+    claimSender(msg, authenticated);
     msg.subject = decrypted.subject;
     msg.body = decrypted.body;
     return true;
@@ -1326,12 +1346,7 @@ async function resolveChatForDelivery(
     const decrypted = await options.localDecrypt.chatMessage(sessionID, msg.message_id);
     if (!wasOpened(decrypted)) return false;
     const authenticated = await verifyDecryptedMessage(msg, decrypted, "chat", sessionID, options.self);
-    msg.verification_status = authenticated ? "verified" : "unverified";
-    if (authenticated) {
-      msg.projected_from_did ??= msg.from_did;
-      Object.assign(msg, authenticated);
-      if (authenticated.signed_from) msg.from_address = authenticated.signed_from;
-    }
+    claimSender(msg, authenticated);
     msg.body = decrypted.body;
     return true;
   } catch {

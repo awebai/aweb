@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -199,7 +200,9 @@ func TestAMessageIsVerifiedOnlyWithEverySenderFieldItClaims(t *testing.T) {
 	check := func(reader, messageID, body string, status awid.VerificationStatus) {
 		t.Helper()
 		name := mails[messageID] + chats[messageID]
-		if want := claims[messageID].want; status != want || body != "claim" {
+		// The channel withholds the text of a sender who is another.
+		want := claims[messageID].want
+		if status != want || body != "claim" && (reader != "the channel" || want == awid.Verified || strings.Contains(body, "claim\n")) {
 			t.Errorf("%s, %s: %q, %s; want %s", reader, name, body, status, want)
 		}
 	}
