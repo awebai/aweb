@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -142,8 +144,9 @@ func TestAFoundingBegunOnALostComputerIsFinishedOnAnother(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	w := newFoundedWorld(t, ctx)
-	_, lost := newHostedIssuer(t, w)
+	issuer, lost := newHostedIssuer(t, w)
 	signInAccount(t, ctx, lost)
+	first := os.Getenv("HOME")
 	begun, err := founderauth.Open(lost)
 	if err != nil {
 		t.Fatal(err)
@@ -160,6 +163,23 @@ func TestAFoundingBegunOnALostComputerIsFinishedOnAnother(t *testing.T) {
 	selection := signInHosted(t, ctx, w, other)
 	if selection.ID == lostID {
 		t.Fatal("the other computer has the lost one's key")
+	}
+
+	// The first computer is found again. Neither command there takes anything
+	// back, and each says where the organization is now.
+	t.Setenv("HOME", first)
+	t.Chdir(canonicalDir(t))
+	noHomeSelected(t)
+	issued := issuer.request
+	for name, args := range map[string][]string{
+		"org create": {"org", "create", "alice", "--auth-home", lost.Home},
+		"auth login": {"auth", "login", lost.Address, "--service", lost.Origin, "--auth-home", lost.Home, "--registry", lost.Registry},
+	} {
+		var stdout, stderr bytes.Buffer
+		exit := runCLI(args, &stdout, &stderr)
+		if exit != 2 || !strings.Contains(stderr.String(), "This email address already has an ID whose key is kept somewhere else") || issuer.request != issued || issuer.bound["did_aw"] != selection.ID {
+			t.Errorf("%s on the first computer: exit %d; the service's founder is %v\n%s%s", name, exit, issuer.bound, stdout.String(), stderr.String())
+		}
 	}
 }
 
