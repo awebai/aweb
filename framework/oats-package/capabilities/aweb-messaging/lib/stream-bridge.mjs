@@ -877,7 +877,7 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       // The thread whose state the turn keeps: a mail of the person's, or the gate's extra turn.
       const thread = turn.thread ?? threadOfTurn(turn.awakening, humanId);
       if (thread) {
-        threadTurns.set(thread, (threadTurns.get(thread) ?? 0) + 1);
+        for (const waits of gates) if (waits.thread === thread) waits.late = true;
         // A turn on the thread starts before the gate's extra turn: that turn has its own gate.
         for (let i = turns.length - 1; i >= 0; i--) {
           if (turns[i].gateTurn && turns[i].thread === thread) { say(`the thread ${thread} has a new turn: its extra turn is dropped`); turns.splice(i, 1); }
@@ -955,7 +955,8 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // ---- a thread's state (U3, U4): a state line is a mail into the thread's conversation, never
     // a reply, and goes in the client's order, so a reply comes after every working line before it.
     // A send that fails is said on the terminal and not tried again. ----
-    const threadTurns = new Map();
+    // The gates that did not end yet, each with its thread. `late`: a turn on that thread started since.
+    const gates = new Set();
     const sendState = (conversationId, line, what) => {
       const file = bodyFile(`${randomUUID()}.md`, `${line}\n`);
       return runClient(["mail", "send", "--conversation-id", conversationId, "--body-file", file], what, { bridgeLine: true }).then((result) => {
@@ -986,14 +987,14 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
     // agent gets one extra turn, and after that one the bridge says `idle`: the bridge never
     // leaves a thread with a wait that names nothing. A read that fails or cannot tell makes no gate. A newer state line that could not be
     // verified now (`state_check`) passes, and nothing is sent: `idle` over it would be a guess.
-    // A turn on the thread that started after this one (`generation`, taken when this turn
+    // A turn on the thread that started after this one (`own.late`, `own` kept when this turn
     // ended), or that runs or waits, has its own gate: this one gives way to it, before its read
     // and after it. A bridge that stops asks Claude nothing more.
-    const gate = (turn, generation) => {
+    const gate = (turn, own) => {
       const thread = turn.thread;
       const givesWay = () => {
         const onThread = (waiting) => (waiting.thread ?? threadOfTurn(waiting.awakening, humanId)) === thread;
-        if (threadTurns.get(thread) === generation && current?.thread !== thread && !turns.some(onThread)) return false;
+        if (!own.late && current?.thread !== thread && !turns.some(onThread)) return false;
         say(`the thread ${thread} has a turn that runs or waits: this gate gives way to it`);
         return true;
       };
@@ -1324,9 +1325,13 @@ export function runBridge({ argv, env, cwd, io, spawnChild = spawn, now = Date.n
       }
       // A turn that ended in an error has no answer: `idle` after it would say that nothing
       // follows, over a mail that has none. (The extra turn on a held reply has one: the held reply.)
-      // The generation is taken before the next turn starts.
+      // The gate is known before the next turn starts.
       if (turn.thread && result.is_error && !(turn.short && answered)) say(`the turn on the thread ${turn.thread} ended in an error: no gate`);
-      else if (turn.thread) { const generation = threadTurns.get(turn.thread); keep(replied.then(() => gate(turn, generation))); }
+      else if (turn.thread) {
+        const own = { thread: turn.thread, late: false };
+        gates.add(own);
+        keep(replied.then(() => gate(turn, own)).finally(() => gates.delete(own)));
+      }
       startNext();
     };
     // The reply is one mail under one message ID, the drafts' (turn.draftId), which the client is

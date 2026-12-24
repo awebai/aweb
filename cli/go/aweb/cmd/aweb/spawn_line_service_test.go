@@ -3,9 +3,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,7 +20,8 @@ import (
 // sent and no thread opened; such a line later in a body goes; the person's
 // own goes. Spawn's own send of each line still goes (defaultSendStartingLine),
 // with no flag and no environment of its own, and the same line by hand from
-// the same agent is refused after it.
+// the same agent is refused after it. A spawn by an agent that is not in the
+// thread says that the service refused its line.
 func TestAgentAndStartingLinesOnTheService(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
@@ -98,4 +101,48 @@ func TestAgentAndStartingLinesOnTheService(t *testing.T) {
 	// The same lines by hand from the same agent, after spawn sent them.
 	agent("send", "--conversation-id", thread, "--body", agentLine).refused(t, codeAgentLineByHand)
 	agent("send", "--conversation-id", thread, "--body", startingLine).refused(t, codeStartingLineByHand)
+
+	// What a spawn says of its line, once the framework answered with the
+	// agent: an agent of the thread sends it, and there is no warning. For one
+	// that is not in the thread the service refuses it, with either option,
+	// and the spawn succeeds and says so.
+	report := func(p forThreadParsed) (map[string]any, string) {
+		t.Helper()
+		p.conversationID, p.jsonOutput = thread, true
+		var stdout, stderr bytes.Buffer
+		if err := p.report(ctx, &stdout, &stderr, json.RawMessage(`{"instance":"weasley-two","agent":"weasley","launched":true}`)); err != nil {
+			t.Fatalf("the report of a spawn: %v", err)
+		}
+		var answer map[string]any
+		if err := json.Unmarshal(stdout.Bytes(), &answer); err != nil {
+			t.Fatalf("the report of a spawn: %v: %s", err, stdout.String())
+		}
+		return answer, stderr.String()
+	}
+	answer, stderr := report(forThreadParsed{doing: "The second fix"})
+	if _, warned := answer["warning"]; warned || answer["agent_sent"] != true || stderr != "" {
+		t.Fatalf("a line that was sent: %v; stderr %q", answer, stderr)
+	}
+	outsider, _ := w.newSeat("outsider")
+	t.Setenv(standinghome.EnvVar, outsider.Root)
+	before = len(bodies())
+	for _, tc := range []struct {
+		p             forThreadParsed
+		sentKey, kind string
+	}{
+		{forThreadParsed{doing: "The fix of the count"}, "agent_sent", "agent line"},
+		{forThreadParsed{title: "Threads in aweb"}, "starting_sent", "starting line"},
+	} {
+		answer, stderr := report(tc.p)
+		warning, _ := answer["warning"].(map[string]any)
+		message, _ := warning["message"].(string)
+		says := "weasley-two runs, and its tie to thread " + thread + " holds, but its " + tc.kind + " was not sent there: "
+		if answer[tc.sentKey] != false || warning["code"] != codeThreadLineNotSent || !strings.HasPrefix(message, says) || !strings.Contains(message, "404") ||
+			stderr != "warning: "+codeThreadLineNotSent+": "+message+"\n" {
+			t.Fatalf("the %s from outside the thread: %v; stderr %q", tc.kind, answer, stderr)
+		}
+	}
+	if after := len(bodies()); after != before {
+		t.Fatalf("a line from outside the thread was sent: %d mails, had %d", after, before)
+	}
 }
