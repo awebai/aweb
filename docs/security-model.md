@@ -89,13 +89,6 @@ A signed request is valid for a short window around its timestamp and names
 its server, method and path, so it cannot be replayed against another route or
 another server. It is not single-use within that window.
 
-**One legacy form is still accepted.** A request with no
-`X-AWEB-Signed-Payload` header is checked in the older form, which signs only
-the team or identity, the time and the body hash. Such a request can be
-replayed against any route of any server that trusts the team, within the
-window. Current clients do not send it. It is counted when it is used, and it
-will be refused in a later release.
-
 ## Ending access
 
 A certificate has no expiry. Revocation by the team owner is the only end of a

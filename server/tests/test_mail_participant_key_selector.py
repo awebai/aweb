@@ -1,9 +1,9 @@
 """A retained read-attribution key alone does not select a stable send recipient."""
 
 import json
+from request_signing import identity_auth
 import pytest
 from test_mcp_mail_conversation_parity import mail_server as mail_server
-from test_messages_http import _signed_identity_headers
 from aweb.messaging.mail_routing import explicit_mail_target_matches_participant
 
 __all__ = ["mail_server"]
@@ -60,12 +60,8 @@ async def test_continued_mail_retained_key_alone_does_not_replace_stable_binding
         return await env.client.post(
             "/v1/messages",
             content=raw,
-            headers={
-                **_signed_identity_headers(
-                    env.pilot_key, env.pilot_did, env.pilot_stable, raw
-                ),
-                "Content-Type": "application/json",
-            },
+            auth=identity_auth(env.pilot_key, env.pilot_did, env.pilot_stable),
+            headers={"Content-Type": "application/json"},
         )
 
     refused = await post(payload)

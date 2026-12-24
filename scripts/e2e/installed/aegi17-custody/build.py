@@ -34,43 +34,6 @@ def legacy_overlay_file(path):
     )
 
 
-def managed_inputs_changed(root, base):
-    changes = subprocess.run(
-        ["git", "diff", "--name-only", "--no-renames", "-z", base, "HEAD", "--"],
-        cwd=root,
-        stdout=subprocess.PIPE,
-    )
-    # A shallow checkout may omit the previous tip of a multi-commit push.
-    if changes.returncode:
-        return True
-
-    fixture = Path(__file__).resolve().parent.relative_to(root)
-    native = Path("cli/go/aweb/cmd/aweb")
-    inputs = {native / name for name in NATIVE_OVERLAY_FILES}
-    inputs.update(fixture / name for name in ("build.py", "entry.go", "managed.go"))
-    # The companion signs app requests with this native package.
-    grantapps = Path("cli/go/aweb/internal/grantapps")
-    inputs.update(
-        Path(name)
-        for name in (
-            "cli/go/go.mod",
-            "cli/go/go.sum",
-            "Makefile",
-            ".github/workflows/test.yml",
-        )
-    )
-    legacy = Path("cli/go/cmd/aw")
-    for item in changes.stdout.split(b"\0"):
-        path = Path(os.fsdecode(item))
-        if (
-            path in inputs
-            or path.parent == grantapps
-            or (path.parent == legacy and legacy_overlay_file(path))
-        ):
-            return True
-    return False
-
-
 def build_helper(module, helper, overlay, managed=False):
     existing = module / "cmd/aw"
     private = module / "aweb/cmd/aegi17-custody-fixture"
@@ -120,17 +83,9 @@ def main():
     # The private fixture entry, which reads its owner binding on stdin, for
     # the real-stack tests of cmd/aweb.
     mode.add_argument("--private-helper", type=Path)
-    mode.add_argument("--managed-inputs-changed-since", metavar="BASE")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[4]
     module = root / "cli/go"
-    if args.managed_inputs_changed_since is not None:
-        if args.base_pair is not None or args.out is not None:
-            parser.error("--managed-inputs-changed-since only compares source")
-        print(
-            str(managed_inputs_changed(root, args.managed_inputs_changed_since)).lower()
-        )
-        return
     if args.managed_helper is not None:
         if args.base_pair is not None or args.out is not None:
             parser.error("--managed-helper builds the companion for an existing stage")
