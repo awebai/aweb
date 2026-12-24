@@ -223,6 +223,10 @@ class TheMap(unittest.TestCase):
         self.assertEqual(
             plan("scripts/test_check_fast.py").scripts, {"scripts/test_check_fast.py"}
         )
+        self.assertEqual(
+            plan("scripts/fork-daily-merge").scripts,
+            {"scripts/test_fork_daily_merge.py"},
+        )
 
     def test_what_the_map_cannot_follow_is_said(self):
         for path in (

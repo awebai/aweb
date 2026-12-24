@@ -193,6 +193,12 @@ def framework_tests_of(path: str, exists) -> set[str]:
     return {test for name in names if exists(test := f"framework/test/{name}.test.mjs")}
 
 
+def test_of_a_script(name: str) -> str:
+    """`check_fast.py` has `test_check_fast.py`, and `fork-daily-merge` has `test_fork_daily_merge.py`."""
+    stem = name.removeprefix("test_").removesuffix(".py").replace("-", "_")
+    return f"scripts/test_{stem}.py"
+
+
 def follow_in_the_framework(plan: Plan, path: str, exists, tests_naming) -> None:
     """A file of the framework is followed when a test has its name, or when few tests name it."""
     plan.framework = True
@@ -255,8 +261,8 @@ def plan_of(changed: list[str], exists, tests_naming) -> Plan:
                 plan.python.setdefault(each, [])
                 if each != RUNS_WITH_NO_SERVICE:
                     plan.left.add(f"the tests of {each}{on_github(each + '/')}")
-        elif re.fullmatch(r"scripts/\w+\.py", path) and exists(
-            test := f"scripts/test_{name.removeprefix('test_')}"
+        elif re.fullmatch(r"scripts/(\w+\.py|[\w-]+)", path) and exists(
+            test := test_of_a_script(name)
         ):
             plan.scripts.add(test)
             plan.left.add(f"the other tests of scripts{on_github(path)}")

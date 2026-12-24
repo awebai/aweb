@@ -49,3 +49,13 @@ not replace the full run.
 - **Exit codes** of `python3 scripts/check_fast.py [--slow] [<base ref>]`:
   0 green, 1 red, 2 no merge base, 5 not started for the load, 6 green but the
   change needs the full gate. `make` gives 2 for each of them but 0.
+
+## The daily merge of upstream
+
+`scripts/fork-daily-merge`, made for a timer at night, starts one lead when
+awebai/aweb `one-organisation` has code that our line does not hold. The lead gets
+the facts of a trial merge and brings the code in by a pull request; the script
+merges and pushes nothing. A merge by hand uses a branch `agents/juan-daily-<date>`
+too: while a pull request of such a branch is open, no other lead starts. The head
+of the script has the exit codes, what it writes and what its unit needs; `--help`
+has the options.

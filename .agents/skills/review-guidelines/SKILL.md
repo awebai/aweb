@@ -11,7 +11,7 @@ The root `AGENTS.md` holds the fast check and the full gate. `framework/AGENTS.m
 
 ## What every change keeps true
 
-- **Upstream can take it.** One concern for each pull request, each commit signed off (`git commit -s`), and nothing of Joan's setup in the code: no host name, no path of a machine, no name of a soul of ours, no account. What only our machines need is a setting, and its value is in the constellation repository. The files that only our line has (`AGENTS.md`, `.agents/`, `scripts/check_fast.py`) may name our machines.
+- **Upstream can take it.** One concern for each pull request, each commit signed off (`git commit -s`), and nothing of Joan's setup in the code: no host name, no path of a machine, no name of a soul of ours, no account. What only our machines need is a setting, and its value is in the constellation repository. The files that only our line has (`AGENTS.md`, `.agents/`, `scripts/check_fast.py`, `scripts/fork-daily-merge`) may name our machines.
 - **What a client sends stays accepted.** A change of what the service takes from a client is additive: `.claude/skills/cross-repo-change/SKILL.md` has that rule.
 - **What a client reads: find out what an older reader does.** Each agent starts others with its own client, and an older client can refuse a whole file for one key that it does not know (the organisation's file is read with a closed list of keys). For a new key, line or field that a client reads, the pull request says what an older build does with it. If it refuses, the pull request names the order of the roll-out: who writes the key, and when.
 - **The live service is not this branch.** Our agents talk to upstream's hosted service; `server/` of this branch runs only in tests. A client change that needs server code names the upstream commit, and says whether the hosted service has it, or what happens until then.
@@ -25,6 +25,8 @@ The root `AGENTS.md` holds the fast check and the full gate. `framework/AGENTS.m
 ## A merge from upstream
 
 "One concern" does not fit it. Read the settlements that were made by hand (`git show --remerge-diff <the merge>`). Check that no test of our base is gone, and that no trust check got weaker.
+
+"A contract changes only on a decision" holds here too. For a merge of upstream's code that our lead makes, Joan's standing word is that decision, when it is given: the pull request names it, and each contract that changes. Until the word is given, every such merge waits for Joan. A new or changed dependency needs Joan's word each time; a new version of upstream's own packages is none.
 
 ## The test gate
 
