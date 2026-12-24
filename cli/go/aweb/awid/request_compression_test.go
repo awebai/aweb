@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func gzipTestBody(t *testing.T, r *http.Request) []byte {
@@ -271,4 +272,49 @@ func serveUnadvertisedHealth(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	}
 	return false
+}
+
+// A command that reads before it writes asks the gzip question beside its
+// reads (WarmRequestCompression): the question goes out with no write, as the
+// write's own would, and the write that follows asks no second time.
+func TestWarmRequestCompressionAsksBeforeTheWriteAndOnce(t *testing.T) {
+	var probes atomic.Int32
+	asked := make(chan struct{}, 1)
+	input := map[string]string{"body": "after the reads"}
+	srv := newCompressionTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/health" {
+			probes.Add(1)
+			if r.Method != "GET" || r.Header.Get("Authorization") != "" || r.Header.Get("X-AWID-Team-Certificate") != "" || r.Header.Get("Cookie") != "" {
+				t.Error("discovery carried credentials or used a write")
+			}
+			w.Header().Set("Accept-Encoding", "gzip")
+			w.Write([]byte(`{}`))
+			asked <- struct{}{}
+			return
+		}
+		if r.Header.Get("Content-Encoding") != "gzip" {
+			t.Error("the write after the warm-up was not compressed")
+		}
+		gzipTestBody(t, r)
+		w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+	ForgetRequestCompression(srv.URL)
+	c, _ := New(srv.URL + "/api")
+	c.WarmRequestCompression(context.Background())
+	select {
+	case <-asked:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the warm-up asked nothing before a write")
+	}
+	// A second warm-up, and the write, find the answer.
+	c.WarmRequestCompression(context.Background())
+	resp, err := c.DoRawWithHeaders(context.Background(), "POST", "/v1/test", "application/json", input, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if probes.Load() != 1 {
+		t.Errorf("health probes = %d, want 1", probes.Load())
+	}
 }

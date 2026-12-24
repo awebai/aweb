@@ -554,6 +554,9 @@ func newMailStateCmd() *cobra.Command {
 			}, teamMemberStableID(c)); err != nil {
 				return err
 			}
+			// This command writes after its reads: whether the service takes gzip is
+			// asked beside them, not after them.
+			c.WarmRequestCompression(ctx)
 			req := &awid.SendMessageRequest{Body: line.body, Priority: awid.PriorityNormal, ConversationID: id}
 			encrypt, inherited, err := continueMailConversation(ctx, cmd, c, req, awid.E2EEInherit)
 			if err != nil {

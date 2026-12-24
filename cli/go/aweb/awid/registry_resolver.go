@@ -427,8 +427,9 @@ func (r *RegistryResolver) VerifyStableIdentityCheckpointed(ctx context.Context,
 	addr, err := r.resolveAddress(ctx, domain, name)
 	if err != nil {
 		return &StableIdentityVerification{
-			Outcome: StableIdentityDegraded,
-			Error:   err.Error(),
+			Outcome:   StableIdentityDegraded,
+			Error:     err.Error(),
+			ReadError: err,
 		}
 	}
 	if addr.response.DIDAW != stableID {
@@ -441,7 +442,7 @@ func (r *RegistryResolver) VerifyStableIdentityCheckpointed(ctx context.Context,
 			addr, err = r.resolveAddressFresh(ctx, domain, name, true)
 			r.recordForcedRead(readKey, err != nil)
 			if err != nil {
-				return &StableIdentityVerification{Outcome: StableIdentityStaleCache, Error: err.Error()}
+				return &StableIdentityVerification{Outcome: StableIdentityStaleCache, Error: err.Error(), ReadError: err}
 			}
 		}
 		if addr.response.DIDAW != stableID {
@@ -463,8 +464,9 @@ func (r *RegistryResolver) verifyStableIdentityAtRegistry(ctx context.Context, r
 	keyRes, err := r.resolveKeyFresh(ctx, registryURL, stableID, fresh)
 	if err != nil {
 		return &StableIdentityVerification{
-			Outcome: StableIdentityDegraded,
-			Error:   err.Error(),
+			Outcome:   StableIdentityDegraded,
+			Error:     err.Error(),
+			ReadError: err,
 		}
 	}
 	expectedCurrentDIDKey = strings.TrimSpace(expectedCurrentDIDKey)
@@ -487,6 +489,7 @@ func (r *RegistryResolver) verifyStableIdentityAtRegistry(ctx context.Context, r
 					Outcome:       StableIdentityStaleCache,
 					CurrentDIDKey: staleCurrentDIDKey,
 					Error:         err.Error(),
+					ReadError:     err,
 				}
 			}
 		}
@@ -618,6 +621,7 @@ func (r *RegistryResolver) verifiedDIDLog(ctx context.Context, registryURL, stab
 			Outcome:       StableIdentityDegraded,
 			CurrentDIDKey: currentDIDKey,
 			Error:         err.Error(),
+			ReadError:     err,
 		}
 	}
 	head, err := VerifyDidLogEntries(stableID, entries, r.now())

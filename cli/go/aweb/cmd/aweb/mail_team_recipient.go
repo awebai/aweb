@@ -39,6 +39,9 @@ func mailTeamRecipientKey(ctx context.Context, c messaging, id string, resolver 
 		return "", err
 	}
 	verified := registry.VerifyFreshStableIdentityAt(ctx, pin, id)
+	if registryUnavailable(verified.ReadError) {
+		return "", fmt.Errorf("read the current identity and DID log of %s: %w", id, verified.ReadError)
+	}
 	if verified.Outcome != awid.StableIdentityVerified || verified.VerifiedHead == nil {
 		return "", refuse("recipient_identity_unverified", "current identity and DID log for %s could not be verified: %s", id, verified.Error)
 	}
@@ -163,22 +166,10 @@ func mailRecipientPersonAuthority(ctx context.Context, c messaging, resolver awi
 		who.Kind == nil || *who.Kind != string(awid.IDCertificateKindAgent) || who.IdentityValid == nil || !*who.IdentityValid {
 		return "", refuse("recipient_address_required", "the addressless team member is not the sending agent's verified responsible person")
 	}
-	pin := sender.record.RegistryURL
-	status, err := pinnedStatus(ctx, resolver, who.Domain, pin)
-	if err != nil {
-		return "", err
-	}
-	subject := awid.IDChainSubject{ID: id, DIDKey: member.MemberDIDKey}
-	evidence, err := status.ReadIDChainEvidence(ctx, nil, subject, who.Domain)
-	if err != nil {
-		return "", fmt.Errorf("read the responsible person's current identity: %w", err)
-	}
-	verdict := awid.VerifyIDChain(nil, subject, evidence, who.Domain)
-	if verdict.Outcome != string(awid.IDChainOutcomeNearestHuman) || verdict.HumanID == nil || *verdict.HumanID != id ||
-		verdict.Kind == nil || *verdict.Kind != string(awid.IDCertificateKindHuman) || verdict.IdentityValid == nil || !*verdict.IdentityValid {
-		return "", refuse("recipient_identity_unverified", "the team's key does not verify for the responsible person: %s", verdict.Reason)
-	}
-	return pin, nil
+	// This verdict covers the person too: they are in the agent's chain, and
+	// their certificate and status verified with it. The caller compares the
+	// team's key for them with their current key.
+	return sender.record.RegistryURL, nil
 }
 
 // statusKeepingFailure is a status reader that keeps the failure of a read.

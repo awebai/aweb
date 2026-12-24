@@ -52,6 +52,33 @@ process.stdin.setRawMode(true); process.stdin.resume();
 process.stdin.on('data', d => { if (d.includes(13)) session(); });
 `
 
+// standInPi is pi as the framework starts it in a real tmux: it loads, as pi
+// does (default export, called with pi's API;
+// server/tests/pi_extension_host.mjs), the extensions its settings install
+// (the files PI_PRESENTED.installed lists, one a line) and then those its
+// launch names, recording how many handlers each registered
+// (PI_PRESENTED.loaded), starts its session, shows a prompt, and appends each
+// message an extension gives the session to the file PI_PRESENTED names, as
+// one JSON line.
+const standInPi = `const { appendFileSync, existsSync, readFileSync } = require('node:fs');
+const { pathToFileURL } = require('node:url');
+const handlers = [];
+const pi = { on(event, handler) { handlers.push([event, handler]); }, sendMessage(message) { appendFileSync(PI_PRESENTED, JSON.stringify(message) + '\n'); } };
+appendFileSync(PI_PRESENTED + '.argv', JSON.stringify(process.argv.slice(2)) + '\n');
+(async () => {
+  const installed = existsSync(PI_PRESENTED + '.installed') ? readFileSync(PI_PRESENTED + '.installed', 'utf8').split('\n').filter(Boolean) : [];
+  const named = process.argv.flatMap((a, i) => process.argv[i - 1] === '--extension' ? [a] : []);
+  for (const file of [...installed, ...named]) {
+    const before = handlers.length;
+    (await import(pathToFileURL(file).href)).default(pi);
+    appendFileSync(PI_PRESENTED + '.loaded', JSON.stringify({ file, handlers: handlers.length - before }) + '\n');
+  }
+  for (const [event, handler] of handlers) if (event === 'session_start') await handler({}, { cwd: process.cwd(), hasUI: false });
+  process.stdout.write('pi session ready\n> ');
+  process.stdin.resume();
+})().catch((error) => appendFileSync(PI_PRESENTED + '.argv', String(error && error.stack || error) + '\n'));
+`
+
 // frameworkActs is a machine really added in a real organisation, with the
 // repository's own framework, the team's key holder answering a seat's
 // admission, and a stand-in for the service that holds a team's key.
@@ -65,6 +92,9 @@ type frameworkActs struct {
 	// harness is the directory of the soul's harness, a stand-in that stays
 	// up; tmux that of a real tmux, or empty (machineActTmuxEnv).
 	harness, tmux string
+	// pair is the directory of the client and framework the machine runs;
+	// presented the file the soul's pi says what it was given in (standInPi).
+	pair, presented string
 
 	start     func(name, soul, harness string) awid.MachineActAnswer
 	stopAgent func(name string) awid.MachineActAnswer
@@ -160,6 +190,8 @@ func newFrameworkActs(t *testing.T) frameworkActs {
 		t.Fatal(err)
 	}
 	writeFileMode(t, filepath.Join(harness, "claude"), "#!"+node+"\n"+standInHarness, 0o755)
+	presented := filepath.Join(harness, "pi-presented.jsonl")
+	writeFileMode(t, filepath.Join(harness, "pi"), "#!"+node+"\nconst PI_PRESENTED = "+fmt.Sprintf("%q", presented)+";\n"+standInPi, 0o755)
 	path := harness + ":" + os.Getenv("PATH")
 	tmux := os.Getenv(machineActTmuxEnv)
 	if tmux != "" {
@@ -318,7 +350,7 @@ func newFrameworkActs(t *testing.T) frameworkActs {
 		signed.Invitation = service.invite(act["request_id"].(string), name)
 		return signed
 	}
-	return frameworkActs{ctx: ctx, w: w, a: a, service: service, framework: framework, ownerKey: ownerKey, harness: harness, tmux: tmux,
+	return frameworkActs{ctx: ctx, w: w, a: a, service: service, framework: framework, ownerKey: ownerKey, harness: harness, tmux: tmux, pair: pair, presented: presented,
 		start: start, stopAgent: stopAgent, is: is, agents: agents, hostedStart: hostedStart}
 }
 
@@ -330,6 +362,7 @@ func newFrameworkActs(t *testing.T) frameworkActs {
 func TestAnOwnersActsRunTheRealFramework(t *testing.T) {
 	f := newFrameworkActs(t)
 	ctx, w, a, service, framework, ownerKey, harness, tmux := f.ctx, f.w, f.a, f.service, f.framework, f.ownerKey, f.harness, f.tmux
+	pair, presented := f.pair, f.presented
 	start, stopAgent, is, agents, hostedStart := f.start, f.stopAgent, f.is, f.agents, f.hostedStart
 	// admittedSeat is that the service admitted name's seat, once, and its
 	// home holds the team's certificate.
@@ -341,6 +374,7 @@ func TestAnOwnersActsRunTheRealFramework(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(w.directory, "agents", "reviewer", "instances", name, ".aweb-standing-seat", "team-certs", "product__"+w.domain+".pem")); err != nil {
 			t.Fatalf("the seat the service admitted holds no certificate of its team: %v", err)
 		}
+		releasedClientsOpenSeat(t, w.directory, name)
 	}
 
 	// What the framework itself refuses before it makes anything.
@@ -423,6 +457,7 @@ func TestAnOwnersActsRunTheRealFramework(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(w.directory, "agents", "reviewer", "instances", "rev-2", ".aweb-standing-seat", "team-certs", "product__"+w.domain+".pem")); err != nil {
 			t.Fatalf("the seat holds no certificate of its team: %v", err)
 		}
+		releasedClientsOpenSeat(t, w.directory, "rev-2")
 		if running, there := agents()["rev-2"]; !there || running {
 			t.Fatalf("the stopped agent: %v", agents())
 		}
@@ -544,6 +579,81 @@ func TestAnOwnersActsRunTheRealFramework(t *testing.T) {
 		t.Fatalf("after a second start the framework lists %v", agents())
 	}
 	is("a last stop", stopAgent("rev-1"), awid.MachineActStopped, "")
+
+	// A pi agent: its launch loads aweb's pi extension, which holds the
+	// seat's stream, so a mail to it, sent by another agent's seat, wakes it
+	// with no wake service registered for it.
+	is("a start of a pi agent", start("rev-pi", "reviewer", "pi"), awid.MachineActStarted, "")
+	seatOf := func(name string) string {
+		return filepath.Join(w.directory, "agents", "reviewer", "instances", name, ".aweb-standing-seat")
+	}
+	send := exec.CommandContext(ctx, filepath.Join(pair, "aweb"), "--identity-home", seatOf("rev-1"), "mail", "send", "--to", "rev-pi", "--subject", "pi wake", "--body", "Are you awake?", "--json")
+	send.Dir = canonicalDir(t)
+	if out, err := send.CombinedOutput(); err != nil {
+		t.Fatalf("rev-1 mails rev-pi: %v %s", err, out)
+	}
+	woken := time.Now().Add(60 * time.Second)
+	for {
+		got, _ := os.ReadFile(presented)
+		if bytes.Contains(got, []byte("Are you awake?")) {
+			break
+		}
+		if time.Now().After(woken) {
+			started, _ := os.ReadFile(presented + ".argv")
+			t.Fatalf("the pi agent was not woken by the mail; its session was given: %s (it was started with, and failed with: %s)", got, started)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	is("a stop of the pi agent", stopAgent("rev-pi"), awid.MachineActStopped, "")
+
+	// A pi whose settings already install aweb's extension (its README's
+	// pi install) loads that copy too: only the copy the launch names serves
+	// the seat, so each mail is given to the session once.
+	installedCopy := filepath.Join(harness, "installed-pi-standing.js")
+	shipped, err := os.ReadFile(filepath.Join(w.directory, "agents", "reviewer", "instances", "rev-pi", ".oats", "modules", "aweb.messaging", "pi-extension", "index.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFileMode(t, installedCopy, string(shipped), 0o644)
+	writeFileMode(t, presented+".installed", installedCopy+"\n", 0o644)
+	is("a start of a pi agent whose pi installs aweb's extension", start("rev-pi2", "reviewer", "pi"), awid.MachineActStarted, "")
+	for _, body := range []string{"First, once.", "Second, once."} {
+		send := exec.CommandContext(ctx, filepath.Join(pair, "aweb"), "--identity-home", seatOf("rev-1"), "mail", "send", "--to", "rev-pi2", "--subject", "pi wake", "--body", body, "--json")
+		send.Dir = canonicalDir(t)
+		if out, err := send.CombinedOutput(); err != nil {
+			t.Fatalf("rev-1 mails rev-pi2: %v %s", err, out)
+		}
+	}
+	// The installed copy registered nothing with pi, so it opened no stream.
+	loadedBy := time.Now().Add(60 * time.Second)
+	for {
+		loaded, _ := os.ReadFile(presented + ".loaded")
+		if bytes.Contains(loaded, []byte(fmt.Sprintf(`{"file":%q,`, installedCopy))) {
+			if !bytes.Contains(loaded, []byte(fmt.Sprintf(`{"file":%q,"handlers":0}`, installedCopy))) {
+				t.Fatalf("the installed copy of aweb's extension served the seat as well: %s", loaded)
+			}
+			break
+		}
+		if time.Now().After(loadedBy) {
+			t.Fatalf("pi did not load the installed copy: %s", loaded)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	woken = time.Now().Add(60 * time.Second)
+	for {
+		got, _ := os.ReadFile(presented)
+		if bytes.Contains(got, []byte("Second, once.")) {
+			if n := bytes.Count(got, []byte("First, once.")); n != 1 {
+				t.Fatalf("the first mail was given to the session %d times: %s", n, got)
+			}
+			break
+		}
+		if time.Now().After(woken) {
+			t.Fatalf("the pi agent whose pi installs aweb's extension was not woken: %s", got)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	is("a stop of that pi agent", stopAgent("rev-pi2"), awid.MachineActStopped, "")
 
 	// The whole start in a team whose key a service holds: the machine runs
 	// its owner's act, the service admits the seat the machine states, and

@@ -108,6 +108,7 @@ func TestHostedAcceptRecordKeepsARefusalsCodeOnlyAsARefusal(t *testing.T) {
 		"a code beside a named admission": func(m *hostedAcceptMeta) {
 			m.State, m.RefusalCode, m.AdmissionID = "refused", "name_taken", "20000000-0000-4000-8000-000000000002"
 		},
+		"a code this contract does not have":   func(m *hostedAcceptMeta) { m.State, m.RefusalCode = "refused", "name_taken2" },
 		"words where a code goes":              func(m *hostedAcceptMeta) { m.State, m.RefusalCode = "refused", "Name taken" },
 		"refused with neither code nor a slot": func(m *hostedAcceptMeta) { m.State = "refused" },
 	} {

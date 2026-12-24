@@ -45,6 +45,15 @@ func (m *machineActs) handedPath(requestID string) string {
 	return filepath.Join(m.handedDir(), requestID+".json")
 }
 
+// isHanded reports whether path is the file this machine handed the act
+// requestID in, which is there: the machine removes it when the start is
+// over, and a path that only has its name is then nothing of the machine's.
+func (m *machineActs) isHanded(requestID, path string) bool {
+	own, ownErr := os.Stat(m.handedPath(requestID))
+	given, givenErr := os.Stat(path)
+	return ownErr == nil && givenErr == nil && os.SameFile(own, given)
+}
+
 // hand writes act, as given, where its start reads it, and returns the
 // file. The start removes it when its run returns.
 func (m *machineActs) hand(act *awid.MachineAct, given signedMachineAct) (string, error) {
@@ -79,7 +88,7 @@ func leftSeatRefusal(handed string) bool {
 func seatLeft(handed string) (string, bool) {
 	data, err := readSeatBindingPrivateFileBytes(seatRefusalPath(handed), 128)
 	code, ended := strings.CutSuffix(string(data), "\n")
-	if err != nil || !ended || !serviceCodePattern.MatchString(code) {
+	if err != nil || !ended || !hostedAcceptRefusalCode.MatchString(code) {
 		return "", false
 	}
 	return code, true
@@ -100,10 +109,11 @@ func leaveSeatRefusal(ownerAct, settled string, out any, err error, resolver awi
 }
 
 func (m *machineActs) leaveSeatRefusal(ownerAct, settled string, out any, err error) {
-	own := m.handedPath(strings.TrimSuffix(filepath.Base(ownerAct), ".json"))
-	if same, err := sameDestination(own, ownerAct); err != nil || !same {
+	requestID := strings.TrimSuffix(filepath.Base(ownerAct), ".json")
+	if !m.isHanded(requestID, ownerAct) {
 		return
 	}
+	own := m.handedPath(requestID)
 	code := ""
 	var refused *refusal
 	_, waiting := out.(hostedAcceptPending)
@@ -113,7 +123,7 @@ func (m *machineActs) leaveSeatRefusal(ownerAct, settled string, out any, err er
 	case settled == hostedOutcomeUnknown && (waiting || err != nil):
 		code = machineActSeatUnsettled
 	}
-	if !serviceCodePattern.MatchString(code) {
+	if !hostedAcceptRefusalCode.MatchString(code) {
 		_ = os.Remove(seatRefusalPath(own))
 		return
 	}
@@ -134,7 +144,7 @@ func (m *machineActs) handed(ctx context.Context, path string) (*awid.MachineAct
 	if err != nil {
 		return nil, file, refuse(awid.MachineActMalformed, "%s holds no act: %v", path, err)
 	}
-	if same, err := sameDestination(m.handedPath(act.RequestID), path); act.Act != "agent.start" || err != nil || !same {
+	if act.Act != "agent.start" || !m.isHanded(act.RequestID, path) {
 		return nil, file, refuse(codeOwnerActNotHanded, "%s is not an act this machine handed to a start", path)
 	}
 	self, err := loadStandingIdentity(m.home, m.resolver)
