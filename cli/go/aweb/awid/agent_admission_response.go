@@ -93,6 +93,10 @@ func DecodeAgentAdmissionResponse(status int, body []byte) (AgentAdmissionRespon
 		kind, required = AgentAdmissionUnsettled, "status invite_id admission_id certificate_id retry_after_seconds"
 	case 403:
 		kind, required = AgentAdmissionRefused, "status invite_id admission_id code"
+		// A machine seat's statement is refused before any slot is taken.
+		if _, present := m["status"]; !present {
+			kind, required = AgentAdmissionCodeOnly, "code"
+		}
 	case 409, 503:
 		if _, present := m["status"]; present {
 			kind = AgentAdmissionNotCurrent
@@ -148,11 +152,13 @@ func DecodeAgentAdmissionResponse(status int, body []byte) (AgentAdmissionRespon
 		case 400:
 			valid = fields.Code == "malformed"
 		case 401:
-			valid = fields.Code == "possession_unproved"
+			valid = admissionResponseOneOf(fields.Code, "possession_unproved", "statement_stale")
+		case 403:
+			valid = fields.Code == "not_the_bound_machine"
 		case 404:
 			valid = fields.Code == "invitation_unknown"
 		case 409:
-			valid = admissionResponseOneOf(fields.Code, "commitment_mismatch", "invitation_already_accepted", "human_condition_mismatch", "team_not_in_service_custody")
+			valid = admissionResponseOneOf(fields.Code, "commitment_mismatch", "invitation_already_accepted", "human_condition_mismatch", "team_not_in_service_custody", "name_taken", "seat_key_already_a_member")
 		case 410:
 			valid = admissionResponseOneOf(fields.Code, "invitation_expired", "invitation_revoked")
 		case 503:

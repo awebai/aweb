@@ -56,6 +56,13 @@ func actFramework(t *testing.T, answers, ran string) string {
 	t.Helper()
 	oats := filepath.Join(t.TempDir(), "oats")
 	writeFileMode(t, oats, "#!/bin/sh\n"+
+		// A preview of a spawn makes nothing: it answers that soul's and
+		// harness's file, or that the start would be taken.
+		"case \" $* \" in *\" --preview \"*)\n"+
+		"  echo \"$2 $4\" >> '"+answers+"/previews'\n"+
+		"  if [ -f \""+answers+"/preview-$2-$4.json\" ]; then /bin/cat \""+answers+"/preview-$2-$4.json\"; else echo '{\"schemaVersion\":1,\"ok\":true,\"result\":{}}'; fi\n"+
+		"  exit 0 ;;\n"+
+		"esac\n"+
 		"case \"$1\" in\n"+
 		"org-definition) /bin/cat > /dev/null; /bin/cat '"+answers+"/org.json' ;;\n"+
 		"status) echo status >> '"+answers+"/reads'; /bin/cat '"+answers+"/status.json' ;;\n"+
@@ -108,11 +115,26 @@ func newActWorld(t *testing.T, ctx context.Context) *actWorld {
 			"teams": []any{map[string]any{"label": "crew", "team": world.op.teamID}, map[string]any{"label": "main", "team": "main:" + person.Domain}}},
 		map[string]any{"name": "reviewer", "launch": map[string]any{"effective": map[string]any{"harness": "claude"}}, "teams": []any{map[string]any{"label": "crew", "team": world.op.teamID}}},
 		map[string]any{"name": "oddity", "launch": map[string]any{"effective": map[string]any{"harness": "abacus"}}, "teams": []any{map[string]any{"label": "crew", "team": world.op.teamID}}},
+		map[string]any{"name": "pinned", "launch": map[string]any{"effective": map[string]any{"harness": "claude", "launchConfig": "work"}}, "teams": []any{map[string]any{"label": "crew", "team": world.op.teamID}}},
 		map[string]any{"name": "nobodys", "launch": map[string]any{"effective": map[string]any{"harness": "codex"}}, "teams": []any{}},
 	}}})
-	w.answer("version.json", map[string]any{"schemaVersion": 1, "harnesses": []any{"pi", "claude", "codex"}})
+	w.answer("version.json", map[string]any{"schemaVersion": 1, "harnesses": []any{"pi", "claude", "codex", "antigravity"}})
+	// What the framework's preview of a start refuses here: antigravity,
+	// whose command is not on this machine, and for the soul that names a
+	// launch configuration every harness but that one's.
+	refuse := func(soul, harness, code string) {
+		w.answer("preview-"+soul+"-"+harness+".json", map[string]any{"schemaVersion": 1, "ok": false, "error": map[string]any{"code": code, "message": "refused"}})
+	}
+	for _, soul := range []string{"developer", "reviewer"} {
+		refuse(soul, "antigravity", "E_HARNESS_UNAVAILABLE")
+	}
+	for _, harness := range []string{"pi", "codex", "antigravity"} {
+		refuse("pinned", harness, "E_LAUNCH_CONFIG_MISMATCH")
+	}
 	w.answer("spawn.json", map[string]any{"schemaVersion": 1, "ok": true, "result": map[string]any{"instance": "dev-1", "launched": true}})
-	w.answer("start.json", map[string]any{"schemaVersion": 1, "ok": true, "result": map[string]any{"instance": "dev-1", "launched": true}})
+	// A start's answer as the framework gives it: when the session started,
+	// and no word of a launch, which is a spawn's.
+	w.answer("start.json", map[string]any{"schemaVersion": 1, "ok": true, "result": map[string]any{"instance": "dev-1", "startedAt": "2026-12-24T10:00:00.000Z", "reused": "new"}})
 	w.stopped("dev-1", true)
 	w.acts = &machineActs{
 		home: machine, directory: directory, seen: filepath.Join(canonicalDir(t), "machine-acts"), resolver: world.op.stack.TXTResolver(),
@@ -310,6 +332,14 @@ func TestAMachineRunsItsOwnersActs(t *testing.T) {
 		w.status(w.here("dev-1", "developer", "codex", w.team(), false))
 		defer w.status()
 		w.did(w.asks(ctx, w.signed(w.ownerKey, w.start(nil))), awid.MachineActStarted, "start dev-1 --json")
+		// An answer that does not say the session started is no start.
+		started := map[string]any{"schemaVersion": 1, "ok": true, "result": map[string]any{"instance": "dev-1", "startedAt": "2026-12-24T10:00:00.000Z", "reused": "new"}}
+		w.answer("start.json", map[string]any{"schemaVersion": 1, "ok": true, "result": map[string]any{"instance": "dev-1"}})
+		defer w.answer("start.json", started)
+		if answer := w.asks(ctx, w.signed(w.ownerKey, w.start(nil))); answer.Outcome != awid.MachineActFailed || answer.Code != machineActUnanswered {
+			t.Fatalf("a start whose answer does not say it started answered %+v", answer)
+		}
+		w.runs()
 	})
 
 	t.Run("act_malformed", func(t *testing.T) {
@@ -623,9 +653,15 @@ func TestAMachineDescribesWhatItRunsAndOffers(t *testing.T) {
 		// A soul's harness the framework here does not know is not offered,
 		// and a soul no team offers is not listed.
 		"souls": []any{
-			map[string]any{"soul": "developer", "harnesses": []any{"codex"}, "team_ids": []any{w.team(), "main:" + w.person.Domain}},
+			// Every harness a start of the soul takes here: the soul's own
+			// first, then the framework's others in its order, each only if
+			// the framework's preview of that start takes it. A soul whose
+			// own harness the framework does not know takes none, and is
+			// not asked about.
+			map[string]any{"soul": "developer", "harnesses": []any{"codex", "pi", "claude"}, "team_ids": []any{w.team(), "main:" + w.person.Domain}},
 			map[string]any{"soul": "oddity", "harnesses": []any{}, "team_ids": []any{w.team()}},
-			map[string]any{"soul": "reviewer", "harnesses": []any{"claude"}, "team_ids": []any{w.team()}},
+			map[string]any{"soul": "pinned", "harnesses": []any{"claude"}, "team_ids": []any{w.team()}},
+			map[string]any{"soul": "reviewer", "harnesses": []any{"claude", "pi", "codex"}, "team_ids": []any{w.team()}},
 		},
 	}
 	if !reflect.DeepEqual(described, want) {
@@ -633,6 +669,14 @@ func TestAMachineDescribesWhatItRunsAndOffers(t *testing.T) {
 	}
 	if ran := w.runs(); ran != nil || w.reads() != 1 {
 		t.Fatalf("a describe ran %q", ran)
+	}
+	// It asked the framework about each harness of each soul a start could
+	// name, the soul's own first, and about no other soul.
+	asked, err := os.ReadFile(filepath.Join(w.answers, "previews"))
+	if want := "developer codex\ndeveloper pi\ndeveloper claude\ndeveloper antigravity\n" +
+		"pinned claude\npinned pi\npinned codex\npinned antigravity\n" +
+		"reviewer claude\nreviewer pi\nreviewer codex\nreviewer antigravity\n"; err != nil || string(asked) != want {
+		t.Fatalf("a describe asked for the previews %q (%v), want %q", asked, err, want)
 	}
 
 	// Within the second the framework is not read again, and each act gets
@@ -644,6 +688,44 @@ func TestAMachineDescribesWhatItRunsAndOffers(t *testing.T) {
 	clock = clock.Add(time.Second + time.Millisecond)
 	if _, later := w.describes(ctx); len(later["agents"].([]any)) != 0 || w.reads() != 1 {
 		t.Fatalf("after the second described %v", later)
+	}
+
+	// A preview the framework did not answer is not a harness it refuses:
+	// nothing is described, no further preview is started, and nothing is
+	// kept for the next describe. So is a refusal that is not about the
+	// launch.
+	asks := func() string {
+		t.Helper()
+		asked, err := os.ReadFile(filepath.Join(w.answers, "previews"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(filepath.Join(w.answers, "previews")); err != nil {
+			t.Fatal(err)
+		}
+		return string(asked)
+	}
+	asks()
+	for name, unanswered := range map[string]string{
+		"gave no answer":                 "not JSON\n",
+		"refused for another reason":     `{"schemaVersion":1,"ok":false,"error":{"code":"E_WORKSPACE_SCHEMA","message":"broken"}}` + "\n",
+		"said neither taken nor why not": `{"schemaVersion":1,"ok":false}` + "\n",
+	} {
+		clock = clock.Add(2 * time.Second)
+		writeFileMode(t, filepath.Join(w.answers, "preview-developer-pi.json"), unanswered, 0o644)
+		if answer, _ := w.describes(ctx); answer.Outcome != awid.MachineActFailed || answer.Code != awid.MachineActStatusUnavailable || answer.Sealed != "" {
+			t.Fatalf("with a preview that %s answered %+v", name, answer)
+		}
+		if asked := asks(); asked != "developer codex\ndeveloper pi\n" {
+			t.Fatalf("after a preview that %s the machine asked %q", name, asked)
+		}
+	}
+	if err := os.Remove(filepath.Join(w.answers, "preview-developer-pi.json")); err != nil {
+		t.Fatal(err)
+	}
+	clock = clock.Add(2 * time.Second)
+	if _, whole := w.describes(ctx); !reflect.DeepEqual(whole["souls"], want["souls"]) {
+		t.Fatalf("once every preview answers described the souls %v", whole["souls"])
 	}
 
 	// A status that cannot be read is not "no agents".
