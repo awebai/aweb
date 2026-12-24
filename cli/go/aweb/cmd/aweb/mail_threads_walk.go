@@ -346,7 +346,7 @@ func lastMessageRowsOf(page *awid.InboxResponse, personID string) (rows []awid.I
 }
 
 // settleLastMessage is what newest, a thread's newest rows
-// (readLastMessageRows), say of its last line, once the reader's checked copy
+// (lastMessageRowsOf), say of its last line, once the reader's checked copy
 // of each row that may be a line was read (lineChecks): newest first, a row
 // is a line while its copy counts (lineCounts, by the row's pair). ok is
 // false when the copies cannot be read.
