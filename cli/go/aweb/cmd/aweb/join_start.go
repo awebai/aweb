@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -21,9 +20,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// teamNameInFile is a team's name as aweb-org.yaml may hold it.
-var teamNameInFile = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
-
 // startJoined leaves p, who is now in teamID, a directory to start their
 // agents in, as org create does, and says on errOut how. They stay in the
 // team whatever happens here. Nothing is left where an organisation's
@@ -32,7 +28,7 @@ var teamNameInFile = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 // and this one names no other team.
 func startJoined(ctx context.Context, p *personSelection, teamID string, resolver awid.TXTResolver, errOut io.Writer) {
 	domain, team, err := awid.ParseTeamID(teamID)
-	if err != nil || team == "admin" || !teamNameInFile.MatchString(team) {
+	if err != nil || !orgcreate.TeamInDefinition(team) {
 		return
 	}
 	if admin, err := inTeam(p, awid.BuildTeamID(domain, "admin")); err != nil || admin {
@@ -156,7 +152,7 @@ const (
 // directory of another organisation is never used.
 func machineStartDirectory(teamID string) (directory string, own bool, err error) {
 	domain, team, err := awid.ParseTeamID(teamID)
-	if err != nil || team == "admin" || !teamNameInFile.MatchString(team) {
+	if err != nil || !orgcreate.TeamInDefinition(team) {
 		return "", false, refuse(codeMachineStartDirectory, "No directory can be made to start agents of %s in: it is not a team of an organization that agents join.", teamID)
 	}
 	home, err := os.UserHomeDir()

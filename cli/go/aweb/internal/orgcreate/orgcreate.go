@@ -475,6 +475,15 @@ func TeamDefinition(name, domain, team string) []byte {
 // these.
 const teamLineOpen, teamLineClose = "  ", ": {souls: [" + FirstSoul + "]}"
 
+var teamName = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+
+// TeamInDefinition reports whether team is a name a definition may list as
+// a team that agents join: lower-case labels, and not the admin team, which
+// every definition has.
+func TeamInDefinition(team string) bool {
+	return team != "admin" && teamName.MatchString(team)
+}
+
 // TeamsDefinition is TeamDefinition for each of teams, in their order.
 func TeamsDefinition(name, domain string, teams ...string) []byte {
 	lines := ""
@@ -489,9 +498,16 @@ func TeamsDefinition(name, domain string, teams ...string) []byte {
 // definition somebody edited among them, are not written by it.
 func WrittenTeams(definition []byte, name, domain string) (teams []string, written bool) {
 	for _, line := range strings.Split(string(definition), "\n") {
-		if team, found := strings.CutSuffix(line, teamLineClose); found && strings.HasPrefix(team, teamLineOpen) {
-			teams = append(teams, strings.TrimPrefix(team, teamLineOpen))
+		team, found := strings.CutSuffix(line, teamLineClose)
+		if !found || !strings.HasPrefix(team, teamLineOpen) {
+			continue
 		}
+		// A name TeamsDefinition's callers never give it was written by
+		// somebody else.
+		if team = strings.TrimPrefix(team, teamLineOpen); !TeamInDefinition(team) {
+			return nil, false
+		}
+		teams = append(teams, team)
 	}
 	return teams, teams != nil && bytes.Equal(definition, TeamsDefinition(name, domain, teams...))
 }
