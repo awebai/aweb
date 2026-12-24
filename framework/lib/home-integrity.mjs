@@ -37,6 +37,7 @@ import { cpSync, lstatSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { basename, dirname, join, sep } from "node:path";
 import { homeModulesStore, homeReceipt, isPlainObject, readJsonOrUndefined } from "./session-receipt.mjs";
+import { clientCommand } from "./framework-pair.mjs";
 
 /** What a row's `moduleCopy.differs` may name: capability ids (the manifest grammar's), each of
  *  at most this length, and at most this many. */
@@ -195,7 +196,7 @@ export function providerHomeTrust(home) {
 export function receiptTrust(baseline, home) {
   if (!isPlainObject(baseline?.runtime) || typeof baseline.runtime.provider !== "string") return null;
   if (validComposition(baseline.composition)) return { composition: baseline.composition };
-  return { problem: `${basename(home)} is on a session provider and its receipt records nothing of what it was spawned with (a kernel from before the receipt recorded it spawned the home, or the receipt was rewritten): none of its capabilities is run. Retire it with --force (oats retire ${basename(home)} --force: its retire hooks cannot be identified, so none is run, and what its capabilities left outside is cleaned up with their own tooling), then spawn it again` };
+  return { problem: `${basename(home)} is on a session provider and its receipt records nothing of what it was spawned with (a kernel from before the receipt recorded it spawned the home, or the receipt was rewritten): none of its capabilities is run. Retire it with --force (${clientCommand()} retire ${basename(home)} --force: its retire hooks cannot be identified, so none is run, and what its capabilities left outside is cleaned up with their own tooling), then spawn it again` };
 }
 
 /** Why the kernel runs nothing of capability `id` in a provider home → one sentence that names
@@ -209,7 +210,7 @@ export function moduleCopyProblem(home, id, trust = providerHomeTrust(home)) {
   const dir = kernelModuleDir(home, id, trust);
   let kept = false;
   try { kept = lstatSync(dir).isDirectory(); } catch { /* not there */ }
-  return kept ? null : `the kernel's copy of capability ${id} for ${basename(home)} is not at ${dir}: nothing of the capability is run. Retire the instance (oats retire ${basename(home)}; where the capability has a retire hook, which then cannot be run, the retire says so and only --force removes the home), then spawn it again`;
+  return kept ? null : `the kernel's copy of capability ${id} for ${basename(home)} is not at ${dir}: nothing of the capability is run. Retire the instance (${clientCommand()} retire ${basename(home)}; where the capability has a retire hook, which then cannot be run, the retire says so and only --force removes the home), then spawn it again`;
 }
 /** Why the kernel launches nothing in a provider home → the first module's problem
  *  (moduleCopyProblem), or null. */
