@@ -38,7 +38,12 @@ __all__ = ["privacy_app"]
 async def registry_listener(env, *, listener_socket: socket.socket | None = None):
     """Serve real AWID, optionally using an owned listener duplicate."""
     existing = env.app.state.awid_registry_client
-    sock = listener_socket if listener_socket is not None else socket.socket()
+    # The protocol by name, as in privacy_stack: no 40 ms wait for each answer.
+    sock = (
+        listener_socket
+        if listener_socket is not None
+        else socket.socket(proto=socket.IPPROTO_TCP)
+    )
     if listener_socket is None:
         sock.bind(("127.0.0.1", 0))
     server = uvicorn.Server(

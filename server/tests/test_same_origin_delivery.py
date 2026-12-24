@@ -661,7 +661,8 @@ async def foreign_receiver(same_origin, test_db_factory, monkeypatch):
     env = same_origin.env
     database = await test_db_factory.create_db(suffix="same_origin_foreign")
     monkeypatch.setenv("AWEB_DATABASE_URL", database.config.get_dsn())
-    sock = socket.socket()
+    # The protocol by name, as in privacy_stack: no 40 ms wait for each answer.
+    sock = socket.socket(proto=socket.IPPROTO_TCP)
     sock.bind(("127.0.0.1", 0))
     origin = f"http://127.0.0.1:{sock.getsockname()[1]}"
     async with running_server(

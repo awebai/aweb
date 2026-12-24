@@ -308,7 +308,10 @@ class OriginTransport(httpx.AsyncBaseTransport):
 
 
 def bind_loopback_listener() -> tuple[socket.socket, str]:
-    sock = socket.socket()
+    # The protocol by name: only then does asyncio set TCP_NODELAY on the
+    # connections it accepts. Without it each answer on a kept connection waits
+    # 40 ms, for the client's delayed ACK.
+    sock = socket.socket(proto=socket.IPPROTO_TCP)
     sock.bind(("127.0.0.1", 0))
     sock.listen()
     return sock, f"http://127.0.0.1:{sock.getsockname()[1]}"

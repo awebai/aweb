@@ -31,7 +31,8 @@ __all__ = ["privacy_app"]
 
 @asynccontextmanager
 async def _registry_http(app):
-    sock = socket.socket()
+    # The protocol by name, as in privacy_stack: no 40 ms wait for each answer.
+    sock = socket.socket(proto=socket.IPPROTO_TCP)
     sock.bind(("127.0.0.1", 0))
     server = uvicorn.Server(uvicorn.Config(app, lifespan="off", log_level="error"))
     task = asyncio.create_task(server.serve(sockets=[sock]))

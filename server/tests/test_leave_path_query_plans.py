@@ -23,6 +23,7 @@ import pytest
 from pgdbm import AsyncDatabaseManager, TransactionManager
 
 from aweb.application_state import application_registry_client
+from aweb.embedding import OutboxRecoveryOwnership
 from aweb.grant_liveness import (
     GrantLivenessFailurePolicy,
     valid_grant_liveness_by_workspace,
@@ -391,7 +392,12 @@ async def _measure_leave(env, monkeypatch, *, leaver, sample: list[str]) -> dict
 async def test_leave_roster_and_activity_reads_do_not_grow_with_the_world(
     shared_test_pool, monkeypatch
 ):
-    async with privacy_stack(shared_test_pool, monkeypatch) as env:
+    # No maintenance by the server: each 15 seconds it reads the liveness of
+    # every workspace with the statement that the sample's read has, and the
+    # plan kept here is that of the first call.
+    async with privacy_stack(
+        shared_test_pool, monkeypatch, outbox_recovery=OutboxRecoveryOwnership.HOST
+    ) as env:
         db = env.db
         work: dict[str, dict] = {}
         # The first members' workspaces, the same at both sizes: the activity

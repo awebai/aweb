@@ -235,7 +235,10 @@ async def privacy_stack(
                 )
             host, certificates = tls or ("127.0.0.1", None)
             scheme = "https" if certificates else "http"
-            sock = socket.socket()
+            # The protocol by name: only then does asyncio set TCP_NODELAY on the
+            # connections it accepts. Without it each answer on a kept
+            # connection waits 40 ms, for the client's delayed ACK.
+            sock = socket.socket(proto=socket.IPPROTO_TCP)
             sock.bind((host, 0))
             base_url = f"{scheme}://{host}:{sock.getsockname()[1]}"
             app.state.public_origin = base_url
