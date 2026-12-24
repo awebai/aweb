@@ -1065,8 +1065,11 @@ makes at granting: an encryption key shared with the service.
 **Revoking**
 
 `aweb id grant revoke` from the person's side, or the service discarding the
-grant, ends it. The person's client then publishes a new encryption key with
-`custody: "self"` and archives the shared one. Mail already encrypted to the
+grant, ends it. The encryption key is the person's and a grant is one
+team's, so a person in several teams of one service shares one key with it:
+a later grant to the same service gives it the current shared key, and the
+person's client publishes a new encryption key with `custody: "self"`, and
+archives the shared one, only when their last grant to that service ends. Mail already encrypted to the
 shared key was readable by the service while the grant stood, and the service
 is to delete its copy of that key; the person cannot verify the deletion, and
 the client says so when it revokes. `aweb id grant list` shows the grant with
