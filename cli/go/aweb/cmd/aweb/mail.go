@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -273,21 +274,35 @@ const (
 // and their assertion is checked among the client's local checks, so every
 // local credential check runs before the team-key reconfirmation.
 func newMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse) (messaging, error) {
-	return buildMessagingClient(ctx, cmd, use, newTeamClient)
+	m, err := buildMessagingClient(ctx, cmd, use, newTeamClient)
+	return m.namingHeldPersons(cmd.ErrOrStderr(), "Note: "), err
+}
+
+// namingHeldPersons makes m say on w, before it sends an encrypted mail to a
+// person whose key a service holds, that this service can read the mail
+// (docs/e2e-messaging-contract.md, "Mail with a person").
+func (m messaging) namingHeldPersons(w io.Writer, prefix string) messaging {
+	if m.Client != nil {
+		m.Client.Client.SetHeldPersonNotice(func(recipient string) {
+			fmt.Fprintf(w, "%sthe service that holds %s's encryption key can read this mail.\n", prefix, recipient)
+		})
+	}
+	return m
 }
 
 // newContinuationClient is newMessagingClient for a command that continues
 // an existing conversation, which a rotated global identity may continue
 // signed by its current key alone (continuationTeamClient).
 func newContinuationClient(ctx context.Context, cmd *cobra.Command, use keyUse) (messaging, error) {
-	return buildMessagingClient(ctx, cmd, use, continuationTeamClient)
+	m, err := buildMessagingClient(ctx, cmd, use, continuationTeamClient)
+	return m.namingHeldPersons(cmd.ErrOrStderr(), "Note: "), err
 }
 
 func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, build func(context.Context, standinghome.Home, string, ...localCheck) (*aweb.Client, standinghome.Service, error)) (messaging, error) {
 	if p, err := actingPerson(cmd); err != nil {
 		return messaging{}, err
 	} else if p != nil {
-		return newPersonMessaging(ctx, cmd, p, use)
+		return newPersonMessaging(ctx, cmd, p)
 	}
 	home, err := selectedMessagingHome(cmd)
 	if err != nil {
@@ -327,7 +342,7 @@ func buildMessagingClient(ctx context.Context, cmd *cobra.Command, use keyUse, b
 
 // seatMessaging is the messaging client of a grant seat.
 func seatMessaging(c *aweb.Client, seat standinghome.GrantSeat, home standinghome.Home) messaging {
-	return messaging{Client: c, Service: seat.Service, Home: home, seatPerson: seatOfPerson(seat), parentStatus: &parentStatus{}}
+	return messaging{Client: c, Service: seat.Service, Home: home, seatPerson: seatOfPerson(seat), seatReadsOnly: seatReadsOnly(seat), parentStatus: &parentStatus{}}
 }
 
 // messaging is a team client with the home's keys set, the keys, nil when the
@@ -337,15 +352,20 @@ func seatMessaging(c *aweb.Client, seat standinghome.GrantSeat, home standinghom
 // client's member standing source, which signs through that session.
 type messaging struct {
 	*aweb.Client
-	Keys        *standinghome.EncryptionKey
-	Service     standinghome.Service
-	Home        standinghome.Home
-	person      *humanSigningSession
+	Keys    *standinghome.EncryptionKey
+	Service standinghome.Service
+	Home    standinghome.Home
+	person  *humanSigningSession
+	// personKeys are the person's derived encryption keys (person_keys.go).
+	personKeys  *personKeys
 	standing    *teamStandingSource
 	personCache *personIDCache
 	// seatPerson: the client is a grant seat whose subject is a person, so
 	// the reader of a thread is that person (seatOfPerson).
 	seatPerson bool
+	// seatReadsOnly: that seat names no custody, so it sends nothing
+	// (errReadingSeat).
+	seatReadsOnly bool
 	// parentStatus is the status evidence of this command's parent checks.
 	parentStatus *parentStatus
 }

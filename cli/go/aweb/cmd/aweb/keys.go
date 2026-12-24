@@ -16,6 +16,17 @@ import (
 	"github.com/awebai/aw/aweb/internal/standinghome"
 )
 
+// cannotEncrypt says why this client cannot encrypt a mail, or is empty when
+// it can. A person can: their key is derived when a mail needs it
+// (preparePersonKey), so the client holds none before. For them, and for a
+// seat that only reads for a person, prepareToEncrypt has the answer.
+func (c messaging) cannotEncrypt() string {
+	if c.person != nil || c.seatReadsOnly {
+		return ""
+	}
+	return c.Client.Client.E2EESendUnavailable()
+}
+
 // prepareToEncrypt makes the home's encryption key ready for a new encrypted
 // send and sets it on the client, as aw's ensureE2EEKeyReadyForSend does
 // (cli/go/cmd/aw/mail.go:675-690): prepareEncryptionKey in aw's
@@ -23,7 +34,10 @@ import (
 // key.
 func (c *messaging) prepareToEncrypt(ctx context.Context) error {
 	if c.person != nil {
-		return personPlaintextOnly()
+		return c.preparePersonKey(ctx)
+	}
+	if c.seatReadsOnly {
+		return errReadingSeat
 	}
 	if c.Home.State == standinghome.StateGrantSeat {
 		return usage("a grant seat encrypts through its resident's custody service, which aweb does not serve yet; send in plaintext, or from the resident's own standing home")
@@ -228,22 +242,49 @@ func (c *messaging) publishEncryptionKey(ctx context.Context, assertion *awid.En
 	if stableID := strings.TrimSpace(c.StableID()); stableID == "" {
 		skipped = append(skipped, "awid: local identity has no did:aw")
 	} else {
-		registry := awid.NewAWIDRegistryClient(nil, nil)
-		if err := registry.Resolver.TrustRegistryOrigin(c.Service.IdentityRegistry); err != nil {
+		registry, err := c.identityRegistry()
+		if err != nil {
 			return nil, nil, false, err
 		}
 		if ifNeeded && c.registryHasCurrentEncryptionKey(ctx, registry, stableID, assertion.EncryptionKeyID) {
 			registryCurrent = true
-		} else if err := registry.PublishEncryptionKey(ctx, c.Service.IdentityRegistry, stableID, assertion); err != nil {
-			return nil, nil, false, fmt.Errorf("publish encryption key to awid: %w", err)
+		} else if err := c.publishEncryptionKeyAtRegistry(ctx, registry, stableID, assertion); err != nil {
+			return nil, nil, false, err
 		} else {
 			published = append(published, "awid:"+c.Service.IdentityRegistry)
 		}
 	}
-	if _, err := c.Client.Client.PublishMyEncryptionKey(ctx, assertion); err != nil {
-		return nil, nil, false, fmt.Errorf("publish encryption key to aweb service: %w", err)
+	if err := c.publishEncryptionKeyAtService(ctx, assertion); err != nil {
+		return nil, nil, false, err
 	}
 	return append(published, "aweb-service"), skipped, registryCurrent, nil
+}
+
+// identityRegistry is the registry of the identity this client acts as,
+// where its encryption key is published and read.
+func (c *messaging) identityRegistry() (*awid.RegistryClient, error) {
+	registry := awid.NewAWIDRegistryClient(nil, nil)
+	if err := registry.Resolver.TrustRegistryOrigin(c.Service.IdentityRegistry); err != nil {
+		return nil, err
+	}
+	return registry, nil
+}
+
+// The two places an encryption key is published at: the identity's registry,
+// for stableID, and the home's service. An agent's key and a person's go the
+// same way.
+func (c *messaging) publishEncryptionKeyAtRegistry(ctx context.Context, registry *awid.RegistryClient, stableID string, assertion *awid.EncryptionKeyAssertion) error {
+	if err := registry.PublishEncryptionKey(ctx, c.Service.IdentityRegistry, stableID, assertion); err != nil {
+		return fmt.Errorf("publish encryption key to awid: %w", err)
+	}
+	return nil
+}
+
+func (c *messaging) publishEncryptionKeyAtService(ctx context.Context, assertion *awid.EncryptionKeyAssertion) error {
+	if _, err := c.Client.Client.PublishMyEncryptionKey(ctx, assertion); err != nil {
+		return fmt.Errorf("publish encryption key to aweb service: %w", err)
+	}
+	return nil
 }
 
 // renewEncryptionKey is aw's renewIdentityEncryptionAssertionWithBackoff

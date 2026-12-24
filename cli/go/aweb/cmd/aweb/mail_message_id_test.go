@@ -981,8 +981,8 @@ func TestMailSendUnderAMessageIDWhenTheStoredCopyCannotBeOpened(t *testing.T) {
 	holdsOnce(t, ctx, bob, conversation, id, 1)
 }
 
-// Sync sends into a thread only when it reads as plaintext. Where its
-// encryption cannot be told, `mail reply` and `mail send --conversation-id`
+// Sync sends into a thread as the thread is, which the service says. Where
+// its encryption cannot be told, `mail reply` and `mail send --conversation-id`
 // send plaintext with a notice; sync answers not_sent and sends nothing. The
 // service here is one of before the conversation's `encrypted` field, over a
 // thread longer than its page.
@@ -1005,7 +1005,7 @@ func TestMailSyncSendsNothingWhereReplyWouldSendPlaintextWithANotice(t *testing.
 	sends := len(proxy.sent())
 	line := send("untold")
 	proxy.set(func(p *idProxy) { p.long = false })
-	if said, _ := line["message"].(string); line["type"] != "error" || line["code"] != syncNotSent || !strings.Contains(said, "plaintext mode could not be verified") {
+	if said, _ := line["message"].(string); line["type"] != "error" || line["code"] != syncNotSent || !strings.Contains(said, "whether the conversation is encrypted could not be verified") {
 		t.Fatalf("a send into a thread that cannot be told was answered %v", line)
 	}
 	if got := len(proxy.sent()); got != sends {

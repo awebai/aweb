@@ -47,6 +47,12 @@ func seatOfPerson(seat standinghome.GrantSeat) bool {
 	return strings.TrimSpace(seat.Grant.Subject.Kind) == awconfig.GrantSubjectHuman
 }
 
+// seatReadsOnly reports whether the seat reads for a person and names no
+// custody that signs as them.
+func seatReadsOnly(seat standinghome.GrantSeat) bool {
+	return seatOfPerson(seat) && strings.TrimSpace(seat.Grant.Custody.SocketPath) == ""
+}
+
 // codeSendNeedsOwnClient is the code of a message that a person's reading seat
 // does not send: the seat holds no key of the person, so nothing is sent, and
 // the person sends from their own client (docs/mail-and-chat.md, "The same
@@ -99,7 +105,7 @@ func seatClientOf(ctx context.Context, seat standinghome.GrantSeat) (*aweb.Clien
 			}
 		}
 		c.SetPlainMessageSigner(custody)
-	} else if seatOfPerson(seat) {
+	} else if seatReadsOnly(seat) {
 		c.SetPlainMessageSigner(readingSeat{})
 	}
 	c.SetAddress(address)
