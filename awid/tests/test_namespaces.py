@@ -835,94 +835,6 @@ async def test_rotate_namespace_controller_rejects_when_dns_still_points_to_old_
 
 
 @pytest.mark.asyncio
-async def test_reverify_namespace_updates_controller_from_dns(
-    client,
-    awid_db_infra,
-    fake_redis,
-    controller_identity,
-    monkeypatch,
-):
-    old_signing_key, old_controller_did = controller_identity
-    domain = "reverify.example"
-    await _register_namespace(client, old_signing_key, old_controller_did, domain)
-
-    new_signing_key, new_public_key = generate_keypair()
-    new_controller_did = did_from_public_key(new_public_key)
-
-    async def _rotated_domain_verifier(queried_domain: str) -> DomainAuthority:
-        return DomainAuthority(
-            controller_did=new_controller_did,
-            registry_url="https://api.awid.ai",
-            dns_name=f"_awid.{queried_domain}",
-        )
-
-    logged: list[tuple[str, tuple[object, ...]]] = []
-
-    def _capture_warning(message: str, *args) -> None:
-        logged.append((message, args))
-
-    monkeypatch.setattr(
-        dns_namespace_reverify_routes.logger, "warning", _capture_warning
-    )
-
-    app = create_app(db_infra=awid_db_infra, redis=fake_redis)
-    app.dependency_overrides[get_domain_verifier] = lambda: _rotated_domain_verifier
-    async with app.router.lifespan_context(app):
-        transport = ASGITransport(app=app)
-        async with AsyncClient(
-            transport=transport, base_url="http://testserver"
-        ) as recovery_client:
-            resp = await recovery_client.post(f"/v1/namespaces/{domain}/reverify")
-            assert resp.status_code == 200, resp.text
-            body = resp.json()
-            assert body["controller_did"] == new_controller_did
-            assert body["old_controller_did"] == old_controller_did
-            assert body["new_controller_did"] == new_controller_did
-            assert body["verification_status"] == "verified"
-
-            team_signing_key, team_pub = generate_keypair()
-            team_did_key = did_from_public_key(team_pub)
-            old_auth = controller_auth(
-                old_signing_key,
-                domain=domain,
-                operation="create_team",
-                team_did_key=team_did_key,
-                name="backend",
-            )
-            old_resp = await recovery_client.post(
-                f"/v1/namespaces/{domain}/teams",
-                json={"name": "backend", "team_did_key": team_did_key},
-                auth=old_auth,
-            )
-            assert old_resp.status_code == 403
-            assert (
-                old_resp.json()["detail"]
-                == "Only the namespace controller can manage teams"
-            )
-
-            new_auth = controller_auth(
-                new_signing_key,
-                domain=domain,
-                operation="create_team",
-                team_did_key=team_did_key,
-                name="backend",
-            )
-            new_resp = await recovery_client.post(
-                f"/v1/namespaces/{domain}/teams",
-                json={"name": "backend", "team_did_key": team_did_key},
-                auth=new_auth,
-            )
-            assert new_resp.status_code == 200, new_resp.text
-
-    assert logged == [
-        (
-            "Namespace controller rotated: domain=%s old_controller_did=%s new_controller_did=%s",
-            (domain, old_controller_did, new_controller_did),
-        )
-    ]
-
-
-@pytest.mark.asyncio
 async def test_reverify_namespace_matching_dns_refreshes_without_rotation(
     client,
     awid_db_infra,
@@ -961,8 +873,6 @@ async def test_reverify_namespace_matching_dns_refreshes_without_rotation(
             assert resp.status_code == 200, resp.text
             body = resp.json()
             assert body["controller_did"] == controller_did
-            assert body["old_controller_did"] == controller_did
-            assert body["new_controller_did"] == controller_did
             assert body["verification_status"] == "verified"
             assert body["last_verified_at"] != "2026-04-01T00:00:00+00:00"
 
@@ -1030,8 +940,6 @@ async def test_reverify_child_namespace_inherits_parent_dns_authority(
             assert resp.status_code == 200, resp.text
             body = resp.json()
             assert body["controller_did"] == child_controller_did
-            assert body["old_controller_did"] == child_controller_did
-            assert body["new_controller_did"] == child_controller_did
             assert body["verification_status"] == "verified"
 
 
@@ -1092,7 +1000,7 @@ async def test_reverify_namespace_missing_returns_404(client):
 
 
 @pytest.mark.asyncio
-async def test_stale_address_verification_updates_controller_instead_of_revoking(
+async def test_a_stale_address_write_records_that_dns_names_another_controller(
     client,
     awid_db_infra,
     fake_redis,
@@ -1113,7 +1021,7 @@ async def test_stale_address_verification_updates_controller_instead_of_revoking
         domain,
     )
 
-    new_signing_key, new_public_key = generate_keypair()
+    _, new_public_key = generate_keypair()
     new_controller_did = did_from_public_key(new_public_key)
 
     async def _rotated_domain_verifier(queried_domain: str) -> DomainAuthority:
@@ -1157,30 +1065,23 @@ async def test_stale_address_verification_updates_controller_instead_of_revoking
                 },
                 auth=old_auth,
             )
-            assert old_resp.status_code == 403
-            assert (
-                old_resp.json()["detail"]
-                == "Only the namespace controller can manage addresses"
-            )
-
-            new_address = await _register_address(
-                address_client, new_signing_key, new_controller_did, domain, "alice"
-            )
-            assert new_address["name"] == "alice"
+            assert old_resp.status_code == 409
+            assert old_resp.json()["detail"]["code"] == "controller_replaced_in_dns"
 
     row = await db.fetch_one(
         """
-        SELECT controller_did, verification_status
+        SELECT controller_did, dns_controller_did, verification_status
         FROM {{tables.dns_namespaces}}
         WHERE domain = $1
         """,
         domain,
     )
-    assert row["controller_did"] == new_controller_did
+    assert row["controller_did"] == old_controller_did
+    assert row["dns_controller_did"] == new_controller_did
     assert row["verification_status"] == "verified"
     assert logged == [
         (
-            "Namespace controller rotated: domain=%s old_controller_did=%s new_controller_did=%s",
+            "DNS names another namespace controller: domain=%s controller_did=%s dns_controller_did=%s",
             (domain, old_controller_did, new_controller_did),
         )
     ]

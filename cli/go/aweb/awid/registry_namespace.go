@@ -95,18 +95,6 @@ type conditionalAddressDeleteRequest struct {
 	ExpectedCurrentDIDKey string `json:"expected_current_did_key"`
 }
 
-// NamespaceReverifyResult reports a namespace DNS recheck and any controller change.
-type NamespaceReverifyResult struct {
-	NamespaceID        string `json:"namespace_id"`
-	Domain             string `json:"domain"`
-	ControllerDID      string `json:"controller_did,omitempty"`
-	VerificationStatus string `json:"verification_status"`
-	LastVerifiedAt     string `json:"last_verified_at,omitempty"`
-	CreatedAt          string `json:"created_at"`
-	OldControllerDID   string `json:"old_controller_did,omitempty"`
-	NewControllerDID   string `json:"new_controller_did,omitempty"`
-}
-
 // GetNamespaceAddress discovers the namespace registry and returns its address record and URL.
 func (c *RegistryClient) GetNamespaceAddress(ctx context.Context, domain, name string) (*RegistryAddress, string, error) {
 	registryURL, err := c.DiscoverRegistry(ctx, domain)
@@ -337,32 +325,6 @@ func (c *RegistryClient) DeleteNamespaceAt(
 		KeySigner(controllerSigningKey), nil,
 		nil,
 	)
-}
-
-// ReverifyNamespaceAt asks the selected registry to recheck namespace DNS authority.
-func (c *RegistryClient) ReverifyNamespaceAt(
-	ctx context.Context,
-	registryURL string,
-	domain string,
-) (*NamespaceReverifyResult, error) {
-	domain = canonicalizeDomain(domain)
-	if domain == "" {
-		return nil, fmt.Errorf("domain is required")
-	}
-
-	var out NamespaceReverifyResult
-	if err := c.requestJSON(
-		ctx,
-		http.MethodPost,
-		registryURL,
-		"/v1/namespaces/"+urlPathEscape(domain)+"/reverify",
-		nil,
-		nil,
-		&out,
-	); err != nil {
-		return nil, err
-	}
-	return &out, nil
 }
 
 // RegisterAddress discovers the registry and signs an address binding to a stable identity and current key.

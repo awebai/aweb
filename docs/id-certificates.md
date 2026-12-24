@@ -326,15 +326,26 @@ after deletion, or an explicit controller-key change authorized by exact DNS
 or a verified parent registration/recovery signature. Same-key observations
 never open, replace or retire an epoch: reverify, address-read verification,
 inherited answers, failed DNS and unverified DNS change only current authority
-availability. Reverify cannot install a different ID-tree epoch key: a disagreement
-with the epoch makes authority unavailable under §2, not replaced. The released
-reverify behavior continues to update dns_namespaces.controller_did from exact
-DNS; inherited answers retain the row's key. Address and namespace-level team
-operations keep using that stored row key, while existing team certificates
-still use their own team key. ID-tree status and ID-certificate registration
-require the stored row and open epoch keys to agree with exact DNS or the
-parent-authorized delegation under independently discovered inherited DNS.
-Otherwise they are unavailable/evidence_unavailable. No new current status is issued during
+availability. The stored controller and the open epoch's key are one value with
+one set of writers: first registration, the new key's signed PUT with exact DNS
+or parent authorization (`replaced`), and the previous key's signed rotation
+(`rotated`), each writing the row and the epoch in one transaction under the
+namespace lock. Reverify is unsigned and writes neither. It records in
+`dns_controller_did` the key that exact DNS names while that is not the stored
+controller, and clears it when they agree; an inherited answer says nothing
+against the stored key.
+
+While DNS names another key, controller authority is unavailable for every write
+a namespace's controller signs: addresses, teams, the namespace itself and the
+authorization of a child, as well as the ID tree. The stored controller is
+refused with 409 `controller_replaced_in_dns`, and the key that DNS names is not
+yet the controller, so it is refused too, until it signs the PUT. If DNS is put
+back, the next such write reads it and is taken. Reads do not change: the
+namespace's addresses still resolve, and existing team certificates still use
+their own team key. ID-tree status and ID-certificate registration require the
+open epoch's key to agree with exact DNS or the parent-authorized delegation
+under independently discovered inherited DNS. Otherwise they are
+unavailable/evidence_unavailable. No new current status is issued during
 that disagreement; existing caches retain their normal freshness bounds. When
 the same exact key returns after an unavailable interval, its epoch continues.
 A DNS timeout, missing nameservers or another resolver failure returns retryable
@@ -343,6 +354,7 @@ HTTP 503 `dns_unavailable` on status, registration and revocation, with
 or malformed record, an unproven root and a missing epoch continue to return
 `evidence_unavailable` when root authority is required.
 
+DNS says who may be controller; only a signature says that key's holder is acting.
 Publishing another party's public key without holding it grants no authority.
 Delete then re-register is different because deletion is an explicit act.
 
@@ -403,8 +415,7 @@ This preserves earlier registrations while changing the current root key.
 The released `PUT /v1/namespaces/{domain}` is still the new-key-only recovery
 path (`operation="rotate_controller"`, body `{new_controller_did}`). It never
 establishes rotated continuity. With exact DNS proof on this request, compare
-the requested key against the open EPOCH key, even if reverify has already
-updated the stored row: a different key opens replaced, the same epoch key is
+the requested key against the open EPOCH key: a different key opens replaced, the same epoch key is
 an epoch no-op, and no epoch yet opens epoch 1, replaced. A PUT authorized only
 by verified parent authorization establishes the same replaced epoch for the
 child. Skip-DNS may still update the stored controller under its released
@@ -438,8 +449,7 @@ epochs, IDs, teams and addresses. A reused old parent key cannot revive a
 withdrawn witness. Namespace deletion also withdraws its outgoing witnesses.
 Same-key PUT retries do not withdraw children restored after recovery, and
 same-key first enrollment keeps witnesses already bound to that key. Recovery
-compares the requested key with the open epoch, even if reverify already moved
-the stored row. An exact-TXT child remains independently verifiable without
+compares the requested key with the open epoch. An exact-TXT child remains independently verifiable without
 the delegation. DNS observation alone never approves or permanently withdraws
 children. Existing evidence retains its normal freshness bounds.
 

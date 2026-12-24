@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer
 
 from awid.dns_verify import DomainVerifier
+from awid_service.controller_authority import require_undisputed_controller
 from awid_service.deps import get_db, get_domain_verifier
 from awid.dns_verify import DnsVerificationError
 from awid.pagination import encode_cursor, validate_pagination_params
@@ -47,6 +48,7 @@ from awid_service.namespace_epochs import (
 )
 from awid_service.routes.dns_namespace_reverify import (
     is_reserved_local_domain,
+    recheck_disputed_controller,
     reverify_namespace_row,
 )
 
@@ -118,7 +120,7 @@ async def _verify_controller_rotation_signature(
 
 async def _find_parent_namespace(db, *, domain: str, lock_for_share: bool = False):
     query = """
-        SELECT namespace_id, domain, controller_did
+        SELECT namespace_id, domain, controller_did, dns_controller_did
         FROM {{tables.dns_namespaces}}
         WHERE deleted_at IS NULL
           AND verification_status = 'verified'
@@ -288,6 +290,8 @@ class NamespaceResponse(BaseModel):
     namespace_id: str
     domain: str
     controller_did: str | None = None
+    # The key DNS names, while it is not controller_did.
+    dns_controller_did: str | None = None
     verification_status: str
     default_delivery_origin: str | None = None
     last_verified_at: Optional[str] = None
@@ -298,16 +302,13 @@ class NamespaceResponse(BaseModel):
     @model_serializer(mode="wrap")
     def serialize(self, handler):
         result = handler(self)
+        if self.dns_controller_did is None:
+            result.pop("dns_controller_did", None)
         if self.delegation is None:
             result.pop("delegation", None)
         if self.organisation_record is None:
             result.pop("organisation_record", None)
         return result
-
-
-class NamespaceReverifyResponse(NamespaceResponse):
-    old_controller_did: str | None = None
-    new_controller_did: str | None = None
 
 
 class NamespaceListResponse(BaseModel):
@@ -413,8 +414,9 @@ async def register_namespace(
                 raise HTTPException(
                     status_code=401, detail="Invalid parent authorization"
                 )
+            require_undisputed_controller(parent_namespace, parent_namespace["domain"])
         existing = await tx.fetch_one(
-            """SELECT namespace_id, domain, controller_did, verification_status,
+            """SELECT namespace_id, domain, controller_did, dns_controller_did, verification_status,
                       default_delivery_origin, last_verified_at, created_at, parent_domain, parent_controller_key
                FROM {{tables.dns_namespaces}} WHERE domain = $1 AND deleted_at IS NULL
                FOR UPDATE""",
@@ -489,7 +491,7 @@ async def register_namespace(
 
 @router.post(
     "/{domain}/reverify",
-    response_model=NamespaceReverifyResponse,
+    response_model=NamespaceResponse,
     dependencies=[
         Depends(rate_limit_dep("namespace_reverify", allow_trusted_service=True))
     ],
@@ -498,13 +500,13 @@ async def reverify_namespace(
     domain: str,
     db_infra=Depends(get_db),
     verify_domain: DomainVerifier = Depends(get_domain_verifier),
-) -> NamespaceReverifyResponse:
-    """Reverify namespace control from live DNS and refresh stored authority."""
+) -> NamespaceResponse:
+    """Record what DNS says now; the controller and its epochs do not change."""
     db = db_infra.get_manager("aweb")
     domain = _validate_domain(domain)
     ns_row = await db.fetch_one(
         """
-        SELECT namespace_id, domain, controller_did, verification_status,
+        SELECT namespace_id, domain, controller_did, dns_controller_did, verification_status,
                default_delivery_origin, last_verified_at, created_at, parent_domain, parent_controller_key
         FROM {{tables.dns_namespaces}}
         WHERE domain = $1 AND deleted_at IS NULL
@@ -514,7 +516,7 @@ async def reverify_namespace(
     if ns_row is None:
         raise HTTPException(status_code=404, detail="Namespace not found")
 
-    result = await reverify_namespace_row(
+    row = await reverify_namespace_row(
         db,
         ns_row,
         domain=domain,
@@ -522,7 +524,7 @@ async def reverify_namespace(
         allow_local_bypass=False,
         dns_failure_status=422,
     )
-    return _namespace_reverify_response(result)
+    return _namespace_response(row)
 
 
 @router.get(
@@ -536,7 +538,7 @@ async def get_namespace(domain: str, db_infra=Depends(get_db)) -> NamespaceRespo
     domain = _validate_domain(domain)
     row = await db.fetch_one(
         """
-        SELECT namespace_id, domain, controller_did, verification_status,
+        SELECT namespace_id, domain, controller_did, dns_controller_did, verification_status,
                default_delivery_origin, last_verified_at, created_at, parent_domain, parent_controller_key,
                organisation_record
         FROM {{tables.dns_namespaces}}
@@ -553,7 +555,8 @@ async def get_namespace(domain: str, db_infra=Depends(get_db)) -> NamespaceRespo
     "/{domain}",
     response_model=NamespaceResponse,
     dependencies=[
-        Depends(rate_limit_dep("namespace_update", allow_trusted_service=True))
+        Depends(rate_limit_dep("namespace_update", allow_trusted_service=True)),
+        Depends(recheck_disputed_controller),
     ],
 )
 async def update_namespace(
@@ -599,7 +602,7 @@ async def update_namespace(
         async with db.transaction() as tx:
             existing = await tx.fetch_one(
                 """
-                SELECT namespace_id, controller_did, parent_domain, parent_controller_key, organisation_record
+                SELECT namespace_id, controller_did, dns_controller_did, parent_domain, parent_controller_key, organisation_record
                 FROM {{tables.dns_namespaces}}
                 WHERE domain = $1 AND deleted_at IS NULL
                 FOR UPDATE
@@ -613,6 +616,7 @@ async def update_namespace(
                     status_code=403,
                     detail="Only the namespace controller can update namespace metadata",
                 )
+            require_undisputed_controller(existing, domain)
             await charge(f"namespace:{domain}")
             if sets_record:
                 _verify_record_for_update(
@@ -633,7 +637,7 @@ async def update_namespace(
                 SET default_delivery_origin = CASE WHEN $3 THEN $2 ELSE default_delivery_origin END,
                     organisation_record = CASE WHEN $5 THEN $4::jsonb ELSE organisation_record END
                 WHERE namespace_id = $1 AND deleted_at IS NULL
-                RETURNING namespace_id, domain, controller_did, verification_status,
+                RETURNING namespace_id, domain, controller_did, dns_controller_did, verification_status,
                           default_delivery_origin, last_verified_at, created_at, parent_domain, parent_controller_key,
                           organisation_record
                 """,
@@ -726,6 +730,9 @@ async def rotate_namespace_controller(
                     raise HTTPException(
                         status_code=401, detail="Invalid parent authorization"
                     )
+                require_undisputed_controller(
+                    parent_namespace, parent_namespace["domain"]
+                )
 
             existing = await tx.fetch_one(
                 """
@@ -747,10 +754,11 @@ async def rotate_namespace_controller(
                 """
                 UPDATE {{tables.dns_namespaces}}
                 SET controller_did = $2,
+                    dns_controller_did = NULL,
                     verification_status = 'verified',
                     last_verified_at = $3
                 WHERE domain = $1 AND deleted_at IS NULL
-                RETURNING namespace_id, domain, controller_did, verification_status,
+                RETURNING namespace_id, domain, controller_did, dns_controller_did, verification_status,
                           default_delivery_origin, last_verified_at, created_at, parent_domain, parent_controller_key
                 """,
                 domain,
@@ -763,8 +771,8 @@ async def rotate_namespace_controller(
                 proves_root(dns_authority, new_controller_did)
                 or parent_namespace is not None
             ):
-                # Recovery compares against the open epoch, not the stored row,
-                # which reverify may already have moved to this key.
+                # Recovery compares against the open epoch: a row older than
+                # awid-service 0.5.45 may hold a controller that reverify moved.
                 epoch = await open_epoch_of(tx, domain, for_update=True)
                 previous_key = (
                     epoch["did_key"]
@@ -863,10 +871,11 @@ async def rotate_namespace_with_previous_key(
                 """
                 UPDATE {{tables.dns_namespaces}}
                 SET controller_did = $2,
+                    dns_controller_did = NULL,
                     verification_status = 'verified',
                     last_verified_at = $3
                 WHERE domain = $1 AND deleted_at IS NULL
-                RETURNING namespace_id, domain, controller_did, verification_status,
+                RETURNING namespace_id, domain, controller_did, dns_controller_did, verification_status,
                           default_delivery_origin, last_verified_at, created_at, parent_domain, parent_controller_key
                 """,
                 domain,
@@ -946,7 +955,7 @@ async def list_namespaces(
     params.append(validated_limit + 1)
     query = (
         """
-        SELECT namespace_id, domain, controller_did, verification_status,
+        SELECT namespace_id, domain, controller_did, dns_controller_did, verification_status,
                default_delivery_origin, last_verified_at, created_at, parent_domain, parent_controller_key
         FROM {{tables.dns_namespaces}}
         WHERE """
@@ -978,7 +987,8 @@ async def list_namespaces(
 @router.delete(
     "/{domain}",
     dependencies=[
-        Depends(rate_limit_dep("namespace_delete", allow_trusted_service=True))
+        Depends(rate_limit_dep("namespace_delete", allow_trusted_service=True)),
+        Depends(recheck_disputed_controller),
     ],
 )
 async def delete_namespace(
@@ -1003,7 +1013,7 @@ async def delete_namespace(
             await tx.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
             row = await tx.fetch_one(
                 """
-                SELECT namespace_id, controller_did, parent_domain, parent_controller_key
+                SELECT namespace_id, controller_did, dns_controller_did, parent_domain, parent_controller_key
                 FROM {{tables.dns_namespaces}}
                 WHERE domain = $1 AND deleted_at IS NULL
                 FOR UPDATE
@@ -1018,6 +1028,7 @@ async def delete_namespace(
                     status_code=403,
                     detail="Only the namespace controller can delete",
                 )
+            require_undisputed_controller(row, domain)
             await charge(f"namespace:{domain}")
 
             active_cert = await tx.fetch_one(
@@ -1126,6 +1137,7 @@ def _namespace_response(row) -> NamespaceResponse:
         namespace_id=str(row["namespace_id"]),
         domain=row["domain"],
         controller_did=row["controller_did"],
+        dns_controller_did=row.get("dns_controller_did"),
         verification_status=row["verification_status"],
         default_delivery_origin=row.get("default_delivery_origin"),
         last_verified_at=row["last_verified_at"].isoformat()
@@ -1134,19 +1146,4 @@ def _namespace_response(row) -> NamespaceResponse:
         created_at=row["created_at"].isoformat(),
         delegation=delegation_of(row),
         organisation_record=_stored_record(row.get("organisation_record")),
-    )
-
-
-def _namespace_reverify_response(result) -> NamespaceReverifyResponse:
-    response = _namespace_response(result.row)
-    return NamespaceReverifyResponse(
-        namespace_id=response.namespace_id,
-        domain=response.domain,
-        controller_did=response.controller_did,
-        verification_status=response.verification_status,
-        default_delivery_origin=response.default_delivery_origin,
-        last_verified_at=response.last_verified_at,
-        created_at=response.created_at,
-        old_controller_did=result.old_controller_did,
-        new_controller_did=result.new_controller_did,
     )

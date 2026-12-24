@@ -11082,6 +11082,8 @@
       },
       "expected": {
         "accepted": true,
+        "stored_controller": "did:key:z6Mkon3Necd6NkkyfoGoHxid2znGc59LU3K7mubaRcFbLfLX",
+        "dns_controller": "did:key:z6Mko9hTggMwjSTEaJaPUfE6tqcy2xvU6BnNq3e3o8qVBiyH",
         "epoch_writes": 0,
         "open_epoch_seq": 1,
         "current_authority": "unavailable",
@@ -11332,13 +11334,14 @@
       }
     },
     {
-      "name": "namespace-reverify-row-change-then-exact-put-opens-replaced",
+      "name": "namespace-reverify-then-exact-put-opens-replaced",
       "action": "replace_namespace",
       "input": {
         "method": "PUT",
         "path": "/v1/namespaces/example.com",
         "operation": "rotate_controller",
-        "stored_controller_after_reverify": "did:key:z6Mko9hTggMwjSTEaJaPUfE6tqcy2xvU6BnNq3e3o8qVBiyH",
+        "stored_controller": "did:key:z6Mkon3Necd6NkkyfoGoHxid2znGc59LU3K7mubaRcFbLfLX",
+        "dns_controller": "did:key:z6Mko9hTggMwjSTEaJaPUfE6tqcy2xvU6BnNq3e3o8qVBiyH",
         "new_controller": "did:key:z6Mko9hTggMwjSTEaJaPUfE6tqcy2xvU6BnNq3e3o8qVBiyH",
         "new_key_proof": true,
         "exact_dns_key": "did:key:z6Mko9hTggMwjSTEaJaPUfE6tqcy2xvU6BnNq3e3o8qVBiyH",

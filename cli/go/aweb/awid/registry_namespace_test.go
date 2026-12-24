@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -601,77 +600,6 @@ func TestDeleteNamespaceAtRequiresControllerSigningKey(t *testing.T) {
 		"",
 	)
 	if err == nil || !strings.Contains(err.Error(), "controller signing key is required") {
-		t.Fatalf("err=%v", err)
-	}
-}
-
-func TestReverifyNamespaceAtPostsWithoutAuth(t *testing.T) {
-	t.Parallel()
-
-	oldControllerDID := "did:key:z6Mkoldcontroller"
-	newControllerDID := "did:key:z6Mknewcontroller"
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/namespaces/acme.com/reverify" {
-			t.Fatalf("path=%s", r.URL.Path)
-		}
-		if r.Method != http.MethodPost {
-			t.Fatalf("method=%s", r.Method)
-		}
-		if auth := strings.TrimSpace(r.Header.Get("Authorization")); auth != "" {
-			t.Fatalf("unexpected Authorization header %q", auth)
-		}
-		if timestamp := strings.TrimSpace(r.Header.Get("X-AWEB-Timestamp")); timestamp != "" {
-			t.Fatalf("unexpected X-AWEB-Timestamp header %q", timestamp)
-		}
-		if body, err := io.ReadAll(r.Body); err != nil {
-			t.Fatalf("read body: %v", err)
-		} else if strings.TrimSpace(string(body)) != "" {
-			t.Fatalf("expected empty body, got %q", string(body))
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"namespace_id":        "ns-1",
-			"domain":              "acme.com",
-			"controller_did":      newControllerDID,
-			"verification_status": "verified",
-			"created_at":          "2026-04-15T00:00:00Z",
-			"last_verified_at":    "2026-04-15T00:00:00Z",
-			"old_controller_did":  oldControllerDID,
-			"new_controller_did":  newControllerDID,
-		})
-	}))
-	t.Cleanup(server.Close)
-
-	client := NewAWIDRegistryClient(server.Client(), nil)
-	routeUntrustedRegistriesToInjectedClient(client)
-	result, err := client.ReverifyNamespaceAt(
-		context.Background(),
-		server.URL,
-		"acme.com",
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if result.ControllerDID != newControllerDID {
-		t.Fatalf("controller_did=%s want %s", result.ControllerDID, newControllerDID)
-	}
-	if result.OldControllerDID != oldControllerDID {
-		t.Fatalf("old_controller_did=%s want %s", result.OldControllerDID, oldControllerDID)
-	}
-	if result.NewControllerDID != newControllerDID {
-		t.Fatalf("new_controller_did=%s want %s", result.NewControllerDID, newControllerDID)
-	}
-}
-
-func TestReverifyNamespaceAtRequiresDomain(t *testing.T) {
-	t.Parallel()
-
-	client := NewAWIDRegistryClient(http.DefaultClient, nil)
-	_, err := client.ReverifyNamespaceAt(
-		context.Background(),
-		"https://registry.example.com",
-		"",
-	)
-	if err == nil || !strings.Contains(err.Error(), "domain is required") {
 		t.Fatalf("err=%v", err)
 	}
 }
