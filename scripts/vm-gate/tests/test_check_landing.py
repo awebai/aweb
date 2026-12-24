@@ -258,9 +258,16 @@ class CheckLandingTests(unittest.TestCase):
         self.assertEqual(unlisted.stdout.splitlines()[2:], [gone, kept])
 
         ordered = tooling / "frozen-aw-ordered-changes.txt"
-        ordered.write_text(f"# reason\n{blob} {kept}\ndeleted {gone}\n")
+        ordered.write_text(f"# reason\n100644 {blob} {kept}\ndeleted {gone}\n")
         listed = run()
         self.assertEqual(listed.returncode, 0, listed.stdout + listed.stderr)
+
+        (self.origin / kept).chmod(0o755)
+        self.commit("README.md", "Mode-only change.\n")
+        mode_only = run()
+        self.assertEqual(mode_only.returncode, 1, mode_only.stdout + mode_only.stderr)
+        self.assertEqual(mode_only.stdout.splitlines()[2:], [kept])
+        (self.origin / kept).chmod(0o644)
 
         self.commit(kept, "package main\n\n// a later edit\n")
         self.commit(gone, "package main\n\n// back\n")

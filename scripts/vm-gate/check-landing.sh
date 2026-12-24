@@ -34,13 +34,15 @@ frozen_diff() {
 }
 
 # A frozen path may differ from the base only as frozen-aw-ordered-changes.txt
-# records it: at exactly that blob, or deleted.
+# records it: with exactly that mode and blob, or deleted.
 ordered_change() {
     ordered="$(CDPATH= cd -P "$(dirname "$0")" && pwd)/frozen-aw-ordered-changes.txt"
     [ -f "$ordered" ] || return 1
-    state=$(git -C "$repo" rev-parse -q --verify "$commit:$1" 2>/dev/null) || state=deleted
-    awk -v state="$state" -v path="$1" '
-        $1 == state && substr($0, length($1) + 2) == path { hit = 1 }
+    entry=$(git -C "$repo" ls-tree "$commit" -- "$1") ||
+        fail "cannot read $1 in $commit"
+    state=$(printf '%s\n' "$entry" | awk -F '\t' 'NR == 1 && $0 != "" { split($1, f, " "); print f[1] " " f[3] }')
+    awk -v state="${state:-deleted}" -v path="$1" '
+        index($0, state " ") == 1 && substr($0, length(state) + 2) == path { hit = 1 }
         END { exit !hit }
     ' "$ordered"
 }
