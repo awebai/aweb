@@ -23,6 +23,7 @@ on:
       - "scripts/install-aweb.sh"
       - "scripts/test-install-aweb.mjs"
       - "scripts/test-aweb-install-pin.mjs"
+      - "scripts/pinned-script.mjs"
       - "scripts/aweb-release-verify.cjs"
       - "scripts/aweb-release-manifest.mjs"
       - "scripts/aweb-release-pins.json"
