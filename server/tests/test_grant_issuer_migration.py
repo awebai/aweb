@@ -16,8 +16,8 @@ TEAM = "backend:grant-issuer.example"
 
 
 async def _grant(db, subject, issuer):
-    # unreachable-state: a grant row as a server before 026 could store it.
     grant, now = uuid4(), datetime.now(timezone.utc)
+    # unreachable-state: a grant row as a server before 026 could store it.
     await db.execute(
         "INSERT INTO {{tables.identity_session_grants}} (grant_id, team_id, "
         "subject_agent_id, grant_did_key, scopes, issued_by_certificate_id, "
@@ -52,12 +52,14 @@ async def test_026_ends_grants_with_no_issuer_and_refuses_new_ones(
             await AsyncMigrationManager(
                 db, migrations_path=str(path), module_name=module
             ).apply_pending_migrations()
+        # unreachable-state: the team of a database still at 025, which no route serves.
         await db.execute(
             "INSERT INTO {{tables.teams}} (team_id, namespace, team_name, team_did_key) "
             "VALUES ($1, 'grant-issuer.example', 'backend', $2)",
             TEAM,
             named_did_key("team"),
         )
+        # unreachable-state: the grants' subject in a database still at 025.
         subject = await db.fetch_value(
             "INSERT INTO {{tables.agents}} (team_id, did_key, alias, identity_scope, "
             "inbound_mode, name_prefix) VALUES ($1, $2, 'alice', 'local', 'open', 'alice') "
