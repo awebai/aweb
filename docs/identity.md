@@ -1084,6 +1084,50 @@ The server's mint is otherwise unchanged: it already takes the session public
 key from the minting member and applies the same live registry check to any
 member kind.
 
+**For a person whose key the service holds**
+
+The service reads for a held person under the same kind of grant, so a
+dashboard has one way to read for both kinds of person
+([trust model](trust-model.md#a-person-whose-key-a-service-holds)). What
+differs is who mints and what the grant may post.
+
+- **Custody mints, at sign-in.** There is no code and no client of the
+  person's. When the person signs in to their own account, custody signs the
+  mint with the person's key, once for each team they read. The sign-in is
+  the person's act and is recorded as one. No job, administrator or other
+  account causes a mint.
+- **It ends with the session.** The grant has a finite expiry, no later than
+  the session can last, and never `never`. At sign-out the service discards
+  the session key and revokes the grant.
+- **Scopes.** Those above, and `mail.send`. The session key uses `mail.send`
+  for one thing: to post a mail that custody built and signed with the
+  person's key for one recorded act. An own-key person's grant has no
+  `mail.send`.
+- **The server's rule for a person's grant.** Under a grant whose subject is a
+  verified person, the server refuses a mail that does not carry a signature
+  under that person's current key, and refuses a draft. So a session key can
+  post only what the person's key signed, and can put nothing else in the
+  person's name. The rule covers every person's grant, in either custody. A
+  person with their own key who mints a grant with `mail.send` and sends from
+  the grant home is therefore refused unless their mail is signed through
+  their resident custody (above); without it they send from their own home.
+- **The rule comes first.** A server announces that it enforces the rule in
+  its messaging capabilities. A service mints a held person's grant with
+  `mail.send` only against a server that announces it, and otherwise mints
+  the reading scopes alone and takes no act for that person.
+- **Encryption.** No key is published and none is shared with the session:
+  the person's key already says `custody: "hosted_custodial"`, and it stays
+  in custody. Custody opens each encrypted mail for the person's live session
+  ([trust model](trust-model.md#a-person-whose-key-a-service-holds)). This
+  differs from the grant of a person with their own key, who chose a key to
+  share for the grant and ends the sharing by revoking it.
+- **Membership and senders.** A request under a grant carries no certificate,
+  and the registry knows no grant. So a client that reads under a grant takes
+  two facts from the team's server instead of the registry: that the person
+  is still a member (a grant ends with the certificate that issued it), and
+  whether a sender is a member of the team (the roster and the keyed member
+  lookups answer any grant).
+
 ## User-data signatures
 
 `aw id sign` injects its timestamp into the caller's JSON object, canonicalizes
