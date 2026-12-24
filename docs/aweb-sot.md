@@ -495,11 +495,12 @@ aweb has three authentication classes:
   `coord.read`, `coord.write`, `presence.write`, `contacts.read`,
   `contacts.write`; `GET /v1/agents`, `GET /v1/agents/by-alias/{alias}` and
   `GET /v1/agents/by-did/{did}` are allowed for recipient resolution).
-  Everything else — including minting or revoking grants, session leases,
-  and team lifecycle — is refused. Actions resolve
+  Everything else — including minting grants, revoking another grant, session
+  leases, and team lifecycle — is refused. Actions resolve
   to the subject identity for attribution and carry typed grant provenance;
   `certificate_id` is not overloaded with grant ids. Grants are minted and
-  revoked only under team-certificate auth via `/v1/identity-grants`.
+  revoked under team-certificate auth via `/v1/identity-grants`; a grant can
+  also [revoke itself](identity.md).
 
 ```
 Authorization: DIDKey <did:key:z6Mk...> <base64-signature>

@@ -126,6 +126,16 @@ const (
 	homeOpened = " has no _awid record\n"
 )
 
+// dnsAnswered fails the test, by its cause, when a released client asked the
+// DNS for a test's domain and got no answer: no record is what these tests
+// read, and a failed lookup is not that.
+func dnsAnswered(t *testing.T, said []byte) {
+	t.Helper()
+	if strings.Contains(string(said), "lookup _awid.") && !strings.Contains(string(said), "has no _awid record") {
+		t.Fatalf("this test needs the DNS, which a released client asks for the domain of an ID, and the DNS did not answer: %s", strings.TrimSpace(string(said)))
+	}
+}
+
 // releasedClientOpened runs the released client's `who` on the home in root
 // and reports whether it opened it, with what it said. It opened the home
 // only when it ran and went on to look up the domain of the ID the home
@@ -136,6 +146,7 @@ func releasedClientOpened(t *testing.T, client, root string) (bool, string) {
 	command := exec.Command(client, "who", "--identity-home", root)
 	command.Env = []string{"HOME=" + t.TempDir(), "PATH=/usr/bin:/bin"}
 	said, err := command.CombinedOutput()
+	dnsAnswered(t, said)
 	var ended *exec.ExitError
 	ran := errors.As(err, &ended) && ended.ExitCode() == 2
 	return ran && strings.HasSuffix(string(said), homeOpened) && !strings.Contains(string(said), notAHome), fmt.Sprintf("%v: %s", err, strings.TrimSpace(string(said)))
@@ -190,7 +201,9 @@ func releasedClientsReadTheAcceptOf(t *testing.T, directory, name string) {
 		command := exec.Command(client, "--identity-home", filepath.Join(instance, ".aweb-standing-seat"), "id", "team", "fetch-cert",
 			"--team", fetch.Team, "--namespace", fetch.Namespace, "--cert-id", fetch.CertificateID, "--expected-binding-file", kept, "--json")
 		command.Env = []string{"HOME=" + t.TempDir(), "PATH=/usr/bin:/bin"}
-		if said, err := command.CombinedOutput(); err == nil || !strings.Contains(string(said), fetch.Namespace+" has no _awid record") {
+		said, err := command.CombinedOutput()
+		dnsAnswered(t, said)
+		if err == nil || !strings.Contains(string(said), fetch.Namespace+" has no _awid record") {
 			t.Fatalf("aweb %s did not read the record of the seat %s's accept (%v): %s", version, name, err, said)
 		}
 	}

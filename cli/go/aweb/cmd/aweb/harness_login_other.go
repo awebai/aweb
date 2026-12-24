@@ -12,7 +12,7 @@ import (
 // collected gives it no group it could signal as its own: the command alone
 // is ended there.
 
-func ownProcessGroup(*exec.Cmd, bool) {}
+func ownProcessGroup(*exec.Cmd) {}
 
 func signalGroup(command *exec.Cmd, signal syscall.Signal) error {
 	return signalCommand(command, signal)
