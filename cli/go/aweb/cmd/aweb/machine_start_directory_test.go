@@ -147,6 +147,10 @@ func TestAMachineNeverStartsItsOwnersAgentsThroughALink(t *testing.T) {
 		t.Fatalf("a team the linked definition lists: %q, %v, %v", directory, own, err)
 	}
 	refused("a team the linked definition does not list", "ops:acme.example", codeDefinitionTeamUnlisted)
+	// What the machine would not write, its status does not call its own.
+	if machineMadeDefinition(filepath.Join(home, "acme")) {
+		t.Fatal("a definition that is a link is said to be one this machine made")
+	}
 	if held, err := os.ReadFile(outside); err != nil || !bytes.Equal(held, one) {
 		t.Fatalf("the definition outside the home was written: %q, %v", held, err)
 	}
