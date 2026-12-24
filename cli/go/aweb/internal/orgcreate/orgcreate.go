@@ -4,6 +4,7 @@
 package orgcreate
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
@@ -470,13 +471,29 @@ func TeamDefinition(name, domain, team string) []byte {
 	return TeamsDefinition(name, domain, team)
 }
 
+// A team's line in a definition TeamsDefinition writes is its name between
+// these.
+const teamLineOpen, teamLineClose = "  ", ": {souls: [" + FirstSoul + "]}"
+
 // TeamsDefinition is TeamDefinition for each of teams, in their order.
 func TeamsDefinition(name, domain string, teams ...string) []byte {
 	lines := ""
 	for _, team := range teams {
-		lines += "  " + team + ": {souls: [" + FirstSoul + "]}\n"
+		lines += teamLineOpen + team + teamLineClose + "\n"
 	}
 	return definition(name, domain, lines)
+}
+
+// WrittenTeams is the teams, in their order, of a definition that is exactly
+// what TeamsDefinition writes for name and domain. Any other bytes, a
+// definition somebody edited among them, are not written by it.
+func WrittenTeams(definition []byte, name, domain string) (teams []string, written bool) {
+	for _, line := range strings.Split(string(definition), "\n") {
+		if team, found := strings.CutSuffix(line, teamLineClose); found && strings.HasPrefix(team, teamLineOpen) {
+			teams = append(teams, strings.TrimPrefix(team, teamLineOpen))
+		}
+	}
+	return teams, teams != nil && bytes.Equal(definition, TeamsDefinition(name, domain, teams...))
 }
 
 func definition(name, domain, teams string) []byte {

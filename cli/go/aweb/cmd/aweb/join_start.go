@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -196,11 +197,7 @@ func machineStartDirectory(teamID string) (directory string, own bool, err error
 		return "", false, refuse(codeMachineStartDirectory, "%s is not a definition of %s, so its agents are not started in %s.", path, domain, directory)
 	}
 	_, listed := file.Teams[team]
-	// The machine's own file is the bytes it writes for the teams the file
-	// lists, in the file's order, and nothing else.
-	teams := machineDefinitionTeams(held)
-	// A definition that is a link is never the machine's to write.
-	own = at.Mode().IsRegular() && teams != nil && bytes.Equal(held, orgcreate.TeamsDefinition(name, domain, teams...))
+	teams, own := machineOwnTeams(at, held, domain)
 	switch {
 	case listed:
 		return directory, own, nil
@@ -210,17 +207,13 @@ func machineStartDirectory(teamID string) (directory string, own bool, err error
 	return directory, true, atomicfile.Write(path, orgcreate.TeamsDefinition(name, domain, append(teams, team)...), 0o644)
 }
 
-// machineTeamLine is a team's line in a definition the machine wrote.
-var machineTeamLine = regexp.MustCompile(`^  ([a-z0-9]+(?:-[a-z0-9]+)*): \{souls: \[` + orgcreate.FirstSoul + `\]\}$`)
-
-// machineDefinitionTeams is the teams, in order, of the lines of definition
-// that are a team's as the machine writes it, or nil when it has none.
-func machineDefinitionTeams(definition []byte) []string {
-	var teams []string
-	for _, line := range strings.Split(string(definition), "\n") {
-		if found := machineTeamLine.FindStringSubmatch(line); found != nil {
-			teams = append(teams, found[1])
-		}
-	}
-	return teams
+// machineOwnTeams is the teams of the definition held in the file at, when
+// that definition is the machine's own for the organisation domain: the
+// bytes it writes for the teams the file lists, in the file's order, and
+// nothing else, in a file of its own. A definition that is a link is never
+// the machine's, whatever it holds.
+func machineOwnTeams(at fs.FileInfo, held []byte, domain string) (teams []string, own bool) {
+	name, _, _ := strings.Cut(domain, ".")
+	teams, written := orgcreate.WrittenTeams(held, name, domain)
+	return teams, written && at.Mode().IsRegular()
 }
