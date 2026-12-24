@@ -220,16 +220,23 @@ certificate, the founder's address and the founder's two team certificates,
 for the ID and key the founder's own client prepared. The founder's client
 completes it with the founder's key, as `aweb org create --root-domain` does
 for a founding whose keys are local, and ends with the same organisation and
-founder. The operation refuses a domain that already has an organisation
-record with another founder, and a retry reconciles the same keys and state.
+founder. The founding is for a domain with no registered namespace. It
+refuses a domain whose namespace is registered under any other key, with or
+without an organisation record: naming the holder's new key in that domain's
+`_awid` record would be a controller-key change, which invalidates every ID
+issued before ([Namespace continuity and replacement](id-certificates.md#namespace-continuity-and-replacement)).
+An organisation that already exists moves in by importing its keys and
+rotating each, as below. A retry of the same founding reconciles the same
+keys and state.
 It is the only way the holder signs an organisation record, and it has no
 HTTP route.
 
 Issuing a person without an approval service is supported and yields an ID
 without evidence. The deployment file configures `organisation.human.add`, not
-a separate holder switch. Only a current person in the team that holds
-`people.issue` may use the unconfigured public issuance route; the first
-person is the founder, issued at the founding. Any activated,
+a separate holder switch. Only an inviter that
+["Who may invite"](id-certificates.md#a-persons-address-at-issuance) admits
+may use the unconfigured public issuance route; the first person is the
+founder, issued at the founding. Any activated,
 currently valid person of the organisation, enrolled at creation or later,
 may approve when the action requires it.
 
